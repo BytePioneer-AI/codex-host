@@ -9,6 +9,7 @@ import {
   accountUsageColumnLabel,
   renderAccountResetCredits,
   renderAccountUsage as renderUsage,
+  renderAccountUsageGrid,
   resetCreditDetailLine,
   type AccountUsageViewState,
 } from "../../src/settings/accounts-usage.js";
@@ -377,6 +378,80 @@ describe("Quota comparison columns", () => {
     const duplicate = result.continuationCells[0]?.[0];
     if (!duplicate) throw new Error("Expected duplicate quota cell");
     expect(text(duplicate)).toContain("65%");
+  });
+
+  it("aligns multi-scope windows within each period and keeps unscoped windows first when a shared group scope order is provided", () => {
+    const scopeOrder = new Map([
+      ["claude and gpt models", 0],
+      ["gemini models", 1],
+    ]);
+    const flippedCredits: AccountCreditsSnapshot = {
+      usedPercent: 79,
+      periodType: "five_hour",
+      label: "Gemini Models · 5-hour window",
+      scope: {
+        id: "Gemini Models",
+        label: "Gemini Models",
+        localizations: { "zh-CN": { label: "Gemini 模型" } },
+      },
+      productUsage: [
+        {
+          product: "Gemini Models · Weekly window",
+          periodType: "weekly",
+          scope: {
+            id: "Gemini Models",
+            label: "Gemini Models",
+            localizations: { "zh-CN": { label: "Gemini 模型" } },
+          },
+          usagePercent: 20,
+        },
+        {
+          product: "Claude and GPT Models · 5-hour window",
+          periodType: "five_hour",
+          scope: {
+            id: "Claude and GPT Models",
+            label: "Claude and GPT Models",
+            localizations: { "zh-CN": { label: "Claude 与 GPT 模型" } },
+          },
+          usagePercent: 100,
+        },
+        {
+          product: "Claude and GPT Models · Weekly window",
+          periodType: "weekly",
+          scope: {
+            id: "Claude and GPT Models",
+            label: "Claude and GPT Models",
+            localizations: { "zh-CN": { label: "Claude 与 GPT 模型" } },
+          },
+          usagePercent: 100,
+        },
+        {
+          product: "Overall weekly",
+          periodType: "weekly",
+          usagePercent: 15,
+        },
+      ],
+    };
+
+    const grid = renderAccountUsageGrid(
+      document,
+      { status: "ready", credits: flippedCredits, freshness: "cached", observedAt: null },
+      messages,
+      "remaining",
+      vi.fn(),
+      "all",
+      scopeOrder,
+    );
+    const titles = elements(grid)
+      .filter((el) => el.className === "settings-account-usage__title")
+      .map((el) => el.textContent);
+    expect(titles).toEqual([
+      "Claude 与 GPT 模型 · 5 小时",
+      "Gemini 模型 · 5 小时",
+      "周额度",
+      "Claude 与 GPT 模型 · 周额度",
+      "Gemini 模型 · 周额度",
+    ]);
   });
 });
 

@@ -58,6 +58,43 @@ function omission(room: GroupRoom, seq: number | string, remoteMember = false): 
 const LEADER_MODE_OFF_SENTENCE =
   "Leader mode is now off: you may @mention any teammate freely again.";
 
+function isLightweight(room: GroupRoom): boolean {
+  return (
+    room.lightweightMode === true &&
+    room.leaderMemberId !== undefined &&
+    room.members.some((m) => m.memberId === room.leaderMemberId && m.status !== "removed")
+  );
+}
+
+/** Whether this member's context is limited to the messages routed to it. */
+export function receivesOnlyRoutedMessages(
+  room: GroupRoom,
+  member: { memberId?: string | undefined },
+): boolean {
+  return isLightweight(room) && room.leaderMemberId !== member.memberId;
+}
+
+/**
+ * Whether a message reaches this member's context. Recipients are read from the message rather than
+ * recomputed, so later routing changes neither reassign nor drop what was already posted.
+ */
+export function isRoutedToGroupMember(
+  room: GroupRoom,
+  member: Pick<GroupMember, "memberId">,
+  msg: GroupMessage,
+): boolean {
+  return (
+    !receivesOnlyRoutedMessages(room, member) ||
+    msg.recipientMemberIds === undefined ||
+    msg.recipientMemberIds.includes(member.memberId) ||
+    msg.mentionAll === true ||
+    msg.mentionedMemberIds.includes(member.memberId) ||
+    msg.visibleToMemberIds?.includes(member.memberId) === true ||
+    // Not delivered to the model, but the Host uses it to detect replies that already cover a wake.
+    msg.senderMemberId === member.memberId
+  );
+}
+
 function leaderRuleSentence(
   room: GroupRoom,
   self: Pick<GroupMember, "displayName"> & {
@@ -65,7 +102,7 @@ function leaderRuleSentence(
     hostId?: string | undefined;
     lastRosterVersion?: number | undefined;
   },
-  includeResetHint = true,
+  includeOptionalHints = true,
 ): string {
   if (room.leaderMemberId === undefined) {
     const lastRosterVersion = self.lastRosterVersion ?? 0;
@@ -87,7 +124,7 @@ function leaderRuleSentence(
     // reach its own Host, which does not hold the seat. Dynamic names are escaped below instead
     // of escaping the whole sentence, so the CLI path keeps its shell quotes.
     const resetHint =
-      includeResetHint && self.hostId === undefined
+      includeOptionalHints && self.hostId === undefined
         ? ` You may reset an idle teammate session between topics using "$CODEXHOST_CLI_PATH" group member reset ${room.roomId} --member @Name, where Name is the teammate's roster name (quote names with spaces).`
         : "";
     return (
@@ -95,15 +132,23 @@ function leaderRuleSentence(
       `and synthesize results for the user.${resetHint}`
     );
   }
+  const routedOnly =
+    includeOptionalHints && receivesOnlyRoutedMessages(room, self)
+      ? ` You only receive messages addressed to you${
+          self.hostId === undefined
+            ? `; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} if you need the rest of the room`
+            : ""
+        }.`
+      : "";
   if (leader.status === "muted") {
     return (
       `Leader mode: ${escape(leader.displayName)} is the group leader (muted). ` +
-      `Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted.`
+      `Report concisely without @mentioning teammates; @mentioning the leader will not wake them while muted.${routedOnly}`
     );
   }
   return (
     `Leader mode: ${escape(leader.displayName)} is the group leader. Focus on your assigned task and report concisely; ` +
-    `only @mention @${escape(leader.displayName)} if follow-up coordination is needed—do not @mention other teammates.`
+    `only @mention @${escape(leader.displayName)} if follow-up coordination is needed—do not @mention other teammates.${routedOnly}`
   );
 }
 
@@ -114,10 +159,10 @@ function rulesBlock(
     hostId?: string | undefined;
     lastRosterVersion?: number | undefined;
   },
-  includeResetHint = true,
+  includeOptionalHints = true,
   sidebarBrowserPrompt?: string | undefined,
 ): string {
-  const leaderRule = leaderRuleSentence(room, self, includeResetHint);
+  const leaderRule = leaderRuleSentence(room, self, includeOptionalHints);
   if (self.hostId !== undefined) {
     return (
       `Public cross-host group chat: reply directly in your response to post back to the group. Write plain @Name (no backticks) ONLY when they must act next; drop @ when quoting, thanking, or reporting. ` +
@@ -206,12 +251,12 @@ function header(
   includeRules: boolean,
   includeRoster: boolean,
   activities?: readonly GroupMemberActivity[],
-  includeResetHint = true,
+  includeOptionalHints = true,
   sidebarBrowserPrompt?: string | undefined,
 ): string {
   let result = `<codexhost_group${attribute("room", room.title)}${attribute("you", self.displayName)}>\n`;
   if (includeRules) {
-    result += rulesBlock(room, self, includeResetHint, sidebarBrowserPrompt);
+    result += rulesBlock(room, self, includeOptionalHints, sidebarBrowserPrompt);
   }
   result += activityBlock(room, self.memberId, activities);
   if (!includeRoster) return result;
@@ -227,7 +272,7 @@ function header(
   }
   result += "</roster>\n";
   if (!includeRules) {
-    const leaderRule = leaderRuleSentence(room, self, includeResetHint);
+    const leaderRule = leaderRuleSentence(room, self, includeOptionalHints);
     if (leaderRule) {
       result += `<leader_mode>${leaderRule}</leader_mode>\n`;
     }
@@ -888,7 +933,7 @@ export function packGroupContextWithImages(
       ? [options.sidebarBrowserPrompt, undefined]
       : [undefined];
   for (const browserPrompt of browserPromptChoices) {
-    for (const includeResetHint of [true, false]) {
+    for (const includeOptionalHints of [true, false]) {
       if (options?.activities?.length) {
         basePrefixCandidates.push(
           header(
@@ -897,7 +942,7 @@ export function packGroupContextWithImages(
             includeRules,
             rosterChanged,
             options.activities,
-            includeResetHint,
+            includeOptionalHints,
             browserPrompt,
           ),
         );
@@ -909,7 +954,7 @@ export function packGroupContextWithImages(
           includeRules,
           rosterChanged,
           undefined,
-          includeResetHint,
+          includeOptionalHints,
           browserPrompt,
         ),
       );

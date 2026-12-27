@@ -89,6 +89,7 @@ class FakePiRpcProcess extends EventEmitter {
   holdAborts = false;
   holdPrompts = false;
   holdSteers = false;
+  sessionName: string | undefined = undefined;
   nativeStartAfterState: "agent_start" | "compaction_start" | null = null;
   #heldAborts: Record<string, unknown>[] = [];
   #heldStates: Record<string, unknown>[] = [];
@@ -365,6 +366,7 @@ class FakePiRpcProcess extends EventEmitter {
       this.#respond(command, {
         ...(this.#scenario === "missing-session-id" ? {} : { sessionId: this.#sessionId }),
         sessionFile: this.#sessionFile,
+        ...(this.sessionName === undefined ? {} : { sessionName: this.sessionName }),
         model: {
           provider: this.#provider,
           id:
@@ -1064,6 +1066,41 @@ function session(
     processAdapter,
   );
 }
+
+describe("Pi native session name", () => {
+  it("reads sessionName from get_state and forwards session_info_changed to the title handler", async () => {
+    const fake = new FakePiRpcProcess("manual-run");
+    fake.sessionName = "Refactor auth module";
+    const rpc = new PiRpcSession(
+      { cwd: process.cwd(), commandTimeoutMs: 2_000, closeTimeoutMs: 500 },
+      { spawn: () => fake as unknown as ChildProcessWithoutNullStreams },
+    );
+    const names: Array<string | null> = [];
+    rpc.setSessionTitleHandler((name) => names.push(name));
+    await rpc.start();
+    try {
+      expect(rpc.state.sessionName).toBe("Refactor auth module");
+      fake.emitFrame({ type: "session_info_changed", name: "Renamed session" });
+      fake.emitFrame({ type: "session_info_changed", name: "Renamed again" });
+      fake.emitFrame({ type: "session_info_changed" });
+      await waitFor(() => names.length === 3);
+      expect(names).toEqual(["Renamed session", "Renamed again", null]);
+      expect(rpc.state.sessionName).toBeNull();
+    } finally {
+      await rpc.close();
+    }
+  });
+
+  it("reports an unset sessionName as null rather than an absent state", async () => {
+    const rpc = session("manual-run");
+    await rpc.start();
+    try {
+      expect(rpc.state.sessionName).toBeNull();
+    } finally {
+      await rpc.close();
+    }
+  });
+});
 
 describe("Pi RPC child stdin", () => {
   it("faults the Session instead of throwing when the child closes stdin", async () => {

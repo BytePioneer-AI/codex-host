@@ -19,7 +19,20 @@ import type {
   Tray as ElectronTray,
 } from "electron";
 
-import type { NativeTrayAndMenuController, ShellCoreHostContext } from "../../shared/contracts.js";
+import {
+  DEFAULT_APP_ICON,
+  DEFAULT_MENU_BAR_ICON,
+  type AppIconPreset,
+  type MenuBarIconPreset,
+  type NativeTrayAndMenuController,
+  type ShellCoreHostContext,
+} from "../../shared/contracts.js";
+import {
+  isMacOsTemplateMenuBarIcon,
+  normalizeAppIcon,
+  normalizeMenuBarIcon,
+  resolveTrayIconFilename,
+} from "../core/app-icon.js";
 import { resolveIconsDir } from "../core/shell-paths.js";
 import {
   formatBadgeLabel,
@@ -317,6 +330,8 @@ export function createTrayAndMenuController(
   } | null = null;
   let appMenuInstalled = false;
   let trayVisible = true;
+  let currentAppIcon: AppIconPreset = DEFAULT_APP_ICON;
+  let currentMenuBarIcon: MenuBarIconPreset = DEFAULT_MENU_BAR_ICON;
   let badgeCount = 0;
   let pendingTimers: Array<() => void> = [];
 
@@ -417,8 +432,21 @@ export function createTrayAndMenuController(
   const loadTrayBase = () => {
     if (trayBase) return trayBase;
     const iconsDir = deps.iconsDir ?? resolveIconsDir(__dirname);
-    const file = path.join(iconsDir, isMac ? "tray-macos.png" : "tray.png");
+    let file = path.join(
+      iconsDir,
+      resolveTrayIconFilename(currentAppIcon, isMac, currentMenuBarIcon),
+    );
     let image = electron.nativeImage.createFromPath(file);
+    if (
+      image.isEmpty() &&
+      (currentAppIcon !== DEFAULT_APP_ICON || currentMenuBarIcon !== DEFAULT_MENU_BAR_ICON)
+    ) {
+      file = path.join(
+        iconsDir,
+        resolveTrayIconFilename(DEFAULT_APP_ICON, isMac, DEFAULT_MENU_BAR_ICON),
+      );
+      image = electron.nativeImage.createFromPath(file);
+    }
     if (image.isEmpty()) {
       console.error(`CodexHost: tray icon not found or empty at ${file}`);
     } else if (isMac) {
@@ -448,7 +476,7 @@ export function createTrayAndMenuController(
           });
         }
       }
-      image.setTemplateImage(true);
+      image.setTemplateImage(isMacOsTemplateMenuBarIcon(currentAppIcon, currentMenuBarIcon));
     }
     let rgba: Uint8Array | null = null;
     let width = 0;
@@ -554,6 +582,21 @@ export function createTrayAndMenuController(
       trayVisible = next;
       if (next) ensureTray();
       else destroyTray();
+    },
+
+    setAppIcon(icon, menuBarIcon = currentMenuBarIcon) {
+      const nextIcon = normalizeAppIcon(icon);
+      const nextMenuBarIcon = normalizeMenuBarIcon(menuBarIcon);
+      if (nextIcon === currentAppIcon && nextMenuBarIcon === currentMenuBarIcon) return;
+      currentAppIcon = nextIcon;
+      currentMenuBarIcon = nextMenuBarIcon;
+      trayBase = null;
+      if (!tray || tray.isDestroyed()) return;
+      if (isWindows && badgeCount > 0) {
+        applyWindowsTrayBadge();
+      } else {
+        tray.setImage(loadTrayBase().image);
+      }
     },
 
     updateTrayMenu() {

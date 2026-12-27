@@ -150,6 +150,7 @@ enum L10n {
         static var testErrorNoActiveHost: String { L10n.string("notifications.test.error.no_active_host") }
         static var testErrorDisabled: String { L10n.string("notifications.test.error.disabled") }
         static var testErrorTimeout: String { L10n.string("notifications.test.error.timeout") }
+        static var testErrorGatewayAddressBlocked: String { L10n.string("notifications.test.error.gateway_address_blocked") }
         static var testErrorGeneric: String { L10n.string("notifications.test.error.generic") }
 
         static func statusApnsError(_ reason: String) -> String {
@@ -190,6 +191,8 @@ enum L10n {
         static var loadFailed: String { L10n.string("session.error.load_failed") }
         static var authRepeated: String { L10n.string("session.error.auth_repeated") }
         static var processTerminated: String { L10n.string("session.error.process_terminated") }
+        static var downloadFailedTitle: String { L10n.string("session.download.failed_title") }
+        static var downloadFailedMessage: String { L10n.string("session.download.failed_message") }
         static var revokedTitle: String { L10n.string("session.revoked.title") }
         static var revokedMessage: String { L10n.string("session.revoked.message") }
     }

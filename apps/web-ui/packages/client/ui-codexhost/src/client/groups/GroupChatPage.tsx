@@ -894,10 +894,12 @@ export function GroupChatPage({
     return resolveGroupWorkspaceSessionId(room, (sid) => sessionList.byId[sid]?.cwd);
   }, [room, sessionList]);
 
+  const summaryIslandWantsOpen =
+    islandLayout.mode === "overlay" ? summaryIslandOverlayOpen : summaryIslandOpen;
   const { state: gitState, changeCount: gitChangeCount } = useGitSummaryStatus({
     gitStore,
     sessionId: gitBackingSessionId,
-    enabled: shouldHydrateIsland && gitBackingSessionId !== undefined,
+    enabled: shouldHydrateIsland && summaryIslandWantsOpen && gitBackingSessionId !== undefined,
     refreshToken: room?.updatedAt,
   });
 
@@ -950,7 +952,9 @@ export function GroupChatPage({
 
   const summaryIslandLabels = useMemo(() => createSummaryIslandLabels(t), [t]);
 
-  const showSummaryIslandToggle = islandSpaceAvailable && summaryIslandSections.length > 0;
+  const canLazyLoadGitOnOpen = gitBackingSessionId !== undefined && !gitState.reposLoaded;
+  const showSummaryIslandToggle =
+    islandSpaceAvailable && (summaryIslandSections.length > 0 || canLazyLoadGitOnOpen);
   const summaryIslandState = resolveSummaryIslandState(
     islandLayout,
     summaryIslandOpen,
@@ -959,12 +963,12 @@ export function GroupChatPage({
   );
   const pageBodyStyle = useMemo<CSSProperties | undefined>(
     () =>
-      summaryIslandState.activeShiftReserve > 0
+      summaryIslandSections.length > 0 && summaryIslandState.activeShiftReserve > 0
         ? ({
             "--dsh-summary-island-reserve": `${summaryIslandState.activeShiftReserve}px`,
           } as CSSProperties)
         : undefined,
-    [summaryIslandState.activeShiftReserve],
+    [summaryIslandSections.length, summaryIslandState.activeShiftReserve],
   );
 
   const handleLoadEarlier = useCallback((): Promise<boolean> => {
@@ -2001,6 +2005,7 @@ export function GroupChatPage({
                 hideLocalFileActions={hideLocalFileActions ?? room.remote !== undefined}
                 selectedSenderIds={selectedSenderIds}
                 selectedSenderSummary={selectedSenderSummary}
+                senderFilterOptions={senderFilterOptions}
                 onClearSenderFilter={handleClearSenderFilter}
                 onAdjustRelayLimit={relayLimit.openForMessage}
                 t={t}
@@ -2039,14 +2044,14 @@ export function GroupChatPage({
             )}
 
             <GroupRelayLimitCard
-              key={room.roomId}
+              key={`relay-limit:${room.roomId}`}
               popup={relayLimit}
               room={room}
               groupStore={groupStore}
               t={t}
             />
             <GroupComposer
-              key={room.roomId}
+              key={`composer:${room.roomId}`}
               room={room}
               workspacesSnapshot={workspacesSnapshot}
               peersByHostId={remotePeersByHostId}
@@ -2100,7 +2105,7 @@ export function GroupChatPage({
             />
           </div>
 
-          {showSummaryIslandToggle && (
+          {showSummaryIslandToggle && summaryIslandSections.length > 0 && (
             <FloatingSummaryIsland
               open={summaryIslandState.open}
               mode={islandLayout.mode}

@@ -26,10 +26,6 @@ import {
   Tooltip,
   triggerMobileHapticImpact,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import type {
-  ResponseAnnotationLabels,
-  ResponseAnnotationTrayLabels,
-} from "@deepseek-ai/dsh-client-ui-primitives";
 // Type-only: the `plan` projection key merge (the TodoDock posture — the
 // composer reads a host-computed value; the domain owns the key).
 import type {} from "@deepseek-ai/dsh-plan-mode/client";
@@ -42,6 +38,15 @@ import type { Translate } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ComposerBarProps, DroppedDirectories } from "../contract/slots.ts";
 import type { DraftAttachmentId, DraftResponseAnnotation } from "../contract/input.ts";
 import { DraftEditor } from "../input/editor/DraftEditor.tsx";
+import {
+  BrowserAnnotationChips,
+  EMPTY_BROWSER_ANNOTATIONS,
+} from "../input/BrowserAnnotationChips.tsx";
+import {
+  buildResponseAnnotationCardLabels,
+  buildResponseAnnotationTrayLabels,
+  mapResponseAnnotationTrayItems,
+} from "./input-bar-annotations.ts";
 import { registerComposerKeymap } from "../input/editor/keymap.ts";
 import {
   blurActiveAnnotationEditor,
@@ -148,6 +153,7 @@ export const InputBar = memo(function InputBar({
   const attachmentReplaceBlocked =
     replacingAttachments || attachmentReplaceError !== undefined || heroDockSubmitHolds.size > 0;
   const responseAnnotations = useInput((s) => s.responseAnnotations) ?? EMPTY_ANNOTATIONS;
+  const browserAnnotations = useInput((s) => s.browserAnnotations) ?? EMPTY_BROWSER_ANNOTATIONS;
   const hoveredAnnotationId = useInput((s) => s.hoveredResponseAnnotationId);
   const primaryAction = useInput((s) => s.primaryAction);
   const hasQueuedMessages = useInput((s) => s.queue.length > 0) ?? false;
@@ -177,46 +183,10 @@ export const InputBar = memo(function InputBar({
   const pendingHasDraft = usePendingDraftText((s) => s !== "");
   const pendingDraftBlank = usePendingDraftText((s) => s.trim() === "");
   const pendingStartsWithSlash = usePendingDraftText((s) => s.trimStart().startsWith("/"));
-  const annotationTrayLabels = useMemo<ResponseAnnotationTrayLabels>(
-    () => ({
-      regionAria: t("annotation.rail"),
-      count: (count) => t("annotation.trayCount", { count }),
-      clearAll: t("annotation.clearAll"),
-      collapse: t("annotation.collapse"),
-      expand: t("annotation.expand"),
-      emptyComment: t("annotation.emptyComment"),
-      editHint: (index) => t("annotation.editHint", { index }),
-      revealHint: (index) => t("annotation.revealHint", { index }),
-      remove: (index) => t("annotation.remove", { index }),
-    }),
-    [t],
-  );
-  const annotationCardLabels = useMemo<ResponseAnnotationLabels>(
-    () => ({
-      label: (index) => t("annotation.label", { index }),
-      railLabel: (index) => `${String(index)}.`,
-      selectedText: t("annotation.quotedText"),
-      userComment: t("annotation.userComment"),
-      railTitle: (index, excerpt) => `${String(index)}. ${excerpt}`,
-      remove: (index) => t("annotation.remove", { index }),
-      editPlaceholder: t("annotation.editPlaceholder"),
-      save: t("annotation.save"),
-      cancel: t("annotation.cancel"),
-      removeAction: t("annotation.removeAction"),
-    }),
-    [t],
-  );
+  const annotationTrayLabels = useMemo(() => buildResponseAnnotationTrayLabels(t), [t]);
+  const annotationCardLabels = useMemo(() => buildResponseAnnotationCardLabels(t), [t]);
   const annotationTrayItems = useMemo(
-    () =>
-      responseAnnotations.map((annotation) => ({
-        id: annotation.id,
-        text: annotation.text,
-        ...(annotation.annotation === undefined ? {} : { annotation: annotation.annotation }),
-        ...(annotation.from === undefined ? {} : { from: annotation.from }),
-        ...(annotation.sourceId === undefined ? {} : { sourceId: annotation.sourceId }),
-        ...(annotation.seq === undefined ? {} : { seq: annotation.seq }),
-        canReveal: annotation.anchor !== undefined,
-      })),
+    () => mapResponseAnnotationTrayItems(responseAnnotations),
     [responseAnnotations],
   );
   const notice = useNotices((s) => s);
@@ -290,7 +260,11 @@ export const InputBar = memo(function InputBar({
   );
   // Attached annotations are content on their own: the user may send only the
   // selections, and Desktop sends the same block with an empty request body.
-  const empty = draftBlank && attachments.length === 0 && responseAnnotations.length === 0;
+  const empty =
+    draftBlank &&
+    attachments.length === 0 &&
+    responseAnnotations.length === 0 &&
+    browserAnnotations.length === 0;
   const uploads = useFileUploads((snapshot) => snapshot);
   const uploadsFailed = attachments.some(
     (attachment) => uploads[attachment.id]?.status === "error",
@@ -386,7 +360,8 @@ export const InputBar = memo(function InputBar({
     hasQueuedMessages ||
     hasDraftText ||
     attachments.length > 0 ||
-    responseAnnotations.length > 0;
+    responseAnnotations.length > 0 ||
+    browserAnnotations.length > 0;
   // The no-workspace surface remains the resident DOM node but acts as the
   // existing picker trigger. Message controls stay locked until a Session
   // exists; the trigger itself is read-only rather than disabled so pointer
@@ -1288,6 +1263,14 @@ export const InputBar = memo(function InputBar({
               />
             </div>
           )}
+          {browserAnnotations.length > 0 && (
+            <BrowserAnnotationChips
+              annotations={browserAnnotations}
+              disabled={locked || machineBusy}
+              inputActions={inputActions}
+              t={t}
+            />
+          )}
           {!hasInput || sessionId === undefined ? null : (
             <div className={css.inlineNotices}>{renderSlot("conversation.input.notice", {})}</div>
           )}
@@ -1474,14 +1457,16 @@ export const InputBar = memo(function InputBar({
           </div>
         </div>
       </div>
-      <div className={css.dock} data-composer-dock data-cx-region="composer-dock">
-        {variant === "hero" && hasInput && sessionId !== undefined
-          ? renderSlot("conversation.hero.dock", { setSubmitHold: setHeroDockSubmitHold })
-          : null}
-        {variant === "composer" && hasInput && sessionId !== undefined
-          ? renderSlot("conversation.composer.dock", {})
-          : null}
-        {activity ? null : <ContextMeter useProjection={useProjection} t={t} />}
+      <div className={css.dockSurface}>
+        <div className={css.dock} data-composer-dock data-cx-region="composer-dock">
+          {variant === "hero" && hasInput && sessionId !== undefined
+            ? renderSlot("conversation.hero.dock", { setSubmitHold: setHeroDockSubmitHold })
+            : null}
+          {variant === "composer" && hasInput && sessionId !== undefined
+            ? renderSlot("conversation.composer.dock", {})
+            : null}
+          {activity ? null : <ContextMeter useProjection={useProjection} t={t} />}
+        </div>
       </div>
     </div>
   );

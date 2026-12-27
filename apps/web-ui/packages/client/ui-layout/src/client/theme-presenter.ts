@@ -46,11 +46,19 @@ export class ThemePresenter {
   private appliedTokens: string[] = [];
   /** The single metadata node this presenter inserts and removes. */
   private readonly themeColorMeta: HTMLMetaElement;
+  /** The single favicon link this presenter inserts when a non-default app icon is active. */
+  private readonly appIconLink: HTMLLinkElement;
+  /** Static favicon links temporarily suppressed while a custom app icon overrides them. */
+  private suppressedIcons: Array<{ link: HTMLLinkElement; previousMedia: string | null }> = [];
 
-  /** Create the presenter-owned metadata node before the first snapshot arrives. */
+  /** Create the presenter-owned metadata nodes before the first snapshot arrives. */
   constructor() {
     this.themeColorMeta = document.createElement("meta");
     this.themeColorMeta.name = "theme-color";
+    this.appIconLink = document.createElement("link");
+    this.appIconLink.rel = "icon";
+    this.appIconLink.type = "image/png";
+    this.appIconLink.dataset.dshAppIconLink = "";
   }
 
   /**
@@ -91,6 +99,35 @@ export class ThemePresenter {
     } else {
       delete root.dataset.dshAccentColor;
     }
+    const appIcon = snapshot.appIcon ?? "obsidian";
+    root.dataset.dshAppIcon = appIcon;
+    root.dataset.dshMenuBarIcon = snapshot.menuBarIcon ?? "follow";
+    if (
+      appIcon !== "obsidian" &&
+      typeof snapshot.appIconDataUri === "string" &&
+      snapshot.appIconDataUri !== ""
+    ) {
+      if (this.suppressedIcons.length === 0) {
+        const staticLinks = document.head.querySelectorAll<HTMLLinkElement>(
+          'link[rel~="icon"]:not([data-dsh-app-icon-link])',
+        );
+        for (const link of staticLinks) {
+          this.suppressedIcons.push({ link, previousMedia: link.getAttribute("media") });
+          link.setAttribute("media", "not all");
+        }
+      }
+      if (this.appIconLink.href !== snapshot.appIconDataUri) {
+        this.appIconLink.href = snapshot.appIconDataUri;
+      }
+      if (!this.appIconLink.isConnected) {
+        document.head.appendChild(this.appIconLink);
+      }
+    } else {
+      this.restoreStaticFavicons();
+      if (this.appIconLink.isConnected) {
+        this.appIconLink.remove();
+      }
+    }
     const body = document.body;
     if (scheme === "dark") body.setAttribute(DARK_ATTRIBUTE, "");
     else body.removeAttribute(DARK_ATTRIBUTE);
@@ -127,11 +164,23 @@ export class ThemePresenter {
     delete root.dataset.dshUiFont;
     delete root.dataset.dshCodeFont;
     delete root.dataset.dshAccentColor;
+    delete root.dataset.dshAppIcon;
+    delete root.dataset.dshMenuBarIcon;
     const body = document.body;
     body.removeAttribute(DARK_ATTRIBUTE);
     body.style.removeProperty(CONTENT_FONT_SIZE_VARIABLE);
     for (const name of this.appliedTokens) body.style.removeProperty(name);
     this.appliedTokens = [];
     this.themeColorMeta.remove();
+    this.appIconLink.remove();
+    this.restoreStaticFavicons();
+  }
+
+  private restoreStaticFavicons(): void {
+    for (const entry of this.suppressedIcons) {
+      if (entry.previousMedia === null) entry.link.removeAttribute("media");
+      else entry.link.setAttribute("media", entry.previousMedia);
+    }
+    this.suppressedIcons = [];
   }
 }

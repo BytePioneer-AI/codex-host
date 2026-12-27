@@ -56,11 +56,13 @@ function HandoffSwapIcon({ className }: { className?: string }) {
 function HarnessIcon({
   id,
   hostId,
+  hostOnline,
   deferRemote = false,
   size = 20,
 }: {
   id: string;
   hostId?: string | undefined;
+  hostOnline?: boolean | undefined;
   deferRemote?: boolean;
   size?: number;
 }) {
@@ -73,6 +75,7 @@ function HarnessIcon({
       id={id}
       src={icon.src}
       presentationUrl={icon.presentationUrl}
+      hostOnline={hostOnline}
       size={size}
       className={css.icon}
       fallback={<IconDataOutlineRegular size={size} />}
@@ -348,6 +351,7 @@ export function HarnessSelect({
             <HarnessIcon
               id={entry.id}
               hostId={iconHostId}
+              hostOnline={iconHostOnline}
               deferRemote={deferRemoteIcon}
               size={16}
             />
@@ -503,6 +507,7 @@ export function HarnessSelect({
                 <HarnessIcon
                   id={role.harnessId}
                   hostId={iconHostId}
+                  hostOnline={iconHostOnline}
                   deferRemote={deferRemoteIcon}
                   size={16}
                 />
@@ -588,6 +593,7 @@ export function HarnessSelect({
                       <HarnessIcon
                         id={currentId}
                         hostId={iconHostId}
+                        hostOnline={iconHostOnline}
                         deferRemote={deferRemoteIcon}
                         size={16}
                       />
@@ -603,6 +609,7 @@ export function HarnessSelect({
                 key={currentId}
                 id={currentId}
                 hostId={iconHostId}
+                hostOnline={iconHostOnline}
                 deferRemote={deferRemoteIcon}
                 size={16}
               />

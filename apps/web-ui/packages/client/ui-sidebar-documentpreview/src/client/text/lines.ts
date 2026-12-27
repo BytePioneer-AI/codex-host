@@ -1,6 +1,15 @@
 /** Source-line helpers shared by the plain renderer and the document scroller. */
-import type { DocumentTextPage } from "../document/contract.ts";
-import type { TextPage } from "../store.ts";
+
+/** A zero-line page is past EOF. One empty line has lines: 1 and text: "". */
+export interface TextPage {
+  readonly text: string;
+  readonly lines: number;
+}
+
+/** One loaded window, retaining its 1-based start position in the source. */
+export interface DocumentTextPage extends TextPage {
+  readonly offset: number;
+}
 
 /**
  * Split a loaded page into its source lines.
@@ -42,11 +51,19 @@ export function lastLineLoaded(pages: readonly LoadedPage[]): number {
  * @returns Whether the current renderer exposes that line.
  */
 export function scrollToLine(body: HTMLElement, line: number): boolean {
-  const innerCode = body.hasAttribute("data-code-block-content");
-  const plain = body.querySelector(`[data-textpreview-line="${line}"]`);
-  const code = innerCode ? body.querySelectorAll("pre .line").item(line - 1) : null;
-  const row = plain ?? code;
-  if (!(row instanceof HTMLElement)) return false;
-  body.scrollTop = Math.max(0, row.offsetTop);
+  if (!Number.isSafeInteger(line) || line < 1) return false;
+  const row = body.hasAttribute("data-code-block-content")
+    ? body.querySelectorAll<HTMLElement>("pre .line")[line - 1]
+    : body.querySelector<HTMLElement>(`[data-textpreview-line="${line}"]`);
+  if (row === undefined || row === null) return false;
+  // A caller's plain-text scrollport need not be the row's offset parent.
+  const top =
+    row.offsetParent === body
+      ? row.offsetTop
+      : body.scrollTop +
+        row.getBoundingClientRect().top -
+        body.getBoundingClientRect().top -
+        body.clientTop;
+  body.scrollTop = Math.max(0, top);
   return true;
 }

@@ -24,6 +24,10 @@
   flex: 0 0 auto;
 }
 
+.soundMenu.soundMenu {
+  max-height: min(480px, calc(100dvh - 32px));
+}
+
 .customPath {
   display: block;
   min-width: 0;

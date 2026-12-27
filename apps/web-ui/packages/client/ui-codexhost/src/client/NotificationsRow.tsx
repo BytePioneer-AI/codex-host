@@ -37,6 +37,7 @@ import {
   getAndroidNotificationPort,
   getMobileNotificationsBridge,
   getShellNotificationBridge,
+  LEGACY_NOTIFICATION_SOUNDS,
   type ShellNotificationMode,
   type ShellNotificationSoundConfig,
   type ShellNotificationSoundPreset,
@@ -49,24 +50,20 @@ export type NotificationsRowProps = PropsRuntime<"settings.general.item"> &
 /** How long a badge-mode test stays on the application icon before the real count returns. */
 const BADGE_PREVIEW_MS = 3000;
 
-const SOUND_PRESET_ORDER: readonly ShellNotificationSoundPreset[] = [
-  "system",
-  "none",
-  "chime",
-  "bell",
-  "ping",
-  "pop",
-  "drop",
-  "custom",
-];
-
 function soundFileBasename(filePath: string): string {
   const parts = filePath.split(/[/\\]/u);
   return parts[parts.length - 1] || filePath;
 }
 
-function isMediaSoundPreset(sound: ShellNotificationSoundPreset): boolean {
-  return sound !== "system" && sound !== "none";
+function isMediaSoundPreset(
+  sound: ShellNotificationSoundPreset,
+  config: ShellNotificationSoundConfig,
+): boolean {
+  return (
+    sound !== "system" &&
+    sound !== "none" &&
+    !config.builtinSounds?.some((item) => item.sound === sound && !item.available)
+  );
 }
 
 /**
@@ -161,14 +158,31 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
     };
   }, [shellMode, state]);
 
-  const soundOptions = useMemo<readonly SelectFieldOption<ShellNotificationSoundPreset>[]>(
-    () =>
-      SOUND_PRESET_ORDER.map((preset) => ({
+  const builtinSounds = soundConfig?.builtinSounds;
+  const soundOptions = useMemo<readonly SelectFieldOption<ShellNotificationSoundPreset>[]>(() => {
+    const presets: readonly ShellNotificationSoundPreset[] = builtinSounds
+      ? [
+          "default",
+          "none",
+          ...builtinSounds.filter(({ sound }) => sound !== "default").map(({ sound }) => sound),
+          "custom",
+        ]
+      : LEGACY_NOTIFICATION_SOUNDS;
+    return presets.map((preset) => {
+      const disabled =
+        preset !== "default" &&
+        builtinSounds?.some((item) => item.sound === preset && !item.available);
+      return {
         value: preset,
         label: t(`notifications.sound.preset.${preset}`),
-      })),
-    [t],
-  );
+        ...(disabled ? { disabled, description: t("notifications.sound.unavailable") } : {}),
+      };
+    });
+  }, [t, builtinSounds]);
+
+  const applySoundConfig = (applied: ShellNotificationSoundConfig): void => {
+    setSoundConfig((current) => ({ ...current, ...applied }));
+  };
 
   const run = <T,>(action: () => Promise<T>, onDone: (next: T) => void): void => {
     setBusy(true);
@@ -212,7 +226,7 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
       .then(async (picked) => {
         if (picked === null) return;
         const applied = await setNotificationSound({ sound: "custom", customSoundPath: picked });
-        setSoundConfig(applied);
+        applySoundConfig(applied);
         if (applied.soundVolume > 0) {
           playPreview({
             sound: applied.sound,
@@ -238,8 +252,8 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
     setSoundError(null);
     void setNotificationSound({ sound: next })
       .then((applied) => {
-        setSoundConfig(applied);
-        if (isMediaSoundPreset(applied.sound) && applied.soundVolume > 0) {
+        applySoundConfig(applied);
+        if (isMediaSoundPreset(applied.sound, soundConfig) && applied.soundVolume > 0) {
           if (applied.sound !== "custom" || applied.customSoundPath !== null) {
             playPreview({
               sound: applied.sound,
@@ -263,10 +277,10 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
     setSoundError(null);
     void setNotificationSound({ soundVolume: nextVolume })
       .then((applied) => {
-        setSoundConfig(applied);
+        applySoundConfig(applied);
         setVolumeDraft(null);
         if (
-          isMediaSoundPreset(applied.sound) &&
+          isMediaSoundPreset(applied.sound, soundConfig) &&
           applied.soundVolume > 0 &&
           (applied.sound !== "custom" || applied.customSoundPath !== null)
         ) {
@@ -379,7 +393,10 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
     ) : undefined;
 
   const showSoundRows = shellMode && state === "on" && bannerActive && soundConfig !== undefined;
-  const mediaSoundSelected = soundConfig !== undefined && isMediaSoundPreset(soundConfig.sound);
+  const mediaSoundSelected =
+    soundConfig !== undefined && isMediaSoundPreset(soundConfig.sound, soundConfig);
+  const canAdjustVolume =
+    soundConfig !== undefined && (mediaSoundSelected || soundConfig.sound === "default");
   const canPreviewSound =
     mediaSoundSelected && (soundConfig.sound !== "custom" || soundConfig.customSoundPath !== null);
   const effectiveVolume = volumeDraft ?? soundConfig?.soundVolume ?? 70;
@@ -389,7 +406,7 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
       soundError
     ) : soundConfig === undefined ? (
       ""
-    ) : soundConfig.sound === "system" ? (
+    ) : soundConfig.sound === "system" || (!mediaSoundSelected && soundConfig.sound !== "none") ? (
       t("notifications.sound.systemDescription")
     ) : soundConfig.sound === "none" ? (
       t("notifications.sound.noneDescription")
@@ -451,6 +468,7 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
               <SelectField<ShellNotificationSoundPreset>
                 id={soundSelectId}
                 className={css.soundSelect}
+                menuClassName={css.soundMenu}
                 align="end"
                 ariaLabel={t("notifications.sound.title")}
                 value={soundConfig.sound}
@@ -493,7 +511,7 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
           }
         />
       )}
-      {showSoundRows && mediaSoundSelected && (
+      {showSoundRows && canAdjustVolume && (
         <SettingsRow
           title={
             <label htmlFor={volumeSliderId} className={css.volumeLabel}>

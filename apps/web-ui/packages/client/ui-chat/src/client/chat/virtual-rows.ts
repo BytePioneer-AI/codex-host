@@ -17,6 +17,7 @@ import { storedTurnProcessEntry } from "../stores.ts";
 import {
   computeGroupOuterHidden,
   computeNodeProcessState,
+  isIndependentProcessToolNode,
   messageIdOfNode,
 } from "./chat-row-visibility.ts";
 import { chatRenderKey } from "./render-entry.ts";
@@ -117,11 +118,102 @@ export function estimateChatRowSize(row: ChatVirtualRow, layout: ChatRowLayout):
   return typeof row.estimatedSize === "number" ? row.estimatedSize : row.estimatedSize(layout);
 }
 
-// Bound the work even for a single unbroken code or log line.
-const MAX_ESTIMATE_CHARS = 3328;
-const MAX_REPLY_HEIGHT = 1280;
+export function findRowIndexForTurn(
+  rows: readonly ChatVirtualRow[],
+  turn: number,
+  atOrAfter = false,
+): number {
+  for (let i = 0; i < rows.length; i += 1) {
+    const rowTurn = rows[i]!.turn;
+    if (rowTurn === null) continue;
+    if (atOrAfter ? rowTurn >= turn : rowTurn === turn) return i;
+  }
+  return -1;
+}
 
-// Half-em Latin and full-em CJK. Blank Markdown lines separate blocks by a margin.
+export function resolveTurnAtReadingLine(
+  virtualizer: { getVirtualItemForOffset(offset: number): { readonly index: number } | undefined },
+  rows: readonly ChatVirtualRow[],
+  scrollTop: number,
+  viewportHeight: number,
+): number | null {
+  if (rows.length === 0) return null;
+  const readingY = scrollTop + Math.min(96, viewportHeight * 0.2);
+  const hit = virtualizer.getVirtualItemForOffset(readingY);
+  const startIndex = hit?.index ?? 0;
+  for (let i = startIndex; i >= 0; i -= 1) {
+    const turn = rows[i]?.turn;
+    if (turn !== null && turn !== undefined) return turn;
+  }
+  for (let i = startIndex + 1; i < rows.length; i += 1) {
+    const turn = rows[i]?.turn;
+    if (turn !== null && turn !== undefined) return turn;
+  }
+  return null;
+}
+
+/**
+ * When a released reader's anchor row disappears from the virtual list (for example,
+ * when a completed Turn folds its process rows), resolve the surviving row index that
+ * preserves the reader's Turn context:
+ * 1. the same Turn's `turn-process` disclosure header,
+ * 2. the first surviving row belonging to the same Turn,
+ * 3. the nearest surviving preceding row from the previous snapshot.
+ */
+export function findSurvivingAnchorFallbackIndex(
+  prevRows: readonly ChatVirtualRow[],
+  prevAnchorIndex: number,
+  nextRows: readonly ChatVirtualRow[],
+  nextRowKeyToIndex: ReadonlyMap<string, number>,
+): number {
+  const prevAnchor = prevRows[prevAnchorIndex];
+  if (prevAnchor === undefined || nextRowKeyToIndex.has(prevAnchor.key)) return -1;
+  if (prevAnchor.turn !== null) {
+    let firstSameTurn = -1;
+    for (let i = 0; i < nextRows.length; i += 1) {
+      const row = nextRows[i]!;
+      if (row.turn !== prevAnchor.turn) continue;
+      if (row.kind === "node" && row.nodeKind === "turn-process") return i;
+      if (firstSameTurn === -1) firstSameTurn = i;
+    }
+    if (firstSameTurn !== -1) return firstSameTurn;
+  }
+  for (let i = prevAnchorIndex - 1; i >= 0; i -= 1) {
+    const idx = nextRowKeyToIndex.get(prevRows[i]!.key);
+    if (idx !== undefined) return idx;
+  }
+  return -1;
+}
+
+/** Resolve a fallback row index when the reader's current offset anchor disappeared across a row update. */
+export function resolveDisappearedAnchorFallbackIndex(
+  virtualizer: {
+    readonly scrollOffset: number | null;
+    getVirtualItemForOffset(offset: number): { readonly index: number } | undefined;
+  } | null,
+  scrollElement: { readonly scrollTop: number } | null,
+  headerInset: number,
+  prevRows: readonly ChatVirtualRow[],
+  nextRows: readonly ChatVirtualRow[],
+  nextRowKeyToIndex: ReadonlyMap<string, number>,
+): number {
+  if (virtualizer === null || scrollElement === null || prevRows === nextRows) return -1;
+  if (prevRows.length === 0 || nextRows.length === 0) return -1;
+  const offset = virtualizer.scrollOffset ?? scrollElement.scrollTop;
+  const anchorItem =
+    (headerInset > 0 ? virtualizer.getVirtualItemForOffset(offset + headerInset) : undefined) ??
+    virtualizer.getVirtualItemForOffset(offset);
+  return anchorItem === undefined
+    ? -1
+    : findSurvivingAnchorFallbackIndex(prevRows, anchorItem.index, nextRows, nextRowKeyToIndex);
+}
+
+// Bound the work even for a single unbroken code or log line.
+const MAX_ESTIMATE_CHARS = 6144;
+const MAX_REPLY_HEIGHT = 2400;
+
+// Half-em Latin and full-em CJK. Blank Markdown lines separate blocks by a margin,
+// fenced code blocks add header/padding chrome, and inline image lines reserve media height.
 function estimateTextHeight(
   text: string,
   width: number,
@@ -129,14 +221,36 @@ function estimateTextHeight(
   markdown: boolean,
 ): number {
   const columns = Math.max(1, Math.floor((2 * width) / fontSize));
+  const codeColumns = Math.max(1, Math.floor(columns * 0.85));
   const lineHeight = fontSize + 9;
   const end = Math.min(text.length, MAX_ESTIMATE_CHARS);
   let height = 0;
   let used = 0;
+  let lineStart = 0;
+  let inFence = false;
   for (let i = 0; i <= end; i += 1) {
     if (i === end || text.charCodeAt(i) === 10) {
-      height += used === 0 && markdown ? 12 : Math.max(1, Math.ceil(used / columns)) * lineHeight;
+      if (markdown && i > lineStart) {
+        if (text.startsWith("```", lineStart) || text.startsWith("~~~", lineStart)) {
+          inFence = !inFence;
+          if (inFence) height += 44;
+          used = 0;
+          lineStart = i + 1;
+          if (height >= MAX_REPLY_HEIGHT) break;
+          continue;
+        }
+        if (!inFence && text.startsWith("![", lineStart)) {
+          height += 240;
+          used = 0;
+          lineStart = i + 1;
+          if (height >= MAX_REPLY_HEIGHT) break;
+          continue;
+        }
+      }
+      const cols = inFence ? codeColumns : columns;
+      height += used === 0 && markdown ? 12 : Math.max(1, Math.ceil(used / cols)) * lineHeight;
       used = 0;
+      lineStart = i + 1;
       if (height >= MAX_REPLY_HEIGHT) break;
     } else {
       used += text.charCodeAt(i) >= 0x2e80 ? 2 : 1;
@@ -169,9 +283,19 @@ function estimateNodeSize(
       if (groupPart === "reasoning") return 40;
       let height = 0;
       for (const block of node.data.blocks) {
-        if (block.kind !== "text" || !block.text) continue;
-        if (height > 0) height += 12;
-        height += estimateTextHeight(block.text, width, fontSize, true);
+        if (block.kind === "text" && block.text) {
+          if (height > 0) height += 12;
+          height += estimateTextHeight(block.text, width, fontSize, true);
+        } else if (block.kind === "image") {
+          if (height > 0) height += 12;
+          height += 260;
+        } else if (block.kind === "viewed-images") {
+          if (height > 0) height += 8;
+          height += 36;
+        } else if (block.kind === "reasoning" && groupPart !== "response") {
+          if (height > 0) height += 8;
+          height += 40;
+        }
         if (height >= MAX_REPLY_HEIGHT) break;
       }
       return height === 0 ? 140 : gap + Math.min(MAX_REPLY_HEIGHT, height);
@@ -181,7 +305,7 @@ function estimateNodeSize(
     case "turn-tail":
       return node.data.closing === null ? 40 : gap + 4 + actions;
     case "tool-call":
-      return 56;
+      return gap + (isIndependentProcessToolNode(node) ? 180 : 68);
     case "compaction":
     case "command":
       return 52;
@@ -190,7 +314,7 @@ function estimateNodeSize(
     case "model-retry":
       return 48;
     default:
-      return 72;
+      return (node.kind as string) === "ui-card" ? gap + 280 : 72;
   }
 }
 

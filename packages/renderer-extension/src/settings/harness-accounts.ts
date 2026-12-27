@@ -5,8 +5,21 @@ import type {
   HarnessAccountListResult,
   HarnessAccountSourceListResult,
   HarnessAccountsChanged,
+  HarnessAuthStatus,
   HarnessId,
 } from "@codexhost/shared-contracts";
+
+/** Returns true when an auth status update changes the active live identity for a Harness. */
+export function hasHarnessActiveIdentityChanged(
+  previous: HarnessAuthStatus | undefined,
+  next: HarnessAuthStatus,
+): boolean {
+  if (next.error) return false;
+  return (
+    next.authenticated !== (previous?.authenticated ?? false) ||
+    (next.activeAccountId ?? null) !== (previous?.activeAccountId ?? null)
+  );
+}
 
 export interface RendererHarnessAccountClient {
   listHarnessAccountSources?(): Promise<HarnessAccountSourceListResult>;
@@ -51,11 +64,50 @@ export function createHarnessAccounts(
 ) {
   let accounts: HarnessAccount[] = initial?.accounts ? sortedAccounts(initial.accounts) : [];
   let sourceHarnessIds = new Set<HarnessId>(initial?.sourceHarnessIds ?? []);
+  const sourceHarnessNames = new Map<HarnessId, string>();
+  for (const row of accounts) {
+    if (row.harnessName) sourceHarnessNames.set(row.harnessId, row.harnessName);
+  }
   let refreshing = false;
   let silentRefreshing = false;
   /** The newest refresh owns the list; a superseded refresh discards its late results. */
   let currentRefresh = 0;
   let pendingSilentRefresh = false;
+  const pendingAuthRefreshes = new Set<HarnessId>();
+  /** Per-Harness generation so clearing stale telemetry rejects earlier in-flight probes. */
+  const harnessGenerations = new Map<HarnessId, number>();
+
+  const bumpHarnessGeneration = (harnessId: HarnessId): number => {
+    const next = (harnessGenerations.get(harnessId) ?? 0) + 1;
+    harnessGenerations.set(harnessId, next);
+    return next;
+  };
+
+  const replaceHarnessRows = (harnessId: HarnessId, result: HarnessAccountInspectResult): void => {
+    const byAccount = new Map(
+      accounts
+        .filter((account) => account.harnessId !== harnessId)
+        .map((account) => [accountKey(account), account]),
+    );
+    const reported = result.accounts ?? (result.account ? [result.account] : []);
+    for (const account of reported) {
+      const row = {
+        ...account,
+        harnessId: result.harnessId,
+        harnessName: result.harnessName,
+      };
+      byAccount.set(accountKey(row), row);
+    }
+    accounts = sortedAccounts(byAccount.values());
+  };
+
+  const clearHarness = (harnessId: HarnessId): void => {
+    bumpHarnessGeneration(harnessId);
+    const next = accounts.filter((account) => account.harnessId !== harnessId);
+    if (next.length === accounts.length) return;
+    accounts = next;
+    onChange();
+  };
 
   const loadProgressively = async (
     client: Required<
@@ -73,53 +125,37 @@ export function createHarnessAccounts(
     }
     if (!isCurrent()) return true;
     sourceHarnessIds = new Set(sources.sources.map((source) => source.harnessId));
+    for (const source of sources.sources) {
+      if (source.harnessName) sourceHarnessNames.set(source.harnessId, source.harnessName);
+    }
     onChange();
-    const byAccount = new Map(accounts.map((account) => [accountKey(account), account]));
     await Promise.all(
       sources.sources.map(async (source) => {
         if (initial?.shouldSkipHarness?.(source.harnessId)) return;
+        const generation = harnessGenerations.get(source.harnessId) ?? 0;
+        const isFresh = (): boolean =>
+          isCurrent() && (harnessGenerations.get(source.harnessId) ?? 0) === generation;
         try {
           const result = await client.inspectHarnessAccount({
             harnessId: source.harnessId,
             ...(force ? { refresh: true } : {}),
             ...(silent ? { allowCredentialRefresh: false } : {}),
           });
-          if (!isCurrent() || result.harnessId !== source.harnessId) return;
-          for (const key of [...byAccount.keys()]) {
-            if (byAccount.get(key)?.harnessId === result.harnessId) byAccount.delete(key);
-          }
-          const reported = result.accounts ?? (result.account ? [result.account] : []);
-          for (const account of reported) {
-            const row = {
-              ...account,
-              harnessId: result.harnessId,
-              harnessName: result.harnessName,
-            };
-            byAccount.set(accountKey(row), row);
-          }
+          if (!isFresh() || result.harnessId !== source.harnessId) return;
+          replaceHarnessRows(result.harnessId, result);
         } catch {
-          if (isCurrent()) {
-            for (const key of [...byAccount.keys()]) {
-              if (byAccount.get(key)?.harnessId === source.harnessId) byAccount.delete(key);
-            }
-          }
+          if (!isFresh()) return;
+          accounts = accounts.filter((account) => account.harnessId !== source.harnessId);
         }
-        if (isCurrent()) {
-          accounts = sortedAccounts(byAccount.values());
+        if (isFresh()) {
           onChange();
         }
       }),
     );
     if (isCurrent()) {
-      let pruned = false;
-      for (const [key, row] of [...byAccount.entries()]) {
-        if (!sourceHarnessIds.has(row.harnessId)) {
-          byAccount.delete(key);
-          pruned = true;
-        }
-      }
-      if (pruned) {
-        accounts = sortedAccounts(byAccount.values());
+      const pruned = accounts.filter((row) => sourceHarnessIds.has(row.harnessId));
+      if (pruned.length !== accounts.length) {
+        accounts = pruned;
         onChange();
       }
     }
@@ -163,11 +199,21 @@ export function createHarnessAccounts(
       if (progressive || !isCurrent()) return;
       sourceHarnessIds.clear();
       if (!client.listHarnessAccounts) return;
+      // Legacy Hosts return every Harness in one response. Clearing one identity
+      // while that request is pending must discard only its old rows.
+      const generations = new Map(harnessGenerations);
+      const isFresh = (row: HarnessAccount): boolean =>
+        (harnessGenerations.get(row.harnessId) ?? 0) === (generations.get(row.harnessId) ?? 0);
       const result = await client.listHarnessAccounts({
         ...(force ? { refresh: true } : {}),
         ...(silent ? { allowCredentialRefresh: false } : {}),
       });
-      if (isCurrent()) accounts = sortedAccounts(result.accounts);
+      if (isCurrent()) {
+        accounts = sortedAccounts([
+          ...accounts.filter((row) => !isFresh(row)),
+          ...result.accounts.filter(isFresh),
+        ]);
+      }
     } catch {
       // Do not keep stale identities after authentication changes or a failed query.
       // A silent re-read keeps the list that is already shown.
@@ -176,7 +222,14 @@ export function createHarnessAccounts(
       if (silent) silentRefreshing = false;
       else refreshing = false;
       if (isCurrent()) onChange();
-      if (pendingSilentRefresh && !refreshing && !silentRefreshing && !signal.aborted) {
+      const replayAuthRefresh =
+        !refreshing &&
+        !signal.aborted &&
+        [...pendingAuthRefreshes].some((harnessId) => !initial?.shouldSkipHarness?.(harnessId));
+      if (!refreshing) pendingAuthRefreshes.clear();
+      if (replayAuthRefresh) {
+        void refresh(true);
+      } else if (pendingSilentRefresh && !refreshing && !silentRefreshing && !signal.aborted) {
         pendingSilentRefresh = false;
         void refresh(false, { silent: true });
       }
@@ -190,36 +243,58 @@ export function createHarnessAccounts(
       await refresh(force, { silent: true });
       return;
     }
+    const generation = bumpHarnessGeneration(harnessId);
     try {
       const result = await client.inspectHarnessAccount({
         harnessId,
         ...(force ? { refresh: true } : {}),
       });
-      if (signal.aborted || result.harnessId !== harnessId) return;
-      const byAccount = new Map(accounts.map((account) => [accountKey(account), account]));
-      for (const key of [...byAccount.keys()]) {
-        if (byAccount.get(key)?.harnessId === harnessId) byAccount.delete(key);
-      }
-      const reported = result.accounts ?? (result.account ? [result.account] : []);
-      for (const account of reported) {
-        const row = {
-          ...account,
-          harnessId: result.harnessId,
-          harnessName: result.harnessName,
-        };
-        byAccount.set(accountKey(row), row);
+      if (
+        signal.aborted ||
+        (harnessGenerations.get(harnessId) ?? 0) !== generation ||
+        result.harnessId !== harnessId
+      ) {
+        return;
       }
       sourceHarnessIds.add(harnessId);
-      accounts = sortedAccounts(byAccount.values());
+      replaceHarnessRows(harnessId, result);
       onChange();
     } catch {
       // Keep existing cached rows on single-harness resume failure.
     }
   };
 
+  const refreshAfterAuthChange = async (
+    harnessId: HarnessId,
+    liveChanged: boolean,
+  ): Promise<void> => {
+    if (liveChanged) {
+      clearHarness(harnessId);
+      // The account's auth status already refers to the new identity.
+      if (initial?.shouldSkipHarness?.(harnessId)) {
+        pendingAuthRefreshes.delete(harnessId);
+        return;
+      }
+      if (sourceHarnessIds.has(harnessId) && getClient()?.inspectHarnessAccount) {
+        await refreshHarness(harnessId, true);
+        return;
+      }
+      // Without a single-Harness probe, retry the forced aggregate read once
+      // the in-flight manual refresh has settled rather than dropping it.
+      if (refreshing) {
+        pendingAuthRefreshes.add(harnessId);
+        return;
+      }
+    }
+    await refresh(true);
+  };
+
   return {
     get sourceHarnessIds(): ReadonlySet<HarnessId> {
       return sourceHarnessIds;
+    },
+    sourceName(harnessId: HarnessId): string | undefined {
+      return sourceHarnessNames.get(harnessId);
     },
     get accounts(): readonly HarnessAccount[] {
       return accounts;
@@ -227,7 +302,9 @@ export function createHarnessAccounts(
     get refreshing() {
       return refreshing;
     },
+    clearHarness,
     refresh,
+    refreshAfterAuthChange,
     refreshHarness,
   };
 }

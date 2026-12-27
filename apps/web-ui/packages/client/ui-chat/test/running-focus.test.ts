@@ -1038,4 +1038,76 @@ describe("useRunningFocus streaming reply idle fallback", () => {
     });
     expect(latestFocus).toEqual({ kind: "fallback", mode: "working" });
   });
+
+  it("does not rescan closed historical turns on every open-turn streaming delta", async () => {
+    const closedTurn = makeTurn(1, "closed");
+    const openTurn = makeTurn(2, "open");
+    const closedKey = brandString<NodeKey>("closed-1");
+    const openKey = brandString<NodeKey>("open-stream");
+    const entries: readonly RenderEntry[] = [
+      { kind: "node", key: closedKey },
+      { kind: "node", key: openKey, groupPart: "response" },
+    ];
+    const { store, setNode } = makeReactiveNodeStore(
+      new Map([
+        [
+          "closed-1",
+          makeAssistantNode("closed-1", closedTurn, "done", [{ kind: "text", text: "old" }], 10),
+        ],
+        [
+          "open-stream",
+          makeAssistantNode(
+            "open-stream",
+            openTurn,
+            "running",
+            [{ kind: "text", text: "hello" }],
+            100,
+            true,
+          ),
+        ],
+      ]),
+    );
+    let closedReads = 0;
+    const baseGet = store.get.bind(store);
+    const trackedStore: ChatNodeStore = {
+      ...store,
+      get: (key: string) => {
+        if (key === "closed-1") closedReads += 1;
+        return baseGet(key);
+      },
+    };
+
+    function Harness() {
+      useRunningFocus({
+        running: true,
+        entries,
+        nodeStore: trackedStore,
+        groupedView: undefined,
+        stepGrouping: "collapsed",
+      });
+      return createElement("div");
+    }
+
+    await act(async () => {
+      root.render(createElement(Harness));
+    });
+    const readsAfterMount = closedReads;
+
+    await act(async () => {
+      for (let i = 0; i < 10; i += 1) {
+        setNode(
+          "open-stream",
+          makeAssistantNode(
+            "open-stream",
+            openTurn,
+            "running",
+            [{ kind: "text", text: `hello ${i}` }],
+            100,
+            true,
+          ),
+        );
+      }
+    });
+    expect(closedReads).toBe(readsAfterMount);
+  });
 });

@@ -5,11 +5,38 @@ export type ShellNotificationPermission = "granted" | "denied" | "prompt" | "uns
 /** Reminder style once native-shell notifications are enabled. */
 export type ShellNotificationMode = "banner" | "badge" | "both";
 
-/** Built-in and special notification sound options offered by the desktop shell. */
+// A standalone Web build can also run against a shell from before platform-specific sounds.
+export const LEGACY_NOTIFICATION_SOUNDS = [
+  "system",
+  "none",
+  "chime",
+  "bell",
+  "ping",
+  "pop",
+  "drop",
+  "custom",
+] as const;
+export const SHELL_BUILTIN_SOUNDS = [
+  "default",
+  "classic",
+  "Basso",
+  "Glass",
+  "Ping",
+  "Pop",
+  "Purr",
+  "Tink",
+] as const;
+export type ShellBuiltinSound = (typeof SHELL_BUILTIN_SOUNDS)[number];
 export type ShellNotificationSoundPreset =
-  "system" | "none" | "chime" | "bell" | "ping" | "pop" | "drop" | "custom";
+  (typeof LEGACY_NOTIFICATION_SOUNDS)[number] | ShellBuiltinSound;
+
+export interface ShellBuiltinSoundOption {
+  readonly sound: ShellBuiltinSound;
+  readonly available: boolean;
+}
 
 export interface ShellNotificationSoundConfig {
+  readonly builtinSounds?: readonly ShellBuiltinSoundOption[];
   readonly sound: ShellNotificationSoundPreset;
   readonly soundVolume: number;
   readonly customSoundPath: string | null;
@@ -30,6 +57,7 @@ export interface ShellNotificationState {
   readonly badgeSupported?: boolean;
   /** Absent or false on shells that predate configurable notification sounds. */
   readonly soundSupported?: boolean;
+  readonly builtinSounds?: readonly ShellBuiltinSoundOption[];
   readonly sound?: ShellNotificationSoundPreset;
   readonly soundVolume?: number;
   readonly customSoundPath?: string | null;
@@ -56,7 +84,7 @@ export interface ShellNotificationHandoffPayload {
 }
 
 export interface ShellNotificationBridge {
-  getState(): Promise<ShellNotificationState>;
+  getState(includeSounds?: boolean): Promise<ShellNotificationState>;
   requestPermission(): Promise<ShellNotificationPermission>;
   setEnabled(enabled: boolean): Promise<boolean>;
   send(payload: ShellNotificationPayload): Promise<boolean>;

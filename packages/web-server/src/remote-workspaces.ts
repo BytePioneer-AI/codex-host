@@ -41,30 +41,26 @@ export function remoteHostDisplayName(
       : host.hostId.replace(/^remote-(?:peer|ssh-(?:discovered|codex-managed)):/u, ""))
   );
 }
+interface RemoteWorkspaceThread {
+  sessionId: string;
+  hostId: string;
+  threadId: string;
+  cwd: string;
+  /** `null` marks an explicitly projectless Thread, which skips cwd-based grouping. */
+  projectId?: string | null | undefined;
+  peerWorkspaceId?: string;
+}
+
 /** Group only within a native registered remote project; never resolve remote paths locally. */
 export function remoteWorkspaceGroups(
   hosts: Iterable<RemoteWorkspaceHost>,
-  threads: Iterable<{
-    sessionId: string;
-    hostId: string;
-    threadId: string;
-    cwd: string;
-    /** `null` marks an explicitly projectless Thread, which skips cwd-based grouping. */
-    projectId?: string | null | undefined;
-  }>,
+  threads: Iterable<RemoteWorkspaceThread>,
 ): WorkspaceView[] {
   const normalize = (path: string) => {
     const p = path.replaceAll("\\", "/").replace(/\/+$/u, "");
     return /^[a-z]:/iu.test(p) ? p.toLowerCase() : p;
   };
-  type Row = {
-    sessionId: string;
-    hostId: string;
-    threadId: string;
-    cwd: string;
-    projectId?: string | null | undefined;
-  };
-  const rowsByHost = new Map<string, Row[]>();
+  const rowsByHost = new Map<string, RemoteWorkspaceThread[]>();
   for (const row of threads) {
     let bucket = rowsByHost.get(row.hostId);
     if (bucket === undefined) {
@@ -104,11 +100,26 @@ export function remoteWorkspaceGroups(
         prefix: `${normalize(project.path)}/`,
       }))
       .sort((a, b) => b.project.path.length - a.project.path.length);
-    const unmatchedIds: string[] = [];
-    for (const row of rowsByHost.get(host.hostId) ?? []) {
-      let match =
+    const rows = rowsByHost.get(host.hostId) ?? [];
+    const matches: Array<Project | undefined> = [];
+    const projectByAssignedCwd = new Map<string, Project | null>();
+    for (const row of rows) {
+      const explicit =
         threadToProject.get(row.threadId) ??
-        (typeof row.projectId === "string" ? projectById.get(row.projectId) : undefined);
+        (typeof row.projectId === "string" ? projectById.get(row.projectId) : undefined) ??
+        (row.peerWorkspaceId !== undefined ? projectById.get(row.peerWorkspaceId) : undefined);
+      if (explicit !== undefined) {
+        const cwd = normalize(row.cwd);
+        if (cwd) {
+          const existing = projectByAssignedCwd.get(cwd);
+          if (existing === undefined) projectByAssignedCwd.set(cwd, explicit);
+          else if (existing !== null && existing.id !== explicit.id) {
+            // Shared cwd assigned to different projects cannot be inferred safely.
+            projectByAssignedCwd.set(cwd, null);
+          }
+        }
+      }
+      let match = explicit;
       if (match === undefined && row.projectId !== null && projectsByPathLen.length > 0) {
         const cwd = normalize(row.cwd);
         for (const candidate of projectsByPathLen) {
@@ -117,6 +128,16 @@ export function remoteWorkspaceGroups(
             break;
           }
         }
+      }
+      matches.push(match);
+    }
+    const unmatchedIds: string[] = [];
+    for (const [index, row] of rows.entries()) {
+      let match = matches[index];
+      if (match === undefined && row.projectId === undefined) {
+        const cwd = normalize(row.cwd);
+        const inherited = cwd ? projectByAssignedCwd.get(cwd) : undefined;
+        if (inherited) match = inherited;
       }
       if (match !== undefined) idsByProject.get(match)?.push(row.sessionId);
       else unmatchedIds.push(row.sessionId);

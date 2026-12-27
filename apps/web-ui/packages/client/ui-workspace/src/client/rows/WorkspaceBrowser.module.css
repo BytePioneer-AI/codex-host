@@ -551,6 +551,7 @@
 .list {
   position: relative;
   isolation: isolate;
+  contain: layout paint style;
   flex: 1;
   min-height: 0;
   overflow-y: auto;

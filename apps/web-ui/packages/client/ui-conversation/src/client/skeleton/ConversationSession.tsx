@@ -152,6 +152,7 @@ export function ConversationSessionHeader({
                           id={harness.id}
                           src={icon.src}
                           presentationUrl={icon.presentationUrl}
+                          hostOnline={summary.hostOnline}
                           size={16}
                           fallback={<IconDataOutlineRegular size={16} />}
                         />

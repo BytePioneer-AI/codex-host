@@ -162,6 +162,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
             text={block.text}
             streaming={streaming}
             breaks
+            localImagePreviews={!streaming && interrupted !== true && fileImages !== undefined}
             labels={labels}
             fileMentions={mentions}
             fileCitations={fileCitations}

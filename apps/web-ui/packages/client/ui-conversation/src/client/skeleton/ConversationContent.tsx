@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { isShellResizing, readResizeObserverBoxSize } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller/default-workspace";
 import type { InputState } from "../contract/input.ts";
@@ -188,9 +189,14 @@ export function ConversationContent(props: ConversationContentProps) {
       };
       let observedHeader: HTMLElement | null = null;
       let observer: ResizeObserver | null = null;
+      let lastSeatHeight = -1;
+      let lastScrollerHeight = -1;
+      let lastHeaderHeight = -1;
       const measure = (): void => {
         const composerHeight = Math.round(seat.offsetHeight);
         const viewportHeight = Math.round(scroller.clientHeight);
+        lastSeatHeight = composerHeight;
+        lastScrollerHeight = viewportHeight;
         let headerInset = 0;
         const header = resolveFloatingHeader();
         if (header !== observedHeader) {
@@ -199,6 +205,7 @@ export function ConversationContent(props: ConversationContentProps) {
           if (header !== null) observer?.observe(header);
         }
         if (header !== null && typeof getComputedStyle === "function") {
+          lastHeaderHeight = Math.round(header.offsetHeight);
           if (getComputedStyle(header).position === "absolute") {
             headerInset = Math.max(
               0,
@@ -219,7 +226,32 @@ export function ConversationContent(props: ConversationContentProps) {
           geometryStore.set({ composerHeight, viewportHeight, headerInset });
         }
       };
-      observer = new ResizeObserver(measure);
+      observer = new ResizeObserver((entries) => {
+        if (isShellResizing(scroller)) {
+          let heightChanged = false;
+          for (const entry of entries) {
+            const box = readResizeObserverBoxSize(
+              entry,
+              entry.target === scroller ? "content-box" : "border-box",
+            );
+            if (box === null) {
+              heightChanged = true;
+              break;
+            }
+            const nextH = Math.round(box.blockSize);
+            if (
+              (entry.target === seat && nextH !== lastSeatHeight) ||
+              (entry.target === scroller && nextH !== lastScrollerHeight) ||
+              (entry.target === observedHeader && nextH !== lastHeaderHeight)
+            ) {
+              heightChanged = true;
+              break;
+            }
+          }
+          if (!heightChanged) return;
+        }
+        measure();
+      });
       observer.observe(seat);
       observer.observe(scroller);
       measure();
@@ -408,7 +440,6 @@ export function ConversationContent(props: ConversationContentProps) {
       {hero && <HeroShell t={t} />}
       <ConversationInputDock session={session} useInput={useInput} renderSlot={renderSlot} />
       {inputBar}
-      {hero && props.variant === "main" && renderSlot("conversation.hero.recent", {})}
     </div>
   );
 

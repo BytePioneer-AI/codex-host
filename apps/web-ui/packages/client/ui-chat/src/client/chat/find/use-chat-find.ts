@@ -639,6 +639,7 @@ export function useChatFind({
     criteria: string;
     nav: number;
     ui: ChatVirtualUiState;
+    turnToExpand: number | undefined;
   } | null>(null);
   // 按当前聚焦命中项同步瞬态展开态（整轮 / 过程组 / 思考正文 / 长气泡）；切离或清空时自动收起。
   useLayoutEffect(() => {
@@ -659,18 +660,32 @@ export function useChatFind({
       return;
     }
     const previous = revealIntentRef.current;
+    const turnToExpand = activeLoadedMatch.turnToExpand;
     if (
       previous?.matchId === activeLoadedMatch.id &&
       previous.criteria === criteriaKey &&
       previous.nav === navTick &&
       previous.ui === virtualUiState
-    )
+    ) {
+      // A running Turn can become foldable while this same hit remains selected.
+      // Add only a newly required ancestor; don't restore a user's cleared reveal.
+      if (previous.turnToExpand !== turnToExpand) {
+        revealIntentRef.current = { ...previous, turnToExpand };
+        if (turnToExpand !== undefined) {
+          virtualUiState.setSearchReveal({
+            ...virtualUiState.getSearchReveal(),
+            turn: turnToExpand,
+          });
+        }
+      }
       return;
+    }
     revealIntentRef.current = {
       matchId: activeLoadedMatch.id,
       criteria: criteriaKey,
       nav: navTick,
       ui: virtualUiState,
+      turnToExpand,
     };
     virtualUiState.setSearchReveal(revealTargetForLoadedMatch(activeLoadedMatch));
   }, [activeLoadedMatch, criteriaKey, foldedQuery, jumping, navTick, open, virtualUiState]);
@@ -733,7 +748,7 @@ export function useChatFind({
         matchScope.scope.querySelector('button[data-code-fold-toggle][aria-expanded="false"]') !==
           null;
       const activeRange = locateLoadedMatchRange(columnEl, activeLoadedMatch, foldedQuery, {
-        strictOccurrence: isScrollPending() && hasFoldedCodeInScope,
+        strictOccurrence: hasFoldedCodeInScope,
       });
 
       // 折叠态长代码块仅渲染截断预览，若命中位于折叠区外，需先展开作用域内的折叠代码块再下一帧重定位。
@@ -826,10 +841,20 @@ export function useChatFind({
         const currentColumn = columnRef.current;
         if (currentColumn === null) return;
         const allRanges = collectVisibleFindRanges(currentColumn, foldedQuery);
+        const matchScope =
+          activeLoadedMatch === undefined
+            ? null
+            : resolveLoadedMatchScope(currentColumn, activeLoadedMatch);
+        const hasFoldedCodeInScope =
+          matchScope !== null &&
+          matchScope.scope.querySelector('button[data-code-fold-toggle][aria-expanded="false"]') !==
+            null;
         const activeRange =
           activeLoadedMatch === undefined
             ? null
-            : locateLoadedMatchRange(currentColumn, activeLoadedMatch, foldedQuery);
+            : locateLoadedMatchRange(currentColumn, activeLoadedMatch, foldedQuery, {
+                strictOccurrence: hasFoldedCodeInScope,
+              });
         applyFindHighlights(allRanges, activeRange, highlightOwner);
       });
     });

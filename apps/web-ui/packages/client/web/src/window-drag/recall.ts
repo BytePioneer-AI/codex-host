@@ -64,10 +64,12 @@ const OBSERVED_ATTRIBUTES = [
   "inert",
   "open",
   "data-state",
+  "data-dragging",
   DRAG_MARK,
 ] as const;
 
 const WINDOW_HIDDEN_MARK = "data-codexhost-window-hidden";
+const ACTIVE_DRAG_SELECTOR = '[data-cx-region="app"][data-dragging]';
 
 /**
  * Watch the window's marked drag rows and pulse the recall mark whenever their
@@ -101,21 +103,31 @@ export function installWindowDragRecall(options: WindowDragRecallOptions): () =>
   let cancelPending: (() => void) | undefined;
   /** Quiet frames left before the loop may stop; refreshed by every report. */
   let grace = 0;
+  /** Whether drag-row geometry changed since the last settled app-region recollection. */
+  let dirty = false;
+  /** Whether RECALL_MARK is currently held on body for its one-frame settle pulse. */
+  let pulseActive = false;
 
   /**
-   * Measure every marked row and pulse when any box differs from the last frame's.
-   * Runs once per frame while the surface keeps moving.
+   * Measure every marked row and pulse RECALL_MARK once after geometry settles.
+   * Skipping pulses while rows are actively moving or a pane drag is in flight
+   * avoids full-document style invalidation and forced layout on every frame,
+   * while still forcing Electron to recollect final drag rects at rest.
    */
   const measure = (): void => {
     if (doc.hidden || doc.documentElement.hasAttribute(WINDOW_HIDDEN_MARK)) {
       grace = 0;
       return;
     }
-    // Clearing first is part of the pulse, and the clear must be flushed before the
-    // measurement below reads it: one style pass between the two writes is what makes
-    // Electron observe a computed app-region value that changed back. Reordering these
-    // two statements silently drops the pulse.
-    doc.body.removeAttribute(RECALL_MARK);
+    if (pulseActive) {
+      doc.body.removeAttribute(RECALL_MARK);
+      pulseActive = false;
+    }
+    if (doc.querySelector(ACTIVE_DRAG_SELECTOR) !== null) {
+      dirty = true;
+      grace = 0;
+      return;
+    }
     const rows = Array.from(doc.querySelectorAll(ROW_SELECTOR));
     watchBoxes(rows);
     const next = new Map(rows.map((row) => [row, readBox(row)] as const));
@@ -123,14 +135,22 @@ export function installWindowDragRecall(options: WindowDragRecallOptions): () =>
       rows.length !== geometry.size || rows.some((row) => geometry.get(row) !== next.get(row));
     geometry = next;
     if (moved) {
-      doc.body.setAttribute(RECALL_MARK, "");
-      grace = 0;
+      dirty = true;
+      grace = GRACE_FRAMES;
       schedule();
       return;
     }
-    if (grace === 0) return;
-    grace -= 1;
-    schedule();
+    if (grace > 0) {
+      grace -= 1;
+      schedule();
+      return;
+    }
+    if (dirty) {
+      dirty = false;
+      pulseActive = true;
+      doc.body.setAttribute(RECALL_MARK, "");
+      schedule();
+    }
   };
 
   /** Report that the surface may be moving, opening the grace window again. */
@@ -233,6 +253,7 @@ function touchesRows(record: MutationRecord, rows: Iterable<Element>): boolean {
   // The pulse writes its own mark on the body; that write is not a movement, and
   // treating it as one would re-arm the watcher from its own output every frame.
   if (record.attributeName === RECALL_MARK) return false;
+  if (record.attributeName === "data-dragging") return true;
   for (const node of [...record.addedNodes, ...record.removedNodes]) {
     if (
       node instanceof Element &&

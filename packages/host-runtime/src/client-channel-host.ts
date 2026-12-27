@@ -1,4 +1,8 @@
-import type { HostApprovalInteraction, HostQuestionInteraction } from "@codexhost/harness-adapter";
+import type {
+  HarnessAdapter,
+  HostApprovalInteraction,
+  HostQuestionInteraction,
+} from "@codexhost/harness-adapter";
 import type { StoredSectionPlacementV1, StoredThreadSummaryV1 } from "@codexhost/mapping-store";
 import {
   decodeExternalTransportSelection,
@@ -43,6 +47,7 @@ import {
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import { NativeThreadTitles, type NativeTitleDiagnostic } from "./native-thread-title.js";
+import { ThreadTitleGenerator } from "./cross-harness-thread-title.js";
 
 import type { ConsoleHostReply } from "./app-server-host.js";
 import {
@@ -59,6 +64,7 @@ import { ClientChannelRequestError } from "./client-channel-error.js";
 import { ClientCommandReceipts } from "./client-command-receipts.js";
 import { compactClientSnapshot, ExternalSnapshotPage } from "./client-snapshot-compaction.js";
 import { copyAsJson } from "./client-snapshot-copy.js";
+import { ExternalComposerSuggestions } from "./external-composer-suggestions.js";
 import { listExternalTurns } from "./external-thread-history.js";
 import type { ExternalThreadQueueSnapshot } from "./external-thread-queue.js";
 import type {
@@ -237,6 +243,8 @@ export interface ClientChannelHostDependencies {
   onNativeThreadArchived?(threadId: string): void | Promise<void>;
   /** Native Codex calls use the shared service's already-attached official client. */
   readonly native?: NativeClientChannelDependencies;
+  /** Installed external Harness adapters used for ephemeral title fallback sampling. */
+  titleAdapters?(): ReadonlyMap<string, HarnessAdapter>;
   diagnoseNativeTitle?(event: NativeTitleDiagnostic): void;
   /** Runs one client request through the shared Desktop request handling. */
   submit(
@@ -255,9 +263,13 @@ export class ClientChannelHost {
   readonly #host: ClientChannelHostDependencies;
   readonly #native: NativeClientChannel | undefined;
   readonly #titles: NativeThreadTitles | undefined;
+  readonly #titleGenerator: ThreadTitleGenerator;
   readonly #clientOwnedThreads = new Set<string>();
   readonly #clientReceipts = new ClientCommandReceipts();
   readonly #snapshotPages = new WeakMap<ExternalThread, ExternalSnapshotPage>();
+  readonly externalSuggestions = new ExternalComposerSuggestions((suggestion) =>
+    this.clientEvents.composerSuggestion(suggestion),
+  );
   readonly #deltaTracker = new ItemDeltaOffsetTracker();
 
   constructor(host: ClientChannelHostDependencies) {
@@ -266,6 +278,11 @@ export class ClientChannelHost {
     this.#titles = host.native
       ? new NativeThreadTitles(host.native, undefined, host.diagnoseNativeTitle)
       : undefined;
+    this.#titleGenerator = new ThreadTitleGenerator({
+      ...(this.#titles ? { nativeGenerate: (input) => this.#titles!.generate(input) } : {}),
+      loadedThread: (threadId) => host.loadedThread(threadId),
+      ...(host.titleAdapters ? { adapters: host.titleAdapters } : {}),
+    });
     this.clientEvents = host.events;
   }
 
@@ -299,8 +316,20 @@ export class ClientChannelHost {
           this.clientEvents.changed(id, value.method, turn.id, turn.status);
         else this.clientEvents.changed(id, value.method);
         this.#deltaTracker.observe(id, value.method, params as JsonObject, this.clientEvents);
+        if (value.method === "turn/started" || value.method === "thread/queue/changed")
+          this.externalSuggestions.cancelSample(id);
+        else if (typeof turn?.id === "string" && turn.status === "completed")
+          this.#sampleSuggestion(id, turn.id);
       }
     }
+  }
+
+  #sampleSuggestion(threadId: string, turnId: string): void {
+    const loaded = this.#host.loadedThread(threadId);
+    if (loaded && this.#host.queueSnapshot(threadId).items.length === 0)
+      void this.externalSuggestions.sample(loaded, turnId, () =>
+        this.#host.clientHistoryTurns(loaded),
+      );
   }
 
   /** Native app-server notifications are invalidations and server requests for
@@ -321,6 +350,7 @@ export class ClientChannelHost {
 
   resetNativeSession(): void {
     this.#titles?.reset();
+    this.#titleGenerator.reset("codex");
     this.#native?.resetGeneration();
   }
 
@@ -382,6 +412,7 @@ export class ClientChannelHost {
       const input = composerSuggestionParamsSchema.safeParse(params);
       if (!input.success)
         return { error: { code: -32602, message: "Invalid composer suggestion params" } };
+      this.externalSuggestions.update(input.data);
       if (!this.#native) return { result: {} };
       if (
         input.data.action !== "release" &&
@@ -394,7 +425,7 @@ export class ClientChannelHost {
       const title = threadTitleInputSchema.safeParse(params);
       if (!title.success)
         return { error: { code: -32602, message: "Invalid title generation input" } };
-      return { result: this.#titles ? await this.#titles.generate(title.data) : null };
+      return { result: await this.#titleGenerator.generate(title.data) };
     }
     if (method === "codexhost/voice/status")
       return {
@@ -529,11 +560,13 @@ export class ClientChannelHost {
     if (
       typeof params.threadId === "string" &&
       method !== "codexhost/thread/sections/move" &&
+      method !== THREAD_TREE_DETACH_METHOD &&
       !isGroupMethod(method) &&
       !isScheduleMethod(method) &&
       !isUiCardsMethod(method)
     ) {
       const location = await this.#host.locateExternalThread(params.threadId);
+      if (location.kind === "error") return { error: location.error };
       if (method.startsWith("thread/realtime/") && location.kind !== "official")
         return { error: { code: -32078, message: "Voice requires a local native Codex Thread" } };
       if (method === NATIVE_CODEX_GOAL_METHOD && location.kind !== "official")
@@ -544,6 +577,11 @@ export class ClientChannelHost {
         return { error: { code: -32602, message: "Plan mode requires a native Codex Thread" } };
       if (location.kind !== "external" && !native && official !== "host")
         return { error: { code: -32078, message: "Thread is not owned by this external Host" } };
+      if (
+        location.kind === "external" &&
+        ["turn/start", "turn/steer", "codexhost/thread/command/execute"].includes(method)
+      )
+        this.externalSuggestions.messageSent(params.threadId, params.composerSuggestions);
     } else if (
       (method === NATIVE_CODEX_GOAL_METHOD ||
         method.startsWith("thread/") ||

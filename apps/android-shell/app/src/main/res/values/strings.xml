@@ -164,4 +164,15 @@
     <string name="account_direct_sig_invalid">Host identity signature verification failed. Connection aborted for your security.</string>
     <string name="account_direct_host_key_missing">This computer has not published a host identity key yet. Update CodexHost on the computer or scan a QR code.</string>
     <string name="account_computer_not_shareable_toast">This computer has not published a remote or local connection entry yet. Enable remote access on your computer or scan a QR code.</string>
+
+    <string name="download_notification_channel">Downloads</string>
+    <string name="download_notification_saved">Saved to Downloads · Tap to open</string>
+    <string name="download_started">Downloading %1$s…</string>
+    <string name="download_saved">Saved to Downloads: %1$s</string>
+    <string name="download_failed">Failed to download %1$s.</string>
+    <string name="download_no_viewer">No app found to open this file. Saved in Downloads.</string>
+    <string name="download_open_failed">Could not open the downloaded file.</string>
+    <string name="download_unsupported_url">Direct download is not supported for this link. Please use the in-app download action.</string>
+    <string name="download_untrusted_origin">Blocked download from an untrusted origin.</string>
+    <string name="download_too_many">Too many downloads in progress. Wait for one to finish and try again.</string>
 </resources>

@@ -1,11 +1,36 @@
 import type { SidebarBrandMarkOwnerProps } from "@deepseek-ai/dsh-client-ui-sidebar/client";
-import { useId } from "react";
-import { CODEXHOST_APP_ICON_DATA_URI } from "./app-icon-data";
+import { useId, useSyncExternalStore } from "react";
+import { APP_ICON_DATA_URIS } from "./app-icon-data";
 import css from "./Brand.module.css";
 import { WORDMARK_D_PATH, WORDMARK_E_PATH, WORDMARK_O_PATH } from "./wordmark-paths";
 
+type AppIconId = keyof typeof APP_ICON_DATA_URIS;
+
+function readActiveAppIcon(): AppIconId {
+  if (typeof document === "undefined") return "obsidian";
+  const raw = document.documentElement.dataset.dshAppIcon;
+  return raw !== undefined && raw in APP_ICON_DATA_URIS ? (raw as AppIconId) : "obsidian";
+}
+
+function subscribeActiveAppIcon(onStoreChange: () => void): () => void {
+  if (typeof document === "undefined" || typeof MutationObserver === "undefined") {
+    return () => {};
+  }
+  const observer = new MutationObserver(() => {
+    onStoreChange();
+  });
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-dsh-app-icon"],
+  });
+  return () => {
+    observer.disconnect();
+  };
+}
+
 /**
- * CodexHost #1 Obsidian Classic Möbius C product mark for sidebar and hero brand slots.
+ * CodexHost product mark for sidebar and hero brand slots; follows the active
+ * `data-dsh-app-icon` preference published by the theme presenter.
  * @param props - Host-supplied mark presentation.
  * @returns the CodexHost mark.
  */
@@ -13,15 +38,20 @@ export function CodexHostMark({
   size,
   className,
 }: SidebarBrandMarkOwnerProps & { className?: string }) {
+  const iconId = useSyncExternalStore(
+    subscribeActiveAppIcon,
+    readActiveAppIcon,
+    () => "obsidian" as AppIconId,
+  );
   return (
     <img
-      src={CODEXHOST_APP_ICON_DATA_URI}
+      src={APP_ICON_DATA_URIS[iconId]}
       width={size}
       height={size}
       className={className ? `${css.mark} ${className}` : css.mark}
       alt="CodexHost"
       draggable={false}
-      data-codexhost-mark="mobius"
+      data-codexhost-mark={iconId}
     />
   );
 }

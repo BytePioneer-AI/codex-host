@@ -260,6 +260,7 @@ export function SidebarRoot({
   useEffect(() => {
     if (!pointerInside) return;
     const onMove = (event: PointerEvent): void => {
+      if (event.buttons !== 0) return;
       const rect = column.current?.getBoundingClientRect();
       /* v8 ignore next -- the listener only exists while the column is mounted and revealed. */
       if (rect === undefined) return;
@@ -468,7 +469,13 @@ export function SidebarRoot({
     </nav>
   );
 
+  const collapsedRef = useRef(collapsed);
+  collapsedRef.current = collapsed;
+  const expandSidebar = useCallback(() => {
+    if (collapsedRef.current) toggleSidebar();
+  }, [toggleSidebar]);
   const expandedWidth = collapsed ? lastWideWidth.current : width;
+  const freezeExpandedWidth = collapsed && wide;
   return (
     <div
       ref={column}
@@ -480,7 +487,7 @@ export function SidebarRoot({
         collapsed && wide && css.fading,
         !pointerInside && css.quietBars,
       )}
-      style={wide ? { width: expandedWidth } : undefined}
+      style={freezeExpandedWidth ? { width: expandedWidth } : undefined}
       onPointerEnter={() => {
         cancelLinger();
         setPointerInside(true);
@@ -637,9 +644,7 @@ export function SidebarRoot({
       <div className={css.regionArea}>
         {renderSlot("sidebar.workspaces", {
           wide,
-          expandSidebar: () => {
-            if (collapsed) toggleSidebar();
-          },
+          expandSidebar,
         })}
       </div>
 

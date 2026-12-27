@@ -1,10 +1,10 @@
 import type { JsonObject, JsonValue } from "@codexhost/protocol-core";
 import { composerSuggestionSchema, type ComposerSuggestion } from "@codexhost/shared-contracts";
 
-const SUGGESTION_PROMPT =
+export const SUGGESTION_PROMPT =
   'Suggest one short, concrete next message the user might naturally send in their language, up to 240 characters. Honor their scope and stopping instructions. Do not give approval, invent tasks or use tools. Return only JSON {"suggestion":"an editable message"} or {"suggestion":null} if there is no useful next step.';
 
-const DEFAULT_TIMEOUT_MS = 60_000;
+export const SUGGESTION_TIMEOUT_MS = 60_000;
 const MAX_ATTEMPTS = 64;
 
 type Reply =
@@ -53,6 +53,28 @@ function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
   timer.unref?.();
 }
 
+function validText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const parsed = composerSuggestionSchema.shape.text.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+/** Reads the answer format of {@link SUGGESTION_PROMPT}; null means no usable suggestion. */
+export function decodeSuggestionSample(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== "string" || raw.length > 4096) return null;
+  try {
+    const decoded: unknown = JSON.parse(
+      raw.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/u, "$1"),
+    );
+    if (!isRecord(decoded) || !("suggestion" in decoded)) return null;
+    if (decoded.suggestion === null) return null;
+    return validText(decoded.suggestion);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Per-Thread native composer suggestions: subscribed Threads trigger generation on
  * successful Turn completion, using native prediction when supported and sampling otherwise.
@@ -77,7 +99,7 @@ export class ComposerSuggestions {
     this.#publish = options.publish;
     this.#request = options.request;
     this.#isBusy = options.isBusy ?? (() => false);
-    this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.#timeoutMs = options.timeoutMs ?? SUGGESTION_TIMEOUT_MS;
   }
 
   /** Subscribes a consumer to a Thread; never backfills an old Turn. */
@@ -284,7 +306,7 @@ export class ComposerSuggestions {
     this.#pending.delete(threadId);
     const value = replyObject(reply);
     if (!value || value.sourceTurnId !== sourceTurnId) return;
-    const text = this.#decodeSampleText(value.text);
+    const text = decodeSuggestionSample(value.text);
     if (this.#isBusy(threadId)) return;
     this.#recordAttempt(threadId, sourceTurnId, text);
     if (text !== null) this.#publishText(threadId, sourceTurnId, text);
@@ -299,31 +321,10 @@ export class ComposerSuggestions {
     clearTimeout(entry.timer);
     this.#pending.delete(threadId);
     const result = isRecord(params.result) ? params.result : undefined;
-    const text = result?.type === "completed" ? this.#validText(result.text) : null;
+    const text = result?.type === "completed" ? validText(result.text) : null;
     if (this.#isBusy(threadId)) return;
     this.#recordAttempt(threadId, sourceTurnId, text);
     if (text !== null) this.#publishText(threadId, sourceTurnId, text);
-  }
-
-  #decodeSampleText(raw: unknown): string | null {
-    if (raw === null || raw === undefined) return null;
-    if (typeof raw !== "string" || raw.length > 4096) return null;
-    try {
-      const decoded: unknown = JSON.parse(
-        raw.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/u, "$1"),
-      );
-      if (!isRecord(decoded) || !("suggestion" in decoded)) return null;
-      if (decoded.suggestion === null) return null;
-      return this.#validText(decoded.suggestion);
-    } catch {
-      return null;
-    }
-  }
-
-  #validText(value: unknown): string | null {
-    if (typeof value !== "string") return null;
-    const parsed = composerSuggestionSchema.shape.text.safeParse(value);
-    return parsed.success ? parsed.data : null;
   }
 
   #publishText(threadId: string, sourceTurnId: string, text: string): void {

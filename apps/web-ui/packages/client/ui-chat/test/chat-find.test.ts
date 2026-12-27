@@ -963,6 +963,12 @@ describe("useChatFind, fold toggle, and bar layout regressions", () => {
     expect(storeNotified).toHaveBeenCalledTimes(1);
     unsubStore?.();
     const listeners = new Set<() => void>();
+    const uiState = new ChatVirtualUiState();
+    let turnPresentation = {
+      turnClosed: false,
+      alwaysOpen: false,
+      spec: { turn: 2, answerSteps: [2] },
+    } as ChatTurnProcessPresentation;
     let currentText = "Initial pool status";
     const assistantNode = (): ChatNode =>
       ({
@@ -986,7 +992,7 @@ describe("useChatFind, fold toggle, and bar layout regressions", () => {
       get: (key: string) => (key === "a1" ? (nodeSnapshot as never) : undefined),
       source: (): ChatNodeSource => ({ getSnapshot: () => nodeSnapshot as never, subscribe: noop }),
       processSource: (): ChatNodeProcessSource => ({
-        getSnapshot: () => undefined,
+        getSnapshot: () => turnPresentation,
         subscribe: noop,
       }),
       values: () => [nodeSnapshot as never],
@@ -1030,6 +1036,7 @@ describe("useChatFind, fold toggle, and bar layout regressions", () => {
         entries: stableEntries,
         groupedView: undefined,
         nodeStore,
+        virtualUiState: uiState,
         scopeRef,
         columnRef,
         loadThrough: async () => {},
@@ -1087,6 +1094,28 @@ describe("useChatFind, fold toggle, and bar layout regressions", () => {
       expect(latestFind!.totalMatches).toBe(6);
       expect(latestFind!.activeIndex).toBe(3);
 
+      // Same active match acquires an outer reveal ancestor as the running Turn settles.
+      expect(uiState.isTurnSearchRevealed(2)).toBe(false);
+      act(() => {
+        turnPresentation = { ...turnPresentation, turnClosed: true };
+        for (const listener of listeners) listener();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+      });
+      expect(latestFind!.activeIndex).toBe(3);
+      expect(uiState.isTurnSearchRevealed(2)).toBe(true);
+
+      // An explicit manual collapse must still survive further reindexing.
+      act(() => {
+        uiState.clearSearchRevealTurn(2);
+        for (const listener of listeners) listener();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150);
+      });
+      expect(uiState.isTurnSearchRevealed(2)).toBe(false);
+
       // A history jump may still await its DOM row after pagination completes.
       // Changing the search must prevent that row from stealing the viewport.
       act(() => latestFind!.step(-1));
@@ -1133,7 +1162,18 @@ describe("useChatFind, fold toggle, and bar layout regressions", () => {
       for (const [, cb] of batch) cb(16);
     };
 
-    const fullCode = "intro needle\n```ts\nline1\nline2\nfolded needle below preview\n```";
+    const fullCode =
+      "intro needle\n```ts\nline1\nline2\nfolded needle below preview\n```\nfirst prose needle\n\nsecond prose needle";
+    const registry = new Map<string, Set<Range>>();
+    vi.stubGlobal("CSS", { highlights: registry });
+    vi.stubGlobal(
+      "Highlight",
+      class extends Set<Range> {
+        constructor(...ranges: Range[]) {
+          super(ranges);
+        }
+      },
+    );
     const assistantNode = {
       key: "a-code",
       kind: "assistant-step",
@@ -1239,6 +1279,8 @@ describe("useChatFind, fold toggle, and bar layout regressions", () => {
                 ),
               ),
             ),
+            createElement("p", { id: "first-prose" }, "first prose needle"),
+            createElement("p", { id: "second-prose" }, "second prose needle"),
           ),
         ),
       );
@@ -1255,7 +1297,7 @@ describe("useChatFind, fold toggle, and bar layout regressions", () => {
         latestFind!.setQuery("needle");
       });
       // First match is in the intro paragraph; folded code block stays collapsed.
-      expect(latestFind!.totalMatches).toBe(2);
+      expect(latestFind!.totalMatches).toBe(4);
       expect(latestFind!.activeIndex).toBe(0);
       expect(codeExpanded).toBe(false);
 
@@ -1275,6 +1317,29 @@ describe("useChatFind, fold toggle, and bar layout regressions", () => {
       expect(latestFind!.activeIndex).toBe(0);
       expect(codeExpanded).toBe(false);
       act(() => latestFind!.step(1));
+      act(() => flushRaf());
+      expect(codeExpanded).toBe(true);
+
+      // Moving to the first prose hit after a hidden code hit re-collapses the code.
+      // The observer must not resolve model ordinal 2 against the now-shifted visible ranges.
+      act(() => latestFind!.step(1));
+      await act(async () => {
+        await Promise.resolve();
+        flushRaf();
+      });
+      expect(latestFind!.activeIndex).toBe(2);
+      expect(codeExpanded).toBe(false);
+      // Simulate asynchronous DOM-only syntax-highlight replacement after the fold.
+      await act(async () => {
+        host.querySelector("#code-body")!.textContent = "line1\nline2";
+        await Promise.resolve();
+      });
+      act(() => flushRaf());
+      const activeHighlights = [...(registry.get("codexhost-find-active") ?? [])];
+      expect(
+        activeHighlights.every((r) => r.startContainer.parentElement?.id !== "second-prose"),
+      ).toBe(true);
+      act(() => latestFind!.step(-1));
       act(() => flushRaf());
       expect(codeExpanded).toBe(true);
 
@@ -1315,6 +1380,7 @@ describe("useChatFind, fold toggle, and bar layout regressions", () => {
       host.remove();
       globalThis.requestAnimationFrame = originalRaf;
       globalThis.cancelAnimationFrame = originalCancelRaf;
+      vi.unstubAllGlobals();
     }
   });
 

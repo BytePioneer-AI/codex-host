@@ -260,7 +260,7 @@ const mockEnv = vi.hoisted(() => {
     mode: initialNotificationState.mode,
     badgeSupported: true,
     soundSupported: true,
-    sound: "system" as const,
+    sound: "default" as const,
     soundVolume: 70,
     customSoundPath: null,
   }));
@@ -318,7 +318,7 @@ const mockEnv = vi.hoisted(() => {
             return mode;
           }),
           setSound: vi.fn(async () => ({
-            sound: "system" as const,
+            sound: "default" as const,
             soundVolume: 70,
             customSoundPath: null,
           })),
@@ -1011,6 +1011,12 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     });
     expect(mockEnv.cookieImportListSitesSpy).toHaveBeenCalledWith("chrome", "Default");
 
+    await invokeIpc("sidebar_browser_import_list_sites", mainWin.webContents, `${homeOrigin}/`, {
+      browserId: "ego-lite",
+      profileId: "Profile 3",
+    });
+    expect(mockEnv.cookieImportListSitesSpy).toHaveBeenCalledWith("ego-lite", "Profile 3");
+
     await invokeIpc("sidebar_browser_import_run", mainWin.webContents, `${homeOrigin}/`, {
       browserId: "chrome",
       profileId: "Default",
@@ -1110,7 +1116,7 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
       mode: NotificationMode;
       badgeSupported: boolean;
       soundSupported: boolean;
-      sound: "system";
+      sound: "default";
       soundVolume: number;
       customSoundPath: null;
     }) => void;
@@ -1136,7 +1142,7 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
       mode: "banner",
       badgeSupported: true,
       soundSupported: true,
-      sound: "system",
+      sound: "default",
       soundVolume: 70,
       customSoundPath: null,
     });

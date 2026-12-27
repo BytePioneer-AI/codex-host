@@ -7,7 +7,7 @@ import {
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
 import type { Occurrence } from "../contract/draft-editor.ts";
-import type { DraftResponseAnnotation, DraftResponseAnnotationInput } from "../contract/input.ts";
+import type { DraftResponseAnnotation } from "../contract/input.ts";
 import {
   BROWSER_ANNOTATION_LIMITS,
   MAX_BROWSER_ANNOTATIONS,
@@ -203,20 +203,6 @@ export function forgetFailedRecordItem<
     if (kept.length !== record[field].length) detached.set(seq, { ...record, [field]: kept });
   }
   return nextPrefix;
-}
-
-/** Shallow-copy a draft response annotation input with trimmed text. */
-export function copyResponseAnnotationInput(
-  annotation: DraftResponseAnnotationInput,
-): DraftResponseAnnotationInput {
-  return {
-    text: annotation.text.trim(),
-    ...(annotation.annotation === undefined ? {} : { annotation: annotation.annotation }),
-    ...(annotation.from === undefined ? {} : { from: annotation.from }),
-    ...(annotation.sourceId === undefined ? {} : { sourceId: annotation.sourceId }),
-    ...(annotation.seq === undefined ? {} : { seq: annotation.seq }),
-    ...(annotation.anchor === undefined ? {} : { anchor: annotation.anchor }),
-  };
 }
 
 /** Rebuild failed detached sends + live prefix in submission order into one composer snapshot. */

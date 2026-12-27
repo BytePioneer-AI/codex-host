@@ -1,7 +1,12 @@
 /** Pure helpers shared by SessionInputShell without bloating the facade file. */
 import type { SessionEventLikeEntry } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionSeq } from "@deepseek-ai/dsh-session/types";
-import type { DraftAttachmentId, DraftResponseAnnotationInput } from "../contract/input.ts";
+import type { ResponseAnnotation } from "@codexhost/shared-contracts/annotations";
+import type {
+  DraftAttachmentId,
+  DraftResponseAnnotation,
+  DraftResponseAnnotationInput,
+} from "../contract/input.ts";
 
 /** Attachment replacement reservation and failure states transferred across draft binding. */
 export interface AttachmentReplacementTransfer {
@@ -96,4 +101,73 @@ export function loadedPrompts(entries: readonly SessionEventLikeEntry[]): readon
     else prompts.push({ text, newest: entry.event.seq, oldest: entry.event.seq });
   }
   return prompts;
+}
+
+/** Update the optional comment on one attached response annotation in place. */
+export function updateResponseAnnotationItem(
+  list: readonly DraftResponseAnnotation[],
+  id: DraftAttachmentId,
+  annotation: string | undefined,
+): {
+  readonly next: readonly DraftResponseAnnotation[];
+  readonly updated: DraftResponseAnnotation | undefined;
+} {
+  const trimmed = annotation?.trim() ?? "";
+  let updated: DraftResponseAnnotation | undefined;
+  const next = list.map((entry) => {
+    if (entry.id !== id) return entry;
+    const nextNote = trimmed === "" ? undefined : trimmed;
+    if (entry.annotation === nextNote) return entry;
+    updated = {
+      id: entry.id,
+      ...copyAnnotationInput({
+        text: entry.text,
+        ...(nextNote === undefined ? {} : { annotation: nextNote }),
+        ...(entry.from === undefined ? {} : { from: entry.from }),
+        ...(entry.sourceId === undefined ? {} : { sourceId: entry.sourceId }),
+        ...(entry.seq === undefined ? {} : { seq: entry.seq }),
+        ...(entry.anchor === undefined ? {} : { anchor: entry.anchor }),
+      }),
+    };
+    return updated;
+  });
+  return { next: updated === undefined ? list : next, updated };
+}
+
+/** Re-attach remembered DOM anchors for a queued message submitted from this tab. */
+export function takeSubmittedAnnotationAnchorsFromStore(
+  store: Map<string, readonly DraftResponseAnnotationInput[]>,
+  rpcId: string | undefined,
+  annotations: readonly ResponseAnnotation[],
+): readonly DraftResponseAnnotationInput[] {
+  if (rpcId === undefined) return annotations;
+  const saved = store.get(rpcId);
+  store.delete(rpcId);
+  if (saved === undefined || saved.length !== annotations.length) return annotations;
+  for (let i = 0; i < annotations.length; i += 1) {
+    if (saved[i]?.text !== annotations[i]?.text) return annotations;
+  }
+  return annotations.map((entry, index) => {
+    const anchor = saved[index]?.anchor;
+    return anchor === undefined ? entry : { ...entry, anchor };
+  });
+}
+
+/** Remember submitted response annotations by requestId with bounded FIFO retention. */
+export function rememberSubmittedAnnotationsInStore(
+  store: Map<string, readonly DraftResponseAnnotationInput[]>,
+  requestId: string,
+  annotations: readonly DraftResponseAnnotation[],
+  maxEntries: number,
+): void {
+  const entries: DraftResponseAnnotationInput[] = annotations.map((entry) =>
+    copyAnnotationInput(entry),
+  );
+  store.delete(requestId);
+  store.set(requestId, entries);
+  while (store.size > maxEntries) {
+    const oldest = store.keys().next().value;
+    if (oldest === undefined) break;
+    store.delete(oldest);
+  }
 }

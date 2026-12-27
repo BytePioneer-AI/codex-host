@@ -67,8 +67,12 @@ import type { BrowserElementAnnotation } from "@codexhost/shared-contracts/brows
 import type { ResponseAnnotation } from "@codexhost/shared-contracts/annotations";
 import {
   applyAttachmentReplacementState,
+  copyAnnotationInput,
   loadedPrompts,
   pruneAttachmentReplacementState,
+  rememberSubmittedAnnotationsInStore,
+  takeSubmittedAnnotationAnchorsFromStore,
+  updateResponseAnnotationItem,
   type AttachmentReplacementTransfer,
   type LoadedPrompt,
 } from "./facade-helpers.ts";
@@ -76,7 +80,6 @@ import {
   addBrowserAnnotationItem,
   addBrowserAnnotationItems,
   composeSubmissionPromptText,
-  copyResponseAnnotationInput,
   forgetFailedRecordItem,
   mergeFailedDraftRecords,
   removeBrowserAnnotationItem,
@@ -782,131 +785,65 @@ export class SessionInputShell implements SessionInput {
     this.publish();
   }
 
-  /**
-   * Attach one selected passage to the next message; busy admission phases refuse.
-   * @param annotation - selected text and its optional comment.
-   * @returns the draft identity, or undefined when the draft is locked.
-   */
   addResponseAnnotation(annotation: DraftResponseAnnotationInput): DraftAttachmentId | undefined {
-    if (
-      this.disposed ||
-      this.snapshot.phase === "adjudicating" ||
-      this.snapshot.phase === "submitting"
-    )
-      return undefined;
+    if (this.admissionLocked()) return undefined;
     this.annotationSeq += 1;
     const id = `response-annotation-${String(this.annotationSeq)}` as DraftAttachmentId;
     this.responseAnnotations = [
       ...this.responseAnnotations,
-      {
-        id,
-        ...copyResponseAnnotationInput(annotation),
-      },
+      { id, ...copyAnnotationInput(annotation) },
     ];
     this.publish();
     return id;
   }
 
-  /**
-   * Append multiple annotations in one state publication (e.g. restoring a queued message).
-   * @param annotations - annotations in order.
-   * @returns allocated draft identities, or empty when the draft is locked.
-   */
   addResponseAnnotations(
     annotations: readonly DraftResponseAnnotationInput[],
   ): readonly DraftAttachmentId[] {
-    if (
-      this.disposed ||
-      annotations.length === 0 ||
-      this.snapshot.phase === "adjudicating" ||
-      this.snapshot.phase === "submitting"
-    )
-      return [];
+    if (this.admissionLocked() || annotations.length === 0) return [];
     const ids: DraftAttachmentId[] = [];
     const added: DraftResponseAnnotation[] = [];
     for (const annotation of annotations) {
       this.annotationSeq += 1;
       const id = `response-annotation-${String(this.annotationSeq)}` as DraftAttachmentId;
       ids.push(id);
-      added.push({
-        id,
-        ...copyResponseAnnotationInput(annotation),
-      });
+      added.push({ id, ...copyAnnotationInput(annotation) });
     }
     this.responseAnnotations = [...this.responseAnnotations, ...added];
     this.publish();
     return ids;
   }
 
-  /**
-   * Re-attach remembered DOM anchors for a queued message submitted from this tab.
-   * Falls back to anchor-free annotations after a reload or for externally queued items.
-   */
   takeSubmittedAnnotationAnchors(
     rpcId: string | undefined,
     annotations: readonly ResponseAnnotation[],
   ): readonly DraftResponseAnnotationInput[] {
-    if (rpcId === undefined) return annotations;
-    const saved = this.submittedAnnotationAnchors.get(rpcId);
-    this.submittedAnnotationAnchors.delete(rpcId);
-    if (saved === undefined || saved.length !== annotations.length) return annotations;
-    for (let i = 0; i < annotations.length; i += 1) {
-      if (saved[i]?.text !== annotations[i]?.text) return annotations;
-    }
-    return annotations.map((entry, index) => {
-      const anchor = saved[index]?.anchor;
-      return anchor === undefined ? entry : { ...entry, anchor };
-    });
+    return takeSubmittedAnnotationAnchorsFromStore(
+      this.submittedAnnotationAnchors,
+      rpcId,
+      annotations,
+    );
   }
 
   private rememberSubmittedAnnotations(
     requestId: string,
     annotations: readonly DraftResponseAnnotation[],
   ): void {
-    const entries: DraftResponseAnnotationInput[] = annotations.map((entry) =>
-      copyResponseAnnotationInput(entry),
+    rememberSubmittedAnnotationsInStore(
+      this.submittedAnnotationAnchors,
+      requestId,
+      annotations,
+      MAX_SUBMITTED_ANNOTATION_ANCHORS,
     );
-    this.submittedAnnotationAnchors.delete(requestId);
-    this.submittedAnnotationAnchors.set(requestId, entries);
-    while (this.submittedAnnotationAnchors.size > MAX_SUBMITTED_ANNOTATION_ANCHORS) {
-      const oldest = this.submittedAnnotationAnchors.keys().next().value;
-      if (oldest === undefined) break;
-      this.submittedAnnotationAnchors.delete(oldest);
-    }
   }
 
-  /**
-   * Update the optional comment on one attached annotation in place.
-   * @param id - draft identity from {@link addResponseAnnotation}.
-   * @param annotation - trimmed replacement comment, or undefined/empty to keep quote-only.
-   * @returns whether a matching annotation was updated.
-   */
   updateResponseAnnotation(id: DraftAttachmentId, annotation: string | undefined): boolean {
-    if (
-      this.disposed ||
-      this.snapshot.phase === "adjudicating" ||
-      this.snapshot.phase === "submitting"
-    )
-      return false;
-    const trimmed = annotation?.trim() ?? "";
-    let updated: DraftResponseAnnotation | undefined;
-    const next = this.responseAnnotations.map((entry) => {
-      if (entry.id !== id) return entry;
-      const nextNote = trimmed === "" ? undefined : trimmed;
-      if (entry.annotation === nextNote) return entry;
-      updated = {
-        id: entry.id,
-        ...copyResponseAnnotationInput({
-          text: entry.text,
-          ...(nextNote === undefined ? {} : { annotation: nextNote }),
-          ...(entry.from === undefined ? {} : { from: entry.from }),
-          ...(entry.sourceId === undefined ? {} : { sourceId: entry.sourceId }),
-          ...(entry.seq === undefined ? {} : { seq: entry.seq }),
-          ...(entry.anchor === undefined ? {} : { anchor: entry.anchor }),
-        }),
-      };
-      return updated;
-    });
+    if (this.admissionLocked()) return false;
+    const { next, updated } = updateResponseAnnotationItem(
+      this.responseAnnotations,
+      id,
+      annotation,
+    );
     if (updated === undefined) return false;
     this.responseAnnotations = next;
     this.failedRestorePrefix = syncFailedRecordItem(
@@ -920,12 +857,7 @@ export class SessionInputShell implements SessionInput {
   }
 
   removeResponseAnnotation(id: DraftAttachmentId): boolean {
-    if (
-      this.disposed ||
-      this.snapshot.phase === "adjudicating" ||
-      this.snapshot.phase === "submitting"
-    )
-      return false;
+    if (this.admissionLocked()) return false;
     const next = this.responseAnnotations.filter((annotation) => annotation.id !== id);
     if (next.length === this.responseAnnotations.length) return false;
     this.responseAnnotations = next;
@@ -941,13 +873,7 @@ export class SessionInputShell implements SessionInput {
   }
 
   clearResponseAnnotations(): boolean {
-    if (
-      this.disposed ||
-      this.snapshot.phase === "adjudicating" ||
-      this.snapshot.phase === "submitting"
-    )
-      return false;
-    if (this.responseAnnotations.length === 0) return false;
+    if (this.admissionLocked() || this.responseAnnotations.length === 0) return false;
     const cleared = this.responseAnnotations;
     this.responseAnnotations = [];
     this.hoveredResponseAnnotationId = undefined;
@@ -1601,7 +1527,7 @@ export class SessionInputShell implements SessionInput {
     // contract's own leading and trailing newlines.
     const hasAnnotationAnchor = responseAnnotations.some((entry) => entry.anchor !== undefined);
     const annotationInputs: readonly DraftResponseAnnotationInput[] = responseAnnotations.map(
-      (entry) => copyResponseAnnotationInput(entry),
+      (entry) => copyAnnotationInput(entry),
     );
     const onRequestId =
       hasAnnotationAnchor || this.deps.onSubmissionRegistered !== undefined
@@ -1798,7 +1724,7 @@ export class SessionInputShell implements SessionInput {
     if (input.responseAnnotations.length > 0) {
       const added: DraftResponseAnnotation[] = input.responseAnnotations.map((annotation) => ({
         id: `response-annotation-${String(++this.annotationSeq)}` as DraftAttachmentId,
-        ...copyResponseAnnotationInput(annotation),
+        ...copyAnnotationInput(annotation),
       }));
       this.responseAnnotations = [...this.responseAnnotations, ...added];
     }

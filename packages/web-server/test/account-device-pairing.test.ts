@@ -3173,4 +3173,343 @@ describe("AccountDevicePairingService", () => {
       managerA.close();
     }
   });
+
+  it("fires onFinalized (emits changed + schedules prune) when legacy incoming finalize poll completes", async (t) => {
+    const worker = new InMemoryDeviceWorker();
+    const srv = await worker.start();
+    t.after(() => srv.close());
+
+    const data = new DataDir(mkdtempSync(join(tmpdir(), "codexhost-pair-finalize-")));
+    t.after(() => rmSync(data.root, { recursive: true, force: true }));
+    const events = new EventHub();
+    const fakeSink = createFakeSink();
+    events.handler({}, fakeSink.sink);
+    t.after(() => fakeSink.close());
+
+    const account = createSignedInAccountClient({ data, serviceUrl: srv.url, events });
+    account.start();
+    t.after(() => account.close());
+
+    const initiatorKeys = await generateEphemeralPairKeyPair();
+    const introduced: Array<{ origin: string; token: string; expectedNodeId?: string }> = [];
+
+    const serviceB = new AccountDevicePairingService({
+      accountClient: account,
+      data,
+      localDeviceId: "device-b",
+      getLocalName: () => "Machine B",
+      heartbeatIntervalMs: 0,
+      outgoingPollIntervalMs: 25,
+      terminalIncomingGraceMs: 40,
+      autoPair: false,
+      events,
+      resolveSelfShare: async () => ({
+        origin: "https://machine-b.example.test",
+        token: "token-b",
+        name: "Machine B",
+      }),
+      introducePeer: async (input) => {
+        introduced.push({
+          origin: input.origin,
+          token: input.token,
+          ...(input.expectedNodeId ? { expectedNodeId: input.expectedNodeId } : {}),
+        });
+      },
+      listPairedPeers: () => [],
+    });
+    serviceB.start();
+    t.after(() => serviceB.stop());
+
+    // Seed a pending incoming request from device-a.
+    const requestId = "req-finalize-1";
+    worker.pairRequests.set(requestId, {
+      id: requestId,
+      userId: "user-1",
+      fromDeviceId: "device-a",
+      fromName: "Machine A",
+      fromPlatform: "darwin",
+      toDeviceId: "device-b",
+      status: "pending",
+      initiatorPubKey: initiatorKeys.publicKeyBase64Url,
+      responderPubKey: null,
+      responderCiphertext: null,
+      initiatorCiphertext: null,
+      initiatorShareUnavailable: false,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    await serviceB.listDevices();
+    await waitFor(
+      () =>
+        serviceB
+          .pairStatus()
+          .incoming.some((i) => i.requestId === requestId && i.status === "verifying"),
+      3_000,
+      "incoming request enters verifying",
+    );
+
+    await serviceB.pairApprove(requestId);
+    const stored = worker.pairRequests.get(requestId)!;
+    assert.ok(stored.responderPubKey);
+
+    const derivedA = await derivePairSessionKeys({
+      ownPrivateKey: initiatorKeys.privateKey,
+      peerPublicKeyBase64Url: stored.responderPubKey,
+      requestId,
+      fromDeviceId: "device-a",
+      toDeviceId: "device-b",
+    });
+    stored.initiatorCiphertext = await encryptPeerShareEnvelope(
+      derivedA.keyAtoB,
+      {
+        v: 1,
+        origin: "https://machine-a.example.test",
+        token: "token-a",
+        name: "Machine A",
+      },
+      {
+        requestId,
+        fromDeviceId: "device-a",
+        toDeviceId: "device-b",
+        direction: "a2b",
+      },
+    );
+    stored.initiatorShareUnavailable = false;
+    stored.status = "completed";
+
+    await waitFor(
+      () =>
+        fakeSink.emittedEvents.some(
+          (ev) =>
+            ev.event === ACCOUNT_DEVICE_PAIR_CHANGED_EVENT &&
+            (
+              ev.args[0] as { incoming: Array<{ requestId: string; status: string }> }
+            ).incoming.some((i) => i.requestId === requestId && i.status === "completed"),
+        ),
+      3_000,
+      "onFinalized emits completed incoming event",
+    );
+
+    assert.equal(introduced.length, 1);
+    assert.equal(introduced[0]?.expectedNodeId, "device-a");
+
+    await waitFor(
+      () => serviceB.pairStatus().incoming.every((i) => i.requestId !== requestId),
+      3_000,
+      "onFinalized schedules terminal incoming prune",
+    );
+  });
+
+  it("switches a pending legacy outgoing pair to Relay immediately even when Worker /reject hangs and skips overwriting a concurrent pairStart", async (t) => {
+    const data = new DataDir(mkdtempSync(join(tmpdir(), "codexhost-pair-interrupt-")));
+    t.after(() => rmSync(data.root, { recursive: true, force: true }));
+    const events = new EventHub();
+
+    let relayReady = false;
+    let rejectSignal: AbortSignal | undefined;
+    let rejectStarted = false;
+    let relayPairCalls = 0;
+
+    const relayServer = createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (url.pathname === "/v2/account/hosts") {
+        sendJson(res, 200, {
+          hosts: relayReady
+            ? [
+                {
+                  hostId: "hostbbbbbbbbbbbbbbbbbbbbbb",
+                  deviceId: "device-b",
+                  name: "Machine B",
+                  platform: "darwin",
+                  shareFingerprint: "fp-b-relay-1234",
+                  shareable: true,
+                  supportsAccountPair: true,
+                  online: true,
+                  connectedAt: Date.now(),
+                },
+              ]
+            : [],
+        });
+        return;
+      }
+      if (url.pathname === "/v2/account/pair/hostbbbbbbbbbbbbbbbbbbbbbb" && req.method === "POST") {
+        relayPairCalls += 1;
+        sendJson(res, 200, {
+          ok: true,
+          responderPublicKey: (await generateEphemeralPairKeyPair()).publicKeyBase64Url,
+          bToACiphertext: "unused-mock",
+          targetName: "Machine B",
+          targetPlatform: "darwin",
+        });
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => relayServer.listen(0, "127.0.0.1", r));
+    t.after(() => {
+      relayServer.closeAllConnections();
+      relayServer.close();
+    });
+    const relayUrl = `http://127.0.0.1:${String((relayServer.address() as { port: number }).port)}`;
+
+    const fakeAccount = {
+      serviceUrl: "http://127.0.0.1:1",
+      status: () => ({
+        supported: true,
+        configured: true,
+        serviceUrl: "http://127.0.0.1:1",
+        state: "signed-in" as const,
+        user: {
+          id: "u1",
+          displayName: "Alice",
+          avatarUrl: null,
+          email: null,
+          tier: "free",
+          providers: [],
+        },
+        pendingDeviceCode: null,
+        lastError: null,
+      }),
+      currentAccessToken: () => "acc-tok",
+      currentRelayToken: () => "relay-tok",
+      fetchAuthorized: async (path: string, init?: RequestInit) => {
+        if (path === "/v1/devices") {
+          return new Response(
+            JSON.stringify({
+              devices: [
+                {
+                  deviceId: "device-b",
+                  name: "Machine B",
+                  platform: "darwin",
+                  shareable: true,
+                  online: true,
+                  lastSeenAt: Date.now(),
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (path === "/v1/devices/pair-requests" && init?.method === "POST") {
+          return new Response(
+            JSON.stringify({
+              id: "legacy-req-1",
+              fromDeviceId: "device-a",
+              fromName: "Machine A",
+              fromPlatform: "darwin",
+              toDeviceId: "device-b",
+              status: "pending",
+              expiresAt: Date.now() + 60_000,
+            }),
+            { status: 201 },
+          );
+        }
+        if (path.endsWith("/reject") && init?.method === "POST") {
+          rejectStarted = true;
+          rejectSignal = init.signal ?? undefined;
+          // Hang until aborted by timeout signal.
+          await new Promise<void>((_, reject) => {
+            if (init.signal?.aborted) {
+              reject(init.signal.reason ?? new Error("aborted"));
+              return;
+            }
+            init.signal?.addEventListener(
+              "abort",
+              () => reject(init.signal?.reason ?? new Error("aborted")),
+              { once: true },
+            );
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    };
+
+    const serviceA = new AccountDevicePairingService({
+      accountClient: fakeAccount,
+      data,
+      localDeviceId: "device-a",
+      getLocalName: () => "Machine A",
+      relayPresenceBaseUrl: relayUrl,
+      heartbeatIntervalMs: 0,
+      outgoingPollIntervalMs: 60_000,
+      autoPair: false,
+      events,
+      resolveSelfShare: async () => ({ error: "none" }),
+      introducePeer: async () => undefined,
+      listPairedPeers: () => [],
+    });
+    serviceA.start();
+    t.after(() => serviceA.stop());
+
+    // Start a pending legacy outgoing pair while Relay has no online hosts.
+    const legacy = await serviceA.pairStart("device-b");
+    assert.equal(legacy.status, "pending");
+    assert.equal(legacy.requestId, "legacy-req-1");
+
+    // Once Relay reports device-b ready, listDevices interrupts legacy pairing without waiting
+    // on the hanging Worker /reject request.
+    relayReady = true;
+    const startedAt = Date.now();
+    await serviceA.listDevices();
+    await waitFor(() => relayPairCalls >= 1, 800, "Relay pair starts without waiting for /reject");
+    const elapsedMs = Date.now() - startedAt;
+    assert.ok(elapsedMs < 800, `expected fast Relay pair handoff, took ${String(elapsedMs)}ms`);
+    assert.equal(rejectStarted, true);
+    assert.ok(rejectSignal, "expected /reject request to carry an AbortSignal timeout");
+
+    // Concurrent pairStart guard: if a new pair completes during local cancel emission,
+    // interruptPendingLegacyOutgoingIfRelayReady must not re-start pairing or overwrite it.
+    relayPairCalls = 0;
+    const serviceAny = serviceA as unknown as {
+      outgoing: {
+        requestId: string;
+        targetDeviceId: string;
+        targetName: string;
+        targetPlatform: string;
+        status: string;
+        sasCode: string | null;
+        expiresAt: number;
+        automatic: boolean;
+      };
+      relayPairGeneration: number;
+      interruptPendingLegacyOutgoingIfRelayReady: () => Promise<boolean>;
+    };
+    serviceAny.outgoing = {
+      requestId: "legacy-req-2",
+      targetDeviceId: "device-b",
+      targetName: "Machine B",
+      targetPlatform: "darwin",
+      status: "pending",
+      sasCode: null,
+      expiresAt: Date.now() + 60_000,
+      automatic: true,
+    };
+    const fakeSink = createFakeSink();
+    events.handler({}, fakeSink.sink);
+    const originalPush = fakeSink.sink.push.bind(fakeSink.sink);
+    let injectedConcurrent = false;
+    fakeSink.sink.push = (value: unknown) => {
+      originalPush(value);
+      if (!injectedConcurrent) {
+        injectedConcurrent = true;
+        serviceAny.relayPairGeneration += 1;
+        serviceAny.outgoing = {
+          requestId: "concurrent-relay-req",
+          targetDeviceId: "device-b",
+          targetName: "Machine B",
+          targetPlatform: "darwin",
+          status: "completed",
+          sasCode: "123456",
+          expiresAt: Date.now() + 60_000,
+          automatic: false,
+        };
+      }
+    };
+    t.after(() => fakeSink.close());
+
+    await serviceAny.interruptPendingLegacyOutgoingIfRelayReady();
+    assert.equal(relayPairCalls, 0);
+    assert.equal(serviceA.pairStatus().outgoing?.requestId, "concurrent-relay-req");
+    assert.equal(serviceA.pairStatus().outgoing?.status, "completed");
+  });
 });

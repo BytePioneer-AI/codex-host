@@ -79,6 +79,8 @@ import {
 } from "./relay-account-pairing.ts";
 import { RpcError } from "./transport.ts";
 
+const PAIR_REJECT_TIMEOUT_MS = 2_000;
+
 export {
   classifyShareReachability,
   computeShareFingerprint,
@@ -615,11 +617,13 @@ export class AccountDevicePairingService {
     path: string,
     body: Record<string, unknown>,
     method: "POST" | "PUT" = "POST",
+    signal?: AbortSignal,
   ): Promise<Response> {
     return this.requestAuthorized(path, {
       method,
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
     });
   }
 
@@ -658,9 +662,12 @@ export class AccountDevicePairingService {
   }
 
   private async rejectPairRequestBestEffort(requestId: string): Promise<void> {
-    await this.sendPairJson(this.pairRequestPath(requestId, "reject"), {
-      deviceId: this.options.localDeviceId,
-    }).catch(() => undefined);
+    await this.sendPairJson(
+      this.pairRequestPath(requestId, "reject"),
+      { deviceId: this.options.localDeviceId },
+      "POST",
+      AbortSignal.timeout(PAIR_REJECT_TIMEOUT_MS),
+    ).catch(() => undefined);
   }
 
   private async deleteDeviceOnLogout(): Promise<void> {
@@ -1031,10 +1038,18 @@ export class AccountDevicePairingService {
     }
     const { requestId, targetDeviceId } = this.outgoing;
     const automatic = this.outgoing.automatic === true;
+    const pairGeneration = this.relayPairGeneration;
     this.interruptingLegacyOutgoing = true;
     try {
-      await this.pairCancel(requestId).catch(() => undefined);
-      if (!this.isActive() || this.hasActiveOutgoing()) return true;
+      if (!this.cancelOutgoingSessionLocally(requestId)) return true;
+      void this.rejectPairRequestBestEffort(requestId);
+      if (
+        !this.isActive() ||
+        this.hasActiveOutgoing() ||
+        this.relayPairGeneration !== pairGeneration
+      ) {
+        return true;
+      }
       if (automatic && this.suppressedAutoPairDeviceIds.has(targetDeviceId)) return true;
       this.autoPairBackoff.delete(targetDeviceId);
       this.autoPairRetry.clearDevice(targetDeviceId, true);
@@ -1074,13 +1089,14 @@ export class AccountDevicePairingService {
     if (!this.isActive()) {
       throw this.rpcError("account/signed-out", "Not signed in to a CodexHost account.");
     }
-    let [directoryDevices, relayHosts] = await Promise.all([
+    const [directoryDevices, initialRelayHosts] = await Promise.all([
       this.fetchDevicesFromWorker().catch((err) => {
         if (!relayToken || isPairingAuthError(err) || !this.isActive()) throw err;
         return null;
       }),
       relayToken ? this.fetchRelayHosts(relayToken) : Promise.resolve(null),
     ]);
+    let relayHosts = initialRelayHosts;
     if (!relayToken && this.isActive()) {
       const refreshedToken = this.options.accountClient.currentRelayToken?.();
       if (refreshedToken) {
@@ -1349,17 +1365,22 @@ export class AccountDevicePairingService {
     });
   }
 
-  async pairCancel(requestId: string): Promise<{ ok: true }> {
+  private cancelOutgoingSessionLocally(requestId: string): boolean {
     const session = this.outgoing;
-    if (!session || session.requestId !== requestId) {
-      throw this.rpcError("account/pair-not-found", "Outgoing pairing request not found");
-    }
+    if (!session || session.requestId !== requestId) return false;
     session.cancelled = true;
     session.pollTimer = clearTimer(session.pollTimer);
     this.destroyOutgoingKeys(session);
     this.outgoing = undefined;
     this.emitChanged();
     this.reconcileIncomingPollSchedule();
+    return true;
+  }
+
+  async pairCancel(requestId: string): Promise<{ ok: true }> {
+    if (!this.cancelOutgoingSessionLocally(requestId)) {
+      throw this.rpcError("account/pair-not-found", "Outgoing pairing request not found");
+    }
 
     await this.rejectPairRequestBestEffort(requestId);
 
@@ -1419,6 +1440,7 @@ export class AccountDevicePairingService {
       now: this.now,
       isCurrent: () =>
         this.incoming.get(requestId) === entry && entry.status === "approved" && !this.closed,
+      isEntryCurrent: () => this.incoming.get(requestId) === entry && !this.closed,
       requestAuthorized: (path, init) => this.requestAuthorized(path, init),
       pairRequestPath: (id) => this.pairRequestPath(id),
       destroyIncomingKeys: (e) => this.destroyIncomingKeys(e),

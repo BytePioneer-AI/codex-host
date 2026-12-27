@@ -1870,6 +1870,12 @@ export class RemoteRelay {
     };
     if (pending.kind === "official") {
       this.setOfficialV2State(pending.state);
+      const relayToken = this.v2Options?.getRelayToken?.();
+      if (relayToken) {
+        handle.refreshAuth?.(relayToken);
+        this.v2PinnedChannel.refreshAuth(relayToken);
+        this.v2AuxiliaryPool.refreshAuth(relayToken);
+      }
       this.scheduleOfficialV2Optimize(promotedSession);
       void this.v2PinnedChannel.syncCatalog(promotedSession, this.v2CatalogCache.pinnedNodes);
       this.v2AuxiliaryPool.sync(promotedSession, pending.relayUrl, this.v2CatalogCache.nodes);

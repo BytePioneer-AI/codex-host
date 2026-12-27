@@ -253,6 +253,7 @@ export async function stepLegacyIncomingFinalizePoll(params: {
   localDeviceId: string;
   now: () => number;
   isCurrent: () => boolean;
+  isEntryCurrent: () => boolean;
   requestAuthorized: (path: string, init?: RequestInit) => Promise<Response>;
   pairRequestPath: (requestId: string) => string;
   destroyIncomingKeys: (entry: IncomingPairSession) => void;
@@ -315,7 +316,7 @@ export async function stepLegacyIncomingFinalizePoll(params: {
         introduceRemoteShare: params.introduceRemoteShare,
         deletePairRequest: params.deletePairRequest,
       });
-      if (!params.isCurrent()) return;
+      if (!params.isEntryCurrent()) return;
       params.onFinalized(requestId);
     }
   } catch {

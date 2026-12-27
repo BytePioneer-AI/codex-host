@@ -100,6 +100,7 @@ import {
 import type { z } from "zod";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { assertRemoteGroupAvatarSupported } from "./group-avatars-http.ts";
+import { assertRemoteGroupUpdateCapabilities } from "./group-remote-capabilities.ts";
 import {
   GroupSidebarVisibility,
   type WebGroupsSidebarVisibility,
@@ -127,6 +128,7 @@ export interface RemoteGroupPeer {
   readonly memberSidebarVisibility?: boolean | undefined;
   readonly sharedMemory?: boolean | undefined;
   readonly leaderMode?: boolean | undefined;
+  readonly lightweightMode?: boolean | undefined;
   readonly sharedMemoryMaxBytes?: boolean | undefined;
   readonly roomAvatar?: boolean | undefined;
   readonly host: GroupHostClient;
@@ -207,6 +209,7 @@ function projectRemoteRoom(peer: RemoteGroupPeer, room: GroupRoom): GroupRoom {
       ...(peer.memberSidebarVisibility === true ? { memberSidebarVisibility: true } : {}),
       ...(peer.sharedMemory === true ? { sharedMemory: true } : {}),
       ...(peer.leaderMode === true ? { leaderMode: true } : {}),
+      ...(peer.lightweightMode === true ? { lightweightMode: true } : {}),
       ...(peer.sharedMemoryMaxBytes === true ? { sharedMemoryMaxBytes: true } : {}),
       ...(peer.roomAvatar === true ? { roomAvatar: true } : {}),
     },
@@ -796,22 +799,7 @@ export class WebGroups {
     rpc.register(GROUPS_UPDATE_METHOD, async (args) => {
       const parsed = parseOrThrow(groupsUpdateParamsSchema, args);
       const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
-      if (parsed.leaderMemberId !== undefined && peer !== undefined && peer.leaderMode !== true) {
-        throw new RpcError(
-          "groups/unsupported",
-          "Remote peer does not support leader mode; update the remote host.",
-        );
-      }
-      if (
-        peer !== undefined &&
-        parsed.memoryMaxBytes !== undefined &&
-        peer.sharedMemoryMaxBytes !== true
-      ) {
-        throw new RpcError(
-          "groups/unsupported",
-          "Remote peer does not support configurable shared room memory limits; update the remote host.",
-        );
-      }
+      assertRemoteGroupUpdateCapabilities(peer, parsed);
       assertRemoteGroupAvatarSupported(peer, parsed.avatar);
       const watermark = this.captureRealtimeWatermark(parsed.roomId);
       const raw = await (peer?.host ?? this.host).request(GROUPS_UPDATE_METHOD, {

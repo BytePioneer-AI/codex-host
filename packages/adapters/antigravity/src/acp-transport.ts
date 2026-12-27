@@ -15,6 +15,10 @@ import { commandInvocation as antigravityInvocation } from "@codexhost/harness-d
 import { projectAcpSessionUpdate } from "./acp-projection.js";
 import { resolveAntigravityExecutable } from "./command.js";
 import {
+  ANTIGRAVITY_DESKTOP_APP_DATA_DIR,
+  assertAntigravityAppDataDir,
+} from "./native-app-data.js";
+import {
   AntigravityTransportError,
   type AntigravityAcpConfigOption,
   type AntigravityAcpEvent,
@@ -196,10 +200,16 @@ export class AntigravityAcpTransport implements AntigravityAcpTransportLike {
       const executable = resolveAntigravityExecutable(this.options);
       if (!executable)
         throw new AntigravityTransportError("notInstalled", "Antigravity CLI was not found");
+      const appDataDir = this.options.appDataDir
+        ? assertAntigravityAppDataDir(this.options.appDataDir)
+        : undefined;
       const invocation = antigravityInvocation(
         executable,
         [
           "acp",
+          ...(appDataDir === ANTIGRAVITY_DESKTOP_APP_DATA_DIR
+            ? ["--app-data-dir", appDataDir]
+            : []),
           ...(this.options.agent ? ["--agent", this.options.agent] : []),
           ...(this.options.logFile ? ["--log-file", this.options.logFile] : []),
           ...(this.skipPermissions ? ["--dangerously-skip-permissions"] : []),

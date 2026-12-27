@@ -356,6 +356,79 @@ describe("native ACP stdio transport", () => {
     });
     expect(value.skipPermissions).toBe(true);
   });
+  it("passes --app-data-dir antigravity only for Desktop sessions and rejects invalid values", async () => {
+    const cli = new AntigravityAcpTransport({
+      cwd: process.cwd(),
+      command: process.execPath,
+      environment: process.env,
+      appDataDir: "antigravity-cli",
+    });
+    const cliInit = await cli.initialize();
+    expect(cliInit._meta?.args).toEqual(["acp"]);
+    await cli.close();
+
+    const desktop = new AntigravityAcpTransport({
+      cwd: process.cwd(),
+      command: process.execPath,
+      environment: process.env,
+      appDataDir: "antigravity",
+    });
+    const desktopInit = await desktop.initialize();
+    expect(desktopInit._meta?.args).toEqual(["acp", "--app-data-dir", "antigravity"]);
+    await desktop.close();
+
+    const spawnsBefore = fixture.children.length;
+    const invalid = new AntigravityAcpTransport({
+      cwd: process.cwd(),
+      command: process.execPath,
+      environment: process.env,
+      appDataDir: "../evil" as "antigravity",
+    });
+    await expect(invalid.initialize()).rejects.toThrow("Invalid Antigravity appDataDir");
+    expect(fixture.children.length).toBe(spawnsBefore);
+
+    const seenAppDataDirs: Array<string | undefined> = [];
+    const adapter = new AntigravityAdapter({
+      command: process.execPath,
+      environment: process.env,
+      createTransport: (options) => {
+        seenAppDataDirs.push(options.appDataDir);
+        return new AntigravityAcpTransport(options);
+      },
+    });
+    try {
+      const badOpen = await adapter.open({
+        kind: "resume",
+        cwd: process.cwd(),
+        nativeRef: {
+          harnessId: "antigravity",
+          nativeSessionId: "00000000-0000-4000-8000-000000000001",
+          formatVersion: 1,
+          locator: { appDataDir: "../evil" },
+        },
+      });
+      expect(badOpen).toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+
+      const desktopOpen = await adapter.open({
+        kind: "resume",
+        cwd: process.cwd(),
+        nativeRef: {
+          harnessId: "antigravity",
+          nativeSessionId: "00000000-0000-4000-8000-000000000002",
+          formatVersion: 1,
+          locator: { appDataDir: "antigravity" },
+        },
+      });
+      expect(desktopOpen.ok).toBe(true);
+      if (!desktopOpen.ok) throw new Error("Expected open ok");
+      await desktopOpen.value.readSnapshot();
+      // Open lazily spawns transport on first initialize/turn.
+      await (desktopOpen.value as { initialize(): Promise<void> }).initialize();
+      expect(seenAppDataDirs).toEqual(["antigravity"]);
+    } finally {
+      await adapter.close();
+    }
+  });
   it("creates sessions with roots, tier and queued commands without custom agent systemPrompt metadata", async () => {
     const value = transport();
     const { opened } = await value.openSession({

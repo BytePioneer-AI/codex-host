@@ -300,10 +300,15 @@ export class ProjectionValueStore {
   }
 
   /** Release follow-only values when the corresponding recent view is evicted. */
-  discard(keys: ReadonlySet<string>): void {
+  discard(keys: ReadonlySet<string>): boolean {
+    let removed = false;
     for (const key of keys) {
-      if (this.rows.delete(key)) this.changed(key);
+      if (this.rows.delete(key)) {
+        removed = true;
+        this.changed(key);
+      }
     }
+    return removed;
   }
 
   /**

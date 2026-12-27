@@ -46,11 +46,9 @@ export function loadClaudeSdk() {
   return (sdk ??= import("@anthropic-ai/claude-agent-sdk"));
 }
 
-/** Extract non-empty `additionalDirectories` from create/resume session inputs. */
+/** Extract non-empty `additionalDirectories` from Session inputs. */
 export function extractAdditionalDirectories(input: OpenSessionInput): string[] | undefined {
-  return (input.kind === "create" || input.kind === "resume") && input.additionalDirectories?.length
-    ? [...input.additionalDirectories]
-    : undefined;
+  return input.additionalDirectories?.length ? [...input.additionalDirectories] : undefined;
 }
 
 /** Bind session-scoped `environment` and `additionalDirectories` onto the transport factory. */

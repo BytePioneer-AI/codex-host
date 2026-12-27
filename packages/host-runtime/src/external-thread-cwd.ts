@@ -2,6 +2,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import type { HarnessAdapter, HarnessResult, HarnessSession } from "@codexhost/harness-adapter";
 import type { StoredThreadRecordV1 } from "@codexhost/mapping-store";
+import type { ExternalThreadRepository } from "./external-thread-repository.js";
 import {
   MAX_WORKSPACE_ROOT_PATHS,
   workspaceRootPathKey,
@@ -142,15 +143,11 @@ export const workspaceRootRetry = {
 } as const;
 
 /** Persist updated non-project `runtimeWorkspaceRoots` metadata when explicit roots change. */
-export async function syncStoredRuntimeWorkspaceRoots(options: {
-  record: StoredThreadRecordV1;
-  requestedRoots: readonly string[] | undefined;
-  persist: (
-    hostThreadId: StoredThreadRecordV1["hostThreadId"],
-    runtimeWorkspaceRoots: readonly string[] | null,
-  ) => Promise<StoredThreadRecordV1>;
-}): Promise<StoredThreadRecordV1> {
-  const { record, requestedRoots, persist } = options;
+export async function syncWorkspaceRoots(
+  record: StoredThreadRecordV1,
+  requestedRoots: readonly string[] | undefined,
+  repository: Pick<ExternalThreadRepository, "updateMetadata">,
+): Promise<StoredThreadRecordV1> {
   if (record.projectId !== undefined || !requestedRoots?.length) return record;
   const next = storedRuntimeWorkspaceRoots(record.cwd, undefined, requestedRoots);
   const current = record.runtimeWorkspaceRoots;
@@ -160,7 +157,7 @@ export async function syncStoredRuntimeWorkspaceRoots(options: {
       (root, index) => workspaceRootPathKey(root) === workspaceRootPathKey(current?.[index] ?? ""),
     );
   if (same) return record;
-  return persist(record.hostThreadId, next ?? null);
+  return repository.updateMetadata(record.hostThreadId, { runtimeWorkspaceRoots: next ?? null });
 }
 
 /** Build provisional record fields to recreate a suspended prewarm draft with preserved multi-root folders. */

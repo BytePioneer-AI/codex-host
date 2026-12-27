@@ -119,6 +119,7 @@
 "notifications.status.sync_error" = "Computer sync failed: %@";
 "notifications.test.awaiting_token" = "Request accepted, awaiting device token sync.";
 "notifications.test.error.disabled" = "Enable task notifications first.";
+"notifications.test.error.gateway_address_blocked" = "The push gateway address was blocked. If your Mac uses a TUN/Fake-IP proxy, add push.chost.dev to direct/Fake-IP bypass rules or check your proxy settings.";
 "notifications.test.error.generic" = "Test notification failed.";
 "notifications.test.error.no_active_host" = "Connect to a paired computer first.";
 "notifications.test.error.timeout" = "No response from the computer. Update codexhost on your computer and try again.";
@@ -137,6 +138,8 @@
 "session.error.cookie_store" = "Could not save the session cookie. Try again.";
 "session.error.destination_url" = "Unable to construct destination URL.";
 "session.error.host_rejected" = "The computer did not return a valid codexhost sign-in.";
+"session.download.failed_message" = "Could not save this file. Please try downloading again.";
+"session.download.failed_title" = "Download Failed";
 "session.error.host_unreachable" = "Could not reach this computer. Check its network and that codexhost is running.";
 "session.error.invalid_origin" = "Saved computer address is invalid.";
 "session.error.invalid_relay" = "Saved relay address is invalid.";

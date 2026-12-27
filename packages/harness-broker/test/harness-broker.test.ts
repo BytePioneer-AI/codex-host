@@ -541,12 +541,18 @@ describe("macOS Aqua Harness broker", () => {
     expect(opened.ok).toBe(true);
     if (!opened.ok) throw new Error(opened.error.message);
     const output = opened.value.outputs[Symbol.asyncIterator]();
-    const accepted = await opened.value.execute({
-      type: "turn.start",
+    const nativeSession = native.sessions[0];
+    if (!nativeSession) throw new Error("Fixture did not open a native Session");
+    const nativeExecute = vi.spyOn(nativeSession, "execute");
+    const turn = {
+      type: "turn.start" as const,
       turnId: hostTurnIdSchema.parse("broker-turn-1"),
-      input: [{ type: "text", text: "ping" }],
-    });
+      input: [{ type: "text" as const, text: "ping" }],
+      composerSuggestions: true,
+    };
+    const accepted = await opened.value.execute(turn);
     expect(accepted).toEqual({ ok: true, value: { turnId: "broker-turn-1" } });
+    expect(nativeExecute).toHaveBeenCalledWith(turn);
     await expect(output.next()).resolves.toMatchObject({
       done: false,
       value: { kind: "event", event: { type: "turn.started", turnId: "broker-turn-1" } },

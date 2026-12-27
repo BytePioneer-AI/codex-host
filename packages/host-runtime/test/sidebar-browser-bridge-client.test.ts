@@ -23,6 +23,7 @@ import {
   SIDEBAR_BROWSER_CONTROL_ROUTE,
   SidebarBrowserBridgeClientError,
   createHostSidebarBrowserMetadataResolver,
+  forwardPeerBrowserRequest,
   readSidebarBrowserBridgeDescriptor,
   resolveBridgeHttpTimeoutMs,
   resolveSidebarBrowserAgentLabel,
@@ -564,5 +565,73 @@ describe("sidebar-browser-bridge-client", () => {
       135_000,
     );
     expect(resolveBridgeHttpTimeoutMs({ timeoutMs: 15_000 }, 2_000)).toBe(2_000);
+  });
+
+  it("falls back to older peer bridge only on notDispatched SIDEBAR_BROWSER_UNAVAILABLE", async () => {
+    const dataDir = await makeTempDir("ch-sb-peer-bridges-");
+    const peerDir = path.join(dataDir, "peer-delegation-bridges");
+    await import("node:fs/promises").then((fs) => fs.mkdir(peerDir, { recursive: true }));
+    const writePeerBridge = async (name: string, endpoint: string, startedAt: number) => {
+      await writeFile(
+        path.join(peerDir, name),
+        JSON.stringify({
+          version: 1,
+          instanceId: name,
+          pid: process.pid,
+          endpoint,
+          token: randomBytes(32).toString("hex"),
+          startedAt,
+        }),
+        { mode: 0o600 },
+      );
+    };
+
+    const hits: string[] = [];
+    const older = await startMockBridgeServer(async () => {
+      hits.push("older");
+      return { body: { ok: true, value: { tabs: [], via: "older" } } };
+    });
+    let newerBody: unknown = {
+      ok: false,
+      error: {
+        code: "SIDEBAR_BROWSER_UNAVAILABLE",
+        message: "A single connected browser Hub is required.",
+        details: { notDispatched: true },
+      },
+    };
+    const newer = await startMockBridgeServer(async () => {
+      hits.push("newer");
+      return { body: newerBody };
+    });
+
+    const now = Date.now();
+    await writePeerBridge("bridge-older.json", older.endpoint, now - 10_000);
+    await writePeerBridge("bridge-newer.json", newer.endpoint, now);
+
+    const env = { CODEXHOST_DATA_DIR: dataDir };
+    const req: SidebarBrowserBridgeRequest = {
+      callerThreadId: "thread-1",
+      command: "tabs",
+    };
+
+    // Newer bridge returned explicit notDispatched -> falls back to older bridge and succeeds.
+    const fallbackResult = await forwardPeerBrowserRequest(env, req);
+    expect(fallbackResult).toEqual({ ok: true, value: { tabs: [], via: "older" } });
+    expect(hits).toEqual(["newer", "older"]);
+
+    // Newer bridge returned dispatched/timeout-like SIDEBAR_BROWSER_UNAVAILABLE -> never retries older.
+    hits.length = 0;
+    newerBody = {
+      ok: false,
+      error: {
+        code: "SIDEBAR_BROWSER_UNAVAILABLE",
+        message: "Hub disconnected after dispatch.",
+      },
+    };
+    await expect(forwardPeerBrowserRequest(env, req)).rejects.toMatchObject({
+      code: "SIDEBAR_BROWSER_UNAVAILABLE",
+      message: "Hub disconnected after dispatch.",
+    });
+    expect(hits).toEqual(["newer"]);
   });
 });

@@ -260,7 +260,8 @@ describe("shouldAdjustForRowResize & TanStack Virtual scrollEndThreshold: -1 con
 
     // Released: on first measurement, rows starting above the fold (`start < offset`) compensate even
     // if their estimated bottom straddles the fold; rows completely below (`start >= offset`) never compensate;
-    // re-measurements during backward scroll are suppressed.
+    // on re-measurement, rows completely above the viewport (`end <= offset + 0.5`) compensate even during
+    // backward scroll, while rows straddling the top fold stay uncompensated.
     expect(
       shouldAdjustForRowResize(released, { start: 420, end: 540 }, 500, {
         isFirstMeasure: true,
@@ -278,7 +279,7 @@ describe("shouldAdjustForRowResize & TanStack Virtual scrollEndThreshold: -1 con
         isFirstMeasure: false,
         scrollDirection: "backward",
       }),
-    ).toBe(false);
+    ).toBe(true);
 
     // `hasUnseenScrollWrite`: detects live DOM scrollTop ahead of virtualizer scrollOffset,
     // while ignoring bottom clamping when content shrinks.
@@ -365,6 +366,17 @@ describe("shouldAdjustForRowResize & TanStack Virtual scrollEndThreshold: -1 con
 
     virtualizer.resizeItem(4, 240);
     expect(scrollWrites).toHaveLength(1);
+
+    // 3. Canceling an in-flight `scrollToEnd` via `cancelScroll()` ensures subsequent
+    // above-viewport resize adjustments are not swallowed by a stale command read-back.
+    virtualizer.scrollToEnd({ behavior: "auto" });
+    virtualizer.cancelScroll();
+    scrollWrites.length = 0;
+    currentScrollTop = 400;
+    virtualizer.scrollOffset = 400;
+    virtualizer.resizeItem(0, 160);
+    expect(scrollWrites).toHaveLength(1);
+    expect(scrollWrites[0]).toEqual({ offset: 400, adjustments: 60 });
 
     dispose();
   });

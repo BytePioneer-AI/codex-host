@@ -1,8 +1,9 @@
 /**
  * Collaborative tab metadata, 30-minute lease protection, and zero-extra-click user takeover
- * state machine (`idle` / `agent_driving` / `user_control`) for one `SidebarBrowserTab`.
+ * state machine (`idle` / `agent_driving` / `awaiting_user` / `user_control`) for one `SidebarBrowserTab`.
  */
 
+import { randomUUID } from "node:crypto";
 import type {
   SidebarBrowserActionKind,
   SidebarBrowserCollabTabSummary,
@@ -13,7 +14,8 @@ import type {
 } from "@codexhost/shared-contracts/sidebar-browser";
 
 export const COLLAB_LEASE_MS = 30 * 60_000;
-export const DEFAULT_THINKING_HOLD_MS = 12_000;
+export const DEFAULT_THINKING_HOLD_MS = 120_000;
+const CLIENT_THINKING_HOLD_MS = 12_000;
 const THINKING_TRANSITION_DEBOUNCE_MS = 180;
 const THINKING_ACTION_TEXT = "正在思考下一步…";
 
@@ -51,17 +53,18 @@ export interface AgentRunSession {
 
 export interface TabControlStateInit {
   readonly tabKey: string;
-  readonly collabTab?: boolean;
-  readonly createdByAgent?: boolean;
-  readonly boundThreadId?: string;
-  readonly boundAgentLabel?: string;
-  readonly originHostId?: string;
+  readonly collabTab?: boolean | undefined;
+  readonly createdByAgent?: boolean | undefined;
+  readonly boundThreadId?: string | undefined;
+  readonly boundAgentLabel?: string | undefined;
+  readonly originHostId?: string | undefined;
   readonly now: () => number;
-  readonly thinkingHoldMs?: number;
+  readonly thinkingHoldMs?: number | undefined;
   readonly onBroadcast: (state: SidebarBrowserControlState) => void;
   readonly onCollabChange: () => void;
   readonly onActionSeq?: (seq: number) => void;
   readonly onReleaseHeldInput?: () => void;
+  readonly onReleaseViewerHeldInput?: () => void;
 }
 
 interface ActiveAgentRun {
@@ -76,6 +79,8 @@ interface ActiveAgentRun {
 }
 
 interface ThinkingHoldState {
+  expiresAt: number;
+  getFallbackUrl: () => string | undefined;
   readonly threadId: string;
   readonly agentLabel: string;
   actionText: string;
@@ -90,6 +95,40 @@ interface TakeoverDetails {
   readonly previousThreadId?: string;
   readonly previousAgentLabel?: string;
   readonly tookOverAt: number;
+  readonly handoffReason?: string;
+}
+
+interface HandoffDetails {
+  readonly threadId: string;
+  readonly agentLabel: string;
+  readonly reason: string;
+  readonly requestedAt: number;
+}
+
+interface ResumeTokenState {
+  readonly token: string;
+  readonly threadId: string;
+  readonly reason?: string;
+  readonly originHostId?: string;
+}
+
+export interface BrowserHandbackResumePayload {
+  readonly threadId: string;
+  readonly tabKey: string;
+  readonly url?: string | undefined;
+  readonly reason?: string | undefined;
+  readonly originHostId?: string | undefined;
+}
+
+export interface HandbackResult {
+  readonly state: SidebarBrowserControlState;
+  readonly resume?: BrowserHandbackResumePayload | undefined;
+}
+
+function isResumableThreadId(threadId: string | undefined): threadId is string {
+  return (
+    typeof threadId === "string" && threadId.trim().length > 0 && !threadId.startsWith("client:")
+  );
 }
 
 export interface UrlForwardMapping {
@@ -116,19 +155,20 @@ export class SidebarBrowserTabControlState {
   private needsFreshSnapshotValue = false;
   private activeRun: ActiveAgentRun | undefined;
   private thinkingHold: ThinkingHoldState | undefined;
+  private handoffInfo: HandoffDetails | undefined;
   private takeoverInfo: TakeoverDetails | undefined;
+  private resumeToken: ResumeTokenState | undefined;
   private readonly pendingQueue: Array<{
-    resolve: () => void;
-    reject: (error: Error) => void;
+    readonly threadId: string;
+    readonly resolve: () => void;
+    readonly reject: (error: Error) => void;
   }> = [];
   private thinkingTransitionTimer: ReturnType<typeof setTimeout> | undefined;
   private thinkingHoldTimer: ReturnType<typeof setTimeout> | undefined;
-  private readonly thinkingHoldMs: number;
 
   constructor(private readonly init: TabControlStateInit) {
     const now = init.now();
     this.updatedAtValue = now;
-    this.thinkingHoldMs = Math.max(0, init.thinkingHoldMs ?? DEFAULT_THINKING_HOLD_MS);
     this.collabTabFlag = init.collabTab === true;
     this.createdByAgentFlag = init.createdByAgent === true;
     this.boundThreadIdValue = init.boundThreadId;
@@ -187,6 +227,7 @@ export class SidebarBrowserTabControlState {
   isProtected(now = this.init.now()): boolean {
     return (
       this.controlModeValue === "agent_driving" ||
+      this.controlModeValue === "awaiting_user" ||
       this.controlModeValue === "user_control" ||
       (this.leaseExpiresAtValue !== undefined && now < this.leaseExpiresAtValue)
     );
@@ -260,6 +301,7 @@ export class SidebarBrowserTabControlState {
   ): SidebarBrowserCollabTabSummary {
     const displayUrl = this.displayUrl(fallbackUrl);
     const actionText = this.activeRun?.actionText ?? this.thinkingHold?.actionText;
+    const handoffReason = this.handoffInfo?.reason ?? this.takeoverInfo?.handoffReason;
     return {
       tabKey: this.init.tabKey,
       pageInstanceId: pageInstanceId ?? "",
@@ -271,6 +313,7 @@ export class SidebarBrowserTabControlState {
         : { boundAgentLabel: this.boundAgentLabelValue }),
       controlMode: this.controlModeValue,
       ...(actionText === undefined ? {} : { actionText }),
+      ...(handoffReason === undefined ? {} : { handoffReason }),
       ...(displayUrl === undefined ? {} : { displayUrl }),
       title,
       updatedAt: this.updatedAtValue,
@@ -294,6 +337,19 @@ export class SidebarBrowserTabControlState {
         startedAt: driving.startedAt,
       };
     }
+    if (this.controlModeValue === "awaiting_user" && this.handoffInfo !== undefined) {
+      return {
+        type: "control-state",
+        mode: "awaiting_user",
+        revision: this.controlRevision,
+        collabTab: this.collabTabFlag,
+        threadId: this.handoffInfo.threadId,
+        agentLabel: this.handoffInfo.agentLabel,
+        reason: this.handoffInfo.reason,
+        requestedAt: this.handoffInfo.requestedAt,
+        canTakeover: true,
+      };
+    }
     if (this.controlModeValue === "user_control") {
       const info = this.takeoverInfo;
       return {
@@ -310,6 +366,8 @@ export class SidebarBrowserTabControlState {
           : { previousAgentLabel: info.previousAgentLabel }),
         tookOverAt: info?.tookOverAt ?? this.init.now(),
         canHandback: true,
+        canResume: this.resumeToken !== undefined,
+        ...(info?.handoffReason === undefined ? {} : { handoffReason: info.handoffReason }),
       };
     }
     const displayUrl = this.displayUrl(fallbackUrl);
@@ -351,6 +409,7 @@ export class SidebarBrowserTabControlState {
       }
       await new Promise<void>((resolve, reject) => {
         const entry = {
+          threadId: params.threadId,
           resolve: () => {
             params.externalSignal?.removeEventListener("abort", onExternalAbort);
             resolve();
@@ -381,6 +440,8 @@ export class SidebarBrowserTabControlState {
 
     this.clearThinkingTimers();
     this.thinkingHold = undefined;
+    this.handoffInfo = undefined;
+    this.resumeToken = undefined;
 
     const controller = new AbortController();
     const onExternalAbort = () => {
@@ -401,12 +462,16 @@ export class SidebarBrowserTabControlState {
       actionSeq: this.actionSeqValue,
       startedAt,
     };
+    const previousMode = this.controlModeValue;
     this.activeRun = run;
     this.controlModeValue = "agent_driving";
     this.collabTabFlag = true;
     this.boundThreadIdValue = params.threadId;
     this.boundAgentLabelValue = params.agentLabel;
     this.touchLease(startedAt);
+    if (previousMode !== "agent_driving") {
+      this.init.onReleaseViewerHeldInput?.();
+    }
 
     let finished = false;
     return {
@@ -444,13 +509,16 @@ export class SidebarBrowserTabControlState {
         if (this.controlModeValue === "agent_driving") {
           this.touchLease();
           this.clearThinkingTimers();
-          if (this.thinkingHoldMs <= 0) {
+          const thinkingHoldMs = this.holdDuration(run.threadId);
+          if (thinkingHoldMs <= 0) {
             this.thinkingHold = undefined;
             this.controlModeValue = "idle";
             this.broadcast(getFallbackUrl());
             return;
           }
           const hold: ThinkingHoldState = {
+            expiresAt: this.init.now() + thinkingHoldMs,
+            getFallbackUrl,
             threadId: run.threadId,
             agentLabel: run.agentLabel,
             actionText: run.actionText,
@@ -461,11 +529,11 @@ export class SidebarBrowserTabControlState {
           };
           this.thinkingHold = hold;
           const transitionMs =
-            this.thinkingHoldMs >= THINKING_TRANSITION_DEBOUNCE_MS * 3
+            thinkingHoldMs >= THINKING_TRANSITION_DEBOUNCE_MS * 3
               ? THINKING_TRANSITION_DEBOUNCE_MS
               : Math.min(
                   THINKING_TRANSITION_DEBOUNCE_MS,
-                  Math.max(10, Math.floor(this.thinkingHoldMs / 4)),
+                  Math.max(10, Math.floor(thinkingHoldMs / 4)),
                 );
           this.thinkingTransitionTimer = setTimeout(() => {
             this.thinkingTransitionTimer = undefined;
@@ -482,45 +550,145 @@ export class SidebarBrowserTabControlState {
             this.broadcast(getFallbackUrl());
           }, transitionMs);
           this.thinkingTransitionTimer.unref();
-          this.thinkingHoldTimer = setTimeout(() => {
-            this.thinkingHoldTimer = undefined;
-            if (
-              this.controlModeValue !== "agent_driving" ||
-              this.activeRun !== undefined ||
-              this.thinkingHold !== hold
-            ) {
+          // Streaming deltas only move the deadline. Re-arm once the old deadline arrives.
+          const checkExpiry = () => {
+            if (this.thinkingHold !== hold) return;
+            const remaining = hold.expiresAt - this.init.now();
+            if (remaining > 0) {
+              this.thinkingHoldTimer = setTimeout(checkExpiry, remaining).unref();
               return;
             }
-            this.clearThinkingTimers();
-            this.thinkingHold = undefined;
-            this.controlModeValue = "idle";
-            this.touchLease();
-            this.broadcast(getFallbackUrl());
-          }, this.thinkingHoldMs);
-          this.thinkingHoldTimer.unref();
+            this.settleThinkingHold(hold.threadId, hold.getFallbackUrl());
+          };
+          this.thinkingHoldTimer = setTimeout(checkExpiry, thinkingHoldMs).unref();
         }
       },
     };
   }
 
-  /** Immediately end the inter-command thinking hold when the bound thread turn settles. */
-  settleThinkingHold(threadId: string, fallbackUrl: string | undefined): boolean {
+  private holdDuration(threadId: string): number {
+    return (
+      this.init.thinkingHoldMs ??
+      (threadId.startsWith("client:") ? CLIENT_THINKING_HOLD_MS : DEFAULT_THINKING_HOLD_MS)
+    );
+  }
+
+  refreshThinkingHold(threadId: string, getFallbackUrl: () => string | undefined): void {
+    const hold = this.thinkingHold;
     if (
       this.activeRun !== undefined ||
       this.controlModeValue !== "agent_driving" ||
-      this.thinkingHold === undefined
+      hold === undefined ||
+      hold.threadId !== threadId ||
+      this.boundThreadIdValue !== threadId
     ) {
-      return false;
+      return;
     }
-    if (this.thinkingHold.threadId !== threadId && this.boundThreadIdValue !== threadId) {
-      return false;
+    const now = this.init.now();
+    hold.expiresAt = now + this.holdDuration(threadId);
+    hold.getFallbackUrl = getFallbackUrl;
+    this.touchLease(now);
+  }
+
+  /** A turn can settle before the last command's finally block runs. */
+  settleThinkingHold(threadId: string, fallbackUrl: string | undefined): boolean {
+    if (this.controlModeValue !== "agent_driving") return false;
+    const reason = new Error("Browser command's turn ended");
+    if (this.activeRun !== undefined) {
+      if (this.activeRun.threadId !== threadId) {
+        return this.abortQueuedForThread(threadId, reason);
+      }
+      this.clearThinkingTimers();
+      this.thinkingHold = undefined;
+      const active = this.activeRun;
+      if (!active.controller.signal.aborted) {
+        active.controller.abort(reason);
+      }
+      this.abortQueuedForThread(threadId, reason);
+      // Keep activeRun until its finish() runs when another thread is still queued so that
+      // finish() wakes the next waiter instead of dropping it or overlapping teardown.
+      if (this.pendingQueue.length === 0) {
+        this.activeRun = undefined;
+      }
+      this.init.onReleaseHeldInput?.();
+    } else {
+      if (this.thinkingHold?.threadId !== threadId) return false;
+      this.clearThinkingTimers();
+      this.thinkingHold = undefined;
+      this.abortQueuedForThread(threadId, reason);
     }
-    this.clearThinkingTimers();
-    this.thinkingHold = undefined;
     this.controlModeValue = "idle";
     this.touchLease();
     this.broadcast(fallbackUrl);
     return true;
+  }
+
+  private abortQueuedForThread(threadId: string, reason: Error): boolean {
+    let aborted = false;
+    for (let i = this.pendingQueue.length - 1; i >= 0; i -= 1) {
+      const waiter = this.pendingQueue[i];
+      if (waiter?.threadId !== threadId) continue;
+      this.pendingQueue.splice(i, 1);
+      waiter.reject(reason);
+      aborted = true;
+    }
+    return aborted;
+  }
+
+  /**
+   * Agent-initiated handoff (`browser handoff --reason ...`): releases active driving/thinking
+   * hold, mints a one-time resume token, and moves the tab into `awaiting_user`.
+   */
+  requestHandoff(
+    params: {
+      readonly threadId: string;
+      readonly agentLabel: string;
+      readonly reason: string;
+      readonly originHostId?: string;
+    },
+    fallbackUrl: string | undefined,
+  ): SidebarBrowserControlState {
+    this.clearThinkingTimers();
+    this.thinkingHold = undefined;
+
+    this.controlEpochValue += 1;
+    const now = this.init.now();
+    const reason = params.reason.trim().slice(0, 512);
+    this.collabTabFlag = true;
+    this.boundThreadIdValue = params.threadId;
+    this.boundAgentLabelValue = params.agentLabel;
+    if (params.originHostId !== undefined) this.originHostIdValue = params.originHostId;
+    this.takeoverInfo = undefined;
+    this.handoffInfo = {
+      threadId: params.threadId,
+      agentLabel: params.agentLabel,
+      reason,
+      requestedAt: now,
+    };
+    this.resumeToken = isResumableThreadId(params.threadId)
+      ? {
+          token: randomUUID(),
+          threadId: params.threadId,
+          reason,
+          ...(this.originHostIdValue === undefined ? {} : { originHostId: this.originHostIdValue }),
+        }
+      : undefined;
+    this.controlModeValue = "awaiting_user";
+    this.touchLease(now);
+
+    const state = this.broadcast(fallbackUrl);
+
+    const active = this.activeRun;
+    this.activeRun = undefined;
+    const handoffError = new Error("Agent requested user handoff");
+    if (active && !active.controller.signal.aborted) {
+      active.controller.abort(handoffError);
+    }
+    for (const waiter of this.pendingQueue.splice(0, this.pendingQueue.length)) {
+      waiter.reject(handoffError);
+    }
+    if (active !== undefined) this.init.onReleaseHeldInput?.();
+    return state;
   }
 
   /**
@@ -532,15 +700,62 @@ export class SidebarBrowserTabControlState {
     fallbackUrl: string | undefined,
   ): SidebarBrowserControlState {
     this.clearThinkingTimers();
+    const previousMode = this.controlModeValue;
     const previousHold = this.thinkingHold;
+    const previousHandoff = this.handoffInfo;
+    const previousTakeover = this.takeoverInfo;
+    const previousResume = this.resumeToken;
+    const wasDriving = previousMode === "agent_driving" || previousHold !== undefined;
+    const wasAwaitingUser = previousMode === "awaiting_user";
+    const wasUserControl = previousMode === "user_control";
     this.thinkingHold = undefined;
+    this.handoffInfo = undefined;
 
     this.controlEpochValue += 1;
     const previousThreadId =
-      this.activeRun?.threadId ?? previousHold?.threadId ?? this.boundThreadIdValue;
+      this.activeRun?.threadId ??
+      previousHold?.threadId ??
+      previousHandoff?.threadId ??
+      this.boundThreadIdValue;
     const previousAgentLabel =
-      this.activeRun?.agentLabel ?? previousHold?.agentLabel ?? this.boundAgentLabelValue;
+      this.activeRun?.agentLabel ??
+      previousHold?.agentLabel ??
+      previousHandoff?.agentLabel ??
+      this.boundAgentLabelValue;
     const now = this.init.now();
+
+    let nextResume: ResumeTokenState | undefined;
+    let handoffReason: string | undefined;
+    if (wasAwaitingUser) {
+      handoffReason = previousHandoff?.reason;
+      nextResume =
+        previousResume ??
+        (isResumableThreadId(previousThreadId)
+          ? {
+              token: randomUUID(),
+              threadId: previousThreadId,
+              ...(handoffReason === undefined ? {} : { reason: handoffReason }),
+              ...(this.originHostIdValue === undefined
+                ? {}
+                : { originHostId: this.originHostIdValue }),
+            }
+          : undefined);
+    } else if (wasDriving) {
+      nextResume = isResumableThreadId(previousThreadId)
+        ? {
+            token: randomUUID(),
+            threadId: previousThreadId,
+            ...(this.originHostIdValue === undefined
+              ? {}
+              : { originHostId: this.originHostIdValue }),
+          }
+        : undefined;
+    } else if (wasUserControl) {
+      nextResume = previousResume;
+      handoffReason = previousTakeover?.handoffReason;
+    }
+
+    this.resumeToken = nextResume;
     this.controlModeValue = "user_control";
     this.collabTabFlag = true;
     this.takeoverInfo = {
@@ -548,6 +763,7 @@ export class SidebarBrowserTabControlState {
       ...(previousThreadId === undefined ? {} : { previousThreadId }),
       ...(previousAgentLabel === undefined ? {} : { previousAgentLabel }),
       tookOverAt: now,
+      ...(handoffReason === undefined ? {} : { handoffReason }),
     };
     this.touchLease(now);
 
@@ -566,31 +782,120 @@ export class SidebarBrowserTabControlState {
     return state;
   }
 
-  handback(fallbackUrl: string | undefined): SidebarBrowserControlState {
+  handback(fallbackUrl: string | undefined): HandbackResult {
+    const consumed = this.resumeToken;
+    this.resumeToken = undefined;
     this.clearThinkingTimers();
     this.thinkingHold = undefined;
+    this.handoffInfo = undefined;
+    this.takeoverInfo = undefined;
     this.controlModeValue = "idle";
     this.needsFreshSnapshotValue = true;
+    this.touchLease();
+    const state = this.broadcast(fallbackUrl);
+    if (consumed === undefined) {
+      return { state };
+    }
+    const url = this.displayUrl(fallbackUrl);
+    return {
+      state,
+      resume: {
+        threadId: consumed.threadId,
+        tabKey: this.init.tabKey,
+        ...(url === undefined ? {} : { url }),
+        ...(consumed.reason === undefined ? {} : { reason: consumed.reason }),
+        ...(consumed.originHostId === undefined ? {} : { originHostId: consumed.originHostId }),
+      },
+    };
+  }
+
+  /**
+   * Dismiss `user_control` or `awaiting_user` back to `idle` and invalidate any resume token
+   * without waking the bound Thread.
+   */
+  dismiss(fallbackUrl: string | undefined): SidebarBrowserControlState {
+    if (this.controlModeValue !== "user_control" && this.controlModeValue !== "awaiting_user") {
+      return this.currentState(fallbackUrl);
+    }
+    this.clearThinkingTimers();
+    this.thinkingHold = undefined;
+    this.resumeToken = undefined;
+    this.handoffInfo = undefined;
     this.takeoverInfo = undefined;
+    this.controlModeValue = "idle";
+    this.needsFreshSnapshotValue = true;
     this.touchLease();
     return this.broadcast(fallbackUrl);
   }
 
   /**
-   * Implicitly release `user_control` when the bound thread starts a new turn.
-   * Preserves `needsFreshSnapshot = true` via `handback()` so the new turn must re-snapshot first.
+   * Implicitly release `user_control` or `awaiting_user` when the bound thread starts a new turn.
+   * Invalidates any pending resume token without triggering a wake-up and keeps `needsFreshSnapshot = true`.
    */
   handbackOnTurnStart(threadId: string, fallbackUrl: string | undefined): boolean {
-    if (this.controlModeValue !== "user_control" || this.boundThreadIdValue !== threadId) {
+    if (
+      (this.controlModeValue !== "user_control" && this.controlModeValue !== "awaiting_user") ||
+      !this.matchesThread(threadId)
+    ) {
       return false;
     }
-    this.handback(fallbackUrl);
+    this.clearThinkingTimers();
+    this.thinkingHold = undefined;
+    this.resumeToken = undefined;
+    this.handoffInfo = undefined;
+    this.takeoverInfo = undefined;
+    this.controlModeValue = "idle";
+    this.needsFreshSnapshotValue = true;
+    this.touchLease();
+    this.broadcast(fallbackUrl);
     return true;
+  }
+
+  /**
+   * Invalidate control state and any pending resume token when the bound thread is closed,
+   * deleted, or archived (never called for ordinary `turn/completed`).
+   */
+  invalidateThreadControl(threadId: string, fallbackUrl: string | undefined): boolean {
+    const settled = this.settleThinkingHold(threadId, fallbackUrl);
+    if (this.resumeToken?.threadId === threadId) {
+      this.resumeToken = undefined;
+    }
+    if (this.controlModeValue === "awaiting_user" && this.matchesThread(threadId)) {
+      this.clearThinkingTimers();
+      this.thinkingHold = undefined;
+      this.handoffInfo = undefined;
+      this.resumeToken = undefined;
+      this.controlModeValue = "idle";
+      this.touchLease();
+      this.broadcast(fallbackUrl);
+      return true;
+    }
+    if (this.controlModeValue === "user_control" && this.matchesThread(threadId)) {
+      this.resumeToken = undefined;
+      if (this.takeoverInfo?.handoffReason !== undefined) {
+        const { handoffReason: _dropped, ...rest } = this.takeoverInfo;
+        this.takeoverInfo = rest;
+      }
+      this.broadcast(fallbackUrl);
+      return true;
+    }
+    return settled;
+  }
+
+  private matchesThread(threadId: string): boolean {
+    return (
+      this.boundThreadIdValue === threadId ||
+      this.handoffInfo?.threadId === threadId ||
+      this.takeoverInfo?.previousThreadId === threadId ||
+      this.resumeToken?.threadId === threadId
+    );
   }
 
   abortAll(reason: Error): void {
     this.clearThinkingTimers();
     this.thinkingHold = undefined;
+    this.resumeToken = undefined;
+    this.handoffInfo = undefined;
     const active = this.activeRun;
     this.activeRun = undefined;
     if (active && !active.controller.signal.aborted) {

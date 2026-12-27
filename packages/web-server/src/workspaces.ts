@@ -1507,7 +1507,26 @@ export class Workspaces {
     if (native) return native;
     const workspace = this.require(workspaceId);
     assertWorkspaceRootRevision(patch.expectedRootPaths, this.rootPathsOf(workspaceId));
-    patchLocalWorkspaceAtomically(workspace, patch, workspacePath, (w) => this.touch(w));
+    const previousCustomTitles = this.state.customTitles;
+    patchLocalWorkspaceAtomically(workspace, patch, workspacePath, (w) => {
+      if (patch.title !== undefined) {
+        const next = workspaceOverrides.nextCustomTitlesOnRename(
+          workspaceOverrides.readCustomTitles(previousCustomTitles),
+          w,
+          w.title,
+          this.referenceProjectRoots,
+        );
+        if (next) this.state.customTitles = next;
+        else delete this.state.customTitles;
+      }
+      try {
+        this.touch(w);
+      } catch (error) {
+        if (previousCustomTitles) this.state.customTitles = previousCustomTitles;
+        else delete this.state.customTitles;
+        throw error;
+      }
+    });
     return { workspace };
   }
 

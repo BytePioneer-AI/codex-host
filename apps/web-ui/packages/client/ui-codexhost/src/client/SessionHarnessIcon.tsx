@@ -107,6 +107,7 @@ export function SessionHarnessIcon({
           id={identity.id}
           src={icon.src}
           presentationUrl={icon.presentationUrl}
+          hostOnline={hostOnline}
           size={SIDEBAR_ICON_SIZE}
           fallback={<IconDataOutlineRegular size={SIDEBAR_ICON_SIZE} />}
         />

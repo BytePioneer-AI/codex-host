@@ -1,5 +1,4 @@
 import { createReadStream } from "node:fs";
-import path from "node:path";
 import { createInterface } from "node:readline";
 import type { HostTurnId } from "@codexhost/shared-contracts";
 
@@ -12,6 +11,12 @@ import {
 } from "@codexhost/harness-adapter";
 
 import type { AntigravityPromptUsage } from "./acp-types.js";
+import {
+  ANTIGRAVITY_CLI_APP_DATA_DIR,
+  antigravityTranscriptPath,
+  assertAntigravityAppDataDir,
+  type AntigravityAppDataDir,
+} from "./native-app-data.js";
 import { readFileFingerprint, readNativeDbFingerprint } from "./native-db-fingerprint.js";
 import {
   readAntigravityRequestMetadata,
@@ -22,6 +27,7 @@ import { nativeConversationDbPath } from "./native-turn-boundaries.js";
 export interface AntigravitySessionUsageTrackerOptions {
   nativeSessionId: string;
   homedir: string;
+  appDataDir?: AntigravityAppDataDir;
   expectedInitialTurns?: number;
   activeModel?: string;
 }
@@ -177,6 +183,7 @@ export class AntigravitySessionUsageTracker {
   readonly #dbPath: string;
   readonly #nativeSessionId: string;
   readonly #home: string;
+  readonly #appDataDir: AntigravityAppDataDir;
   #timingTurn: TimingTurn = { startedAtMs: 0 };
   readonly #consumed = new Map<number, HostUsageRequest>();
   readonly #requests = new Map<number, HostUsageRequest>();
@@ -204,18 +211,20 @@ export class AntigravitySessionUsageTracker {
   constructor(options: AntigravitySessionUsageTrackerOptions) {
     this.#nativeSessionId = options.nativeSessionId;
     this.#home = options.homedir;
+    this.#appDataDir = options.appDataDir
+      ? assertAntigravityAppDataDir(options.appDataDir)
+      : ANTIGRAVITY_CLI_APP_DATA_DIR;
     this.#expectedInitialTurns = options.expectedInitialTurns ?? 0;
     this.#activeModel = normalizeAntigravityUsageModel(options.activeModel).model;
-    this.#dbPath = nativeConversationDbPath(options.nativeSessionId, options.homedir);
-    this.#file = path.join(
-      options.homedir,
-      ".gemini",
-      "antigravity-cli",
-      "brain",
+    this.#dbPath = nativeConversationDbPath(
       options.nativeSessionId,
-      ".system_generated",
-      "logs",
-      "transcript.jsonl",
+      options.homedir,
+      this.#appDataDir,
+    );
+    this.#file = antigravityTranscriptPath(
+      options.nativeSessionId,
+      options.homedir,
+      this.#appDataDir,
     );
   }
 
@@ -721,6 +730,7 @@ export class AntigravitySessionUsageTracker {
           this.#home,
           result.steps,
           needed,
+          this.#appDataDir,
         );
         if (dbFingerprint !== null && result.metadata !== null) {
           this.#metadataFingerprint = dbFingerprint;

@@ -447,10 +447,11 @@ export function buildSandboxedSrcDoc(options: {
   const headInjection = [
     `<meta charset="utf-8">`,
     `<meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}">`,
+    `<meta name="viewport" content="width=device-width, initial-scale=1">`,
     `<style id="codexhost-ui-theme">`,
     `:root{${varsCss}}`,
     `*,*::before,*::after{box-sizing:border-box;}`,
-    `html{color-scheme:${options.initialTheme.colorScheme};background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);margin:0;padding:0;font-family:var(--dsw-font-family);overflow-x:hidden;overflow-y:${options.fillContainer ? "auto" : "hidden"};}`,
+    `html{color-scheme:${options.initialTheme.colorScheme};background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);margin:0;padding:0;font-family:var(--dsw-font-family);-webkit-text-size-adjust:100%;overflow-x:hidden;overflow-y:${options.fillContainer ? "auto" : "hidden"};}`,
     `body{display:flow-root;margin:0;padding:0;background:transparent;color:inherit;font-family:inherit;overflow-x:hidden;overflow-y:${options.fillContainer ? "auto" : "hidden"};}`,
     `html[data-codexhost-readonly="true"] button,html[data-codexhost-readonly="true"] input,html[data-codexhost-readonly="true"] textarea,html[data-codexhost-readonly="true"] select{cursor:default;}`,
     `</style>`,
@@ -483,6 +484,15 @@ export function buildSandboxedSrcDoc(options: {
     return `${trimmed.slice(0, headOpenEnd)}\n${headInjection}${trimmed.slice(headOpenEnd)}`;
   }
   return `<!DOCTYPE html>\n<html data-theme="${options.initialTheme.colorScheme}">\n<head>\n${headInjection}\n</head>\n<body>\n${options.html}\n</body>\n</html>`;
+}
+
+function canUseBlobUrl(): boolean {
+  return (
+    typeof Blob !== "undefined" &&
+    typeof URL !== "undefined" &&
+    typeof URL.createObjectURL === "function" &&
+    typeof URL.revokeObjectURL === "function"
+  );
 }
 
 export function SandboxedHtmlFrame({
@@ -543,7 +553,13 @@ export function SandboxedHtmlFrame({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [html, readonly, fillContainer, resetKey]);
 
+  const useBlobUrl = canUseBlobUrl();
+  const [blobFrame, setBlobFrame] = useState<{
+    readonly token: string;
+    readonly url: string;
+  } | null>(null);
   const [ready, setReady] = useState(false);
+  const lastThemeSignatureRef = useRef(initialThemeSignature);
   const [height, setHeight] = useState<number>(() => {
     const maxH = computeMaxFrameHeight();
     return clampHeight(initialHeight ?? 240, maxH);
@@ -556,6 +572,21 @@ export function SandboxedHtmlFrame({
   const stateTimerRef = useRef<number | null>(null);
   const pendingStateRef = useRef<unknown>(undefined);
   const hasPendingStateRef = useRef(false);
+
+  // Serve sandboxed HTML through a same-origin blob: URL so native mobile WebView navigation
+  // guards (which allow same-origin http(s) and local sub-frame blob: URLs, not about:srcdoc)
+  // render the card while `sandbox="allow-scripts"` keeps the iframe in an opaque null origin.
+  useEffect(() => {
+    if (!useBlobUrl) {
+      setBlobFrame(null);
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([srcDoc], { type: "text/html;charset=utf-8" }));
+    setBlobFrame({ token, url });
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [srcDoc, token, useBlobUrl]);
 
   useEffect(() => {
     setReady(false);
@@ -645,6 +676,21 @@ export function SandboxedHtmlFrame({
       switch (record.type) {
         case "ready": {
           setReady(true);
+          const latestTheme = readHostThemeSnapshot();
+          const latestSignature = serializeThemeSignature(latestTheme);
+          if (latestSignature !== lastThemeSignatureRef.current) {
+            lastThemeSignatureRef.current = latestSignature;
+            win.postMessage(
+              {
+                channel: HOST_CHANNEL,
+                token,
+                type: "theme",
+                colorScheme: latestTheme.colorScheme,
+                vars: latestTheme.vars,
+              },
+              "*",
+            );
+          }
           if (
             typeof record.height === "number" &&
             Number.isFinite(record.height) &&
@@ -708,15 +754,15 @@ export function SandboxedHtmlFrame({
   // Live theme hot-sync via postMessage (never reloads the iframe).
   useEffect(() => {
     let themeRafId: number | null = null;
-    let lastThemeSignature = initialThemeSignature;
+    lastThemeSignatureRef.current = initialThemeSignature;
 
     const pushTheme = (): void => {
       const win = iframeRef.current?.contentWindow;
       if (!win) return;
       const snapshot = readHostThemeSnapshot();
       const signature = serializeThemeSignature(snapshot);
-      if (signature === lastThemeSignature) return;
-      lastThemeSignature = signature;
+      if (signature === lastThemeSignatureRef.current) return;
+      lastThemeSignatureRef.current = signature;
       win.postMessage(
         {
           channel: HOST_CHANNEL,
@@ -776,6 +822,8 @@ export function SandboxedHtmlFrame({
     ? undefined
     : { height: `${String(displayHeight)}px` };
 
+  const activeBlobUrl = useBlobUrl && blobFrame?.token === token ? blobFrame.url : undefined;
+
   return (
     <div
       className={clsx(css.root, fillContainer && css.fill, className)}
@@ -783,14 +831,29 @@ export function SandboxedHtmlFrame({
       data-sandbox-ready={ready ? "true" : "false"}
       data-sandbox-readonly={readonly ? "true" : undefined}
     >
-      <iframe
-        ref={iframeRef}
-        className={css.iframe}
-        title={title}
-        srcDoc={srcDoc}
-        sandbox="allow-scripts"
-        referrerPolicy="no-referrer"
-      />
+      {useBlobUrl ? (
+        activeBlobUrl !== undefined ? (
+          <iframe
+            key={activeBlobUrl}
+            ref={iframeRef}
+            className={css.iframe}
+            title={title}
+            src={activeBlobUrl}
+            sandbox="allow-scripts"
+            referrerPolicy="no-referrer"
+          />
+        ) : null
+      ) : (
+        <iframe
+          key={token}
+          ref={iframeRef}
+          className={css.iframe}
+          title={title}
+          srcDoc={srcDoc}
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
+        />
+      )}
     </div>
   );
 }

@@ -119,12 +119,15 @@ export function nativeProjectCommands(
             ...(name !== undefined ? { name } : {}),
             ...(roots !== undefined ? { roots } : {}),
           });
+          if (name !== undefined) workspaces.removeNativeTitleOverride(workspaceId);
           await refreshCommitted();
         }
         const workspace = workspaces.get(workspaceId);
         if (!workspace)
           throw new RpcError("workspace/not-found", "The Codex project is no longer available.");
-        return { workspace };
+        return name !== undefined && workspace.title !== name
+          ? { workspace: workspaces.setNativeTitleOverride(workspaceId, workspace.title, name) }
+          : { workspace };
       }),
     delete: (workspaceId) =>
       mutate(async () => {

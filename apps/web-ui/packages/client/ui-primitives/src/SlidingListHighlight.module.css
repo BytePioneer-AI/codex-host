@@ -11,6 +11,11 @@
   position: relative;
 }
 
+/* Leaving card mode hides immediately: no fade on stale geometry. */
+.container[data-highlight-inactive] .indicator {
+  transition: none;
+}
+
 .indicator {
   position: absolute;
   top: 0;

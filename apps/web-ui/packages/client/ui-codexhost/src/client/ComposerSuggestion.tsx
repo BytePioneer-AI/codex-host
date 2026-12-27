@@ -12,6 +12,8 @@ import {
 } from "./composer-suggestions.ts";
 import css from "./ComposerSuggestion.module.css";
 
+const SUGGESTING_HARNESSES = new Set(["codex", "claude-code", "antigravity"]);
+
 type SuggestionProps = PropsRuntime<"conversation.input.suggestion"> &
   PropsLocale<"codexhostImport">;
 
@@ -71,15 +73,18 @@ export function ComposerSuggestion({
   const harness = useProjection("harnessIdentity");
   const connection = useProjection("nativeConnection");
   const local = !threadId.startsWith("web-remote:");
+  const generatesItself = harness?.id === "claude-code";
   const sessionReady =
     open &&
-    harness?.id === "codex" &&
+    SUGGESTING_HARNESSES.has(harness?.id ?? "") &&
     local &&
     (connection === undefined || connection?.state === "connected");
   // Keep the Runtime subscription across active Turns: turn/completed reaches
   // the Runtime before the UI can observe running=false, so the subscription
   // must survive the run for completion to trigger generation.
-  const subscribed = enabled && visiblePage && sessionReady && !locked;
+  // Claude Code generates in its own process, whatever the page does meanwhile. Keep a
+  // suggestion that arrives while the user types or looks away: it has already been paid for.
+  const subscribed = enabled && sessionReady && (generatesItself || (visiblePage && !locked));
   const blocked = !sessionReady || locked || running || submitting;
   const [dismissedTurn, setDismissedTurn] = useState<string | null>(null);
 

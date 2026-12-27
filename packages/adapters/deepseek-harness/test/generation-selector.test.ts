@@ -91,10 +91,10 @@ afterEach(() => {
 });
 
 describe("DeepSeek executable generation probe", () => {
-  it("includes the live-tested 0.3.0-rc.5 release in the verified list", () => {
+  it("retains prior releases and includes the live-tested 0.4.0-rc.1", () => {
     expect(DEEPSEEK_VERIFIED_VERSIONS).toContain("0.3.0-rc.4");
-    expect(DEEPSEEK_VERIFIED_VERSIONS.at(-1)).toBe("0.3.0-rc.5");
-    expect(DEEPSEEK_NEWEST_VERIFIED_VERSION).toBe("0.3.0-rc.5");
+    expect(DEEPSEEK_VERIFIED_VERSIONS.slice(-2)).toEqual(["0.3.0-rc.5", "0.4.0-rc.1"]);
+    expect(DEEPSEEK_NEWEST_VERIFIED_VERSION).toBe("0.4.0-rc.1");
   });
 
   it("keeps both plugin notices in sync with the minimum and newest verified versions", () => {
@@ -234,6 +234,7 @@ describe("DeepSeek executable generation probe", () => {
     ["0.3.0-rc.3", "modern", "0.3.0-rc.3"],
     ["0.3.0-rc.4", "modern", "0.3.0-rc.4"],
     ["0.3.0-rc.5", "modern", "0.3.0-rc.5"],
+    ["0.4.0-rc.1", "modern", "0.4.0-rc.1"],
     ["0.2.0-rc.2\n", "modern", "0.2.0-rc.2"],
     ["0.2.0-rc.2\r\n", "modern", "0.2.0-rc.2"],
     ["0.1.7-rc.1\n", "modern", "0.1.7-rc.1"],

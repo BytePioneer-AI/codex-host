@@ -15,6 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { createShellResizeDeferrer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   SessionListState,
   SessionSummary,
@@ -531,10 +532,11 @@ export function SessionSummaryIslandToggle({
     eligible ? sessionId : undefined,
     eligible ? uiCardsHostId : undefined,
   );
+  // Subscribe read-only here: `SessionFloatingSummaryIsland` owns lazy Git status refreshes.
   const { state: gitState, changeCount } = useGitSummaryStatus({
     gitStore,
     sessionId: !isRemote ? sessionId : undefined,
-    enabled: eligible && !isRemote,
+    enabled: false,
     refreshToken: running,
   });
 
@@ -567,9 +569,9 @@ export function SessionSummaryIslandToggle({
     summaryIslandPreferenceStore.toggle();
   }, [controller, paneLayout.mode, sessionId]);
 
-  if (!eligible || sections.length === 0) return null;
-
   const islandState = resolveSummaryIslandState(paneLayout, pinnedOpen, overlayOpen, false);
+  const canLazyLoadGitOnOpen = !isRemote && Boolean(summaryCwd) && !gitState.reposLoaded;
+  if (!eligible || (sections.length === 0 && !canLazyLoadGitOnOpen)) return null;
 
   return (
     <SummaryIslandToggleButton
@@ -624,22 +626,29 @@ export function SessionFloatingSummaryIsland({
       );
     };
     measure();
+    const deferrer = createShellResizeDeferrer(host, measure);
+    const onGeometryChange = (): void => {
+      if (deferrer.defer()) return;
+      measure();
+    };
     let mutationObserver: MutationObserver | undefined;
     if (contentEl !== null && typeof MutationObserver !== "undefined") {
-      mutationObserver = new MutationObserver(measure);
+      mutationObserver = new MutationObserver(onGeometryChange);
       mutationObserver.observe(contentEl, { attributes: true, attributeFilter: ["style"] });
     }
     if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", measure);
+      window.addEventListener("resize", onGeometryChange);
       return () => {
-        window.removeEventListener("resize", measure);
+        deferrer.dispose();
+        window.removeEventListener("resize", onGeometryChange);
         mutationObserver?.disconnect();
         controller.clearPaneLayout(sessionId);
       };
     }
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(onGeometryChange);
     observer.observe(host);
     return () => {
+      deferrer.dispose();
       observer.disconnect();
       mutationObserver?.disconnect();
       controller.clearPaneLayout(sessionId);
@@ -703,6 +712,7 @@ export function SessionFloatingSummaryIsland({
 
   const eligible =
     sessionId !== undefined && phase === "active" && paneLayout.visible && !isRightExpanded;
+  const islandWantsOpen = paneLayout.mode === "overlay" ? overlayOpen : pinnedOpen;
   const relatedSubagents = useRelatedSubagentsSummary(
     sessionId,
     relatedStore,
@@ -716,7 +726,7 @@ export function SessionFloatingSummaryIsland({
   const { state: gitState, changeCount } = useGitSummaryStatus({
     gitStore,
     sessionId: sessionId !== undefined && !isRemote ? sessionId : undefined,
-    enabled: eligible && !isRemote,
+    enabled: eligible && islandWantsOpen && !isRemote,
     refreshToken: running,
   });
 

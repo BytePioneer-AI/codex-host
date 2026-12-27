@@ -1,12 +1,15 @@
 import crypto from "node:crypto";
 
-import { app, dialog, shell, type BrowserWindow, type WebContents } from "electron";
+import { app, dialog, nativeImage, shell, type BrowserWindow, type WebContents } from "electron";
 
 import {
+  DEFAULT_APP_ICON,
   IPC_MEMORY_DIAG_REQUEST,
   SHELL_BUNDLE_ID,
+  type AppIconPreset,
   type ExtensionWindowManager,
   type MenuBarIconStatePayload,
+  type MenuBarIconPreset,
   type NativeDownloadController,
   type NativeNotificationController,
   type NativeOcclusionBridge,
@@ -15,6 +18,7 @@ import {
   type NativeTrayAndMenuController,
   type ShellCoreHostContext,
 } from "../../shared/contracts.js";
+import { AppIconController, resolveDockIconPath } from "./app-icon.js";
 import {
   canonicalizeDataDir,
   extractCliArgsFromProcessArgv,
@@ -47,6 +51,7 @@ import {
   applyMainNavigationCommit,
   createGeometryAdapter,
   isRemoteHostNavigationActive,
+  resolveWindowIconPath,
 } from "./main-window.js";
 import {
   MemoryDiagnosticsSampler,
@@ -82,6 +87,7 @@ import { createShellIpcHandlers } from "./shell-ipc-handlers.js";
 import {
   buildUserAgent,
   resolveDefaultUiDir,
+  resolveIconsDir,
   resolvePackageVersion,
   resolvePreloadPath,
 } from "./shell-paths.js";
@@ -132,6 +138,7 @@ export class ShellApplication {
   private readonly processIdentity: ReturnType<typeof createProcessIdentityProvider>;
   private readonly zoom: ZoomController;
   private readonly menuBarIcon: MenuBarIconController;
+  private readonly appIcon: AppIconController;
   private readonly windowState: WindowStateStore;
   private readonly visibility = new WindowVisibilityTracker(true);
   private readonly hibernateCoordinator: HibernateCoordinator;
@@ -210,6 +217,7 @@ export class ShellApplication {
     this.processIdentity = createProcessIdentityProvider(() => this.launcher.executable);
     this.zoom = ZoomController.load(this.canonicalDataDir);
     this.menuBarIcon = MenuBarIconController.load(this.canonicalDataDir);
+    this.appIcon = AppIconController.load(this.canonicalDataDir);
     this.windowState = WindowStateStore.load(this.canonicalDataDir);
     this.hibernateCoordinator = new HibernateCoordinator({
       getMainWindow: () => this.mainWindow?.getWindow() ?? null,
@@ -392,6 +400,7 @@ export class ShellApplication {
         this.hibernateCoordinator.onMainWindowVisibilityChanged();
         this.memoryDiagnostics?.syncActiveState();
       },
+      onWindowCreated: () => this.applyWindowIcon(this.appIcon.getIcon(), true),
       onCloseRequested: () => this.setMainVisible(false),
       onDestroyed: () => this.handleMainDestroyed(),
       onOpenPreviewWindow: (url, loginUrl) => this.previewWindows.open(url, loginUrl),
@@ -502,6 +511,7 @@ export class ShellApplication {
         setMainVisible: (visible) => this.setMainVisible(visible),
         applyZoom: (caller, nextPercent) => this.applyZoom(caller, nextPercent),
         setMenuBarIconVisible: (visible) => this.applyMenuBarIconVisible(visible),
+        setAppIcon: (icon, menuBarIcon) => this.applyAppIcon(icon, menuBarIcon),
         onNotificationStreamHandoff: (payload) => {
           this.hibernateCoordinator.completeWakeHandoff(payload);
         },
@@ -524,8 +534,10 @@ export class ShellApplication {
       this.version,
       this.processIdentity,
     );
+    this.trayAndMenu.setAppIcon?.(this.appIcon.getIcon(), this.appIcon.getMenuBarIcon());
     this.trayAndMenu.setTrayVisible(this.menuBarIcon.getVisible());
     this.trayAndMenu.ensureTray();
+    this.applyAppIconToNativeShell(this.appIcon.getIcon(), this.appIcon.getMenuBarIcon());
 
     this.watcher = new WebReadinessWatcher(this.launcher, this.processIdentity, (event) =>
       this.handleWebEvent(event),
@@ -820,6 +832,51 @@ export class ShellApplication {
       this.syncMacDockPolicyIfAllWindowsHidden();
     }
     return state;
+  }
+
+  private applyWindowIcon(icon: AppIconPreset, preserveDefault = false): void {
+    if (process.platform === "darwin" || (preserveDefault && icon === DEFAULT_APP_ICON)) return;
+    const win = this.mainWindow?.getWindow();
+    if (!win || win.isDestroyed() || typeof win.setIcon !== "function") return;
+    const iconPath =
+      icon === DEFAULT_APP_ICON
+        ? (resolveWindowIconPath(process.platform) ?? resolveDockIconPath(resolveIconsDir(), icon))
+        : resolveDockIconPath(resolveIconsDir(), icon);
+    if (!iconPath) return;
+    try {
+      const image = nativeImage.createFromPath(iconPath);
+      if (!image.isEmpty()) win.setIcon(image);
+    } catch {
+      // ignore unsupported platform
+    }
+  }
+
+  private applyAppIconToNativeShell(icon: AppIconPreset, menuBarIcon: MenuBarIconPreset): void {
+    this.trayAndMenu.setAppIcon?.(icon, menuBarIcon);
+    if (process.platform === "darwin") {
+      if (icon === DEFAULT_APP_ICON && !this.appIcon.getState().revision) {
+        return;
+      }
+      const iconPath = resolveDockIconPath(resolveIconsDir(), icon);
+      if (iconPath) {
+        try {
+          const image = nativeImage.createFromPath(iconPath);
+          if (!image.isEmpty()) app.dock?.setIcon(image);
+        } catch {
+          // ignore unsupported platform
+        }
+      }
+      return;
+    }
+    this.applyWindowIcon(icon);
+  }
+
+  private applyAppIcon(icon: AppIconPreset, menuBarIcon: MenuBarIconPreset): void {
+    const { state, changed } = this.appIcon.commit(icon, menuBarIcon);
+    if (changed) {
+      this.appIcon.persistIfChanged(this.canonicalDataDir);
+      this.applyAppIconToNativeShell(state.icon, state.menuBarIcon);
+    }
   }
 
   private applyMacActivationPolicy(policy: "regular" | "accessory"): void {
@@ -1367,6 +1424,7 @@ export class ShellApplication {
     this.windowState.flush();
     this.zoom.persistIfChanged(this.canonicalDataDir);
     this.menuBarIcon.persistIfChanged(this.canonicalDataDir);
+    this.appIcon.persistIfChanged(this.canonicalDataDir);
     this.notifications.dispose();
     this.trayAndMenu.dispose();
     this.readyFile?.removeIfOwned();

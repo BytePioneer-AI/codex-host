@@ -3,7 +3,10 @@ import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 import {
   NOTIFICATION_SOUND_PRESETS,
   SHELL_IPC_COMMANDS,
+  isSidebarCookieBrowserId,
+  type AppIconPreset,
   type DownloadStartParams,
+  type MenuBarIconPreset,
   type MenuBarIconStatePayload,
   type NotificationMode,
   type NotificationSendPayload,
@@ -23,6 +26,7 @@ import {
   type SidebarCookieBrowserId,
   type WindowVisibilityPayload,
 } from "../../shared/contracts.js";
+import { normalizeAppIcon, normalizeMenuBarIcon } from "./app-icon.js";
 import { authorizeIpcCommand, type OriginCheckContext } from "./security.js";
 import type { LaunchSurface, PreloadBootstrapConfig, WindowThemeSource } from "./types.js";
 
@@ -53,6 +57,7 @@ export interface ShellIpcHandlers {
   windowClose(caller: IpcCallerInfo): void;
   windowOpenSession(caller: IpcCallerInfo, route: string, title: string | null): Promise<string>;
   windowAllowForeground(): boolean;
+  windowSetAppIcon(icon: AppIconPreset, menuBarIcon: MenuBarIconPreset): void;
   windowSetTheme(caller: IpcCallerInfo, theme: WindowThemeSource): void;
   windowChromeState(caller: IpcCallerInfo): { maximized: boolean; fullscreen: boolean };
   showPageMenu(caller: IpcCallerInfo, x?: number, y?: number): void;
@@ -84,7 +89,7 @@ export interface ShellIpcHandlers {
   windowSetMediaActivity(source: string, active: boolean): void;
   windowSetMemoryDraft(active: boolean): void;
   notificationTakeClick(): unknown;
-  notificationGetState(): Promise<unknown>;
+  notificationGetState(includeSounds?: boolean): Promise<unknown>;
   notificationRequestPermission(): Promise<unknown>;
   notificationSetEnabled(enabled: boolean): Promise<boolean>;
   notificationSetMode(mode: NotificationMode): Promise<NotificationMode>;
@@ -106,6 +111,7 @@ export interface ShellIpcHandlers {
     url: string | null,
   ): Promise<void>;
   sidebarBrowserNavigate(tabId: string, url: string): Promise<void>;
+  sidebarBrowserSetAnnotate(tabId: string, enabled: boolean): Promise<boolean>;
   sidebarBrowserSetBounds(tabId: string, bounds: SidebarBrowserBounds): Promise<void>;
   sidebarBrowserNavAction(tabId: string, action: SidebarBrowserNavAction): Promise<void>;
   sidebarBrowserClose(tabId: string): Promise<void>;
@@ -178,14 +184,6 @@ function parseNotificationSoundPatch(raw: unknown): NotificationSoundPatch {
   return patch;
 }
 
-const COOKIE_BROWSER_IDS = new Set<SidebarCookieBrowserId>([
-  "chrome",
-  "arc",
-  "edge",
-  "brave",
-  "firefox",
-  "safari",
-]);
 const MAX_COOKIE_PROFILE_ID_LEN = 256;
 const MAX_COOKIE_IMPORT_SITES = 200;
 const MAX_COOKIE_SITE_LEN = 255;
@@ -199,8 +197,8 @@ function parseSidebarAction(raw: unknown): SidebarBrowserNavAction {
 }
 
 function parseCookieBrowserId(raw: unknown): SidebarCookieBrowserId {
-  if (typeof raw === "string" && COOKIE_BROWSER_IDS.has(raw as SidebarCookieBrowserId)) {
-    return raw as SidebarCookieBrowserId;
+  if (isSidebarCookieBrowserId(raw)) {
+    return raw;
   }
   throw new Error(`Unsupported browser id: ${String(raw)}`);
 }
@@ -376,6 +374,11 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
         );
       case "window_allow_foreground":
         return handlers.windowAllowForeground();
+      case "window_set_app_icon":
+        return handlers.windowSetAppIcon(
+          normalizeAppIcon(args.icon),
+          normalizeMenuBarIcon(args.menuBarIcon),
+        );
       case "window_set_theme":
         return handlers.windowSetTheme(caller, parseTheme(args.theme));
       case "window_chrome_state":
@@ -428,7 +431,7 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
       case "notification_take_click":
         return handlers.notificationTakeClick();
       case "notification_get_state":
-        return handlers.notificationGetState();
+        return handlers.notificationGetState(args.includeSounds === true);
       case "notification_request_permission":
         return handlers.notificationRequestPermission();
       case "notification_set_enabled":
@@ -480,6 +483,11 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
         );
       case "sidebar_browser_navigate":
         return handlers.sidebarBrowserNavigate(String(args.tabId ?? ""), String(args.url ?? ""));
+      case "sidebar_browser_set_annotate":
+        return handlers.sidebarBrowserSetAnnotate(
+          typeof args.tabId === "string" ? args.tabId : "",
+          Boolean(args.enabled),
+        );
       case "sidebar_browser_set_bounds":
         return handlers.sidebarBrowserSetBounds(
           String(args.tabId ?? ""),

@@ -60,7 +60,15 @@ import {
   type RendererCredentialImportClient,
 } from "./credential-imports.js";
 import { accountDisplayText } from "./account-privacy.js";
-import { createHarnessAccounts, type RendererHarnessAccountClient } from "./harness-accounts.js";
+import {
+  isAccountsPageEligibleHarness,
+  isAccountsPageEligibleRow,
+} from "./accounts-eligibility.js";
+import {
+  createHarnessAccounts,
+  hasHarnessActiveIdentityChanged,
+  type RendererHarnessAccountClient,
+} from "./harness-accounts.js";
 import {
   formatHarnessAuthError,
   isHarnessAuthExternalConflictError,
@@ -107,19 +115,6 @@ function isExcludedAvailability(
   availability: RendererConnectionAgentSnapshot["availability"],
 ): boolean {
   return availability === "notInstalled" || (availability as string) === "disabled";
-}
-
-function isAccountsPageEligibleHarness(
-  status: HarnessAuthStatus | undefined,
-  hasAccountSource: boolean,
-): boolean {
-  if (status?.mode === "external-app") return false;
-  return (
-    hasAccountSource ||
-    !!status?.methods.some(
-      ({ primitive }) => primitive !== "secret-form" && primitive !== "external-app-handoff",
-    )
-  );
 }
 
 function createResetCreditIdempotencyKey(): string {
@@ -492,9 +487,9 @@ export function createAccountsSettingsPage(
 
       const resolveHarnessName = (harnessId: HarnessId, fallback?: string): string => {
         if (fallback) return fallback;
-        const telemetryName = harnessAccounts.accounts.find(
-          (row) => row.harnessId === harnessId && row.harnessName,
-        )?.harnessName;
+        const telemetryName =
+          harnessAccounts.accounts.find((row) => row.harnessId === harnessId && row.harnessName)
+            ?.harnessName ?? harnessAccounts.sourceName(harnessId);
         if (telemetryName) return telemetryName;
         const diag = diagnosticsAgents().get(harnessId);
         const plugin = pluginFor(harnessId) ?? diag?.plugin;
@@ -686,6 +681,15 @@ export function createAccountsSettingsPage(
         load({ preserveInfoMessage: true });
       };
 
+      const syncExternalAuthChange = (harnessId: HarnessId, liveChanged: boolean): void => {
+        void harnessAccounts.refreshAfterAuthChange(harnessId, liveChanged).finally(() => {
+          harnessLoadSettled = true;
+          hasLiveUpdate = true;
+          persistSnapshot();
+          if (!context.signal.aborted) render();
+        });
+      };
+
       const runHarnessAuthAction = async (
         harnessId: HarnessId,
         params: HarnessAuthParams,
@@ -705,30 +709,22 @@ export function createAccountsSettingsPage(
         render();
         try {
           const next = await activeClient.harnessAuth(params);
-          let codexLiveMutated = false;
-          if (harnessId === CODEX_HARNESS_ID && !next.error) {
-            const prevActiveId = prevStatus?.activeAccountId ?? null;
-            const prevAuthenticated = prevStatus?.authenticated ?? false;
-            const nextActiveId = next.activeAccountId ?? null;
-            const nextAuthenticated = next.authenticated;
-            const liveChanged =
-              nextAuthenticated !== prevAuthenticated || nextActiveId !== prevActiveId;
-            const isActiveSwitch = params.action === "switchAccount" && liveChanged;
-            const isActiveLogout =
-              params.action === "logout" &&
-              (!params.accountId || params.accountId === prevActiveId) &&
-              liveChanged;
-            codexLiveMutated = isActiveSwitch || isActiveLogout;
-          }
+          const prevActiveId = prevStatus?.activeAccountId ?? null;
+          const liveChanged = hasHarnessActiveIdentityChanged(prevStatus, next);
+          const codexLiveMutated =
+            harnessId === CODEX_HARNESS_ID &&
+            liveChanged &&
+            (params.action === "switchAccount" ||
+              (params.action === "logout" &&
+                (!params.accountId || params.accountId === prevActiveId)));
           if (context.signal.aborted) {
-            if (codexLiveMutated) {
-              options?.onCodexLiveAccountMutated?.();
-            }
+            if (codexLiveMutated) options?.onCodexLiveAccountMutated?.();
             return;
           }
           bumpAuthGeneration(harnessId);
           authByHarness.set(harnessId, next);
           writeHarnessAuthCachedStatus(document, "local", harnessId, next, false);
+          if (harnessId !== CODEX_HARNESS_ID) syncExternalAuthChange(harnessId, liveChanged);
           hasLiveUpdate = true;
           persistSnapshot();
           if (next.error) {
@@ -756,13 +752,7 @@ export function createAccountsSettingsPage(
               loadMessageTone = "info";
             }
           }
-          if (harnessId === CODEX_HARNESS_ID) {
-            if (codexLiveMutated) {
-              notifyCodexLiveAccountMutated();
-            }
-          } else {
-            void refreshHarnessAccounts(true);
-          }
+          if (codexLiveMutated) notifyCodexLiveAccountMutated();
         } catch (error) {
           if (context.signal.aborted) return;
           if (
@@ -813,31 +803,21 @@ export function createAccountsSettingsPage(
             : {}),
           onAuthChanged: (harnessId, next, authContext) => {
             const prevStatus = authByHarness.get(harnessId);
+            const settled = !next.error && !isHarnessAuthLoginPending(next.activeLogin);
+            const liveMutated =
+              settled &&
+              (hasHarnessActiveIdentityChanged(prevStatus, next) ||
+                (authContext?.authMode === "relogin" &&
+                  authContext.addAsNewSlot !== true &&
+                  next.authenticated &&
+                  next.activeLogin?.state === "succeeded"));
             bumpAuthGeneration(harnessId);
             authByHarness.set(harnessId, next);
             writeHarnessAuthCachedStatus(document, "local", harnessId, next, false);
+            if (harnessId !== CODEX_HARNESS_ID) syncExternalAuthChange(harnessId, liveMutated);
             hasLiveUpdate = true;
             persistSnapshot();
-            if (harnessId === CODEX_HARNESS_ID) {
-              if (!next.error && !isHarnessAuthLoginPending(next.activeLogin)) {
-                const prevActiveId = prevStatus?.activeAccountId ?? null;
-                const prevAuthenticated = prevStatus?.authenticated ?? false;
-                const nextActiveId = next.activeAccountId ?? null;
-                const nextAuthenticated = next.authenticated;
-                const liveIdentityChanged =
-                  nextAuthenticated !== prevAuthenticated || nextActiveId !== prevActiveId;
-                const isReloginOverwrite =
-                  authContext?.authMode === "relogin" &&
-                  authContext.addAsNewSlot !== true &&
-                  nextAuthenticated &&
-                  next.activeLogin?.state === "succeeded";
-                if (liveIdentityChanged || isReloginOverwrite) {
-                  notifyCodexLiveAccountMutated();
-                }
-              }
-            } else {
-              void refreshHarnessAccounts(true);
-            }
+            if (harnessId === CODEX_HARNESS_ID && liveMutated) notifyCodexLiveAccountMutated();
             render();
           },
           onClose: () => {
@@ -917,7 +897,7 @@ export function createAccountsSettingsPage(
           if (snap && isExcludedAvailability(snap.availability)) continue;
           const hasSource =
             harnessAccounts.sourceHarnessIds.has(harnessId) || telemetryRows.length > 0;
-          if (!isAccountsPageEligibleHarness(authStatus, hasSource)) continue;
+          if (!isAccountsPageEligibleRow(authStatus, hasSource, telemetryRows)) continue;
           const plugin = pluginFor(harnessId) ?? snap?.plugin;
           const orderedAuthAccounts = authStatus
             ? [...authStatus.accounts].sort((a, b) => {

@@ -164,11 +164,16 @@ function stubCanvasAndBitmap(
     },
   );
 
+  const createdCanvases: MockOffscreenCanvas[] = [];
+
   class MockOffscreenCanvas {
-    constructor(
-      readonly width: number,
-      readonly height: number,
-    ) {}
+    width: number;
+    height: number;
+    constructor(width: number, height: number) {
+      this.width = width;
+      this.height = height;
+      createdCanvases.push(this);
+    }
     getContext(kind: string) {
       if (kind !== "2d") return null;
       return {
@@ -194,7 +199,7 @@ function stubCanvasAndBitmap(
 
   vi.stubGlobal("createImageBitmap", createImageBitmapMock);
   vi.stubGlobal("OffscreenCanvas", MockOffscreenCanvas);
-  return { createImageBitmapMock, drawn };
+  return { createImageBitmapMock, drawn, createdCanvases };
 }
 
 const markdownLabels: MarkdownLabels = {
@@ -404,7 +409,7 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
     expect(isAnimatedImageHeader(buildMinimalWebpHeader(false), "image/webp")).toBe(false);
 
     let closes = 0;
-    const { createImageBitmapMock } = stubCanvasAndBitmap({
+    const { createImageBitmapMock, createdCanvases } = stubCanvasAndBitmap({
       webpMode: "throw",
       onBitmapClosed: () => {
         closes += 1;
@@ -438,6 +443,9 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
     expect(pngResult.isOriginal).toBe(false);
     expect(pngResult.blob.type).toBe("image/png");
     expect(closes).toBe(1);
+    expect(createdCanvases).toHaveLength(1);
+    expect(createdCanvases[0]?.width).toBe(0);
+    expect(createdCanvases[0]?.height).toBe(0);
 
     // Aborting mid-decode discards late result and still closes ImageBitmap in finally.
     const decodeStarted = Promise.withResolvers<void>();

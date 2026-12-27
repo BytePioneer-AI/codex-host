@@ -7,6 +7,8 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 import type { HarnessErrorCode } from "@codexhost/harness-adapter";
+import type { AntigravityAppDataDir } from "./native-app-data.js";
+
 import type {
   HarnessModelRef,
   HarnessPermissionModeId,
@@ -189,6 +191,12 @@ export interface AntigravityAcpTransportOptions {
   command?: string;
   environment?: NodeJS.ProcessEnv;
   skipPermissions?: boolean;
+  /** Application data directory under `~/.gemini` (defaults to `antigravity-cli`). */
+  appDataDir?: AntigravityAppDataDir;
+  /** Custom main Agent, found under `.agents/agents` in the working directory. */
+  agent?: string;
+  /** Replaces the log that agy otherwise adds to its own folder for every process. */
+  logFile?: string;
   initializeTimeoutMs?: number;
   openSessionTimeoutMs?: number;
   commandTimeoutMs?: number;

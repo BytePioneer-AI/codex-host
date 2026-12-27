@@ -209,6 +209,16 @@
   );
 }
 
+.lightweightSubRow {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 7px;
+  border-top: 1px solid var(--ge-hairline);
+}
+
 .leaderModeCopy {
   display: flex;
   flex-direction: column;
@@ -1330,7 +1340,7 @@
   }
 
   .leaderModeBar {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 10px;
   }
 

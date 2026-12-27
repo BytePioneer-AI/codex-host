@@ -86,6 +86,9 @@ export class ChHarnessCatalog {
     string | undefined,
     ReturnType<ChHarnessCatalog["readModels"]>
   >();
+  private inFlightModels:
+    | { readonly generation: number; readonly promise: ReturnType<ChHarnessCatalog["readModels"]> }
+    | undefined;
   private readonly stop: (() => void) | undefined;
   constructor(
     private readonly host: ChHostClient,
@@ -112,6 +115,7 @@ export class ChHarnessCatalog {
           this.pendingRefreshes.delete(event.harnessId);
           this.refreshing.delete(event.harnessId);
           this.refreshing.delete(undefined);
+          this.inFlightModels = undefined;
           this.events.emit("codexhost/harness-inspection-changed", {
             harnessId: event.harnessId,
             directoryChanged: true,
@@ -124,6 +128,7 @@ export class ChHarnessCatalog {
           event.harnessId,
           refresh?.notified === false ? refresh.inspection : undefined,
         );
+        this.inFlightModels = undefined;
         if (refresh) refresh.notified = true;
         this.events.emit("codexhost/harness-inspection-changed");
       } else if (event.type === "hello") {
@@ -145,6 +150,7 @@ export class ChHarnessCatalog {
           this.timedOutInspections.clear();
           this.pendingRefreshes.clear();
           this.refreshing.clear();
+          this.inFlightModels = undefined;
           this.events.emit("codexhost/harness-inspection-changed");
         }
       }
@@ -299,8 +305,22 @@ export class ChHarnessCatalog {
     if (!refresh) {
       // A notification during a batch may invalidate one of its earlier results.
       await Promise.allSettled(this.refreshing.values());
+      if (preferences === undefined && projectHarnessId === undefined) {
+        const generation = this.pluginsGeneration;
+        if (this.inFlightModels?.generation === generation) {
+          return this.inFlightModels.promise;
+        }
+        const operation = this.readModels(false, undefined, undefined, undefined).finally(() => {
+          if (this.inFlightModels?.promise === operation) {
+            this.inFlightModels = undefined;
+          }
+        });
+        this.inFlightModels = { generation, promise: operation };
+        return operation;
+      }
       return this.readModels(false, undefined, preferences, projectHarnessId);
     }
+    this.inFlightModels = undefined;
     const pending = this.refreshing.get(harnessId);
     if (pending) return pending;
     const operation = this.readModels(true, harnessId).finally(() => {

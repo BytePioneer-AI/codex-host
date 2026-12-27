@@ -1,4 +1,5 @@
 /** Composition of one navigation provider and its presentation. */
+import type { BrowserElementAnnotation } from "@codexhost/shared-contracts/browser-annotation";
 import type { BrowserPresentation } from "../view/BrowserPresentation.ts";
 import type { BrowserFrame } from "./BrowserFrame.ts";
 import type { BrowserTabState } from "./BrowserPersistence.ts";
@@ -10,6 +11,8 @@ export interface BrowserPageOptions {
   readonly initial: BrowserTabState | undefined;
   readonly persist: (state: BrowserTabState) => void;
   readonly openRequested: (url: string) => void;
+  /** Invoked when the user picks a DOM element while element-picking mode is active. */
+  readonly onElementAnnotated?: (annotation: BrowserElementAnnotation) => void;
   /** Explicit server-side tab key for collaborative tabs. */
   readonly remoteTabKey?: string;
   /** True when this tab must always stream via RemoteFrame. */

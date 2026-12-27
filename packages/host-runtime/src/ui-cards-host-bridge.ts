@@ -515,10 +515,12 @@ export function externalFirstTurnUiCardsText(
   allowUiCards: boolean,
   environment: NodeJS.ProcessEnv | undefined,
   hideInput = false,
+  extraPrefixes?: readonly string[],
 ) {
   return withFirstTurnUiCardsInjectedText(stored, text, {
     hideInput,
     injectUiCards: allowUiCards ? undefined : false,
     environment,
+    extraPrefixes,
   });
 }

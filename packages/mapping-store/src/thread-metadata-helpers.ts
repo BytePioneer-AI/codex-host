@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   THREAD_METADATA_FIELDS,
   type StoredThreadMetadataV1,
+  type CreateProvisionalThreadInput,
   type StoredThreadRecordV1,
   type StoredThreadSummaryV1,
   type StoredUsageSnapshotV1,
@@ -62,6 +63,7 @@ export function threadMetadataOf(
 /** The record as written to the Thread file, which older releases must still accept. */
 export function withoutThreadMetadata(record: StoredThreadRecordV1): StoredThreadRecordV1 {
   const {
+    usageMeasurements,
     usageSnapshot,
     turnTimes,
     preview,
@@ -73,6 +75,7 @@ export function withoutThreadMetadata(record: StoredThreadRecordV1): StoredThrea
     ...core
   } = record;
   void [
+    usageMeasurements,
     usageSnapshot,
     turnTimes,
     preview,
@@ -138,4 +141,15 @@ export function applyThreadMetadataPatch(
     else next.gitInfo = gitInfo;
   }
   return next;
+}
+
+/** Workspace ownership metadata for newly created Threads. */
+export function provisionalWorkspaceMetadata(input: CreateProvisionalThreadInput) {
+  return {
+    ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+    ...(input.runtimeWorkspaceRoots?.length
+      ? { runtimeWorkspaceRoots: [...input.runtimeWorkspaceRoots] }
+      : {}),
+    ...(input.projectlessWorkspace ? { projectlessWorkspace: input.projectlessWorkspace } : {}),
+  };
 }

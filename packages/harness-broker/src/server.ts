@@ -1038,10 +1038,7 @@ export async function startHarnessBrokerServer(input: {
             };
           }
           const delayedCreateIdentity = openInput.kind === "create" && !nativeKey;
-          const additionalDirectories =
-            openInput.kind === "create" || openInput.kind === "resume"
-              ? openInput.additionalDirectories
-              : undefined;
+          const additionalDirectories = openInput.additionalDirectories;
           const record: ServerSession = {
             id: openReservation,
             generation: 1,
@@ -1244,6 +1241,7 @@ export async function startHarnessBrokerServer(input: {
               turnId: command.turnId,
               commandId: command.commandId,
               ...(command.arguments ? { arguments: command.arguments } : {}),
+              composerSuggestions: command.composerSuggestions,
             })
           : { ok: false, error: harnessError("Commands unavailable", false) };
       }

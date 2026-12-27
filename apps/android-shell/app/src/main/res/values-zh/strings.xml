@@ -164,4 +164,15 @@
     <string name="account_direct_sig_invalid">主机身份签名校验失败，已中止本次连接。</string>
     <string name="account_direct_host_key_missing">该电脑尚未上报主机公钥，请升级电脑端 CodexHost 或改用扫码添加。</string>
     <string name="account_computer_not_shareable_toast">该电脑尚未上报远程中继或局域网连接入口，请先在电脑端开启远程访问或改用扫码添加。</string>
+
+    <string name="download_notification_channel">文件下载</string>
+    <string name="download_notification_saved">已保存到「下载」目录 · 点击打开</string>
+    <string name="download_started">正在下载 %1$s…</string>
+    <string name="download_saved">已保存到「下载」：%1$s</string>
+    <string name="download_failed">下载 %1$s 失败。</string>
+    <string name="download_no_viewer">未找到可打开此文件的应用，文件已保存在「下载」目录。</string>
+    <string name="download_open_failed">无法打开已下载的文件。</string>
+    <string name="download_unsupported_url">暂不支持直接下载此链接，请使用页面内的下载按钮。</string>
+    <string name="download_untrusted_origin">已拦截来自非受信任来源的下载请求。</string>
+    <string name="download_too_many">同时下载的文件过多，请等待当前任务完成后重试。</string>
 </resources>

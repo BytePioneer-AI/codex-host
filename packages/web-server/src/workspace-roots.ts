@@ -508,7 +508,7 @@ export async function collectExtraWorkspaceGitRepos(options: {
     }
     if (canonicalExtra === workspaceRoot) continue;
     const topLevel = await options.resolveTopLevel(canonicalExtra, signal);
-    if (topLevel && !candidates.has(topLevel)) {
+    if (topLevel === canonicalExtra && !candidates.has(topLevel)) {
       candidates.set(topLevel, { repoRoot: topLevel, kind: "subrepo", removable: false });
     }
     if (candidates.size < maxRepos) {

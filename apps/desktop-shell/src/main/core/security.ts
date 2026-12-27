@@ -85,6 +85,7 @@ export const IPC_COMMAND_PERMISSIONS: Readonly<Record<ShellIpcCommand, IpcPermis
 
   // Local home Web privileged commands (home_web only, main window only)
   window_allow_foreground: HOME_WEB_MAIN_ONLY,
+  window_set_app_icon: HOME_WEB_MAIN_ONLY,
   window_set_media_activity: HOME_WEB_MAIN_ONLY,
   window_set_memory_draft: HOME_WEB_MAIN_ONLY,
   resolve_host_route_dispatch: HOME_WEB_MAIN_ONLY,
@@ -111,6 +112,7 @@ export const IPC_COMMAND_PERMISSIONS: Readonly<Record<ShellIpcCommand, IpcPermis
   open_codex_desktop: HOME_WEB_MAIN_ONLY,
   sidebar_browser_ensure: HOME_WEB_MAIN_ONLY,
   sidebar_browser_navigate: HOME_WEB_MAIN_ONLY,
+  sidebar_browser_set_annotate: HOME_WEB_MAIN_ONLY,
   sidebar_browser_set_bounds: HOME_WEB_MAIN_ONLY,
   sidebar_browser_nav_action: HOME_WEB_MAIN_ONLY,
   sidebar_browser_close: HOME_WEB_MAIN_ONLY,

@@ -29,9 +29,15 @@ export const SUPPORTED_ELECTRON_RUNTIME_TARGETS = Object.freeze([
 
 export const DESKTOP_SHELL_ICON_FILES = Object.freeze([
   "AppIcon.icns",
+  "dock-otter-midnight.png",
+  "dock-otter-wave.png",
+  "dock-otter-white.png",
   "dock.png",
   "icon.ico",
   "tray-macos.png",
+  "tray-otter-midnight.png",
+  "tray-otter-wave.png",
+  "tray-otter-white.png",
   "tray.png",
 ]);
 

@@ -13,6 +13,12 @@ Host 夹在 Codex Desktop 与官方 app-server 之间。官方协议的方法和
 
 只有确认归属后才做严格校验并返回 `-32602` 等错误。带 codexhost 前缀但格式非法的标记或游标直接报错，不回落官方。
 
+## 外部 Thread 的原生模型列表
+
+外部 Thread 的 `modelProvider` 标记为 `codexhost`。Desktop 会据此调用 `model/list`，Host 保留原请求，让官方 app-server 识别用户实际配置的同名 Provider。
+
+仅当 Desktop 请求明确指定 `modelProvider: "codexhost"`，且官方返回 `-32600`、`error.data.type: "modelProviderNotConfigured"` 和同一 Provider 时，Host 才向 Desktop 返回空的原生模型页 `{ data: [], nextCursor: null }`，避免反复重试。外部 Thread 的模型仍由所属 Harness 提供。官方成功结果、其他 Provider 和其他错误都原样转发；不按错误文案匹配。
+
 ## Desktop 原生 Browser MCP 的进程归属
 
 Desktop 原生 Browser IPC 要求调用进程位于当前 Desktop 的进程树中。本地 macOS 前端识别 Desktop 下发的第一方 Browser `node_repl` MCP 配置，把这些工具服务启动在 Desktop 子进程中，并将其配置转换为经过能力令牌认证的本机 Streamable HTTP MCP。识别限定到所选运行时的真实 `node_repl` 可执行文件及带 Browser 服务的配置。未知配置和远程执行环境仍交给原生处理。

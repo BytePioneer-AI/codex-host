@@ -19,17 +19,24 @@ class OriginTest {
         assertTrue(ipv6.matchesClientCertRequest("[2001:db8::1]", 8443))
     }
 
-    @Test fun `only subframes can navigate to a local blob preview`() {
+    @Test fun `only subframes can navigate to a local blob preview or about srcdoc`() {
         val preview = "blob:${selected.address}/550e8400-e29b-41d4-a716-446655440000"
         assertTrue(selected.allowsWebNavigation(preview, isMainFrame = false))
         assertFalse(selected.allowsWebNavigation(preview, isMainFrame = true))
         assertFalse(selected.allowsWebNavigation("data:text/html,preview", isMainFrame = false))
+
+        listOf("about:srcdoc", "ABOUT:SRCDOC").forEach { srcdoc ->
+            assertTrue(srcdoc, selected.allowsWebNavigation(srcdoc, isMainFrame = false))
+            assertFalse(srcdoc, selected.allowsWebNavigation(srcdoc, isMainFrame = true))
+        }
     }
 
     @Test fun `allows local preview resources but not local documents`() {
         listOf(
             "data:image/png;base64,AA==",
             "blob:https://desktop.example:4400/550e8400-e29b-41d4-a716-446655440000",
+            "about:srcdoc",
+            "ABOUT:SRCDOC",
         ).forEach { url ->
             assertTrue(url, selected.allowsWebRequest(url, isMainFrame = false))
             assertFalse(url, selected.allowsWebRequest(url, isMainFrame = true))
@@ -45,9 +52,12 @@ class OriginTest {
             "blob:http://desktop.example:4400/id", "blob:https://desktop.example/id",
             "blob:https://other.example:4400/id", "blob:https://desktop.example:4400@other.example/id",
             "file:///preview.png", "content://provider/preview.png",
+            "about:blank", "about:srcdoc?a=1", "about:srcdoc#h", "about:srcdoc/x",
         ).forEach { url ->
             assertFalse(url, selected.allowsWebRequest(url, isMainFrame = false))
             assertFalse(url, selected.allowsWebNavigation(url, isMainFrame = false))
+            assertFalse(url, selected.allowsWebRequest(url, isMainFrame = true))
+            assertFalse(url, selected.allowsWebNavigation(url, isMainFrame = true))
         }
     }
 

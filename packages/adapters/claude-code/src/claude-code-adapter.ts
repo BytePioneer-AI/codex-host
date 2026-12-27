@@ -3,12 +3,14 @@ import {
   configureSubagentSnapshot,
   type SubagentConfiguration,
 } from "@codexhost/harness-adapter";
-import { claudeUsageHistory, type ClaudeUsageRecord } from "./claude-usage.js";
+import {
+  readClaudeSessionUsageHistory,
+  transcriptRequestUsage,
+  type ClaudeUsageRecord,
+} from "./claude-usage.js";
 import { createClaudeUsageStatistics } from "./claude-usage-statistics.js";
 import {
-  claudePromptCacheFromMessages,
   claudePromptCacheIndicators,
-  claudePromptCacheTtlSeconds,
   type ClaudePromptCacheTtlSeconds,
 } from "./claude-prompt-cache.js";
 import { randomUUID } from "node:crypto";
@@ -33,6 +35,7 @@ import {
   type HarnessPermissionModeId,
   type HarnessOutput,
   type HarnessResult,
+  type HarnessSampleRequest,
   type HarnessSession,
   type HarnessSessionCapabilities,
   type HarnessSessionImportCapability,
@@ -141,6 +144,7 @@ import {
   type ClaudePermissionMode,
 } from "./permission-modes.js";
 import { ClaudeSdkModelInspector, ClaudeSdkTransport } from "./sdk-transport.js";
+import { findCachedClaudeCatalog, pickLightweightClaudeModel, sampleClaude } from "./sample.js";
 import { DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS } from "./process-fence.js";
 import {
   CLAUDE_DEFAULT_THINKING_OPTION_ID,
@@ -383,61 +387,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const SYNTHETIC_AUTONOMOUS_TURN_KEY_PATTERN = /^autonomous-\d+$/u;
 
-function safeNonNegativeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function transcriptRequestUsage(
-  messages: readonly unknown[],
-  messageId: string,
-): ClaudeLastRequestUsage | undefined {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const entry = messages[index];
-    if (
-      !isRecord(entry) ||
-      entry.type !== "assistant" ||
-      (entry.parent_tool_use_id !== null && entry.parent_tool_use_id !== undefined) ||
-      !isRecord(entry.message) ||
-      entry.message.id !== messageId ||
-      !isRecord(entry.message.usage)
-    ) {
-      continue;
-    }
-    const inputTokens = entry.message.usage.input_tokens;
-    const outputTokens = entry.message.usage.output_tokens;
-    const cacheCreationInputTokens = entry.message.usage.cache_creation_input_tokens;
-    const cacheReadInputTokens = entry.message.usage.cache_read_input_tokens;
-    if (
-      safeNonNegativeInteger(inputTokens) &&
-      safeNonNegativeInteger(outputTokens) &&
-      safeNonNegativeInteger(cacheCreationInputTokens) &&
-      safeNonNegativeInteger(cacheReadInputTokens)
-    ) {
-      const promptCacheTtlSeconds = claudePromptCacheTtlSeconds(entry.message.usage);
-      return {
-        requestId:
-          typeof entry.request_id === "string" && entry.request_id.length > 0
-            ? entry.request_id
-            : messageId,
-        ...(typeof entry.message.model === "string" && entry.message.model.length > 0
-          ? { model: entry.message.model }
-          : {}),
-        ...(typeof entry.provider === "string" && entry.provider.length > 0
-          ? { provider: entry.provider }
-          : typeof entry.message.provider === "string" && entry.message.provider.length > 0
-            ? { provider: entry.message.provider }
-            : {}),
-        inputTokens,
-        outputTokens,
-        cacheCreationInputTokens,
-        cacheReadInputTokens,
-        ...(promptCacheTtlSeconds !== undefined ? { promptCacheTtlSeconds } : {}),
-      };
-    }
-  }
-  return undefined;
-}
-
 function invalidState(message: string): HarnessError {
   return { code: "invalidState", message, retryable: false };
 }
@@ -624,6 +573,7 @@ class ClaudeHarnessSession implements HarnessSession {
     nativeAutoTitle: true,
     // Native tasks (TaskCreate/TaskUpdate) persist across Turns of the conversation.
     persistentPlan: true,
+    composerSuggestions: true,
     // Read live: native delivery joins this Turn while a root tool call runs, or while a held
     // Turn's continuation waits on background work, on a CLI that confirms steers
     // (`msg_lifecycle_v1`). A Turn whose cancellation is in flight must not take more input;
@@ -683,6 +633,12 @@ class ClaudeHarnessSession implements HarnessSession {
   #statePublished = false;
   #unpersistedMessageIds: string[] = [];
   #transport: ClaudeTurnTransport | null = null;
+  /** Prompt suggestion option of the running process, or of the next one to start. */
+  #composerSuggestions = false;
+  /** Last Turn, if it succeeded: the only one a suggestion can follow. */
+  #succeededTurnId: TurnStartCommand["turnId"] | null = null;
+  /** Follows the latest output of a held Turn; sent when that Turn completes. */
+  #heldSuggestion: string | null = null;
   readonly #transportCloses = new WeakMap<ClaudeTurnTransport, Promise<void>>();
   #hardCancelTask: Promise<void> | null = null;
   #usageGeneration = 0;
@@ -1001,10 +957,10 @@ class ClaudeHarnessSession implements HarnessSession {
 
     this.#acceptingTurn = true;
     const content = await claudeUserContent(text);
-    const startingTransport = this.#transport === null;
+    const previousTransport = this.#transport;
     let transport: ClaudeTurnTransport;
     try {
-      transport = await this.#ensureTransport();
+      transport = await this.#ensureTransport(command.composerSuggestions);
     } catch (error) {
       this.#acceptingTurn = false;
       return { ok: false, error: startupFailure(error) };
@@ -1024,7 +980,7 @@ class ClaudeHarnessSession implements HarnessSession {
         },
       };
     }
-    if (startingTransport) this.#publishState();
+    if (transport !== previousTransport) this.#publishState();
     this.#usageGeneration += 1;
     this.#contextUsageFreshUntilMs = 0;
     this.#contextUsageCooldownUntilMs = 0;
@@ -1217,10 +1173,10 @@ class ClaudeHarnessSession implements HarnessSession {
     }
 
     this.#acceptingTurn = true;
-    const startingTransport = this.#transport === null;
+    const previousTransport = this.#transport;
     let transport: ClaudeTurnTransport;
     try {
-      transport = await this.#ensureTransport();
+      transport = await this.#ensureTransport(command.composerSuggestions);
     } catch (error) {
       this.#acceptingTurn = false;
       return { ok: false, error: startupFailure(error) };
@@ -1240,7 +1196,7 @@ class ClaudeHarnessSession implements HarnessSession {
         },
       };
     }
-    if (startingTransport) this.#publishState();
+    if (transport !== previousTransport) this.#publishState();
     this.#usageGeneration += 1;
     this.#contextUsageFreshUntilMs = 0;
     this.#contextUsageCooldownUntilMs = 0;
@@ -1930,9 +1886,21 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#onClosed();
   }
 
-  #ensureTransport(): Promise<ClaudeTurnTransport> {
+  /**
+   * Claude Code reads the suggestion option only at process start, so a new choice needs a new
+   * process. Background work would end with the old one, and a Session without a succeeded Turn
+   * may not be saved yet; both keep the running process until a later Turn.
+   */
+  #ensureTransport(suggestions = this.#composerSuggestions): Promise<ClaudeTurnTransport> {
     if (this.#startupTask) return this.#startupTask;
-    if (this.#transport) return Promise.resolve(this.#transport);
+    if (
+      this.#transport &&
+      (suggestions === this.#composerSuggestions ||
+        !this.#succeededTurnId ||
+        this.hasBackgroundWork())
+    )
+      return Promise.resolve(this.#transport);
+    this.#composerSuggestions = suggestions;
     const task = this.#startTransport();
     this.#startupTask = task;
     void task
@@ -1959,6 +1927,7 @@ class ClaudeHarnessSession implements HarnessSession {
     const permissionMode = decodeClaudePermissionModeId(this.#requestedPermissionModeId);
     let transport: ClaudeTurnTransport;
     try {
+      await this.#closeTransport(this.#transport);
       transport = this.#createTransport({
         cwd: this.#cwd,
         sessionId: this.#sessionId,
@@ -1970,6 +1939,9 @@ class ClaudeHarnessSession implements HarnessSession {
         onPermissionModeChanged: (mode) => this.#handlePermissionModeChanged(mode),
         onFault: () => this.#fault(faultError()),
         onPlanLimit: (planLimit) => this.#handlePlanLimit(planLimit),
+        ...(this.#composerSuggestions
+          ? { onPromptSuggestion: (text: string) => this.#suggest(text) }
+          : {}),
       });
       this.#transport = transport;
       transport.setAutonomousTurnHandler({
@@ -2015,6 +1987,12 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#openMode = "resume";
     this.#transport = transport;
     return transport;
+  }
+
+  #suggest(text: string): void {
+    const turnId = this.#succeededTurnId;
+    if (this.#active) this.#heldSuggestion = this.#active.held ? text : null;
+    else if (turnId) this.#event({ type: "turn.suggestion", turnId, text });
   }
 
   async #releaseUnusedClaim(): Promise<void> {
@@ -3192,6 +3170,7 @@ class ClaudeHarnessSession implements HarnessSession {
 
   #observeRootOutput(active: ActiveTurn): void {
     active.rootSegmentActive = true;
+    this.#heldSuggestion = null;
     this.#clearContinuationQuiescence();
   }
 
@@ -3293,9 +3272,12 @@ class ClaudeHarnessSession implements HarnessSession {
       outcome: checkpoint ? { ...outcome, checkpoint } : outcome,
     });
     this.#active = null;
+    this.#succeededTurnId = outcome.status === "succeeded" ? active.command.turnId : null;
     this.#occupancy.clear();
     this.#transport?.setIdleLive(false);
     active.resolveCompletion();
+    if (this.#heldSuggestion) this.#suggest(this.#heldSuggestion);
+    this.#heldSuggestion = null;
     if (outcome.status === "succeeded") this.#nativeTitle.refresh();
   }
 
@@ -3522,6 +3504,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     },
   };
   readonly #cancelTimeoutMs: number;
+  readonly #command: string | undefined;
   readonly #closeTimeoutMs: number;
   readonly #closeBudgetMs: number;
   readonly #dependencies: ClaudeAdapterDependencies;
@@ -3542,6 +3525,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   readonly #inspectors = new Set<ClaudeModelInspector>();
   readonly #sessions = new Set<ClaudeHarnessSession>();
   readonly #abortController = new AbortController();
+  #sampling: Promise<void> = Promise.resolve();
   #closePromise: Promise<void> | null = null;
   #latestPlanLimit: ClaudePlanLimitEvent | null = null;
   // Seeded once on cold start (or by the first passive push / explicit account inspection);
@@ -3561,6 +3545,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
 
   constructor(options: ClaudeCodeAdapterOptions = {}, dependencies?: ClaudeAdapterDependencies) {
     const environment = options.environment ?? process.env;
+    this.#command = options.command;
     this.#environment = environment;
     this.#authController = new ClaudeAuthController({
       ...(options.command ? { command: options.command } : {}),
@@ -4243,7 +4228,12 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       : nativeRef?.success
         ? nativeRef.data.nativeSessionId
         : this.#dependencies.randomUUID();
-    const usageHistory = await this.#readUsageHistory(cwd, sessionId, openMode);
+    const usageHistory = await readClaudeSessionUsageHistory(
+      this.#dependencies.readSessionMessages,
+      cwd,
+      sessionId,
+      openMode,
+    );
     const session: ClaudeHarnessSession = new ClaudeHarnessSession(
       cwd,
       this.#dependencies,
@@ -4281,37 +4271,21 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     return { ok: true, value: session };
   }
 
-  /**
-   * Every request already in the native transcript, for Host usage metering. A new Session has
-   * none; an unreadable transcript is an incomplete history rather than an empty one.
-   */
-  async #readUsageHistory(
-    cwd: string,
-    sessionId: string,
-    openMode: "create" | "resume",
-  ): Promise<{
-    requests: HostUsageRequest[];
-    complete: boolean;
-    lastResponseAtUnix?: number;
-    promptCacheTtlSeconds?: ClaudePromptCacheTtlSeconds;
-  }> {
-    if (openMode === "create") return { requests: [], complete: true };
-    try {
-      const messages = await this.#dependencies.readSessionMessages({ cwd, sessionId });
-      if (messages === null) return { requests: [], complete: false };
-      const promptCache = claudePromptCacheFromMessages(messages);
-      return {
-        ...claudeUsageHistory(messages),
-        ...(promptCache.lastResponseAtUnix !== undefined
-          ? { lastResponseAtUnix: promptCache.lastResponseAtUnix }
-          : {}),
-        ...(promptCache.ttlSeconds !== undefined
-          ? { promptCacheTtlSeconds: promptCache.ttlSeconds }
-          : {}),
-      };
-    } catch {
-      return { requests: [], complete: false };
-    }
+  sample(request: HarnessSampleRequest): Promise<string> {
+    if (this.#closePromise) return Promise.reject(new Error("Claude Code Adapter is closed"));
+    const signal = AbortSignal.any([request.signal, this.#abortController.signal]);
+    const model = pickLightweightClaudeModel(findCachedClaudeCatalog(this.#inspectionCache));
+    const work = this.#dependencies.sample
+      ? this.#dependencies.sample({ request: { ...request, signal }, ...(model ? { model } : {}) })
+      : sampleClaude({
+          request: { ...request, signal },
+          ...(this.#command ? { command: this.#command } : {}),
+          environment: this.#effectiveEnvironment(),
+          closeTimeoutMs: this.#closeTimeoutMs,
+          ...(model ? { model } : {}),
+        });
+    this.#sampling = Promise.allSettled([this.#sampling, work]).then(() => undefined);
+    return work;
   }
 
   /** Account-level plan windows are shared, but only stable native pushes may update them. */
@@ -4409,6 +4383,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         ...[...this.#inspectors].map((inspector) => inspector.close()),
         ...[...this.#sessions].map((session) => session.close()),
         ...this.#inspectionTasks,
+        this.#sampling,
       ]).then(() => undefined);
     }
     return this.#closePromise;

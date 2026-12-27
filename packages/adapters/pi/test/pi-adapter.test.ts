@@ -64,6 +64,10 @@ class FakePiTransport implements PiTurnTransport {
   readonly setUsageHandler = vi.fn((handler: (observation: PiUsageObservation) => void) => {
     this.usageHandler = handler;
   });
+  titleHandler: ((name: string | null) => void) | null = null;
+  readonly setSessionTitleHandler = vi.fn((handler: (name: string | null) => void) => {
+    this.titleHandler = handler;
+  });
   state: PiSessionState = {
     sessionId: "pi-session-1",
     sessionFile: "/synthetic/pi-session.jsonl",
@@ -1512,6 +1516,72 @@ describe("Pi HarnessAdapter Session", () => {
     });
     await opened.value.close();
     await adapter.close();
+  });
+
+  it("declares native auto titles and republishes Pi's Session name when a known Session opens", async () => {
+    const { adapter, dependencies, transports } = fixture();
+    vi.mocked(dependencies.createTransport).mockImplementationOnce((options) => {
+      const transport = new FakePiTransport();
+      transport.options = options;
+      transport.state = {
+        ...transport.state,
+        sessionId: "named-session",
+        sessionName: "  Refactor   auth module  ",
+      };
+      transport.history = sourceHistory();
+      transports.push(transport);
+      return transport;
+    });
+    const nativeRef = nativeSessionRefSchema.parse({
+      harnessId: "pi",
+      nativeSessionId: "named-session",
+      locator: { sessionFile: "/synthetic/pi-session.jsonl" },
+      formatVersion: 1,
+    });
+
+    const opened = await adapter.open({ kind: "resume", cwd: "/synthetic", nativeRef });
+    if (!opened.ok) throw new Error(opened.error.message);
+    expect(opened.value.capabilities.nativeAutoTitle).toBe(true);
+    await expect(nextEvent(opened.value.outputs[Symbol.asyncIterator]())).resolves.toEqual({
+      type: "session.title.changed",
+      title: "Refactor auth module",
+    });
+    await opened.value.close();
+    await adapter.close();
+  });
+
+  it("publishes a live Pi Session name only once and ignores blank or cleared names", async () => {
+    const { adapter, transports } = fixture();
+    const session = await openSession(adapter);
+    expect(session.capabilities.nativeAutoTitle).toBe(true);
+    const iterator = session.outputs[Symbol.asyncIterator]();
+    await session.execute(textTurn("bootstrap"));
+    const transport = transports[0];
+    if (!transport) throw new Error("Fake transport was not created");
+    expect(transport.setSessionTitleHandler).toHaveBeenCalledOnce();
+    expect((await nextEvent(iterator)).type).toBe("session.state.changed");
+    expect((await nextEvent(iterator)).type).toBe("turn.started");
+    expect((await nextEvent(iterator)).type).toBe("item.started");
+
+    transport.titleHandler?.(null);
+    transport.titleHandler?.("   ");
+    transport.titleHandler?.("  Refactor   auth module  ");
+    await expect(nextEvent(iterator)).resolves.toEqual({
+      type: "session.title.changed",
+      title: "Refactor auth module",
+    });
+
+    // The Host keeps the first native title, so a later native rename has nothing to update.
+    transport.titleHandler?.("Later rename");
+    transport.succeed("bootstrap answer");
+    const after: string[] = [];
+    for (;;) {
+      const event = await nextEvent(iterator);
+      after.push(event.type);
+      if (event.type === "turn.completed") break;
+    }
+    expect(after).not.toContain("session.title.changed");
+    await session.close();
   });
 
   it("resumes an import-discovered locator, projects history, and continues the same native session", async () => {

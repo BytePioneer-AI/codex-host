@@ -113,7 +113,7 @@ import { readGotgenesChild } from "./pi-gotgenes-history.js";
 import { restorePiSubagents } from "./pi-subagent-history.js";
 import { rollbackPiLastTurn } from "./pi-last-turn-rollback.js";
 import { PiSessionImportIndex } from "./pi-session-import.js";
-import { SessionImportScope } from "@codexhost/harness-adapter/session-import";
+import { SessionImportScope, sessionImportTitle } from "@codexhost/harness-adapter/session-import";
 import {
   PiRpcFaultError,
   PiRpcBusyError,
@@ -172,6 +172,8 @@ export interface PiTurnTransport {
   setAutonomousTurnLifecycleHandler?(handler: (update: PiAutonomousTurnLifecycle) => void): void;
   /** Finished assistant messages, for Host usage metering; absent on transports without it. */
   setUsageHandler?(handler: (observation: PiUsageObservation) => void): void;
+  /** Native Session name from `session_info_changed`, null once cleared; absent without RPC. */
+  setSessionTitleHandler?(handler: (name: string | null) => void): void;
   start(): Promise<unknown>;
   getAvailableModels(): Promise<PiNativeModel[]>;
   getAvailableThinkingLevels(): Promise<HarnessThinkingOptionId[] | null>;
@@ -468,6 +470,7 @@ class PiHarnessSession implements HarnessSession {
   #usage: HostUsage | null;
   #usageGeneration = 0;
   #usageRefreshSequence = 0;
+  #nativeTitlePublished = false;
 
   constructor(
     cwd: string,
@@ -503,6 +506,8 @@ class PiHarnessSession implements HarnessSession {
       history: { fork: true, forkAcrossCwd: true, rollbackLastTurn: true },
       autonomousTurns: { observe: true },
       subagents: { observe: true, readTranscript: true },
+      // Pi stores its own Session name (`/name`, `--name`, `setSessionName`); republish it.
+      nativeAutoTitle: true,
       // Root Tools provide an admission window; the transport also checks native receipt order.
       confirmedSteer: "text" as const,
       get steer(): boolean {
@@ -537,7 +542,10 @@ class PiHarnessSession implements HarnessSession {
         : { requests: [], complete: true });
     for (const request of usageHistory.requests) this.#event({ type: "usage.request", request });
     this.#event({ type: "usage.history", complete: usageHistory.complete });
-    if (this.#transport) this.#bindAutonomousTurnHandler(this.#transport);
+    if (this.#transport) {
+      this.#bindAutonomousTurnHandler(this.#transport);
+      this.#observeNativeTitle(this.#transport.state.sessionName);
+    }
   }
 
   ownsNativeSession(id: string): boolean {
@@ -1554,6 +1562,7 @@ class PiHarnessSession implements HarnessSession {
         this.#transport = transport;
         this.#ownedNativeSessionId = transport.state.sessionId;
         this.#publishTransportState(state, thinkingLevels);
+        this.#observeNativeTitle(state.sessionName);
         this.#drainPendingAutonomousTurns(transport);
         return transport;
       })
@@ -1600,6 +1609,10 @@ class PiHarnessSession implements HarnessSession {
       if (record?.kind === "request")
         this.#event({ type: "usage.request", request: record.request });
       else if (record?.kind === "missing") this.#event({ type: "usage.history", complete: false });
+    });
+    transport.setSessionTitleHandler?.((name) => {
+      if (this.#phase !== "open") return;
+      this.#observeNativeTitle(name);
     });
     if (transport.setAutonomousTurnLifecycleHandler) {
       transport.setAutonomousTurnLifecycleHandler((update) =>
@@ -1866,6 +1879,20 @@ class PiHarnessSession implements HarnessSession {
   ): void {
     this.#state = harnessStateFromPi(state, thinkingLevels, this.#modelIndex);
     this.#event({ type: "session.state.changed", state: this.#state });
+  }
+
+  /**
+   * Republishes Pi's native Session name as `session.title.changed`, at most once. The Host keeps
+   * a native title only while its Thread is unnamed or still shows the prompt fallback (manual
+   * renames win; later native changes have nothing left to update), so one publish suffices. A
+   * missing or blank name leaves the Thread on the prompt fallback instead of deriving a title.
+   */
+  #observeNativeTitle(name: string | null | undefined): void {
+    if (this.#nativeTitlePublished || this.#phase !== "open") return;
+    const title = sessionImportTitle(name);
+    if (!title) return;
+    this.#nativeTitlePublished = true;
+    this.#event({ type: "session.title.changed", title });
   }
 
   #invalidateUsage(): void {

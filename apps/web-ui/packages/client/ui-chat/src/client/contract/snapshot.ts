@@ -71,6 +71,11 @@ export interface ChatNodeStore {
   processSource(key: string): ChatNodeProcessSource;
   /** @returns all currently materialized Nodes without imposing render order. */
   values(): readonly ChatConversationViewNode[];
+  /**
+   * Optional store-wide listener notified after a publish pass updates, adds, or removes any node.
+   * Subscribers that scan across loaded nodes (such as in-thread find) can subscribe only while active.
+   */
+  subscribe?(listener: () => void): () => void;
 }
 
 /** One loaded Turn projected into the compact Chat navigation rail. */
@@ -170,6 +175,7 @@ export const EMPTY_CHAT_SNAPSHOT: ChatSnapshot = {
     turnDataSource: () => EMPTY_TURN_NODE_SOURCE,
     processSource: () => EMPTY_NODE_PROCESS_SOURCE,
     values: () => EMPTY_LIST,
+    subscribe: () => () => {},
   },
   locations: {
     getTurn: () => EMPTY_LIST,

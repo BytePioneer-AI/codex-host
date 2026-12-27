@@ -919,6 +919,11 @@ export interface HarnessAdapter {
    */
   inspectAccounts?(input?: InspectHarnessAccountInput): Promise<readonly HarnessAccountSnapshot[]>;
 
+  /**
+   * Answers a {@link HarnessSampleRequest} on a lightweight Model without tools or durable
+   * history. Implementations must clean up ephemeral state on success, failure, or abort.
+   */
+  sample?(request: HarnessSampleRequest): Promise<string>;
   inspect(input?: InspectHarnessInput): Promise<HarnessInspection>;
   /**
    * Optional stateless history read for an unloaded Native Session.

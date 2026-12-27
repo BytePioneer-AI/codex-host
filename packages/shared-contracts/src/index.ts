@@ -719,9 +719,12 @@ export {
 
 export {
   THREAD_NAME_AUTO_SOURCE_PARAM,
+  THREAD_TITLE_SOURCES,
   threadTitleInputSchema,
   threadTitleResultSchema,
+  threadTitleSourceSchema,
   type ThreadTitleInput,
+  type ThreadTitleSource,
 } from "./thread-title.js";
 
 export {

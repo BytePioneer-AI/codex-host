@@ -105,8 +105,12 @@ import {
   AntigravityBackgroundWaitDetector,
   createAntigravityTranscriptTailReader,
 } from "./background-wait.js";
-import { resolveAntigravityExecutable, runCli } from "./command.js";
-import { sampleAntigravity } from "./sample.js";
+import { resolveAntigravityExecutable, runCli, waitWithAbort } from "./command.js";
+import {
+  findModelConfigOption,
+  sampleAntigravityAdapter,
+  sampleAntigravitySession,
+} from "./sample.js";
 import { forkAntigravitySession, nativeConversationDbPath, validNativeSessionRef } from "./fork.js";
 import * as liveFork from "./live-fork.js";
 import {
@@ -207,31 +211,11 @@ export interface AntigravityAdapterOptions {
   backgroundWaitRetryDelaysMs?: readonly number[];
   createTransport?: (options: AntigravityAcpTransportOptions) => AntigravityAcpTransportLike;
 }
-function findModelConfigOption(
-  configOptions: readonly AntigravityAcpConfigOption[],
-): AntigravityAcpConfigOption | undefined {
-  return configOptions.find((entry) => entry.category === "model" || entry.id === "model");
-}
 function emptyModelCatalogError(): AntigravityTransportError {
   return new AntigravityTransportError(
     "unavailable",
     "Antigravity did not return model configuration (upstream network or service may be temporarily unavailable)",
   );
-}
-async function waitWithAbort(delayMs: number, signal: AbortSignal): Promise<boolean> {
-  if (signal.aborted) return false;
-  if (delayMs <= 0) return true;
-  return new Promise<boolean>((resolve) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve(false);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve(!signal.aborted);
-    }, delayMs);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
 }
 function ok<T>(value: T): HarnessResult<T> {
   return { ok: true, value };
@@ -712,21 +696,16 @@ export class AntigravitySession implements HarnessSession {
   }
 
   sample(request: HarnessSampleRequest): Promise<string> {
-    const { adapter, environment } = this.#options;
-    const sample = sampleAntigravity({
+    const sample = sampleAntigravitySession({
       request: { ...request, signal: AbortSignal.any([request.signal, this.#abort.signal]) },
       version: this.#agyVersion,
       account: this.#transportAccount,
       liveAccount: this.#options.liveAccount,
       model: findModelConfigOption(this.#configOptions)?.currentValue,
-      environment,
+      environment: this.#options.environment,
+      adapter: this.#options.adapter,
       createTransport: (options) =>
         this.#newTransport(false, { ...options, appDataDir: ANTIGRAVITY_CLI_APP_DATA_DIR }),
-      runCli: async (args, cancel) => {
-        const executable = resolveAntigravityExecutable({ ...adapter, environment });
-        const signal = AbortSignal.any([AbortSignal.timeout(20_000), ...(cancel ? [cancel] : [])]);
-        if (executable) await runCli(executable, args, os.tmpdir(), environment, 20_000, signal);
-      },
     });
     this.#sampling = Promise.allSettled([this.#sampling, sample]).then(() => undefined);
     return sample;
@@ -2945,6 +2924,8 @@ export class AntigravityAdapter implements HarnessAdapter {
   #quotaCwd = process.cwd();
   #activePlan: string | undefined;
   #planProbe: Promise<string | undefined> | undefined;
+  #agyVersion: string | undefined;
+  #sampling: Promise<void> = Promise.resolve();
   readonly #activeProbes = new Set<{ abort: AbortController; done: Promise<void> }>();
   constructor(readonly options: AntigravityAdapterOptions = {}) {
     this.#environment = options.environment ?? process.env;
@@ -3093,6 +3074,7 @@ export class AntigravityAdapter implements HarnessAdapter {
             retryable: false,
           },
         };
+      this.#agyVersion = version[0];
       this.#quotaCwd = cwd;
       const catalog =
         purpose === "availability"
@@ -3447,6 +3429,18 @@ export class AntigravityAdapter implements HarnessAdapter {
       credits: projectedCredits,
     };
   }
+  sample(request: HarnessSampleRequest): Promise<string> {
+    if (this.#closed) return Promise.reject(new Error("Adapter is closed"));
+    const work = sampleAntigravityAdapter({
+      ...this.options,
+      request: { ...request, signal: AbortSignal.any([request.signal, this.#abort.signal]) },
+      environment: this.#environment,
+      ...(this.#agyVersion ? { cachedVersion: this.#agyVersion } : {}),
+      liveAccount: () => this.auth.liveAccountEmail(),
+    });
+    this.#sampling = Promise.allSettled([this.#sampling, work]).then(() => undefined);
+    return work;
+  }
   async close(): Promise<void> {
     this.#closed = true;
     this.#abort.abort();
@@ -3463,6 +3457,7 @@ export class AntigravityAdapter implements HarnessAdapter {
     await Promise.all([
       ...[...this.#sessions].map((session) => session.close()),
       this.#abortAndAwaitLiveProbes(),
+      this.#sampling,
     ]);
     this.#sessions.clear();
   }

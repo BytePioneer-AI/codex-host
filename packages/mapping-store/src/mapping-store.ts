@@ -34,6 +34,7 @@ import {
   type ScheduleRecord,
   type ScheduleRunRecord,
   type ThreadHandoffMetadata,
+  type ThreadTitleSource,
   type UiCardAssetId,
   type UiCardAssetMeta,
   type UiCardExpiredReason,
@@ -71,6 +72,7 @@ import {
   withThreadMetadata,
   withoutThreadMetadata,
 } from "./thread-metadata-helpers.js";
+import { canOverwriteTitleSource } from "./title-source.js";
 import {
   TurnMappingsCache,
   type TurnMappingsCacheOptions,
@@ -1511,7 +1513,7 @@ export class MappingStore {
     options?: {
       ifUnnamed?: boolean;
       expectedTitle?: string | undefined;
-      source?: "prompt-fallback" | "native";
+      source?: ThreadTitleSource;
     },
   ): Promise<StoredThreadRecordV1> {
     return this.#update(
@@ -1519,14 +1521,17 @@ export class MappingStore {
       (current) => {
         if (options && "expectedTitle" in options && current.title !== options.expectedTitle)
           return null;
-        if (
-          options?.ifUnnamed &&
-          current.title &&
-          !(options.source === "native" && current.titleIsPromptFallback)
-        )
-          return null;
-        const next = { ...current, title };
-        if (options?.source === "prompt-fallback") next.titleIsPromptFallback = true;
+        if (options?.ifUnnamed) {
+          if (options.source) {
+            if (!canOverwriteTitleSource(current, options.source)) return null;
+          } else if (current.title) {
+            return null;
+          }
+        }
+        const source: ThreadTitleSource =
+          options?.source ?? (options?.ifUnnamed ? "native" : "user");
+        const next: StoredThreadRecordV1 = { ...current, title, titleSource: source };
+        if (source === "prompt-fallback") next.titleIsPromptFallback = true;
         else delete next.titleIsPromptFallback;
         return next;
       },

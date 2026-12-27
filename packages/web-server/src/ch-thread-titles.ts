@@ -27,6 +27,7 @@ export async function tryGenerateThreadTitle(
       await host.request("codexhost/thread/title/generate", {
         prompt: input,
         cwd: row.cwd || null,
+        threadId: row.id,
       }),
     );
   } catch {

@@ -5,12 +5,12 @@ import {
 } from "@codexhost/harness-adapter";
 import {
   claudeUsageHistory,
+  readClaudeSessionUsageHistory,
   transcriptRequestUsage,
   type ClaudeUsageRecord,
 } from "./claude-usage.js";
 import { createClaudeUsageStatistics } from "./claude-usage-statistics.js";
 import {
-  claudePromptCacheFromMessages,
   claudePromptCacheIndicators,
   type ClaudePromptCacheTtlSeconds,
 } from "./claude-prompt-cache.js";
@@ -36,6 +36,7 @@ import {
   type HarnessPermissionModeId,
   type HarnessOutput,
   type HarnessResult,
+  type HarnessSampleRequest,
   type HarnessSession,
   type HarnessSessionCapabilities,
   type HarnessSessionImportCapability,
@@ -139,6 +140,7 @@ import {
   type ClaudePermissionMode,
 } from "./permission-modes.js";
 import { ClaudeSdkModelInspector, ClaudeSdkTransport } from "./sdk-transport.js";
+import { findCachedClaudeCatalog, pickLightweightClaudeModel, sampleClaude } from "./sample.js";
 import { DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS } from "./process-fence.js";
 import {
   CLAUDE_DEFAULT_THINKING_OPTION_ID,
@@ -3521,6 +3523,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     },
   };
   readonly #cancelTimeoutMs: number;
+  readonly #command: string | undefined;
   readonly #closeTimeoutMs: number;
   readonly #closeBudgetMs: number;
   readonly #dependencies: ClaudeAdapterDependencies;
@@ -3541,6 +3544,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   readonly #inspectors = new Set<ClaudeModelInspector>();
   readonly #sessions = new Set<ClaudeHarnessSession>();
   readonly #abortController = new AbortController();
+  #sampling: Promise<void> = Promise.resolve();
   #closePromise: Promise<void> | null = null;
   #latestPlanLimit: ClaudePlanLimitEvent | null = null;
   // Seeded once on cold start (or by the first passive push / explicit account inspection);
@@ -3560,6 +3564,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
 
   constructor(options: ClaudeCodeAdapterOptions = {}, dependencies?: ClaudeAdapterDependencies) {
     const environment = options.environment ?? process.env;
+    this.#command = options.command;
     this.#environment = environment;
     this.#authController = new ClaudeAuthController({
       ...(options.command ? { command: options.command } : {}),
@@ -4242,7 +4247,12 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       : nativeRef?.success
         ? nativeRef.data.nativeSessionId
         : this.#dependencies.randomUUID();
-    const usageHistory = await this.#readUsageHistory(cwd, sessionId, openMode);
+    const usageHistory = await readClaudeSessionUsageHistory(
+      this.#dependencies.readSessionMessages,
+      cwd,
+      sessionId,
+      openMode,
+    );
     const session: ClaudeHarnessSession = new ClaudeHarnessSession(
       cwd,
       this.#dependencies,
@@ -4279,37 +4289,21 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     return { ok: true, value: session };
   }
 
-  /**
-   * Every request already in the native transcript, for Host usage metering. A new Session has
-   * none; an unreadable transcript is an incomplete history rather than an empty one.
-   */
-  async #readUsageHistory(
-    cwd: string,
-    sessionId: string,
-    openMode: "create" | "resume",
-  ): Promise<{
-    requests: HostUsageRequest[];
-    complete: boolean;
-    lastResponseAtUnix?: number;
-    promptCacheTtlSeconds?: ClaudePromptCacheTtlSeconds;
-  }> {
-    if (openMode === "create") return { requests: [], complete: true };
-    try {
-      const messages = await this.#dependencies.readSessionMessages({ cwd, sessionId });
-      if (messages === null) return { requests: [], complete: false };
-      const promptCache = claudePromptCacheFromMessages(messages);
-      return {
-        ...claudeUsageHistory(messages),
-        ...(promptCache.lastResponseAtUnix !== undefined
-          ? { lastResponseAtUnix: promptCache.lastResponseAtUnix }
-          : {}),
-        ...(promptCache.ttlSeconds !== undefined
-          ? { promptCacheTtlSeconds: promptCache.ttlSeconds }
-          : {}),
-      };
-    } catch {
-      return { requests: [], complete: false };
-    }
+  sample(request: HarnessSampleRequest): Promise<string> {
+    if (this.#closePromise) return Promise.reject(new Error("Claude Code Adapter is closed"));
+    const signal = AbortSignal.any([request.signal, this.#abortController.signal]);
+    const model = pickLightweightClaudeModel(findCachedClaudeCatalog(this.#inspectionCache));
+    const work = this.#dependencies.sample
+      ? this.#dependencies.sample({ request: { ...request, signal }, ...(model ? { model } : {}) })
+      : sampleClaude({
+          request: { ...request, signal },
+          ...(this.#command ? { command: this.#command } : {}),
+          environment: this.#effectiveEnvironment(),
+          closeTimeoutMs: this.#closeTimeoutMs,
+          ...(model ? { model } : {}),
+        });
+    this.#sampling = Promise.allSettled([this.#sampling, work]).then(() => undefined);
+    return work;
   }
 
   /** Account-level plan windows are shared, but only stable native pushes may update them. */
@@ -4407,6 +4401,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         ...[...this.#inspectors].map((inspector) => inspector.close()),
         ...[...this.#sessions].map((session) => session.close()),
         ...this.#inspectionTasks,
+        this.#sampling,
       ]).then(() => undefined);
     }
     return this.#closePromise;

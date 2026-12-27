@@ -363,7 +363,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await stopFixture(fixture);
   });
 
-  it.each(["unnamed", "fallback", "renamed"] as const)(
+  it.each(["unnamed", "fallback", "generated", "renamed"] as const)(
     "applies a native title according to the existing title source (%s)",
     async (existing) => {
       const fixture = createFixture();
@@ -385,7 +385,19 @@ describe("AppServerHost HarnessAdapter projection", () => {
         }
         const userTitle = "User title";
         const renamed = existing === "renamed";
-        if (existing !== "unnamed") {
+        if (existing === "generated") {
+          writeRequest(fixture.desktopInput, {
+            id: 5,
+            method: "thread/name/set",
+            params: { threadId, name: "Generated title", codexhostAutoTitle: "generated" },
+          });
+          await fixture.collector.waitFor(
+            (message) =>
+              method(message, "thread/name/updated") &&
+              messageParams(message).threadName === "Generated title",
+          );
+        }
+        if (existing !== "unnamed" && existing !== "generated") {
           writeRequest(fixture.desktopInput, {
             id: 5,
             method: "thread/name/set",

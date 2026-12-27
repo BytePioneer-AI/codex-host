@@ -6,7 +6,7 @@
  * links keep their labels, images keep alt text, and code keeps its source text.
  */
 
-import { parseGfm } from "./parse.ts";
+import { parseGfm, parseGfmWithMath } from "./parse.ts";
 
 const HTML_LINE_BREAK_PATTERN = /^<br\s*\/?>$/i;
 
@@ -17,6 +17,8 @@ export type MarkdownPlainTextMode = "all" | "first-line" | "first-paragraph";
 export interface MarkdownPlainTextOptions {
   /** Projection boundary; defaults to the complete document. */
   mode?: MarkdownPlainTextMode;
+  /** When true, parse KaTeX math syntax and omit math nodes from the extracted text. */
+  math?: boolean;
 }
 
 interface MarkdownNode {
@@ -46,6 +48,8 @@ function inlineText(node: MarkdownNode): string {
     // An annotation reference is drawn by the renderer that resolves it; the
     // projection has no annotation owner to name, so it contributes nothing.
     case "codexAnnotation":
+    case "math":
+    case "inlineMath":
       return "";
     // A file citation contributes the path it cites: the projection keeps the
     // referenced file name even where no opener exists.
@@ -86,6 +90,8 @@ function blockText(node: MarkdownNode): string {
         : (node.value ?? "");
     case "thematicBreak":
     case "definition":
+    case "math":
+    case "inlineMath":
       return "";
     default:
       return compactInline(inlineText(node));
@@ -123,8 +129,8 @@ export function extractMarkdownPlainText(
   markdown: string,
   options: MarkdownPlainTextOptions = {},
 ): string {
-  const { mode = "all" } = options;
-  const root = parseGfm(markdown) as MarkdownNode;
+  const { mode = "all", math = false } = options;
+  const root = (math ? parseGfmWithMath(markdown) : parseGfm(markdown)) as MarkdownNode;
   const all = fullText(root);
   switch (mode) {
     case "all":

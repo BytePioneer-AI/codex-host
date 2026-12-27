@@ -347,6 +347,7 @@ export const sidebarBrowserOpenParamsSchema = z.strictObject({
   device: sidebarBrowserDevicePresetSchema.optional(),
   settleMs: z.number().int().min(0).max(30_000).optional(),
   timeoutMs: z.number().int().min(1).max(120_000).optional(),
+  noSnapshot: z.boolean().optional(),
 });
 export type SidebarBrowserOpenParams = z.infer<typeof sidebarBrowserOpenParamsSchema>;
 
@@ -413,6 +414,7 @@ export const sidebarBrowserRunCodeParamsSchema = z.strictObject({
     .string()
     .min(1)
     .max(64 * 1024),
+  settleMs: z.number().int().min(0).max(30_000).optional(),
   timeoutMs: z.number().int().min(1).max(120_000).optional(),
   noSnapshot: z.boolean().optional(),
 });

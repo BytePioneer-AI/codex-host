@@ -11,126 +11,26 @@ import * as vm from "node:vm";
 import { imageSize } from "image-size";
 import type { FrameLocator, Locator, Page } from "playwright-core";
 import type {
-  SidebarBrowserActionKind,
   SidebarBrowserDevicePreset,
   SidebarBrowserInlineFile,
   SidebarBrowserTargetRect,
   SidebarBrowserViewportMode,
 } from "@codexhost/shared-contracts";
 import type { RemoteLoopbackHost } from "./peer-port-forward-client.ts";
+import {
+  SANDBOX_ACTION_FEEDBACK,
+  pointToSandboxTargetRect,
+  probeSandboxLocatorRectAsync,
+  startSandboxActionFeedback,
+  type PendingSandboxActionFeedback,
+  type SandboxActionFeedback,
+  type SandboxActionReporter,
+} from "./sidebar-browser-sandbox-feedback.ts";
 import { UserTakeoverError, type SidebarBrowserTab } from "./sidebar-browser-tab.ts";
 
+export type { SandboxActionReporter } from "./sidebar-browser-sandbox-feedback.ts";
+
 export const DEFAULT_SANDBOX_ACTION_TIMEOUT_MS = 6_000;
-const SANDBOX_BOUNDING_BOX_PROBE_MS = 120;
-
-const SANDBOX_ACTION_FEEDBACK: Readonly<
-  Record<string, { readonly kind: SidebarBrowserActionKind; readonly label: string }>
-> = {
-  click: { kind: "click", label: "Click element" },
-  dblclick: { kind: "click", label: "Double-click element" },
-  tap: { kind: "click", label: "Tap element" },
-  hover: { kind: "hover", label: "Hover element" },
-  fill: { kind: "fill", label: "Fill input" },
-  clear: { kind: "fill", label: "Clear input" },
-  type: { kind: "type", label: "Type text" },
-  pressSequentially: { kind: "type", label: "Type text" },
-  press: { kind: "press", label: "Press key" },
-  check: { kind: "check", label: "Check option" },
-  uncheck: { kind: "check", label: "Uncheck option" },
-  setChecked: { kind: "check", label: "Toggle option" },
-  selectOption: { kind: "select", label: "Select option" },
-};
-
-export type SandboxActionReporter = (
-  kind: SidebarBrowserActionKind,
-  text: string,
-  targetRect?: SidebarBrowserTargetRect,
-) => void;
-
-type SandboxViewport = { readonly width: number; readonly height: number };
-
-interface SandboxActionFeedback {
-  readonly report: SandboxActionReporter;
-  readonly page: Page;
-  readonly getViewport?: (() => SandboxViewport) | undefined;
-}
-
-const isValidViewport = (v: SandboxViewport | null | undefined): v is SandboxViewport =>
-  v != null && Number.isFinite(v.width) && Number.isFinite(v.height) && v.width > 0 && v.height > 0;
-
-function resolveSandboxViewport(feedback: SandboxActionFeedback): SandboxViewport {
-  const current = feedback.getViewport?.();
-  if (isValidViewport(current)) return current;
-  const fallback =
-    typeof feedback.page.viewportSize === "function" ? feedback.page.viewportSize() : null;
-  return isValidViewport(fallback) ? fallback : { width: 1280, height: 800 };
-}
-
-function toSandboxTargetRect(
-  box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
-  feedback: SandboxActionFeedback,
-): SidebarBrowserTargetRect | undefined {
-  if (
-    !Number.isFinite(box.x) ||
-    !Number.isFinite(box.y) ||
-    !Number.isFinite(box.width) ||
-    !Number.isFinite(box.height) ||
-    box.width <= 0 ||
-    box.height <= 0
-  ) {
-    return undefined;
-  }
-  const { width: viewportWidth, height: viewportHeight } = resolveSandboxViewport(feedback);
-  return {
-    x: box.x,
-    y: box.y,
-    width: box.width,
-    height: box.height,
-    viewportWidth,
-    viewportHeight,
-  };
-}
-
-const pointToSandboxTargetRect = (
-  x: unknown,
-  y: unknown,
-  feedback: SandboxActionFeedback,
-): SidebarBrowserTargetRect | undefined =>
-  typeof x === "number" && typeof y === "number"
-    ? toSandboxTargetRect({ x, y, width: 1, height: 1 }, feedback)
-    : undefined;
-
-async function probeSandboxLocatorRect(
-  locator: Locator,
-  feedback: SandboxActionFeedback,
-  signal: AbortSignal,
-): Promise<SidebarBrowserTargetRect | undefined> {
-  if (signal.aborted || typeof locator.boundingBox !== "function") return undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let onAbort: (() => void) | undefined;
-  try {
-    const boxPromise = Promise.resolve(
-      locator.boundingBox({ timeout: SANDBOX_BOUNDING_BOX_PROBE_MS, signal }),
-    );
-    boxPromise.catch(() => undefined);
-    const box = await new Promise<Awaited<ReturnType<Locator["boundingBox"]>>>((resolve) => {
-      if (signal.aborted) {
-        resolve(null);
-        return;
-      }
-      onAbort = () => resolve(null);
-      timer = setTimeout(() => resolve(null), SANDBOX_BOUNDING_BOX_PROBE_MS);
-      signal.addEventListener("abort", onAbort, { once: true });
-      boxPromise.then(resolve, () => resolve(null));
-    });
-    return box && !signal.aborted ? toSandboxTargetRect(box, feedback) : undefined;
-  } catch {
-    return undefined;
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-    if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
-  }
-}
 
 export interface SandboxScreenshotRequest {
   readonly out?: string | undefined;
@@ -174,6 +74,7 @@ export interface SandboxExecutionOptions {
     | ((request: SandboxViewportRequest, signal: AbortSignal) => Promise<SandboxViewportResult>)
     | undefined;
   readonly getViewport?: (() => { readonly width: number; readonly height: number }) | undefined;
+  readonly shouldProbeActionRect?: (() => boolean) | undefined;
   readonly reportAction?: SandboxActionReporter | undefined;
 }
 
@@ -421,6 +322,14 @@ function injectCallOptions(
   return next;
 }
 
+function parseScreenshotFileOption(value: unknown, key: "out" | "path"): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.trim().length === 0 || value.includes("\0")) {
+    throw new Error(`page.screenshot({ ${key} }) requires a non-empty file path string`);
+  }
+  return value.trim();
+}
+
 function parseScreenshotOptions(raw: unknown): {
   readonly out?: string | undefined;
   readonly fullPage?: boolean | undefined;
@@ -429,14 +338,13 @@ function parseScreenshotOptions(raw: unknown): {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new Error("page.screenshot(opts) expects an options object");
   }
-  const opts = raw as { out?: unknown; fullPage?: unknown };
-  let out: string | undefined;
-  if (opts.out !== undefined) {
-    if (typeof opts.out !== "string" || opts.out.trim().length === 0 || opts.out.includes("\0")) {
-      throw new Error("page.screenshot({ out }) requires a non-empty file path string");
-    }
-    out = opts.out.trim();
+  const opts = raw as { out?: unknown; path?: unknown; fullPage?: unknown };
+  const outOpt = parseScreenshotFileOption(opts.out, "out");
+  const pathOpt = parseScreenshotFileOption(opts.path, "path");
+  if (outOpt !== undefined && pathOpt !== undefined && outOpt !== pathOpt) {
+    throw new Error("page.screenshot({ out, path }) received conflicting file paths");
   }
+  const out = outOpt ?? pathOpt;
   let fullPage: boolean | undefined;
   if (opts.fullPage !== undefined) {
     if (typeof opts.fullPage !== "boolean") {
@@ -604,22 +512,26 @@ function createWhitelistedLocator(
           throw new Error(`Unsupported locator method: ${method}`);
         }
         const feedback = SANDBOX_ACTION_FEEDBACK[method];
-        if (actionFeedback !== undefined && feedback !== undefined) {
-          const rect = await probeSandboxLocatorRect(locator, actionFeedback, signal);
+        const feedbackHandle =
+          actionFeedback !== undefined && feedback !== undefined
+            ? startSandboxActionFeedback(locator, feedback, actionFeedback, signal, assertActive)
+            : undefined;
+        try {
+          const callArgs =
+            signalOptIdx === undefined
+              ? args
+              : injectCallOptions(args, signalOptIdx, signal, timeoutMs, fastFailTimeout);
+          const result = await racePromiseWithAbort(
+            (fn as (...a: unknown[]) => Promise<unknown>).apply(locator, callArgs),
+            signal,
+            assertActive,
+          );
           assertActive();
-          actionFeedback.report(feedback.kind, feedback.label, rect);
+          feedbackHandle?.finish();
+          return cloneResult ? realm.cloneIntoVm(result) : undefined;
+        } finally {
+          feedbackHandle?.cancel();
         }
-        const callArgs =
-          signalOptIdx === undefined
-            ? args
-            : injectCallOptions(args, signalOptIdx, signal, timeoutMs, fastFailTimeout);
-        const result = await racePromiseWithAbort(
-          (fn as (...a: unknown[]) => Promise<unknown>).apply(locator, callArgs),
-          signal,
-          assertActive,
-        );
-        assertActive();
-        return cloneResult ? realm.cloneIntoVm(result) : undefined;
       }),
     );
 
@@ -724,17 +636,39 @@ function createWhitelistedLocator(
           );
         }
         let toRect: SidebarBrowserTargetRect | undefined;
-        if (actionFeedback !== undefined) {
-          const fromRect = await probeSandboxLocatorRect(locator, actionFeedback, signal);
-          toRect = await probeSandboxLocatorRect(targetLocator, actionFeedback, signal);
-          assertActive();
-          actionFeedback.report("drag", "Drag element", fromRect);
+        let cancelToProbe: (() => void) | undefined;
+        const fromFeedback =
+          actionFeedback === undefined
+            ? undefined
+            : startSandboxActionFeedback(
+                locator,
+                { kind: "drag", label: "Drag element" },
+                actionFeedback,
+                signal,
+                assertActive,
+              );
+        if (actionFeedback !== undefined && actionFeedback.shouldProbeRect?.() !== false) {
+          cancelToProbe = probeSandboxLocatorRectAsync(
+            targetLocator,
+            actionFeedback,
+            signal,
+            (r) => {
+              toRect = r;
+            },
+          );
         }
-        const safeOpts = sanitizeDragToOptions(opts, timeoutMs, signal);
-        await racePromiseWithAbort(locator.dragTo(targetLocator, safeOpts), signal, assertActive);
-        assertActive();
-        if (actionFeedback !== undefined && toRect !== undefined) {
-          actionFeedback.report("drag", "Drop element", toRect);
+        try {
+          const safeOpts = sanitizeDragToOptions(opts, timeoutMs, signal);
+          await racePromiseWithAbort(locator.dragTo(targetLocator, safeOpts), signal, assertActive);
+          assertActive();
+          fromFeedback?.finish();
+          cancelToProbe?.();
+          if (actionFeedback !== undefined && toRect !== undefined) {
+            actionFeedback.report("drag", "Drop element", toRect);
+          }
+        } finally {
+          fromFeedback?.cancel();
+          cancelToProbe?.();
         }
       }),
     ),
@@ -943,14 +877,19 @@ function createWhitelistedPage(
   realm: RealmHelpers,
   callbacks: Pick<
     SandboxExecutionOptions,
-    "captureScreenshot" | "setViewport" | "getViewport" | "reportAction"
+    "captureScreenshot" | "setViewport" | "getViewport" | "shouldProbeActionRect" | "reportAction"
   >,
 ): Record<string, unknown> {
   const locatorRegistry = new WeakMap<object, Locator>();
   const actionFeedback: SandboxActionFeedback | undefined =
     callbacks.reportAction === undefined
       ? undefined
-      : { report: callbacks.reportAction, page, getViewport: callbacks.getViewport };
+      : {
+          report: callbacks.reportAction,
+          page,
+          getViewport: callbacks.getViewport,
+          shouldProbeRect: callbacks.shouldProbeActionRect,
+        };
   const asyncAction = (
     method: string,
     signalOptIdx: number | undefined,
@@ -964,39 +903,46 @@ function createWhitelistedPage(
         if (typeof fn !== "function") {
           throw new Error(`Unsupported page method: ${method}`);
         }
+        let feedbackHandle: PendingSandboxActionFeedback | undefined;
         if (actionFeedback !== undefined) {
           if (method === "goto" && typeof args[0] === "string") {
             actionFeedback.report("navigate", `Opening ${args[0]}`);
           } else {
             const feedback = SANDBOX_ACTION_FEEDBACK[method];
             if (feedback !== undefined && typeof args[0] === "string") {
-              let rect: SidebarBrowserTargetRect | undefined;
+              let target: Locator | undefined;
               try {
                 const raw = typeof page.locator === "function" ? page.locator(args[0]) : undefined;
-                const target =
-                  raw !== undefined && typeof raw.first === "function" ? raw.first() : raw;
-                if (target !== undefined) {
-                  rect = await probeSandboxLocatorRect(target, actionFeedback, signal);
-                }
+                target = raw !== undefined && typeof raw.first === "function" ? raw.first() : raw;
               } catch {
-                rect = undefined;
+                target = undefined;
               }
-              assertActive();
-              actionFeedback.report(feedback.kind, feedback.label, rect);
+              feedbackHandle = startSandboxActionFeedback(
+                target,
+                feedback,
+                actionFeedback,
+                signal,
+                assertActive,
+              );
             }
           }
         }
-        const callArgs =
-          signalOptIdx === undefined
-            ? args
-            : injectCallOptions(args, signalOptIdx, signal, timeoutMs, fastFailTimeout);
-        const result = await racePromiseWithAbort(
-          (fn as (...a: unknown[]) => Promise<unknown>).apply(page, callArgs),
-          signal,
-          assertActive,
-        );
-        assertActive();
-        return cloneResult ? realm.cloneIntoVm(result) : undefined;
+        try {
+          const callArgs =
+            signalOptIdx === undefined
+              ? args
+              : injectCallOptions(args, signalOptIdx, signal, timeoutMs, fastFailTimeout);
+          const result = await racePromiseWithAbort(
+            (fn as (...a: unknown[]) => Promise<unknown>).apply(page, callArgs),
+            signal,
+            assertActive,
+          );
+          assertActive();
+          feedbackHandle?.finish();
+          return cloneResult ? realm.cloneIntoVm(result) : undefined;
+        } finally {
+          feedbackHandle?.cancel();
+        }
       }),
     );
 
@@ -1351,6 +1297,7 @@ export async function executeInBrowserSandbox(
       captureScreenshot: options.captureScreenshot,
       setViewport: options.setViewport,
       getViewport: options.getViewport,
+      shouldProbeActionRect: options.shouldProbeActionRect,
       reportAction: options.reportAction,
     },
   );

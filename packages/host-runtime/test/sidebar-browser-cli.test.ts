@@ -55,6 +55,7 @@ describe("sidebar-browser-cli", () => {
         "1200",
         "--timeout-ms",
         "15000",
+        "--no-snapshot",
         "--format",
         "json",
       ],
@@ -69,6 +70,7 @@ describe("sidebar-browser-cli", () => {
         device: "phone",
         settleMs: 1200,
         timeoutMs: 15000,
+        noSnapshot: true,
       },
       format: "json",
       timeoutMs: 15000,
@@ -258,13 +260,36 @@ describe("sidebar-browser-cli", () => {
 
     const runCodeMax = await parseSidebarBrowserCommand({
       command: "run-code",
-      arguments: ["--code", "return 1;", "--timeout-ms", "120000", "--no-snapshot"],
+      arguments: [
+        "--code",
+        "return 1;",
+        "--settle-ms",
+        "0",
+        "--timeout-ms",
+        "120000",
+        "--no-snapshot",
+      ],
     });
     expect(runCodeMax).toMatchObject({
       command: "run-code",
-      params: { code: "return 1;", timeoutMs: 120_000, noSnapshot: true },
+      params: { code: "return 1;", settleMs: 0, timeoutMs: 120_000, noSnapshot: true },
       timeoutMs: 120_000,
     });
+
+    const runCodeSettleMax = await parseSidebarBrowserCommand({
+      command: "run-code",
+      arguments: ["--code", "return 1;", "--settle-ms", "30000"],
+    });
+    expect(runCodeSettleMax.params).toEqual({ code: "return 1;", settleMs: 30_000 });
+
+    for (const badSettle of ["-1", "30001", "abc"]) {
+      await expect(
+        parseSidebarBrowserCommand({
+          command: "run-code",
+          arguments: ["--code", "return 1;", "--settle-ms", badSettle],
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    }
 
     for (const badTimeout of ["0", "120001", "-5", "abc"]) {
       await expect(
@@ -433,10 +458,14 @@ describe("sidebar-browser-cli", () => {
       '[OPENED TABS] collab:popup-1 http://127.0.0.1:3000/windows/new "New Window" (use --tab collab:popup-1 to switch)',
     );
 
+    expect(sidebarBrowserCliHelp(undefined)).toContain("--no-snapshot");
+    expect(sidebarBrowserCliHelp("open", ["--help"])).toContain("--no-snapshot");
     expect(sidebarBrowserCliHelp("dialog", ["--help"])).toContain("accept [text] | dismiss");
     expect(sidebarBrowserCliHelp("run", ["--help"])).toContain('"action":"select"');
     expect(sidebarBrowserCliHelp("run", ["--help"])).toContain('"action":"drag"');
     expect(sidebarBrowserCliHelp("run", ["--help"])).toContain('"for":"response"');
+    expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("--settle-ms");
+    expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("path | out");
     expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("120000");
     expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("dragTo(target, opts?)");
     expect(sidebarBrowserCliHelp("run-code", ["--help"])).toContain("--no-snapshot");
@@ -471,6 +500,16 @@ describe("sidebar-browser-cli", () => {
     expect(runCodeNoSnap).toContain('result: {"shots":2}');
     expect(runCodeNoSnap).not.toContain("snapshot (");
     expect(runCodeNoSnap).not.toContain("snapshotFile:");
+
+    const openNoSnap = formatSidebarBrowserCompactOutput("open", {
+      tabKey: "collab:1",
+      url: "http://localhost:3000/settings",
+      observation: obsWithoutSnapshot,
+    });
+    expect(openNoSnap.trim().split("\n")[0]).toMatch(/^\[ERRORS DETECTED\]/u);
+    expect(openNoSnap).toContain("tab=collab:1 url=http://localhost:3000/settings rev=r4");
+    expect(openNoSnap).not.toContain("snapshot (");
+    expect(openNoSnap).not.toContain("snapshotFile:");
   });
 
   it("materializes cross-host inlineFile artifacts safely and blocks path traversal", async () => {

@@ -564,6 +564,36 @@ describe("WorkBuddy native history derivation", () => {
     ).resolves.toBeDefined();
 
     const locator = derived.nativeRef.locator as Record<string, unknown>;
+    for (const omitted of [
+      "targetProjectSlug",
+      "inheritedPrefixRows",
+      "inheritedPrefixSha256",
+      "bindingMarkerId",
+    ] as const) {
+      const partial = { ...locator };
+      delete partial[omitted];
+      await expect(
+        codeBuddyNativeHistory(
+          fixture.targetCwd,
+          { ...derived.nativeRef, locator: partial },
+          fixture.environment,
+          WORKBUDDY_RUNTIME_PROFILE,
+        ),
+      ).rejects.toThrow("Derived Native Session locator is incomplete");
+    }
+    for (const stripped of [
+      { codebuddyDerived: 1, boundCwd: locator.boundCwd },
+      { codebuddyDerived: 1 },
+    ]) {
+      await expect(
+        codeBuddyNativeHistory(
+          fixture.targetCwd,
+          { ...derived.nativeRef, locator: stripped },
+          fixture.environment,
+          WORKBUDDY_RUNTIME_PROFILE,
+        ),
+      ).rejects.toThrow("Derived Native Session locator is incomplete");
+    }
     await expect(
       codeBuddyNativeHistory(
         fixture.targetCwd,

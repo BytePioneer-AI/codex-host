@@ -95,6 +95,50 @@ it.each([
   },
 );
 
+it.each([
+  [":codexhost-full-access-user", "user", "user"],
+  [":codexhost-full-access-auto", "auto_review", "guardian_subagent"],
+  [":codexhost-full-access-user", "user", "auto_review"],
+] as const)(
+  "starts %s with reviewer %s and checks the returned %s",
+  async (permissions, approvalsReviewer, applied) => {
+    const channel = new NativeClientChannel({
+      events: new ClientChannelEvents(),
+      async request(method, params) {
+        if (method === "thread/delete") return { result: {} };
+        expect(method).toBe("thread/start");
+        expect(params).toEqual({
+          permissions: ":danger-full-access",
+          approvalPolicy: "on-request",
+          approvalsReviewer,
+        });
+        return {
+          result: {
+            thread,
+            model: "gpt-5.4",
+            activePermissionProfile: { id: ":danger-full-access" },
+            approvalPolicy: "on-request",
+            approvalsReviewer: applied,
+          },
+        };
+      },
+      respond: async () => {},
+    });
+    const started = await channel.request("thread/start", { permissions });
+    if (approvalsReviewer === "user" && applied !== "user") {
+      expect(started).toHaveProperty(
+        "error.message",
+        expect.stringContaining("did not confirm Full access"),
+      );
+      return;
+    }
+    expect(started).toHaveProperty("result.thread.id", thread.id);
+    await expect(
+      channel.request("codexhost/thread/inspect", { threadId: thread.id }),
+    ).resolves.toHaveProperty("result.effectivePermissionModeId", permissions);
+  },
+);
+
 it("adds approvalPolicy: never when starting a native Thread with Full access unless overridden", async () => {
   const seen: JsonObject[] = [];
   const channel = new NativeClientChannel({
@@ -172,6 +216,9 @@ it("adds approvalPolicy: never when starting a native Thread with Full access un
     permissions: ":danger-full-access",
   });
   expect("result" in fallbackReply).toBe(true);
+  await expect(
+    fallbackChannel.request("codexhost/thread/inspect", { threadId: thread.id }),
+  ).resolves.toHaveProperty("result.effectivePermissionModeId", ":codexhost-full-access-custom");
   expect(fallbackSeen).toEqual([
     { permissions: ":danger-full-access", approvalPolicy: "never" },
     { permissions: ":danger-full-access" },

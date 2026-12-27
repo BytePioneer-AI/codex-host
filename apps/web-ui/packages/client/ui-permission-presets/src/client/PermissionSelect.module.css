@@ -150,3 +150,35 @@
 .dangerous {
   color: var(--dsw-alias-state-danger-primary, #c2413b);
 }
+
+.approvals {
+  display: grid;
+  gap: 6px;
+  margin: 4px 6px 0;
+  padding: 10px 4px 6px;
+  border-top: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  max-width: 288px;
+}
+
+.approvalTitle {
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-13);
+}
+
+.segments button {
+  padding-inline: 6px;
+  min-width: 0;
+}
+
+@media (pointer: coarse) {
+  .segments button {
+    min-height: 44px;
+  }
+
+  :global([data-phone-toolbar]) .trigger {
+    width: 44px;
+    justify-content: center;
+  }
+}

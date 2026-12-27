@@ -23,7 +23,7 @@ import {
   canUseCodexApprovalPolicy,
   CODEX_APPROVE_FOR_ME_MODE,
   CODEX_DANGER_FULL_ACCESS_PROFILE,
-  codexApproveForMeSettings,
+  onRequestPermissionSettings,
   codexDangerFullAccessSettings,
   isApprovalPolicyRejectionError,
   nativePermissionSettingsMatch,
@@ -910,8 +910,8 @@ export class NativeClientChannel {
         },
       );
     }
-    const approveForMe =
-      method === "thread/start" && params.permissions === CODEX_APPROVE_FOR_ME_MODE;
+    const onRequest =
+      method === "thread/start" ? onRequestPermissionSettings(params.permissions) : undefined;
     let dangerFullAccess =
       method === "thread/start" &&
       params.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE &&
@@ -929,8 +929,8 @@ export class NativeClientChannel {
         dangerFullAccess = false;
       }
     }
-    const nativeParams = approveForMe
-      ? { ...params, ...codexApproveForMeSettings }
+    const nativeParams = onRequest
+      ? { ...params, ...onRequest }
       : dangerFullAccess
         ? { ...params, ...codexDangerFullAccessSettings }
         : method === "thread/resume"
@@ -956,10 +956,13 @@ export class NativeClientChannel {
         return { result: { deleted: true } };
       }
     }
-    if (approveForMe && "result" in reply) {
+    if (onRequest && "result" in reply) {
       const applied = resultObject(reply);
-      if (!applied || !nativePermissionSettingsMatch(codexApproveForMeSettings, applied)) {
-        let message = "Codex did not confirm Approve for me on the new Thread";
+      if (!applied || !nativePermissionSettingsMatch(onRequest, applied)) {
+        let message =
+          params.permissions === CODEX_APPROVE_FOR_ME_MODE
+            ? "Codex did not confirm Approve for me on the new Thread"
+            : "Codex did not confirm Full access and the requested reviewer on the new Thread";
         const unusedThreadId = stringValue(resultThread(reply)?.id);
         if (unusedThreadId) {
           const discarded = await this.#request("thread/delete", { threadId: unusedThreadId });

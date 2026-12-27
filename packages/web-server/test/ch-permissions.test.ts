@@ -40,6 +40,9 @@ it("defaults Codex drafts to advertised full access and preserves valid preferen
   assert.equal(draftPermissionMode("codex", inspection), ":danger-full-access");
   assert.equal(draftPermissionMode("codex", inspection, ":workspace"), ":workspace");
   assert.equal(draftPermissionMode("codex", inspection, "removed-mode"), ":danger-full-access");
+  for (const reviewer of [":codexhost-full-access-user", ":codexhost-full-access-auto"]) {
+    assert.equal(draftPermissionMode("codex", inspection, reviewer), undefined);
+  }
   assert.equal(draftPermissionMode("codex", permissionInspection), undefined);
   assert.equal(draftPermissionMode("codex", permissionInspection, "removed-mode"), undefined);
   assert.equal(draftPermissionMode("codex", { status: "error" }), undefined);

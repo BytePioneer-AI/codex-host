@@ -632,12 +632,10 @@ import {
   projectlessWorkspaceAllocationError,
 } from "./projectless-workspace.js";
 import {
-  canSelectCodexApproveForMe,
-  CODEX_APPROVE_FOR_ME_MODE,
+  addCodexApprovalModes,
   CODEX_DANGER_FULL_ACCESS_PROFILE,
   CODEX_READ_ONLY_PROFILE,
   CODEX_WORKSPACE_PROFILE,
-  isAutomaticCodexReviewer,
   nativePermissionSettingsForMode,
   needsNativePermissionRequirements,
   resolveNativePermissionUpdateSettings,
@@ -9479,32 +9477,28 @@ export class AppServerHost {
           const profiles =
             isRecord(response.result) && Array.isArray(response.result.data)
               ? response.result.data.filter(
-                  (profile): profile is JsonObject => isRecord(profile) && profile.allowed === true,
+                  (profile): profile is JsonObject & { id: string } =>
+                    isRecord(profile) && profile.allowed === true && typeof profile.id === "string",
                 )
               : [];
           const modes = profiles.map((profile) => ({
             id: profile.id,
-            label:
-              typeof profile.id === "string"
-                ? (OFFICIAL_PERMISSION_LABELS.get(profile.id) ?? profile.id.replace(/^:/u, ""))
-                : profile.id,
+            label: OFFICIAL_PERMISSION_LABELS.get(profile.id) ?? profile.id.replace(/^:/u, ""),
             ...(profile.id === CODEX_DANGER_FULL_ACCESS_PROFILE ? { dangerous: true } : {}),
             ...(typeof profile.description === "string" && profile.description
               ? { description: profile.description }
               : {}),
           }));
-          const workspaceIndex = modes.findIndex((mode) => mode.id === CODEX_WORKSPACE_PROFILE);
-          if (workspaceIndex >= 0 && modes.length < HARNESS_PERMISSION_MODE_CATALOG_MAX_LENGTH) {
+          if (
+            modes.length < HARNESS_PERMISSION_MODE_CATALOG_MAX_LENGTH &&
+            modes.some(
+              ({ id }) => id === CODEX_WORKSPACE_PROFILE || id === CODEX_DANGER_FULL_ACCESS_PROFILE,
+            )
+          ) {
             const requirements = await this.#requestOfficial("configRequirements/read", {}).catch(
               () => undefined,
             );
-            if (canSelectCodexApproveForMe(requirements?.result))
-              modes.splice(workspaceIndex + 1, 0, {
-                id: CODEX_APPROVE_FOR_ME_MODE,
-                label: "Approve for me",
-                description:
-                  "Allow workspace edits and automatically review eligible approval requests.",
-              });
+            addCodexApprovalModes(modes, requirements?.result);
           }
           inspection = harnessInspectionSchema.parse({
             ...inspection,
@@ -10714,22 +10708,11 @@ export class AppServerHost {
         await this.#writer.json(rpcEnvelope(request, { error: resumed.error }));
         return;
       }
-      const useUserReviewer =
-        (settings.permissions === CODEX_WORKSPACE_PROFILE ||
-          settings.permissions === CODEX_READ_ONLY_PROFILE ||
-          settings.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE) &&
-        settings.approvalsReviewer === undefined &&
-        isRecord(resumed.result) &&
-        isAutomaticCodexReviewer(resumed.result.approvalsReviewer);
       const requirements = needsNativePermissionRequirements(settings, resumed.result)
         ? await this.#requestOfficial("configRequirements/read", {}).catch(() => undefined)
         : undefined;
       const { settings: effectiveSettings, autoFullAccessNever } =
-        resolveNativePermissionUpdateSettings(
-          useUserReviewer ? { ...settings, approvalsReviewer: "user" } : settings,
-          resumed.result,
-          requirements?.result,
-        );
+        resolveNativePermissionUpdateSettings(settings, resumed.result, requirements?.result);
       let applied: JsonObject;
       try {
         applied = await updateNativeThreadSettings(

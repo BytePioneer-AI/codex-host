@@ -26,8 +26,12 @@ export function draftPermissionMode(
   if (inspection.status !== "ready") return undefined;
   const catalog = inspection.permissionModes;
   if (preferred && catalog?.modes.some((mode) => mode.id === preferred)) return preferred;
-  if (harnessId === "codex")
+  if (harnessId === "codex") {
+    // An unavailable reviewer must not silently turn an explicit choice into Never.
+    if (preferred === ":codexhost-full-access-user" || preferred === ":codexhost-full-access-auto")
+      return undefined;
     return catalog?.modes.find((mode) => mode.id === ":danger-full-access")?.id;
+  }
   return catalog?.defaultModeId;
 }
 

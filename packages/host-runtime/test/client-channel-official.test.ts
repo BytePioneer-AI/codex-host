@@ -418,6 +418,8 @@ it("uses official profiles and waits for settings confirmation; forwards command
             description: "Unrestricted access",
             dangerous: true,
           },
+          { id: ":codexhost-full-access-user", dangerous: true },
+          { id: ":codexhost-full-access-auto", dangerous: true },
           { id: ":future-profile", label: "future-profile", description: "Future" },
           { id: "custom-profile", label: "custom-profile", description: "Custom" },
         ],
@@ -428,19 +430,32 @@ it("uses official profiles and waits for settings confirmation; forwards command
       },
     },
   });
-  for (const restricted of [
-    { allowedApprovalsReviewers: ["user"] },
-    { allowedApprovalPolicies: ["never"] },
-  ]) {
+  const restrictions: [JsonObject, string[]][] = [
+    [{ allowedApprovalsReviewers: ["user"] }, [":codexhost-full-access-user"]],
+    [
+      { allowedApprovalsReviewers: ["auto_review"] },
+      [CODEX_APPROVE_FOR_ME_MODE, ":codexhost-full-access-auto"],
+    ],
+    [{ allowedApprovalPolicies: ["never"] }, []],
+    [{ allowedApprovalPolicies: ["on-request"] }, [CODEX_APPROVE_FOR_ME_MODE]],
+  ];
+  for (const [restricted, expected] of restrictions) {
     requirements = restricted;
     const inspection = await fixture.host.handleClientRequest("codexhost/harness/inspect", {
       harnessId: "codex",
     });
     expect(inspection).toMatchObject({ result: { status: "ready" } });
-    expect(inspection).not.toHaveProperty(
-      "result.permissionModes.modes",
-      expect.arrayContaining([expect.objectContaining({ id: CODEX_APPROVE_FOR_ME_MODE })]),
-    );
+    for (const id of [
+      CODEX_APPROVE_FOR_ME_MODE,
+      ":codexhost-full-access-user",
+      ":codexhost-full-access-auto",
+    ]) {
+      const matcher = expect(inspection);
+      (expected.includes(id) ? matcher : matcher.not).toHaveProperty(
+        "result.permissionModes.modes",
+        expect.arrayContaining([expect.objectContaining({ id })]),
+      );
+    }
   }
   requirements = null;
   expect(inspection).toHaveProperty("result.catalog.thinkingOptions", [
@@ -649,6 +664,36 @@ it("uses official profiles and waits for settings confirmation; forwards command
     result: { effectivePermissionModeId: ":danger-full-access" },
   });
 
+  for (const [mode, reviewer] of [
+    [":codexhost-full-access-auto", "auto_review"],
+    [":codexhost-full-access-user", "user"],
+  ] as const) {
+    const change = selectPermission(mode);
+    await vi.waitFor(() => expect(updates[0]?.permissions).toBe(":danger-full-access"));
+    expect(updates.shift()).toMatchObject({
+      approvalPolicy: "on-request",
+      approvalsReviewer: reviewer,
+    });
+    settings = { ...settings, approvalPolicy: "on-request", approvalsReviewer: reviewer };
+    notifySettings();
+    await expect(change).resolves.toMatchObject({ result: { effectivePermissionModeId: mode } });
+  }
+  // Never must remain selectable when the managed reviewer cannot be reset to user.
+  requirements = { allowedApprovalsReviewers: ["auto_review"] };
+  settings = { ...settings, approvalsReviewer: "auto_review" };
+  notifySettings();
+  const never = selectPermission(":danger-full-access");
+  await vi.waitFor(() => expect(updates[0]?.approvalPolicy).toBe("never"));
+  expect(updates.shift()).not.toHaveProperty("approvalsReviewer");
+  settings = { ...settings, approvalPolicy: "never" };
+  notifySettings();
+  await expect(never).resolves.toMatchObject({
+    result: { effectivePermissionModeId: ":danger-full-access" },
+  });
+  requirements = null;
+  settings = { ...settings, approvalsReviewer: "user" };
+  notifySettings();
+
   // Downgrading from Full access ("never") back to :workspace explicitly resets approvalPolicy to "on-request".
   let downgradeConfirmed = false;
   const downgrade = selectPermission(":workspace").then((reply) => {
@@ -683,7 +728,7 @@ it("uses official profiles and waits for settings confirmation; forwards command
   settings = { ...settings, activePermissionProfile: { id: ":danger-full-access" } };
   notifySettings();
   await expect(policyClamped).resolves.toMatchObject({
-    result: { effectivePermissionModeId: ":danger-full-access" },
+    result: { effectivePermissionModeId: ":codexhost-full-access-user" },
   });
 });
 

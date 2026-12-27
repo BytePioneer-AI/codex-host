@@ -1,5 +1,5 @@
 /** Session-scoped native permissions: retain Adapter labels, descriptions, risk and creation scope. */
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import clsx from "clsx";
 import {
   IconChevronDownOutlineRegular,
@@ -7,13 +7,29 @@ import {
   IconWarningOutlineRegular,
   Menu,
   RiskConfirmation,
+  SegmentedControl,
   Toast,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
-import type { NativePermissionMode } from "./native.ts";
+import type { NativePermissionMode, NativePermissions } from "./native.ts";
 import { PERMISSION_ACCESS_NS, type PermissionAccessKey } from "./locales.ts";
 import css from "./PermissionSelect.module.css";
+
+const FULL_ACCESS = ":danger-full-access";
+const FULL_ACCESS_REVIEW = [
+  { value: FULL_ACCESS, label: "approval.never", hint: "approval.never.description" },
+  {
+    value: ":codexhost-full-access-user",
+    label: "approval.user",
+    hint: "approval.user.description",
+  },
+  {
+    value: ":codexhost-full-access-auto",
+    label: "approval.auto",
+    hint: "approval.auto.description",
+  },
+] as const;
 
 const CODEX_ACCESS_KEYS: ReadonlySet<string> = new Set([
   "codex.:read-only",
@@ -47,8 +63,10 @@ export type PermissionSelectProps = PropsRuntime<"conversation.input.permission"
   PropsLocale<typeof PERMISSION_ACCESS_NS>;
 
 export function PermissionSelect({ locked, select, useProjection, t }: PermissionSelectProps) {
+  const approvalId = useId();
+  const approvalPanel = useRef<HTMLDivElement>(null);
   const selection = useProjection("permissions");
-  const native = useProjection("nativePermissions");
+  const native: NativePermissions | null | undefined = useProjection("nativePermissions");
   const [pick, setPick] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [confirmation, setConfirmation] = useState<NativePermissionMode | null>(null);
@@ -70,18 +88,31 @@ export function PermissionSelect({ locked, select, useProjection, t }: Permissio
   }, [native, unavailable, confirmation]);
 
   if (selection === undefined || !native?.selectable || native.catalog === null) return null;
-  const modes = native.catalog.modes.map((mode) => {
-    const key = `codex.${mode.id}` as PermissionAccessKey;
-    const descriptionKey = `${key}.description` as PermissionAccessKey;
-    return native.harnessId === "codex" && CODEX_ACCESS_KEYS.has(key)
-      ? {
-          ...mode,
-          label: t(key),
-          ...(CODEX_ACCESS_KEYS.has(descriptionKey) ? { description: t(descriptionKey) } : {}),
-        }
-      : mode;
-  });
-  const current = modes.find((mode) => mode.id === selection.currentValue);
+  const catalog = native.catalog.modes;
+  const approvals =
+    native.harnessId === "codex"
+      ? FULL_ACCESS_REVIEW.filter(({ value }) => catalog.some((mode) => mode.id === value))
+      : [];
+  const activeApproval = approvals.find(({ value }) => value === selection.currentValue);
+  const fullAccess =
+    native.harnessId === "codex" &&
+    (selection.currentValue === ":codexhost-full-access-custom" ||
+      FULL_ACCESS_REVIEW.some(({ value }) => value === selection.currentValue));
+  const selectedId = fullAccess ? FULL_ACCESS : selection.currentValue;
+  const modes = catalog
+    .filter((mode) => mode.id === FULL_ACCESS || !approvals.some(({ value }) => value === mode.id))
+    .map((mode) => {
+      const key = `codex.${mode.id}` as PermissionAccessKey;
+      const descriptionKey = `${key}.description` as PermissionAccessKey;
+      return native.harnessId === "codex" && CODEX_ACCESS_KEYS.has(key)
+        ? {
+            ...mode,
+            label: t(key),
+            ...(CODEX_ACCESS_KEYS.has(descriptionKey) ? { description: t(descriptionKey) } : {}),
+          }
+        : mode;
+    });
+  const current = modes.find((mode) => mode.id === selectedId);
   const followsCodexSettings = native.harnessId === "codex" && selection.currentValue === "";
   const label =
     current?.label ?? t(followsCodexSettings ? "codex.configuration" : "native.configuration");
@@ -109,7 +140,7 @@ export function PermissionSelect({ locked, select, useProjection, t }: Permissio
         open={open}
         portal
         side="top"
-        selectedId={selection.currentValue}
+        selectedId={selectedId}
         items={modes.map((mode) => ({
           id: mode.id,
           label: (
@@ -123,8 +154,15 @@ export function PermissionSelect({ locked, select, useProjection, t }: Permissio
           ...(mode.dangerous ? { icon: <IconWarningOutlineRegular size={16} /> } : {}),
         }))}
         onSelect={(id) => {
+          if (unavailable || busy) return;
+          if (id === FULL_ACCESS && activeApproval && approvalPanel.current) {
+            approvalPanel.current
+              .querySelector<HTMLButtonElement>('[aria-selected="true"]')
+              ?.focus();
+            return;
+          }
           setOpen(false);
-          if (unavailable || busy || id === selection.currentValue) return;
+          if (id === selection.currentValue) return;
           const mode = modes.find((item) => item.id === id);
           if (!mode) return;
           if (mode.dangerous) {
@@ -162,7 +200,35 @@ export function PermissionSelect({ locked, select, useProjection, t }: Permissio
             </span>
           </button>
         }
-      />
+      >
+        {activeApproval && approvals.length > 1 ? (
+          <div className={css.approvals} ref={approvalPanel} aria-busy={busy}>
+            <div className={css.approvalTitle}>{t("approval.title")}</div>
+            <SegmentedControl
+              id={approvalId}
+              label={t("approval.title")}
+              className={css.segments}
+              value={activeApproval.value}
+              options={approvals.map(({ value, label, hint }) => ({
+                value,
+                label: t(label),
+                title: t(hint),
+              }))}
+              disabled={unavailable}
+              onChange={(id) => {
+                if (!busy) submit(id);
+              }}
+            />
+            <div
+              role="tabpanel"
+              id={approvalId + "-" + activeApproval.value + "-panel"}
+              aria-labelledby={approvalId + "-" + activeApproval.value}
+            >
+              {t(activeApproval.hint)}
+            </div>
+          </div>
+        ) : null}
+      </Menu>
       {confirmation ? (
         <RiskConfirmation
           open

@@ -1,3 +1,4 @@
+import { HARNESS_PERMISSION_MODE_CATALOG_MAX_LENGTH } from "@codexhost/shared-contracts";
 import type { JsonObject } from "@codexhost/protocol-core";
 
 export const CODEX_WORKSPACE_PROFILE = ":workspace";
@@ -5,11 +6,25 @@ export const CODEX_READ_ONLY_PROFILE = ":read-only";
 export const CODEX_DANGER_FULL_ACCESS_PROFILE = ":danger-full-access";
 export const CODEX_APPROVE_FOR_ME_MODE = ":codexhost-approve-for-me";
 
-export const codexApproveForMeSettings = {
+const FULL_ACCESS_USER = ":codexhost-full-access-user";
+const FULL_ACCESS_AUTO = ":codexhost-full-access-auto";
+
+const codexApproveForMeSettings = {
   permissions: CODEX_WORKSPACE_PROFILE,
   approvalPolicy: "on-request",
   approvalsReviewer: "auto_review",
 };
+
+// Only these composite IDs require an exact profile, policy and reviewer on thread/start.
+export function onRequestPermissionSettings(modeId: unknown): JsonObject | undefined {
+  if (modeId === CODEX_APPROVE_FOR_ME_MODE) return codexApproveForMeSettings;
+  if (modeId !== FULL_ACCESS_USER && modeId !== FULL_ACCESS_AUTO) return undefined;
+  return {
+    permissions: CODEX_DANGER_FULL_ACCESS_PROFILE,
+    approvalPolicy: "on-request",
+    approvalsReviewer: modeId === FULL_ACCESS_USER ? "user" : "auto_review",
+  };
+}
 
 export const codexDangerFullAccessSettings = {
   permissions: CODEX_DANGER_FULL_ACCESS_PROFILE,
@@ -20,7 +35,8 @@ export function nativePermissionSettingsForMode(
   permissionModeId: string,
   options?: { readonly allowNeverApproval?: boolean },
 ): JsonObject {
-  if (permissionModeId === CODEX_APPROVE_FOR_ME_MODE) return codexApproveForMeSettings;
+  const onRequest = onRequestPermissionSettings(permissionModeId);
+  if (onRequest) return onRequest;
   if (permissionModeId === CODEX_DANGER_FULL_ACCESS_PROFILE) {
     return options?.allowNeverApproval === false
       ? { permissions: CODEX_DANGER_FULL_ACCESS_PROFILE }
@@ -137,6 +153,17 @@ export function resolveNativePermissionUpdateSettings(
   let effective: JsonObject = { ...settings };
   let autoFullAccessNever = false;
   if (
+    (settings.permissions === CODEX_WORKSPACE_PROFILE ||
+      settings.permissions === CODEX_READ_ONLY_PROFILE ||
+      settings.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE) &&
+    settings.approvalsReviewer === undefined &&
+    record(current) &&
+    isAutomaticCodexReviewer(current.approvalsReviewer) &&
+    reviewerAllowed(requirementsResult, "user")
+  ) {
+    effective.approvalsReviewer = "user";
+  }
+  if (
     effective.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE &&
     effective.approvalPolicy === "never"
   ) {
@@ -160,18 +187,48 @@ export function resolveNativePermissionUpdateSettings(
   return { settings: effective, autoFullAccessNever };
 }
 
-export function canSelectCodexApproveForMe(result: unknown): boolean {
-  if (!record(result)) return false;
-  const requirements = result.requirements;
-  if (requirements === null) return true;
-  if (!record(requirements)) return false;
-  const { allowedApprovalPolicies, allowedApprovalsReviewers } = requirements;
-  return (
-    (allowedApprovalPolicies == null ||
-      (Array.isArray(allowedApprovalPolicies) && allowedApprovalPolicies.includes("on-request"))) &&
-    (allowedApprovalsReviewers == null ||
-      (Array.isArray(allowedApprovalsReviewers) &&
-        allowedApprovalsReviewers.some(isAutomaticCodexReviewer)))
+function reviewerAllowed(result: unknown, reviewer: "user" | "auto_review"): boolean {
+  if (!record(result) || !record(result.requirements)) return true;
+  const allowed = result.requirements.allowedApprovalsReviewers;
+  if (allowed == null) return true;
+  if (!Array.isArray(allowed)) return false;
+  return reviewer === "user" ? allowed.includes("user") : allowed.some(isAutomaticCodexReviewer);
+}
+
+/** Keep the native profile first so default selection and cross-Harness handoffs still use it. */
+export function addCodexApprovalModes(
+  modes: { id: string; label: string; description?: string; dangerous?: boolean }[],
+  result: unknown,
+): void {
+  if (
+    !record(result) ||
+    (result.requirements !== null && !record(result.requirements)) ||
+    !canUseCodexApprovalPolicy(result, "on-request")
+  )
+    return;
+  const workspace = modes.findIndex((mode) => mode.id === CODEX_WORKSPACE_PROFILE);
+  const automatic = reviewerAllowed(result, "auto_review");
+  if (workspace >= 0 && automatic && modes.length < HARNESS_PERMISSION_MODE_CATALOG_MAX_LENGTH) {
+    modes.splice(workspace + 1, 0, {
+      id: CODEX_APPROVE_FOR_ME_MODE,
+      label: "Approve for me",
+      description: "Allow workspace edits and automatically review eligible approval requests.",
+    });
+  }
+  const full = modes.findIndex((mode) => mode.id === CODEX_DANGER_FULL_ACCESS_PROFILE);
+  // The base profile is the Never segment only where Codex permits that default.
+  if (full < 0 || !canUseCodexApprovalPolicy(result, "never")) return;
+  const variants = [];
+  if (reviewerAllowed(result, "user")) {
+    variants.push({ id: FULL_ACCESS_USER, label: "Full access · Ask me", dangerous: true });
+  }
+  if (automatic) {
+    variants.push({ id: FULL_ACCESS_AUTO, label: "Full access · AI review", dangerous: true });
+  }
+  modes.splice(
+    full + 1,
+    0,
+    ...variants.slice(0, HARNESS_PERMISSION_MODE_CATALOG_MAX_LENGTH - modes.length),
   );
 }
 
@@ -182,7 +239,9 @@ export function nativePermissionSettingsMatch(settings: JsonObject, applied: Jso
         applied.activePermissionProfile.id === settings.permissions)) &&
     (settings.approvalPolicy === undefined || applied.approvalPolicy === settings.approvalPolicy) &&
     (settings.approvalsReviewer === undefined ||
-      applied.approvalsReviewer === settings.approvalsReviewer)
+      applied.approvalsReviewer === settings.approvalsReviewer ||
+      (isAutomaticCodexReviewer(settings.approvalsReviewer) &&
+        isAutomaticCodexReviewer(applied.approvalsReviewer)))
   );
 }
 
@@ -190,6 +249,15 @@ export function nativePermissionModeId(settings: JsonObject): string | undefined
   const profile = settings.activePermissionProfile;
   const id = record(profile) && typeof profile.id === "string" ? profile.id : undefined;
   const sandbox = settings.sandboxPolicy ?? settings.sandbox;
+  if (id === CODEX_DANGER_FULL_ACCESS_PROFILE) {
+    if (settings.approvalPolicy === "never") return id;
+    if (settings.approvalPolicy === "on-request") {
+      if (settings.approvalsReviewer === "user") return FULL_ACCESS_USER;
+      if (isAutomaticCodexReviewer(settings.approvalsReviewer)) return FULL_ACCESS_AUTO;
+    }
+    // Preserve the risk indicator without claiming Never for a granular or unreported policy.
+    return ":codexhost-full-access-custom";
+  }
   const workspace =
     id === CODEX_WORKSPACE_PROFILE ||
     (id === undefined && record(sandbox) && sandbox.type === "workspaceWrite");

@@ -1,4 +1,11 @@
 {
+  "approval.auto": "AI review",
+  "approval.auto.description": "Codex can approve or deny eligible requests.",
+  "approval.never": "Never ask",
+  "approval.never.description": "Actions requiring approval will be blocked.",
+  "approval.title": "Full access approvals",
+  "approval.user": "Ask me",
+  "approval.user.description": "You decide whether to allow each request.",
   "auto.badge": "EXP",
   "auto.confirm.acknowledge": "I understand these risks and want to continue",
   "auto.confirm.description": "Auto review runs without a sandbox. Before every native tool call and PTC inner call, the same model as the current agent reviews whether to allow it; you approve or reject each call it denies. This feature is experimental, can falsely allow or deny actions, and uses additional tokens.",

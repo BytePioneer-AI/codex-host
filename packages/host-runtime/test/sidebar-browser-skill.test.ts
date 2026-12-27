@@ -65,15 +65,18 @@ describe("sidebar-browser-skill", () => {
       previousManagedDigests: [oldDigest],
     });
     expect(updated.status).toBe("updated");
-    expect(updated.version).toBe(8);
+    expect(updated.version).toBe(9);
     expect(await readFile(target, "utf8")).toBe(CODEXHOST_BROWSER_SKILL);
 
-    // Previous v6 and v7 managed digests are recorded for automatic migration.
+    // Previous v6, v7, and v8 managed digests are recorded for automatic migration.
     expect(PREVIOUS_MANAGED_DIGESTS).toContain(
       "c67da95df5d9295f0bb1165d36b4b797dbdadd4239bf9d87fd0d439603d47ea6",
     );
     expect(PREVIOUS_MANAGED_DIGESTS).toContain(
       "e1ccf041c563e9e109a8386528aa3aa6e4db35f295c41679ba2b0d104e5501b5",
+    );
+    expect(PREVIOUS_MANAGED_DIGESTS).toContain(
+      "d5218587837f6a6b8d0cbc5b9e093fb43fcfffe1b1d725ad2e716d7f529d4aee",
     );
 
     const userCustom = "---\nname: codexhost-browser\nversion: 99\n---\nCustom user edits\n";
@@ -118,6 +121,9 @@ describe("sidebar-browser-skill", () => {
     expect(CODEXHOST_BROWSER_SKILL).toContain('"urlIncludes"');
     expect(CODEXHOST_BROWSER_SKILL).toContain("dragTo(target, opts?)");
     expect(CODEXHOST_BROWSER_SKILL).toContain("run-code");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("open --no-snapshot");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("run-code --settle-ms 0");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("page.screenshot({ path | out })");
     expect(CODEXHOST_BROWSER_SKILL).toContain("--no-snapshot");
     expect(CODEXHOST_BROWSER_SKILL).toContain("screenshot(opts?)");
     expect(CODEXHOST_BROWSER_SKILL).toContain("setViewport");
@@ -131,7 +137,7 @@ describe("sidebar-browser-skill", () => {
     expect(CODEXHOST_BROWSER_SKILL).toContain("USER_IN_CONTROL");
     expect(CODEXHOST_BROWSER_SKILL).toContain("STALE_AFTER_HANDOFF");
     expect(CODEXHOST_BROWSER_SKILL).toContain("automatically releases the takeover lock");
-    expect(CODEXHOST_BROWSER_SKILL).toContain("version: 8");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("version: 9");
     expect(CODEXHOST_BROWSER_SKILL).toContain("hasErrors === true");
     expect(CODEXHOST_BROWSER_SKILL).toContain("When the User Must Act");
     expect(CODEXHOST_BROWSER_SKILL).toContain("two-factor authentication (2FA)");

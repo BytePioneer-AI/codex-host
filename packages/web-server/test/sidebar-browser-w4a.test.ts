@@ -1483,8 +1483,10 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
         } as unknown as SidebarBrowser;
         const controller = new SidebarBrowserCollabController({ browser: fakeBrowser });
 
-        // 3. page.setViewport + page.screenshot (local custom out + remote peer confined to artifactsDirectory)
+        // 3. page.setViewport + page.screenshot (local custom out & Playwright path alias + remote peer confined to artifactsDirectory)
         const localOut = join(dir, "custom", "phone.png");
+        const localPathOut = join(dir, "custom", "desktop-path.png");
+        const localSameOut = join(dir, "custom", "same.png");
         const localRun = await controller.execute({
           callerThreadId: "thread-vp-shot",
           originHostId: "local",
@@ -1495,10 +1497,12 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
             code: `
               const phone = await page.setViewport("phone");
               const phoneShot = await page.screenshot({ out: ${JSON.stringify(localOut)} });
+              const pathShot = await page.screenshot({ path: ${JSON.stringify(localPathOut)}, fullPage: false });
+              const sameShot = await page.screenshot({ out: ${JSON.stringify(localSameOut)}, path: ${JSON.stringify(localSameOut)} });
               const custom = await page.setViewport({ width: 1024, height: 700 });
               const desktop = await page.setViewport("desktop");
               const autoVp = await page.setViewport("auto");
-              return { phone, phoneShot, custom, desktop, autoVp };
+              return { phone, phoneShot, pathShot, sameShot, custom, desktop, autoVp };
             `,
           },
         });
@@ -1507,6 +1511,8 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
           result: {
             phone: Record<string, unknown>;
             phoneShot: Record<string, unknown>;
+            pathShot: Record<string, unknown>;
+            sameShot: Record<string, unknown>;
             custom: Record<string, unknown>;
             desktop: Record<string, unknown>;
             autoVp: Record<string, unknown>;
@@ -1524,6 +1530,10 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
         assert.equal(val.result.phoneShot.width, 1);
         assert.equal(val.result.phoneShot.height, 1);
         assert.ok((await readFile(localOut)).byteLength > 0);
+        assert.equal(val.result.pathShot.file, localPathOut);
+        assert.ok((await readFile(localPathOut)).byteLength > 0);
+        assert.equal(val.result.sameShot.file, localSameOut);
+        assert.ok((await readFile(localSameOut)).byteLength > 0);
         assert.deepEqual(val.result.custom, {
           width: 1024,
           height: 700,
@@ -1534,8 +1544,36 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
         assert.equal(val.result.autoVp.viewportMode, "auto");
         assert.equal(val.observation.snapshot, undefined);
 
-        // Remote peer screenshot MUST ignore external `out` and stay strictly under tab.artifactsDirectory
+        // Conflicting { out, path } or empty { path } must reject with a clear error
+        const conflictingShot = await controller.execute({
+          callerThreadId: "thread-vp-shot",
+          originHostId: "local",
+          command: "run-code",
+          params: {
+            tabKey: controllerTab.tab.key,
+            noSnapshot: true,
+            code: `return await page.screenshot({ out: "/tmp/a.png", path: "/tmp/b.png" });`,
+          },
+        });
+        assert.equal(conflictingShot.ok, false);
+        assert.match(conflictingShot.error.message, /conflicting/i);
+
+        const invalidPathShot = await controller.execute({
+          callerThreadId: "thread-vp-shot",
+          originHostId: "local",
+          command: "run-code",
+          params: {
+            tabKey: controllerTab.tab.key,
+            noSnapshot: true,
+            code: `return await page.screenshot({ path: "   " });`,
+          },
+        });
+        assert.equal(invalidPathShot.ok, false);
+        assert.match(invalidPathShot.error.message, /path/i);
+
+        // Remote peer screenshot MUST ignore external `out` and `path` and stay strictly under tab.artifactsDirectory
         const escapedOut = join(dir, "must-not-write.png");
+        const escapedPath = join(dir, "must-not-write-path.png");
         const remoteRun = await controller.execute({
           callerThreadId: "thread-vp-shot",
           originHostId: "remote-peer:peer-1",
@@ -1543,13 +1581,20 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
           params: {
             tabKey: controllerTab.tab.key,
             noSnapshot: true,
-            code: `return await page.screenshot({ out: ${JSON.stringify(escapedOut)} });`,
+            code: `return {
+              byOut: await page.screenshot({ out: ${JSON.stringify(escapedOut)} }),
+              byPath: await page.screenshot({ path: ${JSON.stringify(escapedPath)} }),
+            };`,
           },
         });
         assert.equal(remoteRun.ok, true);
-        const remoteShot = (remoteRun.value as { result: { file: string } }).result;
-        assert.ok(remoteShot.file.startsWith(controllerTab.tab.artifactsDirectory));
+        const remoteShots = (
+          remoteRun.value as { result: { byOut: { file: string }; byPath: { file: string } } }
+        ).result;
+        assert.ok(remoteShots.byOut.file.startsWith(controllerTab.tab.artifactsDirectory));
+        assert.ok(remoteShots.byPath.file.startsWith(controllerTab.tab.artifactsDirectory));
         await assert.rejects(() => stat(escapedOut));
+        await assert.rejects(() => stat(escapedPath));
 
         // Invalid setViewport arguments throw clear Error
         for (const badExpr of [
@@ -1807,6 +1852,103 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       assert.equal(defaultRes.ok, true);
       assert.equal(snapshotCalls, 1);
       assert.ok((defaultRes.value as { observation: { snapshot?: unknown } }).observation.snapshot);
+
+      // run-code forwards settleMs: 0 so a pending request does not trigger the 1500ms settle wait
+      const settledCalls: number[] = [];
+      const origWaitForSettle = tab.diagnostics!.waitForSettle.bind(tab.diagnostics!);
+      tab.diagnostics!.waitForSettle = async (win, settleMs, sig) => {
+        settledCalls.push(settleMs);
+        return origWaitForSettle(win, settleMs, sig);
+      };
+      const settleZeroRes = await controller.execute({
+        callerThreadId: "thread-nosnap",
+        command: "run-code",
+        params: {
+          tabKey: tab.key,
+          noSnapshot: true,
+          settleMs: 0,
+          code: `return "fast";`,
+        },
+      });
+      assert.equal(settleZeroRes.ok, true);
+      assert.deepEqual(settledCalls, [0]);
+    } finally {
+      await tab.close();
+    }
+  });
+
+  it("skips initial snapshot on open --no-snapshot while preserving navigation, settle, and error diagnostics", async () => {
+    const { tab } = createFakeTab({ collabTab: true });
+    try {
+      const { page } = await tab.ensurePage();
+      const pageAny = page as unknown as Record<string, unknown>;
+      let gotoCalls = 0;
+      let snapshotCalls = 0;
+      pageAny.goto = async () => {
+        gotoCalls += 1;
+        page.emit("console", {
+          type: () => "error",
+          text: () => "open-console-error",
+          location: () => ({ url: "https://example.test/", lineNumber: 1, columnNumber: 1 }),
+        });
+        page.emit("pageerror", new Error("open-page-error"));
+      };
+      pageAny.ariaSnapshotJSON = async () => {
+        snapshotCalls += 1;
+        return { role: "document", children: [{ role: "heading", name: "Home" }] };
+      };
+      pageAny.evaluate = async () => ({ hasVisibleModal: false, names: [] });
+      pageAny.viewportSize = () => ({ width: 1280, height: 800 });
+
+      const fakeBrowser = {
+        getTab: (key: string) => (key === tab.key ? tab : undefined),
+        createOrGetTab: () => tab,
+        listAllTabSummaries: () => [tab.summary()],
+      } as unknown as SidebarBrowser;
+      const controller = new SidebarBrowserCollabController({ browser: fakeBrowser });
+
+      const noSnapOpen = await controller.execute({
+        callerThreadId: "thread-open-nosnap",
+        command: "open",
+        params: {
+          tabKey: tab.key,
+          url: "https://example.test/app",
+          settleMs: 0,
+          noSnapshot: true,
+        },
+      });
+      assert.equal(noSnapOpen.ok, true);
+      assert.equal(gotoCalls, 1);
+      assert.equal(snapshotCalls, 0);
+      const val = noSnapOpen.value as {
+        observation: {
+          hasErrors: boolean;
+          consoleErrors: string[];
+          pageErrors: string[];
+          snapshot?: unknown;
+        };
+      };
+      assert.equal(val.observation.snapshot, undefined);
+      assert.equal(val.observation.hasErrors, true);
+      assert.ok(val.observation.consoleErrors.some((msg) => msg.includes("open-console-error")));
+      assert.ok(val.observation.pageErrors.some((msg) => msg.includes("open-page-error")));
+
+      // Default open still captures the initial snapshot
+      const defaultOpen = await controller.execute({
+        callerThreadId: "thread-open-nosnap",
+        command: "open",
+        params: {
+          tabKey: tab.key,
+          url: "https://example.test/app",
+          settleMs: 0,
+        },
+      });
+      assert.equal(defaultOpen.ok, true);
+      assert.equal(gotoCalls, 2);
+      assert.equal(snapshotCalls, 1);
+      assert.ok(
+        (defaultOpen.value as { observation: { snapshot?: unknown } }).observation.snapshot,
+      );
     } finally {
       await tab.close();
     }
@@ -2231,7 +2373,7 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
     }
   });
 
-  it("bounds hanging boundingBox probes to 120ms, forwards signal, and suppresses late rejections", async () => {
+  it("runs locator actions without blocking on hanging boundingBox probes, skips probes without observers, and preserves takeover safety", async () => {
     const controller = new AbortController();
     const reported: Array<{ kind: string; text: string; targetRect?: unknown }> = [];
     let clicked = false;
@@ -2289,15 +2431,77 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       assert.equal(capturedOpts?.timeout, 120);
       assert.equal(capturedOpts?.signal, controller.signal);
       assert.ok(
-        elapsedMs < 1_000,
-        `Expected probe deadline to degrade promptly, got ${elapsedMs}ms`,
+        elapsedMs < 80,
+        `Expected non-blocking click to finish without waiting for 120ms probe deadline, got ${elapsedMs}ms`,
       );
       assert.deepEqual(reported, [{ kind: "click", text: "Click element" }]);
 
-      // Trigger a late rejection after the deadline already settled and ensure it is swallowed.
+      // Trigger a late rejection after action completion and ensure it is swallowed.
       rejectLate(new Error("late boundingBox failure"));
       await new Promise((r) => setTimeout(r, 20));
       assert.deepEqual(unhandled, []);
+
+      // When no observer wants target rects (e.g. tab.viewerCount === 0), boundingBox IPC is skipped completely.
+      let probeCount = 0;
+      const skippedReported: Array<{ kind: string; text: string; targetRect?: unknown }> = [];
+      const noProbeLocator: Record<string, unknown> = {
+        first: () => noProbeLocator,
+        boundingBox: async () => {
+          probeCount += 1;
+          return { x: 1, y: 2, width: 3, height: 4 };
+        },
+        click: async () => undefined,
+      };
+      await executeInBrowserSandbox({
+        code: `await page.locator('#quiet').click();`,
+        page: { ...fakePage, locator: () => noProbeLocator } as never,
+        signal: new AbortController().signal,
+        timeoutMs: 5_000,
+        assertActive: () => {},
+        shouldProbeActionRect: () => false,
+        reportAction: (kind, text, targetRect) => {
+          skippedReported.push({ kind, text, ...(targetRect === undefined ? {} : { targetRect }) });
+        },
+      });
+      assert.equal(probeCount, 0);
+      assert.deepEqual(skippedReported, [{ kind: "click", text: "Click element" }]);
+
+      // User takeover aborting mid-flight immediately rejects and suppresses any late reportAction.
+      const takeoverAbort = new AbortController();
+      let resolveTakeoverBox!: (value: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      }) => void;
+      const takeoverReported: unknown[] = [];
+      const { UserTakeoverError } = await import("../src/sidebar-browser-tab.ts");
+      const takeoverLocator: Record<string, unknown> = {
+        first: () => takeoverLocator,
+        boundingBox: () =>
+          new Promise((resolve) => {
+            resolveTakeoverBox = resolve;
+          }),
+        click: () => new Promise(() => {}),
+      };
+      const takeoverRun = executeInBrowserSandbox({
+        code: `await page.locator('#slow').click();`,
+        page: { ...fakePage, locator: () => takeoverLocator } as never,
+        signal: takeoverAbort.signal,
+        timeoutMs: 5_000,
+        assertActive: () => {
+          if (takeoverAbort.signal.aborted) throw new UserTakeoverError();
+        },
+        reportAction: (...args) => {
+          takeoverReported.push(args);
+        },
+      });
+      await setImmediate();
+      takeoverAbort.abort(new UserTakeoverError("User took over"));
+      resolveTakeoverBox({ x: 5, y: 5, width: 20, height: 20 });
+      await assert.rejects(() => takeoverRun, UserTakeoverError);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(takeoverReported, []);
     } finally {
       if (guardTimer !== undefined) clearTimeout(guardTimer);
       process.off("unhandledRejection", onUnhandled);

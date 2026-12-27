@@ -471,6 +471,7 @@ export class SidebarBrowserCollabController {
         actionWindow,
         settleMs: params.settleMs ?? DEFAULT_SETTLE_MS,
         preferDelta: false,
+        skipSnapshot: params.noSnapshot === true,
         fallbackDisplayUrl: resolvedUrl.displayUrl,
       });
 
@@ -1226,6 +1227,7 @@ export class SidebarBrowserCollabController {
                   assertActive: checkSandboxActive,
                 }),
                 getViewport: () => tab.currentViewport(),
+                shouldProbeActionRect: () => tab.viewerCount > 0,
                 reportAction: (kind, text, targetRect) => {
                   session.reportAction(kind, text, targetRect);
                 },
@@ -1270,7 +1272,7 @@ export class SidebarBrowserCollabController {
         pageInstanceId,
         session,
         actionWindow,
-        settleMs: DEFAULT_SETTLE_MS,
+        settleMs: params.settleMs ?? DEFAULT_SETTLE_MS,
         preferDelta: true,
         skipSnapshot: params.noSnapshot === true,
       });

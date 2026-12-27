@@ -146,11 +146,19 @@ describe("sidebar browser bridge and client-channel contracts", () => {
       sidebarBrowserOpenParamsSchema.parse({
         url: "http://localhost:3000",
         viewportMode: "auto",
+        noSnapshot: true,
       }),
     ).toEqual({
       url: "http://localhost:3000",
       viewportMode: "auto",
+      noSnapshot: true,
     });
+    expect(
+      sidebarBrowserOpenParamsSchema.safeParse({
+        url: "http://localhost:3000",
+        noSnapshot: "yes",
+      }).success,
+    ).toBe(false);
     expect(
       sidebarBrowserOpenParamsSchema.safeParse({
         url: "http://localhost:3000",
@@ -196,14 +204,29 @@ describe("sidebar browser bridge and client-channel contracts", () => {
       );
     }
 
-    // run-code timeoutMs bounds (1..120000), optional noSnapshot flag, and openedTabs summary schema
+    // run-code timeoutMs bounds (1..120000), settleMs bounds (0..30000), optional noSnapshot flag, and openedTabs summary schema
     expect(
       sidebarBrowserRunCodeParamsSchema.parse({
         code: "return await page.title();",
+        settleMs: 0,
         timeoutMs: 120_000,
         noSnapshot: true,
       }),
-    ).toMatchObject({ timeoutMs: 120_000, noSnapshot: true });
+    ).toMatchObject({ settleMs: 0, timeoutMs: 120_000, noSnapshot: true });
+    expect(
+      sidebarBrowserRunCodeParamsSchema.parse({
+        code: "return 1;",
+        settleMs: 30_000,
+      }),
+    ).toMatchObject({ settleMs: 30_000 });
+    for (const badSettleMs of [-1, 30_001, 1.5]) {
+      expect(
+        sidebarBrowserRunCodeParamsSchema.safeParse({
+          code: "return 1;",
+          settleMs: badSettleMs,
+        }).success,
+      ).toBe(false);
+    }
     expect(
       sidebarBrowserRunCodeParamsSchema.safeParse({
         code: "return 1;",

@@ -911,7 +911,8 @@ export const apnsApi = {
     environment: "production" | "sandbox";
     gatewayUrl?: string;
     preferences: MobileApnsPreferences;
-  }) => call<{ registered: true; devices: number }>("codexhost/apnsRegister", payload),
+  }) =>
+    call<{ registered: true; devices: number; hostId?: string }>("codexhost/apnsRegister", payload),
   unregister: (deviceId: string) =>
     call<{ registered: false; devices: number }>("codexhost/apnsUnregister", { deviceId }),
   test: (deviceId: string) =>

@@ -68,6 +68,77 @@ public final class AuthSessionClient: @unchecked Sendable {
         }
     }
 
+    /// Best-effort short-timeout `codexhost/apnsUnregister` against a direct-access host.
+    /// Logs in with the saved token and sends the RPC using the issued cookie without persisting state.
+    public func unregisterApns(
+        origin: Origin,
+        token: String,
+        deviceId: String,
+        timeoutSeconds: TimeInterval = 2.5
+    ) async {
+        let cleanDeviceId = deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard origin.secure, isValidToken(token), !cleanDeviceId.isEmpty else { return }
+        guard let loginURL = URL(string: "\(origin.address)/api/auth/login"),
+              let unregURL = URL(string: "\(origin.address)/api/codexhost/apnsUnregister") else {
+            return
+        }
+
+        let clampedTimeout = max(0.5, min(timeoutSeconds, 5.0))
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieAcceptPolicy = .never
+        config.httpShouldSetCookies = false
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = clampedTimeout
+        config.timeoutIntervalForResource = clampedTimeout
+        let shortSession = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { shortSession.invalidateAndCancel() }
+
+        do {
+            var loginReq = URLRequest(url: loginURL)
+            loginReq.httpMethod = "POST"
+            loginReq.httpShouldHandleCookies = false
+            loginReq.timeoutInterval = clampedTimeout
+            loginReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            loginReq.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+            loginReq.httpBody = try JSONEncoder().encode(["token": token])
+
+            let (loginData, loginResp) = try await shortSession.data(for: loginReq)
+            guard let http = loginResp as? HTTPURLResponse else { return }
+            let cookies = AuthCookieValidator.extractSetCookieHeaders(from: http)
+            guard case .authenticated(let validatedCookie) = AuthCookieValidator.validateResponse(
+                origin: origin,
+                statusCode: http.statusCode,
+                setCookieHeaders: cookies,
+                bodyData: loginData
+            ) else {
+                return
+            }
+
+            let rpcBody: [String: Any] = [
+                "type": "client-request",
+                "rpcId": "ios-unreg-\(UUID().uuidString.lowercased())",
+                "method": "codexhost/apnsUnregister",
+                "payload": [
+                    "args": [
+                        "deviceId": cleanDeviceId,
+                    ],
+                ],
+            ]
+            var rpcReq = URLRequest(url: unregURL)
+            rpcReq.httpMethod = "POST"
+            rpcReq.httpShouldHandleCookies = false
+            rpcReq.timeoutInterval = clampedTimeout
+            rpcReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            rpcReq.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+            rpcReq.setValue("\(validatedCookie.name)=\(validatedCookie.value)", forHTTPHeaderField: "Cookie")
+            rpcReq.httpBody = try JSONSerialization.data(withJSONObject: rpcBody)
+            _ = try await shortSession.data(for: rpcReq)
+        } catch {
+            // Best-effort cleanup; never block local deletion.
+        }
+    }
+
     @MainActor
     public static func applyCookie(
         _ cookie: ValidatedAuthCookie,

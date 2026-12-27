@@ -133,6 +133,32 @@ describe("WorkspaceDownloadManager", () => {
     mgr.dispose();
   });
 
+  test("does not deduplicate an explicit Save As behind an active preview download", () => {
+    const picker = vi.fn(() =>
+      Promise.resolve({
+        createWritable: async () => ({
+          write: async () => {},
+          close: async () => {},
+        }),
+      }),
+    );
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      fetchImpl: vi.fn(() => new Promise<Response>(() => {})),
+      isIosPwa: () => false,
+      isMobileBrowser: () => false,
+      showSaveFilePicker: picker,
+      saveBlob: vi.fn(),
+    });
+
+    const previewId = mgr.start({ sessionId: "s1", filePath: "docs/report.pdf" });
+    const saveAsId = mgr.start({ sessionId: "s1", filePath: "docs/report.pdf", saveAs: true });
+
+    expect(saveAsId).not.toBe(previewId);
+    expect(picker).toHaveBeenCalledWith({ suggestedName: "report.pdf" });
+    mgr.dispose();
+  });
+
   test("hands off files exceeding memory limit without buffering into browser RAM", async () => {
     const handedOff: Array<{ url: string; name: string }> = [];
     const fetchSpy = vi.fn();

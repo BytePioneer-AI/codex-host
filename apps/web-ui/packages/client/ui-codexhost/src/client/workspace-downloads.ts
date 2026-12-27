@@ -279,7 +279,9 @@ export class WorkspaceDownloadManager {
 
   start(params: StartDownloadParams): string {
     const key = workspaceDownloadKey(params.sessionId, params.filePath);
-    const existing = this.findDedupItem(key);
+    // An explicit Save As is a new user action even when the preview already
+    // started the same file. Reusing that item would skip the save picker.
+    const existing = params.saveAs ? undefined : this.findDedupItem(key);
     if (existing) {
       this.focusItem(existing.id);
       return existing.id;

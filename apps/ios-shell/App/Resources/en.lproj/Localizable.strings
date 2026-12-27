@@ -119,6 +119,7 @@
 "notifications.status.sync_error" = "Computer sync failed: %@";
 "notifications.test.awaiting_token" = "Request accepted, awaiting device token sync.";
 "notifications.test.error.disabled" = "Enable task notifications first.";
+"notifications.test.error.gateway_address_blocked" = "The push gateway address was blocked. If your Mac uses a TUN/Fake-IP proxy, add push.chost.dev to direct/Fake-IP bypass rules or check your proxy settings.";
 "notifications.test.error.generic" = "Test notification failed.";
 "notifications.test.error.no_active_host" = "Connect to a paired computer first.";
 "notifications.test.error.timeout" = "No response from the computer. Update codexhost on your computer and try again.";

@@ -150,6 +150,7 @@ enum L10n {
         static var testErrorNoActiveHost: String { L10n.string("notifications.test.error.no_active_host") }
         static var testErrorDisabled: String { L10n.string("notifications.test.error.disabled") }
         static var testErrorTimeout: String { L10n.string("notifications.test.error.timeout") }
+        static var testErrorGatewayAddressBlocked: String { L10n.string("notifications.test.error.gateway_address_blocked") }
         static var testErrorGeneric: String { L10n.string("notifications.test.error.generic") }
 
         static func statusApnsError(_ reason: String) -> String {

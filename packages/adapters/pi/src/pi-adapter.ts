@@ -471,6 +471,8 @@ class PiHarnessSession implements HarnessSession {
   #usageGeneration = 0;
   #usageRefreshSequence = 0;
   #nativeTitlePublished = false;
+  #nativeTitleReady = false;
+  #pendingNativeTitle: string | null | undefined;
 
   constructor(
     cwd: string,
@@ -544,6 +546,7 @@ class PiHarnessSession implements HarnessSession {
     this.#event({ type: "usage.history", complete: usageHistory.complete });
     if (this.#transport) {
       this.#bindAutonomousTurnHandler(this.#transport);
+      this.#nativeTitleReady = true;
       this.#observeNativeTitle(this.#transport.state.sessionName);
     }
   }
@@ -1562,7 +1565,10 @@ class PiHarnessSession implements HarnessSession {
         this.#transport = transport;
         this.#ownedNativeSessionId = transport.state.sessionId;
         this.#publishTransportState(state, thinkingLevels);
-        this.#observeNativeTitle(state.sessionName);
+        this.#nativeTitleReady = true;
+        const pendingTitle = this.#pendingNativeTitle;
+        this.#pendingNativeTitle = undefined;
+        this.#observeNativeTitle(pendingTitle !== undefined ? pendingTitle : state.sessionName);
         this.#drainPendingAutonomousTurns(transport);
         return transport;
       })
@@ -1612,7 +1618,10 @@ class PiHarnessSession implements HarnessSession {
     });
     transport.setSessionTitleHandler?.((name) => {
       if (this.#phase !== "open") return;
-      this.#observeNativeTitle(name);
+      // Before the first state publish the Host Thread may still be creating and would drop
+      // the title; keep the latest name for the adoption point to publish.
+      if (!this.#nativeTitleReady) this.#pendingNativeTitle = name;
+      else this.#observeNativeTitle(name);
     });
     if (transport.setAutonomousTurnLifecycleHandler) {
       transport.setAutonomousTurnLifecycleHandler((update) =>
@@ -1882,10 +1891,9 @@ class PiHarnessSession implements HarnessSession {
   }
 
   /**
-   * Republishes Pi's native Session name as `session.title.changed`, at most once. The Host keeps
-   * a native title only while its Thread is unnamed or still shows the prompt fallback (manual
-   * renames win; later native changes have nothing left to update), so one publish suffices. A
-   * missing or blank name leaves the Thread on the prompt fallback instead of deriving a title.
+   * Republishes Pi's native Session name as `session.title.changed`, at most once: the Host keeps
+   * only the first native title while its Thread is unnamed or prompt-fallback, and a missing or
+   * blank name leaves the prompt fallback in place.
    */
   #observeNativeTitle(name: string | null | undefined): void {
     if (this.#nativeTitlePublished || this.#phase !== "open") return;

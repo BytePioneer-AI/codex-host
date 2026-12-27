@@ -20,7 +20,7 @@ Pi 把会话显示名保存在自己的 Session 文件里（`session_info` 记�
 每个 Session 最多发布一次 `session.title.changed`：
 
 - 已知 Session（`resume` / 携带 `nativeRef` 打开，含 Fork 派生）在 `PiHarnessSession` 构造时读取 `startedTransport.state.sessionName`，因此升级前已命名但没显示的会话在下次打开时补上。
-- 新建 Session 在传输层启动、首次 `get_state` 返回后检查同一字段。
+- 新建 Session 在传输层启动、首次 `get_state` 返回并发出 `session.state.changed` 之后检查同一字段；此前（Host Thread 仍可能是 `creating`、会丢弃标题事件）到达的 `session_info_changed` 只暂存最新名字，与 `get_state` 的值一起在状态事件之后发布。
 - 运行期间收到 `session_info_changed` 时若此前尚未发布过非空名字，立即发布。清空（`null`）或空白的名字被忽略。
 - 首次发布后不再发布：Host 只保留第一个原生标题，后续原生改名没有可更新的目标。
 
@@ -31,6 +31,6 @@ Pi 把会话显示名保存在自己的 Session 文件里（`session_info` 记�
 定向回归：
 
 - `packages/adapters/pi/test/pi-rpc-session.test.ts`：`get_state.sessionName` 解析为 `PiSessionState.sessionName`（未设置为 `null`）；`session_info_changed` 帧按顺序交给标题处理器（改名、再次改名、清除为 `null`）并同步缓存状态。
-- `packages/adapters/pi/test/pi-adapter.test.ts`：声明 `nativeAutoTitle`；打开已命名的已知 Session 即发布规范化后的名字；运行中收到名字（含空白过滤、一次性发布、后续改名不再发布）按序发出 `session.title.changed`。
+- `packages/adapters/pi/test/pi-adapter.test.ts`：声明 `nativeAutoTitle`；打开已命名的已知 Session 即发布规范化后的名字；运行中收到名字（含空白过滤、一次性发布、后续改名不再发布）按序发出 `session.title.changed`；启动阶段上报的名字延后到 `session.state.changed` 之后发布。
 
 本机核对（2026-12-27）：`~/.pi/agent/sessions` 下全部 185 个 Pi Session 文件都没有 `session_info` 记录，历史会话均为首句预览兜底；未在真实 Host/UI 上做端到端验收，需部署后另行执行。

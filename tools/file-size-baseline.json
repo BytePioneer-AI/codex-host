@@ -45,7 +45,7 @@
     "packages/adapters/omp/src/omp-adapter.ts": 3669,
     "packages/adapters/omp/src/omp-rpc-session.ts": 2460,
     "packages/adapters/opencode/src/opencode-adapter.ts": 1917,
-    "packages/adapters/pi/src/pi-adapter.ts": 3107,
+    "packages/adapters/pi/src/pi-adapter.ts": 3115,
     "packages/adapters/pi/src/pi-rpc-session.ts": 2726,
     "packages/adapters/qoder/src/qoder-sdk-transport.ts": 2556,
     "packages/host-runtime/src/account/codex-auth.ts": 2119,

@@ -1584,6 +1584,33 @@ describe("Pi HarnessAdapter Session", () => {
     await session.close();
   });
 
+  it("holds a Session name reported during startup until the native state is published", async () => {
+    const { adapter, dependencies, transports } = fixture();
+    vi.mocked(dependencies.createTransport).mockImplementationOnce((options) => {
+      const transport = new FakePiTransport();
+      transport.options = options;
+      transport.start.mockImplementationOnce(async () => {
+        // A Pi extension naming the Session during startup reports before get_state returns and
+        // before the Host Thread leaves its creating state.
+        transport.titleHandler?.("  Early   name  ");
+      });
+      transports.push(transport);
+      return transport;
+    });
+    const session = await openSession(adapter);
+    const iterator = session.outputs[Symbol.asyncIterator]();
+
+    await session.execute(textTurn("bootstrap"));
+    expect((await nextEvent(iterator)).type).toBe("session.state.changed");
+    await expect(nextEvent(iterator)).resolves.toEqual({
+      type: "session.title.changed",
+      title: "Early name",
+    });
+    expect((await nextEvent(iterator)).type).toBe("turn.started");
+    expect((await nextEvent(iterator)).type).toBe("item.started");
+    await session.close();
+  });
+
   it("resumes an import-discovered locator, projects history, and continues the same native session", async () => {
     const cwd = await realpath(
       await mkdtemp(path.join(os.tmpdir(), "codexhost-pi-import-resume-")),

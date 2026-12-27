@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { HarnessSampleRequest } from "@codexhost/harness-adapter";
 
 import {
@@ -22,8 +22,8 @@ const VALID_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u;
 const SAMPLE_FOLDER = /^codexhost-agy-sample-\w+$/u;
 /** Longer than a sample can run: the Host gives up after 60 s, and each step of the clean-up has a limit. */
 const ABANDONED_AFTER_MS = 10 * 60_000;
-/** A sample that cannot open its conversation by then is not worth waiting for. */
-const OPEN_TIMEOUT_MS = 20_000;
+/** How long a cancelled sample still waits for agy to open its conversation. */
+const OPEN_GRACE_MS = 20_000;
 /** First agy with `agy conversations clean`. Older ones would keep every sample in the user's list. */
 const MIN_SAMPLE_VERSION = [1, 5, 19] as const;
 
@@ -39,9 +39,7 @@ export interface AntigravitySampleInput {
   readonly model: string | undefined;
   readonly environment: NodeJS.ProcessEnv;
   createTransport(
-    options: Required<
-      Pick<AntigravityAcpTransportOptions, "cwd" | "agent" | "logFile" | "openSessionTimeoutMs">
-    >,
+    options: Required<Pick<AntigravityAcpTransportOptions, "cwd" | "agent" | "logFile">>,
   ): AntigravityAcpTransportLike;
   runCli(args: readonly string[], signal?: AbortSignal): Promise<unknown>;
 }
@@ -100,18 +98,20 @@ export async function sampleAntigravity(input: AntigravitySampleInput): Promise<
     );
   await discardAbandonedSamples(input);
   await confirmAccount(input);
-  const cwd = await mkdtemp(path.join(os.tmpdir(), "codexhost-agy-sample-"));
+  const cwd = path.resolve(await mkdtemp(path.join(os.tmpdir(), "codexhost-agy-sample-")));
   const transport = input.createTransport({
     cwd,
     agent: SAMPLE_AGENT,
     logFile: path.join(cwd, "agy.log"),
-    openSessionTimeoutMs: OPEN_TIMEOUT_MS,
   });
   // agy saves a conversation just before it answers with the ID. Closing it in between would leave a
   // conversation behind that nobody knows, so a cancellation waits for that answer.
   let opening: Promise<unknown> = Promise.resolve();
   const close = (): Promise<void> => transport.close().catch(() => undefined);
-  const stop = (): void => void opening.then(close, close);
+  const stop = (): void => {
+    const grace = delay(OPEN_GRACE_MS, undefined, { ref: false });
+    void Promise.race([opening, grace]).then(close, close);
+  };
   signal.addEventListener("abort", stop, { once: true });
   let conversationId: string | undefined;
   let answer = "";
@@ -212,32 +212,42 @@ async function discardAbandonedSamples(input: AntigravitySampleInput): Promise<v
 
 /** Folder of a recorded sample that no longer runs, unless another sample finishes it meanwhile. */
 async function abandonedFolder(record: string): Promise<string | undefined> {
-  try {
-    const { mtimeMs } = await stat(record);
-    return Date.now() - mtimeMs > ABANDONED_AFTER_MS ? await readFile(record, "utf8") : undefined;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
+  const found = await unlessMissing(stat(record));
+  if (!found || Date.now() - found.mtimeMs <= ABANDONED_AFTER_MS) return undefined;
+  return unlessMissing(readFile(record, "utf8"));
 }
 
+async function unlessMissing<T>(reading: Promise<T>): Promise<T | undefined> {
+  return reading.catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+}
+
+/** Deletes every part even if another one fails. The record goes last, once nothing else is left. */
 async function discardSample(
   id: string | undefined,
   folder: string,
   input: AntigravitySampleInput,
   signal?: AbortSignal,
 ): Promise<void> {
-  const record = id && path.join(pendingDirectory(input), id);
-  try {
-    if (id) await deleteConversation(id, input, signal);
-    if (path.isAbsolute(folder) && SAMPLE_FOLDER.test(path.basename(folder)))
-      await rm(folder, { recursive: true, force: true, maxRetries: 3 });
-    if (record) await rm(record, { force: true });
-  } catch (error) {
-    // No longer in use: the next sample may retry at once.
-    if (record) await utimes(record, 0, 0).catch(() => undefined);
-    throw error;
+  const failures: unknown[] = [];
+  const attempt = async (deletion: Promise<void>): Promise<void> =>
+    deletion.catch((error: unknown) => void failures.push(error));
+  if (id) {
+    await attempt(deleteConversation(id, input, signal));
+    // `agy conversations clean` leaves the transcript folder of a deleted conversation behind.
+    const transcripts = nativeBrainDirPath(id, antigravityHome(input.environment));
+    await attempt(rm(transcripts, { recursive: true, force: true }));
   }
+  if (path.isAbsolute(folder) && SAMPLE_FOLDER.test(path.basename(folder)))
+    await attempt(rm(folder, { recursive: true, force: true, maxRetries: 3 }));
+  const record = id && path.join(pendingDirectory(input), id);
+  if (record && failures.length === 0) await attempt(rm(record, { force: true }));
+  if (failures.length === 0) return;
+  // No longer in use: the next sample may retry at once.
+  if (record) await utimes(record, 0, 0).catch(() => undefined);
+  throw failures[0];
 }
 
 async function deleteConversation(
@@ -245,13 +255,11 @@ async function deleteConversation(
   input: AntigravitySampleInput,
   signal: AbortSignal | undefined,
 ): Promise<void> {
-  const home = antigravityHome(input.environment);
   let failure: unknown = new Error("Antigravity kept a sampling conversation");
   await input.runCli(["conversations", "clean", "--yes", id], signal).catch((error: unknown) => {
     failure = error;
   });
   // agy also fails for a conversation that an earlier attempt has already deleted.
-  if (existsSync(nativeConversationDbPath(id, home))) throw failure;
-  // The command leaves the transcript folder of a deleted conversation behind.
-  await rm(nativeBrainDirPath(id, home), { recursive: true, force: true });
+  const database = nativeConversationDbPath(id, antigravityHome(input.environment));
+  if (await unlessMissing(stat(database))) throw failure;
 }

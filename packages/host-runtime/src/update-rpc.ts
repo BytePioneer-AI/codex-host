@@ -16,6 +16,7 @@ import {
   updateReleaseHistoryResultSchema,
   updateStartResultSchema,
   updateStatusResultSchema,
+  type HarnessPreferenceSnapshot,
 } from "@codexhost/shared-contracts";
 import { formatUpdateError } from "@codexhost/update-manager";
 
@@ -40,6 +41,7 @@ export async function handleHostUpdateRequest(
   request: JsonRpcRequest,
   runningThreadCount: () => number,
   preferences?: HarnessPreferencesStore,
+  onPreferencesSaved?: (snapshot: HarnessPreferenceSnapshot) => void,
 ): Promise<JsonValue> {
   const rawParams = request.params === undefined ? {} : request.params;
   if (request.method === UPDATE_PREFERENCES_GET_METHOD) {
@@ -74,7 +76,8 @@ export async function handleHostUpdateRequest(
         ],
       });
       const backgroundStagingEnabled = saved.values.updateBackgroundStaging !== false;
-      coordinator?.setBackgroundStagingEnabled?.(backgroundStagingEnabled);
+      if (onPreferencesSaved) onPreferencesSaved(saved);
+      else coordinator?.setBackgroundStagingEnabled?.(backgroundStagingEnabled);
       const result = updatePreferencesSchema.parse({ backgroundStagingEnabled });
       return rpcEnvelope(request, { result: jsonValueSchema.parse(result) });
     } catch (error) {

@@ -9405,6 +9405,7 @@ export class AppServerHost {
         request,
         () => this.runningThreadIds().length,
         this.#preferences,
+        (snapshot) => this.#applyHarnessPreferences(snapshot),
       ),
     );
   }

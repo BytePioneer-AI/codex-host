@@ -21,6 +21,7 @@ import {
   estimateChatRowSize,
   findAnnotationRevealTarget,
   findMessageRevealTarget,
+  findSurvivingAnchorFallbackIndex,
 } from "../src/client/chat/virtual-rows.ts";
 import { messageIdOfNode } from "../src/client/chat/chat-row-visibility.ts";
 import {
@@ -30,8 +31,10 @@ import {
 import { WideTableRegistry } from "../src/client/chat/wide-table-registry.ts";
 import { SessionRowSizeCache } from "../src/client/chat/session-row-sizes.ts";
 import {
+  measureRowWithTopOverscanSync,
   measureVirtualRowHeight,
   readResizeObserverBoxSize,
+  type TopOverscanSyncVirtualizer,
   type VirtualRowMeasurerInstance,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 
@@ -313,6 +316,57 @@ describe("virtual-rows semantic projection", () => {
     expect(estimateChatRowSize(rows[1]!, desktop)).toBe(rows[1]!.gapBefore + 23);
     expect(estimateChatRowSize(rows[1]!, desktop)).toBeLessThan(160);
     expect(estimateChatRowSize(rows[2]!, desktop)).toBeGreaterThan(500);
+
+    // Rich markdown images, ui-card nodes, and edit tool calls receive realistic non-tiny estimates.
+    const richNodes = new Map<string, ChatNode>([
+      [
+        "img-reply",
+        {
+          ...assistantNode("img-reply", "msg-img", 4, 1, "Preview:\n![chart](/tmp/chart.png)", 41),
+          data: {
+            step: 1,
+            status: "done",
+            blocks: [
+              { kind: "text", text: "Preview:\n![chart](/tmp/chart.png)" },
+              { kind: "image", attachment: { id: "att-1" } },
+            ],
+            finalNode: { messageId: "msg-img" },
+          },
+        } as unknown as ChatNode,
+      ],
+      [
+        "card-1",
+        {
+          key: "card-1",
+          kind: "ui-card",
+          id: "card-1",
+          anchorSeq: 42,
+          location: { kind: "turn", turn: { turn: 4, status: "closed", data: undefined as never } },
+          data: { cardId: "c1" },
+        } as unknown as ChatNode,
+      ],
+    ]);
+    const richRows = buildVirtualRows({
+      sessionId: "s-rich",
+      entries: [
+        { kind: "node", key: "img-reply" as NodeKey, groupPart: "response" },
+        { kind: "node", key: "card-1" as NodeKey },
+      ],
+      nodeStore: makeNodeStore(richNodes),
+      groupedView: undefined,
+      chatStoreState: { turnProcesses: [] },
+      foldCompleted: false,
+      pendingInputs: [],
+      lastInputTurn: 4,
+      showHandoffDivider: false,
+      showEditRecovery: false,
+      showRewindError: false,
+      showRunningStatus: false,
+      showSyncing: false,
+      hasTopChrome: false,
+    });
+    expect(estimateChatRowSize(richRows[0]!, phone)).toBeGreaterThan(450);
+    expect(estimateChatRowSize(richRows[1]!, phone)).toBeGreaterThanOrEqual(280);
   });
 
   it("omits folded Turn-process members and hidden groups from virtual rows until the Turn is expanded", () => {
@@ -749,5 +803,122 @@ describe("SideChatTurnNavigator direct-DOM helpers & WideTableRegistry", () => {
       }
       dom.window.close();
     }
+  });
+
+  it("synchronously measures uncached top-overscan rows before paint while keeping visible/below rows deferred", () => {
+    const dom = new JSDOM(`<div data-index="2">Top</div><div data-index="5">Visible</div>`);
+    const topRow = dom.window.document.querySelector('[data-index="2"]') as HTMLElement;
+    const visRow = dom.window.document.querySelector('[data-index="5"]') as HTMLElement;
+    topRow.getBoundingClientRect = () => ({ height: 412.5 }) as DOMRect;
+    visRow.getBoundingClientRect = () => ({ height: 320 }) as DOMRect;
+
+    const itemSizeCache = new Map<string | number | bigint, number>();
+    const deferredKeys = new Set<string | number | bigint>();
+    const instance: TopOverscanSyncVirtualizer<HTMLElement> = {
+      isScrolling: true,
+      range: { startIndex: 4, endIndex: 8 },
+      options: {
+        useCachedMeasurements: false,
+        getItemKey: (index) => `s1:row-${index}`,
+        estimateSize: () => 96,
+      },
+      itemSizeCache,
+      indexFromElement: (el) => Number(el.getAttribute("data-index")),
+      measureElement: () => {},
+    };
+
+    const previousRO = globalThis.ResizeObserver;
+    try {
+      globalThis.ResizeObserver = class {} as unknown as typeof ResizeObserver;
+      // Top overscan (index 2 < startIndex 4) measures synchronously when syncTopOverscan is enabled.
+      expect(
+        measureVirtualRowHeight(topRow, undefined, instance, deferredKeys, () => 0, {
+          syncTopOverscan: true,
+        }),
+      ).toBe(412.5);
+      expect(deferredKeys.has("s1:row-2")).toBe(false);
+
+      // Visible row (index 5 >= startIndex 4) still defers to ResizeObserver.
+      expect(
+        measureVirtualRowHeight(visRow, undefined, instance, deferredKeys, () => 0, {
+          syncTopOverscan: true,
+        }),
+      ).toBe(96);
+      expect(deferredKeys.has("s1:row-5")).toBe(true);
+
+      // Wrapper clears `isScrolling` only while synchronously measuring uncached top-overscan rows.
+      const seenScrollingStates: boolean[] = [];
+      let syncHooks = 0;
+      const baseMeasure = (node: HTMLElement | null) => {
+        if (node) seenScrollingStates.push(instance.isScrolling);
+      };
+      measureRowWithTopOverscanSync(
+        topRow,
+        instance,
+        baseMeasure,
+        true,
+        () => {
+          syncHooks += 1;
+        },
+        () => {
+          syncHooks += 1;
+        },
+      );
+      measureRowWithTopOverscanSync(visRow, instance, baseMeasure, true);
+      expect(seenScrollingStates).toEqual([false, true]);
+      expect(instance.isScrolling).toBe(true);
+      expect(syncHooks).toBe(2);
+    } finally {
+      if (previousRO === undefined) {
+        Reflect.deleteProperty(globalThis, "ResizeObserver");
+      } else {
+        globalThis.ResizeObserver = previousRO;
+      }
+      dom.window.close();
+    }
+  });
+
+  it("resolves a surviving same-Turn disclosure or row when the released anchor row folds away", () => {
+    const mkRow = (key: string, turn: number, nodeKind = "assistant-step") =>
+      ({
+        kind: "node",
+        key,
+        nodeKey: key,
+        nodeKind,
+        compactAnswer: false,
+        gapBefore: 12,
+        turn,
+        isLatestUserInput: false,
+        estimatedSize: 100,
+      }) as unknown as ReturnType<typeof buildVirtualRows>[number];
+
+    const prevRows = [
+      mkRow("u1", 1, "user"),
+      mkRow("tp2", 2, "turn-process"),
+      mkRow("step2-a", 2, "tool-call"),
+      mkRow("step2-b", 2, "tool-call"),
+      mkRow("ans2", 2, "assistant-step"),
+    ];
+    const nextRows = [
+      mkRow("u1", 1, "user"),
+      mkRow("tp2", 2, "turn-process"),
+      mkRow("ans2", 2, "assistant-step"),
+    ];
+    const nextIndex = new Map(nextRows.map((r, i) => [r.key, i]));
+
+    // Surviving anchor returns -1 (no override needed).
+    expect(findSurvivingAnchorFallbackIndex(prevRows, 0, nextRows, nextIndex)).toBe(-1);
+    // Disappeared process step in Turn 2 falls back to Turn 2's turn-process header.
+    expect(findSurvivingAnchorFallbackIndex(prevRows, 2, nextRows, nextIndex)).toBe(1);
+    // When no turn-process header exists, falls back to first surviving row of the same Turn.
+    const nextWithoutHeader = [mkRow("u1", 1, "user"), mkRow("ans2", 2, "assistant-step")];
+    const nextWithoutHeaderIdx = new Map(nextWithoutHeader.map((r, i) => [r.key, i]));
+    expect(
+      findSurvivingAnchorFallbackIndex(prevRows, 2, nextWithoutHeader, nextWithoutHeaderIdx),
+    ).toBe(1);
+    // When the entire Turn disappears, falls back to the nearest surviving preceding row.
+    const nextOnlyTurn1 = [mkRow("u1", 1, "user")];
+    const nextOnlyTurn1Idx = new Map(nextOnlyTurn1.map((r, i) => [r.key, i]));
+    expect(findSurvivingAnchorFallbackIndex(prevRows, 2, nextOnlyTurn1, nextOnlyTurn1Idx)).toBe(0);
   });
 });

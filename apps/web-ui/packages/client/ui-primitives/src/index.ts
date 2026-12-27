@@ -562,13 +562,16 @@ export {
 export type { SessionRowSizeEntry } from "./chat-scroll/session-row-sizes.ts";
 export {
   estimateMarkdownVisualLines,
+  installTopOverscanMeasureSync,
   isEditableScrollTarget,
   isIOSWebKitBrowser,
   measureExactBlockHeight,
+  measureRowWithTopOverscanSync,
   measureVirtualRowHeight,
   OLDER_HISTORY_PREFETCH_PX,
   readResizeObserverBoxSize,
   useRetainedKeySequence,
   VIRTUAL_WINDOW_OVERSCAN,
+  type TopOverscanSyncVirtualizer,
 } from "./chat-scroll/virtual-helpers.ts";
 export type { VirtualRowMeasurerInstance } from "./chat-scroll/virtual-helpers.ts";

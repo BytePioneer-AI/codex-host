@@ -382,7 +382,10 @@ export class SidebarBrowserCollabStore {
       "tabKey" | "pageInstanceId" | "controlMode" | "handoffReason"
     >,
   ): void {
-    this.autoOpenedSignatures.add(this.autoOpenSignature(tab));
+    this.autoOpenedSignatures.add(`${tab.tabKey}::${tab.pageInstanceId}`);
+    if (tab.controlMode === "awaiting_user") {
+      this.autoOpenedSignatures.add(this.autoOpenSignature(tab));
+    }
   }
 
   /** Subscribe to server-authoritative `collab-changed` / `collab-list` snapshots. */
@@ -635,7 +638,7 @@ export class SidebarBrowserCollabStore {
 
   private tabBelongsToSession(tab: SidebarBrowserCollabTabSummary, sessionId: string): boolean {
     if (!sessionId) return false;
-    if (tab.boundThreadId && decodeSessionIdentity(tab.boundThreadId).hostId !== undefined) {
+    if (tab.boundThreadId) {
       return matchesSessionId(tab.boundThreadId, sessionId);
     }
     const decodedSession = decodeSessionIdentity(sessionId);
@@ -645,7 +648,6 @@ export class SidebarBrowserCollabStore {
         : undefined;
     const binding = this.bindingsByKey.get(tab.tabKey);
     return (
-      matchesSessionId(tab.boundThreadId, sessionId) ||
       matchesSessionId(binding?.sessionId, sessionId) ||
       tab.tabKey.startsWith(`${sessionId}:`) ||
       tab.tabKey.startsWith(`${COLLAB_TAB_PREFIX}${sessionId}:`) ||

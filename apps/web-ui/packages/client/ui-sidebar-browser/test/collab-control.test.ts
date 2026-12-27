@@ -883,6 +883,7 @@ describe("collaborative tab deduplication and zombie cleanup", () => {
 
     // Switching into thread-target discovers the unshown surviving Agent tab.
     mountedSession = "thread-target";
+    expect(store.getPendingAgentTabsForSession("thread-other", new Set())).toEqual([]);
     const pending = store.getPendingAgentTabsForSession(mountedSession, new Set());
     expect(pending.map((tab) => tab.tabKey)).toEqual(["collab:agent-delayed"]);
 
@@ -890,7 +891,7 @@ describe("collaborative tab deduplication and zombie cleanup", () => {
     store.markAutoOpened(pending[0]!);
     expect(store.getPendingAgentTabsForSession(mountedSession, new Set())).toEqual([]);
 
-    // Unrelated sessions never receive this tab, and user-created tabs are not auto-attached.
+    // User-created tabs are not auto-attached.
     store.applyServerTabs([
       idleTab,
       summary("collab:user-tab", {
@@ -900,7 +901,6 @@ describe("collaborative tab deduplication and zombie cleanup", () => {
         updatedAt: 250,
       }),
     ]);
-    expect(store.getPendingAgentTabsForSession("thread-other", new Set())).toEqual([]);
     expect(store.getPendingAgentTabsForSession("thread-target", new Set())).toEqual([]);
 
     // If the tab later enters awaiting_user, it gets a distinct signature and re-triggers auto-open.
@@ -913,6 +913,52 @@ describe("collaborative tab deduplication and zombie cleanup", () => {
     store.applyServerTabs([handoffTab]);
     expect(opened).toEqual(["collab:agent-delayed"]);
     expect(store.hasAutoOpened(handoffTab)).toBe(true);
+  });
+
+  it("does not fall back to tabKey prefix or local binding when boundThreadId mismatches", () => {
+    const store = new SidebarBrowserCollabStore();
+    const unbind = store.bindTab("tab1", "thread-a", "collab:thread-a:tab1");
+    try {
+      const tab = summary("collab:thread-a:tab1", {
+        boundThreadId: "thread-b",
+        controlMode: "idle",
+        createdByAgent: true,
+        updatedAt: 100,
+      });
+      store.applyServerTabs([tab]);
+
+      expect(store.getPendingAgentTabsForSession("thread-a", new Set())).toEqual([]);
+      expect(
+        store.getPendingAgentTabsForSession("thread-b", new Set()).map((t) => t.tabKey),
+      ).toEqual(["collab:thread-a:tab1"]);
+    } finally {
+      unbind();
+    }
+  });
+
+  it("records the page-level signature when marking an awaiting_user tab as opened", () => {
+    const store = new SidebarBrowserCollabStore();
+    const handoffTab = summary("collab:handoff-first", {
+      boundThreadId: "thread-1",
+      controlMode: "awaiting_user",
+      handoffReason: "Approve step",
+      createdByAgent: true,
+      updatedAt: 100,
+    });
+    store.applyServerTabs([handoffTab]);
+    store.markAutoOpened(handoffTab);
+
+    // Settling back to idle clears ::awaiting_user:: signatures, but must not reopen the page.
+    const idleTab = {
+      ...handoffTab,
+      controlMode: "idle" as const,
+      handoffReason: undefined,
+      updatedAt: 200,
+    };
+    store.applyServerTabs([idleTab]);
+
+    expect(store.hasAutoOpened(idleTab)).toBe(true);
+    expect(store.getPendingAgentTabsForSession("thread-1", new Set())).toEqual([]);
   });
 
   it("marks already-open Agent tabs as seen so closing them manually does not reopen them", () => {

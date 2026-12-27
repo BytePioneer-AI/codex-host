@@ -1,5 +1,5 @@
 import { existsSync, readdirSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -17,7 +17,7 @@ import { sampleAntigravity } from "../src/sample.js";
 
 vi.mock("node:fs/promises", async (load) => {
   const original = await load<typeof import("node:fs/promises")>();
-  return { ...original, readdir: vi.fn(original.readdir) };
+  return { ...original, readdir: vi.fn(original.readdir), stat: vi.fn(original.stat) };
 });
 
 const CONVERSATION = "5f8767f6-d8eb-44c7-8576-f890c894dd5f";
@@ -230,7 +230,9 @@ it("answers although agy cannot delete the conversation, and deletes it before t
   handler.onEvent({ type: "agent.text", text: "answer" });
   first.finish();
   await expect(first.answer).resolves.toBe("answer");
-  expect(first.leftovers()).toHaveLength(4);
+  // The transcript and the log do not depend on agy and go at once.
+  const database = nativeConversationDbPath(CONVERSATION, first.home);
+  expect(first.leftovers()).toEqual([database, ...first.records()]);
 
   // Otherwise every further sample could leave one more conversation behind.
   const blocked = await fixture({ home: first.home, onCleanup });
@@ -241,6 +243,31 @@ it("answers although agy cannot delete the conversation, and deletes it before t
   await next.prompted();
   expect(next.log.slice(0, 2)).toEqual([DISCARD, "agent=codexhost-sample"]);
   expect(first.leftovers()).toEqual([]);
+});
+
+it("keeps the record while it cannot tell whether agy deleted the conversation", async () => {
+  const sample = await fixture();
+  await sample.prompted();
+  const denied = Object.assign(new Error("permission denied"), { code: "EACCES" });
+  vi.mocked(stat).mockRejectedValueOnce(denied);
+  sample.finish();
+  await sample.answer;
+  expect(sample.records()).toHaveLength(1);
+});
+
+it("deletes its folder when the temporary directory is a relative path", async () => {
+  const [home, temporary] = [await newHome(), await newHome()];
+  for (const name of ["TMPDIR", "TEMP", "TMP"])
+    vi.stubEnv(name, path.relative(process.cwd(), temporary));
+  try {
+    const sample = await fixture({ home });
+    await sample.prompted();
+    sample.finish();
+    await sample.answer;
+    expect(await readdir(temporary)).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it("leaves a running sample alone, but cleans up after one whose Host was killed", async () => {
@@ -348,7 +375,12 @@ it.each(["lists earlier samples", "deletes earlier samples", "reads the account"
     await expect(sample.answer).rejects.toThrow();
     expect(sample.log).toEqual(started);
     // What the cancelled sample could not finish is still known to the next one.
-    expect(first.leftovers()).toHaveLength(step === "reads the account" ? 0 : 4);
+    const left = {
+      "lists earlier samples": 4,
+      "deletes earlier samples": 2,
+      "reads the account": 0,
+    };
+    expect(first.leftovers()).toHaveLength(left[step]);
   },
 );
 

@@ -391,6 +391,8 @@
   "markdown.mermaid.source": "Source",
   "markdown.mermaid.zoomIn": "Zoom in",
   "markdown.mermaid.zoomOut": "Zoom out",
+  "markdown.table.fitWidth": "Fit to width",
+  "markdown.table.restoreWidth": "Restore width",
   "markdown.unwrap": "Unwrap lines",
   "markdown.wrap": "Wrap lines",
   "member.cancelPendingFailed": "Couldn’t cancel queued reply. {message}",

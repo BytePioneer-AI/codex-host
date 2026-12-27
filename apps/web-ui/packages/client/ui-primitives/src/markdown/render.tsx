@@ -78,12 +78,22 @@ export interface MarkdownCodeLabels {
   toolbarLabels?: CodeToolbarLabels | undefined;
 }
 
+/** Localized labels for Markdown table controls. */
+export interface MarkdownTableLabels {
+  /** Label for shrinking a wide/overflowing table into the current reading width. */
+  fitWidthLabel: string;
+  /** Label for restoring a table back to its natural horizontal-scroll width. */
+  restoreWidthLabel: string;
+}
+
 /** Localized chrome for a Markdown document. */
 export interface MarkdownLabels {
   code: MarkdownCodeLabels;
   footnotes: string;
   /** Localized diagram chrome; older consumers may use the English defaults. */
   mermaid?: MermaidLabels | undefined;
+  /** Localized table controls; older consumers may use the English defaults. */
+  table?: MarkdownTableLabels | undefined;
 }
 
 function remoteImageUrl(url: string): string | undefined {
@@ -733,6 +743,8 @@ function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): 
       wide={wide}
       copyLabel={context.labels?.code.copyLabel ?? "Copy"}
       copiedLabel={context.labels?.code.copiedLabel ?? "Copied"}
+      fitWidthLabel={context.labels?.table?.fitWidthLabel}
+      restoreWidthLabel={context.labels?.table?.restoreWidthLabel}
     >
       {table}
     </MarkdownTable>

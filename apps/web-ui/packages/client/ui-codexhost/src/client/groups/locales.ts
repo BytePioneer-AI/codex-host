@@ -51,6 +51,10 @@ export function groupMarkdownLabels(t: TranslateNS<"codexhostGroups">): Markdown
       source: t("markdown.mermaid.source"),
       failed: t("markdown.mermaid.failed"),
     },
+    table: {
+      fitWidthLabel: t("markdown.table.fitWidth"),
+      restoreWidthLabel: t("markdown.table.restoreWidth"),
+    },
   };
 }
 

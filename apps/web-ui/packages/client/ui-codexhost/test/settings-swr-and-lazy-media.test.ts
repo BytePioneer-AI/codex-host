@@ -147,9 +147,17 @@ describe("connect-devices-cache SWR", () => {
     const nodes: WebRelayV2Node[] = [
       { id: "hk-1", url: "https://hk-1.n.chost.dev", tier: "official", healthy: true, rttMs: 28 },
     ];
-    setCachedOfficialRelayNodes(nodes);
-    const cached = getCachedOfficialRelayNodes();
+    setCachedOfficialRelayNodes("web", nodes);
+    const cached = getCachedOfficialRelayNodes("web");
     expect(cached?.stale).toBe(false);
     expect(cached?.nodes[0]?.id).toBe("hk-1");
+    expect(getCachedOfficialRelayNodes("desktop")).toBeUndefined();
+
+    setCachedOfficialRelayNodes("desktop", [
+      { id: "jp-1", url: "https://jp-1.n.chost.dev", tier: "official", healthy: true, rttMs: 42 },
+    ]);
+    clearCachedOfficialRelayNodes("web");
+    expect(getCachedOfficialRelayNodes("web")).toBeUndefined();
+    expect(getCachedOfficialRelayNodes("desktop")?.nodes[0]?.id).toBe("jp-1");
   });
 });

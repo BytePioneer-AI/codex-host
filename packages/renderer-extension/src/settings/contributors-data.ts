@@ -365,35 +365,37 @@ export async function fetchRemoteContributorsData(
   signal.addEventListener("abort", onParentAbort, { once: true });
   const timeout = setTimeout(() => controller.abort(), REMOTE_CONTRIBUTORS_TIMEOUT_MS);
 
-  let task: Promise<ContributorsDataset | null> | undefined;
-  task = (async (): Promise<ContributorsDataset | null> => {
-    try {
-      const response = await runFetch(url, {
-        method: "GET",
-        headers: { Accept: "application/json" },
-        signal: controller.signal,
-      });
-      if (!response.ok) return null;
-      const payload: unknown = await response.json();
-      const parsed = parseContributorsPayload(payload);
-      if (!parsed) return null;
-      if (!fetcher) {
-        remoteContributorsCache = { url, fetchedAt: Date.now(), data: parsed };
+  const task: Promise<ContributorsDataset | null> =
+    (async (): Promise<ContributorsDataset | null> => {
+      try {
+        const response = await runFetch(url, {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (!response.ok) return null;
+        const payload: unknown = await response.json();
+        const parsed = parseContributorsPayload(payload);
+        if (!parsed) return null;
+        if (!fetcher) {
+          remoteContributorsCache = { url, fetchedAt: Date.now(), data: parsed };
+        }
+        return parsed;
+      } catch {
+        return null;
       }
-      return parsed;
-    } catch {
-      return null;
-    } finally {
-      clearTimeout(timeout);
-      if (!fetcher && remoteContributorsInFlight?.promise === task) {
-        remoteContributorsInFlight = null;
-      }
-    }
-  })();
+    })();
 
-  if (!fetcher) {
-    remoteContributorsInFlight = { url, promise: task };
+  const entry = !fetcher ? { url, promise: task } : null;
+  if (entry) {
+    remoteContributorsInFlight = entry;
   }
+  void task.finally(() => {
+    clearTimeout(timeout);
+    if (entry && remoteContributorsInFlight === entry) {
+      remoteContributorsInFlight = null;
+    }
+  });
 
   try {
     const result = await task;

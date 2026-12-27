@@ -8,8 +8,10 @@ import type { WebAccessState, WebRelayV2Node } from "@codexhost/shared-contracts
 const OFFICIAL_RELAY_NODES_TTL_MS = 60_000;
 
 const cachedAccessStateByHost = new Map<string, WebAccessState>();
-let cachedOfficialNodes:
-  { readonly fetchedAt: number; readonly nodes: readonly WebRelayV2Node[] } | undefined;
+const cachedOfficialNodesByHost = new Map<
+  string,
+  { readonly fetchedAt: number; readonly nodes: readonly WebRelayV2Node[] }
+>();
 
 export function getCachedWebAccessState(host: string): WebAccessState | undefined {
   return cachedAccessStateByHost.get(host);
@@ -27,20 +29,26 @@ export function clearCachedWebAccessState(host?: string): void {
   }
 }
 
-export function getCachedOfficialRelayNodes():
-  { readonly nodes: readonly WebRelayV2Node[]; readonly stale: boolean } | undefined {
-  if (!cachedOfficialNodes || cachedOfficialNodes.nodes.length === 0) return undefined;
+export function getCachedOfficialRelayNodes(
+  host: string,
+): { readonly nodes: readonly WebRelayV2Node[]; readonly stale: boolean } | undefined {
+  const entry = cachedOfficialNodesByHost.get(host);
+  if (!entry || entry.nodes.length === 0) return undefined;
   return {
-    nodes: cachedOfficialNodes.nodes,
-    stale: Date.now() - cachedOfficialNodes.fetchedAt >= OFFICIAL_RELAY_NODES_TTL_MS,
+    nodes: entry.nodes,
+    stale: Date.now() - entry.fetchedAt >= OFFICIAL_RELAY_NODES_TTL_MS,
   };
 }
 
-export function setCachedOfficialRelayNodes(nodes: readonly WebRelayV2Node[]): void {
+export function setCachedOfficialRelayNodes(host: string, nodes: readonly WebRelayV2Node[]): void {
   if (nodes.length === 0) return;
-  cachedOfficialNodes = { fetchedAt: Date.now(), nodes: [...nodes] };
+  cachedOfficialNodesByHost.set(host, { fetchedAt: Date.now(), nodes: [...nodes] });
 }
 
-export function clearCachedOfficialRelayNodes(): void {
-  cachedOfficialNodes = undefined;
+export function clearCachedOfficialRelayNodes(host?: string): void {
+  if (host === undefined) {
+    cachedOfficialNodesByHost.clear();
+  } else {
+    cachedOfficialNodesByHost.delete(host);
+  }
 }

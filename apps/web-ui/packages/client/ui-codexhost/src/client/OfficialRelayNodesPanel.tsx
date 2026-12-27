@@ -195,7 +195,7 @@ export function OfficialRelayNodesPanel({
   const [cachedSnapshot, setCachedSnapshot] = useState<
     { readonly seq: number; readonly nodes: WebRelayV2Node[] } | undefined
   >(() => {
-    const swr = getCachedOfficialRelayNodes();
+    const swr = getCachedOfficialRelayNodes(adapter.host);
     return swr ? { seq: 1, nodes: [...swr.nodes] } : undefined;
   });
   const [autoProbing, setAutoProbing] = useState(false);
@@ -246,7 +246,7 @@ export function OfficialRelayNodesPanel({
       ? propOfficialNodes
       : (cachedNodes ?? propOfficialNodes);
   const showCluster = officialNodes.length >= 2;
-  const swrEntry = getCachedOfficialRelayNodes();
+  const swrEntry = getCachedOfficialRelayNodes(adapter.host);
   const cachedHasFreshRtt =
     swrEntry !== undefined &&
     !swrEntry.stale &&
@@ -257,12 +257,13 @@ export function OfficialRelayNodesPanel({
   const needsInitialProbe =
     (propOfficialNodes.length === 0 || propMissingRtt) && !cachedHasFreshRtt;
 
-  // Silently pre-fetch & measure the official directory once on mount (reusing server TTL cache).
+  // Cache only multi-node prop snapshots here so a single-node catalog never suppresses the
+  // initial directory probe; real probe results are cached below regardless of node count.
   useEffect(() => {
-    if (propOfficialNodes.length > 0 && !propMissingRtt) {
-      setCachedOfficialRelayNodes(propOfficialNodes);
+    if (propOfficialNodes.length >= 2 && !propMissingRtt) {
+      setCachedOfficialRelayNodes(adapter.host, propOfficialNodes);
     }
-  }, [propOfficialNodes, propMissingRtt]);
+  }, [adapter.host, propOfficialNodes, propMissingRtt]);
 
   useEffect(() => {
     if (!needsInitialProbe || autoProbedRef.current) {
@@ -290,7 +291,7 @@ export function OfficialRelayNodesPanel({
         if (cancelled || !mountedRef.current) return;
         if (Array.isArray(result)) {
           const nextNodes = filterOfficialNodes(result);
-          if (nextNodes.length > 0) setCachedOfficialRelayNodes(nextNodes);
+          if (nextNodes.length > 0) setCachedOfficialRelayNodes(adapter.host, nextNodes);
           setCachedSnapshot((prev) =>
             prev !== undefined && prev.seq > probeSeq ? prev : { seq: probeSeq, nodes: nextNodes },
           );
@@ -356,7 +357,7 @@ export function OfficialRelayNodesPanel({
         if (!mountedRef.current) return;
         if (Array.isArray(result)) {
           const nextNodes = filterOfficialNodes(result);
-          if (nextNodes.length > 0) setCachedOfficialRelayNodes(nextNodes);
+          if (nextNodes.length > 0) setCachedOfficialRelayNodes(adapter.host, nextNodes);
           setCachedSnapshot((prev) =>
             prev !== undefined && prev.seq > probeSeq ? prev : { seq: probeSeq, nodes: nextNodes },
           );

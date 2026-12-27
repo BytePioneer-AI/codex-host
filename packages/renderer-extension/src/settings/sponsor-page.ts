@@ -86,8 +86,9 @@ async function fetchRemoteSponsorCredits(
   signal.addEventListener("abort", onParentAbort, { once: true });
   const timeout = setTimeout(() => controller.abort(), REMOTE_CREDITS_TIMEOUT_MS);
 
-  let task: Promise<readonly SponsorCreditEntry[] | null> | undefined;
-  task = (async (): Promise<readonly SponsorCreditEntry[] | null> => {
+  const task: Promise<readonly SponsorCreditEntry[] | null> = (async (): Promise<
+    readonly SponsorCreditEntry[] | null
+  > => {
     try {
       const response = await runFetch(url, {
         method: "GET",
@@ -104,17 +105,19 @@ async function fetchRemoteSponsorCredits(
       return parsed;
     } catch {
       return null;
-    } finally {
-      clearTimeout(timeout);
-      if (!fetcher && remoteCreditsInFlight?.promise === task) {
-        remoteCreditsInFlight = null;
-      }
     }
   })();
 
-  if (!fetcher) {
-    remoteCreditsInFlight = { url, promise: task };
+  const entry = !fetcher ? { url, promise: task } : null;
+  if (entry) {
+    remoteCreditsInFlight = entry;
   }
+  void task.finally(() => {
+    clearTimeout(timeout);
+    if (entry && remoteCreditsInFlight === entry) {
+      remoteCreditsInFlight = null;
+    }
+  });
 
   try {
     const result = await task;

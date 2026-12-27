@@ -1,0 +1,800 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import {
+  ARTIFACTS_CHANGED_WEB_EVENT,
+  ARTIFACTS_GET_MANIFEST_METHOD,
+  ARTIFACTS_GET_METHOD,
+  ARTIFACTS_READ_FILE_METHOD,
+  ARTIFACTS_SHARES_LIST_METHOD,
+  ARTIFACTS_SHARES_REMOVE_METHOD,
+  ARTIFACTS_SHARES_UPSERT_METHOD,
+  ARTIFACTS_SHARE_LIST_METHOD,
+  ARTIFACTS_SHARE_PROVIDER_CONFIG_CLEAR_METHOD,
+  ARTIFACTS_SHARE_PROVIDER_CONFIG_GET_METHOD,
+  ARTIFACTS_SHARE_PROVIDER_CONFIG_SET_METHOD,
+  ARTIFACTS_SHARE_PUBLISH_METHOD,
+  ARTIFACTS_SHARE_REVOKE_METHOD,
+  ARTIFACTS_SHARE_STATUS_METHOD,
+  ARTIFACTS_SHARE_UPDATE_METHOD,
+  ARTIFACTS_WEB_SHARE_RPC_METHODS,
+  ARTIFACT_ERROR_CODES,
+  type ArtifactDetail,
+  type ArtifactManifest,
+  type ArtifactSharePublishResult,
+  type ArtifactShareRecord,
+  type ArtifactShareStatusResult,
+} from "@codexhost/shared-contracts";
+import { AccountClient } from "../src/account-client.ts";
+import { AccountSessionStore } from "../src/account-store.ts";
+import { computeCloudflareAssetHash } from "../src/artifacts/provider-cloudflare.ts";
+import type { ArtifactsHostClient } from "../src/artifacts/rpc.ts";
+import { ARTIFACT_SHARING_PROVIDER_FILENAME } from "../src/artifacts/sharing-credentials.ts";
+import { createWebArtifactsSharing } from "../src/artifacts/sharing-service.ts";
+import type { RequestAuth } from "../src/auth.ts";
+import { DataDir } from "../src/store.ts";
+import { RpcRegistry } from "../src/transport.ts";
+
+const ARTIFACT_DOC_ID = "art_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const ARTIFACT_WEB_ID = "art_01ARZ3NDEKTSV4RRFFQ69G5FBW";
+const NOW_ISO = "2026-12-27T10:00:00.000Z";
+
+function makeTempDataDir(): { dir: string; data: DataDir; cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "codexhost-art-share-test-"));
+  return {
+    dir,
+    data: new DataDir(dir),
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+function makeFakeJwt(payload: Record<string, unknown>): string {
+  const header = Buffer.from(JSON.stringify({ alg: "EdDSA", typ: "JWT", kid: "test-k1" })).toString(
+    "base64url",
+  );
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  return `${header}.${body}.fakesig`;
+}
+
+function sha256Hex(content: string | Buffer): string {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+function makeFakeAuth(): RequestAuth {
+  return {
+    credential: "local",
+    local: true,
+    release: () => undefined,
+  };
+}
+
+async function readBodyBuffer(req: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(payload));
+}
+
+interface MockArtifactEntry {
+  kind: "document" | "diagram" | "web";
+  title: string;
+  version: number;
+  entryPath: string;
+  files: Record<string, { mediaType: string; content: string }>;
+}
+
+function createMockHost(artifacts: Record<string, MockArtifactEntry>) {
+  const shares = new Map<string, ArtifactShareRecord>();
+  const shareKey = (artifactId: string, provider: string) => `${artifactId}\0${provider}`;
+
+  const host: ArtifactsHostClient = {
+    request: (async (method: string, rawParams: unknown) => {
+      const params = (rawParams ?? {}) as Record<string, unknown>;
+      if (method === ARTIFACTS_GET_METHOD) {
+        const art = artifacts[String(params.artifactId)];
+        if (!art) throw new Error("not found");
+        const fileEntries = Object.entries(art.files).map(([path, f]) => ({
+          path,
+          sha256: sha256Hex(f.content),
+          mediaType: f.mediaType,
+          byteLength: Buffer.byteLength(f.content),
+        }));
+        const totalBytes = fileEntries.reduce((sum, f) => sum + f.byteLength, 0);
+        const detail: ArtifactDetail = {
+          artifact: {
+            id: String(params.artifactId),
+            kind: art.kind,
+            title: art.title,
+            excerpt: art.title,
+            entryPath: art.entryPath,
+            projectPath: null,
+            originThreadId: null,
+            originRoomId: null,
+            sourceUiCardId: null,
+            workspaceSyncPath: null,
+            headVersion: art.version,
+            fileCount: fileEntries.length,
+            totalBytes,
+            createdAt: NOW_ISO,
+            updatedAt: NOW_ISO,
+            deletedAt: null,
+          },
+          version: {
+            version: typeof params.version === "number" ? params.version : art.version,
+            authorKind: "agent",
+            authorId: null,
+            note: null,
+            restoredFromVersion: null,
+            fileCount: fileEntries.length,
+            totalBytes,
+            createdAt: NOW_ISO,
+          },
+          files: fileEntries,
+        };
+        return detail;
+      }
+
+      if (method === ARTIFACTS_GET_MANIFEST_METHOD) {
+        const art = artifacts[String(params.artifactId)];
+        if (!art) throw new Error("not found");
+        const fileEntries = Object.entries(art.files).map(([path, f]) => ({
+          path,
+          sha256: sha256Hex(f.content),
+          mediaType: f.mediaType,
+          byteLength: Buffer.byteLength(f.content),
+        }));
+        const manifest: ArtifactManifest = {
+          artifactId: String(params.artifactId),
+          version: typeof params.version === "number" ? params.version : art.version,
+          entryPath: art.entryPath,
+          files: fileEntries,
+          totalBytes: fileEntries.reduce((sum, f) => sum + f.byteLength, 0),
+        };
+        return manifest;
+      }
+
+      if (method === ARTIFACTS_READ_FILE_METHOD) {
+        const art = artifacts[String(params.artifactId)];
+        if (!art) throw new Error("not found");
+        const relPath = typeof params.path === "string" ? params.path : art.entryPath;
+        const file = art.files[relPath];
+        if (!file) throw new Error(`missing file ${relPath}`);
+        const buf = Buffer.from(file.content, "utf8");
+        const encoding = params.encoding === "base64" ? "base64" : "utf8";
+        return {
+          artifactId: String(params.artifactId),
+          version: typeof params.version === "number" ? params.version : art.version,
+          path: relPath,
+          sha256: sha256Hex(buf),
+          mediaType: file.mediaType,
+          byteLength: buf.byteLength,
+          encoding,
+          content: encoding === "base64" ? buf.toString("base64") : file.content,
+          truncated: false,
+        };
+      }
+
+      if (method === ARTIFACTS_SHARES_LIST_METHOD) {
+        const result = [...shares.values()].filter((s) => {
+          if (params.artifactId && s.artifactId !== params.artifactId) return false;
+          if (params.provider && s.provider !== params.provider) return false;
+          return true;
+        });
+        return { shares: result };
+      }
+
+      if (method === ARTIFACTS_SHARES_UPSERT_METHOD) {
+        const share = params.share as ArtifactShareRecord;
+        shares.set(shareKey(share.artifactId, share.provider), share);
+        return { share };
+      }
+
+      if (method === ARTIFACTS_SHARES_REMOVE_METHOD) {
+        shares.delete(shareKey(String(params.artifactId), String(params.provider)));
+        return { removed: true };
+      }
+
+      throw new Error(`Unexpected host method: ${method}`);
+    }) as ArtifactsHostClient["request"],
+  };
+
+  return { host, shares };
+}
+
+describe("WebArtifactsSharing dual-channel public sharing", () => {
+  it("rejects all 8 share RPC methods with SHARE_DISABLED when unauthenticated (--no-auth)", async () => {
+    const tmp = makeTempDataDir();
+    try {
+      const { host } = createMockHost({});
+      const events = { emit: () => undefined };
+      const rpc = new RpcRegistry();
+      const sharing = createWebArtifactsSharing({ host, events, data: tmp.data });
+      sharing.register(rpc);
+
+      for (const method of ARTIFACTS_WEB_SHARE_RPC_METHODS) {
+        assert.equal(rpc.has(method), true, `missing handler for ${method}`);
+        const res = await rpc.dispatch(method, { args: {} }, undefined);
+        assert.equal(res.ok, false, `expected ${method} to fail without auth`);
+        if (!res.ok) {
+          assert.equal(res.error.code, ARTIFACT_ERROR_CODES.SHARE_DISABLED);
+        }
+      }
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
+  it("persists Cloudflare credentials at 0600 and never leaks plaintext tokens in RPC responses", async () => {
+    const tmp = makeTempDataDir();
+    try {
+      const { host } = createMockHost({});
+      const events = { emit: () => undefined };
+      const rpc = new RpcRegistry();
+      const sharing = createWebArtifactsSharing({ host, events, data: tmp.data });
+      sharing.register(rpc);
+
+      const auth = makeFakeAuth();
+      const secretToken = "cf_live_super_secret_token_9876543210";
+      const secretAccount = "acct_0123456789abcdef0123456789";
+
+      const setRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_PROVIDER_CONFIG_SET_METHOD,
+        {
+          args: {
+            provider: "cloudflare_byo",
+            accountId: secretAccount,
+            apiToken: secretToken,
+            subdomain: "my-team.workers.dev",
+          },
+        },
+        auth,
+      );
+      assert.equal(setRes.ok, true);
+      const serializedSet = JSON.stringify(setRes);
+      assert.equal(serializedSet.includes(secretToken), false);
+      assert.equal(serializedSet.includes(secretAccount), false);
+      if (setRes.ok) {
+        const summary = setRes.value as {
+          configured: boolean;
+          accountIdMasked: string;
+          tokenMasked: string;
+          subdomain: string;
+        };
+        assert.equal(summary.configured, true);
+        assert.equal(summary.subdomain, "my-team");
+        assert.equal(summary.tokenMasked, "cf_l…3210");
+        assert.equal(summary.accountIdMasked, "acct…6789");
+      }
+
+      if (process.platform !== "win32") {
+        const mode = statSync(tmp.data.path(ARTIFACT_SHARING_PROVIDER_FILENAME)).mode & 0o777;
+        assert.equal(mode, 0o600);
+      }
+
+      const getRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_PROVIDER_CONFIG_GET_METHOD,
+        { args: {} },
+        auth,
+      );
+      assert.equal(getRes.ok, true);
+      assert.equal(JSON.stringify(getRes).includes(secretToken), false);
+
+      const statusRes = await rpc.dispatch(ARTIFACTS_SHARE_STATUS_METHOD, { args: {} }, auth);
+      assert.equal(statusRes.ok, true);
+      assert.equal(JSON.stringify(statusRes).includes(secretToken), false);
+      if (statusRes.ok) {
+        const status = statusRes.value as ArtifactShareStatusResult;
+        assert.equal(status.cloudflareConfigured, true);
+        assert.equal(status.cloudflareConfig.tokenMasked, "cf_l…3210");
+      }
+
+      const clearRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_PROVIDER_CONFIG_CLEAR_METHOD,
+        { args: {} },
+        auth,
+      );
+      assert.equal(clearRes.ok, true);
+      if (clearRes.ok) {
+        const summary = clearRes.value as { configured: boolean; tokenMasked: string | null };
+        assert.equal(summary.configured, false);
+        assert.equal(summary.tokenMasked, null);
+      }
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
+  it("executes official channel publish, in-place update with code reset, and revoke via AccountClient.requestShareToken", async () => {
+    const tmp = makeTempDataDir();
+    const shareTokenRequests: string[] = [];
+    const officialRequests: Array<{ method: string; url: string; auth: string; body: unknown }> =
+      [];
+    let currentRevision = 0;
+
+    // Mock Account service (/v1/auth/refresh + /v1/share-token) & Official Share Worker (/v1/shares)
+    const server = createServer(async (req, res) => {
+      const url = req.url ?? "/";
+      const rawBody = await readBodyBuffer(req);
+      const parsedBody = rawBody.length > 0 ? JSON.parse(rawBody.toString("utf8")) : {};
+
+      if (req.method === "POST" && url === "/v1/auth/refresh") {
+        const nowSec = Math.floor(Date.now() / 1000);
+        sendJson(res, 200, {
+          accessToken: makeFakeJwt({ sub: "usr_alice", iat: nowSec, exp: nowSec + 900 }),
+          refreshToken: "rt-refreshed-1",
+          user: {
+            id: "usr_alice",
+            displayName: "Alice",
+            email: "alice@example.test",
+            avatarUrl: null,
+            tier: "free",
+            providers: ["github"],
+          },
+        });
+        return;
+      }
+
+      if (req.method === "POST" && url === "/v1/share-token") {
+        shareTokenRequests.push(req.headers.authorization ?? "");
+        const nowSec = Math.floor(Date.now() / 1000);
+        sendJson(res, 200, {
+          ok: true,
+          shareToken: makeFakeJwt({
+            iss: "https://account.chost.dev",
+            aud: "codexhost-artifacts-share",
+            sub: "usr_alice",
+            iat: nowSec,
+            exp: nowSec + 900,
+          }),
+          expiresAt: (nowSec + 900) * 1000,
+        });
+        return;
+      }
+
+      if (url === "/v1/shares" && req.method === "POST") {
+        currentRevision = 1;
+        officialRequests.push({
+          method: "POST",
+          url,
+          auth: req.headers.authorization ?? "",
+          body: parsedBody,
+        });
+        sendJson(res, 201, {
+          ok: true,
+          slug: "abc234def5",
+          shareUrl: "https://abc234def5.chost.page/",
+          revision: currentRevision,
+          accessMode: parsedBody.accessMode,
+          expiresAt: "2027-01-03T10:00:00.000Z",
+          ...(parsedBody.accessMode === "code" ? { accessCode: "A3K7M9P2" } : {}),
+        });
+        return;
+      }
+
+      if (url === "/v1/shares/abc234def5" && req.method === "PUT") {
+        currentRevision += 1;
+        officialRequests.push({
+          method: "PUT",
+          url,
+          auth: req.headers.authorization ?? "",
+          body: parsedBody,
+        });
+        sendJson(res, 200, {
+          ok: true,
+          slug: "abc234def5",
+          shareUrl: "https://abc234def5.chost.page/",
+          revision: currentRevision,
+          accessMode: parsedBody.accessMode ?? "code",
+          expiresAt: "2027-01-26T10:00:00.000Z",
+          ...(parsedBody.resetAccessCode ? { accessCode: "Z8W4N6Q5" } : {}),
+        });
+        return;
+      }
+
+      if (url === "/v1/shares/abc234def5" && req.method === "DELETE") {
+        officialRequests.push({
+          method: "DELETE",
+          url,
+          auth: req.headers.authorization ?? "",
+          body: null,
+        });
+        sendJson(res, 200, { ok: true, slug: "abc234def5", revoked: true });
+        return;
+      }
+
+      sendJson(res, 404, { ok: false, error: "not_found" });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${String(port)}`;
+
+    try {
+      // Seed signed-in AccountClient session
+      const sessionStore = new AccountSessionStore(tmp.data);
+      sessionStore.save({
+        version: 1,
+        serviceUrl: baseUrl,
+        refreshToken: "rt-initial-1",
+        user: {
+          id: "usr_alice",
+          displayName: "Alice",
+          email: "alice@example.test",
+          avatarUrl: null,
+          tier: "free",
+          providers: ["github"],
+        },
+        syncConfig: {
+          enabled: false,
+          backend: "official",
+          domains: { preferences: true, roles: true, skills: false },
+        },
+      });
+      const accountClient = new AccountClient({ data: tmp.data, serviceUrl: baseUrl });
+
+      const artifacts: Record<string, MockArtifactEntry> = {
+        [ARTIFACT_DOC_ID]: {
+          kind: "document",
+          title: "Release Notes",
+          version: 1,
+          entryPath: "doc.md",
+          files: {
+            "doc.md": { mediaType: "text/markdown", content: "# Release v1\n\nHello **world**!" },
+          },
+        },
+      };
+      const { host, shares } = createMockHost(artifacts);
+      const emitted: Array<{ event: string; payload: unknown }> = [];
+      const rpc = new RpcRegistry();
+      const sharing = createWebArtifactsSharing({
+        host,
+        events: { emit: (event, payload) => emitted.push({ event, payload }) },
+        data: tmp.data,
+        accountClient,
+        officialApiUrl: baseUrl,
+      });
+      sharing.register(rpc);
+      const auth = makeFakeAuth();
+
+      // 1. Publish code-protected official share
+      const pubRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_PUBLISH_METHOD,
+        {
+          args: {
+            artifactId: ARTIFACT_DOC_ID,
+            provider: "official",
+            accessMode: "code",
+            ttlDays: 7,
+          },
+        },
+        auth,
+      );
+      assert.equal(pubRes.ok, true);
+      if (!pubRes.ok) throw new Error("unexpected failure");
+      const published = pubRes.value as ArtifactSharePublishResult;
+      assert.equal(published.share.remoteRef, "abc234def5");
+      assert.equal(published.share.shareUrl, "https://abc234def5.chost.page/");
+      assert.equal(published.share.accessMode, "code");
+      assert.equal(published.share.revision, 1);
+      assert.equal(published.accessCode, "A3K7M9P2");
+      assert.equal(shares.size, 1);
+      assert.equal(shareTokenRequests.length, 1);
+
+      // Verify document markdown was compiled to clean no-script offline index.html
+      const postedBody = officialRequests[0]!.body as {
+        files: Array<{ path: string; content: string }>;
+      };
+      assert.equal(postedBody.files.length, 1);
+      assert.equal(postedBody.files[0]!.path, "index.html");
+      const html = Buffer.from(postedBody.files[0]!.content, "base64").toString("utf8");
+      assert.ok(html.includes("<h1>Release v1</h1>"));
+      assert.equal(html.includes("<script"), false);
+
+      // 2. Update in-place to v2 with access code reset
+      artifacts[ARTIFACT_DOC_ID]!.version = 2;
+      artifacts[ARTIFACT_DOC_ID]!.files["doc.md"]!.content = "# Release v2\n\nUpdated!";
+      const updRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_UPDATE_METHOD,
+        {
+          args: {
+            artifactId: ARTIFACT_DOC_ID,
+            provider: "official",
+            accessMode: "code",
+            resetAccessCode: true,
+            ttlDays: 30,
+          },
+        },
+        auth,
+      );
+      assert.equal(updRes.ok, true);
+      if (!updRes.ok) throw new Error("unexpected failure");
+      const updated = updRes.value as ArtifactSharePublishResult;
+      assert.equal(updated.share.remoteRef, "abc234def5");
+      assert.equal(updated.share.shareUrl, "https://abc234def5.chost.page/");
+      assert.equal(updated.share.publishedVersion, 2);
+      assert.equal(updated.share.revision, 2);
+      assert.equal(updated.accessCode, "Z8W4N6Q5");
+
+      // 3. List shares
+      const listRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_LIST_METHOD,
+        { args: { artifactId: ARTIFACT_DOC_ID } },
+        auth,
+      );
+      assert.equal(listRes.ok, true);
+      if (listRes.ok) {
+        assert.equal((listRes.value as { shares: ArtifactShareRecord[] }).shares.length, 1);
+      }
+
+      // 4. Revoke removes remote share & host ledger record
+      const revRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_REVOKE_METHOD,
+        { args: { artifactId: ARTIFACT_DOC_ID, provider: "official" } },
+        auth,
+      );
+      assert.equal(revRes.ok, true);
+      assert.equal(shares.size, 0);
+      assert.equal(officialRequests[2]!.method, "DELETE");
+      assert.equal(emitted.filter((e) => e.event === ARTIFACTS_CHANGED_WEB_EVENT).length, 3);
+
+      accountClient.close();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      tmp.cleanup();
+    }
+  });
+
+  it("executes Cloudflare BYO Direct Upload with /-prefixed keys, 32-char lowercase hex hashes, same-URL update, and V1 option guards", async () => {
+    const tmp = makeTempDataDir();
+    const cfAccountId = "cf_acct_1234567890abcdef";
+    const cfApiToken = "cf_token_secret_abcdef0123456789";
+
+    const recordedManifests: Array<Record<string, { hash: string; size: number }>> = [];
+    const deployedScripts: string[] = [];
+    const deletedScripts: string[] = [];
+    let subdomainLookups = 0;
+    let uploadedAssetBuckets = 0;
+
+    const server = createServer(async (req, res) => {
+      const url = req.url ?? "/";
+      const bodyBuf = await readBodyBuffer(req);
+
+      if (req.method === "GET" && url === `/accounts/${cfAccountId}/workers/subdomain`) {
+        subdomainLookups += 1;
+        sendJson(res, 200, { success: true, result: { subdomain: "alice-pages" } });
+        return;
+      }
+
+      const sessionMatch = new RegExp(
+        `^/accounts/${cfAccountId}/workers/scripts/([^/]+)/assets-upload-session$`,
+      ).exec(url);
+      if (req.method === "POST" && sessionMatch) {
+        const parsed = JSON.parse(bodyBuf.toString("utf8")) as {
+          manifest: Record<string, { hash: string; size: number }>;
+        };
+        recordedManifests.push(parsed.manifest);
+        const allHashes = Object.values(parsed.manifest).map((entry) => entry.hash);
+        sendJson(res, 200, {
+          success: true,
+          result: {
+            jwt: "cf-upload-jwt-1",
+            buckets: [allHashes],
+          },
+        });
+        return;
+      }
+
+      if (
+        req.method === "POST" &&
+        url === `/accounts/${cfAccountId}/workers/assets/upload?base64=true`
+      ) {
+        assert.equal(req.headers.authorization, "Bearer cf-upload-jwt-1");
+        uploadedAssetBuckets += 1;
+        sendJson(res, 200, {
+          success: true,
+          result: { jwt: `cf-completion-jwt-${String(uploadedAssetBuckets)}` },
+        });
+        return;
+      }
+
+      const scriptMatch = new RegExp(`^/accounts/${cfAccountId}/workers/scripts/([^/]+)$`).exec(
+        url,
+      );
+      if (req.method === "PUT" && scriptMatch) {
+        const bodyText = bodyBuf.toString("utf8");
+        assert.ok(bodyText.includes("cf-completion-jwt-"));
+        deployedScripts.push(scriptMatch[1]!);
+        sendJson(res, 200, { success: true, result: { id: scriptMatch[1] } });
+        return;
+      }
+      if (req.method === "DELETE" && scriptMatch) {
+        deletedScripts.push(scriptMatch[1]!);
+        sendJson(res, 200, { success: true, result: null });
+        return;
+      }
+
+      const enableMatch = new RegExp(
+        `^/accounts/${cfAccountId}/workers/scripts/([^/]+)/subdomain$`,
+      ).exec(url);
+      if (req.method === "POST" && enableMatch) {
+        sendJson(res, 200, { success: true, result: { enabled: true } });
+        return;
+      }
+
+      sendJson(res, 404, {
+        success: false,
+        errors: [{ message: `unexpected ${req.method} ${url}` }],
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const cfApiBase = `http://127.0.0.1:${String(port)}`;
+
+    try {
+      const indexHtml = "<!doctype html><script src='/assets/app.js'></script>";
+      const appJs = "console.log('hello');";
+      const artifacts: Record<string, MockArtifactEntry> = {
+        [ARTIFACT_WEB_ID]: {
+          kind: "web",
+          title: "Interactive Demo",
+          version: 1,
+          entryPath: "index.html",
+          files: {
+            "index.html": { mediaType: "text/html; charset=utf-8", content: indexHtml },
+            "assets/app.js": { mediaType: "application/javascript", content: appJs },
+            "assets/app.js.map": { mediaType: "application/json", content: "{}" },
+            _headers: { mediaType: "text/plain", content: "/*\n  X-Test: 1" },
+            "wrangler.toml": { mediaType: "text/plain", content: "name='evil'" },
+          },
+        },
+      };
+      const { host, shares } = createMockHost(artifacts);
+      const rpc = new RpcRegistry();
+      const sharing = createWebArtifactsSharing({
+        host,
+        events: { emit: () => undefined },
+        data: tmp.data,
+        cloudflareApiBaseUrl: cfApiBase,
+      });
+      sharing.register(rpc);
+      const auth = makeFakeAuth();
+
+      // Configure BYO credentials (without subdomain so first publish auto-discovers it)
+      await rpc.dispatch(
+        ARTIFACTS_SHARE_PROVIDER_CONFIG_SET_METHOD,
+        {
+          args: {
+            provider: "cloudflare_byo",
+            accountId: cfAccountId,
+            apiToken: cfApiToken,
+          },
+        },
+        auth,
+      );
+
+      // V1 guard: code mode & ttlDays must throw SHARE_UNSUPPORTED_OPTION
+      const codeRejected = await rpc.dispatch(
+        ARTIFACTS_SHARE_PUBLISH_METHOD,
+        {
+          args: {
+            artifactId: ARTIFACT_WEB_ID,
+            provider: "cloudflare_byo",
+            accessMode: "code",
+          },
+        },
+        auth,
+      );
+      assert.equal(codeRejected.ok, false);
+      if (!codeRejected.ok) {
+        assert.equal(codeRejected.error.code, ARTIFACT_ERROR_CODES.SHARE_UNSUPPORTED_OPTION);
+      }
+
+      const ttlRejected = await rpc.dispatch(
+        ARTIFACTS_SHARE_PUBLISH_METHOD,
+        {
+          args: {
+            artifactId: ARTIFACT_WEB_ID,
+            provider: "cloudflare_byo",
+            accessMode: "public",
+            ttlDays: 7,
+          },
+        },
+        auth,
+      );
+      assert.equal(ttlRejected.ok, false);
+      if (!ttlRejected.ok) {
+        assert.equal(ttlRejected.error.code, ARTIFACT_ERROR_CODES.SHARE_UNSUPPORTED_OPTION);
+      }
+
+      // Publish via Cloudflare BYO
+      const pubRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_PUBLISH_METHOD,
+        {
+          args: {
+            artifactId: ARTIFACT_WEB_ID,
+            provider: "cloudflare_byo",
+            accessMode: "public",
+          },
+        },
+        auth,
+      );
+      assert.equal(pubRes.ok, true);
+      if (!pubRes.ok) throw new Error("expected publish to succeed");
+      const published = pubRes.value as ArtifactSharePublishResult;
+      assert.match(published.share.remoteRef, /^chost-art-[2-9a-hjkmnp-z]{10}$/);
+      assert.equal(
+        published.share.shareUrl,
+        `https://${published.share.remoteRef}.alice-pages.workers.dev/`,
+      );
+      assert.equal(subdomainLookups, 1);
+
+      // Verify Direct Upload manifest contract:
+      // 1. Excluded .map and deployment control files (_headers, wrangler.toml) are stripped
+      // 2. Every key starts with `/`
+      // 3. Every hash is strictly 32 lowercase hex chars matching sha256(base64 + ext).slice(0, 32)
+      const manifest = recordedManifests[0]!;
+      assert.deepEqual(Object.keys(manifest).sort(), ["/assets/app.js", "/index.html"]);
+      for (const [key, entry] of Object.entries(manifest)) {
+        assert.ok(key.startsWith("/"), `manifest key must start with /: ${key}`);
+        assert.match(entry.hash, /^[0-9a-f]{32}$/, `hash must be 32 lowercase hex: ${entry.hash}`);
+        assert.notEqual(entry.hash.length, 64);
+      }
+      assert.equal(
+        manifest["/index.html"]!.hash,
+        computeCloudflareAssetHash(Buffer.from(indexHtml, "utf8"), "index.html"),
+      );
+      assert.equal(
+        manifest["/assets/app.js"]!.hash,
+        computeCloudflareAssetHash(Buffer.from(appJs, "utf8"), "assets/app.js"),
+      );
+
+      // Update in-place preserves exact script name & workers.dev URL (and reuses cached subdomain)
+      artifacts[ARTIFACT_WEB_ID]!.version = 2;
+      artifacts[ARTIFACT_WEB_ID]!.files["index.html"]!.content = "<!doctype html><h1>v2</h1>";
+      const updRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_UPDATE_METHOD,
+        {
+          args: {
+            artifactId: ARTIFACT_WEB_ID,
+            provider: "cloudflare_byo",
+          },
+        },
+        auth,
+      );
+      assert.equal(updRes.ok, true);
+      if (!updRes.ok) throw new Error("expected update to succeed");
+      const updated = updRes.value as ArtifactSharePublishResult;
+      assert.equal(updated.share.remoteRef, published.share.remoteRef);
+      assert.equal(updated.share.shareUrl, published.share.shareUrl);
+      assert.equal(updated.share.revision, 2);
+      assert.equal(subdomainLookups, 1); // Subdomain persisted from first publish!
+      assert.equal(deployedScripts.length, 2);
+      assert.equal(deployedScripts[0], deployedScripts[1]);
+
+      // Revoke deletes the Worker script and clears host ledger
+      const revRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_REVOKE_METHOD,
+        { args: { artifactId: ARTIFACT_WEB_ID, provider: "cloudflare_byo" } },
+        auth,
+      );
+      assert.equal(revRes.ok, true);
+      assert.deepEqual(deletedScripts, [published.share.remoteRef]);
+      assert.equal(shares.size, 0);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      tmp.cleanup();
+    }
+  });
+});

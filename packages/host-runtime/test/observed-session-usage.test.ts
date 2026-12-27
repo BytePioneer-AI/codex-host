@@ -116,6 +116,89 @@ it("refreshes history after compaction even when a pre-compaction read is pendin
   }
 });
 
+it("reuses the active Turn history phase across repeated reads", async () => {
+  const { bridge, read, observe } = setup();
+  try {
+    await bridge.read("s");
+    read.mockClear();
+    observe({ sessionId: "s", turn: { id: "t", phase: "started" } }, 1000);
+    observe({ sessionId: "s", usage: { inputTokens: 123 } }, 1100);
+
+    expect((await bridge.read("s"))?.inputTokens).toBe(123);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect((await bridge.read("s"))?.inputTokens).toBe(123);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    observe({ sessionId: "s", usage: { inputTokens: 456 } }, 1200);
+    expect((await bridge.read("s"))?.inputTokens).toBe(456);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    observe({ sessionId: "s", turn: { id: "t", phase: "completed" } }, 1300);
+    await bridge.read("s");
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    await bridge.close();
+  }
+});
+
+it("retries an active Turn history read after failure", async () => {
+  const { bridge, read, observe } = setup();
+  try {
+    observe({ sessionId: "s", turn: { id: "t", phase: "started" } }, 1000);
+    observe({ sessionId: "s", usage: { inputTokens: 123 } }, 1100);
+    read.mockRejectedValueOnce(new Error("history unavailable"));
+
+    expect((await bridge.read("s"))?.inputTokens).toBe(123);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect((await bridge.read("s"))?.totalCostUsd).toBe(2.55);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect((await bridge.read("s"))?.totalCostUsd).toBe(2.55);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    await bridge.close();
+  }
+});
+
+it("retries an active Turn history read when the snapshot is incomplete", async () => {
+  const { bridge, read, observe } = setup();
+  try {
+    observe({ sessionId: "s", turn: { id: "t", phase: "started" } }, 1000);
+    observe({ sessionId: "s", usage: { inputTokens: 123 } }, 1100);
+    read.mockResolvedValueOnce({ ...history(), complete: false });
+
+    expect((await bridge.read("s"))?.inputTokens).toBe(123);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect((await bridge.read("s"))?.totalCostUsd).toBe(2.55);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect((await bridge.read("s"))?.totalCostUsd).toBe(2.55);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    await bridge.close();
+  }
+});
+
+it("does not pin a session to a provider after malformed history", async () => {
+  const badRead = vi.fn<HarnessSessionUsageCapability["read"]>().mockResolvedValue({
+    ...history(),
+    usage: {} as never,
+  });
+  const goodRead = vi.fn<HarnessSessionUsageCapability["read"]>().mockResolvedValue(history());
+  const bad: HarnessSessionUsageCapability = { observe: () => null, read: badRead };
+  const good: HarnessSessionUsageCapability = { observe: () => null, read: goodRead };
+  const bridge = new ObservedSessionUsage(
+    () => [bad, good],
+    new ModelPriceCatalog({ directory }),
+    vi.fn(),
+  );
+  try {
+    expect((await bridge.read("s"))?.totalCostUsd).toBe(2.55);
+    expect(badRead).toHaveBeenCalledTimes(1);
+    expect(goodRead).toHaveBeenCalledTimes(1);
+  } finally {
+    await bridge.close();
+  }
+});
+
 it("suppresses stale cost after read failure, while retaining live tokens and TTFT", async () => {
   const { bridge, read, observe, diagnose } = setup();
   try {

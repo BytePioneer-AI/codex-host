@@ -20,6 +20,12 @@ interface State {
   history: HostUsage | null;
   revision: number;
   activeTurnId: string | null;
+  /** The active Turn whose live usage was last observed. */
+  liveObservedTurnId: string | null;
+  /** The active Turn whose current history phase was last reconciled. */
+  activeHistoryRefreshTurnId: string | null;
+  /** Whether that reconciliation included a live usage observation. */
+  activeHistoryRefreshSawLive: boolean;
 }
 
 const MAX_OBSERVED_SESSION_STATES = 128;
@@ -27,7 +33,7 @@ const MAX_OBSERVED_SESSION_STATES = 128;
 /** Generic read-only bridge. Native protocol and storage formats remain plugin-owned. */
 export class ObservedSessionUsage {
   readonly #states = new Map<string, State>();
-  readonly #pending = new Map<string, Promise<void>>();
+  readonly #pending = new Map<string, Promise<boolean>>();
   readonly #invalidated = new Set<string>();
   readonly #abort = new AbortController();
   #initializeParams: JsonObject | null = null;
@@ -43,6 +49,9 @@ export class ObservedSessionUsage {
     for (const state of this.#states.values()) {
       state.meter.resetTurnTiming();
       state.activeTurnId = null;
+      state.liveObservedTurnId = null;
+      state.activeHistoryRefreshTurnId = null;
+      state.activeHistoryRefreshSawLive = false;
     }
     for (const provider of this.providers()) {
       try {
@@ -95,12 +104,17 @@ export class ObservedSessionUsage {
         if (observation.usage) {
           state.live = parseHostUsage(observation.usage);
           state.revision++;
+          state.liveObservedTurnId = state.activeTurnId;
         }
         const turn = observation.turn;
         if (turn?.phase === "started" && state.activeTurnId !== turn.id) {
           state.meter.resetTurnTiming();
           state.meter.turnStarted(turn.id, now);
           state.activeTurnId = turn.id;
+          state.revision++;
+          state.liveObservedTurnId = null;
+          state.activeHistoryRefreshTurnId = null;
+          state.activeHistoryRefreshSawLive = false;
         }
         const timing = observation.requestTiming;
         const measured = timing && state.meter.recordOutputTiming(timing, timing.turnId);
@@ -124,15 +138,22 @@ export class ObservedSessionUsage {
               },
             );
         }
-        if (observation.timingUnavailable)
+        if (observation.timingUnavailable) {
           state.meter.invalidateOutputTiming(observation.timingUnavailable.turnId);
+          state.revision++;
+        }
         if (turn?.phase === "completed") {
+          const completedActiveTurn = state.activeTurnId === turn.id;
           state.meter.turnCompleted(turn.id);
-          if (state.activeTurnId === turn.id) state.activeTurnId = null;
+          if (completedActiveTurn) {
+            state.activeTurnId = null;
+            state.revision++;
+          }
           if (provider.measurementScope)
             void this.measurements?.flush(provider.measurementScope, observation.sessionId);
         }
         const firstOutput = turn?.phase === "output" && state.meter.outputObserved(turn.id, now);
+        if (firstOutput) state.revision++;
         if (firstOutput && turn && provider.measurementScope) {
           const timeToFirstOutputMs = state.meter.measurements().timeToFirstOutputMs;
           if (timeToFirstOutputMs !== undefined)
@@ -166,6 +187,9 @@ export class ObservedSessionUsage {
       state.live = null;
       state.history = null;
       state.revision++;
+      state.liveObservedTurnId = null;
+      state.activeHistoryRefreshTurnId = null;
+      state.activeHistoryRefreshSawLive = false;
     }
     if (this.#pending.has(sessionId)) this.#invalidated.add(sessionId);
   }
@@ -187,12 +211,33 @@ export class ObservedSessionUsage {
 
   async read(sessionId: string): Promise<HostUsage | null> {
     if (this.#abort.signal.aborted) return null;
-    let pending = this.#pending.get(sessionId);
-    if (!pending) {
-      pending = this.#refreshUntilCurrent(sessionId);
-      this.#pending.set(sessionId, pending);
+    const existing = this.#states.get(sessionId);
+    const activeTurn = existing?.activeTurnId;
+    const liveSeenDuringActiveTurn =
+      existing !== undefined && activeTurn !== null && existing.liveObservedTurnId === activeTurn;
+    const canUseLiveDuringActiveTurn =
+      existing !== undefined &&
+      activeTurn !== null &&
+      existing.activeHistoryRefreshTurnId === activeTurn &&
+      existing.activeHistoryRefreshSawLive === liveSeenDuringActiveTurn;
+    if (!canUseLiveDuringActiveTurn) {
+      let pending = this.#pending.get(sessionId);
+      if (!pending) {
+        pending = this.#refreshUntilCurrent(sessionId);
+        this.#pending.set(sessionId, pending);
+      }
+      const refreshedCurrent = await pending;
+      const refreshed = this.#states.get(sessionId);
+      if (
+        refreshedCurrent &&
+        refreshed &&
+        activeTurn !== null &&
+        refreshed.activeTurnId === activeTurn
+      ) {
+        refreshed.activeHistoryRefreshTurnId = activeTurn;
+        refreshed.activeHistoryRefreshSawLive = refreshed.liveObservedTurnId === activeTurn;
+      }
     }
-    await pending;
     const state = this.#states.get(sessionId);
     if (!state || this.#abort.signal.aborted) return null;
     const native = state.live ?? state.history;
@@ -298,29 +343,33 @@ export class ObservedSessionUsage {
     return subagentRollup ? { usage, subagentRollup } : { usage };
   }
 
-  async #refreshUntilCurrent(sessionId: string): Promise<void> {
+  async #refreshUntilCurrent(sessionId: string): Promise<boolean> {
+    let current = false;
     try {
       do {
-        await this.#refresh(sessionId);
+        current = await this.#refresh(sessionId);
       } while (this.#invalidated.delete(sessionId) && !this.#abort.signal.aborted);
+      return current;
     } finally {
       this.#pending.delete(sessionId);
     }
   }
 
-  async #refresh(sessionId: string): Promise<void> {
+  async #refresh(sessionId: string): Promise<boolean> {
     const existing = this.#states.get(sessionId);
+    const activeTurnId = existing?.activeTurnId ?? null;
     for (const provider of existing ? [existing.provider] : this.providers()) {
       const revision = existing?.revision ?? 0;
       try {
         const history = await provider.read(sessionId, this.#abort.signal);
-        if (this.#abort.signal.aborted || this.#invalidated.has(sessionId)) return;
+        if (this.#abort.signal.aborted || this.#invalidated.has(sessionId)) return false;
         if (!history) {
           if (existing?.meter.metered) existing.meter.recordHistory(false);
           continue;
         }
+        const parsedHistoryUsage = history.usage ? parseHostUsage(history.usage) : null;
         const state = this.#state(sessionId, provider);
-        state.history = history.usage ? parseHostUsage(history.usage) : null;
+        state.history = parsedHistoryUsage;
         state.meter.replaceHistory(
           history.requests,
           history.complete && state.revision === revision,
@@ -336,7 +385,7 @@ export class ObservedSessionUsage {
               sessionId,
               retained,
             );
-            if (this.#abort.signal.aborted) return;
+            if (this.#abort.signal.aborted) return false;
             state.meter.restoreOutputTimings(saved.outputTimings ?? []);
             for (const field of ["outputTokensPerSecond", "timeToFirstOutputMs"] as const) {
               const value = saved[field];
@@ -351,12 +400,20 @@ export class ObservedSessionUsage {
             history.lastTurnTiming.turnId,
             history.lastTurnTiming.at,
           );
-        return;
+        return (
+          history.complete &&
+          (history.usage !== null || history.requests.length > 0) &&
+          state.revision === revision &&
+          state.activeTurnId === activeTurnId &&
+          !this.#invalidated.has(sessionId) &&
+          !this.#abort.signal.aborted
+        );
       } catch (error) {
         existing?.meter.recordHistory(false);
         if (!this.#abort.signal.aborted) this.diagnose(error);
       }
     }
+    return false;
   }
 
   #state(id: string, provider: HarnessSessionUsageCapability): State {
@@ -369,6 +426,9 @@ export class ObservedSessionUsage {
         history: null,
         revision: 0,
         activeTurnId: null,
+        liveObservedTurnId: null,
+        activeHistoryRefreshTurnId: null,
+        activeHistoryRefreshSawLive: false,
       };
       this.#states.set(id, state);
       this.#pruneStates(id);

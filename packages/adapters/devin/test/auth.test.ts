@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 
 import { DevinAdapter } from "../src/adapter.js";
-import { DEVIN_API_KEY_METHOD_ID } from "../src/auth.js";
+import { createDevinAuth, DEVIN_API_KEY_METHOD_ID } from "../src/auth.js";
 import { devinApiKey, devinCredentialsPath } from "../src/credentials.js";
 import { createHarnessAdapter } from "../src/plugin.js";
 
@@ -286,5 +286,41 @@ describe("DevinAdapter auth & credentials", () => {
       fetchSpy.mockRestore();
       await adapter.close();
     }
+  });
+
+  it("ignores inherited WINDSURF_API_KEY in full env copies and honors explicit WINDSURF_API_KEY overrides", async () => {
+    const root = await makeTempDir("cx-devin-windsurf-env-");
+    const slotsDir = path.join(root, "auth-slots");
+    const auth = createDevinAuth({ authSlotsDir: slotsDir });
+    await auth.handle({
+      harnessId,
+      action: "loginStart",
+      methodId: DEVIN_API_KEY_METHOD_ID,
+      options: { label: "Active Slot" },
+      secrets: { apiKey: "S" },
+    });
+
+    const baseWithWindsurf = { WINDSURF_API_KEY: "W" };
+    const fromHostCopy = await auth.resolveEnvironment(baseWithWindsurf, {
+      ...baseWithWindsurf,
+      CODEXHOST_DELEGATION_THREAD_ID: "t1",
+    });
+    expect(fromHostCopy.DEVIN_API_KEY).toBe("S");
+    expect(fromHostCopy.WINDSURF_API_KEY).toBeUndefined();
+    expect(fromHostCopy.CODEXHOST_DEVIN_API_KEY).toBeUndefined();
+    expect(fromHostCopy.CODEXHOST_DELEGATION_THREAD_ID).toBe("t1");
+    expect(await devinApiKey(fromHostCopy)).toBe("S");
+
+    const baseWithDevinAlias = {
+      CODEXHOST_DEVIN_API_KEY: "C",
+      DEVIN_API_KEY: "A",
+    };
+    const explicitWindsurf = await auth.resolveEnvironment(baseWithDevinAlias, {
+      WINDSURF_API_KEY: "B",
+    });
+    expect(explicitWindsurf.WINDSURF_API_KEY).toBe("B");
+    expect(explicitWindsurf.DEVIN_API_KEY).toBeUndefined();
+    expect(explicitWindsurf.CODEXHOST_DEVIN_API_KEY).toBeUndefined();
+    expect(await devinApiKey(explicitWindsurf)).toBe("B");
   });
 });

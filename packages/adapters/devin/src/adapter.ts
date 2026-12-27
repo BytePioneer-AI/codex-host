@@ -63,6 +63,7 @@ import { DevinAccountQuota } from "./account-usage.js";
 import { createDevinAuth, type DevinAuthController } from "./auth.js";
 import {
   DevinHistoryError,
+  assertDevinCheckpointOwner,
   deriveDevinHistory,
   devinAddedPromptKey,
   devinCheckpoint,
@@ -361,7 +362,9 @@ export class DevinAdapter implements HarnessAdapter {
     let derived: Awaited<ReturnType<typeof deriveDevinHistory>> | undefined;
     let derivationError: unknown;
     try {
-      await source.open(input.sourceRef.nativeSessionId, true, true);
+      await source.open(input.sourceRef.nativeSessionId, true, true, () =>
+        assertDevinCheckpointOwner(input),
+      );
       derived = await deriveDevinHistory(input, source, options);
       return derived;
     } catch (error) {

@@ -169,6 +169,7 @@ export class DevinTransport {
     sessionId?: string,
     requireSameCwd = false,
     requireNativeHistory = false,
+    beforeLoad?: () => void,
   ): Promise<DevinSessionInfo> {
     if (this.#closed || this.#process) throw new Error("Devin transport cannot be reopened");
     const acp = await this.#connect(Boolean(sessionId) && !requireNativeHistory);
@@ -179,6 +180,7 @@ export class DevinTransport {
           "unsupported",
           "Devin did not negotiate the native revert extension",
         );
+      beforeLoad?.();
       this.sessionId = sessionId ?? "";
       // Derivation must not use load's cwd parameter to silently relocate its source.
       if (sessionId && requireSameCwd && this.nativeHistory) await this.verifyCwd(this.options.cwd);

@@ -135,6 +135,18 @@ function comparable(snapshot: HostThreadSnapshot) {
 
 export type DevinHistoryInput = Extract<OpenSessionInput, { kind: "fork" | "rollbackLastTurn" }>;
 
+export function assertDevinCheckpointOwner(input: DevinHistoryInput) {
+  if (
+    input.kind === "fork" &&
+    (input.checkpoint.harnessId !== "devin" ||
+      input.checkpoint.nativeSessionId !== input.sourceRef.nativeSessionId)
+  )
+    throw new DevinHistoryError(
+      "checkpointNotFound",
+      "Checkpoint does not belong to the source Session",
+    );
+}
+
 export async function deriveDevinHistory(
   input: DevinHistoryInput,
   source: DevinTransport,
@@ -151,15 +163,7 @@ export async function deriveDevinHistory(
       "unsupported",
       "Devin cross-cwd history derivation is not supported",
     );
-  if (
-    input.kind === "fork" &&
-    (input.checkpoint.harnessId !== "devin" ||
-      input.checkpoint.nativeSessionId !== input.sourceRef.nativeSessionId)
-  )
-    throw new DevinHistoryError(
-      "checkpointNotFound",
-      "Checkpoint does not belong to the source Session",
-    );
+  assertDevinCheckpointOwner(input);
   // session/list is the native cwd authority, including for a cold source resume.
   await source.verifyCwd(cwd);
   const before = await readHistory(source);

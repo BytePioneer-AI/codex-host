@@ -195,11 +195,18 @@ export function createDevinAuth(options: DevinAuthOptions): DevinAuthController 
       ? index.slots.find((slot) => slot.id === index.activeSlotId)
       : undefined;
     if (!activeSlot) return merged;
-    if (
-      overrideEnvironment?.CODEXHOST_DEVIN_API_KEY?.trim() ||
-      overrideEnvironment?.DEVIN_API_KEY?.trim() ||
-      overrideEnvironment?.WINDSURF_API_KEY?.trim()
-    ) {
+    const explicitCodexhostKey = overrideEnvironment?.CODEXHOST_DEVIN_API_KEY?.trim();
+    const explicitDevinKey = overrideEnvironment?.DEVIN_API_KEY?.trim();
+    const overrideWindsurfKey = overrideEnvironment?.WINDSURF_API_KEY?.trim();
+    const explicitWindsurfKey =
+      overrideWindsurfKey && overrideWindsurfKey !== baseEnvironment.WINDSURF_API_KEY?.trim()
+        ? overrideWindsurfKey
+        : undefined;
+    if (explicitCodexhostKey || explicitDevinKey || explicitWindsurfKey) {
+      if (explicitWindsurfKey && !explicitCodexhostKey && !explicitDevinKey) {
+        delete merged.CODEXHOST_DEVIN_API_KEY;
+        delete merged.DEVIN_API_KEY;
+      }
       return merged;
     }
     const payload = await store.readSlotJson<DevinSlotSecretPayload>(activeSlot.id);

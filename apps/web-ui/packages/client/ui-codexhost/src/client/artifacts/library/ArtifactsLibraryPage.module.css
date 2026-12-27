@@ -17,8 +17,15 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 18px;
+  padding: calc(12px + var(--dsh-frame-top-clearance, 0px)) 18px 12px;
   border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  flex: none;
+}
+
+.headerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   flex: none;
 }
 
@@ -282,9 +289,9 @@
   min-height: 0;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 768px) {
   .header {
-    padding: 10px 14px;
+    padding: calc(10px + var(--dsh-frame-top-clearance, 0px)) 14px 10px 56px;
   }
 }
 

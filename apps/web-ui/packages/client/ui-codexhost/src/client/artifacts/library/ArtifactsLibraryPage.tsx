@@ -10,7 +10,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Alert02Icon } from "@hugeicons/core-free-icons";
+import { Alert02Icon, Delete02Icon } from "@hugeicons/core-free-icons";
 import {
   ARTIFACT_DEFAULT_LIST_LIMIT,
   ARTIFACT_TRASH_RETENTION_DAYS,
@@ -43,7 +43,8 @@ export interface ArtifactsLibraryPageFace {
 export type ArtifactsLibraryPageProps = ArtifactsLibraryPageFace &
   PropsLocale<"codexhostArtifacts">;
 
-type LibraryTab = "all" | ArtifactKind | "trash";
+type LibraryKindTab = "all" | ArtifactKind;
+type LibraryTab = LibraryKindTab | "trash";
 
 interface ToastState {
   readonly id: number;
@@ -199,7 +200,7 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
     }
   }, [notify, purgeTarget, t]);
 
-  const tabs = useMemo<readonly [SegmentedTab<LibraryTab>, ...SegmentedTab<LibraryTab>[]]>(
+  const tabs = useMemo<readonly [SegmentedTab<LibraryKindTab>, ...SegmentedTab<LibraryKindTab>[]]>(
     () => [
       {
         value: "all",
@@ -223,12 +224,6 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
         value: "web",
         label: t("kind.web"),
         id: "artifacts-tab-web",
-        panelId: "artifacts-list-panel",
-      },
-      {
-        value: "trash",
-        label: t("kind.trash"),
-        id: "artifacts-tab-trash",
         panelId: "artifacts-list-panel",
       },
     ],
@@ -265,7 +260,23 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
             <span className={css.count}>{t("library.count", { count: items.length })}</span>
           )}
         </div>
-        {onClose !== undefined && <PanelCloseButton label={t("action.close")} onClose={onClose} />}
+        <div className={css.headerActions}>
+          <Button
+            size="sm"
+            variant={isTrash ? "tinted" : "ghost"}
+            onClick={() => {
+              setTab((current) => (current === "trash" ? "all" : "trash"));
+              setNarrowViewerId(null);
+            }}
+            aria-pressed={isTrash}
+          >
+            <UiIcon icon={Delete02Icon} size={14} />
+            {t("kind.trash")}
+          </Button>
+          {onClose !== undefined && (
+            <PanelCloseButton label={t("action.close")} onClose={onClose} />
+          )}
+        </div>
       </header>
 
       <div className={css.workspace}>
@@ -285,7 +296,7 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
             />
             <SegmentedTabs
               items={tabs}
-              value={tab}
+              value={isTrash ? "all" : tab}
               onChange={(next) => {
                 setTab(next);
                 setNarrowViewerId(null);

@@ -110,6 +110,12 @@
     -webkit-backdrop-filter: blur(10px) saturate(180%);
     backdrop-filter: blur(10px) saturate(180%);
   }
+
+  :global([data-phone-stage-active]) .sidebarButton {
+    background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 92%, transparent);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 :global([data-phone]) .sidebarButton:hover {

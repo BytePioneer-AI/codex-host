@@ -22,13 +22,15 @@ export function detectEnvironment(
   platform: ShortcutPlatform;
 } {
   const desktop = document.documentElement.dataset.platform;
-  const isTauriShell = document.documentElement.hasAttribute("data-tauri-shell");
+  const isCodexhostShell =
+    document.documentElement.hasAttribute("data-codexhost-shell") ||
+    document.documentElement.hasAttribute("data-tauri-shell");
   const view = document.defaultView ?? globalThis;
   const hasDesktopBridge =
     typeof view === "object" && view !== null && ("dshDesktop" in view || "dshDesktopBoot" in view);
   const device = desktop ?? navigator.platform;
   return {
-    runtime: desktop === undefined || isTauriShell || !hasDesktopBridge ? "web" : "desktop",
+    runtime: desktop === undefined || isCodexhostShell || !hasDesktopBridge ? "web" : "desktop",
     platform: /darwin|mac|iphone|ipad/iu.test(device)
       ? "macos"
       : /win/iu.test(device)

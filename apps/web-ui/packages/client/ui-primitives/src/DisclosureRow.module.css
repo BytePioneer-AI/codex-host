@@ -108,12 +108,32 @@ button.leading {
   transform: rotate(180deg) scale(1);
 }
 
+.content {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .title {
   flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
   letter-spacing: var(--dsw-tracking-control, -0.006em);
   color: inherit;
+}
+
+.trailingMeta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  white-space: nowrap;
 }
 
 .panel {

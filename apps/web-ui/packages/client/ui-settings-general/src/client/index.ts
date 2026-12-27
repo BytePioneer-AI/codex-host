@@ -42,6 +42,7 @@ import { DeveloperToolsRow, type DeveloperToolsRowInjected } from "./DeveloperTo
 import { SettingsDocumentAction } from "./SettingsDocumentAction.tsx";
 import type { SettingsDocumentActionInjected } from "./SettingsDocumentAction.tsx";
 import { SettingsDocumentStore } from "./settings-document-store.ts";
+import { buildAppearanceSectionKeywords, buildGeneralSectionKeywords } from "./settings-search.ts";
 import { type SettingsKey, loaders as localeLoaders } from "./locales.ts";
 
 export type { CloseLabelProps, HeaderContentProps, TriggerContentProps } from "./chrome.tsx";
@@ -188,6 +189,7 @@ export function apply(ctx: ClientContext): void {
                 group: e.options.group,
                 icon: e.options.icon,
                 badge: e.options.badge,
+                keywords: e.options.keywords,
               }))
               .sort((a, b) => a.order - b.order);
           }
@@ -354,6 +356,7 @@ export function apply(ctx: ClientContext): void {
         group: "preferences",
         icon: "appearance",
         label: () => t("appearance.nav"),
+        keywords: () => buildAppearanceSectionKeywords(t),
         locale: NS,
         inject: createPreferenceItemsInjected,
       },
@@ -369,6 +372,7 @@ export function apply(ctx: ClientContext): void {
         group: "preferences",
         icon: "settings",
         label: () => t("general.nav"),
+        keywords: () => buildGeneralSectionKeywords(t),
         locale: NS,
         inject: createPreferenceItemsInjected,
       },

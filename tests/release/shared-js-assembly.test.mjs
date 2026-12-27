@@ -21,6 +21,7 @@ import {
   parseBuildSharedJsArguments,
   validateSharedJsBundle,
 } from "../../scripts/release/build-shared-js.mjs";
+import { DESKTOP_SHELL_ICON_FILES } from "../../scripts/release/electron-runtime.mjs";
 import { relativeModuleSpecifiers as tsRelativeModuleSpecifiers } from "../../scripts/release/harness-plugins.mjs";
 import {
   preinstalledHarnessPluginPaths,
@@ -79,6 +80,14 @@ async function createSyntheticSharedJsBundle(sharedJsRoot, targets, version = "0
     "app/web-modules/node_modules/@xterm/addon-serialize/package.json",
     ...preinstalledHarnessPluginPaths(),
     "app/plugins/_shared/chunk-12345678.mjs",
+    "desktop-shell/main.cjs",
+    "desktop-shell/shell-version.json",
+    "desktop-shell/preload/main-preload.cjs",
+    "desktop-shell/preload/extension-window-preload.cjs",
+    "desktop-shell/runtime-installer.mjs",
+    "desktop-shell/ui/loading.html",
+    "desktop-shell/ui/onboarding.html",
+    ...DESKTOP_SHELL_ICON_FILES.map((iconFile) => `desktop-shell/icons/${iconFile}`),
   ];
   for (const relative of appFiles) {
     if (relative === "app/host-runtime.mjs") {
@@ -92,6 +101,12 @@ async function createSyntheticSharedJsBundle(sharedJsRoot, targets, version = "0
         sharedJsRoot,
         relative,
         'export { shared } from "../_shared/chunk-12345678.mjs";\n',
+      );
+    } else if (relative === "desktop-shell/shell-version.json") {
+      await writeRelativeFile(
+        sharedJsRoot,
+        relative,
+        `${JSON.stringify({ appVersion: version }, null, 2)}\n`,
       );
     } else {
       await writeRelativeFile(sharedJsRoot, relative);
@@ -170,31 +185,6 @@ async function populateFakeRustOutputs(root, target) {
       await writeFile(filePath, `binary:${name}\n`);
     }
     if (process.platform !== "win32") await chmod(filePath, 0o755);
-  }
-  if (target.hostPlatform !== "linux") {
-    const shellDir = path.join(
-      root,
-      "apps",
-      "desktop-shell",
-      "src-tauri",
-      "target",
-      target.rustTarget,
-      "release",
-    );
-    await mkdir(shellDir, { recursive: true });
-    const shellPath = path.join(shellDir, `codexhost-shell${target.executableSuffix}`);
-    if (target.hostPlatform === "darwin") {
-      await copyFile("/usr/bin/true", shellPath);
-    } else {
-      await writeFile(shellPath, "binary:codexhost-shell\n");
-    }
-    if (process.platform !== "win32") await chmod(shellPath, 0o755);
-    const iconDestination = path.join(root, "apps/desktop-shell/src-tauri/icons/AppIcon.icns");
-    await mkdir(path.dirname(iconDestination), { recursive: true });
-    await copyFile(
-      path.join(repositoryRoot, "apps/desktop-shell/src-tauri/icons/AppIcon.icns"),
-      iconDestination,
-    );
   }
 }
 
@@ -289,10 +279,7 @@ import "bare-package";
       process.execPath,
       { skipJsBuild: true },
     );
-    expect(rustOnlyCommands.map((command) => command.label)).toEqual([
-      "Rust release build",
-      "Desktop shell release build",
-    ]);
+    expect(rustOnlyCommands.map((command) => command.label)).toEqual(["Rust release build"]);
   });
 
   it("validates shared JS bundles and catches missing target dependencies or symlinks", async () => {
@@ -339,7 +326,9 @@ import "bare-package";
       })) {
         if (
           entry.isFile() &&
-          (entry.name.endsWith(".mjs") || entry.name === "harness-plugins.json")
+          (entry.name.endsWith(".mjs") ||
+            entry.name === "harness-plugins.json" ||
+            entry.name === "electron-runtime-config.json")
         ) {
           await copyFile(
             path.join(repositoryRoot, "scripts", "release", entry.name),
@@ -430,6 +419,15 @@ import "bare-package";
         const npmDist = JSON.parse(
           await readFile(path.join(npmResult.packageRoot, "app", "codexhost-distribution.json"), "utf8"),
         );
+        let npmShellAppVersion = null;
+        if (target.hostPlatform !== "linux") {
+          npmShellAppVersion = JSON.parse(
+            await readFile(
+              path.join(npmResult.packageRoot, "app", "desktop-shell", "shell-version.json"),
+              "utf8",
+            ),
+          ).appVersion;
+        }
 
         let darwinSpawnHelperExecutable = null;
         if (target.hostPlatform === "darwin") {
@@ -449,6 +447,7 @@ import "bare-package";
           installerCount: installerFiles.length,
           installerDistribution: installerDist.distribution,
           npmDistribution: npmDist.distribution,
+          npmShellAppVersion,
           darwinSpawnHelperExecutable,
           metaVersion: metaResult.version,
         }));
@@ -467,6 +466,9 @@ import "bare-package";
       expect(summary.installerCount).toBeGreaterThan(0);
       expect(summary.installerDistribution).toBe("installer");
       expect(summary.npmDistribution).toBe("npm");
+      if (target.hostPlatform !== "linux") {
+        expect(summary.npmShellAppVersion).toBe(version);
+      }
       expect(summary.metaVersion).toBe(version);
       if (target.hostPlatform === "darwin") {
         expect(summary.darwinSpawnHelperExecutable).toBe(true);
@@ -492,6 +494,24 @@ import "bare-package";
         version,
       });
 
+      // Stage desktop-shell embedded files inside the synthetic installer payload and runtime-installer in checkout.
+      if (target.hostPlatform !== "linux") {
+        const embeddedShell =
+          target.hostPlatform === "darwin"
+            ? path.join(payloadRoot, "libexec/CodexHost.app/Contents/Resources/app/shell")
+            : path.join(payloadRoot, "libexec/codexhost-shell/resources/app/shell");
+        for (const relative of [
+          "main.cjs",
+          "preload/main-preload.cjs",
+          "preload/extension-window-preload.cjs",
+          "ui/loading.html",
+          "ui/onboarding.html",
+          ...DESKTOP_SHELL_ICON_FILES.map((iconFile) => `icons/${iconFile}`),
+        ]) {
+          await writeRelativeFile(embeddedShell, relative);
+        }
+      }
+
       // Stage fake Rust outputs + symlink repo node_modules/scripts so writeThirdPartyNotices resolves locally.
       const fakeRepo = path.join(tempRoot, "repo");
       await mkdir(fakeRepo, { recursive: true });
@@ -501,6 +521,13 @@ import "bare-package";
       );
       await symlink(path.join(repositoryRoot, "node_modules"), path.join(fakeRepo, "node_modules"));
       await symlink(path.join(repositoryRoot, "scripts"), path.join(fakeRepo, "scripts"));
+      if (target.hostPlatform !== "linux") {
+        await writeRelativeFile(
+          fakeRepo,
+          "apps/desktop-shell/runtime-installer.mjs",
+          "// installer\n",
+        );
+      }
       await populateFakeRustOutputs(fakeRepo, target);
 
       const npmResult = await prepareNpmPackage({
@@ -535,6 +562,16 @@ import "bare-package";
       expect(validated).toContain("app/plugins/_shared/chunk-12345678.mjs");
       expect(validated).toContain("app/host-chunk-ABCD1234.mjs");
       expect(validated).not.toContain("licenses/Node.js-LICENSE.txt");
+      if (target.hostPlatform !== "linux") {
+        expect(validated).toContain("app/desktop-shell/shell-version.json");
+        const shellVersion = JSON.parse(
+          await readFile(
+            path.join(npmResult.packageRoot, "app/desktop-shell/shell-version.json"),
+            "utf8",
+          ),
+        );
+        expect(shellVersion).toEqual({ appVersion: version });
+      }
       if (target.hostPlatform === "darwin") {
         const helperStat = await stat(
           path.join(

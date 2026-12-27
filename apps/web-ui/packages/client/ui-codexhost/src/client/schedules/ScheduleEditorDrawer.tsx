@@ -3,7 +3,7 @@
  * - Target selector: Existing thread / New thread (reuse vs per_run) / Group chat
  * - Frequency builder: Once / Every / Daily / Weekly / Cron + IANA timezone
  * - Real-time validation (`validateScheduleTrigger`) & next-3-runs preview (`previewScheduleRuns`)
- * - Desktop right-side drawer & <=720px mobile BottomSheet parity with CJK IME guards
+ * - Desktop centered modal & <=720px mobile BottomSheet parity with CJK IME guards
  */
 import {
   useCallback,
@@ -82,7 +82,7 @@ import { buildScheduleThreadOptions } from "./thread-options.ts";
 import css from "./ScheduleEditorDrawer.module.css";
 
 const MOBILE_QUERY = "(max-width: 720px)";
-const DRAWER_EXIT_MS = 200;
+const DRAWER_EXIT_MS = 140;
 const MAX_VISIBLE_PICKER_OPTIONS = 50;
 const EMPTY_THREAD_OPTIONS: readonly SelectFieldOption<string>[] = [];
 const NOOP_UNSUBSCRIBE = (): void => {};
@@ -367,7 +367,7 @@ function ScheduleEditorDrawerContent({
   const formId = useId();
   const isMobile = useIsMobileViewport();
   const portalContainer = usePortalContainer();
-  const drawerRef = useRef<HTMLElement | null>(null);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const cwdInputRef = useRef<HTMLInputElement | null>(null);
@@ -1421,12 +1421,14 @@ function ScheduleEditorDrawerContent({
       {createPortal(
         <div
           className={clsx(css.backdrop, leaving && css.backdropExiting)}
+          inert={leaving || undefined}
           onClick={(event) => {
-            if (event.target === event.currentTarget && !saving) onClose();
+            if (event.target === event.currentTarget && !saving && !leaving) onClose();
           }}
         >
-          <aside
+          <div
             ref={drawerRef}
+            tabIndex={-1}
             className={clsx(css.drawer, leaving && css.drawerExiting)}
             role="dialog"
             aria-modal="true"
@@ -1442,14 +1444,16 @@ function ScheduleEditorDrawerContent({
                 className={css.closeBtn}
                 aria-label={t("editor.close")}
                 disabled={saving}
-                onClick={onClose}
+                onClick={() => {
+                  if (!leaving) onClose();
+                }}
               >
                 <UiIcon icon={Cancel01Icon} size={16} />
               </button>
             </header>
             <div className={css.drawerBody}>{renderFormBody()}</div>
             {footerActions}
-          </aside>
+          </div>
         </div>,
         portalContainer,
       )}

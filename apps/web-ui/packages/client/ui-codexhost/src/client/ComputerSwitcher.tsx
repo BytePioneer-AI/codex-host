@@ -438,6 +438,8 @@ export function ComputerSwitcher({
     };
   }, [connected, refreshPeers]);
 
+  const isDesktopRemoteLocked = desktopBridge !== undefined && desktopBridge.navigate === undefined;
+
   const isRemoteContext = Boolean(
     desktopState?.isRemote ||
     relayBridge !== undefined ||
@@ -550,7 +552,9 @@ export function ComputerSwitcher({
     const activeRelayHostId =
       relayBridge?.hostId?.trim() || relayBridge?.getState?.()?.hostId?.trim() || "";
     const seenRelayKeys = new Set<string>();
-    const enabledPeers = (peerList?.peers ?? []).filter((peer) => peer.enabled);
+    const enabledPeers = isDesktopRemoteLocked
+      ? []
+      : (peerList?.peers ?? []).filter((peer) => peer.enabled);
 
     const homeNodeId =
       desktopState?.isRemote && desktopBridge?.returnHome ? desktopState.homeNodeId : undefined;
@@ -622,6 +626,7 @@ export function ComputerSwitcher({
     currentPlatform,
     desktopBridge,
     desktopState,
+    isDesktopRemoteLocked,
     isRemoteContext,
     peerList,
     pendingKey,
@@ -763,6 +768,11 @@ export function ComputerSwitcher({
       if (action.kind === "peer" && action.peer) {
         const peer = action.peer;
         setMenuOpen(false);
+        if (desktopBridge !== undefined && desktopBridge.navigate === undefined) {
+          resetPendingSwitch({ abort: false });
+          showError(t("computerSwitcher.switchFailed"));
+          return;
+        }
         const { attemptId, signal } = beginSwitch(
           {
             key: id,
@@ -793,8 +803,14 @@ export function ComputerSwitcher({
               return;
             }
             if (!markNavigating(attemptId)) return;
-            if (desktopBridge?.navigate !== undefined) {
-              await desktopBridge.navigate(result.url, {
+            const activeDesktopBridge = window.__codexhostDesktopHostSwitcher ?? desktopBridge;
+            if (activeDesktopBridge !== undefined) {
+              if (activeDesktopBridge.navigate === undefined) {
+                resetPendingSwitch({ abort: false });
+                showError(t("computerSwitcher.switchFailed"));
+                return;
+              }
+              await activeDesktopBridge.navigate(result.url, {
                 homeName: currentName,
                 ...(peerList?.localNodeId ? { homeNodeId: peerList.localNodeId } : {}),
                 ...(currentPlatform ? { homePlatform: currentPlatform } : {}),

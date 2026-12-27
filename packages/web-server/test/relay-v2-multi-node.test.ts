@@ -1175,7 +1175,7 @@ describe("RemoteRelay multi-node P1 fixes (graceful cutover, hot-update, trust b
     });
 
     try {
-      // Self-hosted host must NEVER query official directory.
+      // Background refresh on a self-hosted host must NEVER query official directory.
       relay.setEnabled(true, undefined, {
         kind: "self-hosted",
         protocol: "v2",
@@ -1185,11 +1185,19 @@ describe("RemoteRelay multi-node P1 fixes (graceful cutover, hot-update, trust b
       assert.equal(fetchCalls, 0);
       assert.equal(relay.access.v2Nodes, undefined);
 
+      // Explicit UI preview probe returns official nodes without mutating self-hosted routing cache or aux slots.
+      const previewNodes = await relay.probeV2Nodes();
+      assert.equal(fetchCalls, 1);
+      assert.equal(previewNodes.length, 2);
+      assert.equal(previewNodes.find((n) => n.id === "hk-1")?.rttMs, 35);
+      assert.equal(relay.access.v2Nodes, undefined);
+      assert.equal(relay.activeAuxiliaryV2Slots.length, 0);
+
       // Disable self-hosted, switch to official -> legitimate empty directory clears stale cache.
       relay.setEnabled(false);
       relay.setEnabled(false, undefined, { kind: "official", protocol: "v2" });
       await relay.refreshV2Nodes(true);
-      assert.equal(fetchCalls, 1);
+      assert.equal(fetchCalls, 2);
       assert.equal(relay.access.v2Nodes?.length, 2);
 
       // Fetch failure keeps last trusted directory.

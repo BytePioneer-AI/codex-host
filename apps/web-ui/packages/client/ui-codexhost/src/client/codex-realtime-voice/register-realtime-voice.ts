@@ -71,7 +71,7 @@ export function registerRealtimeVoice(
     return () => {
       unsubscribe();
       window.removeEventListener("pagehide", realtimeVoice.stop);
-      realtimeVoice.stop();
+      realtimeVoice.dispose();
     };
   }, "ui-codexhost: release realtime voice");
 

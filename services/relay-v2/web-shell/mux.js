@@ -1021,10 +1021,13 @@ export class RelayV2MuxSession {
       this._ws = null;
       this._transportReady = false;
 
+      const isDailyQuotaExceeded =
+        event.code === CLOSE_CODE_TOO_MANY && lowerCloseReason === "daily_quota_exceeded";
       const preserve =
         !this._closedByUser &&
         event.code !== CLOSE_CODE_UNAUTHORIZED &&
         event.code !== CLOSE_CODE_FORBIDDEN &&
+        !isDailyQuotaExceeded &&
         this.state !== "auth-error" &&
         this._hasResumableSession() &&
         (phase === "ready" || this._disconnectedAt > 0);
@@ -1097,6 +1100,19 @@ export class RelayV2MuxSession {
           : lowerCloseReason === "daily_quota_exceeded"
             ? "daily_quota_exceeded"
             : "too-many";
+        if (reason === "daily_quota_exceeded") {
+          const err = new Error("Daily relay quota exceeded");
+          err.code = "DAILY_QUOTA_EXCEEDED";
+          this._setState("error", {
+            reason,
+            closeReason,
+            code: event.code,
+            retryInMs: 0,
+            nodeFailoverEligible: false,
+          });
+          this._rejectReadyWaiters(err);
+          return;
+        }
         const waitMs = Math.max(backoff, 4000);
         this._scheduleReconnect(waitMs, "error", {
           reason,
@@ -1686,77 +1702,100 @@ export class RelayV2MuxSession {
   openWebSocket({ path, protocols = [], onOpen, onMessage, onClose, onError }) {
     const streamId = this._allocStreamId();
     let closed = false;
+    let closeQueued = false;
+    // Serialize all outbound text/binary fragments and close on this stream so multi-part
+    // messages cannot interleave across async AES-GCM encryption yields.
+    let wsSendChain = Promise.resolve();
+    const enqueueSend = (task) => {
+      const next = wsSendChain.then(task, task);
+      wsSendChain = next.catch(() => {});
+      return next;
+    };
 
     const handle = {
       streamId,
-      sendText: async (text) => {
-        if (closed) return;
+      sendText: (text) => {
+        if (closed || closeQueued) return Promise.resolve();
         const encoded = utf8Encode(String(text));
         if (encoded.byteLength > MAX_WS_MESSAGE_BYTES) {
-          throw new Error("WebSocket text message exceeds maximum size");
+          return Promise.reject(new Error("WebSocket text message exceeds maximum size"));
         }
-        if (encoded.byteLength <= MAX_HTTP_BODY_CHUNK) {
-          await this._sendMuxFrame(MUX_WS_TEXT, streamId, encoded);
-          return;
-        }
-        let offset = 0;
-        while (offset < encoded.byteLength) {
-          let end = Math.min(offset + MAX_HTTP_BODY_CHUNK, encoded.byteLength);
-          if (end < encoded.byteLength) {
-            while (end > offset && (encoded[end] & 0xc0) === 0x80) end -= 1;
-            if (end === offset) end = Math.min(offset + MAX_HTTP_BODY_CHUNK, encoded.byteLength);
+        return enqueueSend(async () => {
+          if (closed) return;
+          if (encoded.byteLength <= MAX_HTTP_BODY_CHUNK) {
+            await this._sendMuxFrame(MUX_WS_TEXT, streamId, encoded);
+            return;
           }
-          const isLast = end >= encoded.byteLength;
-          await this._sendMuxFrame(
-            isLast ? MUX_WS_TEXT : MUX_WS_TEXT_PART,
-            streamId,
-            encoded.subarray(offset, end),
-          );
-          offset = end;
-        }
+          let offset = 0;
+          while (offset < encoded.byteLength) {
+            if (closed) return;
+            let end = Math.min(offset + MAX_HTTP_BODY_CHUNK, encoded.byteLength);
+            if (end < encoded.byteLength) {
+              while (end > offset && (encoded[end] & 0xc0) === 0x80) end -= 1;
+              if (end === offset) end = Math.min(offset + MAX_HTTP_BODY_CHUNK, encoded.byteLength);
+            }
+            const isLast = end >= encoded.byteLength;
+            await this._sendMuxFrame(
+              isLast ? MUX_WS_TEXT : MUX_WS_TEXT_PART,
+              streamId,
+              encoded.subarray(offset, end),
+            );
+            offset = end;
+          }
+        });
       },
-      sendBinary: async (bytes) => {
-        if (closed) return;
-        const arr =
+      sendBinary: (bytes) => {
+        if (closed || closeQueued) return Promise.resolve();
+        const raw =
           bytes instanceof Uint8Array
             ? bytes
             : bytes instanceof ArrayBuffer
               ? new Uint8Array(bytes)
               : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        if (arr.byteLength > MAX_WS_MESSAGE_BYTES) {
-          throw new Error("WebSocket binary message exceeds maximum size");
+        if (raw.byteLength > MAX_WS_MESSAGE_BYTES) {
+          return Promise.reject(new Error("WebSocket binary message exceeds maximum size"));
         }
-        if (arr.byteLength <= MAX_HTTP_BODY_CHUNK) {
-          await this._sendMuxFrame(MUX_WS_BINARY, streamId, arr);
-          return;
-        }
-        for (let offset = 0; offset < arr.byteLength; offset += MAX_HTTP_BODY_CHUNK) {
-          const end = Math.min(offset + MAX_HTTP_BODY_CHUNK, arr.byteLength);
-          const isLast = end >= arr.byteLength;
-          await this._sendMuxFrame(
-            isLast ? MUX_WS_BINARY : MUX_WS_BINARY_PART,
-            streamId,
-            arr.subarray(offset, end),
-          );
-        }
+        // Snapshot synchronously before queueing so caller buffer reuse cannot mutate fragments.
+        const arr = raw.slice();
+        return enqueueSend(async () => {
+          if (closed) return;
+          if (arr.byteLength <= MAX_HTTP_BODY_CHUNK) {
+            await this._sendMuxFrame(MUX_WS_BINARY, streamId, arr);
+            return;
+          }
+          for (let offset = 0; offset < arr.byteLength; offset += MAX_HTTP_BODY_CHUNK) {
+            if (closed) return;
+            const end = Math.min(offset + MAX_HTTP_BODY_CHUNK, arr.byteLength);
+            const isLast = end >= arr.byteLength;
+            await this._sendMuxFrame(
+              isLast ? MUX_WS_BINARY : MUX_WS_BINARY_PART,
+              streamId,
+              arr.subarray(offset, end),
+            );
+          }
+        });
       },
       close: (code = 1000, reason = "") => {
-        if (closed) return;
-        closed = true;
-        this._wsStreams.delete(streamId);
-        void this._sendMuxFrame(MUX_WS_CLOSE, streamId, { code, reason }).catch(() => {});
+        if (closed || closeQueued) return;
+        closeQueued = true;
+        void enqueueSend(async () => {
+          if (closed) return;
+          closed = true;
+          this._wsStreams.delete(streamId);
+          await this._sendMuxFrame(MUX_WS_CLOSE, streamId, { code, reason });
+        }).catch(() => {});
       },
     };
 
     this._wsStreams.set(streamId, {
       onOpen: (protocol) => {
-        if (!closed) onOpen?.(protocol);
+        if (!closed && !closeQueued) onOpen?.(protocol);
       },
       onMessage: (data, isBinary) => {
-        if (!closed) onMessage?.(data, isBinary);
+        if (!closed && !closeQueued) onMessage?.(data, isBinary);
       },
       onError: (err) => {
-        if (!closed) onError?.(err);
+        if (!closed && !closeQueued) onError?.(err);
       },
       onClose: (code, reason) => {
         if (closed) return;
@@ -1767,7 +1806,7 @@ export class RelayV2MuxSession {
 
     this.waitUntilReady()
       .then(() => {
-        if (closed) return;
+        if (closed || closeQueued) return;
         const openPayload = {
           path,
           protocols: Array.isArray(protocols) ? protocols : protocols ? [protocols] : [],

@@ -4,7 +4,13 @@ import { mountRendererComposerIndicators } from "../src/renderer-composer-indica
 class FakeElement {
   children: FakeElement[] = [];
   style: Record<string, string> = {};
-  classList = { add: vi.fn() };
+  readonly #classes = new Set<string>();
+  readonly classList = {
+    add: (...names: string[]) => {
+      for (const name of names) this.#classes.add(name);
+    },
+    contains: (name: string) => this.#classes.has(name),
+  };
   hidden = false;
   title = "";
   textContent = "";

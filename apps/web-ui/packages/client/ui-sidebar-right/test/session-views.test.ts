@@ -4,6 +4,7 @@ import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { createSidebarRightController } from "../src/client/service.ts";
+import { shouldApplyRightbarPresentation } from "../src/client/shell/SidebarRight.tsx";
 import { SidebarSessionViews } from "../src/client/session-views.ts";
 import { createSidebarRightStore } from "../src/client/stores.ts";
 import type { SidebarRightTabRegistry } from "../src/client/tab-registry.ts";
@@ -221,5 +222,76 @@ describe("SidebarRightController ready, expanded, and panel session binding", ()
     release();
     expect(controller.ready.getSnapshot()).toBeUndefined();
     expect(controller.expanded.getSnapshot()).toBe(false);
+  });
+
+  it("projects activeTabHost across dock and float transitions", () => {
+    const tabs = {
+      get: (kind: string) =>
+        kind === "browser"
+          ? { id: "browser", kind: "browser", title: () => "Browser", multiple: true }
+          : { id: "guide", kind: "guide", title: () => "Guide" },
+      guide: () => [],
+      claim: () => {
+        throw new Error("unused");
+      },
+    } as unknown as SidebarRightTabRegistry;
+
+    const { controller, adopt, show } = createSidebarRightController(tabs, () => {}, {
+      autoFullscreen: () => false,
+      openWithFocus: (_sessionId, open) => {
+        open();
+      },
+      closeWithFocus: (_sessionId, _paneId, close) => {
+        close();
+      },
+    });
+
+    expect(controller.activeTabHost.getSnapshot()).toBeUndefined();
+    show(S1);
+    const storeHandle = createSidebarRightStore(() => ({ kind: "guide", title: "Guide" }));
+    const instance = storeHandle.create(S1);
+    const release = adopt(S1, instance);
+    controller.toggleExpanded();
+    controller.openTab("browser");
+
+    const browserTab = controller.activeTab.getSnapshot();
+    expect(browserTab?.kind).toBe("browser");
+    expect(controller.activeTabHost.getSnapshot()).toBe("dock");
+
+    const hostChanges: Array<"dock" | "float" | undefined> = [];
+    const unsubscribe = controller.activeTabHost.subscribe(() => {
+      hostChanges.push(controller.activeTabHost.getSnapshot());
+    });
+
+    controller.float(browserTab!.id);
+    expect(controller.activeTab.getSnapshot()).toBe(browserTab);
+    expect(controller.activeTabHost.getSnapshot()).toBe("float");
+
+    const floatingPaneId = instance.getSnapshot().bySession[S1]!.layout.activePaneId;
+    controller.dock(floatingPaneId);
+    expect(controller.activeTab.getSnapshot()).toBe(browserTab);
+    expect(controller.activeTabHost.getSnapshot()).toBe("dock");
+    expect(hostChanges).toEqual(["float", "dock"]);
+
+    unsubscribe();
+    release();
+    expect(controller.activeTabHost.getSnapshot()).toBeUndefined();
+  });
+});
+
+describe("shouldApplyRightbarPresentation", () => {
+  it("ignores stale departing seat cleanup after another session mounts", () => {
+    // Session A's unmount cleanup runs after show(S2) has already updated mounted.
+    expect(shouldApplyRightbarPresentation({ sessionId: S1, shown: false }, S2)).toBe(false);
+    // Stale show reports from an inactive seat are ignored as well.
+    expect(shouldApplyRightbarPresentation({ sessionId: S1, shown: true }, S2)).toBe(false);
+    // Arriving session B applies normally, preserving its focus policy.
+    expect(shouldApplyRightbarPresentation({ sessionId: S2, shown: true }, S2)).toBe(true);
+    // Collapsing the currently mounted session closes the rightbar normally.
+    expect(shouldApplyRightbarPresentation({ sessionId: S2, shown: false }, S2)).toBe(true);
+    // Leaving the last mounted session (mounted === undefined) closes the rightbar.
+    expect(shouldApplyRightbarPresentation({ sessionId: S2, shown: false }, undefined)).toBe(true);
+    // Callers without a sessionId remain allowed for compatibility.
+    expect(shouldApplyRightbarPresentation({ shown: false }, S2)).toBe(true);
   });
 });

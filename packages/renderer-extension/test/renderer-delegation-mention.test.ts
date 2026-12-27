@@ -655,6 +655,59 @@ describe("delegation mention roles section and selection", () => {
     );
   });
 
+  it("does not intercept IME composition keys or WebKit keyCode 229 commit Enter while the menu is open", () => {
+    const text = "帮我找 #审查";
+    const { element } = setupEditor(text);
+    const { insertMentionNodeInRange } = attachNativeController(element, text);
+
+    const menu = installRendererDelegationMention(document, {
+      readRoles: () => sampleRoles,
+      readTargets: () => [{ agent: "codex", label: "Codex" }],
+      isComposerEditor: () => true,
+      readLocale: () => "zh-CN",
+      anchorForEditor: () => element,
+      readCommands: () => null,
+    });
+    disposers.push(() => menu.dispose());
+
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(
+      document.querySelectorAll(`${DELEGATION_MENTION_MENU_SELECTOR} [role="option"]`),
+    ).toHaveLength(1);
+
+    // 1. Active composition tracked via compositionstart (even if isComposing is false).
+    element.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    const duringCompEnter = new KeyboardEvent("keydown", { key: "Enter", cancelable: true });
+    window.dispatchEvent(duringCompEnter);
+    expect(duringCompEnter.defaultPrevented).toBe(false);
+    const duringCompArrow = new KeyboardEvent("keydown", { key: "ArrowDown", cancelable: true });
+    window.dispatchEvent(duringCompArrow);
+    expect(duringCompArrow.defaultPrevented).toBe(false);
+    expect(insertMentionNodeInRange).not.toHaveBeenCalled();
+
+    // 2. Post-compositionend WebKit/macOS IME commit keydown with keyCode 229.
+    element.dispatchEvent(new Event("compositionend", { bubbles: true }));
+    const webkitCommitEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      keyCode: 229,
+      cancelable: true,
+    });
+    window.dispatchEvent(webkitCommitEnter);
+    expect(webkitCommitEnter.defaultPrevented).toBe(false);
+    expect(insertMentionNodeInRange).not.toHaveBeenCalled();
+
+    // 3. Process key from IME.
+    const processKey = new KeyboardEvent("keydown", { key: "Process", cancelable: true });
+    window.dispatchEvent(processKey);
+    expect(processKey.defaultPrevented).toBe(false);
+
+    // 4. Real Enter after composition still picks the highlighted role.
+    const realEnter = new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, cancelable: true });
+    window.dispatchEvent(realEnter);
+    expect(realEnter.defaultPrevented).toBe(true);
+    expect(insertMentionNodeInRange).toHaveBeenCalledTimes(1);
+  });
+
   it("sanitizes link-breaking role labels on click selection and falls back to the canonical carrier link when no native controller exists", async () => {
     // 1) Native controller path: brackets in role name are sanitized for valid Markdown serialization.
     const nativeText = "#custom";

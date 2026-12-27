@@ -31,6 +31,7 @@ import { ConversationNodeAssembler } from "./assembler.ts";
 import { ConversationEventRegistry } from "./event-registry.ts";
 import {
   HistoricalImageCache,
+  type HistoricalImageLease,
   type OriginalImageLease,
   type UploadedImageCacheEntry,
 } from "./historical-images.ts";
@@ -434,6 +435,26 @@ export class UiConversation extends Service {
    */
   peekImageUrl(sessionId: SessionId, attachment: ImageAttachmentRef): string | undefined {
     return this.images.peek(sessionId, attachment);
+  }
+
+  /**
+   * Synchronously lease an already-cached preview URL with live swap handoff.
+   */
+  peekImageLease(
+    sessionId: SessionId,
+    attachment: ImageAttachmentRef,
+  ): HistoricalImageLease | undefined {
+    return this.images.peekLease(sessionId, attachment);
+  }
+
+  /**
+   * Resolve and lease a preview URL with active-lease LRU protection and live swap handoff.
+   */
+  acquireImageLease(
+    sessionId: SessionId,
+    attachment: ImageAttachmentRef,
+  ): Promise<HistoricalImageLease> {
+    return this.images.acquireLease(sessionId, attachment);
   }
 
   /**

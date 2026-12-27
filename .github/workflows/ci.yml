@@ -168,6 +168,14 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Typecheck and build desktop-shell JS
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          npm --prefix apps/desktop-shell ci --prefer-offline
+          npm --prefix apps/desktop-shell run typecheck
+          npm --prefix apps/desktop-shell run build:js
+
   vitest:
     name: Vitest
     needs: changes
@@ -191,6 +199,11 @@ jobs:
 
       - name: Install dependencies
         run: npm ci --prefer-offline
+
+      - name: Install desktop-shell types (without Electron binary)
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: npm --prefix apps/desktop-shell ci --prefer-offline
 
       - name: Build TypeScript
         run: npm run build:typescript
@@ -221,6 +234,11 @@ jobs:
 
       - name: Install dependencies
         run: npm ci --prefer-offline
+
+      - name: Install desktop-shell types (without Electron binary)
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: npm --prefix apps/desktop-shell ci --prefer-offline
 
       - name: Build TypeScript
         run: npm run build:typescript

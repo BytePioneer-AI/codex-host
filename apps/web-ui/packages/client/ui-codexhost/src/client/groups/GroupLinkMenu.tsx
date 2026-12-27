@@ -1,7 +1,6 @@
 /** Context menu for Markdown/file links and full-screen image lightbox in Group Chat timeline. */
 import { useCallback, type ReactNode } from "react";
 import type { GroupRoom } from "@codexhost/shared-contracts";
-import { isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   classifyLinkPath,
@@ -17,9 +16,12 @@ import {
   type ImageLightboxAnnotateProps,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
-import { downloadViaBlobFetch } from "../relay-v2-download.ts";
+import { startUnifiedUrlDownload } from "../download-dispatch.ts";
 import { hasCustomGroupRpcTransport } from "./api.ts";
-import { useGroupAttachmentImage, type GroupAttachmentImageSource } from "./attachment-images.ts";
+import {
+  useGroupAttachmentOriginalImage,
+  type GroupAttachmentImageSource,
+} from "./attachment-images.ts";
 import {
   fileNameOfPath,
   isInlinePreviewableImagePath,
@@ -57,7 +59,7 @@ export function GroupImageLightbox({
   readonly annotate?: ImageLightboxAnnotateProps | undefined;
   readonly annotatorLabels?: Partial<ImageAnnotatorLabels> | undefined;
 }): ReactNode {
-  const rpcImage = useGroupAttachmentImage(image?.rpcSource ?? null);
+  const rpcImage = useGroupAttachmentOriginalImage(image?.rpcSource ?? null);
   const resolvedUrl = rpcImage.url ?? image?.url;
 
   if (typeof document === "undefined") return null;
@@ -162,18 +164,11 @@ export function GroupLinkMenu({
   const allowLocalFileActions = !hideLocalFileActions && allowOpenFileInApp;
 
   const triggerDownload = (url: string, fileName?: string): void => {
-    if (typeof document === "undefined") return;
-    if (isRelayV2NoSw()) {
-      void downloadViaBlobFetch(url, fileName).catch(() => undefined);
-      return;
-    }
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    if (fileName) anchor.download = fileName;
-    anchor.rel = "noopener";
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
+    void startUnifiedUrlDownload({
+      url,
+      ...(fileName !== undefined ? { fileName } : {}),
+      isRemote: room.remote !== undefined,
+    }).catch(() => undefined);
   };
 
   return (

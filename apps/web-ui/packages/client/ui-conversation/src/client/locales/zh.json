@@ -1,9 +1,11 @@
 {
   "annotation.cancel": "取消",
   "annotation.clearAll": "清空全部",
+  "annotation.collapse": "收起批注",
   "annotation.editHint": "点击原地编辑批注 {index}",
   "annotation.editPlaceholder": "添加说明（可选）…",
   "annotation.emptyComment": "仅引用原文 · 点击补充批注",
+  "annotation.expand": "展开批注",
   "annotation.label": "引用 {index}",
   "annotation.quotedText": "引用内容",
   "annotation.rail": "已附加的选中文字",

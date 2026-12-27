@@ -6,6 +6,7 @@ import type {
   NotificationsRow,
   OpsPreferencesRow,
   ProjectlessWorkspaceRow,
+  ShellMenuBarRow,
   ShellZoomRow,
   VoiceSettingsRow,
   WallpaperRow,
@@ -26,6 +27,9 @@ const LoadedWallpaperRow = lazy(async () => ({
 }));
 const LoadedShellZoomRow = lazy(async () => ({
   default: (await loadGeneralSettingsRows()).ShellZoomRow,
+}));
+const LoadedShellMenuBarRow = lazy(async () => ({
+  default: (await loadGeneralSettingsRows()).ShellMenuBarRow,
 }));
 const LoadedOpsPreferencesRow = lazy(async () => ({
   default: (await loadGeneralSettingsRows()).OpsPreferencesRow,
@@ -101,6 +105,14 @@ export function LazyShellZoomRow(props: ComponentProps<typeof ShellZoomRow>): Re
   return (
     <Suspense fallback={null}>
       <LoadedShellZoomRow {...props} />
+    </Suspense>
+  );
+}
+
+export function LazyShellMenuBarRow(props: ComponentProps<typeof ShellMenuBarRow>): ReactNode {
+  return (
+    <Suspense fallback={null}>
+      <LoadedShellMenuBarRow {...props} />
     </Suspense>
   );
 }

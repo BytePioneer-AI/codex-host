@@ -217,6 +217,7 @@ struct NativeHeaderChromeTests {
         #expect(script.contains("__codexhostNativeHeaderChrome"))
         #expect(script.contains("version: 1"))
         #expect(script.contains("platform: \"ios\""))
+        #expect(script.contains("hideSafe: true"))
         #expect(script.contains("action: \"updateHeaderChrome\""))
         #expect(script.contains("__codexhostDispatchHeaderChromeAction"))
 

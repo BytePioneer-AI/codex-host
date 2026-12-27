@@ -11,7 +11,10 @@ import {
   type RemotePeerUpgradePhase,
 } from "@codexhost/shared-contracts/remote-peers";
 import type {
+  RemotePeerEditableResult,
+  RemotePeerEditableSsh,
   RemotePeerRelayV2Config,
+  RemotePeerRelayV2TrustDomain,
   RemotePeerShareOrigin,
   RemotePeerShareOriginKind,
   RemotePeerSshAuthMode,
@@ -46,6 +49,8 @@ export const REMOTE_PEER_SSH_ERROR_CODES = {
 } as const;
 
 export type {
+  RemotePeerEditableResult,
+  RemotePeerEditableSsh,
   RemotePeerSshAuthMode,
   RemotePeerSshConnectParams,
   RemotePeerSshInstallResult,
@@ -383,10 +388,20 @@ function parseRelayV2Config(value: unknown): RemotePeerRelayV2Config | undefined
   ) {
     return undefined;
   }
+  if (
+    value.trustDomain !== undefined &&
+    value.trustDomain !== "official" &&
+    value.trustDomain !== "self-hosted"
+  ) {
+    return undefined;
+  }
   return {
     relayUrl,
     hostId: value.hostId,
     ...(value.pin !== undefined ? { pin: value.pin } : {}),
+    ...(value.trustDomain !== undefined
+      ? { trustDomain: value.trustDomain as RemotePeerRelayV2TrustDomain }
+      : {}),
   };
 }
 
@@ -701,6 +716,91 @@ export function parseSshInstallResult(value: unknown): RemotePeerSshInstallResul
   };
   copyOptional(result, raw, "version", isStringMax(128), fail);
   copyOptional(result, raw, "message", isStringMax(1000), fail);
+  return result;
+}
+
+function parseEditableSsh(value: unknown): RemotePeerEditableSsh | undefined {
+  if (
+    !isRecord(value) ||
+    !isStringWithLength(value.host, 1, 255) ||
+    !isSshAuthMode(value.authMode)
+  ) {
+    return undefined;
+  }
+  if (value.port !== undefined && !isValidPortNumber(value.port)) return undefined;
+  if (value.user !== undefined && !isStringWithLength(value.user, 1, 128)) return undefined;
+  if (value.identityFile !== undefined && !isStringWithLength(value.identityFile, 1, 1024)) {
+    return undefined;
+  }
+  if (value.remoteDataDir !== undefined && !isStringWithLength(value.remoteDataDir, 1, 1024)) {
+    return undefined;
+  }
+  if (value.keyInstalled !== undefined && typeof value.keyInstalled !== "boolean") {
+    return undefined;
+  }
+  if (
+    value.managedIdentityFile !== undefined &&
+    !isStringWithLength(value.managedIdentityFile, 1, 1024)
+  ) {
+    return undefined;
+  }
+  if (value.sshIntroduced !== undefined && typeof value.sshIntroduced !== "boolean") {
+    return undefined;
+  }
+  return {
+    host: value.host,
+    authMode: value.authMode,
+    ...(value.port !== undefined ? { port: value.port } : {}),
+    ...(value.user !== undefined ? { user: value.user } : {}),
+    ...(value.identityFile !== undefined ? { identityFile: value.identityFile } : {}),
+    ...(value.remoteDataDir !== undefined ? { remoteDataDir: value.remoteDataDir } : {}),
+    ...(value.keyInstalled !== undefined ? { keyInstalled: value.keyInstalled } : {}),
+    ...(value.managedIdentityFile !== undefined
+      ? { managedIdentityFile: value.managedIdentityFile }
+      : {}),
+    ...(value.sshIntroduced !== undefined ? { sshIntroduced: value.sshIntroduced } : {}),
+  };
+}
+
+/** Validate and normalize a `RemotePeerEditableResult` payload without Zod. */
+export function parseRemotePeerEditableResult(value: unknown): RemotePeerEditableResult {
+  const fail = (): never => {
+    throw new TypeError("Invalid remote peer editable result");
+  };
+  if (
+    !isRecord(value) ||
+    !isRemotePeerId(value.peerId) ||
+    !isRemotePeerTransportKind(value.transportKind)
+  ) {
+    fail();
+  }
+  const raw = value as Record<string, unknown>;
+  const result: RemotePeerEditableResult = {
+    peerId: raw.peerId as string,
+    transportKind: raw.transportKind as RemotePeerTransportKind,
+  };
+  if (raw.connectionUrl !== undefined) {
+    if (!isStringWithLength(raw.connectionUrl, 1, 4096)) fail();
+    result.connectionUrl = raw.connectionUrl;
+  }
+  if (raw.origin !== undefined) {
+    if (!isStringWithLength(raw.origin, 1, 2048)) fail();
+    result.origin = raw.origin;
+  }
+  if (raw.token !== undefined) {
+    if (!isStringWithLength(raw.token, 1, 2048)) fail();
+    result.token = raw.token;
+  }
+  if (raw.relayV2 !== undefined) {
+    const relayV2 = parseRelayV2Config(raw.relayV2);
+    if (relayV2 === undefined) fail();
+    result.relayV2 = relayV2;
+  }
+  if (raw.ssh !== undefined) {
+    const ssh = parseEditableSsh(raw.ssh);
+    if (ssh === undefined) fail();
+    result.ssh = ssh;
+  }
   return result;
 }
 

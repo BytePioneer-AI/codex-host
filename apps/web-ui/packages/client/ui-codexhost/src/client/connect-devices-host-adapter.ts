@@ -15,6 +15,7 @@ import {
   remotePeerTestResultSchema,
   remotePeerUpgradeResultSchema,
   webAccessStateSchema,
+  webActiveRoutesSchema,
   webAutostartStateSchema,
   webRelaySelfUpdateResultSchema,
   webRelayStateSchema,
@@ -35,6 +36,7 @@ import {
   type RemotePeerUpdateParams,
   type RemotePeerUpgradeParams,
   type RemotePeerUpgradeResult,
+  type WebAccessRouteKind,
   type WebAccessState,
   type WebAutostartState,
   type WebConnectDevicesAllowedMethod,
@@ -49,12 +51,14 @@ import { runWithTokenRenewal, signOut } from "./auth-watch.ts";
 import { resubmitNotifications } from "./notifications.ts";
 import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
 import {
+  parseRemotePeerEditableResult,
   parseRemotePeerListResultWithSsh,
   parseRemotePeerSummaryWithSsh,
   parseSshInstallResult,
   parseSshListConfigHostsResult,
   parseSshTestResult,
   REMOTE_PEER_SSH_METHODS,
+  type RemotePeerEditableResult,
   type RemotePeerListResultWithSsh,
   type RemotePeerSshConnectParams,
   type RemotePeerSshInstallResult,
@@ -84,6 +88,7 @@ export interface DesktopConnectDevicesBridge {
 
 export interface ConnectDevicesAccessTokenApi {
   get(): Promise<WebAccessState>;
+  activeRoutes(signal: AbortSignal): Promise<WebAccessRouteKind[]>;
   regenerate(): Promise<WebAccessState>;
   lan(enabled: boolean): Promise<{ changed: boolean; restarting?: boolean }>;
   autostart(enabled: boolean): Promise<WebAutostartState>;
@@ -96,6 +101,7 @@ export interface ConnectDevicesAccessTokenApi {
 
 export interface ConnectDevicesRemotePeersApi {
   list(options?: { refreshLatest?: boolean }): Promise<RemotePeerListResultWithSsh>;
+  getEditable(peerId: string): Promise<RemotePeerEditableResult>;
   setLocalName(name: string | null): Promise<RemotePeerSetLocalNameResult>;
   upgrade(input: RemotePeerUpgradeParams): Promise<RemotePeerUpgradeResult>;
   add(input: RemotePeerAddParams): Promise<{
@@ -204,6 +210,19 @@ export function createDesktopConnectDevicesHostAdapter(
     host: "desktop",
     accessToken: {
       get: async () => webAccessStateSchema.parse(await call("codexhost/accessTokenGet", {})),
+      activeRoutes: async (signal) => {
+        signal.throwIfAborted();
+        const aborted = Promise.withResolvers<never>();
+        const onAbort = () => aborted.reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+        try {
+          const result = await Promise.race([aborted.promise, call("codexhost/accessRoutesGet")]);
+          signal.throwIfAborted();
+          return webActiveRoutesSchema.parse(result);
+        } finally {
+          signal.removeEventListener("abort", onAbort);
+        }
+      },
       regenerate: async () =>
         webAccessStateSchema.parse(await call("codexhost/accessTokenRegenerate", {})),
       lan: (enabled: boolean) =>
@@ -231,6 +250,8 @@ export function createDesktopConnectDevicesHostAdapter(
             options?.refreshLatest ? { refreshLatest: true } : {},
           ),
         ),
+      getEditable: async (peerId) =>
+        parseRemotePeerEditableResult(await call(REMOTE_PEERS_METHODS.getEditable, { peerId })),
       setLocalName: async (name) =>
         remotePeerSetLocalNameResultSchema.parse(
           await call(REMOTE_PEERS_METHODS.setLocalName, { name }),

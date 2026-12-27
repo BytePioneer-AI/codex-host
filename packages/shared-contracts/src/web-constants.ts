@@ -34,6 +34,7 @@ export const WEB_CONNECT_DEVICES_METHOD = "codexhost/web/connect-devices/request
 
 export const WEB_CONNECT_DEVICES_ALLOWED_METHODS = [
   "codexhost/accessTokenGet",
+  "codexhost/accessRoutesGet",
   "codexhost/accessTokenRegenerate",
   "codexhost/lanSet",
   "codexhost/autostartSet",
@@ -42,6 +43,7 @@ export const WEB_CONNECT_DEVICES_ALLOWED_METHODS = [
   "codexhost/relayProbeV2Nodes",
   "codexhost/relayUpdateSelfHosted",
   "codexhost/remote-peers/list",
+  "codexhost/remote-peers/getEditable",
   "codexhost/remote-peers/setLocalName",
   "codexhost/remote-peers/add",
   "codexhost/remote-peers/update",

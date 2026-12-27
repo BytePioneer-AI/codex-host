@@ -68,16 +68,27 @@
 }
 
 .skeletonBlock {
+  position: relative;
   display: block;
+  overflow: hidden;
   border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-bg-skeleton);
+}
+
+.skeletonBlock::after {
+  content: "";
+  position: absolute;
+  inset: 0;
   background: linear-gradient(
     90deg,
-    var(--dsw-alias-bg-skeleton) 25%,
+    transparent 0%,
     color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent) 50%,
-    var(--dsw-alias-bg-skeleton) 75%
+    transparent 100%
   );
-  background-size: 200% 100%;
+  transform: translateX(-100%);
   animation: hostSettingsShimmer 1.4s ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
+  pointer-events: none;
 }
 
 .skeletonTitle {
@@ -109,10 +120,10 @@
 
 @keyframes hostSettingsShimmer {
   from {
-    background-position: 200% 0;
+    transform: translateX(-100%);
   }
   to {
-    background-position: -200% 0;
+    transform: translateX(100%);
   }
 }
 
@@ -157,8 +168,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .skeletonBlock {
+  .skeletonBlock::after {
     animation: none;
-    background: var(--dsw-alias-bg-skeleton);
+    display: none;
   }
 }

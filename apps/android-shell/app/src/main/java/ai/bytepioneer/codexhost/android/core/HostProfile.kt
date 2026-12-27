@@ -11,6 +11,7 @@ internal data class RelayV2Profile(
     val hostId: String,
     val entryPath: String = "/",
     val pin: String? = null,
+    val trustDomain: String? = null,
 ) {
     fun buildUrl(entryOrigin: Origin, key: String? = null, name: String? = null): String {
         val normalizedPath = normalizeRelayEntryPath(entryPath)
@@ -34,8 +35,15 @@ internal data class HostProfile(
     val origin: String,
     val lastOpenedAtMillis: Long? = null,
     val relayV2: RelayV2Profile? = null,
+    val accountDeviceId: String? = null,
+    val accountUserId: String? = null,
+    val shareFingerprint: String? = null,
 ) {
     val isRelayV2: Boolean get() = relayV2 != null
+
+    /** True when this profile was auto-paired and cached via a signed-in CodexHost account. */
+    val isAccountCached: Boolean
+        get() = !accountUserId.isNullOrBlank() || !accountDeviceId.isNullOrBlank()
 
     val displayAddress: String
         get() {
@@ -67,7 +75,9 @@ internal data class HostProfile(
         if (isUnpinnedOfficialRelayV2() && other.isUnpinnedOfficialRelayV2()) {
             return true
         }
-        return currentV2.relayUrl == otherV2.relayUrl && currentV2.pin == otherV2.pin
+        return currentV2.relayUrl == otherV2.relayUrl &&
+            currentV2.pin == otherV2.pin &&
+            currentV2.trustDomain == otherV2.trustDomain
     }
 
     fun matches(link: PairingLink): Boolean {
@@ -97,6 +107,7 @@ internal data class HostProfile(
         }
 
         fun isUnpinnedOfficialRelayV2(entryOrigin: Origin?, profile: RelayV2Profile): Boolean {
+            if (profile.trustDomain == "self-hosted") return false
             if (entryOrigin?.address != OFFICIAL_WEB_ENTRY_ORIGIN) return false
             if (!profile.pin.isNullOrBlank()) return false
             val relayOrigin = Origin.parse(profile.relayUrl) ?: return false
@@ -130,8 +141,20 @@ internal data class HostProfile(
             } else {
                 winner.profile.name
             }
+            val resolvedAccountDeviceId = winner.profile.accountDeviceId
+                ?: candidates.firstNotNullOfOrNull { it.profile.accountDeviceId }
+            val resolvedAccountUserId = winner.profile.accountUserId
+                ?: candidates.firstNotNullOfOrNull { it.profile.accountUserId }
+            val resolvedShareFingerprint = winner.profile.shareFingerprint
+                ?: candidates.firstNotNullOfOrNull { it.profile.shareFingerprint }
             return StoredHost(
-                winner.profile.copy(name = resolvedName, lastOpenedAtMillis = maxOpened),
+                winner.profile.copy(
+                    name = resolvedName,
+                    lastOpenedAtMillis = maxOpened,
+                    accountDeviceId = resolvedAccountDeviceId,
+                    accountUserId = resolvedAccountUserId,
+                    shareFingerprint = resolvedShareFingerprint,
+                ),
                 winner.token,
             )
         }
@@ -245,6 +268,24 @@ internal data class HostProfile(
             }
             return ids.toList()
         }
+
+        /**
+         * Returns stored profile IDs that were cached via account direct-connect and should be
+         * erased on sign-out (`keepUserId == null`) or account switch (`keepUserId != null`).
+         * Manually QR-scanned or manually entered hosts (`!isAccountCached`) are never returned.
+         */
+        fun accountCachedHostIdsToClear(
+            items: List<StoredHost>,
+            keepUserId: String? = null,
+        ): List<String> {
+            val cleanKeepUserId = keepUserId?.trim()?.takeIf { it.isNotEmpty() }
+            return items
+                .filter { stored ->
+                    stored.profile.isAccountCached &&
+                        (cleanKeepUserId == null || stored.profile.accountUserId != cleanKeepUserId)
+                }
+                .map { it.profile.id }
+        }
     }
 }
 
@@ -254,10 +295,12 @@ internal class StoredHost(val profile: HostProfile, val token: String?) {
         profile.id == other.profile.id && profile.origin == other.profile.origin &&
             profile.relayV2 == other.profile.relayV2 && token == other.token
 
-    fun serialize(): String = Json.encodeToString(this)
+    fun serialize(): String = StoredHostJson.encodeToString(this)
 
     companion object {
-        fun deserialize(text: String): StoredHost = Json.decodeFromString(text)
+        private val StoredHostJson = Json { ignoreUnknownKeys = true }
+
+        fun deserialize(text: String): StoredHost = StoredHostJson.decodeFromString(text)
     }
 }
 

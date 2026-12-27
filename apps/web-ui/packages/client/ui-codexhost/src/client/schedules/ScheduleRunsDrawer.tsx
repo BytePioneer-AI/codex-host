@@ -41,7 +41,7 @@ import type { SchedulesStore } from "./store.ts";
 import css from "./ScheduleRunsDrawer.module.css";
 
 const MOBILE_QUERY = "(max-width: 720px)";
-const DRAWER_EXIT_MS = 200;
+const DRAWER_EXIT_MS = 140;
 
 function useIsMobileViewport(): boolean {
   const [matches, setMatches] = useState<boolean>(() => {
@@ -129,7 +129,7 @@ export function ScheduleRunsDrawer({
     schedulesStore.store.subscribe,
     schedulesStore.store.getSnapshot,
   );
-  const drawerRef = useRef<HTMLElement | null>(null);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
   const { mounted, leaving } = usePresenceExit(open && !isMobile, DRAWER_EXIT_MS);
   const [lastSchedule, setLastSchedule] = useState<ScheduleRecord | null>(schedule);
 
@@ -346,12 +346,14 @@ export function ScheduleRunsDrawer({
   return createPortal(
     <div
       className={clsx(css.backdrop, leaving && css.backdropExiting)}
+      inert={leaving || undefined}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget && !leaving) onClose();
       }}
     >
-      <aside
+      <div
         ref={drawerRef}
+        tabIndex={-1}
         className={clsx(css.drawer, leaving && css.drawerExiting)}
         role="dialog"
         aria-modal="true"
@@ -383,14 +385,16 @@ export function ScheduleRunsDrawer({
               type="button"
               className={css.iconBtn}
               aria-label={t("runs.close")}
-              onClick={onClose}
+              onClick={() => {
+                if (!leaving) onClose();
+              }}
             >
               <UiIcon icon={Cancel01Icon} size={16} />
             </button>
           </div>
         </header>
         <div className={css.drawerBody}>{renderContent()}</div>
-      </aside>
+      </div>
     </div>,
     portalContainer,
   );

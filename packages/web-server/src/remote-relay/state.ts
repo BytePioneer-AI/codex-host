@@ -1,6 +1,4 @@
 import type { Server } from "node:http";
-import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
-import { join } from "node:path";
 import type { RequestTrust } from "../request-trust.ts";
 import { RelayTls } from "./tls.ts";
 import type {
@@ -12,12 +10,12 @@ import type {
 } from "@codexhost/shared-contracts";
 import { readServiceOptions, writeServiceOptions } from "../background-service.ts";
 import type { DataDir } from "../store.ts";
+import type { RelayV2AccountProfile } from "../relay-account-pairing.ts";
 import { relayIdentity } from "./identity.ts";
 import { connectRelay } from "./client.ts";
-import { Certificates } from "./certificates.ts";
+import { Certificates, migrateLegacyRelayCertFiles } from "./certificates.ts";
 import { formatStagedRelayV2PairingUrl } from "./migration.ts";
 import {
-  OFFICIAL_RELAY_HOST,
   OFFICIAL_RELAY_V2_URL,
   OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
   mergeRelaySetSettings,
@@ -41,7 +39,6 @@ import {
   fetchRelayV2NodesResult,
   filterRelayV2CandidateNodes,
   isRelayV2NodePrimaryEligible,
-  isRelayV2ProbeUnusableReason,
   probeRelayV2Node,
   probeRelayV2Nodes,
   sortProbedRelayV2Nodes,
@@ -49,8 +46,9 @@ import {
   type RelayV2DirectoryNode,
   type RelayV2RankedNode,
 } from "../remote-relay-v2/nodes.ts";
-import { OfficialV2CatalogCache } from "./v2-catalog-cache.ts";
+import { OfficialV2CatalogCache, previewOfficialV2Nodes } from "./v2-catalog-cache.ts";
 import {
+  buildOfficialConnectedV2State,
   normalizeNodeUrlKey,
   OfficialV2PinnedChannel,
   pickOfficialV2FallbackNode,
@@ -71,6 +69,17 @@ import {
   type OfficialV2OptimizeStreak,
 } from "./v2-official-pool.ts";
 import { SelfHostedRelayV2Updater } from "./v2-self-hosted-update.ts";
+import {
+  buildCommittedV2ServiceOptions,
+  buildV2ConnectingState,
+  classifyOfficialV2Fallbacks,
+  isOfficialV2DirectoryAllowedForConfig,
+  isOfficialV2SavedConfig,
+  recordOfficialV2ProbeResults,
+  shouldEmitOfficialV2StateChange,
+  syncOfficialV2ChannelAuth,
+  syncOfficialV2ChannelProfile,
+} from "./v2-official-state.ts";
 import { RpcError } from "../transport.ts";
 
 export type {
@@ -140,15 +149,7 @@ export class RemoteRelay {
     const saved = readServiceOptions(data);
     const host = relayHost(saved);
     const owner = host && saved.relayRegistrations[host]?.hostname ? host : undefined;
-    const directory = owner && data.path("remote-relay", "endpoints", encodeURIComponent(owner));
-    for (const file of ["certificate.pem", "certificate-state.json"]) {
-      const legacy = data.path("remote-relay", file);
-      if (!existsSync(legacy)) continue;
-      if (directory) {
-        mkdirSync(directory, { recursive: true });
-        renameSync(legacy, join(directory, file));
-      } else rmSync(legacy, { force: true });
-    }
+    migrateLegacyRelayCertFiles(data, owner);
     this.tls = new RelayTls(server, trust);
     this.certificates = new Certificates(data, this.tls, () => this.updateCertificateState());
     const sharedChannelDeps = {
@@ -157,6 +158,8 @@ export class RemoteRelay {
       getPeerId: () => this.v2Options?.peerId,
       resolveLocalPort: this.resolveLocalPort,
       resolvePskCandidates: this.resolvePskCandidates,
+      ...this.officialAccountConnectOpts(),
+      ...this.accountPairConnectOpts(),
       isOfficialActive: () => this.authenticated && this.isOfficialV2DirectoryAllowed(),
       getConnectV2: () => this.v2Options?.connectV2 ?? connectRelayV2,
     };
@@ -223,12 +226,13 @@ export class RemoteRelay {
    * Self-hosted relays and legacy v1 configurations must never query the official directory.
    */
   isOfficialV2DirectoryAllowed(): boolean {
+    return isOfficialV2DirectoryAllowedForConfig(readServiceOptions(this.data));
+  }
+
+  /** True only when Official Relay v2 is enabled and authenticated (requires 1h `relayToken` renewal). */
+  isOfficialV2Active(): boolean {
     const saved = readServiceOptions(this.data);
-    if (relayKind(saved) !== "official") return false;
-    if (saved.relayProtocol === "v1") return false;
-    if (saved.relayProtocol === "v2") return true;
-    // Unconfigured default setup (no saved v1 hostname/custom host) defaults to official v2.
-    return saved.relayRegistrations[OFFICIAL_RELAY_HOST]?.hostname === undefined;
+    return this.authenticated && saved.relayEnabled && isOfficialV2SavedConfig(saved);
   }
 
   get access(): NonNullable<WebAccessState["relay"]> {
@@ -270,31 +274,56 @@ export class RemoteRelay {
     return secret ? [secret] : [];
   };
 
-  private clearV2OptimizeTimer(): void {
-    if (this.v2OptimizeTimer !== undefined) {
-      clearTimeout(this.v2OptimizeTimer);
-      this.v2OptimizeTimer = undefined;
+  private resolveOfficialRelayToken = (): string | undefined =>
+    relayKind(readServiceOptions(this.data)) === "official"
+      ? this.v2Options?.getRelayToken?.()
+      : undefined;
+
+  private officialAccountConnectOpts = () => ({
+    getRelayToken: this.resolveOfficialRelayToken,
+    ...(this.v2Options?.accountPresence ? { accountPresence: this.v2Options.accountPresence } : {}),
+  });
+  private accountPairConnectOpts = () => ({
+    ...(this.v2Options?.handleAccountPairHello
+      ? { handleAccountPairHello: this.v2Options.handleAccountPairHello }
+      : {}),
+  });
+  private officialV2ChannelTargets = () => ({
+    isOfficialV2Saved: isOfficialV2SavedConfig(readServiceOptions(this.data)),
+    primaryHandle: this.v2Handle,
+    pinnedChannel: this.v2PinnedChannel,
+    auxiliaryPool: this.v2AuxiliaryPool,
+    pendingMigration: this.pendingV2Migration,
+  });
+  refreshRelayAuth(token: string): void {
+    syncOfficialV2ChannelAuth(this.officialV2ChannelTargets(), token);
+  }
+  updateAccountProfile(profile: RelayV2AccountProfile): void {
+    syncOfficialV2ChannelProfile(this.officialV2ChannelTargets(), profile);
+  }
+  private setOfficialV2State(next: WebRelayState): void {
+    const prev = this.state;
+    this.state = next;
+    if (shouldEmitOfficialV2StateChange(prev, next)) {
+      this.v2Options?.onStateChanged?.();
     }
+  }
+  private clearV2OptimizeTimer(): void {
+    clearTimeout(this.v2OptimizeTimer);
+    this.v2OptimizeTimer = undefined;
     this.v2OptimizeCandidateStreak = undefined;
   }
-
   private clearV2FailoverTimers(): void {
-    if (this.v2DeferredFailoverTimer !== undefined) {
-      clearTimeout(this.v2DeferredFailoverTimer);
-      this.v2DeferredFailoverTimer = undefined;
-    }
-    if (this.v2AllDrainingRetryTimer !== undefined) {
-      clearTimeout(this.v2AllDrainingRetryTimer);
-      this.v2AllDrainingRetryTimer = undefined;
-    }
+    clearTimeout(this.v2DeferredFailoverTimer);
+    clearTimeout(this.v2AllDrainingRetryTimer);
+    this.v2DeferredFailoverTimer = this.v2AllDrainingRetryTimer = undefined;
     this.clearV2OptimizeTimer();
   }
 
   private isV2SlotIdle(slot: ActiveV2Slot): boolean {
-    if (slot.handle.hasActiveTunnels) {
-      return !slot.handle.hasActiveTunnels();
-    }
-    return (slot.handle.activeBridgeCount?.() ?? 0) === 0;
+    return slot.handle.hasActiveTunnels
+      ? !slot.handle.hasActiveTunnels()
+      : (slot.handle.activeBridgeCount?.() ?? 0) === 0;
   }
 
   private scheduleOfficialV2Optimize(session: number): void {
@@ -363,16 +392,12 @@ export class RemoteRelay {
       const probeFn = this.v2Options?.probeNode ?? probeRelayV2Node;
       const probed = await probeRelayV2Nodes(candidates, probeFn);
       if (session !== this.v2Session) return;
-      for (const item of probed) {
-        if (item.probe) {
-          this.v2CatalogCache.probes.set(item.url, item.probe);
-          if (item.probe.reachable && isRelayV2ProbeUnusableReason(item.probe.reason)) {
-            this.v2AuxiliaryPool.markNodeExcluded(item.url);
-          } else if (item.probe.reachable && !isRelayV2ProbeUnusableReason(item.probe.reason)) {
-            this.v2AuxiliaryPool.clearNodeExclusion(item.url);
-          }
-        }
-      }
+      recordOfficialV2ProbeResults({
+        probed,
+        probes: this.v2CatalogCache.probes,
+        markNodeExcluded: (url) => this.v2AuxiliaryPool.markNodeExcluded(url),
+        clearNodeExclusion: (url) => this.v2AuxiliaryPool.clearNodeExclusion(url),
+      });
       if (this.v2ActiveSlot === activeSlot && this.v2AuxiliaryPool.isActiveForSession(session)) {
         this.v2AuxiliaryPool.sync(session, activeSlot.relayUrl, this.v2CatalogCache.nodes);
       }
@@ -547,7 +572,7 @@ export class RemoteRelay {
    * best usable node discovered by the probe.
    */
   async probeV2Nodes(): Promise<WebRelayV2Node[]> {
-    if (!this.isOfficialV2DirectoryAllowed()) return [];
+    if (!this.isOfficialV2DirectoryAllowed()) return previewOfficialV2Nodes(this.v2Options);
     const session = this.v2Session;
     const catalog = await this.refreshV2Nodes(true);
     const healthyNodes = catalog.filter((node) => isRelayV2NodePrimaryEligible(node));
@@ -556,16 +581,12 @@ export class RemoteRelay {
       const probeFn = this.v2Options?.probeNode ?? probeRelayV2Node;
       probed = await probeRelayV2Nodes(healthyNodes, probeFn);
       if (session === this.v2Session) {
-        for (const item of probed) {
-          if (item.probe) {
-            this.v2CatalogCache.probes.set(item.url, item.probe);
-            if (item.probe.reachable && isRelayV2ProbeUnusableReason(item.probe.reason)) {
-              this.v2AuxiliaryPool.markNodeExcluded(item.url);
-            } else if (item.probe.reachable && !isRelayV2ProbeUnusableReason(item.probe.reason)) {
-              this.v2AuxiliaryPool.clearNodeExclusion(item.url);
-            }
-          }
-        }
+        recordOfficialV2ProbeResults({
+          probed,
+          probes: this.v2CatalogCache.probes,
+          markNodeExcluded: (url) => this.v2AuxiliaryPool.markNodeExcluded(url),
+          clearNodeExclusion: (url) => this.v2AuxiliaryPool.clearNodeExclusion(url),
+        });
         if (this.v2AuxiliaryPool.isActiveForSession(session)) {
           this.v2AuxiliaryPool.sync(
             session,
@@ -656,20 +677,13 @@ export class RemoteRelay {
     const probeFn = this.v2Options?.probeNode ?? probeRelayV2Node;
     const probed = await probeRelayV2Nodes(candidates, probeFn);
     if (session === this.v2Session) {
-      for (const item of probed) {
-        if (item.probe) {
-          this.v2CatalogCache.probes.set(item.url, item.probe);
-          if (item.probe.reachable && isRelayV2ProbeUnusableReason(item.probe.reason)) {
-            this.v2AuxiliaryPool.markNodeExcluded(item.url);
-          } else if (
-            item.probe.reachable &&
-            !isRelayV2ProbeUnusableReason(item.probe.reason) &&
-            !excluded?.has(normalizeNodeUrlKey(item.url))
-          ) {
-            this.v2AuxiliaryPool.clearNodeExclusion(item.url);
-          }
-        }
-      }
+      recordOfficialV2ProbeResults({
+        probed,
+        probes: this.v2CatalogCache.probes,
+        markNodeExcluded: (url) => this.v2AuxiliaryPool.markNodeExcluded(url),
+        clearNodeExclusion: (url) => this.v2AuxiliaryPool.clearNodeExclusion(url),
+        excludedUrls: excluded,
+      });
     }
 
     const ranked = sortProbedRelayV2Nodes(probed, {
@@ -677,22 +691,11 @@ export class RemoteRelay {
       excludeUrls: options.excludeUrls,
     });
 
-    const eligibleProbed = probed.filter((item) => !excluded?.has(normalizeNodeUrlKey(item.url)));
-
-    const allQuotaDraining =
-      ranked.length === 0 &&
-      eligibleProbed.length > 0 &&
-      eligibleProbed.every(
-        (item) => item.probe?.reachable === true && isRelayV2ProbeUnusableReason(item.probe.reason),
-      );
-
-    // Only unreachable candidates (probe failed/timed out) are eligible for fallback WS connect;
-    // nodes that explicitly responded with quota_draining/quota_exceeded/draining are skipped.
-    const fallbackCandidates =
-      ranked.length === 0 && !allQuotaDraining
-        ? eligibleProbed.filter((item) => !item.probe?.reachable)
-        : [];
-
+    const { fallbackCandidates, allQuotaDraining } = classifyOfficialV2Fallbacks({
+      probed,
+      ranked,
+      excludedUrls: excluded,
+    });
     return { ranked, fallbackCandidates, allQuotaDraining };
   }
 
@@ -737,6 +740,7 @@ export class RemoteRelay {
         relayUrl: OFFICIAL_RELAY_V2_URL,
         webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
         node: DEFAULT_OFFICIAL_NODE,
+        isOfficial: true,
       });
       return;
     }
@@ -764,47 +768,28 @@ export class RemoteRelay {
     this.v2AllDrainingRetryTimer.unref();
   }
 
-  private buildOfficialConnectedV2State(params: {
-    relayUrl: string;
-    hostId: string;
-    nodeId?: string | undefined;
-    nodeLabel?: string | undefined;
-  }): WebRelayState {
-    return {
-      status: "connected",
-      protocol: "v2",
-      url: formatRelayV2AccessUrl({
-        webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
-        relayUrl: params.relayUrl,
-        hostId: params.hostId,
-        officialNodeUrls: this.v2CatalogCache.urls(),
-      }),
-      hostId: params.hostId,
-      relayUrl: params.relayUrl,
-      ...(params.nodeId && params.nodeId !== "default" ? { nodeId: params.nodeId } : {}),
-      ...(params.nodeLabel ? { nodeLabel: params.nodeLabel } : {}),
-    };
-  }
-
   private reconcileOfficialV2StateFromAux(): void {
     if (!this.isOfficialV2DirectoryAllowed()) return;
     if (this.state.status === "off" || this.state.status === "stopped") return;
     if (this.v2PrimaryConnected) return;
     const aux = this.v2AuxiliaryPool.firstConnectedSlot();
     if (aux) {
-      this.state = this.buildOfficialConnectedV2State({
-        relayUrl: aux.relayUrl,
-        hostId: relayIdentity(this.data).id,
-        nodeId: aux.nodeId,
-        nodeLabel: aux.nodeLabel,
-      });
+      this.setOfficialV2State(
+        buildOfficialConnectedV2State({
+          relayUrl: aux.relayUrl,
+          hostId: relayIdentity(this.data).id,
+          officialNodeUrls: this.v2CatalogCache.urls(),
+          nodeId: aux.nodeId,
+          nodeLabel: aux.nodeLabel,
+        }),
+      );
       return;
     }
-    this.state = {
+    this.setOfficialV2State({
       status: "connecting",
       protocol: "v2",
       reason: this.v2FallbackConnectingReason,
-    };
+    });
   }
 
   private applyOfficialV2NoPrimaryState(
@@ -869,6 +854,7 @@ export class RemoteRelay {
       relayUrl: target.url,
       webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
       node: target,
+      isOfficial: true,
       transport,
       initialProbeScore,
       onRegisteredConnected: () => {
@@ -1082,6 +1068,8 @@ export class RemoteRelay {
         ...(transport !== undefined ? { transport } : {}),
         localPort: this.resolveLocalPort,
         getPskCandidates: this.resolvePskCandidates,
+        ...this.officialAccountConnectOpts(),
+        ...this.accountPairConnectOpts(),
         onDrained: () => {
           if (handleRef.current) this.drainingV2Handles.delete(handleRef.current);
         },
@@ -1129,13 +1117,7 @@ export class RemoteRelay {
             this.reconcileOfficialV2StateFromAux();
             return;
           }
-          this.state = {
-            status: "connecting",
-            protocol: "v2",
-            ...(reason ? { reason } : {}),
-            ...(detail?.errorCode ? { errorCode: detail.errorCode } : {}),
-            ...(detail?.httpStatus !== undefined ? { httpStatus: detail.httpStatus } : {}),
-          };
+          this.setOfficialV2State(buildV2ConnectingState(reason, detail));
         },
         registered: ({ hostId, quotaDraining, quotaExceeded }) => {
           if (
@@ -1160,9 +1142,10 @@ export class RemoteRelay {
             return;
           }
           const buildConnectedState = (): WebRelayState =>
-            this.buildOfficialConnectedV2State({
+            buildOfficialConnectedV2State({
               relayUrl: candidate.url,
               hostId,
+              officialNodeUrls: this.v2CatalogCache.urls(),
               nodeId: candidate.id,
               nodeLabel: candidate.label,
             });
@@ -1185,7 +1168,7 @@ export class RemoteRelay {
               if (this.v2Handle === handleRef.current) this.v2Handle = undefined;
               if (this.v2ActiveSlot === slot) this.v2ActiveSlot = undefined;
             };
-            this.state = buildConnectedState();
+            this.setOfficialV2State(buildConnectedState());
             this.v2AuxiliaryPool.recordRegisteredOfficialNode(candidate.url);
             this.v2AuxiliaryPool.sync(session, candidate.url, this.v2CatalogCache.nodes);
             this.scheduleOfficialV2Optimize(session);
@@ -1195,14 +1178,14 @@ export class RemoteRelay {
           if (isActive()) {
             this.v2PrimaryConnected = true;
             this.v2AuxiliaryPool.recordRegisteredOfficialNode(candidate.url);
-            this.state = buildConnectedState();
+            this.setOfficialV2State(buildConnectedState());
           }
         },
         stopped: (reason) => {
           if (!promoted) {
             if (reason === "banned" && session === this.v2Session) {
               this.setEnabled(false);
-              this.state = { status: "off", protocol: "v2", reason: "banned" };
+              this.setOfficialV2State({ status: "off", protocol: "v2", reason: "banned" });
             }
             finish(false);
             return;
@@ -1225,6 +1208,7 @@ export class RemoteRelay {
   private handleV2Stopped(
     reason: "unauthorized" | "banned" | "replaced" | "unsupported-version",
   ): void {
+    const isOfficial = this.isOfficialV2DirectoryAllowed();
     this.v2PrimaryConnected = false;
     this.clearV2OptimizeTimer();
     this.selfHostedUpdater.clearLiveInfo();
@@ -1232,9 +1216,13 @@ export class RemoteRelay {
     this.v2AuxiliaryPool.stop();
     if (reason === "unauthorized" || reason === "banned") {
       this.setEnabled(false);
-      this.state = { status: "off", protocol: "v2", reason };
+      const next: WebRelayState = { status: "off", protocol: "v2", reason };
+      if (isOfficial) this.setOfficialV2State(next);
+      else this.state = next;
     } else {
-      this.state = { status: "stopped", protocol: "v2", reason };
+      const next: WebRelayState = { status: "stopped", protocol: "v2", reason };
+      if (isOfficial) this.setOfficialV2State(next);
+      else this.state = next;
     }
   }
 
@@ -1244,6 +1232,7 @@ export class RemoteRelay {
     dialUrl?: string | undefined;
     webEntryUrl: string;
     node?: RelayV2DirectoryNode | undefined;
+    isOfficial?: boolean | undefined;
     transport?: RelayV2TransportMode | undefined;
     initialProbeScore?: number | undefined;
     accessKey?: string | undefined;
@@ -1262,6 +1251,7 @@ export class RemoteRelay {
       dialUrl,
       webEntryUrl,
       node,
+      isOfficial,
       transport,
       initialProbeScore,
       accessKey,
@@ -1302,6 +1292,8 @@ export class RemoteRelay {
       ...(transport !== undefined ? { transport } : {}),
       localPort: this.resolveLocalPort,
       getPskCandidates: this.resolvePskCandidates,
+      ...(isOfficial ? this.officialAccountConnectOpts() : {}),
+      ...this.accountPairConnectOpts(),
       onDrained: () => {
         this.drainingV2Handles.delete(handle);
       },
@@ -1334,13 +1326,9 @@ export class RemoteRelay {
           this.reconcileOfficialV2StateFromAux();
           return;
         }
-        this.state = {
-          status: "connecting",
-          protocol: "v2",
-          ...(reason ? { reason } : {}),
-          ...(detail?.errorCode ? { errorCode: detail.errorCode } : {}),
-          ...(detail?.httpStatus !== undefined ? { httpStatus: detail.httpStatus } : {}),
-        };
+        const nextState = buildV2ConnectingState(reason, detail);
+        if (isOfficial) this.setOfficialV2State(nextState);
+        else this.state = nextState;
       },
       registered: ({ hostId, quotaDraining, quotaExceeded }) => {
         if (!isCurrent()) return;
@@ -1350,7 +1338,13 @@ export class RemoteRelay {
           if (this.isOfficialV2DirectoryAllowed() && this.v2AuxiliaryPool.hasConnectedSlot()) {
             this.reconcileOfficialV2StateFromAux();
           } else {
-            this.state = { status: "connecting", protocol: "v2", reason: "quota-draining" };
+            const nextState: WebRelayState = {
+              status: "connecting",
+              protocol: "v2",
+              reason: "quota-draining",
+            };
+            if (isOfficial) this.setOfficialV2State(nextState);
+            else this.state = nextState;
           }
           onRegisteredQuotaDraining?.();
           return;
@@ -1360,7 +1354,7 @@ export class RemoteRelay {
         if (this.isOfficialV2DirectoryAllowed()) {
           this.v2AuxiliaryPool.recordRegisteredOfficialNode(relayUrl);
         }
-        this.state = {
+        const nextState: WebRelayState = {
           status: "connected",
           protocol: "v2",
           url: formatRelayV2AccessUrl({ webEntryUrl, relayUrl, hostId, pin }),
@@ -1369,6 +1363,8 @@ export class RemoteRelay {
           ...(node && node.id !== "default" ? { nodeId: node.id } : {}),
           ...(node?.label ? { nodeLabel: node.label } : {}),
         };
+        if (isOfficial) this.setOfficialV2State(nextState);
+        else this.state = nextState;
         onRegisteredConnected?.();
       },
       stopped: (reason) => {
@@ -1578,6 +1574,8 @@ export class RemoteRelay {
       ...(selectedOfficialTransport !== undefined ? { transport: selectedOfficialTransport } : {}),
       localPort: this.resolveLocalPort,
       getPskCandidates: this.resolvePskCandidates,
+      ...(kind === "official" ? this.officialAccountConnectOpts() : {}),
+      ...this.accountPairConnectOpts(),
       onDrained: () => {
         if (handleRef.current) this.drainingV2Handles.delete(handleRef.current);
       },
@@ -1629,13 +1627,7 @@ export class RemoteRelay {
         }
       },
       connecting: (reason, detail) => {
-        const nextState: WebRelayState = {
-          status: "connecting",
-          protocol: "v2",
-          ...(reason ? { reason } : {}),
-          ...(detail?.errorCode ? { errorCode: detail.errorCode } : {}),
-          ...(detail?.httpStatus !== undefined ? { httpStatus: detail.httpStatus } : {}),
-        };
+        const nextState = buildV2ConnectingState(reason, detail);
         const isPending = this.pendingV2Migration === pending;
         const isPromoted = !isPending && isPromotedActive();
         this.selfHostedUpdater.onMigrationConnecting(pending, isPending, isPromoted);
@@ -1646,6 +1638,7 @@ export class RemoteRelay {
           this.v2FallbackConnectingReason = "unreachable";
           if (kind === "official" && this.v2AuxiliaryPool.hasConnectedSlot())
             this.reconcileOfficialV2StateFromAux();
+          else if (kind === "official") this.setOfficialV2State(nextState);
           else this.state = nextState;
         }
       },
@@ -1667,7 +1660,11 @@ export class RemoteRelay {
             if (this.v2AuxiliaryPool.hasConnectedSlot()) {
               this.reconcileOfficialV2StateFromAux();
             } else {
-              this.state = { status: "connecting", protocol: "v2", reason: "quota-draining" };
+              this.setOfficialV2State({
+                status: "connecting",
+                protocol: "v2",
+                reason: "quota-draining",
+              });
             }
             this.requestOfficialV2Failover(pending.promotedSession, {
               failedUrl: targetRelayUrl,
@@ -1710,8 +1707,10 @@ export class RemoteRelay {
           this.v2PrimaryConnected = true;
           if (kind === "official") {
             this.v2AuxiliaryPool.recordRegisteredOfficialNode(targetRelayUrl);
+            this.setOfficialV2State(nextState);
+          } else {
+            this.state = nextState;
           }
-          this.state = nextState;
         }
       },
       stopped: (reason) => {
@@ -1800,31 +1799,10 @@ export class RemoteRelay {
       throw new RpcError("relay/migration-not-ready", "Relay v2 handle is missing", {});
     }
 
-    const saved = readServiceOptions(this.data);
-    const next: ReturnType<typeof readServiceOptions> = {
-      ...saved,
-      relayEnabled: true,
-      relayKind: pending.kind,
-      relayProtocol: "v2",
-      ...(pending.kind === "self-hosted" ? { relayV2Url: pending.relayUrl } : {}),
-      ...(pending.kind === "self-hosted" && pending.webEntryUrlProvided
-        ? { relayV2WebEntryUrl: pending.webEntryUrl }
-        : {}),
-    };
-    if (pending.kind === "self-hosted") {
-      if (saved.relayV2Url !== pending.relayUrl) {
-        delete next.relayV2DialUrl;
-      }
-      if (pending.accessKeyProvided) {
-        if (pending.accessKey === undefined) delete next.relayV2AccessKey;
-        else next.relayV2AccessKey = pending.accessKey;
-      }
-      if (pending.pinProvided) {
-        if (pending.pin === undefined) delete next.relayV2Pin;
-        else next.relayV2Pin = pending.pin;
-      }
-    }
-    writeServiceOptions(this.data, next);
+    writeServiceOptions(
+      this.data,
+      buildCommittedV2ServiceOptions(readServiceOptions(this.data), pending),
+    );
 
     // Detach v1 callbacks immediately so late v1 teardown events can never overwrite v2 state.
     this.v1Session += 1;
@@ -1867,13 +1845,14 @@ export class RemoteRelay {
         this.v2ActiveSlot = undefined;
       }
     };
-    this.state = pending.state;
     if (pending.kind === "official") {
+      this.setOfficialV2State(pending.state);
       this.scheduleOfficialV2Optimize(promotedSession);
       void this.v2PinnedChannel.syncCatalog(promotedSession, this.v2CatalogCache.pinnedNodes);
       this.v2AuxiliaryPool.sync(promotedSession, pending.relayUrl, this.v2CatalogCache.nodes);
       this.v2AuxiliaryPool.recordRegisteredOfficialNode(pending.relayUrl);
     } else {
+      this.state = pending.state;
       this.v2PinnedChannel.stop();
       this.v2AuxiliaryPool.stop();
     }

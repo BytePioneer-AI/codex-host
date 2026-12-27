@@ -104,7 +104,9 @@ export function QuotaOrbPopover({
             disabled={refreshing}
             onClick={() => runFetch({ refresh: true })}
           >
-            <UiIcon icon={RefreshIcon} size={13} />
+            <span className={css.iconActionSpin} aria-hidden="true">
+              <UiIcon icon={RefreshIcon} size={13} />
+            </span>
           </button>
           <button type="button" className={css.linkAction} onClick={openAccounts}>
             <span>{t("opsStrip.manageAccounts")}</span>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#33FFFFFF">
+    <item>
+        <shape>
+            <gradient
+                android:startColor="@color/onboarding_btn_start"
+                android:endColor="@color/onboarding_btn_end" />
+            <corners android:radius="999dp" />
+        </shape>
+    </item>
+</ripple>

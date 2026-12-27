@@ -138,11 +138,14 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	fs.IntVar(&cfg.SoftMaxConns, "soft-max-conns", cfg.SoftMaxConns, "soft concurrent connection cap for load-aware multi-node routing (0 = disabled)")
 	var softBandwidthStr string
 	fs.StringVar(&softBandwidthStr, "soft-bandwidth", "0", "soft throughput watermark for load-aware multi-node routing (e.g. 3Mbps, 500KB/s, 0 = disabled)")
-	var monthlyQuotaStr, dailyQuotaStr, rateStr string
+	var monthlyQuotaStr, dailyQuotaStr, accountDailyQuotaStr, rateStr string
 	fs.StringVar(&monthlyQuotaStr, "monthly-quota", "0", "node-wide UTC monthly relay traffic cap (e.g. 850GB, 0 = unlimited)")
 	fs.IntVar(&cfg.BillingDay, "billing-day", cfg.BillingDay, "UTC billing-cycle start day of month (1..28, default 1)")
 	fs.StringVar(&dailyQuotaStr, "daily-quota", "0", "per-host UTC daily relay traffic cap (e.g. 10GB, 0 = unlimited)")
+	fs.StringVar(&accountDailyQuotaStr, "account-daily-quota", "0", "per-account UTC daily relay traffic cap (e.g. 50GB, 0 = unlimited)")
 	fs.StringVar(&rateStr, "rate", "0", "per-host bidirectional throughput cap in bytes/sec (e.g. 10MB, 0 = unlimited)")
+	fs.StringVar(&cfg.AccountPubkeys, "account-pubkeys", "", "comma-separated Ed25519 account public keys (kid:<base64url> or <base64url>)")
+	fs.StringVar(&cfg.AccountIssuer, "account-issuer", cfg.AccountIssuer, "expected iss claim for Ed25519 account relayTokens")
 	fs.StringVar(&cfg.AdminListen, "admin-listen", "", "optional loopback-only HTTP listen address for admin API and /status (e.g. 127.0.0.1:8444)")
 	fs.StringVar(&cfg.AdminToken, "admin-token", "", "optional bearer token protecting /api/* endpoints on --admin-listen")
 	fs.BoolVar(&cfg.AdminHostStats, "admin-host-stats", false, "opt-in per-host operational metrics and disable/enable controls on --admin-listen only")
@@ -178,6 +181,9 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	}
 	if cfg.DailyQuotaBytes, err = relay.ParseByteSize(dailyQuotaStr); err != nil {
 		return fmt.Errorf("invalid --daily-quota: %w", err)
+	}
+	if cfg.AccountDailyQuotaBytes, err = relay.ParseByteSize(accountDailyQuotaStr); err != nil {
+		return fmt.Errorf("invalid --account-daily-quota: %w", err)
 	}
 	if cfg.RateBytesPerSec, err = relay.ParseByteSize(rateStr); err != nil {
 		return fmt.Errorf("invalid --rate: %w", err)

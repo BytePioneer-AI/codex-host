@@ -68,7 +68,7 @@ export class CodeBuddyAdapter implements HarnessAdapter {
    */
   readonly availabilityTimeoutMs = CODEBUDDY_AVAILABILITY_TIMEOUT_MS;
   readonly commandCatalog?: HarnessCommandCatalog;
-  readonly liveCommandCatalog = true;
+  readonly liveCommandCatalog?: boolean;
   readonly sessionImport: CodeBuddySessionImport;
   readonly usageStatistics: ReturnType<typeof createCodeBuddyUsageStatistics>;
   readonly subagents: HarnessSubagentCapability = {
@@ -116,6 +116,7 @@ export class CodeBuddyAdapter implements HarnessAdapter {
           ? CODEBUDDY_COMMAND_CATALOG
           : undefined);
       if (commandCatalog) this.commandCatalog = commandCatalog;
+      if (!this.#profile.staticCommandCatalog) this.liveCommandCatalog = true;
     }
     this.#environment = { ...(options.environment ?? process.env) };
     if (this.#profile.harnessId === CODEBUDDY_RUNTIME_PROFILE.harnessId) {

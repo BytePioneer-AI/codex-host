@@ -23,6 +23,7 @@ export interface ChRealtimeThreadTrigger {
   configChanged: boolean;
   goalChanged: boolean;
   realtimeTranscriptChanged?: boolean;
+  uiCardsChanged?: boolean;
 }
 
 export interface ChRealtimeOptions {
@@ -137,6 +138,7 @@ export class ChRealtime {
     if (patch.configChanged) current.configChanged = true;
     if (patch.goalChanged) current.goalChanged = true;
     if (patch.realtimeTranscriptChanged) current.realtimeTranscriptChanged = true;
+    if (patch.uiCardsChanged) current.uiCardsChanged = true;
   }
   invalidate(id: string): void {
     if (this.watched.has(id)) this.schedule(id, DEFAULT_DEBOUNCE_MS);
@@ -223,6 +225,18 @@ export class ChRealtime {
       this.schedule("", DEFAULT_DEBOUNCE_MS);
     } else if (event.type === "harness-inspection-changed") {
       this.callbacks.harnessInspection?.();
+    } else if (event.type === "ui-cards-changed") {
+      if (event.threadId !== undefined) {
+        if (this.watched.has(event.threadId)) {
+          this.mergeTrigger(event.threadId, { uiCardsChanged: true });
+          this.schedule(event.threadId, DEFAULT_DEBOUNCE_MS);
+        }
+      } else if (event.roomId === undefined) {
+        for (const id of this.watched.keys()) {
+          this.mergeTrigger(id, { uiCardsChanged: true });
+          this.schedule(id, DEFAULT_DEBOUNCE_MS);
+        }
+      }
     } else if (event.type === "item-delta") {
       if (!this.online || !this.watched.has(event.threadId)) return;
       if (this.running.has(event.threadId)) {
@@ -387,7 +401,8 @@ export class ChRealtime {
           trigger.statusChanged ||
           trigger.configChanged ||
           trigger.goalChanged ||
-          trigger.realtimeTranscriptChanged)
+          trigger.realtimeTranscriptChanged ||
+          trigger.uiCardsChanged)
       ) {
         this.mergeTrigger(id, trigger);
       }

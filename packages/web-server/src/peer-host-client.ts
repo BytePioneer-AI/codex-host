@@ -45,6 +45,18 @@ export const DEFAULT_MAX_RECONNECT_DELAY_MS = 10_000;
 export const DEFAULT_RECONNECT_GRACE_MS = 4_500;
 export const DEFAULT_FAST_RECONNECT_DELAY_MS = 200;
 export const REMOTE_GROUPS_LIST_TIMEOUT_MS = 7_000;
+export const REMOTE_READ_RPC_TIMEOUT_MS = 10_000;
+
+const REMOTE_BOUNDED_READ_RPC_METHODS = new Set<string>([
+  c.UI_CARDS_LIST_METHOD,
+  c.UI_CARDS_GET_METHOD,
+  c.ROLES_LIST_METHOD,
+  "codexhost/harness/plugins/list",
+  "codexhost/harness/accounts/sources",
+  "codexhost/account/list",
+  "codexhost/thread/pins/list",
+  "codexhost/thread/sections/list",
+]);
 
 /**
  * Detects a legacy Peer rejecting a projectless thread start, confirming no Thread was created.
@@ -131,6 +143,7 @@ function peerChRpcTimeoutMs(
   if (!method) return undefined;
   if (method === c.GROUPS_LIST_METHOD || method === c.SCHEDULES_LIST_METHOD)
     return REMOTE_GROUPS_LIST_TIMEOUT_MS;
+  if (REMOTE_BOUNDED_READ_RPC_METHODS.has(method)) return REMOTE_READ_RPC_TIMEOUT_MS;
   const params = "params" in body ? body.params : undefined;
   return (
     c.harnessInstallationRequestTimeoutMs(method, params) ?? c.hostExtensionRequestTimeoutMs(method)

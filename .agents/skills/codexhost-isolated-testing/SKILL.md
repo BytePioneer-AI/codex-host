@@ -1,6 +1,6 @@
 ---
 name: codexhost-isolated-testing
-description: 用当前工作树的代码启动独立隔离环境的 Web 或 Desktop，优先使用 ego-browser 真实浏览器（未安装时回退本机 Chrome/Edge CDP 或手动真实浏览器）进行端到端真实能力实测与 UI 渲染截图（桌面/手机、亮暗色、双语），并支持双引擎（Chrome CDP / 原生 macOS WKWebView）性能与内存 A/B 压测，不影响用户正在用的 Host 和数据。用于“实测这个功能”“启动测试环境试一下”“测一下性能/内存/卡顿”“给 UI 改动截图验收”；不用于单元测试或 Desktop 更新兼容审计。
+description: 用当前工作树的代码启动独立隔离环境的 Web 或 Desktop，优先使用 CodexHost 内置侧栏浏览器（`codexhost browser`，不可用时回退本机 Chrome/Edge CDP 或手动真实浏览器）进行端到端真实能力实测与 UI 渲染截图（桌面/手机、亮暗色、双语），并支持双引擎（Chrome CDP / 原生 macOS WKWebView）性能与内存 A/B 压测，不影响用户正在用的 Host 和数据。用于“实测这个功能”“启动测试环境试一下”“测一下性能/内存/卡顿”“给 UI 改动截图验收”；不用于单元测试或 Desktop 更新兼容审计。
 ---
 
 # 隔离实测与 UI 截图
@@ -15,7 +15,7 @@ description: 用当前工作树的代码启动独立隔离环境的 Web 或 Desk
 CODEXHOST_DATA_DIR=/tmp/codexhost-try npm start web -- --port 4401 --ch-data /tmp/codexhost-try
 ```
 
-端口避开用户正在用的 Web（默认 4400）。启动后按第 3 节优先使用 `ego-browser` 真实浏览器（本机未安装时回退本机 Chrome/Edge CDP 或手动打开真实浏览器）访问终端输出的地址，完成真实能力验证与渲染截图。
+端口避开用户正在用的 Web（默认 4400）。启动后按第 3 节优先使用 CodexHost 内置侧栏浏览器（`codexhost browser`，侧栏浏览器桥不可用时回退本机 Chrome/Edge CDP 或手动打开真实浏览器）访问终端输出的地址，完成真实能力验证与渲染截图。
 
 ## 2. Desktop（会替换正在运行的 Codex Desktop）
 
@@ -27,14 +27,14 @@ CODEXHOST_DATA_DIR=/tmp/codexhost-try npm start
 
 ## 3. 浏览器驱动与测试模式选型
 
-**默认铁律：Web 功能实测、发版冒烟验收、Bug 复现与 UI 截图，一律优先使用 `ego-browser` 真实浏览器测试真实能力；若当前机器未安装 `ego-browser`，不得因此跳过实测或 PR 截图，必须按下方回退阶梯完成真实能力测试与渲染截图。**
+**默认铁律：Web 功能实测、发版冒烟验收、Bug 复现与 UI 截图，一律优先使用 CodexHost 内置侧栏浏览器（`codexhost browser`）测试真实能力；若当前环境无活跃侧栏浏览器桥（`SIDEBAR_BROWSER_UNAVAILABLE`）或需要底层 CDP 网络拦截造数，不得因此跳过实测或 PR 截图，必须按下方回退阶梯完成真实能力测试与渲染截图。**
 
 | 优先级 / 场景 | 驱动要求 | 说明与参考 |
 | --- | --- | --- |
-| **第 1 档（默认首选）：常规 Web 功能实测、端到端真实能力验收、发版全量冒烟、Bug 复现与 UI 截图** | **`ego-browser`（真实 Chromium 浏览器）** | 先检查本机 `command -v ego-browser`。已安装时先运行 `ego-browser skill` 读取当前版本指南，通过 `ego-browser nodejs` 连隔离端口做真实点击、输入、建会话、切换状态、截桌面/手机与亮暗色图；需视口切换或底层 CDP 能力时直接用 `page.cdp()`，不另起无头浏览器；测完新起一轮调用 `task.finish({ keep: [] })` 关闭测试页 |
-| **第 2 档（未装 `ego-browser` 或无图形界面环境的标准回退）** | **本机 Chrome / Edge / Chromium 独立 CDP（有头优先，无头兜底）** | 当本机未安装 `ego-browser`（常见于社区贡献者环境）或处于无图形界面远端环境时自动回退：使用独立 `--user-data-dir` + `--remote-debugging-port` 驱动真实能力闭环与多视口/亮暗色截图；详见 [references/cdp-testing-and-screenshots.md](references/cdp-testing-and-screenshots.md)，并在测试汇报中注明实际所用驱动 |
+| **第 1 档（默认首选）：常规 Web 功能实测、端到端真实能力验收、发版全量冒烟、Bug 复现与 UI 截图** | **CodexHost 内置侧栏浏览器（`codexhost browser`）** | 通过 `"$CODEXHOST_CLI_PATH" browser`（或 `PATH` 上的 `codexhost browser`）驱动：用 `browser open <url> --new` 打开隔离端口页，结合 `browser snapshot`、`browser run --steps` / `browser run-code` 做真实点击、输入、建会话、切换状态与断言，用 `browser console` / `browser network` 查错；拍桌面/手机渲染图时切 `--viewport 1280x800` 或 `--device phone` 后执行 `browser screenshot --out <path>`，测完执行 `browser close --tab <key>` 关闭本次测试标签页（如改过视口同步恢复 `--viewport auto`） |
+| **第 2 档（侧栏浏览器不可用、无图形界面或需 CDP 拦截造数的标准回退）** | **本机 Chrome / Edge / Chromium 独立 CDP（有头优先，无头兜底）** | 当出现 `SIDEBAR_BROWSER_UNAVAILABLE`（常见于纯 CLI / 外部贡献者未启动 CodexHost 侧栏或无图形界面远端环境），或需要 CDP `Fetch.enable` 网络层拦截造数 / 隔离实例自身侧栏桥自测时自动回退：使用独立 `--user-data-dir` + `--remote-debugging-port` 驱动真实能力闭环与多视口/亮暗色截图；详见 [references/cdp-testing-and-screenshots.md](references/cdp-testing-and-screenshots.md)，并在测试汇报中注明实际所用驱动 |
 | **第 3 档（CDP 自动化也受限时的保底回退）** | **手动打开本机真实浏览器** | 直接打开隔离 Web 地址手动走完功能闭环并手动拍摄脱敏截图附入 PR 描述，确保可见 UI 改动提 PR 仍满足截图验收要求 |
-| WebKit（Tauri macOS 壳 / Safari）专属滚动/内存压测，或需完全零背景噪声的 A/B 性能基准 | 原生 macOS `WKWebView` / 独立 Chrome CDP | `ego-browser` 与 Chrome 均为 Chromium，无法复现 WebKit 橡皮筋回弹、无 `overflow-anchor` 与 4 进程 RSS 内存特征；详见 [references/perf-and-webkit-benchmarking.md](references/perf-and-webkit-benchmarking.md) |
+| WebKit（Tauri macOS 壳 / Safari）专属滚动/内存压测，或需完全零背景噪声的 A/B 性能基准 | 原生 macOS `WKWebView` / 独立 Chrome CDP | CodexHost 内置侧栏浏览器与 Chrome 均为 Chromium，无法复现 WebKit 橡皮筋回弹、无 `overflow-anchor` 与 4 进程 RSS 内存特征；详见 [references/perf-and-webkit-benchmarking.md](references/perf-and-webkit-benchmarking.md) |
 | 官方 Codex Desktop（Electron）宿主集成或私有绑定兼容 | 隔离 Desktop（见第 2 节） | Desktop 升级兼容或输入卡顿排查转用 `codexhost-update-impact-audit` |
 
 适用场景：
@@ -46,10 +46,10 @@ CODEXHOST_DATA_DIR=/tmp/codexhost-try npm start
 
 核心原则：
 
-- **必须测试真实能力，走完端到端闭环**：涉及会话建线程、模型回复后状态、设置持久化、工作区/Worktree/群聊或跨步交互的功能，无论使用 `ego-browser` 还是回退的 Chrome/Edge CDP，都必须真实操作跑完完整链路（可优先选轻量模型发简短测试消息），严禁只测静态页面、只测草稿态或用假数据糊弄过关。
-- **不因缺特定浏览器阻断贡献者与 PR 截图**：本机已装 `ego-browser` 时默认直接用它；未装时顺畅回退到本机 Chrome/Edge CDP 或手动真实浏览器完成实测与脱敏截图，绝不因为没装 `ego-browser` 报错卡死或省掉 PR 渲染截图。
-- **`ego-browser` 共享 Profile 安全守则**：严禁对用户日常 profile 执行全局清 Cookie/缓存/存储操作（动手前先读 `ego-browser` Skill 的 `references/clearing-state.md`）；严禁关闭标有 `(user)` 的用户标签页；任务结束后必须调用 `task.finish({ keep: [] })` 清理本次测试标签页。
-- 仅在确实无法自然触发的高成本聚合态/罕见异常态或确定性性能压测中使用 `page.cdp()` / CDP `Fetch.enable` / 隔离 Mock Host，不修改业务代码、不在页面内覆盖 `window.fetch`，并在汇报中明示实际所用浏览器驱动与 Mock 范围。
+- **必须测试真实能力，走完端到端闭环**：涉及会话建线程、模型回复后状态、设置持久化、工作区/Worktree/群聊或跨步交互的功能，无论使用 CodexHost 内置侧栏浏览器还是回退的 Chrome/Edge CDP，都必须真实操作跑完完整链路（可优先选轻量模型发简短测试消息），严禁只测静态页面、只测草稿态或用假数据糊弄过关。
+- **不因缺特定浏览器阻断贡献者与 PR 截图**：在活跃 CodexHost 会话中默认直接使用 `codexhost browser`；若侧栏浏览器桥不可用，顺畅回退到本机 Chrome/Edge CDP 或手动真实浏览器完成实测与脱敏截图，绝不因为无侧栏浏览器报错卡死或省掉 PR 渲染截图。
+- **CodexHost 侧栏浏览器协作与隔离守则**：始终用 `--new` 打开独立协作标签页访问隔离端口，严禁修改或关闭用户的其它标签页；遇到 `[ERRORS DETECTED]` 必须立刻排查 `browser console` / `browser network`，遇到 `USER_TOOK_OVER` / `USER_IN_CONTROL` 立即停手等待用户交还；任务结束后必须用 `browser close --tab <key>` 关闭本次测试标签页（必要时恢复 `--viewport auto`）。
+- 仅在确实无法自然触发的高成本聚合态/罕见异常态或确定性性能压测中使用独立 CDP `Fetch.enable` / 隔离 Mock Host，不修改业务代码、不在页面内覆盖 `window.fetch`，并在汇报中明示实际所用浏览器驱动与 Mock 范围。
 - 截完图必须用读图工具逐张肉眼检查对比度、排版截断、焦点框残留与隐私脱敏，确认无误后再交付。
 
 ## 4. 隔离与清理规则
@@ -57,7 +57,7 @@ CODEXHOST_DATA_DIR=/tmp/codexhost-try npm start
 - 不加 `--restart-host`，不运行 `npm stop`，不改 `~/.codexhost`。
 - Codex 账号与各 Harness 的原生登录状态与用户共用：需要验证真实建线程、模型回复或状态切换的链路时，直接用简短测试消息（优先轻量模型）跑完完整流程；高成本聚合态或罕见异常态再用 CDP Fixture 造数。
 - 用完按以下顺序清理，不遗留后台进程与临时目录：
-  1. 关闭本次 `ego-browser` 测试空间（`task.finish({ keep: [] })`），若回退使用了独立 Chrome 则结束该进程，并停止本次 Web 进程；
+  1. 关闭本次 CodexHost 侧栏测试标签页（`browser close --tab <key>`，必要时恢复 `--viewport auto`），若回退使用了独立 Chrome 则结束该进程，并停止本次 Web 进程；
   2. 停止隔离 Host：
      `target/debug/codexhost host stop --node <node> --host-runtime <工作树绝对路径>/packages/host-runtime/dist/main.js --data /tmp/codexhost-try`
   3. 删除 `/tmp/codexhost-try`。

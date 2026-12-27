@@ -49,6 +49,7 @@ function createFakeBridge() {
   const bridge: NativeHeaderChromeBridge = {
     version: 1,
     platform: "ios",
+    hideSafe: true,
     update: (state) => {
       states.push(state);
     },
@@ -156,6 +157,52 @@ describe("native-header-chrome", () => {
     expect(fake.listenerCount()).toBe(0);
   });
 
+  it("re-measures for covering layers but not for chat churn under the phone root", async () => {
+    let pending: FrameRequestCallback | undefined;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      pending = cb;
+      return 1;
+    });
+    const settle = async () => {
+      await Promise.resolve();
+      const cb = pending;
+      pending = undefined;
+      cb?.(0);
+    };
+
+    const { leadingBtn } = mountPhoneHeader();
+    const measure = vi.spyOn(leadingBtn, "getBoundingClientRect");
+    const stage = document.querySelector("[data-phone-stage]")!;
+    const chat = document.createElement("div");
+    stage.appendChild(chat);
+    const fake = createFakeBridge();
+    const dispose = startNativeHeaderChromeBridge({
+      panelInfo: createPanelInfo(null),
+      targetWindow: window,
+      bridge: fake.bridge,
+    });
+    await settle();
+    measure.mockClear();
+
+    const row = document.createElement("p");
+    row.textContent = "streamed token";
+    chat.appendChild(row);
+    row.className = "streaming";
+    row.setAttribute("aria-label", "Copy");
+    await settle();
+    expect(measure).not.toHaveBeenCalled();
+
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    mockRect(dialog, 300, 200, 40, 120);
+    document.body.appendChild(dialog);
+    await settle();
+    expect(fake.states.at(-1)?.visible).toBe(false);
+
+    dispose();
+  });
+
   it("rechecks foreground blockers before dispatching native actions", () => {
     const { leadingBtn, newSessionBtn } = mountPhoneHeader();
     const onLeading = vi.fn();
@@ -189,6 +236,59 @@ describe("native-header-chrome", () => {
     fake.emitAction("newSession");
     expect(onLeading).toHaveBeenCalledTimes(1);
     expect(onNewSession).toHaveBeenCalledTimes(1);
+
+    dispose();
+  });
+
+  it("does not trigger layout reads on per-frame stage/drawer transform mutations during phone swipe", async () => {
+    let pending: FrameRequestCallback | undefined;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      pending = cb;
+      return 1;
+    });
+    const settle = async () => {
+      await Promise.resolve();
+      const cb = pending;
+      pending = undefined;
+      cb?.(0);
+    };
+
+    const { leadingBtn } = mountPhoneHeader();
+    const corner = document.querySelector<HTMLElement>("[data-conversation-header-corner]")!;
+    const stage = document.querySelector<HTMLElement>("[data-phone-stage]")!;
+    const drawer = document.createElement("div");
+    drawer.setAttribute("data-phone-drawer", "");
+    document.querySelector("[data-phone]")!.prepend(drawer);
+
+    const leadingMeasure = vi.spyOn(leadingBtn, "getBoundingClientRect");
+    const cornerMeasure = vi.spyOn(corner, "getBoundingClientRect");
+    const fake = createFakeBridge();
+    const dispose = startNativeHeaderChromeBridge({
+      panelInfo: createPanelInfo(null),
+      targetWindow: window,
+      bridge: fake.bridge,
+    });
+    await settle();
+    expect(fake.states.at(-1)?.visible).toBe(true);
+
+    // Entering stage-active hides native chrome once without reading header geometry.
+    leadingMeasure.mockClear();
+    cornerMeasure.mockClear();
+    stage.setAttribute("data-phone-stage-active", "left");
+    drawer.style.visibility = "visible";
+    await settle();
+    expect(fake.states.at(-1)?.visible).toBe(false);
+    expect(leadingMeasure).not.toHaveBeenCalled();
+    expect(cornerMeasure).not.toHaveBeenCalled();
+
+    // Per-frame transform writes while dragging must not schedule sync or read layout.
+    for (let px = 10; px <= 200; px += 20) {
+      stage.style.transform = `translate3d(${px}px, 0, 0) scale(0.97)`;
+      drawer.style.transform = `translate3d(${-40 + px * 0.2}px, 0, 0)`;
+      await settle();
+    }
+    expect(leadingMeasure).not.toHaveBeenCalled();
+    expect(cornerMeasure).not.toHaveBeenCalled();
 
     dispose();
   });

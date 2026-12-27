@@ -18,8 +18,16 @@ final class NativeHeaderChromeModel: ObservableObject {
             renderedTrailing = nextState.trailing
             isVisible = true
         } else {
-            // Preserve the last rendered geometry during the brief fade-out animation.
-            isVisible = false
+            // Tear down native glass views immediately instead of keeping them
+            // mounted across a fade-out (iOS 26 Liquid Glass inside a
+            // GlassEffectContainer can keep compositing over opening sheets/drawers).
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                isVisible = false
+                renderedLeading = nil
+                renderedTrailing = nil
+            }
         }
     }
 
@@ -70,17 +78,19 @@ struct NativeHeaderChromeOverlayView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *), !reduceTransparency {
-                GlassEffectContainer(spacing: 8) {
-                    controlsLayer(useLiquidGlass: true)
+            if model.isVisible {
+                #if compiler(>=6.2)
+                if #available(iOS 26.0, *), !reduceTransparency {
+                    GlassEffectContainer(spacing: 8) {
+                        controlsLayer(useLiquidGlass: true)
+                    }
+                } else {
+                    controlsLayer(useLiquidGlass: false)
                 }
-            } else {
+                #else
                 controlsLayer(useLiquidGlass: false)
+                #endif
             }
-            #else
-            controlsLayer(useLiquidGlass: false)
-            #endif
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .ignoresSafeArea()
@@ -92,17 +102,11 @@ struct NativeHeaderChromeOverlayView: View {
         ZStack(alignment: .topLeading) {
             if let leading = model.renderedLeading {
                 leadingControl(leading, useLiquidGlass: useLiquidGlass)
-                    .opacity(model.isVisible ? 1.0 : 0.0)
-                    .scaleEffect(model.isVisible ? 1.0 : 0.95)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: model.isVisible)
                     .position(x: leading.rect.midX, y: leading.rect.midY)
             }
 
             if let trailing = model.renderedTrailing {
                 trailingControl(trailing, useLiquidGlass: useLiquidGlass)
-                    .opacity(model.isVisible ? 1.0 : 0.0)
-                    .scaleEffect(model.isVisible ? 1.0 : 0.95)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: model.isVisible)
                     .position(x: trailing.rect.midX, y: trailing.rect.midY)
             }
         }

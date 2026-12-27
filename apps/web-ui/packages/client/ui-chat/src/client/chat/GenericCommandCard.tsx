@@ -3,7 +3,9 @@ import type { ChatViewSlotProps, CommandRowOwnerProps } from "../contract/slots.
 import {
   DisclosureRow,
   IconApiOutlineRegular,
+  StateDot,
   TextShimmer,
+  useRowRunningFocus,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import a11yCss from "./accessibility.module.css";
 import css from "./GenericCommandCard.module.css";
@@ -52,6 +54,10 @@ export const GenericCommandCard = memo(function GenericCommandCard({
   const title = node.name ?? t("command.title");
   const state = stateOf(node.outcome);
   const running = state === "running";
+  const focus = useRowRunningFocus();
+  const shimmer = running && (focus === null ? true : focus.shimmer);
+  const trailingMeta = shimmer ? focus?.trailingMeta : undefined;
+  const icon = running && !shimmer ? <StateDot state="ongoing" size={12} /> : COMMAND_ICON;
   // A structured result owns the summary, so even a single detail line needs disclosure.
   const body =
     text !== undefined && text.length > 0 && (result !== undefined || text.includes("\n"))
@@ -93,9 +99,11 @@ export const GenericCommandCard = memo(function GenericCommandCard({
       <DisclosureRow
         leadingClassName={css.leading}
         titleClassName={css.title}
-        icon={COMMAND_ICON}
+        icon={icon}
         title={title}
         running={running}
+        shimmer={shimmer}
+        trailingMeta={trailingMeta}
         open={open}
         expandable={body !== null}
         expandOnRowClick

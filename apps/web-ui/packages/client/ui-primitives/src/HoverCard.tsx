@@ -325,6 +325,7 @@ export function HoverCard({
   const card = open && pos !== null && !suppressed && (
     <div
       ref={cardRef}
+      data-hover-card=""
       className={clsx(
         css.card,
         variant === "preview" && css.preview,

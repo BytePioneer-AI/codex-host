@@ -308,8 +308,26 @@ function computeNextBuildNumber(runNumber, builds) {
   return String(Math.max(candidateRun, maxExisting + 1));
 }
 
+export function isReleaseTagRef(ref) {
+  const normalized = String(ref ?? "").trim();
+  if (!normalized.startsWith("refs/tags/v")) {
+    return false;
+  }
+  const version = normalized.slice("refs/tags/v".length);
+  if (!/^\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
+    return false;
+  }
+  const dashIndex = version.indexOf("-");
+  if (dashIndex === -1) {
+    return true;
+  }
+  const prereleaseId = version.slice(dashIndex + 1);
+  return !/^test(?:\.|$)/.test(prereleaseId);
+}
+
 export function decideTestFlightPlan({
   trigger,
+  ref = "",
   packageVersion,
   runNumber,
   iosSourceChanged = false,
@@ -341,6 +359,15 @@ export function decideTestFlightPlan({
   }
 
   if (trigger === "push") {
+    if (!isReleaseTagRef(ref)) {
+      return {
+        shouldUpload: false,
+        marketingVersion: normalizedPackageVersion,
+        buildNumber,
+        reason: "non-release-push",
+        daysUntilExpiration,
+      };
+    }
     const marketingVersion = maxSemver(normalizedPackageVersion, latestLiveVersion);
     if (iosSourceChanged === true) {
       return {
@@ -510,6 +537,7 @@ async function fetchAllBuilds(client, appId) {
 
 export async function planTestFlightRun({
   trigger,
+  ref = "",
   packageVersion,
   runNumber,
   iosSourceChanged = false,
@@ -526,14 +554,17 @@ export async function planTestFlightRun({
   log = (line) => console.log(line),
 }) {
   const hasCredentials = Boolean(keyId && issuerId && privateKeyPem);
+  const isReleaseTagPush = trigger === "push" && isReleaseTagRef(ref);
+  const skipMacosUnlessUploading = trigger === "schedule" || trigger === "push";
   const needsAscQuery =
     trigger === "schedule" ||
-    (trigger === "push" && iosSourceChanged === true) ||
+    (isReleaseTagPush && iosSourceChanged === true) ||
     (trigger === "workflow_dispatch" && forceUpload === true);
 
   if (!needsAscQuery) {
     const plan = decideTestFlightPlan({
       trigger,
+      ref,
       packageVersion,
       runNumber,
       iosSourceChanged,
@@ -545,7 +576,7 @@ export async function planTestFlightRun({
     });
     return {
       ...plan,
-      shouldRunMacos: trigger === "schedule" ? plan.shouldUpload : true,
+      shouldRunMacos: skipMacosUnlessUploading ? plan.shouldUpload : true,
     };
   }
 
@@ -560,7 +591,7 @@ export async function planTestFlightRun({
     );
     return {
       shouldUpload: false,
-      shouldRunMacos: trigger !== "schedule",
+      shouldRunMacos: !skipMacosUnlessUploading,
       marketingVersion: normalizeMarketingVersion(packageVersion),
       buildNumber: String(parsePositiveInt(runNumber, 1)),
       reason: "missing-asc-secrets",
@@ -581,6 +612,7 @@ export async function planTestFlightRun({
   const builds = await fetchAllBuilds(client, appId);
   const plan = decideTestFlightPlan({
     trigger,
+    ref,
     packageVersion,
     runNumber,
     iosSourceChanged,
@@ -593,7 +625,7 @@ export async function planTestFlightRun({
 
   return {
     ...plan,
-    shouldRunMacos: trigger === "schedule" ? plan.shouldUpload : true,
+    shouldRunMacos: skipMacosUnlessUploading ? plan.shouldUpload : true,
   };
 }
 
@@ -1013,6 +1045,7 @@ export async function runIosTestFlightCli(
   if (command === "plan") {
     const result = await planTestFlightRun({
       trigger: (env.EVENT_NAME ?? "").trim(),
+      ref: (env.GITHUB_REF ?? "").trim(),
       packageVersion: (env.PACKAGE_VERSION ?? "").trim(),
       runNumber: env.RUN_NUMBER,
       iosSourceChanged: parseBooleanEnv(env.IOS_SOURCE_CHANGED, false),

@@ -5,6 +5,7 @@ import {
   scaleAnnotationItem,
   type AnnotationItem,
 } from "./image-annotator-core.ts";
+import { saveExportedBlob } from "./mobile-download-bridge.ts";
 
 /** Cap exported longest edge to guard against browser canvas OOM on ultra-high-res photos. */
 export const MAX_ANNOTATOR_EXPORT_EDGE = 4096;
@@ -106,15 +107,11 @@ export async function copyPngPromiseToClipboard(blobPromise: Promise<Blob>): Pro
   }
 }
 
-export function downloadPngBlob(blob: Blob, filename: string, doc: Document): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = doc.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  doc.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+export async function downloadPngBlob(blob: Blob, filename: string, doc: Document): Promise<void> {
+  await saveExportedBlob(
+    { blob, fileName: filename, mimeType: "image/png" },
+    { doc, targetWindow: doc.defaultView ?? undefined },
+  );
 }
 
 export async function exportCompositePng(options: {

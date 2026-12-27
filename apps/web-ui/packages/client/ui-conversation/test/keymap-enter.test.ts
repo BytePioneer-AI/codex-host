@@ -154,4 +154,70 @@ describe("composer keyboard", () => {
       editor.dispose();
     }
   });
+
+  it("submits on the first Enter after Chinese IME commit on Safari within ProseMirror's 200ms window", async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    vi.spyOn(navigator, "vendor", "get").mockReturnValue("Apple Computer, Inc.");
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    try {
+      const { DraftEditorRuntime: SafariRuntime } =
+        await import("../src/client/input/editor/runtime.ts");
+      const { registerComposerKeymap: registerSafariKeymap } =
+        await import("../src/client/input/editor/keymap.ts");
+      const root = document.createElement("div");
+      document.body.append(root);
+      const editor = new SafariRuntime({
+        onUpdate: () => {},
+        openReference: () => false,
+        activeClaimToken: () => null,
+        lexicon: () => new Map(),
+        resolveLexicon: () => undefined,
+      });
+      editor.setRootElement(root);
+      const sends: boolean[] = [];
+      registerSafariKeymap(editor, {
+        arbitrate: () => "pass",
+        space: () => false,
+        dismissPopup: () => {},
+        canSubmit: () => true,
+        recallHistory: () => false,
+        submit: (accelerated) => sends.push(accelerated),
+        intakeFiles: () => {},
+        pasteText: () => {},
+      });
+      const press = (key: string, init: KeyboardEventInit = {}) => {
+        const event = new KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        root.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      try {
+        editor.setDraft("你好");
+        root.dispatchEvent(new CompositionEvent("compositionstart"));
+        root.dispatchEvent(new CompositionEvent("compositionend"));
+
+        // Same-tick (< 10ms) Enter stays unconsumed to guard Safari's reordered IME-confirm Enter.
+        expect(press("Enter")).toBe(false);
+        expect(sends).toEqual([]);
+
+        // 50ms later (> 10ms, still inside prosemirror-view's 200ms Safari suppression window),
+        // Shift+Enter inserts a line break and plain Enter submits on the first press.
+        vi.advanceTimersByTime(50);
+        expect(press("Enter", { shiftKey: true })).toBe(true);
+        expect(editor.detectText).toBe("你好\n");
+
+        expect(press("Enter")).toBe(true);
+        expect(sends).toEqual([false]);
+      } finally {
+        editor.dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

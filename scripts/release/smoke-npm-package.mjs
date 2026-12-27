@@ -1,15 +1,22 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  DESKTOP_SHELL_VERSION_FILE,
+  ELECTRON_RUNTIME_APP_DIR_RELATIVE,
+  ELECTRON_RUNTIME_MANIFEST_RELATIVE,
+  WINDOWS_SHELL_DIR_RELATIVE,
+} from "./electron-runtime.mjs";
+import {
   LINUX_GLIBC_BASELINE_IMAGE,
   verifyLinuxGlibcBaseline,
   verifyLinuxGlibcLoad,
 } from "./linux-glibc.mjs";
-import { MACOS_SHELL_APP_RELATIVE, MACOS_SHELL_EXECUTABLE_PATH } from "./macos-shell-bundle.mjs";
+import { MACOS_SHELL_APP_RELATIVE } from "./macos-shell-bundle.mjs";
 import {
   NPM_PLATFORM_PACKAGE_NAMES,
   npmTarballFileName,
@@ -117,10 +124,7 @@ export async function smokeNpmPackage({
       const executables = [
         ...executablePaths,
         ...(target.hostPlatform === "darwin"
-          ? [
-              MACOS_SHELL_EXECUTABLE_PATH,
-              `app/web-modules/node_modules/node-pty/prebuilds/darwin-${architecture}/spawn-helper`,
-            ]
+          ? [`app/web-modules/node_modules/node-pty/prebuilds/darwin-${architecture}/spawn-helper`]
           : []),
       ];
       for (const relative of executables) {
@@ -128,12 +132,40 @@ export async function smokeNpmPackage({
         if ((mode & 0o111) === 0) throw new Error(`${relative} is not executable`);
       }
     }
-    if (target.hostPlatform === "darwin") {
-      execFileSync(
-        "/usr/bin/codesign",
-        ["--verify", "--deep", "--strict", path.join(packageRoot, MACOS_SHELL_APP_RELATIVE)],
-        { stdio: "inherit" },
+    if (target.hostPlatform !== "linux") {
+      if (
+        existsSync(path.join(packageRoot, ...MACOS_SHELL_APP_RELATIVE.split("/"))) ||
+        existsSync(path.join(packageRoot, ...WINDOWS_SHELL_DIR_RELATIVE.split("/")))
+      ) {
+        throw new Error("npm platform package unexpectedly embeds desktop shell binaries");
+      }
+      for (const required of [
+        ELECTRON_RUNTIME_MANIFEST_RELATIVE,
+        `${ELECTRON_RUNTIME_APP_DIR_RELATIVE}/main.cjs`,
+        `${ELECTRON_RUNTIME_APP_DIR_RELATIVE}/${DESKTOP_SHELL_VERSION_FILE}`,
+        `${ELECTRON_RUNTIME_APP_DIR_RELATIVE}/runtime-installer.mjs`,
+      ]) {
+        if (!existsSync(path.join(packageRoot, ...required.split("/")))) {
+          throw new Error(
+            `npm platform package missing lightweight desktop shell asset: ${required}`,
+          );
+        }
+      }
+      const shellVersion = JSON.parse(
+        await readFile(
+          path.join(
+            packageRoot,
+            ...ELECTRON_RUNTIME_APP_DIR_RELATIVE.split("/"),
+            DESKTOP_SHELL_VERSION_FILE,
+          ),
+          "utf8",
+        ),
       );
+      if (shellVersion?.appVersion !== version) {
+        throw new Error(
+          `npm platform package ${DESKTOP_SHELL_VERSION_FILE} reported '${shellVersion?.appVersion}', expected '${version}'`,
+        );
+      }
     }
     const command = path.join(
       directory,

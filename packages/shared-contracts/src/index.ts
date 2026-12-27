@@ -159,7 +159,6 @@ export {
   isGroupMessageVisibleToMember,
   isRemoteGroupMember,
   LEGACY_MAX_GROUP_AGENT_HOPS,
-  MAX_FORMER_THREAD_IDS_PER_SEAT,
   MAX_GROUP_AGENT_HOPS,
   buildGroupFileAttachmentId,
   formatGroupMemberMentionLink,
@@ -191,6 +190,7 @@ export {
 export * from "./group-chat.js";
 export * from "./schedules-pure.js";
 export * from "./schedules.js";
+export * from "./ui-cards.js";
 export * from "./web.js";
 export * from "./web-git.js";
 export * from "./workspace-content-search.js";
@@ -653,6 +653,13 @@ export {
 export { desktopImageAttachmentPaths } from "./desktop-attachments.js";
 
 export {
+  BROWSER_HANDBACK_NOTICE_PREFIX,
+  formatBrowserHandbackNotice,
+  parseBrowserHandbackNotice,
+  type BrowserHandbackNotice,
+} from "./browser-handback-notice.js";
+
+export {
   THREAD_WATCH_NOTICE_HEADER,
   THREAD_WATCH_NOTICE_OUTCOMES,
   THREAD_WATCH_SET_MEMBER_OUTCOMES,
@@ -718,6 +725,7 @@ export {
 } from "./thread-title.js";
 
 export {
+  MAX_USAGE_OUTPUT_TIMINGS,
   persistedThreadUsageValuesSchema,
   usageMeasurementsSchema,
   mergeUsageOutputTimings,
@@ -787,10 +795,14 @@ export {
   remotePeerNodeIdSchema,
   remotePeerHostIdSchema,
   remotePeerTransportKindSchema,
+  remotePeerRelayV2TrustDomainSchema,
   remotePeerRelayV2ConfigSchema,
   remotePeerSshAuthModeSchema,
   remotePeerSshConfigSchema,
   remotePeerSshSummarySchema,
+  remotePeerEditableSshSchema,
+  remotePeerEditableResultSchema,
+  remotePeerSshUpdateSchema,
   remotePeerColorSchema,
   remotePeerStateSchema,
   remotePeerShareOriginKindSchema,
@@ -894,10 +906,14 @@ export {
   type RemotePeerCapabilities,
   type RemotePeerHostId,
   type RemotePeerTransportKind,
+  type RemotePeerRelayV2TrustDomain,
   type RemotePeerRelayV2Config,
   type RemotePeerSshAuthMode,
   type RemotePeerSshConfig,
   type RemotePeerSshSummary,
+  type RemotePeerEditableSsh,
+  type RemotePeerEditableResult,
+  type RemotePeerSshUpdate,
   type RemotePeerState,
   type RemotePeerShareOriginKind,
   type RemotePeerShareOrigin,
@@ -970,3 +986,14 @@ export { desktopProjectDefinitions, desktopProjectPathKey } from "./desktop-proj
 
 export * from "./harness-enablement.js";
 export * from "./worktree.js";
+export * from "./account.js";
+export * from "./sidebar-browser-bridge.js";
+export type {
+  SidebarBrowserActionKind,
+  SidebarBrowserCollabTabSummary,
+  SidebarBrowserControlAction,
+  SidebarBrowserControlMode,
+  SidebarBrowserControlState,
+  SidebarBrowserTakeoverReason,
+  SidebarBrowserTargetRect,
+} from "./sidebar-browser.js";

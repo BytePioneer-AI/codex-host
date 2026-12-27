@@ -4,8 +4,13 @@ import { pushApi } from "./api.ts";
 import {
   getMobileNotificationsBridge,
   getShellNotificationBridge,
+  LEGACY_NOTIFICATION_SOUNDS,
+  SHELL_BUILTIN_SOUNDS,
   type ShellNotificationMode,
   type ShellNotificationPermission,
+  type ShellNotificationSoundConfig,
+  type ShellNotificationSoundPatch,
+  type ShellNotificationSoundPreset,
   type ShellNotificationState,
 } from "./shell-notifications.ts";
 
@@ -77,6 +82,79 @@ export function isShellNotificationMode(targetWindow?: Window): boolean {
 
 function normalizeShellNotificationMode(mode: string | undefined): ShellNotificationMode {
   return mode === "badge" || mode === "both" ? mode : "banner";
+}
+
+const DEFAULT_SHELL_SOUND_VOLUME = 70;
+
+function normalizeShellSoundPreset(raw: string | undefined): ShellNotificationSoundPreset {
+  return (
+    SHELL_BUILTIN_SOUNDS.find((sound) => sound === raw) ??
+    LEGACY_NOTIFICATION_SOUNDS.find((sound) => sound === raw) ??
+    "system"
+  );
+}
+
+function normalizeShellSoundVolume(raw: number | undefined): number {
+  return typeof raw === "number" && Number.isFinite(raw)
+    ? Math.max(0, Math.min(100, Math.round(raw)))
+    : DEFAULT_SHELL_SOUND_VOLUME;
+}
+
+function normalizeShellSoundConfig(raw: {
+  readonly sound?: string | undefined;
+  readonly soundVolume?: number | undefined;
+  readonly customSoundPath?: string | null | undefined;
+}): ShellNotificationSoundConfig {
+  const trimmedPath =
+    typeof raw.customSoundPath === "string" && raw.customSoundPath.trim().length > 0
+      ? raw.customSoundPath.trim()
+      : null;
+  return {
+    sound: normalizeShellSoundPreset(raw.sound),
+    soundVolume: normalizeShellSoundVolume(raw.soundVolume),
+    customSoundPath: trimmedPath,
+  };
+}
+
+/** Sound settings of a native shell that supports notification audio; `undefined` when unsupported. */
+export async function notificationSoundConfig(
+  targetWindow?: Window,
+): Promise<ShellNotificationSoundConfig | undefined> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.setSound === undefined) return undefined;
+  const state = await bridge.getState(true);
+  if (state.soundSupported !== true) return undefined;
+  const config = normalizeShellSoundConfig(state);
+  if (!Array.isArray(state.builtinSounds)) return config;
+  const builtinSounds = SHELL_BUILTIN_SOUNDS.flatMap((sound) => {
+    const match = state.builtinSounds?.find((item) => item?.sound === sound);
+    return match ? [{ sound, available: match.available === true }] : [];
+  });
+  return { ...config, builtinSounds };
+}
+
+export async function setNotificationSound(
+  patch: ShellNotificationSoundPatch,
+  targetWindow?: Window,
+): Promise<ShellNotificationSoundConfig> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.setSound === undefined) return normalizeShellSoundConfig({});
+  return normalizeShellSoundConfig(await bridge.setSound(patch));
+}
+
+export async function previewNotificationSound(
+  override?: ShellNotificationSoundPatch,
+  targetWindow?: Window,
+): Promise<boolean> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.previewSound === undefined) return false;
+  return bridge.previewSound(override);
+}
+
+export async function pickNotificationSoundFile(targetWindow?: Window): Promise<string | null> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.pickSoundFile === undefined) return null;
+  return bridge.pickSoundFile();
 }
 
 /** Reminder style of a native shell that can badge its icon; `undefined` when unsupported. */

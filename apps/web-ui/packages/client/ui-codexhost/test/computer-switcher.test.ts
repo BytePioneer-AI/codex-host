@@ -409,4 +409,105 @@ describe("ComputerSwitcher loading & lifecycle UX", () => {
     expect(trigger.dataset.switching).toBe("true");
     expect(trigger.textContent).toContain("Saved Relay Mac");
   });
+
+  it("hides peer switch items in remote desktop mode and never falls back to browser navigation", async () => {
+    const returnHome = vi.fn().mockResolvedValue(undefined);
+    const navigatedUrls: string[] = [];
+    window.__codexhostDesktopHostSwitcher = {
+      getState: vi.fn().mockResolvedValue({
+        isRemote: true,
+        homeName: "Office Mac",
+        homePlatform: "darwin",
+        homeOrigin: "http://127.0.0.1:4400",
+      }),
+      returnHome,
+    };
+
+    await renderSwitcher({ navigateToUrl: (url) => navigatedUrls.push(url) });
+    const trigger = getTrigger();
+    await clickElement(trigger);
+
+    const menuTexts = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>('button[role="menuitemradio"]'),
+    ).map((button) => button.textContent ?? "");
+
+    expect(menuTexts.some((text) => text.includes("Work Mac"))).toBe(true);
+    expect(menuTexts.some((text) => text.includes("Office Mac"))).toBe(true);
+    expect(menuTexts.some((text) => text.includes("US VPS"))).toBe(false);
+    expect(menuTexts.some((text) => text.includes("Home Studio"))).toBe(false);
+    expect(menuTexts.some((text) => text.includes("Offline Box"))).toBe(false);
+
+    await clickElement(findMenuItemByText("Office Mac"));
+    expect(returnHome).toHaveBeenCalledTimes(1);
+    expect(navigatedUrls).toHaveLength(0);
+
+    // Local desktop bridge with navigate uses desktopBridge.navigate instead of browser navigation
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    const desktopNavigate = vi.fn().mockResolvedValue(undefined);
+    const localDeferred = createDeferred<RemotePeerSwitchTargetResult>();
+    vi.spyOn(remotePeersApi, "switchTarget").mockReturnValue(localDeferred.promise);
+    window.__codexhostDesktopHostSwitcher = {
+      getState: vi.fn().mockResolvedValue({
+        isRemote: false,
+        homeOrigin: "http://127.0.0.1:4400",
+      }),
+      navigate: desktopNavigate,
+      returnHome,
+    };
+
+    await renderSwitcher({ navigateToUrl: (url) => navigatedUrls.push(url) });
+    await clickElement(getTrigger());
+    await clickElement(findMenuItemByText("US VPS"));
+    await act(async () => {
+      localDeferred.resolve({ ok: true, url: "https://vps.example.com/#token=local" });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(desktopNavigate).toHaveBeenCalledWith("https://vps.example.com/#token=local", {
+      homeName: "Work Mac",
+      homePlatform: "darwin",
+    });
+    expect(navigatedUrls).toHaveLength(0);
+
+    // Defense-in-depth: if desktop bridge loses navigate mid-flight, never fall back to assignLocation
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    const lockedDeferred = createDeferred<RemotePeerSwitchTargetResult>();
+    vi.spyOn(remotePeersApi, "switchTarget").mockReturnValue(lockedDeferred.promise);
+    window.__codexhostDesktopHostSwitcher = {
+      getState: vi.fn().mockResolvedValue({
+        isRemote: false,
+        homeOrigin: "http://127.0.0.1:4400",
+      }),
+      navigate: desktopNavigate,
+      returnHome,
+    };
+
+    await renderSwitcher({ navigateToUrl: (url) => navigatedUrls.push(url) });
+    const lockedTrigger = getTrigger();
+    await clickElement(lockedTrigger);
+    await clickElement(findMenuItemByText("Home Studio"));
+    // Simulate remote desktop bridge without navigate before switchTarget resolves
+    window.__codexhostDesktopHostSwitcher = {
+      getState: vi.fn().mockResolvedValue({
+        isRemote: true,
+        homeOrigin: "http://127.0.0.1:4400",
+      }),
+      returnHome,
+    };
+    await act(async () => {
+      lockedDeferred.resolve({ ok: true, url: "https://home.example.com/#token=blocked" });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(navigatedUrls).toHaveLength(0);
+    expect(desktopNavigate).toHaveBeenCalledTimes(1);
+    expect(lockedTrigger.dataset.switching).toBeUndefined();
+    expect(document.body.textContent).toContain("Could not switch computer");
+  });
 });

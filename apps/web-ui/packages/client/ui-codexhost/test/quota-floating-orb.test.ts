@@ -15,10 +15,12 @@ const api = vi.hoisted(() => ({
 
 vi.mock("../src/client/api.ts", () => ({ opsStripApi: api }));
 
+import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { QuotaFloatingOrb } from "../src/client/QuotaFloatingOrb.tsx";
 import {
   reloadOpsPreferences,
   setQuotaOrbAccountHidden,
+  setQuotaOrbPosition,
 } from "../src/client/ops-preferences-store.ts";
 import { setSettingsOpen } from "../src/client/settings-open-store.ts";
 
@@ -329,5 +331,114 @@ describe("QuotaFloatingOrb hidden-account probing", () => {
     });
     await mount();
     expect(codexCalls).toEqual([]);
+  });
+});
+
+describe("QuotaFloatingOrb right-sidebar edge avoidance", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setSettingsOpen(false);
+    localStorage.clear();
+    reloadOpsPreferences();
+    api.inspectHarnessAccount.mockReset();
+    api.inspectHarnessAccount.mockResolvedValue(accountResult);
+    api.listCodexAccounts.mockReset();
+    api.listCodexAccounts.mockResolvedValue({ accounts: [] });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    setSettingsOpen(false);
+    localStorage.clear();
+    reloadOpsPreferences();
+    container.remove();
+    vi.useRealTimers();
+  });
+
+  it("enables data-sidebar-avoid when right sidebar expands on right edge, and restores on hover or collapse", async () => {
+    const rightSidebarExpanded = createSnapshotStore<boolean>(false);
+    act(() => {
+      root.render(
+        createElement(QuotaFloatingOrb, {
+          connection: {
+            state: { getSnapshot: () => "connected", subscribe: () => () => undefined },
+          },
+          openSection: () => undefined,
+          subscribeHarnessAccountsChanged: () => () => undefined,
+          rightSidebarExpanded,
+          t: (key: string) => key,
+        } as unknown as ComponentProps<typeof QuotaFloatingOrb>),
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INITIAL_FETCH_DELAY_MS);
+      await settleFetch();
+    });
+
+    const dock = container.querySelector<HTMLDivElement>('[data-quota-orb="dock"]');
+    expect(dock).not.toBeNull();
+    expect(dock?.dataset.edge).toBe("right");
+    expect(dock?.dataset.sidebarAvoid).toBeUndefined();
+
+    // Expanding the right sidebar engages right-edge avoidance while resting.
+    act(() => rightSidebarExpanded.set(true));
+    expect(dock?.dataset.sidebarAvoid).toBe("true");
+
+    // Hovering restores the full capsule immediately (mode becomes expanded).
+    act(() => {
+      const over = new MouseEvent("pointerover", { bubbles: true });
+      Object.defineProperty(over, "pointerType", { value: "mouse" });
+      dock?.dispatchEvent(over);
+    });
+    expect(dock?.dataset.mode).toBe("expanded");
+    expect(dock?.dataset.sidebarAvoid).toBeUndefined();
+
+    // Leaving returns to tucked mode with avoidance re-engaged while the right sidebar stays open.
+    act(() => {
+      const out = new MouseEvent("pointerout", { bubbles: true });
+      Object.defineProperty(out, "pointerType", { value: "mouse" });
+      dock?.dispatchEvent(out);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(dock?.dataset.mode).toBe("tucked");
+    expect(dock?.dataset.sidebarAvoid).toBe("true");
+
+    // Collapsing the right sidebar disables avoidance.
+    act(() => rightSidebarExpanded.set(false));
+    expect(dock?.dataset.sidebarAvoid).toBeUndefined();
+  });
+
+  it("does not engage avoidance when docked on the left edge", async () => {
+    setQuotaOrbPosition({ edge: "left", xRatio: 0, yRatio: 0.46 });
+    const rightSidebarExpanded = createSnapshotStore<boolean>(true);
+    act(() => {
+      root.render(
+        createElement(QuotaFloatingOrb, {
+          connection: {
+            state: { getSnapshot: () => "connected", subscribe: () => () => undefined },
+          },
+          openSection: () => undefined,
+          subscribeHarnessAccountsChanged: () => () => undefined,
+          rightSidebarExpanded,
+          t: (key: string) => key,
+        } as unknown as ComponentProps<typeof QuotaFloatingOrb>),
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INITIAL_FETCH_DELAY_MS);
+      await settleFetch();
+    });
+
+    const dock = container.querySelector<HTMLDivElement>('[data-quota-orb="dock"]');
+    expect(dock?.dataset.edge).toBe("left");
+    expect(dock?.dataset.sidebarAvoid).toBeUndefined();
   });
 });

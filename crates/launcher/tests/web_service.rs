@@ -1523,6 +1523,14 @@ setInterval(() => {{
             let blocked = fixture.command("host", "ensure").output().unwrap();
             assert!(!blocked.status.success());
             assert!(String::from_utf8_lossy(&blocked.stderr).contains("update is installing"));
+            let web = fixture
+                .public_command("web")
+                .arg("--background")
+                .output()
+                .unwrap();
+            assert!(!web.status.success());
+            assert!(String::from_utf8_lossy(&web.stderr).contains("update is installing"));
+            assert!(!fixture.root.join("web-service-failure.txt").exists());
         }
         fs::write(operation.join("finish"), "finish").unwrap();
         let until = deadline();

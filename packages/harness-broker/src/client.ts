@@ -96,6 +96,7 @@ interface SessionMetadata {
   readCapabilities: boolean;
   acceptsSteerConfirmation: boolean;
   readBackgroundWork: boolean;
+  stopBackgroundWork: boolean;
   readAccountCredits: boolean;
   supportsIndependentSnapshotRead: boolean;
   initialState: HarnessSessionState;
@@ -179,6 +180,7 @@ function parseSessionMetadata(value: unknown): SessionMetadata {
     readCapabilities: candidate.readCapabilities === true,
     acceptsSteerConfirmation: candidate.acceptsSteerConfirmation === true,
     readBackgroundWork: candidate.readBackgroundWork === true,
+    stopBackgroundWork: candidate.stopBackgroundWork === true,
     readAccountCredits: candidate.readAccountCredits === true,
     supportsIndependentSnapshotRead: candidate.supportsIndependentSnapshotRead === true,
     initialState: state,
@@ -230,6 +232,13 @@ class BrokerRetiringError extends Error {}
 
 /** The request frame could not be written, so the broker never received it. */
 class BrokerRequestNotDeliveredError extends Error {}
+
+/** The broker replied cleanly with a framed RPC error; the connection itself remains healthy. */
+class BrokerResponseError extends Error {
+  constructor(readonly brokerError: { code: string; message: string; retryable: boolean }) {
+    super(brokerError.message);
+  }
+}
 
 /** The native CLI is absent on this Mac, so no broker is started for it. */
 class HarnessNotInstalledError extends Error {}
@@ -341,6 +350,7 @@ class BrokerConnection {
   #inputSequence = 1;
   #outputSequence = 0;
   #supportsRestoreSelection = false;
+  #supportsCreatePrewarm = false;
   #closed = false;
   #failed = false;
 
@@ -400,6 +410,8 @@ class BrokerConnection {
       const parsedHello = harnessBrokerHelloValueSchema.safeParse(helloValue);
       connection.#supportsRestoreSelection =
         parsedHello.success && parsedHello.data.supportsRestoreSelection === true;
+      connection.#supportsCreatePrewarm =
+        parsedHello.success && parsedHello.data.supportsCreatePrewarm === true;
     } catch (error) {
       connection.close();
       throw error;
@@ -420,6 +432,10 @@ class BrokerConnection {
 
   get supportsRestoreSelection(): boolean {
     return this.#supportsRestoreSelection;
+  }
+
+  get supportsCreatePrewarm(): boolean {
+    return this.#supportsCreatePrewarm;
   }
 
   register(session: BrokeredHarnessSession): void {
@@ -555,11 +571,14 @@ class BrokerConnection {
       pending.reject(new BrokerRetiringError(frame.error.message));
     else if (frame.error?.code === HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE)
       pending.reject(
-        Object.assign(new Error(frame.error.message), {
+        Object.assign(new BrokerResponseError(frame.error), {
           code: HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
         }),
       );
-    else pending.reject(new Error(frame.error?.message ?? "Broker request failed"));
+    else
+      pending.reject(
+        frame.error ? new BrokerResponseError(frame.error) : new Error("Broker request failed"),
+      );
   }
 
   #fail(error: Error): void {
@@ -580,6 +599,7 @@ class BrokerConnection {
 
 class BrokeredHarnessSession implements HarnessSession {
   readonly readBackgroundWork?: () => Promise<boolean>;
+  stopBackgroundWork?: () => Promise<HarnessResult<void>>;
   readonly readAccountCredits?: () => Promise<AccountCreditsSnapshot | null>;
   readonly harnessId: HarnessId;
   readonly outputs: AsyncIterable<HarnessOutput>;
@@ -609,6 +629,7 @@ class BrokeredHarnessSession implements HarnessSession {
       this.readBackgroundWork = async () =>
         (await this.#request("session.readBackgroundWork", {})) !== false;
     }
+    this.#syncStopBackgroundWork();
     if (metadata.readAccountCredits) {
       this.readAccountCredits = async () =>
         accountCreditsSnapshotSchema
@@ -861,6 +882,7 @@ class BrokeredHarnessSession implements HarnessSession {
     previous.unregister(this.sessionId);
     this.#connection = connection;
     this.#metadata = metadata;
+    this.#syncStopBackgroundWork();
     this.#state = structuredClone(metadata.initialState);
     connection.register(this);
     this.#faulted = false;
@@ -869,6 +891,40 @@ class BrokeredHarnessSession implements HarnessSession {
       event: { type: "session.state.changed", state: structuredClone(this.#state) },
     });
     return { ok: true, value: undefined };
+  }
+
+  #syncStopBackgroundWork(): void {
+    if (!this.#metadata.stopBackgroundWork) {
+      delete this.stopBackgroundWork;
+      return;
+    }
+    this.stopBackgroundWork ??= async () => {
+      if (this.#closed) {
+        return {
+          ok: false,
+          error: unavailable("Aqua Harness broker Session is closed", false),
+        };
+      }
+      if (!this.#metadata.stopBackgroundWork) {
+        return {
+          ok: false,
+          error: {
+            code: "unsupported",
+            message: "Harness Session does not support stopping background work",
+            retryable: false,
+            stage: "harnessBroker",
+          },
+        };
+      }
+      try {
+        return parseHarnessResult<void>(await this.#request("session.stopBackgroundWork", {}));
+      } catch (error) {
+        return {
+          ok: false,
+          error: unavailable(error instanceof Error ? error.message : String(error)),
+        };
+      }
+    };
   }
 
   #request(
@@ -1181,8 +1237,12 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
       let value: unknown;
       for (let attempt = 0; ; attempt += 1) {
         connection = await this.#connect();
+        const requestInput =
+          safeInput.kind === "create" && safeInput.prewarm && !connection.supportsCreatePrewarm
+            ? (({ prewarm: _prewarm, ...rest }) => rest)(safeInput)
+            : safeInput;
         try {
-          value = await connection.request("adapter.open", safeInput);
+          value = await connection.request("adapter.open", requestInput);
           break;
         } catch (error) {
           // Only a refusal or an undelivered frame proves the open never ran; a plain
@@ -1214,8 +1274,10 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
       this.#sessions.add(session);
       return { ok: true, value: session };
     } catch (error) {
-      connection?.close();
-      this.#connection = null;
+      if (!(error instanceof BrokerResponseError)) {
+        connection?.close();
+        this.#connection = null;
+      }
       return { ok: false, error: this.#error(error) };
     }
   }
@@ -1238,6 +1300,17 @@ export class BrokeredHarnessAdapter implements HarnessAdapter {
         retryable: false,
         stage: "harnessBroker",
       };
+    if (error instanceof BrokerResponseError) {
+      const parsed = harnessErrorSchema.safeParse(error.brokerError);
+      if (parsed.success) {
+        return {
+          code: parsed.data.code,
+          message: parsed.data.message,
+          retryable: parsed.data.retryable,
+          stage: parsed.data.stage ?? "harnessBroker",
+        };
+      }
+    }
     return unavailable(describeBrokerFailure(error, this.harnessId));
   }
 

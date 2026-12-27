@@ -3,6 +3,7 @@ import { it } from "node:test";
 import {
   WEB_REALTIME_TRANSCRIPT_PROJECTION,
   webToolOutputPreviews,
+  type ClientThreadSnapshot,
   type WebRealtimeTranscriptProjection,
 } from "@codexhost/shared-contracts";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
@@ -49,6 +50,35 @@ function fixture(count = 205) {
   const view = new ChThreadHistory(host, row, "fake", () => {});
   return { host, row, view };
 }
+
+it("updates and clears the todo dock when only the Host plan changes", async () => {
+  const host = new FakeChChannel();
+  const row = host.add("steps", "/project");
+  row.turns = turns(1);
+  const view = new ChThreadHistory(host, row, "fake", () => {});
+  let turnPlan: ClientThreadSnapshot["turnPlan"] = {
+    turnId: "turn-0",
+    plan: [
+      { step: "Read", status: "completed" },
+      { step: "Build", status: "inProgress" },
+      { step: "Test", status: "pending" },
+    ],
+  };
+  const snapshot = host.snapshot.bind(host);
+  host.snapshot = async (id, options) => ({ ...(await snapshot(id, options)), turnPlan });
+  await view.refresh();
+  assert.deepEqual(view.log.projections.todos, [
+    { content: "Read", status: "completed" },
+    { content: "Build", status: "in_progress" },
+    { content: "Test", status: "pending" },
+  ]);
+  turnPlan = { turnId: "turn-0", plan: [] };
+  await view.refresh();
+  assert.deepEqual(view.log.projections.todos, []);
+  turnPlan = undefined;
+  await view.refresh();
+  assert.equal(view.log.projections.todos, null);
+});
 
 it("hides marked native resume input in live history, reopened pages, and Markdown", async () => {
   const { host, row } = fixture(7);

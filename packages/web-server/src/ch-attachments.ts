@@ -21,16 +21,29 @@ import {
   type WebImageRef,
 } from "./web-images.ts";
 import { imageViewProjectionKey, type ChThreadView, type ChTurn } from "./ch-thread-view.ts";
+import { readCodexRolloutImages, type RolloutImageMatch } from "./codex-rollout-images.ts";
 import type { WebFiles } from "./web-files.ts";
 import type { WireEvent } from "./session-log.ts";
-import { GENERATED_IMAGE_PREFIX, readGeneratedImage } from "./generated-images.ts";
+import {
+  GENERATED_IMAGE_PREFIX,
+  readGeneratedImage,
+  readGeneratedImageBytes,
+} from "./generated-images.ts";
 import { RpcError } from "./transport.ts";
 
-interface ImageRef extends WebImageRef {
+export interface AuthorizedImageRef extends WebImageRef {
   name: string;
   /** Captured at projection time, never supplied by the browser during a read. */
   fingerprint?: string;
 }
+
+export interface AuthorizedBinaryAttachment<Ref extends WebImageRef = AuthorizedImageRef> {
+  readonly attachment: Ref;
+  readonly bytes: Buffer;
+  readonly etag?: string;
+}
+
+type ImageRef = AuthorizedImageRef;
 function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -48,6 +61,7 @@ interface CachedPathInspection {
 }
 
 const MAX_INSPECTED_PATHS = 256;
+const MAX_ROLLOUT_IMAGE_REFS = 2048;
 const PREWARM_CONCURRENCY = 4;
 
 function statMatchesInspection(
@@ -66,6 +80,7 @@ function statMatchesInspection(
 export class ChAttachments {
   private readonly viewedImages = new Map<string, { ref: ImageRef; bytes: Buffer }>();
   private viewedImageBytes = 0;
+  private readonly rolloutImageRefs = new Map<string, ImageRef>();
   private readonly inspectedPaths = new Map<string, CachedPathInspection>();
   private readonly freshPrewarmedPaths = new Map<string, CachedPathInspection>();
 
@@ -73,7 +88,17 @@ export class ChAttachments {
     private readonly images: WebImages,
     private readonly files?: WebFiles,
     private readonly nativeViewCwd?: (threadId: string) => string | undefined,
+    private readonly nativeRolloutPath?: (threadId: string) => string | undefined,
   ) {}
+
+  private rememberRolloutImageRef(ref: ImageRef): void {
+    this.rolloutImageRefs.delete(ref.attachmentId);
+    this.rolloutImageRefs.set(ref.attachmentId, ref);
+    if (this.rolloutImageRefs.size > MAX_ROLLOUT_IMAGE_REFS) {
+      const oldest = this.rolloutImageRefs.keys().next().value;
+      if (oldest !== undefined) this.rolloutImageRefs.delete(oldest);
+    }
+  }
 
   private rememberInspectedPath(path: string, entry: CachedPathInspection): void {
     this.inspectedPaths.delete(path);
@@ -111,13 +136,59 @@ export class ChAttachments {
     return this.bytes(source);
   }
 
+  /** Create a per-thread prewarmer that tracks already-seen image references across refreshes. */
+  createPrewarmer(
+    threadId: string,
+    useRollout: boolean,
+  ): (turns: readonly ChTurn[], rolloutPath?: string) => Promise<void> {
+    const prewarmedCompletedTurns = new Set<string>();
+    const prewarmedKeys = new Set<string>();
+    return (turns, rolloutPath) => {
+      const deltaTurns: ChTurn[] = [];
+      for (const turn of turns) {
+        const isFinished = turn.status !== "inProgress" && turn.status !== "running";
+        if (isFinished && prewarmedCompletedTurns.has(turn.id)) continue;
+        const newItems: ChTurn["items"] = [];
+        for (const item of turn.items) {
+          if (item.type === "userMessage" && Array.isArray(item.content)) {
+            let hasUnseen = false;
+            for (const part of nativeUserInput(item.content)) {
+              if (part.type !== "nativeImage") continue;
+              const path = imagePath(part.source);
+              if (!path) continue;
+              const key = `user:${path}`;
+              if (!prewarmedKeys.has(key)) {
+                prewarmedKeys.add(key);
+                hasUnseen = true;
+              }
+            }
+            if (hasUnseen) newItems.push(item);
+          } else if (item.type === "imageView" && typeof item.path === "string") {
+            const path = localImagePath(item.path);
+            if (!path) continue;
+            const key = `view:${turn.id}:${item.id}:${path}`;
+            if (!prewarmedKeys.has(key)) {
+              prewarmedKeys.add(key);
+              newItems.push(item);
+            }
+          }
+        }
+        if (isFinished) prewarmedCompletedTurns.add(turn.id);
+        if (newItems.length > 0) deltaTurns.push({ ...turn, items: newItems });
+      }
+      if (deltaTurns.length === 0) return Promise.resolve();
+      return this.prewarm(threadId, deltaTurns, useRollout ? rolloutPath : undefined);
+    };
+  }
+
   /**
    * Asynchronously inspect local image references across incoming Turns before synchronous
    * projection so `ChThreadView.update` never blocks the Node.js event loop with `readSync`.
    */
-  async prewarm(threadId: string, turns: readonly ChTurn[]): Promise<void> {
+  async prewarm(threadId: string, turns: readonly ChTurn[], rolloutPath?: string): Promise<void> {
     const tasks: Array<
-      { kind: "user"; path: string } | { kind: "imageView"; path: string; attachmentId: string }
+      | { kind: "user"; path: string }
+      | { kind: "imageView"; path: string; attachmentId: string; itemId: string }
     > = [];
     const seenUserPaths = new Set<string>();
     const seenViewIds = new Set<string>();
@@ -138,11 +209,25 @@ export class ChAttachments {
           const attachmentId = this.id(threadId, { path }, observationId);
           if (this.viewedImages.has(attachmentId) || seenViewIds.has(attachmentId)) continue;
           seenViewIds.add(attachmentId);
-          tasks.push({ kind: "imageView", path, attachmentId });
+          tasks.push({ kind: "imageView", path, attachmentId, itemId: item.id });
         }
       }
     }
     if (tasks.length === 0) return;
+    // Prefer exact call_id-matched rollout images before touching live disk paths,
+    // which may already have been overwritten by a later tool call using the same path.
+    const resolvedRolloutPath = rolloutPath ?? this.nativeRolloutPath?.(threadId);
+    const viewItemIds = new Set(
+      tasks.flatMap((task) => (task.kind === "imageView" ? [task.itemId] : [])),
+    );
+    const rolloutImages =
+      resolvedRolloutPath && viewItemIds.size > 0
+        ? await readCodexRolloutImages({
+            threadId,
+            rolloutPath: resolvedRolloutPath,
+            callIds: viewItemIds,
+          })
+        : new Map<string, RolloutImageMatch>();
     let index = 0;
     const worker = async () => {
       while (index < tasks.length) {
@@ -155,6 +240,20 @@ export class ChAttachments {
         }
         try {
           if (task.kind === "imageView") {
+            const fromRollout = rolloutImages.get(task.itemId);
+            if (fromRollout) {
+              const ref: ImageRef = {
+                ...fromRollout.ref,
+                attachmentId: task.attachmentId,
+                name: basename(task.path.replaceAll("\\", "/")),
+                fingerprint: fromRollout.leaf,
+              };
+              this.rememberRolloutImageRef(ref);
+              if (fromRollout.bytes && !this.viewedImages.has(task.attachmentId)) {
+                this.rememberImageView(ref, fromRollout.bytes);
+              }
+              continue;
+            }
             // A viewed image is scoped to one observation. Never warm user paths with it.
             const owned = this.images.idForPath(task.path);
             const bytes = await readImageFileAsync(task.path, {
@@ -259,6 +358,11 @@ export class ChAttachments {
     if (observationId !== undefined) {
       const captured = this.viewedImages.get(attachmentId);
       if (captured) return captured.ref;
+      const rolloutRef = this.rolloutImageRefs.get(attachmentId);
+      if (rolloutRef) {
+        this.rememberRolloutImageRef(rolloutRef);
+        return rolloutRef;
+      }
     }
     const path = imagePath(source);
     const label = name ?? (path ? basename(path.replaceAll("\\", "/")) : "image");
@@ -308,6 +412,11 @@ export class ChAttachments {
 
   /** A tool can overwrite its output before the user expands the image. Keep recent observations in memory. */
   private rememberImageView(ref: ImageRef, bytes: Buffer): void {
+    const existing = this.viewedImages.get(ref.attachmentId);
+    if (existing) {
+      this.viewedImages.delete(ref.attachmentId);
+      this.viewedImageBytes -= existing.bytes.length;
+    }
     this.viewedImages.set(ref.attachmentId, { ref, bytes });
     this.viewedImageBytes += bytes.length;
     for (const [id, oldest] of this.viewedImages) {
@@ -370,7 +479,7 @@ export class ChAttachments {
       if (captured?.ref.fingerprint === expected.fingerprint)
         return { attachment: expected, data: captured.bytes.toString("base64") };
       return this.readSource(
-        imageView,
+        imageView.source,
         expected,
         attachmentId,
         this.nativeViewCwd?.(view.thread.id),
@@ -404,29 +513,58 @@ export class ChAttachments {
     return unavailable();
   }
 
-  /** Async attachment read used by HTTP/RPC handlers to keep large file reads off the event loop. */
-  async readAsync(
+  /** Async binary attachment read shared by HTTP and RPC handlers without base64 round-trips. */
+  async readBytesAsync(
     view: ChThreadView,
     attachmentId: string,
     queuedInputs?: readonly (readonly unknown[])[],
-  ): Promise<{ attachment: ImageRef; data: string }> {
+  ): Promise<AuthorizedBinaryAttachment<ImageRef>> {
     if (attachmentId.startsWith(GENERATED_IMAGE_PREFIX))
-      return readGeneratedImage(view, this.assistantAttachment(view.log.events, attachmentId));
+      return readGeneratedImageBytes(view, this.assistantAttachment(view.log.events, attachmentId));
     const imageView = this.imageView(view, attachmentId);
     if (imageView !== undefined) {
       const expected = this.assistantAttachment(view.log.events, attachmentId);
       if (!expected?.fingerprint) return unavailable();
       const captured = this.viewedImages.get(attachmentId);
       if (captured?.ref.fingerprint === expected.fingerprint)
-        return { attachment: expected, data: captured.bytes.toString("base64") };
-      return this.readSourceAsync(
-        imageView,
-        expected,
-        attachmentId,
-        this.nativeViewCwd?.(view.thread.id),
-      );
+        return {
+          attachment: expected,
+          bytes: captured.bytes,
+          etag: `"${expected.fingerprint}"`,
+        };
+      try {
+        return await this.readSourceBytesAsync(
+          imageView.source,
+          expected,
+          attachmentId,
+          this.nativeViewCwd?.(view.thread.id),
+        );
+      } catch (error) {
+        if (error instanceof RpcError && error.code === "session/attachment-not-found") {
+          const rolloutPath = this.nativeRolloutPath?.(view.thread.id);
+          if (rolloutPath) {
+            const recovered = (
+              await readCodexRolloutImages({
+                threadId: view.thread.id,
+                rolloutPath,
+                callIds: new Set([imageView.itemId]),
+                expectedFingerprints: new Map([[imageView.itemId, expected.fingerprint]]),
+              })
+            ).get(imageView.itemId);
+            if (recovered?.bytes) {
+              this.rememberImageView(expected, recovered.bytes);
+              return {
+                attachment: expected,
+                bytes: recovered.bytes,
+                etag: `"${expected.fingerprint}"`,
+              };
+            }
+          }
+        }
+        throw error;
+      }
     }
-    const history = await this.tryReadInputsAsync(
+    const history = await this.tryReadInputsBytesAsync(
       view.thread.id,
       view.thread.turns.map((turn) =>
         turn.items
@@ -440,7 +578,7 @@ export class ChAttachments {
     if (queuedInputs?.length) {
       const inbox = view.log.projections.inbox as
         { "next-turn"?: ReadonlyArray<{ content?: unknown[] }> } | undefined;
-      const queued = await this.tryReadInputsAsync(
+      const queued = await this.tryReadInputsBytesAsync(
         view.thread.id,
         queuedInputs,
         this.messageFromContents(
@@ -454,12 +592,22 @@ export class ChAttachments {
     return unavailable();
   }
 
-  private async readSourceAsync(
+  /** Async attachment read used by legacy JSON-RPC handlers. */
+  async readAsync(
+    view: ChThreadView,
+    attachmentId: string,
+    queuedInputs?: readonly (readonly unknown[])[],
+  ): Promise<{ attachment: ImageRef; data: string }> {
+    const result = await this.readBytesAsync(view, attachmentId, queuedInputs);
+    return { attachment: result.attachment, data: result.bytes.toString("base64") };
+  }
+
+  private async readSourceBytesAsync(
     source: NativeImageSource,
     expected: ImageRef,
     attachmentId: string,
     nativeViewCwd?: string,
-  ): Promise<{ attachment: ImageRef; data: string }> {
+  ): Promise<AuthorizedBinaryAttachment<ImageRef>> {
     try {
       const image = await this.bytesAsync(source, nativeViewCwd);
       if (expected.fingerprint && expected.fingerprint !== image.leaf) {
@@ -469,7 +617,8 @@ export class ChAttachments {
       }
       return {
         attachment: { ...expected, ...image.ref, attachmentId, fingerprint: image.leaf },
-        data: image.bytes.toString("base64"),
+        bytes: image.bytes,
+        etag: `"${image.leaf}"`,
       };
     } catch (error) {
       if (
@@ -483,12 +632,12 @@ export class ChAttachments {
     }
   }
 
-  private async tryReadInputsAsync(
+  private async tryReadInputsBytesAsync(
     threadId: string,
     inputs: readonly (readonly unknown[])[],
     message: ImageRef[] | undefined,
     attachmentId: string,
-  ): Promise<{ attachment: ImageRef; data: string } | undefined> {
+  ): Promise<AuthorizedBinaryAttachment<ImageRef> | undefined> {
     const expected = message?.find((ref) => ref.attachmentId === attachmentId);
     if (!expected) return undefined;
     let source: NativeImage | undefined;
@@ -500,10 +649,13 @@ export class ChAttachments {
       if (source) break;
     }
     if (!source) return undefined;
-    return this.readSourceAsync(source.source, expected, attachmentId);
+    return this.readSourceBytesAsync(source.source, expected, attachmentId);
   }
 
-  private imageView(view: ChThreadView, attachmentId: string): NativeImageSource | undefined {
+  private imageView(
+    view: ChThreadView,
+    attachmentId: string,
+  ): { source: NativeImageSource; itemId: string } | undefined {
     for (const turn of view.thread.turns) {
       for (const item of turn.items) {
         if (item.type !== "imageView" || typeof item.path !== "string") continue;
@@ -511,7 +663,8 @@ export class ChAttachments {
         if (path === undefined) continue;
         const source: NativeImageSource = { path };
         const observationId = imageViewProjectionKey(turn.id, item.id);
-        if (this.id(view.thread.id, source, observationId) === attachmentId) return source;
+        if (this.id(view.thread.id, source, observationId) === attachmentId)
+          return { source, itemId: item.id };
       }
     }
     return undefined;

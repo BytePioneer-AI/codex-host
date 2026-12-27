@@ -17,6 +17,7 @@ import { sidebarWindow } from "../src/client/rows/sidebar-window.ts";
 import {
   DEFAULT_HOST_SCOPE_FILTER_STATE,
   HOST_SCOPE_FILTER_STORAGE_KEY,
+  assignedSessionIds,
   countSelectedWorkspacesForHost,
   deriveAvailableHosts,
   emptySectionHiddenReason,
@@ -1026,6 +1027,27 @@ describe("host scope filter with delegation thread trees", () => {
       ],
     );
 
+    // The remote fallback bucket contains sessions without a real workspace.
+    const withFallback = [
+      ...workspaces,
+      makeWorkspace({ id: "fallback", path: "", sessionIds: ["peer-ungrouped"], remote: peerHost }),
+    ];
+    for (const expandedGroups of [[UNGROUPED_KEY], [UNGROUPED_KEY, "ws-local"]]) {
+      const filtered = deriveGroups(list, withFallback, pinnedRowState, new Map(), {
+        expandedGroups,
+        excludePinned: true,
+        excludedFromRecents: assignedSessionIds(withFallback),
+      });
+      assert.deepEqual(
+        filtered.find((g) => g.key === UNGROUPED_KEY)?.sessions.map((s) => s.id),
+        ["peer-ungrouped", "local-ungrouped"],
+      );
+      assert.deepEqual(
+        filtered.find((g) => g.key === "ws-local")?.sessions.map((s) => s.id),
+        expandedGroups.includes("ws-local") ? ["local-proj-1"] : [],
+      );
+    }
+
     // 2. Single remote host view shows only that remote host's recent sessions in Recents
     //    and suppresses local hasMore / loading / projectless creation.
     const remoteFilter: HostScopeFilterState = {
@@ -1397,12 +1419,13 @@ describe("emptySectionHiddenReason", () => {
 
 describe("hostScopeHasMoreSessions", () => {
   it("preserves hasMore when a single remote host tab still has unloaded remote sessions", () => {
+    const usHost = { hostId: "remote-peer:us-vps", displayName: "美VPS", state: "connected" };
     const workspaces = [
       makeWorkspace({ id: "ws-local-1", sessionIds: ["s-local-1"] }),
       makeWorkspace({
         id: "ws-us-1",
         sessionIds: ["s-us-1", "s-us-unloaded", "s-us-archived"],
-        remote: { hostId: "remote-peer:us-vps", displayName: "美VPS", state: "connected" },
+        remote: usHost,
       }),
       makeWorkspace({
         id: "ws-jp-1",
@@ -1426,6 +1449,29 @@ describe("hostScopeHasMoreSessions", () => {
       ),
       true,
     );
+
+    // With the unassigned filter, only remote fallback rows can extend Recents on this host.
+    const fallback = makeWorkspace({
+      id: "fallback",
+      path: "",
+      remote: usHost,
+      sessionIds: ["unassigned"],
+    });
+    for (const visible of [usVisible, [...usVisible, fallback]]) {
+      assert.equal(
+        hostScopeHasMoreSessions(
+          usScope,
+          [...workspaces, fallback],
+          visible,
+          {
+            hasMore: true,
+            byId: { "s-us-1": {} },
+          },
+          { unassignedOnly: true },
+        ),
+        visible.includes(fallback),
+      );
+    }
 
     // Once all unarchived sessions of the selected remote host are loaded, default view returns false.
     assert.equal(

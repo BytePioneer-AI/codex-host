@@ -65,6 +65,9 @@ final class LiveActivityManager: ObservableObject {
         }
 
         if #available(iOS 17.2, *) {
+            if let initialToken = Activity<CodexHostLiveActivityAttributes>.pushToStartToken {
+                onPushToStartTokenChange?(ApnsTokenFormatting.hexString(from: initialToken))
+            }
             pushToStartTask = Task { [weak self] in
                 for await tokenData in Activity<CodexHostLiveActivityAttributes>.pushToStartTokenUpdates {
                     guard !Task.isCancelled else { return }

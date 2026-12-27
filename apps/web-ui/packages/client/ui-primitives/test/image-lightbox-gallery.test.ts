@@ -295,4 +295,123 @@ describe("ImageLightboxGalleryProvider", () => {
       host.remove();
     }
   });
+
+  it("loads cold-cache entries with only loadOriginal in a single request and releases on close", async () => {
+    const release = vi.fn();
+    const deferred = Promise.withResolvers<{ url: string; release: () => void }>();
+    const loadOriginal = vi.fn(() => deferred.promise);
+
+    const entries: LightboxGalleryEntry[] = [
+      {
+        key: "att:1",
+        src: "",
+        alt: "cold.png",
+        loadOriginal,
+      },
+    ];
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    try {
+      await act(async () => {
+        root.render(createElement(GalleryHarness, { entries, loadLazyThird: vi.fn() }));
+      });
+
+      const openBtn = host.querySelector<HTMLButtonElement>("[data-test-open-first]")!;
+      await act(async () => {
+        openBtn.click();
+      });
+
+      expect(loadOriginal).toHaveBeenCalledTimes(1);
+      expect(document.body.textContent).toContain("Loading…");
+
+      await act(async () => {
+        deferred.resolve({ url: "blob:cold-original", release });
+        await deferred.promise;
+      });
+
+      expect(document.querySelector<HTMLImageElement>('[role="dialog"] img')?.src).toContain(
+        "blob:cold-original",
+      );
+
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
+  });
+
+  it("recovers from an evicted preview src error once loadOriginal resolves", async () => {
+    const release = vi.fn();
+    const deferred = Promise.withResolvers<{ url: string; release: () => void }>();
+    const loadOriginal = vi.fn(() => deferred.promise);
+
+    const entries: LightboxGalleryEntry[] = [
+      {
+        key: "att:1",
+        src: "blob:evicted-thumb",
+        alt: "recovered.png",
+        loadOriginal,
+      },
+    ];
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    try {
+      await act(async () => {
+        root.render(createElement(GalleryHarness, { entries, loadLazyThird: vi.fn() }));
+      });
+
+      const openBtn = host.querySelector<HTMLButtonElement>("[data-test-open-first]")!;
+      await act(async () => {
+        openBtn.click();
+      });
+
+      const staleImg = document.querySelector<HTMLImageElement>('[role="dialog"] img');
+      expect(staleImg?.src).toContain("blob:evicted-thumb");
+
+      // Simulate stale blob URL failing (may retry with a cache-busting URL before erroring).
+      await act(async () => {
+        document
+          .querySelector<HTMLImageElement>('[role="dialog"] img')
+          ?.dispatchEvent(new Event("error", { bubbles: false }));
+      });
+      const retriedImg = document.querySelector<HTMLImageElement>('[role="dialog"] img');
+      if (retriedImg !== null) {
+        await act(async () => {
+          retriedImg.dispatchEvent(new Event("error", { bubbles: false }));
+        });
+      }
+      expect(document.body.textContent).toContain("Failed");
+      expect(document.querySelector('[role="dialog"] img')).toBeNull();
+
+      await act(async () => {
+        deferred.resolve({ url: "blob:recovered-original", release });
+        await deferred.promise;
+      });
+
+      const recoveredImg = document.querySelector<HTMLImageElement>('[role="dialog"] img');
+      expect(recoveredImg?.src).toContain("blob:recovered-original");
+      expect(document.body.textContent).not.toContain("Failed");
+
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+    }
+  });
 });

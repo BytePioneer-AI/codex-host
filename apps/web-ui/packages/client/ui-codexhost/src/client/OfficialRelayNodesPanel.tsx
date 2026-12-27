@@ -1,8 +1,8 @@
 /**
  * Read-only official Relay v2 multi-node cluster showcase.
  *
- * Pre-fetches the official node directory silently when allowed (preserving self-hosted privacy
- * isolation) and renders a compact 3-column adaptive card grid with soft status badges.
+ * Pre-fetches the official node directory whenever the Official Relay v2 panel is viewed and
+ * renders a compact 3-column adaptive card grid with soft status badges.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Globe02Icon, RefreshIcon } from "@hugeicons/core-free-icons";
@@ -185,7 +185,7 @@ export function OfficialRelayNodesPanel({
 }): ReactNode {
   const adapter = useConnectDevicesAdapter();
   const propOfficialNodes = filterOfficialNodes(relay.v2Nodes);
-  const canQueryOfficialDirectory = !blocked && relay.kind !== "self-hosted";
+  void blocked;
   const [cachedSnapshot, setCachedSnapshot] = useState<
     { readonly seq: number; readonly nodes: WebRelayV2Node[] } | undefined
   >(undefined);
@@ -239,9 +239,9 @@ export function OfficialRelayNodesPanel({
   const showCluster = officialNodes.length >= 2;
   const needsInitialProbe = propOfficialNodes.length === 0 || propMissingRtt;
 
-  // Silently pre-fetch & measure the official directory once on mount when allowed.
+  // Silently pre-fetch & measure the official directory once on mount.
   useEffect(() => {
-    if (!canQueryOfficialDirectory || !needsInitialProbe || autoProbedRef.current) {
+    if (!needsInitialProbe || autoProbedRef.current) {
       return;
     }
     const probeCallback = onProbeNodesRef.current;
@@ -283,12 +283,12 @@ export function OfficialRelayNodesPanel({
     return () => {
       cancelled = true;
     };
-  }, [adapter, canQueryOfficialDirectory, needsInitialProbe]);
+  }, [adapter, needsInitialProbe]);
 
   // Fetch optional 24-bucket health history silently when multi-node cards are displayed
   // (deduplicated and cached for 5 minutes to avoid redundant requests across settings visits).
   useEffect(() => {
-    if (!showCluster || !canQueryOfficialDirectory) return;
+    if (!showCluster) return;
     const cached = getFreshCachedHealthHistory();
     if (cached) {
       setHealthHistory(cached);
@@ -303,7 +303,7 @@ export function OfficialRelayNodesPanel({
     return () => {
       cancelled = true;
     };
-  }, [showCluster, canQueryOfficialDirectory]);
+  }, [showCluster]);
 
   const activeNode =
     current && state.status === "connected"

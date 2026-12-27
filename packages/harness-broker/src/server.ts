@@ -343,6 +343,7 @@ function sessionMetadata(record: ServerSession, adapter: HarnessAdapter): object
     readCapabilities: true,
     acceptsSteerConfirmation: true,
     readBackgroundWork: record.session.hasBackgroundWork !== undefined,
+    stopBackgroundWork: record.session.stopBackgroundWork !== undefined,
     readAccountCredits: record.session.readAccountCredits !== undefined,
     supportsIndependentSnapshotRead:
       typeof adapter.readSnapshot === "function" &&
@@ -1189,6 +1190,20 @@ export async function startHarnessBrokerServer(input: {
       if (request.method === "session.readBackgroundWork") {
         return requireSession(request.params).session.hasBackgroundWork?.() ?? false;
       }
+      if (request.method === "session.stopBackgroundWork") {
+        const record = requireSession(request.params);
+        return record.session.stopBackgroundWork
+          ? record.session.stopBackgroundWork()
+          : {
+              ok: false,
+              error: {
+                code: "unsupported",
+                message: "Harness Session does not support stopping background work",
+                retryable: false,
+                stage: "harnessBroker",
+              },
+            };
+      }
       if (request.method === "session.readAccountCredits") {
         return parseHarnessAccountCredits(
           await requireSession(request.params).session.readAccountCredits?.(),
@@ -1220,6 +1235,7 @@ export async function startHarnessBrokerServer(input: {
               turnId: command.turnId,
               commandId: command.commandId,
               ...(command.arguments ? { arguments: command.arguments } : {}),
+              composerSuggestions: command.composerSuggestions,
             })
           : { ok: false, error: harnessError("Commands unavailable", false) };
       }
@@ -1347,7 +1363,11 @@ export async function startHarnessBrokerServer(input: {
                 kind: "response",
                 id: randomUUID(),
                 ok: true,
-                value: { ready: true, supportsRestoreSelection: true },
+                value: {
+                  ready: true,
+                  supportsRestoreSelection: true,
+                  supportsCreatePrewarm: true,
+                },
               });
             })
             .finally(release)

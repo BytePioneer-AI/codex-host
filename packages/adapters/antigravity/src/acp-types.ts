@@ -178,7 +178,12 @@ export interface AntigravityAcpTransportOptions {
   command?: string;
   environment?: NodeJS.ProcessEnv;
   skipPermissions?: boolean;
+  /** Custom main Agent, found under `.agents/agents` in the working directory. */
+  agent?: string;
+  /** Replaces the log that agy otherwise adds to its own folder for every process. */
+  logFile?: string;
   initializeTimeoutMs?: number;
+  openSessionTimeoutMs?: number;
   commandTimeoutMs?: number;
   closeTimeoutMs?: number;
   onFault?: (error: AntigravityTransportError) => void;

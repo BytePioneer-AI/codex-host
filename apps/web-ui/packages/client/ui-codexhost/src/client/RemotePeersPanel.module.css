@@ -777,16 +777,27 @@
 }
 
 .peerSkeletonBlock {
+  position: relative;
   display: block;
+  overflow: hidden;
   border-radius: 6px;
+  background: var(--dsw-alias-bg-skeleton);
+}
+
+.peerSkeletonBlock::after {
+  content: "";
+  position: absolute;
+  inset: 0;
   background: linear-gradient(
     90deg,
-    var(--dsw-alias-bg-skeleton) 25%,
+    transparent 0%,
     color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent) 50%,
-    var(--dsw-alias-bg-skeleton) 75%
+    transparent 100%
   );
-  background-size: 200% 100%;
+  transform: translateX(-100%);
   animation: peerSkeletonShimmer 1.4s ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
+  pointer-events: none;
 }
 
 .peerSkeletonDot {
@@ -815,10 +826,10 @@
 
 @keyframes peerSkeletonShimmer {
   from {
-    background-position: 200% 0;
+    transform: translateX(-100%);
   }
   to {
-    background-position: -200% 0;
+    transform: translateX(100%);
   }
 }
 
@@ -960,92 +971,6 @@
   min-width: 0;
 }
 
-.sshAdvancedSection {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-
-.sshAdvancedToggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  align-self: flex-start;
-  max-width: 100%;
-  padding: 2px 0;
-  border: none;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 18px;
-  cursor: pointer;
-}
-
-.sshAdvancedToggle:hover:not(:disabled) {
-  color: var(--dsw-alias-label-primary);
-}
-
-.sshAdvancedToggle:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.sshAdvancedChevron {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: transform 140ms ease;
-}
-
-.sshAdvancedChevron[data-expanded="true"] {
-  transform: rotate(90deg);
-}
-
-.sshAdvancedSummary {
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-  font-weight: 400;
-}
-
-.sshAdvancedCollapse {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  transition:
-    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
-    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
-}
-
-.sshAdvancedCollapse[data-open="true"] {
-  grid-template-rows: 1fr;
-  opacity: 1;
-}
-
-.sshAdvancedCollapseInner {
-  min-height: 0;
-  overflow: hidden;
-  transform: translateY(calc(-1 * var(--dsw-enter-offset)));
-  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
-}
-
-.sshAdvancedCollapse[data-open="true"] .sshAdvancedCollapseInner {
-  transform: translateY(0);
-}
-
-.sshAdvancedPanel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 4px 0 2px;
-  min-width: 0;
-}
-
 .sshCheckboxRow {
   display: flex;
   align-items: flex-start;
@@ -1063,12 +988,6 @@
   line-height: 17px;
   color: var(--dsw-alias-label-secondary);
   overflow-wrap: anywhere;
-}
-
-@keyframes sshSetupSpin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .sshSetupView {
@@ -1156,15 +1075,6 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
-.sshSetupHeroSpinner {
-  width: 16px;
-  height: 16px;
-  border-radius: 999px;
-  border: 2px solid color-mix(in srgb, currentColor 22%, transparent);
-  border-top-color: currentColor;
-  animation: sshSetupSpin 0.8s linear infinite;
-}
-
 .sshSetupHeroText {
   display: flex;
   flex-direction: column;
@@ -1246,15 +1156,6 @@
   height: 12px;
 }
 
-.sshSetupStepSpinner {
-  width: 12px;
-  height: 12px;
-  border-radius: 999px;
-  border: 1.75px solid color-mix(in srgb, currentColor 24%, transparent);
-  border-top-color: currentColor;
-  animation: sshSetupSpin 0.8s linear infinite;
-}
-
 .sshSetupStepBody {
   display: flex;
   flex-direction: column;
@@ -1296,13 +1197,6 @@
   font-size: 12.5px;
   line-height: 18px;
   overflow-wrap: anywhere;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sshSetupHeroSpinner,
-  .sshSetupStepSpinner {
-    animation: none;
-  }
 }
 
 .sshEndpointPill {
@@ -1493,8 +1387,13 @@
 .raisedSelect > button:focus-visible {
   border: 0;
   box-shadow:
-    0 0 0 1px var(--dsw-alias-state-business-primary),
-    0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+    inset 0 0 0 1px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)),
+    0 0 0 calc(var(--dsw-focus-ring-width) + 1px)
+      color-mix(
+        in srgb,
+        var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)) 16%,
+        transparent
+      );
 }
 
 .input {
@@ -1796,6 +1695,65 @@
   gap: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--dsw-alias-border-l2);
+  min-width: 0;
+}
+
+.linkInputRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.linkInputRow > input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.linkCopyButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-sm);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  white-space: nowrap;
+}
+
+.fieldHeadActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.managedKeyBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 1;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.editableLoading {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 /* Mutual & mesh pairing sections */
@@ -2511,7 +2469,8 @@
   stroke-linecap: round;
   stroke-dasharray: 26 240;
   opacity: var(--beam-pulse-opacity);
-  animation: topologyBeamTravel 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: topologyBeamTravel 2.4s linear infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .topologyBeamGroup[data-mutual="true"] .topologyBeamPulse {
@@ -2760,18 +2719,6 @@
 .dangerConfirm:hover:not(:disabled) {
   background: color-mix(in srgb, var(--dsw-static-red-600) 88%, #000);
   color: white;
-}
-
-.spinner {
-  flex: none;
-  display: inline-flex;
-  animation: spin 0.85s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 @media (max-width: 640px) {
@@ -3079,7 +3026,8 @@
   stroke-linecap: round;
   stroke-dasharray: 22 220;
   opacity: 0.72;
-  animation: topologyBeamTravel 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: topologyBeamTravel 2.2s linear infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .syncEdgeChevron {
@@ -3681,21 +3629,18 @@
 
 @media (prefers-reduced-motion: reduce) {
   .syncEdgePulse,
-  .spinner,
-  .peerSkeletonBlock {
+  .peerSkeletonBlock::after {
     animation: none;
   }
 
-  .peerSkeletonBlock {
-    background: var(--dsw-alias-bg-skeleton);
+  .peerSkeletonBlock::after {
+    display: none;
   }
 
   .syncEdgeGroup,
   .syncEdgeRail,
   .syncEdgeChevron,
   .syncResultChevron,
-  .sshAdvancedCollapse,
-  .sshAdvancedCollapseInner,
   .pairingDetailsCollapse,
   .pairingDetailsCollapseInner,
   .projectsCollapse,
@@ -3710,7 +3655,8 @@
 }
 
 @media (pointer: coarse) {
-  .inlineAction {
+  .inlineAction,
+  .linkCopyButton {
     min-height: 44px;
     height: 44px;
   }

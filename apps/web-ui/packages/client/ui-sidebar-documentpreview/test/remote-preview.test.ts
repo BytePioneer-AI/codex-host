@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { OfficeToPdfGeneration } from "@deepseek-ai/dsh-office-to-pdf/types";
 import type { RemoteFailure } from "@deepseek-ai/dsh-api-remotes/client";
+import { Config } from "../src/config.ts";
 import {
   OfficePreviewCache,
   decodeRemoteHostScope,
@@ -237,6 +238,79 @@ describe("OfficePreviewCache host-scope isolation & stale generation protection"
       expect(new TextDecoder().decode(secondLocal.value.data)).toBe("local:hub-gen-2");
     }
 
+    await cache.dispose();
+  });
+
+  it("tightens default Office preview cache limits and evicts idle completed PDFs without interrupting active readers", async () => {
+    const defaults = Config({});
+    expect(defaults.office.maxCachedEntries).toBe(4);
+    expect(defaults.office.maxCachedBytes).toBe(16 * 1024 * 1024);
+
+    const localSession = "local-thread" as SessionId;
+    const gate = Promise.withResolvers<void>();
+    let blockSecond = false;
+    const renderSpy = vi.fn(async (file: { sessionId: SessionId; path: string }) => {
+      if (blockSecond && file.path === "/second.docx") {
+        await gate.promise;
+      }
+      const data = new Uint8Array(64);
+      const value: OfficeFileBytes = {
+        absolutePath: file.path,
+        version: "v1",
+        offset: 0,
+        eof: true,
+        bytes: data.byteLength,
+        data,
+        missingFonts: [],
+        generation: "gen-1" as OfficeToPdfGeneration,
+      };
+      return { ok: true as const, value };
+    });
+
+    const cache = new OfficePreviewCache(
+      async (file) => ({
+        ok: true as const,
+        value: { absolutePath: file.path, version: "v1" },
+      }),
+      renderSpy,
+      defaults.office.maxCachedEntries,
+      defaults.office.maxCachedBytes,
+      defaults.office.maxPending,
+      defaults.office.maxReaders,
+      async () => ({ ok: true as const, value: "gen-1" as OfficeToPdfGeneration }),
+      () => new Error("busy"),
+      (file) => officeScopeForSession(file.sessionId),
+    );
+
+    const signal = new AbortController().signal;
+    const first = await cache.read({ sessionId: localSession, path: "/first.docx" }, signal);
+    expect(first.ok).toBe(true);
+    expect(cache.cachedEntries).toBe(1);
+    expect(cache.cachedBytes).toBe(64);
+
+    // While a reader is active for /second.docx, evictIdleEntries() refuses to evict.
+    blockSecond = true;
+    const inFlight = cache.read({ sessionId: localSession, path: "/second.docx" }, signal);
+    await vi.waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(2));
+    expect(cache.evictIdleEntries()).toBe(0);
+    expect(cache.cachedEntries).toBe(1);
+
+    // Once active readers finish, evictIdleEntries() reclaims completed cached PDFs cleanly.
+    gate.resolve();
+    const second = await inFlight;
+    expect(second.ok).toBe(true);
+    expect(cache.cachedEntries).toBe(2);
+    expect(cache.cachedBytes).toBe(128);
+
+    expect(cache.evictIdleEntries()).toBe(2);
+    expect(cache.cachedEntries).toBe(0);
+    expect(cache.cachedBytes).toBe(0);
+
+    // Cache remains fully operational after idle eviction.
+    const reloaded = await cache.read({ sessionId: localSession, path: "/first.docx" }, signal);
+    expect(reloaded.ok).toBe(true);
+    expect(renderSpy).toHaveBeenCalledTimes(3);
+    expect(cache.cachedEntries).toBe(1);
     await cache.dispose();
   });
 });

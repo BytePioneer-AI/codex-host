@@ -3,7 +3,13 @@ import type { Nodes, PhrasingContent, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
-import type { Mark, Node as PMNode, Schema, Slice } from "prosemirror-model";
+import {
+  Fragment,
+  type Mark,
+  type Node as PMNode,
+  type Schema,
+  type Slice,
+} from "prosemirror-model";
 import type { Occurrence } from "../../contract/draft-editor.ts";
 import { hasRichMarkdown } from "./schema.ts";
 
@@ -20,6 +26,27 @@ export function looksLikeMarkdown(text: string): boolean {
   );
 }
 
+function continuationPrefix(prefix: string): string {
+  let out = "";
+  let rest = prefix;
+  while (rest) {
+    const quote = /^( *)(> ?)/u.exec(rest);
+    if (quote) {
+      out += quote[0];
+      rest = rest.slice(quote[0].length);
+      continue;
+    }
+    const list = /^( *)(?:[-*+]|\d{1,9}[.)]) /u.exec(rest);
+    if (list) {
+      out += " ".repeat(list[0].length);
+      rest = rest.slice(list[0].length);
+      continue;
+    }
+    break;
+  }
+  return out + rest;
+}
+
 export function parseMarkdownToDoc(schema: Schema, markdown: string): PMNode {
   const source = markdown.replace(REFERENCE_PLACEHOLDER_RE, "").replace(/\r\n?/gu, "\n");
   const root = fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
@@ -30,8 +57,23 @@ export function parseMarkdownToDoc(schema: Schema, markdown: string): PMNode {
   }
 
   // Keep the source spelling of unsupported constructs, including URLs and HTML tags.
+  // Continuation lines inside a blockquote/list retain that container's prefix in
+  // the source span; strip it so serialization re-applies the prefix exactly once.
   function literal(node: Nodes): string {
-    return source.slice(node.position?.start.offset, node.position?.end.offset);
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start == null || end == null) return "";
+    const raw = source.slice(start, end);
+    if (!raw.includes("\n")) return raw;
+    const lineStart = source.lastIndexOf("\n", start - 1) + 1;
+    const continuation = continuationPrefix(source.slice(lineStart, start));
+    if (!continuation) return raw;
+    return raw
+      .split("\n")
+      .map((line, index) =>
+        index > 0 && line.startsWith(continuation) ? line.slice(continuation.length) : line,
+      )
+      .join("\n");
   }
 
   function inline(nodes: PhrasingContent[], marks: readonly Mark[] = []): PMNode[] {
@@ -117,10 +159,16 @@ export function parseMarkdownToDoc(schema: Schema, markdown: string): PMNode {
   return schema.node("doc", null, blocks(root.children));
 }
 
-function fenceFor(value: string, minimum: number): string {
+export function codeFenceFor(value: string, minimum: number): string {
   let size = minimum;
   for (const match of value.matchAll(/`+/gu)) size = Math.max(size, match[0].length + 1);
   return "`".repeat(size);
+}
+
+export function inlineCodeSpan(value: string): string {
+  const fence = codeFenceFor(value, 1);
+  const pad = /^`|`$/u.test(value) || (/^ .* $/u.test(value) && value.trim()) ? " " : "";
+  return fence + pad + value + pad + fence;
 }
 
 function delimiter(mark: Mark, closing: boolean): string {
@@ -274,10 +322,7 @@ export function serializeDocToMarkdown(doc: PMNode): {
       } else if (node.type.name === "hard_break") {
         tokens.push({ kind: "atom", text: `  \n${prefix}` });
       } else if (node.marks.some((mark) => mark.type.name === "code")) {
-        const value = node.textContent;
-        const fence = fenceFor(value, 1);
-        const pad = /^`|`$/u.test(value) || (/^ .* $/u.test(value) && value.trim()) ? " " : "";
-        tokens.push({ kind: "atom", text: fence + pad + value + pad + fence });
+        tokens.push({ kind: "atom", text: inlineCodeSpan(node.textContent) });
       } else {
         const inLink = node.marks.some((mark) => mark.type.name === "link");
         const content = inLink ? node.textContent.replace(/[\\[\]]/gu, "\\$&") : node.textContent;
@@ -318,7 +363,7 @@ export function serializeDocToMarkdown(doc: PMNode): {
           text += "---";
           break;
         case "code_block": {
-          const fence = fenceFor(node.textContent, 3);
+          const fence = codeFenceFor(node.textContent, 3);
           text += fence + node.attrs.language + "\n" + prefix;
           if (node.textContent) {
             text += node.textContent.split("\n").join(`\n${prefix}`) + "\n" + prefix;
@@ -353,9 +398,24 @@ export function serializeSliceToText(schema: Schema, slice: Slice): string {
   if (content.childCount === 0) return "";
   try {
     const first = content.firstChild;
+    let nodes = content;
+    if (!first?.isInline && (slice.openStart > 0 || slice.openEnd > 0)) {
+      const children: PMNode[] = [];
+      content.forEach((child, offset) => {
+        const openStart = offset === 0 && slice.openStart > 0;
+        const openEnd = offset + child.nodeSize === content.size && slice.openEnd > 0;
+        const openEdge = openStart || openEnd;
+        children.push(
+          openEdge && (child.type.name === "heading" || child.type.name === "code_block")
+            ? schema.node("paragraph", null, child.content)
+            : child,
+        );
+      });
+      nodes = Fragment.fromArray(children);
+    }
     const candidate = first?.isInline
-      ? schema.node("doc", null, [schema.node("paragraph", null, content)])
-      : schema.node("doc", null, content);
+      ? schema.node("doc", null, [schema.node("paragraph", null, nodes)])
+      : schema.node("doc", null, nodes);
     candidate.check();
     if (hasRichMarkdown(candidate)) {
       return serializeDocToMarkdown(candidate).text;

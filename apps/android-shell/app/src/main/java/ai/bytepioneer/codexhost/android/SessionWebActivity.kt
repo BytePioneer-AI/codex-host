@@ -34,6 +34,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.NotificationManagerCompat
@@ -565,9 +566,11 @@ internal class SessionWebActivity : NativeActivity() {
     private var mobileBridgeShimInstalled = false
     private var relayTransportBridge: NativeRelayTransportBridge? = null
     private var voiceRecorderBridge: NativeVoiceRecorderBridge? = null
+    private var mobileDownloadsBridge: NativeMobileDownloadsBridge? = null
+    private var webViewDownloadFallback: WebViewDownloadFallback? = null
     private var pinnedResourceLoader: PinnedWebResourceLoader? = null
-    private var pinnedServiceWorkerProfileId: String? = null
-    private var pinnedServiceWorkerOwner: Any? = null
+    private var serviceWorkerProfileId: String? = null
+    private var serviceWorkerOwner: Any? = null
     private var wentToBackground = false
     private lateinit var id: String
     private lateinit var rootContainer: View
@@ -663,6 +666,7 @@ internal class SessionWebActivity : NativeActivity() {
             onCheckUpdates = {
                 HostActions.checkForUpdates(this, { checkingUpdate }, { checkingUpdate = it }, ::openInBrowser)
             },
+            openUrl = ::openInBrowser,
         )
 
         findViewById<View>(R.id.hostPill).setOnClickListener { switcherSheet.show() }
@@ -1138,6 +1142,50 @@ internal class SessionWebActivity : NativeActivity() {
         } else {
             voiceBridge.destroy()
         }
+        val downloadsBridge = NativeMobileDownloadsBridge(
+            context = applicationContext,
+            entryOrigin = selected,
+            openCompletedFile = { completed ->
+                if (!isFinishing && !isDestroyed && web === view) {
+                    MobileDownloadStorage.openDownloadedFile(this, completed)
+                } else {
+                    OpenDownloadResult.FAILED
+                }
+            },
+            showToast = { textRes ->
+                if (!isFinishing && !isDestroyed && web === view) {
+                    tell(textRes)
+                }
+            },
+        )
+        if (downloadsBridge.install(view) { web === view && !failed && !isFinishing && !isDestroyed }) {
+            mobileDownloadsBridge = downloadsBridge
+        } else {
+            downloadsBridge.destroy()
+        }
+        val fallbackDownloader = WebViewDownloadFallback(
+            context = applicationContext,
+            entryOrigin = selected,
+            cookieForUrl = { targetUrl ->
+                BrowserBoundary.cookiesFor(id).getCookie(targetUrl)
+            },
+            showFeedback = { message ->
+                if (!isFinishing && !isDestroyed && web === view) {
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                }
+            },
+        )
+        webViewDownloadFallback = fallbackDownloader
+        view.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+            if (web === view && !failed && !coverActive && !isFinishing && !isDestroyed) {
+                fallbackDownloader.onDownloadStart(
+                    url = url,
+                    userAgent = userAgent,
+                    contentDisposition = contentDisposition,
+                    mimeType = mimetype,
+                )
+            }
+        }
         val extraSubresourceOrigins =
             if (relayOrigin != null && relayOrigin != selected) setOf(relayOrigin) else emptySet()
         val pinnedKeyManager = if (relayV2 != null && relayOrigin != null && pinnedPin != null) {
@@ -1156,6 +1204,11 @@ internal class SessionWebActivity : NativeActivity() {
         } else {
             null
         }
+        val builtinWebShellInterceptor = if (selected == RelayTransportPolicy.OFFICIAL_ENTRY_ORIGIN) {
+            BuiltinWebShellInterceptor(applicationContext.assets)
+        } else {
+            null
+        }
         val loader = if (relayV2 != null) {
             PinnedWebResourceLoader.forProfile(relayOrigin, relayV2.pin, clientKeyManager = pinnedKeyManager)
         } else {
@@ -1163,7 +1216,7 @@ internal class SessionWebActivity : NativeActivity() {
         }
         val pinnedInterceptor = loader?.let { activeLoader ->
             pinnedResourceLoader = activeLoader
-            val interceptor = PinnedWebResourceInterceptor(
+            PinnedWebResourceInterceptor(
                 loader = activeLoader,
                 isActive = { web === view && !failed && !isFinishing && !isDestroyed },
                 onTlsUntrusted = {
@@ -1184,20 +1237,29 @@ internal class SessionWebActivity : NativeActivity() {
                     }
                 },
             )
+        }
+        if (builtinWebShellInterceptor != null || pinnedInterceptor != null) {
             val swOwner = Any()
             val swProfileId = id
-            pinnedServiceWorkerProfileId = swProfileId
-            pinnedServiceWorkerOwner = swOwner
-            BrowserBoundary.installPinnedServiceWorkerClient(
+            serviceWorkerProfileId = swProfileId
+            serviceWorkerOwner = swOwner
+            BrowserBoundary.installServiceWorkerClient(
                 profileId = swProfileId,
                 session = swOwner,
             ) { request ->
                 blockForeignRequest(request, selected, extraSubresourceOrigins)
-                    ?: interceptor.intercept(request, isServiceWorker = true)
+                    ?: builtinWebShellInterceptor?.intercept(request)
+                    ?: pinnedInterceptor?.intercept(request, isServiceWorker = true)
             }
-            interceptor
         }
-        view.webViewClient = SessionClient(selected, relayV2, relayOrigin, themeGeneration, pinnedInterceptor)
+        view.webViewClient = SessionClient(
+            selected = selected,
+            relayV2 = relayV2,
+            relayOrigin = relayOrigin,
+            themeGeneration = themeGeneration,
+            builtinWebShellInterceptor = builtinWebShellInterceptor,
+            pinnedInterceptor = pinnedInterceptor,
+        )
         view.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<android.net.Uri>>, params: FileChooserParams): Boolean {
                 if (failed || coverActive || web !== view) callback.onReceiveValue(null) else uploads.choose(callback, params)
@@ -1205,7 +1267,7 @@ internal class SessionWebActivity : NativeActivity() {
             }
 
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean =
-                isUserGesture && !failed && openPopup(selected, relayOrigin, pinnedInterceptor, resultMsg)
+                isUserGesture && !failed && openPopup(selected, relayOrigin, builtinWebShellInterceptor, pinnedInterceptor, resultMsg)
 
             override fun onPermissionRequest(request: PermissionRequest) {
                 runOnUiThread {
@@ -1275,6 +1337,7 @@ internal class SessionWebActivity : NativeActivity() {
         private val relayV2: RelayV2Profile?,
         private val relayOrigin: Origin?,
         private val themeGeneration: Long,
+        private val builtinWebShellInterceptor: BuiltinWebShellInterceptor?,
         private val pinnedInterceptor: PinnedWebResourceInterceptor?,
     ) : WebViewClient() {
         private val extraSubresourceOrigins: Set<Origin> =
@@ -1293,6 +1356,7 @@ internal class SessionWebActivity : NativeActivity() {
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             blockForeignRequest(request, selected, extraSubresourceOrigins)?.let { return it }
+            builtinWebShellInterceptor?.intercept(request)?.let { return it }
             return pinnedInterceptor?.intercept(request, isServiceWorker = false)
         }
 
@@ -1304,6 +1368,8 @@ internal class SessionWebActivity : NativeActivity() {
                 } else null
                 notifications.reset(navigationId)
                 voiceRecorderBridge?.onPageReset()
+                mobileDownloadsBridge?.onPageReset()
+                webViewDownloadFallback?.onPageReset()
             }
         }
 
@@ -1537,6 +1603,7 @@ internal class SessionWebActivity : NativeActivity() {
     private fun openPopup(
         selected: Origin,
         relayOrigin: Origin?,
+        builtinWebShellInterceptor: BuiltinWebShellInterceptor?,
         pinnedInterceptor: PinnedWebResourceInterceptor?,
         resultMsg: Message,
     ): Boolean {
@@ -1563,6 +1630,7 @@ internal class SessionWebActivity : NativeActivity() {
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 blockForeignRequest(request, selected, extraSubresourceOrigins)?.let { return it }
+                builtinWebShellInterceptor?.intercept(request)?.let { return it }
                 return pinnedInterceptor?.intercept(request, isServiceWorker = false)
             }
 
@@ -1662,6 +1730,8 @@ internal class SessionWebActivity : NativeActivity() {
         fallbackPillBar.isVisible = false
         clearPendingAudioPermissionRequests()
         voiceRecorderBridge?.onPageReset()
+        mobileDownloadsBridge?.onPageReset()
+        webViewDownloadFallback?.onPageReset()
         closePopup()
         web?.stopLoading()
         web?.isVisible = false
@@ -1815,12 +1885,12 @@ internal class SessionWebActivity : NativeActivity() {
         clientCertJob?.cancel()
         clientCertJob = null
         committedRelayPath = null
-        val swOwner = pinnedServiceWorkerOwner
-        val swProfileId = pinnedServiceWorkerProfileId
-        pinnedServiceWorkerOwner = null
-        pinnedServiceWorkerProfileId = null
+        val swOwner = serviceWorkerOwner
+        val swProfileId = serviceWorkerProfileId
+        serviceWorkerOwner = null
+        serviceWorkerProfileId = null
         if (swOwner != null && swProfileId != null) {
-            BrowserBoundary.clearPinnedServiceWorkerClient(swProfileId, swOwner)
+            BrowserBoundary.clearServiceWorkerClient(swProfileId, swOwner)
         }
         pinnedResourceLoader?.destroy()
         pinnedResourceLoader = null
@@ -1828,6 +1898,10 @@ internal class SessionWebActivity : NativeActivity() {
         relayTransportBridge = null
         voiceRecorderBridge?.destroy()
         voiceRecorderBridge = null
+        mobileDownloadsBridge?.destroy()
+        mobileDownloadsBridge = null
+        webViewDownloadFallback?.destroy()
+        webViewDownloadFallback = null
         notifications.reset()
         opened = false
         pageFinishedAtMillis = null

@@ -12,7 +12,7 @@ import {
   type StateVector,
   type StateVectorKey,
 } from "@codexhost/shared-contracts/constants";
-import type { ClientChannelCursor } from "@codexhost/shared-contracts";
+import { UI_CARDS_CAPABILITY, type ClientChannelCursor } from "@codexhost/shared-contracts";
 import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 
 const SYNC_BRIDGE_KEY = Symbol.for("codexhost.connection.sync-bridge.v1");
@@ -38,11 +38,18 @@ function readConnectionSyncBridge(): ConnectionSyncBridge | undefined {
     ConnectionSyncBridge | undefined;
 }
 
+export interface HostUiCardsChangedPayload {
+  readonly cardId?: string | undefined;
+  readonly threadId?: string | undefined;
+  readonly roomId?: string | undefined;
+}
+
 export interface SubscribeHostExtensionEventsOptions {
   readonly document?: Document | undefined;
   readonly onExtensionsChanged?: (revision: number) => void;
   readonly onThreadTreeChanged?: (() => void) | undefined;
   readonly onGroupsChanged?: ((roomId?: string) => void) | undefined;
+  readonly onUiCardsChanged?: ((payload: HostUiCardsChangedPayload) => void) | undefined;
   readonly onHarnessInspectionChanged?:
     ((harnessId: string, directoryChanged?: boolean) => void) | undefined;
   readonly onReconnect?: (() => void) | undefined;
@@ -54,6 +61,12 @@ type BroadcastPayload =
   | { readonly type: "extensions-changed"; readonly revision: number }
   | { readonly type: "thread-tree-changed" }
   | { readonly type: "groups-changed"; readonly roomId?: string }
+  | {
+      readonly type: "ui-cards-changed";
+      readonly cardId?: string;
+      readonly threadId?: string;
+      readonly roomId?: string;
+    }
   | {
       readonly type: "harness-inspection-changed";
       readonly harnessId: string;
@@ -182,6 +195,29 @@ function createSharedEventStream(
     }
   };
 
+  const emitUiCardsChanged = (payload: HostUiCardsChangedPayload, propagate: boolean): void => {
+    if (disposed) return;
+    for (const listener of [...listeners]) {
+      try {
+        listener.onUiCardsChanged?.(payload);
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+    if (propagate && channel) {
+      try {
+        channel.postMessage({
+          type: "ui-cards-changed",
+          ...(payload.cardId === undefined ? {} : { cardId: payload.cardId }),
+          ...(payload.threadId === undefined ? {} : { threadId: payload.threadId }),
+          ...(payload.roomId === undefined ? {} : { roomId: payload.roomId }),
+        } satisfies BroadcastPayload);
+      } catch {
+        // Ignore closed-channel races during teardown.
+      }
+    }
+  };
+
   const emitHarnessInspectionChanged = (
     harnessId: string,
     propagate: boolean,
@@ -248,6 +284,7 @@ function createSharedEventStream(
       [THREAD_SECTION_CAPABILITY]: "1",
       [GROUP_ROOMS_CAPABILITY]: "1",
       [AGENT_ROLES_CAPABILITY]: "1",
+      [UI_CARDS_CAPABILITY]: "1",
     });
     if (cursor !== undefined) {
       params.set("epoch", cursor.epoch);
@@ -321,6 +358,15 @@ function createSharedEventStream(
                   } else if (event.type === "groups-changed") {
                     emitGroupsChanged(
                       typeof event.roomId === "string" ? event.roomId : undefined,
+                      true,
+                    );
+                  } else if (event.type === "ui-cards-changed") {
+                    emitUiCardsChanged(
+                      {
+                        ...(typeof event.cardId === "string" ? { cardId: event.cardId } : {}),
+                        ...(typeof event.threadId === "string" ? { threadId: event.threadId } : {}),
+                        ...(typeof event.roomId === "string" ? { roomId: event.roomId } : {}),
+                      },
                       true,
                     );
                   } else if (
@@ -406,6 +452,15 @@ function createSharedEventStream(
       emitThreadTreeChanged(false);
     } else if (payload.type === "groups-changed") {
       emitGroupsChanged(typeof payload.roomId === "string" ? payload.roomId : undefined, false);
+    } else if (payload.type === "ui-cards-changed") {
+      emitUiCardsChanged(
+        {
+          ...(typeof payload.cardId === "string" ? { cardId: payload.cardId } : {}),
+          ...(typeof payload.threadId === "string" ? { threadId: payload.threadId } : {}),
+          ...(typeof payload.roomId === "string" ? { roomId: payload.roomId } : {}),
+        },
+        false,
+      );
     } else if (
       payload.type === "harness-inspection-changed" &&
       typeof payload.harnessId === "string"

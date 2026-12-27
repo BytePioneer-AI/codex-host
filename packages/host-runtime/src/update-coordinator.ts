@@ -519,6 +519,7 @@ export function createHostUpdateCoordinator(
         if (await isUpdateOperationActive(context.common.stateDirectory)) {
           return;
         }
+        await cleanupTerminalUpdateState(context.common.stateDirectory);
         const release = await resolveReleaseForContext(
           context,
           context.metadata.version,

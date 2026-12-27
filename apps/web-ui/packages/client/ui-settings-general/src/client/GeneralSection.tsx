@@ -28,7 +28,12 @@ interface PreferenceGroupSpec {
 const GENERAL_GROUPS: readonly PreferenceGroupSpec[] = [
   {
     title: "general.appAndNotifications",
-    items: ["codexhost.notifications", "codexhost.pwa-install", "codexhost.codex-desktop"],
+    items: [
+      "codexhost.notifications",
+      "codexhost.pwa-install",
+      "codexhost.shell-menu-bar-icon",
+      "codexhost.codex-desktop",
+    ],
   },
   {
     title: "general.interaction",
@@ -50,7 +55,7 @@ const GENERAL_GROUPS: readonly PreferenceGroupSpec[] = [
 const APPEARANCE_GROUPS: readonly PreferenceGroupSpec[] = [
   {
     title: "appearance.languageAndTheme",
-    items: ["language", "appearance", "accent-color", "codexhost.wallpaper"],
+    items: ["language", "appearance", "accent-color", "app-icon", "codexhost.wallpaper"],
   },
   {
     title: "appearance.typographyAndZoom",

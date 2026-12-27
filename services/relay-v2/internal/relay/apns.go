@@ -30,7 +30,7 @@ const (
 	apnsMaxBodyBytes      = 4096
 	apnsMaxPayloadBytes   = 3072
 	apnsMinTokenHexLen    = 64
-	apnsMaxTokenHexLen    = 256
+	apnsMaxTokenHexLen    = 512
 	apnsMaxCollapseIDLen  = 64
 	apnsJWTValidity       = 45 * time.Minute
 	apnsUpstreamTimeout   = 10 * time.Second

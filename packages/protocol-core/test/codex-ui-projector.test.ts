@@ -1848,6 +1848,65 @@ describe("Codex UI projector", () => {
     });
   });
 
+  it("restores a deferred tool in call order without delaying later tools or publishing a plan", () => {
+    const value = projector();
+    const pending: HostToolExecutionItem = {
+      type: "toolExecution",
+      itemId: itemId("pending"),
+      toolName: "TodoWrite",
+      arguments: {},
+    };
+    const next = { ...pending, itemId: itemId("next"), toolName: "lookup" };
+    value.project({ type: "turn.started", turnId });
+    expect(value.project({ type: "item.started", turnId, item: pending }).messages).toEqual([]);
+    value.project({ type: "item.started", turnId, item: next });
+    expect(value.snapshotTurn().items).toMatchObject([{ id: next.itemId }]);
+    const restored = value.project({
+      type: "item.completed",
+      turnId,
+      snapshot: { item: { ...pending, toolName: "steps" }, outcome: { status: "cancelled" } },
+    });
+    expect(restored.messages).toMatchObject([
+      { method: "item/started", params: { item: { id: pending.itemId, tool: "steps" } } },
+      { method: "item/completed", params: { item: { id: pending.itemId, status: "failed" } } },
+    ]);
+    expect(value.snapshotTurn().items).toMatchObject([{ id: pending.itemId }, { id: next.itemId }]);
+  });
+
+  it.each([true, false])(
+    "keeps the last successful plan by call order (clear last: %s)",
+    (clearLast) => {
+      const value = projector();
+      value.project({ type: "turn.started", turnId });
+      const start = (id: string) => {
+        const item: HostToolExecutionItem = {
+          type: "toolExecution",
+          itemId: itemId(id),
+          toolName: "TodoWrite",
+          arguments: {},
+        };
+        value.project({ type: "item.started", turnId, item });
+        return item;
+      };
+      const finish = (item: HostToolExecutionItem, clear: boolean) =>
+        value.project({
+          type: "item.completed",
+          turnId,
+          snapshot: {
+            item: { ...item, arguments: { todos: clear ? [] : ["Build"] } },
+            outcome: { status: "succeeded" },
+          },
+        }).messages;
+      const first = start("first");
+      const second = start("second");
+      expect(finish(second, clearLast)).toMatchObject([
+        { method: "turn/plan/updated", params: { plan: clearLast ? [] : [{ step: "Build" }] } },
+      ]);
+      expect(finish(first, !clearLast)).toEqual([]);
+      expect(value.snapshotTurn().items).toEqual([]);
+    },
+  );
+
   it("does not clear the plan for a failed generic todo_write", () => {
     const value = projector();
     value.project({ type: "turn.started", turnId });

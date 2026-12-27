@@ -101,6 +101,7 @@ async function waitUntil(check: () => boolean, timeoutMs = 2_000): Promise<void>
 
 function createInteractiveMockHost(options?: {
   externalForkUnsupported?: boolean;
+  externalForkBusy?: boolean;
   rejectInjectItems?: boolean;
   rejectModelSelect?: boolean;
   legacyDelete?: boolean;
@@ -215,6 +216,11 @@ function createInteractiveMockHost(options?: {
         if (source.owner === "external" && options?.externalForkUnsupported) {
           throw new RpcError("host/rejected", "External Harness does not support fork", {
             hostCode: -32076,
+          });
+        }
+        if (source.owner === "external" && options?.externalForkBusy) {
+          throw new RpcError("host/rejected", "External Thread has an active operation", {
+            hostCode: -32072,
           });
         }
         const childId = `side-${String(++seq)}`;
@@ -676,6 +682,57 @@ it("degrades gracefully to a summary-seeded attached external Side Chat on cross
       (error: unknown) =>
         error instanceof RpcError && error.code === "related-thread/cross-harness-unsupported",
     );
+  } finally {
+    service.close();
+  }
+});
+
+it("degrades to a summary-seeded attached Side Chat when the external parent fork is busy", async () => {
+  const mock = createInteractiveMockHost({ externalForkBusy: true });
+  mock.add("parent-busy", {
+    owner: "external",
+    harnessId: "workbuddy",
+    turns: [
+      {
+        id: "t-1",
+        status: "completed",
+        items: [
+          { id: "u-1", type: "userMessage", content: [{ type: "text", text: "Fix build error" }] },
+          { id: "a-1", type: "agentMessage", text: "Updated tsconfig paths." },
+        ],
+      },
+    ],
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new CapturingStreams();
+  const service = new RelatedThreadsService({ host: mock.host, debounceMs: 5 });
+  service.register(rpc, streams);
+
+  try {
+    const created = await callRpc<RelatedSideChatCreateResponse>(
+      rpc,
+      RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+      { hostId: "local", parentId: "parent-busy" },
+    );
+    assert.equal(created.contextMode, "summary");
+    assert.match(created.fallbackNotice ?? "", /recent context summary/u);
+    const start = mock.requests.find((entry) => entry.method === "thread/start");
+    assert.equal(decodeHarnessPluginRoute(String(start?.params.model))?.harnessId, "workbuddy");
+    assert.equal(
+      mock.requests.find((entry) => entry.method === "thread/start")?.params.attachedToThreadId,
+      "parent-busy",
+    );
+    const injected = mock.requests.filter((entry) => entry.method === "thread/inject_items");
+    assert.equal(injected.length, 1);
+    assert.match(JSON.stringify(injected[0]?.params), /Fix build error/u);
+
+    await callRpc(rpc, RELATED_THREADS_SIDE_CHAT_SEND_METHOD, {
+      hostId: "local",
+      parentId: "parent-busy",
+      childId: created.childId,
+      text: "Hello",
+    });
   } finally {
     service.close();
   }

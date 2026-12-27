@@ -2,13 +2,9 @@
 import type { PropsRuntime, SlotHookFactory } from "@deepseek-ai/dsh-client-ui-slots";
 import type { UseSidebarRightTabInfo } from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type { RefCallback } from "react";
+import type { DocumentTextPage } from "../text/lines.ts";
 
-/** One loaded text window, retaining source line positions. */
-export interface DocumentTextPage {
-  readonly offset: number;
-  readonly text: string;
-  readonly lines: number;
-}
+export type { DocumentTextPage } from "../text/lines.ts";
 
 /**
  * Ordinary file contents, or a request for the selected renderer to load its content.

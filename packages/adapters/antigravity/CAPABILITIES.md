@@ -69,6 +69,7 @@
 - Fork 与回滚：原生 `agy acp` 1.5.9 未实现 `session/fork` RPC（返回 `-32601 Method not found`），因此克隆 SQLite，按用户输入（`step_type = 14`）或已结算唤醒边界裁剪后调用 `session/resume`。回滚在活动 Turn 期间返回 `sessionBusy`；运行中 Fork 仅当目标是当前会话已确认完成、严格早于活动 Turn 的用户检查点、没有运行中的子代理、源库为 WAL 时放行。边界定位和克隆使用同一只读快照，不占用源会话，也不复制 `brain` 目录。裁剪时 `gen_metadata`、`executor_metadata`、`parent_references`、`battle_mode_infos` 按各自 protobuf 中的原生步骤索引保留前缀（行号不是步骤号），派生摘要由保留前缀重算。
 - 自主唤醒与后台等待：`agy 1.5.15+` 在存在非 daemon 后台任务（如一次性 `schedule` 定时器、非 daemon cron、后台命令、子代理）时保持 `session/prompt` 打开直至任务完成，运行中可直接通过 `turn.steer`（并发 `session/prompt`）插话而不取消后台任务。当模型回复已落盘结算且仅剩非 daemon `schedule` 任务保持 `session/prompt` 打开（无活动非 daemon 命令、运行中子代理或挂起交互）时，Adapter 将该 `session/prompt` 转入后台挂起槽位并立即发布当前 Host Turn 的 `turn.completed`，使 UI 立即空闲并放行后续新 Turn 与 `thread watch` 通知；到点唤醒与常驻 `IsDaemon: true` cron 的空闲态唤醒通过 SQLite 确认边界后独立发布为无输入 Turn。存活的 `schedule` 任务与挂起 prompt 均计入 `hasBackgroundWork()`，避免空闲回收关闭 `agy acp` 子进程；Adapter 按会话持久化每轮 prompt（含同轮插话链及提前收口时间点）的时间窗口并在 Fork/Rollback 时继承保留前缀，使唤醒归属在实时观察、历史回放与派生中保持一致。
 - 权限模式中的 `dangerously-skip-permissions` 对应 CLI 启动参数 `--dangerously-skip-permissions`；在会话空闲态与普通 ACP 模式互切时，Adapter 在保持同一 `nativeSessionId` 的前提下重建进程并通过 `session/resume` 无缝恢复。
+- 成功的 `update_steps` 用完整列表更新当前 Turn 的步骤。实时 ACP 和原生历史回放共用 `TodoWrite` 投影，按调用发起顺序取最后一次成功且完整的更新，空列表清空计划。调用失败、取消或步骤格式不完整时，在原调用位置保留工具记录。`done` 显示为已完成，`skipped` 和 `failed` 在标题中保留原状态，归入待处理以免计为成功。AGY 的步骤只属于本轮请求。
 - 历史由原生 SQLite 读取，包含工具调用名称、参数与配对结果文本；读取不依赖 ACP 进程，耗时为毫秒级，由 Host 分页。连续的用户输入沿用既有分组规则合并为一轮，以保持已存 Turn 身份稳定。
 
 ## 插件外改动

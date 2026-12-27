@@ -1,4 +1,5 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
+import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -21,6 +22,7 @@ import {
   type HarnessInspection,
   type HarnessOutput,
   type HarnessResult,
+  type HarnessSampleRequest,
   type HarnessSession,
   type HarnessSessionCapabilities,
   type HarnessSessionState,
@@ -91,16 +93,22 @@ import {
   compactionOutcome,
   projectAcpApprovalInteraction,
   projectAcpQuestionInteraction,
-  projectReplayedEventsToTurns,
 } from "./acp-projection.js";
-import { prepareSteerReceipt, promptParts } from "./prompt-input.js";
+import {
+  hasValidPromptInput,
+  isLocalAntigravityCommandPrompt,
+  prepareSteerReceipt,
+  promptParts,
+} from "./prompt-input.js";
 import { AntigravitySessionUsageTracker } from "./acp-usage.js";
 import {
   AntigravityBackgroundWaitDetector,
   createAntigravityTranscriptTailReader,
 } from "./background-wait.js";
-import { resolveAntigravityExecutable } from "./command.js";
+import { resolveAntigravityExecutable, runCli } from "./command.js";
+import { sampleAntigravity } from "./sample.js";
 import { forkAntigravitySession, nativeConversationDbPath, validNativeSessionRef } from "./fork.js";
+import * as liveFork from "./live-fork.js";
 import {
   normalizeAntigravityStoredModelRef,
   parseAntigravityModels,
@@ -114,7 +122,6 @@ import { AntigravityWakeObserver } from "./wake-observer.js";
 import { AntigravityReplyBoundaries } from "./reply-boundaries.js";
 import {
   readNativeGenericToolOutputSync,
-  readNativeHistory,
   readNativeStepWatermark,
   readNativeTurnCompactions,
 } from "./native-replay.js";
@@ -144,7 +151,7 @@ import { rollbackAntigravityLastTurn } from "./rollback.js";
 import { AntigravityScheduleTracker } from "./schedule-tracker.js";
 import { AntigravitySessionImport } from "./session-import.js";
 import * as skillDiscovery from "./skill-discovery.js";
-import { ANTIGRAVITY_COMMAND_CATALOG, parseAndFormatAntigravityCommand } from "./slash-commands.js";
+import { ANTIGRAVITY_COMMAND_CATALOG, resolveAntigravityCommandPrompt } from "./slash-commands.js";
 import {
   AntigravitySubagents,
   readNativeSubagentStatus,
@@ -257,33 +264,6 @@ export function normalizeAntigravityError(error: unknown): HarnessError {
     message,
     retryable: false,
   };
-}
-function runCli(
-  executable: string,
-  args: readonly string[],
-  cwd: string,
-  environment: NodeJS.ProcessEnv,
-  timeout: number,
-  signal: AbortSignal,
-): Promise<string> {
-  const invocation = commandInvocation(executable, [...args], environment);
-  return new Promise((resolve, reject) => {
-    execFile(
-      invocation.command,
-      invocation.arguments,
-      {
-        cwd,
-        env: environment,
-        timeout,
-        signal,
-        killSignal: "SIGKILL",
-        windowsHide: true,
-        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-        maxBuffer: 4 * 1024 * 1024,
-      },
-      (error, stdout) => (error ? reject(error) : resolve(stdout)),
-    );
-  });
 }
 function runQuotaCli(
   executable: string,
@@ -407,6 +387,7 @@ interface ActiveTurn {
   expectedInputs?: number;
   returnedAtMs?: number;
   steered?: boolean;
+  acceptingSteers?: boolean;
   promptChain?: Promise<AntigravityPromptResult>[];
   firstOutputAtMs?: number;
   hasToolCalls?: boolean;
@@ -423,6 +404,7 @@ interface ActiveTurn {
   backgroundWait?: AntigravityBackgroundWaitDetector;
   parkedOnSchedule?: boolean;
   wakeInteraction?: boolean;
+  readonly spawnedSubagentIds: Set<string>;
   pendingSubagentLookups?: Map<string, PendingSubagentLookup>;
   detachedToolCallIds: Map<string, DetachedToolCallActivity>;
   replyBoundaries?: AntigravityReplyBoundaries;
@@ -472,6 +454,8 @@ export class AntigravitySession implements HarnessSession {
   #startupCleanup: "released" | "uncertain" | undefined;
   #opening: Promise<void> | undefined;
   #transportAccount: string | undefined;
+  #agyVersion: string | undefined;
+  #sampling: Promise<void> = Promise.resolve();
   #availableModels: AntigravityAcpAvailableModel[] = [];
   #configOptions: AntigravityAcpConfigOption[] = [];
   #catalog: HarnessModelCatalog | undefined;
@@ -641,20 +625,21 @@ export class AntigravitySession implements HarnessSession {
     this.#promptWindowWrites = attempt.catch(() => undefined);
     return options?.propagateError ? attempt : this.#promptWindowWrites;
   }
-  activeForkTurnIndex(checkpointId: string, home: string): number | undefined {
-    if (
-      this.#active?.promptPhase === "submitted" &&
-      this.#confirmedCount !== null &&
-      !this.#opening &&
-      !this.#configurationQueue &&
-      !this.#subagents.running &&
-      !this.#historyOperation &&
-      !this.#closed &&
-      !this.#faulted &&
-      home === antigravityHome(this.#options.environment) &&
-      this.#confirmedCheckpoints.has(checkpointId)
-    )
-      return this.#confirmedCount;
+  liveForkContext(checkpointId: string, home: string) {
+    return liveFork.resolveAntigravityLiveForkContext({
+      checkpointId,
+      home,
+      expectedHome: antigravityHome(this.#options.environment),
+      confirmedCount: this.#confirmedCount,
+      confirmedCheckpoints: this.#confirmedCheckpoints,
+      opening: !!this.#opening,
+      configuring: !!this.#configurationQueue,
+      historyOperation: this.#historyOperation,
+      closed: this.#closed,
+      faulted: this.#faulted,
+      ...(this.#active ? { activeTurn: this.#active } : {}),
+      runningSubagentIds: this.#subagents.runningIds(),
+    });
   }
   reserveHistoryOperation(): (() => void) | null {
     if (
@@ -727,7 +712,28 @@ export class AntigravitySession implements HarnessSession {
     return Promise.resolve(this.#options.quota.read(this.#creditsModelId));
   }
 
-  #newTransport(skipPermissions: boolean): AntigravityAcpTransportLike {
+  sample(request: HarnessSampleRequest): Promise<string> {
+    const { adapter, environment } = this.#options;
+    const sample = sampleAntigravity({
+      request: { ...request, signal: AbortSignal.any([request.signal, this.#abort.signal]) },
+      version: this.#agyVersion,
+      model: findModelConfigOption(this.#configOptions)?.currentValue,
+      home: antigravityHome(environment),
+      createTransport: (options) => this.#newTransport(false, options),
+      runCli: async (args) => {
+        const executable = resolveAntigravityExecutable({ ...adapter, environment });
+        const signal = AbortSignal.timeout(20_000);
+        if (executable) await runCli(executable, args, os.tmpdir(), environment, 20_000, signal);
+      },
+    });
+    this.#sampling = Promise.allSettled([this.#sampling, sample]).then(() => undefined);
+    return sample;
+  }
+
+  #newTransport(
+    skipPermissions: boolean,
+    overrides?: Partial<AntigravityAcpTransportOptions>,
+  ): AntigravityAcpTransportLike {
     const options: AntigravityAcpTransportOptions = {
       cwd: this.#options.cwd,
       ...(this.#options.adapter.command ? { command: this.#options.adapter.command } : {}),
@@ -747,6 +753,7 @@ export class AntigravitySession implements HarnessSession {
           this.#schedules.onNonDaemonTurnSettled();
         }
       },
+      ...overrides,
     };
     const transport =
       this.#options.adapter.createTransport?.(options) ?? new AntigravityAcpTransport(options);
@@ -803,7 +810,7 @@ export class AntigravitySession implements HarnessSession {
     });
     const previousState = this.#state;
     try {
-      await transport.initialize();
+      this.#agyVersion = (await transport.initialize()).agentInfo?.version;
       if (this.#closed || this.#faulted) {
         await transport.close();
         return "ready";
@@ -839,15 +846,15 @@ export class AntigravitySession implements HarnessSession {
         return "emptyModelCatalog";
       }
       this.#applyOpened(opened, skip);
+      const home = antigravityHome(this.#options.environment);
       // A transport rebuild is not proof that a previously unconfirmed write settled.
       if (!this.#wakes) {
         this.#confirmedCount = await readNativeTurnCount(
-          nativeConversationDbPath(opened.sessionId, antigravityHome(this.#options.environment)),
+          nativeConversationDbPath(opened.sessionId, home),
         ).catch((error: NodeJS.ErrnoException) => (!ref && error.code === "ENOENT" ? 0 : null));
       }
       this.#initializeUsage(opened.sessionId);
       if (!this.#wakes) {
-        const home = antigravityHome(this.#options.environment);
         const persistedWindows = ref
           ? await this.#readPersistedPromptWindows(opened.sessionId)
           : [];
@@ -855,12 +862,14 @@ export class AntigravitySession implements HarnessSession {
         if (persistedWindows.length)
           this.#promptWindows = mergePromptWindows(persistedWindows, this.#promptWindows);
         const cursor = ref
-          ? await readNativeHistory(opened.sessionId, home, {
+          ? await liveFork.seedConfirmedCheckpointsFromHistory({
+              nativeSessionId: opened.sessionId,
+              cwd: this.#options.cwd,
+              home,
               promptWindows: () => this.currentPromptWindows(),
-            }).then(
-              (value) => value.wakeWatermark,
-              () => -1,
-            )
+              outputLimit: this.#options.adapter.toolOutputLimit,
+              confirmedCheckpoints: this.#confirmedCheckpoints,
+            })
           : -1;
         if (this.#closed || this.#faulted) return "ready";
         this.#wakes = new AntigravityWakeObserver({
@@ -873,7 +882,11 @@ export class AntigravitySession implements HarnessSession {
           promptWindows: () => this.#preparePromptWindows(opened.sessionId),
           streamedIntoPrompt: (startedAtMs) =>
             isTimestampInPromptWindows(startedAtMs, this.currentPromptWindows()),
-          publish: (snapshot) => this.#emit({ type: "turn.autonomous.completed", snapshot }),
+          publish: (snapshot) => {
+            if (snapshot.checkpoint?.checkpointId)
+              this.#confirmedCheckpoints.add(snapshot.checkpoint.checkpointId);
+            this.#emit({ type: "turn.autonomous.completed", snapshot });
+          },
         });
       }
       transport.setSessionEventHandler((event) => {
@@ -1389,30 +1402,18 @@ export class AntigravitySession implements HarnessSession {
         return ok(catalog);
       },
       execute: async (invocation) => {
-        const formatted = parseAndFormatAntigravityCommand(invocation);
-        let prompt: string;
-        if (formatted.ok) prompt = formatted.value.prompt;
-        else {
-          if (formatted.error.code !== "unsupported") return formatted;
-          const catalog = await this.#resolveCommandCatalog();
-          const descriptor = catalog.commands.find(
-            (command) =>
-              command.id === invocation.commandId || command.invocation === invocation.commandId,
-          );
-          if (!descriptor) return formatted;
-          const args = invocation.arguments ?? {};
-          if (
-            Object.keys(args).some((key) => key !== "text") ||
-            (args.text !== undefined && typeof args.text !== "string")
-          )
-            return err("invalidRequest", "Command accepts only a text argument");
-          prompt = `${descriptor.invocation}${typeof args.text === "string" && args.text.trim() ? ` ${args.text.trim()}` : ""}`;
-        }
-        return this.#startTurn({
-          type: "turn.start",
-          turnId: invocation.turnId,
-          input: [{ type: "text", text: prompt }],
-        });
+        const resolved = await resolveAntigravityCommandPrompt(invocation, () =>
+          this.#resolveCommandCatalog(),
+        );
+        if (!resolved.ok) return resolved;
+        return this.#startTurn(
+          {
+            type: "turn.start",
+            turnId: invocation.turnId,
+            input: [{ type: "text", text: resolved.value }],
+          },
+          false,
+        );
       },
     };
   }
@@ -1423,21 +1424,15 @@ export class AntigravitySession implements HarnessSession {
     const { nativeSessionId } = nativeRef;
     try {
       const promptWindows = await this.#preparePromptWindows(nativeSessionId);
-      const { events, eventTimestamps, turnCount } = await readNativeHistory(
-        nativeSessionId,
-        antigravityHome(this.#options.environment),
-        { promptWindows },
-      );
-      if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
-      const turns = projectReplayedEventsToTurns({
+      const { turns, turnCount } = await liveFork.readConfirmedHistoryTurns({
         nativeSessionId,
         cwd: this.#options.cwd,
-        events,
-        eventTimestamps,
-        ...(this.#options.adapter.toolOutputLimit !== undefined
-          ? { outputLimit: this.#options.adapter.toolOutputLimit }
-          : {}),
+        home: antigravityHome(this.#options.environment),
+        promptWindows,
+        outputLimit: this.#options.adapter.toolOutputLimit,
       });
+      if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
+      if (!this.#active) liveFork.recordConfirmedTurnCheckpoints(turns, this.#confirmedCheckpoints);
       if (!this.#transport && !this.#wakes) {
         this.#confirmedCount = turnCount;
         this.#initializeUsage(nativeSessionId);
@@ -1542,15 +1537,14 @@ export class AntigravitySession implements HarnessSession {
       release();
     }
   }
-  #startTurn(command: TurnStartCommand): HarnessResult<TurnStartAccepted> {
+  #startTurn(
+    command: TurnStartCommand,
+    acceptingSteers?: boolean,
+  ): HarnessResult<TurnStartAccepted> {
     if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
     if (this.#active || this.#configurationQueue || this.#historyOperation)
       return err("sessionBusy", "Session is busy", true);
-    if (
-      !command.turnId ||
-      !command.input.length ||
-      !command.input.some((part) => typeof part.text === "string" && part.text.trim())
-    )
+    if (!hasValidPromptInput(command))
       return err("invalidRequest", "Prompt and Turn ID must not be empty");
     try {
       this.#postPromptWake = false;
@@ -1558,10 +1552,12 @@ export class AntigravitySession implements HarnessSession {
         turnId: command.turnId,
         cancelled: false,
         ended: false,
+        acceptingSteers: acceptingSteers ?? !isLocalAntigravityCommandPrompt(promptParts(command)),
         promptPhase: "notSubmitted",
         accounting: new AbortController(),
         detachedToolCallIds: new Map(),
         emittedCompactions: new Set(),
+        spawnedSubagentIds: new Set(),
         replyItems: [],
         openReplies: new Set(),
         replyCursor: 0,
@@ -1586,17 +1582,19 @@ export class AntigravitySession implements HarnessSession {
     const turn = this.#active;
     const transport = this.#transport;
     if (this.#closed || this.#faulted || !transport || transport.isClosed) return undefined;
-    if (!turn?.promptChain || turn.ended || turn.cancelled || turn.promptPhase !== "submitted")
+    if (
+      !turn?.promptChain ||
+      !turn.acceptingSteers ||
+      turn.ended ||
+      turn.cancelled ||
+      turn.promptPhase !== "submitted"
+    )
       return undefined;
     return { turn, transport, chain: turn.promptChain };
   }
   async #steerTurn(command: TurnSteerCommand): Promise<HarnessResult<TurnSteerAccepted>> {
     if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
-    if (
-      !command.turnId ||
-      !command.input.length ||
-      !command.input.some((part) => typeof part.text === "string" && part.text.trim())
-    )
+    if (!hasValidPromptInput(command))
       return err("invalidRequest", "Prompt and Turn ID must not be empty");
     const target = this.#steerTarget();
     if (!target || target.turn.turnId !== command.turnId)
@@ -1899,11 +1897,7 @@ export class AntigravitySession implements HarnessSession {
       const home = antigravityHome(this.#options.environment);
       const file = nativeConversationDbPath(ref.nativeSessionId, home);
       const parts = promptParts(command);
-      const part = parts[0];
-      mayWriteInput =
-        parts.length !== 1 ||
-        part?.type !== "text" ||
-        !/^\/(?:compact|help)(?:\s|$)/u.test(part.text.trimStart());
+      mayWriteInput = !isLocalAntigravityCommandPrompt(parts);
       while (this.#configurationQueue && !turn.cancelled && this.#isCurrent(turn)) {
         await this.#configurationQueue;
       }
@@ -1936,7 +1930,10 @@ export class AntigravitySession implements HarnessSession {
             this.#emit(event);
           }
         },
-        onSubagentSpawned: (id, item) => this.#subagents.track(id, item),
+        onSubagentSpawned: (id, item) => {
+          turn.spawnedSubagentIds.add(id);
+          this.#subagents.track(id, item);
+        },
         readNativeToolOutput: (toolCallId) =>
           turn.dbPath
             ? readNativeGenericToolOutputSync(
@@ -2646,6 +2643,7 @@ export class AntigravitySession implements HarnessSession {
       accounting: new AbortController(),
       detachedToolCallIds: new Map(),
       emittedCompactions: new Set(),
+      spawnedSubagentIds: new Set(),
       replyItems: [],
       openReplies: new Set(),
       replyCursor: 0,
@@ -2883,7 +2881,7 @@ export class AntigravitySession implements HarnessSession {
         ]);
         if (cancelTimer) clearTimeout(cancelTimer);
       }
-      await Promise.all([this.#transport?.close(), this.#subagents.close()]);
+      await Promise.all([this.#transport?.close(), this.#subagents.close(), this.#sampling]);
       await this.#promptWindowWrites;
       if (this.nativeRef && this.#unsavedPromptWindows.length) {
         await this.#flushPromptWindows(this.nativeRef.nativeSessionId, { propagateError: true });
@@ -3134,7 +3132,10 @@ export class AntigravityAdapter implements HarnessAdapter {
         (session) => session.nativeRef?.nativeSessionId === input.sourceRef.nativeSessionId,
       );
       // A live fork reads only a WAL snapshot. It never reserves the writer's Session.
-      const liveSource = input.kind === "fork" && source?.isActive ? source : undefined;
+      const liveSource =
+        input.kind === "fork" && (source?.isActive || source?.hasBackgroundWork())
+          ? source
+          : undefined;
       const release = liveSource ? undefined : source?.reserveHistoryOperation();
       if (source && !liveSource && !release)
         return err("sessionBusy", "Source Session is busy; retry when idle", true);
@@ -3243,29 +3244,12 @@ export class AntigravityAdapter implements HarnessAdapter {
       return err("invalidRequest", "Invalid Antigravity Native Session");
     }
     try {
-      const environment: NodeJS.ProcessEnv = { ...this.#environment };
-      if (input.environment) {
-        for (const [key, value] of Object.entries(input.environment)) {
-          if (value !== undefined) environment[key] = value;
-        }
-      }
-      const promptWindows = await readPromptWindows(
-        input.nativeRef.nativeSessionId,
-        environment,
-      ).catch(() => []);
-      const { events, eventTimestamps } = await readNativeHistory(
-        input.nativeRef.nativeSessionId,
-        antigravityHome(environment),
-        { promptWindows },
-      );
-      const turns = projectReplayedEventsToTurns({
+      const { turns } = await liveFork.readAntigravityThreadSnapshot({
         nativeSessionId: input.nativeRef.nativeSessionId,
         cwd: input.cwd,
-        events,
-        eventTimestamps,
-        ...(this.options.toolOutputLimit !== undefined
-          ? { outputLimit: this.options.toolOutputLimit }
-          : {}),
+        adapterEnvironment: this.#environment,
+        environment: input.environment,
+        outputLimit: this.options.toolOutputLimit,
       });
       return ok({ turns });
     } catch {

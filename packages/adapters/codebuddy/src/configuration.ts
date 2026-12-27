@@ -348,20 +348,30 @@ export function withContextWindowVariants(
   catalog: HarnessModelCatalog,
   variant: NonNullable<CodeBuddyRuntimeProfile["contextWindowVariant"]>,
   options: readonly Record<string, unknown>[],
+  supports?: (modelId: string) => boolean | undefined,
 ): HarnessModelCatalog {
   const windowOptions = rows(options.find((option) => option.id === variant.optionId)?.options);
-  if (!windowOptions.some((option) => option.value === variant.value)) return catalog;
-  const models = [...catalog.models];
-  const existingIds = new Set<string>(models.map((item) => item.ref.id));
+  const optionAvailable = windowOptions.some((option) => option.value === variant.value);
   const suffix = variant.suffix;
+  const baseIdOf = (id: string) =>
+    id.endsWith(suffix) ? id.slice(0, id.length - suffix.length) : undefined;
+  // Snapshot-derived capability can retire a variant the live option row cannot vouch for.
+  const models = catalog.models.filter((item) => {
+    const baseId = baseIdOf(item.ref.id);
+    return baseId === undefined || supports?.(baseId) !== false;
+  });
+  const existingIds = new Set<string>(models.map((item) => item.ref.id));
   const maxLabel = HARNESS_MODEL_LABEL_MAX_LENGTH - suffix.length;
+  const expanded: HarnessModel[] = [...models];
   for (const item of [...models]) {
     if (item.ref.id.endsWith(suffix)) continue;
+    const modelSupports = supports?.(item.ref.id);
+    if (modelSupports === false || (modelSupports === undefined && !optionAvailable)) continue;
     const variantId = `${item.ref.id}${suffix}`;
     if (existingIds.has(variantId)) continue;
     existingIds.add(variantId);
     const combined = `${item.label}${suffix}`;
-    models.push({
+    expanded.push({
       ...item,
       ref: modelRef(variantId),
       label:
@@ -370,9 +380,10 @@ export function withContextWindowVariants(
           : `${item.label.slice(0, maxLabel)}${suffix}`,
     });
   }
-  return models.length === catalog.models.length
-    ? catalog
-    : harnessModelCatalogSchema.parse({ ...catalog, models });
+  if (expanded.length === catalog.models.length && models.length === catalog.models.length) {
+    return catalog;
+  }
+  return harnessModelCatalogSchema.parse({ ...catalog, models: expanded });
 }
 
 /**

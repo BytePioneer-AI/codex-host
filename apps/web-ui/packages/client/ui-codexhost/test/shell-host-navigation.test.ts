@@ -1,8 +1,10 @@
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
+import {
+  installMainWorldBridge,
+  type MainWorldShellEvent,
+  type MainWorldWindow,
+  type PreloadBridgeTransport,
+} from "../../../../../desktop-shell/src/preload/main-world-bridge.ts";
 import {
   clearPendingShellHostRoute,
   getShellHostNavigationBridge,
@@ -12,11 +14,6 @@ import {
   type ShellHostNavigationStorage,
   type ShellHostNavigationTarget,
 } from "../src/client/shell-host-navigation.ts";
-
-const INIT_SCRIPT = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  "../../../../../desktop-shell/src-tauri/src/init_script.js",
-);
 
 function createConnection(initial: string | undefined) {
   let state = initial;
@@ -103,44 +100,71 @@ function createShellDocument() {
   let hasAppRoot = false;
   const document = Object.assign(new EventTarget(), {
     readyState: "loading",
+    documentElement: null,
     getElementById: (id: string) => (id === "root" && hasAppRoot ? {} : null),
   });
   const resolveDispatch = vi.fn();
   const timers = createFakeTimers();
+  const listeners = new Set<(event: MainWorldShellEvent) => void>();
+  const transport: PreloadBridgeTransport = {
+    invoke: async (name: string, payload?: Record<string, unknown>) => {
+      if (name === "resolve_host_route_dispatch") resolveDispatch(payload);
+      return undefined;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getFolderPath: () => "",
+  };
   const shellWindow = Object.assign(new EventTarget(), {
+    location: new URL("http://127.0.0.1:4400/"),
+    navigator: {},
     setTimeout: timers.setTimeout,
     clearTimeout: timers.clearTimeout,
-    __TAURI_INTERNALS__: {
-      invoke: async (name: string, payload: unknown) => {
-        if (name === "resolve_host_route_dispatch") resolveDispatch(payload);
-      },
+    CustomEvent,
+    ErrorEvent: class {},
+    Element: class {},
+    File: class {},
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
     },
   });
   Object.assign(shellWindow, { top: shellWindow });
-  runInNewContext(
-    readFileSync(INIT_SCRIPT, "utf8") +
-      '\n__codexhostDesktopShellInit({ homeOrigin: "http://127.0.0.1:4400" });',
+  installMainWorldBridge(
+    shellWindow as unknown as MainWorldWindow,
+    document as unknown as Document,
+    transport,
     {
-      window: shellWindow,
-      document,
-      URL,
-      location: new URL("http://127.0.0.1:4400/"),
-      navigator: {},
-      MutationObserver: class {
-        observe() {}
-        disconnect() {}
-      },
+      appOrigin: "codexhost-app://localhost",
+      onboarding: "/onboarding.html",
+      loading: "/loading.html",
+      isWindows: false,
+      isMacos: false,
+      supportsNativeDownloads: true,
+      supportsSidebarBrowser: false,
+      sidebarBrowserVersion: 1,
+      zoomLadder: [100],
+      initialZoomPercent: 100,
+      bootId: "",
+      homeOrigin: "http://127.0.0.1:4400",
+      homeOriginNonce: "test-nonce",
     },
   );
-  const { __codexhostDispatchHostRoute, __codexhostHostNavigation } =
-    shellWindow as typeof shellWindow & {
-      __codexhostDispatchHostRoute: (route: unknown, revision: number) => void;
-      __codexhostHostNavigation: NonNullable<ReturnType<typeof getShellHostNavigationBridge>>;
-    };
+  const { __codexhostHostNavigation } = shellWindow as typeof shellWindow & {
+    __codexhostHostNavigation: NonNullable<ReturnType<typeof getShellHostNavigationBridge>>;
+  };
   return {
     resolveDispatch,
     timers,
-    dispatch: __codexhostDispatchHostRoute,
+    dispatch: (route: unknown, revision: number) => {
+      for (const listener of [...listeners]) {
+        listener({ type: "host-route", route: route as string, revision });
+      }
+    },
     navigation: __codexhostHostNavigation,
     parseAppRoot: () => {
       hasAppRoot = true;

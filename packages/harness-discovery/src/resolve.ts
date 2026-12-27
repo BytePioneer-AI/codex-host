@@ -5,6 +5,7 @@ import {
   executableExtensions,
   isExecutableFile,
   pathDirectories,
+  readCandidateTextFile,
   targetPath,
 } from "./environment.js";
 import { versionManagerBinaryDirectories } from "./version-managers.js";
@@ -48,6 +49,7 @@ export interface HarnessDiscoverySpec {
 export interface RunnableCandidateContext {
   readonly platform: NodeJS.Platform;
   readonly isExecutable: (candidate: string) => boolean;
+  readonly readFile?: (filePath: string) => string | undefined;
 }
 
 export interface HarnessDiscoveryInput {
@@ -59,6 +61,7 @@ export interface HarnessDiscoveryInput {
 
 export interface HarnessDiscoveryDependencies {
   readonly isExecutable?: (candidate: string) => boolean;
+  readonly readFile?: (filePath: string) => string | undefined;
   readonly subdirectories?: (directory: string) => string[];
 }
 
@@ -219,8 +222,9 @@ export function resolveHarnessExecutable(
   const platform = input.platform ?? process.platform;
   const isExecutable =
     dependencies.isExecutable ?? ((candidate: string) => isExecutableFile(candidate, platform));
+  const readFile = dependencies.readFile ?? readCandidateTextFile;
   const runnable = spec.runnableCandidate ?? ((candidate: string) => candidate);
-  const context: RunnableCandidateContext = { platform, isExecutable };
+  const context: RunnableCandidateContext = { platform, isExecutable, readFile };
   for (const { candidate, source } of harnessCandidates(spec, input, dependencies)) {
     const executable = runnable(candidate, context);
     if (executable !== undefined && isExecutable(executable)) return { executable, source };

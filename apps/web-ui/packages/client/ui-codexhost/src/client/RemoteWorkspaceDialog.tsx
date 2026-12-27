@@ -20,11 +20,11 @@ import {
   IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
   IconFolderCloseRegular,
-  IconLoadingOutlineRegular,
   IconProjectAddOutlineRegular,
   IconSettingsOutlineRegular,
   Menu,
   Modal,
+  StateDot,
   Toast,
   Tooltip,
   type MenuEntry,
@@ -598,9 +598,7 @@ export function RemoteWorkspaceDialog({
               <div className={css.emptyCardBody}>
                 {renderHostSwitcher(false)}
                 <div className={css.inlineStatus}>
-                  <span className={css.spinner}>
-                    <IconLoadingOutlineRegular size={15} />
-                  </span>
+                  <StateDot state="ongoing" size={15} inheritColor />
                   <span>{t("remoteWorkspace.loadingPeers")}</span>
                 </div>
               </div>

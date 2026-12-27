@@ -586,3 +586,97 @@ it("mutes delegated and native children only on opted-in devices across subscrip
   await delay(0);
   assert.deepEqual(deliveries.slice(-2).sort(), ["all:native:error", "renewed:native:error"]);
 });
+
+it("derives stable, distinct eventIds for approval -> question -> turn and across local vs peers", async (t) => {
+  const localEvents: Array<{ message: PushMessage; eventId: string }> = [];
+  const local = fixture({
+    onNotification: (message, meta) => localEvents.push({ message, eventId: meta.eventId }),
+    hasListeners: () => true,
+  });
+  t.after(() => local.notifications.close());
+  local.push.subscriptionCount = 0;
+
+  local.host.pending = [
+    {
+      threadId: local.row.id,
+      requestId: 101,
+      kind: "approval",
+      interaction: { type: "approval", title: "Run command?", actions: [] },
+      request: { method: "item/commandExecution/requestApproval" },
+    },
+  ];
+  local.host.changed(local.row.id, "item/commandExecution/requestApproval");
+  await delay(0);
+
+  local.host.pending = [
+    {
+      threadId: local.row.id,
+      requestId: 102,
+      kind: "question",
+      interaction: { type: "question", title: "Pick option", questions: [] },
+      request: { method: "item/tool/requestUserInput" },
+    },
+  ];
+  local.host.changed(local.row.id, "item/tool/requestUserInput");
+  await delay(0);
+
+  local.host.pending = [];
+  local.row.turns = [{ id: "turn-final", status: "completed", items: [] }];
+  local.host.changed(local.row.id, "turn/completed");
+  await delay(0);
+
+  assert.deepEqual(
+    localEvents.map((entry) => entry.message.kind),
+    ["approval", "question", "turn"],
+  );
+  const localIds = localEvents.map((entry) => entry.eventId);
+  assert.equal(new Set(localIds).size, 3, "consecutive events in one session must have unique IDs");
+  for (const id of localIds) {
+    assert.match(id, /^[0-9a-f]{32}$/u);
+    assert.notEqual(id, local.row.id, "eventId must never reuse tag/sessionId");
+    assert.equal(id.includes("/workspace"), false, "eventId must not leak internal paths");
+  }
+
+  // Re-observing the same business event yields the exact same eventId.
+  const replayEvents: string[] = [];
+  const second = new ChPushNotifications(local.host.realtime, local.push, {
+    onNotification: (_message, meta) => replayEvents.push(meta.eventId),
+    hasListeners: () => true,
+  });
+  t.after(() => second.close());
+  local.host.changed(local.row.id, "turn/completed");
+  await delay(0);
+  assert.deepEqual(replayEvents, [localIds[2]]);
+
+  // Same raw epoch/threadId/turnId across local and two different peers must produce distinct eventIds
+  // and keep opaque remote sessionId/roomId untouched.
+  const peerIds: string[] = [];
+  for (const peerHostId of ["remote-peer:peer-a", "remote-peer:peer-b"]) {
+    const peer = fixture({
+      onNotification: (message, meta) => {
+        assert.equal(message.sessionId, remoteSessionId(peerHostId, peer.row.id));
+        peerIds.push(meta.eventId);
+      },
+      hasListeners: () => true,
+      sessionId: (threadId) => remoteSessionId(peerHostId, threadId),
+      roomId: (roomId) => remoteGroupRoomId(peerHostId, roomId),
+    });
+    t.after(() => peer.notifications.close());
+    peer.push.subscriptionCount = 0;
+    peer.host.epoch = local.host.epoch;
+    peer.emit({
+      type: "hello",
+      version: 1,
+      cursor: { epoch: peer.host.epoch, sequence: 0 },
+      reset: true,
+    });
+    peer.row.turns = [{ id: "turn-final", status: "completed", items: [] }];
+    peer.host.changed(peer.row.id, "turn/completed");
+    await delay(0);
+  }
+  assert.equal(
+    new Set([localIds[2], ...peerIds]).size,
+    3,
+    "local and distinct peers must never collide on eventId",
+  );
+});

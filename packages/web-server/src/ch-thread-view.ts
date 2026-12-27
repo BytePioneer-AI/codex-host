@@ -12,6 +12,7 @@ import {
   type ClientChannelEvent,
   type ClientItemTruncation,
   type ClientTruncatedDiffStats,
+  type UiCardRecord,
   type WebFileDiff,
   type WebToolOutputPreview,
   type WebToolOutputReference,
@@ -26,6 +27,7 @@ import {
 } from "./collab-tool-normalize.ts";
 import { conversationItems } from "./ch-file-operations.ts";
 import { SessionLog, type ProjectionListener, type WireEvent } from "./session-log.ts";
+import { isUiCardWireEvent, syncTurnViewsWithUiCards } from "./ch-ui-cards.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { isRecord, threadListMeta } from "./ch-thread-time.ts";
 import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
@@ -51,6 +53,7 @@ import {
 } from "./projector.ts";
 
 import { displayItems, REALTIME_HANDOFF } from "./ch-thread-display.ts";
+import { estimateViewBytes, type ViewBytesCache } from "./view-memory-budget.ts";
 import {
   isFinishedTurnStatus,
   type ChItem,
@@ -631,11 +634,25 @@ export class ChThreadView {
   private finishedInProgressTurn = false;
   private retired = false;
   private rewindCapabilities: ChRewindCapabilities | null | undefined;
+  private estimatedBytesCache: ViewBytesCache | undefined;
   get lastUpdateFinishedInProgressTurn(): boolean {
     return this.finishedInProgressTurn;
   }
+  /** Lightweight cached byte estimate across turns, projected events, and live tool output. */
+  estimatedBytes(): number {
+    this.estimatedBytesCache = estimateViewBytes(
+      this.thread.turns,
+      this.log.events,
+      this.log.firstSeq,
+      this.log.lastSeq,
+      this.liveOutput,
+      this.estimatedBytesCache,
+    );
+    return this.estimatedBytesCache.bytes;
+  }
   retire(): void {
     this.clearDeltaBatch();
+    this.estimatedBytesCache = undefined;
     this.retired = true;
   }
   private clearDeltaBatch(): void {
@@ -792,7 +809,7 @@ export class ChThreadView {
     let currentTurn: number | undefined;
     for (const event of this.log.events) {
       if (event.type === "turn/start") currentTurn = (event.data as { turn: number }).turn;
-      if (currentTurn === view.turn && event.type === "user/message")
+      if (currentTurn === view.turn && event.type === "user/message" && !isUiCardWireEvent(event))
         return { seq: event.seq, turnId: turn.id, input: messages[0].content };
     }
   }
@@ -825,6 +842,7 @@ export class ChThreadView {
       if (
         currentRenderTurn !== undefined &&
         event.type === "user/message" &&
+        !isUiCardWireEvent(event) &&
         !firstUserSeqByRenderTurn.has(currentRenderTurn)
       ) {
         firstUserSeqByRenderTurn.set(currentRenderTurn, event.seq);
@@ -900,6 +918,14 @@ export class ChThreadView {
     return type === "turnStarted" ? turn?.startSeq : turn?.endSeq;
   }
 
+  /** Synchronize Thread-scoped UI Card nodes into this view's `SessionLog`. */
+  syncUiCards(cards: readonly UiCardRecord[], deferUnmatchedTurns = false): boolean {
+    this.ensureCurrent();
+    const changed = syncTurnViewsWithUiCards(this.log, this.turns, cards, deferUnmatchedTurns);
+    if (changed) this.publishMessageRewind();
+    return changed;
+  }
+
   /** Older native pages are projected separately, without changing the visible tail. */
   prepend(turns: ChTurn[]): void {
     this.ensureCurrent();
@@ -938,6 +964,7 @@ export class ChThreadView {
       : turns;
     this.thread.turns = [...storedTurns, ...this.thread.turns];
     if (this.compactToolOutputs) compactLogToolOutputs(this.log);
+    this.estimatedBytesCache = undefined;
     this.publishMessageTimes();
     this.publishFileChanges();
     this.publishMessageRewind();
@@ -1094,6 +1121,7 @@ export class ChThreadView {
     }
     this.pendingDeltas.clear();
     this.lastDeltaFlushAt = now;
+    this.estimatedBytesCache = undefined;
     if (commandUpdated) {
       this.log.setProjection("codexhostToolOutput", Object.fromEntries(this.liveOutput));
     }
@@ -1228,6 +1256,7 @@ export class ChThreadView {
           : null,
     );
     this.log.setProjection("codexhostToolOutput", Object.fromEntries(this.liveOutput));
+    this.estimatedBytesCache = undefined;
     this.publishMessageTimes();
     this.publishFileChanges();
     this.publishMessageRewind();

@@ -28,6 +28,7 @@ import {
   type StoredThreadRecordV1,
   type StoredTurnMappingV1,
 } from "../src/index.js";
+import { estimateTurnMappingsBytes } from "../src/turn-mappings-cache.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -1640,6 +1641,11 @@ it("stores latest measurements only in existing metadata without changing identi
   expect(
     JSON.parse(await readFile(path.join(directory, "thread-metadata", `${threadId}.json`), "utf8")),
   ).toMatchObject({ projectId: "project", usageMeasurements: { values } });
+  // Subsequent core writes must keep usageMeasurements out of the core thread file.
+  await store.upsertTurnMappings(threadId, [mapping(1)]);
+  expect(
+    JSON.parse(await readFile(path.join(directory, "threads", `${threadId}.json`), "utf8")),
+  ).not.toHaveProperty("usageMeasurements");
   const metadataPath = path.join(directory, "thread-metadata", `${threadId}.json`);
   const stamp = await stat(metadataPath, { bigint: true });
   await store.saveUsageMeasurements(threadId, nativeRef, values);
@@ -1659,6 +1665,48 @@ it("stores latest measurements only in existing metadata without changing identi
   ).toBeUndefined();
   expect((await reopened.getThread(threadId))?.preview).toBe("keep preview");
   await reopened.close();
+});
+
+it("filters unretained Turn outputTimings before capping at 256 entries", async () => {
+  const directory = await temporaryStoreDirectory();
+  const store = new MappingStore({ directory });
+  await store.initialize();
+  await createReady(store);
+  await store.upsertTurnMappings(threadId, [mapping(1), mapping(2)]);
+  const retainedTiming = {
+    version: 4 as const,
+    requestId: "retained-1",
+    turnId: "turn-1",
+    outputTokens: 50,
+    startedAtMs: 1_000,
+    completedAtMs: 2_000,
+  };
+  const priorUnretained = Array.from({ length: 200 }, (_, index) => ({
+    version: 4 as const,
+    requestId: `prior-stale-${index}`,
+    turnId: "turn-2",
+    outputTokens: 10,
+    startedAtMs: 10_000 + index * 10,
+    completedAtMs: 10_005 + index * 10,
+  }));
+  await store.saveUsageMeasurements(threadId, nativeRef, {
+    outputTimings: [retainedTiming, ...priorUnretained],
+  });
+  // Drop turn-2 so only turn-1 remains retained while prior metadata still holds turn-2 timings.
+  await store.reconcileTurnMappings(threadId, [mapping(1)]);
+  const incomingUnretained = Array.from({ length: 100 }, (_, index) => ({
+    version: 4 as const,
+    requestId: `incoming-stale-${index}`,
+    turnId: "turn-2",
+    outputTokens: 10,
+    startedAtMs: 20_000 + index * 10,
+    completedAtMs: 20_005 + index * 10,
+  }));
+  const saved = await store.saveUsageMeasurements(threadId, nativeRef, {
+    outputTimings: incomingUnretained,
+  });
+  expect(saved.usageMeasurements?.values.outputTimings).toEqual([retainedTiming]);
+  await store.close();
 });
 
 it("does not discard organization metadata when optional usage cache is invalid", async () => {
@@ -1893,4 +1941,185 @@ it("persists, deduplicates, forward-parses, and invalidates optional usageSnapsh
   expect(legacyRecord).toMatchObject({ preview: "keep preview", projectId: "project" });
   expect(legacyRecord?.usageSnapshot).toBeUndefined();
   await legacyStore.close();
+});
+
+describe("turnMappingsCache byte budget", () => {
+  async function createThreadWithMappings(
+    store: MappingStore,
+    id: HostThreadId,
+    sessionOrdinal: number,
+    turnMappings: StoredTurnMappingV1[],
+  ) {
+    const sessionRef = nativeSessionRefSchema.parse({
+      harnessId,
+      nativeSessionId: `native-cache-session-${sessionOrdinal}`,
+      formatVersion: 1,
+    }) as NativeSessionRef;
+    await store.createProvisional({
+      hostThreadId: id,
+      createRequestId: `create-${id}`,
+      harnessId,
+      cwd: "/synthetic",
+      title: `Thread ${id}`,
+      transportModelId: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "legacy",
+    });
+    await store.commitReady({
+      hostThreadId: id,
+      nativeSessionRef: sessionRef,
+      turnMappings,
+    });
+    return sessionRef;
+  }
+
+  function makeMappings(
+    sessionOrdinal: number,
+    count: number,
+    locatorPayload?: string,
+  ): StoredTurnMappingV1[] {
+    const sessionId = `native-cache-session-${sessionOrdinal}`;
+    return Array.from({ length: count }, (_, index) => {
+      const ordinal = index + 1;
+      return {
+        hostTurnId: hostTurnIdSchema.parse(`turn-s${sessionOrdinal}-${ordinal}`),
+        nativeTurnRef: nativeTurnRefSchema.parse({
+          harnessId,
+          nativeSessionId: sessionId,
+          nativeTurnKey: `native-turn-${sessionOrdinal}-${ordinal}`,
+          formatVersion: 1,
+        }),
+        nativeCheckpointRef: nativeCheckpointRefSchema.parse({
+          harnessId,
+          nativeSessionId: sessionId,
+          checkpointId: `cp-${sessionOrdinal}-${ordinal}`,
+          ...(locatorPayload !== undefined ? { locator: { blob: locatorPayload } } : {}),
+          formatVersion: 1,
+        }),
+      };
+    });
+  }
+
+  it("evicts least-recently-used entries by total byte budget while getThread refreshes LRU order", async () => {
+    const directory = await temporaryStoreDirectory();
+    const t1 = hostThreadIdSchema.parse("cache-lru-1");
+    const t2 = hostThreadIdSchema.parse("cache-lru-2");
+    const t3 = hostThreadIdSchema.parse("cache-lru-3");
+    const m1 = makeMappings(1, 3);
+    const m2 = makeMappings(2, 4);
+    const m3 = makeMappings(3, 2);
+    const bytes1 = estimateTurnMappingsBytes(t1, m1);
+    const bytes2 = estimateTurnMappingsBytes(t2, m2);
+    const bytes3 = estimateTurnMappingsBytes(t3, m3);
+
+    const store = new MappingStore({
+      directory,
+      turnMappingsCache: {
+        maxBytes: bytes1 + bytes2 + 32,
+        maxEntryBytes: bytes2 + 64,
+      },
+    });
+    await store.initialize();
+    try {
+      await createThreadWithMappings(store, t1, 1, m1);
+      await createThreadWithMappings(store, t2, 2, m2);
+      expect(store.turnMappingsCacheStats).toEqual({ size: 2, totalBytes: bytes1 + bytes2 });
+
+      // Touch t1 via getThread so t2 becomes the LRU candidate.
+      expect((await store.getThread(t1))?.turnMappings).toEqual(m1);
+      expect(store.turnMappingsCacheStats).toEqual({ size: 2, totalBytes: bytes1 + bytes2 });
+
+      // Writing t3 exceeds maxBytes and evicts t2 while keeping touched t1 and t3.
+      await createThreadWithMappings(store, t3, 3, m3);
+      expect(store.turnMappingsCacheStats).toEqual({ size: 2, totalBytes: bytes1 + bytes3 });
+
+      // Evicted t2 still loads transparently from disk and re-caches by evicting t1.
+      expect((await store.getThread(t2))?.turnMappings).toEqual(m2);
+      expect(store.turnMappingsCacheStats).toEqual({ size: 2, totalBytes: bytes3 + bytes2 });
+    } finally {
+      await store.close();
+    }
+  });
+
+  it("skips oversized entries, keeps disk reads intact, and synchronizes bytes on overwrite, clear-to-empty, delete, and close", async () => {
+    const directory = await temporaryStoreDirectory();
+    const t1 = hostThreadIdSchema.parse("cache-cap-1");
+    const t2 = hostThreadIdSchema.parse("cache-cap-2");
+    const small1 = makeMappings(10, 1);
+    const small2 = makeMappings(20, 1);
+    const grown2 = makeMappings(20, 2);
+    const oversizedExtra: StoredTurnMappingV1 = {
+      hostTurnId: hostTurnIdSchema.parse("turn-s10-oversized"),
+      nativeTurnRef: nativeTurnRefSchema.parse({
+        harnessId,
+        nativeSessionId: "native-cache-session-10",
+        nativeTurnKey: "native-turn-10-oversized",
+        formatVersion: 1,
+      }),
+      nativeCheckpointRef: nativeCheckpointRefSchema.parse({
+        harnessId,
+        nativeSessionId: "native-cache-session-10",
+        checkpointId: "cp-10-oversized",
+        locator: { blob: "x".repeat(2_000) },
+        formatVersion: 1,
+      }),
+    };
+
+    const bytesSmall1 = estimateTurnMappingsBytes(t1, small1);
+    const bytesSmall2 = estimateTurnMappingsBytes(t2, small2);
+    const bytesGrown2 = estimateTurnMappingsBytes(t2, grown2);
+
+    const store = new MappingStore({
+      directory,
+      turnMappingsCache: {
+        maxBytes: bytesGrown2 * 4,
+        maxEntryBytes: bytesGrown2 + 128,
+      },
+    });
+    await store.initialize();
+    try {
+      await createThreadWithMappings(store, t1, 10, small1);
+      await createThreadWithMappings(store, t2, 20, small2);
+      expect(store.turnMappingsCacheStats).toEqual({
+        size: 2,
+        totalBytes: bytesSmall1 + bytesSmall2,
+      });
+
+      // Overwriting t1 with an oversized entry drops t1's stale cache entry without evicting t2.
+      await store.upsertTurnMappings(t1, [oversizedExtra]);
+      expect(store.turnMappingsCacheStats).toEqual({ size: 1, totalBytes: bytesSmall2 });
+
+      // Oversized t1 still reads full turnMappings from disk without entering the cache.
+      expect((await store.getThread(t1))?.turnMappings).toEqual([...small1, oversizedExtra]);
+      expect(store.turnMappingsCacheStats).toEqual({ size: 1, totalBytes: bytesSmall2 });
+
+      // Overwriting t2 updates cached bytes cleanly with no drift.
+      await store.upsertTurnMappings(t2, [grown2[1]!]);
+      expect(store.turnMappingsCacheStats).toEqual({ size: 1, totalBytes: bytesGrown2 });
+
+      // Reconciling t2 down to empty mappings clears its cache entry and bytes.
+      await store.reconcileTurnMappings(t2, []);
+      expect(store.turnMappingsCacheStats).toEqual({ size: 0, totalBytes: 0 });
+
+      // Re-populating and deleting a thread deducts exact bytes; close() clears remaining bytes.
+      await store.upsertTurnMappings(t2, small2);
+      expect(store.turnMappingsCacheStats).toEqual({ size: 1, totalBytes: bytesSmall2 });
+      const t3 = hostThreadIdSchema.parse("cache-cap-3");
+      const small3 = makeMappings(30, 1);
+      const bytesSmall3 = estimateTurnMappingsBytes(t3, small3);
+      await createThreadWithMappings(store, t3, 30, small3);
+      expect(store.turnMappingsCacheStats).toEqual({
+        size: 2,
+        totalBytes: bytesSmall2 + bytesSmall3,
+      });
+
+      await store.removeThread(t2);
+      expect(store.turnMappingsCacheStats).toEqual({ size: 1, totalBytes: bytesSmall3 });
+
+      await store.close();
+      expect(store.turnMappingsCacheStats).toEqual({ size: 0, totalBytes: 0 });
+    } finally {
+      await store.close();
+    }
+  });
 });

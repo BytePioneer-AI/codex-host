@@ -57,6 +57,7 @@ import type { SessionRemotes } from "./remotes.ts";
 import { ProjectionValueStore } from "./projection-store.ts";
 import type { SessionJournalCache, SessionViewData } from "./recent-views.ts";
 import type { ProjectionsBaseline } from "./projection-store.ts";
+import { composerSuggestionsEnabled } from "../composer-suggestions-switch.ts";
 import { resolvedClientTimeZone } from "../time-zone.ts";
 import { ClientAssistantStream, type ClientAssistantStreamResult } from "./assistant-stream.ts";
 import {
@@ -64,6 +65,7 @@ import {
   userCommandRequestId,
   type SubmissionReceipt,
 } from "./submission-events.ts";
+import { readSessionAttachment } from "./attachment-http.ts";
 
 /** Normalize non-RemoteFailure open/stream exceptions into RemoteError so UI enters openState = "error". */
 function toRemoteOpenFailure(error: unknown, fallbackMessage: string): RemoteFailure {
@@ -480,6 +482,7 @@ export class Session implements SessionFace {
               : {}),
             content,
             clientTimeZone,
+            composerSuggestions: composerSuggestionsEnabled(),
           },
           signal,
         );
@@ -599,14 +602,7 @@ export class Session implements SessionFace {
   async readAttachment(
     attachmentId: AttachmentIdType,
   ): Promise<RemoteResult<{ attachment: ImageAttachmentRef; data: Uint8Array }>> {
-    const result = await this.remote.session.attachment({
-      sessionId: this.sessionId,
-      attachmentId,
-    });
-    if (!result.ok) return result;
-    const binary = atob(result.value.data);
-    const data = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-    return { ok: true, value: { attachment: result.value.attachment, data } };
+    return readSessionAttachment(this.remote, this.sessionId, attachmentId);
   }
 
   /** Load exactly the projected tool fragment referenced by this Session. */

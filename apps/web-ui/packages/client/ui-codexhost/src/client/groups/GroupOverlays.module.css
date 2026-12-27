@@ -78,6 +78,7 @@
   flex-direction: column;
   gap: 4px;
   max-height: 240px;
+  padding: 4px 2px;
   overflow-y: auto;
 }
 

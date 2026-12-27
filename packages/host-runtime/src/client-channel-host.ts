@@ -3,9 +3,11 @@ import type { StoredSectionPlacementV1, StoredThreadSummaryV1 } from "@codexhost
 import {
   decodeExternalTransportSelection,
   decodeThreadInjectItemsRequest,
+  historicalPlanUpdate,
   jsonRpcRequestSchema,
   type JsonObject,
   type JsonValue,
+  type TodoPlan,
 } from "@codexhost/protocol-core";
 import {
   CLIENT_CHANNEL_METHODS,
@@ -57,6 +59,7 @@ import { ClientChannelRequestError } from "./client-channel-error.js";
 import { ClientCommandReceipts } from "./client-command-receipts.js";
 import { compactClientSnapshot, ExternalSnapshotPage } from "./client-snapshot-compaction.js";
 import { copyAsJson } from "./client-snapshot-copy.js";
+import { ExternalComposerSuggestions } from "./external-composer-suggestions.js";
 import { listExternalTurns } from "./external-thread-history.js";
 import type { ExternalThreadQueueSnapshot } from "./external-thread-queue.js";
 import type {
@@ -82,6 +85,9 @@ import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { nativeThreadSkillInput } from "./codex-runtime/native-thread-controls.js";
 import { isGroupMethod } from "./group-room-requests.js";
 import { isScheduleMethod } from "./schedule-requests.js";
+import { mergeDeveloperInstructionsWithHostSkills } from "./host-skills-prompt.js";
+import { shouldInjectSidebarBrowserPrompt } from "./sidebar-browser-prompt.js";
+import { isUiCardsMethod } from "./ui-cards-requests.js";
 
 const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "codexhost/thread/collaboration-mode/select": "native",
@@ -128,6 +134,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** The client channel invalidates on plan notifications but only carries their data in snapshots.
+ * Search visible Turns only, so inherited Side Chat steps and ephemeral commands stay private. */
+function clientTurnPlan(
+  threadId: string,
+  turns: readonly JsonObject[],
+  plans: ReadonlyMap<string, TodoPlan>,
+  persistent: boolean,
+  live?: JsonObject | null,
+) {
+  if (!live && !plans.size) return undefined;
+  const eligible = persistent ? turns : turns.slice(-1);
+  if (live && eligible.some((turn) => turn.id === live.turnId)) return live;
+  return historicalPlanUpdate(threadId, eligible, plans)?.params;
+}
+
 export async function prepareClientNativeThreadStart(
   params: JsonObject,
   environment: NodeJS.ProcessEnv,
@@ -150,6 +171,22 @@ export async function prepareClientNativeThreadStart(
       return { error: projectlessWorkspaceAllocationError(error) };
     }
     delete nativeParams.projectlessWorkspace;
+  }
+  const allowUiCards = nativeParams.ephemeral !== true;
+  const allowSidebarBrowser = shouldInjectSidebarBrowserPrompt({
+    origin: "client",
+    isEphemeral: params.ephemeral === true,
+  });
+  const mergedInstructions = mergeDeveloperInstructionsWithHostSkills(
+    nativeParams.developerInstructions,
+    {
+      uiCards: allowUiCards,
+      sidebarBrowser: allowSidebarBrowser,
+      environment,
+    },
+  );
+  if (mergedInstructions !== undefined) {
+    nativeParams.developerInstructions = mergedInstructions;
   }
   return { params: nativeParams };
 }
@@ -198,6 +235,7 @@ export interface ClientChannelHostDependencies {
   onNativeTurnStart?(): void;
   onNativeDirectInput?(threadId: string): void;
   onNativeThreadDeleted?(threadId: string): void | Promise<void>;
+  onNativeThreadArchived?(threadId: string): void | Promise<void>;
   /** Native Codex calls use the shared service's already-attached official client. */
   readonly native?: NativeClientChannelDependencies;
   diagnoseNativeTitle?(event: NativeTitleDiagnostic): void;
@@ -221,6 +259,9 @@ export class ClientChannelHost {
   readonly #clientOwnedThreads = new Set<string>();
   readonly #clientReceipts = new ClientCommandReceipts();
   readonly #snapshotPages = new WeakMap<ExternalThread, ExternalSnapshotPage>();
+  readonly externalSuggestions = new ExternalComposerSuggestions((suggestion) =>
+    this.clientEvents.composerSuggestion(suggestion),
+  );
   readonly #deltaTracker = new ItemDeltaOffsetTracker();
 
   constructor(host: ClientChannelHostDependencies) {
@@ -262,8 +303,20 @@ export class ClientChannelHost {
           this.clientEvents.changed(id, value.method, turn.id, turn.status);
         else this.clientEvents.changed(id, value.method);
         this.#deltaTracker.observe(id, value.method, params as JsonObject, this.clientEvents);
+        if (value.method === "turn/started" || value.method === "thread/queue/changed")
+          this.externalSuggestions.cancelSample(id);
+        else if (typeof turn?.id === "string" && turn.status === "completed")
+          this.#sampleSuggestion(id, turn.id);
       }
     }
+  }
+
+  #sampleSuggestion(threadId: string, turnId: string): void {
+    const loaded = this.#host.loadedThread(threadId);
+    if (loaded && this.#host.queueSnapshot(threadId).items.length === 0)
+      void this.externalSuggestions.sample(loaded, turnId, () =>
+        this.#host.clientHistoryTurns(loaded),
+      );
   }
 
   /** Native app-server notifications are invalidations and server requests for
@@ -345,6 +398,7 @@ export class ClientChannelHost {
       const input = composerSuggestionParamsSchema.safeParse(params);
       if (!input.success)
         return { error: { code: -32602, message: "Invalid composer suggestion params" } };
+      this.externalSuggestions.update(input.data);
       if (!this.#native) return { result: {} };
       if (
         input.data.action !== "release" &&
@@ -492,10 +546,13 @@ export class ClientChannelHost {
     if (
       typeof params.threadId === "string" &&
       method !== "codexhost/thread/sections/move" &&
+      method !== THREAD_TREE_DETACH_METHOD &&
       !isGroupMethod(method) &&
-      !isScheduleMethod(method)
+      !isScheduleMethod(method) &&
+      !isUiCardsMethod(method)
     ) {
       const location = await this.#host.locateExternalThread(params.threadId);
+      if (location.kind === "error") return { error: location.error };
       if (method.startsWith("thread/realtime/") && location.kind !== "official")
         return { error: { code: -32078, message: "Voice requires a local native Codex Thread" } };
       if (method === NATIVE_CODEX_GOAL_METHOD && location.kind !== "official")
@@ -506,6 +563,11 @@ export class ClientChannelHost {
         return { error: { code: -32602, message: "Plan mode requires a native Codex Thread" } };
       if (location.kind !== "external" && !native && official !== "host")
         return { error: { code: -32078, message: "Thread is not owned by this external Host" } };
+      if (
+        location.kind === "external" &&
+        ["turn/start", "turn/steer", "codexhost/thread/command/execute"].includes(method)
+      )
+        this.externalSuggestions.messageSent(params.threadId, params.composerSuggestions);
     } else if (
       (method === NATIVE_CODEX_GOAL_METHOD ||
         method.startsWith("thread/") ||
@@ -646,6 +708,8 @@ export class ClientChannelHost {
       const reply = normalize(await nativeChannel.request(method, nativeParams));
       if (method === "thread/delete" && !("error" in reply) && typeof params.threadId === "string")
         await this.#host.onNativeThreadDeleted?.(params.threadId);
+      if (method === "thread/archive" && !("error" in reply) && typeof params.threadId === "string")
+        await this.#host.onNativeThreadArchived?.(params.threadId);
       return reply;
     };
     const operation = native ? nativeSubmit : submit;
@@ -698,12 +762,14 @@ export class ClientChannelHost {
         thread = cold.thread;
       } else if (cold.kind === "cold") {
         const handoff = (await this.#host.readThreadHandoff?.(threadId)) ?? undefined;
+        const turns = ownTurns(cold.record, cold.turns);
         const snapshot = clientThreadSnapshotSchema.parse(
           copyAsJson({
             cursor: this.clientEvents.cursor,
             activeTurnId: null,
+            turnPlan: clientTurnPlan(threadId, turns, cold.historicalPlans, cold.persistentPlan),
             thread: { ...cold.thread, turns: [] },
-            turnsPage: listExternalTurns(ownTurns(cold.record, cold.turns), {
+            turnsPage: listExternalTurns(turns, {
               limit: 5,
               sortDirection: "desc",
               itemsView: "full",
@@ -793,7 +859,8 @@ export class ClientChannelHost {
       state.effectiveThinkingOptionId ??
       (sameHarnessModelRef(effectiveModel, saved?.model) ? saved?.thinkingOptionId : undefined);
     const effectivePermissionModeId = state.effectivePermissionModeId ?? saved?.permissionModeId;
-    const page = listExternalTurns(this.#host.clientHistoryTurns(thread), {
+    const turns = this.#host.clientHistoryTurns(thread);
+    const page = listExternalTurns(turns, {
       limit: 5,
       sortDirection: "desc",
       itemsView: "full",
@@ -802,6 +869,13 @@ export class ClientChannelHost {
       copyAsJson({
         cursor,
         activeTurnId: thread.activeTurnId,
+        turnPlan: clientTurnPlan(
+          threadId,
+          turns,
+          thread.historicalPlans,
+          thread.session.capabilities.persistentPlan === true,
+          thread.livePlan,
+        ),
         command: thread.clientCommand
           ? {
               ...thread.clientCommand,

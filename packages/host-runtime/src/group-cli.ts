@@ -126,16 +126,7 @@ function resolveAgentThreadId(
   api: Pick<GroupCliApi, "activeNativeThreadIds">,
   auth: Extract<DelegationCallerAuthContext, { kind: "agent" }>,
   callerThreadId: unknown,
-  action:
-    | "list"
-    | "read"
-    | "post"
-    | "memoryRead"
-    | "memoryUpdate"
-    | "memberReset"
-    | "memberAdd"
-    | "memberRemove"
-    | "delete",
+  action: "list" | "read" | "post" | "memoryRead" | "memoryUpdate",
 ): string {
   let threadId = auth.boundThreadId;
   if (!threadId && typeof callerThreadId === "string") {
@@ -149,15 +140,7 @@ function resolveAgentThreadId(
             ? "Multiple native Codex Threads are active; group list requires an unambiguous Thread identity"
             : action === "read"
               ? "Multiple native Codex Threads are active; group read requires an unambiguous Thread identity"
-              : action === "memberReset"
-                ? "Multiple native Codex Threads are active; group member reset requires an unambiguous Thread identity"
-                : action === "memberAdd"
-                  ? "Multiple native Codex Threads are active; group member add requires an unambiguous Thread identity"
-                  : action === "memberRemove"
-                    ? "Multiple native Codex Threads are active; group member remove requires an unambiguous Thread identity"
-                    : action === "delete"
-                      ? "Multiple native Codex Threads are active; group delete requires an unambiguous Thread identity"
-                      : "Multiple native Codex Threads are active; group memory requires an unambiguous Thread identity",
+              : "Multiple native Codex Threads are active; group memory requires an unambiguous Thread identity",
       );
     }
     if (activeNative.length === 1 && activeNative[0] === callerThreadId) {
@@ -173,15 +156,7 @@ function resolveAgentThreadId(
           ? "Group listing from a managed session requires an active Thread identity"
           : action === "read"
             ? "Group reading from a managed session requires an active Thread identity"
-            : action === "memberReset"
-              ? "Group member reset from a managed session requires an active Thread identity"
-              : action === "memberAdd"
-                ? "Group member add from a managed session requires an active Thread identity"
-                : action === "memberRemove"
-                  ? "Group member remove from a managed session requires an active Thread identity"
-                  : action === "delete"
-                    ? "Group delete from a managed session requires an active Thread identity"
-                    : "Group memory access from a managed session requires an active Thread identity",
+            : "Group memory access from a managed session requires an active Thread identity",
     );
   }
   return threadId;
@@ -243,40 +218,28 @@ export function routeGroupCliRequest(
     return api.createFromCli(parsed.data, agentThreadId);
   }
   if (route === GROUP_CLI_DELETE) {
-    const { callerThreadId, ...params } = body;
+    const { callerThreadId: _callerThreadId, ...params } = body;
     const parsed = groupCliDeleteParamsSchema.safeParse(params);
     if (!parsed.success) {
       throw invalid(parsed.error.issues[0]?.message ?? "Invalid group delete parameters");
     }
-    const agentThreadId =
-      auth?.kind === "agent"
-        ? resolveAgentThreadId(api, auth, callerThreadId, "delete")
-        : undefined;
-    return api.deleteFromCli(parsed.data, agentThreadId);
+    return api.deleteFromCli(parsed.data);
   }
   if (route === GROUP_CLI_MEMBER_ADD) {
-    const { callerThreadId, ...params } = body;
+    const { callerThreadId: _callerThreadId, ...params } = body;
     const parsed = groupCliAddMemberParamsSchema.safeParse(params);
     if (!parsed.success) {
       throw invalid(parsed.error.issues[0]?.message ?? "Invalid group member add parameters");
     }
-    const agentThreadId =
-      auth?.kind === "agent"
-        ? resolveAgentThreadId(api, auth, callerThreadId, "memberAdd")
-        : undefined;
-    return api.addMemberFromCli(parsed.data, agentThreadId);
+    return api.addMemberFromCli(parsed.data);
   }
   if (route === GROUP_CLI_MEMBER_REMOVE) {
-    const { callerThreadId, ...params } = body;
+    const { callerThreadId: _callerThreadId, ...params } = body;
     const parsed = groupCliRemoveMemberParamsSchema.safeParse(params);
     if (!parsed.success) {
       throw invalid(parsed.error.issues[0]?.message ?? "Invalid group member remove parameters");
     }
-    const agentThreadId =
-      auth?.kind === "agent"
-        ? resolveAgentThreadId(api, auth, callerThreadId, "memberRemove")
-        : undefined;
-    return api.removeMemberFromCli(parsed.data, agentThreadId);
+    return api.removeMemberFromCli(parsed.data);
   }
   if (route === GROUP_CLI_READ) {
     const { callerThreadId, ...readParams } = body;
@@ -287,32 +250,24 @@ export function routeGroupCliRequest(
     return api.read(parsed.data, agentThreadId);
   }
   if (route === GROUP_CLI_MEMBER_REBIND) {
-    if (auth?.kind === "agent") {
-      throw new DelegationControlError("FORBIDDEN", "Group members cannot rebind room seats");
-    }
-    const parsed = groupCliRebindMemberParamsSchema.safeParse(body);
+    const { callerThreadId: _callerThreadId, ...params } = body;
+    const parsed = groupCliRebindMemberParamsSchema.safeParse(params);
     if (!parsed.success) {
       throw invalid(parsed.error.issues[0]?.message ?? "Invalid group member rebind parameters");
     }
     return api.rebindMemberFromCli(parsed.data);
   }
   if (route === GROUP_CLI_MEMBER_RESET) {
-    const { callerThreadId, ...params } = body;
+    const { callerThreadId: _callerThreadId, ...params } = body;
     const parsed = groupCliResetMemberParamsSchema.safeParse(params);
     if (!parsed.success) {
       throw invalid(parsed.error.issues[0]?.message ?? "Invalid group member reset parameters");
     }
-    const agentThreadId =
-      auth?.kind === "agent"
-        ? resolveAgentThreadId(api, auth, callerThreadId, "memberReset")
-        : undefined;
-    return api.resetMemberFromCli(parsed.data, agentThreadId);
+    return api.resetMemberFromCli(parsed.data);
   }
   if (route === GROUP_CLI_RESET) {
-    if (auth?.kind === "agent") {
-      throw new DelegationControlError("FORBIDDEN", "Group members cannot reset room seats");
-    }
-    const parsed = groupsResetMembersParamsSchema.safeParse(body);
+    const { callerThreadId: _callerThreadId, ...params } = body;
+    const parsed = groupsResetMembersParamsSchema.safeParse(params);
     if (!parsed.success) throw invalid("Invalid group reset parameters");
     return api.resetMembers(parsed.data);
   }
@@ -828,7 +783,6 @@ export async function runGroupCli(input: {
       await input.request(GROUP_CLI_DELETE, {
         roomId: roomId.data,
         ...(archiveThreads ? { archiveThreads: true } : {}),
-        ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
       }),
     );
     return renderOutput(format, result, formatDeletedRoom(result));
@@ -983,7 +937,6 @@ export async function runGroupCli(input: {
         await input.request(GROUP_CLI_MEMBER_ADD, {
           roomId: roomId.data,
           member: validated.data,
-          ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
         }),
       );
       return renderOutput(format, result, formatAddedMember(result));
@@ -995,7 +948,6 @@ export async function runGroupCli(input: {
         await input.request(GROUP_CLI_MEMBER_REMOVE, {
           roomId: roomId.data,
           ...parseResetMemberTarget(rawMember),
-          ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
         }),
       );
       return renderOutput(format, result, formatRemovedMember(result));
@@ -1007,7 +959,6 @@ export async function runGroupCli(input: {
         await input.request(GROUP_CLI_MEMBER_RESET, {
           roomId: roomId.data,
           ...parseResetMemberTarget(rawMember),
-          ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
         }),
       );
       return renderOutput(format, result, formatResetMember(result));

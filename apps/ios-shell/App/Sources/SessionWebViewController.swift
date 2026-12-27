@@ -21,6 +21,26 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+private final class WeakScriptMessageHandlerWithReply: NSObject, WKScriptMessageHandlerWithReply {
+    weak var target: WKScriptMessageHandlerWithReply?
+
+    init(target: WKScriptMessageHandlerWithReply) {
+        self.target = target
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage,
+        replyHandler: @escaping (Any?, String?) -> Void
+    ) {
+        guard let target else {
+            replyHandler(nil, "unavailable")
+            return
+        }
+        target.userContentController(userContentController, didReceive: message, replyHandler: replyHandler)
+    }
+}
+
 @MainActor
 final class SessionWebViewController: UIViewController {
     enum SessionStatus: Equatable {
@@ -53,6 +73,7 @@ final class SessionWebViewController: UIViewController {
     private var webView: WKWebView?
     private var relayTransport: NativeRelayTransport?
     private let voiceRecorder = NativeVoiceRecorder()
+    private let mobileDownloadsBridge = NativeMobileDownloadsBridge()
     private var registrationCancellable: AnyCancellable?
     private var lastDispatchedRegistrationJSON: String?
     private var pendingNotificationClick: PendingNotificationClick?
@@ -64,7 +85,17 @@ final class SessionWebViewController: UIViewController {
     private var connectGeneration: UInt64 = 0
     private var connectTask: Task<Void, Never>?
     private var fallbackPillTask: Task<Void, Never>?
+    private struct PendingDownloadShareSheet {
+        let fileURL: URL
+        let cleanupDirectoryOnComplete: Bool
+    }
+
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
+    private var pendingDownloadShareSheets: [PendingDownloadShareSheet] = []
+    private var pendingRelayEvents: [String] = []
+    private var pendingRelayEventsBytes = 0
+    private weak var pendingRelayEventsWebView: WKWebView?
+    private var relayEventFlushScheduled = false
 
     private var isOnline = true
     private var bridgeMounted = false
@@ -123,6 +154,7 @@ final class SessionWebViewController: UIViewController {
 
     deinit {
         voiceRecorder.cancelImmediatelyFromDeinit()
+        mobileDownloadsBridge.cleanupAllFromDeinit()
         relayTransport?.invalidateAll()
         pathMonitor.cancel()
         NotificationCenter.default.removeObserver(self)
@@ -202,6 +234,12 @@ final class SessionWebViewController: UIViewController {
             webView.evaluateJavaScript(script, completionHandler: nil)
             return true
         }
+
+        pushManager.onSyncRegistrationNow = { [weak self] in
+            guard let self else { return }
+            let payloadJSON = self.pushManager.registrationPayloadJSON(forHostId: self.currentNotificationHostId)
+            self.dispatchNotificationRegistration(payloadJSON, force: true)
+        }
     }
 
     private func dispatchNotificationRegistration(_ payloadJSON: String, force: Bool = false) {
@@ -209,9 +247,13 @@ final class SessionWebViewController: UIViewController {
         if !force && lastDispatchedRegistrationJSON == payloadJSON {
             return
         }
-        lastDispatchedRegistrationJSON = payloadJSON
         let script = NativeBridgeScript.makeNotificationRegistrationDispatchScript(payloadJSON: payloadJSON)
-        webView.evaluateJavaScript(script, completionHandler: nil)
+        webView.evaluateJavaScript(script) { [weak self, weak webView] result, error in
+            guard let self, let webView, self.webView === webView, error == nil, (result as? Bool) == true else {
+                return
+            }
+            self.lastDispatchedRegistrationJSON = payloadJSON
+        }
     }
 
     private func deliverPendingNotificationClickIfReady() {
@@ -257,6 +299,7 @@ final class SessionWebViewController: UIViewController {
 
     private func setupHeaderChromeOverlay() {
         headerChromeOverlayContainer.translatesAutoresizingMaskIntoConstraints = false
+        headerChromeOverlayContainer.isHidden = true
         view.addSubview(headerChromeOverlayContainer)
 
         NSLayoutConstraint.activate([
@@ -654,11 +697,14 @@ final class SessionWebViewController: UIViewController {
                 stagedAttemptId: activeStaged?.attemptId
             )
             if enableRelayTransport {
+                // GCD keeps the transport's serial order on the way to the main queue (separate
+                // Tasks do not promise FIFO), so a close can never overtake its last message.
                 self.relayTransport = NativeRelayTransport(policy: relayPolicy) { [weak self, weak webView] payloadJSON in
-                    Task { @MainActor [weak self, weak webView] in
-                        guard let self, let webView, self.webView === webView else { return }
-                        let script = NativeBridgeScript.makeRelayEventDispatchScript(payloadJSON: payloadJSON)
-                        webView.evaluateJavaScript(script, completionHandler: nil)
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            guard let self, let webView, self.webView === webView else { return }
+                            self.enqueueRelayEvent(payloadJSON, for: webView)
+                        }
                     }
                 }
             }
@@ -707,6 +753,11 @@ final class SessionWebViewController: UIViewController {
         controller.addUserScript(userScript)
         controller.add(WeakScriptMessageHandler(target: self), name: NativeBridgeScript.messageHandlerName)
         controller.add(WeakScriptMessageHandler(target: self), name: NativeBridgeScript.notificationsMessageHandlerName)
+        controller.addScriptMessageHandler(
+            WeakScriptMessageHandlerWithReply(target: self),
+            contentWorld: .page,
+            name: NativeBridgeScript.downloadsMessageHandlerName
+        )
         if let contentRuleList {
             controller.add(contentRuleList)
         }
@@ -733,6 +784,7 @@ final class SessionWebViewController: UIViewController {
         webView.scrollView.alwaysBounceVertical = false
         webView.scrollView.alwaysBounceHorizontal = false
         webView.scrollView.delegate = self
+        WebViewKeyboardAccessory.hide(in: webView)
 
         webContainer.addSubview(webView)
         NSLayoutConstraint.activate([
@@ -748,7 +800,14 @@ final class SessionWebViewController: UIViewController {
 
     private func teardownWebView() {
         voiceRecorder.cancelImmediately()
+        mobileDownloadsBridge.cleanupAll()
+        for fileURL in downloadDestinations.values {
+            try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+        }
+        downloadDestinations.removeAll()
+        clearPendingDownloadShareSheets()
         hideHeaderChromeImmediately()
+        clearPendingRelayEvents()
         relayTransport?.invalidateAll()
         relayTransport = nil
         guard let existing = webView else { return }
@@ -761,6 +820,10 @@ final class SessionWebViewController: UIViewController {
         )
         existing.configuration.userContentController.removeScriptMessageHandler(
             forName: NativeBridgeScript.notificationsMessageHandlerName
+        )
+        existing.configuration.userContentController.removeScriptMessageHandler(
+            forName: NativeBridgeScript.downloadsMessageHandlerName,
+            contentWorld: .page
         )
         existing.removeFromSuperview()
         webView = nil
@@ -782,6 +845,8 @@ final class SessionWebViewController: UIViewController {
 
     private func showError(title: String, message: String, retryOnNetwork: Bool = false) {
         voiceRecorder.cancelImmediately()
+        mobileDownloadsBridge.abortActiveDownloads()
+        clearPendingDownloadShareSheets()
         failed = true
         retryWhenOnline = retryOnNetwork
         sessionStatus = .error
@@ -876,13 +941,61 @@ final class SessionWebViewController: UIViewController {
         onThemeChange?(theme)
     }
 
+    /// Coalesces relay events that land in the same main-queue turn into one `evaluateJavaScript`;
+    /// streaming replies arrive as many small frames, and each call is a WebContent round trip.
+    /// Large frames (snapshots, file reads) still go one per call, so a single evaluation never
+    /// has to carry several of them; the caps only bound how much small traffic is merged.
+    private static let relayBatchMaxBytes = 256 * 1024
+    private static let relayBatchMaxEvents = 64
+
+    private func enqueueRelayEvent(_ payloadJSON: String, for webView: WKWebView) {
+        if pendingRelayEventsWebView !== webView {
+            clearPendingRelayEvents()
+            pendingRelayEventsWebView = webView
+        }
+        let size = payloadJSON.utf8.count
+        if !pendingRelayEvents.isEmpty,
+           pendingRelayEventsBytes + size > Self.relayBatchMaxBytes
+            || pendingRelayEvents.count >= Self.relayBatchMaxEvents {
+            flushRelayEvents()
+            pendingRelayEventsWebView = webView
+        }
+        pendingRelayEvents.append(payloadJSON)
+        pendingRelayEventsBytes += size
+        guard !relayEventFlushScheduled else { return }
+        relayEventFlushScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.flushRelayEvents()
+        }
+    }
+
+    private func clearPendingRelayEvents() {
+        pendingRelayEvents.removeAll()
+        pendingRelayEventsBytes = 0
+        pendingRelayEventsWebView = nil
+    }
+
+    private func flushRelayEvents() {
+        relayEventFlushScheduled = false
+        let events = pendingRelayEvents
+        let target = pendingRelayEventsWebView
+        clearPendingRelayEvents()
+        guard !events.isEmpty, let target, webView === target else { return }
+        let script = events.count == 1
+            ? NativeBridgeScript.makeRelayEventDispatchScript(payloadJSON: events[0])
+            : NativeBridgeScript.makeRelayEventBatchDispatchScript(payloadJSONs: events)
+        target.evaluateJavaScript(script, completionHandler: nil)
+    }
+
     private func applyHeaderChromeState(_ state: NativeHeaderChromeState) {
         headerChromeOverlayContainer.hitRects = state.hitRects()
+        headerChromeOverlayContainer.isHidden = !state.visible
         headerChromeModel.update(state)
     }
 
     private func hideHeaderChromeImmediately() {
         headerChromeOverlayContainer.hitRects = []
+        headerChromeOverlayContainer.isHidden = true
         headerChromeModel.hideImmediately()
     }
 
@@ -1327,24 +1440,24 @@ extension SessionWebViewController: WKScriptMessageHandler {
                 applyHeaderChromeState(state)
             }
         case "relayFetchJson":
-            guard let id = body["id"] as? String, let url = body["url"] as? String else { return }
+            guard let id = NativeRelayTransport.SessionID(body), let url = body["url"] as? String else { return }
             let pin = body["pin"] as? String
             let timeoutMs = (body["timeoutMs"] as? NSNumber)?.intValue
             let headers = body["headers"] as? [String: String]
             relayTransport?.handleFetchJson(id: id, url: url, pin: pin, timeoutMs: timeoutMs, headers: headers)
         case "relayWsOpen":
-            guard let id = body["id"] as? String, let url = body["url"] as? String else { return }
+            guard let id = NativeRelayTransport.SessionID(body), let url = body["url"] as? String else { return }
             let pin = body["pin"] as? String
             let protocols = body["protocols"] as? [String]
             relayTransport?.handleWebSocketOpen(id: id, url: url, pin: pin, protocols: protocols)
         case "relayWsSendText":
-            guard let id = body["id"] as? String, let data = body["data"] as? String else { return }
+            guard let id = NativeRelayTransport.SessionID(body), let data = body["data"] as? String else { return }
             relayTransport?.handleWebSocketSendText(id: id, data: data)
         case "relayWsSendBinary":
-            guard let id = body["id"] as? String, let base64Data = body["base64Data"] as? String else { return }
+            guard let id = NativeRelayTransport.SessionID(body), let base64Data = body["base64Data"] as? String else { return }
             relayTransport?.handleWebSocketSendBinary(id: id, base64Data: base64Data)
         case "relayWsClose":
-            guard let id = body["id"] as? String else { return }
+            guard let id = NativeRelayTransport.SessionID(body) else { return }
             let code = (body["code"] as? NSNumber)?.intValue
             let reason = body["reason"] as? String
             relayTransport?.handleWebSocketClose(id: id, code: code, reason: reason)
@@ -1384,6 +1497,10 @@ extension SessionWebViewController: WKScriptMessageHandler {
             let sent = (body["sent"] as? NSNumber)?.intValue ?? 0
             let reason = body["reason"] as? String
             pushManager.handleTestResult(ok: ok, sent: sent, reason: reason)
+        case "reportRegistrationSync":
+            let ok = body["ok"] as? Bool ?? false
+            let reason = body["reason"] as? String
+            pushManager.handleRegistrationSyncResult(ok: ok, reason: reason)
         case "updateForegroundState":
             let effectiveHostId = activeRelayV2?.hostId ?? hostID.uuidString
             pushManager.handleForegroundStateUpdate(
@@ -1451,12 +1568,18 @@ extension SessionWebViewController: WKNavigationDelegate {
         let target = url.absoluteString
         let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
 
-        if selectedOrigin.allowsWebNavigation(target: target, isMainFrame: isMainFrame) {
-            if navigationAction.shouldPerformDownload {
+        if navigationAction.shouldPerformDownload {
+            let sourceIsTrustedMainFrame =
+                navigationAction.sourceFrame.isMainFrame &&
+                BrowserBoundary.matchesSecurityOrigin(navigationAction.sourceFrame.securityOrigin, expected: selectedOrigin)
+            let isMainFrameBlob = isMainFrame && target.lowercased().hasPrefix("blob:")
+            if selectedOrigin.allowsWebDownload(target: target),
+               (!isMainFrameBlob || sourceIsTrustedMainFrame) {
                 decisionHandler(.download)
-            } else {
-                decisionHandler(.allow)
+                return
             }
+        } else if selectedOrigin.allowsWebNavigation(target: target, isMainFrame: isMainFrame) {
+            decisionHandler(.allow)
             return
         }
 
@@ -1492,8 +1615,12 @@ extension SessionWebViewController: WKNavigationDelegate {
             }
         }
 
-        if !navigationResponse.canShowMIMEType {
+        let isAttachment = (navigationResponse.response as? HTTPURLResponse)
+            .map { HTTPContentDisposition.isAttachment(in: $0) } ?? false
+
+        if !navigationResponse.canShowMIMEType || isAttachment {
             if let url = navigationResponse.response.url,
+               url.scheme?.lowercased() != "about",
                selectedOrigin.allowsWebRequest(
                    target: url.absoluteString,
                    isMainFrame: false,
@@ -1510,6 +1637,9 @@ extension SessionWebViewController: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if self.webView === webView {
+            clearPendingRelayEvents()
+        }
         guard webView === self.webView, !failed, let selectedOrigin else { return }
         if let url = webView.url?.absoluteString, Origin.parse(url) != selectedOrigin {
             return
@@ -1537,8 +1667,9 @@ extension SessionWebViewController: WKNavigationDelegate {
             pushManager.promptForNotificationsOnFirstSessionOpenIfNeeded()
         } else {
             // A subsequent main-frame commit replaces the JS context, so release any active
-            // recording from the previous document to avoid leaving the recorder stuck busy.
+            // recording and in-flight mobile downloads from the previous document.
             voiceRecorder.cancelImmediately()
+            mobileDownloadsBridge.abortActiveDownloads()
         }
         dispatchNotificationRegistration(
             pushManager.registrationPayloadJSON(forHostId: currentNotificationHostId),
@@ -1552,6 +1683,10 @@ extension SessionWebViewController: WKNavigationDelegate {
         if pageFinishedAtMs == nil {
             pageFinishedAtMs = Self.monotonicNowMs()
         }
+        dispatchNotificationRegistration(
+            pushManager.registrationPayloadJSON(forHostId: currentNotificationHostId),
+            force: true
+        )
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -1667,42 +1802,194 @@ extension SessionWebViewController: WKUIDelegate {
     }
 }
 
+// MARK: - WKScriptMessageHandlerWithReply
+
+extension SessionWebViewController: WKScriptMessageHandlerWithReply {
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage,
+        replyHandler: @escaping (Any?, String?) -> Void
+    ) {
+        guard message.name == NativeBridgeScript.downloadsMessageHandlerName,
+              let webView,
+              message.webView === webView,
+              message.frameInfo.isMainFrame,
+              let selectedOrigin,
+              BrowserBoundary.matchesSecurityOrigin(message.frameInfo.securityOrigin, expected: selectedOrigin),
+              !failed,
+              !revoked,
+              let body = message.body as? [String: Any] else {
+            replyHandler(nil, "unauthorized")
+            return
+        }
+
+        mobileDownloadsBridge.handleMessage(
+            body: body,
+            isSessionActive: { [weak self, weak webView] in
+                guard let self, let webView else { return false }
+                return self.webView === webView && !self.failed && !self.revoked
+            },
+            presentShareSheet: { [weak self] fileURL, enqueueIfBusy in
+                guard let self else { return false }
+                return self.presentDownloadShareSheet(
+                    for: fileURL,
+                    cleanupDirectoryOnComplete: false,
+                    enqueueIfBusy: enqueueIfBusy
+                )
+            },
+            replyHandler: replyHandler
+        )
+    }
+}
+
 // MARK: - WKDownloadDelegate
 
 extension SessionWebViewController: WKDownloadDelegate {
+    private func presentDownloadShareSheet(
+        for fileURL: URL,
+        cleanupDirectoryOnComplete: Bool,
+        enqueueIfBusy: Bool
+    ) -> Bool {
+        if presentDownloadShareSheetNow(
+            for: fileURL,
+            cleanupDirectoryOnComplete: cleanupDirectoryOnComplete
+        ) {
+            return true
+        }
+        guard enqueueIfBusy, !failed, !revoked else {
+            return false
+        }
+        pendingDownloadShareSheets.append(
+            PendingDownloadShareSheet(
+                fileURL: fileURL,
+                cleanupDirectoryOnComplete: cleanupDirectoryOnComplete
+            )
+        )
+        return true
+    }
+
+    private func presentDownloadShareSheetNow(
+        for fileURL: URL,
+        cleanupDirectoryOnComplete: Bool
+    ) -> Bool {
+        guard !failed, !revoked, let presenter = topmostPresenter() else {
+            return false
+        }
+        let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+        let folderURL = fileURL.deletingLastPathComponent()
+        activity.completionWithItemsHandler = { [weak self] _, _, _, _ in
+            if cleanupDirectoryOnComplete {
+                try? FileManager.default.removeItem(at: folderURL)
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.drainPendingDownloadShareSheets()
+            }
+        }
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = CGRect(
+                x: presenter.view.bounds.midX,
+                y: presenter.view.bounds.midY,
+                width: 1,
+                height: 1
+            )
+            popover.permittedArrowDirections = []
+        }
+        presenter.present(activity, animated: true)
+        return true
+    }
+
+    private func drainPendingDownloadShareSheets() {
+        while !pendingDownloadShareSheets.isEmpty {
+            guard !failed, !revoked else {
+                clearPendingDownloadShareSheets()
+                return
+            }
+            let next = pendingDownloadShareSheets[0]
+            guard FileManager.default.fileExists(atPath: next.fileURL.path) else {
+                pendingDownloadShareSheets.removeFirst()
+                if next.cleanupDirectoryOnComplete {
+                    try? FileManager.default.removeItem(at: next.fileURL.deletingLastPathComponent())
+                }
+                continue
+            }
+            guard presentDownloadShareSheetNow(
+                for: next.fileURL,
+                cleanupDirectoryOnComplete: next.cleanupDirectoryOnComplete
+            ) else {
+                return
+            }
+            pendingDownloadShareSheets.removeFirst()
+            return
+        }
+    }
+
+    private func clearPendingDownloadShareSheets() {
+        let pending = pendingDownloadShareSheets
+        pendingDownloadShareSheets.removeAll()
+        for item in pending where item.cleanupDirectoryOnComplete {
+            try? FileManager.default.removeItem(at: item.fileURL.deletingLastPathComponent())
+        }
+    }
+
+    private func presentDownloadFailureAlert() {
+        guard !failed, !revoked, let presenter = topmostPresenter() else { return }
+        let alert = UIAlertController(
+            title: L10n.Session.downloadFailedTitle,
+            message: L10n.Session.downloadFailedMessage,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: L10n.Common.ok, style: .default))
+        presenter.present(alert, animated: true)
+    }
+
+    private func topmostPresenter() -> UIViewController? {
+        guard !isBeingDismissed, view.window != nil else { return nil }
+        var top: UIViewController = self
+        while let presented = top.presentedViewController {
+            if presented.isBeingDismissed
+                || presented is UIActivityViewController
+                || presented is UIAlertController {
+                return nil
+            }
+            top = presented
+        }
+        guard top.presentedViewController == nil, top.view.window != nil else {
+            return nil
+        }
+        return top
+    }
+
     func download(
         _ download: WKDownload,
         decideDestinationUsing response: URLResponse,
         suggestedFilename: String,
         completionHandler: @escaping (URL?) -> Void
     ) {
-        let sanitized = suggestedFilename
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "\\", with: "_")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let filename = sanitized.isEmpty ? "download" : sanitized
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("codexhost-downloads-\(UUID().uuidString)", isDirectory: true)
+        let filename = MobileDownloadStore.sanitizeFileName(suggestedFilename)
+        let folder = MobileDownloadStore.defaultBaseDirectory
+            .appendingPathComponent("wk-\(UUID().uuidString)", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let destination = folder.appendingPathComponent(filename)
+            let destination = folder.appendingPathComponent(filename, isDirectory: false)
             downloadDestinations[ObjectIdentifier(download)] = destination
             completionHandler(destination)
         } catch {
             completionHandler(nil)
+            presentDownloadFailureAlert()
         }
     }
 
     func downloadDidFinish(_ download: WKDownload) {
         let key = ObjectIdentifier(download)
         guard let fileURL = downloadDestinations.removeValue(forKey: key) else { return }
-        let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
-        if let popover = activity.popoverPresentationController {
-            popover.sourceView = view
-            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-            popover.permittedArrowDirections = []
+        if !presentDownloadShareSheet(
+            for: fileURL,
+            cleanupDirectoryOnComplete: true,
+            enqueueIfBusy: true
+        ) {
+            try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
         }
-        present(activity, animated: true)
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
@@ -1710,5 +1997,10 @@ extension SessionWebViewController: WKDownloadDelegate {
         if let fileURL = downloadDestinations.removeValue(forKey: key) {
             try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
         }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return
+        }
+        presentDownloadFailureAlert()
     }
 }

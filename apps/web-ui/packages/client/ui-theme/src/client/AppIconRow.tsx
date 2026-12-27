@@ -1,14 +1,12 @@
 /**
- * Application icon and menu bar icon preference rows registered into the
- * Appearance settings group: uses PickUI AffectUI-derived SlidingTabs trays
- * to choose the brand logo (syncing sidebar, tab favicon, Dock/window icon)
- * and the top menu bar icon (follow app icon, native monochrome Classic C, or
- * original full-color Otter).
+ * Appearance settings for the current connection. On Android the native
+ * picker owns the separate home screen choice across all connections.
  */
 import { useMemo } from "react";
 import {
   SettingsRow,
   SlidingTabs,
+  settingsControlStyles,
   type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime, PropsStore } from "@deepseek-ai/dsh-client-ui-slots";
@@ -24,6 +22,11 @@ import {
 import type { ThemeKey } from "./locales.ts";
 import type { createAppIconRowStore } from "./settings-store.ts";
 import css from "./AppIconRow.module.css";
+
+type AndroidIconWindow = Window & {
+  __codexhostAndroidLauncherIcon?: { postMessage: (message: "settings") => void };
+  __codexhostAndroidNotifications?: unknown;
+};
 
 const PRESET_LABEL_KEYS: Readonly<Record<AppIconPreset, ThemeKey>> = {
   obsidian: "appIcon.obsidian",
@@ -115,6 +118,54 @@ export function AppIconRow({ t, setAppIcon, setMenuBarIcon, useStore }: AppIconR
       })),
     [appIcon, t],
   );
+
+  const shell =
+    typeof window !== "undefined" && window.top === window
+      ? (window as AndroidIconWindow)
+      : undefined;
+  const launcher = shell?.__codexhostAndroidLauncherIcon;
+  // Older APKs expose the notification port. The host-switcher alias also exists on iOS.
+  if (launcher != null || shell?.__codexhostAndroidNotifications != null) {
+    return (
+      <div className={css.group}>
+        <SettingsRow
+          title={t("appIcon.androidTitle")}
+          description={t("appIcon.androidDescription")}
+          layout="vertical"
+        >
+          <div className={css.androidIcons} role="group" aria-label={t("appIcon.androidTitle")}>
+            {iconOptions.map(({ value, label, icon }) => (
+              <button
+                type="button"
+                key={value}
+                className={css.androidOption}
+                aria-pressed={appIcon === value}
+                onClick={() => setAppIcon(value)}
+              >
+                {icon}
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+        </SettingsRow>
+        {typeof launcher?.postMessage === "function" && (
+          <SettingsRow
+            title={t("appIcon.launcherTitle")}
+            description={t("appIcon.launcherDescription")}
+            control={
+              <button
+                type="button"
+                className={settingsControlStyles.button}
+                onClick={() => launcher.postMessage("settings")}
+              >
+                {t("appIcon.launcherChoose")}
+              </button>
+            }
+          />
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className={css.group}>

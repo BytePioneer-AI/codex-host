@@ -9,6 +9,15 @@
     <string name="add_host">扫码添加电脑</string>
     <string name="check_update">检查更新</string>
     <string name="more_actions">更多操作</string>
+    <string name="launcher_icon_title">手机桌面图标</string>
+    <string name="launcher_icon_hint">只影响本机，切换电脑时沿用。部分桌面可能会移动图标或稍后刷新。</string>
+    <string name="launcher_icon_obsidian">经典墨黑</string>
+    <string name="launcher_icon_white">霜白水獭</string>
+    <string name="launcher_icon_wave">深海水獭</string>
+    <string name="launcher_icon_midnight">暗夜水獭</string>
+    <string name="launcher_icon_apply">应用</string>
+    <string name="launcher_icon_failed">桌面图标更换失败，请重试。</string>
+    <string name="launcher_icon_changed">已更换桌面图标</string>
     <string name="back">返回</string>
     <string name="update_checking">正在检查更新…</string>
     <string name="update_current">未发现新版本。</string>

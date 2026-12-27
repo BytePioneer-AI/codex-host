@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
   ARTIFACT_DEFAULT_LIST_LIMIT,
   type ArtifactKind,
+  type ArtifactShareRecord,
   type ArtifactSummary,
 } from "@codexhost/shared-contracts/artifacts";
 import {
@@ -12,6 +13,7 @@ import {
   renameArtifact,
   restoreDeletedArtifact,
 } from "../artifacts-api.ts";
+import { listArtifactShares, revokeArtifactShare } from "../artifacts-api-extra.ts";
 import { artifactsStore } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 
@@ -27,6 +29,7 @@ export interface UseArtifactsLibraryOptions {
 
 export function useArtifactsLibrary({ tab, query, onNotify, t }: UseArtifactsLibraryOptions) {
   const [items, setItems] = useState<readonly ArtifactSummary[]>([]);
+  const [activeShares, setActiveShares] = useState<readonly ArtifactShareRecord[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -37,6 +40,18 @@ export function useArtifactsLibrary({ tab, query, onNotify, t }: UseArtifactsLib
     artifactsStore.getSnapshot,
     artifactsStore.getSnapshot,
   );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void listArtifactShares({ includeDeletedArtifacts: true }, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setActiveShares(res.shares);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setActiveShares([]);
+      });
+    return () => controller.abort();
+  }, [tab, storeSnap.revision]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -171,8 +186,29 @@ export function useArtifactsLibrary({ tab, query, onNotify, t }: UseArtifactsLib
     [onNotify, t],
   );
 
+  const handleRevokeShare = useCallback(
+    async (share: ArtifactShareRecord) => {
+      try {
+        await revokeArtifactShare({
+          artifactId: share.artifactId,
+          provider: share.provider,
+          remoteRef: share.remoteRef,
+        });
+        setActiveShares((prev) =>
+          prev.filter((s) => !(s.provider === share.provider && s.remoteRef === share.remoteRef)),
+        );
+        artifactsStore.notifyMutation(share.artifactId);
+        onNotify(t("share.revokedToast"), "success");
+      } catch {
+        onNotify(t("share.revokeFailed"));
+      }
+    },
+    [onNotify, t],
+  );
+
   return {
     items,
+    activeShares,
     nextCursor,
     loading,
     loadingMore,
@@ -183,5 +219,6 @@ export function useArtifactsLibrary({ tab, query, onNotify, t }: UseArtifactsLib
     handleDeleteCard,
     handleRestore,
     handlePurge,
+    handleRevokeShare,
   };
 }

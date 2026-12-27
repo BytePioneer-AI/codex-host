@@ -1,0 +1,392 @@
+/**
+ * Reactive store for Wave 3 Artifact annotations (draft / sent / resolved) bound to active 1:1 or group scope.
+ * Provides clean batch formatting via `formatArtifactAnnotationsBlock` and marks drafts sent only on send success.
+ */
+import { useEffect, useSyncExternalStore } from "react";
+import {
+  formatArtifactAnnotationsBlock,
+  type ArtifactAnnotationEnvelopeItem,
+  type ArtifactCommentAnchor,
+  type ArtifactCommentRecord,
+  type ArtifactCommentTargetScope,
+} from "@codexhost/shared-contracts/artifacts";
+import {
+  createArtifactCommentDraft,
+  deleteArtifactCommentDraft,
+  listArtifactComments,
+  markArtifactCommentsSent,
+  replyArtifactComment,
+  resolveArtifactComment,
+  updateArtifactCommentDraft,
+} from "../artifacts-api-extra.ts";
+import { artifactsStore } from "../artifacts-store.ts";
+
+export interface ScopedDraftAnnotationItem {
+  readonly comment: ArtifactCommentRecord;
+  readonly artifactTitle: string;
+}
+
+export function normalizeTargetScopeHostId(hostId?: string): string {
+  const trimmed = hostId?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : "local";
+}
+
+export function scopeStorageKey(scope: ArtifactCommentTargetScope): string {
+  const host = normalizeTargetScopeHostId(scope.hostId);
+  return scope.scopeKind === "group"
+    ? `${host}:group:${scope.roomId ?? ""}`
+    : `${host}:thread:${scope.threadId ?? ""}`;
+}
+
+export function scopeMatches(
+  a: ArtifactCommentTargetScope | null,
+  b: ArtifactCommentTargetScope | null,
+): boolean {
+  if (a === null || b === null) return false;
+  if (a.scopeKind !== b.scopeKind) return false;
+  if (normalizeTargetScopeHostId(a.hostId) !== normalizeTargetScopeHostId(b.hostId)) return false;
+  return a.scopeKind === "group" ? a.roomId === b.roomId : a.threadId === b.threadId;
+}
+
+export function summarizeCommentAnchor(anchor: ArtifactCommentAnchor): string {
+  switch (anchor.kind) {
+    case "document_text":
+      return anchor.quote.trim().slice(0, 120);
+    case "web_element":
+      return anchor.textExcerpt
+        ? `<${anchor.tagName}> "${anchor.textExcerpt}"`
+        : anchor.selector || `<${anchor.tagName}>`;
+    case "diagram_region":
+      if (anchor.label) return anchor.label;
+      if (anchor.pointRatio) {
+        return `${Math.round(anchor.pointRatio.x * 100)}%, ${Math.round(anchor.pointRatio.y * 100)}%`;
+      }
+      return anchor.filePath;
+    case "general":
+      return anchor.filePath ?? "";
+  }
+}
+
+export class ArtifactCommentsStore {
+  private activeScope: ArtifactCommentTargetScope | null = null;
+  private byArtifact = new Map<string, readonly ArtifactCommentRecord[]>();
+  private draftsByScope = new Map<string, readonly ArtifactCommentRecord[]>();
+  private loadingArtifacts = new Set<string>();
+  private listeners = new Set<() => void>();
+  private version = 0;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getVersion = (): number => this.version;
+
+  private notify(): void {
+    this.version += 1;
+    for (const listener of [...this.listeners]) {
+      try {
+        listener();
+      } catch {
+        // Isolate subscriber errors.
+      }
+    }
+  }
+
+  setActiveScope(scope: ArtifactCommentTargetScope | null): void {
+    if ((this.activeScope === null && scope === null) || scopeMatches(this.activeScope, scope)) {
+      return;
+    }
+    this.activeScope = scope;
+    this.notify();
+    if (scope !== null) {
+      void this.loadScopeDrafts(scope);
+    }
+  }
+
+  getActiveScope(): ArtifactCommentTargetScope | null {
+    return this.activeScope;
+  }
+
+  private artifactKey(artifactId: string, hostId?: string): string {
+    return `${normalizeTargetScopeHostId(hostId)}:${artifactId}`;
+  }
+
+  getArtifactComments(artifactId: string, hostId?: string): readonly ArtifactCommentRecord[] {
+    return this.byArtifact.get(this.artifactKey(artifactId, hostId)) ?? [];
+  }
+
+  isArtifactLoading(artifactId: string, hostId?: string): boolean {
+    return this.loadingArtifacts.has(this.artifactKey(artifactId, hostId));
+  }
+
+  getDraftsForScope(scope: ArtifactCommentTargetScope): readonly ScopedDraftAnnotationItem[] {
+    const key = scopeStorageKey(scope);
+    const list = this.draftsByScope.get(key) ?? [];
+    const hostId = normalizeTargetScopeHostId(scope.hostId);
+    return list
+      .filter((c) => c.status === "draft")
+      .map((comment) => ({
+        comment,
+        artifactTitle:
+          artifactsStore.getCachedSummary(
+            comment.artifactId,
+            hostId === "local" ? undefined : hostId,
+          )?.summary?.title ?? comment.artifactId,
+      }));
+  }
+
+  async loadArtifactComments(artifactId: string, hostId?: string): Promise<void> {
+    const key = this.artifactKey(artifactId, hostId);
+    this.loadingArtifacts.add(key);
+    this.notify();
+    try {
+      const res = await listArtifactComments({ artifactId, hostId });
+      this.byArtifact.set(key, res.comments);
+      this.syncScopeDraftsFromRecords(res.comments, artifactId);
+    } catch {
+      // Keep existing cache on transient errors.
+    } finally {
+      this.loadingArtifacts.delete(key);
+      this.notify();
+    }
+  }
+
+  async loadScopeDrafts(scope: ArtifactCommentTargetScope): Promise<void> {
+    const key = scopeStorageKey(scope);
+    const hostId = normalizeTargetScopeHostId(scope.hostId) === "local" ? undefined : scope.hostId;
+    try {
+      const res = await listArtifactComments({
+        status: "draft",
+        targetScope: scope,
+        hostId,
+      });
+      this.draftsByScope.set(
+        key,
+        res.comments.filter((c) => c.status === "draft"),
+      );
+      for (const comment of res.comments) {
+        artifactsStore.ensureSummary(comment.artifactId, hostId);
+      }
+      this.notify();
+    } catch {
+      // Keep cached drafts on transient failure.
+    }
+  }
+
+  private syncScopeDraftsFromRecords(
+    records: readonly ArtifactCommentRecord[],
+    artifactId: string,
+  ): void {
+    const seenScopes = new Set<string>();
+    for (const [scopeKey, existing] of this.draftsByScope.entries()) {
+      const filtered = existing.filter((item) => item.artifactId !== artifactId);
+      if (filtered.length !== existing.length) {
+        this.draftsByScope.set(scopeKey, filtered);
+        seenScopes.add(scopeKey);
+      }
+    }
+    for (const rec of records) {
+      if (rec.status !== "draft" || rec.targetScope === null) continue;
+      const scopeKey = scopeStorageKey(rec.targetScope);
+      const current = this.draftsByScope.get(scopeKey) ?? [];
+      if (!current.some((item) => item.id === rec.id)) {
+        this.draftsByScope.set(scopeKey, [...current, rec]);
+      }
+      seenScopes.add(scopeKey);
+    }
+  }
+
+  private upsertRecord(record: ArtifactCommentRecord, hostId?: string): void {
+    const key = this.artifactKey(record.artifactId, hostId);
+    const existing = this.byArtifact.get(key) ?? [];
+    const idx = existing.findIndex((item) => item.id === record.id);
+    const next =
+      idx === -1 ? [...existing, record] : existing.map((item, i) => (i === idx ? record : item));
+    this.byArtifact.set(key, next);
+
+    if (record.targetScope !== null) {
+      const sKey = scopeStorageKey(record.targetScope);
+      const prevDrafts = this.draftsByScope.get(sKey) ?? [];
+      const without = prevDrafts.filter((item) => item.id !== record.id);
+      const nextDrafts = record.status === "draft" ? [...without, record] : without;
+      this.draftsByScope.set(sKey, nextDrafts);
+    }
+    this.notify();
+  }
+
+  async createDraft(params: {
+    readonly artifactId: string;
+    readonly anchorVersion: number;
+    readonly anchor: ArtifactCommentAnchor;
+    readonly body: string;
+    readonly targetScope?: ArtifactCommentTargetScope | null | undefined;
+    readonly hostId?: string | undefined;
+  }): Promise<ArtifactCommentRecord> {
+    const resolvedScope = params.targetScope !== undefined ? params.targetScope : this.activeScope;
+    const created = await createArtifactCommentDraft({
+      artifactId: params.artifactId,
+      anchorVersion: params.anchorVersion,
+      anchor: params.anchor,
+      body: params.body,
+      targetScope: resolvedScope,
+      hostId: params.hostId,
+    });
+    this.upsertRecord(created, params.hostId);
+    return created;
+  }
+
+  async updateDraft(
+    commentId: string,
+    body: string,
+    hostId?: string,
+  ): Promise<ArtifactCommentRecord> {
+    const updated = await updateArtifactCommentDraft({ commentId, body, hostId });
+    this.upsertRecord(updated, hostId);
+    return updated;
+  }
+
+  async deleteDraft(commentId: string, artifactId: string, hostId?: string): Promise<void> {
+    await deleteArtifactCommentDraft(commentId, { hostId });
+    const key = this.artifactKey(artifactId, hostId);
+    const existing = this.byArtifact.get(key);
+    if (existing !== undefined) {
+      this.byArtifact.set(
+        key,
+        existing.filter((item) => item.id !== commentId),
+      );
+    }
+    for (const [scopeKey, list] of this.draftsByScope.entries()) {
+      const filtered = list.filter((item) => item.id !== commentId);
+      if (filtered.length !== list.length) this.draftsByScope.set(scopeKey, filtered);
+    }
+    this.notify();
+  }
+
+  async reply(commentId: string, body: string, hostId?: string): Promise<ArtifactCommentRecord> {
+    const updated = await replyArtifactComment({ commentId, body, hostId });
+    this.upsertRecord(updated, hostId);
+    return updated;
+  }
+
+  async resolve(
+    commentId: string,
+    resolved: boolean,
+    hostId?: string,
+  ): Promise<ArtifactCommentRecord> {
+    const updated = await resolveArtifactComment({ commentId, resolved, hostId });
+    this.upsertRecord(updated, hostId);
+    return updated;
+  }
+
+  /**
+   * Prepare the `<artifact-annotations>` payload for an outgoing message in `scope`.
+   * The returned `onSent()` callback must be invoked ONLY after the send succeeds;
+   * if the send fails, drafts remain untouched in the capsule for retry.
+   */
+  prepareScopeSubmission(scope: ArtifactCommentTargetScope): {
+    readonly blockText: string;
+    readonly commentIds: readonly string[];
+    readonly onSent: () => void;
+  } | null {
+    const items = this.getDraftsForScope(scope);
+    if (items.length === 0) return null;
+    const envelopeItems: ArtifactAnnotationEnvelopeItem[] = items.map(
+      ({ comment, artifactTitle }) => ({
+        commentId: comment.id,
+        artifactId: comment.artifactId,
+        artifactTitle,
+        version: comment.anchorVersion,
+        anchor: comment.anchor,
+        body: comment.body,
+      }),
+    );
+    const blockText = formatArtifactAnnotationsBlock(envelopeItems);
+    const commentIds = items.map((entry) => entry.comment.id);
+    const hostId = normalizeTargetScopeHostId(scope.hostId) === "local" ? undefined : scope.hostId;
+    return {
+      blockText,
+      commentIds,
+      onSent: () => {
+        void this.commitSentIds(commentIds, scope, hostId);
+      },
+    };
+  }
+
+  private async commitSentIds(
+    commentIds: readonly string[],
+    scope: ArtifactCommentTargetScope,
+    hostId?: string,
+  ): Promise<void> {
+    if (commentIds.length === 0) return;
+    const idSet = new Set(commentIds);
+    const sKey = scopeStorageKey(scope);
+    const prevDrafts = this.draftsByScope.get(sKey) ?? [];
+    this.draftsByScope.set(
+      sKey,
+      prevDrafts.filter((item) => !idSet.has(item.id)),
+    );
+    this.notify();
+    try {
+      const res = await markArtifactCommentsSent({
+        commentIds,
+        targetScope: scope,
+        hostId,
+      });
+      for (const updated of res.comments) {
+        this.upsertRecord(updated, hostId);
+      }
+    } catch {
+      // Reload scope drafts on markSent error so state stays truthful.
+      void this.loadScopeDrafts(scope);
+    }
+  }
+
+  reset(): void {
+    this.activeScope = null;
+    this.byArtifact.clear();
+    this.draftsByScope.clear();
+    this.loadingArtifacts.clear();
+    this.notify();
+  }
+}
+
+export const artifactCommentsStore = new ArtifactCommentsStore();
+
+export function useArtifactComments(
+  artifactId: string,
+  hostId?: string,
+): {
+  readonly comments: readonly ArtifactCommentRecord[];
+  readonly loading: boolean;
+} {
+  useSyncExternalStore(
+    artifactCommentsStore.subscribe,
+    artifactCommentsStore.getVersion,
+    artifactCommentsStore.getVersion,
+  );
+  useEffect(() => {
+    void artifactCommentsStore.loadArtifactComments(artifactId, hostId);
+  }, [artifactId, hostId]);
+  return {
+    comments: artifactCommentsStore.getArtifactComments(artifactId, hostId),
+    loading: artifactCommentsStore.isArtifactLoading(artifactId, hostId),
+  };
+}
+
+export function useScopeArtifactDrafts(
+  scope: ArtifactCommentTargetScope | null,
+): readonly ScopedDraftAnnotationItem[] {
+  useSyncExternalStore(
+    artifactCommentsStore.subscribe,
+    artifactCommentsStore.getVersion,
+    artifactCommentsStore.getVersion,
+  );
+  const scopeKey = scope === null ? null : scopeStorageKey(scope);
+  useEffect(() => {
+    if (scope !== null) {
+      void artifactCommentsStore.loadScopeDrafts(scope);
+    }
+  }, [scopeKey]);
+  return scope === null ? [] : artifactCommentsStore.getDraftsForScope(scope);
+}

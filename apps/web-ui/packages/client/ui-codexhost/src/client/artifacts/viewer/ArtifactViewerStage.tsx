@@ -1,0 +1,258 @@
+/** Stage body and side-by-side right rail (History / Annotations) for ArtifactViewer. */
+import type { ReactNode } from "react";
+import type {
+  ArtifactCommentAnchor,
+  ArtifactCommentRecord,
+  ArtifactDetail,
+  ArtifactDiffResult,
+  ArtifactVersionSummary,
+} from "@codexhost/shared-contracts/artifacts";
+import { Button, Skeleton, type MermaidImage } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { MarkdownHeading } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/markdown-toc";
+import { artifactsStore, type ArtifactViewerMode } from "../artifacts-store.ts";
+import { artifactCommentsStore } from "../annotations/artifact-comments-store.ts";
+import { ArtifactCommentsDrawer } from "../annotations/ArtifactCommentsDrawer.tsx";
+import { VersionHistoryDrawer } from "../history/VersionHistoryDrawer.tsx";
+import type { ArtifactsTranslate } from "../locales.ts";
+import { ArtifactDiagramView } from "./ArtifactDiagramView.tsx";
+import type { ConflictState } from "./ArtifactDocumentEditor.tsx";
+import { ArtifactDocumentView } from "./ArtifactDocumentView.tsx";
+import type { ViewerLayoutTier } from "./ArtifactViewerBar.tsx";
+import { ArtifactWebView } from "./ArtifactWebView.tsx";
+import css from "./ArtifactViewer.module.css";
+
+export interface ArtifactViewerStageProps {
+  readonly artifactId: string;
+  readonly hostId?: string | undefined;
+  readonly detail: ArtifactDetail | null;
+  readonly loading: boolean;
+  readonly loadError: string | null;
+  readonly mode: ArtifactViewerMode;
+  readonly layoutTier: ViewerLayoutTier;
+  readonly containerWidth: number;
+  readonly canSplitEdit: boolean;
+  readonly activeVersion: number;
+  readonly headVersion: number;
+  readonly isDeleted: boolean;
+  readonly entryMediaType?: string | undefined;
+  readonly content: string;
+  readonly headings: readonly MarkdownHeading[];
+  readonly anchor?: string | undefined;
+  readonly requestSeq: number;
+  readonly outlineOpen: boolean;
+  readonly onCloseOutline: () => void;
+  readonly diff: ArtifactDiffResult | null;
+  readonly diffLoading: boolean;
+  readonly compareFrom: number;
+  readonly compareTo: number;
+  readonly draft: string;
+  readonly isDirty: boolean;
+  readonly saving: boolean;
+  readonly conflict: ConflictState | null;
+  readonly onDraftChange: (next: string) => void;
+  readonly onSave: (overrideVersion?: number) => void;
+  readonly onCancelEdit: () => void;
+  readonly versions: readonly ArtifactVersionSummary[];
+  readonly versionsLoading: boolean;
+  readonly restoringVersion: number | null;
+  readonly onSelectVersion: (v: number) => void;
+  readonly onCompareVersion: (from: number, to: number) => void;
+  readonly onRestoreVersion: (v: number) => void;
+  readonly comments: readonly ArtifactCommentRecord[];
+  readonly commentsLoading: boolean;
+  readonly selectedCommentId: string | null;
+  readonly onSelectComment: (id: string) => void;
+  readonly onCreateComment: (anchor: ArtifactCommentAnchor, body: string) => Promise<void>;
+  readonly activeRightRail: "history" | "comments" | null;
+  readonly onCloseHistory: () => void;
+  readonly onCloseComments: () => void;
+  readonly onRenderedImageChange: (image: MermaidImage | null) => void;
+  readonly onNotify: (text: string, tone?: "success") => void;
+  readonly t: ArtifactsTranslate;
+}
+
+export function ArtifactViewerStage({
+  artifactId,
+  hostId,
+  detail,
+  loading,
+  loadError,
+  mode,
+  layoutTier,
+  containerWidth,
+  canSplitEdit,
+  activeVersion,
+  headVersion,
+  isDeleted,
+  entryMediaType,
+  content,
+  headings,
+  anchor,
+  requestSeq,
+  outlineOpen,
+  onCloseOutline,
+  diff,
+  diffLoading,
+  compareFrom,
+  compareTo,
+  draft,
+  isDirty,
+  saving,
+  conflict,
+  onDraftChange,
+  onSave,
+  onCancelEdit,
+  versions,
+  versionsLoading,
+  restoringVersion,
+  onSelectVersion,
+  onCompareVersion,
+  onRestoreVersion,
+  comments,
+  commentsLoading,
+  selectedCommentId,
+  onSelectComment,
+  onCreateComment,
+  activeRightRail,
+  onCloseHistory,
+  onCloseComments,
+  onRenderedImageChange,
+  onNotify,
+  t,
+}: ArtifactViewerStageProps): ReactNode {
+  return (
+    <div className={css.body}>
+      <div className={css.stageSlot}>
+        {loading && detail === null ? (
+          <div className={css.loadingWrap}>
+            <Skeleton height={28} />
+            <Skeleton height={16} />
+            <Skeleton height={140} />
+          </div>
+        ) : loadError !== null ? (
+          <div className={css.stateBox}>
+            <p className={css.stateTitle}>{loadError}</p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => artifactsStore.notifyMutation(artifactId, hostId)}
+            >
+              {t("action.refresh")}
+            </Button>
+          </div>
+        ) : detail !== null && detail.artifact.kind === "document" ? (
+          <ArtifactDocumentView
+            mode={mode}
+            layoutTier={layoutTier}
+            containerWidth={containerWidth}
+            canSplitEdit={canSplitEdit}
+            content={content}
+            entryPath={detail.artifact.entryPath}
+            headings={headings}
+            anchor={anchor}
+            anchorSeq={requestSeq}
+            outlineOpen={outlineOpen}
+            onCloseOutline={onCloseOutline}
+            diff={diff}
+            diffLoading={diffLoading}
+            compareFromVersion={compareFrom}
+            compareToVersion={compareTo}
+            draft={draft}
+            isDirty={isDirty}
+            saving={saving}
+            conflict={conflict}
+            onDraftChange={onDraftChange}
+            onSave={onSave}
+            onCancelEdit={onCancelEdit}
+            onNotify={onNotify}
+            isDeleted={isDeleted}
+            onCreateTextComment={onCreateComment}
+            t={t}
+          />
+        ) : detail !== null && detail.artifact.kind === "diagram" ? (
+          <ArtifactDiagramView
+            artifactId={artifactId}
+            version={activeVersion}
+            entryPath={detail.artifact.entryPath}
+            mediaType={entryMediaType}
+            content={content}
+            mode={mode}
+            compareFromVersion={compareFrom}
+            compareToVersion={compareTo}
+            hostId={hostId}
+            isDeleted={isDeleted}
+            comments={comments}
+            selectedCommentId={selectedCommentId}
+            onSelectComment={onSelectComment}
+            onCreateComment={onCreateComment}
+            onRenderedImageChange={onRenderedImageChange}
+            t={t}
+          />
+        ) : detail !== null && detail.artifact.kind === "web" ? (
+          <ArtifactWebView
+            artifactId={artifactId}
+            title={detail.artifact.title}
+            version={activeVersion}
+            entryPath={detail.artifact.entryPath}
+            mode={mode}
+            compareFromVersion={compareFrom}
+            compareToVersion={compareTo}
+            hostId={hostId}
+            isDeleted={isDeleted}
+            comments={comments}
+            selectedCommentId={selectedCommentId}
+            onSelectComment={onSelectComment}
+            onCreateComment={onCreateComment}
+            onNotify={onNotify}
+            t={t}
+          />
+        ) : (
+          <div className={css.stateBox}>
+            <p className={css.stateHint}>{t("unsupported.kind")}</p>
+          </div>
+        )}
+      </div>
+
+      {activeRightRail !== null && (
+        <div className={css.drawerSlot}>
+          {activeRightRail === "history" ? (
+            <VersionHistoryDrawer
+              versions={versions}
+              loading={versionsLoading}
+              headVersion={headVersion}
+              activeVersion={activeVersion}
+              restoringVersion={restoringVersion}
+              surface="rail"
+              onSelectVersion={onSelectVersion}
+              onCompareVersion={onCompareVersion}
+              onRestoreVersion={onRestoreVersion}
+              onClose={onCloseHistory}
+              t={t}
+            />
+          ) : (
+            <ArtifactCommentsDrawer
+              comments={comments}
+              loading={commentsLoading}
+              isDeleted={isDeleted}
+              selectedCommentId={selectedCommentId}
+              surface="rail"
+              onCreateGeneral={onCreateComment}
+              onUpdateDraft={(id, body) =>
+                artifactCommentsStore.updateDraft(id, body, hostId).then(() => undefined)
+              }
+              onDeleteDraft={(id) => artifactCommentsStore.deleteDraft(id, artifactId, hostId)}
+              onReply={(id, body) =>
+                artifactCommentsStore.reply(id, body, hostId).then(() => undefined)
+              }
+              onToggleResolve={(id, resolved) =>
+                artifactCommentsStore.resolve(id, resolved, hostId).then(() => undefined)
+              }
+              onClose={onCloseComments}
+              t={t}
+            />
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -68,6 +68,26 @@
   overflow: hidden;
 }
 
+.stageSlot {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.drawerSlot {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  width: min(320px, 44%);
+  min-width: 240px;
+  min-height: 0;
+  overflow: hidden;
+}
+
 .stateBox {
   display: flex;
   flex-direction: column;

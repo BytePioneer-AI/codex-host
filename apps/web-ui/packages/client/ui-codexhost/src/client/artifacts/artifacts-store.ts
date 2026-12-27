@@ -70,6 +70,8 @@ export class ArtifactsStore {
   private listeners = new Set<() => void>();
   private presenter: ArtifactOpenPresenter | undefined;
   private openLibraryHandler: ((artifactId?: string) => void) | undefined;
+  private openSettingsHandler: ((sectionId: string) => void) | undefined;
+  private insertComposerTextHandler: ((text: string) => boolean) | undefined;
   private inFlightSummaries = new Map<string, Promise<void>>();
   private nextRequestSeq = 1;
 
@@ -105,6 +107,28 @@ export class ArtifactsStore {
     return () => {
       if (this.openLibraryHandler === handler) this.openLibraryHandler = undefined;
     };
+  }
+
+  setOpenSettingsHandler(handler: ((sectionId: string) => void) | undefined): () => void {
+    this.openSettingsHandler = handler;
+    return () => {
+      if (this.openSettingsHandler === handler) this.openSettingsHandler = undefined;
+    };
+  }
+
+  openSettingsSection(sectionId: string): void {
+    this.openSettingsHandler?.(sectionId);
+  }
+
+  setInsertComposerTextHandler(handler: ((text: string) => boolean) | undefined): () => void {
+    this.insertComposerTextHandler = handler;
+    return () => {
+      if (this.insertComposerTextHandler === handler) this.insertComposerTextHandler = undefined;
+    };
+  }
+
+  insertTextIntoActiveComposer(text: string): boolean {
+    return this.insertComposerTextHandler?.(text) === true;
   }
 
   openLibrary(artifactId?: string): void {

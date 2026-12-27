@@ -67,13 +67,13 @@ export function isArtifactsVersionConflict(error: unknown): error is ArtifactsAp
   return error instanceof ArtifactsApiError && error.isVersionConflict;
 }
 
-function normalizeHostId(hostId: string | undefined): string | undefined {
+export function normalizeHostId(hostId: string | undefined): string | undefined {
   const trimmed = hostId?.trim();
   if (!trimmed || trimmed === "local") return undefined;
   return trimmed;
 }
 
-async function callArtifactsRpc<T>(
+export async function callArtifactsRpc<T>(
   method: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
@@ -407,7 +407,7 @@ export async function listArtifactEventsForScope(
 export function buildArtifactExportUrl(params: {
   readonly artifactId: string;
   readonly version: number;
-  readonly format: "md" | "html";
+  readonly format: "md" | "html" | "zip";
   readonly hostId?: string | undefined;
 }): string {
   const query = new URLSearchParams({

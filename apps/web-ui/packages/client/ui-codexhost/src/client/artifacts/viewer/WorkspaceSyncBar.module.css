@@ -1,0 +1,73 @@
+/* Slim secondary workspace .md sync bar and diff comparison modal. */
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 14px;
+  background: var(--dsw-specific-sidebar-fill);
+  box-shadow: inset 0 calc(var(--dsw-hairline-width) * -1) 0 var(--dsw-alias-border-l1);
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-secondary);
+  flex: none;
+}
+
+.lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pathText {
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.modalBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modalHint {
+  margin: 0;
+  font: var(--dsw-font-xs-13);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.modalError {
+  margin: 0;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.diffModal {
+  width: min(860px, calc(100vw - 40px));
+}
+
+.diffScroll {
+  max-height: 52vh;
+  overflow: auto;
+}
+
+@media (pointer: coarse) {
+  .actions :global(button) {
+    min-height: 40px;
+  }
+}

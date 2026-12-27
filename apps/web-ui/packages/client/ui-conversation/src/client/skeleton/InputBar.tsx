@@ -154,6 +154,7 @@ export const InputBar = memo(function InputBar({
     replacingAttachments || attachmentReplaceError !== undefined || heroDockSubmitHolds.size > 0;
   const responseAnnotations = useInput((s) => s.responseAnnotations) ?? EMPTY_ANNOTATIONS;
   const browserAnnotations = useInput((s) => s.browserAnnotations) ?? EMPTY_BROWSER_ANNOTATIONS;
+  const hasExternalDrafts = useInput((s) => s.hasExternalDrafts) ?? false;
   const hoveredAnnotationId = useInput((s) => s.hoveredResponseAnnotationId);
   const primaryAction = useInput((s) => s.primaryAction);
   const hasQueuedMessages = useInput((s) => s.queue.length > 0) ?? false;
@@ -264,7 +265,8 @@ export const InputBar = memo(function InputBar({
     draftBlank &&
     attachments.length === 0 &&
     responseAnnotations.length === 0 &&
-    browserAnnotations.length === 0;
+    browserAnnotations.length === 0 &&
+    !hasExternalDrafts;
   const uploads = useFileUploads((snapshot) => snapshot);
   const uploadsFailed = attachments.some(
     (attachment) => uploads[attachment.id]?.status === "error",
@@ -361,7 +363,8 @@ export const InputBar = memo(function InputBar({
     hasDraftText ||
     attachments.length > 0 ||
     responseAnnotations.length > 0 ||
-    browserAnnotations.length > 0;
+    browserAnnotations.length > 0 ||
+    hasExternalDrafts;
   // The no-workspace surface remains the resident DOM node but acts as the
   // existing picker trigger. Message controls stay locked until a Session
   // exists; the trigger itself is read-only rather than disabled so pointer

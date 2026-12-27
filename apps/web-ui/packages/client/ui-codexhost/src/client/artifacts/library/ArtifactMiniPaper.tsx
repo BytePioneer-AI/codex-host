@@ -10,11 +10,31 @@ export interface ArtifactMiniPaperProps {
   readonly excerpt: string;
 }
 
-function splitExcerptLines(excerpt: string): {
+export function stripDuplicateTitlePrefix(excerpt: string, title: string): string {
+  const trimmed = excerpt.trim();
+  const cleanTitle = title.trim();
+  if (trimmed.length === 0 || cleanTitle.length === 0) return trimmed;
+  const normalizedTitle = cleanTitle.replace(/^#+\s*/u, "").trim();
+  if (normalizedTitle.length === 0) return trimmed;
+  const candidate = trimmed.replace(/^#+\s*/u, "");
+  if (candidate.toLowerCase().startsWith(normalizedTitle.toLowerCase())) {
+    const rest = candidate
+      .slice(normalizedTitle.length)
+      .replace(/^[\s:：\-–—·|•]+/u, "")
+      .trim();
+    return rest;
+  }
+  return trimmed;
+}
+
+function splitExcerptLines(
+  excerpt: string,
+  title: string,
+): {
   readonly lead: string;
   readonly codeSnippet: string | null;
 } {
-  const trimmed = excerpt.trim();
+  const trimmed = stripDuplicateTitlePrefix(excerpt, title);
   if (trimmed.length === 0) return { lead: "", codeSnippet: null };
   const codeMatch = trimmed.match(/`([^`]{6,84})`/u);
   if (codeMatch !== null && codeMatch[1] !== undefined) {
@@ -32,7 +52,7 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
   title,
   excerpt,
 }: ArtifactMiniPaperProps): ReactNode {
-  const { lead, codeSnippet } = splitExcerptLines(excerpt);
+  const { lead, codeSnippet } = splitExcerptLines(excerpt, title);
 
   if (kind === "diagram") {
     return (

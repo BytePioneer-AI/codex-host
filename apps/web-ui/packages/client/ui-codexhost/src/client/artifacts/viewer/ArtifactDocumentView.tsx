@@ -1,13 +1,20 @@
 /** Document viewer surface: full-bleed centered paper with floating TOC, DiffBlock, and editor bridge. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import type { ArtifactDiffResult } from "@codexhost/shared-contracts/artifacts";
+import type {
+  ArtifactCommentAnchor,
+  ArtifactDiffResult,
+} from "@codexhost/shared-contracts/artifacts";
 import {
   BottomSheet,
   DiffBlock,
   MarkdownText,
+  SelectionActions,
   Skeleton,
+  selectionAnswerClassName,
   type DiffHunk,
+  type SelectionActionsLabels,
+  type SelectionAnnotationDraft,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   collectRenderedMarkdownHeadings,
@@ -47,6 +54,9 @@ export interface ArtifactDocumentViewProps {
   readonly onSave: (overrideBaseVersion?: number) => void;
   readonly onCancelEdit: () => void;
   readonly onNotify: (message: string, tone?: "success") => void;
+  readonly isDeleted?: boolean | undefined;
+  readonly onCreateTextComment?:
+    ((anchor: ArtifactCommentAnchor, body: string) => Promise<void>) | undefined;
   readonly t: ArtifactsTranslate;
 }
 
@@ -74,6 +84,8 @@ export function ArtifactDocumentView({
   onSave,
   onCancelEdit,
   onNotify,
+  isDeleted = false,
+  onCreateTextComment,
   t,
 }: ArtifactDocumentViewProps): ReactNode {
   const scrollportRef = useRef<HTMLDivElement | null>(null);
@@ -82,6 +94,36 @@ export function ArtifactDocumentView({
 
   const markdownLabels = useMemo(() => buildArtifactMarkdownLabels(t), [t]);
   const diffLabels = useMemo(() => buildArtifactDiffLabels(t), [t]);
+  const selectionLabels = useMemo<SelectionActionsLabels>(
+    () => ({
+      addToChat: t("annotations.addDraft"),
+      comment: t("annotations.commentSelection"),
+      placeholder: t("annotations.placeholder"),
+      submit: t("annotations.addDraft"),
+      cancel: t("action.cancel"),
+      noteLabel: t("annotations.commentSelection"),
+    }),
+    [t],
+  );
+
+  const handleSelectionAdd = useCallback(
+    (selected: SelectionAnnotationDraft): boolean => {
+      if (onCreateTextComment === undefined || isDeleted) return false;
+      const quote = selected.text.trim();
+      if (quote.length === 0) return false;
+      const body = selected.annotation?.trim() || quote;
+      const headingSlug = headings[activeHeadingIndex]?.id;
+      const anchorPayload: ArtifactCommentAnchor = {
+        kind: "document_text",
+        filePath: entryPath,
+        quote: quote.slice(0, 320),
+        ...(headingSlug !== undefined ? { headingSlug } : {}),
+      };
+      void onCreateTextComment(anchorPayload, body);
+      return true;
+    },
+    [activeHeadingIndex, entryPath, headings, isDeleted, onCreateTextComment],
+  );
 
   const syncActiveHeading = useCallback(() => {
     const scroller = scrollportRef.current;
@@ -247,10 +289,24 @@ export function ArtifactDocumentView({
         onScroll={handleReadScroll}
         data-artifact-read-view=""
       >
-        <div className={css.paper} data-document-markdown="">
+        <div
+          className={clsx(css.paper, selectionAnswerClassName)}
+          data-document-markdown=""
+          data-selection-answer=""
+        >
           <MarkdownText text={content} streaming={false} labels={markdownLabels} />
         </div>
       </div>
+
+      {!isDeleted && onCreateTextComment !== undefined && (
+        <SelectionActions
+          portalZIndex={90}
+          labels={selectionLabels}
+          canAdd={() => false}
+          onAdd={handleSelectionAdd}
+          container={scrollportRef}
+        />
+      )}
 
       {showSheetToc && (
         <BottomSheet open title={t("toc.title")} onClose={onCloseOutline} dataSheet="artifact-toc">

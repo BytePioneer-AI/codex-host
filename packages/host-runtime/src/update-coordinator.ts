@@ -422,6 +422,7 @@ export function createHostUpdateCoordinator(
     await recoverUpdateOperationLock(context.common.stateDirectory);
     if (disposed || !backgroundStagingEnabled || epoch !== backgroundStagingEpoch) return;
     if (await isUpdateOperationActive(context.common.stateDirectory)) return;
+    if (disposed || !backgroundStagingEnabled || epoch !== backgroundStagingEpoch) return;
 
     if (await hasVerifiedStagedRelease(context, release)) {
       if (disposed) return;
@@ -443,6 +444,7 @@ export function createHostUpdateCoordinator(
       return;
     }
     if (await isUpdateOperationActive(context.common.stateDirectory)) return;
+    if (disposed || !backgroundStagingEnabled || epoch !== backgroundStagingEpoch) return;
 
     const jobVersion = release.version;
     backgroundTargetVersion = jobVersion;

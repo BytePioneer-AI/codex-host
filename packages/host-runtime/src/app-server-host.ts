@@ -2902,6 +2902,9 @@ export class AppServerHost {
     const idleRelease = snapshot.values.idleRelease ?? DEFAULT_IDLE_RELEASE_SETTINGS;
     this.#externalRuntime.idleRelease.configure(idleRelease);
     this.#nativeIdleRelease?.configure(idleRelease);
+    this.#options.updateCoordinator?.setBackgroundStagingEnabled?.(
+      snapshot.values.updateBackgroundStaging !== false,
+    );
     this.#appliedPreferenceRevision = snapshot.revision;
   }
 

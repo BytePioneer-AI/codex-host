@@ -746,7 +746,7 @@ it("explicitly reports missing Console event transport for legacy fallback", asy
   });
 });
 
-it("reads, persists, and proxies update background staging preferences", async () => {
+it("reads and persists update background staging preferences when offline", async () => {
   const offline = await start();
   expect(await (await fetch(`${offline.base}/api/update/preferences`)).json()).toEqual({
     backgroundStagingEnabled: true,
@@ -767,7 +767,9 @@ it("reads, persists, and proxies update background staging preferences", async (
   expect(await (await fetch(`${offline.base}/api/update/preferences`)).json()).toEqual({
     backgroundStagingEnabled: false,
   });
+});
 
+it("proxies update background staging preferences to the running Host", async () => {
   const request = vi.fn(async () => ({ result: { backgroundStagingEnabled: false } }));
   const online = await start({ host: { available: async () => true, request } });
   const proxied = await fetch(`${online.base}/api/update/preferences`, {

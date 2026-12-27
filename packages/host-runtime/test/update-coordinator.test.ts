@@ -1406,16 +1406,24 @@ describe("Host update coordinator", () => {
   });
 
   it("reads and persists background staging preference via update RPC and notifies the coordinator", async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-pref-rpc-"));
-    roots.push(root);
-    const store = new HarnessPreferencesStore(root);
-    const setBackgroundStagingEnabled = vi.fn();
-    const coordinator = {
-      check: vi.fn(),
-      start: vi.fn(),
-      status: vi.fn(),
-      setBackgroundStagingEnabled,
-    };
+    vi.useFakeTimers();
+    const fixture = await npmFixture();
+    const store = new HarnessPreferencesStore(path.join(fixture.root, "preferences"));
+    const fetchLatest = vi.fn(async () => release("1.2.3"));
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+      fetchLatest,
+      readBackgroundStagingEnabled: async () =>
+        (await store.get("external")).values.updateBackgroundStaging !== false,
+      background: {
+        enabled: true,
+        initialDelayMs: 500,
+        intervalMs: 60_000,
+        jitterMs: 0,
+      },
+    });
     try {
       const initial = await handleHostUpdateRequest(
         coordinator,
@@ -1442,7 +1450,10 @@ describe("Host update coordinator", () => {
         id: 2,
         result: { backgroundStagingEnabled: false },
       });
-      expect(setBackgroundStagingEnabled).toHaveBeenCalledWith(false);
+
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.waitFor(() => expect(fetchLatest).toHaveBeenCalledTimes(1));
+      expect(npmRegistry.prefetch).not.toHaveBeenCalled();
 
       const reread = await handleHostUpdateRequest(
         coordinator,
@@ -1454,7 +1465,24 @@ describe("Host update coordinator", () => {
         id: 3,
         result: { backgroundStagingEnabled: false },
       });
+
+      const reenabled = await handleHostUpdateRequest(
+        coordinator,
+        {
+          id: 4,
+          method: UPDATE_PREFERENCES_SET_METHOD,
+          params: { backgroundStagingEnabled: true },
+        },
+        () => 0,
+        store,
+      );
+      expect(reenabled).toEqual({
+        id: 4,
+        result: { backgroundStagingEnabled: true },
+      });
+      await vi.waitFor(() => expect(npmRegistry.prefetch).toHaveBeenCalledTimes(1));
     } finally {
+      coordinator.dispose?.();
       await store.close();
     }
   });

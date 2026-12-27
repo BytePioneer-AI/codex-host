@@ -529,6 +529,7 @@ export function createUpdatesSettingsPage(
 
       const preferencesGroup = mountUpdatePreferencesControl(context, messages, getClient, {
         onChanged(enabled) {
+          if (pending || isPendingStatus(checkedStatus)) return;
           if (
             latestCheckResult &&
             (latestCheckResult.backgroundPhase === "downloading" ||

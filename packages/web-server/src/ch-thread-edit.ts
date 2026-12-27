@@ -4,21 +4,30 @@ import type { ChHostClient } from "./ch-host-client.ts";
 import { inspectThreadHistory } from "./ch-thread-fork.ts";
 import type { ChThreadHistory } from "./ch-thread-history.ts";
 import { editedNativeInput } from "./native-user-input.ts";
-import { RpcError } from "./transport.ts";
+import { RpcError, type RpcContext } from "./transport.ts";
 
 export interface EditReceipt {
   status: "accepted" | "rejected" | "unconfirmed" | "reverted";
   message?: string;
 }
 
-/** Field of a message to an external Harness that states the sending page's suggestion switch. */
+/**
+ * The sending page's suggestion switch. It is off where the request may not have suggestions
+ * generated, so that a process which already generates them stops.
+ */
+export function suggestionSwitch(
+  stated: boolean | undefined,
+  { suggestionsAllowed = false }: RpcContext,
+): boolean | undefined {
+  return typeof stated === "boolean" ? stated && suggestionsAllowed : undefined;
+}
+
+/** States the switch in a message to an external Harness; native Codex samples after a Turn. */
 export function composerSuggestionsParam(
   owner: string,
   composerSuggestions: boolean | undefined,
 ): { composerSuggestions?: boolean } {
-  return owner === "external" && typeof composerSuggestions === "boolean"
-    ? { composerSuggestions }
-    : {};
+  return owner === "external" && composerSuggestions !== undefined ? { composerSuggestions } : {};
 }
 
 function ensureSentence(text: string): string {

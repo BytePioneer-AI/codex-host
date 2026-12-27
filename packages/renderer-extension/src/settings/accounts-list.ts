@@ -246,7 +246,8 @@ function createAccountPerson(
   }
   if (input.active) {
     appendPillMeta(createActiveBadge(document, messages, input.activeHint));
-  } else if (input.snapshotLabel) {
+  }
+  if (input.snapshotLabel) {
     const snap = document.createElement("span");
     snap.className = "settings-account-snapshot";
     snap.textContent = input.snapshotLabel;
@@ -547,7 +548,11 @@ function buildExternalQuotaElement(
   item: UnifiedExternalAccountRow,
   messages: RendererSettingsMessages,
   display: AccountUsageDisplay,
-  options?: { quotaProbePaused?: boolean; onResume?: () => void },
+  options?: {
+    quotaProbePaused?: boolean;
+    onResume?: () => void;
+    scopeOrder?: ReadonlyMap<string, number>;
+  },
 ): HTMLElement {
   const summary = resolveCachedQuotaSummary(item.cachedQuotaSummary, messages.harnessAuth);
   if (item.telemetry?.credits) {
@@ -557,6 +562,8 @@ function buildExternalQuotaElement(
       messages,
       display,
       () => undefined,
+      "all",
+      options?.scopeOrder,
     );
   }
   if (item.telemetry?.balance) {
@@ -578,6 +585,8 @@ function buildExternalQuotaElement(
       messages,
       display,
       () => undefined,
+      "all",
+      options?.scopeOrder,
     );
     quota.dataset.freshness = "cached";
     if (summary?.expired) {
@@ -767,6 +776,26 @@ function buildOverflowButton(
   return moreBtn;
 }
 
+function collectGroupScopeOrder(
+  items: readonly UnifiedExternalAccountRow[],
+): ReadonlyMap<string, number> | undefined {
+  const scopes = new Set<string>();
+  const recordScope = (scopeId: string | undefined): void => {
+    if (scopeId) scopes.add(scopeId.toLowerCase());
+  };
+  for (const item of items) {
+    const credits = item.telemetry?.credits ?? item.cachedCredits;
+    if (!credits) continue;
+    if (credits.usedPercent !== undefined) recordScope(credits.scope?.id);
+    for (const entry of credits.productUsage ?? []) {
+      recordScope(entry.scope?.id);
+    }
+  }
+  if (scopes.size <= 1) return undefined;
+  const sorted = [...scopes].sort((a, b) => a.localeCompare(b));
+  return new Map(sorted.map((scope, index) => [scope, index]));
+}
+
 function resolveSnapshotLabel(
   item: UnifiedExternalAccountRow,
   messages: RendererSettingsMessages,
@@ -790,6 +819,7 @@ export function renderExternalAccountRow(
     grouped?: boolean;
     quotaProbePaused?: boolean;
     probeKey?: string;
+    scopeOrder?: ReadonlyMap<string, number>;
     importAction?: HTMLElement | null;
     onRefreshAccount?: (accountId: string) => void;
     onSwitchAccount?: (accountId: string) => void;
@@ -888,6 +918,7 @@ export function renderExternalAccountRow(
   const quota = buildExternalQuotaElement(document, item, messages, input.display, {
     quotaProbePaused: Boolean(input.quotaProbePaused),
     ...(input.onToggleQuotaProbe ? { onResume: input.onToggleQuotaProbe } : {}),
+    ...(input.scopeOrder ? { scopeOrder: input.scopeOrder } : {}),
   });
 
   const actions = document.createElement("div");
@@ -1031,6 +1062,8 @@ export function renderExternalAccountGroup(
   const slots = document.createElement("div");
   slots.className = "settings-account-group__slots";
 
+  const scopeOrder = collectGroupScopeOrder(items);
+
   items.forEach((item, index) => {
     const probeKey = input.probeKeyFor?.(item);
     slots.append(
@@ -1042,6 +1075,7 @@ export function renderExternalAccountGroup(
         grouped: true,
         quotaProbePaused: input.isQuotaProbePaused?.(item) ?? false,
         ...(probeKey ? { probeKey } : {}),
+        ...(scopeOrder ? { scopeOrder } : {}),
         ...(input.onToggleQuotaProbe
           ? { onToggleQuotaProbe: () => input.onToggleQuotaProbe?.(item) }
           : {}),

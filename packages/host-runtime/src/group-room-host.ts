@@ -94,6 +94,7 @@ import {
   type ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
+import { applyGroupRoomOptionalSettings } from "./group-room-settings.js";
 import { codexhostDataDirectory } from "./external-clients.js";
 import type { TurnNotificationClassification } from "./client-channel-events.js";
 import {
@@ -1737,6 +1738,7 @@ export class GroupRoomHost {
       ...(input.memoryMaxBytes !== undefined && input.memoryMaxBytes !== GROUP_MEMORY_MAX_BYTES
         ? { memoryMaxBytes: input.memoryMaxBytes }
         : {}),
+      ...(input.lightweightMode === true ? { lightweightMode: true } : {}),
       humanEpoch: 0,
       relayPaused: false,
       pinned: false,
@@ -1951,12 +1953,7 @@ export class GroupRoomHost {
         if (encoded.relayHopLimit === undefined) delete room.relayHopLimit;
         else room.relayHopLimit = encoded.relayHopLimit;
       }
-      if (patch.memoryMaxBytes !== undefined) {
-        if (patch.memoryMaxBytes === GROUP_MEMORY_MAX_BYTES) delete room.memoryMaxBytes;
-        else room.memoryMaxBytes = patch.memoryMaxBytes;
-      }
-      if (patch.pinned !== undefined) room.pinned = patch.pinned;
-      if (patch.relayPaused !== undefined) room.relayPaused = patch.relayPaused;
+      applyGroupRoomOptionalSettings(room, patch);
       validateGroupRoster(room);
       if (interruptsRelays) this.#pausingRelayRooms.add(roomId);
       let saved: GroupRoom;

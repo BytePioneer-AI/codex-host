@@ -7,6 +7,18 @@ import { pathToFileURL } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import {
+  answerStep,
+  userStep,
+} from "../../../../tests/fixtures/antigravity/native-history-fixture.js";
+import { forkAntigravitySession, validNativeSessionRef } from "../src/fork.js";
+import { readAntigravityThreadSnapshot } from "../src/live-fork.js";
+import {
+  ANTIGRAVITY_CLI_APP_DATA_DIR,
+  ANTIGRAVITY_DESKTOP_APP_DATA_DIR,
+  resolveAntigravityAppDataDir,
+} from "../src/native-app-data.js";
+import { readNativeSessionTitle } from "../src/native-title.js";
 import { AntigravitySessionImport } from "../src/session-import.js";
 
 let home: string;
@@ -28,9 +40,9 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-async function store(): Promise<void> {
-  await mkdir(path.join(root, "conversations"), { recursive: true });
-  const db = new DatabaseSync(summaries);
+async function storeIn(baseRoot: string): Promise<void> {
+  await mkdir(path.join(baseRoot, "conversations"), { recursive: true });
+  const db = new DatabaseSync(path.join(baseRoot, "conversation_summaries.db"));
   try {
     db.exec(`CREATE TABLE IF NOT EXISTS conversation_summaries (
       conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, step_count INTEGER,
@@ -42,12 +54,17 @@ async function store(): Promise<void> {
   }
 }
 
-async function conversation(
+async function store(): Promise<void> {
+  await storeIn(root);
+}
+
+async function conversationIn(
+  baseRoot: string,
   fields: Record<string, SQLInputValue> = {},
   createNativeDb = true,
 ): Promise<string> {
-  await store();
-  const id = randomUUID();
+  await storeIn(baseRoot);
+  const id = typeof fields.conversation_id === "string" ? fields.conversation_id : randomUUID();
   const row = {
     conversation_id: id,
     title: "Example title",
@@ -60,7 +77,7 @@ async function conversation(
     killed: 0,
     ...fields,
   };
-  const db = new DatabaseSync(summaries);
+  const db = new DatabaseSync(path.join(baseRoot, "conversation_summaries.db"));
   try {
     db.prepare(
       `INSERT INTO conversation_summaries VALUES (${Object.keys(row)
@@ -72,11 +89,18 @@ async function conversation(
   }
   const actualId = String(row.conversation_id);
   if (createNativeDb) {
-    const native = new DatabaseSync(path.join(root, "conversations", `${actualId}.db`));
+    const native = new DatabaseSync(path.join(baseRoot, "conversations", `${actualId}.db`));
     native.exec("CREATE TABLE trajectory (id TEXT)");
     native.close();
   }
   return actualId;
+}
+
+async function conversation(
+  fields: Record<string, SQLInputValue> = {},
+  createNativeDb = true,
+): Promise<string> {
+  return conversationIn(root, fields, createNativeDb);
 }
 
 function update(id: string, assignment: string): void {
@@ -279,5 +303,219 @@ describe("Antigravity read-only Session import", () => {
       ok: false,
       error: { code: "invalidState" },
     });
+  });
+
+  it("discovers Desktop sessions with locator.appDataDir while keeping CLI refs unchanged", async () => {
+    const desktopRoot = path.join(home, ".gemini", ANTIGRAVITY_DESKTOP_APP_DATA_DIR);
+    const cliId = await conversation({ title: "CLI session" });
+    const desktopId = await conversationIn(desktopRoot, { title: "", preview: "" });
+    const transcriptFile = path.join(
+      desktopRoot,
+      "brain",
+      desktopId,
+      ".system_generated",
+      "logs",
+      "transcript.jsonl",
+    );
+    await mkdir(path.dirname(transcriptFile), { recursive: true });
+    await writeFile(
+      transcriptFile,
+      JSON.stringify({ type: "USER_INPUT", content: "Desktop fallback title" }),
+    );
+
+    const listed = await discovery.listCandidates();
+    expect(listed).toMatchObject({
+      ok: true,
+      value: [
+        { nativeSessionId: cliId, title: "CLI session" },
+        { nativeSessionId: desktopId, title: "Desktop fallback title" },
+      ],
+    });
+
+    const cliResolved = await discovery.resolveCandidate(cliId);
+    expect(cliResolved).toMatchObject({
+      ok: true,
+      value: {
+        nativeRef: { harnessId: "antigravity", nativeSessionId: cliId, formatVersion: 1 },
+      },
+    });
+    if (!cliResolved.ok) throw new Error("Expected CLI ref");
+    expect(cliResolved.value.nativeRef.locator).toBeUndefined();
+
+    const desktopResolved = await discovery.resolveCandidate(desktopId);
+    expect(desktopResolved).toMatchObject({
+      ok: true,
+      value: {
+        candidate: { nativeSessionId: desktopId, title: "Desktop fallback title" },
+        nativeRef: {
+          harnessId: "antigravity",
+          nativeSessionId: desktopId,
+          formatVersion: 1,
+          locator: { appDataDir: ANTIGRAVITY_DESKTOP_APP_DATA_DIR },
+        },
+      },
+    });
+  });
+
+  it("prefers CLI records on duplicate UUIDs and degrades safely when Desktop storage is corrupt", async () => {
+    const desktopRoot = path.join(home, ".gemini", ANTIGRAVITY_DESKTOP_APP_DATA_DIR);
+    const sharedId = await conversation({ title: "CLI wins" });
+    await conversationIn(desktopRoot, { conversation_id: sharedId, title: "Desktop duplicate" });
+
+    const listed = await discovery.listCandidates();
+    expect(listed).toMatchObject({
+      ok: true,
+      value: [{ nativeSessionId: sharedId, title: "CLI wins" }],
+    });
+    const resolved = await discovery.resolveCandidate(sharedId);
+    expect(resolved).toMatchObject({
+      ok: true,
+      value: {
+        candidate: { title: "CLI wins" },
+        nativeRef: { nativeSessionId: sharedId, formatVersion: 1 },
+      },
+    });
+    if (!resolved.ok) throw new Error("Expected resolved CLI ref");
+    expect(resolved.value.nativeRef.locator).toBeUndefined();
+
+    await writeFile(path.join(desktopRoot, "conversation_summaries.db"), "corrupt sqlite");
+    expect(await discovery.listCandidates()).toMatchObject({
+      ok: true,
+      value: [{ nativeSessionId: sharedId, title: "CLI wins" }],
+    });
+    expect(await discovery.resolveCandidate(randomUUID())).toMatchObject({
+      ok: false,
+      error: { code: "sessionNotFound" },
+    });
+  });
+
+  it("rejects unsupported locator.appDataDir values", () => {
+    const id = randomUUID();
+    expect(
+      validNativeSessionRef(
+        {
+          harnessId: "antigravity",
+          nativeSessionId: id,
+          formatVersion: 1,
+          locator: { appDataDir: ANTIGRAVITY_CLI_APP_DATA_DIR },
+        },
+        "antigravity",
+      ),
+    ).toBe(true);
+    expect(
+      validNativeSessionRef(
+        {
+          harnessId: "antigravity",
+          nativeSessionId: id,
+          formatVersion: 1,
+          locator: { appDataDir: ANTIGRAVITY_DESKTOP_APP_DATA_DIR },
+        },
+        "antigravity",
+      ),
+    ).toBe(true);
+
+    for (const bad of ["../escape", "", null, 123, "antigravity/brain", "ANTIGRAVITY"]) {
+      expect(
+        validNativeSessionRef(
+          {
+            harnessId: "antigravity",
+            nativeSessionId: id,
+            formatVersion: 1,
+            locator: { appDataDir: bad },
+          },
+          "antigravity",
+        ),
+      ).toBe(false);
+      expect(() => resolveAntigravityAppDataDir({ appDataDir: bad })).toThrow(
+        "Invalid Antigravity appDataDir",
+      );
+    }
+  });
+
+  it("reads Desktop title/history and forks strictly inside the Desktop store without modifying source DB", async () => {
+    const desktopRoot = path.join(home, ".gemini", ANTIGRAVITY_DESKTOP_APP_DATA_DIR);
+    const id = await conversationIn(desktopRoot, { title: "Desktop source" }, false);
+    const dbPath = path.join(desktopRoot, "conversations", `${id}.db`);
+    const sourceDb = new DatabaseSync(dbPath);
+    try {
+      sourceDb.exec(`
+        PRAGMA synchronous = OFF;
+        PRAGMA user_version = 1;
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB);
+        CREATE TABLE trajectory_meta (cascade_id TEXT, trajectory_id TEXT);
+        CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);
+      `);
+      sourceDb
+        .prepare("INSERT INTO trajectory_meta (cascade_id, trajectory_id) VALUES (?, ?)")
+        .run(id, "traj-desktop-1");
+      userStep(sourceDb, 0, "First question");
+      answerStep(sourceDb, 1, "First answer");
+      userStep(sourceDb, 2, "Second question");
+      answerStep(sourceDb, 3, "Second answer");
+    } finally {
+      sourceDb.close();
+    }
+    const beforeSource = await readFile(dbPath);
+    const env = { HOME: home, USERPROFILE: home };
+
+    expect(await readNativeSessionTitle(id, home, undefined, "antigravity")).toBe("Desktop source");
+    expect(await readNativeSessionTitle(id, home, undefined, "antigravity-cli")).toBeNull();
+
+    const snapshot = await readAntigravityThreadSnapshot({
+      nativeSessionId: id,
+      cwd,
+      adapterEnvironment: env,
+      appDataDir: "antigravity",
+    });
+    expect(snapshot.turns).toHaveLength(2);
+    expect(snapshot.turns[0]?.input).toEqual([{ type: "text", text: "First question" }]);
+
+    let openedDerivedId: string | undefined;
+    let openedLocator: unknown;
+    const forked = await forkAntigravitySession({
+      harnessId: "antigravity",
+      adapterEnvironment: env,
+      input: {
+        kind: "fork",
+        cwd,
+        sourceRef: {
+          harnessId: "antigravity",
+          nativeSessionId: id,
+          formatVersion: 1,
+          locator: { appDataDir: ANTIGRAVITY_DESKTOP_APP_DATA_DIR },
+        },
+        checkpoint: {
+          harnessId: "antigravity",
+          nativeSessionId: id,
+          checkpointId: "turn-0",
+          formatVersion: 1,
+        },
+      },
+      openSession: async (resume) => {
+        openedDerivedId = resume.nativeRef.nativeSessionId;
+        openedLocator = resume.nativeRef.locator;
+        return { ok: true, value: {} as never };
+      },
+    });
+    expect(forked.ok).toBe(true);
+    expect(openedDerivedId).toBeTruthy();
+    expect(openedLocator).toEqual({ appDataDir: ANTIGRAVITY_DESKTOP_APP_DATA_DIR });
+    expect(await readFile(dbPath)).toEqual(beforeSource);
+    await expect(readFile(summaries)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(
+      readFile(path.join(desktopRoot, "conversations", `${openedDerivedId}.db`)),
+    ).resolves.toBeInstanceOf(Buffer);
+    const summaryDb = new DatabaseSync(path.join(desktopRoot, "conversation_summaries.db"), {
+      readOnly: true,
+    });
+    try {
+      expect(
+        summaryDb
+          .prepare("SELECT conversation_id FROM conversation_summaries WHERE conversation_id = ?")
+          .get(openedDerivedId!),
+      ).toMatchObject({ conversation_id: openedDerivedId });
+    } finally {
+      summaryDb.close();
+    }
   });
 });

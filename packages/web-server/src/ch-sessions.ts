@@ -90,7 +90,7 @@ import { ChHarnessCommands, codexPlanCommand, permissionCommand } from "./ch-har
 import { ChNativeGoals, goalCommand, goalReceipt, parseGoalArguments } from "./ch-native-goal.ts";
 import { WebSkills } from "./skills.ts";
 import { hostThreadIdSchema } from "@codexhost/shared-contracts";
-import { ChThreadEditing, composerSuggestionsParam } from "./ch-thread-edit.ts";
+import { ChThreadEditing, composerSuggestionsParam, suggestionSwitch } from "./ch-thread-edit.ts";
 import { ChThreadRewind } from "./ch-thread-rewind.ts";
 import { canEditQueuedInput, takeQueuedItemForEdit } from "./ch-queue-edit.ts";
 import { editedNativeInput } from "./native-user-input.ts";
@@ -3189,7 +3189,7 @@ export class ChSessions {
       if (!this.realtime) await this.view(threadId).catch(() => undefined);
       return { accepted: true };
     });
-    rpc.register("codexhost/editMessage", async (args) => {
+    rpc.register("codexhost/editMessage", async (args, context) => {
       const request = requestOf<{
         sessionId: string;
         atSeq: number;
@@ -3213,7 +3213,7 @@ export class ChSessions {
         threadId: id,
         seq: request.atSeq,
         text: request.text,
-        composerSuggestions: request.composerSuggestions,
+        composerSuggestions: suggestionSwitch(request.composerSuggestions, context),
         displayed: this.threads.view(id),
         read: () => this.view(id),
         reconcile: async () => {
@@ -4028,7 +4028,7 @@ export class ChSessions {
         });
       return {};
     });
-    rpc.register("session/prompt", async (args) => {
+    rpc.register("session/prompt", async (args, context) => {
       const request = requestOf<{
         sessionId: string;
         requestId?: string;
@@ -4037,6 +4037,7 @@ export class ChSessions {
         expectedTurnId?: string | null;
         composerSuggestions?: boolean;
       }>(args);
+      const composerSuggestions = suggestionSwitch(request.composerSuggestions, context);
       if (!this.images && request.content.some((part) => part.type !== "text"))
         throw new RpcError(
           "session/attachment-invalid",
@@ -4139,7 +4140,7 @@ export class ChSessions {
           input,
           ...(owner.owner === "external" ? { [THREAD_STEER_STRICT_TARGET_PARAM]: true } : {}),
           ...(request.requestId ? { clientUserMessageId: request.requestId } : {}),
-          ...composerSuggestionsParam(owner.owner, request.composerSuggestions),
+          ...composerSuggestionsParam(owner.owner, composerSuggestions),
         });
         startedTurnId = steerTurnId;
       } else {
@@ -4150,7 +4151,7 @@ export class ChSessions {
             ? { delivery: "queue", presentationInput: presentation }
             : {}),
           ...(request.requestId ? { clientUserMessageId: request.requestId } : {}),
-          ...composerSuggestionsParam(owner.owner, request.composerSuggestions),
+          ...composerSuggestionsParam(owner.owner, composerSuggestions),
         });
         if (typeof startedRaw === "object" && startedRaw !== null) {
           const rec = startedRaw as Record<string, unknown>;

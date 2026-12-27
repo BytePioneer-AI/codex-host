@@ -7,8 +7,10 @@ import {
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import {
-  CODEX_APPROVE_FOR_ME_MODE,
-  codexApproveForMeSettings,
+  canUseCodexApprovalPolicy,
+  CODEX_DANGER_FULL_ACCESS_PROFILE,
+  isApprovalPolicyRejectionError,
+  nativePermissionSettingsForMode,
   nativePermissionSettingsMatch,
 } from "./codex-runtime/native-permission-presets.js";
 import { DelegationControlError } from "./delegation-types.js";
@@ -61,30 +63,52 @@ export async function createOfficialGroupThread(
   input: NewGroupThread,
   saveRole: (threadId: string, snapshot: ThreadRoleSnapshot, instructions: string) => Promise<void>,
 ) {
-  const permissionSettings =
-    input.permissionModeId === CODEX_APPROVE_FOR_ME_MODE
-      ? codexApproveForMeSettings
-      : input.permissionModeId
-        ? { permissions: input.permissionModeId }
-        : {};
+  let allowNeverApproval = true;
+  if (input.permissionModeId === CODEX_DANGER_FULL_ACCESS_PROFILE) {
+    const requirements = await request("configRequirements/read", {}).catch(() => undefined);
+    allowNeverApproval = canUseCodexApprovalPolicy(requirements?.result, "never");
+  }
+  const permissionSettings = input.permissionModeId
+    ? nativePermissionSettingsForMode(input.permissionModeId, { allowNeverApproval })
+    : {};
   const instructions = input.role && roleInstructions(input.role);
-  const created = result(
-    await request("thread/start", {
-      cwd: input.cwd,
-      ...permissionSettings,
-      ...(input.model ? officialCodexModelSelection(parseRoleModelRef(input.model)) : {}),
-      ...(input.thinkingOptionId
-        ? { config: { model_reasoning_effort: input.thinkingOptionId } }
-        : {}),
-      ...(instructions ? { developerInstructions: instructions } : {}),
-      ephemeral: false,
-      historyMode: "paginated",
-    }),
-  );
+  const startBaseParams: JsonObject = {
+    cwd: input.cwd,
+    ...(input.model ? officialCodexModelSelection(parseRoleModelRef(input.model)) : {}),
+    ...(input.thinkingOptionId
+      ? { config: { model_reasoning_effort: input.thinkingOptionId } }
+      : {}),
+    ...(instructions ? { developerInstructions: instructions } : {}),
+    ephemeral: false,
+    historyMode: "paginated",
+  };
+  let startReply = await request("thread/start", {
+    ...startBaseParams,
+    ...permissionSettings,
+  });
+  if (
+    input.permissionModeId === CODEX_DANGER_FULL_ACCESS_PROFILE &&
+    permissionSettings.approvalPolicy === "never" &&
+    object(startReply.error) &&
+    isApprovalPolicyRejectionError(startReply.error)
+  ) {
+    startReply = await request("thread/start", {
+      ...startBaseParams,
+      permissions: CODEX_DANGER_FULL_ACCESS_PROFILE,
+    });
+  }
+  const created = result(startReply);
   const { thread } = created;
   const threadId = hostThreadIdSchema.parse(object(thread) ? thread.id : undefined);
+  const expectedPermissionSettings =
+    input.permissionModeId === CODEX_DANGER_FULL_ACCESS_PROFILE
+      ? { permissions: CODEX_DANGER_FULL_ACCESS_PROFILE }
+      : permissionSettings;
   try {
-    if (input.permissionModeId && !nativePermissionSettingsMatch(permissionSettings, created))
+    if (
+      input.permissionModeId &&
+      !nativePermissionSettingsMatch(expectedPermissionSettings, created)
+    )
       throw new Error("Codex did not confirm the selected Permission Mode on the new Thread");
     result(await request("thread/name/set", { threadId, name: input.title }));
     if (input.role || input.model || input.thinkingOptionId || input.permissionModeId) {

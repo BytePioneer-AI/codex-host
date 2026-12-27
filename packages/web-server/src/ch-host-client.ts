@@ -436,14 +436,14 @@ export async function createChHostClient(
       return await operation;
     } catch (error) {
       const code = error instanceof Error && "code" in error ? error.code : undefined;
+      const data = error instanceof Error && "data" in error ? error.data : undefined;
       const message = error instanceof Error ? error.message : "Host request failed";
       if (code === HostClientChannel.disconnectedCode)
         throw new RpcError(code, message, { requestNotSent: true });
-      throw new RpcError(
-        code === -32094 ? "host/resync" : "host/rejected",
-        message,
-        code === undefined ? {} : { hostCode: code },
-      );
+      throw new RpcError(code === -32094 ? "host/resync" : "host/rejected", message, {
+        ...(code === undefined ? {} : { hostCode: code }),
+        ...(data === undefined ? {} : { hostData: data }),
+      });
     }
   }
   const request: ChHostClient["request"] = (method, params, timeoutMs) =>

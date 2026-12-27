@@ -324,7 +324,10 @@ export class HostClientChannel {
     if (Object.hasOwn(value, "error") && !Object.hasOwn(value, "result")) {
       const error = jsonRpcErrorSchema.safeParse(value.error);
       if (error.success)
-        throw Object.assign(new Error(error.data.message), { code: error.data.code });
+        throw Object.assign(new Error(error.data.message), {
+          code: error.data.code,
+          ...(error.data.data !== undefined ? { data: error.data.data } : {}),
+        });
     }
     if (!response.ok || Object.hasOwn(value, "error") || !Object.hasOwn(value, "result"))
       throw Object.assign(new Error("Invalid Host reply; operation outcome may be unknown"), {

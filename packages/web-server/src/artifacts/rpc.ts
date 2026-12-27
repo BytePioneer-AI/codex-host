@@ -160,7 +160,17 @@ export class WebArtifacts {
     for (const method of ARTIFACTS_RPC_METHODS) {
       rpc.register(method, async (args) => {
         const { host, params } = resolveTarget(args, this.host, this.peers);
-        return host.request(method, params);
+        try {
+          return await host.request(method, params);
+        } catch (error) {
+          if (error instanceof RpcError && "hostData" in error.details) {
+            const hostData = asRecord(error.details.hostData);
+            if (typeof hostData.code === "string" && hostData.code.startsWith("ARTIFACT_")) {
+              throw new RpcError(hostData.code, error.message, hostData);
+            }
+          }
+          throw error;
+        }
       });
     }
   }

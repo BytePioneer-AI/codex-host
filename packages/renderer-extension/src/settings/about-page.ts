@@ -3,6 +3,7 @@ import {
   CONTRIBUTORS_DATA_URL,
   contributorsFingerprint,
   fetchRemoteContributorsData,
+  getCachedRemoteContributorsData,
   type ContributorEntry,
   type ContributorsDataset,
 } from "./contributors-data.js";
@@ -286,7 +287,13 @@ export function createAboutSettingsPage(
       // 3. Visual Hero Stage: Interactive 2D Gravity Contributors Pool
       const poolHost = doc.createElement("div");
       poolHost.className = "about-pool-host";
-      let activeDataset: ContributorsDataset = BUNDLED_CONTRIBUTORS_DATA;
+      const remoteUrl =
+        config.remoteContributorsUrl === undefined
+          ? CONTRIBUTORS_DATA_URL
+          : config.remoteContributorsUrl;
+      let activeDataset: ContributorsDataset =
+        (!config.fetchImpl && remoteUrl ? getCachedRemoteContributorsData(remoteUrl) : null) ??
+        BUNDLED_CONTRIBUTORS_DATA;
       const poolController = mountContributorsPool(
         poolHost,
         activeDataset,
@@ -422,10 +429,6 @@ export function createAboutSettingsPage(
       }
 
       // Silent background refresh from Cloudflare R2 contributors.json
-      const remoteUrl =
-        config.remoteContributorsUrl === undefined
-          ? CONTRIBUTORS_DATA_URL
-          : config.remoteContributorsUrl;
       if (remoteUrl) {
         const currentFp = contributorsFingerprint(activeDataset);
         void fetchRemoteContributorsData(remoteUrl, context.signal, config.fetchImpl).then(

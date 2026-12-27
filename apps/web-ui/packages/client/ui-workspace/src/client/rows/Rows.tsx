@@ -523,6 +523,7 @@ export function ProjectRowItem({
             shortcutKeys={newShortcut?.keys}
             side="bottom"
             align="end"
+            portal
             delayMs={500}
           >
             <button
@@ -704,7 +705,7 @@ export function SearchResultItem({
         )}
         {result.archived && (
           <span className={css.rowActions}>
-            <Tooltip label={t("actions.unarchive")} side="bottom" align="end" delayMs={500}>
+            <Tooltip label={t("actions.unarchive")} side="bottom" align="end" portal delayMs={500}>
               <button
                 type="button"
                 className={css.iconButton}

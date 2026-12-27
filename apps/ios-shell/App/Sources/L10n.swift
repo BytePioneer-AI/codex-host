@@ -168,6 +168,19 @@ enum L10n {
         static func testErrorWithReason(_ reason: String) -> String {
             L10n.format("notifications.test.error.with_reason", reason)
         }
+
+        static var unmatchedHostTitle: String { L10n.string("notifications.unmatched_host.title") }
+        static var unmatchedHostGenericMessage: String {
+            L10n.string("notifications.unmatched_host.message_generic")
+        }
+
+        static func unmatchedHostNamedMessage(_ name: String) -> String {
+            L10n.format("notifications.unmatched_host.message_named", name)
+        }
+
+        static func unmatchedHostIdMessage(_ hostId: String) -> String {
+            L10n.format("notifications.unmatched_host.message_id", hostId)
+        }
     }
 
     enum Session {

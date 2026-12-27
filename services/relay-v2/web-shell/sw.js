@@ -38,6 +38,7 @@ const SHELL_PATHS = new Set([
   "/crypto.js",
   "/mux.js",
   "/native-transport.js",
+  "/push-routing.js",
   "/qr.js",
   "/styles.css",
   "/cove-otter-day.webp",
@@ -1307,6 +1308,22 @@ self.addEventListener("fetch", (event) => {
 
 /* =========================== Web Push Handlers =========================== */
 
+function buildScopedPushUrl(rawUrl, hostId, hostName) {
+  const target = new URL(
+    typeof rawUrl === "string" && rawUrl.length > 0 ? rawUrl : "./",
+    self.registration.scope,
+  );
+  if (hostId) {
+    target.searchParams.set("hostId", hostId);
+    if (hostName) {
+      target.searchParams.set("hostName", hostName);
+    }
+  } else {
+    target.searchParams.set("pushMissingHost", "1");
+  }
+  return target;
+}
+
 self.addEventListener("push", (event) => {
   let message = {};
   try {
@@ -1314,19 +1331,30 @@ self.addEventListener("push", (event) => {
   } catch {
     message = { title: "CodexHost", body: event.data ? event.data.text() : "" };
   }
+  const hostId = typeof message.hostId === "string" ? message.hostId.trim() : "";
+  const hostName = typeof message.hostName === "string" ? message.hostName.trim() : "";
+  const title =
+    typeof message.title === "string" && message.title.length > 0 ? message.title : "CodexHost";
+  const rawBody = typeof message.body === "string" ? message.body : "";
+  const body =
+    hostName && title !== hostName && !rawBody.includes(hostName)
+      ? rawBody
+        ? `${hostName} · ${rawBody}`
+        : hostName
+      : rawBody;
+  const scopedUrl = buildScopedPushUrl(message.url, hostId, hostName);
   const notificationData = {
-    url: typeof message.url === "string" && message.url.length > 0 ? message.url : "./",
+    url: `${scopedUrl.pathname}${scopedUrl.search}${scopedUrl.hash}`,
     sessionId: message.sessionId,
     roomId: message.roomId,
-    ...(typeof message.hostId === "string" && message.hostId.length > 0
-      ? { hostId: message.hostId }
-      : {}),
+    ...(hostId ? { hostId } : {}),
+    ...(hostName ? { hostName } : {}),
   };
   event.waitUntil(
     (async () => {
       // Web Push requires a visible notification even while the app is in the foreground.
-      await self.registration.showNotification(message.title || "CodexHost", {
-        body: message.body || "",
+      await self.registration.showNotification(title, {
+        body,
         tag: message.tag || undefined,
         renotify: Boolean(message.tag),
         icon: "/icon-192.png",
@@ -1341,32 +1369,59 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const data = event.notification.data || {};
-  const target = new URL(data.url || "./", self.registration.scope).href;
+  const hostId = typeof data.hostId === "string" ? data.hostId.trim() : "";
+  const hostName = typeof data.hostName === "string" ? data.hostName.trim() : "";
+  const targetUrl = buildScopedPushUrl(data.url, hostId, hostName);
   event.waitUntil(
     (async () => {
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       const matchingScope = windows.filter((client) =>
         client.url.startsWith(self.registration.scope),
       );
-      const preferred =
-        typeof data.hostId === "string" && data.hostId.length > 0
-          ? matchingScope.find((client) => clientTunnels.get(client.id)?.hostId === data.hostId) ||
-            matchingScope[0]
-          : matchingScope[0];
-      if (preferred) {
-        await preferred.focus();
-        const roomId = data.roomId;
-        const hostId = data.hostId;
-        preferred.postMessage({
+      if (hostId) {
+        const sameHostWindow = matchingScope.find(
+          (client) => clientTunnels.get(client.id)?.hostId === hostId,
+        );
+        const targetWindow =
+          sameHostWindow ||
+          matchingScope.find((client) => !clientTunnels.has(client.id)) ||
+          matchingScope[0];
+        if (targetWindow) {
+          await targetWindow.focus();
+          targetWindow.postMessage({
+            type: "codexhost/open-session",
+            hostId,
+            ...(hostName ? { hostName } : {}),
+            sessionId: data.sessionId,
+            ...(typeof data.roomId === "string" && data.roomId.length > 0
+              ? { roomId: data.roomId }
+              : {}),
+            url: `${targetUrl.pathname}${targetUrl.search}${targetUrl.hash}`,
+          });
+          return;
+        }
+        await self.clients.openWindow(targetUrl.href);
+        return;
+      }
+
+      // Legacy notification without hostId: never blindly route into another computer's session.
+      const shellWindow =
+        matchingScope.find((client) => !clientTunnels.has(client.id)) || matchingScope[0];
+      if (shellWindow) {
+        await shellWindow.focus();
+        shellWindow.postMessage({
           type: "codexhost/open-session",
+          hostId: "",
+          hostBindingMissing: true,
           sessionId: data.sessionId,
-          ...(typeof roomId === "string" && roomId.length > 0 ? { roomId } : {}),
-          ...(typeof hostId === "string" && hostId.length > 0 ? { hostId } : {}),
-          ...(typeof data.url === "string" && data.url.length > 0 ? { url: data.url } : {}),
+          ...(typeof data.roomId === "string" && data.roomId.length > 0
+            ? { roomId: data.roomId }
+            : {}),
+          url: `${targetUrl.pathname}${targetUrl.search}${targetUrl.hash}`,
         });
         return;
       }
-      await self.clients.openWindow(target);
+      await self.clients.openWindow(targetUrl.href);
     })(),
   );
 });

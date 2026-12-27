@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-import { loadClaudeSdk } from "./claude-sdk.js";
+import { withClaudeSdkConfigEnvironment } from "./claude-sdk.js";
 import {
   HarnessOutputChannel,
   parseHostUsage,
@@ -3629,41 +3629,39 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
           closeTimeoutMs: this.#closeBudgetMs,
           abortTimeoutMs: this.#cancelTimeoutMs,
         }),
-      deleteSession: async ({ cwd, sessionId }) =>
-        (await loadClaudeSdk()).deleteSession(sessionId, { dir: cwd }),
+      deleteSession: ({ cwd, sessionId }) =>
+        withClaudeSdkConfigEnvironment(this.#effectiveEnvironment(), (sdk) =>
+          sdk.deleteSession(sessionId, { dir: cwd }),
+        ),
       forkSession: async ({ checkpointId, cwd, sourceSessionId }) => {
-        const forked = await (
-          await loadClaudeSdk()
-        ).forkSession(sourceSessionId, {
-          dir: cwd,
-          upToMessageId: checkpointId,
-        });
+        const effectiveEnvironment = this.#effectiveEnvironment();
+        const forked = await withClaudeSdkConfigEnvironment(effectiveEnvironment, (sdk) =>
+          sdk.forkSession(sourceSessionId, { dir: cwd, upToMessageId: checkpointId }),
+        );
         // An unresolved reference costs only prompt cache, never history, so a failure here
         // must not fail the Fork.
         await remapForkedSessionReferences({
           cwd,
-          environment: options.environment ?? process.env,
+          environment: effectiveEnvironment,
           sessionId: forked.sessionId,
         }).catch(() => undefined);
         return forked;
       },
       getSessionInfo: async ({ sessionId }) => {
-        const info = await (await loadClaudeSdk()).getSessionInfo(sessionId);
+        const info = await withClaudeSdkConfigEnvironment(this.#effectiveEnvironment(), (sdk) =>
+          sdk.getSessionInfo(sessionId),
+        );
         if (!info) return undefined;
         return info.cwd ? { cwd: info.cwd } : {};
       },
-      readNativeTitle: async ({ cwd, sessionId }) =>
-        readClaudeNativeTitle({ cwd, environment: options.environment ?? process.env, sessionId }),
-      readSessionMessages: async ({ cwd, sessionId }) => {
-        const transcript = await readClaudeTranscript({
-          cwd,
-          environment: options.environment ?? process.env,
-          sessionId,
-        });
-        return transcript;
-      },
-      readSubagentMessages: async ({ cwd, sessionId, nativeSubagentId }) =>
-        (await loadClaudeSdk()).getSubagentMessages(sessionId, nativeSubagentId, { dir: cwd }),
+      readNativeTitle: ({ cwd, sessionId }) =>
+        readClaudeNativeTitle({ cwd, environment: this.#effectiveEnvironment(), sessionId }),
+      readSessionMessages: ({ cwd, sessionId }) =>
+        readClaudeTranscript({ cwd, environment: this.#effectiveEnvironment(), sessionId }),
+      readSubagentMessages: ({ cwd, sessionId, nativeSubagentId }) =>
+        withClaudeSdkConfigEnvironment(this.#effectiveEnvironment(), (sdk) =>
+          sdk.getSubagentMessages(sessionId, nativeSubagentId, { dir: cwd }),
+        ),
     };
   }
 

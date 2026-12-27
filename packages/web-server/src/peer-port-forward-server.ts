@@ -186,10 +186,16 @@ export function createCodexHostInternalPortsCollector(
             ? readDescriptorPorts(clientHostsDir, /^host-\d+(?:-[0-9a-f-]+)?\.json$/u)
             : []),
           ...(options.dataDirectory !== undefined
-            ? readDescriptorPorts(
-                join(options.dataDirectory, "peer-delegation-bridges"),
-                /^bridge-.*\.json$/u,
-              )
+            ? [
+                ...readDescriptorPorts(
+                  join(options.dataDirectory, "peer-delegation-bridges"),
+                  /^bridge-.*\.json$/u,
+                ),
+                ...readDescriptorPorts(
+                  join(options.dataDirectory, "sidebar-browser-bridges"),
+                  /^bridge-.*\.json$/u,
+                ),
+              ]
             : []),
         ];
       }

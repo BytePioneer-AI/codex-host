@@ -10,6 +10,7 @@ import {
 import {
   getMobileNotificationsBridge,
   isNativeShell,
+  shouldHandleServiceWorkerSessionOpen,
   type ApnsRegistrationSyncPayload,
   type MobileForegroundState,
   type MobileNotificationsBridge,
@@ -469,5 +470,123 @@ describe("startMobileNotificationsBridge", () => {
     expect(fake.foregroundStates[1]?.subtitle).toBe("运行中");
 
     dispose();
+  });
+
+  it("forwards server hostId from apnsRegister response to bridge.reportRegistrationSync", async () => {
+    const fake = makeFakeMobileBridge();
+    const syncResults: Array<{
+      ok: boolean;
+      reason?: string;
+      hostId?: string;
+      action?: "register" | "unregister";
+      requestId?: string;
+    }> = [];
+    fake.bridge.reportRegistrationSync = vi.fn((res) => {
+      syncResults.push(res);
+    });
+    const conn = makeFakeConnection("connected");
+    const api: MobileNotificationsApi = {
+      register: vi.fn(async () => ({
+        registered: true as const,
+        devices: 1,
+        hostId: "direct-server-host-id",
+      })),
+      unregister: vi.fn(async () => ({ registered: false as const, devices: 0 })),
+      test: vi.fn(async () => ({ sent: 1 })),
+    };
+
+    const dispose = startMobileNotificationsBridge({
+      bridge: fake.bridge,
+      connection: conn.connection,
+      openNotification: vi.fn(),
+      api,
+    });
+
+    fake.emitRegistration({
+      deviceId: "iphone-direct",
+      alertToken: "aa".repeat(32),
+      environment: "production",
+      preferences: {
+        enabled: true,
+        needsAttention: true,
+        taskFinished: true,
+        hideTitles: false,
+        liveActivityEnabled: false,
+      },
+    });
+    await Promise.resolve();
+
+    expect(syncResults).toEqual([
+      { ok: true, action: "register", hostId: "direct-server-host-id" },
+    ]);
+
+    fake.emitRegistration({
+      action: "unregister",
+      deviceId: "iphone-direct",
+      requestId: "unreg-req-1",
+    });
+    await Promise.resolve();
+
+    expect(syncResults[1]).toEqual({
+      ok: true,
+      action: "unregister",
+      requestId: "unreg-req-1",
+    });
+    dispose();
+  });
+});
+
+describe("shouldHandleServiceWorkerSessionOpen", () => {
+  it("rejects mismatched or hostless messages inside Relay v2 shell while allowing exact hostId", () => {
+    const relayWin = {
+      __CODEXHOST_RELAY_V2__: { hostId: "host-b" },
+    } as unknown as Window;
+
+    expect(
+      shouldHandleServiceWorkerSessionOpen(
+        { type: "codexhost/open-session", hostId: "host-b" },
+        { targetWindow: relayWin },
+      ),
+    ).toBe(true);
+    expect(
+      shouldHandleServiceWorkerSessionOpen(
+        { type: "codexhost/open-session", hostId: "host-a" },
+        { targetWindow: relayWin },
+      ),
+    ).toBe(false);
+    expect(
+      shouldHandleServiceWorkerSessionOpen(
+        { type: "codexhost/open-session" },
+        { targetWindow: relayWin },
+      ),
+    ).toBe(false);
+    expect(
+      shouldHandleServiceWorkerSessionOpen(
+        { type: "codexhost/open-session", hostId: "host-b", hostBindingMissing: true },
+        { targetWindow: relayWin },
+      ),
+    ).toBe(false);
+  });
+
+  it("allows legacy hostless messages on direct standalone origins but blocks mismatched hostId", () => {
+    const directWin = {} as unknown as Window;
+    expect(
+      shouldHandleServiceWorkerSessionOpen(
+        { type: "codexhost/open-session" },
+        { targetWindow: directWin },
+      ),
+    ).toBe(true);
+    expect(
+      shouldHandleServiceWorkerSessionOpen(
+        { type: "codexhost/open-session", hostId: "host-a" },
+        { targetWindow: directWin, currentHostId: "host-b" },
+      ),
+    ).toBe(false);
+    expect(
+      shouldHandleServiceWorkerSessionOpen(
+        { type: "codexhost/open-session", hostId: "host-a" },
+        { targetWindow: directWin, currentHostId: "host-a" },
+      ),
+    ).toBe(true);
   });
 });

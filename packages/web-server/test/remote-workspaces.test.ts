@@ -989,8 +989,22 @@ it("groups discovered peer Threads by registered project before cwd and preserve
     { ...base, id: "worktree", cwd: "/worktrees/topic", projectId: "src" },
     { ...base, id: "assigned", projectId: "src" },
     { ...base, id: "saved", projectId: "src" },
+    { ...base, id: "repo-owner", cwd: "/home/user/worktrees/repo", projectId: "repo" },
+    { ...base, id: "repo-inherit", cwd: "/home/user/worktrees/repo/" },
+    {
+      ...base,
+      id: "repo-projectless",
+      cwd: "/home/user/worktrees/repo",
+      workspaceKind: "projectless",
+    },
+    { ...base, id: "repo-null-row", cwd: "/home/user/worktrees/repo", projectId: null },
+    { ...base, id: "repo-saved-null", cwd: "/home/user/worktrees/repo" },
+    { ...base, id: "repo-other-cwd", cwd: "/home/user/worktrees/other" },
+    { ...base, id: "win-owner", cwd: "C:\\Work\\Repo", projectId: "win" },
+    { ...base, id: "win-inherit", cwd: "c:/work/repo/" },
   ];
   workspaces.rememberRemoteProject(remoteSessionId(hostId, "saved"), null);
+  workspaces.rememberRemoteProject(remoteSessionId(hostId, "repo-saved-null"), null);
   const host = {
     hostId,
     online: true,
@@ -998,6 +1012,8 @@ it("groups discovered peer Threads by registered project before cwd and preserve
     projects: [
       { id: "docs", name: "Docs", path: "/docs", threadIds: [] },
       { id: "codex-project:src", name: "Source", path: "/src", threadIds: [] },
+      { id: "repo", name: "Repo", path: "/home/user/projects/repo", threadIds: [] },
+      { id: "win", name: "Win", path: "C:\\Projects\\Repo", threadIds: [] },
     ],
   };
   const remote = new RemoteSessions(
@@ -1019,4 +1035,145 @@ it("groups discovered peer Threads by registered project before cwd and preserve
   assert.equal(groupOf("direct"), remoteWorkspaceId(hostId, "docs"));
   assert.equal(groupOf("worktree"), remoteWorkspaceId(hostId, "codex-project:src"));
   assert.equal(groupOf("assigned"), remoteWorkspaceId(hostId, "codex-project:src"));
+  assert.equal(groupOf("repo-owner"), remoteWorkspaceId(hostId, "repo"));
+  assert.equal(groupOf("repo-inherit"), remoteWorkspaceId(hostId, "repo"));
+  assert.equal(groupOf("repo-projectless"), remoteWorkspaceId(hostId, null));
+  assert.equal(groupOf("repo-null-row"), remoteWorkspaceId(hostId, "repo"));
+  assert.equal(groupOf("repo-saved-null"), remoteWorkspaceId(hostId, null));
+  assert.equal(groupOf("repo-other-cwd"), remoteWorkspaceId(hostId, null));
+  assert.equal(groupOf("win-owner"), remoteWorkspaceId(hostId, "win"));
+  assert.equal(groupOf("win-inherit"), remoteWorkspaceId(hostId, "win"));
+});
+
+it("inherits assigned cwd only within the same host and skips ambiguous, stale, or empty cwd", () => {
+  const host = (
+    hostId: string,
+    projects: Array<{ id: string; path: string; threadIds?: string[] }>,
+  ) => ({
+    hostId,
+    online: true,
+    projects: projects.map((p) => ({ name: p.id, threadIds: [], ...p })),
+  });
+  const workspaceOf = (groups: ReturnType<typeof remoteWorkspaceGroups>, sessionId: string) =>
+    groups.find((g) => g.sessionIds.includes(sessionId))?.workspaceId;
+
+  const inherited = remoteWorkspaceGroups(
+    [host("remote-peer:one", [{ id: "p1", path: "/projects/one" }])],
+    [
+      {
+        sessionId: "a",
+        hostId: "remote-peer:one",
+        threadId: "t1",
+        cwd: "/worktrees/shared",
+        projectId: "p1",
+      },
+      { sessionId: "b", hostId: "remote-peer:one", threadId: "t2", cwd: "/worktrees/shared/" },
+    ],
+  );
+  assert.equal(workspaceOf(inherited, "b"), remoteWorkspaceId("remote-peer:one", "p1"));
+
+  const member = remoteWorkspaceGroups(
+    [host("remote-peer:one", [{ id: "p1", path: "/projects/one", threadIds: ["t1"] }])],
+    [
+      { sessionId: "a", hostId: "remote-peer:one", threadId: "t1", cwd: "/worktrees/member" },
+      { sessionId: "b", hostId: "remote-peer:one", threadId: "t2", cwd: "/worktrees/member" },
+    ],
+  );
+  assert.equal(workspaceOf(member, "b"), remoteWorkspaceId("remote-peer:one", "p1"));
+
+  const ambiguous = remoteWorkspaceGroups(
+    [
+      host("remote-peer:one", [
+        { id: "p1", path: "/projects/one" },
+        { id: "p2", path: "/projects/two" },
+      ]),
+    ],
+    [
+      {
+        sessionId: "a",
+        hostId: "remote-peer:one",
+        threadId: "t1",
+        cwd: "/worktrees/shared",
+        projectId: "p1",
+      },
+      {
+        sessionId: "b",
+        hostId: "remote-peer:one",
+        threadId: "t2",
+        cwd: "/worktrees/shared/",
+        projectId: "p2",
+      },
+      { sessionId: "c", hostId: "remote-peer:one", threadId: "t3", cwd: "/worktrees/shared" },
+    ],
+  );
+  assert.equal(workspaceOf(ambiguous, "c"), remoteWorkspaceId("remote-peer:one", null));
+
+  const crossHost = remoteWorkspaceGroups(
+    [
+      host("remote-peer:one", [{ id: "p1", path: "/projects/one" }]),
+      host("remote-peer:two", [{ id: "p1", path: "/projects/one" }]),
+    ],
+    [
+      {
+        sessionId: "a",
+        hostId: "remote-peer:one",
+        threadId: "t1",
+        cwd: "/worktrees/shared",
+        projectId: "p1",
+      },
+      { sessionId: "b", hostId: "remote-peer:two", threadId: "t2", cwd: "/worktrees/shared" },
+    ],
+  );
+  assert.equal(workspaceOf(crossHost, "b"), remoteWorkspaceId("remote-peer:two", null));
+
+  const explicitNull = remoteWorkspaceGroups(
+    [host("remote-peer:one", [{ id: "p1", path: "/projects/one" }])],
+    [
+      {
+        sessionId: "a",
+        hostId: "remote-peer:one",
+        threadId: "t1",
+        cwd: "/worktrees/shared",
+        projectId: "p1",
+      },
+      {
+        sessionId: "b",
+        hostId: "remote-peer:one",
+        threadId: "t2",
+        cwd: "/worktrees/shared",
+        projectId: null,
+      },
+    ],
+  );
+  assert.equal(workspaceOf(explicitNull, "b"), remoteWorkspaceId("remote-peer:one", null));
+
+  const stale = remoteWorkspaceGroups(
+    [host("remote-peer:one", [{ id: "p1", path: "/projects/one" }])],
+    [
+      {
+        sessionId: "a",
+        hostId: "remote-peer:one",
+        threadId: "t1",
+        cwd: "/worktrees/shared",
+        projectId: "p1",
+      },
+      {
+        sessionId: "b",
+        hostId: "remote-peer:one",
+        threadId: "t2",
+        cwd: "/worktrees/shared",
+        projectId: "gone",
+      },
+    ],
+  );
+  assert.equal(workspaceOf(stale, "b"), remoteWorkspaceId("remote-peer:one", null));
+
+  const empty = remoteWorkspaceGroups(
+    [host("remote-peer:one", [{ id: "p1", path: "/projects/one" }])],
+    [
+      { sessionId: "a", hostId: "remote-peer:one", threadId: "t1", cwd: "", projectId: "p1" },
+      { sessionId: "b", hostId: "remote-peer:one", threadId: "t2", cwd: "" },
+    ],
+  );
+  assert.equal(workspaceOf(empty, "b"), remoteWorkspaceId("remote-peer:one", null));
 });

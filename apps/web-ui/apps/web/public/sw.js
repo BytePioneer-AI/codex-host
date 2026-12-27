@@ -850,6 +850,8 @@ self.addEventListener("push", (event) => {
   } catch {
     message = { title: "CodexHost", body: event.data ? event.data.text() : "" };
   }
+  const hostId = typeof message.hostId === "string" ? message.hostId.trim() : "";
+  const hostName = typeof message.hostName === "string" ? message.hostName.trim() : "";
   event.waitUntil(
     (async () => {
       // Web Push requires a visible notification even while the app is in the foreground.
@@ -859,7 +861,13 @@ self.addEventListener("push", (event) => {
         renotify: Boolean(message.tag),
         icon: "icon-192.png",
         badge: "icon-192.png",
-        data: { url: message.url || "./", sessionId: message.sessionId, roomId: message.roomId },
+        data: {
+          url: message.url || "./",
+          sessionId: message.sessionId,
+          roomId: message.roomId,
+          ...(hostId ? { hostId } : {}),
+          ...(hostName ? { hostName } : {}),
+        },
         requireInteraction: message.kind === "approval" || message.kind === "question",
       });
     })(),
@@ -876,10 +884,14 @@ self.addEventListener("notificationclick", (event) => {
         if (client.url.startsWith(self.registration.scope)) {
           await client.focus();
           const roomId = event.notification.data?.roomId;
+          const hostId = event.notification.data?.hostId;
+          const hostName = event.notification.data?.hostName;
           client.postMessage({
             type: "codexhost/open-session",
             sessionId: event.notification.data?.sessionId,
             ...(typeof roomId === "string" && roomId.length > 0 ? { roomId } : {}),
+            ...(typeof hostId === "string" && hostId.length > 0 ? { hostId } : {}),
+            ...(typeof hostName === "string" && hostName.length > 0 ? { hostName } : {}),
           });
           return;
         }

@@ -32,6 +32,9 @@ struct SessionContainerView: View {
                 onConsumeNotificationClick: { clickID in
                     appState.consumePendingNotificationClick(id: clickID)
                 },
+                onServerHostIdUpdated: { updatedHostID in
+                    appState.handleServerHostIdUpdated(id: updatedHostID)
+                },
                 onStagedPairingCommitted: { stagedID in
                     appState.handleStagedPairingCommitted(id: stagedID)
                 },
@@ -106,6 +109,7 @@ private struct SessionWebViewRepresentable: UIViewControllerRepresentable {
     let onOpenHostSwitcher: () -> Void
     let onOpenNotificationSettings: () -> Void
     let onConsumeNotificationClick: (UUID) -> Void
+    let onServerHostIdUpdated: (UUID) -> Void
     let onStagedPairingCommitted: (UUID) -> Void
     let onPairAgain: (UUID) -> Void
     let onStatusChange: (SessionWebViewController.SessionStatus) -> Void
@@ -141,6 +145,7 @@ private struct SessionWebViewRepresentable: UIViewControllerRepresentable {
         controller.onOpenHostSwitcher = onOpenHostSwitcher
         controller.onOpenNotificationSettings = onOpenNotificationSettings
         controller.onConsumeNotificationClick = onConsumeNotificationClick
+        controller.onServerHostIdUpdated = onServerHostIdUpdated
         controller.onStagedPairingCommitted = onStagedPairingCommitted
         controller.onPairAgain = onPairAgain
         controller.onStatusChange = onStatusChange
@@ -157,6 +162,7 @@ private struct SessionWebViewRepresentable: UIViewControllerRepresentable {
         uiViewController.onOpenHostSwitcher = onOpenHostSwitcher
         uiViewController.onOpenNotificationSettings = onOpenNotificationSettings
         uiViewController.onConsumeNotificationClick = onConsumeNotificationClick
+        uiViewController.onServerHostIdUpdated = onServerHostIdUpdated
         uiViewController.onStagedPairingCommitted = onStagedPairingCommitted
         uiViewController.onPairAgain = onPairAgain
         uiViewController.onStatusChange = onStatusChange

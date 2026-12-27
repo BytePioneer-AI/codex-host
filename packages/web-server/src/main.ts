@@ -834,6 +834,9 @@ peerManager.register(rpc, {
     const catalog = await sessions.catalog.models().catch(() => undefined);
     return (catalog?.groups ?? []).map((group) => ({ id: group.id, name: group.name }));
   },
+  onPeerReconnect: ({ nodeId }) => {
+    accountServices?.devicePairing?.notifyPeerReconnectRequested(nodeId);
+  },
 });
 const peerDelegationBridge = await startPeerDelegationBridge({
   forwardBrowser: (request, signal) => peerBrowser.forward(request, signal),
@@ -897,8 +900,13 @@ const previousPeerOnConnection = peerManager.onConnection;
 peerManager.onConnection = (hostId, online) => {
   if (!online) {
     peerPortForwardClient.closePeer(hostId);
-    if (peerManager.client(hostId)?.state !== "connected") {
+    const client = peerManager.client(hostId);
+    if (client?.state !== "connected") {
       remoteTerminals.dropPeer(hostId);
+    }
+    const nodeId = client?.manifest?.nodeId ?? client?.record.nodeId;
+    if (nodeId && client?.record.enabled) {
+      accountServices?.devicePairing?.notifyPeerDisconnected(nodeId);
     }
   }
   previousPeerOnConnection?.(hostId, online);

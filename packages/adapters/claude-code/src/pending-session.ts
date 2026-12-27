@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, stat, unlink } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 
@@ -10,6 +9,8 @@ import {
   type HarnessConfigurationState,
   type NativeSessionRef,
 } from "@codexhost/shared-contracts";
+
+import { resolveClaudeConfigRoot } from "./claude-sdk.js";
 
 const reservationSchema = z.strictObject({
   version: z.literal(1),
@@ -28,7 +29,7 @@ export class ClaudePendingSessions {
 
   constructor(environment: NodeJS.ProcessEnv) {
     this.#directory = path.join(
-      path.resolve(environment.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude")),
+      resolveClaudeConfigRoot(environment),
       "codexhost",
       "pending-sessions",
     );

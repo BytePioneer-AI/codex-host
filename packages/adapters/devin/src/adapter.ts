@@ -50,7 +50,12 @@ import {
   devinModes,
   devinNativeModel,
 } from "./models.js";
-import { DevinTransport, type DevinSessionInfo, type DevinTransportOptions } from "./transport.js";
+import {
+  DevinTransport,
+  DevinTransportError,
+  type DevinSessionInfo,
+  type DevinTransportOptions,
+} from "./transport.js";
 import { listDevinSessionCandidates, resolveDevinSessionCandidate } from "./import.js";
 import { DevinTurnOutput, devinPromptTurnKey, devinSnapshot } from "./projection.js";
 import { DevinInteractions } from "./interactions.js";
@@ -58,6 +63,7 @@ import { DevinAccountQuota } from "./account-usage.js";
 import { createDevinAuth, type DevinAuthController } from "./auth.js";
 import {
   DevinHistoryError,
+  assertDevinCheckpointOwner,
   deriveDevinHistory,
   devinAddedPromptKey,
   devinCheckpoint,
@@ -79,6 +85,7 @@ export function devinError(error: unknown): HarnessError {
   );
   if (error instanceof DevinHistoryError)
     return { code: error.code, message, retryable: error.code === "sessionBusy" };
+  if (error instanceof DevinTransportError) return { code: error.code, message, retryable: false };
   const code = /not installed/iu.test(message)
     ? "notInstalled"
     : /auth|not logged in|login|unauthorized|credential/iu.test(message)
@@ -339,25 +346,25 @@ export class DevinAdapter implements HarnessAdapter {
   async #derive(input: DevinHistoryInput) {
     if (input.sourceRef.harnessId !== this.harnessId)
       throw new DevinHistoryError("invalidRequest", "Session belongs to another Harness");
-    if (
-      input.kind === "fork" &&
-      (input.checkpoint.harnessId !== this.harnessId ||
-        input.checkpoint.nativeSessionId !== input.sourceRef.nativeSessionId)
-    )
-      throw new DevinHistoryError(
-        "checkpointNotFound",
-        "Checkpoint does not belong to the source Session",
-      );
     const options = await this.#resolveTransportOptions(input.cwd, input.environment);
     const live = [...this.#sessions].find(
       (session) => session.transport.sessionId === input.sourceRef.nativeSessionId,
     );
-    if (live) return live.withHistory(() => deriveDevinHistory(input, live.transport, options));
+    if (live) {
+      if (!live.transport.nativeHistory)
+        throw new DevinHistoryError(
+          "unsupported",
+          "Devin did not negotiate the native revert extension",
+        );
+      return live.withHistory(() => deriveDevinHistory(input, live.transport, options));
+    }
     const source = new DevinTransport(options);
     let derived: Awaited<ReturnType<typeof deriveDevinHistory>> | undefined;
     let derivationError: unknown;
     try {
-      await source.open(input.sourceRef.nativeSessionId, true);
+      await source.open(input.sourceRef.nativeSessionId, true, true, () =>
+        assertDevinCheckpointOwner(input),
+      );
       derived = await deriveDevinHistory(input, source, options);
       return derived;
     } catch (error) {

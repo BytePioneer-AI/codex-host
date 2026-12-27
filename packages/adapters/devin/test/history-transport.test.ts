@@ -487,6 +487,7 @@ describe("synthetic Devin native history wire", () => {
       if (scenario === "old") {
         expect(result).toMatchObject({ ok: false, error: { code: "unsupported" } });
         expect(trace.some((request) => request.method.includes("revert/"))).toBe(false);
+        expect(trace.some((request) => request.method === "session/load")).toBe(false);
       }
       if (scenario === "wrong-id" || scenario === "wrong-prefix")
         expect(!result.ok && result.error.message).toContain("may remain on disk");
@@ -500,4 +501,17 @@ describe("synthetic Devin native history wire", () => {
       });
     },
   );
+  it("rejects foreign checkpoint before session/list or session/load on cold fork", async () => {
+    environment.DEVIN_HISTORY_SCENARIO = "normal";
+    const result = await adapter.open({
+      kind: "fork",
+      sourceRef,
+      checkpoint: { ...checkpoint("step-u2"), nativeSessionId: "other-session" },
+      cwd: root,
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: "checkpointNotFound" } });
+    const trace = await requests();
+    expect(trace.some((request) => request.method === "session/list")).toBe(false);
+    expect(trace.some((request) => request.method === "session/load")).toBe(false);
+  });
 });

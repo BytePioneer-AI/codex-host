@@ -54,6 +54,7 @@ import {
 } from "./model-prices.js";
 
 const STALE_AFTER_MS = 10_000;
+const DEFAULT_WARMUP_DELAY_MS = 5_000;
 const REFRESH_WAIT_MS = 2_000;
 /** Without a request for this long, the parsed fingerprints leave memory until the next request. */
 const IDLE_RELEASE_MS = 10 * 60_000;
@@ -71,6 +72,8 @@ export interface UsageStatisticsOptions {
   /** Holds the parse cache; it can be deleted at any time and is rebuilt from native storage. */
   directory: string;
   prices: ModelPriceCatalog;
+  /** Freshness window before a warm read triggers a background refresh; defaults to 10s. */
+  staleAfterMs?: number;
   now?: () => number;
   diagnose?: (message: string) => void;
 }
@@ -311,6 +314,7 @@ export function usageEntryCostUsd(
 export class UsageStatistics {
   readonly #options: UsageStatisticsOptions;
   readonly #directory: string;
+  readonly #staleAfterMs: number;
   readonly #abort = new AbortController();
   readonly #caches = new Map<string, HarnessUsageCache>();
   readonly #failures = new Map<string, string>();
@@ -321,6 +325,7 @@ export class UsageStatistics {
   #loaded: Promise<void> | null = null;
   #verifying: Promise<boolean> | null = null;
   #refreshing: Promise<void> | null = null;
+  #warming: Promise<void> | null = null;
   readonly #refreshWaiters = new Set<() => void>();
   #refreshedAtMs = 0;
   #invalidationEpoch = 0;
@@ -335,10 +340,14 @@ export class UsageStatistics {
   #progress = { sources: 0, read: 0 };
   #requestedAtMs = 0;
   #releaseTimer: NodeJS.Timeout | undefined;
+  #warmupTimer: NodeJS.Timeout | undefined;
+  #warmupScheduled = false;
+  #warmupAwaitingSources = false;
 
   constructor(options: UsageStatisticsOptions) {
     this.#options = options;
     this.#directory = path.join(options.directory, `v${USAGE_CACHE_VERSION}`);
+    this.#staleAfterMs = options.staleAfterMs ?? STALE_AFTER_MS;
   }
 
   /** Attach native storage and, optionally, fresh persisted Desktop title and delegation metadata. */
@@ -354,9 +363,31 @@ export class UsageStatistics {
     this.#readThreadTitles = readThreadTitles;
     this.#readHostRecords = readSubagentMetadata?.listThreadSummaries;
     this.#readDelegations = readSubagentMetadata?.listDelegations;
+    if (this.#warmupAwaitingSources && !this.#abort.signal.aborted) {
+      this.#warmupAwaitingSources = false;
+      void this.#startWarmup();
+    }
+  }
+
+  /**
+   * Schedules a low-priority, abortable background warm-up so persisted SQLite metadata and the
+   * default 30-day aggregation are ready before the first user visit. The timer is `.unref()`'d
+   * and cancelled on `close()` so shutdown and tests never hang.
+   */
+  scheduleWarmup(delayMs = DEFAULT_WARMUP_DELAY_MS): void {
+    if (this.#abort.signal.aborted || this.#warmupScheduled) return;
+    this.#warmupScheduled = true;
+    this.#warmupTimer = setTimeout(() => {
+      this.#warmupTimer = undefined;
+      void this.#startWarmup();
+    }, delayMs);
+    this.#warmupTimer.unref();
   }
 
   close(): void {
+    clearTimeout(this.#warmupTimer);
+    this.#warmupTimer = undefined;
+    this.#warmupAwaitingSources = false;
     clearTimeout(this.#releaseTimer);
     this.#abort.abort();
     for (const finish of this.#refreshWaiters) finish();
@@ -387,31 +418,12 @@ export class UsageStatistics {
       });
     }
     await this.#load();
-    if (this.#sources) {
-      const enabled = new Set(this.#sources().map(({ harness }) => harness));
-      for (const harness of this.#caches.keys()) {
-        if (enabled.has(harness)) continue;
-        this.#caches.delete(harness);
-        this.#failures.delete(harness);
-        if (this.#modelLabels.delete(harness)) {
-          this.#modelLabelsRevision += 1;
-        }
-        if (this.#subagentEdges.delete(harness)) {
-          this.#subagentEdgesRevision += 1;
-        }
-      }
-    }
+    this.#pruneDisabledCaches();
     const invalidated = await this.#verifyPersistedCaches();
     if (invalidated) {
       this.#invalidateCacheEpoch();
     }
     const now = this.#now();
-    if (
-      !this.#refreshing &&
-      (this.#refreshedAtMs === 0 || now - this.#refreshedAtMs > STALE_AFTER_MS)
-    ) {
-      this.#startRefresh();
-    }
     const normalizedParams = typeof params === "string" ? { range: params } : params;
     const lookup = await this.#options.prices.lookup();
     let unifiedSubagentEdges: readonly SubagentRelationEdge[] | undefined;
@@ -460,6 +472,12 @@ export class UsageStatistics {
       unifiedSubagentEdges,
       hostEdgesCacheKey,
     );
+    if (
+      !this.#refreshing &&
+      (this.#refreshedAtMs === 0 || now - this.#refreshedAtMs > this.#staleAfterMs)
+    ) {
+      this.#startRefresh();
+    }
     if (aggregated.unlistedModel) this.#options.prices.missing();
     const pure = aggregated.result;
     const result: UsageStatisticsResult = {
@@ -500,21 +518,80 @@ export class UsageStatistics {
 
   /** Completes the current refresh (including any recovery pass), for tests and settled callers. */
   async settled(): Promise<void> {
-    while (this.#refreshing) {
-      await this.#refreshing;
+    while (this.#warming || this.#refreshing) {
+      if (this.#warming) await this.#warming;
+      if (this.#refreshing) await this.#refreshing;
     }
+  }
+
+  #pruneDisabledCaches(): void {
+    if (!this.#sources) return;
+    const enabled = new Set(this.#sources().map(({ harness }) => harness));
+    for (const harness of this.#caches.keys()) {
+      if (enabled.has(harness)) continue;
+      this.#caches.delete(harness);
+      this.#failures.delete(harness);
+      if (this.#modelLabels.delete(harness)) {
+        this.#modelLabelsRevision += 1;
+      }
+      if (this.#subagentEdges.delete(harness)) {
+        this.#subagentEdgesRevision += 1;
+      }
+    }
+  }
+
+  #startWarmup(): Promise<void> {
+    if (this.#warming) return this.#warming;
+    const run = this.#runWarmup()
+      .catch((error: unknown) =>
+        this.#options.diagnose?.(`Usage statistics warmup: ${message(error)}`),
+      )
+      .finally(() => {
+        if (this.#warming === run) this.#warming = null;
+      });
+    this.#warming = run;
+    return run;
+  }
+
+  async #runWarmup(): Promise<void> {
+    await yieldToEventLoop();
+    if (this.#abort.signal.aborted) return;
+    if (this.#requestedAtMs === 0) this.#requestedAtMs = this.#now();
+    if (!this.#releaseTimer) this.#scheduleRelease(IDLE_RELEASE_MS);
+    await this.#load();
+    if (this.#abort.signal.aborted) return;
+    this.#pruneDisabledCaches();
+    const invalidated = await this.#verifyPersistedCaches();
+    if (invalidated) this.#invalidateCacheEpoch();
+    if (this.#abort.signal.aborted) return;
+    const lookup = await this.#options.prices.lookup().catch(() => null);
+    if (this.#abort.signal.aborted) return;
+    if (!this.#sources) {
+      this.#warmupAwaitingSources = true;
+      if (lookup && this.#caches.size > 0) {
+        await this.#resolveAggregation({ range: "30d" }, this.#now(), lookup).catch(
+          () => undefined,
+        );
+      }
+      return;
+    }
+    if (!this.#refreshing && this.#refreshedAtMs === 0) {
+      this.#startRefresh();
+    }
+    if (this.#refreshing) await this.#refreshing;
+    if (this.#abort.signal.aborted || !lookup) return;
+    await this.#resolveAggregation({ range: "30d" }, this.#now(), lookup).catch(() => undefined);
   }
 
   #verifyPersistedCaches(): Promise<boolean> {
     if (this.#verifying) return this.#verifying;
     const run = (async () => {
-      let invalidated = false;
-      for (const [harness, cache] of this.#caches) {
-        if (!(await verifyPersistedHarnessCache(this.#file(harness), cache))) {
-          invalidated = true;
-        }
-      }
-      return invalidated;
+      const checks = await Promise.all(
+        [...this.#caches].map(([harness, cache]) =>
+          verifyPersistedHarnessCache(this.#file(harness), cache),
+        ),
+      );
+      return checks.some((valid) => !valid);
     })().finally(() => {
       if (this.#verifying === run) this.#verifying = null;
     });
@@ -604,6 +681,7 @@ export class UsageStatistics {
         this.#progress = { sources: 0, read: 0 };
         this.#refreshedAtMs = 0;
         this.#loaded = null;
+        this.#warmupAwaitingSources = false;
         return;
       }
     }
@@ -632,6 +710,9 @@ export class UsageStatistics {
       ids: { id: string; fingerprint: string }[];
     }> = [];
     this.#progress = { sources: 0, read: 0 };
+    // Let the caller return its warm or persisted snapshot before adapters scan disk or SQLite.
+    await yieldToEventLoop();
+    if (signal.aborted) return;
     const sources = this.#sources?.() ?? [];
     const discovered = await Promise.all(
       sources.map(async ({ harness, capability }) => {

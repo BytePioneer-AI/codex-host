@@ -99,6 +99,9 @@ public enum NativeBridgeScript {
             openHostSwitcher: function () {
               postToNative({ action: "openHostSwitcher" });
             },
+            hardReload: function () {
+              postToNative({ action: "hardReload" });
+            },
             registerMounted: function () {
               postToNative({ action: "registerMounted" });
             },
@@ -703,8 +706,14 @@ public enum NativeBridgeScript {
               reportRegistrationSync: function (result) {
                 var ok = !!(result && result.ok);
                 var reason = result && typeof result.reason === "string" ? result.reason : "";
+                var hostId = result && typeof result.hostId === "string" ? result.hostId.trim() : "";
+                var syncAction = result && typeof result.action === "string" ? result.action.trim() : "";
+                var requestId = result && typeof result.requestId === "string" ? result.requestId.trim() : "";
                 var payload = { action: "reportRegistrationSync", ok: ok };
                 if (reason) payload.reason = reason;
+                if (hostId) payload.hostId = hostId;
+                if (syncAction) payload.syncAction = syncAction;
+                if (requestId) payload.requestId = requestId;
                 postNotificationToNative(payload);
               },
               onNotificationClick: function (listener) {

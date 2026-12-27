@@ -55,7 +55,8 @@ import {
   type ScrollCause,
   type ScrollDirection,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { GroupScrollState, GroupStore } from "./store.ts";
+import { resolveSavedRestoreTarget } from "./group-timeline-restore.ts";
+import type { GroupStore } from "./store.ts";
 
 export { OWN_INPUT_FOLLOW_THRESHOLD_PX as GROUP_OWN_MESSAGE_FOLLOW_THRESHOLD_PX };
 
@@ -136,30 +137,6 @@ export interface GroupTimelineScrollController {
   readonly notifyTailGrowth: () => void;
   readonly revealMessageBySeq: (seq: number, align?: "start" | "center") => boolean;
   readonly scrollToNavigationTop: (targetTop: number) => void;
-}
-
-function resolveSavedRestoreTarget(
-  messages: readonly GroupMessage[],
-  saved: GroupScrollState | undefined,
-): { readonly index: number; readonly offsetInRow: number } | null {
-  if (saved === undefined || saved.followingTail) return null;
-  if (saved.anchorKey !== undefined) {
-    const idx = messages.findIndex((msg) => msg.messageId === saved.anchorKey);
-    if (idx >= 0) {
-      return { index: idx, offsetInRow: Math.max(0, saved.offsetInRow ?? 0) };
-    }
-  }
-  if (saved.anchorSeq !== undefined && saved.anchorSeq > 0) {
-    const idx = messages.findIndex((msg) => msg.seq === saved.anchorSeq);
-    if (idx >= 0) {
-      const fallbackOffset =
-        saved.offsetInRow !== undefined
-          ? Math.max(0, saved.offsetInRow)
-          : Math.max(0, -(saved.anchorOffsetTop ?? 0));
-      return { index: idx, offsetInRow: fallbackOffset };
-    }
-  }
-  return null;
 }
 
 export function useGroupTimelineScroll(

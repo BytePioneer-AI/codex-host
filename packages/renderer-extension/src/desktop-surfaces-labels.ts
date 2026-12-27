@@ -10,7 +10,7 @@ export function desktopLabels(locale: RendererSettingsLocale): {
     return {
       roles: "Roles",
       returnToGroup: (title) => `← Volver al grupo «${title}»`,
-      dismiss: "Cerrar barra de navegación",
+      dismiss: "Cerrar banner de regreso",
     };
   if (locale === "zh-CN") {
     return {

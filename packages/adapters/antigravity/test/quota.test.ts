@@ -65,7 +65,7 @@ describe("Antigravity quota parsing", () => {
       scope: {
         id: "Gemini Models",
         label: "Gemini Models",
-        localizations: { "zh-CN": { label: "Gemini 模型" } },
+        localizations: { es: { label: "Modelos Gemini" }, "zh-CN": { label: "Gemini 模型" } },
       },
       usedPercent: 14,
       periodType: "five_hour",
@@ -78,7 +78,7 @@ describe("Antigravity quota parsing", () => {
           scope: {
             id: "Gemini Models",
             label: "Gemini Models",
-            localizations: { "zh-CN": { label: "Gemini 模型" } },
+            localizations: { es: { label: "Modelos Gemini" }, "zh-CN": { label: "Gemini 模型" } },
           },
           usagePercent: 55,
           resetsAt: "2026-12-27T10:06:00Z",
@@ -89,7 +89,10 @@ describe("Antigravity quota parsing", () => {
           scope: {
             id: "Claude and GPT models",
             label: "Claude and GPT models",
-            localizations: { "zh-CN": { label: "Claude 与 GPT 模型" } },
+            localizations: {
+              es: { label: "Modelos Claude y GPT" },
+              "zh-CN": { label: "Claude 与 GPT 模型" },
+            },
           },
           usagePercent: 100,
           resetsAt: "2026-12-28T04:50:11Z",

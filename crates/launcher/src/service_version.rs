@@ -186,31 +186,31 @@ pub(crate) fn plan_service_replacement(
     current_version: &str,
     settings_changed: bool,
     allow_downgrade: bool,
-) -> Result<ReplacementPlan, ServiceDowngradeBlocked> {
+) -> Result<ReplacementPlan, Box<ServiceDowngradeBlocked>> {
     if !allow_downgrade {
         if let Some((running_runtime, Some(running_version))) = running_host
             && compare_semantic_versions(running_version, current_version)
                 == Some(Ordering::Greater)
         {
-            return Err(ServiceDowngradeBlocked {
+            return Err(Box::new(ServiceDowngradeBlocked {
                 service: "Shared Host",
                 running_version: running_version.to_owned(),
                 running_runtime: running_runtime.to_path_buf(),
                 current_version: current_version.to_owned(),
                 current_runtime: target_host_runtime.to_path_buf(),
-            });
+            }));
         }
         if let Some((running_runtime, running_version, _)) = running_web
             && compare_semantic_versions(running_version, current_version)
                 == Some(Ordering::Greater)
         {
-            return Err(ServiceDowngradeBlocked {
+            return Err(Box::new(ServiceDowngradeBlocked {
                 service: "Web service",
                 running_version: running_version.to_owned(),
                 running_runtime: running_runtime.to_path_buf(),
                 current_version: current_version.to_owned(),
                 current_runtime: target_web_runtime.to_path_buf(),
-            });
+            }));
         }
     }
 

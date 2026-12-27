@@ -393,4 +393,32 @@ describe("Updates service reconnection", () => {
     expect(client.checkUpdate).toHaveBeenLastCalledWith({ force: true });
     expect(view.panel.textContent).not.toContain(messages.updateCheckTimeoutRetained);
   });
+
+  it("does not revert to the pre-update snapshot or re-show Update when a recheck times out after succeeding", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const client = makeClient();
+    client.checkUpdate
+      .mockResolvedValueOnce(check())
+      .mockResolvedValueOnce(check())
+      .mockReturnValueOnce(new Promise<never>(() => {}));
+    client.readUpdateStatus.mockResolvedValueOnce({ status: status("succeeded") });
+    const view = await mount(client);
+    await view.start();
+    await vi.advanceTimersByTimeAsync(750);
+    expect(view.panel.dataset.updateState).toBe("succeeded");
+
+    const checkButton = view.content.querySelector<HTMLButtonElement>(
+      ".settings-update-card__top button",
+    );
+    if (!checkButton) throw new Error("Check for updates button is missing");
+    checkButton.click();
+    await vi.advanceTimersByTimeAsync(RENDERER_UPDATE_REQUEST_TIMEOUT_MS);
+
+    expect(view.panel.dataset.updateState).toBe("failed");
+    expect(view.panel.textContent).toContain(messages.updateRequestTimeout);
+    expect(view.panel.textContent).not.toContain(messages.updateCheckTimeoutRetained);
+    expect(view.panel.textContent).not.toContain(messages.updateAndRestart);
+    const version = view.content.querySelector(".settings-update-metadata strong");
+    expect(version?.textContent).toBe("v1.2.3");
+  });
 });

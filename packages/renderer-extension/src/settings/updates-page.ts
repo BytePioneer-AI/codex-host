@@ -796,6 +796,9 @@ export function createUpdatesSettingsPage(
           if (message) renderPendingStatus(status, message);
           if (status?.phase === "failed") void load({ recheck: status, force: true });
           if (status?.phase === "succeeded") {
+            latestCheckResult = null;
+            cache.setCheck(null);
+            checkedStatus = status;
             setMetadataLoading(false);
             currentVersionValue.textContent = `v${status.version}`;
             currentVersionValue.hidden = false;

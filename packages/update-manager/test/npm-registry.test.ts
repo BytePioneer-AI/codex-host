@@ -163,6 +163,31 @@ describe("fetchLatestNpmRelease", () => {
       })),
     ).resolves.toBeNull();
   });
+
+  it("passes the configured timeout budget and skips spawning when exhausted", async () => {
+    const receivedTimeouts: number[] = [];
+    await fetchLatestNpmRelease(
+      fallbackNodePath,
+      fallbackNpmCliPath,
+      async (_target, _arguments, timeoutMs) => {
+        receivedTimeouts.push(timeoutMs);
+        return { code: 0, stdout: "1.3.0\n", stderr: "" };
+      },
+      4_500,
+    );
+    expect(receivedTimeouts).toEqual([4_500]);
+
+    await expect(
+      fetchLatestNpmRelease(
+        fallbackNodePath,
+        fallbackNpmCliPath,
+        async () => {
+          throw new Error("should not run when timeout budget is exhausted");
+        },
+        0,
+      ),
+    ).resolves.toBeNull();
+  });
 });
 
 it("runs npm from its own directory with global config mode", async () => {

@@ -1,4 +1,4 @@
-/** Single-layer gallery card: clean neutral miniature preview on top, title & metadata footer below. */
+/** Single-layer gallery card: clean pure-CSS miniature preview on top, crisp 2-line footer below. */
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
@@ -16,8 +16,7 @@ import {
   UiIcon,
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { artifactKindIcon, formatArtifactRelativeTime } from "../artifact-format.ts";
-import kindCss from "../artifact-kind.module.css";
+import { formatArtifactRelativeTime } from "../artifact-format.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { ArtifactMiniPaper } from "./ArtifactMiniPaper.tsx";
 import css from "./ArtifactLibraryCard.module.css";
@@ -116,12 +115,6 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
   const previewSection = (
     <div className={css.previewArea}>
       <ArtifactMiniPaper kind={item.kind} title={item.title} excerpt={item.excerpt} />
-      <span className={css.kindChip} aria-hidden="true">
-        <span className={clsx(kindCss.mark, css.kindChipIcon)} data-artifact-kind={item.kind}>
-          {artifactKindIcon(item.kind, 11)}
-        </span>
-        <span>{kindLabel}</span>
-      </span>
     </div>
   );
 
@@ -156,21 +149,22 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
             }}
           />
         ) : (
-          <span className={css.title} title={item.title}>
-            {item.title}
-          </span>
+          <>
+            <span className={css.title} title={item.title}>
+              {item.title}
+            </span>
+            <span className={css.versionText}>
+              {t("version.label", { version: item.headVersion })}
+            </span>
+          </>
         )}
       </div>
 
       <div className={css.metaRow}>
-        <span className={css.versionBadge}>
-          {t("version.label", { version: item.headVersion })}
-        </span>
+        <span className={css.metaKind}>{kindLabel}</span>
         {relativeTime.length > 0 && (
           <>
-            <span className={css.sep} aria-hidden="true">
-              &middot;
-            </span>
+            <span className={css.metaSep} aria-hidden="true" />
             <span className={css.time}>{relativeTime}</span>
           </>
         )}

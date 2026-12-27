@@ -1,4 +1,4 @@
-/* Neutral monochrome kind icon containers aligned with CodexHost's calm workspace surface. */
+/* Quiet monochrome kind icon containers aligned with CodexHost's calm workspace surface. */
 
 .mark {
   display: inline-grid;
@@ -8,17 +8,17 @@
   height: 20px;
   border-radius: var(--dsw-radius-xs);
   color: var(--dsw-alias-label-secondary);
-  background: var(--dsw-specific-sidebar-fill);
-  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
 }
 
 .markLg {
   width: 28px;
   height: 28px;
   border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-specific-sidebar-fill);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
 }
 
-:global(body[data-ds-dark-theme]) .mark {
+:global(body[data-ds-dark-theme]) .markLg {
   background: var(--dsw-alias-bg-layer-2);
   border-color: var(--dsw-alias-border-l2);
 }

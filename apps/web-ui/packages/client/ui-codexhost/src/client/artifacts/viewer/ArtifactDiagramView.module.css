@@ -34,7 +34,14 @@
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
+  background-color: var(--dsw-specific-sidebar-fill);
+  background-image: radial-gradient(circle, var(--dsw-alias-border-l2) 0.85px, transparent 0.85px);
+  background-size: 20px 20px;
   overflow: hidden;
+}
+
+:global(body[data-ds-dark-theme]) .canvasHost {
+  background-color: var(--dsw-alias-bg-base);
 }
 
 .surfaceWrap {
@@ -101,17 +108,18 @@
 .dock {
   position: absolute;
   left: 50%;
-  bottom: 14px;
+  bottom: 16px;
   transform: translateX(-50%);
   z-index: 18;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   max-width: calc(100% - 24px);
   padding: 4px 6px;
-  border-radius: var(--dsw-radius-pill);
+  border-radius: var(--dsw-alias-settings-card-radius);
   border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-layer-1);
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
   box-shadow: var(--dsw-elevation-prominent-shadow);
 }
 

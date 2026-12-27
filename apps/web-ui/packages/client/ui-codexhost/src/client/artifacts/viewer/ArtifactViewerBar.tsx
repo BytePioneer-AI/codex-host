@@ -318,6 +318,8 @@ export function ArtifactViewerBar({
             </Tooltip>
           )}
 
+          {!isNarrow && <span className={css.barDivider} aria-hidden="true" />}
+
           {!isNarrow && !isDeleted && (
             <span ref={shareBtnWrapRef}>
               <Tooltip label={t("share.button")} side="bottom">

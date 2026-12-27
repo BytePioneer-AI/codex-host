@@ -69,7 +69,7 @@
   "card.deleted": "Moved to trash",
   "card.purged": "Artifact deleted",
   "card.restoredFrom": "Restored from v{version}",
-  "card.versionTransition": "v{from} -> v{to}",
+  "card.versionTransition": "v{from} → v{to}",
   "compare.flipShortcutHint": "Press [ / ] to flip versions",
   "conflict.banner": "This artifact was updated to v{latest} while you were editing.",
   "conflict.description": "Your draft is preserved. Compare changes, copy your draft, or save on top of the latest version.",

@@ -1,4 +1,4 @@
-/** Clean single-layer conversation stream card for Artifact write events (1:1 & group chat). */
+/** Slim single-layer conversation stream card with pure-CSS medium specimen for Artifact events. */
 import {
   memo,
   useCallback,
@@ -17,10 +17,10 @@ import type { ArtifactKind, ArtifactStreamAction } from "@codexhost/shared-contr
 import { remoteSessionHostIdOf } from "../../groups/derive.ts";
 import { restoreDeletedArtifact } from "../artifacts-api.ts";
 import { artifactsStore } from "../artifacts-store.ts";
-import { artifactKindIcon, formatArtifactRelativeTime } from "../artifact-format.ts";
-import kindCss from "../artifact-kind.module.css";
+import { formatArtifactRelativeTime } from "../artifact-format.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import type {} from "../artifact-node.ts";
+import { ArtifactSpecimen } from "./ArtifactSpecimen.tsx";
 import css from "./ArtifactChatNode.module.css";
 
 export interface ArtifactEventCardProps {
@@ -48,7 +48,6 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
   action,
   kind,
   title,
-  summary,
   time,
   hostId,
   sessionId,
@@ -75,6 +74,7 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
   const effectiveTitle = liveSummary?.title ?? title;
   const effectiveKind = liveSummary?.kind ?? kind;
   const isActive = snapshot.active?.artifactId === artifactId;
+  const isComparingActive = isActive && snapshot.active?.mode === "compare";
   const canCompare =
     !isDeleted && !isPurged && (action === "updated" || action === "restored") && version > 1;
   const compareFrom = previousVersion ?? Math.max(1, version - 1);
@@ -118,7 +118,7 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
         data-artifact-state="purged"
       >
         <div className={css.statusLead}>
-          <span className={css.mutedIcon}>{artifactKindIcon(effectiveKind, 14)}</span>
+          <ArtifactSpecimen kind={effectiveKind} muted />
           <span className={css.mutedTitle}>{effectiveTitle}</span>
           <Tag tone="quiet">{t("card.purged")}</Tag>
         </div>
@@ -134,7 +134,7 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
         data-artifact-state="deleted"
       >
         <div className={css.statusLead}>
-          <span className={css.mutedIcon}>{artifactKindIcon(effectiveKind, 14)}</span>
+          <ArtifactSpecimen kind={effectiveKind} muted />
           <span className={css.mutedTitle}>{effectiveTitle}</span>
           <Tag tone="neutral">{t("card.deleted")}</Tag>
         </div>
@@ -153,16 +153,17 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
     );
   }
 
+  const isUpdatedTransition = action === "updated" && version > 1;
   const versionText =
     action === "restored" && restoredFromVersion !== undefined
       ? t("card.restoredFrom", { version: restoredFromVersion })
-      : action === "updated" && version > 1
+      : isUpdatedTransition
         ? t("card.versionTransition", { from: compareFrom, to: version })
         : t("version.label", { version });
 
   const kindLabel = t(`kind.${effectiveKind}`);
-  const actionLabel = t(`card.action.${action}`);
   const timeText = formatArtifactRelativeTime(time, t);
+  const secondaryNote = timeText !== "" ? timeText : t(`card.action.${action}`);
 
   const handleCardKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.target !== event.currentTarget) return;
@@ -187,65 +188,52 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
     >
       <div className={css.mainLine}>
         <div className={css.identity}>
-          <span
-            className={clsx(kindCss.mark, css.iconTile)}
-            data-artifact-kind={effectiveKind}
-            aria-hidden="true"
-          >
-            {artifactKindIcon(effectiveKind, 16)}
-          </span>
+          <ArtifactSpecimen kind={effectiveKind} active={isActive} />
           <div className={css.textBlock}>
-            <div className={css.titleRow}>
-              <span className={css.titleText} title={effectiveTitle}>
-                {effectiveTitle}
-              </span>
-              <span className={css.versionBadge}>{versionText}</span>
-            </div>
+            <span className={css.titleText} title={effectiveTitle}>
+              {effectiveTitle}
+            </span>
             <div className={css.metaRow}>
-              <span>{kindLabel}</span>
-              <span className={css.sep} aria-hidden="true">
-                &middot;
+              <span className={css.metaKind}>{kindLabel}</span>
+              <span className={css.metaSep} aria-hidden="true" />
+              <span className={clsx(css.versionText, isUpdatedTransition && css.versionUpdated)}>
+                {versionText}
               </span>
-              <span>{actionLabel}</span>
-              {timeText !== "" && (
-                <>
-                  <span className={css.sep} aria-hidden="true">
-                    &middot;
-                  </span>
-                  <span>{timeText}</span>
-                </>
-              )}
+              {secondaryNote !== "" && <span className={css.metaNote}>{secondaryNote}</span>}
             </div>
           </div>
         </div>
+
         <div
           className={css.actions}
           onClick={(event) => event.stopPropagation()}
           onKeyDown={(event) => event.stopPropagation()}
         >
+          {isActive && (
+            <span className={css.viewingStatus}>
+              <span className={css.viewingDot} aria-hidden="true" />
+              <span>{t("history.viewing")}</span>
+            </span>
+          )}
           {canCompare && (
             <Tooltip label={t("diff.compareLabel", { from: compareFrom, to: version })} side="top">
-              <Button
-                variant="ghost"
-                size="sm"
-                icon={<UiIcon icon={GitCompareIcon} size={14} />}
+              <button
+                type="button"
+                className={clsx(css.compareBtn, isComparingActive && css.compareBtnActive)}
                 onClick={handleCompare}
               >
-                {t("action.compare")}
-              </Button>
+                <UiIcon icon={GitCompareIcon} size={13} />
+                <span>{t("action.compare")}</span>
+              </button>
             </Tooltip>
           )}
-          {isActive ? (
-            <span className={css.viewingBadge}>{t("history.viewing")}</span>
-          ) : (
+          {!isActive && !canCompare && (
             <span className={css.openCue} aria-hidden="true">
               <UiIcon icon={ArrowRight01Icon} size={15} />
             </span>
           )}
         </div>
       </div>
-
-      {summary !== undefined && summary.length > 0 && <p className={css.summary}>{summary}</p>}
     </div>
   );
 });

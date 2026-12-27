@@ -1,4 +1,4 @@
-/* Single-layer gallery card: neutral top preview surface + crisp bottom metadata footer. */
+/* Single-layer gallery card: recessed preview canvas on top + calm 2-line metadata footer. */
 
 .card {
   position: relative;
@@ -7,22 +7,23 @@
   min-width: 0;
   border-radius: var(--dsw-alias-settings-card-radius);
   border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-layer-1);
+  background: var(--dsw-alias-bg-base);
   box-shadow: var(--dsw-shadow-lv1);
   overflow: hidden;
   transition:
-    transform var(--dsw-duration-normal) var(--dsw-ease-out),
-    border-color var(--dsw-duration-normal) var(--dsw-ease-out),
-    box-shadow var(--dsw-duration-normal) var(--dsw-ease-out);
+    transform var(--dsw-duration-fast) var(--dsw-ease-out),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 :global(body[data-ds-dark-theme]) .card {
+  background: var(--dsw-alias-bg-layer-1);
   box-shadow: none;
 }
 
 .card:not(.cardTrashed):hover,
 .card[data-menu-open="true"] {
-  transform: translateY(-2px);
+  transform: translateY(-1px);
   border-color: var(--dsw-alias-border-l3);
   box-shadow: var(--dsw-elevation-panel-shadow);
 }
@@ -56,11 +57,10 @@
   cursor: pointer;
 }
 
-/* Upper half: calm neutral miniature preview surface (zero ambient glows or nested boxes). */
 .previewArea {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 10;
+  aspect-ratio: 16 / 9.4;
   overflow: hidden;
   background: var(--dsw-specific-sidebar-fill);
   border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
@@ -75,46 +75,20 @@
   filter: grayscale(0.85);
 }
 
-.kindChip {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 7px 0 4px;
-  border-radius: var(--dsw-radius-sm);
-  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
-  background: color-mix(in srgb, var(--dsw-alias-bg-base) 90%, transparent);
-  font: var(--dsw-font-xxxs-11);
-  color: var(--dsw-alias-label-secondary);
-}
-
-.kindChipIcon {
-  width: 15px;
-  height: 15px;
-}
-
-/* Lower half: clean title, tabular version badge, relative time, and hover-revealed actions. */
 .footer {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
   padding: 12px 14px 13px;
-  background: var(--dsw-alias-bg-layer-1);
 }
 
 .footerTop {
   display: flex;
-  align-items: center;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
   min-width: 0;
-  padding-right: 28px;
-}
-
-.cardTrashed .footerTop {
-  padding-right: 0;
 }
 
 .title {
@@ -122,13 +96,23 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: var(--dsw-font-s-strong-14);
+  font: var(--dsw-font-xs-strong-13);
+  font-weight: 560;
   letter-spacing: var(--dsw-tracking-ui);
   color: var(--dsw-alias-label-primary);
 }
 
 .cardTrashed .title {
   color: var(--dsw-alias-label-secondary);
+}
+
+.versionText {
+  flex: none;
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 1.2;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
 }
 
 .renameInput {
@@ -148,30 +132,23 @@
 .metaRow {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
   font: var(--dsw-font-xxs-12);
   color: var(--dsw-alias-label-tertiary);
   font-variant-numeric: tabular-nums;
 }
 
-.versionBadge {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: var(--dsw-radius-xs);
-  background: var(--dsw-specific-sidebar-fill);
-  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
-  font-family: var(--dsw-font-mono);
-  font-size: var(--dsw-font-xxxs-11-font-size);
-  line-height: 1;
+.metaKind {
   color: var(--dsw-alias-label-secondary);
-  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.sep {
-  opacity: 0.45;
+.metaSep {
+  width: var(--dsw-hairline-width);
+  height: 9px;
+  background: var(--dsw-alias-border-l3);
+  flex: none;
 }
 
 .time {
@@ -183,8 +160,8 @@
 
 .moreWrap {
   position: absolute;
-  right: 10px;
-  bottom: 34px;
+  top: 8px;
+  right: 8px;
   opacity: 0;
   transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
@@ -201,19 +178,21 @@
   width: 26px;
   height: 26px;
   padding: 0;
-  border: none;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-sm);
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  color: var(--dsw-alias-label-secondary);
   cursor: pointer;
   transition:
     background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    color var(--dsw-duration-fast) var(--dsw-ease-out);
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .moreButton:hover,
 .moreButton[aria-expanded="true"] {
-  background: var(--dsw-alias-interactive-bg-hover);
+  border-color: var(--dsw-alias-border-l3);
   color: var(--dsw-alias-label-primary);
 }
 
@@ -235,7 +214,6 @@
 @media (pointer: coarse) {
   .moreWrap {
     opacity: 1;
-    bottom: 28px;
   }
 
   .moreButton {

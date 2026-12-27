@@ -1,4 +1,4 @@
-/** Clean neutral miniature preview rendered in the upper half of each single-layer gallery card. */
+/** Pure-CSS miniature medium preview rendered in the upper canvas of each gallery card. */
 import { memo, type ReactNode } from "react";
 import clsx from "clsx";
 import type { ArtifactKind } from "@codexhost/shared-contracts/artifacts";
@@ -57,14 +57,35 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
   if (kind === "diagram") {
     return (
       <div className={clsx(css.preview, css.diagram)} aria-hidden="true">
-        <div className={css.docHeading}>{title}</div>
-        {lead.length > 0 && <p className={css.docExcerpt}>{lead}</p>}
-        <div className={css.flowRow}>
-          <span className={clsx(css.flowNode, css.flowNodeAccent)} />
-          <span className={css.flowWire} />
-          <span className={css.flowNode} />
-          <span className={css.flowWire} />
-          <span className={css.flowNode} />
+        <div className={css.diagramStage}>
+          <div className={css.flowPrimary}>
+            <span className={css.flowNode}>
+              <span className={css.nodeBarShort} />
+            </span>
+            <span className={css.flowWire} />
+            <span className={clsx(css.flowNode, css.flowNodeMid)}>
+              <span className={css.nodeBarMed} />
+            </span>
+            <span className={css.flowWireAccent} />
+            <span className={clsx(css.flowNode, css.flowNodeAccent)}>
+              <span className={css.nodeBarAccent} />
+            </span>
+          </div>
+          <div className={css.flowBranches}>
+            <span className={css.flowBranchSpacer} />
+            <span className={css.flowDropCol}>
+              <span className={css.flowDropLine} />
+              <span className={css.flowSubNode}>
+                <span className={css.nodeBarShort} />
+              </span>
+            </span>
+            <span className={css.flowDropCol}>
+              <span className={css.flowDropLineAccent} />
+              <span className={clsx(css.flowSubNode, css.flowSubNodeAccent)}>
+                <span className={css.nodeBarAccent} />
+              </span>
+            </span>
+          </div>
         </div>
       </div>
     );
@@ -73,20 +94,31 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
   if (kind === "web") {
     return (
       <div className={clsx(css.preview, css.web)} aria-hidden="true">
-        <div className={css.webChrome}>
-          <span className={css.webDots}>
-            <i />
-            <i />
-            <i />
-          </span>
-          <span className={css.webUrlBar} />
-        </div>
-        <div className={css.webBody}>
-          <div className={css.webHeading}>{title}</div>
+        <div className={css.sheet}>
+          <div className={css.webTop}>
+            <span className={css.webHeading}>{title}</span>
+            <span className={css.webMetricPill} />
+          </div>
+          <div className={css.webGaugeTrack}>
+            <span className={css.webGaugeFill} />
+          </div>
           {lead.length > 0 && <p className={css.webExcerpt}>{lead}</p>}
-          <div className={css.webGrid}>
-            <span className={css.webTile} />
-            <span className={css.webTile} />
+          <div className={css.webControlRows}>
+            <div className={css.webSliderRow}>
+              <span className={css.webLabelBar} />
+              <span className={css.webSliderTrack}>
+                <span className={css.webSliderFill} />
+                <span className={css.webSliderThumb} />
+              </span>
+            </div>
+            <div className={css.webPillsRow}>
+              <span className={css.webLabelBarShort} />
+              <div className={css.webSegPills}>
+                <span className={css.webPill} />
+                <span className={clsx(css.webPill, css.webPillActive)} />
+                <span className={css.webPill} />
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -95,24 +127,41 @@ export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
 
   return (
     <div className={clsx(css.preview, css.doc)} aria-hidden="true">
-      <div className={css.docHeading}>{title}</div>
-      {lead.length > 0 ? (
-        <p className={css.docExcerpt}>{lead}</p>
-      ) : (
-        <div className={css.docLines}>
-          <span className={css.lineLong} />
-          <span className={css.lineMed} />
-          <span className={css.lineShort} />
-        </div>
-      )}
-      {codeSnippet !== null ? (
-        <div className={css.miniCode}>{codeSnippet}</div>
-      ) : (
-        <div className={css.docTailLines}>
-          <span className={css.lineLong} />
-          <span className={css.lineShort} />
-        </div>
-      )}
+      <div className={css.sheet}>
+        <div className={css.docHeading}>{title}</div>
+        {lead.length > 0 ? (
+          <p className={css.docExcerpt}>{lead}</p>
+        ) : (
+          <div className={css.docChecklist}>
+            <div className={css.docCheckItem}>
+              <span className={css.miniBoxDone} />
+              <span className={css.lineLong} />
+            </div>
+            <div className={css.docCheckItem}>
+              <span className={css.miniBoxDone} />
+              <span className={css.lineMed} />
+            </div>
+            <div className={css.docCheckItem}>
+              <span className={css.miniBoxIdle} />
+              <span className={css.lineShort} />
+            </div>
+          </div>
+        )}
+        {codeSnippet !== null ? (
+          <div className={css.miniCode}>{codeSnippet}</div>
+        ) : (
+          <div className={css.docTailRows}>
+            <div className={css.docCheckItem}>
+              <span className={css.miniBoxDone} />
+              <span className={css.lineLong} />
+            </div>
+            <div className={css.docCheckItem}>
+              <span className={css.miniBoxIdle} />
+              <span className={css.lineMed} />
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 });

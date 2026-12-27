@@ -69,7 +69,7 @@
   "card.deleted": "已移入回收站",
   "card.purged": "产物已清理",
   "card.restoredFrom": "由 v{version} 恢复",
-  "card.versionTransition": "v{from} -> v{to}",
+  "card.versionTransition": "v{from} → v{to}",
   "compare.flipShortcutHint": "按 [ / ] 快速切换版本",
   "conflict.banner": "编辑期间该产物已更新至 v{latest}。",
   "conflict.description": "你的草稿已完整保留。可先对比差异、复制草稿，或直接基于最新版本保存。",

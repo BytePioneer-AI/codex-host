@@ -85,6 +85,7 @@
   width: min(320px, 44%);
   min-width: 240px;
   min-height: 0;
+  border-left: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
   overflow: hidden;
 }
 

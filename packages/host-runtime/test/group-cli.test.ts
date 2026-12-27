@@ -45,7 +45,7 @@ import {
   externalClientDescriptorPath,
   startExternalClientServer,
 } from "../src/external-client-server.js";
-import { ExternalClientRegistry } from "../src/external-clients.js";
+import { ExternalClientRegistry, LOCAL_CLI_CLIENT_NAME } from "../src/external-clients.js";
 import {
   createFixture,
   messageParams,
@@ -127,7 +127,7 @@ it("keeps thread send and watch private when the leader posts through the manage
   }
 });
 
-it("posts through both credential paths, supports repeated --to and stdin, and reads public sequence ranges", async () => {
+it("rejects local CLI group posting and supports managed member posting, repeated --to and stdin, and reading public sequence ranges", async () => {
   const registry = new DelegationControlRegistry();
   const fixture = createFixture({
     onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
@@ -139,14 +139,16 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
   const token = "test-control-token";
   const localToken = `chc_${"a".repeat(43)}`;
   const internal = await startDelegationControlServer({ api: registry, token });
+  const clients = new ExternalClientRegistry(
+    path.join(fixture.mappingStoreDirectory, "clients.json"),
+    localToken,
+  );
+  const dispatchClient = await clients.add("operator", "dispatch");
   const local = await startExternalClientServer({
     port: 0,
     route: externalClientRouter({ api: registry }),
     descriptorPath: externalClientDescriptorPath(environment),
-    clients: new ExternalClientRegistry(
-      path.join(fixture.mappingStoreDirectory, "clients.json"),
-      localToken,
-    ),
+    clients,
     cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
   });
   try {
@@ -164,7 +166,48 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
       roomId,
       members: [alice, bob],
     } = groupsCreateResultSchema.parse(created.result).room;
-    const human = await cli(environment, [
+    // Local CLI credentials cannot post group messages in any form, and store nothing.
+    const implicitHuman = await cli(environment, [
+      "group",
+      "post",
+      roomId,
+      "--message",
+      "silently human",
+    ]);
+    expect(implicitHuman.code).not.toBe(0);
+    expect(implicitHuman.error).toContain("FORBIDDEN");
+    expect(implicitHuman.error).toContain("Local CLI credentials cannot post group messages");
+    const localNotice = await cli(environment, [
+      "group",
+      "post",
+      roomId,
+      "--notice",
+      "--message",
+      "local CLI notice",
+    ]);
+    expect(localNotice.code).not.toBe(0);
+    expect(localNotice.error).toContain("FORBIDDEN");
+    const localAsUser = await cli(environment, [
+      "group",
+      "post",
+      roomId,
+      "--as-user=true",
+      "--message",
+      "local CLI as user",
+    ]);
+    expect(localAsUser.code).not.toBe(0);
+    expect(localAsUser.error).toContain("Unknown option '--as-user'");
+    const clearedManaged = await cli(
+      { ...environment, CODEXHOST_CLI_PATH: "/host/cli", CODEXHOST_THREAD_ID: alice!.threadId },
+      ["group", "post", roomId, "--message", "cleared managed environment"],
+    );
+    expect(clearedManaged.code).not.toBe(0);
+    expect(clearedManaged.error).toContain("CODEXHOST_RUNTIME_TOKEN");
+    const beforePost = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+    if ("error" in beforePost) throw new Error(beforePost.error.message);
+    expect(groupsGetResultSchema.parse(beforePost.result).room?.lastSeq).toBe(0);
+    // An explicitly registered dispatch client keeps posting as the human user.
+    const human = await cli({ ...environment, CODEXHOST_CLIENT_TOKEN: dispatchClient.token }, [
       "group",
       "post",
       roomId,
@@ -195,6 +238,29 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
       CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, alice!.threadId),
       CODEXHOST_THREAD_ID: bob!.threadId, // A bound token, not the environment claim, supplies identity.
     };
+    // Managed sessions post as their bound Thread and cannot pass the removed --as-user option;
+    // an unbound shared token cannot forge a member identity from a claimed callerThreadId.
+    const agentAsUser = await cli(managed, [
+      "group",
+      "post",
+      roomId,
+      "--as-user=true",
+      "--message",
+      "agent claims human",
+    ]);
+    expect(agentAsUser.code).not.toBe(0);
+    expect(agentAsUser.error).toContain("Unknown option '--as-user'");
+    const forgedIdentity = await cli(
+      {
+        ...environment,
+        CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+        CODEXHOST_RUNTIME_TOKEN: token,
+        CODEXHOST_THREAD_ID: alice!.threadId,
+      },
+      ["group", "post", roomId, "--message", "forged identity"],
+    );
+    expect(forgedIdentity.code).not.toBe(0);
+    expect(forgedIdentity.error).toContain("requires an active Thread identity");
     const memberWhileBusy = await cli(
       managed,
       ["group", "post", roomId, "--to", "@bob", "--message-file", "-"],
@@ -205,6 +271,8 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
       message: {
         senderType: "agent",
         senderHandle: "alice",
+        senderMemberId: alice!.memberId,
+        senderThreadId: alice!.threadId,
         hopCount: 0,
         sourceTurnId: expect.any(String),
         mentionedMemberIds: [bob!.memberId],
@@ -312,6 +380,100 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
   }
 });
 
+it("keeps launcher-injected CLI path variables from blocking local CLI credentials", async () => {
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const environment = {
+    HOME: fixture.mappingStoreDirectory,
+    CODEXHOST_DATA_DIR: fixture.mappingStoreDirectory,
+  };
+  const token = "test-control-token";
+  const localToken = `chc_${"a".repeat(43)}`;
+  const local = await startExternalClientServer({
+    port: 0,
+    route: externalClientRouter({ api: registry }),
+    descriptorPath: externalClientDescriptorPath(environment),
+    clients: new ExternalClientRegistry(
+      path.join(fixture.mappingStoreDirectory, "clients.json"),
+      localToken,
+    ),
+    cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
+  });
+  try {
+    expect(local).toBeDefined();
+    await fixture.ready;
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "alice" }],
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    const {
+      roomId,
+      members: [alice],
+    } = groupsCreateResultSchema.parse(created.result).room;
+    const roomNow = async () => {
+      const got = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in got) throw new Error(got.error.message);
+      return groupsGetResultSchema.parse(got.result).room!;
+    };
+    // Both official launchers set CODEXHOST_CLI_PATH on every CLI command they forward, and an npm
+    // install without its own Node needs the user's CODEXHOST_CLI_NODE_PATH. Neither says that the
+    // caller is a managed Session, so the human keeps the local CLI credentials.
+    const launcher = {
+      ...environment,
+      CODEXHOST_CLI_PATH: "/launcher/codexhost",
+      CODEXHOST_CLI_NODE_PATH: "/launcher/node",
+    };
+    const listed = await cli(launcher, ["group", "list"]);
+    expect(listed.code, listed.error).toBe(0);
+    expect(JSON.parse(listed.output)).toMatchObject({
+      rooms: [expect.objectContaining({ roomId })],
+    });
+    // Local CLI credentials never post group messages, with or without --as-user or --notice,
+    // and a refused post stores nothing.
+    const implicit = await cli(launcher, ["group", "post", roomId, "--message", "silently human"]);
+    expect(implicit.code).not.toBe(0);
+    expect(implicit.error).toContain("FORBIDDEN");
+    const notice = await cli(launcher, [
+      "group",
+      "post",
+      roomId,
+      "--notice",
+      "--message",
+      "local CLI notice",
+    ]);
+    expect(notice.code).not.toBe(0);
+    expect(notice.error).toContain("FORBIDDEN");
+    const asUser = await cli(launcher, [
+      "group",
+      "post",
+      roomId,
+      "--as-user=true",
+      "--message",
+      "Hello from the terminal",
+    ]);
+    expect(asUser.code).not.toBe(0);
+    expect(asUser.error).toContain("Unknown option '--as-user'");
+    expect((await roomNow()).lastSeq).toBe(0);
+    // The Thread identity marker still marks a managed Session that lost its Runtime credentials.
+    const clearedManaged = await cli({ ...launcher, CODEXHOST_THREAD_ID: alice!.threadId }, [
+      "group",
+      "post",
+      roomId,
+      "--message",
+      "cleared managed environment",
+    ]);
+    expect(clearedManaged.code).not.toBe(0);
+    expect(clearedManaged.error).toContain("CODEXHOST_RUNTIME_TOKEN");
+    expect((await roomNow()).lastSeq).toBe(0);
+  } finally {
+    await local?.close();
+    await stopFixture(fixture);
+  }
+});
+
 it("explains commands without a Host and rejects conflicting post input before connecting", async () => {
   expect(await cli({}, ["group", "--help"])).toMatchObject({
     code: 0,
@@ -337,6 +499,9 @@ it("explains commands without a Host and rejects conflicting post input before c
     code: 0,
     output: expect.stringContaining("--notice"),
   });
+  const postHelp = await cli({}, ["group", "post", "--help"]);
+  expect(postHelp.code).toBe(0);
+  expect(postHelp.output).not.toContain("--as-user");
   expect(await cli({}, ["group", "--help"])).toMatchObject({
     code: 0,
     output: expect.stringContaining("codexhost group memory read"),
@@ -361,6 +526,16 @@ it("explains commands without a Host and rejects conflicting post input before c
     code: 0,
     output: expect.stringContaining("16 KiB"),
   });
+  const removedAsUser = await cli({}, [
+    "group",
+    "post",
+    "2fa2c08a-d0af-42e5-bc88-a391787ea685",
+    "--as-user=true",
+    "--message",
+    "text",
+  ]);
+  expect(removedAsUser.code).not.toBe(0);
+  expect(removedAsUser.error).toContain("Unknown option '--as-user'");
   const clearWithContent = await cli({}, [
     "group",
     "memory",
@@ -575,6 +750,9 @@ it("supports group list, member rebind, session reset, and system notices with r
       "Initial context",
     ]);
     expect(seedPost.code, seedPost.error).toBe(0);
+    expect(JSON.parse(seedPost.output)).toMatchObject({
+      message: { senderType: "user", seq: 1 },
+    });
 
     const agentNotice = await cli(aliceAgentEnv, [
       "group",
@@ -1303,6 +1481,22 @@ it("keeps group post fail-closed when multiple native Codex Threads are active w
   ).toThrow(/Multiple native Codex Threads are active/u);
   expect(api.postFromCli).not.toHaveBeenCalled();
 
+  // Local CLI credentials are rejected for every group post form, including notices and legacy
+  // clients that still send asUser.
+  for (const body of [
+    { roomId: "2fa2c08a-d0af-42e5-bc88-a391787ea685", content: "local" },
+    { roomId: "2fa2c08a-d0af-42e5-bc88-a391787ea685", content: "notice", notice: true },
+    { roomId: "2fa2c08a-d0af-42e5-bc88-a391787ea685", content: "legacy", asUser: true },
+  ]) {
+    expect(() =>
+      routeGroupCliRequest(api, GROUP_CLI_POST, body, {
+        kind: "external-client",
+        client: LOCAL_CLI_CLIENT_NAME,
+      }),
+    ).toThrow(/Local CLI credentials cannot post group messages/u);
+  }
+  expect(api.postFromCli).not.toHaveBeenCalled();
+
   // All 6 management routes do not require a unique Thread identity and strip any callerThreadId.
   expect(
     routeGroupCliRequest(
@@ -1513,14 +1707,16 @@ it("creates rooms, manages members, and deletes rooms with safe --archive-thread
   const token = "test-control-token";
   const localToken = `chc_${"c".repeat(43)}`;
   const internal = await startDelegationControlServer({ api: registry, token });
+  const clients = new ExternalClientRegistry(
+    path.join(fixture.mappingStoreDirectory, "clients.json"),
+    localToken,
+  );
+  const dispatchClient = await clients.add("operator", "dispatch");
   const local = await startExternalClientServer({
     port: 0,
     route: externalClientRouter({ api: registry }),
     descriptorPath: externalClientDescriptorPath(environment),
-    clients: new ExternalClientRegistry(
-      path.join(fixture.mappingStoreDirectory, "clients.json"),
-      localToken,
-    ),
+    clients,
     cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
   });
   try {
@@ -1624,9 +1820,9 @@ it("creates rooms, manages members, and deletes rooms with safe --archive-thread
       "Room purpose summary\n\nInitial shared guideline",
     );
 
-    // 2. Post to @rolepi and complete its turn so it becomes a started (non-draft) Thread,
-    // while @rawpi stays an unstarted draft.
-    const posted = await cli(environment, [
+    // 2. Post to @rolepi via an explicit dispatch client and complete its turn so it becomes
+    // a started (non-draft) Thread, while @rawpi stays an unstarted draft.
+    const posted = await cli({ ...environment, CODEXHOST_CLIENT_TOKEN: dispatchClient.token }, [
       "group",
       "post",
       createdRoom.roomId,
@@ -1724,8 +1920,8 @@ it("creates rooms, manages members, and deletes rooms with safe --archive-thread
     expect(secondRoomCli.output).toContain("Created group ");
     expect(secondRoomCli.output).toContain('"Second Room"');
 
-    // 5. Make @lead busy by posting to it without completing its turn.
-    const wakeLead = await cli(environment, [
+    // 5. Make @lead busy by posting to it via an explicit dispatch client without completing its turn.
+    const wakeLead = await cli({ ...environment, CODEXHOST_CLIENT_TOKEN: dispatchClient.token }, [
       "group",
       "post",
       createdRoom.roomId,
@@ -1809,6 +2005,7 @@ it("allows all managed agents to manage UI- and agent-created rooms while enforc
     localToken,
   );
   const readClient = await clients.add("reader", "read");
+  const dispatchClient = await clients.add("operator", "dispatch");
   const internal = await startDelegationControlServer({ api: registry, token });
   const local = await startExternalClientServer({
     port: 0,
@@ -1822,6 +2019,7 @@ it("allows all managed agents to manage UI- and agent-created rooms while enforc
     await fixture.ready;
 
     const readEnv = { ...environment, CODEXHOST_CLIENT_TOKEN: readClient.token };
+    const dispatchEnv = { ...environment, CODEXHOST_CLIENT_TOKEN: dispatchClient.token };
     const agentEnv = (threadId: string) => ({
       ...environment,
       CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
@@ -1924,7 +2122,7 @@ it("allows all managed agents to manage UI- and agent-created rooms while enforc
     )!.threadId;
 
     // Wake @hbot and let it remove itself while its group Turn is running, then complete the Turn cleanly.
-    const wakeHbot = await cli(environment, [
+    const wakeHbot = await cli(dispatchEnv, [
       "group",
       "post",
       humanRoom.roomId,
@@ -2207,7 +2405,7 @@ it("allows all managed agents to manage UI- and agent-created rooms while enforc
     expect(selfDelRoomRes.code, selfDelRoomRes.error).toBe(0);
     const selfDelRoom = groupsCreateResultSchema.parse(JSON.parse(selfDelRoomRes.output)).room;
     const runner = selfDelRoom.members[0]!;
-    const wakeRunner = await cli(environment, [
+    const wakeRunner = await cli(dispatchEnv, [
       "group",
       "post",
       selfDelRoom.roomId,

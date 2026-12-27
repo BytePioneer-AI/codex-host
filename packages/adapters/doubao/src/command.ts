@@ -23,10 +23,25 @@ export const doubaoDiscoverySpec: HarnessDiscoverySpec = {
   },
 };
 
+const HOST_SESSION_ENV_KEYS = [
+  "CODEXHOST_RUNTIME_ENDPOINT",
+  "CODEXHOST_RUNTIME_TOKEN",
+  "CODEXHOST_THREAD_ID",
+  "CODEXHOST_CLI_PATH",
+  "CODEXHOST_CLI_NODE_PATH",
+] as const;
+
 /** Environment for every Doubao child process. */
 export function doubaoEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   // The npm launcher's own switch: skip its registry lookup before starting the native runtime.
   return withNodeRuntimeOnPath({ DOUBAO_CLI_NO_UPDATE_CHECK: "1", ...environment });
+}
+
+/** Non-session commands (auth, inspect, listing) never need Host delegation credentials. */
+export function doubaoHelperEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const helper = { ...environment };
+  for (const key of HOST_SESSION_ENV_KEYS) delete helper[key];
+  return doubaoEnvironment(helper);
 }
 
 export function resolveDoubaoExecutable(environment: NodeJS.ProcessEnv, command?: string): string {

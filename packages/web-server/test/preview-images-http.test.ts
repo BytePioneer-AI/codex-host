@@ -1,11 +1,19 @@
 /** Host preview-image handles: cookie-bound reads, strict headers, validation and lifecycle. */
 import assert from "node:assert/strict";
-import { request as httpRequest } from "node:http";
+import {
+  request as httpRequest,
+  createServer,
+  type ClientRequest,
+  type IncomingMessage,
+} from "node:http";
 import { resolve } from "node:path";
 import { it } from "node:test";
 import { startServer } from "./support/server.ts";
 import { PNG } from "./support/image.ts";
 import { PreviewImages } from "../src/preview-images.ts";
+import { PreviewImageHttp } from "../src/preview-image-http.ts";
+import type { AccessAuth } from "../src/auth.ts";
+import type { RequestTrust } from "../src/request-trust.ts";
 import {
   PREVIEW_IMAGE_ACTIVATE_PATH,
   PREVIEW_IMAGE_COOKIE_NAME,
@@ -686,10 +694,12 @@ it("invalidates all handles when the server restarts and rotates stale cookies o
 
 it("converges parallel cookieless registrations onto one browser cookie token", async (t) => {
   const base = await start(t, true);
+  const previewIds = Array.from(
+    { length: 12 },
+    (_, index) => `pv-parallel-${String(index).padStart(4, "0")}`,
+  );
   const responses = await Promise.all(
-    Array.from({ length: 12 }, (_, index) =>
-      register(base, `pv-parallel-${index}`.padEnd(20, "0"), PNG_BYTES, "image/png"),
-    ),
+    previewIds.map((previewId) => register(base, previewId, PNG_BYTES, "image/png")),
   );
   const bodies: Array<{ id: string; ticket: string; tokenKey: string }> = [];
   const tokenKeys = new Set<string>();
@@ -714,7 +724,7 @@ it("converges parallel cookieless registrations onto one browser cookie token", 
   assert.equal(cookiePairs.size, 1, "parallel activations must all issue the same cookie value");
   const onlyCookie = [...cookiePairs][0]!;
   for (let index = 0; index < bodies.length; index += 1) {
-    const previewId = `pv-parallel-${index}`.padEnd(20, "0");
+    const previewId = previewIds[index]!;
     const url = new URL(`/api/preview-images/${previewId}/${bodies[index]!.id}`, base);
     assert.equal((await fetch(url, { headers: { cookie: onlyCookie } })).status, 200);
   }
@@ -868,4 +878,605 @@ it("rate limits repeated invalid activation ticket attempts per client address",
     ((await limited.json()) as { error: { code: string } }).error.code,
     "preview-image/rate-limited",
   );
+});
+
+interface RawUploadResponse {
+  readonly status: number;
+  readonly body: string;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timed out: ${label}`)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error as Error);
+      },
+    );
+  });
+}
+
+async function startInProcessHandler(
+  t: Parameters<typeof startServer>[0],
+  handler: PreviewImageHttp,
+  credentialFor?: (req: IncomingMessage) => string,
+): Promise<URL> {
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const trust = {
+      sameOrigin: () => true,
+      secure: () => true,
+      clientAddress: () => "127.0.0.1",
+    } as unknown as RequestTrust;
+    const auth =
+      credentialFor === undefined
+        ? undefined
+        : ({
+            gate: async () => ({
+              handled: false,
+              auth: { credential: credentialFor(req) },
+            }),
+          } as unknown as AccessAuth);
+    handler.serve(req, res, url.pathname, auth, trust).then(
+      (handled) => {
+        if (!handled && !res.writableEnded) {
+          res.writeHead(404).end();
+        }
+      },
+      () => {
+        if (!res.writableEnded) {
+          res.writeHead(500).end();
+        }
+      },
+    );
+  });
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === "object");
+  return new URL(`http://127.0.0.1:${address.port}`);
+}
+
+function openRawUpload(
+  t: Parameters<typeof startServer>[0],
+  base: URL,
+  options: { previewId: string; contentLength: number; credential?: string },
+): { request: ClientRequest; response: Promise<RawUploadResponse> } {
+  const headers: Record<string, string> = {
+    "content-type": "image/png",
+    "content-length": String(options.contentLength),
+    connection: "close",
+  };
+  if (options.credential !== undefined) {
+    headers["x-test-credential"] = options.credential;
+  }
+  const request = httpRequest(
+    new URL(
+      `${PREVIEW_IMAGE_REGISTER_PATH}?previewId=${encodeURIComponent(options.previewId)}`,
+      base,
+    ),
+    { method: "POST", headers, agent: false },
+  );
+  t.after(() => {
+    request.destroy();
+  });
+  const response = new Promise<RawUploadResponse>((resolve, reject) => {
+    request.on("response", (incoming) => {
+      const chunks: Buffer[] = [];
+      incoming.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+      incoming.on("end", () =>
+        resolve({
+          status: incoming.statusCode ?? 0,
+          body: Buffer.concat(chunks).toString("utf8"),
+        }),
+      );
+      incoming.on("error", reject);
+    });
+    request.on("error", reject);
+  });
+  response.catch(() => {});
+  request.flushHeaders();
+  return { request, response };
+}
+
+function errorCode(body: string): string | undefined {
+  try {
+    return (JSON.parse(body) as { error?: { code?: string } }).error?.code;
+  } catch {
+    return undefined;
+  }
+}
+
+async function waitForStarted(started: string[], ids: string[]): Promise<void> {
+  await withTimeout(
+    (async () => {
+      while (!ids.every((id) => started.includes(id))) {
+        await delay(5);
+      }
+    })(),
+    1_000,
+    `server admission of ${ids.join(", ")}`,
+  );
+  // The budget reservation runs synchronously right after `await auth.gate`.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+function trackPreviewId(started: string[], req: IncomingMessage): string {
+  started.push(new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("previewId") ?? "");
+  return String(req.headers["x-test-credential"] ?? "cred-a");
+}
+
+it("bounds in-flight register bodies by per-credential and global byte budgets", async (t) => {
+  const images = new PreviewImages();
+  const handler = new PreviewImageHttp(images, {
+    maxInFlightBytes: 300,
+    maxCredentialInFlightBytes: 200,
+    maxInFlightRequests: 10,
+    maxCredentialInFlightRequests: 10,
+    uploadTimeoutMs: 5_000,
+  });
+  t.after(() => images.close());
+  const started: string[] = [];
+  const base = await startInProcessHandler(t, handler, (req) => trackPreviewId(started, req));
+
+  const aId = "pv-budget-a-00001";
+  const bId = "pv-budget-b-00001";
+  const a = openRawUpload(t, base, {
+    previewId: aId,
+    contentLength: PNG_BYTES.length,
+    credential: "cred-a",
+  });
+  const b = openRawUpload(t, base, {
+    previewId: bId,
+    contentLength: PNG_BYTES.length,
+    credential: "cred-a",
+  });
+  a.request.write(PNG_BYTES.subarray(0, 10));
+  b.request.write(PNG_BYTES.subarray(0, 10));
+  await waitForStarted(started, [aId, bId]);
+
+  const c = openRawUpload(t, base, {
+    previewId: "pv-budget-c-00001",
+    contentLength: PNG_BYTES.length,
+    credential: "cred-a",
+  });
+  c.request.write(PNG_BYTES.subarray(0, 10));
+  const cResponse = await withTimeout(c.response, 1_500, "per-credential byte budget rejection");
+  assert.equal(cResponse.status, 429);
+  assert.equal(errorCode(cResponse.body), "preview-image/too-many-uploads");
+  assert.equal(images.previewCookieName("pv-budget-c-00001"), undefined);
+
+  // Another credential still fits within the remaining global byte budget.
+  const d = openRawUpload(t, base, {
+    previewId: "pv-budget-d-00001",
+    contentLength: PNG_BYTES.length,
+    credential: "cred-b",
+  });
+  d.request.write(PNG_BYTES.subarray(0, 10));
+  await waitForStarted(started, [aId, bId, "pv-budget-d-00001"]);
+  const dEarly = await Promise.race([
+    d.response.then((response) => response.status),
+    delay(60).then(() => 0),
+  ]);
+  assert.equal(dEarly, 0, "credential B upload is not starved by credential A's budget cap");
+
+  // A third credential now exceeds the global byte budget even though its own budget is empty.
+  const e = openRawUpload(t, base, {
+    previewId: "pv-budget-e-00001",
+    contentLength: PNG_BYTES.length,
+    credential: "cred-c",
+  });
+  const eResponse = await withTimeout(e.response, 1_500, "global byte budget rejection");
+  assert.equal(eResponse.status, 429);
+  assert.equal(errorCode(eResponse.body), "preview-image/too-many-uploads");
+  assert.equal(images.previewCookieName("pv-budget-e-00001"), undefined);
+
+  // Finishing A releases its budget and keeps its bytes intact.
+  a.request.end(PNG_BYTES.subarray(10));
+  const aResponse = await withTimeout(a.response, 2_000, "credential A body completion");
+  assert.equal(aResponse.status, 200);
+  const aBody = JSON.parse(aResponse.body) as { id: string; ticket: string };
+  const aCookie = images.activate(aBody.ticket).cookie.split(";")[0]!;
+  const aToken = aCookie.slice(aCookie.indexOf("=") + 1);
+  const aRead = images.read(aId, aBody.id, aToken);
+  assert.equal(aRead.status, "ok");
+  assert.deepEqual(aRead.bytes, PNG_BYTES);
+
+  const f = await register(base, "pv-budget-f-00001", PNG_BYTES, "image/png", {
+    "x-test-credential": "cred-c",
+  });
+  assert.equal(f.status, 200);
+
+  b.request.end(PNG_BYTES.subarray(10));
+  d.request.end(PNG_BYTES.subarray(10));
+  assert.equal((await withTimeout(b.response, 2_000, "B finish")).status, 200);
+  assert.equal((await withTimeout(d.response, 2_000, "D finish")).status, 200);
+});
+
+it("bounds in-flight register request counts and releases them on client disconnect", async (t) => {
+  const images = new PreviewImages();
+  const handler = new PreviewImageHttp(images, {
+    maxInFlightBytes: 100_000,
+    maxCredentialInFlightBytes: 100_000,
+    maxInFlightRequests: 2,
+    maxCredentialInFlightRequests: 1,
+    uploadTimeoutMs: 2_000,
+  });
+  t.after(() => images.close());
+  const started: string[] = [];
+  const base = await startInProcessHandler(t, handler, (req) => trackPreviewId(started, req));
+
+  const a = openRawUpload(t, base, {
+    previewId: "pv-count-a-000001",
+    contentLength: PNG_BYTES.length,
+    credential: "cred-a",
+  });
+  a.request.write(PNG_BYTES.subarray(0, 10));
+  await waitForStarted(started, ["pv-count-a-000001"]);
+
+  // Tiny body (10 bytes) still refused because credential A already has 1 in-flight request.
+  const b = openRawUpload(t, base, {
+    previewId: "pv-count-b-000001",
+    contentLength: 10,
+    credential: "cred-a",
+  });
+  const bResponse = await withTimeout(b.response, 1_500, "per-credential request count cap");
+  assert.equal(bResponse.status, 429);
+  assert.equal(errorCode(bResponse.body), "preview-image/too-many-uploads");
+
+  const c = openRawUpload(t, base, {
+    previewId: "pv-count-c-000001",
+    contentLength: 10,
+    credential: "cred-b",
+  });
+  c.request.write(Buffer.from("12345"));
+  await waitForStarted(started, ["pv-count-a-000001", "pv-count-c-000001"]);
+
+  const d = openRawUpload(t, base, {
+    previewId: "pv-count-d-000001",
+    contentLength: 10,
+    credential: "cred-b",
+  });
+  const dResponse = await withTimeout(d.response, 1_500, "global request count cap");
+  assert.equal(dResponse.status, 429);
+  assert.equal(errorCode(dResponse.body), "preview-image/too-many-uploads");
+
+  // Disconnecting A and completing C must return both slots for later uploads.
+  a.request.destroy();
+  await a.response.catch(() => undefined);
+  c.request.end(Buffer.from("67890"));
+  await withTimeout(c.response, 2_000, "C completion");
+
+  const deadline = Date.now() + 1_500;
+  let succeeded = false;
+  for (let attempt = 0; attempt < 30 && Date.now() < deadline; attempt += 1) {
+    const response = await register(
+      base,
+      `pv-disconnect-${String(attempt).padStart(4, "0")}`,
+      PNG_BYTES,
+      "image/png",
+      { "x-test-credential": "cred-a" },
+    );
+    if (response.status === 200) {
+      succeeded = true;
+      await response.arrayBuffer();
+      break;
+    }
+    assert.equal(response.status, 429);
+    await response.arrayBuffer();
+    await delay(25);
+  }
+  assert.ok(succeeded, "in-flight count budget is released after client disconnect");
+});
+
+it("times out stalled register bodies and releases their in-flight budget", async (t) => {
+  const images = new PreviewImages();
+  const handler = new PreviewImageHttp(images, {
+    maxInFlightBytes: 100,
+    maxCredentialInFlightBytes: 100,
+    maxInFlightRequests: 2,
+    maxCredentialInFlightRequests: 2,
+    uploadTimeoutMs: 120,
+  });
+  t.after(() => images.close());
+  const base = await startInProcessHandler(t, handler);
+
+  const stalledId = "pv-stall-000000001";
+  const stalled = openRawUpload(t, base, {
+    previewId: stalledId,
+    contentLength: PNG_BYTES.length,
+  });
+  stalled.request.write(PNG_BYTES.subarray(0, 10));
+  const timedOut = await withTimeout(stalled.response, 1_500, "stalled upload timeout");
+  assert.equal(timedOut.status, 408);
+  assert.equal(images.previewCookieName(stalledId), undefined);
+
+  const next = await register(base, "pv-after-timeout-0001", PNG_BYTES, "image/png");
+  assert.equal(next.status, 200);
+});
+
+it("cancels an in-flight register body and frees its budget immediately on release", async (t) => {
+  const images = new PreviewImages();
+  const handler = new PreviewImageHttp(images, {
+    maxInFlightBytes: 100,
+    maxCredentialInFlightBytes: 100,
+    maxInFlightRequests: 4,
+    maxCredentialInFlightRequests: 4,
+    uploadTimeoutMs: 5_000,
+  });
+  t.after(() => images.close());
+  const started: string[] = [];
+  const base = await startInProcessHandler(t, handler, (req) => trackPreviewId(started, req));
+
+  const previewId = "pv-cancel-upload-001";
+  const upload = openRawUpload(t, base, { previewId, contentLength: PNG_BYTES.length });
+  upload.request.write(PNG_BYTES.subarray(0, 10));
+  await waitForStarted(started, [previewId]);
+
+  const release = await fetch(new URL(PREVIEW_IMAGE_RELEASE_PATH, base), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ previewId }),
+  });
+  assert.equal(release.status, 200);
+
+  // Client has NOT finished sending the remaining bytes: 401 and budget release must already happen.
+  const cancelled = await withTimeout(upload.response, 1_000, "cancelled upload 401");
+  assert.equal(cancelled.status, 401);
+  assert.equal(errorCode(cancelled.body), "preview-image/revoked");
+
+  const next = await register(base, "pv-after-cancel-00001", PNG_BYTES, "image/png");
+  assert.equal(next.status, 200);
+
+  upload.request.end(PNG_BYTES.subarray(10));
+  await delay(30);
+  assert.equal(images.previewCookieName(previewId), undefined);
+});
+
+it("fails ticket allocation atomically at the global cap without evicting other credentials", () => {
+  const now = 1_000_000;
+  const images = new PreviewImages(() => now, undefined, { maxTotal: 4, maxPerCredential: 4 });
+  try {
+    const a1 = images.register({
+      previewId: "pv-ticket-a-000001",
+      credential: "credential-a",
+      mediaType: "image/png",
+      bytes: PNG_BYTES,
+    });
+    const a2 = images.register({
+      previewId: "pv-ticket-a-000002",
+      credential: "credential-a",
+      mediaType: "image/png",
+      bytes: PNG_BYTES,
+    });
+    const b1 = images.register({
+      previewId: "pv-ticket-b-000001",
+      credential: "credential-b",
+      mediaType: "image/png",
+      bytes: PNG_BYTES,
+    });
+    const b2 = images.register({
+      previewId: "pv-ticket-b-000002",
+      credential: "credential-b",
+      mediaType: "image/png",
+      bytes: PNG_BYTES,
+    });
+
+    const isTicketFull = (error: unknown): boolean => {
+      assert.equal((error as { status?: number }).status, 429);
+      assert.equal((error as { code?: string }).code, "preview-image/too-many-tickets");
+      return true;
+    };
+    const expectPoolFull = () =>
+      assert.throws(
+        () =>
+          images.register({
+            previewId: "pv-ticket-c-000001",
+            credential: "credential-c",
+            mediaType: "image/png",
+            bytes: PNG_BYTES,
+          }),
+        isTicketFull,
+      );
+    expectPoolFull();
+
+    // B's preview still holds an unredeemed ticket: it reuses it without needing a pool slot.
+    const reused = images.register({
+      previewId: "pv-ticket-b-000001",
+      credential: "credential-b",
+      mediaType: "image/png",
+      bytes: PNG_BYTES,
+    });
+    assert.equal(reused.ticket, b1.ticket);
+    expectPoolFull();
+    assert.equal(images.previewCookieName("pv-ticket-c-000001"), undefined);
+
+    // Once b1's ticket is redeemed, B's session has no pending ticket; refill pool with C's ticket.
+    const bCookie = images.activate(b1.ticket).cookie;
+    const bToken = bCookie.split(";")[0]!.split("=")[1]!;
+    const c1 = images.register({
+      previewId: "pv-ticket-c-000001",
+      credential: "credential-c",
+      mediaType: "image/png",
+      bytes: PNG_BYTES,
+    });
+
+    // Existing preview now needing a NEW ticket also fails atomically at the full pool.
+    assert.throws(
+      () =>
+        images.register({
+          previewId: "pv-ticket-b-000001",
+          credential: "credential-b",
+          mediaType: "image/png",
+          bytes: PNG_BYTES,
+        }),
+      (error: unknown) => (error as { status?: number }).status === 429,
+    );
+    assert.deepEqual(images.read("pv-ticket-b-000001", b1.id, bToken).bytes, PNG_BYTES);
+
+    // None of the unexpired tickets belonging to other credentials were silently evicted.
+    for (const issued of [a1, a2, b2, c1]) {
+      const { cookie } = images.activate(issued.ticket);
+      assert.match(cookie, /Partitioned/u);
+    }
+    const aCookieValue = images.register({
+      previewId: "pv-ticket-a-000001",
+      credential: "credential-a",
+      mediaType: "image/png",
+      bytes: PNG_BYTES,
+    }).ticket;
+    const aToken = images.activate(aCookieValue).cookie.split("=")[1]!.split(";")[0]!;
+    assert.equal(images.read("pv-ticket-a-000001", a1.id, aToken).status, "ok");
+  } finally {
+    images.close();
+  }
+});
+
+it("enforces a per-credential pending ticket cap so one credential cannot fill the pool", () => {
+  const images = new PreviewImages(() => 1_000_000, undefined, {
+    maxTotal: 20,
+    maxPerCredential: 3,
+  });
+  try {
+    const tickets: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      tickets.push(
+        images.register({
+          previewId: `pv-quota-a-00000${index}`,
+          credential: "credential-a",
+          mediaType: "image/png",
+          bytes: PNG_BYTES,
+        }).ticket,
+      );
+    }
+    assert.throws(
+      () =>
+        images.register({
+          previewId: "pv-quota-a-000099",
+          credential: "credential-a",
+          mediaType: "image/png",
+          bytes: PNG_BYTES,
+        }),
+      (error: unknown) => {
+        assert.equal((error as { status?: number }).status, 429);
+        assert.equal((error as { code?: string }).code, "preview-image/too-many-tickets");
+        return true;
+      },
+    );
+    assert.equal(images.previewCookieName("pv-quota-a-000099"), undefined);
+
+    // Credential B is unaffected by A reaching its per-credential ticket quota, and A's tickets live.
+    const bTicket = images.register({
+      previewId: "pv-quota-b-000001",
+      credential: "credential-b",
+      mediaType: "image/png",
+      bytes: PNG_BYTES,
+    }).ticket;
+    for (const ticket of tickets) {
+      assert.match(images.activate(ticket).cookie, /Partitioned/u);
+    }
+    assert.match(images.activate(bTicket).cookie, /Partitioned/u);
+  } finally {
+    images.close();
+  }
+});
+
+it("supports full large-batch image previews with one active cookie and unredeemed tickets", () => {
+  let now = 1_000_000;
+  const images = new PreviewImages(() => now);
+  try {
+    const credential = "local-large-batch";
+    let cookieToken: string | undefined;
+    let expectedTokenKey: string | undefined;
+    const lastTickets: string[] = [];
+
+    for (let p = 0; p < PREVIEW_IMAGE_MAX_PREVIEWS_PER_CREDENTIAL; p += 1) {
+      const previewId = `pv-large-${String(p).padStart(3, "0")}-preview`;
+      for (let h = 0; h < 64; h += 1) {
+        now += 50; // 1024 images span ~51.2s, staying inside the 60s ticket TTL window.
+        const registered = images.register({
+          previewId,
+          credential,
+          mediaType: "image/png",
+          bytes: PNG_BYTES,
+        });
+        expectedTokenKey ??= registered.tokenKey;
+        assert.equal(registered.tokenKey, expectedTokenKey);
+        if (cookieToken === undefined) {
+          const cookie = images.activate(registered.ticket).cookie.split(";")[0]!;
+          cookieToken = cookie.slice(cookie.indexOf("=") + 1);
+        } else {
+          // Client already holds the cookie: it only probes the handle and never redeems ticket.
+          assert.equal(images.read(previewId, registered.id, cookieToken).status, "ok");
+        }
+        lastTickets[p] = registered.ticket;
+      }
+    }
+
+    // Unredeemed tickets kept while the cookie was reused remain live and single-use.
+    assert.ok(cookieToken);
+    assert.match(images.activate(lastTickets[0]!).cookie, /Partitioned/u);
+    assert.throws(
+      () => images.activate(lastTickets[0]!),
+      (error: unknown) => (error as { status?: number }).status === 401,
+    );
+    assert.match(images.activate(lastTickets[15]!).cookie, /Partitioned/u);
+
+    const otherCredential = images.register({
+      previewId: "pv-large-other-credential",
+      credential: "other-credential",
+      mediaType: "image/png",
+      bytes: PNG_BYTES,
+    });
+    assert.match(images.activate(otherCredential.ticket).cookie, /Partitioned/u);
+  } finally {
+    images.close();
+  }
+});
+
+it("registers hundreds of cookie-reusing images over HTTP without ticket-cap 429s", async (t) => {
+  const base = await start(t);
+  const first = await registerHandle(base, "pv-http-batch-0001");
+
+  const previewIds = [
+    "pv-http-batch-0001",
+    "pv-http-batch-0002",
+    "pv-http-batch-0003",
+    "pv-http-batch-0004",
+  ];
+  const outstandingTickets: string[] = [];
+  for (const previewId of previewIds) {
+    for (let batch = 0; batch < 5; batch += 1) {
+      const responses = await Promise.all(
+        Array.from({ length: 8 }, () => register(base, previewId, PNG_BYTES, "image/png")),
+      );
+      for (const response of responses) {
+        assert.equal(response.status, 200, await response.clone().text());
+        const body = (await response.json()) as { ticket: string; tokenKey: string };
+        assert.equal(body.tokenKey, first.tokenKey);
+        outstandingTickets.push(body.ticket);
+      }
+    }
+  }
+
+  // A still-unredeemed ticket redeems once for the same canonical cookie; siblings stay valid.
+  const lastTicket = outstandingTickets[outstandingTickets.length - 1]!;
+  const activated = await activate(base, lastTicket);
+  assert.equal(activated.status, 204);
+  assert.equal(previewCookie(activated).split(";")[0], first.cookiePair);
+  assert.equal((await activate(base, lastTicket)).status, 401);
+  const siblingTicket = outstandingTickets[0]!;
+  assert.equal((await activate(base, siblingTicket)).status, 204);
 });

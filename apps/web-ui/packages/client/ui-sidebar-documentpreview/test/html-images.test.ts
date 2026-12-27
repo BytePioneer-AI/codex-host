@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { packHtml } from "../src/client/html/pack.ts";
 import { createBasicHtmlDocument } from "../src/client/html/basic-document.ts";
 import { createHtmlDocument } from "../src/client/html/bootstrap.ts";
@@ -10,6 +10,60 @@ const bytes = (text: string) => new TextEncoder().encode(text);
 const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0]);
 
 describe("HTML local images", () => {
+  it.each(["read", "register"])(
+    "does not block interactive preview when image %s stalls",
+    async (stage) => {
+      vi.useFakeTimers();
+      try {
+        let stalledSignal: AbortSignal | undefined;
+        const bundlePromise = packHtml(
+          bytes('<img src="photo.png"><img src="other.png">'),
+          async (_reference, signal) =>
+            stage === "read"
+              ? new Promise<never>(() => {
+                  stalledSignal = signal;
+                })
+              : ({ data: png, absolutePath: "/project/photo.png" } as never),
+          new AbortController().signal,
+          true,
+          async (_image, signal) =>
+            stage === "register"
+              ? new Promise<never>(() => {
+                  stalledSignal = signal;
+                })
+              : { url: "https://app.example/image" },
+        );
+        await vi.advanceTimersByTimeAsync(15_000);
+        const bundle = await Promise.race([bundlePromise, Promise.resolve(undefined)]);
+        expect(bundle?.imageIssue).toBe("unavailable");
+        expect(bundle?.skippedImages).toEqual(["photo.png", "other.png"]);
+        expect(stalledSignal?.aborted).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
+    ["..", "../photo.png"],
+    ["assets/..", "assets/../photo.png"],
+    ["assets/%2e%2e", "assets/%2e%2e/photo.png"],
+    ["assets/page.html", "assets/photo.png"],
+  ])("resolves base %s according to URL directory semantics", async (base, expected) => {
+    const reads: string[] = [];
+    await packHtml(
+      bytes(`<base href="${base}"><img src="photo.png">`),
+      async (reference) => {
+        reads.push(reference);
+        return { data: png, absolutePath: "/project/photo.png" } as never;
+      },
+      new AbortController().signal,
+      true,
+      async () => ({ url: "http://localhost/api/preview-images/id/handle" }),
+    );
+    expect(reads).toEqual([expected]);
+  });
+
   it("resolves interactive images against a relative base without replacing remote-base images", async () => {
     const calls: string[] = [];
     const read = async (reference: string) => {

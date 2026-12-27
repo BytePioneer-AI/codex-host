@@ -5,6 +5,7 @@ import {
   PREVIEW_IMAGE_ID_PATTERN,
   PREVIEW_IMAGE_INSECURE_CONTEXT_CODE,
   PREVIEW_IMAGE_MAX_BYTES,
+  PREVIEW_IMAGE_MEDIA_TYPES,
   PREVIEW_IMAGE_PATH_PREFIX,
   PREVIEW_IMAGE_REGISTER_PATH,
   PREVIEW_IMAGE_RELEASE_PATH,
@@ -21,6 +22,30 @@ const CONTROL_BODY_LIMIT = 4096;
 const ACTIVATE_BODY_LIMIT = 1024;
 const ACTIVATE_FAILURE_WINDOW_MS = 60 * 1000;
 const ACTIVATE_MAX_FAILURES = 30;
+const REGISTER_MAX_IN_FLIGHT_REQUESTS = 64;
+const REGISTER_MAX_IN_FLIGHT_BYTES = 256 * 1024 * 1024;
+const REGISTER_MAX_CREDENTIAL_IN_FLIGHT_REQUESTS = 16;
+const REGISTER_MAX_CREDENTIAL_IN_FLIGHT_BYTES = 64 * 1024 * 1024;
+const REGISTER_BODY_TIMEOUT_MS = 30 * 1000;
+
+export interface PreviewImageUploadLimits {
+  readonly maxInFlightRequests?: number;
+  readonly maxInFlightBytes?: number;
+  readonly maxCredentialInFlightRequests?: number;
+  readonly maxCredentialInFlightBytes?: number;
+  readonly uploadTimeoutMs?: number;
+}
+
+interface UploadBudgetUsage {
+  requests: number;
+  bytes: number;
+}
+
+interface ActiveRegistration {
+  readonly previewId: string;
+  revoked: boolean;
+  readonly abortController: AbortController;
+}
 
 function parseCookie(header: string | undefined, name: string): string | undefined {
   if (header === undefined || header === "") {
@@ -64,13 +89,25 @@ function isSecurePreviewRequest(request: IncomingMessage, trust: RequestTrust): 
 export class PreviewImageHttp {
   readonly revoke: (credential: string) => string[];
   private readonly revocationStores = new WeakSet<AccessTokenStore>();
-  private readonly registrations = new Map<
-    string,
-    Set<{ readonly previewId: string; revoked: boolean }>
-  >();
+  private readonly registrations = new Map<string, Set<ActiveRegistration>>();
   private readonly activateFailures = new Map<string, { count: number; resetAt: number }>();
+  private readonly uploadLimits: Required<PreviewImageUploadLimits>;
+  private readonly globalUploads: UploadBudgetUsage = { requests: 0, bytes: 0 };
+  private readonly credentialUploads = new Map<string, UploadBudgetUsage>();
 
-  constructor(private readonly images: PreviewImages) {
+  constructor(
+    private readonly images: PreviewImages,
+    uploadLimits: PreviewImageUploadLimits = {},
+  ) {
+    this.uploadLimits = {
+      maxInFlightRequests: uploadLimits.maxInFlightRequests ?? REGISTER_MAX_IN_FLIGHT_REQUESTS,
+      maxInFlightBytes: uploadLimits.maxInFlightBytes ?? REGISTER_MAX_IN_FLIGHT_BYTES,
+      maxCredentialInFlightRequests:
+        uploadLimits.maxCredentialInFlightRequests ?? REGISTER_MAX_CREDENTIAL_IN_FLIGHT_REQUESTS,
+      maxCredentialInFlightBytes:
+        uploadLimits.maxCredentialInFlightBytes ?? REGISTER_MAX_CREDENTIAL_IN_FLIGHT_BYTES,
+      uploadTimeoutMs: uploadLimits.uploadTimeoutMs ?? REGISTER_BODY_TIMEOUT_MS,
+    };
     this.revoke = (credential) => {
       this.invalidateRegistrations(credential);
       return images.revoke(credential);
@@ -81,8 +118,41 @@ export class PreviewImageHttp {
     for (const registration of this.registrations.get(credential) ?? []) {
       if (previewId === undefined || registration.previewId === previewId) {
         registration.revoked = true;
+        registration.abortController.abort();
       }
     }
+  }
+
+  private acquireUpload(credential: string, reservedBytes: number): (() => void) | undefined {
+    const limits = this.uploadLimits;
+    const perCredential = this.credentialUploads.get(credential) ?? { requests: 0, bytes: 0 };
+    if (
+      this.globalUploads.requests + 1 > limits.maxInFlightRequests ||
+      this.globalUploads.bytes + reservedBytes > limits.maxInFlightBytes ||
+      perCredential.requests + 1 > limits.maxCredentialInFlightRequests ||
+      perCredential.bytes + reservedBytes > limits.maxCredentialInFlightBytes
+    ) {
+      return undefined;
+    }
+    this.globalUploads.requests += 1;
+    this.globalUploads.bytes += reservedBytes;
+    perCredential.requests += 1;
+    perCredential.bytes += reservedBytes;
+    this.credentialUploads.set(credential, perCredential);
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      this.globalUploads.requests -= 1;
+      this.globalUploads.bytes -= reservedBytes;
+      perCredential.requests -= 1;
+      perCredential.bytes -= reservedBytes;
+      if (perCredential.requests === 0) {
+        this.credentialUploads.delete(credential);
+      }
+    };
   }
 
   /** Single HTTP entry for handle GET/HEAD and authenticated register/release POST. */
@@ -133,9 +203,10 @@ export class PreviewImageHttp {
       if (pathname === PREVIEW_IMAGE_REGISTER_PATH) {
         const secure = isSecurePreviewRequest(request, trust);
         const requestUrl = new URL(request.url ?? "/", "http://localhost");
-        const registration = {
+        const registration: ActiveRegistration = {
           previewId: requestUrl.searchParams.get("previewId") ?? "",
           revoked: false,
+          abortController: new AbortController(),
         };
         const registrations = this.registrations.get(credential) ?? new Set();
         registrations.add(registration);
@@ -170,7 +241,7 @@ export class PreviewImageHttp {
     response: ServerResponse,
     credential: string,
     secure: boolean,
-    registration: { readonly previewId: string; readonly revoked: boolean },
+    registration: ActiveRegistration,
   ): Promise<void> {
     if (!secure) {
       request.resume();
@@ -182,25 +253,75 @@ export class PreviewImageHttp {
       );
       return;
     }
+    if (!PREVIEW_IMAGE_ID_PATTERN.test(registration.previewId)) {
+      request.resume();
+      writeControlError(response, 400, "preview-image/invalid", "Invalid preview identifier");
+      return;
+    }
     const mediaType =
       String(request.headers["content-type"] ?? "")
         .split(";")[0]
         ?.trim()
         .toLowerCase() ?? "";
-    const bytes = await readLimitedBody(request, response, PREVIEW_IMAGE_MAX_BYTES);
-    if (bytes === undefined) {
+    if (!(PREVIEW_IMAGE_MEDIA_TYPES as readonly string[]).includes(mediaType)) {
+      request.resume();
+      writeControlError(response, 415, "preview-image/unsupported-type", "Unsupported image type");
       return;
     }
-    if (registration.revoked) {
-      writeControlError(response, 401, "preview-image/revoked", "Preview credential was revoked");
+    const declaredLength = parseContentLength(request.headers["content-length"]);
+    if (declaredLength === "invalid") {
+      request.resume();
+      writeControlError(response, 400, "preview-image/invalid", "Invalid content length");
+      return;
+    }
+    if (declaredLength !== undefined && declaredLength > PREVIEW_IMAGE_MAX_BYTES) {
+      request.resume();
+      writeControlError(response, 413, "preview-image/too-large", "Request body is too large");
+      return;
+    }
+
+    // Known Content-Length fills one exact Buffer; chunked concat peak needs 2x the body limit.
+    const reservedBytes = declaredLength ?? PREVIEW_IMAGE_MAX_BYTES * 2;
+    const releaseBudget = this.acquireUpload(credential, reservedBytes);
+    if (releaseBudget === undefined) {
+      request.resume();
+      writeControlError(
+        response,
+        429,
+        "preview-image/too-many-uploads",
+        "Too many concurrent image uploads",
+        { connection: "close" },
+      );
       return;
     }
     try {
+      const bodyResult = await readLimitedBody(request, PREVIEW_IMAGE_MAX_BYTES, {
+        ...(declaredLength === undefined ? {} : { expectedLength: declaredLength }),
+        signal: registration.abortController.signal,
+        timeoutMs: this.uploadLimits.uploadTimeoutMs,
+        releaseBudget,
+      });
+      if (!("bytes" in bodyResult)) {
+        if ("failure" in bodyResult && !response.writableEnded && !response.destroyed) {
+          writeControlError(
+            response,
+            bodyResult.failure.status,
+            bodyResult.failure.code,
+            bodyResult.failure.message,
+            bodyResult.close ? { connection: "close" } : undefined,
+          );
+        }
+        return;
+      }
+      if (registration.revoked || registration.abortController.signal.aborted) {
+        writeControlError(response, 401, "preview-image/revoked", "Preview credential was revoked");
+        return;
+      }
       const result = this.images.register({
         previewId: registration.previewId,
         credential,
         mediaType,
-        bytes,
+        bytes: bodyResult.bytes,
       });
       writeControlJson(
         response,
@@ -208,7 +329,11 @@ export class PreviewImageHttp {
         JSON.stringify({ id: result.id, ticket: result.ticket, tokenKey: result.tokenKey }),
       );
     } catch (error) {
-      writeFailure(response, error);
+      if (!response.writableEnded && !response.destroyed) {
+        writeFailure(response, error);
+      }
+    } finally {
+      releaseBudget();
     }
   }
 
@@ -273,10 +398,20 @@ export class PreviewImageHttp {
       );
       return;
     }
-    const bytes = await readLimitedBody(request, response, ACTIVATE_BODY_LIMIT);
-    if (bytes === undefined) {
+    const bodyResult = await readLimitedBody(request, ACTIVATE_BODY_LIMIT);
+    if (!("bytes" in bodyResult)) {
+      if ("failure" in bodyResult && !response.writableEnded && !response.destroyed) {
+        writeControlError(
+          response,
+          bodyResult.failure.status,
+          bodyResult.failure.code,
+          bodyResult.failure.message,
+          bodyResult.close ? { connection: "close" } : undefined,
+        );
+      }
       return;
     }
+    const bytes = bodyResult.bytes;
     try {
       const result = this.images.activate(bytes.toString("utf8").trim());
       response
@@ -315,10 +450,20 @@ export class PreviewImageHttp {
     response: ServerResponse,
     credential: string,
   ): Promise<void> {
-    const bytes = await readLimitedBody(request, response, CONTROL_BODY_LIMIT);
-    if (bytes === undefined) {
+    const bodyResult = await readLimitedBody(request, CONTROL_BODY_LIMIT);
+    if (!("bytes" in bodyResult)) {
+      if ("failure" in bodyResult && !response.writableEnded && !response.destroyed) {
+        writeControlError(
+          response,
+          bodyResult.failure.status,
+          bodyResult.failure.code,
+          bodyResult.failure.message,
+          bodyResult.close ? { connection: "close" } : undefined,
+        );
+      }
       return;
     }
+    const bytes = bodyResult.bytes;
     let parsed: unknown;
     try {
       parsed = JSON.parse(bytes.toString("utf8"));
@@ -390,11 +535,17 @@ function writeImageHeaders(
   });
 }
 
-function writeControlJson(response: ServerResponse, status: number, body: string): void {
+function writeControlJson(
+  response: ServerResponse,
+  status: number,
+  body: string,
+  headers: Record<string, string> = {},
+): void {
   response.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
+    ...headers,
   });
   response.end(body);
 }
@@ -404,8 +555,9 @@ function writeControlError(
   status: number,
   code: string,
   message: string,
+  headers?: Record<string, string>,
 ): void {
-  writeControlJson(response, status, JSON.stringify({ error: { code, message } }));
+  writeControlJson(response, status, JSON.stringify({ error: { code, message } }), headers);
 }
 
 function writeFailure(response: ServerResponse, error: unknown): void {
@@ -416,29 +568,165 @@ function writeFailure(response: ServerResponse, error: unknown): void {
   writeControlError(response, 500, "preview-image/internal", "Preview image operation failed");
 }
 
-async function readLimitedBody(
-  request: IncomingMessage,
-  response: ServerResponse,
-  limit: number,
-): Promise<Buffer | undefined> {
-  if (Number(request.headers["content-length"]) > limit) {
-    request.resume();
-    writeControlError(response, 413, "preview-image/too-large", "Request body is too large");
+function parseContentLength(value: string | string[] | undefined): number | "invalid" | undefined {
+  if (value === undefined) {
     return undefined;
   }
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
-    size += buffer.length;
-    if (size > limit) {
-      request.resume();
-      writeControlError(response, 413, "preview-image/too-large", "Request body is too large");
-      return undefined;
-    }
-    chunks.push(buffer);
+  if (Array.isArray(value) || !/^\d+$/u.test(value)) {
+    return "invalid";
   }
-  return Buffer.concat(chunks);
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : "invalid";
+}
+
+type BodyReadResult =
+  | { readonly bytes: Buffer }
+  | {
+      readonly failure: {
+        readonly status: number;
+        readonly code: string;
+        readonly message: string;
+      };
+      readonly close: boolean;
+    }
+  | { readonly disconnected: true };
+
+function readLimitedBody(
+  request: IncomingMessage,
+  limit: number,
+  options: {
+    readonly expectedLength?: number;
+    readonly signal?: AbortSignal;
+    readonly timeoutMs?: number;
+    readonly releaseBudget?: () => void;
+  } = {},
+): Promise<BodyReadResult> {
+  const expectedLength = options.expectedLength;
+  const capacityLimit = expectedLength ?? limit;
+  return new Promise((resolve) => {
+    let settled = false;
+    let size = 0;
+    let chunks: Buffer[] | undefined = expectedLength === undefined ? [] : undefined;
+    let buffer: Buffer | undefined =
+      expectedLength === undefined ? undefined : Buffer.alloc(expectedLength);
+    const noop = (): void => {};
+    let timer: NodeJS.Timeout | undefined;
+
+    const finish = (result: BodyReadResult, drain = false): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      options.releaseBudget?.();
+      chunks = undefined;
+      buffer = undefined;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      request.off("data", onData);
+      request.off("end", onEnd);
+      request.off("error", onError);
+      request.off("aborted", onAborted);
+      request.off("close", onClose);
+      options.signal?.removeEventListener("abort", onAbort);
+      if (drain) {
+        // Discard remaining incoming bytes without retaining chunks; close on response finish.
+        request.on("error", noop);
+        request.once("close", () => request.off("error", noop));
+        request.resume();
+      }
+      resolve(result);
+    };
+    const onData = (chunk: unknown): void => {
+      const current = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+      if (size + current.length > capacityLimit) {
+        finish(
+          {
+            failure: {
+              status: 413,
+              code: "preview-image/too-large",
+              message: "Request body is too large",
+            },
+            close: true,
+          },
+          true,
+        );
+        return;
+      }
+      if (buffer !== undefined) {
+        current.copy(buffer, size);
+      } else {
+        chunks?.push(current);
+      }
+      size += current.length;
+    };
+    const onEnd = (): void => {
+      if (expectedLength !== undefined) {
+        if (size !== expectedLength || buffer === undefined) {
+          finish(
+            {
+              failure: {
+                status: 400,
+                code: "preview-image/invalid",
+                message: "Incomplete request body",
+              },
+              close: true,
+            },
+            true,
+          );
+          return;
+        }
+        finish({ bytes: buffer });
+        return;
+      }
+      finish({ bytes: Buffer.concat(chunks ?? [], size) });
+    };
+    const onError = (): void => finish({ disconnected: true });
+    const onAborted = (): void => finish({ disconnected: true });
+    const onClose = (): void => {
+      if (!request.complete) {
+        finish({ disconnected: true });
+      }
+    };
+    const onAbort = (): void =>
+      finish(
+        {
+          failure: {
+            status: 401,
+            code: "preview-image/revoked",
+            message: "Preview credential was revoked",
+          },
+          close: true,
+        },
+        true,
+      );
+
+    request.on("data", onData);
+    request.on("end", onEnd);
+    request.on("error", onError);
+    request.on("aborted", onAborted);
+    request.on("close", onClose);
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => {
+      finish(
+        {
+          failure: {
+            status: 408,
+            code: "preview-image/timeout",
+            message: "Request body upload timed out",
+          },
+          close: true,
+        },
+        true,
+      );
+    }, options.timeoutMs ?? REGISTER_BODY_TIMEOUT_MS);
+    timer.unref();
+
+    if (options.signal?.aborted) {
+      onAbort();
+    }
+  });
 }
 
 /** Shared HTTP adapter for the Web entry point; token revocation is wired lazily on first use. */

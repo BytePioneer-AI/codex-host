@@ -18,6 +18,12 @@ const PREVIEW_IMAGE_TTL_MS = 12 * 60 * 60 * 1000;
 const PREVIEW_IMAGE_CLEANUP_MS = 10 * 60 * 1000;
 const ACTIVATION_TICKET_TTL_MS = 60 * 1000;
 const ACTIVATION_TICKET_MAX_COUNT = 1024;
+const ACTIVATION_TICKET_MAX_PER_CREDENTIAL = 128;
+
+export interface PreviewImageTicketLimits {
+  readonly maxTotal?: number;
+  readonly maxPerCredential?: number;
+}
 
 export class PreviewImageError extends Error {
   constructor(
@@ -43,6 +49,13 @@ interface ActivationTicket {
   readonly expiresAt: number;
 }
 
+interface PendingSessionTicket {
+  readonly key: string;
+  readonly ticket: string;
+  readonly tokenHash: Buffer;
+  readonly expiresAt: number;
+}
+
 interface PreviewSession {
   readonly previewId: string;
   readonly credential: string;
@@ -50,6 +63,7 @@ interface PreviewSession {
   readonly handles: Map<string, PreviewHandle>;
   totalBytes: number;
   lastAccessAt: number;
+  pendingTicket?: PendingSessionTicket | undefined;
 }
 
 export interface PreviewImageReadResult {
@@ -121,12 +135,18 @@ export class PreviewImages {
   /** Outstanding one-time activation tickets keyed by ticket hash (never the raw ticket). */
   private readonly tickets = new Map<string, ActivationTicket>();
   private totalBytes = 0;
+  private readonly maxTickets: number;
+  private readonly maxTicketsPerCredential: number;
   private readonly cleanupTimer: NodeJS.Timeout;
 
   constructor(
     private readonly now: () => number = Date.now,
     private readonly maxGlobalBytes = PREVIEW_IMAGE_MAX_GLOBAL_BYTES,
+    ticketLimits: PreviewImageTicketLimits = {},
   ) {
+    this.maxTickets = ticketLimits.maxTotal ?? ACTIVATION_TICKET_MAX_COUNT;
+    this.maxTicketsPerCredential =
+      ticketLimits.maxPerCredential ?? ACTIVATION_TICKET_MAX_PER_CREDENTIAL;
     this.cleanupTimer = setInterval(() => this.cleanup(this.now()), PREVIEW_IMAGE_CLEANUP_MS);
     this.cleanupTimer.unref();
   }
@@ -181,14 +201,31 @@ export class PreviewImages {
       canonical = { token, hash: tokenHash(token) };
     }
 
+    // Reuse the session's still-unredeemed ticket: cookie-reusing registrations do not redeem, and
+    // keeping at most one outstanding ticket per session prevents image volume from filling the pool.
+    const pending = existing?.pendingTicket;
+    const livePending =
+      pending !== undefined &&
+      now < pending.expiresAt &&
+      hashesEqual(pending.tokenHash, canonical.hash) &&
+      this.tickets.has(pending.key)
+        ? pending
+        : undefined;
+    if (livePending === undefined) {
+      // Check new-ticket capacity before mutating handles or sessions so failure is atomic.
+      this.assertTicketCapacity(input.credential);
+    }
+
+    let session: PreviewSession;
     let id: string;
     if (existing !== undefined) {
-      id = this.addHandle(existing, input.mediaType, input.bytes, now);
-      existing.tokenHash = canonical.hash;
+      session = existing;
+      id = this.addHandle(session, input.mediaType, input.bytes, now);
+      session.tokenHash = canonical.hash;
     } else {
       let owned = 0;
-      for (const session of this.previews.values()) {
-        if (session.credential === input.credential) {
+      for (const item of this.previews.values()) {
+        if (item.credential === input.credential) {
           owned += 1;
         }
       }
@@ -199,7 +236,7 @@ export class PreviewImages {
           "Too many open interactive image previews",
         );
       }
-      const session: PreviewSession = {
+      session = {
         previewId: input.previewId,
         credential: input.credential,
         tokenHash: canonical.hash,
@@ -211,14 +248,16 @@ export class PreviewImages {
       id = this.addHandle(session, input.mediaType, input.bytes, now);
       this.previews.set(input.previewId, session);
     }
+    session.pendingTicket =
+      livePending ??
+      this.issueTicket({
+        credential: input.credential,
+        previewId: input.previewId,
+        canonical,
+        now,
+      });
     this.credentialTokens.set(input.credential, canonical);
-    const ticket = this.issueTicket({
-      credential: input.credential,
-      previewId: input.previewId,
-      canonical,
-      now,
-    });
-    return { id, ticket, tokenKey: canonical.hash.toString("hex") };
+    return { id, ticket: session.pendingTicket.ticket, tokenKey: canonical.hash.toString("hex") };
   }
 
   /**
@@ -247,7 +286,26 @@ export class PreviewImages {
       throw new PreviewImageError(401, "preview-image/invalid-ticket", "Invalid activation ticket");
     }
     this.tickets.delete(key);
+    if (session.pendingTicket?.key === key) {
+      session.pendingTicket = undefined;
+    }
     return { cookie: this.cookie(entry.credential, entry.token) };
+  }
+
+  private assertTicketCapacity(credential: string): void {
+    let owned = 0;
+    for (const entry of this.tickets.values()) {
+      if (entry.credential === credential) {
+        owned += 1;
+      }
+    }
+    if (this.tickets.size >= this.maxTickets || owned >= this.maxTicketsPerCredential) {
+      throw new PreviewImageError(
+        429,
+        "preview-image/too-many-tickets",
+        "Too many pending activation tickets",
+      );
+    }
   }
 
   private issueTicket(input: {
@@ -255,23 +313,26 @@ export class PreviewImages {
     readonly previewId: string;
     readonly canonical: { readonly token: string; readonly hash: Buffer };
     readonly now: number;
-  }): string {
-    while (this.tickets.size >= ACTIVATION_TICKET_MAX_COUNT) {
-      const oldest = this.tickets.keys().next().value;
-      if (oldest === undefined) {
-        break;
-      }
-      this.tickets.delete(oldest);
+  }): PendingSessionTicket {
+    let ticket = randomBytes(32).toString("base64url");
+    let key = tokenHash(ticket).toString("hex");
+    while (this.tickets.has(key)) {
+      ticket = randomBytes(32).toString("base64url");
+      key = tokenHash(ticket).toString("hex");
     }
-    const ticket = randomBytes(32).toString("base64url");
-    this.tickets.set(tokenHash(ticket).toString("hex"), {
+    this.tickets.set(key, {
       credential: input.credential,
       previewId: input.previewId,
       token: input.canonical.token,
       tokenHash: input.canonical.hash,
       expiresAt: input.now + ACTIVATION_TICKET_TTL_MS,
     });
-    return ticket;
+    return {
+      key,
+      ticket,
+      tokenHash: input.canonical.hash,
+      expiresAt: input.now + ACTIVATION_TICKET_TTL_MS,
+    };
   }
 
   release(previewId: string, credential: string): void {

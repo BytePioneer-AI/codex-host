@@ -29,6 +29,43 @@ export type RegisterHtmlImage = (
 const MAX_ASSET_BYTES = 4 * 1024 * 1024;
 export const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 const MAX_ASSETS = 64;
+const IMAGE_TIMEOUT_MS = 10_000;
+
+class ImageTimeoutError extends Error {}
+
+async function withImageDeadline<T>(
+  operation: (signal: AbortSignal) => Promise<T>,
+  signal: AbortSignal,
+  deadline: number,
+): Promise<T> {
+  const controller = new AbortController();
+  let abort = () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    signal.throwIfAborted();
+    if (Date.now() >= deadline) {
+      throw new ImageTimeoutError();
+    }
+    const timeout = new Promise<never>((_resolve, reject) => {
+      abort = () => {
+        reject(signal.reason);
+        controller.abort(signal.reason);
+      };
+      signal.addEventListener("abort", abort, { once: true });
+      timer = setTimeout(
+        () => {
+          reject(new ImageTimeoutError());
+          controller.abort();
+        },
+        Math.max(0, deadline - Date.now()),
+      );
+    });
+    return await Promise.race([operation(controller.signal), timeout]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+  }
+}
 
 /** Whether this reference can be read relative to the original document, never the parent application URL. */
 function relative(reference: string): boolean {
@@ -48,7 +85,12 @@ function imageReferenceWithBase(reference: string, base: string | undefined): st
     return reference;
   }
   const path = base.split(/[?#]/u, 1)[0]?.replaceAll("\\", "/") ?? "";
-  const directory = path.endsWith("/") ? path : path.slice(0, path.lastIndexOf("/") + 1);
+  const dotSegment = /(?:^|\/)(?:\.|%2e){1,2}$/iu.test(path);
+  const directory = path.endsWith("/")
+    ? path
+    : dotSegment
+      ? `${path}/`
+      : path.slice(0, path.lastIndexOf("/") + 1);
   return directory + reference;
 }
 
@@ -139,6 +181,7 @@ export async function packHtml(
   let imageCount = 0;
   let imageBudget = MAX_TOTAL_BYTES;
   let outputTotal = data.byteLength;
+  let imageDeadline: number | undefined;
   for (const element of elements) {
     if (element.localName === "img") {
       const reference = (element.getAttribute("src") as string).trim();
@@ -160,15 +203,22 @@ export async function packHtml(
       }
       try {
         signal.throwIfAborted();
-        const asset = await readRelative(
-          imageReferenceWithBase(reference, interactive ? baseHref : undefined),
-          signal,
-          true,
-          limit,
-          (count) => {
-            imageBudget -= count;
-          },
-        );
+        const read = (readSignal: AbortSignal) =>
+          readRelative(
+            imageReferenceWithBase(reference, interactive ? baseHref : undefined),
+            readSignal,
+            true,
+            limit,
+            (count) => {
+              imageBudget -= count;
+            },
+          );
+        if (interactive) {
+          imageDeadline ??= Date.now() + IMAGE_TIMEOUT_MS;
+        }
+        const asset = interactive
+          ? await withImageDeadline(read, signal, imageDeadline as number)
+          : await read(signal);
         signal.throwIfAborted();
         const size = asset.data.byteLength;
         if (size > MAX_ASSET_BYTES || total + size > MAX_TOTAL_BYTES) {
@@ -183,7 +233,12 @@ export async function packHtml(
           if (registerImage === undefined) {
             continue;
           }
-          const registered = await registerImage({ mediaType, data: asset.data }, signal);
+          const registered = await withImageDeadline(
+            (registrationSignal) =>
+              registerImage({ mediaType, data: asset.data }, registrationSignal),
+            signal,
+            imageDeadline as number,
+          );
           signal.throwIfAborted();
           if ("failure" in registered) {
             if (registered.failure === "insecure-context") {
@@ -218,8 +273,11 @@ export async function packHtml(
         total += size;
         outputTotal += outputCost;
         assets.push({ kind: "image", reference, data: asset.data, mediaType });
-      } catch {
+      } catch (error) {
         signal.throwIfAborted();
+        if (error instanceof ImageTimeoutError) {
+          imageIssue = "unavailable";
+        }
       }
       continue;
     }
@@ -266,7 +324,7 @@ export async function packHtml(
   };
 }
 
-function imageType(data: Uint8Array): string | undefined {
+function imageType(data: Uint8Array<ArrayBuffer>): string | undefined {
   if (
     data.length >= 8 &&
     [137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => data[index] === byte)

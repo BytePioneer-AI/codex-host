@@ -12,7 +12,10 @@ const BASE = "http://127.0.0.1:4400/";
 const PREVIEW_ID = "pv-0123456789abcdef";
 const HANDLE_ID = "handle0123456789abcd";
 const HANDLE_ID_2 = "handle0123456789abcd-2";
+const PREVIEW_ID_2 = "pv-1123456789abcdef";
 const TICKET = "ticket0123456789abcdefghijklm";
+const TICKET_A = "ticket-a-0123456789abcdefghij";
+const TICKET_B = "ticket-b-0123456789abcdefghij";
 const TOKEN_KEY = "a".repeat(64);
 const DATA = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0]);
 
@@ -242,5 +245,79 @@ describe("preview image HTTP client", () => {
     expect(await client.registerPreviewImage(PREVIEW_ID, "image/png", DATA, signal)).toEqual({
       failure: "unavailable",
     });
+  });
+
+  it("keeps concurrent previews independent when one preview is cancelled and released", async () => {
+    const { fetchImpl: baseFetch, calls } = mockTransport({
+      registerBodies: [
+        { id: HANDLE_ID, ticket: TICKET_A, tokenKey: TOKEN_KEY },
+        { id: HANDLE_ID_2, ticket: TICKET_B, tokenKey: TOKEN_KEY },
+      ],
+    });
+    let releasedA = false;
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (new URL(String(input)).pathname === PREVIEW_IMAGE_RELEASE_PATH) {
+        releasedA = true;
+      }
+      return baseFetch(input, init);
+    }) as typeof fetch;
+
+    const redeemed = new Set<string>();
+    const activatedTickets: string[] = [];
+    let cookieSet = false;
+    let bothActivating!: () => void;
+    const concurrent = new Promise<void>((resolve) => {
+      bothActivating = resolve;
+    });
+
+    const client = createHtmlImageRegistrar(
+      BASE,
+      fetchImpl,
+      async (url) => {
+        const handleId = new URL(url).pathname.split("/").pop();
+        return cookieSet && !(releasedA && handleId === HANDLE_ID);
+      },
+      async (_url, ticket, signal) => {
+        activatedTickets.push(ticket);
+        if (activatedTickets.length === 2) {
+          bothActivating();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        signal.throwIfAborted();
+        if ((ticket === TICKET_A && releasedA) || redeemed.has(ticket)) {
+          return false;
+        }
+        redeemed.add(ticket);
+        cookieSet = true;
+        return true;
+      },
+    );
+
+    const controllerA = new AbortController();
+    const previewA = client.registerPreviewImage(PREVIEW_ID, "image/png", DATA, controllerA.signal);
+    // B starts concurrently and is already inside its own activation before A aborts/releases.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const previewB = client.registerPreviewImage(
+      PREVIEW_ID_2,
+      "image/png",
+      DATA,
+      new AbortController().signal,
+    );
+    await concurrent;
+
+    client.releasePreviewImages(PREVIEW_ID);
+    controllerA.abort(new Error("preview A closed"));
+
+    await expect(previewA).rejects.toThrow("preview A closed");
+    expect(await previewB).toEqual({
+      url: new URL(`api/preview-images/${PREVIEW_ID_2}/${HANDLE_ID_2}`, BASE).href,
+    });
+    expect(activatedTickets).toEqual([TICKET_A, TICKET_B]);
+    expect(calls.filter((call) => call.url.includes(PREVIEW_IMAGE_RELEASE_PATH))).toHaveLength(1);
+    expect(
+      JSON.parse(
+        String(calls.find((call) => call.url.includes(PREVIEW_IMAGE_RELEASE_PATH))?.init.body),
+      ),
+    ).toEqual({ previewId: PREVIEW_ID });
   });
 });

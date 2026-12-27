@@ -77,30 +77,27 @@ if(bundle.assets.length||bundle.images.length||bundle.skippedImages.length){
       if(element.getAttribute(attribute)===asset.reference)element.setAttribute(attribute,url);
     }
   }
-  const visitImages=(scope,reference,fn)=>{
+  const imageUrls=new Map(bundle.images.map(image=>[image.reference,image.url]));
+  const skippedImages=new Set(bundle.skippedImages);
+  const visitImages=scope=>{
     for(const element of scope.querySelectorAll('img[src]')){
-      if(element.getAttribute('src').trim()===reference){
-        fn(element);
+      const reference=element.getAttribute('src').trim();
+      const url=imageUrls.get(reference);
+      if(url!==undefined){
+        const fragment=reference.indexOf('#');
+        const suffix=fragment<0?'':reference.slice(fragment);
+        element.setAttribute('src',url+suffix);
+        element.removeAttribute('srcset');
+      }else if(skippedImages.has(reference)){
+        element.removeAttribute('src');
+        element.removeAttribute('srcset');
       }
     }
     for(const template of scope.querySelectorAll('template')){
-      visitImages(template.content,reference,fn);
+      visitImages(template.content);
     }
   };
-  for(const image of bundle.images){
-    const fragment=image.reference.indexOf('#');
-    const suffix=fragment<0?'':image.reference.slice(fragment);
-    visitImages(parsed,image.reference,element=>{
-      element.setAttribute('src',image.url+suffix);
-      element.removeAttribute('srcset');
-    });
-  }
-  for(const reference of bundle.skippedImages){
-    visitImages(parsed,reference,element=>{
-      element.removeAttribute('src');
-      element.removeAttribute('srcset');
-    });
-  }
+  visitImages(parsed);
   html='<!doctype html>'+parsed.documentElement.outerHTML;
 }
 document.open();document.write(html);document.close();

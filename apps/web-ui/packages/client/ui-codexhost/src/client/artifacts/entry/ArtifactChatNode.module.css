@@ -1,15 +1,15 @@
 /* Refined single-layer conversation Artifact object card (constrained width, whole-card clickable). */
 
 .row {
-  margin: 10px 0;
-  max-width: min(440px, 100%);
+  margin: 8px 0;
+  max-width: min(420px, 100%);
 }
 
 .card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
+  gap: 7px;
+  padding: 10px 13px;
   background: var(--dsw-alias-bg-layer-1);
   border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-alias-settings-card-radius);
@@ -89,11 +89,18 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 38px;
-  height: 38px;
+  width: 34px;
+  height: 34px;
   border-radius: var(--dsw-radius-m);
   border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-secondary);
+  transition: color var(--dsw-duration-fast) var(--dsw-ease-out);
   flex: none;
+}
+
+.card:hover .iconTile,
+.cardActive .iconTile {
+  color: var(--dsw-alias-label-primary);
 }
 
 .mutedIcon {

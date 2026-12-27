@@ -1,18 +1,15 @@
-/* Quiet semantic kind icon badges shared across gallery cards, viewer bar, and chat stream. */
+/* Neutral monochrome kind icon containers aligned with CodexHost's calm workspace surface. */
 
 .mark {
   display: inline-grid;
   flex: none;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   border-radius: var(--dsw-radius-xs);
-  color: var(--artifact-kind-fg, var(--dsw-alias-label-secondary));
-  background: color-mix(
-    in srgb,
-    var(--artifact-kind-fg, var(--dsw-alias-label-secondary)) 10%,
-    transparent
-  );
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-specific-sidebar-fill);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
 }
 
 .markLg {
@@ -21,26 +18,7 @@
   border-radius: var(--dsw-radius-sm);
 }
 
-.mark[data-artifact-kind="document"] {
-  --artifact-kind-fg: var(--dsw-alias-brand-primary);
-}
-
-.mark[data-artifact-kind="diagram"] {
-  --artifact-kind-fg: var(--dsw-alias-state-success-primary);
-}
-
-.mark[data-artifact-kind="web"] {
-  --artifact-kind-fg: var(--dsw-alias-state-warn-label);
-}
-
 :global(body[data-ds-dark-theme]) .mark {
-  background: color-mix(
-    in srgb,
-    var(--artifact-kind-fg, var(--dsw-alias-label-secondary)) 16%,
-    transparent
-  );
-}
-
-:global(body[data-ds-dark-theme]) .mark[data-artifact-kind="web"] {
-  --artifact-kind-fg: var(--dsw-alias-state-warn-secondary);
+  background: var(--dsw-alias-bg-layer-2);
+  border-color: var(--dsw-alias-border-l2);
 }

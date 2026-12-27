@@ -192,7 +192,7 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
             data-artifact-kind={effectiveKind}
             aria-hidden="true"
           >
-            {artifactKindIcon(effectiveKind, 18)}
+            {artifactKindIcon(effectiveKind, 16)}
           </span>
           <div className={css.textBlock}>
             <div className={css.titleRow}>

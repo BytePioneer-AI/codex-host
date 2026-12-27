@@ -1,6 +1,6 @@
 /** Shared formatting, icon lookup, and primitive label builders for Artifacts UI. */
 import { createElement, type ReactNode } from "react";
-import { File02Icon, FlowConnectionIcon, Globe02Icon } from "@hugeicons/core-free-icons";
+import { BrowserIcon, File02Icon, WorkflowSquare01Icon } from "@hugeicons/core-free-icons";
 import type { ArtifactAuthorKind, ArtifactKind } from "@codexhost/shared-contracts/artifacts";
 import {
   fileSizeText,
@@ -13,9 +13,9 @@ import type { ArtifactsTranslate } from "./locales.ts";
 export function artifactKindIcon(kind: ArtifactKind, size = 15): ReactNode {
   switch (kind) {
     case "diagram":
-      return createElement(UiIcon, { icon: FlowConnectionIcon, size });
+      return createElement(UiIcon, { icon: WorkflowSquare01Icon, size });
     case "web":
-      return createElement(UiIcon, { icon: Globe02Icon, size });
+      return createElement(UiIcon, { icon: BrowserIcon, size });
     case "document":
     default:
       return createElement(UiIcon, { icon: File02Icon, size });

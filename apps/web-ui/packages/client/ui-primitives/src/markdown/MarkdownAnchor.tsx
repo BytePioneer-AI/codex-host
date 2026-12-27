@@ -126,7 +126,11 @@ export function MarkdownAnchor({
     >
       {glyph
         ? withLeadingGlyph(
-            <LinkIconMedium kind="url" href={safeHref} className={css.linkIcon} />,
+            <LinkIconMedium
+              kind={artifactResolved ? "file" : "url"}
+              href={safeHref}
+              className={css.linkIcon}
+            />,
             children,
           )
         : children}

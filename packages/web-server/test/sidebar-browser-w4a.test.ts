@@ -201,8 +201,10 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
     try {
       // Both instances publish distinct 0600 per-instance descriptors under sidebar-browser-bridges/.
       assert.notEqual(resident.descriptorPath, transient.descriptorPath);
-      assert.equal((await stat(resident.descriptorPath)).mode & 0o777, 0o600);
-      assert.equal((await stat(transient.descriptorPath)).mode & 0o777, 0o600);
+      if (process.platform !== "win32") {
+        assert.equal((await stat(resident.descriptorPath)).mode & 0o777, 0o600);
+        assert.equal((await stat(transient.descriptorPath)).mode & 0o777, 0o600);
+      }
 
       // Closing the newer transient instance must keep the resident's per-instance file
       // and restore the legacy single-file pointer to the surviving resident instance.

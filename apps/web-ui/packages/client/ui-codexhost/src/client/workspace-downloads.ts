@@ -297,21 +297,24 @@ export class WorkspaceDownloadManager {
       params.sizeBytes >= 0
         ? params.sizeBytes
         : null;
+    const baseItem = {
+      id,
+      key,
+      sessionId: params.sessionId,
+      filePath: params.filePath,
+      saveAs: params.saveAs,
+      fileName,
+      isRemote,
+      totalBytes: knownSize,
+    };
     const url = workspaceDownloadUrl(params.sessionId, params.filePath);
     const savePicker = params.saveAs ? this.resolveSaveFilePicker() : undefined;
 
     if (this.desktopBridge && !savePicker) {
       this.insertItem(
         this.createBaseItem({
-          id,
-          key,
-          sessionId: params.sessionId,
-          filePath: params.filePath,
-          saveAs: params.saveAs,
-          fileName,
-          isRemote,
+          ...baseItem,
           transport: "desktop",
-          totalBytes: knownSize,
         }),
       );
       void this.startDesktopDownload(id, params.sessionId, params.filePath, fileName);
@@ -321,17 +324,10 @@ export class WorkspaceDownloadManager {
     if (this.mobileBridge && !savePicker) {
       this.insertItem(
         this.createBaseItem({
-          id,
-          key,
-          sessionId: params.sessionId,
-          filePath: params.filePath,
-          saveAs: params.saveAs,
+          ...baseItem,
           sourceUrl: url,
-          fileName,
-          isRemote,
           transport: "mobile-shell",
           mobilePlatform: this.mobileBridge.platform,
-          totalBytes: knownSize,
         }),
       );
       void this.startMobileBridgeUrlDownload(id, url, fileName, undefined, knownSize);
@@ -341,16 +337,9 @@ export class WorkspaceDownloadManager {
     if (this.isIosPwa()) {
       this.insertItem(
         this.createBaseItem({
-          id,
-          key,
-          sessionId: params.sessionId,
-          filePath: params.filePath,
-          saveAs: params.saveAs,
-          fileName,
-          isRemote,
+          ...baseItem,
           transport: "ios-pwa",
           mobilePlatform: "ios",
-          totalBytes: knownSize,
         }),
       );
       void runIosPwaWorkspaceDownload(this.iosCallbacks(), {
@@ -387,16 +376,9 @@ export class WorkspaceDownloadManager {
         if (picker !== undefined) {
           this.insertItem(
             this.createBaseItem({
-              id,
-              key,
-              sessionId: params.sessionId,
-              filePath: params.filePath,
-              saveAs: params.saveAs,
-              fileName,
-              isRemote,
+              ...baseItem,
               transport: "browser",
               mobilePlatform: browserMobilePlatform,
-              totalBytes: knownSize,
             }),
           );
           const pickerPromise = picker({ suggestedName: fileName });
@@ -412,16 +394,9 @@ export class WorkspaceDownloadManager {
         }
         this.insertItem({
           ...this.createBaseItem({
-            id,
-            key,
-            sessionId: params.sessionId,
-            filePath: params.filePath,
-            saveAs: params.saveAs,
-            fileName,
-            isRemote,
+            ...baseItem,
             transport: "browser",
             mobilePlatform: browserMobilePlatform,
-            totalBytes: knownSize,
           }),
           phase: "failed",
           errorCode: "too_large",
@@ -433,16 +408,9 @@ export class WorkspaceDownloadManager {
       this.triggerNativeDownload(url, fileName);
       this.insertItem({
         ...this.createBaseItem({
-          id,
-          key,
-          sessionId: params.sessionId,
-          filePath: params.filePath,
-          saveAs: params.saveAs,
-          fileName,
-          isRemote,
+          ...baseItem,
           transport: "browser-native",
           mobilePlatform: browserMobilePlatform,
-          totalBytes: knownSize,
         }),
         phase: "handed_off",
         finishedAt: this.now(),
@@ -452,16 +420,9 @@ export class WorkspaceDownloadManager {
 
     this.insertItem(
       this.createBaseItem({
-        id,
-        key,
-        sessionId: params.sessionId,
-        filePath: params.filePath,
-        saveAs: params.saveAs,
-        fileName,
-        isRemote,
+        ...baseItem,
         transport: "browser",
         mobilePlatform: browserMobilePlatform,
-        totalBytes: knownSize,
       }),
     );
     void this.startBrowserDownload(id, url, fileName, memoryLimit);

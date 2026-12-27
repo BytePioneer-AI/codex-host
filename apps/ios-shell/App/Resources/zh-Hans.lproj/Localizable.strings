@@ -131,6 +131,10 @@
 "notifications.toggle.live_activities" = "灵动岛与锁屏实时活动";
 "notifications.toggle.needs_attention" = "需要我处理时（审批 / 提问）";
 "notifications.toggle.task_finished" = "任务结束时（完成 / 失败）";
+"notifications.unmatched_host.message_generic" = "该通知来自未配对或已移除的电脑，请在列表中手动选择或重新配对目标电脑。";
+"notifications.unmatched_host.message_id" = "该通知来自未配对或已移除的电脑（%@），请手动选择或重新配对目标电脑。";
+"notifications.unmatched_host.message_named" = "收到来自“%@”的通知，但该电脑未配对或已从此设备移除。";
+"notifications.unmatched_host.title" = "未找到对应电脑";
 
 /* 会话页面 */
 "session.error.auth_repeated" = "身份验证多次失败，请尝试重新连接或重新配对。";

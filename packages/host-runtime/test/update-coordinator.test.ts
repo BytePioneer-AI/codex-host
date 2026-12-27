@@ -5,7 +5,12 @@ import os from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { updateCheckResultSchema } from "@codexhost/shared-contracts";
+import { HarnessPreferencesStore } from "@codexhost/harness-plugin-files";
+import {
+  UPDATE_PREFERENCES_GET_METHOD,
+  UPDATE_PREFERENCES_SET_METHOD,
+  updateCheckResultSchema,
+} from "@codexhost/shared-contracts";
 import type * as UpdateManager from "@codexhost/update-manager";
 
 import {
@@ -14,11 +19,16 @@ import {
   type CodexhostLatestRelease,
 } from "@codexhost/update-manager";
 
-import { createHostUpdateCoordinator } from "../src/update-coordinator.js";
+import {
+  createHostUpdateCoordinator,
+  HOST_UPDATE_DISCOVERY_TIMEOUT_MS,
+} from "../src/update-coordinator.js";
+import { handleHostUpdateRequest } from "../src/update-rpc.js";
 
 const discovery = vi.hoisted(() => ({
   cli: vi.fn(),
   http: vi.fn(),
+  lastTimeoutMs: undefined as number | undefined,
   cnb: vi.fn(async (): Promise<CodexhostLatestRelease> => {
     throw new Error("CNB mirror unavailable in default mock");
   }),
@@ -33,7 +43,12 @@ const npmRegistry = vi.hoisted(() => ({
   installable: vi.fn(async (): Promise<boolean> => true),
   prefetch: vi.fn(async (): Promise<void> => {}),
   latest: vi.fn(
-    async (_nodePath: string, _npmCliPath: string): Promise<CodexhostLatestRelease | null> => null,
+    async (
+      _nodePath: string,
+      _npmCliPath: string,
+      _run?: UpdateManager.NpmCommandRunner,
+      _timeoutMs?: number,
+    ): Promise<CodexhostLatestRelease | null> => null,
   ),
   realLatest: undefined as typeof UpdateManager.fetchLatestNpmRelease | undefined,
 }));
@@ -47,11 +62,13 @@ vi.mock("@codexhost/update-manager", async (importOriginal) => {
     fetchLatestGitHubManifestRelease: discovery.http,
     fetchLatestCnbRelease: discovery.cnb,
     fetchLatestR2Release: discovery.r2,
-    fetchLatestRelease: (fetchOptions: UpdateManager.LatestReleaseFetchOptions = {}) =>
-      original.fetchLatestRelease({
+    fetchLatestRelease: (fetchOptions: UpdateManager.LatestReleaseFetchOptions = {}) => {
+      discovery.lastTimeoutMs = fetchOptions.timeoutMs;
+      return original.fetchLatestRelease({
         fetchR2: (signal) => discovery.r2({ signal }),
         ...fetchOptions,
-      }),
+      });
+    },
     createNpmReleaseAvailability: () => ({ installable: npmRegistry.installable }),
     fetchLatestNpmRelease: npmRegistry.latest,
     createBackgroundUpdateManager: (
@@ -277,7 +294,12 @@ describe("Host update coordinator", () => {
     expect(npmRegistry.latest).toHaveBeenCalledWith(
       fixture.environment.CODEXHOST_NPM_NODE_PATH,
       fixture.environment.CODEXHOST_NPM_CLI_PATH,
+      undefined,
+      expect.any(Number),
     );
+    const fallbackTimeout = npmRegistry.latest.mock.calls[0]?.[3];
+    expect(fallbackTimeout).toBeGreaterThan(0);
+    expect(fallbackTimeout).toBeLessThanOrEqual(HOST_UPDATE_DISCOVERY_TIMEOUT_MS);
     expect(npmRegistry.installable).toHaveBeenCalledWith(
       expect.objectContaining({ version: "1.3.0" }),
     );
@@ -1356,5 +1378,258 @@ describe("Host update coordinator", () => {
     } finally {
       coordinator.dispose?.();
     }
+  });
+
+  it("keeps automatic background checks running while skipping staging when disabled, and stages once re-enabled", async () => {
+    vi.useFakeTimers();
+    const fixture = await npmFixture();
+    let stagingEnabled = false;
+    const fetchLatest = vi.fn(async () => release("1.2.3"));
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+      fetchLatest,
+      readBackgroundStagingEnabled: () => stagingEnabled,
+      background: {
+        enabled: true,
+        initialDelayMs: 500,
+        intervalMs: 60_000,
+        jitterMs: 0,
+      },
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.waitFor(() => expect(fetchLatest).toHaveBeenCalledTimes(1));
+      expect(npmRegistry.prefetch).not.toHaveBeenCalled();
+
+      const checked = await coordinator.check();
+      expect(checked).toMatchObject({
+        currentVersion: "1.2.2",
+        latestVersion: "1.2.3",
+        updateAvailable: true,
+        installationAvailable: true,
+      });
+      expect(checked.stagedVersion).toBeUndefined();
+
+      stagingEnabled = true;
+      coordinator.setBackgroundStagingEnabled?.(true);
+      await vi.waitFor(() => expect(npmRegistry.prefetch).toHaveBeenCalledTimes(1));
+    } finally {
+      coordinator.dispose?.();
+    }
+  });
+
+  it("reads and persists background staging preference via update RPC and notifies the coordinator", async () => {
+    vi.useFakeTimers();
+    const fixture = await npmFixture();
+    const store = new HarnessPreferencesStore(path.join(fixture.root, "preferences"));
+    const fetchLatest = vi.fn(async () => release("1.2.3"));
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+      fetchLatest,
+      readBackgroundStagingEnabled: async () =>
+        (await store.get("external")).values.updateBackgroundStaging !== false,
+      background: {
+        enabled: true,
+        initialDelayMs: 500,
+        intervalMs: 60_000,
+        jitterMs: 0,
+      },
+    });
+    try {
+      const initial = await handleHostUpdateRequest(
+        coordinator,
+        { id: 1, method: UPDATE_PREFERENCES_GET_METHOD, params: {} },
+        () => 0,
+        store,
+      );
+      expect(initial).toEqual({
+        id: 1,
+        result: { backgroundStagingEnabled: true },
+      });
+
+      const disabled = await handleHostUpdateRequest(
+        coordinator,
+        {
+          id: 2,
+          method: UPDATE_PREFERENCES_SET_METHOD,
+          params: { backgroundStagingEnabled: false },
+        },
+        () => 0,
+        store,
+      );
+      expect(disabled).toEqual({
+        id: 2,
+        result: { backgroundStagingEnabled: false },
+      });
+
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.waitFor(() => expect(fetchLatest).toHaveBeenCalledTimes(1));
+      expect(npmRegistry.prefetch).not.toHaveBeenCalled();
+
+      const reread = await handleHostUpdateRequest(
+        coordinator,
+        { id: 3, method: UPDATE_PREFERENCES_GET_METHOD, params: {} },
+        () => 0,
+        store,
+      );
+      expect(reread).toEqual({
+        id: 3,
+        result: { backgroundStagingEnabled: false },
+      });
+
+      const reenabled = await handleHostUpdateRequest(
+        coordinator,
+        {
+          id: 4,
+          method: UPDATE_PREFERENCES_SET_METHOD,
+          params: { backgroundStagingEnabled: true },
+        },
+        () => 0,
+        store,
+      );
+      expect(reenabled).toEqual({
+        id: 4,
+        result: { backgroundStagingEnabled: true },
+      });
+      await vi.waitFor(() => expect(npmRegistry.prefetch).toHaveBeenCalledTimes(1));
+    } finally {
+      coordinator.dispose?.();
+      await store.close();
+    }
+  });
+
+  it("deduplicates in-flight releases(), isolates caller aborts, and bypasses TTL on force: true", async () => {
+    const fixture = await npmFixture();
+    let clockMs = 1_700_000_000_000;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let callCount = 0;
+
+    const fetchRecentReleases = vi.fn(async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        await firstGate;
+      }
+      return [
+        {
+          version: callCount === 1 ? "1.2.3" : "1.2.4",
+          tagName: callCount === 1 ? "v1.2.3" : "v1.2.4",
+          publishedAt: "2026-12-23T00:00:00Z",
+          releaseNotes: `Release #${callCount}`,
+          releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+        },
+      ];
+    });
+
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+      fetchLatest: async () => release("1.2.3"),
+      fetchRecentReleases,
+      releaseHistoryTtlMs: 60_000,
+      now: () => clockMs,
+    });
+
+    try {
+      const abort1 = new AbortController();
+      const abort2 = new AbortController();
+      const p1 = coordinator.releases!({ limit: 8, signal: abort1.signal });
+      const p2 = coordinator.releases!({ limit: 8, signal: abort2.signal });
+
+      // Aborting caller 1 must not cancel the shared fetch for caller 2.
+      abort1.abort();
+      const r1 = await p1;
+      expect(r1.degraded).toBe(true);
+
+      releaseFirst();
+      const r2 = await p2;
+      expect(r2.degraded).toBeUndefined();
+      expect(r2.releases.map((entry) => entry.version)).toEqual(["1.2.3"]);
+      expect(fetchRecentReleases).toHaveBeenCalledTimes(1);
+
+      // Within TTL, non-force returns cached result.
+      clockMs += 10_000;
+      const cached = await coordinator.releases!({ limit: 8 });
+      expect(cached.releases.map((entry) => entry.version)).toEqual(["1.2.3"]);
+      expect(fetchRecentReleases).toHaveBeenCalledTimes(1);
+
+      // force: true bypasses TTL and fetches fresh release history.
+      const forced = await coordinator.releases!({ limit: 8, force: true });
+      expect(forced.releases.map((entry) => entry.version)).toEqual(["1.2.4"]);
+      expect(fetchRecentReleases).toHaveBeenCalledTimes(2);
+    } finally {
+      coordinator.dispose?.();
+    }
+  });
+
+  it("bounds backend release discovery timeout to 10s so frontend timeout does not race it", async () => {
+    const fixture = await npmFixture();
+    discovery.lastTimeoutMs = undefined;
+    discovery.http.mockResolvedValue(release("1.2.3"));
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+    await expect(coordinator.check()).resolves.toMatchObject({
+      latestVersion: "1.2.3",
+      error: null,
+    });
+    expect(HOST_UPDATE_DISCOVERY_TIMEOUT_MS).toBe(10_000);
+    expect(discovery.lastTimeoutMs).toBe(HOST_UPDATE_DISCOVERY_TIMEOUT_MS);
+  });
+
+  it("passes remaining discovery timeout budget to npm fallback and skips it once exhausted", async () => {
+    const fixture = await npmFixture();
+    let clockMs = 1_000;
+    discovery.http.mockImplementationOnce(async () => {
+      clockMs += 6_500;
+      throw new Error("GitHub timed out");
+    });
+    discovery.cnb.mockRejectedValueOnce(new Error("CNB unavailable"));
+    npmRegistry.latest.mockImplementationOnce(async (nodePath, npmCliPath, _run, timeoutMs) => {
+      expect(timeoutMs).toBe(3_500);
+      return npmRegistry.realLatest!(nodePath, npmCliPath, async () => ({
+        code: 0,
+        stdout: "1.3.0\n",
+        stderr: "",
+      }));
+    });
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+      now: () => clockMs,
+    });
+    await expect(coordinator.check()).resolves.toMatchObject({
+      latestVersion: "1.3.0",
+      error: null,
+    });
+    expect(npmRegistry.latest).toHaveBeenCalledWith(
+      fixture.environment.CODEXHOST_NPM_NODE_PATH,
+      fixture.environment.CODEXHOST_NPM_CLI_PATH,
+      undefined,
+      3_500,
+    );
+
+    npmRegistry.latest.mockClear();
+    discovery.http.mockImplementationOnce(async () => {
+      clockMs += HOST_UPDATE_DISCOVERY_TIMEOUT_MS;
+      throw new Error("GitHub timed out");
+    });
+    discovery.cnb.mockRejectedValueOnce(new Error("CNB unavailable"));
+    await expect(coordinator.check({ force: true })).resolves.toMatchObject({
+      latestVersion: null,
+      error: expect.stringContaining("GitHub timed out"),
+    });
+    expect(npmRegistry.latest).not.toHaveBeenCalled();
   });
 });

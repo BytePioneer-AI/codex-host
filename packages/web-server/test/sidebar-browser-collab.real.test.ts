@@ -378,6 +378,36 @@ function startTestFixtureServer(): Promise<{
       return;
     }
 
+    if (pathname === "/popup-opener") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><head><title>Popup Opener</title><style>
+  html, body { margin: 0; padding: 24px; font-family: sans-serif; }
+  #pay-btn { width: 220px; height: 48px; font-size: 16px; }
+</style></head><body>
+  <button id="pay-btn" onclick="window.open('/popup-checkout', '_blank')">Launch Checkout</button>
+  <div id="status">pending</div>
+  <script>
+    window.addEventListener("message", (event) => {
+      document.getElementById("status").textContent = String(event.data);
+    });
+  </script>
+</body></html>`);
+      return;
+    }
+
+    if (pathname === "/popup-checkout") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html><head><title>Popup Checkout</title><style>
+  html, body { margin: 0; padding: 24px; font-family: sans-serif; }
+  #finish-btn { width: 220px; height: 48px; font-size: 16px; }
+</style></head><body>
+  <button id="finish-btn" onclick="if (window.opener) window.opener.postMessage('paid-ok', '*'); window.close();">Complete</button>
+</body></html>`);
+      return;
+    }
+
     if (pathname === "/select-lab") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(`<!doctype html>
@@ -2729,6 +2759,147 @@ describe("SidebarBrowser collaborative engine real Chrome regressions", () => {
         command: "close",
         params: { tabKey },
       });
+    }
+  });
+
+  it("viewer popup flow: adopts user window.open() in-place, preserves window.opener.postMessage, and closes cleanly on window.close()", async () => {
+    const openerKey = "session-viewer-popup:tab-1";
+    const connectWs = async (tabKey: string) => {
+      const ws = new WebSocket(
+        `ws://127.0.0.1:${wsPort}${SIDEBAR_BROWSER_PATH}?${SIDEBAR_BROWSER_TAB_PARAM}=${encodeURIComponent(tabKey)}`,
+        { origin: `http://127.0.0.1:${wsPort}` },
+      );
+      const messages: Array<Record<string, unknown>> = [];
+      let closed = false;
+      ws.on("message", (data, isBinary) => {
+        if (!isBinary) messages.push(JSON.parse(String(data)) as Record<string, unknown>);
+      });
+      ws.on("close", () => {
+        closed = true;
+      });
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+      return {
+        ws,
+        messages,
+        isClosed: () => closed,
+      };
+    };
+
+    const waitFor = async <T>(fn: () => T | undefined, timeoutMs = 5_000): Promise<T> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const result = fn();
+        if (result !== undefined) return result;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error(`Timed out after ${timeoutMs}ms`);
+    };
+
+    const openerViewer = await connectWs(openerKey);
+    let popupViewer: Awaited<ReturnType<typeof connectWs>> | undefined;
+    try {
+      openerViewer.ws.send(JSON.stringify({ type: "visible", visible: true, touch: false }));
+      openerViewer.ws.send(JSON.stringify({ type: "viewport", width: 800, height: 600 }));
+      openerViewer.ws.send(
+        JSON.stringify({ type: "navigate", url: `${fixture.baseUrl}/popup-opener` }),
+      );
+
+      await waitFor(() =>
+        openerViewer.messages.find(
+          (m) =>
+            m.type === "state" &&
+            typeof m.url === "string" &&
+            m.url.endsWith("/popup-opener") &&
+            m.loading === false,
+        ),
+      );
+
+      // Click #pay-btn via real viewer mouse events (user-triggered popup).
+      openerViewer.ws.send(
+        JSON.stringify({
+          type: "mouse",
+          action: "down",
+          x: 80,
+          y: 48,
+          button: "left",
+          clickCount: 1,
+        }),
+      );
+      openerViewer.ws.send(
+        JSON.stringify({
+          type: "mouse",
+          action: "up",
+          x: 80,
+          y: 48,
+          button: "left",
+          clickCount: 1,
+        }),
+      );
+
+      const openMsg = await waitFor(() =>
+        openerViewer.messages.find((m) => m.type === "open" && m.attachOnly === true),
+      );
+      const popupKey = String(openMsg.tabKey);
+      assert.ok(popupKey.startsWith("popup:"));
+      assert.equal(openMsg.collabTab, false);
+      assert.equal(openMsg.createdByAgent, false);
+      assert.ok(browser.getTab(popupKey), "Adopted popup tab must exist on server");
+
+      // Attach viewer directly to adopted popup tabKey without sending navigate.
+      popupViewer = await connectWs(popupKey);
+      popupViewer.ws.send(JSON.stringify({ type: "visible", visible: true, touch: false }));
+      await waitFor(() =>
+        popupViewer!.messages.find(
+          (m) =>
+            m.type === "state" &&
+            typeof m.url === "string" &&
+            m.url.endsWith("/popup-checkout") &&
+            m.title === "Popup Checkout",
+        ),
+      );
+
+      // Click #finish-btn inside the adopted popup: calls window.opener.postMessage('paid-ok') + window.close().
+      popupViewer.ws.send(
+        JSON.stringify({
+          type: "mouse",
+          action: "down",
+          x: 80,
+          y: 48,
+          button: "left",
+          clickCount: 1,
+        }),
+      );
+      popupViewer.ws.send(
+        JSON.stringify({
+          type: "mouse",
+          action: "up",
+          x: 80,
+          y: 48,
+          button: "left",
+          clickCount: 1,
+        }),
+      );
+
+      await waitFor(() =>
+        popupViewer!.messages.find((m) => m.type === "closed" && m.reason === "page_closed"),
+      );
+      await waitFor(() => (popupViewer!.isClosed() ? true : undefined));
+      assert.equal(browser.getTab(popupKey), undefined);
+
+      // Confirm window.opener.postMessage('paid-ok') actually arrived at the opener page.
+      const openerPage = browser.getTab(openerKey)?.currentPage;
+      assert.ok(openerPage);
+      await openerPage.waitForFunction(
+        () => document.getElementById("status")?.textContent === "paid-ok",
+        { timeout: 5_000 },
+      );
+    } finally {
+      popupViewer?.ws.close();
+      openerViewer.ws.close();
+      await browser.closeTab(openerKey);
     }
   });
 });

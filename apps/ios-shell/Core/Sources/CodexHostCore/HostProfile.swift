@@ -58,6 +58,7 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
     public var origin: String
     public var lastOpenedAt: Date?
     public var relayV2: RelayV2Profile?
+    public var serverHostId: String?
     public var accountDeviceId: String?
     public var accountUserId: String?
     public var shareFingerprint: String?
@@ -68,6 +69,7 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
         origin: String,
         lastOpenedAt: Date? = nil,
         relayV2: RelayV2Profile? = nil,
+        serverHostId: String? = nil,
         accountDeviceId: String? = nil,
         accountUserId: String? = nil,
         shareFingerprint: String? = nil
@@ -77,6 +79,7 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
         self.origin = origin
         self.lastOpenedAt = lastOpenedAt
         self.relayV2 = relayV2
+        self.serverHostId = serverHostId
         self.accountDeviceId = accountDeviceId
         self.accountUserId = accountUserId
         self.shareFingerprint = shareFingerprint
@@ -206,6 +209,10 @@ public struct HostProfile: Identifiable, Hashable, Codable, Sendable {
         if isDefaultRelayV2DisplayName(merged.name),
            let customCandidate = candidates.first(where: { !isDefaultRelayV2DisplayName($0.name) }) {
             merged.name = customCandidate.name
+        }
+        if merged.serverHostId == nil,
+           let candidateServerHostId = candidates.compactMap(\.serverHostId).first {
+            merged.serverHostId = candidateServerHostId
         }
         if merged.accountDeviceId == nil,
            let candidateDeviceId = candidates.compactMap(\.accountDeviceId).first {

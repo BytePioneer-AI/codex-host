@@ -47,6 +47,7 @@ const DEFAULT_BACKGROUND_MAX_AUTO_RETRIES = 2;
 const DEFAULT_CHECK_CACHE_TTL_MS = 15 * 60 * 1000;
 const DEFAULT_RELEASE_HISTORY_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_RELEASE_HISTORY_LIMIT = 8;
+export const HOST_UPDATE_DISCOVERY_TIMEOUT_MS = 10_000;
 
 export interface HostUpdateBackgroundOptions {
   enabled?: boolean;
@@ -74,6 +75,7 @@ export interface HostUpdateCoordinator {
   releases?(options?: HostUpdateReleaseHistoryOptions): Promise<UpdateReleaseHistoryResult>;
   start(): Promise<UpdateStartResult>;
   status(): Promise<UpdateStatusResult>;
+  setBackgroundStagingEnabled?(enabled: boolean): void;
   dispose?(): void;
 }
 
@@ -94,6 +96,8 @@ export interface CreateHostUpdateCoordinatorOptions {
   npmRelease?: NpmReleaseAvailability;
   runningTaskCount?(): number;
   background?: HostUpdateBackgroundOptions;
+  /** Reads whether background pre-download (staging) is enabled; defaults to true. */
+  readBackgroundStagingEnabled?(): Promise<boolean> | boolean;
   /** TTL for cached remote release checks (ms). Defaults to 15 minutes. */
   checkCacheTtlMs?: number;
   /** TTL for cached multi-version release history (ms). Defaults to 30 minutes. */
@@ -175,7 +179,7 @@ export function createHostUpdateCoordinator(
   ): Promise<CodexhostLatestRelease> => {
     if (options.fetchLatest) return options.fetchLatest(signal);
     return fetchLatestRelease({
-      timeoutMs: 15_000,
+      timeoutMs: HOST_UPDATE_DISCOVERY_TIMEOUT_MS,
       ...(signal ? { signal } : {}),
       ...(currentVersion ? { currentVersion } : {}),
       fetchGitHub: (githubSignal) => fetchLatestGitHubManifestRelease({ signal: githubSignal }),
@@ -191,12 +195,20 @@ export function createHostUpdateCoordinator(
   const npmFallbackRelease = async (
     context: InstalledUpdateContext,
     error: unknown,
+    deadlineMs: number,
     signal?: AbortSignal,
   ): Promise<CodexhostLatestRelease> => {
     if (signal?.aborted) throw error;
     if (context.installation.kind !== "npm") throw error;
+    const remainingMs = deadlineMs - now();
+    if (remainingMs <= 0) throw error;
     const npm = context.installation.options;
-    const fallback = await fetchLatestNpmRelease(npm.nodePath, npm.npmCliPath);
+    const fallback = await fetchLatestNpmRelease(
+      npm.nodePath,
+      npm.npmCliPath,
+      undefined,
+      remainingMs,
+    );
     if (!fallback) throw error;
     return fallback;
   };
@@ -205,10 +217,12 @@ export function createHostUpdateCoordinator(
     context: InstalledUpdateContext,
     baselineVersion: string,
     signal?: AbortSignal,
-  ): Promise<CodexhostLatestRelease> =>
-    fetchLatest(baselineVersion, signal).catch((error) =>
-      npmFallbackRelease(context, error, signal),
+  ): Promise<CodexhostLatestRelease> => {
+    const deadlineMs = now() + HOST_UPDATE_DISCOVERY_TIMEOUT_MS;
+    return fetchLatest(baselineVersion, signal).catch((error) =>
+      npmFallbackRelease(context, error, deadlineMs, signal),
     );
+  };
 
   let candidate: CodexhostLatestRelease | null = null;
   let cachedDiscovery: {
@@ -224,6 +238,9 @@ export function createHostUpdateCoordinator(
   } | null = null;
   let activeReleaseHistory: {
     capacity: number;
+    force: boolean;
+    controller: AbortController;
+    waiters: number;
     promise: Promise<UpdateReleaseHistoryResult>;
   } | null = null;
   let currentStatusPath: string | null = null;
@@ -245,6 +262,10 @@ export function createHostUpdateCoordinator(
     activeStaging;
 
   let disposed = false;
+  let backgroundStagingEnabled = true;
+  let backgroundStagingEpoch = 0;
+  let backgroundStagingRevision = 0;
+  let pendingBackgroundStagingResume = false;
   const backgroundAbort = new AbortController();
   let scheduleTimer: ReturnType<typeof setTimeout> | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -255,15 +276,33 @@ export function createHostUpdateCoordinator(
     return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0;
   }
 
+  function clearRetryTimer(): void {
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  }
+
   function clearTimers(): void {
     if (scheduleTimer !== null) {
       clearTimeout(scheduleTimer);
       scheduleTimer = null;
     }
-    if (retryTimer !== null) {
-      clearTimeout(retryTimer);
-      retryTimer = null;
+    clearRetryTimer();
+  }
+
+  async function resolveBackgroundStagingEnabled(): Promise<boolean> {
+    if (!options.readBackgroundStagingEnabled) return backgroundStagingEnabled;
+    const revision = backgroundStagingRevision;
+    try {
+      const enabled = (await options.readBackgroundStagingEnabled()) !== false;
+      if (revision === backgroundStagingRevision) {
+        backgroundStagingEnabled = enabled;
+      }
+    } catch {
+      // Fall back to the last known preference (default true) on transient read failure.
     }
+    return backgroundStagingEnabled;
   }
 
   function resetBackgroundState(): void {
@@ -392,7 +431,8 @@ export function createHostUpdateCoordinator(
     context: InstalledUpdateContext,
     release: CodexhostLatestRelease,
   ): Promise<void> {
-    if (disposed) return;
+    const epoch = backgroundStagingEpoch;
+    if (disposed || !backgroundStagingEnabled) return;
     if (activeStaging) {
       if (activeStaging.version === release.version) {
         await activeStaging.promise;
@@ -400,8 +440,9 @@ export function createHostUpdateCoordinator(
       return;
     }
     await recoverUpdateOperationLock(context.common.stateDirectory);
-    if (disposed) return;
+    if (disposed || !backgroundStagingEnabled || epoch !== backgroundStagingEpoch) return;
     if (await isUpdateOperationActive(context.common.stateDirectory)) return;
+    if (disposed || !backgroundStagingEnabled || epoch !== backgroundStagingEpoch) return;
 
     if (await hasVerifiedStagedRelease(context, release)) {
       if (disposed) return;
@@ -414,7 +455,7 @@ export function createHostUpdateCoordinator(
     }
 
     // Re-check concurrency and lifecycle guards after awaiting disk/npm checks.
-    if (disposed) return;
+    if (disposed || !backgroundStagingEnabled || epoch !== backgroundStagingEpoch) return;
     const concurrentStaging = currentActiveStaging();
     if (concurrentStaging) {
       if (concurrentStaging.version === release.version) {
@@ -423,6 +464,7 @@ export function createHostUpdateCoordinator(
       return;
     }
     if (await isUpdateOperationActive(context.common.stateDirectory)) return;
+    if (disposed || !backgroundStagingEnabled || epoch !== backgroundStagingEpoch) return;
 
     const jobVersion = release.version;
     backgroundTargetVersion = jobVersion;
@@ -475,6 +517,11 @@ export function createHostUpdateCoordinator(
         retryState = null;
       } catch (error) {
         if (disposed) return;
+        if (!backgroundStagingEnabled || epoch !== backgroundStagingEpoch) {
+          resetBackgroundState();
+          retryState = null;
+          return;
+        }
         backgroundPhase = "failed";
         backgroundDownload = null;
         backgroundError = boundedError(error);
@@ -540,6 +587,12 @@ export function createHostUpdateCoordinator(
           return;
         }
         if (!installableResult.available) return;
+        if (!(await resolveBackgroundStagingEnabled())) {
+          clearRetryTimer();
+          retryState = null;
+          if (backgroundPhase === "failed") resetBackgroundState();
+          return;
+        }
         if (retryState && retryState.version !== release.version) {
           retryState = null;
           backgroundError = null;
@@ -551,7 +604,18 @@ export function createHostUpdateCoordinator(
         if (cycle !== null && activeBackgroundCycle === cycle) {
           activeBackgroundCycle = null;
         }
-        scheduleNextPeriodicCheck();
+        if (
+          !disposed &&
+          pendingBackgroundStagingResume &&
+          backgroundStagingEnabled &&
+          backgroundConfig.enabled &&
+          !activeStaging
+        ) {
+          pendingBackgroundStagingResume = false;
+          void runBackgroundCycle();
+        } else {
+          scheduleNextPeriodicCheck();
+        }
       }
     })();
     activeBackgroundCycle = cycle;
@@ -865,6 +929,74 @@ export function createHostUpdateCoordinator(
     }
   }
 
+  function startReleaseHistoryFlight(
+    limit: number,
+    force: boolean,
+  ): NonNullable<typeof activeReleaseHistory> {
+    const controller = new AbortController();
+    const flight = {
+      capacity: limit,
+      force,
+      controller,
+      waiters: 0,
+      promise: undefined as unknown as Promise<UpdateReleaseHistoryResult>,
+    };
+    flight.promise = fetchReleaseHistoryLive(limit, controller.signal).finally(() => {
+      if (activeReleaseHistory === flight) activeReleaseHistory = null;
+    });
+    activeReleaseHistory = flight;
+    return flight;
+  }
+
+  function awaitReleaseHistoryFlight(
+    flight: NonNullable<typeof activeReleaseHistory>,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<UpdateReleaseHistoryResult> {
+    if (signal?.aborted) {
+      return Promise.resolve(fallbackReleaseHistory(limit));
+    }
+    flight.waiters += 1;
+    let settled = false;
+    const releaseWaiter = (): void => {
+      if (settled) return;
+      settled = true;
+      flight.waiters = Math.max(0, flight.waiters - 1);
+      if (flight.waiters === 0) flight.controller.abort();
+    };
+    if (!signal) {
+      return flight.promise.then(
+        (result) => {
+          releaseWaiter();
+          return { ...result, releases: result.releases.slice(0, limit) };
+        },
+        (error: unknown) => {
+          releaseWaiter();
+          throw error;
+        },
+      );
+    }
+    return new Promise<UpdateReleaseHistoryResult>((resolve, reject) => {
+      const onAbort = (): void => {
+        releaseWaiter();
+        resolve(fallbackReleaseHistory(limit));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      flight.promise.then(
+        (result) => {
+          signal.removeEventListener("abort", onAbort);
+          releaseWaiter();
+          resolve({ ...result, releases: result.releases.slice(0, limit) });
+        },
+        (error: unknown) => {
+          signal.removeEventListener("abort", onAbort);
+          releaseWaiter();
+          reject(error);
+        },
+      );
+    });
+  }
+
   const coordinator: HostUpdateCoordinator = Object.freeze({
     async check(
       signalOrOptions?: AbortSignal | HostUpdateCheckOptions,
@@ -920,37 +1052,27 @@ export function createHostUpdateCoordinator(
         const ageMs = Math.max(0, now() - cachedReleaseHistory.fetchedAt);
         const isStale = releaseHistoryTtlMs === 0 || ageMs >= releaseHistoryTtlMs;
         if (isStale && !disposed && activeReleaseHistory === null) {
-          const refresh = {
-            capacity: cachedReleaseHistory.capacity,
-            promise: fetchReleaseHistoryLive(
-              cachedReleaseHistory.capacity,
-              backgroundAbort.signal,
-            ).finally(() => {
-              if (activeReleaseHistory === refresh) activeReleaseHistory = null;
-            }),
-          };
-          activeReleaseHistory = refresh;
-          void refresh.promise.catch(() => undefined);
+          const refresh = startReleaseHistoryFlight(cachedReleaseHistory.capacity, false);
+          void awaitReleaseHistoryFlight(
+            refresh,
+            cachedReleaseHistory.capacity,
+            backgroundAbort.signal,
+          ).catch(() => undefined);
         }
         return {
           releases: cachedReleaseHistory.entries.slice(0, limit),
           fetchedAt: cachedReleaseHistory.fetchedAt,
         };
       }
-      if (!activeReleaseHistory || activeReleaseHistory.capacity < limit) {
-        const flight = {
-          capacity: limit,
-          promise: fetchReleaseHistoryLive(limit, releaseOptions.signal).finally(() => {
-            if (activeReleaseHistory === flight) activeReleaseHistory = null;
-          }),
-        };
-        activeReleaseHistory = flight;
+      if (releaseOptions.signal?.aborted) {
+        return fallbackReleaseHistory(limit);
       }
-      const result = await activeReleaseHistory.promise;
-      return {
-        ...result,
-        releases: result.releases.slice(0, limit),
-      };
+      const existing = activeReleaseHistory;
+      const flight =
+        !existing || existing.capacity < limit || (force && !existing.force)
+          ? startReleaseHistoryFlight(Math.max(limit, existing?.capacity ?? limit), force)
+          : existing;
+      return awaitReleaseHistoryFlight(flight, limit, releaseOptions.signal);
     },
 
     async start(): Promise<UpdateStartResult> {
@@ -1077,6 +1199,35 @@ export function createHostUpdateCoordinator(
         return { status: await latestStatus(context) };
       } catch {
         return { status: null };
+      }
+    },
+
+    setBackgroundStagingEnabled(enabled: boolean): void {
+      if (disposed) return;
+      const previous = backgroundStagingEnabled;
+      backgroundStagingRevision += 1;
+      backgroundStagingEnabled = enabled;
+      if (!enabled) {
+        backgroundStagingEpoch += 1;
+        pendingBackgroundStagingResume = false;
+        clearRetryTimer();
+        retryState = null;
+        if (backgroundPhase === "failed") {
+          resetBackgroundState();
+        }
+        return;
+      }
+      if (
+        !previous &&
+        backgroundConfig.enabled &&
+        cachedDiscovery &&
+        cachedDiscovery.installable.available
+      ) {
+        if (!activeStaging && !activeBackgroundCycle) {
+          void runBackgroundCycle();
+        } else {
+          pendingBackgroundStagingResume = true;
+        }
       }
     },
 

@@ -14,6 +14,7 @@ export const MAX_COMPACT_NODE_TEXT_CHARS = 240;
 const MAX_SAVED_SNAPSHOTS = 20;
 const MAX_HINT_PROBES = 16;
 const HINT_PROBE_TIMEOUT_MS = 400;
+const ARIA_REF_FRAME_RE = /^(f\d+)?e\d+$/u;
 const DELTA_CHANGE_RATIO_THRESHOLD = 0.6;
 const MODAL_SCOPED_HEADER = "[modal-scoped: use --full for background]";
 
@@ -181,6 +182,15 @@ async function detectVisibleModal(page: Page): Promise<DetectedModalInfo> {
   }
 }
 
+function hasDialogNode(nodes: ReadonlyArray<AriaJsonNode | string>): boolean {
+  for (const entry of nodes) {
+    if (typeof entry === "string") continue;
+    if (entry.role === "dialog" || entry.role === "alertdialog") return true;
+    if (entry.children && hasDialogNode(entry.children)) return true;
+  }
+  return false;
+}
+
 function findTopmostModalNode(
   nodes: readonly AriaJsonNode[],
   modalInfo: DetectedModalInfo,
@@ -276,10 +286,16 @@ function pruneTree(
 
 function collectHintCandidateRefs(nodes: ReadonlyArray<AriaJsonNode | string>): string[] {
   const candidates = new Set<string>();
+  const preOrderIndex = new Map<string, number>();
+  let nextOrder = 0;
+
   const walk = (list: ReadonlyArray<AriaJsonNode | string>) => {
     const siblingCounts = new Map<string, AriaJsonNode[]>();
     for (const entry of list) {
       if (typeof entry === "string") continue;
+      if (entry.ref && !preOrderIndex.has(entry.ref)) {
+        preOrderIndex.set(entry.ref, nextOrder++);
+      }
       if (INTERACTIVE_ROLES.has(entry.role) && entry.ref) {
         const trimmedName = entry.name?.trim() ?? "";
         if (trimmedName.length === 0) {
@@ -302,63 +318,324 @@ function collectHintCandidateRefs(nodes: ReadonlyArray<AriaJsonNode | string>): 
     }
   };
   walk(nodes);
-  return [...candidates].slice(0, MAX_HINT_PROBES);
+  return [...candidates]
+    .slice(0, MAX_HINT_PROBES)
+    .sort((a, b) => (preOrderIndex.get(a) ?? 0) - (preOrderIndex.get(b) ?? 0));
+}
+
+function groupRefsByFrame(refs: readonly string[]): string[][] {
+  const groups = new Map<string, string[]>();
+  const ungrouped: string[][] = [];
+  for (const ref of refs) {
+    const match = ARIA_REF_FRAME_RE.exec(ref);
+    if (!match) {
+      ungrouped.push([ref]);
+      continue;
+    }
+    const frameKey = match[1] ?? "";
+    let bucket = groups.get(frameKey);
+    if (!bucket) {
+      bucket = [];
+      groups.set(frameKey, bucket);
+    }
+    bucket.push(ref);
+  }
+  return [...groups.values(), ...ungrouped];
+}
+
+type HintBatchEvalResult = { readonly ok: boolean; readonly hints: readonly string[] };
+
+async function raceWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<
+  { readonly status: "resolved"; readonly value: T } | { readonly status: "timeout" | "error" }
+> {
+  if (signal?.aborted) {
+    void promise.catch(() => undefined);
+    return { status: "timeout" };
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise.then((value) => ({ status: "resolved" as const, value })),
+      new Promise<{ readonly status: "timeout" }>((resolve) => {
+        timer = setTimeout(() => resolve({ status: "timeout" }), timeoutMs);
+        if (signal) {
+          onAbort = () => resolve({ status: "timeout" });
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+      }),
+    ]);
+  } catch {
+    return { status: "error" };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    void promise.catch(() => undefined);
+  }
+}
+
+function evaluateHintBatchInBrowser(
+  _anchor: SVGElement | HTMLElement,
+  payload: {
+    readonly elements: ReadonlyArray<Node>;
+    readonly expectedCount: number;
+  },
+): HintBatchEvalResult {
+  const { elements, expectedCount } = payload;
+  if (expectedCount !== 1 && elements.length !== expectedCount) {
+    return { ok: false, hints: [] };
+  }
+  const first = elements[0];
+  if (!(first instanceof Element)) {
+    return expectedCount === 1 ? { ok: true, hints: [""] } : { ok: false, hints: [] };
+  }
+  const doc = first.ownerDocument;
+  if (expectedCount > 1 && (!doc || doc.querySelector("[aria-owns]") !== null)) {
+    return { ok: false, hints: [] };
+  }
+
+  // Keep hint extraction inline (no nested named helpers) so esbuild/tsx `keepNames`
+  // never injects `__name(...)` references into the browser-evaluated callback.
+  const out: string[] = [];
+  const limit = expectedCount === 1 ? 1 : elements.length;
+  for (let i = 0; i < limit; i += 1) {
+    const element = elements[i];
+    if (!(element instanceof Element)) {
+      if (expectedCount === 1) {
+        out.push("");
+        continue;
+      }
+      return { ok: false, hints: [] };
+    }
+    if (expectedCount > 1) {
+      // If any element lives in a ShadowRoot or is slotted via <slot>, Playwright's aria tree
+      // order can diverge from `sortInDOMOrder()`, so fall back to per-ref probing.
+      if (element.getRootNode() !== doc) {
+        return { ok: false, hints: [] };
+      }
+      for (let cur: Element | null = element; cur; cur = cur.parentElement) {
+        if (cur.assignedSlot !== null) {
+          return { ok: false, hints: [] };
+        }
+      }
+    }
+
+    const testId = element.getAttribute("data-testid")?.trim();
+    if (testId) {
+      out.push(`testid=${testId}`);
+      continue;
+    }
+    const ariaLabel = element.getAttribute("aria-label")?.trim();
+    if (ariaLabel) {
+      out.push(`aria=${ariaLabel.slice(0, 32)}`);
+      continue;
+    }
+    const title = element.getAttribute("title")?.trim();
+    if (title) {
+      out.push(`title=${title.slice(0, 32)}`);
+      continue;
+    }
+    const name = element.getAttribute("name")?.trim();
+    if (name) {
+      out.push(`name=${name.slice(0, 32)}`);
+      continue;
+    }
+    const img = element.querySelector("img");
+    if (img) {
+      const alt = img.getAttribute("alt")?.trim();
+      if (alt) {
+        out.push(`img=${alt.slice(0, 24)}`);
+        continue;
+      }
+    }
+    const svg = element.querySelector("svg");
+    if (svg) {
+      const svgLabel =
+        svg.getAttribute("aria-label")?.trim() ||
+        svg.querySelector("title")?.textContent?.trim() ||
+        (typeof svg.className === "string"
+          ? svg.className.trim()
+          : svg.getAttribute("class")?.trim()) ||
+        "svg";
+      if (svgLabel) {
+        out.push(`icon=${svgLabel.slice(0, 24)}`);
+        continue;
+      }
+    }
+    const nearby = (
+      element.closest("tr, li, [role='row'], [role='listitem']")?.textContent ??
+      element.parentElement?.textContent ??
+      ""
+    )
+      .replace(/\s+/gu, " ")
+      .trim()
+      .slice(0, 24);
+    out.push(nearby ? `near="${nearby}"` : "");
+  }
+  return { ok: true, hints: out };
+}
+
+async function probeLocatorHandles(
+  locator: ReturnType<Page["getByRef"]>,
+  expectedCount: number,
+  signal?: AbortSignal,
+): Promise<
+  | { readonly status: "resolved"; readonly value: HintBatchEvalResult }
+  | { readonly status: "timeout" | "error" }
+> {
+  const handlesOutcome = await raceWithTimeout(
+    locator.elementHandles(),
+    HINT_PROBE_TIMEOUT_MS,
+    signal,
+  );
+  if (handlesOutcome.status !== "resolved") {
+    return handlesOutcome;
+  }
+  const handles = handlesOutcome.value;
+  try {
+    if (handles.length === 0) {
+      return {
+        status: "resolved",
+        value: expectedCount === 1 ? { ok: true, hints: [""] } : { ok: false, hints: [] },
+      };
+    }
+    if (expectedCount > 1 && handles.length !== expectedCount) {
+      return { status: "resolved", value: { ok: false, hints: [] } };
+    }
+    // Evaluate through `handles[0]` so cross-origin/subframe handles execute in their own frame.
+    return await raceWithTimeout(
+      handles[0]!.evaluate(evaluateHintBatchInBrowser, {
+        elements: handles,
+        expectedCount,
+      }),
+      HINT_PROBE_TIMEOUT_MS,
+      signal,
+    );
+  } finally {
+    for (const handle of handles) {
+      void handle.dispose().catch(() => undefined);
+    }
+  }
+}
+
+async function probeSingleControlHint(
+  page: Page,
+  ref: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (signal?.aborted) return "";
+  try {
+    const locator = page.getByRef(ref);
+    if (typeof locator.elementHandles === "function") {
+      const outcome = await probeLocatorHandles(locator, 1, signal);
+      return outcome.status === "resolved" ? (outcome.value.hints[0] ?? "") : "";
+    }
+    const hint = await locator.evaluate(
+      (element) => {
+        if (!(element instanceof Element)) return "";
+        const testId = element.getAttribute("data-testid")?.trim();
+        if (testId) return `testid=${testId}`;
+        const ariaLabel = element.getAttribute("aria-label")?.trim();
+        if (ariaLabel) return `aria=${ariaLabel.slice(0, 32)}`;
+        const title = element.getAttribute("title")?.trim();
+        if (title) return `title=${title.slice(0, 32)}`;
+        const name = element.getAttribute("name")?.trim();
+        if (name) return `name=${name.slice(0, 32)}`;
+        const img = element.querySelector("img");
+        if (img) {
+          const alt = img.getAttribute("alt")?.trim();
+          if (alt) return `img=${alt.slice(0, 24)}`;
+        }
+        const svg = element.querySelector("svg");
+        if (svg) {
+          const svgLabel =
+            svg.getAttribute("aria-label")?.trim() ||
+            svg.querySelector("title")?.textContent?.trim() ||
+            (typeof svg.className === "string"
+              ? svg.className.trim()
+              : svg.getAttribute("class")?.trim()) ||
+            "svg";
+          if (svgLabel) return `icon=${svgLabel.slice(0, 24)}`;
+        }
+        const nearby = (
+          element.closest("tr, li, [role='row'], [role='listitem']")?.textContent ??
+          element.parentElement?.textContent ??
+          ""
+        )
+          .replace(/\s+/gu, " ")
+          .trim()
+          .slice(0, 24);
+        return nearby ? `near="${nearby}"` : "";
+      },
+      undefined,
+      { timeout: HINT_PROBE_TIMEOUT_MS, ...(signal === undefined ? {} : { signal }) },
+    );
+    return hint ?? "";
+  } catch {
+    // Element may have detached or live outside the timeout budget.
+    return "";
+  }
+}
+
+async function resolveFrameControlHints(
+  page: Page,
+  groupRefs: readonly string[],
+  hints: Map<string, string>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (groupRefs.length === 0 || signal?.aborted) return;
+
+  if (groupRefs.length > 1) {
+    const firstLocator = page.getByRef(groupRefs[0]!);
+    if (
+      typeof firstLocator.or === "function" &&
+      typeof firstLocator.elementHandles === "function"
+    ) {
+      let combined = firstLocator;
+      for (let i = 1; i < groupRefs.length; i += 1) {
+        combined = combined.or(page.getByRef(groupRefs[i]!));
+      }
+      // `locator.or(...).elementHandles()` queries Playwright's utility world (where `aria-ref`
+      // snapshots live) in one call and sorts matches in DOM pre-order (`sortInDOMOrder`).
+      // Evaluating on `handles[0]` runs inside that frame for both main-frame and iframe batches.
+      const outcome = await probeLocatorHandles(combined, groupRefs.length, signal);
+      if (outcome.status === "timeout" || signal?.aborted) return;
+      if (
+        outcome.status === "resolved" &&
+        outcome.value.ok &&
+        outcome.value.hints.length === groupRefs.length
+      ) {
+        for (let i = 0; i < groupRefs.length; i += 1) {
+          const hint = outcome.value.hints[i];
+          if (hint) hints.set(groupRefs[i]!, hint);
+        }
+        return;
+      }
+    }
+  }
+
+  await Promise.all(
+    groupRefs.map(async (ref) => {
+      const hint = await probeSingleControlHint(page, ref, signal);
+      if (hint) hints.set(ref, hint);
+    }),
+  );
 }
 
 async function resolveControlHints(
   page: Page,
   refs: readonly string[],
+  signal?: AbortSignal,
 ): Promise<Map<string, string>> {
   const hints = new Map<string, string>();
-  if (refs.length === 0) return hints;
+  if (refs.length === 0 || signal?.aborted) return hints;
+  const groups = groupRefsByFrame(refs);
   await Promise.all(
-    refs.map(async (ref) => {
-      try {
-        const hint = await page.getByRef(ref).evaluate(
-          (element) => {
-            if (!(element instanceof Element)) return "";
-            const testId = element.getAttribute("data-testid")?.trim();
-            if (testId) return `testid=${testId}`;
-            const ariaLabel = element.getAttribute("aria-label")?.trim();
-            if (ariaLabel) return `aria=${ariaLabel.slice(0, 32)}`;
-            const title = element.getAttribute("title")?.trim();
-            if (title) return `title=${title.slice(0, 32)}`;
-            const name = element.getAttribute("name")?.trim();
-            if (name) return `name=${name.slice(0, 32)}`;
-            const img = element.querySelector("img");
-            if (img) {
-              const alt = img.getAttribute("alt")?.trim();
-              if (alt) return `img=${alt.slice(0, 24)}`;
-            }
-            const svg = element.querySelector("svg");
-            if (svg) {
-              const svgLabel =
-                svg.getAttribute("aria-label")?.trim() ||
-                svg.querySelector("title")?.textContent?.trim() ||
-                (typeof svg.className === "string"
-                  ? svg.className.trim()
-                  : svg.getAttribute("class")?.trim()) ||
-                "svg";
-              if (svgLabel) return `icon=${svgLabel.slice(0, 24)}`;
-            }
-            const nearby = (
-              element.closest("tr, li, [role='row'], [role='listitem']")?.textContent ??
-              element.parentElement?.textContent ??
-              ""
-            )
-              .replace(/\s+/gu, " ")
-              .trim()
-              .slice(0, 24);
-            return nearby ? `near="${nearby}"` : "";
-          },
-          undefined,
-          { timeout: HINT_PROBE_TIMEOUT_MS },
-        );
-        if (hint) hints.set(ref, hint);
-      } catch {
-        // Element may have detached or live outside the timeout budget.
-      }
-    }),
+    groups.map((groupRefs) => resolveFrameControlHints(page, groupRefs, hints, signal)),
   );
   return hints;
 }
@@ -544,16 +821,17 @@ export async function captureSidebarBrowserSnapshot(
   });
   const roots = parseAriaNodes(rawTree);
 
-  const modalInfo = full
-    ? { hasVisibleModal: false, names: [] }
-    : await detectVisibleModal(options.page);
+  const modalInfo =
+    full || !hasDialogNode(roots)
+      ? { hasVisibleModal: false, names: [] }
+      : await detectVisibleModal(options.page);
   const modalNode = findTopmostModalNode(roots, modalInfo);
   const modalScoped = modalNode !== undefined;
   const scopedRoots: readonly AriaJsonNode[] = modalScoped ? [modalNode] : roots;
 
   const pruned = pruneTree(scopedRoots, interactive && !full, 0, options.maxDepth);
   const hintRefs = collectHintCandidateRefs(pruned);
-  const hints = await resolveControlHints(options.page, hintRefs);
+  const hints = await resolveControlHints(options.page, hintRefs, options.signal);
 
   const prunedLines = renderLines(pruned, hints, { maxTextChars: MAX_COMPACT_NODE_TEXT_CHARS });
   if (modalScoped) {

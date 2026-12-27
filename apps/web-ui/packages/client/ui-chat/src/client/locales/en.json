@@ -133,6 +133,7 @@
   "handoff.modal.targetModel": "Model",
   "handoff.modal.title": "Context handoff",
   "image.annotator.addAsNewTip": "Insert as new attachment",
+  "image.annotator.annotate": "Annotate",
   "image.annotator.arrow": "Arrow · A",
   "image.annotator.clear": "Clear all",
   "image.annotator.colorsGroupAria": "Annotation color",

@@ -81,6 +81,18 @@ describe("collaborative browser focus policy", () => {
         expanded: true,
         activeTab: browserTab,
         activeTabHost: "dock",
+        collabTab: false,
+        attachOnly: true,
+        tabKey: "popup:1234",
+        controlMode: "idle",
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveCollabBrowserFocusPolicy({
+        expanded: true,
+        activeTab: browserTab,
+        activeTabHost: "dock",
         collabTab: true,
         controlMode: "idle",
       }),

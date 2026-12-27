@@ -388,7 +388,7 @@ export function apply(ctx: ClientContext): void {
     schedulesPanelId: SCHEDULES_PANEL_ID,
     importPanelId: PANEL_ID,
   });
-  registerWorkspaceDownloads(ctx, NS);
+  const downloads = registerWorkspaceDownloads(ctx, NS);
   const wallpaper = new LazyWallpaperController();
   ctx.effect(() => () => wallpaper.dispose(), "ui-codexhost: wallpaper");
   ctx.slots.inject("settings.general.item", () =>

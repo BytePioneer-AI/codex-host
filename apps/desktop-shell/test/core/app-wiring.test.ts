@@ -254,6 +254,7 @@ const mockEnv = vi.hoisted(() => {
   const cookieImportRemoveImportedSiteSpy = vi.fn(async () => []);
   const cookieImportFindOfferSpy = vi.fn(async (_url: string) => null);
   const downloadStartSpy = vi.fn(async () => {});
+  const allowSetForegroundAny = vi.fn(() => false);
   const notificationGetStateSpy = vi.fn(async () => ({
     enabled: initialNotificationState.enabled,
     permission: "granted" as const,
@@ -345,6 +346,7 @@ const mockEnv = vi.hoisted(() => {
           observe: vi.fn(() => () => {}),
         },
         macosBridge: {},
+        allowSetForegroundAny,
         listSystemFonts: vi.fn(async () => []),
         dispose: vi.fn(),
       };
@@ -375,6 +377,7 @@ const mockEnv = vi.hoisted(() => {
     cookieImportRemoveImportedSiteSpy,
     cookieImportFindOfferSpy,
     downloadStartSpy,
+    allowSetForegroundAny,
     notificationGetStateSpy,
     getCapturedNativeHost: () => capturedNativeHost,
     getCapturedNativeDeps: () => capturedNativeDeps,
@@ -421,6 +424,7 @@ const mockEnv = vi.hoisted(() => {
       cookieImportRemoveImportedSiteSpy.mockClear();
       cookieImportFindOfferSpy.mockClear();
       downloadStartSpy.mockClear();
+      allowSetForegroundAny.mockReset();
       notificationGetStateSpy.mockClear();
       capturedNativeHost = null;
       capturedNativeDeps = null;
@@ -644,6 +648,24 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     if (process.platform === "darwin") {
       expect(mockEnv.setActivationPolicySpy).toHaveBeenCalledWith("regular");
     }
+  });
+
+  it("returns the native foreground grant result through the default shell wiring for each home IPC request", async () => {
+    const dataDir = makeTempDir();
+    const fakeLauncher = path.join(dataDir, "codexhost");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
+    process.env[ENV_LAUNCHER_EXECUTABLE] = fakeLauncher;
+    process.argv = [process.execPath, "--data-dir", dataDir];
+    const loginUrl = writeLiveWebReadyFile(dataDir, await startDummyLoopbackServer());
+
+    const application = await startDesktopShell({ version: "0.57.0" });
+    startedApps.push(application as unknown as { cleanupSync(): void });
+    const mainWin = mockEnv.windows[0]!;
+    await vi.waitFor(() => expect(mainWin.loadedUrls).toContain(loginUrl));
+
+    mockEnv.allowSetForegroundAny.mockReturnValueOnce(true);
+    expect(await invokeIpc("window_allow_foreground", mainWin.webContents, loginUrl)).toBe(true);
+    expect(await invokeIpc("window_allow_foreground", mainWin.webContents, loginUrl)).toBe(false);
   });
 
   it("toggles the macOS menu bar icon over IPC, persists it, and keeps the Dock policy regular while hidden", async () => {

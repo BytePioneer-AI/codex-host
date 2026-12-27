@@ -17,7 +17,10 @@ import {
 import { LazyDownloadTray, type LazyDownloadTrayFace } from "./LazyDownloadTray.tsx";
 import { LazyWorkspaceDownloadManager } from "./workspace-downloads-loader.ts";
 
-export function registerWorkspaceDownloads(ctx: ClientContext, ns: "codexhostImport"): void {
+export function registerWorkspaceDownloads(
+  ctx: ClientContext,
+  ns: "codexhostImport",
+): LazyWorkspaceDownloadManager {
   const downloads = new LazyWorkspaceDownloadManager();
   ctx.effect(() => () => downloads.dispose(), "ui-codexhost: workspace downloads");
   ctx.effect(
@@ -108,4 +111,5 @@ export function registerWorkspaceDownloads(ctx: ClientContext, ns: "codexhostImp
       LazyDocumentDownloadAction,
     ),
   );
+  return downloads;
 }

@@ -235,6 +235,73 @@ describe("QuotaFloatingOrb notification refresh", () => {
     });
     expect(calls).toEqual([CREDENTIAL_ENABLED, CREDENTIAL_ENABLED]);
   });
+
+  it("defers the initial startup fetch when Settings is already open and caps inspect concurrency to <= 2", async () => {
+    api.listHarnessAccountSources.mockResolvedValueOnce({
+      sources: ["h1", "h2", "h3", "h4", "h5"].map((id) => ({
+        harnessId: id,
+        harnessName: id.toUpperCase(),
+      })),
+    });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const resolvers: Array<() => void> = [];
+    api.inspectHarnessAccount.mockImplementation((harnessId: string) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise((resolve) => {
+        resolvers.push(() => {
+          inFlight -= 1;
+          resolve({
+            harnessId,
+            harnessName: harnessId.toUpperCase(),
+            account: {
+              label: harnessId,
+              credits: { usedPercent: 25, periodType: "weekly" as const },
+            },
+          });
+        });
+      });
+    });
+
+    setSettingsOpen(true);
+    act(() => {
+      root.render(
+        createElement(QuotaFloatingOrb, {
+          connection: {
+            state: { getSnapshot: () => "connected", subscribe: () => () => undefined },
+          },
+          openSection: () => undefined,
+          subscribeHarnessAccountsChanged: () => () => undefined,
+          t: (key: string) => key,
+        } as unknown as ComponentProps<typeof QuotaFloatingOrb>),
+      );
+    });
+
+    // Startup delay fires while Settings is open -> must defer without calling inspectHarnessAccount.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INITIAL_FETCH_DELAY_MS);
+      await settleFetch();
+    });
+    expect(api.inspectHarnessAccount).not.toHaveBeenCalled();
+
+    // Closing Settings replays the deferred fetch with concurrency capped at 2.
+    await act(async () => {
+      setSettingsOpen(false);
+      await settleFetch();
+    });
+    expect(maxInFlight).toBeLessThanOrEqual(2);
+    expect(resolvers.length).toBeLessThanOrEqual(2);
+
+    while (resolvers.length > 0) {
+      await act(async () => {
+        resolvers.shift()?.();
+        await settleFetch();
+      });
+    }
+    expect(api.inspectHarnessAccount).toHaveBeenCalledTimes(5);
+    expect(maxInFlight).toBeLessThanOrEqual(2);
+  });
 });
 
 describe("QuotaFloatingOrb hidden-account probing", () => {

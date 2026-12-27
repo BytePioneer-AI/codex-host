@@ -1,13 +1,25 @@
 /**
- * Shared shell-resize coordination for pane divider drags (`[data-cx-region="app"][data-dragging]`).
+ * Shared shell-resize coordination for pane divider drags (`data-dragging`),
+ * inner conversation width drags (`data-width-dragging`), and discrete sidebar
+ * collapse/expand transitions (`data-animating`) on `[data-cx-region="app"]`.
  *
  * Lets expensive ResizeObserver consumers (transcript virtualizers, turn rail,
  * dock pane measurements, xterm refits) defer non-essential recalculations
- * while the user is actively dragging a column divider and flush once on release.
+ * while shell geometry is actively moving and flush once on settle.
  */
 
 export const SHELL_APP_SELECTOR = '[data-cx-region="app"]';
-export const SHELL_RESIZE_SELECTOR = '[data-cx-region="app"][data-dragging]';
+const SHELL_RESIZE_ATTRIBUTES = ["data-dragging", "data-width-dragging", "data-animating"] as const;
+export const SHELL_RESIZE_SELECTOR =
+  '[data-cx-region="app"][data-dragging], [data-cx-region="app"][data-width-dragging], [data-cx-region="app"][data-animating]';
+
+function hasShellResizeAttribute(app: Element): boolean {
+  return (
+    app.hasAttribute("data-dragging") ||
+    app.hasAttribute("data-width-dragging") ||
+    app.hasAttribute("data-animating")
+  );
+}
 
 interface SharedWatcher {
   readonly observer: MutationObserver;
@@ -28,16 +40,17 @@ function resolveAppRoot(element: Element | null | undefined): Element | null {
   return cachedAppRoot;
 }
 
-/** Whether `element` sits inside (or the document currently has) an actively dragging AppFrame. */
+/** Whether `element` sits inside (or the document currently has) an actively resizing AppFrame. */
 export function isShellResizing(element?: Pick<Element, "closest"> | null): boolean {
   if (element) return element.closest(SHELL_RESIZE_SELECTOR) !== null;
   const app = resolveAppRoot(null);
-  return app !== null && app.hasAttribute("data-dragging");
+  return app !== null && hasShellResizeAttribute(app);
 }
 
 /**
- * Observe `data-dragging` transitions on the nearest AppFrame root using one
- * shared MutationObserver per shell root.
+ * Observe shell resize attribute transitions (`data-dragging`,
+ * `data-width-dragging`, `data-animating`) on the nearest AppFrame root using
+ * one shared MutationObserver per shell root.
  */
 export function observeShellResize(
   element: Element | null | undefined,
@@ -52,9 +65,9 @@ export function observeShellResize(
     const listeners = new Set<(resizing: boolean) => void>();
     const state: SharedWatcher = {
       listeners,
-      last: app.hasAttribute("data-dragging"),
+      last: hasShellResizeAttribute(app),
       observer: new MutationObserver(() => {
-        const next = app.hasAttribute("data-dragging");
+        const next = hasShellResizeAttribute(app);
         if (next === state.last) return;
         state.last = next;
         for (const listener of [...state.listeners]) {
@@ -62,7 +75,10 @@ export function observeShellResize(
         }
       }),
     };
-    state.observer.observe(app, { attributes: true, attributeFilter: ["data-dragging"] });
+    state.observer.observe(app, {
+      attributes: true,
+      attributeFilter: [...SHELL_RESIZE_ATTRIBUTES],
+    });
     watchers.set(app, state);
     entry = state;
   }

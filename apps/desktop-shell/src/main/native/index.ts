@@ -52,6 +52,7 @@ import {
   type ShellMenuActions,
   type TrayAndMenuController,
 } from "./tray-menu.js";
+import { createWindowsForegroundHandoff } from "./windows-foreground.js";
 
 export * from "./cookie-import/index.js";
 export * from "./downloads.js";
@@ -96,6 +97,7 @@ export interface NativeCapabilities {
   readonly trayMenu: TrayAndMenuController;
   readonly occlusion: NativeOcclusionBridge;
   readonly macosBridge: MacosBridge;
+  allowSetForegroundAny(): boolean;
   listSystemFonts(): Promise<string[]>;
   dispose(): void;
 }
@@ -380,6 +382,7 @@ export function createNativeCapabilities(
     trayMenu,
     occlusion: createOcclusionBridge(macosBridge),
     macosBridge,
+    allowSetForegroundAny: createWindowsForegroundHandoff(ctx, deps.getMainWindow),
     listSystemFonts,
     dispose() {
       sidebar.closeAll();

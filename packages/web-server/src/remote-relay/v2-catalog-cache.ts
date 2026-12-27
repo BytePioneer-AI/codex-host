@@ -28,6 +28,67 @@ import {
 
 export const V2_CATALOG_CACHE_RELATIVE_PATH = "remote-relay/v2-catalog-cache.json";
 const V2_CATALOG_TTL_MS = 60_000;
+export const DEFAULT_V2_PROBE_CACHE_TTL_MS = 60_000;
+
+/**
+ * In-flight deduplicator and short-TTL cache for `probeV2Nodes()`.
+ * Keeps repeated UI visits fast while allowing explicit manual re-tests (`force: true`)
+ * or recovery paths (`bypassCache: true`) to trigger a live probe.
+ */
+export class OfficialV2ProbeCache {
+  private cached:
+    | { readonly key: string; readonly fetchedAt: number; readonly nodes: WebRelayV2Node[] }
+    | undefined;
+  private inFlight:
+    | { readonly key: string; readonly force: boolean; readonly promise: Promise<WebRelayV2Node[]> }
+    | undefined;
+
+  constructor(
+    private readonly getTtlMs: () => number = () => DEFAULT_V2_PROBE_CACHE_TTL_MS,
+    private readonly now: () => number = () => Date.now(),
+  ) {}
+
+  async run(
+    key: string,
+    options: { readonly force: boolean; readonly bypassCache: boolean },
+    execute: () => Promise<WebRelayV2Node[]>,
+  ): Promise<{ readonly nodes: WebRelayV2Node[]; readonly fromCache: boolean }> {
+    const ttlMs = this.getTtlMs();
+    if (!options.force && !options.bypassCache) {
+      if (
+        this.cached &&
+        this.cached.key === key &&
+        ttlMs > 0 &&
+        this.now() - this.cached.fetchedAt < ttlMs
+      ) {
+        return { nodes: this.cached.nodes, fromCache: true };
+      }
+      if (this.inFlight && this.inFlight.key === key) {
+        return { nodes: await this.inFlight.promise, fromCache: false };
+      }
+    } else if (options.force && this.inFlight && this.inFlight.key === key && this.inFlight.force) {
+      return { nodes: await this.inFlight.promise, fromCache: false };
+    }
+
+    const flight = {
+      key,
+      force: options.force,
+      promise: Promise.resolve()
+        .then(execute)
+        .then((nodes) => {
+          if (nodes.length > 0) {
+            this.cached = { key, fetchedAt: this.now(), nodes };
+          }
+          return nodes;
+        })
+        .finally(() => {
+          if (this.inFlight === flight) this.inFlight = undefined;
+        }),
+    };
+    this.inFlight = flight;
+    return { nodes: await flight.promise, fromCache: false };
+  }
+}
 
 export interface CachedOfficialV2Catalog {
   readonly savedAt: number;

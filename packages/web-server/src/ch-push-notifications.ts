@@ -50,6 +50,10 @@ export interface ChPushNotificationOptions {
   sessionId?: (threadId: string) => string;
   /** Maps a Host roomId to the client-facing room ID (e.g. remoteGroupRoomId for Peers). */
   roomId?: (roomId: string) => string;
+  /** Stable computer identity attached to Web Push payloads and click URLs. */
+  hostId?: () => string;
+  /** Friendly computer name attached to Web Push payloads for multi-host disambiguation. */
+  hostName?: () => string;
 }
 
 /** Push follows the shared Host, not browser history subscriptions. Only terminal
@@ -63,6 +67,8 @@ export class ChPushNotifications {
   private readonly hasOnlineListeners: () => boolean;
   private readonly mapSessionId: (threadId: string) => string;
   private readonly mapRoomId: (roomId: string) => string;
+  private readonly hostIdProvider: (() => string) | undefined;
+  private readonly hostNameProvider: (() => string) | undefined;
   private readonly reads = new Map<string, Promise<void>>();
   private readonly delivered = new Set<string>();
   private epoch: string | undefined;
@@ -86,6 +92,8 @@ export class ChPushNotifications {
       options.hasListeners ?? (options.onNotification ? () => true : () => false);
     this.mapSessionId = options.sessionId ?? ((threadId) => threadId);
     this.mapRoomId = options.roomId ?? ((roomId) => roomId);
+    this.hostIdProvider = options.hostId;
+    this.hostNameProvider = options.hostName;
     this.unsubscribe = host.subscribe((event) => this.receive(event));
   }
 
@@ -260,15 +268,23 @@ export class ChPushNotifications {
         const oldest = this.delivered.values().next().value;
         if (oldest !== undefined) this.delivered.delete(oldest);
       }
+      const hostId = this.hostIdProvider?.().trim() || undefined;
+      const hostName = this.hostNameProvider?.().trim() || undefined;
+      const queryParts: string[] = [];
+      if (hostId !== undefined) queryParts.push(`hostId=${encodeURIComponent(hostId)}`);
+      if (targetRoomId !== undefined) {
+        queryParts.push(`room=${encodeURIComponent(targetRoomId)}`);
+      } else {
+        queryParts.push(`session=${encodeURIComponent(sessionId)}`);
+      }
       const fullMessage: PushMessage = {
         ...message,
+        ...(hostId !== undefined ? { hostId } : {}),
+        ...(hostName !== undefined ? { hostName } : {}),
         tag: sessionId,
         sessionId,
         ...(targetRoomId !== undefined ? { roomId: targetRoomId } : {}),
-        url:
-          targetRoomId !== undefined
-            ? `./?room=${encodeURIComponent(targetRoomId)}`
-            : `./?session=${encodeURIComponent(sessionId)}`,
+        url: `./?${queryParts.join("&")}`,
       };
       if (this.onNotification !== undefined) {
         try {

@@ -456,6 +456,58 @@ public final class KeychainHostStore: @unchecked Sendable {
     }
 
     @discardableResult
+    public func updateServerHostId(id: UUID, serverHostId: String) throws -> HostProfile? {
+        let clean = serverHostId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        var profiles = loadProfilesLocked()
+        guard let index = profiles.firstIndex(where: { $0.id == id }) else {
+            return nil
+        }
+        if profiles[index].serverHostId == clean {
+            return profiles[index]
+        }
+        profiles[index].serverHostId = clean
+        try persistProfilesLocked(profiles)
+        return profiles[index]
+    }
+
+    public func profilesForDeletion(id: UUID) -> [(profile: HostProfile, token: String?)] {
+        lock.lock()
+        defer { lock.unlock() }
+        let profiles = loadProfilesLocked()
+        let ids = Set(HostProfile.idsMatchingLogicalIdentity(in: profiles, targetId: id))
+        return profiles
+            .filter { ids.contains($0.id) }
+            .map { ($0, token(for: $0.id)) }
+    }
+
+    public func accountCachedProfilesForCleanup(
+        excludingUserId: String? = nil
+    ) -> [(profile: HostProfile, token: String?)] {
+        lock.lock()
+        defer { lock.unlock() }
+        let profiles = loadProfilesLocked()
+        let removedIds: Set<UUID>
+        if let excludingUserId {
+            removedIds = Set(
+                HostProfile.removingAccountCachedCredentials(
+                    from: profiles,
+                    excludingUserId: excludingUserId
+                ).removedIds
+            )
+        } else {
+            removedIds = Set(HostProfile.removingAccountCachedCredentials(from: profiles).removedIds)
+        }
+        return profiles
+            .filter { removedIds.contains($0.id) }
+            .map { ($0, token(for: $0.id)) }
+    }
+
+    @discardableResult
     public func updateOfficialRelayHint(id: UUID, hostId: String, nextRelayUrl: String) throws -> HostProfile? {
         lock.lock()
         defer { lock.unlock() }

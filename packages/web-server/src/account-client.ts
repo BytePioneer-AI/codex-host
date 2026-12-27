@@ -267,6 +267,33 @@ export class AccountClient {
     return this.relayToken;
   }
 
+  /** Return a valid `relayToken`, refreshing the account session on demand when missing or expiring soon. */
+  async ensureValidRelayToken(forceRefresh = false): Promise<string | undefined> {
+    if (this.closed || !this.session.refreshToken) return undefined;
+    const recentlyRefreshed =
+      this.lastRefreshSucceededAtMs !== undefined &&
+      this.now() - this.lastRefreshSucceededAtMs < MIN_REFRESH_DELAY_MS;
+    const needsRefresh =
+      forceRefresh ||
+      (!recentlyRefreshed &&
+        (!this.relayToken ||
+          this.isTokenExpiringSoon(
+            this.relayTokenExpiresAtMs,
+            this.relayTokenIssuedAtMs,
+            this.relayTokenReceivedAtMs,
+          )));
+    if (needsRefresh) {
+      await this.refreshSession();
+    }
+    if (!this.relayToken) return undefined;
+    const remainingMs = this.tokenRemainingMs(
+      this.relayTokenExpiresAtMs,
+      this.relayTokenIssuedAtMs,
+      this.relayTokenReceivedAtMs,
+    );
+    return remainingMs !== undefined && remainingMs <= 0 ? undefined : this.relayToken;
+  }
+
   getSyncConfig(): SyncConfig {
     return {
       enabled: this.session.syncConfig.enabled,

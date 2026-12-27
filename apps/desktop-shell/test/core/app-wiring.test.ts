@@ -895,7 +895,7 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     expect(fallback!.isMainHomeWeb?.(mainWin.webContents)).toBe(false);
   });
 
-  it("blocks home download events after switching to remote and keeps remote origin if menu returnHome fails", async () => {
+  it("blocks home download events after switching to remote, keeps remote origin if menu returnHome fails, and leaves remote for a local session route", async () => {
     const dataDir = makeTempDir();
     const fakeLauncher = path.join(dataDir, "codexhost");
     fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
@@ -955,6 +955,12 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
       "https://remote-peer.example.com",
     );
     expect(fallback.isMainHomeWeb?.(mainWin.webContents)).toBe(false);
+
+    // A session chosen in the Dock menu belongs to this computer, so its route leaves the peer.
+    host.activateMainWindow({ route: "/?session=local-s1" });
+    const opened = new URL(mainWin.loadedUrls.at(-1)!);
+    expect(opened.origin).toBe(homeOrigin);
+    expect(opened.searchParams.get("session")).toBe("local-s1");
   });
 
   it("queries controller hasActiveTab()/hasActiveDownloads() for hibernate blockers and replays early second-instance events", async () => {

@@ -537,14 +537,12 @@ describe("notification controller", () => {
     expect(controller.hasPendingClick?.()).toBe(false);
     expect(controller.takePendingClick()).toBeNull();
 
-    // The Dock menu opens a session the same way.
-    controller.openSession("s-2");
-    expect(activations).toEqual(["show", "show"]);
-    expect(emitted.at(-1)).toEqual({
-      channel: "codexhost://notification-click",
-      payload: { sessionId: "s-2" },
-    });
-    expect(controller.takePendingClick()).toEqual({ sessionId: "s-2" });
+    // The Dock menu opens a session by route: only a local page can take a pending click, while a
+    // route also leaves a remote host's page.
+    controller.openSession("s 2&x");
+    expect(activations.at(-1)).toEqual({ route: "/?session=s%202%26x" });
+    expect(emitted).toHaveLength(1);
+    expect(controller.hasPendingClick?.()).toBe(false);
 
     await controller.openSettings();
     expect(opened).toEqual([

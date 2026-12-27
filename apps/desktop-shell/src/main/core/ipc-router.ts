@@ -320,6 +320,7 @@ function parseNotificationStreamHandoff(raw: unknown): NotificationStreamHandoff
 const MAX_BADGE_SESSIONS = 20;
 
 function parseBadgeSessions(raw: unknown): BadgeSession[] {
+  // An older page sends only the number. An earlier list would not match it, so none is shown.
   if (!Array.isArray(raw)) return [];
   return raw.slice(0, MAX_BADGE_SESSIONS).flatMap((entry) => {
     const obj = asRecord(entry);

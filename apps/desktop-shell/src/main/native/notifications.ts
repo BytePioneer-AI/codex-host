@@ -557,7 +557,7 @@ export interface NotificationControllerDeps {
 
 export interface NotificationController extends NativeNotificationController {
   readonly effectiveBadgeCount: number;
-  /** Shows the main window and opens a session, as clicking its notification does. */
+  /** Shows the main window and opens a session of this computer, also from a remote host's page. */
   openSession(sessionId: string): void;
   /** Resolves once every scheduled settings write has finished (for shutdown and tests). */
   whenPersisted(): Promise<void>;
@@ -619,14 +619,12 @@ export function createNotificationController(
 
   platform.prepare();
 
-  const openTarget = (target: NotificationClickPayload) => {
-    pendingClick = target;
+  platform.installClickHandler((raw) => {
+    pendingClick = sanitizeClickPayload(raw);
     ctx.activateMainWindow("show");
     // The live page pulls the click through `takePendingClick()`; the payload is a hint only.
     ctx.emitToMainRenderer(NOTIFICATION_CLICK_CHANNEL, pendingClick);
-  };
-
-  platform.installClickHandler((raw) => openTarget(sanitizeClickPayload(raw)));
+  });
 
   return {
     get effectiveBadgeCount() {
@@ -825,7 +823,7 @@ export function createNotificationController(
     },
 
     openSession(sessionId) {
-      openTarget({ sessionId });
+      ctx.activateMainWindow({ route: `/?session=${encodeURIComponent(sessionId)}` });
     },
 
     takePendingClick() {

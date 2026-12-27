@@ -351,11 +351,11 @@ describe("Harness Account silent re-read", () => {
     const refreshing = accounts.refresh(true);
     await settle();
 
-    accounts.clearHarness("pi" as never);
-    expect(rows(accounts)).toEqual(["sample-agent:cached"]);
+    accounts.clearHarness("sample-agent" as never);
+    expect(rows(accounts)).toEqual(["pi:cached"]);
 
     host.release(pendingInspect, "stale");
     await refreshing;
-    expect(rows(accounts)).toEqual(["sample-agent:stale"]);
+    expect(rows(accounts)).toEqual(["pi:cached"]);
   });
 });

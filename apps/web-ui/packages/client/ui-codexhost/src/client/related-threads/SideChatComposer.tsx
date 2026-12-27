@@ -352,8 +352,11 @@ export function SideChatComposer({
   const mountedRef = useRef(false);
   const selectedModelRef = useRef(selectedModel);
   selectedModelRef.current = selectedModel;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   /** What "transcribe and send" was asked to send; null when the transcript is only inserted. */
   const voiceSendRef = useRef<{
+    readonly mode: SideChatComposerProps["mode"];
     readonly quotes: readonly RelatedSideChatQuote[];
     readonly images: readonly SideChatImageDraft[];
     readonly model: SideChatModelChoice | null;
@@ -682,6 +685,7 @@ export function SideChatComposer({
         voiceSendRef.current =
           placement === "end"
             ? {
+                mode: modeRef.current,
                 quotes: quotesRef.current,
                 images: imagesRef.current,
                 model: selectedModelRef.current,
@@ -704,7 +708,8 @@ export function SideChatComposer({
         const pendingSend = voiceSendRef.current;
         if (
           pendingSend !== null &&
-          (pendingSend.quotes !== quotesRef.current ||
+          (pendingSend.mode !== modeRef.current ||
+            pendingSend.quotes !== quotesRef.current ||
             pendingSend.images !== imagesRef.current ||
             pendingSend.model !== selectedModelRef.current)
         ) {

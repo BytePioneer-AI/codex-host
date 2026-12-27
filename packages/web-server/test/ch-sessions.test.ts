@@ -25,6 +25,7 @@ import {
   type StreamHandler,
 } from "../src/transport.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { tryGenerateThreadTitle } from "../src/ch-thread-titles.ts";
 import { createChHostClient, DesktopChHostClient } from "../src/ch-host-client.ts";
 import { nativeProjectRootOwners, projectGroupRoot } from "../src/ch-project-groups.ts";
 import { nativeProjectCommands } from "../src/ch-project-commands.ts";
@@ -946,6 +947,38 @@ it("respects native titles, manual renames and prompt fallback on new external T
       assert.equal(thread.name, expected);
     });
   }
+});
+
+it("retries codexhost/thread/title/generate without threadId when a legacy host rejects -32602", async () => {
+  const seenParams: Array<Record<string, unknown>> = [];
+  const row = { id: "thread-legacy", cwd: "/synthetic", name: "" };
+  const host = {
+    request: async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      if (method === "codexhost/thread/title/generate") {
+        seenParams.push(params);
+        if ("threadId" in params) {
+          throw new RpcError("host/rejected", "Invalid title generation input", {
+            hostCode: -32602,
+          });
+        }
+        return "Legacy host title" as T;
+      }
+      if (method === "thread/read") return { thread: { ...row } } as T;
+      if (method === "thread/name/set") {
+        row.name = String(params.name);
+        return {} as T;
+      }
+      throw new Error(`Unexpected method: ${method}`);
+    },
+  } as unknown as Parameters<typeof tryGenerateThreadTitle>[0];
+
+  const changed = await tryGenerateThreadTitle(host, row as never, "Fix bug", true, () => true);
+  assert.equal(changed, true);
+  assert.equal(row.name, "Legacy host title");
+  assert.deepEqual(seenParams, [
+    { prompt: "Fix bug", cwd: "/synthetic", threadId: "thread-legacy" },
+    { prompt: "Fix bug", cwd: "/synthetic" },
+  ]);
 });
 
 it("propagates native section membership and summaries to browsers that did not paginate", async (t) => {

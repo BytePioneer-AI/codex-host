@@ -5,6 +5,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { HarnessSampleRequest } from "@codexhost/harness-adapter";
 
+import { AntigravityAcpTransport } from "./acp-transport.js";
 import {
   AntigravityTransportError,
   type AntigravityAcpConfigOption,
@@ -12,6 +13,8 @@ import {
   type AntigravityAcpTransportOptions,
 } from "./acp-types.js";
 import { detectAntigravityEnvOverrides } from "./antigravity-auth-storage.js";
+import { resolveAntigravityExecutable, runCli as runAntigravityCli } from "./command.js";
+import { ANTIGRAVITY_CLI_APP_DATA_DIR } from "./native-app-data.js";
 import { nativeBrainDirPath } from "./fork.js";
 import { nativeConversationDbPath } from "./native-turn-boundaries.js";
 import { codexhostDataDirectory } from "./prompt-windows.js";
@@ -37,11 +40,38 @@ export interface AntigravitySampleInput {
   readonly liveAccount: (() => Promise<string | undefined>) | undefined;
   /** ACP value of the Session's current Model. */
   readonly model: string | undefined;
+  /** Pick a lightweight Model from the opened ACP options when `model` is omitted. */
+  readonly preferLightweight?: boolean;
   readonly environment: NodeJS.ProcessEnv;
   createTransport(
     options: Required<Pick<AntigravityAcpTransportOptions, "cwd" | "agent" | "logFile">>,
   ): AntigravityAcpTransportLike;
   runCli(args: readonly string[], signal?: AbortSignal): Promise<unknown>;
+}
+
+const LIGHTWEIGHT_MODEL_TIERS: readonly RegExp[] = [
+  /(?:^|[^a-z0-9])flash(?:[^a-z0-9]|$)/iu,
+  /(?:^|[^a-z0-9])nano(?:[^a-z0-9]|$)/iu,
+  /(?:^|[^a-z0-9])mini(?:[^a-z0-9]|$)/iu,
+  /(?:^|[^a-z0-9])haiku(?:[^a-z0-9]|$)/iu,
+  /(?:^|[^a-z0-9])luna(?:[^a-z0-9]|$)/iu,
+  /(?:^|[^a-z0-9])lite(?:[^a-z0-9]|$)/iu,
+];
+
+export function findModelConfigOption(
+  configOptions: readonly AntigravityAcpConfigOption[],
+): AntigravityAcpConfigOption | undefined {
+  return configOptions.find((entry) => entry.category === "model" || entry.id === "model");
+}
+
+function pickLightweightModel(options: readonly AntigravityAcpConfigOption[]): string | undefined {
+  const modelOption = findModelConfigOption(options);
+  if (!modelOption) return undefined;
+  for (const tier of LIGHTWEIGHT_MODEL_TIERS) {
+    const match = modelOption.options.find((choice) => tier.test(`${choice.name} ${choice.value}`));
+    if (match) return match.value;
+  }
+  return undefined;
 }
 
 /** Without the default components, agy sends neither its own prompt nor any tool. */
@@ -129,7 +159,10 @@ export async function sampleAntigravity(input: AntigravitySampleInput): Promise<
     conversationId = opened.sessionId;
     await writeFile(path.join(pendingDirectory(input), conversationId), cwd);
     signal.throwIfAborted();
-    const options = await select(transport, opened.configOptions ?? [], "model", input.model);
+    const configOptions = opened.configOptions ?? [];
+    const targetModel =
+      input.model ?? (input.preferLightweight ? pickLightweightModel(configOptions) : undefined);
+    const options = await select(transport, configOptions, "model", targetModel);
     await select(transport, options, "thought_level", "low");
     await confirmAccount(input);
     await transport.prompt([{ type: "text", text }], {
@@ -262,4 +295,123 @@ async function deleteConversation(
   // agy also fails for a conversation that an earlier attempt has already deleted.
   const database = nativeConversationDbPath(id, antigravityHome(input.environment));
   if (await unlessMissing(stat(database))) throw failure;
+}
+
+export interface AntigravitySessionSampleInput {
+  readonly request: HarnessSampleRequest;
+  readonly version: string | undefined;
+  readonly account: string | undefined;
+  readonly liveAccount: (() => Promise<string | undefined>) | undefined;
+  readonly model: string | undefined;
+  readonly environment: NodeJS.ProcessEnv;
+  readonly adapter: {
+    readonly command?: string;
+    readonly commandTimeoutMs?: number;
+    readonly closeTimeoutMs?: number;
+    readonly createTransport?: (
+      options: AntigravityAcpTransportOptions,
+    ) => AntigravityAcpTransportLike;
+  };
+  readonly createTransport: (
+    options: Required<Pick<AntigravityAcpTransportOptions, "cwd" | "agent" | "logFile">>,
+  ) => AntigravityAcpTransportLike;
+}
+
+/** Session-level sample helper sharing executable resolution and cleanup with `sampleAntigravity`. */
+export function sampleAntigravitySession(input: AntigravitySessionSampleInput): Promise<string> {
+  const { adapter, environment } = input;
+  return sampleAntigravity({
+    request: input.request,
+    version: input.version,
+    account: input.account,
+    liveAccount: input.liveAccount,
+    model: input.model,
+    environment,
+    createTransport: input.createTransport,
+    runCli: async (args, cancel) => {
+      const executable = resolveAntigravityExecutable({ ...adapter, environment });
+      const signal = AbortSignal.any([AbortSignal.timeout(20_000), ...(cancel ? [cancel] : [])]);
+      if (executable)
+        await runAntigravityCli(executable, args, os.tmpdir(), environment, 20_000, signal);
+    },
+  });
+}
+
+export interface AntigravityAdapterSampleInput {
+  readonly request: HarnessSampleRequest;
+  readonly environment: NodeJS.ProcessEnv;
+  readonly command?: string;
+  readonly commandTimeoutMs?: number;
+  readonly closeTimeoutMs?: number;
+  readonly cachedVersion?: string;
+  readonly liveAccount: () => Promise<string | undefined>;
+  readonly createTransport?: (
+    options: AntigravityAcpTransportOptions,
+  ) => AntigravityAcpTransportLike;
+}
+
+/** Adapter-level ephemeral sample using a lightweight Model and low thinking. */
+export async function sampleAntigravityAdapter(
+  input: AntigravityAdapterSampleInput,
+): Promise<string> {
+  const { request, environment, command, commandTimeoutMs, closeTimeoutMs } = input;
+  request.signal.throwIfAborted();
+  const resolveExecutable = () =>
+    resolveAntigravityExecutable({ ...(command ? { command } : {}), environment });
+  const executable = resolveExecutable();
+  if (!executable) {
+    throw new AntigravityTransportError("notInstalled", "Antigravity CLI (agy) is not installed");
+  }
+  let version = input.cachedVersion;
+  if (!version) {
+    const output = await runAntigravityCli(
+      executable,
+      ["--version"],
+      os.tmpdir(),
+      environment,
+      20_000,
+      AbortSignal.any([AbortSignal.timeout(20_000), request.signal]),
+    );
+    version = /\b(\d+\.\d+\.\d+)\b/u.exec(output)?.[1];
+  }
+  const hasEnvOverrides = detectAntigravityEnvOverrides(environment).length > 0;
+  const account = hasEnvOverrides
+    ? undefined
+    : await unlessAborted(() => input.liveAccount(), request.signal);
+  if (!hasEnvOverrides && !account) {
+    throw new AntigravityTransportError(
+      "unavailable",
+      "The signed-in Antigravity account is unavailable",
+    );
+  }
+  return sampleAntigravity({
+    request,
+    version,
+    account,
+    liveAccount: input.liveAccount,
+    model: undefined,
+    preferLightweight: true,
+    environment,
+    createTransport: (options) => {
+      const transportOptions: AntigravityAcpTransportOptions = {
+        ...options,
+        environment,
+        appDataDir: ANTIGRAVITY_CLI_APP_DATA_DIR,
+        skipPermissions: false,
+        ...(command ? { command } : {}),
+        ...(commandTimeoutMs !== undefined ? { commandTimeoutMs } : {}),
+        ...(closeTimeoutMs !== undefined ? { closeTimeoutMs } : {}),
+        onFault: () => undefined,
+      };
+      return (
+        input.createTransport?.(transportOptions) ?? new AntigravityAcpTransport(transportOptions)
+      );
+    },
+    runCli: async (args, cancel) => {
+      const resolved = resolveExecutable();
+      if (!resolved) return;
+      const signal = AbortSignal.any([AbortSignal.timeout(20_000), ...(cancel ? [cancel] : [])]);
+      await runAntigravityCli(resolved, args, os.tmpdir(), environment, 20_000, signal);
+    },
+  });
 }

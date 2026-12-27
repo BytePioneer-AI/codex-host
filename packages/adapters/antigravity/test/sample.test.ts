@@ -401,3 +401,61 @@ it("does not run an agy version that cannot delete conversations", async () => {
   await expect(sample.answer).rejects.toThrow("1.5.19");
   expect(sample.log).toEqual([]);
 });
+
+it("selects a lightweight model when preferLightweight is set and model is omitted", async () => {
+  const home = await newHome();
+  const dataDir = path.join(home, "data");
+  const environment = { HOME: home, USERPROFILE: home, CODEXHOST_DATA_DIR: dataDir };
+  const selected: Array<{ id: string; value: string }> = [];
+  const abort = new AbortController();
+  const options: AntigravityAcpConfigOption[] = [
+    {
+      id: "model",
+      category: "model",
+      name: "Model",
+      currentValue: "gemini-pro",
+      options: [
+        { value: "gemini-pro", name: "Gemini Pro" },
+        { value: "gemini-flash", name: "Gemini Flash" },
+      ],
+    },
+    {
+      id: "thought_level",
+      name: "Thinking",
+      currentValue: "high",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "high", name: "High" },
+      ],
+    },
+  ];
+  const answer = await sampleAntigravity({
+    request: { instructions: "Title", input: "hello", signal: abort.signal },
+    version: "1.6.4",
+    account: "me@example.com",
+    liveAccount: async () => "me@example.com",
+    model: undefined,
+    preferLightweight: true,
+    environment,
+    createTransport: () =>
+      ({
+        initialize: async () => ({ protocolVersion: 1 }),
+        openSession: async () => ({ opened: { sessionId: CONVERSATION, configOptions: options } }),
+        setConfigOption: async (id: string, value: string) => {
+          selected.push({ id, value });
+          return options;
+        },
+        prompt: async (_input: unknown, handler: AntigravityActivePromptHandler) => {
+          handler.onEvent({ type: "agent.text", text: '{"title":"Hi"}' });
+          return { stopReason: "end_turn" };
+        },
+        close: async () => undefined,
+      }) as unknown as AntigravityAcpTransportLike,
+    runCli: async () => undefined,
+  });
+  expect(answer).toBe('{"title":"Hi"}');
+  expect(selected).toEqual([
+    { id: "model", value: "gemini-flash" },
+    { id: "thought_level", value: "low" },
+  ]);
+});

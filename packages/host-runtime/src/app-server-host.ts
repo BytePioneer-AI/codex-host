@@ -275,6 +275,7 @@ import type {
   HarnessUsageStatisticsAdapter,
 } from "@codexhost/harness-adapter/plugin";
 import {
+  canOverwriteTitleSource,
   storedThreadMetadataV1Schema,
   type StoredSectionPlacementV1,
   type StoredThreadSection,
@@ -1513,6 +1514,7 @@ export class AppServerHost {
       });
     this.#client = new ClientChannelHost({
       events: this.clientEvents,
+      titleAdapters: () => this.#externalAdapters,
       diagnoseNativeTitle: (event) =>
         this.#diagnose(`Native thread title: ${JSON.stringify(event)}`),
       interactions: {
@@ -12149,7 +12151,13 @@ export class AppServerHost {
       return;
     }
     const ifUnnamed = automatic !== undefined;
-    if (ifUnnamed && location.record.title) {
+    const source =
+      automatic === "fallback"
+        ? "prompt-fallback"
+        : automatic === "generated"
+          ? "generated"
+          : "user";
+    if (ifUnnamed && !canOverwriteTitleSource(location.record, source)) {
       await this.#writer.json(rpcEnvelope(request, { result: {} }));
       return;
     }
@@ -12157,7 +12165,7 @@ export class AppServerHost {
     try {
       record = await this.#repository.setTitle(location.record.hostThreadId, name, {
         ifUnnamed,
-        ...(automatic === "fallback" ? { source: "prompt-fallback" } : {}),
+        source,
       });
     } catch {
       await this.#writer.json(
@@ -14306,7 +14314,7 @@ export class AppServerHost {
       if (
         this.#externalRuntime.get(thread.id) !== thread ||
         thread.record.state !== "ready" ||
-        (thread.record.title && !thread.record.titleIsPromptFallback) ||
+        !canOverwriteTitleSource(thread.record, "native") ||
         typeof event.title !== "string" ||
         !event.title.trim()
       )

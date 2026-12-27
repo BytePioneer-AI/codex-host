@@ -66,3 +66,19 @@ export function runCli(
     );
   });
 }
+
+export async function waitWithAbort(delayMs: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return false;
+  if (delayMs <= 0) return true;
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(!signal.aborted);
+    }, delayMs);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}

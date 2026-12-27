@@ -62,7 +62,7 @@ import {
   type ClaudeUserContent,
 } from "./transport.js";
 
-const CLIENT_APP = "codexhost-claude-code-adapter/0.0.0";
+export const CLIENT_APP = "codexhost-claude-code-adapter/0.0.0";
 // Claude Code hides generic SDK entrypoints from its native Session picker. Keep persisted
 // CodexHost Sessions discoverable without misidentifying their transport as interactive CLI.
 const SESSION_ENTRYPOINT = "codexhost-sdk";

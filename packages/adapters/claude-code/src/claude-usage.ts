@@ -1,6 +1,10 @@
 import { parseHostUsageRequest, type HostUsageRequest } from "@codexhost/harness-adapter";
 
-import { claudePromptCacheTtlSeconds } from "./claude-prompt-cache.js";
+import {
+  claudePromptCacheFromMessages,
+  claudePromptCacheTtlSeconds,
+  type ClaudePromptCacheTtlSeconds,
+} from "./claude-prompt-cache.js";
 import type { ClaudeLastRequestUsage } from "./transport.js";
 
 /**
@@ -165,4 +169,38 @@ export function transcriptRequestUsage(
     }
   }
   return undefined;
+}
+
+/**
+ * Every request already in the native transcript, for Host usage metering. A new Session has
+ * none; an unreadable transcript is an incomplete history rather than an empty one.
+ */
+export async function readClaudeSessionUsageHistory(
+  readSessionMessages: (input: { cwd: string; sessionId: string }) => Promise<unknown[] | null>,
+  cwd: string,
+  sessionId: string,
+  openMode: "create" | "resume",
+): Promise<{
+  requests: HostUsageRequest[];
+  complete: boolean;
+  lastResponseAtUnix?: number;
+  promptCacheTtlSeconds?: ClaudePromptCacheTtlSeconds;
+}> {
+  if (openMode === "create") return { requests: [], complete: true };
+  try {
+    const messages = await readSessionMessages({ cwd, sessionId });
+    if (messages === null) return { requests: [], complete: false };
+    const promptCache = claudePromptCacheFromMessages(messages);
+    return {
+      ...claudeUsageHistory(messages),
+      ...(promptCache.lastResponseAtUnix !== undefined
+        ? { lastResponseAtUnix: promptCache.lastResponseAtUnix }
+        : {}),
+      ...(promptCache.ttlSeconds !== undefined
+        ? { promptCacheTtlSeconds: promptCache.ttlSeconds }
+        : {}),
+    };
+  } catch {
+    return { requests: [], complete: false };
+  }
 }

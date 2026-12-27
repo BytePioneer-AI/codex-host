@@ -23,8 +23,8 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
+  WebAccessRouteKind,
   WebAccessState,
-  WebNetworkAccessUrl,
   WebRelayProtocol,
   WebRelayV2Node,
 } from "@codexhost/shared-contracts";
@@ -37,10 +37,12 @@ import {
   type WebRelaySetSettings,
 } from "./relay-v2-link.ts";
 import { SelfHostedRelayHelp } from "./SelfHostedRelayHelp.tsx";
+import { resolveRouteBadge } from "./route-badge.ts";
+import { useActiveAccessRoutes } from "./use-active-access-routes.ts";
 import css from "./ConnectDevicesSection.module.css";
 
 type Translate = PropsLocale<"codexhostImport">["t"];
-type Kind = WebNetworkAccessUrl["kind"] | "self-hosted-relay";
+type Kind = WebAccessRouteKind;
 const LABEL = {
   public: "connectDevices.kindPublic",
   relay: "connectDevices.relay.title",
@@ -107,6 +109,7 @@ export function ConnectionCard({
   t: Translate;
 }): ReactNode {
   const adapter = useConnectDevicesAdapter();
+  const activeRoutes = useActiveAccessRoutes(adapter.accessToken);
   const { networkUrls, tailscale, background, secret, relay } = data;
   const relayMethod = relay?.kind === "self-hosted" ? "self-hosted-relay" : "relay";
   const addresses = [
@@ -234,15 +237,6 @@ export function ConnectionCard({
     if (methodInExtras) setExtrasOpen(true);
   }, [methodInExtras]);
 
-  const routeActive = (kind: Kind): boolean => {
-    if (isRelay(kind)) return relay?.enabled === true && kind === relayMethod;
-    if (kind === "tailscale-https")
-      return networkUrls.some(
-        (entry) => entry.kind === "tailscale-https" || entry.kind === "tailscale",
-      );
-    return networkUrls.some((entry) => entry.kind === kind);
-  };
-
   const routeHost = (kind: Kind): string | undefined => {
     if (isRelay(kind)) {
       if (kind === "relay") return undefined;
@@ -265,7 +259,8 @@ export function ConnectionCard({
 
   const primaryOption = (kind: Kind): ReactNode => {
     const checked = kind === "tailscale-https" ? tailscaleChosen : method === kind;
-    const active = routeActive(kind);
+    const badge = resolveRouteBadge(kind, data, activeRoutes);
+    const announce = kind === relayMethod && !checked;
     const methodIcon = METHOD_ICON[kind];
     return (
       <label
@@ -273,7 +268,7 @@ export function ConnectionCard({
         className={css.methodCard}
         data-connect-route={kind}
         data-selected={checked}
-        data-active={active}
+        data-active={badge?.inUse === true}
       >
         <input
           type="radio"
@@ -289,9 +284,13 @@ export function ConnectionCard({
           </span>
         )}
         <span className={css.routeText}>
-          <span className={css.routeTitle}>
+          <span
+            className={css.routeTitle}
+            aria-live={announce ? "polite" : undefined}
+            aria-atomic={announce || undefined}
+          >
             <span>{t(LABEL[kind])}</span>
-            {active && <Tag tone="success">{t("connectDevices.relay.inUse")}</Tag>}
+            {badge !== null && <Tag tone={badge.tone}>{t(badge.label)}</Tag>}
           </span>
           {(kind === "lan" ||
             kind === "tailscale-https" ||
@@ -304,13 +303,14 @@ export function ConnectionCard({
 
   const advancedOption = (kind: Kind): ReactNode => {
     const checked = method === kind;
-    const active = routeActive(kind);
+    const badge = resolveRouteBadge(kind, data, activeRoutes);
     return (
       <label
         key={kind}
         className={css.extraRoute}
         data-connect-route={kind}
         data-selected={checked}
+        data-active={badge?.inUse === true}
       >
         <input
           type="radio"
@@ -322,7 +322,7 @@ export function ConnectionCard({
         <span className={css.routeText}>
           <span className={css.routeTitle}>
             <span>{t(LABEL[kind])}</span>
-            {active && <Tag tone="success">{t("connectDevices.relay.inUse")}</Tag>}
+            {badge !== null && <Tag tone={badge.tone}>{t(badge.label)}</Tag>}
             <span className={css.routeAddress}>{routeHost(kind)}</span>
           </span>
         </span>

@@ -1,5 +1,9 @@
 /** Access token RPCs, available when authentication is enabled. */
-import type { WebAccessState, WebTailscaleState } from "@codexhost/shared-contracts";
+import type {
+  WebAccessRouteKind,
+  WebAccessState,
+  WebTailscaleState,
+} from "@codexhost/shared-contracts";
 import { z } from "zod";
 import { setTailscaleServe } from "./tailscale-serve.ts";
 
@@ -29,6 +33,7 @@ export function registerAccessTokenRpc(
   listener: {
     port(): number;
     projects?: { workspaces: Workspaces; pairingUrl(secret: string): string | undefined };
+    activeRoutes?(): WebAccessRouteKind[];
     access(): Promise<
       Pick<
         WebAccessState,
@@ -56,6 +61,12 @@ export function registerAccessTokenRpc(
       listener.onTailscaleState?.(result.state);
     }
     return result;
+  });
+  // Keep the strict token replies compatible with older clients. A route refresh needs
+  // neither the secret nor the network and autostart probes performed by access().
+  rpc.register("codexhost/accessRoutesGet", () => {
+    managedAccessTokens(tokens);
+    return listener.activeRoutes?.() ?? [];
   });
   rpc.register("codexhost/projectSharingSet", async (args, context) => {
     requireOwner(context);

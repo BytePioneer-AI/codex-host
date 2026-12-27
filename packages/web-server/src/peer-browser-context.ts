@@ -112,15 +112,19 @@ export async function createPeerContext(
   });
   const port = (server.address() as AddressInfo).port;
   proxyPorts.add(port);
+  let closed = false;
   const close = () => {
+    if (closed) return;
+    closed = true;
     proxyPorts.delete(port);
     server.close();
     for (const socket of sockets) socket.destroy();
   };
+  let context: BrowserContext | undefined;
   try {
     const browser = base.browser();
     if (!browser) throw Error("Peer browser unavailable");
-    const context = await browser.newContext({
+    context = await browser.newContext({
       viewport: null,
       serviceWorkers: "block",
       proxy: {
@@ -132,6 +136,7 @@ export async function createPeerContext(
     await installPasskeySuppressionScript(context);
     return context;
   } catch (error) {
+    if (context) await context.close().catch(() => undefined);
     close();
     throw error;
   }

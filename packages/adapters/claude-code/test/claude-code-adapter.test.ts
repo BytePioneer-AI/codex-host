@@ -1717,6 +1717,7 @@ describe("Claude Code HarnessAdapter", () => {
       subagents: { observe: true, readTranscript: true },
       nativeAutoTitle: true,
       persistentPlan: true,
+      composerSuggestions: true,
       confirmedSteer: "textAndImages",
       // No CLI has reported its init capabilities yet.
       steer: false,

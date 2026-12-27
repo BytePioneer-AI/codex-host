@@ -86,11 +86,7 @@ import {
   networkAccessUrls,
   reachableNetworkUrls,
 } from "./network-urls.ts";
-import {
-  startTailscaleTrustRefresh,
-  tailscaleAddresses,
-  tailscaleStatus,
-} from "./tailscale-serve.ts";
+import { startTailscaleTrustRefresh, tailscaleAddresses } from "./tailscale-serve.ts";
 import {
   COMPOSER_SUGGESTION_EVENT,
   GROUP_RECORD_INTERACTION_ANSWER_METHOD,
@@ -112,6 +108,7 @@ import {
 } from "./peer-terminals-http.ts";
 import { RemotePeerTerminals } from "./remote-peer-terminals.ts";
 import { WebProductTelemetry } from "./web-telemetry.ts";
+import { createNetworkAccessMonitor } from "./network-access.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
 import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
 import {
@@ -775,7 +772,7 @@ const localComputerNameStore: LocalComputerNameStore = {
 };
 const resolveSelfShare: ResolvePeerSelfShare = async (preferredOrigin) => {
   if (!accessTokens) return { error: "Remote access tokens are disabled on this Host" };
-  const { networkUrls } = await readNetworkAccess();
+  const { networkUrls } = await networkAccess.readAccess();
   const self = resolvePeerSelfOrigin(
     networkUrls,
     preferredOrigin,
@@ -796,7 +793,7 @@ const browserLinks = new PeerBrowserLinks((id) => peerManager.client(id));
 const peerManager: PeerHostManager = new PeerHostManager(
   new PeerHostStore(data),
   async () => [
-    ...(await readNetworkAccess()).networkUrls.map((u) => u.url),
+    ...(await networkAccess.readAccess()).networkUrls.map((u) => u.url),
     ...["localhost", "127.0.0.1", "[::1]"].map((host) => `http://${host}:${listeningPort}`),
   ],
   events,
@@ -996,65 +993,22 @@ const webTelemetry = new WebProductTelemetry({
   send: (signal) =>
     chHost.realtime?.request(PRODUCT_TELEMETRY_SIGNAL_METHOD, signal as Record<string, unknown>),
 });
-async function readNetworkAccessSnapshot(options?: { forceRefresh?: boolean }) {
-  const { state: tailscale, addresses } = await tailscaleStatus(listeningPort, undefined, options);
-  const host = listenHost;
-  trust.trustLoopback = tailscale.status === "serving";
-  trust.tailscaleAddresses = new Set(addresses);
-  const serve: WebNetworkAccessUrl[] = [];
-  if (tailscale.status === "serving") {
-    serve.push({
-      kind: tailscale.funnel ? "tailscale-funnel" : "tailscale-https",
-      url: tailscale.url,
-    });
-  }
-  if (relay.isOfficialV2DirectoryAllowed()) {
-    void relay.refreshV2Nodes(options?.forceRefresh === true);
-  }
-  if (relay.access.enabled && relay.access.kind === "self-hosted") {
-    await Promise.race([
-      relay.ensureLatestRelayV2Version(),
-      new Promise<void>((resolve) => setTimeout(resolve, 1_500).unref()),
-    ]);
-  }
-  return {
-    host,
-    access: {
-      tailscale,
-      relay: relay.access,
-      networkUrls: [
-        ...publicUrls,
-        ...(relay.state.status === "connected"
-          ? [{ kind: "relay" as const, url: relay.state.url }]
-          : []),
-        ...serve,
-        ...networkAccessUrls(host, listeningPort, undefined, trust.tailscaleAddresses),
-      ],
-      ...(background
-        ? {
-            directCandidates: networkAccessUrls(
-              "0.0.0.0",
-              listeningPort,
-              undefined,
-              trust.tailscaleAddresses,
-            ),
-          }
-        : {}),
-    },
-  };
-}
-async function readNetworkAccess(options?: { forceRefresh?: boolean }) {
-  return (await readNetworkAccessSnapshot(options)).access;
-}
+const networkAccess = createNetworkAccessMonitor({
+  trust,
+  relay: () => relay,
+  publicUrls,
+  background: Boolean(background),
+  host: () => listenHost,
+  port: () => listeningPort,
+});
 registerAccessTokenRpc(rpc, accessTokens, {
   projects: { workspaces, pairingUrl: (secret) => relay.pairingUrl(secret) },
   port: () => listeningPort,
-  onTailscaleState: (state) => {
-    trust.trustLoopback = state.status === "serving";
-  },
+  activeRoutes: networkAccess.activeRoutes,
+  onTailscaleState: networkAccess.onTailscaleState,
   access: async () => {
     const [{ host, access }, autostart] = await Promise.all([
-      readNetworkAccessSnapshot({ forceRefresh: true }),
+      networkAccess.readSnapshot({ forceRefresh: true }),
       background ? autostartState(launcher) : undefined,
     ]);
     return {
@@ -1249,7 +1203,7 @@ const server = createWebServer((request, response) => {
         searchCache: sharedWorkspaceSearchCache,
         resolveTerminalWorkspaceRoot: localTerminalWorkspace.ensure,
         resolvePeerEpoch,
-        readNetworkUrls: async () => (await readNetworkAccess()).networkUrls,
+        readNetworkUrls: async () => (await networkAccess.readAccess()).networkUrls,
         readBody,
       });
       return;
@@ -1588,7 +1542,7 @@ const accountServices = createWebAccountServices({
     ...createRelayDirectoryEntryGetters(
       () => relayRef.current,
       () => (cachedRelayHostId ??= relayIdentity(data).id),
-      async () => (await readNetworkAccess()).networkUrls,
+      async () => (await networkAccess.readAccess()).networkUrls,
     ),
     onRelayProfileUpdated: (profile) => relayRef.current?.updateAccountProfile(profile),
     resolveSelfShare: () => resolveSelfShare(),
@@ -1643,13 +1597,18 @@ server.on("upgrade", (request, socket, head) => {
     auth === undefined
       ? isLocalConnection(request)
       : upgradeCredential === LOCAL_CREDENTIAL && isLocalConnection(request);
+  const trackUpgrade = (ws: Parameters<typeof networkAccess.trackUpgrade>[1]) => {
+    if (upgradeCredential !== undefined && !upgradeLocal) networkAccess.trackUpgrade(request, ws);
+  };
   if (path === "/api/remote.mux") {
     webTelemetry.observeAuthenticatedUpgrade(request, trust, relay.access.kind);
-    wss.handleUpgrade(request, socket, head, (ws) =>
-      streams.attach(ws, trust.isRelay(request), upgradeLocal, auth?.project(upgradeCredential)),
-    );
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      trackUpgrade(ws);
+      streams.attach(ws, trust.isRelay(request), upgradeLocal, auth?.project(upgradeCredential));
+    });
   } else if (path === PEER_TERMINALS_MUX_PATH) {
     upgradePeerTerminalsMux(request, socket, head, upgradeCredential, wss, {
+      onUpgrade: trackUpgrade,
       ...(dsh ? { dsh } : {}),
       resolveTerminalWorkspaceRoot: localTerminalWorkspace.ensure,
     });
@@ -1850,7 +1809,8 @@ if (background) {
   }
 }
 console.log(`codexhost web: ${localUrl}`);
-const initialAccess = accessTokens !== undefined && local ? await readNetworkAccess() : undefined;
+const initialAccess =
+  accessTokens !== undefined && local ? await networkAccess.readAccess() : undefined;
 const urls = reachableNetworkUrls(
   initialAccess !== undefined
     ? initialAccess.networkUrls
@@ -1863,9 +1823,7 @@ if (accessTokens !== undefined && local) {
   stopTailscaleRefresh = startTailscaleTrustRefresh({
     port,
     ...(tailscaleRefreshMs !== undefined ? { intervalMs: tailscaleRefreshMs } : {}),
-    onTrustLoopback: (trusted) => {
-      trust.trustLoopback = trusted;
-    },
+    onTailscaleState: networkAccess.onTailscaleState,
   });
 }
 const printStartup = (qrCode?: string) =>

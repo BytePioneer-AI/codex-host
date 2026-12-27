@@ -28,6 +28,7 @@ import { createSystemFontLister } from "./fonts.js";
 import { createOcclusionBridge, loadMacosBridge, type MacosBridge } from "./macos-bridge.js";
 import {
   allowedCustomSoundExtensions,
+  codexSoundDirectory,
   createNotificationSoundPlayer,
   validateCustomSoundFile,
 } from "./notification-sound.js";
@@ -103,6 +104,7 @@ export interface NativeCapabilities {
 export function runLauncherCommand(
   ctx: Pick<ShellCoreHostContext, "getLauncherExecutable" | "dataDir">,
   args: readonly string[],
+  timeoutMs = LAUNCHER_ACTION_TIMEOUT_MS,
 ): Promise<string> {
   const executable = ctx.getLauncherExecutable();
   if (!executable) {
@@ -127,7 +129,7 @@ export function runLauncherCommand(
       [...args],
       {
         env,
-        timeout: LAUNCHER_ACTION_TIMEOUT_MS,
+        timeout: timeoutMs,
         windowsHide: true,
         encoding: "utf8",
       },
@@ -332,6 +334,11 @@ export function createNativeCapabilities(
   const soundPlayer = createNotificationSoundPlayer({
     platform: ctx.platform,
     dataDir: ctx.dataDir,
+    async getCodexSoundDirectory() {
+      const output = await runLauncherCommand(ctx, ["inspect", "--json"], 3000);
+      const { desktop } = JSON.parse(output) as { desktop?: { installRoot?: unknown } | null };
+      return codexSoundDirectory(ctx.platform, desktop?.installRoot);
+    },
   });
   const zhLocale = locale.toLowerCase().startsWith("zh");
   const pickSoundFile = async (): Promise<string | null> => {

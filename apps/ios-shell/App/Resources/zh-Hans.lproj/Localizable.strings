@@ -119,6 +119,7 @@
 "notifications.status.sync_error" = "同步到电脑失败：%@";
 "notifications.test.awaiting_token" = "请求已受理，等待设备令牌同步。";
 "notifications.test.error.disabled" = "请先开启任务通知。";
+"notifications.test.error.gateway_address_blocked" = "推送网关地址被拦截。若 Mac 开启了 TUN/Fake-IP 代理，请将 push.chost.dev 加入代理直连或 Fake-IP 过滤列表，或检查代理设置。";
 "notifications.test.error.generic" = "测试通知发送失败。";
 "notifications.test.error.no_active_host" = "请先连接到一台已配对电脑。";
 "notifications.test.error.timeout" = "电脑端未响应，请确认电脑端 codexhost 已更新后重试。";

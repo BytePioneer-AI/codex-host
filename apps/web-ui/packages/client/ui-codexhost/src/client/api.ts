@@ -86,6 +86,7 @@ import type {
   VoiceConfigUpdateParams,
   VoiceStatusResult,
   VoiceTranscribeResult,
+  WebAccessRouteKind,
   WebAccessState,
   WebBackgroundState,
   WebFileDiff,
@@ -98,6 +99,7 @@ import type {
 } from "@codexhost/shared-contracts";
 
 import type { RestoredQueuedMessage } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import { composerSuggestionsEnabled } from "./composer-suggestions.ts";
 import type { DesktopScreenshotProgress } from "./desktop-screenshot.ts";
 import type { MobileApnsPreferences } from "./shell-notifications.ts";
 import { compactRelaySettings, type WebRelaySetSettings } from "./relay-v2-link.ts";
@@ -871,6 +873,8 @@ export const accessTokenApi = {
   serve: async (enabled: boolean): Promise<{ state: WebTailscaleState; error?: string }> =>
     call<{ state: WebTailscaleState; error?: string }>("codexhost/tailscaleServeSet", { enabled }),
   get: async (): Promise<WebAccessState> => call<WebAccessState>("codexhost/accessTokenGet", {}),
+  activeRoutes: (signal: AbortSignal) =>
+    call<WebAccessRouteKind[]>("codexhost/accessRoutesGet", {}, { signal }),
   regenerate: async (): Promise<WebAccessState> => {
     const next = await call<WebAccessState>("codexhost/accessTokenRegenerate", {});
     const relayV2 = getRelayV2Global();
@@ -973,7 +977,9 @@ export const sentMessageEditApi = {
   send: (sessionId: string, atSeq: number, text: string) =>
     call<{ status: "accepted" | "rejected" | "unconfirmed" | "reverted"; message?: string }>(
       "codexhost/editMessage",
-      { request: { sessionId, atSeq, text } },
+      {
+        request: { sessionId, atSeq, text, composerSuggestions: composerSuggestionsEnabled() },
+      },
     ),
 };
 

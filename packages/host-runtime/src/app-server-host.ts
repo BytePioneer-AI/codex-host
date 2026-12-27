@@ -372,8 +372,12 @@ import {
   type InjectedTurnText,
 } from "./external-thread-side-chat.js";
 import { settleExternalOutputFailure } from "./external-output-failure.js";
+import { isPassiveTelemetryOutput } from "./external-thread-idle-release.js";
 import { SessionImportRequests } from "./session-import-requests.js";
 import {
+  findSharedDelegationQuestion,
+  sharedDelegationQuestions,
+  sharedDelegationReply,
   sharedQuestion,
   summarizeSharedQuestion,
   usesSharedQuestionCard,
@@ -388,7 +392,10 @@ import {
   ExternalThreadSearchRequestError,
   searchExternalThreadOccurrences,
 } from "./external-thread-search.js";
-import { executeExternalThreadRollback } from "./external-thread-rollback.js";
+import {
+  executeExternalThreadRollback,
+  externalTurnAdmissionBusy,
+} from "./external-thread-rollback.js";
 import {
   createExternalThreadRecordInput,
   createProductionExternalThreadStore,
@@ -502,6 +509,7 @@ import {
 import { rememberNativeListSeconds } from "./delegation-thread-list-merge.js";
 import { QuestionInteractions } from "./question-interactions.js";
 import {
+  delegationQuestions,
   NATIVE_ASYNC_QUESTION_WINDOW,
   type NativeAsyncQuestions,
 } from "./native-async-questions.js";
@@ -1393,20 +1401,6 @@ const COLD_HISTORY_CAPABILITIES = {
   rollbackLastTurn: false,
 } as const;
 
-function isPassiveTelemetryOutput(output: HarnessOutput): boolean {
-  if (output.kind !== "event") return false;
-  switch (output.event.type) {
-    case "session.usage.changed":
-    case "session.accountCredits.changed":
-    case "usage.request":
-    case "usage.request.timing":
-    case "usage.history":
-      return true;
-    default:
-      return false;
-  }
-}
-
 const OFFICIAL_BLOCKING_SERVER_REQUEST_PATTERN =
   /requestApproval|requestUserInput|elicitation\/request|review\/request/u;
 
@@ -1507,7 +1501,7 @@ export class AppServerHost {
   readonly #unsubscribeGroupTurns: () => void;
   #unsubscribeRoleLookup?: () => void;
   #pendingDesktopApprovals = new Map<HostApprovalRequestId, PendingDesktopApproval>();
-  // Shared multi-select cards retain the upstream Host-value reply protocol.
+  // Shared question cards retain the upstream Host-value reply protocol.
   #pendingDesktopQuestions = new Map<HostQuestionRequestId, PendingDesktopQuestion>();
   /** Desktop Question requests shared with delegation; async state belongs to the native channel. */
   readonly #questions = new QuestionInteractions({
@@ -3332,9 +3326,6 @@ export class AppServerHost {
       !this.#closeRequested &&
       this.#options.sharedThreads?.options.delegateCreates !== true &&
       this.#options.remoteControlGroupRooms?.primary !== false;
-    const seatBackfill = isPrimaryHost
-      ? this.#groups.backfillFormerSeatThreads().catch((error) => this.#diagnose(error))
-      : undefined;
     if (isPrimaryHost && this.#ownsSchedules)
       await this.#schedules.start().catch((error) => this.#diagnose(error));
     if (!this.#closeRequested && !this.#options.hostExtensions) void this.hostExtensions?.start();
@@ -3413,7 +3404,6 @@ export class AppServerHost {
       this.#externalPrewarms.clear();
       this.#pendingOfficialTurnStarts.clear();
       this.#routeObservationTracker.clear();
-      await seatBackfill;
       this.#unregisterDelegationApi?.();
       this.#unregisterDelegationApi = undefined;
       this.#closeDelegatedActivity();
@@ -7517,29 +7507,12 @@ export class AppServerHost {
   }
 
   #pendingDelegationQuestions(threadId: string): DelegationPendingQuestion[] {
-    const native = this.#client
-      .nativeQuestions(threadId)
-      .map((pending): DelegationPendingQuestion => ({
-        interactionId: pending.requestId,
-        kind: "requestUserInput",
-        turnId: pending.turnId,
-        request: pending.request,
-      }));
-    const asynchronous = this.#asyncQuestions
-      .pending(threadId, this.#asyncQuestionPrefix())
-      .flatMap((pending): DelegationPendingQuestion[] =>
-        pending.turnId === undefined
-          ? []
-          : [
-              {
-                interactionId: pending.requestId,
-                kind: "requestUserInputAsync",
-                turnId: pending.turnId,
-                request: pending.request,
-              },
-            ],
-      );
-    return [...this.#questions.read(threadId), ...native, ...asynchronous];
+    const pending = delegationQuestions(
+      this.#client.nativeQuestions(threadId),
+      this.#asyncQuestions.pending(threadId, this.#asyncQuestionPrefix()),
+    );
+    const shared = sharedDelegationQuestions(this.#pendingDesktopQuestions.values(), threadId);
+    return [...this.#questions.read(threadId), ...shared, ...pending];
   }
 
   async #answerDelegationQuestion(input: ThreadAnswerInput): Promise<ThreadAnswerResult> {
@@ -7565,6 +7538,12 @@ export class AppServerHost {
           wait: `codexhost thread wait ${input.threadId} --timeout-ms 30000`,
         },
       };
+    }
+    const shared = findSharedDelegationQuestion(this.#pendingDesktopQuestions.values(), input);
+    if (shared) {
+      const reply = sharedDelegationReply(shared, input);
+      await this.#respondSharedQuestion(reply.response);
+      return reply.result;
     }
     const prefix = this.#asyncQuestionPrefix();
     if (
@@ -10765,7 +10744,7 @@ export class AppServerHost {
     }
     // Admission belongs to the caller. A steering replacement retains its
     // reservation until this command starts, after the old Turn has stopped.
-    if (thread.running || thread.activeTurnId || thread.admittingTurnId) {
+    if (externalTurnAdmissionBusy(thread)) {
       throw new ExternalCommandError(
         -32072,
         "External Thread already has an active operation",
@@ -10822,6 +10801,7 @@ export class AppServerHost {
         turnId,
         commandId: descriptor.id,
         ...(arguments_ ? { arguments: arguments_ } : {}),
+        ...this.#client.externalSuggestions.startOption(thread),
       });
       if (!result.ok)
         throw new ExternalCommandError(-32073, result.error.message, true, result.error.code);
@@ -12882,12 +12862,7 @@ export class AppServerHost {
   }
 
   #externalThreadBusy(thread: ExternalThread): boolean {
-    return (
-      thread.running ||
-      thread.activeTurnId !== null ||
-      thread.admittingTurnId !== null ||
-      this.#externalSteering.hasPending(thread.id)
-    );
+    return externalTurnAdmissionBusy(thread) || this.#externalSteering.hasPending(thread.id);
   }
 
   #externalThreadActive(thread: ExternalThread): boolean {
@@ -13980,12 +13955,7 @@ export class AppServerHost {
     if (!this.#externalSessionAvailable(thread)) {
       throw new ExternalSteerError(-32073, "External Thread is no longer available");
     }
-    if (
-      thread.running ||
-      thread.activeTurnId ||
-      thread.admittingTurnId ||
-      this.#pendingExternalCommandRequests.has(thread.id)
-    ) {
+    if (externalTurnAdmissionBusy(thread) || this.#pendingExternalCommandRequests.has(thread.id)) {
       throw new ExternalSteerError(
         -32072,
         "External Thread already has an active Turn",
@@ -14072,6 +14042,7 @@ export class AppServerHost {
         type: "turn.start",
         turnId,
         input: [{ type: "text", text: injected.text }],
+        ...this.#client.externalSuggestions.startOption(thread),
       });
       if (!result.ok)
         throw new ExternalSteerError(-32073, result.error.message, true, result.error.code);
@@ -14478,6 +14449,11 @@ export class AppServerHost {
           },
         },
       };
+    }
+    if (event.type === "turn.suggestion") {
+      if (!this.#externalThreadBusy(thread) && !this.#externalQueue.has(thread.id))
+        this.#client.externalSuggestions.suggested(thread.id, event.turnId, event.text);
+      return;
     }
     if (event.type === "session.title.changed") {
       if (
@@ -15363,7 +15339,7 @@ export class AppServerHost {
       this.#pendingDesktopQuestions.set(requestId, pending);
       this.#syncActiveFlagsForThread(thread);
       this.#syncDelegatedThreadActivity(thread);
-      // Multi-select groups have one owner/surface; never also publish a native single-choice card.
+      // Shared questions have one owner/surface; never also publish a native single-choice card.
       await this.#notifySharedQuestionsChanged(thread, true);
       return;
     }

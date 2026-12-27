@@ -1,6 +1,6 @@
-# External Harness multi-select questions
+# External Harness shared question cards
 
-External Harness interactions containing at least one choice field with `multiple: true` use a shared codexhost card above the active chat Composer. The complete interaction stays together: any accompanying single-choice and non-secret text fields are answered in the same card. Other interactions, including single-choice questions with Other, plain text questions, and tool approvals, retain the existing native Desktop projection. Official Codex traffic is unchanged.
+External Harness interactions use a shared codexhost card above the active chat Composer when they contain at least one choice field with `multiple: true`, or when the Adapter explicitly marks a non-secret text question with `sharedCard: true` (Pi's `input` and `editor` prompts opt in this way). The complete interaction stays together: any accompanying single-choice and non-secret text fields are answered in the same card. Other interactions, including single-choice-only groups (even if flagged), secret text questions, and tool approvals, retain the existing native Desktop projection. Official Codex traffic is unchanged.
 
 ## Ownership and answers
 
@@ -18,11 +18,11 @@ The Host retains shared cards in the same pending-question lifecycle as native q
 - Existing shared-Thread routing carries these methods to the Session owner; multiple GUI viewers do not create multiple native questions or permit duplicate answers.
 - Authenticated Web clients read the same pending interactions through Client Channel snapshots. Their label-based answers are decoded by the existing question projection and sent through the shared response handler, preserving the same validation and first-writer ownership as Desktop. Shared-question changes invalidate client snapshots without publishing a native single-choice request.
 
-Secret text remains unsupported and fails closed, including in a mixed multi-select group. This feature does not expose Grok-specific countdowns, activity resets, plan actions or native preview controls. It does not change what Pi, OMP or another single-choice-only Harness can ask.
+Secret text remains unsupported and fails closed, including in a mixed multi-select group. This feature does not expose Grok-specific countdowns, activity resets, plan actions or native preview controls. Pi's `input` and `editor` text prompts opt in through `sharedCard`; its `select` and `confirm` choices stay native. It does not change what OMP or another single-choice-only Harness can ask.
 
 ## Grok integration
 
-The [Grok Adapter](../harnesses/grok/questions.md) handles native `_x.ai/ask_user_question` requests and maps them into this existing public contract. Multi-select groups use the shared card; single-choice/text-only groups retain native Desktop cards. Grok owns native answer encoding, cancellation and timeout withdrawal. Updating only the card does not add this capability to an older Grok plugin.
+The [Grok Adapter](../harnesses/grok/questions.md) handles native `_x.ai/ask_user_question` requests and maps them into this existing public contract. Multi-select groups use the shared card; single-choice and text-only groups without an explicit `sharedCard` flag retain native Desktop cards. Grok owns native answer encoding, cancellation and timeout withdrawal. Updating only the card does not add this capability to an older Grok plugin.
 
 ## Renderer lifecycle
 

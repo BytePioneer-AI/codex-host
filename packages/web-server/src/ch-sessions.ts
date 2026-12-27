@@ -90,7 +90,7 @@ import { ChHarnessCommands, codexPlanCommand, permissionCommand } from "./ch-har
 import { ChNativeGoals, goalCommand, goalReceipt, parseGoalArguments } from "./ch-native-goal.ts";
 import { WebSkills } from "./skills.ts";
 import { hostThreadIdSchema } from "@codexhost/shared-contracts";
-import { ChThreadEditing } from "./ch-thread-edit.ts";
+import { ChThreadEditing, composerSuggestionsParam } from "./ch-thread-edit.ts";
 import { ChThreadRewind } from "./ch-thread-rewind.ts";
 import { canEditQueuedInput, takeQueuedItemForEdit } from "./ch-queue-edit.ts";
 import { editedNativeInput } from "./native-user-input.ts";
@@ -3195,7 +3195,12 @@ export class ChSessions {
       return { accepted: true };
     });
     rpc.register("codexhost/editMessage", async (args) => {
-      const request = requestOf<{ sessionId: string; atSeq: number; text: string }>(args);
+      const request = requestOf<{
+        sessionId: string;
+        atSeq: number;
+        text: string;
+        composerSuggestions?: boolean;
+      }>(args);
       if (
         typeof request.sessionId !== "string" ||
         !request.sessionId ||
@@ -3213,6 +3218,7 @@ export class ChSessions {
         threadId: id,
         seq: request.atSeq,
         text: request.text,
+        composerSuggestions: request.composerSuggestions,
         displayed: this.threads.view(id),
         read: () => this.view(id),
         reconcile: async () => {
@@ -4034,6 +4040,7 @@ export class ChSessions {
         content: Array<{ type: string; text?: string }>;
         mode?: string;
         expectedTurnId?: string | null;
+        composerSuggestions?: boolean;
       }>(args);
       if (!this.images && request.content.some((part) => part.type !== "text"))
         throw new RpcError(
@@ -4137,6 +4144,7 @@ export class ChSessions {
           input,
           ...(owner.owner === "external" ? { [THREAD_STEER_STRICT_TARGET_PARAM]: true } : {}),
           ...(request.requestId ? { clientUserMessageId: request.requestId } : {}),
+          ...composerSuggestionsParam(owner.owner, request.composerSuggestions),
         });
         startedTurnId = steerTurnId;
       } else {
@@ -4147,6 +4155,7 @@ export class ChSessions {
             ? { delivery: "queue", presentationInput: presentation }
             : {}),
           ...(request.requestId ? { clientUserMessageId: request.requestId } : {}),
+          ...composerSuggestionsParam(owner.owner, request.composerSuggestions),
         });
         if (typeof startedRaw === "object" && startedRaw !== null) {
           const rec = startedRaw as Record<string, unknown>;

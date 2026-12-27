@@ -86,7 +86,12 @@ export function parseUiCardsGetRoute(rawUrl: string | undefined): {
   readonly threadId?: string | undefined;
 } | null {
   if (!rawUrl) return null;
-  const url = new URL(rawUrl, "http://127.0.0.1");
+  let url: URL;
+  try {
+    url = new URL(rawUrl, "http://127.0.0.1");
+  } catch {
+    return null;
+  }
   if (!url.pathname.startsWith(UI_CARDS_CLI_GET_PREFIX)) return null;
   const suffix = url.pathname.slice(UI_CARDS_CLI_GET_PREFIX.length);
   if (
@@ -98,7 +103,12 @@ export function parseUiCardsGetRoute(rawUrl: string | undefined): {
   ) {
     return null;
   }
-  const cardId = decodeURIComponent(suffix);
+  let cardId: string;
+  try {
+    cardId = decodeURIComponent(suffix);
+  } catch {
+    return null;
+  }
   const threadId = url.searchParams.get("threadId") ?? undefined;
   return { cardId, threadId };
 }

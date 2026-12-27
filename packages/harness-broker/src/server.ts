@@ -1235,6 +1235,7 @@ export async function startHarnessBrokerServer(input: {
               turnId: command.turnId,
               commandId: command.commandId,
               ...(command.arguments ? { arguments: command.arguments } : {}),
+              composerSuggestions: command.composerSuggestions,
             })
           : { ok: false, error: harnessError("Commands unavailable", false) };
       }

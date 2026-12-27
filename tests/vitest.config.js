@@ -43,6 +43,7 @@ export const vitestInclude = [
   "apps/web-ui/packages/client/ui-workspace/test/project-move.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/recent-visits.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/relative-time-clock.test.ts",
+  "apps/web-ui/packages/client/ui-workspace/test/session-menu-groups.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/sidebar-hover.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/workspace-picker-search.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/workspace-rename.test.ts",

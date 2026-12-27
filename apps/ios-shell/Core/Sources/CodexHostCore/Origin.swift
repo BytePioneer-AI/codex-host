@@ -78,7 +78,7 @@ public struct Origin: Hashable, Sendable, CustomStringConvertible {
         if Self.parse(target) == self {
             return true
         }
-        return !isMainFrame && isLocalBlob(target)
+        return !isMainFrame && (isLocalBlob(target) || isSubframeSrcdoc(target))
     }
 
     public func allowsWebDownload(target: String) -> Bool {
@@ -98,7 +98,7 @@ public struct Origin: Hashable, Sendable, CustomStringConvertible {
             if lower.hasPrefix("data:") {
                 return true
             }
-            if isLocalBlob(target) {
+            if isLocalBlob(target) || isSubframeSrcdoc(target) {
                 return true
             }
         }
@@ -111,6 +111,10 @@ public struct Origin: Hashable, Sendable, CustomStringConvertible {
         let prefix = target.prefix(5).lowercased()
         guard prefix == "blob:" else { return false }
         return Self.parse(String(target.dropFirst(5))) == self
+    }
+
+    private func isSubframeSrcdoc(_ target: String) -> Bool {
+        target.lowercased() == "about:srcdoc"
     }
 
     public static func parse(_ text: String) -> Origin? {

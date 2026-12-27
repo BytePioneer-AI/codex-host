@@ -15,6 +15,7 @@ import {
   remotePeerTestResultSchema,
   remotePeerUpgradeResultSchema,
   webAccessStateSchema,
+  webActiveRoutesSchema,
   webAutostartStateSchema,
   webRelaySelfUpdateResultSchema,
   webRelayStateSchema,
@@ -35,6 +36,7 @@ import {
   type RemotePeerUpdateParams,
   type RemotePeerUpgradeParams,
   type RemotePeerUpgradeResult,
+  type WebAccessRouteKind,
   type WebAccessState,
   type WebAutostartState,
   type WebConnectDevicesAllowedMethod,
@@ -86,6 +88,7 @@ export interface DesktopConnectDevicesBridge {
 
 export interface ConnectDevicesAccessTokenApi {
   get(): Promise<WebAccessState>;
+  activeRoutes(signal: AbortSignal): Promise<WebAccessRouteKind[]>;
   regenerate(): Promise<WebAccessState>;
   setProjectSharing(enabled: boolean): Promise<void>;
   projectLink(workspaceId: string, id: string): Promise<{ url: string }>;
@@ -218,6 +221,19 @@ export function createDesktopConnectDevicesHostAdapter(
         await call("codexhost/projectSharingSet", { enabled });
       },
       get: async () => webAccessStateSchema.parse(await call("codexhost/accessTokenGet", {})),
+      activeRoutes: async (signal) => {
+        signal.throwIfAborted();
+        const aborted = Promise.withResolvers<never>();
+        const onAbort = () => aborted.reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+        try {
+          const result = await Promise.race([aborted.promise, call("codexhost/accessRoutesGet")]);
+          signal.throwIfAborted();
+          return webActiveRoutesSchema.parse(result);
+        } finally {
+          signal.removeEventListener("abort", onAbort);
+        }
+      },
       regenerate: async () =>
         webAccessStateSchema.parse(await call("codexhost/accessTokenRegenerate", {})),
       lan: (enabled: boolean) =>

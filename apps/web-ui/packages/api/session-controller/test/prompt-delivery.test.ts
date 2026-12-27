@@ -7,6 +7,10 @@ import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { LlmAttemptId, MessageId } from "@deepseek-ai/dsh-llm/brand";
 import { expect, it, vi } from "vitest";
 import { TYPERT_REMOTE } from "../generated/remote.js";
+import {
+  COMPOSER_SUGGESTIONS_STORAGE_KEY,
+  storeComposerSuggestionsEnabled,
+} from "../src/client/composer-suggestions-switch.ts";
 import { ProjectionValueStore } from "../src/client/sessions/projection-store.ts";
 import type { SessionRemotes } from "../src/client/sessions/remotes.ts";
 import { Session } from "../src/client/sessions/session.ts";
@@ -414,6 +418,35 @@ it.each([
   await session.dispose();
 });
 
+it("states with each prompt whether this page shows next-message suggestions", async () => {
+  const { prompt, session } = fixture();
+  const stated = async () => {
+    await session.prompt(content, "queue");
+    return prompt.mock.lastCall?.[0].composerSuggestions;
+  };
+  const stored = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => stored.set(key, value),
+  });
+  try {
+    expect(await stated()).toBe(false);
+    // Another window of this browser turns it on.
+    stored.set(COMPOSER_SUGGESTIONS_STORAGE_KEY, "true");
+    expect(await stated()).toBe(true);
+    storeComposerSuggestionsEnabled(false);
+    expect(await stated()).toBe(false);
+    // The browser denies storage: the switch lasts until the page is reloaded.
+    vi.stubGlobal("localStorage", undefined);
+    storeComposerSuggestionsEnabled(true);
+    expect(await stated()).toBe(true);
+  } finally {
+    storeComposerSuggestionsEnabled(false);
+    vi.unstubAllGlobals();
+    await session.dispose();
+  }
+});
+
 it("preserves the remote delivery fields in the strict prompt wire codecs", () => {
   const prompt = TYPERT_REMOTE.descriptors.find(
     (descriptor) => descriptor.namespace === "session" && descriptor.method === "prompt",
@@ -432,7 +465,7 @@ it("preserves the remote delivery fields in the strict prompt wire codecs", () =
     ...input,
     expectedTurnId: null,
   });
-  const idle = { ...input, mode: "queue", sendWhenIdle: true };
+  const idle = { ...input, mode: "queue", sendWhenIdle: true, composerSuggestions: true };
   expect(request.create().parse(idle)).toEqual(idle);
   expect(receipt.create().parse({ accepted: true, queueStartUnconfirmed: true })).toEqual({
     accepted: true,

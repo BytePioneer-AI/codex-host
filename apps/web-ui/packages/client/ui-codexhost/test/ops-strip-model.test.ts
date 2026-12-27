@@ -36,6 +36,8 @@ import {
   QUOTA_POPOVER_WIDTH,
   buildDroppedOrbPosition,
   buildQuotaProbeFilter,
+  clampDraggedOrbCenter,
+  clampOrbRailTopPx,
   codexAccountKey,
   codexInstallationToCliCheckInput,
   computeMaxVisibleOrbs,
@@ -896,6 +898,72 @@ describe("ops-strip-model", () => {
     const shortMobile = computeQuotaPopoverLayout({ cx: 195, cy: 300, edge: null }, 390, 420, true);
     expect(shortMobile.top).toBe(68);
     expect(shortMobile.top + shortMobile.maxHeight).toBeLessThanOrEqual(420 - 16);
+
+    const iosMobile = computeQuotaPopoverLayout(
+      { cx: 373, cy: 270, edge: "right" },
+      390,
+      844,
+      true,
+      155,
+    );
+    expect(iosMobile.top).toBeGreaterThanOrEqual(155);
+    expect(iosMobile.top + iosMobile.maxHeight).toBeLessThanOrEqual(844 - 16);
+  });
+
+  it("keeps mobile docked, dragged, and default orbs clear of top safe-area and header bars", () => {
+    const topClearance = 155; // iOS safe-area (~59px) + 2-row header/tabs (88px) + 8px gap
+    const threeOrbRailHeight = 110;
+
+    // Default mobile position clears the 2-row header cleanly.
+    const defaultAnchor = resolveOrbAnchor(
+      DEFAULT_ORB_POSITION,
+      390,
+      844,
+      true,
+      false,
+      topClearance,
+    );
+    expect(defaultAnchor.edge).toBe("right");
+    expect(
+      clampOrbRailTopPx(defaultAnchor.cy, threeOrbRailHeight, 844, topClearance),
+    ).toBeGreaterThanOrEqual(topClearance);
+
+    // Even a custom position saved near the very top is pushed below the mobile top chrome.
+    const highCustom = resolveOrbAnchor(
+      { xRatio: 1, yRatio: 0.04, edge: "right" },
+      390,
+      844,
+      true,
+      true,
+      topClearance,
+    );
+    expect(highCustom.cy).toBeGreaterThanOrEqual(topClearance + 17);
+    expect(clampOrbRailTopPx(highCustom.cy, threeOrbRailHeight, 844, topClearance)).toBe(
+      topClearance,
+    );
+
+    // Dragging into the header band clamps below topClearance and round-trips without jumping.
+    const dragged = clampDraggedOrbCenter(380, 40, 390, 844, topClearance);
+    expect(dragged.cy).toBe(topClearance + 17);
+    const dropped = buildDroppedOrbPosition(380, 40, 390, 844, topClearance, true);
+    const resolvedDrop = resolveOrbAnchor(dropped, 390, 844, true, true, topClearance);
+    expect(resolvedDrop.cy).toBeGreaterThanOrEqual(topClearance + 17);
+
+    // Top-edge docking respects topClearance instead of overlapping status bar at y=0.
+    const topDocked = resolveOrbAnchor(
+      { xRatio: 0.5, yRatio: 0.02, edge: "top" },
+      390,
+      844,
+      true,
+      true,
+      topClearance,
+    );
+    expect(topDocked.cy).toBe(topClearance + 17);
+
+    // Very short viewports still prevent bottom overflow.
+    const shortTop = clampOrbRailTopPx(180, threeOrbRailHeight, 220, topClearance);
+    expect(shortTop + threeOrbRailHeight).toBeLessThanOrEqual(220 - 10);
+    expect(shortTop).toBe(100);
   });
 });
 

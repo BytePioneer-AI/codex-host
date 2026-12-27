@@ -181,6 +181,45 @@ function isPrivateOrLocalHostname(rawHost: string): boolean {
   return !host.includes(".");
 }
 
+function isTunFakeIpAddress(rawHost: string): boolean {
+  const host = rawHost
+    .replace(/^\[|\]$/gu, "")
+    .trim()
+    .toLowerCase();
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(host);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    const c = Number(ipv4Match[3]);
+    const d = Number(ipv4Match[4]);
+    if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+    // RFC 2544 benchmark range (198.18.0.0/15), commonly used by TUN Fake-IP proxies.
+    return a === 198 && (b === 18 || b === 19);
+  }
+  if (isIP(host) === 6) {
+    const firstGroup = host.split(":")[0] ?? "";
+    if (!firstGroup || !/^[0-9a-f]{1,4}$/u.test(firstGroup)) return false;
+    const value = Number.parseInt(firstGroup, 16);
+    // ULA fd00::/8 subset commonly assigned by TUN Fake-IP proxies.
+    return (value & 0xff00) === 0xfd00;
+  }
+  return false;
+}
+
+function isOfficialDefaultGatewayUrl(parsedUrl: URL): boolean {
+  if (
+    parsedUrl.protocol !== "https:" ||
+    parsedUrl.username !== "" ||
+    parsedUrl.password !== "" ||
+    parsedUrl.search !== "" ||
+    parsedUrl.hash !== ""
+  ) {
+    return false;
+  }
+  const normalized = `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/+$/u, "")}`;
+  return normalized === DEFAULT_APNS_GATEWAY_URL;
+}
+
 function validateGatewayUrl(value: unknown, allowInsecure: boolean): string {
   if (value === undefined || value === "") return DEFAULT_APNS_GATEWAY_URL;
   if (typeof value !== "string") {
@@ -614,6 +653,7 @@ export class ApnsPushNotifier {
 
   private async resolvePinnedAddress(
     parsedUrl: URL,
+    options: { allowTunFakeIp?: boolean } = {},
   ): Promise<{ address: string; family: number } | undefined> {
     const bareHost = parsedUrl.hostname.replace(/^\[|\]$/gu, "");
     const ipFamily = isIP(bareHost);
@@ -626,8 +666,14 @@ export class ApnsPushNotifier {
       this.resolveHostname ?? ((host: string) => dnsLookup(host, { all: true, verbatim: true }));
     const addresses = await resolver(bareHost);
     if (addresses.length === 0) return undefined;
+    const allowTunFakeIp = options.allowTunFakeIp === true;
     for (const entry of addresses) {
-      if (isPrivateOrLocalHostname(entry.address)) return undefined;
+      if (
+        isPrivateOrLocalHostname(entry.address) &&
+        !(allowTunFakeIp && isTunFakeIpAddress(entry.address))
+      ) {
+        return undefined;
+      }
     }
     const first = addresses[0]!;
     return { address: first.address, family: first.family };
@@ -647,10 +693,13 @@ export class ApnsPushNotifier {
         clearTimeout(timer);
         resolve(result);
       };
+      // node:https never follows 3xx redirects; keep strict certificate and SNI checks pinned to the hostname.
       const req = httpsRequest(
         parsedUrl,
         {
           method: "POST",
+          servername: parsedUrl.hostname,
+          rejectUnauthorized: true,
           headers: {
             ...headers,
             "content-length": String(Buffer.byteLength(payload)),
@@ -713,7 +762,10 @@ export class ApnsPushNotifier {
         if (isPrivateOrLocalHostname(parsedUrl.hostname)) {
           return { ok: false, reason: "gateway_address_blocked" };
         }
-        const pinned = await this.resolvePinnedAddress(parsedUrl);
+        // Permit TUN Fake-IP ranges (198.18.0.0/15, fd00::/8) only for the exact official default
+        // gateway URL; custom gateway URLs remain restricted to non-private pinned addresses.
+        const allowTunFakeIp = isOfficialDefaultGatewayUrl(parsedUrl);
+        const pinned = await this.resolvePinnedAddress(parsedUrl, { allowTunFakeIp });
         if (pinned === undefined) {
           return { ok: false, reason: "gateway_address_blocked" };
         }

@@ -62,6 +62,7 @@ const STREAM_BODY_THRESHOLD = 32 * 1024;
 const MAX_NO_SW_REDIRECT_HOPS = 10;
 const MAX_IMAGE_CACHE_BYTES = 8 * 1024 * 1024;
 const MAX_AV_MEDIA_BYTES = 64 * 1024 * 1024;
+export const RECONNECT_BANNER_GRACE_MS = 3500;
 const SUPPORTS_GZIP_DECOMPRESS = typeof DecompressionStream === "function";
 const NativeWebSocket = globalThis.WebSocket;
 const NativeFetch =
@@ -6886,6 +6887,8 @@ export class ShellApp {
     };
     this.view = { kind: "hosts" }; // hosts | connecting | offline | auth-error | error
     this.bannerHost = null;
+    this._bannerTimer = null;
+    this._pendingBannerMode = null;
     this._beamRaf = null;
     this._beamHovered = -1;
     this._beamCardNodes = [];
@@ -6987,13 +6990,24 @@ export class ShellApp {
     const suspendBridge = () => {
       this._stopQrScanner();
       this._stopBeams();
+      this._clearRuntimeBannerTimer();
       this._cancelAccountPairing();
       this._stopAccountPoll();
       this.swBridge?.suspend();
     };
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
+        if (
+          this._pendingBannerMode === "reconnecting" &&
+          this._bannerTimer === null &&
+          !this.bannerHost
+        ) {
+          this._scheduleReconnectBanner();
+        }
         probeForeground();
+      } else if (this._bannerTimer !== null) {
+        clearTimeout(this._bannerTimer);
+        this._bannerTimer = null;
       }
     });
     window.addEventListener("pageshow", (event) => {
@@ -7084,6 +7098,7 @@ export class ShellApp {
       this._stopQrScanner();
       this._stopCountdown();
       this._stopBeams();
+      this._clearRuntimeBannerTimer();
       if (prepared._stagedCredential) {
         saveStagedSessionProfile(prepared);
       } else {
@@ -7251,6 +7266,7 @@ export class ShellApp {
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
+    this._clearRuntimeBannerTimer();
     saveActiveHostRef(null);
     if (this.session) {
       this.session.close();
@@ -7300,6 +7316,7 @@ export class ShellApp {
     this._stopQrScanner();
     this._stopCountdown();
     this._stopBeams();
+    this._clearRuntimeBannerTimer();
     this._cancelAccountPairing();
     this._stopAccountPoll();
     this.accountLoginPending = null;
@@ -7839,7 +7856,9 @@ export class ShellApp {
             : ev.state === "offline"
               ? "offline"
               : "reconnecting";
-        this._updateRuntimeBanner(bannerMode);
+        const immediate =
+          ev.state === "error" && !(typeof ev.retryInMs === "number" && ev.retryInMs > 0);
+        this._updateRuntimeBanner(bannerMode, { immediate });
         return;
       }
       const retryInMs =
@@ -8106,7 +8125,52 @@ export class ShellApp {
     return this.view.message || t("statusErrorDesc");
   }
 
-  _updateRuntimeBanner(mode) {
+  _clearRuntimeBannerTimer() {
+    if (this._bannerTimer !== null) {
+      clearTimeout(this._bannerTimer);
+      this._bannerTimer = null;
+    }
+    this._pendingBannerMode = null;
+  }
+
+  _scheduleReconnectBanner() {
+    if (this._bannerTimer !== null) {
+      clearTimeout(this._bannerTimer);
+    }
+    this._bannerTimer = setTimeout(() => {
+      this._bannerTimer = null;
+      if (this._pendingBannerMode === "reconnecting" && !this.bannerHost) {
+        this._pendingBannerMode = null;
+        this._renderRuntimeBanner("reconnecting");
+      }
+    }, RECONNECT_BANNER_GRACE_MS);
+  }
+
+  _updateRuntimeBanner(mode, { immediate = false } = {}) {
+    if (!mode) {
+      this._clearRuntimeBannerTimer();
+      this._renderRuntimeBanner(null);
+      return;
+    }
+    if (mode === "reconnecting" && !immediate && !this.bannerHost) {
+      if (this._pendingBannerMode === "reconnecting") {
+        // Keep the existing grace timer running across retry ticks so prolonged outages surface promptly.
+        if (this._bannerTimer === null && document.visibilityState !== "hidden") {
+          this._scheduleReconnectBanner();
+        }
+        return;
+      }
+      this._pendingBannerMode = "reconnecting";
+      if (document.visibilityState !== "hidden") {
+        this._scheduleReconnectBanner();
+      }
+      return;
+    }
+    this._clearRuntimeBannerTimer();
+    this._renderRuntimeBanner(mode);
+  }
+
+  _renderRuntimeBanner(mode) {
     if (!mode) {
       if (this.bannerHost) {
         this.bannerHost.remove();

@@ -394,6 +394,8 @@ export interface ClaudeTransportFactoryInput {
   onPermissionModeChanged(permissionMode: ClaudePermissionMode): void;
   onFault(error: unknown): void;
   onPlanLimit(planLimit: ClaudePlanLimitEvent): void;
+  /** Starts this process with prompt suggestions on and receives them; it cannot change later. */
+  onPromptSuggestion?: ((text: string) => void) | undefined;
 }
 
 export interface ClaudeModelInspector {

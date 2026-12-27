@@ -19,22 +19,25 @@ internal data class Origin private constructor(val url: HttpUrl) {
     fun matchesCookieName(name: String): Boolean =
         name == cookieName || (!secure && SCOPED_HTTP_COOKIE_PATTERN.matches(name))
 
-    // Interactive HTML previews navigate an iframe to a blob URL from the selected origin.
+    // Interactive HTML previews navigate an iframe to a same-origin blob URL or about:srcdoc.
     fun allowsWebNavigation(target: String, isMainFrame: Boolean): Boolean =
-        parse(target) == this || (!isMainFrame && isLocalBlob(target))
+        parse(target) == this || (!isMainFrame && (isLocalBlob(target) || isSubframeSrcdoc(target)))
 
     private fun isLocalBlob(target: String): Boolean =
         target.startsWith("blob:", ignoreCase = true) && parse(target.substring(5)) == this
+
+    private fun isSubframeSrcdoc(target: String): Boolean =
+        target.equals("about:srcdoc", ignoreCase = true)
 
     fun allowsWebRequest(
         target: String,
         isMainFrame: Boolean,
         extraSubresourceOrigins: Set<Origin> = emptySet(),
     ): Boolean {
-        // Previews use local data and object URLs, not additional document origins.
+        // Previews use local data, object URLs, and subframe about:srcdoc, not additional document origins.
         if (!isMainFrame) {
             if (target.startsWith("data:", ignoreCase = true)) return true
-            if (isLocalBlob(target)) return true
+            if (isLocalBlob(target) || isSubframeSrcdoc(target)) return true
         }
         val parsed = parse(target) ?: return false
         return parsed == this || (!isMainFrame && parsed in extraSubresourceOrigins)

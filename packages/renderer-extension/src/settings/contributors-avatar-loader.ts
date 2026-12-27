@@ -35,13 +35,14 @@ export function reconcilePoolBodiesByLogin<T extends ReconcilablePoolBody>(
   nextContributors: readonly ContributorEntry[],
   computeRadius: (c: ContributorEntry) => number,
   onBodyRemoved: (stale: T) => void,
-): void {
+): number {
   const prevByLogin = new Map<string, T>();
   for (const body of bodies) {
     prevByLogin.set(contributorAvatarKey(body.data), body);
   }
   bodyById.clear();
   const matched = new Set<string>();
+  let maxRadius = 0;
   for (const c of nextContributors) {
     const key = contributorAvatarKey(c);
     const existing = prevByLogin.get(key);
@@ -52,8 +53,9 @@ export function reconcilePoolBodiesByLogin<T extends ReconcilablePoolBody>(
     const nextR = computeRadius(c);
     existing.baseR = nextR;
     existing.r = nextR;
-    existing.mass = Math.max(1, nextR * nextR);
+    existing.mass = Math.max(1, nextR * nextR * 0.0085);
     existing.invMass = 1 / existing.mass;
+    if (nextR > maxRadius) maxRadius = nextR;
     bodyById.set(c.id, existing);
   }
   for (const [key, stale] of prevByLogin) {
@@ -61,6 +63,7 @@ export function reconcilePoolBodiesByLogin<T extends ReconcilablePoolBody>(
     stale.state = "exiting";
     onBodyRemoved(stale);
   }
+  return maxRadius;
 }
 
 export const MAX_CONCURRENT_CONTRIBUTOR_AVATARS = 4;

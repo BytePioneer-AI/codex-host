@@ -1185,11 +1185,11 @@ export function mountContributorsPool(
       return;
     }
     const c = body.data;
-    const cardKey = `${c.login.toLowerCase()}|${c.avatar}|${c.contributions}|${c.prs}|${c.tier}`;
+    const av = engine.getAvatar(c);
+    const cardKey = `${c.login.toLowerCase()}|${c.avatar}|${av?.loaded ? "1" : "0"}|${c.contributions}|${c.prs}|${c.tier}`;
     if (lastCardKey !== cardKey || lastCardPeerCount !== peerCount) {
       lastCardKey = cardKey;
       lastCardPeerCount = peerCount;
-      const av = engine.getAvatar(c);
       hcAvatarWrap.style.background = av ? av.color : "#52525b";
       hcAvatarWrap.innerHTML = "";
       renderPoolAvatarNode(doc, hcAvatarWrap, c, av, c.login, av ? av.initials : "?", (item) =>
@@ -1694,6 +1694,8 @@ export function mountContributorsPool(
   return {
     updateDataset(next) {
       if (destroyed) return;
+      lastCardKey = null;
+      lastCardPeerCount = -1;
       engine.updateDataset(next);
       rebuildEvolutionTimeline(next);
     },

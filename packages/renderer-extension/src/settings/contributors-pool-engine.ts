@@ -594,7 +594,7 @@ export class ContributorsPoolEngine {
   updateDataset(nextDataset: ContributorsDataset): void {
     const wasAtEnd = this.currentTagIndex >= Math.max(0, this.dataset.tags.length - 1);
     this.prepareDataset(nextDataset);
-    reconcilePoolBodiesByLogin(
+    const reconciledMaxR = reconcilePoolBodiesByLogin(
       this.bodies,
       this.bodyById,
       nextDataset.contributors,
@@ -605,8 +605,13 @@ export class ContributorsPoolEngine {
         if (this.selectedBody === stale) this.selectedBody = null;
       },
     );
+    if (reconciledMaxR > this.maxRadius) this.maxRadius = reconciledMaxR;
+    const maxIdx = Math.max(0, nextDataset.tags.length - 1);
+    const nextIdx = wasAtEnd ? maxIdx : Math.min(this.currentTagIndex, maxIdx);
+    this.syncPoolToTag(nextIdx, false);
     const activeFocus = this.selectedBody ?? this.pointer.hoverBody;
     if (activeFocus && activeFocus.state === "active") {
+      this.activeCohortTargetId = null;
       this.updateCohortPeers(activeFocus);
       this.callbacks.onCardSync(
         activeFocus,
@@ -614,9 +619,6 @@ export class ContributorsPoolEngine {
         this.selectedBody === activeFocus,
       );
     }
-    const maxIdx = Math.max(0, nextDataset.tags.length - 1);
-    const nextIdx = wasAtEnd ? maxIdx : Math.min(this.currentTagIndex, maxIdx);
-    this.syncPoolToTag(nextIdx, false);
   }
 
   computeRadius(c: ContributorEntry, w: number, h: number): number {
@@ -1350,7 +1352,7 @@ export class ContributorsPoolEngine {
         b.y += b.vy * dt;
         b.vy -= 180 * dt;
         if (b.alpha <= 0.02) {
-          this.bodyById.delete(b.id);
+          if (this.bodyById.get(b.id) === b) this.bodyById.delete(b.id);
           this.bodies.splice(i, 1);
         }
         continue;

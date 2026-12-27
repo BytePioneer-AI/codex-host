@@ -327,6 +327,8 @@ export function SideChatComposer({
   quotesRef.current = quotes;
   const handledIncomingQuoteRef = useRef<string | null>(null);
   const [images, setImages] = useState<SideChatImageDraft[]>([]);
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
   const [dragActive, setDragActive] = useState(false);
   const [quoteEditorOpen, setQuoteEditorOpen] = useState(false);
   const [quoteDraft, setQuoteDraft] = useState("");
@@ -347,6 +349,12 @@ export function SideChatComposer({
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
   const textRef = useRef("");
   const draftRevRef = useRef(0);
+  const mountedRef = useRef(false);
+  /** Attachments captured by "transcribe and send"; null when the transcript is only inserted. */
+  const voiceSendAttachmentsRef = useRef<{
+    readonly quotes: readonly RelatedSideChatQuote[];
+    readonly images: readonly SideChatImageDraft[];
+  } | null>(null);
   const setDraftText = useCallback((next: string) => {
     textRef.current = next;
     draftRevRef.current += 1;
@@ -369,6 +377,13 @@ export function SideChatComposer({
     [activeVoiceKey, voice, voiceState.phase],
   );
   const voiceLive = voicePrimaryAction !== undefined;
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -661,6 +676,8 @@ export function SideChatComposer({
       captureInsertion: (placement) => {
         const value = textRef.current;
         const len = value.length;
+        voiceSendAttachmentsRef.current =
+          placement === "end" ? { quotes: quotesRef.current, images: imagesRef.current } : null;
         if (placement === "end") {
           return { start: len, end: len, draftRev: draftRevRef.current };
         }
@@ -672,7 +689,17 @@ export function SideChatComposer({
         return { start, end, draftRev: draftRevRef.current };
       },
       insertText: (insertedText, span: VoiceInsertionSpan) => {
-        if (lockedRef.current || span.draftRev !== draftRevRef.current) return false;
+        // Returning false keeps the transcript as a recoverable card in this Side Chat.
+        if (!mountedRef.current || lockedRef.current) return false;
+        if (span.draftRev !== draftRevRef.current) return false;
+        const sendAttachments = voiceSendAttachmentsRef.current;
+        if (
+          sendAttachments !== null &&
+          (sendAttachments.quotes !== quotesRef.current ||
+            sendAttachments.images !== imagesRef.current)
+        ) {
+          return false;
+        }
         const value = textRef.current;
         const start = Math.max(0, Math.min(span.start, value.length));
         const end = Math.max(start, Math.min(span.end, value.length));
@@ -776,6 +803,7 @@ export function SideChatComposer({
     <div
       className={clsx(css.composerRoot, dragActive && css.composerRootDragActive)}
       data-side-chat-composer={mode}
+      data-voice-key={voice ? activeVoiceKey : undefined}
       onDragEnter={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();

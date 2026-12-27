@@ -23,11 +23,13 @@ export const SIDE_CHAT_VOICE_KEY_PREFIX = "sidechat:";
 
 /** Synthetic voice coordinator key for one Side Chat create or reply composer. */
 export function sideChatVoiceKey(parentId: string, childId?: string): string {
-  return `${SIDE_CHAT_VOICE_KEY_PREFIX}${childId === undefined ? `new:${parentId}` : `${parentId}:${childId}`}`;
+  const parent = `${SIDE_CHAT_VOICE_KEY_PREFIX}${encodeURIComponent(parentId)}`;
+  return childId === undefined ? parent : `${parent}:${encodeURIComponent(childId)}`;
 }
 
-export function isSideChatVoiceKey(key: string): boolean {
-  return key.startsWith(SIDE_CHAT_VOICE_KEY_PREFIX);
+export function parentIdFromSideChatVoiceKey(key: string): string | undefined {
+  if (!key.startsWith(SIDE_CHAT_VOICE_KEY_PREFIX)) return undefined;
+  return decodeURIComponent(key.slice(SIDE_CHAT_VOICE_KEY_PREFIX.length).split(":", 1)[0]!);
 }
 
 export const IDLE_VOICE_STATE: VoiceInputState = Object.freeze({ phase: "idle", seconds: 0 });

@@ -1131,9 +1131,10 @@ export function SideChatViewer({
           locale={getLocale()}
           onSelect={(target) => navigate({ mode: "detail", target })}
           onNewSideChat={() => navigate({ mode: "new" })}
-          onDeleted={(childId) =>
-            setPinnedAuto((prev) => (prev?.target.childId === childId ? null : prev))
-          }
+          onDeleted={(childId) => {
+            voice?.discard(sideChatVoiceKey(sessionId, childId));
+            setPinnedAuto((prev) => (prev?.target.childId === childId ? null : prev));
+          }}
           t={t}
         />
       ) : (

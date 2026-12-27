@@ -112,7 +112,7 @@ import { RealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
 import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
   groupVoiceKey,
-  isSideChatVoiceKey,
+  parentIdFromSideChatVoiceKey,
   refreshCachedVoiceStatus,
   roomIdFromGroupVoiceKey,
   watchVoiceStatusLifecycle,
@@ -455,15 +455,12 @@ export function apply(ctx: ClientContext): void {
   const voice = new LazyVoiceInput(voiceApi.transcribe, {
     isMicrophoneReserved: realtimeVoice.hasActiveCall,
     retainSession: (sessionId) => {
-      if (roomIdFromGroupVoiceKey(sessionId) !== undefined || isSideChatVoiceKey(sessionId)) {
-        return undefined;
-      }
-      const id = sessionId as SessionId;
+      if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return undefined;
+      const id = (parentIdFromSideChatVoiceKey(sessionId) ?? sessionId) as SessionId;
       const target = ctx.sessions.subagentAddress(id) ?? id;
       return ctx.sessions.retain(target, { source: "controllerOperation" });
     },
     isSessionPresent: (sessionId) => {
-      if (isSideChatVoiceKey(sessionId)) return true;
       const groupRoomId = roomIdFromGroupVoiceKey(sessionId);
       if (groupRoomId !== undefined) {
         const snap = activeGroupStore?.store.getSnapshot();
@@ -473,7 +470,8 @@ export function apply(ctx: ClientContext): void {
         }
         return true;
       }
-      const id = sessionId as SessionId;
+      // A Side Chat recording lives only as long as its parent Session.
+      const id = (parentIdFromSideChatVoiceKey(sessionId) ?? sessionId) as SessionId;
       if (ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(id)) return false;
       const binding = ctx.sessions.binding(id);
       if (binding?.session.getSnapshot().removed) return false;
@@ -484,7 +482,7 @@ export function apply(ctx: ClientContext): void {
       return true;
     },
     isSessionLocked: (sessionId) => {
-      if (isSideChatVoiceKey(sessionId)) return false;
+      if (parentIdFromSideChatVoiceKey(sessionId) !== undefined) return false;
       if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return false;
       const id = sessionId as SessionId;
       if (ctx.get("conversation")?.blocks.storeFor(id).getSnapshot() !== undefined) return true;
@@ -516,6 +514,11 @@ export function apply(ctx: ClientContext): void {
   );
   ctx.effect(() => () => voice.dispose(), "ui-codexhost: release microphone");
   const activeVoiceSessionId = (): string | undefined => {
+    const focusedVoiceKey =
+      document.activeElement instanceof Element
+        ? document.activeElement.closest<HTMLElement>("[data-voice-key]")?.dataset.voiceKey
+        : undefined;
+    if (focusedVoiceKey) return voice.resolveActiveSessionId(focusedVoiceKey);
     if (ctx.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID) {
       const snap = activeGroupStore?.store.getSnapshot();
       const activeRoomId = snap?.activeRoomId ?? snap?.rooms[0]?.roomId;

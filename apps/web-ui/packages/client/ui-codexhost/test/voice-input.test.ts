@@ -23,10 +23,12 @@ import {
   fallbackVoiceTranslate,
   getCachedVoiceStatusSnapshot,
   hasPendingVoiceStatusRetry,
+  parentIdFromSideChatVoiceKey,
   refreshCachedVoiceStatus,
   resetCachedVoiceStatusForTest,
   resolveVoicePrimaryAction,
   retainVoiceStatusWatchers,
+  sideChatVoiceKey,
   subscribeCachedVoiceStatus,
 } from "../src/client/voice-status-store.ts";
 
@@ -907,6 +909,22 @@ function makeGroupRoom(overrides: Partial<GroupRoom> = {}): GroupRoom {
     ...overrides,
   };
 }
+
+describe("Side Chat voice keys", () => {
+  it.each([
+    ["parent-1", undefined],
+    ["parent-1", "child-1"],
+    ["host:parent/1", "child:1"],
+    ["new", "child-1"],
+  ])("resolves the owning parent of %s / %s", (parentId, childId) => {
+    expect(parentIdFromSideChatVoiceKey(sideChatVoiceKey(parentId, childId))).toBe(parentId);
+  });
+
+  it("ignores ordinary and group voice keys", () => {
+    expect(parentIdFromSideChatVoiceKey("session-1")).toBeUndefined();
+    expect(parentIdFromSideChatVoiceKey(groupVoiceKey("room-1"))).toBeUndefined();
+  });
+});
 
 describe("Group chat voice input integration", () => {
   const originalNavigator = globalThis.navigator;

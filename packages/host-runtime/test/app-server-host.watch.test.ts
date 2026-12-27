@@ -295,6 +295,19 @@ async function watchFixture(delivery: "watch" | "mailbox" = "watch") {
         result: { thread: { id: "native-parent", status: { type: "active" }, turns: [] } },
       })}\n`,
     );
+    const turns = await readJsonLine(fixture.official.stdin);
+    expect(turns).toMatchObject({
+      method: "thread/turns/list",
+      params: {
+        threadId: "native-parent",
+        limit: 5,
+        sortDirection: "desc",
+        itemsView: "notLoaded",
+      },
+    });
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: turns.id, result: { data: [], nextCursor: null } })}\n`,
+    );
     await expect(queued).resolves.toMatchObject({ delivery: "mailbox" });
   }
   status = "completed";
@@ -308,7 +321,7 @@ async function watchFixture(delivery: "watch" | "mailbox" = "watch") {
     const read = await readJsonLine(fixture.official.stdin);
     expect(read).toMatchObject({
       method: "thread/read",
-      params: { threadId: "native-parent", includeTurns: true },
+      params: { threadId: "native-parent", includeTurns: false },
     });
     answer(read.id, readResponse);
     const resume = await readJsonLine(fixture.official.stdin);

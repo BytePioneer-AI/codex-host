@@ -1131,7 +1131,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
     const read = await readJsonLine(fixture.official.stdin);
     expect(read).toMatchObject({
       method: "thread/read",
-      params: { threadId: "native-child", includeTurns: true },
+      params: { threadId: "native-child", includeTurns: false },
     });
     fixture.official.stdout.write(
       `${JSON.stringify({
@@ -1178,7 +1178,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
     const read = await readJsonLine(fixture.official.stdin);
     expect(read).toMatchObject({
       method: "thread/read",
-      params: { threadId: "native-thread", includeTurns: true },
+      params: { threadId: "native-thread", includeTurns: false },
     });
     fixture.official.stdout.write(
       officialLine(read.id, {
@@ -1264,6 +1264,21 @@ describe("AppServerHost HarnessAdapter projection", () => {
     const read = await readJsonLine(fixture.official.stdin);
     expect(read).toMatchObject({ method: "thread/read" });
     fixture.official.stdout.write(officialLine(read.id, { result: { thread } }));
+    if (thread.status.type === "active" && thread.turns.length === 0) {
+      const turns = await readJsonLine(fixture.official.stdin);
+      expect(turns).toMatchObject({
+        method: "thread/turns/list",
+        params: {
+          threadId: "native-thread",
+          limit: 5,
+          sortDirection: "desc",
+          itemsView: "notLoaded",
+        },
+      });
+      fixture.official.stdout.write(
+        officialLine(turns.id, { result: { data: [], nextCursor: null } }),
+      );
+    }
     await expect(send).rejects.toMatchObject({ code: "THREAD_BUSY" });
     await expectNoFurtherOfficialRequest(fixture.official.stdin);
     await stopFixture(fixture);
@@ -2546,7 +2561,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
     const duplicateRead = await readJsonLine(fixture.official.stdin);
     expect(duplicateRead).toMatchObject({
       method: "thread/read",
-      params: { threadId: "native-child", includeTurns: true },
+      params: { threadId: "native-child", includeTurns: false },
     });
     fixture.official.stdout.write(
       `${JSON.stringify({

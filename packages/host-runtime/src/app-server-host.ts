@@ -958,9 +958,12 @@ function officialTurnRunning(turn: unknown): boolean {
 }
 
 function officialThreadBusy(thread: Record<string, unknown> | null): boolean {
-  if (thread && isRecord(thread.status) && thread.status.type === "active") return true;
   const turns = thread && Array.isArray(thread.turns) ? thread.turns : [];
-  return officialTurnRunning(turns.at(-1));
+  // A recent-turn lookup is more current than the lightweight thread status.
+  // Prefer it when present so a stale `status.type: active` cannot keep a
+  // completed thread busy after the lightweight read merged recent turns.
+  if (turns.length > 0) return officialTurnRunning(turns.at(-1));
+  return thread !== null && isRecord(thread?.status) && thread.status.type === "active";
 }
 
 function officialThreadReadError(error: Record<string, unknown>): DelegationControlError {
@@ -7244,7 +7247,7 @@ export class AppServerHost {
       const current = await readOfficialThreadWithRecentTurns(
         (method, params) => this.#requestOfficial(method, params),
         input.threadId,
-        { turnLimit: 1 },
+        { turnLimit: 1, includeIdleTurns: true },
       );
       if (isRecord(current.error) || !isRecord(current.result)) {
         throw new DelegationControlError("THREAD_NOT_FOUND", "Official Thread was not found");

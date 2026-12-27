@@ -148,7 +148,12 @@ export function useArtifactViewer({
 
   useEffect(() => {
     if (mode !== "compare") return;
-    if (compareTo <= 1 || compareFrom === compareTo) {
+    if (detail !== null && detail.artifact.kind !== "document") {
+      setDiff(null);
+      setDiffLoading(false);
+      return;
+    }
+    if (compareFrom === compareTo || compareFrom < 1 || compareTo < 1) {
       setDiff(null);
       return;
     }
@@ -168,7 +173,7 @@ export function useArtifactViewer({
         if (!controller.signal.aborted) setDiffLoading(false);
       });
     return () => controller.abort();
-  }, [artifactId, compareFrom, compareTo, hostId, mode]);
+  }, [artifactId, compareFrom, compareTo, detail, hostId, mode]);
 
   const handleSave = useCallback(
     async (overrideBaseVersion?: number) => {

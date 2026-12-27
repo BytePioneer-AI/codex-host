@@ -241,6 +241,8 @@ export function ArtifactViewer({
           entryPath={state.detail.artifact.entryPath}
           activeVersion={activeVersion}
           headVersion={headVersion}
+          compareFromVersion={state.compareFrom}
+          compareToVersion={state.compareTo}
           versions={state.versions}
           switcherItems={switcherItems}
           mode={state.mode}
@@ -264,6 +266,10 @@ export function ArtifactViewer({
           }
           onModeChange={handleModeChange}
           onSelectVersion={handleSelectVersion}
+          onChangeCompareVersions={(from, to) => {
+            state.setCompareFrom(from);
+            state.setCompareTo(to);
+          }}
           onRename={state.handleRename}
           onToggleOutline={() => chrome.toggleDrawer("outline")}
           onToggleHistory={() => chrome.toggleDrawer("history")}
@@ -284,7 +290,7 @@ export function ArtifactViewer({
         />
       )}
 
-      {isHistorical && (
+      {isHistorical && state.mode !== "compare" && (
         <div className={css.historicalStrip} role="status" data-artifact-historical-banner="">
           <div className={css.historicalLead}>
             <span className={css.historicalDot} aria-hidden="true" />

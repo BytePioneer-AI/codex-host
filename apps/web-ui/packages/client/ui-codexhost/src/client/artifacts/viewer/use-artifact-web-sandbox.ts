@@ -1,4 +1,4 @@
-/** Data loading, manifest packing, and postMessage lifecycle hook for ArtifactWebView. */
+/** Data loading, single & dual-version manifest packing, and postMessage lifecycle for ArtifactWebView. */
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ArtifactFileEntry } from "@codexhost/shared-contracts/artifacts";
 import { getArtifactManifest, readArtifactFile } from "../artifacts-api.ts";
@@ -16,6 +16,8 @@ import {
 
 export interface UseArtifactWebSandboxOptions {
   readonly iframeRef: RefObject<HTMLIFrameElement | null>;
+  readonly compareFromIframeRef: RefObject<HTMLIFrameElement | null>;
+  readonly compareToIframeRef: RefObject<HTMLIFrameElement | null>;
   readonly artifactId: string;
   readonly activeVersion: number;
   readonly entryPath: string;
@@ -30,8 +32,53 @@ export interface UseArtifactWebSandboxOptions {
   readonly t: ArtifactsTranslate;
 }
 
+interface PackedWebVersion {
+  readonly srcDoc: string;
+  readonly files: readonly ArtifactFileEntry[];
+  readonly resolvedEntry: string;
+}
+
+async function packArtifactWebVersion(options: {
+  readonly artifactId: string;
+  readonly version: number;
+  readonly entryPath: string;
+  readonly mountGeneration: number;
+  readonly hostId?: string | undefined;
+  readonly signal: AbortSignal;
+}): Promise<PackedWebVersion> {
+  const { artifactId, version, entryPath, mountGeneration, hostId, signal } = options;
+  const manifest = await getArtifactManifest(artifactId, { version, hostId, signal });
+  const resolvedEntry = manifest.entryPath || entryPath;
+  const entryFile = await readArtifactFile(artifactId, {
+    version,
+    path: resolvedEntry,
+    hostId,
+    signal,
+  });
+  const entryBytes = decodeArtifactFileBytes(entryFile);
+  const srcDoc = await buildArtifactWebSrcDoc({
+    entryHtmlBytes: entryBytes,
+    entryPath: resolvedEntry,
+    mountGeneration,
+    initialTheme: readArtifactHostTheme(),
+    signal,
+    readRelativeFile: async (relPath, sig) => {
+      const fileRes = await readArtifactFile(artifactId, {
+        version,
+        path: relPath,
+        hostId,
+        signal: sig,
+      });
+      return decodeArtifactFileBytes(fileRes);
+    },
+  });
+  return { srcDoc, files: manifest.files, resolvedEntry };
+}
+
 export function useArtifactWebSandbox({
   iframeRef,
+  compareFromIframeRef,
+  compareToIframeRef,
   artifactId,
   activeVersion,
   entryPath,
@@ -50,6 +97,8 @@ export function useArtifactWebSandbox({
   onPickRef.current = onPick;
 
   const [srcDoc, setSrcDoc] = useState<string | null>(null);
+  const [compareFromSrcDoc, setCompareFromSrcDoc] = useState<string | null>(null);
+  const [compareToSrcDoc, setCompareToSrcDoc] = useState<string | null>(null);
   const [mountGeneration, setMountGeneration] = useState(1);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -59,11 +108,20 @@ export function useArtifactWebSandbox({
   const [sourceCode, setSourceCode] = useState("");
   const [sourceLoading, setSourceLoading] = useState(false);
 
+  const isCompareValid =
+    mode === "compare" &&
+    compareFromVersion >= 1 &&
+    compareToVersion >= 1 &&
+    compareFromVersion !== compareToVersion;
+
   useEffect(() => {
-    if (mode === "compare" && (compareToVersion <= 1 || compareFromVersion === compareToVersion)) {
+    if (mode === "compare" && !isCompareValid) {
+      setCompareFromSrcDoc(null);
+      setCompareToSrcDoc(null);
       setLoading(false);
       return;
     }
+
     const controller = new AbortController();
     const nextGen = mountGenRef.current + 1;
     mountGenRef.current = nextGen;
@@ -73,47 +131,54 @@ export function useArtifactWebSandbox({
 
     void (async () => {
       try {
-        const manifest = await getArtifactManifest(artifactId, {
-          version: activeVersion,
-          hostId,
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-        setManifestFiles(manifest.files);
-        const resolvedEntry = manifest.entryPath || entryPath;
-        setSelectedSourcePath(resolvedEntry);
-
-        const entryFile = await readArtifactFile(artifactId, {
-          version: activeVersion,
-          path: resolvedEntry,
-          hostId,
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-        const entryBytes = decodeArtifactFileBytes(entryFile);
-
-        const packed = await buildArtifactWebSrcDoc({
-          entryHtmlBytes: entryBytes,
-          entryPath: resolvedEntry,
-          mountGeneration: nextGen,
-          initialTheme: readArtifactHostTheme(),
-          signal: controller.signal,
-          readRelativeFile: async (relPath, sig) => {
-            const fileRes = await readArtifactFile(artifactId, {
-              version: activeVersion,
-              path: relPath,
+        if (isCompareValid) {
+          const [fromPacked, toPacked] = await Promise.all([
+            packArtifactWebVersion({
+              artifactId,
+              version: compareFromVersion,
+              entryPath,
+              mountGeneration: nextGen,
               hostId,
-              signal: sig,
-            });
-            return decodeArtifactFileBytes(fileRes);
-          },
-        });
-        if (controller.signal.aborted) return;
-        setMountGeneration(nextGen);
-        setSrcDoc(packed);
+              signal: controller.signal,
+            }),
+            packArtifactWebVersion({
+              artifactId,
+              version: compareToVersion,
+              entryPath,
+              mountGeneration: nextGen,
+              hostId,
+              signal: controller.signal,
+            }),
+          ]);
+          if (controller.signal.aborted) return;
+          setManifestFiles(toPacked.files);
+          setSelectedSourcePath(toPacked.resolvedEntry);
+          setMountGeneration(nextGen);
+          setCompareFromSrcDoc(fromPacked.srcDoc);
+          setCompareToSrcDoc(toPacked.srcDoc);
+          setSrcDoc(toPacked.srcDoc);
+        } else {
+          const packed = await packArtifactWebVersion({
+            artifactId,
+            version: activeVersion,
+            entryPath,
+            mountGeneration: nextGen,
+            hostId,
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted) return;
+          setManifestFiles(packed.files);
+          setSelectedSourcePath(packed.resolvedEntry);
+          setMountGeneration(nextGen);
+          setSrcDoc(packed.srcDoc);
+          setCompareFromSrcDoc(null);
+          setCompareToSrcDoc(null);
+        }
       } catch {
         if (!controller.signal.aborted) {
           setSrcDoc(null);
+          setCompareFromSrcDoc(null);
+          setCompareToSrcDoc(null);
           setLoadError(t("web.loadFailed"));
         }
       } finally {
@@ -122,14 +187,25 @@ export function useArtifactWebSandbox({
     })();
 
     return () => controller.abort();
-  }, [activeVersion, artifactId, compareFromVersion, compareToVersion, entryPath, hostId, mode, t]);
+  }, [
+    activeVersion,
+    artifactId,
+    compareFromVersion,
+    compareToVersion,
+    entryPath,
+    hostId,
+    isCompareValid,
+    mode,
+    t,
+  ]);
 
   useEffect(() => {
     if (displayTab !== "source" || !selectedSourcePath) return;
+    const targetVersion = mode === "compare" ? compareToVersion : activeVersion;
     const controller = new AbortController();
     setSourceLoading(true);
     void readArtifactFile(artifactId, {
-      version: activeVersion,
+      version: targetVersion,
       path: selectedSourcePath,
       hostId,
       signal: controller.signal,
@@ -146,22 +222,31 @@ export function useArtifactWebSandbox({
         if (!controller.signal.aborted) setSourceLoading(false);
       });
     return () => controller.abort();
-  }, [activeVersion, artifactId, displayTab, hostId, selectedSourcePath, t]);
+  }, [
+    activeVersion,
+    artifactId,
+    compareToVersion,
+    displayTab,
+    hostId,
+    mode,
+    selectedSourcePath,
+    t,
+  ]);
 
   useEffect(() => {
     const pushTheme = (): void => {
-      iframeRef.current?.contentWindow?.postMessage(
-        {
-          channel: ARTIFACT_WEB_HOST_CHANNEL,
-          mountGeneration,
-          type: "theme",
-          theme: readArtifactHostTheme(),
-        },
-        "*",
-      );
+      const payload = {
+        channel: ARTIFACT_WEB_HOST_CHANNEL,
+        mountGeneration,
+        type: "theme",
+        theme: readArtifactHostTheme(),
+      };
+      iframeRef.current?.contentWindow?.postMessage(payload, "*");
+      compareFromIframeRef.current?.contentWindow?.postMessage(payload, "*");
+      compareToIframeRef.current?.contentWindow?.postMessage(payload, "*");
     };
     return subscribeIsDarkTheme(pushTheme);
-  }, [iframeRef, mountGeneration]);
+  }, [compareFromIframeRef, compareToIframeRef, iframeRef, mountGeneration]);
 
   useEffect(() => {
     iframeRef.current?.contentWindow?.postMessage(
@@ -177,14 +262,33 @@ export function useArtifactWebSandbox({
 
   useEffect(() => {
     const onMessage = (event: MessageEvent): void => {
-      const parsed = parseArtifactWebFrameMessage(
-        event,
-        iframeRef.current?.contentWindow ?? null,
-        mountGeneration,
-      );
+      const singleWin = iframeRef.current?.contentWindow ?? null;
+      const fromWin = compareFromIframeRef.current?.contentWindow ?? null;
+      const toWin = compareToIframeRef.current?.contentWindow ?? null;
+
+      if (mode === "compare") {
+        const matchedWin =
+          event.source === fromWin ? fromWin : event.source === toWin ? toWin : null;
+        if (matchedWin === null) return;
+        const parsed = parseArtifactWebFrameMessage(event, matchedWin, mountGeneration);
+        if (parsed?.type === "ready") {
+          matchedWin.postMessage(
+            {
+              channel: ARTIFACT_WEB_HOST_CHANNEL,
+              mountGeneration,
+              type: "theme",
+              theme: readArtifactHostTheme(),
+            },
+            "*",
+          );
+        }
+        return;
+      }
+
+      const parsed = parseArtifactWebFrameMessage(event, singleWin, mountGeneration);
       if (parsed === null) return;
       if (parsed.type === "ready") {
-        iframeRef.current?.contentWindow?.postMessage(
+        singleWin?.postMessage(
           {
             channel: ARTIFACT_WEB_HOST_CHANNEL,
             mountGeneration,
@@ -202,10 +306,20 @@ export function useArtifactWebSandbox({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [iframeRef, isDeleted, mode, mountGeneration, pickMode]);
+  }, [
+    compareFromIframeRef,
+    compareToIframeRef,
+    iframeRef,
+    isDeleted,
+    mode,
+    mountGeneration,
+    pickMode,
+  ]);
 
   return {
     srcDoc,
+    compareFromSrcDoc,
+    compareToSrcDoc,
     mountGeneration,
     loading,
     loadError,

@@ -144,6 +144,25 @@
   background: var(--dsw-alias-bg-layer-2);
 }
 
+.versionTriggerTarget {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, var(--dsw-alias-border-l2));
+  color: var(--dsw-alias-label-primary);
+}
+
+.comparePair {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.compareArrow {
+  display: inline-flex;
+  align-items: center;
+  color: var(--dsw-alias-label-tertiary);
+  flex: none;
+}
+
 .modeControl {
   flex: none;
 }

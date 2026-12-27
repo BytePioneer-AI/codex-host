@@ -1,4 +1,4 @@
-/** Sandboxed offline Web Artifact viewer with responsive width presets, pick-to-annotate, and source inspection. */
+/** Sandboxed offline Web Artifact viewer with responsive width presets, visual compare, and source inspection. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
@@ -28,8 +28,8 @@ import {
   type PendingPinComposer,
 } from "../annotations/ArtifactAnnotationPins.tsx";
 import type { ArtifactsTranslate } from "../locales.ts";
+import { ArtifactVisualCompareStage } from "./ArtifactVisualCompareStage.tsx";
 import { useArtifactWebSandbox } from "./use-artifact-web-sandbox.ts";
-import { useVisualCompareFlip } from "./use-visual-compare-flip.ts";
 import type { ArtifactWebPickPayload } from "./web-sandbox.ts";
 import css from "./ArtifactWebView.module.css";
 
@@ -77,6 +77,8 @@ export function ArtifactWebView({
   t,
 }: ArtifactWebViewProps): ReactNode {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const compareFromIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const compareToIframeRef = useRef<HTMLIFrameElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const [displayTab, setDisplayTab] = useState<WebDisplayTab>("preview");
   const [viewportPreset, setViewportPreset] = useState<ViewportPreset>("responsive");
@@ -85,17 +87,9 @@ export function ArtifactWebView({
   const [submittingPin, setSubmittingPin] = useState(false);
   const [viewportSize, setViewportSize] = useState({ width: 720, height: 540 });
 
-  const { compareSide, setCompareSide } = useVisualCompareFlip(
-    mode,
-    `${artifactId}:${version}:${compareFromVersion}:${compareToVersion}`,
-  );
-
-  const activeVersion =
-    mode === "compare" ? (compareSide === "from" ? compareFromVersion : compareToVersion) : version;
-
   useEffect(() => {
     setPendingPick(null);
-  }, [artifactId, activeVersion]);
+  }, [artifactId, version]);
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -109,7 +103,7 @@ export function ArtifactWebView({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [mode, displayTab]);
 
   const handlePick = useCallback((pick: ArtifactWebPickPayload) => {
     setPendingPick({
@@ -124,8 +118,10 @@ export function ArtifactWebView({
 
   const sandbox = useArtifactWebSandbox({
     iframeRef,
+    compareFromIframeRef,
+    compareToIframeRef,
     artifactId,
-    activeVersion,
+    activeVersion: version,
     entryPath,
     mode,
     compareFromVersion,
@@ -166,7 +162,7 @@ export function ArtifactWebView({
     if (sandbox.runtimeError === null) return;
     const prompt = t("web.fixErrorPrompt", {
       title,
-      version: activeVersion,
+      version,
       error: sandbox.runtimeError,
     });
     const inserted = artifactsStore.insertTextIntoActiveComposer(prompt);
@@ -174,15 +170,7 @@ export function ArtifactWebView({
       inserted ? t("web.errorInserted") : t("web.errorInsertUnavailable"),
       inserted ? "success" : undefined,
     );
-  }, [activeVersion, onNotify, sandbox.runtimeError, t, title]);
-
-  const compareOptions = useMemo<readonly SegmentedControlOption<"from" | "to">[]>(
-    () => [
-      { value: "from", label: t("version.label", { version: compareFromVersion }) },
-      { value: "to", label: t("version.label", { version: compareToVersion }) },
-    ],
-    [compareFromVersion, compareToVersion, t],
-  );
+  }, [onNotify, sandbox.runtimeError, t, title, version]);
 
   const presetOptions = useMemo<readonly SegmentedControlOption<ViewportPreset>[]>(
     () => [
@@ -207,10 +195,72 @@ export function ArtifactWebView({
     [sandbox.manifestFiles],
   );
 
-  if (mode === "compare" && (compareToVersion <= 1 || compareFromVersion === compareToVersion)) {
+  if (mode === "compare") {
+    if (compareFromVersion === compareToVersion || compareFromVersion < 1 || compareToVersion < 1) {
+      return (
+        <div className={css.stage} data-artifact-web-view="">
+          <div className={css.stateBox}>{t("diff.noPrevious")}</div>
+        </div>
+      );
+    }
+
+    if (sandbox.loading) {
+      return (
+        <div className={css.stage} data-artifact-web-view="">
+          <div className={css.stateBox}>
+            <Skeleton height={260} width="80%" />
+          </div>
+        </div>
+      );
+    }
+
+    if (
+      sandbox.loadError !== null ||
+      sandbox.compareFromSrcDoc === null ||
+      sandbox.compareToSrcDoc === null
+    ) {
+      return (
+        <div className={css.stage} data-artifact-web-view="">
+          <div className={css.stateBox}>{sandbox.loadError ?? t("web.loadFailed")}</div>
+        </div>
+      );
+    }
+
+    const fromLabel = t("version.label", { version: compareFromVersion });
+    const toLabel = t("version.label", { version: compareToVersion });
+
     return (
-      <div className={css.stage}>
-        <div className={css.stateBox}>{t("diff.noPrevious")}</div>
+      <div className={css.stage} data-artifact-web-view="">
+        <ArtifactVisualCompareStage
+          surfaceVariant="web"
+          fromLabel={fromLabel}
+          toLabel={toLabel}
+          fromContent={
+            <iframe
+              key={`${artifactId}:from:${compareFromVersion}:${sandbox.mountGeneration}`}
+              ref={compareFromIframeRef}
+              className={css.compareIframe}
+              title={`${title} (${fromLabel})`}
+              srcDoc={sandbox.compareFromSrcDoc}
+              sandbox="allow-scripts"
+              referrerPolicy="no-referrer"
+              data-artifact-web-compare-iframe="from"
+            />
+          }
+          toContent={
+            <iframe
+              key={`${artifactId}:to:${compareToVersion}:${sandbox.mountGeneration}`}
+              ref={compareToIframeRef}
+              className={css.compareIframe}
+              title={`${title} (${toLabel})`}
+              srcDoc={sandbox.compareToSrcDoc}
+              sandbox="allow-scripts"
+              referrerPolicy="no-referrer"
+              data-artifact-web-compare-iframe="to"
+            />
+          }
+          t={t}
+        />
       </div>
     );
   }
@@ -225,19 +275,6 @@ export function ArtifactWebView({
 
   return (
     <div className={css.stage} data-artifact-web-view="">
-      {mode === "compare" && (
-        <div className={css.compareHeader} data-artifact-visual-compare="">
-          <SegmentedControl
-            id="artifact-web-compare"
-            label={t("diff.compareLabel", { from: compareFromVersion, to: compareToVersion })}
-            value={compareSide}
-            options={compareOptions}
-            onChange={setCompareSide}
-          />
-          <span className={css.compareHint}>{t("compare.flipShortcutHint")}</span>
-        </div>
-      )}
-
       {sandbox.runtimeError !== null && displayTab === "preview" && (
         <div className={css.errorBanner} role="alert" data-artifact-web-runtime-error="">
           <div className={css.errorLead}>
@@ -309,7 +346,7 @@ export function ArtifactWebView({
             }}
           >
             <iframe
-              key={`${artifactId}:${activeVersion}:${sandbox.mountGeneration}`}
+              key={`${artifactId}:${version}:${sandbox.mountGeneration}`}
               ref={iframeRef}
               className={css.iframe}
               title={title}
@@ -324,18 +361,16 @@ export function ArtifactWebView({
               data-artifact-web-iframe=""
             />
 
-            {mode === "read" && (
-              <ArtifactAnnotationPins
-                comments={comments}
-                selectedCommentId={selectedCommentId}
-                pending={pendingPick}
-                submitting={submittingPin}
-                onSelectComment={onSelectComment}
-                onSubmitPending={handleSubmitPickPin}
-                onCancelPending={() => setPendingPick(null)}
-                t={t}
-              />
-            )}
+            <ArtifactAnnotationPins
+              comments={comments}
+              selectedCommentId={selectedCommentId}
+              pending={pendingPick}
+              submitting={submittingPin}
+              onSelectComment={onSelectComment}
+              onSubmitPending={handleSubmitPickPin}
+              onCancelPending={() => setPendingPick(null)}
+              t={t}
+            />
           </div>
         </div>
       )}
@@ -366,29 +401,26 @@ export function ArtifactWebView({
             />
           </>
         )}
-        {mode === "read" &&
-          displayTab === "preview" &&
-          !isDeleted &&
-          onCreateComment !== undefined && (
-            <>
-              <span className={css.dockDivider} aria-hidden="true" />
-              <Button
-                variant={pickMode ? "tinted" : "ghost"}
-                size="sm"
-                aria-pressed={pickMode}
-                icon={<UiIcon icon={CommentAdd01Icon} size={14} />}
-                onClick={() => {
-                  setPickMode((prev) => {
-                    const next = !prev;
-                    if (!next) setPendingPick(null);
-                    return next;
-                  });
-                }}
-              >
-                {t("annotations.pickMode")}
-              </Button>
-            </>
-          )}
+        {displayTab === "preview" && !isDeleted && onCreateComment !== undefined && (
+          <>
+            <span className={css.dockDivider} aria-hidden="true" />
+            <Button
+              variant={pickMode ? "tinted" : "ghost"}
+              size="sm"
+              aria-pressed={pickMode}
+              icon={<UiIcon icon={CommentAdd01Icon} size={14} />}
+              onClick={() => {
+                setPickMode((prev) => {
+                  const next = !prev;
+                  if (!next) setPendingPick(null);
+                  return next;
+                });
+              }}
+            >
+              {t("annotations.pickMode")}
+            </Button>
+          </>
+        )}
       </div>
     </div>
   );

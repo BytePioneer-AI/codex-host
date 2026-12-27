@@ -4,6 +4,7 @@ import clsx from "clsx";
 import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
+  ArrowRight02Icon,
   Clock02Icon,
   Comment01Icon,
   Download01Icon,
@@ -43,6 +44,8 @@ export interface ArtifactViewerBarProps {
   readonly entryPath: string;
   readonly activeVersion: number;
   readonly headVersion: number;
+  readonly compareFromVersion: number;
+  readonly compareToVersion: number;
   readonly versions: readonly ArtifactVersionSummary[];
   readonly switcherItems?: readonly ArtifactSummary[] | undefined;
   readonly mode: ArtifactViewerMode;
@@ -62,6 +65,7 @@ export interface ArtifactViewerBarProps {
   readonly onSwitchArtifact?: ((artifactId: string) => void) | undefined;
   readonly onModeChange: (mode: ArtifactViewerMode) => void;
   readonly onSelectVersion: (version: number) => void;
+  readonly onChangeCompareVersions: (from: number, to: number) => void;
   readonly onRename: (nextTitle: string) => Promise<void>;
   readonly onToggleOutline: () => void;
   readonly onToggleHistory: () => void;
@@ -85,6 +89,8 @@ export function ArtifactViewerBar({
   entryPath,
   activeVersion,
   headVersion,
+  compareFromVersion,
+  compareToVersion,
   versions,
   switcherItems,
   mode,
@@ -104,6 +110,7 @@ export function ArtifactViewerBar({
   onSwitchArtifact,
   onModeChange,
   onSelectVersion,
+  onChangeCompareVersions,
   onRename,
   onToggleOutline,
   onToggleHistory,
@@ -122,6 +129,8 @@ export function ArtifactViewerBar({
   const shareBtnWrapRef = useRef<HTMLSpanElement | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [versionMenuOpen, setVersionMenuOpen] = useState(false);
+  const [compareFromMenuOpen, setCompareFromMenuOpen] = useState(false);
+  const [compareToMenuOpen, setCompareToMenuOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
@@ -221,31 +230,101 @@ export function ArtifactViewerBar({
             t={t}
           />
 
-          <Menu
-            open={versionMenuOpen}
-            onClose={() => setVersionMenuOpen(false)}
-            items={versionItems}
-            selectedId={String(activeVersion)}
-            align="start"
-            portal
-            compact
-            onSelect={(id) => {
-              const next = Number.parseInt(id, 10);
-              if (Number.isInteger(next) && next >= 1) onSelectVersion(next);
-            }}
-            anchor={
-              <Button
-                variant="ghost"
-                size="sm"
-                className={clsx(css.barButton, css.versionTrigger)}
-                aria-label={t("version.menuLabel")}
-                onClick={() => setVersionMenuOpen((prev) => !prev)}
-              >
-                <span>{t("version.label", { version: activeVersion })}</span>
-                <UiIcon icon={ArrowDown01Icon} size={12} />
-              </Button>
-            }
-          />
+          {mode === "compare" ? (
+            <div className={css.comparePair} data-artifact-compare-version-pair="">
+              <Menu
+                open={compareFromMenuOpen}
+                onClose={() => setCompareFromMenuOpen(false)}
+                items={versionItems}
+                selectedId={String(compareFromVersion)}
+                align="start"
+                portal
+                compact
+                onSelect={(id) => {
+                  const nextFrom = Number.parseInt(id, 10);
+                  if (!Number.isInteger(nextFrom) || nextFrom < 1) return;
+                  if (nextFrom === compareToVersion) {
+                    onChangeCompareVersions(nextFrom, compareFromVersion);
+                  } else {
+                    onChangeCompareVersions(nextFrom, compareToVersion);
+                  }
+                }}
+                anchor={
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className={clsx(css.barButton, css.versionTrigger)}
+                    aria-label={t("compare.selectFrom")}
+                    data-compare-version-trigger="from"
+                    onClick={() => setCompareFromMenuOpen((prev) => !prev)}
+                  >
+                    <span>{t("version.label", { version: compareFromVersion })}</span>
+                    <UiIcon icon={ArrowDown01Icon} size={11} />
+                  </Button>
+                }
+              />
+              <span className={css.compareArrow} aria-hidden="true">
+                <UiIcon icon={ArrowRight02Icon} size={12} />
+              </span>
+              <Menu
+                open={compareToMenuOpen}
+                onClose={() => setCompareToMenuOpen(false)}
+                items={versionItems}
+                selectedId={String(compareToVersion)}
+                align="start"
+                portal
+                compact
+                onSelect={(id) => {
+                  const nextTo = Number.parseInt(id, 10);
+                  if (!Number.isInteger(nextTo) || nextTo < 1) return;
+                  if (nextTo === compareFromVersion) {
+                    onChangeCompareVersions(compareToVersion, nextTo);
+                  } else {
+                    onChangeCompareVersions(compareFromVersion, nextTo);
+                  }
+                }}
+                anchor={
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className={clsx(css.barButton, css.versionTrigger, css.versionTriggerTarget)}
+                    aria-label={t("compare.selectTo")}
+                    data-compare-version-trigger="to"
+                    onClick={() => setCompareToMenuOpen((prev) => !prev)}
+                  >
+                    <span>{t("version.label", { version: compareToVersion })}</span>
+                    <UiIcon icon={ArrowDown01Icon} size={11} />
+                  </Button>
+                }
+              />
+            </div>
+          ) : (
+            <Menu
+              open={versionMenuOpen}
+              onClose={() => setVersionMenuOpen(false)}
+              items={versionItems}
+              selectedId={String(activeVersion)}
+              align="start"
+              portal
+              compact
+              onSelect={(id) => {
+                const next = Number.parseInt(id, 10);
+                if (Number.isInteger(next) && next >= 1) onSelectVersion(next);
+              }}
+              anchor={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className={clsx(css.barButton, css.versionTrigger)}
+                  aria-label={t("version.menuLabel")}
+                  onClick={() => setVersionMenuOpen((prev) => !prev)}
+                >
+                  <span>{t("version.label", { version: activeVersion })}</span>
+                  <UiIcon icon={ArrowDown01Icon} size={12} />
+                </Button>
+              }
+            />
+          )}
         </div>
 
         {!isNarrow && (

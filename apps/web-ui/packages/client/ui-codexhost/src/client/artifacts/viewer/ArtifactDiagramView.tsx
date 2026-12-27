@@ -1,4 +1,4 @@
-/** Diagram artifact viewer: Mermaid/SVG passive rendering, ZoomViewport, annotate pins, and vN-1|vN flip. */
+/** Diagram artifact viewer: Mermaid/SVG passive rendering, ZoomViewport, annotate pins, and dual-version visual compare. */
 import {
   useCallback,
   useEffect,
@@ -36,13 +36,16 @@ import {
 } from "../annotations/ArtifactAnnotationPins.tsx";
 import type { ArtifactsTranslate } from "../locales.ts";
 import {
+  ArtifactVisualCompareStage,
+  type VisualCompareLayout,
+} from "./ArtifactVisualCompareStage.tsx";
+import {
   buildDiagramZoomLabels,
   buildPassiveSvgImage,
   isSvgDiagramPath,
   readIsDarkTheme,
   subscribeIsDarkTheme,
 } from "./diagram-utils.ts";
-import { useVisualCompareFlip } from "./use-visual-compare-flip.ts";
 import css from "./ArtifactDiagramView.module.css";
 
 export interface ArtifactDiagramViewProps {
@@ -67,6 +70,16 @@ export interface ArtifactDiagramViewProps {
 
 type DiagramDisplayTab = "preview" | "source";
 
+async function renderDiagramImage(
+  source: string,
+  isSvg: boolean,
+  dark: boolean,
+): Promise<MermaidImage | null> {
+  if (source.trim().length === 0) return null;
+  if (isSvg) return buildPassiveSvgImage(source);
+  return renderMermaid(source, dark);
+}
+
 export function ArtifactDiagramView({
   artifactId,
   version,
@@ -88,13 +101,17 @@ export function ArtifactDiagramView({
   const [dark, setDark] = useState(readIsDarkTheme);
   const [displayTab, setDisplayTab] = useState<DiagramDisplayTab>("preview");
   const [annotateMode, setAnnotateMode] = useState(false);
-  const { compareSide, setCompareSide } = useVisualCompareFlip(
-    mode,
-    `${artifactId}:${version}:${compareFromVersion}:${compareToVersion}`,
-  );
   const [compareFromContent, setCompareFromContent] = useState<string | null>(null);
   const [compareToContent, setCompareToContent] = useState<string | null>(null);
+  const [compareFromImage, setCompareFromImage] = useState<MermaidImage | null>(null);
+  const [compareToImage, setCompareToImage] = useState<MermaidImage | null>(null);
   const [compareLoading, setCompareLoading] = useState(false);
+  const [compareError, setCompareError] = useState(false);
+  const [compareStageSize, setCompareStageSize] = useState<{
+    readonly width: number;
+    readonly height: number;
+    readonly layout: VisualCompareLayout;
+  }>({ width: 720, height: 520, layout: "side" });
   const [image, setImage] = useState<MermaidImage | null>(null);
   const [renderError, setRenderError] = useState(false);
   const [rendering, setRendering] = useState(false);
@@ -121,14 +138,27 @@ export function ArtifactDiagramView({
     setZoomPreference(FIT_WIDTH);
   }, [artifactId, version, compareFromVersion, compareToVersion]);
 
+  const isCompareValid =
+    mode === "compare" &&
+    compareFromVersion >= 1 &&
+    compareToVersion >= 1 &&
+    compareFromVersion !== compareToVersion;
+
+  const isSvg = isSvgDiagramPath(entryPath, mediaType);
+
   useEffect(() => {
-    if (mode !== "compare" || compareToVersion <= 1 || compareFromVersion === compareToVersion) {
+    if (!isCompareValid) {
       setCompareFromContent(null);
       setCompareToContent(null);
+      setCompareFromImage(null);
+      setCompareToImage(null);
+      setCompareError(false);
+      setCompareLoading(false);
       return;
     }
     const controller = new AbortController();
     setCompareLoading(true);
+    setCompareError(false);
     void Promise.all([
       readArtifactFile(artifactId, {
         version: compareFromVersion,
@@ -152,47 +182,63 @@ export function ArtifactDiagramView({
         if (!controller.signal.aborted) {
           setCompareFromContent(null);
           setCompareToContent(null);
+          setCompareError(true);
         }
       })
       .finally(() => {
         if (!controller.signal.aborted) setCompareLoading(false);
       });
     return () => controller.abort();
-  }, [artifactId, compareFromVersion, compareToVersion, entryPath, hostId, mode]);
-
-  const activeSource =
-    mode === "compare"
-      ? compareSide === "from"
-        ? (compareFromContent ?? "")
-        : (compareToContent ?? content)
-      : content;
-
-  const isSvg = isSvgDiagramPath(entryPath, mediaType);
+  }, [artifactId, compareFromVersion, compareToVersion, entryPath, hostId, isCompareValid]);
 
   useEffect(() => {
+    if (!isCompareValid) return;
+    if (compareFromContent === null || compareToContent === null) return;
     let alive = true;
-    if (activeSource.trim().length === 0) {
+    setRendering(true);
+    setCompareError(false);
+    void Promise.all([
+      renderDiagramImage(compareFromContent, isSvg, dark),
+      renderDiagramImage(compareToContent, isSvg, dark),
+    ])
+      .then(([fromImg, toImg]) => {
+        if (!alive) return;
+        setCompareFromImage(fromImg);
+        setCompareToImage(toImg);
+        setCompareError(fromImg === null || toImg === null);
+        onRenderedImageChange?.(toImg);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setCompareFromImage(null);
+        setCompareToImage(null);
+        setCompareError(true);
+      })
+      .finally(() => {
+        if (alive) setRendering(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [compareFromContent, compareToContent, dark, isCompareValid, isSvg, onRenderedImageChange]);
+
+  useEffect(() => {
+    if (mode === "compare") return;
+    let alive = true;
+    if (content.trim().length === 0) {
       setImage(null);
       setRenderError(false);
       setRendering(false);
       onRenderedImageChange?.(null);
       return;
     }
-    if (isSvg) {
-      const passive = buildPassiveSvgImage(activeSource);
-      setImage(passive);
-      setRenderError(passive === null);
-      setRendering(false);
-      onRenderedImageChange?.(passive);
-      return;
-    }
     setRendering(true);
     setRenderError(false);
-    void renderMermaid(activeSource, dark)
+    void renderDiagramImage(content, isSvg, dark)
       .then((rendered) => {
         if (!alive) return;
         setImage(rendered);
-        setRenderError(false);
+        setRenderError(rendered === null);
         onRenderedImageChange?.(rendered);
       })
       .catch(() => {
@@ -207,18 +253,10 @@ export function ArtifactDiagramView({
     return () => {
       alive = false;
     };
-  }, [activeSource, dark, isSvg, onRenderedImageChange]);
+  }, [content, dark, isSvg, mode, onRenderedImageChange]);
 
   const zoomLabels = useMemo(() => buildDiagramZoomLabels(t), [t]);
   const noopScrollportRef = useCallback(() => {}, []);
-
-  const compareOptions = useMemo<readonly SegmentedControlOption<"from" | "to">[]>(
-    () => [
-      { value: "from", label: t("version.label", { version: compareFromVersion }) },
-      { value: "to", label: t("version.label", { version: compareToVersion }) },
-    ],
-    [compareFromVersion, compareToVersion, t],
-  );
 
   const tabOptions = useMemo<readonly SegmentedControlOption<DiagramDisplayTab>[]>(
     () => [
@@ -268,34 +306,82 @@ export function ArtifactDiagramView({
     [entryPath, onCreateComment, pendingPin],
   );
 
-  if (mode === "compare" && (compareToVersion <= 1 || compareFromVersion === compareToVersion)) {
+  if (mode === "compare") {
+    if (!isCompareValid) {
+      return (
+        <div className={css.stage} data-artifact-diagram-view="">
+          <div className={css.stateBox}>{t("diff.noPrevious")}</div>
+        </div>
+      );
+    }
+
+    if (compareLoading || (rendering && (compareFromImage === null || compareToImage === null))) {
+      return (
+        <div className={css.stage} data-artifact-diagram-view="">
+          <div className={css.stateBox}>
+            <Skeleton height={220} width="70%" />
+          </div>
+        </div>
+      );
+    }
+
+    if (compareError || compareFromImage === null || compareToImage === null) {
+      return (
+        <div className={css.stage} data-artifact-diagram-view="">
+          <div className={css.stateBox}>{t("markdown.mermaid.failed")}</div>
+        </div>
+      );
+    }
+
+    const fromLabel = t("version.label", { version: compareFromVersion });
+    const toLabel = t("version.label", { version: compareToVersion });
+
+    // Shared fit scale keeps both versions identically scaled and centered in swipe & side modes.
+    const maxW = Math.max(compareFromImage.width, compareToImage.width, 1);
+    const maxH = Math.max(compareFromImage.height, compareToImage.height, 1);
+    const paneW =
+      compareStageSize.layout === "side" ? compareStageSize.width / 2 : compareStageSize.width;
+    const availW = Math.max(160, paneW - 56);
+    const availH = Math.max(150, compareStageSize.height - 128);
+    const sharedScale = Math.min(availW / maxW, availH / maxH, 1.15);
+
+    const renderCompareDiagramPane = (img: MermaidImage, sideLabel: string) => (
+      <div className={css.compareDiagramWrap}>
+        <img
+          src={img.src}
+          alt={`${entryPath} (${sideLabel})`}
+          draggable={false}
+          className={css.compareDiagramImage}
+          style={{
+            width: Math.max(1, Math.round(img.width * sharedScale)),
+            height: Math.max(1, Math.round(img.height * sharedScale)),
+          }}
+        />
+      </div>
+    );
+
     return (
-      <div className={css.stage}>
-        <div className={css.stateBox}>{t("diff.noPrevious")}</div>
+      <div className={css.stage} data-artifact-diagram-view="">
+        <ArtifactVisualCompareStage
+          surfaceVariant="diagram"
+          fromLabel={fromLabel}
+          toLabel={toLabel}
+          fromContent={renderCompareDiagramPane(compareFromImage, fromLabel)}
+          toContent={renderCompareDiagramPane(compareToImage, toLabel)}
+          onStageSizeChange={setCompareStageSize}
+          t={t}
+        />
       </div>
     );
   }
 
   return (
     <div className={css.stage} data-artifact-diagram-view="">
-      {mode === "compare" && (
-        <div className={css.compareHeader} data-artifact-visual-compare="">
-          <SegmentedControl
-            id="artifact-diagram-compare"
-            label={t("diff.compareLabel", { from: compareFromVersion, to: compareToVersion })}
-            value={compareSide}
-            options={compareOptions}
-            onChange={setCompareSide}
-          />
-          <span className={css.compareHint}>{t("compare.flipShortcutHint")}</span>
-        </div>
-      )}
-
       {displayTab === "source" ? (
         <div className={css.sourcePane}>
           <div className={css.sourceInner}>
             <CodeBlock
-              code={activeSource}
+              code={content}
               lang={isSvg ? "xml" : "mermaid"}
               lineNumbers
               copyLabel={t("markdown.code.copy")}
@@ -303,7 +389,7 @@ export function ArtifactDiagramView({
             />
           </div>
         </div>
-      ) : compareLoading || (rendering && image === null) ? (
+      ) : rendering && image === null ? (
         <div className={css.stateBox}>
           <Skeleton height={220} width="70%" />
         </div>
@@ -345,7 +431,7 @@ export function ArtifactDiagramView({
                   height={Math.max(1, Math.round(image.height * renderZoom))}
                 />
 
-                {mode === "read" && annotateMode && !isDeleted && (
+                {annotateMode && !isDeleted && (
                   <div
                     className={css.annotateOverlay}
                     role="button"
@@ -356,18 +442,16 @@ export function ArtifactDiagramView({
                   />
                 )}
 
-                {mode === "read" && (
-                  <ArtifactAnnotationPins
-                    comments={comments}
-                    selectedCommentId={selectedCommentId}
-                    pending={pendingPin}
-                    submitting={submittingPin}
-                    onSelectComment={onSelectComment}
-                    onSubmitPending={handleSubmitPin}
-                    onCancelPending={() => setPendingPin(null)}
-                    t={t}
-                  />
-                )}
+                <ArtifactAnnotationPins
+                  comments={comments}
+                  selectedCommentId={selectedCommentId}
+                  pending={pendingPin}
+                  submitting={submittingPin}
+                  onSelectComment={onSelectComment}
+                  onSubmitPending={handleSubmitPin}
+                  onCancelPending={() => setPendingPin(null)}
+                  t={t}
+                />
               </div>
             </div>
           </ZoomViewport>
@@ -403,29 +487,26 @@ export function ArtifactDiagramView({
             </Button>
           </>
         )}
-        {mode === "read" &&
-          displayTab === "preview" &&
-          !isDeleted &&
-          onCreateComment !== undefined && (
-            <>
-              <span className={css.dockDivider} aria-hidden="true" />
-              <Button
-                variant={annotateMode ? "tinted" : "ghost"}
-                size="sm"
-                aria-pressed={annotateMode}
-                icon={<UiIcon icon={CommentAdd01Icon} size={14} />}
-                onClick={() => {
-                  setAnnotateMode((prev) => {
-                    const next = !prev;
-                    if (!next) setPendingPin(null);
-                    return next;
-                  });
-                }}
-              >
-                {t("annotations.mode")}
-              </Button>
-            </>
-          )}
+        {displayTab === "preview" && !isDeleted && onCreateComment !== undefined && (
+          <>
+            <span className={css.dockDivider} aria-hidden="true" />
+            <Button
+              variant={annotateMode ? "tinted" : "ghost"}
+              size="sm"
+              aria-pressed={annotateMode}
+              icon={<UiIcon icon={CommentAdd01Icon} size={14} />}
+              onClick={() => {
+                setAnnotateMode((prev) => {
+                  const next = !prev;
+                  if (!next) setPendingPin(null);
+                  return next;
+                });
+              }}
+            >
+              {t("annotations.mode")}
+            </Button>
+          </>
+        )}
       </div>
     </div>
   );

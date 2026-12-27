@@ -4,8 +4,8 @@ compatibility_date = "2026-01-01"
 workers_dev = false
 
 [[routes]]
-pattern = "share-api.chost.dev/*"
-zone_name = "chost.dev"
+pattern = "share-api.chost.dev"
+custom_domain = true
 
 [[routes]]
 pattern = "*.chost.page/*"

@@ -1,13 +1,22 @@
 import { z } from "zod";
 import { groupRoomIdSchema, hostThreadIdSchema } from "./ids.js";
+import { uiCardIdSchema } from "./ui-cards.js";
 import {
+  ARTIFACT_ANCHOR_STATUSES,
   ARTIFACT_AUTHOR_KINDS,
+  ARTIFACT_COMMENT_ID_PATTERN,
+  ARTIFACT_COMMENT_MAX_CHARS,
+  ARTIFACT_COMMENT_STATUSES,
   ARTIFACT_EVENT_ID_PATTERN,
   ARTIFACT_ID_PATTERN,
   ARTIFACT_KINDS,
   ARTIFACT_MAX_LIST_LIMIT,
   ARTIFACT_NOTE_MAX_CHARS,
   ARTIFACT_PATH_MAX_CHARS,
+  ARTIFACT_REPLY_ID_PATTERN,
+  ARTIFACT_SHARE_ACCESS_MODES,
+  ARTIFACT_SHARE_PROVIDERS,
+  ARTIFACT_SHARE_TTL_OPTIONS,
   ARTIFACT_STREAM_ACTIONS,
   ARTIFACT_TITLE_MAX_CHARS,
   normalizeArtifactRelPath,
@@ -28,9 +37,26 @@ export const artifactEventIdSchema = z
   .string()
   .regex(ARTIFACT_EVENT_ID_PATTERN, "Invalid artifact event ID");
 
+export const artifactCommentIdSchema = z
+  .string()
+  .regex(ARTIFACT_COMMENT_ID_PATTERN, "Invalid artifact comment ID");
+
+export const artifactReplyIdSchema = z
+  .string()
+  .regex(ARTIFACT_REPLY_ID_PATTERN, "Invalid artifact comment reply ID");
+
 export const artifactKindSchema = z.enum(ARTIFACT_KINDS);
 export const artifactAuthorKindSchema = z.enum(ARTIFACT_AUTHOR_KINDS);
 export const artifactStreamActionSchema = z.enum(ARTIFACT_STREAM_ACTIONS);
+export const artifactCommentStatusSchema = z.enum(ARTIFACT_COMMENT_STATUSES);
+export const artifactAnchorStatusSchema = z.enum(ARTIFACT_ANCHOR_STATUSES);
+export const artifactShareProviderSchema = z.enum(ARTIFACT_SHARE_PROVIDERS);
+export const artifactShareAccessModeSchema = z.enum(ARTIFACT_SHARE_ACCESS_MODES);
+export const artifactShareTtlDaysSchema = z.union([
+  z.literal(ARTIFACT_SHARE_TTL_OPTIONS[0]),
+  z.literal(ARTIFACT_SHARE_TTL_OPTIONS[1]),
+  z.literal(ARTIFACT_SHARE_TTL_OPTIONS[2]),
+]);
 
 export const artifactRelPathSchema = z
   .string()
@@ -65,6 +91,22 @@ export const artifactVersionSummarySchema = z.object({
   createdAt: timestampSchema,
 });
 
+export const artifactShareRecordSchema = z.object({
+  artifactId: artifactIdSchema,
+  provider: artifactShareProviderSchema,
+  remoteRef: nonblankString.max(256),
+  shareUrl: nonblankString.max(1024),
+  accountId: z.string().nullable(),
+  titleSnapshot: z.string().max(ARTIFACT_TITLE_MAX_CHARS),
+  publishedVersion: z.number().int().positive(),
+  revision: z.number().int().positive(),
+  accessMode: artifactShareAccessModeSchema,
+  expiresAt: timestampSchema.nullable(),
+  publishedAt: timestampSchema,
+  updatedAt: timestampSchema,
+  localArtifactDeleted: z.boolean().optional(),
+});
+
 export const artifactSummarySchema = z.object({
   id: artifactIdSchema,
   kind: artifactKindSchema,
@@ -79,6 +121,8 @@ export const artifactSummarySchema = z.object({
   headVersion: z.number().int().positive(),
   fileCount: z.number().int().nonnegative(),
   totalBytes: z.number().int().nonnegative(),
+  sentCommentCount: z.number().int().nonnegative().optional(),
+  shares: z.array(artifactShareRecordSchema).optional(),
   createdAt: timestampSchema,
   updatedAt: timestampSchema,
   deletedAt: timestampSchema.nullable(),
@@ -273,3 +317,221 @@ export type ArtifactListEventsForScopeParams = z.infer<
 export const artifactListEventsForScopeResultSchema = z.object({
   events: z.array(artifactStreamEventSchema),
 });
+
+// Wave 2: Promote from HTML UI card
+export const artifactPromoteFromUiCardParamsSchema = z.object({
+  cardId: uiCardIdSchema,
+  title: artifactTitleSchema.optional(),
+});
+export type ArtifactPromoteFromUiCardParams = z.infer<typeof artifactPromoteFromUiCardParamsSchema>;
+
+export const artifactListBySourceUiCardsParamsSchema = z.object({
+  cardIds: z.array(uiCardIdSchema).max(200),
+});
+export type ArtifactListBySourceUiCardsParams = z.infer<
+  typeof artifactListBySourceUiCardsParamsSchema
+>;
+
+// Wave 3: Comments (lean draft -> sent -> resolved)
+const unitRatioSchema = z.number().min(0).max(1);
+
+export const artifactCommentAnchorSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("document_text"),
+    filePath: artifactRelPathSchema,
+    headingSlug: z.string().max(200).optional(),
+    quote: z.string().min(1).max(500),
+    prefix: z.string().max(120).optional(),
+    suffix: z.string().max(120).optional(),
+    lineStart: z.number().int().positive().optional(),
+    lineEnd: z.number().int().positive().optional(),
+  }),
+  z.object({
+    kind: z.literal("web_element"),
+    filePath: artifactRelPathSchema,
+    selector: z.string().min(1).max(512),
+    tagName: z.string().min(1).max(64),
+    textExcerpt: z.string().max(200).optional(),
+    rectRatio: z
+      .object({
+        x: unitRatioSchema,
+        y: unitRatioSchema,
+        w: unitRatioSchema,
+        h: unitRatioSchema,
+      })
+      .optional(),
+  }),
+  z.object({
+    kind: z.literal("diagram_region"),
+    filePath: artifactRelPathSchema,
+    nodeId: z.string().max(200).optional(),
+    label: z.string().max(200).optional(),
+    pointRatio: z.object({ x: unitRatioSchema, y: unitRatioSchema }).optional(),
+  }),
+  z.object({
+    kind: z.literal("general"),
+    filePath: artifactRelPathSchema.optional(),
+  }),
+]);
+
+export const artifactCommentTargetScopeSchema = z.object({
+  hostId: nonblankString.max(128),
+  scopeKind: z.enum(["thread", "group"]),
+  threadId: z.string().min(1).optional(),
+  roomId: z.string().min(1).optional(),
+});
+
+export const artifactCommentReplySchema = z.object({
+  id: artifactReplyIdSchema,
+  authorKind: z.enum(["user", "agent"]),
+  authorId: z.string().nullable(),
+  body: z.string().min(1).max(ARTIFACT_COMMENT_MAX_CHARS),
+  createdAt: timestampSchema,
+});
+
+export const artifactCommentRecordSchema = z.object({
+  id: artifactCommentIdSchema,
+  artifactId: artifactIdSchema,
+  anchorVersion: z.number().int().positive(),
+  anchor: artifactCommentAnchorSchema,
+  anchorStatus: artifactAnchorStatusSchema,
+  body: z.string().min(1).max(ARTIFACT_COMMENT_MAX_CHARS),
+  status: artifactCommentStatusSchema,
+  targetScope: artifactCommentTargetScopeSchema.nullable(),
+  sentAt: timestampSchema.nullable(),
+  resolvedAt: timestampSchema.nullable(),
+  resolvedBy: z.string().nullable(),
+  replies: z.array(artifactCommentReplySchema),
+  createdAt: timestampSchema,
+  updatedAt: timestampSchema,
+});
+
+export const artifactCommentsListParamsSchema = z.object({
+  artifactId: artifactIdSchema.optional(),
+  status: artifactCommentStatusSchema.optional(),
+  scopeKind: z.enum(["thread", "group"]).optional(),
+  threadId: z.string().min(1).optional(),
+  roomId: z.string().min(1).optional(),
+  includeResolved: z.boolean().optional(),
+});
+export type ArtifactCommentsListParams = z.infer<typeof artifactCommentsListParamsSchema>;
+
+export const artifactCommentsCreateDraftParamsSchema = z.object({
+  artifactId: artifactIdSchema,
+  anchorVersion: z.number().int().positive(),
+  anchor: artifactCommentAnchorSchema,
+  body: nonblankString.max(ARTIFACT_COMMENT_MAX_CHARS),
+  targetScope: artifactCommentTargetScopeSchema.nullable().optional(),
+});
+export type ArtifactCommentsCreateDraftParams = z.infer<
+  typeof artifactCommentsCreateDraftParamsSchema
+>;
+
+export const artifactCommentsUpdateDraftParamsSchema = z.object({
+  commentId: artifactCommentIdSchema,
+  body: nonblankString.max(ARTIFACT_COMMENT_MAX_CHARS),
+});
+export type ArtifactCommentsUpdateDraftParams = z.infer<
+  typeof artifactCommentsUpdateDraftParamsSchema
+>;
+
+export const artifactCommentsDeleteDraftParamsSchema = z.object({
+  commentId: artifactCommentIdSchema,
+});
+export type ArtifactCommentsDeleteDraftParams = z.infer<
+  typeof artifactCommentsDeleteDraftParamsSchema
+>;
+
+export const artifactCommentsMarkSentParamsSchema = z.object({
+  commentIds: z.array(artifactCommentIdSchema).min(1).max(100),
+  targetScope: artifactCommentTargetScopeSchema.optional(),
+});
+export type ArtifactCommentsMarkSentParams = z.infer<typeof artifactCommentsMarkSentParamsSchema>;
+
+export const artifactCommentsReplyParamsSchema = z.object({
+  commentId: artifactCommentIdSchema,
+  body: nonblankString.max(ARTIFACT_COMMENT_MAX_CHARS),
+  authorKind: z.enum(["user", "agent"]).optional(),
+  authorId: z.string().max(128).optional(),
+});
+export type ArtifactCommentsReplyParams = z.infer<typeof artifactCommentsReplyParamsSchema>;
+
+export const artifactCommentsResolveParamsSchema = z.object({
+  commentId: artifactCommentIdSchema,
+  resolved: z.boolean().optional(),
+  resolvedBy: z.string().max(128).optional(),
+});
+export type ArtifactCommentsResolveParams = z.infer<typeof artifactCommentsResolveParamsSchema>;
+
+// Wave 3: Workspace .md sync
+export const artifactWorkspaceSyncParamsSchema = z.object({
+  artifactId: artifactIdSchema,
+  action: z.enum(["status", "diff", "bind", "unbind", "pull", "push"]),
+  relPath: z.string().min(1).max(ARTIFACT_PATH_MAX_CHARS).optional(),
+  baseVersion: z.number().int().positive().optional(),
+  expectedDiskSha256: z.string().regex(SHA256_HEX_PATTERN).nullable().optional(),
+  force: z.boolean().optional(),
+});
+export type ArtifactWorkspaceSyncParams = z.infer<typeof artifactWorkspaceSyncParamsSchema>;
+
+// Wave 4: Host share-ledger persistence & Web share execution
+export const artifactSharesListParamsSchema = z.object({
+  artifactId: artifactIdSchema.optional(),
+  provider: artifactShareProviderSchema.optional(),
+});
+export type ArtifactSharesListParams = z.infer<typeof artifactSharesListParamsSchema>;
+
+export const artifactSharesUpsertParamsSchema = z.object({
+  share: artifactShareRecordSchema,
+});
+export type ArtifactSharesUpsertParams = z.infer<typeof artifactSharesUpsertParamsSchema>;
+
+export const artifactSharesRemoveParamsSchema = z.object({
+  artifactId: artifactIdSchema,
+  provider: artifactShareProviderSchema,
+});
+export type ArtifactSharesRemoveParams = z.infer<typeof artifactSharesRemoveParamsSchema>;
+
+export const artifactShareStatusParamsSchema = z.object({
+  artifactId: artifactIdSchema.optional(),
+  hostId: z.string().optional(),
+});
+export type ArtifactShareStatusParams = z.infer<typeof artifactShareStatusParamsSchema>;
+
+export const artifactSharePublishParamsSchema = z.object({
+  artifactId: artifactIdSchema,
+  version: z.number().int().positive().optional(),
+  provider: artifactShareProviderSchema,
+  accessMode: artifactShareAccessModeSchema.optional(),
+  ttlDays: artifactShareTtlDaysSchema.optional(),
+  hostId: z.string().optional(),
+});
+export type ArtifactSharePublishParams = z.infer<typeof artifactSharePublishParamsSchema>;
+
+export const artifactShareUpdateParamsSchema = z.object({
+  artifactId: artifactIdSchema,
+  version: z.number().int().positive().optional(),
+  provider: artifactShareProviderSchema,
+  accessMode: artifactShareAccessModeSchema.optional(),
+  resetAccessCode: z.boolean().optional(),
+  ttlDays: artifactShareTtlDaysSchema.optional(),
+  hostId: z.string().optional(),
+});
+export type ArtifactShareUpdateParams = z.infer<typeof artifactShareUpdateParamsSchema>;
+
+export const artifactShareRevokeParamsSchema = z.object({
+  artifactId: artifactIdSchema,
+  provider: artifactShareProviderSchema,
+  hostId: z.string().optional(),
+});
+export type ArtifactShareRevokeParams = z.infer<typeof artifactShareRevokeParamsSchema>;
+
+export const artifactShareProviderConfigSetParamsSchema = z.object({
+  provider: z.literal("cloudflare_byo"),
+  accountId: nonblankString.max(128),
+  apiToken: nonblankString.max(512),
+  subdomain: z.string().max(128).optional(),
+});
+export type ArtifactShareProviderConfigSetParams = z.infer<
+  typeof artifactShareProviderConfigSetParamsSchema
+>;

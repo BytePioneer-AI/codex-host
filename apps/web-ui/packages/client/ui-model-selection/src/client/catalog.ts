@@ -39,6 +39,48 @@ function buildReasoningMap(
   return reasoning;
 }
 
+type SessionRemote = ClientContext["remote"]["session"];
+type ModelCatalogRpcResponse = Awaited<ReturnType<SessionRemote["modelCatalog"]>>;
+
+const inflightReadOnlyCatalogs = new WeakMap<
+  SessionRemote,
+  Map<string, Promise<ModelCatalogRpcResponse>>
+>();
+
+function readOnlyCatalogKey(sessionId: SessionId | undefined): string {
+  return sessionId === undefined ? "" : String(sessionId);
+}
+
+function clearInflightReadOnlyCatalog(
+  remote: SessionRemote,
+  sessionId: SessionId | undefined,
+): void {
+  inflightReadOnlyCatalogs.get(remote)?.delete(readOnlyCatalogKey(sessionId));
+}
+
+function fetchModelCatalogDeduped(
+  remote: SessionRemote,
+  request: { sessionId?: SessionId; refresh?: true; harnessId?: string } | undefined,
+): Promise<ModelCatalogRpcResponse> {
+  const key = readOnlyCatalogKey(request?.sessionId);
+  if (request?.refresh === true) {
+    inflightReadOnlyCatalogs.get(remote)?.delete(key);
+    return remote.modelCatalog(request);
+  }
+  let bucket = inflightReadOnlyCatalogs.get(remote);
+  if (!bucket) {
+    bucket = new Map();
+    inflightReadOnlyCatalogs.set(remote, bucket);
+  }
+  const existing = bucket.get(key);
+  if (existing !== undefined) return existing;
+  const flight = remote.modelCatalog(request).finally(() => {
+    if (bucket?.get(key) === flight) bucket.delete(key);
+  });
+  bucket.set(key, flight);
+  return flight;
+}
+
 /** Loads at most one model catalog for the current Host generation. */
 export class ModelCatalogDirectory {
   /** Current shared catalog value and load lifecycle. */
@@ -140,7 +182,7 @@ export class ModelCatalogDirectory {
                 ...(target.value === undefined ? {} : { harnessId: target.value }),
               };
           // The pinned gateway requires one argument slot; undefined is omitted on the wire.
-          const response = await this.ctx.remote.session.modelCatalog(request);
+          const response = await fetchModelCatalogDeduped(this.ctx.remote.session, request);
           if (!response.ok) throw new Error(`${response.error.code}: ${response.error.message}`);
           result = { value: response.value };
         } catch (error) {
@@ -246,6 +288,9 @@ export class ModelCatalogDirectory {
   resetGeneration(options?: { clear?: boolean }): void {
     if (this.disposed) return;
     const clear = options?.clear === true;
+    if (clear) {
+      clearInflightReadOnlyCatalog(this.ctx.remote.session, this.sessionId);
+    }
     const hasValue = this.store.getSnapshot().value !== null;
     if (clear || !hasValue) {
       this.reasoning = new Map();

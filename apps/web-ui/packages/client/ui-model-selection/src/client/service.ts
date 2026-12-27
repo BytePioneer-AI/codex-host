@@ -233,9 +233,16 @@ export class ModelDirectoryResolver extends Service {
     for (const catalog of this.sessionCatalogs.values()) catalog.refresh();
   }
   private async migrateLegacyFavorites() {
+    let raw: string | null = null;
+    try {
+      raw = localStorage.getItem("codexhost:model-favorites:v1");
+    } catch {
+      /* No browser storage is also a valid starting point. */
+    }
+    if (raw === null) return;
     const grouped = new Map<string, string[]>();
     try {
-      const old: unknown = JSON.parse(localStorage.getItem("codexhost:model-favorites:v1") ?? "[]");
+      const old: unknown = JSON.parse(raw);
       if (Array.isArray(old))
         for (const key of old) {
           try {
@@ -251,11 +258,17 @@ export class ModelDirectoryResolver extends Service {
           }
         }
     } catch {
-      /* No browser storage is also a valid starting point. */
+      /* Malformed legacy value is ignored. */
     }
+    if (grouped.size === 0) return;
     await preferenceCall("migrate", {
       favorites: [...grouped].map(([provider, modelIds]) => ({ provider, modelIds })),
     });
+    try {
+      localStorage.removeItem("codexhost:model-favorites:v1");
+    } catch {
+      /* Ignore storage removal errors after migration. */
+    }
     this.refreshCatalogs();
   }
   async refreshModels(harnessId?: string, sessionId?: SessionId): Promise<void> {

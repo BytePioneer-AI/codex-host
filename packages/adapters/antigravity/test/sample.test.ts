@@ -1,5 +1,5 @@
 import { existsSync, readdirSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -14,6 +14,11 @@ import type {
 import { nativeBrainDirPath } from "../src/fork.js";
 import { nativeConversationDbPath } from "../src/native-turn-boundaries.js";
 import { sampleAntigravity } from "../src/sample.js";
+
+vi.mock("node:fs/promises", async (load) => {
+  const original = await load<typeof import("node:fs/promises")>();
+  return { ...original, readdir: vi.fn(original.readdir) };
+});
 
 const CONVERSATION = "5f8767f6-d8eb-44c7-8576-f890c894dd5f";
 const directories: string[] = [];
@@ -320,7 +325,7 @@ it("removes the folder of an earlier sample from the temporary directory of that
   }
 });
 
-it.each(["deletes earlier samples", "reads the account"] as const)(
+it.each(["lists earlier samples", "deletes earlier samples", "reads the account"] as const)(
   "stops at once when it is cancelled while it %s",
   async (step) => {
     const first = await fixture();
@@ -330,16 +335,18 @@ it.each(["deletes earlier samples", "reads the account"] as const)(
       new Promise<never>((_resolve, reject) => {
         signal?.addEventListener("abort", () => reject(new Error("killed")), { once: true });
       });
+    const started = step === "lists earlier samples" ? [] : [DISCARD];
+    if (step === "lists earlier samples") vi.mocked(readdir).mockReturnValueOnce(never());
     const sample = await fixture({
       home: first.home,
       id: "cancelled",
       ...(step === "reads the account" ? { liveAccount: () => never() } : { onCleanup: never }),
     });
-    await vi.waitFor(() => expect(sample.log).toEqual([DISCARD]));
+    await vi.waitFor(() => expect(sample.log).toEqual(started));
     await new Promise((resolve) => setTimeout(resolve, 20));
     sample.abort.abort();
     await expect(sample.answer).rejects.toThrow();
-    expect(sample.log).toEqual([DISCARD]);
+    expect(sample.log).toEqual(started);
     // What the cancelled sample could not finish is still known to the next one.
     expect(first.leftovers()).toHaveLength(step === "reads the account" ? 0 : 4);
   },

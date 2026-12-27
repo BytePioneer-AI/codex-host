@@ -200,24 +200,25 @@ function pendingDirectory({ environment }: AntigravitySampleInput): string {
 async function discardAbandonedSamples(input: AntigravitySampleInput): Promise<void> {
   const { signal } = input.request;
   const pending = pendingDirectory(input);
-  await mkdir(pending, { recursive: true });
-  for (const id of await readdir(pending)) {
-    signal.throwIfAborted();
-    if (!VALID_ID.test(id)) continue;
-    const record = path.join(pending, id);
-    const found = await unlessMissing(stat(record));
-    if (!found || Date.now() - found.mtimeMs <= ABANDONED_AFTER_MS) continue;
-    const folder = await unlessMissing(readFile(record, "utf8"));
+  const names = await unlessAborted(async () => {
+    await mkdir(pending, { recursive: true });
+    return readdir(pending);
+  }, signal);
+  for (const id of names.filter((name) => VALID_ID.test(name))) {
+    const folder = await unlessAborted(() => abandonedFolder(path.join(pending, id)), signal);
     if (folder !== undefined) await discardSample(id, folder, input, signal);
   }
 }
 
-/** Another sample may finish the same clean-up meanwhile. */
-async function unlessMissing<T>(reading: Promise<T>): Promise<T | undefined> {
-  return reading.catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return undefined;
+/** Folder of a recorded sample that no longer runs, unless another sample finishes it meanwhile. */
+async function abandonedFolder(record: string): Promise<string | undefined> {
+  try {
+    const { mtimeMs } = await stat(record);
+    return Date.now() - mtimeMs > ABANDONED_AFTER_MS ? await readFile(record, "utf8") : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
-  });
+  }
 }
 
 async function discardSample(

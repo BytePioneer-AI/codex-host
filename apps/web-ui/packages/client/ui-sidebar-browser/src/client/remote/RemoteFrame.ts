@@ -297,6 +297,7 @@ export class RemoteFrame implements BrowserFrame {
     }
     if (
       this.socket?.readyState === WebSocket.OPEN &&
+      current.address === "observed" &&
       !current.loading &&
       current.target !== undefined &&
       current.error === undefined
@@ -928,7 +929,12 @@ export class RemoteFrame implements BrowserFrame {
       this.pendingAnnotate = false;
       return;
     }
-    if (!current.loading && current.target !== undefined && current.error === undefined) {
+    if (
+      current.address === "observed" &&
+      !current.loading &&
+      current.target !== undefined &&
+      current.error === undefined
+    ) {
       this.pendingAnnotate = false;
       this.send({ type: "annotate", enabled: true });
     }

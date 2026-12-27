@@ -14,6 +14,14 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-2);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  box-shadow: var(--dsw-elevation-prominent-shadow);
+}
+
+:global(body[data-ds-dark-theme]) .popover {
+  box-shadow: var(--dsw-shadow-lv3);
 }
 
 .sheetBody {

@@ -17,7 +17,7 @@ export const ARTIFACT_WEB_HOST_CHANNEL = "codexhost-artifact-host";
 export const ARTIFACT_WEB_FRAME_CHANNEL = "codexhost-artifact-frame";
 
 export const ARTIFACT_WEB_SANDBOX_CSP =
-  "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none';";
+  "default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; worker-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none';";
 
 const THEME_TOKENS = [
   "--dsw-alias-bg-base",

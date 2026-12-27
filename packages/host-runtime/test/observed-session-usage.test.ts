@@ -131,11 +131,16 @@ it("reuses the active Turn history phase across repeated reads", async () => {
 
     observe({ sessionId: "s", usage: { inputTokens: 456 } }, 1200);
     expect((await bridge.read("s"))?.inputTokens).toBe(456);
-    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    // A later usage observation must advance the history reconciliation token.
+    observe({ sessionId: "s", usage: { inputTokens: 789 } }, 1250);
+    expect((await bridge.read("s"))?.inputTokens).toBe(789);
+    expect(read).toHaveBeenCalledTimes(3);
 
     observe({ sessionId: "s", turn: { id: "t", phase: "completed" } }, 1300);
     await bridge.read("s");
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(4);
   } finally {
     await bridge.close();
   }
@@ -209,6 +214,22 @@ it("suppresses stale cost after read failure, while retaining live tokens and TT
     expect(result?.inputTokens).toBe(2000000);
     expect(result).not.toHaveProperty("totalCostUsd");
     expect(diagnose).toHaveBeenCalled();
+  } finally {
+    bridge.close();
+  }
+});
+
+it("does not reuse an active Turn fast path before live usage arrives", async () => {
+  const { bridge, read, observe } = setup();
+  try {
+    await bridge.read("s");
+    read.mockClear();
+    observe({ sessionId: "s", turn: { id: "t", phase: "started" } }, 1000);
+
+    await bridge.read("s");
+    expect(read).toHaveBeenCalledTimes(1);
+    await bridge.read("s");
+    expect(read).toHaveBeenCalledTimes(2);
   } finally {
     bridge.close();
   }

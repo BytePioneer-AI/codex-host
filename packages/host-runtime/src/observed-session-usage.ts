@@ -22,10 +22,12 @@ interface State {
   activeTurnId: string | null;
   /** The active Turn whose live usage was last observed. */
   liveObservedTurnId: string | null;
+  /** Monotonic revision for live usage observations in the active Turn. */
+  liveUsageRevision: number;
   /** The active Turn whose current history phase was last reconciled. */
   activeHistoryRefreshTurnId: string | null;
-  /** Whether that reconciliation included a live usage observation. */
-  activeHistoryRefreshSawLive: boolean;
+  /** Live usage revision included in that reconciliation, or null when absent. */
+  activeHistoryRefreshLiveRevision: number | null;
 }
 
 const MAX_OBSERVED_SESSION_STATES = 128;
@@ -51,7 +53,7 @@ export class ObservedSessionUsage {
       state.activeTurnId = null;
       state.liveObservedTurnId = null;
       state.activeHistoryRefreshTurnId = null;
-      state.activeHistoryRefreshSawLive = false;
+      state.activeHistoryRefreshLiveRevision = null;
     }
     for (const provider of this.providers()) {
       try {
@@ -104,6 +106,7 @@ export class ObservedSessionUsage {
         if (observation.usage) {
           state.live = parseHostUsage(observation.usage);
           state.revision++;
+          state.liveUsageRevision++;
           state.liveObservedTurnId = state.activeTurnId;
         }
         const turn = observation.turn;
@@ -114,7 +117,7 @@ export class ObservedSessionUsage {
           state.revision++;
           state.liveObservedTurnId = null;
           state.activeHistoryRefreshTurnId = null;
-          state.activeHistoryRefreshSawLive = false;
+          state.activeHistoryRefreshLiveRevision = null;
         }
         const timing = observation.requestTiming;
         const measured = timing && state.meter.recordOutputTiming(timing, timing.turnId);
@@ -189,7 +192,7 @@ export class ObservedSessionUsage {
       state.revision++;
       state.liveObservedTurnId = null;
       state.activeHistoryRefreshTurnId = null;
-      state.activeHistoryRefreshSawLive = false;
+      state.activeHistoryRefreshLiveRevision = null;
     }
     if (this.#pending.has(sessionId)) this.#invalidated.add(sessionId);
   }
@@ -219,7 +222,8 @@ export class ObservedSessionUsage {
       existing !== undefined &&
       activeTurn !== null &&
       existing.activeHistoryRefreshTurnId === activeTurn &&
-      existing.activeHistoryRefreshSawLive === liveSeenDuringActiveTurn;
+      liveSeenDuringActiveTurn &&
+      existing.activeHistoryRefreshLiveRevision === existing.liveUsageRevision;
     if (!canUseLiveDuringActiveTurn) {
       let pending = this.#pending.get(sessionId);
       if (!pending) {
@@ -235,7 +239,8 @@ export class ObservedSessionUsage {
         refreshed.activeTurnId === activeTurn
       ) {
         refreshed.activeHistoryRefreshTurnId = activeTurn;
-        refreshed.activeHistoryRefreshSawLive = refreshed.liveObservedTurnId === activeTurn;
+        refreshed.activeHistoryRefreshLiveRevision =
+          refreshed.liveObservedTurnId === activeTurn ? refreshed.liveUsageRevision : null;
       }
     }
     const state = this.#states.get(sessionId);
@@ -427,8 +432,9 @@ export class ObservedSessionUsage {
         revision: 0,
         activeTurnId: null,
         liveObservedTurnId: null,
+        liveUsageRevision: 0,
         activeHistoryRefreshTurnId: null,
-        activeHistoryRefreshSawLive: false,
+        activeHistoryRefreshLiveRevision: null,
       };
       this.#states.set(id, state);
       this.#pruneStates(id);

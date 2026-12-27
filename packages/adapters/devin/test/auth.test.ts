@@ -121,14 +121,18 @@ describe("DevinAdapter auth & credentials", () => {
       },
     });
 
-    // Without any key, availability inspect must NOT invoke ACP authenticate(devin-browser).
+    // Without any key, availability inspect must NOT invoke ACP authenticate(devin-browser) or session/list.
     const unauth = await adapter.inspect({ cwd: root, purpose: "availability" });
-    expect(unauth.status).toBe("unavailable");
+    expect(unauth).toMatchObject({
+      status: "unavailable",
+      error: { code: "authenticationRequired" },
+    });
     const entries0 = (await readFile(logPath, "utf8"))
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as { method: string; params?: Record<string, unknown> });
     expect(entries0.some((e) => e.method === "authenticate")).toBe(false);
+    expect(entries0.some((e) => e.method === "session/list")).toBe(false);
 
     // Add Slot 1
     const s1 = await adapter.auth.handle({

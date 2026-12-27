@@ -487,6 +487,7 @@ describe("synthetic Devin native history wire", () => {
       if (scenario === "old") {
         expect(result).toMatchObject({ ok: false, error: { code: "unsupported" } });
         expect(trace.some((request) => request.method.includes("revert/"))).toBe(false);
+        expect(trace.some((request) => request.method === "session/load")).toBe(false);
       }
       if (scenario === "wrong-id" || scenario === "wrong-prefix")
         expect(!result.ok && result.error.message).toContain("may remain on disk");

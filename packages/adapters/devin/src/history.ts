@@ -151,6 +151,15 @@ export async function deriveDevinHistory(
       "unsupported",
       "Devin cross-cwd history derivation is not supported",
     );
+  if (
+    input.kind === "fork" &&
+    (input.checkpoint.harnessId !== "devin" ||
+      input.checkpoint.nativeSessionId !== input.sourceRef.nativeSessionId)
+  )
+    throw new DevinHistoryError(
+      "checkpointNotFound",
+      "Checkpoint does not belong to the source Session",
+    );
   // session/list is the native cwd authority, including for a cold source resume.
   await source.verifyCwd(cwd);
   const before = await readHistory(source);

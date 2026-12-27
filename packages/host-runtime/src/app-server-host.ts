@@ -796,6 +796,7 @@ export interface AppServerHostOptions {
   /** Shared schedule engine owned by the primary Remote Control Host in the same process. */
   sharedSchedules?: ScheduleEngine;
   sharedUiCards?: uiCardsBridge.UiCardsService;
+  sharedArtifacts?: uiCardsBridge.ArtifactsService;
   /** Defaults to true. A listener that shares one store across sessions owns closing it. */
   closeMappingStoreOnExit?: boolean;
   /** Optional override for the loopback remote group-member bridge (defaults to auto-discovery). */
@@ -1312,6 +1313,7 @@ export class AppServerHost {
   readonly #ownsSchedules: boolean;
   readonly #closeSchedules: () => void;
   readonly #uiCardsHost: uiCardsBridge.HostUiCardsBinding;
+  readonly #artifactsHost: uiCardsBridge.HostArtifactsBinding;
   readonly #remoteGroupMembers: RemoteGroupMemberCoordinator;
   readonly #unsubscribeGroupTurns: () => void;
   #unsubscribeRoleLookup?: () => void;
@@ -2122,6 +2124,8 @@ export class AppServerHost {
     const aux = uiCardsBridge.createHostAuxiliaryEngines({
       sharedSchedules: options.sharedSchedules,
       sharedUiCards: options.sharedUiCards,
+      sharedArtifacts: options.sharedArtifacts,
+      environment: options.environment,
       repository: this.#repository,
       store: mappingStore,
       delegationCoordinator: this.#delegationCoordinator,
@@ -2137,6 +2141,7 @@ export class AppServerHost {
         this.#externalRuntime.get(id)?.activeTurnId ??
         this.#externalRuntime.get(id)?.admittingTurnId ??
         this.#liveActiveOfficialTurnId(id),
+      resolveThreadCwd: (id) => this.#externalRuntime.get(id)?.record.cwd,
       clientEvents: this.clientEvents,
       writeNotification: (message) => this.#writer.json(message),
       diagnose: (error) => this.#diagnose(error),
@@ -2145,6 +2150,7 @@ export class AppServerHost {
     this.#ownsSchedules = aux.schedules.owns;
     this.#closeSchedules = aux.schedules.close;
     this.#uiCardsHost = aux.uiCards;
+    this.#artifactsHost = aux.artifacts;
     let suppressDelegationNotification: DelegationTurnNotificationFilter | undefined;
     this.clientEvents.setTurnNotificationClassifier((threadId, turnId, status) => {
       const group = this.#groups.classifyTurnNotification(threadId, turnId);
@@ -2265,6 +2271,7 @@ export class AppServerHost {
               waitForPlugins: () => this.#waitForPlugins(),
               schedules: this.#schedules,
               uiCards: this.#uiCardsHost.service,
+              artifacts: this.#artifactsHost.service,
               repository: this.#repository,
               delegationCoordinator: this.#delegationCoordinator,
               activeNativeThreadIds: () =>
@@ -2478,6 +2485,7 @@ export class AppServerHost {
         groups: this.#groups,
         schedules: this.#schedules,
         uiCards: this.#uiCardsHost.service,
+        artifacts: this.#artifactsHost.service,
         writeJson: (value) => this.#writer.json(value),
         diagnose: (error) => this.#diagnose(error),
       }),
@@ -2712,6 +2720,9 @@ export class AppServerHost {
   get uiCards(): uiCardsBridge.UiCardsService {
     return this.#uiCardsHost.service;
   }
+  get artifacts(): uiCardsBridge.ArtifactsService {
+    return this.#artifactsHost.service;
+  }
 
   /** True while a schedule-originated Turn is executing on `threadId`. */
   isScheduleOriginatedTurn(threadId: string): boolean {
@@ -2736,6 +2747,7 @@ export class AppServerHost {
     this.#remoteGroupMembers.close();
     this.#closeSchedules();
     this.#uiCardsHost.close();
+    this.#artifactsHost.close();
     this.#groups.close();
     this.#unsubscribeGroupTurns();
     this.#unsubscribeRoleLookup?.();

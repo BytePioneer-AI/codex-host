@@ -71,6 +71,17 @@ function getDocumentCatalogCache(doc: Document): Map<string, PersistedCatalogEnt
   return cache;
 }
 
+/**
+ * Invalidates cached Delegation model catalogs for a Document so the next mount
+ * or preload re-runs `inspectHarness` (all Harnesses when `harnessId` is omitted).
+ */
+export function invalidateDelegationCatalogCache(doc: Document, harnessId?: string): void {
+  const cache = documentCatalogCaches.get(doc);
+  if (!cache) return;
+  if (harnessId !== undefined) cache.delete(harnessId);
+  else cache.clear();
+}
+
 interface DelegationReadyAgent {
   readonly id: string;
   readonly name: string;

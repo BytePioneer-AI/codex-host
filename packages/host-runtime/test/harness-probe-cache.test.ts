@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  CREDENTIAL_IMPORTS_METHOD,
   HARNESS_AUTH_METHOD,
   HARNESS_INSTALLATION_METHOD,
   harnessIdSchema,
+  harnessModelRefIdSchema,
   type HarnessAuthParams,
   type HarnessAuthStatus,
   type HarnessInspection,
@@ -12,11 +14,22 @@ import { HarnessProbeCache } from "../src/harness-probe-cache.js";
 import { createFixture, stopFixture } from "./app-server-host-fixture.js";
 
 function readyInspection(modelLabel: string): HarnessInspection {
+  const modelId = harnessModelRefIdSchema.parse("m1");
   return {
     status: "ready",
     catalog: {
-      models: [{ id: "m1", label: modelLabel }],
-      defaultModelId: "m1",
+      models: [{ ref: { id: modelId }, label: modelLabel }],
+      defaultModel: { id: modelId },
+      thinkingOptions: [],
+    },
+    capabilities: {
+      configuration: {
+        selectModel: true,
+        selectThinkingOption: false,
+        selectPermissionMode: false,
+        permissionModeScope: "live",
+      },
+      history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
     },
   };
 }
@@ -203,6 +216,74 @@ describe("HarnessProbeCache unit behavior", () => {
     ).toBe("post-expiry");
     expect(expiredProbe).toHaveBeenCalledTimes(1);
   });
+
+  it("enforces entry count and byte budget limits while pruning expired entries", async () => {
+    let now = 10_000;
+    const pi = harnessIdSchema.parse("pi");
+    const validateReady = (value: unknown) =>
+      typeof value === "object" &&
+      value !== null &&
+      "status" in value &&
+      (value as { status?: unknown }).status === "ready"
+        ? (value as HarnessInspection)
+        : undefined;
+
+    // Entry cap evicts least-recently-used entry.
+    const entryBounded = new HarnessProbeCache({
+      inspectTtlMs: 60_000,
+      maxEntries: 2,
+      now: () => now,
+    });
+    const probeA = vi.fn(async () => readyInspection("A"));
+    const probeB = vi.fn(async () => readyInspection("B"));
+    const probeC = vi.fn(async () => readyInspection("C"));
+    await entryBounded.inspect({ harnessId: pi, cwd: "/tmp/a" }, probeA, validateReady);
+    await entryBounded.inspect({ harnessId: pi, cwd: "/tmp/b" }, probeB, validateReady);
+    // Touch A so B becomes oldest.
+    await entryBounded.inspect({ harnessId: pi, cwd: "/tmp/a" }, probeA, validateReady);
+    await entryBounded.inspect({ harnessId: pi, cwd: "/tmp/c" }, probeC, validateReady);
+    expect(probeA).toHaveBeenCalledTimes(1);
+    expect(probeB).toHaveBeenCalledTimes(1);
+    expect(probeC).toHaveBeenCalledTimes(1);
+
+    const probeARepeat = vi.fn(async () => readyInspection("A-new"));
+    const probeBRepeat = vi.fn(async () => readyInspection("B-new"));
+    expect(
+      await entryBounded.inspect({ harnessId: pi, cwd: "/tmp/a" }, probeARepeat, validateReady),
+    ).toEqual(readyInspection("A"));
+    expect(probeARepeat).toHaveBeenCalledTimes(0);
+    expect(
+      await entryBounded.inspect({ harnessId: pi, cwd: "/tmp/b" }, probeBRepeat, validateReady),
+    ).toEqual(readyInspection("B-new"));
+    expect(probeBRepeat).toHaveBeenCalledTimes(1);
+
+    // Byte budget skips oversized entries and evicts older entries to stay within budget.
+    const smallPayload = readyInspection("S");
+    const smallBytes = Buffer.byteLength(JSON.stringify(smallPayload), "utf8");
+    const byteBounded = new HarnessProbeCache({
+      inspectTtlMs: 60_000,
+      maxEntries: 10,
+      maxBytes: smallBytes + 128,
+      now: () => now,
+    });
+    const oversized = readyInspection("X".repeat(smallBytes + 512));
+    const oversizedProbe = vi.fn(async () => oversized);
+    await byteBounded.inspect({ harnessId: pi, cwd: "/tmp/big" }, oversizedProbe, validateReady);
+    await byteBounded.inspect({ harnessId: pi, cwd: "/tmp/big" }, oversizedProbe, validateReady);
+    expect(oversizedProbe).toHaveBeenCalledTimes(2);
+
+    // Expired entry is pruned before inserting a new entry so live small entry stays cached.
+    const expiring = vi.fn(async () => smallPayload);
+    await byteBounded.inspect({ harnessId: pi, cwd: "/tmp/one" }, expiring, validateReady);
+    now += 60_000;
+    const replacement = vi.fn(async () => readyInspection("T"));
+    await byteBounded.inspect({ harnessId: pi, cwd: "/tmp/two" }, replacement, validateReady);
+    const hitTwo = vi.fn(async () => readyInspection("Should Not Run"));
+    expect(
+      await byteBounded.inspect({ harnessId: pi, cwd: "/tmp/two" }, hitTwo, validateReady),
+    ).toEqual(readyInspection("T"));
+    expect(hitTwo).toHaveBeenCalledTimes(0);
+  });
 });
 
 describe("AppServerHost HarnessProbeCache integration & mutation invalidation", () => {
@@ -328,6 +409,59 @@ describe("AppServerHost HarnessProbeCache integration & mutation invalidation", 
     });
     expect(rAfterUpdate).toMatchObject({
       result: { status: "ready", catalog: { models: [{ label: "Model After Update" }] } },
+    });
+
+    // 6. Credential import mutations invalidate both auth status and inspect caches, even on failure.
+    let failRemove = false;
+    Object.assign(fixture.adapter, {
+      credentialImports: {
+        providers: ["openai-codex"],
+        list: async () => [],
+        add: async () => undefined,
+        reimport: async () => undefined,
+        remove: async () => {
+          if (failRemove) throw new Error("boom");
+        },
+      },
+    });
+    modelLabel = "Model After Credential Remove";
+    activeSlot = "slot-3";
+    await fixture.host.handleConsoleRequest(CREDENTIAL_IMPORTS_METHOD, {
+      targetHarnessId: "pi",
+      request: { action: "remove", name: "work", confirmed: true },
+    });
+    expect(
+      await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "status",
+      }),
+    ).toMatchObject({ result: { activeAccountId: "slot-3" } });
+    expect(
+      await fixture.host.handleConsoleRequest("codexhost/harness/inspect", { harnessId: "pi" }),
+    ).toMatchObject({
+      result: {
+        status: "ready",
+        catalog: { models: [{ label: "Model After Credential Remove" }] },
+      },
+    });
+
+    failRemove = true;
+    modelLabel = "Model After Failed Remove";
+    activeSlot = "slot-4";
+    await fixture.host.handleConsoleRequest(CREDENTIAL_IMPORTS_METHOD, {
+      targetHarnessId: "pi",
+      request: { action: "remove", name: "work", confirmed: true },
+    });
+    expect(
+      await fixture.host.handleConsoleRequest(HARNESS_AUTH_METHOD, {
+        harnessId: "pi",
+        action: "status",
+      }),
+    ).toMatchObject({ result: { activeAccountId: "slot-4" } });
+    expect(
+      await fixture.host.handleConsoleRequest("codexhost/harness/inspect", { harnessId: "pi" }),
+    ).toMatchObject({
+      result: { status: "ready", catalog: { models: [{ label: "Model After Failed Remove" }] } },
     });
   });
 });

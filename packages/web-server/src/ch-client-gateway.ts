@@ -117,22 +117,17 @@ function requestWithChannelDedupe(
 ): Promise<unknown> {
   const invalidatedPrefixes = invalidatedDedupePrefixes(method, params);
   if (invalidatedPrefixes.length > 0) {
-    const bucket = inFlightChannelRpcs.get(targetChannel);
-    const staleFlights = bucket
-      ? [...bucket.entries()].filter(([entryKey]) =>
-          invalidatedPrefixes.some((prefix) => entryKey.startsWith(prefix)),
-        )
-      : [];
-    return targetChannel.request(method, params).then((result) => {
-      if (bucket) {
-        for (const [entryKey, staleFlight] of staleFlights) {
-          if (bucket.get(entryKey) === staleFlight) {
-            bucket.delete(entryKey);
-          }
+    const clearMatchingFlights = (): void => {
+      const bucket = inFlightChannelRpcs.get(targetChannel);
+      if (!bucket) return;
+      for (const entryKey of [...bucket.keys()]) {
+        if (invalidatedPrefixes.some((prefix) => entryKey.startsWith(prefix))) {
+          bucket.delete(entryKey);
         }
       }
-      return result;
-    });
+    };
+    clearMatchingFlights();
+    return targetChannel.request(method, params).finally(clearMatchingFlights);
   }
   const key = dedupeKeyForChannelRpc(method, params);
   if (key === null) return targetChannel.request(method, params);

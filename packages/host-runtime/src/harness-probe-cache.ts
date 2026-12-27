@@ -9,16 +9,38 @@ import type {
 
 export const DEFAULT_HARNESS_INSPECT_CACHE_TTL_MS = 60_000;
 export const DEFAULT_HARNESS_AUTH_STATUS_CACHE_TTL_MS = 30_000;
+export const DEFAULT_HARNESS_PROBE_CACHE_MAX_ENTRIES = 64;
+export const DEFAULT_HARNESS_PROBE_CACHE_MAX_BYTES = 4 * 1024 * 1024;
 
 export interface HarnessProbeCacheOptions {
   readonly inspectTtlMs?: number;
   readonly authStatusTtlMs?: number;
+  readonly maxEntries?: number;
+  readonly maxBytes?: number;
   readonly now?: () => number;
 }
 
 interface CacheEntry<T> {
   readonly value: T;
   readonly expiresAt: number;
+  readonly bytes: number;
+  seq: number;
+}
+
+function normalizeLimit(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.floor(value));
+}
+
+function estimateEntryBytes(key: string, value: unknown): number {
+  let payloadBytes = 0;
+  try {
+    const serialized = JSON.stringify(value);
+    payloadBytes = serialized ? Buffer.byteLength(serialized, "utf8") : 0;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+  return Buffer.byteLength(key, "utf8") + payloadBytes;
 }
 
 type HarnessAuthStatusParams = Extract<HarnessAuthParams, { action: "status" }>;
@@ -60,7 +82,12 @@ function isCacheableAuthStatus(status: HarnessAuthStatus): boolean {
 export class HarnessProbeCache {
   readonly #inspectTtlMs: number;
   readonly #authStatusTtlMs: number;
+  readonly #maxEntries: number;
+  readonly #maxBytes: number;
   readonly #now: () => number;
+
+  #totalBytes = 0;
+  #accessSeq = 0;
 
   readonly #inspectEntries = new Map<string, CacheEntry<HarnessInspection>>();
   readonly #inspectFlights = new Map<string, Promise<unknown>>();
@@ -73,6 +100,8 @@ export class HarnessProbeCache {
   constructor(options: HarnessProbeCacheOptions = {}) {
     this.#inspectTtlMs = options.inspectTtlMs ?? DEFAULT_HARNESS_INSPECT_CACHE_TTL_MS;
     this.#authStatusTtlMs = options.authStatusTtlMs ?? DEFAULT_HARNESS_AUTH_STATUS_CACHE_TTL_MS;
+    this.#maxEntries = normalizeLimit(options.maxEntries, DEFAULT_HARNESS_PROBE_CACHE_MAX_ENTRIES);
+    this.#maxBytes = normalizeLimit(options.maxBytes, DEFAULT_HARNESS_PROBE_CACHE_MAX_BYTES);
     this.#now = options.now ?? Date.now;
   }
 
@@ -112,19 +141,20 @@ export class HarnessProbeCache {
     this.#inspectFlights.clear();
     this.#authEntries.clear();
     this.#authFlights.clear();
+    this.#totalBytes = 0;
   }
 
   /** Invalidates cached and in-flight inspect entries for a single Harness. */
   invalidateInspect(harnessId: string): void {
     this.#inspectGenerations.set(harnessId, (this.#inspectGenerations.get(harnessId) ?? 0) + 1);
-    this.#deleteByHarness(this.#inspectEntries, harnessId);
+    this.#deleteEntriesByHarness(this.#inspectEntries, harnessId);
     this.#deleteByHarness(this.#inspectFlights, harnessId);
   }
 
   /** Invalidates cached and in-flight auth status entries for a single Harness. */
   invalidateAuth(harnessId: string): void {
     this.#authGenerations.set(harnessId, (this.#authGenerations.get(harnessId) ?? 0) + 1);
-    this.#deleteByHarness(this.#authEntries, harnessId);
+    this.#deleteEntriesByHarness(this.#authEntries, harnessId);
     this.#deleteByHarness(this.#authFlights, harnessId);
   }
 
@@ -145,22 +175,14 @@ export class HarnessProbeCache {
       if (!isRetry && (this.#inspectGenerations.get(harnessId) ?? 0) === generation) {
         const ready = validateReady(value);
         if (ready && ready.status === "ready") {
-          this.#inspectEntries.set(key, {
-            value: structuredClone(ready),
-            expiresAt: this.#now() + this.#inspectTtlMs,
-          });
+          this.#setEntry(this.#inspectEntries, key, ready, this.#inspectTtlMs);
         }
       }
       return value;
     }
 
-    const cached = this.#inspectEntries.get(key);
-    if (cached) {
-      if (this.#now() < cached.expiresAt) {
-        return structuredClone(cached.value);
-      }
-      this.#inspectEntries.delete(key);
-    }
+    const cached = this.#getEntry(this.#inspectEntries, key);
+    if (cached) return structuredClone(cached);
 
     const active = this.#inspectFlights.get(key);
     if (active) {
@@ -174,10 +196,7 @@ export class HarnessProbeCache {
         if ((this.#inspectGenerations.get(harnessId) ?? 0) === generation) {
           const ready = validateReady(value);
           if (ready && ready.status === "ready") {
-            this.#inspectEntries.set(key, {
-              value: structuredClone(ready),
-              expiresAt: this.#now() + this.#inspectTtlMs,
-            });
+            this.#setEntry(this.#inspectEntries, key, ready, this.#inspectTtlMs);
           }
         }
         return value;
@@ -209,21 +228,13 @@ export class HarnessProbeCache {
         (this.#authGenerations.get(harnessId) ?? 0) === generation &&
         isCacheableAuthStatus(value)
       ) {
-        this.#authEntries.set(key, {
-          value: structuredClone(value),
-          expiresAt: this.#now() + this.#authStatusTtlMs,
-        });
+        this.#setEntry(this.#authEntries, key, value, this.#authStatusTtlMs);
       }
       return value;
     }
 
-    const cached = this.#authEntries.get(key);
-    if (cached) {
-      if (this.#now() < cached.expiresAt) {
-        return structuredClone(cached.value);
-      }
-      this.#authEntries.delete(key);
-    }
+    const cached = this.#getEntry(this.#authEntries, key);
+    if (cached) return structuredClone(cached);
 
     const active = this.#authFlights.get(key);
     if (active) {
@@ -237,10 +248,7 @@ export class HarnessProbeCache {
           (this.#authGenerations.get(harnessId) ?? 0) === generation &&
           isCacheableAuthStatus(value)
         ) {
-          this.#authEntries.set(key, {
-            value: structuredClone(value),
-            expiresAt: this.#now() + this.#authStatusTtlMs,
-          });
+          this.#setEntry(this.#authEntries, key, value, this.#authStatusTtlMs);
         }
         return value;
       })
@@ -252,6 +260,82 @@ export class HarnessProbeCache {
 
     this.#authFlights.set(key, flight);
     return structuredClone(await flight);
+  }
+
+  #getEntry<T>(map: Map<string, CacheEntry<T>>, key: string): T | undefined {
+    const entry = map.get(key);
+    if (!entry) return undefined;
+    if (this.#now() >= entry.expiresAt) {
+      this.#deleteEntry(map, key, entry);
+      return undefined;
+    }
+    entry.seq = ++this.#accessSeq;
+    map.delete(key);
+    map.set(key, entry);
+    return entry.value;
+  }
+
+  #setEntry<T>(map: Map<string, CacheEntry<T>>, key: string, value: T, ttlMs: number): void {
+    const now = this.#now();
+    this.#pruneExpired(this.#inspectEntries, now);
+    this.#pruneExpired(this.#authEntries, now);
+    const previous = map.get(key);
+    if (previous) this.#deleteEntry(map, key, previous);
+    if (this.#maxEntries <= 0 || this.#maxBytes <= 0 || ttlMs <= 0) return;
+    const cloned = structuredClone(value);
+    const bytes = estimateEntryBytes(key, cloned);
+    if (!Number.isFinite(bytes) || bytes > this.#maxBytes) return;
+    while (
+      this.#inspectEntries.size + this.#authEntries.size >= this.#maxEntries ||
+      this.#totalBytes + bytes > this.#maxBytes
+    ) {
+      if (!this.#evictOldest()) break;
+    }
+    map.set(key, {
+      value: cloned,
+      expiresAt: now + ttlMs,
+      bytes,
+      seq: ++this.#accessSeq,
+    });
+    this.#totalBytes += bytes;
+  }
+
+  #pruneExpired<T>(map: Map<string, CacheEntry<T>>, now: number): void {
+    for (const [key, entry] of map) {
+      if (now >= entry.expiresAt) {
+        this.#deleteEntry(map, key, entry);
+      }
+    }
+  }
+
+  #evictOldest(): boolean {
+    const oldestInspect = this.#inspectEntries.entries().next();
+    const oldestAuth = this.#authEntries.entries().next();
+    if (
+      !oldestInspect.done &&
+      (oldestAuth.done || oldestInspect.value[1].seq <= oldestAuth.value[1].seq)
+    ) {
+      this.#deleteEntry(this.#inspectEntries, oldestInspect.value[0], oldestInspect.value[1]);
+      return true;
+    }
+    if (!oldestAuth.done) {
+      this.#deleteEntry(this.#authEntries, oldestAuth.value[0], oldestAuth.value[1]);
+      return true;
+    }
+    return false;
+  }
+
+  #deleteEntry<T>(map: Map<string, CacheEntry<T>>, key: string, entry: CacheEntry<T>): void {
+    if (map.delete(key)) {
+      this.#totalBytes = Math.max(0, this.#totalBytes - entry.bytes);
+    }
+  }
+
+  #deleteEntriesByHarness<T>(map: Map<string, CacheEntry<T>>, harnessId: string): void {
+    const prefix = `[${JSON.stringify(harnessId)},`;
+    for (const [key, entry] of [...map.entries()]) {
+      if (key.startsWith(prefix)) this.#deleteEntry(map, key, entry);
+    }
   }
 
   #harnessIdFromKey(key: string): string | undefined {

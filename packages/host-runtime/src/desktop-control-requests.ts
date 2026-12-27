@@ -890,16 +890,20 @@ export class DesktopControlRequests {
     }
     if (request.method === CREDENTIAL_IMPORTS_METHOD) {
       this.#host.dispatchReply(request, async () => {
-        if (!credentialImportsParamsSchema.safeParse(request.params).success) {
+        const parsed = credentialImportsParamsSchema.safeParse(request.params);
+        if (!parsed.success) {
           await this.#host.writeJson(
             rpcError(request, -32602, "Invalid credential import request"),
           );
           return;
         }
         await this.#host.waitForPlugins();
+        const mutationHarnessId =
+          parsed.data.request.action !== "list" ? parsed.data.targetHarnessId : undefined;
+        if (mutationHarnessId) this.#host.probeCache?.invalidate(mutationHarnessId);
         try {
           const result = await handleCredentialImports(
-            request.params,
+            parsed.data,
             this.#host.externalAdapters.values(),
             this.#host.environment,
           );
@@ -915,6 +919,8 @@ export class DesktopControlRequests {
               "Credential operation failed. Check the source login, choose an unused Provider name, and verify Pi configuration access.",
             ),
           );
+        } finally {
+          if (mutationHarnessId) this.#host.probeCache?.invalidate(mutationHarnessId);
         }
       });
       return true;

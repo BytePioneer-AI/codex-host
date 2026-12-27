@@ -14,8 +14,12 @@ import {
 
 import { createAgentGroupPreferenceStore } from "../../src/agent-group-preference.js";
 import {
+  ACCOUNTS_SNAPSHOT_FRESH_MS,
   clearAccountsPageSnapshot,
   clearPausedAccountProbes,
+  readAccountsPageSnapshot,
+  resolveFreshAccountsSnapshotFlags,
+  writeAccountsPageSnapshot,
 } from "../../src/settings/accounts-cache.js";
 import {
   createAccountsSettingsPage,
@@ -411,5 +415,261 @@ describe("Settings cross-tab caching and bounded probe concurrency", () => {
     expect(installation).toHaveBeenCalledTimes(agents.length);
     cleanup2?.();
     scope2.dispose();
+  });
+
+  it("tracks per-section freshness timestamps, fetches missing codexUsage when codex is cached, and avoids settling failed probes", async () => {
+    const doc = document.implementation.createHTMLDocument("accounts-per-section");
+    const t0 = 1_700_000_000_000;
+
+    // 1. Updating harnessAccounts at t0 + 40s must not renew codex/codexUsage/auth/plugins timestamps from t0.
+    writeAccountsPageSnapshot(
+      doc,
+      {
+        codex: {
+          accounts: [{ accountId: "acct-1", label: "a@example.com", email: "a@example.com" }],
+          currentAccountId: "acct-1",
+          phase: "ready",
+        },
+        codexUsage: {
+          "acct-1": {
+            credits: { usedPercent: 10, periodType: "five_hour" },
+            freshness: "live",
+            observedAt: "2026-12-27T07:00:00.000Z",
+          },
+        },
+        harnessAccounts: [],
+        sourceHarnessIds: [],
+        authByHarness: [],
+        plugins: [],
+        settled: { codex: true, harnessAccounts: true, auth: true, plugins: true },
+        settledAt: {
+          codex: t0,
+          codexUsage: t0,
+          harnessAccounts: t0 + 40_000,
+          auth: t0,
+          plugins: t0,
+        },
+      },
+      t0 + 40_000,
+    );
+    const snap = readAccountsPageSnapshot(doc, t0 + ACCOUNTS_SNAPSHOT_FRESH_MS + 1_000);
+    expect(
+      resolveFreshAccountsSnapshotFlags(snap, t0 + ACCOUNTS_SNAPSHOT_FRESH_MS + 1_000),
+    ).toEqual({
+      codex: false,
+      codexUsage: false,
+      harnessAccounts: true,
+      auth: false,
+      plugins: false,
+    });
+
+    // 2. When codex is fresh but codexUsage is missing/stale, mount skips listCodexAccounts() and calls inspectCodexAccountUsage().
+    const docUsage = document.implementation.createHTMLDocument("accounts-usage-backfill");
+    const now = Date.now();
+    writeAccountsPageSnapshot(
+      docUsage,
+      {
+        codex: {
+          accounts: [{ accountId: "acct-1", label: "a@example.com", email: "a@example.com" }],
+          currentAccountId: "acct-1",
+          phase: "ready",
+        },
+        settled: { codex: true, harnessAccounts: true, auth: true, plugins: true },
+        settledAt: {
+          codex: now,
+          harnessAccounts: now,
+          auth: now,
+          plugins: now,
+        },
+      },
+      now,
+    );
+    const listCodexAccounts = vi.fn(async () => ({
+      version: 2 as const,
+      currentAccountId: "acct-1",
+      phase: "ready" as const,
+      revision: 1,
+      instanceId: "host-1",
+      accounts: [{ accountId: "acct-1", label: "a@example.com", email: "a@example.com" }],
+    }));
+    const inspectCodexAccountUsage = vi.fn(async () => ({
+      accountId: "acct-1",
+      usage: null,
+      accountCredits: { usedPercent: 25, periodType: "five_hour" as const },
+      freshness: "live" as const,
+      observedAt: "2026-12-27T07:00:00.000Z",
+    }));
+    const page = createAccountsSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => ({ listCodexAccounts, inspectCodexAccountUsage }),
+      () => null,
+    );
+    const scope = new RendererSettingsPageScope();
+    const content = docUsage.createElement("div");
+    const cleanup = page.mount({
+      content,
+      signal: scope.signal,
+      runLatest: (op, handlers) => scope.runLatest(op, handlers),
+    });
+    await vi.waitFor(() => expect(inspectCodexAccountUsage).toHaveBeenCalledTimes(1));
+    expect(listCodexAccounts).not.toHaveBeenCalled();
+    cleanup?.();
+    scope.dispose();
+
+    // 3. Transient auth/harness/plugin failures must not mark sections settled or persist them as settled.
+    const docFail = document.implementation.createHTMLDocument("accounts-transient-fail");
+    const failingDiagnostics: RendererConnectionDiagnostics = {
+      snapshot: () => ({
+        adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+        hosts: [
+          {
+            hostId: "local",
+            active: true,
+            agents: [{ agent: "grok", availability: "ready", error: null }],
+          },
+        ],
+      }),
+      refresh: async () => undefined,
+      subscribe: () => () => undefined,
+    };
+    const failPage = createAccountsSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => ({
+        listCodexAccounts: vi.fn(async () => {
+          throw new Error("codex down");
+        }),
+        listHarnessAccountSources: vi.fn(async () => {
+          throw new Error("sources down");
+        }),
+        listHarnessAccounts: vi.fn(async () => {
+          throw new Error("accounts down");
+        }),
+        listHarnessPlugins: vi.fn(async () => {
+          throw new Error("plugins down");
+        }),
+        harnessAuth: vi.fn(async () => {
+          throw new Error("temporary network error");
+        }),
+      }),
+      () => failingDiagnostics,
+    );
+    const failScope = new RendererSettingsPageScope();
+    const failContent = docFail.createElement("div");
+    const failCleanup = failPage.mount({
+      content: failContent,
+      signal: failScope.signal,
+      runLatest: (op, handlers) => failScope.runLatest(op, handlers),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(readAccountsPageSnapshot(docFail)).toBeNull();
+    failCleanup?.();
+    failScope.dispose();
+  });
+
+  it("invalidates delegation catalog cache on Connections explicit refresh and clears accounts snapshot on Connections auth change", async () => {
+    const doc = document.implementation.createHTMLDocument("connections-invalidate");
+    const snapshot: RendererConnectionSnapshot = {
+      adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
+      hosts: [
+        {
+          hostId: "local",
+          active: true,
+          agents: [{ agent: "grok", availability: "ready", error: null }],
+        },
+      ],
+    };
+    const diagnostics: RendererConnectionDiagnostics = {
+      snapshot: () => snapshot,
+      refresh: vi.fn(async () => undefined),
+      harnessAuth: vi.fn(
+        async (hostId: string, params: HarnessAuthParams): Promise<HarnessAuthStatus> => ({
+          harnessId: params.harnessId,
+          mode: "single-slot",
+          authenticated: true,
+          activeAccountId: `${hostId}-slot-1`,
+          accounts: [
+            { id: `${hostId}-slot-1`, label: "a@example.com", authKind: "oauth", active: true },
+          ],
+          methods: [{ id: "oauth", label: "OAuth", primitive: "browser-oauth" }],
+        }),
+      ),
+      subscribe: () => () => undefined,
+    };
+    const inspectHarness = vi.fn(async ({ harnessId }: { harnessId: string }) =>
+      readyCatalog(`${harnessId}-m1`, `${harnessId.toUpperCase()} V1`),
+    );
+    const prefs: HarnessPreferenceSnapshot = {
+      scope: "external",
+      revision: 1,
+      values: { favorites: {} },
+    };
+    const delegationPage = createDelegationSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => diagnostics,
+      () => ({
+        getHarnessPreferences: async () => prefs,
+        patchHarnessPreferences: async () => prefs,
+        subscribeHarnessPreferences: () => () => undefined,
+        inspectHarness,
+      }),
+      createAgentGroupPreferenceStore(null),
+    );
+    const dScope1 = new RendererSettingsPageScope();
+    const dCleanup1 = delegationPage.mount({
+      content: doc.createElement("div"),
+      signal: dScope1.signal,
+      runLatest: (op, handlers) => dScope1.runLatest(op, handlers),
+    });
+    await vi.waitFor(() => expect(inspectHarness).toHaveBeenCalledTimes(2));
+    dCleanup1?.();
+    dScope1.dispose();
+
+    writeAccountsPageSnapshot(doc, {
+      codex: { accounts: [], currentAccountId: null, phase: "ready" },
+      settled: { codex: true },
+      settledAt: { codex: Date.now() },
+    });
+    expect(readAccountsPageSnapshot(doc)).not.toBeNull();
+
+    const connectionsPage = createConnectionsSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => diagnostics,
+      () => createAgentGroupPreferenceStore(null),
+    );
+    const cScope = new RendererSettingsPageScope();
+    const cContent = doc.createElement("div");
+    const cCleanup = connectionsPage.mount({
+      content: cContent,
+      signal: cScope.signal,
+      runLatest: (op, handlers) => cScope.runLatest(op, handlers),
+    });
+    const refreshBtn = cContent.querySelector<HTMLButtonElement>(
+      `[data-connection-action="refresh"]`,
+    );
+    expect(refreshBtn).not.toBeNull();
+    refreshBtn!.click();
+    await vi.waitFor(() => expect(diagnostics.refresh).toHaveBeenCalled());
+
+    // Select the grok row and trigger auth mutation via its compact auth panel.
+    const grokRow = cContent.querySelector<HTMLElement>(`[data-connection-item="grok"]`);
+    expect(grokRow).not.toBeNull();
+    grokRow!.click();
+    await vi.waitFor(() =>
+      expect(cContent.querySelector(`[data-harness-auth-action="sign-out"]`)).not.toBeNull(),
+    );
+    cContent.querySelector<HTMLButtonElement>(`[data-harness-auth-action="sign-out"]`)!.click();
+    await vi.waitFor(() => expect(readAccountsPageSnapshot(doc)).toBeNull());
+    cCleanup?.();
+    cScope.dispose();
+
+    const dScope2 = new RendererSettingsPageScope();
+    const dCleanup2 = delegationPage.mount({
+      content: doc.createElement("div"),
+      signal: dScope2.signal,
+      runLatest: (op, handlers) => dScope2.runLatest(op, handlers),
+    });
+    await vi.waitFor(() => expect(inspectHarness).toHaveBeenCalledTimes(4));
+    dCleanup2?.();
+    dScope2.dispose();
   });
 });

@@ -45,9 +45,11 @@ import {
 } from "./codex-engine-panel.js";
 import { createConnectionUpdates } from "./connection-updates.js";
 import { createConnectionVersions } from "./connection-versions.js";
+import { clearAccountsPageSnapshot } from "./accounts-cache.js";
 import * as connectionsCache from "./connections-cache.js";
 import type { CliInstallationCache } from "./cli-installation-cache.js";
 import type { RendererSettingsPageDefinition, RendererSettingsPageMountContext } from "./core.js";
+import { invalidateDelegationCatalogCache } from "./delegation-page.js";
 import { harnessInstallStore } from "./harness-install-store.js";
 import { harnessHasInstallCommands } from "./harness-installation-guides.js";
 import { createHarnessInstallationPanel } from "./harness-installation-panel.js";
@@ -1045,6 +1047,7 @@ export function createConnectionsSettingsPage(
         if (pending || !diagnostics) return;
         pending = true;
         refresh.disabled = true;
+        invalidateDelegationCatalogCache(document);
         refresh.replaceChildren(
           createRendererSettingsIcon("diagnose", 16),
           messages.connectionRefreshing,
@@ -1060,6 +1063,7 @@ export function createConnectionsSettingsPage(
               messages.connectionRefresh,
             );
             diagnostics.installationCache?.invalidateAll();
+            invalidateDelegationCatalogCache(document);
             versions.invalidateAll();
             codexVersions.invalidateAll();
             render(diagnostics.snapshot());
@@ -1154,6 +1158,8 @@ export function createConnectionsSettingsPage(
                   ...(item.agentSnapshot.plugin ? { plugin: item.agentSnapshot.plugin } : {}),
                   compact: true,
                   onAuthChanged: () => {
+                    clearAccountsPageSnapshot(document);
+                    invalidateDelegationCatalogCache(document, parsedHarnessId.data);
                     void currentDiagnostics?.refresh(hostId, "retry").catch(() => undefined);
                   },
                 },
@@ -1193,6 +1199,7 @@ export function createConnectionsSettingsPage(
           () => {
             if (currentDiagnostics?.refreshCodex) {
               codexVersionPanel?.invalidate();
+              invalidateDelegationCatalogCache(document, "codex");
               void currentDiagnostics
                 .refreshCodex(hostId)
                 .then(() => codexVersionPanel?.check({ force: true }))

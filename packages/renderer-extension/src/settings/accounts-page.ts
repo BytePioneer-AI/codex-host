@@ -340,7 +340,36 @@ export function createAccountsSettingsPage(
       let skipInitialAuthProbe = freshFlags.auth;
       let authProbedOnce = freshFlags.auth;
       let authInFlightCount = 0;
+      let authBatchHadFailure = false;
       let hasLiveUpdate = false;
+      let codexSettledAt: number | undefined = freshFlags.codex
+        ? (cachedSnapshot?.settledAt?.codex ?? cachedSnapshot?.savedAt)
+        : undefined;
+      let codexUsageSettledAt: number | undefined = freshFlags.codexUsage
+        ? (cachedSnapshot?.settledAt?.codexUsage ?? cachedSnapshot?.savedAt)
+        : undefined;
+      let harnessSettledAt: number | undefined = freshFlags.harnessAccounts
+        ? (cachedSnapshot?.settledAt?.harnessAccounts ?? cachedSnapshot?.savedAt)
+        : undefined;
+      let authSettledAt: number | undefined = freshFlags.auth
+        ? (cachedSnapshot?.settledAt?.auth ?? cachedSnapshot?.savedAt)
+        : undefined;
+      let pluginsSettledAt: number | undefined = freshFlags.plugins
+        ? (cachedSnapshot?.settledAt?.plugins ?? cachedSnapshot?.savedAt)
+        : undefined;
+
+      const allNonPausedCodexUsageSettled = (list: readonly CodexAccountSummary[]): boolean => {
+        const active = list.filter(
+          (account) => !pausedProbes.has(accountsCache.codexAccountProbeKey(account.accountId)),
+        );
+        if (active.length === 0) return true;
+        return active.every((account) => {
+          if (refreshingUsageIds.has(account.accountId)) return false;
+          if (staleCachedUsageIds.has(account.accountId)) return false;
+          const entry = usageByAccountId.get(account.accountId);
+          return entry?.status === "ready" || entry?.status === "empty";
+        });
+      };
 
       const isInitialLoading = (): boolean =>
         !codexLoadSettled || !harnessLoadSettled || !pluginsLoadSettled || authInFlightCount > 0;
@@ -356,6 +385,13 @@ export function createAccountsSettingsPage(
             ...(entry.observedAt ? { observedAt: entry.observedAt } : {}),
           };
         }
+        const settledAt: accountsCache.AccountsPageSettledTimestamps = {
+          ...(codexSettledAt !== undefined ? { codex: codexSettledAt } : {}),
+          ...(codexUsageSettledAt !== undefined ? { codexUsage: codexUsageSettledAt } : {}),
+          ...(harnessSettledAt !== undefined ? { harnessAccounts: harnessSettledAt } : {}),
+          ...(authSettledAt !== undefined ? { auth: authSettledAt } : {}),
+          ...(pluginsSettledAt !== undefined ? { plugins: pluginsSettledAt } : {}),
+        };
         accountsCache.writeAccountsPageSnapshot(document, {
           codex: {
             accounts,
@@ -368,12 +404,17 @@ export function createAccountsSettingsPage(
           authByHarness: [...authByHarness.values()],
           plugins,
           settled: {
-            codex: codexLoadSettled,
-            harnessAccounts: harnessLoadSettled,
+            codex: codexLoadSettled && codexSettledAt !== undefined,
+            harnessAccounts: harnessLoadSettled && harnessSettledAt !== undefined,
             auth:
-              authProbedOnce && pluginsLoadSettled && harnessLoadSettled && authInFlightCount === 0,
-            plugins: pluginsLoadSettled,
+              authProbedOnce &&
+              authSettledAt !== undefined &&
+              pluginsLoadSettled &&
+              harnessLoadSettled &&
+              authInFlightCount === 0,
+            plugins: pluginsLoadSettled && pluginsSettledAt !== undefined,
           },
+          ...(Object.keys(settledAt).length > 0 ? { settledAt } : {}),
         });
       };
 
@@ -478,10 +519,11 @@ export function createAccountsSettingsPage(
               accountId: item.accountId,
             });
           } else {
-            void harnessAccounts.refreshHarness(item.harnessId, true).then(() => {
+            void harnessAccounts.refreshHarness(item.harnessId, true).then((ok) => {
+              if (!ok || context.signal.aborted) return;
               hasLiveUpdate = true;
               persistSnapshot();
-              if (!context.signal.aborted) render();
+              render();
             });
           }
         } else {
@@ -607,8 +649,10 @@ export function createAccountsSettingsPage(
         if (targets.length === 0) return;
 
         for (const candidate of targets) probedHarnesses.add(candidate.id);
+        if (authInFlightCount === 0) authBatchHadFailure = false;
         authInFlightCount += 1;
         let changed = false;
+        let batchSettled = false;
         try {
           await accountsCache.runWithConcurrencyLimit(
             targets,
@@ -639,6 +683,7 @@ export function createAccountsSettingsPage(
                   return;
                 }
                 if (next.harnessId !== candidate.id) {
+                  authBatchHadFailure = true;
                   return;
                 }
                 unavailableHarnesses.delete(candidate.id);
@@ -660,15 +705,26 @@ export function createAccountsSettingsPage(
                   const availablePicker = pickerCandidates();
                   addAccountBtn.hidden = !getClient()?.harnessAuth || availablePicker.length === 0;
                   openDialog?.updateCandidates(availablePicker);
+                } else {
+                  authBatchHadFailure = true;
                 }
               }
             },
           );
         } finally {
           authInFlightCount = Math.max(0, authInFlightCount - 1);
-          if (authInFlightCount === 0) authProbedOnce = true;
+          if (authInFlightCount === 0) {
+            if (authBatchHadFailure) {
+              authProbedOnce = false;
+              authSettledAt = undefined;
+            } else {
+              authProbedOnce = true;
+              authSettledAt = Date.now();
+              batchSettled = true;
+            }
+          }
         }
-        if ((changed || authProbedOnce) && !context.signal.aborted) {
+        if ((changed || batchSettled) && !context.signal.aborted) {
           hasLiveUpdate = true;
           persistSnapshot();
         }
@@ -678,6 +734,8 @@ export function createAccountsSettingsPage(
       };
 
       const notifyCodexLiveAccountMutated = (): void => {
+        codexSettledAt = undefined;
+        codexUsageSettledAt = undefined;
         usageByAccountId.clear();
         staleCachedUsageIds.clear();
         refreshingUsageIds.clear();
@@ -695,11 +753,18 @@ export function createAccountsSettingsPage(
       };
 
       const syncExternalAuthChange = (harnessId: HarnessId, liveChanged: boolean): void => {
-        void harnessAccounts.refreshAfterAuthChange(harnessId, liveChanged).finally(() => {
+        if (liveChanged) harnessSettledAt = undefined;
+        void harnessAccounts.refreshAfterAuthChange(harnessId, liveChanged).then((outcome) => {
+          if (context.signal.aborted || outcome === "skipped") return;
           harnessLoadSettled = true;
-          hasLiveUpdate = true;
-          persistSnapshot();
-          if (!context.signal.aborted) render();
+          if (outcome === "ok") {
+            if (!liveChanged) harnessSettledAt = Date.now();
+            hasLiveUpdate = true;
+            persistSnapshot();
+          } else {
+            harnessSettledAt = undefined;
+          }
+          render();
         });
       };
 
@@ -1330,6 +1395,9 @@ export function createAccountsSettingsPage(
                 observedAt: result.observedAt ?? null,
               });
               staleCachedUsageIds.delete(account.accountId);
+              if (allNonPausedCodexUsageSettled(accounts)) {
+                codexUsageSettledAt = Date.now();
+              }
               hasLiveUpdate = true;
               persistSnapshot();
             } else {
@@ -1939,6 +2007,7 @@ export function createAccountsSettingsPage(
           render();
           return;
         }
+        codexUsageSettledAt = undefined;
         const requests = pending.map((account) => {
           staleCachedUsageIds.delete(account.accountId);
           const token = ++nextUsageRefreshToken;
@@ -1964,6 +2033,7 @@ export function createAccountsSettingsPage(
               if (context.signal.aborted || usageRefreshTokens.get(account.accountId) !== token) {
                 return;
               }
+              refreshingUsageIds.delete(account.accountId);
               usageByAccountId.set(
                 account.accountId,
                 result.accountCredits
@@ -1975,12 +2045,16 @@ export function createAccountsSettingsPage(
                     }
                   : { status: "empty" },
               );
+              if (allNonPausedCodexUsageSettled(saved)) {
+                codexUsageSettledAt = Date.now();
+              }
               hasLiveUpdate = true;
               persistSnapshot();
             } catch {
               if (context.signal.aborted || usageRefreshTokens.get(account.accountId) !== token) {
                 return;
               }
+              codexUsageSettledAt = undefined;
               if (!hadReady) {
                 usageByAccountId.set(account.accountId, { status: "error" });
               }
@@ -2007,6 +2081,7 @@ export function createAccountsSettingsPage(
         }
         hasAccountSnapshot = true;
         codexLoadSettled = true;
+        codexSettledAt = Date.now();
         hasLiveUpdate = true;
         accounts = result.accounts;
         currentAccountId = result.currentAccountId;
@@ -2089,11 +2164,17 @@ export function createAccountsSettingsPage(
         force = false,
         options?: { silent?: boolean },
       ): Promise<void> =>
-        harnessAccounts.refresh(force, options).finally(() => {
+        harnessAccounts.refresh(force, options).then((outcome) => {
+          if (context.signal.aborted || outcome === "skipped") return;
           harnessLoadSettled = true;
-          hasLiveUpdate = true;
-          persistSnapshot();
-          if (!context.signal.aborted) render();
+          if (outcome === "ok") {
+            harnessSettledAt = Date.now();
+            hasLiveUpdate = true;
+            persistSnapshot();
+          } else {
+            harnessSettledAt = undefined;
+          }
+          render();
         });
 
       try {
@@ -2125,6 +2206,7 @@ export function createAccountsSettingsPage(
             if (context.signal.aborted || getClient() !== directoryClient) return;
             plugins = next;
             pluginsLoadSettled = true;
+            pluginsSettledAt = Date.now();
             hasLiveUpdate = true;
             persistSnapshot();
             void probeAuthCandidates("initial");
@@ -2133,6 +2215,7 @@ export function createAccountsSettingsPage(
           })
           .catch(() => {
             pluginsLoadSettled = true;
+            pluginsSettledAt = undefined;
             if (!context.signal.aborted) render();
           });
       }
@@ -2142,6 +2225,7 @@ export function createAccountsSettingsPage(
       if (!freshFlags.harnessAccounts) void refreshHarnessAccounts();
       void credentialImports.refresh();
       if (!freshFlags.codex) load();
+      else if (!freshFlags.codexUsage) loadUsage(accounts);
 
       return () => {
         detachBodyPointerGuards();

@@ -42,6 +42,14 @@ export interface AccountsPageSettledFlags {
   readonly plugins?: boolean;
 }
 
+export interface AccountsPageSettledTimestamps {
+  readonly codex?: number;
+  readonly codexUsage?: number;
+  readonly harnessAccounts?: number;
+  readonly auth?: number;
+  readonly plugins?: number;
+}
+
 export interface CachedCodexUsageEntry {
   readonly credits: AccountCreditsSnapshot;
   readonly freshness: "live" | "cached";
@@ -62,6 +70,7 @@ export interface AccountsPageCachedSnapshot {
   readonly authByHarness?: readonly HarnessAuthStatus[];
   readonly plugins?: readonly HarnessPluginDescriptor[];
   readonly settled?: AccountsPageSettledFlags;
+  readonly settledAt?: AccountsPageSettledTimestamps;
 }
 
 export interface FreshAccountsSnapshotFlags {
@@ -101,6 +110,12 @@ export function isAccountsSnapshotFresh(
   return age >= 0 && age < freshMs;
 }
 
+function isFreshTimestamp(timestamp: number | undefined, now: number, freshMs: number): boolean {
+  if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) return false;
+  const age = now - timestamp;
+  return age >= 0 && age < freshMs;
+}
+
 export function resolveFreshAccountsSnapshotFlags(
   snapshot: AccountsPageCachedSnapshot | null,
   now = Date.now(),
@@ -115,14 +130,23 @@ export function resolveFreshAccountsSnapshotFlags(
       plugins: false,
     };
   }
-  const codex = snapshot.settled.codex === true;
+  const hasCodexUsage = Boolean(snapshot.codexUsage && Object.keys(snapshot.codexUsage).length > 0);
+  const sectionFresh = (
+    section: keyof AccountsPageSettledTimestamps,
+    settled: boolean,
+  ): boolean => {
+    if (!settled) return false;
+    const timestamp = snapshot.settledAt?.[section];
+    if (timestamp !== undefined) return isFreshTimestamp(timestamp, now, freshMs);
+    return snapshot.settledAt === undefined;
+  };
+  const codex = sectionFresh("codex", snapshot.settled.codex === true);
   return {
     codex,
-    codexUsage:
-      codex && Boolean(snapshot.codexUsage && Object.keys(snapshot.codexUsage).length > 0),
-    harnessAccounts: snapshot.settled.harnessAccounts === true,
-    auth: snapshot.settled.auth === true,
-    plugins: snapshot.settled.plugins === true,
+    codexUsage: codex && hasCodexUsage && sectionFresh("codexUsage", true),
+    harnessAccounts: sectionFresh("harnessAccounts", snapshot.settled.harnessAccounts === true),
+    auth: sectionFresh("auth", snapshot.settled.auth === true),
+    plugins: sectionFresh("plugins", snapshot.settled.plugins === true),
   };
 }
 
@@ -243,6 +267,24 @@ function parseSnapshot(raw: unknown, now: number): AccountsPageCachedSnapshot | 
     if (Object.keys(next).length > 0) settled = next;
   }
 
+  let settledAt: AccountsPageSettledTimestamps | undefined;
+  if (isObjectRecord(raw.settledAt)) {
+    const next: {
+      codex?: number;
+      codexUsage?: number;
+      harnessAccounts?: number;
+      auth?: number;
+      plugins?: number;
+    } = {};
+    for (const key of ["codex", "codexUsage", "harnessAccounts", "auth", "plugins"] as const) {
+      const value = raw.settledAt[key];
+      if (typeof value === "number" && Number.isFinite(value) && value - now <= 60_000) {
+        next[key] = value;
+      }
+    }
+    if (Object.keys(next).length > 0) settledAt = next;
+  }
+
   return {
     version: 1,
     savedAt: raw.savedAt,
@@ -253,6 +295,7 @@ function parseSnapshot(raw: unknown, now: number): AccountsPageCachedSnapshot | 
     ...(authByHarness ? { authByHarness } : {}),
     ...(plugins ? { plugins } : {}),
     ...(settled ? { settled } : {}),
+    ...(settledAt ? { settledAt } : {}),
   };
 }
 
@@ -282,6 +325,7 @@ export function writeAccountsPageSnapshot(
   input: AccountsPageSnapshotInput,
   now = Date.now(),
 ): void {
+  const hasSettledAt = input.settledAt && Object.keys(input.settledAt).length > 0;
   const snapshot: AccountsPageCachedSnapshot = {
     version: 1,
     savedAt: now,
@@ -294,6 +338,7 @@ export function writeAccountsPageSnapshot(
     ...(input.authByHarness ? { authByHarness: input.authByHarness.map(sanitizeAuthStatus) } : {}),
     ...(input.plugins ? { plugins: input.plugins } : {}),
     ...(input.settled ? { settled: input.settled } : {}),
+    ...(hasSettledAt ? { settledAt: input.settledAt } : {}),
   };
   documentSnapshots.set(document, snapshot);
   const storage = storageFor(document);

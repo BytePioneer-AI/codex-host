@@ -41,6 +41,7 @@ export function apply(ctx: Context): void {
           key: HTML_BODY_ID,
           locale: "documentHtml",
           inject: (): HtmlBodyInjected => ({
+            $stream: (options) => ctx.remote.$stream(options),
             read: (sessionId, path, options, signal) =>
               ctx.remote.workspaceFiles.readBytes(sessionId, path, options, signal),
             stat: (sessionId, path, signal) =>

@@ -6,6 +6,7 @@ import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { sessionFileAddress } from "@deepseek-ai/dsh-util-workspace-path";
 import { ResourceGroup } from "../src/client/document/resource-group.ts";
 import { createBasicHtmlDocument, type HtmlPreview } from "../src/client/html/basic-document.ts";
+import { watchImageLinks } from "../src/client/html/image-links.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -181,4 +182,95 @@ it("does not track or publish late reads after cancellation", async () => {
   controller.abort();
   await expect(result).rejects.toBe(controller.signal.reason);
   expect(resources.size).toBe(0);
+});
+
+it("watches the parents of symlinked image directories as well as the target directory", async () => {
+  const opened: string[] = [];
+  const controller = new AbortController();
+  const files = {
+    stat: async () => ({ ok: true as const, value: { absolutePath: "/work/old/a.png" } }),
+    changes: async function* (_session: string, path: string) {
+      opened.push(path);
+      await new Promise<void>((resolve) => {
+        controller.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    },
+    $stream: (options: { open: (signal: AbortSignal) => AsyncIterable<unknown> }) => ({
+      async *[Symbol.asyncIterator]() {
+        for await (const value of options.open(controller.signal)) {
+          yield { value, accept: () => undefined };
+        }
+      },
+      dispose: async () => undefined,
+    }),
+  };
+  watchImageLinks(
+    files,
+    "local:test",
+    "/work/page.html",
+    new Map([["assets/a.png", sessionFileAddress("local:test", "/work/old/a.png")]]),
+    controller.signal,
+    () => undefined,
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(opened).toContain("/work/");
+  expect(opened).toContain("/work/assets/");
+  controller.abort();
+});
+
+it("rechecks image links after the supervised watch reconnects", async () => {
+  let opens = 0;
+  let stats = 0;
+  let changed = 0;
+  const controller = new AbortController();
+  const files = {
+    stat: async () => {
+      stats++;
+      return {
+        ok: true as const,
+        value: { absolutePath: "/work/new/a.png" },
+      };
+    },
+    changes: async function* () {
+      opens++;
+      if (opens === 1) {
+        throw new Error("raw stream ended");
+      }
+      yield { kind: "ready" as const };
+      await new Promise<void>((resolve) => {
+        controller.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    },
+    $stream: (options: { open: (signal: AbortSignal) => AsyncIterable<unknown> }) => ({
+      async *[Symbol.asyncIterator]() {
+        while (!controller.signal.aborted) {
+          try {
+            for await (const value of options.open(controller.signal)) {
+              yield { value, accept: () => undefined };
+            }
+          } catch {
+            continue;
+          }
+          return;
+        }
+      },
+      dispose: async () => undefined,
+    }),
+  };
+  watchImageLinks(
+    files,
+    "local:test",
+    "/work/page.html",
+    new Map([["a.png", sessionFileAddress("local:test", "/work/old/a.png")]]),
+    controller.signal,
+    () => {
+      changed++;
+    },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(opens).toBe(2);
+  expect(stats).toBe(1);
+  expect(changed).toBe(1);
+  controller.abort();
 });

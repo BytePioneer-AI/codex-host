@@ -8,7 +8,8 @@ import {
 import { imagePath } from "../document/image-path.ts";
 import { isRemoteSessionId } from "../edit-state.ts";
 
-export type ImageWatch = Pick<ClientRemote["workspaceFiles"], "changes" | "stat">;
+export type ImageWatch = Pick<ClientRemote["workspaceFiles"], "changes" | "stat"> &
+  Pick<ClientRemote, "$stream">;
 
 /** The Host follows symlinks before watching. Watch their containing directories for retargets. */
 export function watchImageLinks(
@@ -30,33 +31,62 @@ export function watchImageLinks(
     if (sessionFileAddress(session, original) === target) {
       continue;
     }
-    const { directory } = pathPartsOf(original);
-    const links = directories.get(directory) ?? new Map<string, string>();
-    links.set(original, target);
-    directories.set(directory, links);
+    let directory = pathPartsOf(original).directory;
+    while (directory !== "") {
+      if (directory === "/" || /^[A-Za-z]:[\\/]*$/u.test(directory)) {
+        break;
+      }
+      const links = directories.get(directory) ?? new Map<string, string>();
+      links.set(original, target);
+      directories.set(directory, links);
+      const parent = pathPartsOf(directory).directory;
+      if (parent === directory) {
+        break;
+      }
+      directory = parent;
+    }
   }
   async function follow(directory: string, links: Map<string, string>) {
-    // Recheck on ready too, covering a replacement between read and watch setup.
-    for await (const _frame of files.changes(session, directory, signal)) {
-      for (const [path, target] of links) {
-        const result = await files.stat(session, path, signal);
+    const stream = files.$stream({
+      name: `HTML image links of ${session}`,
+      open: (lifetime) => files.changes(session, directory, lifetime),
+      ended: () => new Error(`HTML image link watch ended: ${directory}`),
+    });
+    const abort = (): void => {
+      void stream.dispose();
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      for await (const item of stream) {
         if (signal.aborted) {
           return;
         }
-        if (
-          result.ok
-            ? sessionFileAddress(session, result.value.absolutePath) !== target
-            : result.error.code === "workspace-file/not-found" ||
-              result.error.code === "workspace-file/not-regular-file"
-        ) {
-          changed();
-          return;
+        if (item.value.kind === "ready") {
+          item.accept();
+        }
+        for (const [path, target] of links) {
+          const result = await files.stat(session, path, signal);
+          if (signal.aborted) {
+            return;
+          }
+          if (
+            result.ok
+              ? sessionFileAddress(session, result.value.absolutePath) !== target
+              : result.error.code === "workspace-file/not-found" ||
+                result.error.code === "workspace-file/not-regular-file"
+          ) {
+            changed();
+            return;
+          }
         }
       }
+    } finally {
+      signal.removeEventListener("abort", abort);
+      await stream.dispose();
     }
   }
   for (const [directory, links] of directories) {
-    // An unavailable directory watch must not affect the regular target subscription.
+    // Link checks are opportunistic; target-file subscriptions remain independent.
     void follow(directory, links).catch(() => undefined);
   }
 }

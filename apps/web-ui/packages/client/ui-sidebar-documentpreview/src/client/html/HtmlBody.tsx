@@ -24,6 +24,7 @@ export function HtmlBody({
   read,
   changes,
   stat,
+  $stream,
   useTabInfo,
   addResource,
   setResources,
@@ -67,7 +68,7 @@ export function HtmlBody({
           setResources([...resources]);
           if (absolutePath && changed) {
             watchImageLinks(
-              { stat, changes },
+              { $stream, stat, changes },
               hostFileOf(address).sessionId,
               absolutePath,
               references,

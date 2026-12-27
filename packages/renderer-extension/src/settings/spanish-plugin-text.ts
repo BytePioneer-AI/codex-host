@@ -18,8 +18,8 @@ const translations = new Map<string, string>([
     "Ejecuta copilot; si falta autenticación, usa /login. Puede reutilizar la sesión nativa existente del Host de destino; CODEXHOST_COPILOT_COMMAND puede indicar una instalación de CLI existente. El iniciador de npm en Windows se resuelve al archivo JavaScript o ejecutable real de la misma instalación y no admite scripts envolventes de shell arbitrarios.",
   ],
   [
-    "Minimum version: 0.1.7-rc.1\nLatest verified: 0.3.0-rc.5\nSession format: V4",
-    "Versión mínima: 0.1.7-rc.1\nÚltima verificada: 0.3.0-rc.5\nFormato de sesión: V4",
+    "Minimum version: 0.1.7-rc.1\nLatest verified: 0.4.0-rc.1\nSession format: V4",
+    "Versión mínima: 0.1.7-rc.1\nÚltima verificada: 0.4.0-rc.1\nFormato de sesión: V4",
   ],
   [
     "Install the official DeepSeek Harness desktop app (no Node.js required), or install the standalone CLI with npm (requires Node.js). For a non-default install location, set the app or CLI path in connection settings.",

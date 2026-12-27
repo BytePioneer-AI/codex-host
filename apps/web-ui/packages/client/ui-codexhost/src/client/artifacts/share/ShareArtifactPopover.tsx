@@ -66,15 +66,20 @@ export function ShareArtifactPopover({
   t,
 }: ShareArtifactPopoverProps): ReactNode {
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const anchorRef = useRef<HTMLElement | null>(anchorEl);
+  anchorRef.current = anchorEl;
   const [revokeConfirmOpen, setRevokeConfirmOpen] = useState(false);
   const [revokeAck, setRevokeAck] = useState(false);
 
   const share = useArtifactShare({ open, artifactId, headVersion, hostId, onNotify, t });
 
   useDismissOnOutsidePointer(
+    anchorRef,
     open && layoutTier !== "narrow" && !revokeConfirmOpen,
-    [panelRef, { current: anchorEl }],
-    onClose,
+    (next) => {
+      if (!next) onClose();
+    },
+    panelRef,
   );
 
   useEffect(() => {

@@ -3,6 +3,7 @@ import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 import {
   NOTIFICATION_SOUND_PRESETS,
   SHELL_IPC_COMMANDS,
+  isSidebarCookieBrowserId,
   type AppIconPreset,
   type DownloadStartParams,
   type MenuBarIconPreset,
@@ -182,14 +183,6 @@ function parseNotificationSoundPatch(raw: unknown): NotificationSoundPatch {
   return patch;
 }
 
-const COOKIE_BROWSER_IDS = new Set<SidebarCookieBrowserId>([
-  "chrome",
-  "arc",
-  "edge",
-  "brave",
-  "firefox",
-  "safari",
-]);
 const MAX_COOKIE_PROFILE_ID_LEN = 256;
 const MAX_COOKIE_IMPORT_SITES = 200;
 const MAX_COOKIE_SITE_LEN = 255;
@@ -203,8 +196,8 @@ function parseSidebarAction(raw: unknown): SidebarBrowserNavAction {
 }
 
 function parseCookieBrowserId(raw: unknown): SidebarCookieBrowserId {
-  if (typeof raw === "string" && COOKIE_BROWSER_IDS.has(raw as SidebarCookieBrowserId)) {
-    return raw as SidebarCookieBrowserId;
+  if (isSidebarCookieBrowserId(raw)) {
+    return raw;
   }
   throw new Error(`Unsupported browser id: ${String(raw)}`);
 }

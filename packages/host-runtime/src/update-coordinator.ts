@@ -250,6 +250,8 @@ export function createHostUpdateCoordinator(
   let disposed = false;
   let backgroundStagingEnabled = true;
   let backgroundStagingEpoch = 0;
+  let backgroundStagingRevision = 0;
+  let pendingBackgroundStagingResume = false;
   const backgroundAbort = new AbortController();
   let scheduleTimer: ReturnType<typeof setTimeout> | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -277,8 +279,12 @@ export function createHostUpdateCoordinator(
 
   async function resolveBackgroundStagingEnabled(): Promise<boolean> {
     if (!options.readBackgroundStagingEnabled) return backgroundStagingEnabled;
+    const revision = backgroundStagingRevision;
     try {
-      backgroundStagingEnabled = (await options.readBackgroundStagingEnabled()) !== false;
+      const enabled = (await options.readBackgroundStagingEnabled()) !== false;
+      if (revision === backgroundStagingRevision) {
+        backgroundStagingEnabled = enabled;
+      }
     } catch {
       // Fall back to the last known preference (default true) on transient read failure.
     }
@@ -584,7 +590,18 @@ export function createHostUpdateCoordinator(
         if (cycle !== null && activeBackgroundCycle === cycle) {
           activeBackgroundCycle = null;
         }
-        scheduleNextPeriodicCheck();
+        if (
+          !disposed &&
+          pendingBackgroundStagingResume &&
+          backgroundStagingEnabled &&
+          backgroundConfig.enabled &&
+          !activeStaging
+        ) {
+          pendingBackgroundStagingResume = false;
+          void runBackgroundCycle();
+        } else {
+          scheduleNextPeriodicCheck();
+        }
       }
     })();
     activeBackgroundCycle = cycle;
@@ -1116,9 +1133,11 @@ export function createHostUpdateCoordinator(
     setBackgroundStagingEnabled(enabled: boolean): void {
       if (disposed) return;
       const previous = backgroundStagingEnabled;
+      backgroundStagingRevision += 1;
       backgroundStagingEnabled = enabled;
       if (!enabled) {
         backgroundStagingEpoch += 1;
+        pendingBackgroundStagingResume = false;
         clearRetryTimer();
         retryState = null;
         if (backgroundPhase === "failed") {
@@ -1130,11 +1149,13 @@ export function createHostUpdateCoordinator(
         !previous &&
         backgroundConfig.enabled &&
         cachedDiscovery &&
-        cachedDiscovery.installable.available &&
-        !activeStaging &&
-        !activeBackgroundCycle
+        cachedDiscovery.installable.available
       ) {
-        void runBackgroundCycle();
+        if (!activeStaging && !activeBackgroundCycle) {
+          void runBackgroundCycle();
+        } else {
+          pendingBackgroundStagingResume = true;
+        }
       }
     },
 

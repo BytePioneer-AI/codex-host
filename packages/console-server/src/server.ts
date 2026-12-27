@@ -1,13 +1,11 @@
 import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
-import { HarnessPreferencesStore } from "@codexhost/harness-plugin-files";
 import {
   HOST_EXTENSION_ZIP_MAX_BYTES,
   UPDATE_PREFERENCES_GET_METHOD,
   UPDATE_PREFERENCES_SET_METHOD,
   isConsoleHostMethod,
-  updatePreferencesSchema,
   updatePreferencesSetParamsSchema,
   type ConsoleAnnouncement,
 } from "@codexhost/shared-contracts";
@@ -507,53 +505,8 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
         return;
       }
     }
-    if (route === "GET /api/update/preferences") {
-      try {
-        const store = new HarnessPreferencesStore(options.paths.dataDirectory);
-        const snapshot = await store.get("external");
-        sendJson(
-          response,
-          200,
-          updatePreferencesSchema.parse({
-            backgroundStagingEnabled: snapshot.values.updateBackgroundStaging !== false,
-          }),
-        );
-      } catch (error) {
-        sendJson(response, 500, {
-          error: formatUpdateError(error, { fallback: "Could not read update preferences" }),
-        });
-      }
-      return;
-    }
-    if (route === "POST /api/update/preferences") {
-      const parsed = updatePreferencesSetParamsSchema.safeParse(body);
-      if (!parsed.success) {
-        sendJson(response, 400, { error: "Invalid update preferences payload" });
-        return;
-      }
-      try {
-        const store = new HarnessPreferencesStore(options.paths.dataDirectory);
-        const saved = await store.patch({
-          scope: "external",
-          operations: [
-            {
-              kind: "updateBackgroundStaging",
-              enabled: parsed.data.backgroundStagingEnabled,
-            },
-          ],
-        });
-        sendJson(
-          response,
-          200,
-          updatePreferencesSchema.parse({
-            backgroundStagingEnabled: saved.values.updateBackgroundStaging !== false,
-          }),
-        );
-      } catch (error) {
-        sendJson(response, 500, {
-          error: formatUpdateError(error, { fallback: "Could not save update preferences" }),
-        });
-      }
+    if (route === "GET /api/update/preferences" || route === "POST /api/update/preferences") {
+      sendJson(response, 503, { error: "Codex Desktop with codexhost is not running" });
       return;
     }
     if (route === "POST /api/update/check") {

@@ -746,27 +746,21 @@ it("explicitly reports missing Console event transport for legacy fallback", asy
   });
 });
 
-it("reads and persists update background staging preferences when offline", async () => {
+it("rejects update preferences mutations with 400 on invalid payloads and 503 when Host is offline", async () => {
   const offline = await start();
-  expect(await (await fetch(`${offline.base}/api/update/preferences`)).json()).toEqual({
-    backgroundStagingEnabled: true,
-  });
+  expect((await fetch(`${offline.base}/api/update/preferences`)).status).toBe(503);
   const invalid = await fetch(`${offline.base}/api/update/preferences`, {
     method: "POST",
     headers: { origin: offline.base, ...CHANGE },
     body: JSON.stringify({ backgroundStagingEnabled: "no" }),
   });
   expect(invalid.status).toBe(400);
-  const saved = await fetch(`${offline.base}/api/update/preferences`, {
+  const unavailable = await fetch(`${offline.base}/api/update/preferences`, {
     method: "POST",
     headers: { origin: offline.base, ...CHANGE },
     body: JSON.stringify({ backgroundStagingEnabled: false }),
   });
-  expect(saved.status).toBe(200);
-  expect(await saved.json()).toEqual({ backgroundStagingEnabled: false });
-  expect(await (await fetch(`${offline.base}/api/update/preferences`)).json()).toEqual({
-    backgroundStagingEnabled: false,
-  });
+  expect(unavailable.status).toBe(503);
 });
 
 it("proxies update background staging preferences to the running Host", async () => {

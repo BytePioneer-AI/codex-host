@@ -52,9 +52,17 @@
   "fonts.unsupported": "当前浏览器不支持自动枚举，可直接输入字体名",
   "fonts.useCustom": "使用“{font}”",
   "menuBarIcon.ariaLabel": "菜单栏图标",
+  "menuBarIcon.defaultBadge": "默认",
   "menuBarIcon.description": "仅用于 macOS 顶部菜单栏，经典墨黑会随壁纸反色，也可选彩色水獭",
   "menuBarIcon.follow": "跟随应用图标",
+  "menuBarIcon.followDesc": "同步上方所选",
   "menuBarIcon.obsidian": "经典墨黑",
+  "menuBarIcon.obsidianDesc": "原生单色，随壁纸反色",
   "menuBarIcon.otter": "水獭",
+  "menuBarIcon.otterDesc": "原始彩色水獭",
+  "menuBarIcon.previewAriaLabel": "菜单栏壁纸预览",
+  "menuBarIcon.previewColor": "彩色壁纸",
+  "menuBarIcon.previewDark": "深色壁纸",
+  "menuBarIcon.previewLight": "浅色壁纸",
   "menuBarIcon.title": "菜单栏图标"
 }

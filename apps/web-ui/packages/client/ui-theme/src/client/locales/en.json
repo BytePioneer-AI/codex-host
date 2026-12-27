@@ -52,9 +52,17 @@
   "fonts.unsupported": "Auto-scan unavailable here — type a font name",
   "fonts.useCustom": "Use \"{font}\"",
   "menuBarIcon.ariaLabel": "Menu bar icon",
+  "menuBarIcon.defaultBadge": "Default",
   "menuBarIcon.description": "macOS top menu bar icon only; Classic auto-inverts with wallpaper, or choose color otter",
   "menuBarIcon.follow": "Follow app icon",
+  "menuBarIcon.followDesc": "Matches app icon above",
   "menuBarIcon.obsidian": "Classic",
+  "menuBarIcon.obsidianDesc": "Monochrome, adapts to wallpaper",
   "menuBarIcon.otter": "Otter",
+  "menuBarIcon.otterDesc": "Original full-color otter",
+  "menuBarIcon.previewAriaLabel": "Menu bar wallpaper preview",
+  "menuBarIcon.previewColor": "Colorful",
+  "menuBarIcon.previewDark": "Dark wallpaper",
+  "menuBarIcon.previewLight": "Light wallpaper",
   "menuBarIcon.title": "Menu bar icon"
 }

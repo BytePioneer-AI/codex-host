@@ -1,4 +1,4 @@
-/* Application icon & menu bar icon selector rows using the SlidingTabs tray primitive. */
+/* Application icon cards & interactive macOS menu bar icon selector. */
 
 .group {
   display: flex;
@@ -6,55 +6,464 @@
   min-width: 0;
 }
 
-.control {
+/* --- App icon cards --- */
+
+.iconGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.iconCard,
+.menuBarCard {
+  box-sizing: border-box;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   min-width: 0;
-  max-width: 100%;
-}
-
-.tray {
-  --dsh-st-h: 36px;
-  --dsh-st-px: 10px;
-  --dsh-st-icon: 19px;
-  --dsh-st-pad: 3px;
-  --dsh-st-fs: var(--dsw-font-xxs-12-font-size);
-  border-radius: var(--dsw-radius-md);
+  border: 0;
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-layer-1);
   box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
-.icon {
-  border-radius: var(--dsw-radius-xs);
-  box-shadow: var(--dsw-elevation-stroke);
+:global(body[data-ds-dark-theme]) .iconCard,
+:global(body[data-ds-dark-theme]) .menuBarCard {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 68%, transparent);
 }
 
-.menuBarObsidian {
+.iconCard {
+  gap: 10px;
+  padding: 15px 10px 12px;
+}
+
+.iconCard:active:not(.cardSelected),
+.menuBarCard:active:not(.cardSelected) {
+  transform: scale(var(--dsw-press-scale));
+}
+
+.iconCard:focus-visible,
+.menuBarCard:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.cardSelected {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 7%,
+    var(--dsw-alias-bg-layer-1)
+  );
+  box-shadow:
+    inset 0 0 0 1.5px var(--dsw-alias-state-business-primary),
+    0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+
+:global(body[data-ds-dark-theme]) .cardSelected {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 11%,
+    var(--dsw-alias-bg-layer-2)
+  );
+}
+
+.appIconFrame {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 19px;
-  height: 19px;
+  width: 54px;
+  height: 54px;
+  border-radius: 13px;
+  overflow: hidden;
+  /* ui-style-allow: realistic macOS squircle drop shadow for tactile app icon depth */
+  box-shadow:
+    0 6px 14px -4px rgb(0 0 0 / 28%),
+    0 2px 5px -1px rgb(0 0 0 / 16%),
+    inset 0 0 0 0.5px rgb(255 255 255 / 16%);
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
-.menuBarObsidianLight,
-.menuBarObsidianDark {
-  width: 15px !important;
-  height: 15px !important;
+.appIconImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cardTitleLine {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.checkIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.cardLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  font-weight: 500;
+}
+
+.cardSelected .cardLabel {
+  font-weight: 600;
+}
+
+.defaultTag {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: var(--dsw-radius-xs);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 15%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 600;
+}
+
+.cardDesc {
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 1.35;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* --- Menu bar live preview & choice cards --- */
+
+.menuBarStack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.previewBox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2);
+}
+
+:global(body[data-ds-dark-theme]) .previewBox {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 68%, transparent);
+}
+
+.previewHeader {
+  display: flex;
+  align-items: center;
+}
+
+.wallpaperTabs {
+  --dsh-st-h: 28px;
+  --dsh-st-px: 10px;
+  --dsh-st-pad: 2px;
+  --dsh-st-fs: var(--dsw-font-xxs-12-font-size);
+}
+
+.menuBarStrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--dsw-radius-md);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-weight: 500;
+  transition:
+    background var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.strip_light {
+  /* ui-style-allow: miniature light macOS menu bar wallpaper preview */
+  background: linear-gradient(180deg, #f7f8fa 0%, #eef0f4 100%);
+  /* ui-style-allow: miniature light macOS menu bar ink */
+  color: #1c1e23;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 10%);
+}
+
+.strip_dark {
+  /* ui-style-allow: miniature dark macOS menu bar wallpaper preview */
+  background: linear-gradient(180deg, #21242b 0%, #191b20 100%);
+  /* ui-style-allow: miniature dark macOS menu bar ink */
+  color: #eef1f6;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 10%);
+}
+
+.strip_color {
+  /* ui-style-allow: miniature colorful macOS wallpaper menu bar preview */
+  background: linear-gradient(90deg, #1d4e89 0%, #2b6cb0 52%, #319795 100%);
+  /* ui-style-allow: miniature colorful macOS menu bar ink */
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 16%);
+}
+
+.stripLabel {
+  opacity: 0.78;
+  font-size: 11px;
+}
+
+.stripCluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stripInputBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 3.5px;
+  border: 1px solid currentColor;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  opacity: 0.72;
+}
+
+.stripActiveSlot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+
+.stripGlyphC {
+  width: 15px;
+  height: 15px;
   object-fit: contain;
 }
 
-.menuBarObsidianDark {
-  display: none;
+.stripGlyphColor {
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+  object-fit: cover;
 }
 
-:global(body[data-ds-dark-theme]) .menuBarObsidianLight {
-  display: none;
+.stripSignal {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 10px;
+  opacity: 0.78;
 }
 
-:global(body[data-ds-dark-theme]) .menuBarObsidianDark {
+.stripBar1,
+.stripBar2,
+.stripBar3 {
   display: block;
+  width: 2.5px;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.stripBar1 {
+  height: 4px;
+}
+
+.stripBar2 {
+  height: 7px;
+}
+
+.stripBar3 {
+  height: 10px;
+}
+
+.stripBattery {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 18px;
+  height: 9px;
+  padding: 1.5px;
+  border-radius: 2.5px;
+  border: 1px solid currentColor;
+  opacity: 0.78;
+}
+
+.stripBattery::after {
+  content: "";
+  position: absolute;
+  right: -2.5px;
+  top: 2px;
+  width: 1.5px;
+  height: 3.5px;
+  border-radius: 0 1px 1px 0;
+  background: currentColor;
+}
+
+.stripBatteryFill {
+  display: block;
+  width: 78%;
+  height: 100%;
+  border-radius: 1px;
+  background: currentColor;
+}
+
+.stripClock {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  opacity: 0.92;
+}
+
+.menuBarGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.menuBarCard {
+  gap: 6px;
+  padding: 10px 10px 12px;
+}
+
+.menuBarWell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 46px;
+  margin-bottom: 2px;
+  border-radius: var(--dsw-radius-md);
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l2);
+}
+
+.wellSplit {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.wellHalfLight {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  /* ui-style-allow: miniature light macOS menu bar split swatch */
+  background: #f1f3f6;
+}
+
+.wellHalfDark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  /* ui-style-allow: miniature dark macOS menu bar split swatch */
+  background: #1d2b3e;
+}
+
+.wellNavy {
+  /* ui-style-allow: miniature dark navy macOS menu bar swatch */
+  background: linear-gradient(180deg, #223247 0%, #1a2738 100%);
+}
+
+.wellSurface {
+  /* ui-style-allow: miniature charcoal macOS menu bar swatch */
+  background: linear-gradient(180deg, #2b2d34 0%, #212329 100%);
+}
+
+.wellGlyphC {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+
+.wellGlyphColor {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  object-fit: cover;
+  /* ui-style-allow: subtle lift shadow for color icon on dark menu bar swatch */
+  box-shadow: 0 2px 6px rgb(0 0 0 / 32%);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .iconCard:hover:not(.cardSelected),
+  .menuBarCard:hover:not(.cardSelected) {
+    box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l4);
+    color: var(--dsw-alias-label-primary);
+    transform: translateY(-1px);
+  }
+
+  .iconCard:hover .appIconFrame {
+    transform: scale(1.035);
+  }
+}
+
+@media (max-width: 560px) {
+  .iconGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .menuBarGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .menuBarCard {
+    align-items: stretch;
+    text-align: left;
+  }
+
+  .menuBarCard .cardTitleLine {
+    justify-content: flex-start;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .iconCard,
+  .menuBarCard,
+  .appIconFrame,
+  .menuBarStrip {
+    transition: none;
+  }
+
+  .iconCard:hover:not(.cardSelected),
+  .menuBarCard:hover:not(.cardSelected),
+  .iconCard:hover .appIconFrame,
+  .iconCard:active:not(.cardSelected),
+  .menuBarCard:active:not(.cardSelected) {
+    transform: none;
+  }
 }
 
 @media (pointer: coarse) {
-  .tray {
+  .wallpaperTabs {
+    --dsh-st-h: 36px;
     --dsh-st-pad: 2px;
   }
 }

@@ -131,6 +131,7 @@ export interface AccountDevicePairingAccountClient extends Pick<
   "serviceUrl" | "status" | "currentAccessToken" | "fetchAuthorized"
 > {
   currentRelayToken?: (() => string | undefined) | undefined;
+  ensureValidRelayToken?: ((forceRefresh?: boolean) => Promise<string | undefined>) | undefined;
   onSignedIn?: ((listener: () => void) => () => void) | undefined;
   onSignedOut?: ((listener: () => void) => () => void) | undefined;
   onBeforeLogout?: ((hook: () => Promise<void>) => () => void) | undefined;
@@ -462,6 +463,7 @@ export interface PairingTimings {
   readonly outgoingPollIntervalMs: number;
   readonly approveFinalizeTimeoutMs: number;
   readonly terminalIncomingGraceMs: number;
+  readonly autoPairRetryDelaysMs: readonly number[];
 }
 
 export function clampPairingTimings(
@@ -472,7 +474,9 @@ export function clampPairingTimings(
     | "outgoingPollIntervalMs"
     | "approveFinalizeTimeoutMs"
     | "terminalIncomingGraceMs"
+    | "autoPairRetryDelaysMs"
   >,
+  defaultRetryDelaysMs: readonly number[],
 ): PairingTimings {
   const clampMs = (v: number | undefined, fallback: number, min: number) =>
     Math.max(min, v ?? fallback);
@@ -501,6 +505,12 @@ export function clampPairingTimings(
       DEFAULT_TERMINAL_INCOMING_GRACE_MS,
       0,
     ),
+    autoPairRetryDelaysMs:
+      options.autoPairRetryDelaysMs !== undefined
+        ? options.autoPairRetryDelaysMs
+            .filter((ms) => Number.isFinite(ms) && ms > 0)
+            .map((ms) => Math.max(10, Math.round(ms)))
+        : defaultRetryDelaysMs,
   };
 }
 
@@ -779,6 +789,8 @@ export interface AccountDevicePairingOptions {
   readonly outgoingPollIntervalMs?: number | undefined;
   readonly approveFinalizeTimeoutMs?: number | undefined;
   readonly terminalIncomingGraceMs?: number | undefined;
+  /** Bounded on-demand retry delays (ms) while awaiting a peer on Relay v2. */
+  readonly autoPairRetryDelaysMs?: readonly number[] | undefined;
   /** Automatically answer incoming pairing requests and pair online same-account devices (default `true`). */
   readonly autoPair?: boolean | undefined;
   /** Invoked on initiator after a bidirectional finalize completes so callers can refresh peer state. */
@@ -830,6 +842,7 @@ export interface AutoPairBackoffEntry {
   readonly failures: number;
   readonly nextRetryAt: number;
   readonly fingerprint?: string | undefined;
+  readonly relayPending?: boolean | undefined;
 }
 
 export interface CachedDeviceMeta {

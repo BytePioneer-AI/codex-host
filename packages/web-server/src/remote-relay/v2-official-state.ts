@@ -16,8 +16,20 @@ import {
   type RelayV2NodeProbeResult,
   type RelayV2RankedNode,
 } from "../remote-relay-v2/nodes.ts";
-import { OFFICIAL_RELAY_HOST, relayKind, relayProtocol } from "./settings.ts";
-import { normalizeNodeUrlKey, type PendingRelayV2Migration } from "./v2-pinned-channel.ts";
+import {
+  OFFICIAL_RELAY_HOST,
+  mergeRelaySetSettings,
+  relayHost,
+  relayKind,
+  relayProtocol,
+  relayV2Url,
+} from "./settings.ts";
+import { RpcError } from "../transport.ts";
+import {
+  normalizeNodeUrlKey,
+  type PendingRelayV2Migration,
+  type RelaySetConfiguration,
+} from "./v2-pinned-channel.ts";
 
 type SavedServiceOptions = ReturnType<typeof readServiceOptions>;
 
@@ -147,6 +159,65 @@ export function syncOfficialV2ChannelProfile(
   if (targets.pendingMigration?.kind === "official") {
     targets.pendingMigration.handle?.updateProfile?.(profile);
   }
+}
+
+const DEFAULT_RELAY_TOKEN_PREPARE_TIMEOUT_MS = 2_000;
+
+/** Best-effort bounded pre-refresh of `relayToken` before opening an official Relay v2 control channel. */
+export async function prepareOfficialRelayToken(
+  ensureRelayToken: (() => Promise<string | undefined>) | undefined,
+  timeoutMs = DEFAULT_RELAY_TOKEN_PREPARE_TIMEOUT_MS,
+): Promise<void> {
+  if (!ensureRelayToken) return;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      ensureRelayToken().catch(() => undefined),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+/** Validate and merge `RemoteRelay.setEnabled` settings before persistence. */
+export function prepareRelaySetOptions(
+  saved: SavedServiceOptions,
+  enabled: boolean,
+  registration: { name?: string; invite?: string } | undefined,
+  configuration: RelaySetConfiguration,
+): { readonly next: SavedServiceOptions; readonly nextProtocol: "v1" | "v2" } {
+  const { next, nextProtocol, configChanged } = mergeRelaySetSettings(
+    saved,
+    enabled,
+    configuration,
+  );
+  if (saved.relayEnabled && configChanged) {
+    throw new RpcError(
+      "relay/enabled",
+      "Turn off the active relay before switching or changing its address",
+      {},
+    );
+  }
+  if (enabled && nextProtocol === "v2") {
+    if (!relayV2Url(next)) {
+      throw new RpcError("relay/not-configured", "Enter a self-hosted Relay v2 URL first", {});
+    }
+  } else if (enabled && !relayHost(next)) {
+    throw new RpcError("relay/not-configured", "Enter a self-hosted relay hostname first", {});
+  }
+  if (enabled && nextProtocol === "v1" && registration !== undefined) {
+    const host = relayHost(next) as string;
+    next.relayRegistrations[host] = {
+      ...next.relayRegistrations[host],
+      name: registration.name ?? "",
+      ...(next.relayKind === "official" ? { invite: registration.invite ?? "" } : {}),
+    };
+  }
+  return { next, nextProtocol };
 }
 
 /** Merge a committed Relay v2 migration target into persisted service options. */

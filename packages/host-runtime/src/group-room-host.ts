@@ -127,10 +127,6 @@ import { buildGroupQuestionAnswerWriteback } from "./group-interactions.js";
 import { readGroupAttachmentImage, uploadGroupAttachment } from "./group-attachments.js";
 import { openGroupLocalFile, type GroupLocalFileOpener } from "./group-local-files.js";
 import {
-  backfillFormerSeatThreads,
-  FORMER_SEAT_HISTORY_VERSION,
-} from "./group-former-seat-backfill.js";
-import {
   inspectGroupMembersConfig,
   updateGroupMemberConfig,
   type GroupMemberConfigAccess,
@@ -180,14 +176,12 @@ export type GroupRoomStore = Pick<
   MappingStore,
   | "listGroupRooms"
   | "listGroupRoomsStrict"
-  | "listGroupRoomIds"
   | "getGroupRoom"
   | "getGroupRoomStrict"
   | "saveGroupRoom"
   | "deleteGroupRoom"
   | "appendGroupMessage"
   | "readGroupMessages"
-  | "readFormerGroupSeatThreads"
   | "readGroupMemory"
   | "writeGroupMemory"
 >;
@@ -492,7 +486,6 @@ function normalizeComparableGroupText(
 
 export class GroupRoomHost {
   readonly #locks: GroupRoomLocks;
-  readonly #backfillAbort = new AbortController();
   readonly #pending = new Map<string, Map<string, Wake>>();
   readonly #flights = new Map<string, Flight>();
   readonly #stickyReplies = new Map<string, StickyReplyTarget>();
@@ -543,19 +536,8 @@ export class GroupRoomHost {
     this.#locks = new GroupRoomLocks(options.roomLocks);
   }
 
-  backfillFormerSeatThreads(): Promise<void> {
-    return backfillFormerSeatThreads(
-      this.options.store,
-      (roomId, work) => this.#lock(roomId, work),
-      this.#backfillAbort.signal,
-      this.options.changed,
-      this.options.diagnose,
-    );
-  }
-
   close(): void {
     this.#closed = true;
-    this.#backfillAbort.abort();
     this.#clearAllRetries();
     this.#pending.clear();
     this.#flights.clear();
@@ -1751,7 +1733,6 @@ export class GroupRoomHost {
       ...encodeGroupMaxAgentHops(input.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS),
       lastSeq: 0,
       rosterVersion: 1,
-      formerSeatHistoryVersion: FORMER_SEAT_HISTORY_VERSION,
       memoryVersion: 0,
       ...(input.memoryMaxBytes !== undefined && input.memoryMaxBytes !== GROUP_MEMORY_MAX_BYTES
         ? { memoryMaxBytes: input.memoryMaxBytes }

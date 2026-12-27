@@ -829,15 +829,13 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
               frame.agentControl?.mode === "user_control")
           ) &&
           (target === undefined || frame.loading) &&
-          (
-            attachOnlyParam.current
-              ? frame.loading &&
-                target === undefined &&
-                frame.agentControl?.mode !== "agent_driving" &&
-                frame.agentControl?.mode !== "awaiting_user" &&
-                frame.agentControl?.mode !== "user_control"
-              : true
-          ) && (
+          (attachOnlyParam.current
+            ? frame.loading &&
+              target === undefined &&
+              frame.agentControl?.mode !== "agent_driving" &&
+              frame.agentControl?.mode !== "awaiting_user" &&
+              frame.agentControl?.mode !== "user_control"
+            : true) && (
             <div className={css.placeholder}>
               <div className={css.start}>
                 {target === undefined && !attachOnlyParam.current ? (

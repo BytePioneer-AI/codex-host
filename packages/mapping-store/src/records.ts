@@ -446,6 +446,13 @@ export interface ReplaceReadySessionAfterLastTurnInput {
   expectedNativeSessionRef: NativeSessionRef;
   nativeSessionRef: NativeSessionRef;
   turnMappings: StoredTurnMappingV1[];
+  removeFailedTurnIds?: readonly HostTurnId[];
 }
 
 export type ReplaceReadySessionPrefixInput = ReplaceReadySessionAfterLastTurnInput;
+
+export interface RemoveFailedTurnsInput {
+  hostThreadId: HostThreadId;
+  expectedRevision: number;
+  hostTurnIds: readonly HostTurnId[];
+}

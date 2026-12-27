@@ -35,7 +35,8 @@ export type TauriSidebarBrowserEvent =
       readonly kind: "closed";
     };
 
-export type SidebarCookieBrowserId = "chrome" | "arc" | "edge" | "brave" | "firefox" | "safari";
+export type SidebarCookieBrowserId =
+  "chrome" | "arc" | "edge" | "brave" | "ego-lite" | "firefox" | "safari";
 
 export type SidebarCookieSourceUnavailableReason =
   "windows_locked" | "safari_fda" | "linux_keyring" | "not_installed";

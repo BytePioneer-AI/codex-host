@@ -3,6 +3,7 @@ import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 import {
   NOTIFICATION_SOUND_PRESETS,
   SHELL_IPC_COMMANDS,
+  isSidebarCookieBrowserId,
   type AppIconPreset,
   type DownloadStartParams,
   type MenuBarIconPreset,
@@ -88,7 +89,7 @@ export interface ShellIpcHandlers {
   windowSetMediaActivity(source: string, active: boolean): void;
   windowSetMemoryDraft(active: boolean): void;
   notificationTakeClick(): unknown;
-  notificationGetState(): Promise<unknown>;
+  notificationGetState(includeSounds?: boolean): Promise<unknown>;
   notificationRequestPermission(): Promise<unknown>;
   notificationSetEnabled(enabled: boolean): Promise<boolean>;
   notificationSetMode(mode: NotificationMode): Promise<NotificationMode>;
@@ -182,14 +183,6 @@ function parseNotificationSoundPatch(raw: unknown): NotificationSoundPatch {
   return patch;
 }
 
-const COOKIE_BROWSER_IDS = new Set<SidebarCookieBrowserId>([
-  "chrome",
-  "arc",
-  "edge",
-  "brave",
-  "firefox",
-  "safari",
-]);
 const MAX_COOKIE_PROFILE_ID_LEN = 256;
 const MAX_COOKIE_IMPORT_SITES = 200;
 const MAX_COOKIE_SITE_LEN = 255;
@@ -203,8 +196,8 @@ function parseSidebarAction(raw: unknown): SidebarBrowserNavAction {
 }
 
 function parseCookieBrowserId(raw: unknown): SidebarCookieBrowserId {
-  if (typeof raw === "string" && COOKIE_BROWSER_IDS.has(raw as SidebarCookieBrowserId)) {
-    return raw as SidebarCookieBrowserId;
+  if (isSidebarCookieBrowserId(raw)) {
+    return raw;
   }
   throw new Error(`Unsupported browser id: ${String(raw)}`);
 }
@@ -437,7 +430,7 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
       case "notification_take_click":
         return handlers.notificationTakeClick();
       case "notification_get_state":
-        return handlers.notificationGetState();
+        return handlers.notificationGetState(args.includeSounds === true);
       case "notification_request_permission":
         return handlers.notificationRequestPermission();
       case "notification_set_enabled":

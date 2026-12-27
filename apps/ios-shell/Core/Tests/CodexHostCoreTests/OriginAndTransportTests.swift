@@ -34,6 +34,13 @@ struct OriginAndTransportTests {
         #expect(!selected.allowsWebNavigation(target: previewBlob, isMainFrame: true))
         #expect(!selected.allowsWebNavigation(target: "data:text/html,preview", isMainFrame: false))
 
+        for srcdoc in ["about:srcdoc", "ABOUT:SRCDOC"] {
+            #expect(selected.allowsWebNavigation(target: srcdoc, isMainFrame: false), "\(srcdoc)")
+            #expect(!selected.allowsWebNavigation(target: srcdoc, isMainFrame: true), "\(srcdoc)")
+            #expect(selected.allowsWebRequest(target: srcdoc, isMainFrame: false), "\(srcdoc)")
+            #expect(!selected.allowsWebRequest(target: srcdoc, isMainFrame: true), "\(srcdoc)")
+        }
+
         #expect(selected.allowsWebRequest(target: "data:image/png;base64,AA==", isMainFrame: false))
         #expect(!selected.allowsWebRequest(target: "data:image/png;base64,AA==", isMainFrame: true))
         #expect(selected.allowsWebRequest(target: previewBlob, isMainFrame: false))
@@ -46,6 +53,10 @@ struct OriginAndTransportTests {
             "blob:https://desktop.example/id",
             "blob:https://other.example:4400/id",
             "file:///preview.png",
+            "about:blank",
+            "about:srcdoc?a=1",
+            "about:srcdoc#h",
+            "about:srcdoc/x",
         ] {
             #expect(!selected.allowsWebRequest(target: blocked, isMainFrame: false), "\(blocked)")
             #expect(!selected.allowsWebNavigation(target: blocked, isMainFrame: false), "\(blocked)")
@@ -84,6 +95,9 @@ struct OriginAndTransportTests {
             "data:text/plain,hello",
             "file:///etc/passwd",
             "javascript:alert(1)",
+            "about:srcdoc",
+            "ABOUT:SRCDOC",
+            "about:blank",
         ] {
             #expect(!selected.allowsWebDownload(target: blocked), "\(blocked)")
         }

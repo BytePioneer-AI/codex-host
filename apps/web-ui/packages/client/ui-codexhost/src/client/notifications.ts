@@ -4,6 +4,8 @@ import { pushApi } from "./api.ts";
 import {
   getMobileNotificationsBridge,
   getShellNotificationBridge,
+  LEGACY_NOTIFICATION_SOUNDS,
+  SHELL_BUILTIN_SOUNDS,
   type ShellNotificationMode,
   type ShellNotificationPermission,
   type ShellNotificationSoundConfig,
@@ -85,15 +87,11 @@ function normalizeShellNotificationMode(mode: string | undefined): ShellNotifica
 const DEFAULT_SHELL_SOUND_VOLUME = 70;
 
 function normalizeShellSoundPreset(raw: string | undefined): ShellNotificationSoundPreset {
-  return raw === "none" ||
-    raw === "chime" ||
-    raw === "bell" ||
-    raw === "ping" ||
-    raw === "pop" ||
-    raw === "drop" ||
-    raw === "custom"
-    ? raw
-    : "system";
+  return (
+    SHELL_BUILTIN_SOUNDS.find((sound) => sound === raw) ??
+    LEGACY_NOTIFICATION_SOUNDS.find((sound) => sound === raw) ??
+    "system"
+  );
 }
 
 function normalizeShellSoundVolume(raw: number | undefined): number {
@@ -124,8 +122,15 @@ export async function notificationSoundConfig(
 ): Promise<ShellNotificationSoundConfig | undefined> {
   const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
   if (bridge?.setSound === undefined) return undefined;
-  const state = await bridge.getState();
-  return state.soundSupported === true ? normalizeShellSoundConfig(state) : undefined;
+  const state = await bridge.getState(true);
+  if (state.soundSupported !== true) return undefined;
+  const config = normalizeShellSoundConfig(state);
+  if (!Array.isArray(state.builtinSounds)) return config;
+  const builtinSounds = SHELL_BUILTIN_SOUNDS.flatMap((sound) => {
+    const match = state.builtinSounds?.find((item) => item?.sound === sound);
+    return match ? [{ sound, available: match.available === true }] : [];
+  });
+  return { ...config, builtinSounds };
 }
 
 export async function setNotificationSound(

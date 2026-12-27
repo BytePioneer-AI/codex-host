@@ -9,6 +9,7 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./source-preview": "./src/client/SourcePreview.tsx",
     "./client": {
       "types": "./src/client/index.ts",
       "default": "./lib/client.js"

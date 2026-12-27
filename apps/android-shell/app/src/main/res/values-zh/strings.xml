@@ -177,5 +177,5 @@
     <string name="download_too_many">同时下载的文件过多，请等待当前任务完成后重试。</string>
     <string name="settings_title">设置</string>
     <string name="settings_keep_alive">后台保持会话</string>
-    <string name="settings_keep_alive_detail">切到后台时优先保留 WebView 渲染进程，避免切换应用后整页重新加载。会占用更多内存和电量；若系统仍回收该进程，会话会自动重连。</string>
+    <string name="settings_keep_alive_detail">切换应用时尽量保留当前页面状态，可能会增加内存和电量消耗；若被系统清理，返回时仍会自动重连。</string>
 </resources>

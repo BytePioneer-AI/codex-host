@@ -177,5 +177,5 @@
     <string name="download_too_many">Too many downloads in progress. Wait for one to finish and try again.</string>
     <string name="settings_title">Settings</string>
     <string name="settings_keep_alive">Keep session alive in background</string>
-    <string name="settings_keep_alive_detail">Keeps the WebView renderer prioritized in the background so switching apps does not reload the session. Uses more memory and battery; if Android still reclaims it, the session reconnects automatically.</string>
+    <string name="settings_keep_alive_detail">Keeps your current page active when switching apps, which may use more memory and battery. If Android clears it, the session reconnects automatically when you return.</string>
 </resources>

@@ -92,18 +92,39 @@ fn replace_outdated(
     changed: bool,
     expected_runtime: Option<&Path>,
 ) -> Result<(), Box<dyn Error>> {
+    let allow_downgrade = crate::installation_layout::current_executable_is_source_checkout_build()
+        || options.dev_web_ui.is_some();
+    replace_outdated_with_policy(options, changed, expected_runtime, allow_downgrade)
+}
+
+fn replace_outdated_with_policy(
+    options: &Options,
+    changed: bool,
+    expected_runtime: Option<&Path>,
+    allow_downgrade: bool,
+) -> Result<(), Box<dyn Error>> {
     let host = host_service::current_runtime(&options.data);
     let web = web_service::owner(&options.data)?;
-    let host_mismatched = host.as_ref().is_some_and(|(runtime, version)| {
-        runtime != &options.host_runtime || version.as_deref() != Some(env!("CARGO_PKG_VERSION"))
-    });
-    let web_mismatched = web.as_ref().is_some_and(|owner| {
-        !owner.matches_installation(&options.runtime, options.dev_web_ui.as_deref())
-    });
-    if changed || host_mismatched || web_mismatched {
+    let plan = crate::service_version::plan_service_replacement(
+        host.as_ref()
+            .map(|(runtime, version)| (runtime.as_path(), version.as_deref())),
+        web.as_ref().map(|owner| {
+            (
+                owner.runtime.as_path(),
+                owner.version.as_str(),
+                owner.matches_installation(&options.runtime, options.dev_web_ui.as_deref()),
+            )
+        }),
+        &options.host_runtime,
+        &options.runtime,
+        env!("CARGO_PKG_VERSION"),
+        changed,
+        allow_downgrade,
+    )?;
+    if plan.stop_web {
         web_service::stop(options, expected_runtime)?;
     }
-    if host_mismatched {
+    if plan.restart_host {
         println!("codexhost: switching Host to this version and installation");
         host_service::run(&options.host_arguments("restart"))?;
     }
@@ -295,6 +316,9 @@ pub fn start_for_launch(options: &LaunchOptions, desktop_root: Option<&Path>) {
     let resolved = match prepare() {
         Ok(options) => options,
         Err(error) => {
+            if error.is::<crate::service_version::ServiceDowngradeBlocked>() {
+                eprintln!("codexhost: {error}");
+            }
             record_failure(error.as_ref());
             return;
         }
@@ -1406,5 +1430,49 @@ mod tests {
             .unwrap(),
             VersionMismatchAction::RestartWebAndHost
         );
+    }
+
+    #[test]
+    fn replace_outdated_blocks_downgrade_when_live_host_has_higher_version() {
+        let root = env::temp_dir().join(format!(
+            "codexhost-replace-downgrade-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let current = codexhost_platform::process_snapshot(std::process::id()).unwrap();
+        let running_runtime = root.join("newer/app/host-runtime.mjs");
+        fs::write(
+            root.join("shared-host-ready.json"),
+            serde_json::json!({
+                "pid": current.id,
+                "started_at_micros": current.started_at_micros,
+                "executable": current.executable,
+                "runtime": running_runtime,
+                "version": "99.0.0",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let options = Options {
+            node: root.join("node"),
+            host_node: root.join("node"),
+            runtime: root.join("older/app/web-server.mjs"),
+            host_runtime: root.join("older/app/host-runtime.mjs"),
+            data: root.clone(),
+            ready: None,
+            dev_web_ui: None,
+        };
+        let error = replace_outdated_with_policy(&options, false, None, false)
+            .expect_err("installed older launcher must refuse to downgrade live higher host");
+        assert!(error.is::<crate::service_version::ServiceDowngradeBlocked>());
+        assert!(error.to_string().contains("v99.0.0"));
+        assert!(
+            error
+                .to_string()
+                .contains(&running_runtime.display().to_string())
+        );
+        assert!(!root.join("web-service.stop").exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 }

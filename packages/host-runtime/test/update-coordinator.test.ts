@@ -14,11 +14,15 @@ import {
   type CodexhostLatestRelease,
 } from "@codexhost/update-manager";
 
-import { createHostUpdateCoordinator } from "../src/update-coordinator.js";
+import {
+  createHostUpdateCoordinator,
+  HOST_UPDATE_DISCOVERY_TIMEOUT_MS,
+} from "../src/update-coordinator.js";
 
 const discovery = vi.hoisted(() => ({
   cli: vi.fn(),
   http: vi.fn(),
+  lastTimeoutMs: undefined as number | undefined,
   cnb: vi.fn(async (): Promise<CodexhostLatestRelease> => {
     throw new Error("CNB mirror unavailable in default mock");
   }),
@@ -47,11 +51,13 @@ vi.mock("@codexhost/update-manager", async (importOriginal) => {
     fetchLatestGitHubManifestRelease: discovery.http,
     fetchLatestCnbRelease: discovery.cnb,
     fetchLatestR2Release: discovery.r2,
-    fetchLatestRelease: (fetchOptions: UpdateManager.LatestReleaseFetchOptions = {}) =>
-      original.fetchLatestRelease({
+    fetchLatestRelease: (fetchOptions: UpdateManager.LatestReleaseFetchOptions = {}) => {
+      discovery.lastTimeoutMs = fetchOptions.timeoutMs;
+      return original.fetchLatestRelease({
         fetchR2: (signal) => discovery.r2({ signal }),
         ...fetchOptions,
-      }),
+      });
+    },
     createNpmReleaseAvailability: () => ({ installable: npmRegistry.installable }),
     fetchLatestNpmRelease: npmRegistry.latest,
     createBackgroundUpdateManager: (
@@ -1423,5 +1429,22 @@ describe("Host update coordinator", () => {
     } finally {
       coordinator.dispose?.();
     }
+  });
+
+  it("bounds backend release discovery timeout to 10s so frontend timeout does not race it", async () => {
+    const fixture = await npmFixture();
+    discovery.lastTimeoutMs = undefined;
+    discovery.http.mockResolvedValue(release("1.2.3"));
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+    await expect(coordinator.check()).resolves.toMatchObject({
+      latestVersion: "1.2.3",
+      error: null,
+    });
+    expect(HOST_UPDATE_DISCOVERY_TIMEOUT_MS).toBe(10_000);
+    expect(discovery.lastTimeoutMs).toBe(HOST_UPDATE_DISCOVERY_TIMEOUT_MS);
   });
 });

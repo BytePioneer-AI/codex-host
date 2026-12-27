@@ -3,6 +3,7 @@ import {
   CLIENT_CHANNEL_METHODS,
   SIDEBAR_BROWSER_BRIDGE_COMMANDS,
   SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE,
+  SIDEBAR_BROWSER_BRIDGE_DIR,
   SIDEBAR_BROWSER_BRIDGE_ROUTE,
   SIDEBAR_BROWSER_COLLAB_CHANGED_CAPABILITY,
   SIDEBAR_BROWSER_CONTROL_METHOD,
@@ -93,6 +94,7 @@ describe("sidebar browser bridge and client-channel contracts", () => {
   });
 
   it("validates bridge descriptors, action steps, observations, and envelopes", () => {
+    expect(SIDEBAR_BROWSER_BRIDGE_DIR).toBe("sidebar-browser-bridges");
     expect(SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE).toBe("sidebar-browser-bridge.json");
     expect(SIDEBAR_BROWSER_BRIDGE_ROUTE).toBe("/v1/sidebar-browser/command");
     expect(SIDEBAR_BROWSER_BRIDGE_COMMANDS).toEqual([

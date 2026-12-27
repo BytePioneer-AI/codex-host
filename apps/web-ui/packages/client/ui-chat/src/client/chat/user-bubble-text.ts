@@ -25,6 +25,14 @@ import {
   type ParsedScheduleDeliveryMessage,
 } from "@codexhost/shared-contracts/schedules";
 
+const ARTIFACT_ANNOTATIONS_BLOCK_RE =
+  /(?:\r?\n)*<artifact-annotations>[\s\S]*?<\/artifact-annotations>(?:\r?\n)*/gu;
+
+function stripArtifactAnnotationsBlock(input: string): string {
+  if (!input.includes("<artifact-annotations>")) return input;
+  return input.replace(ARTIFACT_ANNOTATIONS_BLOCK_RE, "\n\n").trim();
+}
+
 export interface ResolvedUserBubbleEnvelope {
   readonly text: string;
   readonly browserAnnotations: readonly BrowserElementAnnotation[];
@@ -92,7 +100,9 @@ export function resolveUserBubbleEnvelope(rawTexts: readonly string[]): Resolved
       partsForResponse = [joinedSplit.text];
     }
   }
-  const text = partsForResponse.map((part) => parseAnnotatedMessage(part).body).join("");
+  const text = stripArtifactAnnotationsBlock(
+    partsForResponse.map((part) => parseAnnotatedMessage(part).body).join(""),
+  );
   const notice = parseThreadWatchNoticeSections(text);
   const browserHandback = notice ? undefined : parseBrowserHandbackNotice(text);
   const groupContext = notice || browserHandback ? null : parseGroupContextMessage(text);

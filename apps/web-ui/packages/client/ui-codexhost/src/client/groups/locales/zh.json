@@ -391,6 +391,8 @@
   "markdown.mermaid.source": "源码",
   "markdown.mermaid.zoomIn": "放大",
   "markdown.mermaid.zoomOut": "缩小",
+  "markdown.table.fitWidth": "适应宽度",
+  "markdown.table.restoreWidth": "恢复原宽",
   "markdown.unwrap": "取消换行",
   "markdown.wrap": "自动换行",
   "member.cancelPendingFailed": "未能取消排队。{message}",

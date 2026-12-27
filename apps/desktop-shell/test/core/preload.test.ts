@@ -86,6 +86,15 @@ function createFakeTransport() {
       if (command === "codex_desktop_installed") {
         return true;
       }
+      if (command === "notification_get_state" && args?.includeSounds) {
+        return {
+          sound: "Tink",
+          builtinSounds: [
+            { sound: "Tink", available: true },
+            { sound: "../bogus", available: true },
+          ],
+        };
+      }
       if (command === "notification_take_click") {
         const next = pendingNotificationClick;
         pendingNotificationClick = null;
@@ -326,6 +335,7 @@ describe("preload main-world bridge contract", () => {
     const replayedClicks: unknown[] = [];
     const notifications = win.__codexhostNotifications as {
       onClick: (cb: (p: unknown) => void) => () => void;
+      getState: (includeSounds?: boolean) => Promise<unknown>;
       setSound: (patch: Record<string, unknown>) => Promise<unknown>;
       previewSound: (override?: Record<string, unknown>) => Promise<boolean>;
       pickSoundFile: () => Promise<string | null>;
@@ -333,8 +343,12 @@ describe("preload main-world bridge contract", () => {
     notifications.onClick((payload) => replayedClicks.push(payload));
     expect(replayedClicks).toEqual([{ sessionId: "sess-9" }]);
 
-    await notifications.setSound({ sound: "chime", soundVolume: 60 });
-    await notifications.previewSound({ sound: "ping" });
+    expect(await notifications.getState(true)).toMatchObject({
+      sound: "Tink",
+      builtinSounds: [{ sound: "Tink", available: true }],
+    });
+    await notifications.setSound({ sound: "classic", soundVolume: 60 });
+    await notifications.previewSound({ sound: "Ping" });
     await notifications.pickSoundFile();
     expect(
       fake.invokeCalls.filter(
@@ -344,8 +358,8 @@ describe("preload main-world bridge contract", () => {
           c.command === "notification_pick_sound_file",
       ),
     ).toEqual([
-      { command: "notification_set_sound", args: { patch: { sound: "chime", soundVolume: 60 } } },
-      { command: "notification_preview_sound", args: { patch: { sound: "ping" } } },
+      { command: "notification_set_sound", args: { patch: { sound: "classic", soundVolume: 60 } } },
+      { command: "notification_preview_sound", args: { patch: { sound: "Ping" } } },
       { command: "notification_pick_sound_file", args: undefined },
     ]);
 

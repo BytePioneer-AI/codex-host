@@ -266,7 +266,7 @@ const mockEnv = vi.hoisted(() => {
             mode: notificationState.mode,
             badgeSupported: true,
             soundSupported: true,
-            sound: "system" as const,
+            sound: "default" as const,
             soundVolume: 70,
             customSoundPath: null,
           })),
@@ -280,7 +280,7 @@ const mockEnv = vi.hoisted(() => {
             return mode;
           }),
           setSound: vi.fn(async () => ({
-            sound: "system" as const,
+            sound: "default" as const,
             soundVolume: 70,
             customSoundPath: null,
           })),

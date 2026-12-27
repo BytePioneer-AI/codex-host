@@ -260,7 +260,7 @@ const mockEnv = vi.hoisted(() => {
     mode: initialNotificationState.mode,
     badgeSupported: true,
     soundSupported: true,
-    sound: "system" as const,
+    sound: "default" as const,
     soundVolume: 70,
     customSoundPath: null,
   }));
@@ -318,7 +318,7 @@ const mockEnv = vi.hoisted(() => {
             return mode;
           }),
           setSound: vi.fn(async () => ({
-            sound: "system" as const,
+            sound: "default" as const,
             soundVolume: 70,
             customSoundPath: null,
           })),
@@ -1116,7 +1116,7 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
       mode: NotificationMode;
       badgeSupported: boolean;
       soundSupported: boolean;
-      sound: "system";
+      sound: "default";
       soundVolume: number;
       customSoundPath: null;
     }) => void;
@@ -1142,7 +1142,7 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
       mode: "banner",
       badgeSupported: true,
       soundSupported: true,
-      sound: "system",
+      sound: "default",
       soundVolume: 70,
       customSoundPath: null,
     });

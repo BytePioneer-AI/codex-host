@@ -89,6 +89,7 @@ export async function sampleAntigravity(input: AntigravitySampleInput): Promise<
   const stop = (): void => void transport.close().catch(() => undefined);
   signal.addEventListener("abort", stop, { once: true });
   let conversationId: string | undefined;
+  let answer = "";
   try {
     signal.throwIfAborted();
     const agents = path.join(cwd, ".agents", "agents");
@@ -99,7 +100,6 @@ export async function sampleAntigravity(input: AntigravitySampleInput): Promise<
     conversationId = opened.sessionId;
     const options = await select(transport, opened.configOptions ?? [], "model", input.model);
     await select(transport, options, "thought_level", "low");
-    let answer = "";
     await transport.prompt([{ type: "text", text }], {
       onEvent: (event) => {
         if (event.type === "agent.text") answer += event.text;
@@ -109,8 +109,6 @@ export async function sampleAntigravity(input: AntigravitySampleInput): Promise<
       onPermission: async () => ({ outcome: { outcome: "cancelled" } }),
       onElicitation: async () => ({ action: "cancel" }),
     });
-    signal.throwIfAborted();
-    return answer;
   } finally {
     signal.removeEventListener("abort", stop);
     await transport.close().catch(() => undefined);
@@ -118,6 +116,8 @@ export async function sampleAntigravity(input: AntigravitySampleInput): Promise<
     if (conversationId) await deleteConversation(conversationId, input).catch(() => undefined);
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
   }
+  signal.throwIfAborted();
+  return answer;
 }
 
 async function deleteConversation(id: string, input: AntigravitySampleInput): Promise<void> {

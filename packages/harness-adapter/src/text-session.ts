@@ -756,7 +756,8 @@ export interface HarnessSession {
   refreshUsage?(): Promise<void>;
   /**
    * Answers a {@link HarnessSampleRequest} on this Session's account and Model, without tools.
-   * Rejects when it fails or is aborted. Omit it if the Harness predicts the next message itself.
+   * Rejects when it fails or is aborted; closing the Session aborts it and waits for its cleanup.
+   * Omit it if the Harness predicts the next message itself.
    */
   sample?(request: HarnessSampleRequest): Promise<string>;
   /** Account quota attributed to this Session, rather than shared across the Adapter. */

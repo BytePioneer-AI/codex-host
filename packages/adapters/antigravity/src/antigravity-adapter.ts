@@ -455,6 +455,7 @@ export class AntigravitySession implements HarnessSession {
   #opening: Promise<void> | undefined;
   #transportAccount: string | undefined;
   #agyVersion: string | undefined;
+  #sampling: Promise<void> = Promise.resolve();
   #availableModels: AntigravityAcpAvailableModel[] = [];
   #configOptions: AntigravityAcpConfigOption[] = [];
   #catalog: HarnessModelCatalog | undefined;
@@ -712,8 +713,8 @@ export class AntigravitySession implements HarnessSession {
 
   sample(request: HarnessSampleRequest): Promise<string> {
     const { adapter, environment } = this.#options;
-    return sampleAntigravity({
-      request,
+    const sample = sampleAntigravity({
+      request: { ...request, signal: AbortSignal.any([request.signal, this.#abort.signal]) },
       version: this.#agyVersion,
       model: findModelConfigOption(this.#configOptions)?.currentValue,
       home: antigravityHome(environment),
@@ -724,6 +725,8 @@ export class AntigravitySession implements HarnessSession {
         if (executable) await runCli(executable, args, os.tmpdir(), environment, 20_000, signal);
       },
     });
+    this.#sampling = Promise.allSettled([this.#sampling, sample]).then(() => undefined);
+    return sample;
   }
 
   #newTransport(
@@ -2872,7 +2875,7 @@ export class AntigravitySession implements HarnessSession {
         ]);
         if (cancelTimer) clearTimeout(cancelTimer);
       }
-      await Promise.all([this.#transport?.close(), this.#subagents.close()]);
+      await Promise.all([this.#transport?.close(), this.#subagents.close(), this.#sampling]);
       await this.#promptWindowWrites;
       if (this.nativeRef && this.#unsavedPromptWindows.length) {
         await this.#flushPromptWindows(this.nativeRef.nativeSessionId, { propagateError: true });

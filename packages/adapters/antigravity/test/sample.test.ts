@@ -21,7 +21,7 @@ afterEach(async () => {
 });
 
 /** An `agy acp` process that saves its conversation on the first prompt, like the real one. */
-async function fixture(version = "1.6.4") {
+async function fixture({ version = "1.6.4", onCleanup = (_: AbortController) => {} } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), "codexhost-agy-home-"));
   directories.push(home);
   const abort = new AbortController();
@@ -92,7 +92,10 @@ async function fixture(version = "1.6.4") {
       log.push(`agent=${input.agent}`);
       return transport;
     },
-    runCli: async (args) => log.push(args.join(" ")),
+    runCli: async (args) => {
+      log.push(args.join(" "));
+      onCleanup(abort);
+    },
   });
   answer.catch(() => undefined);
   return {
@@ -142,6 +145,15 @@ it("stops the native request and discards the conversation when it is no longer 
   expect(sample.leftovers()).toEqual([]);
 });
 
+it("rejects a request that is cancelled while it cleans up", async () => {
+  const sample = await fixture({ onCleanup: (abort) => abort.abort() });
+  const { handler } = await sample.prompted();
+  handler.onEvent({ type: "agent.text", text: "too late" });
+  sample.finish();
+  await expect(sample.answer).rejects.toThrow();
+  expect(sample.leftovers()).toEqual([]);
+});
+
 it("stops an Agent that calls a tool, because the sampling Agent has none", async () => {
   const sample = await fixture();
   const { handler } = await sample.prompted();
@@ -169,7 +181,7 @@ it("still answers when it cannot remove what agy left behind", async () => {
 });
 
 it("does not run an agy version that cannot delete conversations", async () => {
-  const sample = await fixture("1.5.18");
+  const sample = await fixture({ version: "1.5.18" });
   await expect(sample.answer).rejects.toThrow("1.5.19");
   expect(sample.log).toEqual([]);
 });

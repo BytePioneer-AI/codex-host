@@ -280,6 +280,27 @@ it("keeps an unconfirmed startup shutdown visible across later attempts", async 
   expect(session.failedStartupReleased).toBe(false);
 });
 
+it("ends a running sample with its Session and waits until it has cleaned up", async () => {
+  const { adapter, transports } = fixture(
+    { command: path.join(os.tmpdir(), "codexhost-no-agy") },
+    (transport) => {
+      transport.initialize.mockResolvedValue({
+        protocolVersion: 1,
+        agentInfo: { name: "agy", version: "1.6.4" },
+      });
+    },
+  );
+  const { session } = await sessionOf(await adapter.open({ kind: "create", cwd: process.cwd() }));
+  await start(session, transports);
+  const { signal } = new AbortController();
+  const sample = required(session.sample?.({ instructions: "", input: "", signal }));
+  sample.catch(() => undefined);
+  await vi.waitFor(() => expect(transports[1]?.handler).toBeDefined());
+  await session.close();
+  expect(fs.existsSync(required(transports[1]).options.cwd)).toBe(false);
+  await expect(sample).rejects.toThrow();
+});
+
 /** CortexStepMetadata field 1 is the step's native creation time. */
 function stampStep(db: DatabaseSync, idx: number, atMs: number) {
   db.prepare("UPDATE steps SET metadata = ? WHERE idx = ?").run(

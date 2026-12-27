@@ -148,6 +148,59 @@ function derivedLocator(ref: NativeSessionRef): DerivedLocator | undefined {
   };
 }
 
+const FORK_STRIPPED_PROVIDER_DATA_KEYS = ["goalStatus", "goalSnapshot", "goalScopeId"] as const;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Drop per-session goal metadata stripped by CodeBuddy's fork clone when absent on the copy. */
+export function normalizeForkProviderData(
+  source: Record<string, unknown>,
+  copied: Record<string, unknown>,
+): { source: Record<string, unknown>; copied: Record<string, unknown> } {
+  if (!isPlainRecord(source.providerData) || !isPlainRecord(copied.providerData)) {
+    return { source, copied };
+  }
+  let sourceProviderData: Record<string, unknown> | undefined;
+  for (const key of FORK_STRIPPED_PROVIDER_DATA_KEYS) {
+    if (key in source.providerData && !(key in copied.providerData)) {
+      sourceProviderData ??= { ...source.providerData };
+      delete sourceProviderData[key];
+    }
+  }
+  return {
+    source: sourceProviderData ? { ...source, providerData: sourceProviderData } : source,
+    copied,
+  };
+}
+
+/**
+ * Compare a source row against a native `--fork-session` copy.
+ * Native `--fork-session` preserves message IDs, parent links, and content while stripping
+ * `sessionId` and per-session goal metadata.
+ */
+export function sameInheritedCopyRow(
+  source: Record<string, unknown>,
+  copied: Record<string, unknown>,
+  targetSessionId?: string,
+): boolean {
+  const copiedSessionId = copied.sessionId;
+  if (
+    copiedSessionId !== undefined &&
+    copiedSessionId !== source.sessionId &&
+    (targetSessionId === undefined || copiedSessionId !== targetSessionId)
+  ) {
+    return false;
+  }
+  const normalized = normalizeForkProviderData(source, copied);
+  const left = { ...normalized.source };
+  const right = { ...normalized.copied };
+  delete left.sessionId;
+  delete right.sessionId;
+  return isDeepStrictEqual(left, right);
+}
+
 export function nativeRowsDigest(rows: readonly Record<string, unknown>[]) {
   return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
 }
@@ -304,8 +357,9 @@ async function codeBuddyHistory(
     inheritedRows.set(id, candidates);
   }
   const inherited = (row: Record<string, unknown>) =>
-    inheritedRows.get(text(row.id))?.some((candidate) => isDeepStrictEqual(candidate, row)) ===
-    true;
+    inheritedRows
+      .get(text(row.id))
+      ?.some((candidate) => sameInheritedCopyRow(candidate, row, ref.nativeSessionId)) === true;
   if (transaction) {
     for (const row of parsed.rows) {
       if (inherited(row)) {

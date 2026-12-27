@@ -73,6 +73,7 @@ async function setup(
     sourceRace?: boolean;
     copyFailure?: boolean;
     cleanupFailure?: boolean;
+    stripCopySessionId?: boolean;
   } = {},
 ) {
   const cwd = await mkdtemp(path.join(os.tmpdir(), "cb-derive-"));
@@ -84,7 +85,7 @@ async function setup(
   const original: Record<string, unknown>[] = (options.sourceRows ?? rows).map((row) => ({
     ...row,
     sessionId: "source",
-    cwd,
+    cwd: row.cwd ?? cwd,
   }));
   const contents = jsonl(original);
   await writeFile(file("source"), contents);
@@ -93,9 +94,23 @@ async function setup(
     rollback = vi.fn();
   const copy = vi.fn(async (_cwd: string, _source: string, target: string) => {
     if (options.copyFailure) throw Error("copy failed");
+    const copiedRows = options.stripCopySessionId
+      ? original.map((row) => {
+          const clone: Record<string, unknown> = { ...row };
+          delete clone.sessionId;
+          if (clone.providerData && typeof clone.providerData === "object") {
+            const providerData = { ...(clone.providerData as Record<string, unknown>) };
+            delete providerData.goalStatus;
+            delete providerData.goalSnapshot;
+            delete providerData.goalScopeId;
+            clone.providerData = providerData;
+          }
+          return clone;
+        })
+      : original;
     await writeFile(
       file(target),
-      contents + jsonl([{ type: "session-meta", sessionId: target, meta: {} }]),
+      jsonl([...copiedRows, { type: "session-meta", sessionId: target, meta: {} }]),
     );
   });
   const removeCopy = vi.fn(async () => {});
@@ -413,6 +428,102 @@ describe("native CodeBuddy derivation", () => {
       codeBuddyNativeHistory(fixture.cwd, target, fixture.environment, fixture.contents),
     ).rejects.toThrow("different Session identity");
   });
+
+  it.each(["fork", "rollbackLastTurn"] as const)(
+    "accepts %s when native --fork-session strips sessionId and per-session goal metadata",
+    async (kind) => {
+      const fixture = await setup({
+        stripCopySessionId: true,
+        sourceRows: rows.map((row, index) =>
+          index === 0
+            ? {
+                ...row,
+                providerData: {
+                  startsNewUserRequest: true,
+                  goalStatus: { id: "goal-1" },
+                  goalSnapshot: { step: 1 },
+                  goalScopeId: "scope-1",
+                },
+              }
+            : row,
+        ),
+      });
+      const derived = await fixture.run({
+        input:
+          kind === "fork"
+            ? fixture.input
+            : { kind: "rollbackLastTurn", cwd: fixture.cwd, sourceRef: ref },
+      });
+      expect(fixture.rollback).toHaveBeenCalledWith("new-result");
+      const history = await codeBuddyNativeHistory(
+        fixture.cwd,
+        derived.nativeRef,
+        fixture.environment,
+      );
+      expect(nativeHistoryRows(history.contents).map((row) => row.id)).toEqual([
+        "new-u1",
+        "new-a1",
+        "new-tool",
+        "new-result",
+      ]);
+      expect(await readFile(fixture.file("source"), "utf8")).toBe(fixture.contents);
+    },
+  );
+
+  it.each([
+    [
+      "mutates content after stripping sessionId",
+      (row: Record<string, unknown>) => ({ ...row, content: "tampered" }),
+    ],
+    [
+      "changes logicalParentId",
+      (row: Record<string, unknown>) => ({ ...row, logicalParentId: "wrong" }),
+    ],
+    [
+      "injects a foreign sessionId",
+      (row: Record<string, unknown>) => ({ ...row, sessionId: "foreign" }),
+    ],
+    [
+      "mutates goalStatus instead of omitting it",
+      (row: Record<string, unknown>) => ({
+        ...row,
+        providerData: { goalStatus: { id: "tampered" } },
+      }),
+    ],
+  ])("still rejects a native --fork-session copy that %s", async (_label, mutate) => {
+    const fixture = await setup({
+      sourceRows: rows.map((row, index) =>
+        index === 0 ? { ...row, providerData: { goalStatus: { id: "goal-1" } } } : row,
+      ),
+    });
+    const copy = vi.fn(async (_cwd: string, _source: string, target: string) => {
+      const copied = nativeHistoryRows(fixture.contents).map((row, index) => {
+        const clone: Record<string, unknown> = { ...row };
+        delete clone.sessionId;
+        return index === 0 ? mutate(clone) : clone;
+      });
+      await writeFile(
+        fixture.file(target),
+        jsonl([...copied, { type: "session-meta", sessionId: target, meta: {} }]),
+      );
+    });
+    await expect(fixture.run({ copy })).rejects.toThrow(
+      /changed the source prefix|different Session identity/u,
+    );
+    expect(fixture.prompt).not.toHaveBeenCalled();
+  });
+
+  it("recognizes sessionId-stripped rows as inherited across a missing historical cwd", async () => {
+    const fixture = await setup({
+      stripCopySessionId: true,
+      sourceRows: rows.map((row) => ({ ...row, cwd: "/nonexistent/historical/cwd" })),
+    });
+    await fixture.copy(fixture.cwd, "source", "copy");
+    const target = { ...ref, nativeSessionId: "copy" };
+    await expect(
+      codeBuddyNativeHistory(fixture.cwd, target, fixture.environment, fixture.contents),
+    ).resolves.toBeDefined();
+  });
 });
 
 describe("native rewind and configuration restoration", () => {
@@ -458,6 +569,77 @@ describe("native rewind and configuration restoration", () => {
         rows,
         rows.map((row) => ({ ...row, parentId: undefined })),
       ),
+    ).toThrow("exact history prefix");
+  });
+
+  it("accepts remapped prompt-context links and omitted goal metadata in /fork while rejecting tampering", () => {
+    const source = [
+      {
+        id: "u1",
+        type: "message",
+        role: "user",
+        content: "one",
+        providerData: { goalStatus: { id: "g1" }, goalSnapshot: {}, goalScopeId: "s1" },
+      },
+      {
+        id: "ctx1",
+        parentId: "u1",
+        type: "message",
+        role: "user",
+        content: "<system-reminder>ctx</system-reminder>",
+        providerData: { isMeta: true, __codebuddyPromptContextFor: "u1" },
+      },
+      {
+        id: "ctx2",
+        parentId: "ctx1",
+        type: "message",
+        role: "user",
+        content: "<system-reminder>orphan</system-reminder>",
+        providerData: { isMeta: true, __codebuddyPromptContextFor: "outside-id" },
+      },
+    ];
+    const valid = [
+      {
+        id: "new-u1",
+        type: "message",
+        role: "user",
+        content: "one",
+        providerData: {},
+      },
+      {
+        id: "new-ctx1",
+        parentId: "new-u1",
+        type: "message",
+        role: "user",
+        content: "<system-reminder>ctx</system-reminder>",
+        providerData: { isMeta: true, __codebuddyPromptContextFor: "new-u1" },
+      },
+      {
+        id: "new-ctx2",
+        parentId: "new-ctx1",
+        type: "message",
+        role: "user",
+        content: "<system-reminder>orphan</system-reminder>",
+        providerData: { isMeta: true },
+      },
+    ];
+    expect(() => assertCopiedPrefix(source, valid)).not.toThrow();
+    expect(() =>
+      assertCopiedPrefix(source, [
+        valid[0]!,
+        {
+          ...valid[1]!,
+          providerData: { isMeta: true, __codebuddyPromptContextFor: "wrong-id" },
+        },
+        valid[2]!,
+      ]),
+    ).toThrow("exact history prefix");
+    expect(() =>
+      assertCopiedPrefix(source, [
+        { ...valid[0]!, providerData: { goalStatus: { id: "tampered" } } },
+        valid[1]!,
+        valid[2]!,
+      ]),
     ).toThrow("exact history prefix");
   });
 

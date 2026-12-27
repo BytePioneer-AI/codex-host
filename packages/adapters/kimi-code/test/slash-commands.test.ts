@@ -60,6 +60,28 @@ describe("slash-commands", () => {
         { label: "custom", description: "Compact the conversation context" },
       ]);
     });
+    it("marks the static default catalog and keeps curated built-ins", () => {
+      expect(KIMI_DEFAULT_COMMAND_CATALOG.source).toBe("static");
+      expect(KIMI_DEFAULT_COMMAND_CATALOG.commands.some((command) => command.id === "mcp")).toBe(
+        true,
+      );
+    });
+
+    it("marks live catalogs and filters excluded host-managed commands", () => {
+      const catalog = buildKimiCommandCatalog(
+        [
+          { name: "compact", description: "Compact context", input: { hint: "prompt" } },
+          { name: "/clear", description: "Clear context", input: null },
+          { name: "model", description: "Switch model", input: null },
+          { name: "mcp", description: "MCP menu", input: null },
+          { name: "export", description: "Export session", input: { hint: "filename" } },
+        ],
+        { source: "live", filterExcluded: true },
+      );
+      expect(catalog.source).toBe("live");
+      expect(catalog.commands.map((command) => command.id)).toEqual(["compact", "export"]);
+    });
+
     it("returns empty catalog when availableCommands is empty", () => {
       const catalog = buildKimiCommandCatalog([]);
       expect(catalog).toEqual({ commands: [] });

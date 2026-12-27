@@ -44,6 +44,8 @@ export type { SlidingListHighlightProps } from "./SlidingListHighlight.tsx";
 /* ==================== Overlays, Menus & Feedback ==================== */
 
 export { Menu, MenuItemButton } from "./Menu.tsx";
+export { MenuSubmenu, resolveSubmenuPlacement } from "./MenuSubmenu.tsx";
+export type { MenuSubmenuProps, SubmenuPlacement } from "./MenuSubmenu.tsx";
 export type {
   MenuItemButtonProps,
   MenuEntry,
@@ -208,6 +210,23 @@ export type {
 } from "./image-viewport-math.ts";
 export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
 export { PhoneSidebarProvider, usePhoneSidebar, usePhoneSidebarOpen } from "./PhoneSidebarView.tsx";
+export {
+  MOBILE_DOWNLOAD_CHUNK_BYTES,
+  bytesToBase64,
+  getMobileDownloadBridge,
+  registerUnifiedBlobDownloadHandler,
+  saveExportedBlob,
+  streamBlobToMobileBridge,
+} from "./mobile-download-bridge.ts";
+export type {
+  MobileDownloadBeginParams,
+  MobileDownloadBridge,
+  MobileDownloadFinishResult,
+  MobileDownloadWriteChunkParams,
+  SaveBlobDownloadRequest,
+  StreamBlobToMobileBridgeOptions,
+  UnifiedBlobDownloadHandler,
+} from "./mobile-download-bridge.ts";
 
 /* ==================== Data Display, Status & Conversation ==================== */
 
@@ -379,7 +398,11 @@ export type { UiIconData, UiIconProps } from "./UiIcon.tsx";
 export { FishLogo, FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from "./FishLogo.tsx";
 export { BrandWordmark } from "./BrandWordmark.tsx";
 export type { BrandWordmarkProps } from "./BrandWordmark.tsx";
-export { RemotePluginIcon } from "./RemotePluginIcon.tsx";
+export {
+  RemotePluginIcon,
+  hasPendingRemotePeerIconRecovery,
+  syncRemotePeerIconAvailability,
+} from "./RemotePluginIcon.tsx";
 export {
   harnessIconSources,
   harnessIconSourcesVersion,

@@ -25,6 +25,7 @@ interface CapturedGatewayCall {
   url: string;
   headers: Headers;
   body: Record<string, unknown>;
+  redirect: RequestRedirect | undefined;
 }
 
 function makeFixture(
@@ -51,7 +52,7 @@ function makeFixture(
       typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     const headers = new Headers(init?.headers);
     const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-    const call: CapturedGatewayCall = { url, headers, body };
+    const call: CapturedGatewayCall = { url, headers, body, redirect: init?.redirect };
     calls.push(call);
     const reply = options.responder?.(call) ?? {
       status: 200,
@@ -907,4 +908,92 @@ it("forwards stable eventId onto codexhost/notification EventHub emissions along
   assert.equal(payload.title, "EventId Forwarding");
   assert.equal(payload.sessionId, row.id);
   assert.equal(payload.kind, "turn");
+});
+
+it("allows TUN Fake-IP addresses only for the exact default official APNs gateway URL", async (t) => {
+  const basePrefs = {
+    enabled: true,
+    needsAttention: true,
+    taskFinished: true,
+    hideTitles: false,
+    liveActivityEnabled: false,
+  };
+  const registerAndTest = async (
+    gatewayUrl: string,
+    addresses: readonly { readonly address: string; readonly family: number }[],
+  ) => {
+    const fx = makeFixture(t, {
+      resolveHostname: async () => addresses,
+    });
+    const reg = await fx.rpc.dispatch(
+      "codexhost/apnsRegister",
+      {
+        args: {
+          deviceId: "iphone-fakeip",
+          alertToken: ALERT_TOKEN_A,
+          environment: "production",
+          gatewayUrl,
+          preferences: basePrefs,
+        },
+      },
+      fx.auth("cred-a"),
+    );
+    assert.equal(reg.ok, true, `expected registration to succeed for ${gatewayUrl}`);
+    const testRes = await fx.rpc.dispatch(
+      "codexhost/apnsTest",
+      { args: { deviceId: "iphone-fakeip" } },
+      fx.auth("cred-a"),
+    );
+    return { testRes, calls: fx.calls };
+  };
+
+  // Official default gateway allows TUN Fake-IP ranges (198.18.0.0/15, fd00::/8) with redirect=error.
+  for (const fakeIp of [
+    { address: "198.18.0.1", family: 4 },
+    { address: "198.19.255.254", family: 4 },
+    { address: "fd00::1", family: 6 },
+  ]) {
+    const { testRes, calls } = await registerAndTest(DEFAULT_APNS_GATEWAY_URL, [fakeIp]);
+    assert.deepEqual(testRes, { ok: true, value: { sent: 1 } }, `expected ${fakeIp.address}`);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.url, DEFAULT_APNS_GATEWAY_URL);
+    assert.equal(calls[0]?.redirect, "error");
+  }
+
+  // Official default gateway still blocks loopback, RFC1918, and non-fd00 ULA addresses.
+  for (const blockedIp of [
+    { address: "127.0.0.1", family: 4 },
+    { address: "10.0.0.1", family: 4 },
+    { address: "fc00::1", family: 6 },
+    { address: "fe80::1", family: 6 },
+  ]) {
+    const { testRes, calls } = await registerAndTest(DEFAULT_APNS_GATEWAY_URL, [blockedIp]);
+    assert.deepEqual(
+      testRes,
+      { ok: true, value: { sent: 0, reason: "gateway_address_blocked" } },
+      `expected ${blockedIp.address} to be blocked even for default gateway`,
+    );
+    assert.equal(calls.length, 0);
+  }
+
+  // Non-default custom gateway URLs remain strictly blocked for Fake-IP and loopback addresses.
+  for (const customUrl of [
+    "https://evil.example.com/v2/push/apns",
+    "https://push.chost.dev:8443/v2/push/apns",
+    "https://push.chost.dev.evil.com/v2/push/apns",
+  ]) {
+    for (const addr of [
+      { address: "198.18.0.1", family: 4 },
+      { address: "fd00::1", family: 6 },
+      { address: "127.0.0.1", family: 4 },
+    ]) {
+      const { testRes, calls } = await registerAndTest(customUrl, [addr]);
+      assert.deepEqual(
+        testRes,
+        { ok: true, value: { sent: 0, reason: "gateway_address_blocked" } },
+        `expected ${customUrl} -> ${addr.address} to be blocked`,
+      );
+      assert.equal(calls.length, 0);
+    }
+  }
 });

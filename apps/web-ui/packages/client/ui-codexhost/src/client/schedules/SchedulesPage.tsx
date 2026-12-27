@@ -685,7 +685,7 @@ export function SchedulesPage({
             </section>
           )}
 
-        {/* Schedule Rows: single-line Kettu x Orca hairline layout */}
+        {/* Schedule Rows: single-line hairline layout */}
         {filtered.length > 0 && (
           <div className={css.listSurface} data-schedules-list="">
             {filtered.map(({ schedule, targetInfo }) => {

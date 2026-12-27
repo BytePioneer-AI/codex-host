@@ -588,4 +588,42 @@ describe("sidebar-browser-cli", () => {
     expect(parsedErr.error.code).toBe("SIDEBAR_BROWSER_UNAVAILABLE");
     expect(parsedErr.error.details?.hint).toContain("CodexHost Web");
   });
+
+  it("parses browser handoff --reason, validates missing reason, and formats compact output", async () => {
+    expect(sidebarBrowserCliHelp(undefined)).toContain("codexhost browser handoff --reason");
+    expect(sidebarBrowserCliHelp("handoff", ["--help"])).toContain("--reason <text>");
+
+    const parsed = await parseSidebarBrowserCommand({
+      command: "handoff",
+      arguments: ["--tab", "collab:auth", "--reason", "Sign in to GitHub"],
+    });
+    expect(parsed).toEqual({
+      command: "handoff",
+      params: { tabKey: "collab:auth", reason: "Sign in to GitHub" },
+      format: "compact",
+    });
+
+    await expect(
+      parseSidebarBrowserCommand({ command: "handoff", arguments: [] }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+    await expect(
+      parseSidebarBrowserCommand({ command: "handoff", arguments: ["--reason", "   "] }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+    await expect(
+      parseSidebarBrowserCommand({ command: "handoff", arguments: ["extra", "--reason", "login"] }),
+    ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+    const compact = formatSidebarBrowserCompactOutput("handoff", {
+      tabKey: "collab:auth",
+      controlMode: "awaiting_user",
+      reason: "Sign in to GitHub",
+      url: "https://github.com/login",
+    });
+    expect(compact).toContain("tab=collab:auth");
+    expect(compact).toContain("mode=awaiting_user");
+    expect(compact).toContain('reason="Sign in to GitHub"');
+    expect(compact).toContain("url=https://github.com/login");
+  });
 });

@@ -11,7 +11,7 @@ import {
 import {
   firstTurnText,
   isThreadNotCreatedError,
-  resolveRemoteProjectId,
+  remoteProjectAssignment,
   resolveRemoteProjectTarget,
 } from "./remote-projectless.ts";
 import { remoteApprovalPresentation } from "./remote-approval.ts";
@@ -2401,7 +2401,11 @@ export class RemoteSessions {
         sessionId,
         ...entry.identity,
         cwd: entry.row.cwd,
-        projectId: resolveRemoteProjectId(this.workspaces?.remoteProjectId(sessionId), entry.row),
+        ...remoteProjectAssignment(
+          entry.identity.hostId,
+          this.workspaces?.remoteProjectId(sessionId),
+          entry.row,
+        ),
       })),
       ...[...this.drafts.values()]
         .filter((d) => !d.canonicalId)

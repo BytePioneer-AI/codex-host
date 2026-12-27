@@ -122,7 +122,7 @@ export async function peerEndpoint(
       ...(options?.schedules ? { schedules: 1 } : {}),
       ...(options?.selfUpdate ? { selfUpdate: 1 } : {}),
       ...(options?.projectlessWorkspaces ? { projectlessWorkspaces: 1 } : {}),
-      ...(options?.portForward ? { portForward: 1 } : {}),
+      ...(options?.portForward ? { portForward: 1, sidebarBrowser: 1 } : {}),
       ...(advertiseRelayV2 ? { relayV2: 1 } : {}),
     };
     const osHostname = hostname();

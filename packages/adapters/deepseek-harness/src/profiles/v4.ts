@@ -9,6 +9,7 @@ import {
   requiredOptionalKeys,
   requiredString,
   validateBaseContent,
+  validateResponseIds,
   validateFinishReason,
 } from "./validation.js";
 import type {
@@ -487,9 +488,13 @@ function validateStreamChunk(value: unknown): void {
       }
       return;
     case "finish":
-      if (!onlyKeys(value, ["type", "reason"], ["replayState"]) || !isRecord(value.reason)) {
+      if (
+        !onlyKeys(value, ["type", "reason"], ["replayState", "requestId", "traceId"]) ||
+        !isRecord(value.reason)
+      ) {
         throw invalid("assistant stream finish chunk");
       }
+      validateResponseIds(value, "finish");
       validateFinishReason(value.reason);
       return;
     default:
@@ -646,6 +651,11 @@ function validateV4Event(event: ModernJournalEvent): void {
       if (!isRecord(data)) throw invalid("workspace/changes");
       exactKeys(data, ["turn"]);
       positiveInteger(data.turn, "workspace/changes turn");
+      break;
+    // A saved environment id carries no directory or permission grant.
+    case "environment/change":
+      exactKeys(data, ["id"]);
+      requiredString(data.id, "environment/change id");
       break;
     // DSH 0.3.0 records Host moves of the Session directory and selected execution hosts here.
     case "workspace-root/change":

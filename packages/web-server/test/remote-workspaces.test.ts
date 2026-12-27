@@ -970,42 +970,53 @@ it("starts a peer Thread without a project and lets the peer allocate its direct
   );
 });
 
-it("preserves a discovered peer Thread's projectless identity across Hubs", async (t) => {
+it("groups discovered peer Threads by registered project before cwd and preserves projectless choices", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "remote-discovery-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const workspaces = new Workspaces(new DataDir(dir), dir);
   const hostId = "remote-peer:studio";
-  const thread = {
-    id: "scratch-thread",
+  const base = {
     cwd: "/docs/Codex/scratch",
-    workspaceKind: "projectless",
     modelProvider: "external",
     createdAt: 1,
     updatedAt: 1,
     status: { type: "idle" },
   };
+  const threads = [
+    { ...base, id: "scratch-thread", workspaceKind: "projectless" },
+    { ...base, id: "legacy", projectId: null },
+    { ...base, id: "direct", cwd: "/worktrees/docs", projectId: "docs" },
+    { ...base, id: "worktree", cwd: "/worktrees/topic", projectId: "src" },
+    { ...base, id: "assigned", projectId: "src" },
+    { ...base, id: "saved", projectId: "src" },
+  ];
+  workspaces.rememberRemoteProject(remoteSessionId(hostId, "saved"), null);
   const host = {
     hostId,
     online: true,
     epoch: "one",
-    projects: [{ id: "docs", name: "Docs", path: "/docs", threadIds: [] as string[] }],
+    projects: [
+      { id: "docs", name: "Docs", path: "/docs", threadIds: [] },
+      { id: "codex-project:src", name: "Source", path: "/src", threadIds: [] },
+    ],
   };
   const remote = new RemoteSessions(
     new EventHub("discovery"),
     async (op) => {
       if (op.kind === "hosts") return [host];
-      if (op.kind === "list") return { data: [thread], nextCursor: null };
+      if (op.kind === "list") return { data: threads, nextCursor: null };
       throw new Error(`unexpected operation ${op.kind}`);
     },
     workspaces,
   );
   t.after(() => remote.close());
   await remote.refresh();
-  const sessionId = remoteSessionId(hostId, thread.id);
-  assert.ok(
-    workspaces
-      .list()
-      .find((w) => w.workspaceId === remoteWorkspaceId(hostId, null))
-      ?.sessionIds.includes(sessionId),
-  );
+  const groupOf = (id: string) =>
+    workspaces.list().find((w) => w.sessionIds.includes(remoteSessionId(hostId, id)))?.workspaceId;
+  assert.equal(groupOf("scratch-thread"), remoteWorkspaceId(hostId, null));
+  assert.equal(groupOf("saved"), remoteWorkspaceId(hostId, null));
+  assert.equal(groupOf("legacy"), remoteWorkspaceId(hostId, "docs"));
+  assert.equal(groupOf("direct"), remoteWorkspaceId(hostId, "docs"));
+  assert.equal(groupOf("worktree"), remoteWorkspaceId(hostId, "codex-project:src"));
+  assert.equal(groupOf("assigned"), remoteWorkspaceId(hostId, "codex-project:src"));
 });

@@ -34,6 +34,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.NotificationManagerCompat
@@ -565,6 +566,8 @@ internal class SessionWebActivity : NativeActivity() {
     private var mobileBridgeShimInstalled = false
     private var relayTransportBridge: NativeRelayTransportBridge? = null
     private var voiceRecorderBridge: NativeVoiceRecorderBridge? = null
+    private var mobileDownloadsBridge: NativeMobileDownloadsBridge? = null
+    private var webViewDownloadFallback: WebViewDownloadFallback? = null
     private var pinnedResourceLoader: PinnedWebResourceLoader? = null
     private var serviceWorkerProfileId: String? = null
     private var serviceWorkerOwner: Any? = null
@@ -1139,6 +1142,50 @@ internal class SessionWebActivity : NativeActivity() {
         } else {
             voiceBridge.destroy()
         }
+        val downloadsBridge = NativeMobileDownloadsBridge(
+            context = applicationContext,
+            entryOrigin = selected,
+            openCompletedFile = { completed ->
+                if (!isFinishing && !isDestroyed && web === view) {
+                    MobileDownloadStorage.openDownloadedFile(this, completed)
+                } else {
+                    OpenDownloadResult.FAILED
+                }
+            },
+            showToast = { textRes ->
+                if (!isFinishing && !isDestroyed && web === view) {
+                    tell(textRes)
+                }
+            },
+        )
+        if (downloadsBridge.install(view) { web === view && !failed && !isFinishing && !isDestroyed }) {
+            mobileDownloadsBridge = downloadsBridge
+        } else {
+            downloadsBridge.destroy()
+        }
+        val fallbackDownloader = WebViewDownloadFallback(
+            context = applicationContext,
+            entryOrigin = selected,
+            cookieForUrl = { targetUrl ->
+                BrowserBoundary.cookiesFor(id).getCookie(targetUrl)
+            },
+            showFeedback = { message ->
+                if (!isFinishing && !isDestroyed && web === view) {
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                }
+            },
+        )
+        webViewDownloadFallback = fallbackDownloader
+        view.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+            if (web === view && !failed && !coverActive && !isFinishing && !isDestroyed) {
+                fallbackDownloader.onDownloadStart(
+                    url = url,
+                    userAgent = userAgent,
+                    contentDisposition = contentDisposition,
+                    mimeType = mimetype,
+                )
+            }
+        }
         val extraSubresourceOrigins =
             if (relayOrigin != null && relayOrigin != selected) setOf(relayOrigin) else emptySet()
         val pinnedKeyManager = if (relayV2 != null && relayOrigin != null && pinnedPin != null) {
@@ -1321,6 +1368,8 @@ internal class SessionWebActivity : NativeActivity() {
                 } else null
                 notifications.reset(navigationId)
                 voiceRecorderBridge?.onPageReset()
+                mobileDownloadsBridge?.onPageReset()
+                webViewDownloadFallback?.onPageReset()
             }
         }
 
@@ -1681,6 +1730,8 @@ internal class SessionWebActivity : NativeActivity() {
         fallbackPillBar.isVisible = false
         clearPendingAudioPermissionRequests()
         voiceRecorderBridge?.onPageReset()
+        mobileDownloadsBridge?.onPageReset()
+        webViewDownloadFallback?.onPageReset()
         closePopup()
         web?.stopLoading()
         web?.isVisible = false
@@ -1847,6 +1898,10 @@ internal class SessionWebActivity : NativeActivity() {
         relayTransportBridge = null
         voiceRecorderBridge?.destroy()
         voiceRecorderBridge = null
+        mobileDownloadsBridge?.destroy()
+        mobileDownloadsBridge = null
+        webViewDownloadFallback?.destroy()
+        webViewDownloadFallback = null
         notifications.reset()
         opened = false
         pageFinishedAtMillis = null

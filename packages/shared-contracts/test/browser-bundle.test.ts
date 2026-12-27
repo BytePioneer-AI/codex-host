@@ -47,7 +47,7 @@ describe("shared-contracts browser bundle", () => {
       write: false,
       stdin: {
         contents: [
-          'export { WEB_ACTIVE_TURN_PROJECTION, WEB_FOLLOW_PROJECTION_KEYS, WEB_HANDOFF_PROJECTION, webToolOutputPreviews, localizeHarnessText, formatAccountCreditsCompactCountdown, rankHostExtensionCatalogEntries } from "@codexhost/shared-contracts/constants";',
+          'export { WEB_ACTIVE_TURN_PROJECTION, WEB_FOLLOW_PROJECTION_KEYS, WEB_HANDOFF_PROJECTION, webToolOutputPreviews, localizeHarnessText, formatAccountCreditsCompactCountdown, formatAccountBalance, formatAccountBalanceAmount, rankHostExtensionCatalogEntries } from "@codexhost/shared-contracts/constants";',
           'export { composeAnnotatedMessage, parseAnnotatedMessage, splitAnnotatedMessage, responseAnnotationsOf, responseAnnotationIndex } from "@codexhost/shared-contracts/annotations";',
           'export { formatDelegationMentionLink, stripDelegationMentions, parseDelegationMentionFooter, stripDelegationMentionFooter, restoreDelegationMentionCarriers, harnessCommandReferences, roleDelegationMentionPath } from "@codexhost/shared-contracts/mentions";',
           'export { formatSkillReference, skillReferences, SKILL_REFERENCE_SOURCE } from "@codexhost/shared-contracts/skill-reference";',

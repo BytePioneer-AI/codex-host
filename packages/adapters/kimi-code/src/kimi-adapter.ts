@@ -170,6 +170,8 @@ function stateFromConfig(
 export class KimiAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredKimiModelRef;
   readonly harnessId: HarnessId = kimiHarnessId;
+  readonly liveCommandCatalog = true;
+  readonly commandCatalog: HarnessCommandCatalog = KIMI_DEFAULT_COMMAND_CATALOG;
   readonly sessionImport: KimiSessionImport;
   readonly auth: HarnessAuthCapability;
 
@@ -179,12 +181,7 @@ export class KimiAdapter implements HarnessAdapter {
   #sessions = new Set<KimiSession>();
   #inspectionCache: HarnessInspection | null = null;
   #closed = false;
-  #commandCatalog: HarnessCommandCatalog = KIMI_DEFAULT_COMMAND_CATALOG;
   #accountInspections = new Set<{ controller: AbortController; promise: Promise<unknown> }>();
-
-  get commandCatalog(): HarnessCommandCatalog {
-    return this.#commandCatalog;
-  }
 
   constructor(options: KimiAdapterOptions = {}, dependencies: KimiAdapterDependencies = {}) {
     this.#options = options;
@@ -243,7 +240,6 @@ export class KimiAdapter implements HarnessAdapter {
 
   #invalidateAfterAuthMutation(): void {
     this.#inspectionCache = null;
-    this.#commandCatalog = KIMI_DEFAULT_COMMAND_CATALOG;
   }
 
   async #runAcpLogout(environment: NodeJS.ProcessEnv): Promise<void> {
@@ -521,9 +517,6 @@ export class KimiAdapter implements HarnessAdapter {
           resolveContextWindow,
           kimiCodeHome,
           ...(this.#options.homeDirectory ? { homeDirectory: this.#options.homeDirectory } : {}),
-          onCommandsUpdate: (catalog) => {
-            this.#commandCatalog = catalog;
-          },
           onClose: onSessionClose,
         });
 
@@ -631,9 +624,6 @@ export class KimiAdapter implements HarnessAdapter {
           resolveContextWindow,
           kimiCodeHome,
           ...(this.#options.homeDirectory ? { homeDirectory: this.#options.homeDirectory } : {}),
-          onCommandsUpdate: (catalog) => {
-            this.#commandCatalog = catalog;
-          },
           onClose: onSessionClose,
         });
 
@@ -707,9 +697,6 @@ export class KimiAdapter implements HarnessAdapter {
           resolveContextWindow,
           kimiCodeHome,
           ...(this.#options.homeDirectory ? { homeDirectory: this.#options.homeDirectory } : {}),
-          onCommandsUpdate: (catalog) => {
-            this.#commandCatalog = catalog;
-          },
           onClose: onSessionClose,
         });
 
@@ -810,7 +797,6 @@ export class KimiAdapter implements HarnessAdapter {
     if (this.#closed) return;
     this.#closed = true;
     this.#inspectionCache = null;
-    this.#commandCatalog = KIMI_DEFAULT_COMMAND_CATALOG;
     const inFlight = [...this.#accountInspections];
     for (const entry of inFlight) {
       entry.controller.abort();

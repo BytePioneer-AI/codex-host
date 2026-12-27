@@ -1329,6 +1329,9 @@ describe("AccountDevicePairingService", () => {
     try {
       accountA.start();
       accountB.start();
+      // Finish sign-in before B subscribes so a second startup heartbeat
+      // cannot publish the lost share before A discovers the original one.
+      await accountB.ensureValidAccessToken();
       serviceB.start();
       await waitFor(() => worker.devices.has("device-b"), 3_000, "device-b registered");
 

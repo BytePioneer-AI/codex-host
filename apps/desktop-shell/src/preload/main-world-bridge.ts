@@ -1,4 +1,5 @@
 import type { PreloadBootstrapConfig } from "../main/core/types.js";
+import { BUILTIN_NOTIFICATION_SOUNDS } from "../shared/contracts.js";
 import { installNotificationBridge } from "./notification-bridge.js";
 
 export interface MainWorldShellEvent {
@@ -1027,6 +1028,7 @@ export function installMainWorldBridge(
   };
 
   let lastSyncedWindowTheme: string | null = null;
+  let lastSyncedAppIcon: string | null = null;
   let windowThemeObserver: MutationObserver | null = null;
   const resolveWindowThemeSource = (fallbackSystem = false) => {
     const root = doc.documentElement;
@@ -1045,16 +1047,39 @@ export function installMainWorldBridge(
       if (lastSyncedWindowTheme === next) lastSyncedWindowTheme = null;
     });
   };
+  const syncWindowAppIcon = () => {
+    if (isEmbeddedPage) return;
+    const root = doc.documentElement;
+    if (!root) return;
+    const rawIcon = root.getAttribute("data-dsh-app-icon");
+    if (!rawIcon) return;
+    const rawMenuBar = root.getAttribute("data-dsh-menu-bar-icon") || "follow";
+    const key = `${rawIcon}:${rawMenuBar}`;
+    if (key === lastSyncedAppIcon) return;
+    lastSyncedAppIcon = key;
+    invoke("window_set_app_icon", { icon: rawIcon, menuBarIcon: rawMenuBar })?.catch(() => {
+      if (lastSyncedAppIcon === key) lastSyncedAppIcon = null;
+    });
+  };
   const ensureWindowThemeObserver = () => {
     const root = doc.documentElement;
     if (!root || windowThemeObserver) return;
-    const obs = new win.MutationObserver(() => syncWindowTheme(isEmbeddedPage));
+    const obs = new win.MutationObserver(() => {
+      syncWindowTheme(isEmbeddedPage);
+      syncWindowAppIcon();
+    });
     windowThemeObserver = obs;
     obs.observe(root, {
       attributes: true,
-      attributeFilter: ["data-ds-theme-source", "data-theme"],
+      attributeFilter: [
+        "data-ds-theme-source",
+        "data-theme",
+        "data-dsh-app-icon",
+        "data-dsh-menu-bar-icon",
+      ],
     });
     syncWindowTheme(false);
+    syncWindowAppIcon();
     if (isEmbeddedPage) {
       if (doc.readyState === "loading") {
         doc.addEventListener("DOMContentLoaded", () => syncWindowTheme(true), { once: true });
@@ -1453,7 +1478,7 @@ export function buildMainWorldBootstrapScript(
     if (!claimer || typeof claimer.claim !== "function") return;
     const transport = claimer.claim(${tokenJson});
     if (!transport) return;
-    const installNotifications = ${installNotificationBridge.toString()};
+    const installNotifications = (win, invoke) => (${installNotificationBridge.toString()})(win, invoke, ${JSON.stringify(BUILTIN_NOTIFICATION_SOUNDS)});
     const install = ${installMainWorldBridge.toString()};
     install(window, document, transport, ${configJson}, installNotifications);
   })();`;

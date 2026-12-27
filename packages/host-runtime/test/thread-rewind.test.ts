@@ -20,6 +20,7 @@ import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { ExternalThreadRepository } from "../src/external-thread-repository.js";
 import { executeExternalThreadRollback } from "../src/external-thread-rollback.js";
 import { ExternalThreadRuntime } from "../src/external-thread-runtime.js";
+import { activePreviewFields } from "../src/external-turn-projection.js";
 import { NativeClientChannel, type NativeClientReply } from "../src/native-client-channel.js";
 
 const harnessId = harnessIdSchema.parse("pi");
@@ -425,6 +426,237 @@ describe("codexhost/thread/rewind — External Threads", () => {
       expect(stored?.turnMappings).toEqual([]);
     } finally {
       await ctx.cleanup();
+    }
+  });
+
+  it("prunes trailing unmapped failed Turns on revert and rewind without calling the Harness Adapter, while keeping thread/rollback fail-closed", async () => {
+    const ctx = await setupExternalThread({ turns: 2, fork: true, rollbackLastTurn: true });
+    try {
+      const failedA = hostTurnIdSchema.parse("failed-a");
+      const failedB = hostTurnIdSchema.parse("failed-b");
+      await ctx.store.saveFailedTurn(ctx.thread.id, {
+        hostTurnId: failedA,
+        afterTurnId: hostTurnIdSchema.parse("t-1"),
+        error: "executionFailed",
+      });
+      ctx.thread.record = await ctx.store.saveFailedTurn(ctx.thread.id, {
+        hostTurnId: failedB,
+        afterTurnId: hostTurnIdSchema.parse("t-1"),
+        error: "executionFailed",
+      });
+      const openSpy = vi.spyOn(ctx.adapter, "open");
+
+      // Desktop thread/rollback without an explicit target still rejects unmapped tails.
+      const nativeRollback = await executeExternalThreadRollback({
+        derived: ctx.thread,
+        rollback: { threadId: ctx.thread.id, numTurns: 1 },
+        adapters: ctx.adapters,
+        repository: ctx.repository,
+        runtime: ctx.runtime,
+      });
+      expect(nativeRollback).toMatchObject({
+        ok: false,
+        error: { code: -32080, message: "The last Turn has no Native history to roll back" },
+      });
+
+      // Stale revert boundary targeting t-1 while failedB is displayed last fails closed.
+      const staleRevert = await executeExternalThreadRollback({
+        derived: ctx.thread,
+        rollback: { threadId: ctx.thread.id, numTurns: 1 },
+        expectedLastTurnId: hostTurnIdSchema.parse("t-1"),
+        adapters: ctx.adapters,
+        repository: ctx.repository,
+        runtime: ctx.runtime,
+      });
+      expect(staleRevert).toMatchObject({
+        ok: false,
+        error: { code: -32080, message: "External Revert boundary is unavailable" },
+      });
+
+      // Web Edit (thread/revert) on trailing failedB removes only failedB in Host state.
+      const reverted = await executeExternalThreadRollback({
+        derived: ctx.thread,
+        rollback: { threadId: ctx.thread.id, numTurns: 1 },
+        expectedLastTurnId: failedB,
+        adapters: ctx.adapters,
+        repository: ctx.repository,
+        runtime: ctx.runtime,
+      });
+      expect(reverted.ok).toBe(true);
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(
+        (await ctx.store.getThread(ctx.thread.id))?.failedTurns?.map((f) => f.hostTurnId),
+      ).toEqual([failedA]);
+      expect(ctx.thread.turns.map((t) => t.id)).toEqual(["t-0", "t-1", failedA]);
+
+      // Web Rewind (codexhost/thread/rewind) on failedA removes failedA without native rollback.
+      const rewound = await executeExternalThreadRollback({
+        derived: ctx.thread,
+        rollback: { threadId: ctx.thread.id, numTurns: 1 },
+        rewindBeforeTurnId: failedA,
+        adapters: ctx.adapters,
+        repository: ctx.repository,
+        runtime: ctx.runtime,
+      });
+      expect(rewound.ok).toBe(true);
+      expect(openSpy).not.toHaveBeenCalled();
+      const persisted = await ctx.store.getThread(ctx.thread.id);
+      expect(persisted?.failedTurns).toBeUndefined();
+      expect(persisted?.turnMappings.map((m) => m.hostTurnId)).toEqual(["t-0", "t-1"]);
+      expect(ctx.thread.turns.map((t) => t.id)).toEqual(["t-0", "t-1"]);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it("does not admit overlapping rewinds while deleting a failed Turn, and drops its preview", async () => {
+    const ctx = await setupExternalThread({ turns: 0 });
+    try {
+      const failed = hostTurnIdSchema.parse("failed-only");
+      ctx.thread.record = await ctx.store.saveFailedTurn(ctx.thread.id, {
+        hostTurnId: failed,
+        error: "executionFailed",
+      });
+      ctx.thread.retainedPreview = "removed prompt";
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const remove = ctx.store.removeFailedTurns.bind(ctx.store);
+      vi.spyOn(ctx.store, "removeFailedTurns").mockImplementationOnce(async (args) => {
+        entered.resolve();
+        await resume.promise;
+        return remove(args);
+      });
+      const rewind = () =>
+        executeExternalThreadRollback({
+          derived: ctx.thread,
+          rollback: { threadId: ctx.thread.id, numTurns: 1 },
+          rewindBeforeTurnId: failed,
+          adapters: ctx.adapters,
+          repository: ctx.repository,
+          runtime: ctx.runtime,
+        });
+      const first = rewind();
+      await entered.promise;
+      const second = rewind();
+      resume.resolve();
+      expect(await first).toMatchObject({ ok: true, thread: { turns: [] } });
+      expect(await second).toMatchObject({ ok: false, error: { code: -32072 } });
+      expect((await ctx.store.getThread(ctx.thread.id))?.failedTurns).toBeUndefined();
+      expect(activePreviewFields(ctx.thread)).not.toHaveProperty("preview");
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it("refuses to replace Native history when a retained Turn still awaits its identity", async () => {
+    const ctx = await setupExternalThread({ turns: 2 });
+    try {
+      const failed = hostTurnIdSchema.parse("failed-mid");
+      const pending = hostTurnIdSchema.parse("retained-pending");
+      ctx.thread.record = await ctx.store.saveFailedTurn(ctx.thread.id, {
+        hostTurnId: failed,
+        afterTurnId: hostTurnIdSchema.parse("t-0"),
+        error: "executionFailed",
+      });
+      ctx.thread.pendingIdentityTurns.push({
+        hostTurnId: pending,
+        submissionId: "not-yet-in-native-history",
+        turn: { id: pending, status: "completed", items: [] },
+      });
+      const result = await executeExternalThreadRollback({
+        derived: ctx.thread,
+        rollback: { threadId: ctx.thread.id, numTurns: 1 },
+        rewindBeforeTurnId: failed,
+        adapters: ctx.adapters,
+        repository: ctx.repository,
+        runtime: ctx.runtime,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: -32080, message: expect.stringContaining("identity") },
+      });
+      expect(ctx.thread.turns.map((turn) => turn.id)).toContain(pending);
+      expect((await ctx.store.getThread(ctx.thread.id))?.failedTurns?.[0]?.hostTurnId).toBe(failed);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it("rewinds an unmapped failed Turn followed by a later mapped Turn and rejects unconfirmed failedTurnSubmissions", async () => {
+    const ctx = await setupExternalThread({ turns: 2, fork: true, rollbackLastTurn: true });
+    try {
+      const failedMid = hostTurnIdSchema.parse("failed-mid");
+      ctx.thread.record = await ctx.store.saveFailedTurn(
+        ctx.thread.id,
+        {
+          hostTurnId: failedMid,
+          afterTurnId: hostTurnIdSchema.parse("t-0"),
+          error: "executionFailed",
+        },
+        "pending-sub",
+      );
+      // Pending submissionId could still materialize in native history: refuse Host-only/rewind prune.
+      const pendingBlocked = await executeExternalThreadRollback({
+        derived: ctx.thread,
+        rollback: { threadId: ctx.thread.id, numTurns: 1 },
+        rewindBeforeTurnId: failedMid,
+        adapters: ctx.adapters,
+        repository: ctx.repository,
+        runtime: ctx.runtime,
+      });
+      expect(pendingBlocked).toMatchObject({
+        ok: false,
+        error: {
+          code: -32080,
+          message: "External rollback includes a Turn without a confirmed Native identity",
+        },
+      });
+    } finally {
+      await ctx.cleanup();
+    }
+
+    const ctx2 = await setupExternalThread({ turns: 2, fork: true, rollbackLastTurn: true });
+    try {
+      const failedMid = hostTurnIdSchema.parse("failed-mid");
+      ctx2.thread.record = await ctx2.store.saveFailedTurn(ctx2.thread.id, {
+        hostTurnId: failedMid,
+        afterTurnId: hostTurnIdSchema.parse("t-0"),
+        error: "executionFailed",
+      });
+      const candidateRef = nativeSessionRefSchema.parse({
+        harnessId,
+        nativeSessionId: "ext-session-after-mid",
+        formatVersion: 1,
+      });
+      const candidate = new FakeHarnessSession(
+        harnessId,
+        ctx2.adapter.catalog,
+        undefined,
+        candidateRef,
+        makeSnapshot(candidateRef.nativeSessionId, 1),
+      );
+      const openSpy = vi.spyOn(ctx2.adapter, "open").mockResolvedValueOnce({
+        ok: true,
+        value: candidate,
+      });
+
+      // Displayed order: [t-0, failed-mid, t-1]. Rewinding to failed-mid drops both t-1 and failed-mid.
+      const result = await executeExternalThreadRollback({
+        derived: ctx2.thread,
+        rollback: { threadId: ctx2.thread.id, numTurns: 1 },
+        rewindBeforeTurnId: failedMid,
+        adapters: ctx2.adapters,
+        repository: ctx2.repository,
+        runtime: ctx2.runtime,
+      });
+      expect(result.ok).toBe(true);
+      expect(openSpy).toHaveBeenCalledWith(expect.objectContaining({ kind: "rollbackLastTurn" }));
+      const persisted = await ctx2.store.getThread(ctx2.thread.id);
+      expect(persisted?.turnMappings.map((m) => m.hostTurnId)).toEqual(["t-0"]);
+      expect(persisted?.failedTurns).toBeUndefined();
+      expect(ctx2.runtime.get(ctx2.thread.id)?.turns.map((t) => t.id)).toEqual(["t-0"]);
+    } finally {
+      await ctx2.cleanup();
     }
   });
 });

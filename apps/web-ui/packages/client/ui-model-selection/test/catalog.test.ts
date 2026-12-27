@@ -493,4 +493,64 @@ describe("ModelCatalogDirectory SWR, seeding, and cold-boot snapshot", () => {
 
     harness.dispose();
   });
+
+  it("reuses the shared catalog via loadCatalog() and throttles rapid focus/visibility refreshes", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-26T12:00:00Z"));
+      const focusListeners: Array<() => void> = [];
+      const visibilityListeners: Array<() => void> = [];
+      const effectDisposers: Array<() => void> = [];
+      vi.stubGlobal("window", {
+        addEventListener: (event: string, fn: () => void) => {
+          if (event === "focus") focusListeners.push(fn);
+        },
+        removeEventListener: () => {},
+      });
+      vi.stubGlobal("document", {
+        visibilityState: "visible",
+        addEventListener: (event: string, fn: () => void) => {
+          if (event === "visibilitychange") visibilityListeners.push(fn);
+        },
+        removeEventListener: () => {},
+      });
+
+      let calls = 0;
+      const harness = createTestHarness({
+        initialHostHome: "/Users/alice",
+        modelCatalog: async () => {
+          calls += 1;
+          return { ok: true, value: hostACatalog };
+        },
+      });
+      harness.ctx.effect = (fn: () => () => void) => {
+        effectDisposers.push(fn());
+        return () => {};
+      };
+
+      const resolver = new ModelDirectoryResolver(harness.ctx);
+      const first = await resolver.loadCatalog();
+      const second = await resolver.loadCatalog();
+      expect(first).toBe(hostACatalog);
+      expect(second).toBe(hostACatalog);
+      expect(calls).toBe(1);
+
+      // Immediate visibility + focus burst stays within cooldown and triggers zero extra fetches.
+      for (const fn of visibilityListeners) fn();
+      for (const fn of focusListeners) fn();
+      await Promise.resolve();
+      expect(calls).toBe(1);
+
+      // After cooldown expires, focus refreshes once and throttles the immediate follow-up event.
+      vi.advanceTimersByTime(31_000);
+      for (const fn of focusListeners) fn();
+      for (const fn of visibilityListeners) fn();
+      await vi.waitFor(() => expect(calls).toBe(2));
+
+      for (const dispose of effectDisposers) dispose();
+      harness.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

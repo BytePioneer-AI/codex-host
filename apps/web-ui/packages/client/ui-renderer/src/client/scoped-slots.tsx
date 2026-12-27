@@ -49,7 +49,7 @@ import {
   useRootBinding,
   useScopeBinding,
 } from "./bindings.tsx";
-import { SlotAssemblyError } from "./errors.ts";
+import { SlotAssemblyError, excludeKey, filterExcluded } from "./errors.ts";
 import { SlotErrorFallbackCard } from "./SlotErrorFallback.tsx";
 
 /**
@@ -1389,7 +1389,7 @@ function StrictSessionEntry({
   hasHookContext: boolean;
   onEntryError: (error: unknown) => void;
   only?: string | undefined;
-  exclude?: string | undefined;
+  exclude?: string | readonly string[] | undefined;
   showDefaultFallback?: boolean | undefined;
   locale?: LocaleFace | undefined;
 }) {
@@ -1401,7 +1401,7 @@ function StrictSessionEntry({
   }
   const scopedBinding = binding as ScopedStandardSourceBinding;
   const generationKey = sessionGenerationKeyOf(scopedBinding);
-  const resetKey = `${scopedBinding.key}:${generationKey}:${only ?? ""}:${exclude ?? ""}`;
+  const resetKey = `${scopedBinding.key}:${generationKey}:${only ?? ""}:${excludeKey(exclude)}`;
   // Per-session remount rides this key; per-entry remount rides the outer
   // element's entry-identity key (the outlet's guarded() call).
   return (
@@ -1491,7 +1491,7 @@ function renderOutletContent(
   const slotInjected = cachedSlotInject(spec.inject);
 
   const isRecoverableMainSlot = RECOVERABLE_MAIN_SLOTS.has(slotKey);
-  const baseResetKey = `${scopeBinding.key ?? ""}:${opts?.only ?? ""}:${opts?.exclude ?? ""}`;
+  const baseResetKey = `${scopeBinding.key ?? ""}:${opts?.only ?? ""}:${excludeKey(opts?.exclude)}`;
 
   // The boundary must wrap the Entry ELEMENT, not live inside it: inject
   // factories and kit synthesis run in the Entry body and must land in the
@@ -1625,7 +1625,7 @@ function renderOutletContent(
   }
   let list = [...rows].sort((a, b) => a.order - b.order);
   if (opts?.only !== undefined) list = list.filter((item) => item.id === opts.only);
-  if (opts?.exclude !== undefined) list = list.filter((item) => item.id !== opts.exclude);
+  list = filterExcluded(list, opts?.exclude);
   if (list.length === 0) return <>{opts?.fallback ?? null}</>;
   // Winner rows key by entry identity (see entryKeyOf); dry-cell rows key by
   // id — the disjoint prefixes keep the two namespaces from colliding.

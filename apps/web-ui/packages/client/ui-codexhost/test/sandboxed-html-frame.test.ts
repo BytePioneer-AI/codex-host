@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
-import { buildSandboxedSrcDoc } from "../src/client/ui-cards/SandboxedHtmlFrame.tsx";
+import { StrictMode, act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  SandboxedHtmlFrame,
+  buildSandboxedSrcDoc,
+} from "../src/client/ui-cards/SandboxedHtmlFrame.tsx";
 import { UiCardsStore } from "../src/client/ui-cards/ui-cards-store.ts";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const CSP_MARKER = '<meta http-equiv="Content-Security-Policy"';
 const BASE_THEME = { colorScheme: "light" as const, vars: {} };
@@ -90,5 +97,171 @@ describe("UiCardsStore silent draft sync", () => {
 
     unsubscribe();
     store.dispose();
+  });
+});
+
+describe("SandboxedHtmlFrame blob: URL loading", () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+
+  afterEach(() => {
+    if (root) {
+      act(() => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    container?.remove();
+    container = null;
+    vi.restoreAllMocks();
+  });
+
+  it("loads via same-origin blob: src with sandbox=allow-scripts and revokes URLs on html/resetKey changes and unmount", () => {
+    let seq = 0;
+    const createdBlobs: Blob[] = [];
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      seq += 1;
+      if (blob instanceof Blob) createdBlobs.push(blob);
+      const url = `blob:https://codexhost.local/card-${String(seq)}`;
+      createdUrls.push(url);
+      return url;
+    });
+    const revokeObjectURL = vi.fn((url: string) => {
+      revokedUrls.push(url);
+    });
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      writable: true,
+      value: createObjectURL,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true,
+      writable: true,
+      value: revokeObjectURL,
+    });
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root?.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(SandboxedHtmlFrame, {
+            html: "<p>hello mobile</p>",
+            title: "Demo card",
+            interactionMode: "informational",
+            resetKey: 0,
+          }),
+        ),
+      );
+    });
+
+    const iframe = container.querySelector("iframe");
+    expect(iframe).not.toBeNull();
+    expect(iframe?.getAttribute("src")).toBe(createdUrls.at(-1));
+    expect(iframe?.getAttribute("src")?.startsWith("blob:")).toBe(true);
+    expect(iframe?.hasAttribute("srcdoc")).toBe(false);
+    expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(iframe?.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(createdBlobs.at(-1)?.type).toBe("text/html;charset=utf-8");
+
+    const activeAfterMount = createdUrls.at(-1)!;
+    // StrictMode double-invocation revokes the discarded first URL while keeping the active one live.
+    expect(revokedUrls).not.toContain(activeAfterMount);
+
+    // Updating resetKey creates a fresh blob URL and revokes the previous active URL.
+    act(() => {
+      root?.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(SandboxedHtmlFrame, {
+            html: "<p>hello mobile</p>",
+            title: "Demo card",
+            interactionMode: "informational",
+            resetKey: 1,
+          }),
+        ),
+      );
+    });
+
+    const iframeAfterReset = container.querySelector("iframe");
+    const activeAfterReset = createdUrls.at(-1)!;
+    expect(activeAfterReset).not.toBe(activeAfterMount);
+    expect(iframeAfterReset?.getAttribute("src")).toBe(activeAfterReset);
+    expect(iframeAfterReset?.hasAttribute("srcdoc")).toBe(false);
+    expect(revokedUrls).toContain(activeAfterMount);
+    expect(revokedUrls).not.toContain(activeAfterReset);
+
+    // Updating html also swaps and revokes.
+    act(() => {
+      root?.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(SandboxedHtmlFrame, {
+            html: "<p>updated</p>",
+            title: "Demo card",
+            interactionMode: "informational",
+            resetKey: 1,
+          }),
+        ),
+      );
+    });
+
+    const activeAfterHtmlChange = createdUrls.at(-1)!;
+    expect(activeAfterHtmlChange).not.toBe(activeAfterReset);
+    expect(container.querySelector("iframe")?.getAttribute("src")).toBe(activeAfterHtmlChange);
+    expect(revokedUrls).toContain(activeAfterReset);
+
+    // Unmounting revokes the final active URL.
+    act(() => {
+      root?.unmount();
+    });
+    root = null;
+    expect(revokedUrls).toContain(activeAfterHtmlChange);
+    expect(revokedUrls.length).toBe(createdUrls.length);
+  });
+
+  it("falls back to srcDoc when URL.createObjectURL is unavailable", () => {
+    const originalCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+
+    try {
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      act(() => {
+        root?.render(
+          createElement(SandboxedHtmlFrame, {
+            html: "<p>fallback</p>",
+            title: "Fallback card",
+            interactionMode: "informational",
+          }),
+        );
+      });
+
+      const iframe = container.querySelector("iframe");
+      expect(iframe).not.toBeNull();
+      expect(iframe?.hasAttribute("src")).toBe(false);
+      expect(iframe?.getAttribute("srcdoc")).toContain("<p>fallback</p>");
+      expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
+    } finally {
+      if (originalCreate) {
+        Object.defineProperty(URL, "createObjectURL", originalCreate);
+      } else {
+        delete (URL as { createObjectURL?: unknown }).createObjectURL;
+      }
+    }
   });
 });

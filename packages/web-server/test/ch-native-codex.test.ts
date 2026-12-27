@@ -170,12 +170,14 @@ it("lists native and external Threads and continues native history with its orig
     sessionId: "native-existing",
     requestId: "native-followup",
     content: [{ type: "text", text: "continue here" }],
+    composerSuggestions: true,
   });
   const starts = host.requests.filter((r) => r.method === "turn/start");
   assert.equal(starts.length, 1);
   assert.equal(starts[0]?.params.threadId, "native-existing");
   assert.equal(starts[0]?.params.model, undefined);
   assert.equal(starts[0]?.params.approvalPolicy, undefined);
+  assert.equal(starts[0]?.params.composerSuggestions, undefined);
   assert.equal(host.threads.get("native-existing")?.turns.length, 2);
   assert.equal(
     host.requests.some(

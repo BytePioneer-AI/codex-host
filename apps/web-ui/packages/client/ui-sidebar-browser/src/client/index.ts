@@ -43,6 +43,7 @@ import {
   readPersistedBrowserTabStates,
   type InspectedBrowserTab,
 } from "./collab/collab-reconcile.ts";
+import { observeCollabBrowserFocus } from "./collab/collab-focus.ts";
 import { BrowserChoiceRow, type BrowserChoiceRowInjected } from "./settings/BrowserChoiceRow.tsx";
 import { DirectSession } from "./remote/DirectSession.ts";
 import { createRemotePage } from "./remote/pages.ts";
@@ -71,6 +72,24 @@ export type {
   BrowserSandboxControl,
   BrowserStreamMetrics,
 } from "./browser/BrowserFrame.ts";
+export {
+  dispatchRemoteDownload,
+  dispatchSidebarBrowserDownloadEvent,
+  getMobileDownloadsBridge,
+  getRegisteredSidebarBrowserDownloadEventHandler,
+  registerSidebarBrowserDownloadEventHandler,
+  registerSidebarBrowserDownloadHandler,
+  sidebarBrowserDownloadUrl,
+  streamToMobileDownloadsBridge,
+} from "./remote/downloads.ts";
+export type {
+  DispatchRemoteDownloadOptions,
+  DispatchSidebarBrowserDownloadEventOptions,
+  MobileDownloadsBridgeV1,
+  RemoteDownloadDescriptor,
+  RemoteDownloadDispatchKind,
+  RemoteDownloadHandler,
+} from "./remote/downloads.ts";
 export {
   buildCollabTabKey,
   decodeSessionIdentity,
@@ -455,6 +474,52 @@ export function apply(ctx: Context): void {
 
   ctx.effect(
     () =>
+      observeCollabBrowserFocus({
+        mounted: ctx.sidebarRight.mounted,
+        expanded: ctx.sidebarRight.expanded,
+        activeTab: ctx.sidebarRight.activeTab,
+        activeTabHost: ctx.sidebarRight.activeTabHost,
+        collabStore,
+        inspectActiveTab: (sessionId, tabId) => {
+          const sessionKey = String(sessionId);
+          const binding = collabStore.findBindingForTabId(sessionKey, tabId);
+          let navParams:
+            | {
+                readonly tabKey?: string;
+                readonly collabTab?: boolean;
+                readonly attachOnly?: boolean;
+              }
+            | undefined;
+          try {
+            navParams = ctx.sidebarRight.tabDomain
+              .occurrence(sessionId, { id: tabId })
+              .navigation.getSnapshot().params as typeof navParams;
+          } catch {
+            navParams = undefined;
+          }
+          const liveByTab = sessionBrowserStores.get(sessionKey)?.getSnapshot().byTab;
+          const saved = (liveByTab ?? readPersistedBrowserTabStates(sessionKey))?.[tabId];
+          const tabKey = binding?.tabKey ?? navParams?.tabKey ?? saved?.remoteTabKey;
+          const summary = collabStore.getSummaryForTab(sessionKey, tabId, tabKey);
+          return {
+            collabTab:
+              summary?.collabTab === true ||
+              navParams?.collabTab === true ||
+              saved?.collabTab === true,
+            attachOnly: navParams?.attachOnly === true,
+            ...(tabKey === undefined ? {} : { tabKey }),
+            ...(summary?.controlMode === undefined ? {} : { controlMode: summary.controlMode }),
+          };
+        },
+        setRightbarFocus: (policy) => {
+          ctx.sidebarRight.setRightbarFocus(policy);
+        },
+      }),
+    "ui-sidebar-browser.collab-focus",
+  );
+
+  ctx.effect(
+    () =>
       ctx.slots.inject("conversation.input.dock", () =>
         ctx.slots.register(
           {
@@ -475,13 +540,21 @@ export function apply(ctx: Context): void {
     "ui-sidebar-browser.collab-dock",
   );
 
+  const toggleFullscreen = (element?: Element | null): void => {
+    const target = ctx.sidebarRight.commandTarget(element);
+    if (target !== undefined) ctx.sidebarRight.toggleFullscreen(target);
+  };
+
   const installFrames = (
     scope: Context,
     factory: (sessionId: BrowserBodyProps["sessionId"]) => BrowserPageFactory,
   ): void => {
     const controllers = new Map<
       BrowserBodyProps["sessionId"],
-      BrowserInjected & { readonly collabStore: SidebarBrowserCollabStore }
+      BrowserInjected & {
+        readonly collabStore: SidebarBrowserCollabStore;
+        readonly toggleFullscreen: (element?: Element | null) => void;
+      }
     >();
     scope.effect(
       () => async () => {
@@ -517,6 +590,7 @@ export function apply(ctx: Context): void {
                     preferences,
                   ),
                   collabStore,
+                  toggleFullscreen,
                 };
                 controllers.set(sessionId, controller);
                 return controller;

@@ -933,3 +933,228 @@ it("announces thread/started immediately for a Role Thread with deferred native 
     await stopFixture(fixture);
   }
 });
+
+it("re-injects the Role card on the next official Codex turn after compaction and not on uncompacted turns (#3167)", async () => {
+  const fixture = createFixture();
+  const call = client(fixture);
+  try {
+    await fixture.ready;
+    const initializing = call("initialize", {
+      clientInfo: { name: "roles-compact-test", version: "1" },
+      capabilities: { experimentalApi: true },
+    });
+    const init = await readJsonLine(fixture.official.stdin);
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(init),
+      result: { userAgent: "official" },
+    });
+    await initializing;
+    expect(await readJsonLine(fixture.official.stdin)).toMatchObject({ method: "initialized" });
+
+    await call(ROLES_SAVE_METHOD, {
+      ...input,
+      slug: "reviewer",
+      harnessId: "codex",
+      model: undefined,
+      thinkingOptionId: undefined,
+    });
+
+    const starting = call("thread/start", {
+      cwd: "/synthetic",
+      config: { codexhostRoleSlug: "reviewer" },
+    });
+    const startReq = await readJsonLine(fixture.official.stdin);
+    expect(startReq.params).toMatchObject({ developerInstructions: envelope });
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(startReq),
+      result: { thread: { id: "codex-compact-role", cwd: "/synthetic" } },
+    });
+    await starting;
+
+    const sendTurn = async (text: string, turnId: string) => {
+      const pending = call("turn/start", {
+        threadId: "codex-compact-role",
+        input: [{ type: "text", text }],
+      });
+      const req = await readJsonLine(fixture.official.stdin);
+      writeRequest(fixture.official.stdout, {
+        id: requiredMessageId(req),
+        result: { turn: { id: turnId, status: "inProgress", items: [] } },
+      });
+      await pending;
+      writeRequest(fixture.official.stdout, {
+        method: "turn/completed",
+        params: {
+          threadId: "codex-compact-role",
+          turn: { id: turnId, status: "completed", items: [] },
+        },
+      });
+      return req.params as { input: Array<{ type: string; text?: string }> };
+    };
+
+    const turn1 = await sendTurn("first message", "t1");
+    expect(turn1.input[0]?.text).toBe("first message");
+
+    writeRequest(fixture.official.stdout, {
+      method: "thread/compacted",
+      params: { threadId: "codex-compact-role" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const turn2 = await sendTurn("after thread/compacted", "t2");
+    expect(turn2.input[0]?.text).toBe(`${envelope}\n\nafter thread/compacted`);
+
+    const turn3 = await sendTurn("uncompacted follow-up", "t3");
+    expect(turn3.input[0]?.text).toBe("uncompacted follow-up");
+
+    writeRequest(fixture.official.stdout, {
+      method: "item/completed",
+      params: {
+        threadId: "codex-compact-role",
+        turnId: "t3",
+        item: { id: "cmp-1", type: "contextCompaction" },
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const turn4 = await sendTurn("after item contextCompaction", "t4");
+    expect(turn4.input[0]?.text).toBe(`${envelope}\n\nafter item contextCompaction`);
+
+    // Rejected turn/start (JSON-RPC error) must NOT clear the compaction token.
+    writeRequest(fixture.official.stdout, {
+      method: "thread/compacted",
+      params: { threadId: "codex-compact-role" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const rejectedPending = call("turn/start", {
+      threadId: "codex-compact-role",
+      input: [{ type: "text", text: "rejected attempt" }],
+    });
+    const rejectedReq = await readJsonLine(fixture.official.stdin);
+    expect((rejectedReq.params as { input: Array<{ text?: string }> }).input[0]?.text).toBe(
+      `${envelope}\n\nrejected attempt`,
+    );
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(rejectedReq),
+      error: { code: -32000, message: "busy" },
+    });
+    expect(await rejectedPending).toHaveProperty("error");
+
+    const retryAfterError = await sendTurn("retry after error", "t5");
+    expect(retryAfterError.input[0]?.text).toBe(`${envelope}\n\nretry after error`);
+
+    // Non-array input cannot receive the Role envelope and must NOT consume the compaction token.
+    writeRequest(fixture.official.stdout, {
+      method: "thread/compacted",
+      params: { threadId: "codex-compact-role" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const nonArrayPending = call("turn/start", {
+      threadId: "codex-compact-role",
+      input: "invalid-non-array",
+    });
+    const nonArrayReq = await readJsonLine(fixture.official.stdin);
+    expect((nonArrayReq.params as { input: unknown }).input).toBe("invalid-non-array");
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(nonArrayReq),
+      result: { turn: { id: "t-non-array", status: "inProgress", items: [] } },
+    });
+    await nonArrayPending;
+    writeRequest(fixture.official.stdout, {
+      method: "turn/completed",
+      params: {
+        threadId: "codex-compact-role",
+        turn: { id: "t-non-array", status: "completed", items: [] },
+      },
+    });
+
+    const afterNonArray = await sendTurn("valid after non-array", "t6");
+    expect(afterNonArray.input[0]?.text).toBe(`${envelope}\n\nvalid after non-array`);
+
+    // Role re-injection must read from the already-rewritten frame params (preserving delegation rewrites).
+    writeRequest(fixture.official.stdout, {
+      method: "thread/compacted",
+      params: { threadId: "codex-compact-role" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const delegationTurn = await sendTurn(
+      "First ask [@审查官](subagent://codexhost-role/reviewer), then summarize.",
+      "t7",
+    );
+    expect(delegationTurn.input[0]?.text).toContain(envelope);
+    expect(delegationTurn.input[0]?.text).toContain("First ask @审查官, then summarize.");
+    expect(JSON.stringify(delegationTurn)).toContain("delegate start --role reviewer");
+  } finally {
+    await stopFixture(fixture);
+  }
+});
+
+it("re-injects the Role card on the next external Harness turn after compaction and strips it from replay (#3167)", async () => {
+  const fixture = createFixture();
+  const call = client(fixture);
+  try {
+    await fixture.ready;
+    const saved = rolesSaveResultSchema.parse(
+      (
+        await call(ROLES_SAVE_METHOD, {
+          ...input,
+          slug: "ext-reviewer",
+          harnessId: "pi",
+        })
+      ).result,
+    ).role;
+    const started = await call("thread/start", {
+      roleSlug: saved.slug,
+      cwd: "/synthetic",
+      historyMode: "paginated",
+    });
+    const threadId = hostThreadIdSchema.parse(
+      ((started.result as JsonObject).thread as JsonObject).id,
+    );
+    const extEnvelope = `<codexhost_role slug="ext-reviewer" name="审查官 &quot;甲&quot;">\n${input.instructions}\n</codexhost_role>`;
+
+    const sendTurn = async (text: string, compact = false) => {
+      const reply = await call("turn/start", { threadId, input: [{ type: "text", text }] });
+      const turnId = String(((reply.result as JsonObject).turn as JsonObject).id);
+      const session = fixture.adapter.sessions[0]!;
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      if (compact) {
+        const itemId = session.startContextCompaction();
+        session.completeItem(itemId, { status: "succeeded" });
+      }
+      session.appendText("answer");
+      session.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+    };
+
+    await sendTurn("first", true);
+    await sendTurn("second after compact", false);
+    await sendTurn("third uncompacted", false);
+
+    const native = await fixture.adapter.sessions[0]!.readSnapshot();
+    if (!native.ok) throw new Error(native.error.message);
+    expect(native.value.turns.map(({ input }) => input[0]?.text)).toEqual([
+      `${extEnvelope}\n\nfirst`,
+      `${extEnvelope}\n\nsecond after compact`,
+      "third uncompacted",
+    ]);
+
+    const history = await call("thread/turns/list", { threadId, limit: 20, itemsView: "full" });
+    expect(history.result).toMatchObject({
+      data: expect.arrayContaining([
+        expect.objectContaining({
+          items: expect.arrayContaining([
+            expect.objectContaining({
+              type: "userMessage",
+              content: [{ type: "text", text: "second after compact", text_elements: [] }],
+            }),
+          ]),
+        }),
+      ]),
+    });
+    const record = await fixture.mappingStore.getThread(threadId);
+    expect(record?.injectedTurnPrefixes?.length).toBeGreaterThanOrEqual(2);
+  } finally {
+    await stopFixture(fixture);
+  }
+});

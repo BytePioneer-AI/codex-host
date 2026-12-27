@@ -199,6 +199,7 @@
   "message.bringToMain": "带回主会话",
   "message.bringToMainAdded": "已引用到主会话",
   "message.bringToMainFailed": "无法引用到主会话",
+  "message.browserHandback.label": "已交还侧栏浏览器",
   "message.collapse": "收起",
   "message.compaction": "上下文已压缩",
   "message.compaction.commandTitle": "compact",

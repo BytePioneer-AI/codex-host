@@ -17,7 +17,7 @@ export const DEFAULT_GROUP_MAX_AGENT_HOPS = 10;
 export const LEGACY_MAX_GROUP_AGENT_HOPS = 20;
 export const MAX_GROUP_AGENT_HOPS = 200;
 export const GROUP_NOTICE_MAX_LENGTH = 2_000;
-export const MAX_FORMER_THREAD_IDS_PER_SEAT = 32;
+const MAX_FORMER_THREAD_IDS_PER_SEAT = 32;
 export const GROUP_ATTACHMENT_ID_MAX_LENGTH = 256;
 export const GROUP_ATTACHMENT_FILE_ID_PREFIX = "web-file:";
 export const GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH = 64;
@@ -638,12 +638,28 @@ function readXmlAttribute(attrs: string, name: string): string | undefined {
   return match?.[1] === undefined ? undefined : unescapeGroupXml(match[1]);
 }
 
+function stripLeadingRoleEnvelopeForGroup(text: string): string {
+  if (!text.startsWith("<codexhost_role ")) return text;
+  const openEnd = text.indexOf(">", "<codexhost_role ".length);
+  if (openEnd === -1) return text;
+  const closeTag = "</codexhost_role>";
+  let searchFrom = openEnd + 1;
+  while (searchFrom <= text.length) {
+    const closeIndex = text.indexOf(closeTag, searchFrom);
+    if (closeIndex === -1) return text;
+    const rest = text.slice(closeIndex + closeTag.length).trimStart();
+    if (rest.startsWith("<codexhost_group ") && !rest.includes(closeTag)) return rest;
+    searchFrom = closeIndex + closeTag.length;
+  }
+  return text;
+}
+
 /**
  * Parse a `<codexhost_group ...>...</codexhost_group>` wake envelope sent to a member Thread
  * into display-ready structured data, supporting both slim and legacy envelopes.
  */
 export function parseGroupContextMessage(text: string): ParsedGroupContextMessage | null {
-  const trimmed = text.trim();
+  const trimmed = stripLeadingRoleEnvelopeForGroup(text.trim());
   if (!trimmed.startsWith("<codexhost_group ") || !trimmed.endsWith("</codexhost_group>")) {
     return null;
   }

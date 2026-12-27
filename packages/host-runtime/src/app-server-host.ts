@@ -173,6 +173,7 @@ import {
 import { RoleCatalogService } from "./role-catalog.js";
 import { RoleStore } from "./role-store.js";
 import { isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
+import { reparentDelegationsAfterHandoff } from "./handoff-delegation-reparent.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import {
   GroupRoomHost,
@@ -195,7 +196,7 @@ import * as uiCardsBridge from "./ui-cards-host-bridge.js";
 import type { ScheduleEngine } from "./schedule-engine.js";
 import {
   ensureOfficialThreadSubscribedForSend,
-  officialDelegationPermissionSettings,
+  startOfficialDelegationThread,
 } from "./schedule-host-bridge.js";
 import { handleSharedHostNotification } from "./shared-host-notifications.js";
 import {
@@ -218,10 +219,17 @@ import {
 } from "./group-native-turns.js";
 import { groupFinalText, readExternalGroupFinalResult } from "./group-turn-text.js";
 import {
+  RoleCompactionTracker,
+  attachOfficialRoleSnapshots,
+  prepareOfficialRoleTurnStart,
+  resolveCompactedExternalRole,
+  resumeUnmaterializedOfficialRoleThread,
   roleInstructions,
   roleSnapshot,
   roleThreadParams,
   roleThreadStartup,
+  saveOfficialGroupRole,
+  startOfficialRoleThreadResult,
   threadRoleFields,
 } from "./role-threads.js";
 import { managedDelegationSkillReference } from "./delegation-skill.js";
@@ -358,14 +366,19 @@ import {
   holdInjectedItems,
   hasKnownSideChatBoundary,
   ownTurns,
+  prependCompactedRoleInjectedText,
   releaseInjectedText,
   isDeferredPendingRecord,
   withRoleOnlyInjectedText,
   type InjectedTurnText,
 } from "./external-thread-side-chat.js";
 import { settleExternalOutputFailure } from "./external-output-failure.js";
+import { isPassiveTelemetryOutput } from "./external-thread-idle-release.js";
 import { SessionImportRequests } from "./session-import-requests.js";
 import {
+  findSharedDelegationQuestion,
+  sharedDelegationQuestions,
+  sharedDelegationReply,
   sharedQuestion,
   summarizeSharedQuestion,
   usesSharedQuestionCard,
@@ -380,7 +393,10 @@ import {
   ExternalThreadSearchRequestError,
   searchExternalThreadOccurrences,
 } from "./external-thread-search.js";
-import { executeExternalThreadRollback } from "./external-thread-rollback.js";
+import {
+  executeExternalThreadRollback,
+  externalTurnAdmissionBusy,
+} from "./external-thread-rollback.js";
 import {
   createExternalThreadRecordInput,
   createProductionExternalThreadStore,
@@ -494,6 +510,7 @@ import {
 import { rememberNativeListSeconds } from "./delegation-thread-list-merge.js";
 import { QuestionInteractions } from "./question-interactions.js";
 import {
+  delegationQuestions,
   NATIVE_ASYNC_QUESTION_WINDOW,
   type NativeAsyncQuestions,
 } from "./native-async-questions.js";
@@ -596,9 +613,13 @@ import {
 import {
   canSelectCodexApproveForMe,
   CODEX_APPROVE_FOR_ME_MODE,
+  CODEX_DANGER_FULL_ACCESS_PROFILE,
+  CODEX_READ_ONLY_PROFILE,
   CODEX_WORKSPACE_PROFILE,
-  codexApproveForMeSettings,
   isAutomaticCodexReviewer,
+  nativePermissionSettingsForMode,
+  needsNativePermissionRequirements,
+  resolveNativePermissionUpdateSettings,
 } from "./codex-runtime/native-permission-presets.js";
 import {
   nativeThreadConfiguration,
@@ -628,10 +649,9 @@ const OFFICIAL_THINKING_LABELS = new Map([
   ["max", "Max"],
   ["ultra", "Ultra"],
 ]);
-const CODEX_DANGER_FULL_ACCESS_PROFILE = ":danger-full-access";
 const OFFICIAL_PERMISSION_LABELS = new Map([
-  [":read-only", "Read only"],
-  [":workspace", "Workspace write"],
+  [CODEX_READ_ONLY_PROFILE, "Read only"],
+  [CODEX_WORKSPACE_PROFILE, "Workspace write"],
   [CODEX_DANGER_FULL_ACCESS_PROFILE, "Full access"],
 ]);
 // Native Codex account quota is still pulled through its official API; keep
@@ -1385,20 +1405,6 @@ const COLD_HISTORY_CAPABILITIES = {
   rollbackLastTurn: false,
 } as const;
 
-function isPassiveTelemetryOutput(output: HarnessOutput): boolean {
-  if (output.kind !== "event") return false;
-  switch (output.event.type) {
-    case "session.usage.changed":
-    case "session.accountCredits.changed":
-    case "usage.request":
-    case "usage.request.timing":
-    case "usage.history":
-      return true;
-    default:
-      return false;
-  }
-}
-
 const OFFICIAL_BLOCKING_SERVER_REQUEST_PATTERN =
   /requestApproval|requestUserInput|elicitation\/request|review\/request/u;
 
@@ -1499,7 +1505,7 @@ export class AppServerHost {
   readonly #unsubscribeGroupTurns: () => void;
   #unsubscribeRoleLookup?: () => void;
   #pendingDesktopApprovals = new Map<HostApprovalRequestId, PendingDesktopApproval>();
-  // Shared multi-select cards retain the upstream Host-value reply protocol.
+  // Shared question cards retain the upstream Host-value reply protocol.
   #pendingDesktopQuestions = new Map<HostQuestionRequestId, PendingDesktopQuestion>();
   /** Desktop Question requests shared with delegation; async state belongs to the native channel. */
   readonly #questions = new QuestionInteractions({
@@ -1523,7 +1529,11 @@ export class AppServerHost {
   readonly #replyGuards = new Map<unknown, Set<{ answered: boolean }>>();
   #pendingOfficialTurnStarts = new Map<
     unknown,
-    { threadId: string; completedTurnIds: Set<string> }
+    {
+      threadId: string;
+      completedTurnIds: Set<string>;
+      roleCompaction?: { threadId: string; token: number };
+    }
   >();
   #activeWorkDrainWaiters = new Set<() => void>();
   #pendingOfficialDelegationThreads = new Set<string>();
@@ -1589,6 +1599,7 @@ export class AppServerHost {
     string,
     { generation: number; result: JsonObject }
   >();
+  readonly #roleCompactions = new RoleCompactionTracker();
   readonly #activeConfigurationSelects = new Map<string, number>();
   readonly #externalQueue = new ExternalThreadQueue();
   readonly #queuedTurnStarts = new Map<
@@ -2550,6 +2561,7 @@ export class AppServerHost {
       publishExternalQueue: (threadId) => this.#publishExternalQueue(threadId),
       startNextQueuedExternalTurn: (thread) => this.#startNextQueuedExternalTurn(thread),
       onThreadCompacted: (thread) => {
+        this.#roleCompactions.mark(thread.id);
         this.#groups.threadCompacted(thread.id);
       },
       onTurnCompleted: (thread, turn) => {
@@ -3318,9 +3330,6 @@ export class AppServerHost {
       !this.#closeRequested &&
       this.#options.sharedThreads?.options.delegateCreates !== true &&
       this.#options.remoteControlGroupRooms?.primary !== false;
-    const seatBackfill = isPrimaryHost
-      ? this.#groups.backfillFormerSeatThreads().catch((error) => this.#diagnose(error))
-      : undefined;
     if (isPrimaryHost && this.#ownsSchedules)
       await this.#schedules.start().catch((error) => this.#diagnose(error));
     if (!this.#closeRequested && !this.#options.hostExtensions) void this.hostExtensions?.start();
@@ -3399,7 +3408,6 @@ export class AppServerHost {
       this.#externalPrewarms.clear();
       this.#pendingOfficialTurnStarts.clear();
       this.#routeObservationTracker.clear();
-      await seatBackfill;
       this.#unregisterDelegationApi?.();
       this.#unregisterDelegationApi = undefined;
       this.#closeDelegatedActivity();
@@ -3470,6 +3478,9 @@ export class AppServerHost {
     const pending = this.#pendingOfficialTurnStarts.get(value.id);
     if (!pending) return;
     this.#pendingOfficialTurnStarts.delete(value.id);
+    if (pending.roleCompaction && !isRecord(value.error)) {
+      this.#roleCompactions.clear(pending.roleCompaction.threadId, pending.roleCompaction.token);
+    }
     const result = isRecord(value.result) ? value.result : null;
     const turn = result && isRecord(result.turn) ? result.turn : null;
     if (
@@ -3503,6 +3514,7 @@ export class AppServerHost {
    */
   async #forgetDeletedThread(threadId: string): Promise<void> {
     this.#announcedOfficialThreadIds.delete(threadId);
+    this.#roleCompactions.delete(threadId);
     this.#groups.forgetThread(threadId);
     await uiCardsBridge.cleanupDeletedThreadPersistence({
       threadId,
@@ -4858,55 +4870,41 @@ export class AppServerHost {
             },
           });
       }
-      if (
-        request.method === "thread/resume" &&
-        isRecord(request.params) &&
-        typeof request.params.threadId === "string"
-      ) {
-        const threadId = request.params.threadId;
-        const cached = this.#unmaterializedOfficialRoleThreads.get(threadId);
-        if (cached) {
-          if (cached.generation !== this.#officialRuntimeScope.owner.generation) {
-            this.#unmaterializedOfficialRoleThreads.delete(threadId);
-          } else {
-            const resumed = await this.#requestOfficial(
-              "thread/resume",
-              request.params as JsonObject,
-            );
-            if (!isRecord(resumed.error)) {
-              this.#unmaterializedOfficialRoleThreads.delete(threadId);
-              await this.#writer.json(rpcEnvelope(request, { result: resumed.result ?? null }));
-              this.#markDesktopRequestAnswered(request.id);
-              return;
-            }
-            if (
-              typeof resumed.error.message === "string" &&
-              /no rollout found/i.test(resumed.error.message)
-            ) {
-              const fallbackResult: JsonObject = {
-                ...cached.result,
-                ...(cached.result.initialTurnsPage === undefined ? { initialTurnsPage: null } : {}),
-                ...(cached.result.turnsBackwardsCursor === undefined
-                  ? { turnsBackwardsCursor: null }
-                  : {}),
-                ...(cached.result.itemsBackwardsCursor === undefined
-                  ? { itemsBackwardsCursor: null }
-                  : {}),
-              };
-              await this.#writer.json(rpcEnvelope(request, { result: fallbackResult }));
-              this.#markDesktopRequestAnswered(request.id);
-              return;
-            }
-            await this.#writer.json(rpcEnvelope(request, { error: resumed.error as JsonObject }));
-            this.#markDesktopRequestAnswered(request.id);
-            return;
-          }
+      if (request.method === "thread/resume" && isRecord(request.params)) {
+        const outcome = await resumeUnmaterializedOfficialRoleThread({
+          params: request.params as JsonObject,
+          generation: this.#officialRuntimeScope.owner.generation,
+          cache: this.#unmaterializedOfficialRoleThreads,
+          resume: (params) => this.#requestOfficial("thread/resume", params),
+        });
+        if (outcome) {
+          await this.#writer.json(rpcEnvelope(request, outcome));
+          this.#markDesktopRequestAnswered(request.id);
+          return;
         }
       }
       if (request.method === "turn/start") {
         this.#options.productTelemetry?.recordHarness("codex");
         if (isRecord(request.params) && typeof request.params.threadId === "string") {
           this.#unmaterializedOfficialRoleThreads.delete(request.params.threadId);
+          const currentFrame = parseJsonFrame(frame);
+          const currentParams =
+            isRecord(currentFrame) && isRecord(currentFrame.params)
+              ? (currentFrame.params as JsonObject)
+              : (request.params as JsonObject);
+          const preparedRole = await this.#prepareOfficialRoleTurn(request.method, currentParams);
+          if (preparedRole?.params && isRecord(currentFrame)) {
+            frame = encodeJsonFrame({ ...currentFrame, params: preparedRole.params });
+          }
+          if (preparedRole) {
+            const pending = this.#pendingOfficialTurnStarts.get(request.id);
+            if (pending) {
+              pending.roleCompaction = {
+                threadId: preparedRole.threadId,
+                token: preparedRole.token,
+              };
+            }
+          }
         }
       }
       if (
@@ -5209,6 +5207,25 @@ export class AppServerHost {
       : undefined;
   }
 
+  #prepareOfficialRoleTurn(method: string, params: JsonObject) {
+    return prepareOfficialRoleTurnStart({
+      method,
+      params,
+      compactions: this.#roleCompactions,
+      getSnapshot: (id) => this.#repository.getOfficialRoleSnapshot(id),
+      getRole: (slug) => this.#roles.get(slug),
+    });
+  }
+
+  #resolveCompactedRole(threadId: string, stored: StoredThreadRecordV1 | null | undefined) {
+    return resolveCompactedExternalRole({
+      threadId,
+      snapshot: stored?.roleSnapshot,
+      compactions: this.#roleCompactions,
+      getRole: (slug) => this.#roles.get(slug),
+    });
+  }
+
   async #requestOfficial(
     method: string,
     params: JsonObject,
@@ -5219,12 +5236,17 @@ export class AppServerHost {
     const run = async (): Promise<JsonObject> => {
       if (this.#options.externalOnly) await this.#initializeSharedOfficial(refresh);
       const options = this.#observedSessionUsage.requestOptions(method, params);
+      const preparedRole = await this.#prepareOfficialRoleTurn(method, params);
+      const sentParams = preparedRole?.params ?? params;
       const response = await this.#officialRuntime.request(
         method,
-        options ? { ...params, ...options } : params,
+        options ? { ...sentParams, ...options } : sentParams,
         beforeSend,
         onRequestId,
       );
+      if (preparedRole && !isRecord(response.error)) {
+        this.#roleCompactions.clear(preparedRole.threadId, preparedRole.token);
+      }
       if (this.#nativeIdleRelease) {
         observeOfficialResponseForIdleRelease(
           this.#nativeIdleRelease,
@@ -5757,6 +5779,7 @@ export class AppServerHost {
           params.item.type === "contextCompaction"))
     ) {
       this.#observedSessionUsage.invalidateLive(params.threadId);
+      this.#roleCompactions.mark(params.threadId);
       this.#groups.threadCompacted(params.threadId);
     }
     if (value.method === "turn/started" && typeof params.threadId === "string") {
@@ -6518,15 +6541,8 @@ export class AppServerHost {
       threadId = await createOfficialGroupThread(
         (method, params) => this.#requestOfficial(method, params),
         input,
-        async (id, snapshot, instructions) => {
-          await this.#repository.savePendingRoleInstructions(id, instructions);
-          try {
-            await this.#repository.saveOfficialRoleSnapshot(id, snapshot);
-          } catch (error) {
-            await this.#repository.removePendingRoleInstructions(id);
-            throw error;
-          }
-        },
+        (id, snapshot, instructions) =>
+          saveOfficialGroupRole(this.#repository, id, snapshot, instructions),
       );
     } else {
       if (input.permissionModeId) {
@@ -6932,70 +6948,42 @@ export class AppServerHost {
     role: AgentRole,
     origin: HostRequestOrigin,
   ): Promise<void> {
-    const { roleSlug: _slug, developerInstructions, ...params } = requestObject(request);
-    const nativeParams = {
-      ...params,
-      developerInstructions: uiCardsBridge.roleThreadDeveloperInstructions(
-        developerInstructions,
-        roleInstructions(role),
-        params.ephemeral !== true && (origin === "client" || this.#options.externalOnly === true),
-        this.#options.environment,
-      ),
-    };
-    let started: JsonObject;
-    if (origin === "client") {
-      if (!this.#options.externalOnly) {
-        await this.#writer.json(
-          rpcError(request, -32078, "Native Codex is unavailable to this client"),
-        );
-        return;
-      }
-      const prepared = await prepareClientNativeThreadStart(
-        nativeParams,
-        this.#options.environment ?? process.env,
-      );
-      if (prepared.error) {
-        await this.#writer.json(rpcEnvelope(request, { error: prepared.error }));
-        return;
-      }
-      started = await this.#client.nativeChannel().request("thread/start", prepared.params);
-    } else {
-      started = await this.#requestOfficial("thread/start", nativeParams);
-    }
-    if (isRecord(started.error)) {
-      await this.#writer.json(rpcEnvelope(request, { error: started.error as JsonObject }));
+    const clientOrigin = origin === "client";
+    const env = this.#options.environment;
+    const outcome = await startOfficialRoleThreadResult({
+      role,
+      clientOrigin,
+      externalOnly: this.#options.externalOnly === true,
+      params: requestObject(request),
+      buildDeveloperInstructions: (existing, envelope) =>
+        uiCardsBridge.roleThreadDeveloperInstructions(
+          existing,
+          envelope,
+          requestObject(request).ephemeral !== true &&
+            (clientOrigin || this.#options.externalOnly === true),
+          env,
+        ),
+      prepareClientParams: (params) => prepareClientNativeThreadStart(params, env ?? process.env),
+      startClient: (params) => this.#client.nativeChannel().request("thread/start", params),
+      startOfficial: (params) => this.#requestOfficial("thread/start", params),
+      deleteThread: (threadId) =>
+        clientOrigin
+          ? this.#client.nativeChannel().request("thread/delete", { threadId })
+          : this.#requestOfficial("thread/delete", { threadId }),
+      saveSnapshot: (id, value) => this.#repository.saveOfficialRoleSnapshot(id, value),
+      diagnose: (cleanup) => this.#diagnose(cleanup),
+    });
+    if (!outcome.ok) {
+      await this.#writer.json(rpcEnvelope(request, { error: outcome.error }));
       return;
     }
-    const result = isRecord(started.result) ? started.result : null;
-    const thread = result && isRecord(result.thread) ? result.thread : null;
-    if (!thread || typeof thread.id !== "string")
-      throw new Error("Official thread/start returned no Thread identity");
-    const snapshot = roleSnapshot(role);
-    try {
-      await this.#repository.saveOfficialRoleSnapshot(thread.id, snapshot);
-    } catch (error) {
-      const cleanupRequest =
-        origin === "client"
-          ? this.#client.nativeChannel().request("thread/delete", { threadId: thread.id })
-          : this.#requestOfficial("thread/delete", { threadId: thread.id });
-      await cleanupRequest.catch((cleanup: unknown) => this.#diagnose(cleanup));
-      throw error;
-    }
-    const projectedResult: JsonObject = {
-      ...result,
-      thread: {
-        ...thread,
-        roleSnapshot: snapshot,
-        turns: Array.isArray(thread.turns) ? thread.turns : [],
-      },
-    };
-    if (origin !== "client") {
-      this.#unmaterializedOfficialRoleThreads.set(thread.id, {
+    if (!clientOrigin) {
+      this.#unmaterializedOfficialRoleThreads.set(outcome.threadId, {
         generation: this.#officialRuntimeScope.owner.generation,
-        result: projectedResult,
+        result: outcome.result,
       });
     }
-    const reply = rpcEnvelope(request, { result: projectedResult });
+    const reply = rpcEnvelope(request, { result: outcome.result });
     this.#routeObservationTracker.bindOfficialResponse(reply);
     await this.#writer.json(reply);
   }
@@ -7130,15 +7118,18 @@ export class AppServerHost {
     const { model, thinkingOptionId } = selection;
     const nativeSelection = model ? officialCodexModelSelection(model) : undefined;
     const cwd = path.resolve(input.cwd);
-    const started = await this.#requestOfficial("thread/start", {
-      cwd,
-      ...(parent.projectId ? { projectId: parent.projectId } : {}),
-      ...nativeSelection,
-      ...officialDelegationPermissionSettings(input.permissionModeId),
-      ephemeral: false,
-      historyMode: "paginated",
-      ...(role ? { developerInstructions: roleInstructions(role) } : {}),
-    });
+    const started = await startOfficialDelegationThread(
+      (method, params) => this.#requestOfficial(method, params),
+      {
+        cwd,
+        ...(parent.projectId ? { projectId: parent.projectId } : {}),
+        ...nativeSelection,
+        ephemeral: false,
+        historyMode: "paginated",
+        ...(role ? { developerInstructions: roleInstructions(role) } : {}),
+      },
+      input.permissionModeId,
+    );
     const startedResult = isRecord(started.result) ? started.result : null;
     const thread = startedResult && isRecord(startedResult.thread) ? startedResult.thread : null;
     const threadId = thread && typeof thread.id === "string" ? thread.id : null;
@@ -7523,29 +7514,12 @@ export class AppServerHost {
   }
 
   #pendingDelegationQuestions(threadId: string): DelegationPendingQuestion[] {
-    const native = this.#client
-      .nativeQuestions(threadId)
-      .map((pending): DelegationPendingQuestion => ({
-        interactionId: pending.requestId,
-        kind: "requestUserInput",
-        turnId: pending.turnId,
-        request: pending.request,
-      }));
-    const asynchronous = this.#asyncQuestions
-      .pending(threadId, this.#asyncQuestionPrefix())
-      .flatMap((pending): DelegationPendingQuestion[] =>
-        pending.turnId === undefined
-          ? []
-          : [
-              {
-                interactionId: pending.requestId,
-                kind: "requestUserInputAsync",
-                turnId: pending.turnId,
-                request: pending.request,
-              },
-            ],
-      );
-    return [...this.#questions.read(threadId), ...native, ...asynchronous];
+    const pending = delegationQuestions(
+      this.#client.nativeQuestions(threadId),
+      this.#asyncQuestions.pending(threadId, this.#asyncQuestionPrefix()),
+    );
+    const shared = sharedDelegationQuestions(this.#pendingDesktopQuestions.values(), threadId);
+    return [...this.#questions.read(threadId), ...shared, ...pending];
   }
 
   async #answerDelegationQuestion(input: ThreadAnswerInput): Promise<ThreadAnswerResult> {
@@ -7571,6 +7545,12 @@ export class AppServerHost {
           wait: `codexhost thread wait ${input.threadId} --timeout-ms 30000`,
         },
       };
+    }
+    const shared = findSharedDelegationQuestion(this.#pendingDesktopQuestions.values(), input);
+    if (shared) {
+      const reply = sharedDelegationReply(shared, input);
+      await this.#respondSharedQuestion(reply.response);
+      return reply.result;
     }
     const prefix = this.#asyncQuestionPrefix();
     if (
@@ -8136,18 +8116,10 @@ export class AppServerHost {
     rows: readonly JsonObject[],
     snapshots: ReadonlyMap<string, ThreadRoleSnapshot>,
   ): JsonObject[] {
-    const withRoles = rows.map((row) => {
-      if (typeof row.id !== "string") return row;
-      const snapshot = snapshots.get(row.id);
-      const hidden = this.#schedules.isHiddenFromSidebar(row.id);
-      if (!snapshot && !hidden) return row;
-      return {
-        ...row,
-        ...(snapshot ? { roleSnapshot: snapshot } : {}),
-        ...(hidden ? { showInSidebar: false } : {}),
-      };
-    });
-    return overlayDelegatedOfficialRows(withRoles, this.#options.delegatedThreadActivity);
+    return overlayDelegatedOfficialRows(
+      attachOfficialRoleSnapshots(rows, snapshots, (id) => this.#schedules.isHiddenFromSidebar(id)),
+      this.#options.delegatedThreadActivity,
+    );
   }
 
   #activeSharedExternalStoreOwner():
@@ -10779,7 +10751,7 @@ export class AppServerHost {
     }
     // Admission belongs to the caller. A steering replacement retains its
     // reservation until this command starts, after the old Turn has stopped.
-    if (thread.running || thread.activeTurnId || thread.admittingTurnId) {
+    if (externalTurnAdmissionBusy(thread)) {
       throw new ExternalCommandError(
         -32072,
         "External Thread already has an active operation",
@@ -10836,6 +10808,7 @@ export class AppServerHost {
         turnId,
         commandId: descriptor.id,
         ...(arguments_ ? { arguments: arguments_ } : {}),
+        ...this.#client.externalSuggestions.startOption(thread),
       });
       if (!result.ok)
         throw new ExternalCommandError(-32073, result.error.message, true, result.error.code);
@@ -10881,16 +10854,41 @@ export class AppServerHost {
       }
       const useUserReviewer =
         (settings.permissions === CODEX_WORKSPACE_PROFILE ||
-          settings.permissions === ":read-only") &&
+          settings.permissions === CODEX_READ_ONLY_PROFILE ||
+          settings.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE) &&
         settings.approvalsReviewer === undefined &&
         isRecord(resumed.result) &&
         isAutomaticCodexReviewer(resumed.result.approvalsReviewer);
-      const applied = await updateNativeThreadSettings(
-        (method, params) => this.#requestOfficial(method, params),
-        this.#nativeSettingsNotifications,
-        threadId,
-        useUserReviewer ? { ...settings, approvalsReviewer: "user" } : settings,
-      );
+      const requirements = needsNativePermissionRequirements(settings, resumed.result)
+        ? await this.#requestOfficial("configRequirements/read", {}).catch(() => undefined)
+        : undefined;
+      const { settings: effectiveSettings, autoFullAccessNever } =
+        resolveNativePermissionUpdateSettings(
+          useUserReviewer ? { ...settings, approvalsReviewer: "user" } : settings,
+          resumed.result,
+          requirements?.result,
+        );
+      let applied: JsonObject;
+      try {
+        applied = await updateNativeThreadSettings(
+          (method, params) => this.#requestOfficial(method, params),
+          this.#nativeSettingsNotifications,
+          threadId,
+          effectiveSettings,
+          undefined,
+          autoFullAccessNever ? { allowClampedApprovalPolicy: true } : undefined,
+        );
+      } catch (error) {
+        if (!autoFullAccessNever) throw error;
+        const fallbackSettings: JsonObject = { ...effectiveSettings };
+        delete fallbackSettings.approvalPolicy;
+        applied = await updateNativeThreadSettings(
+          (method, params) => this.#requestOfficial(method, params),
+          this.#nativeSettingsNotifications,
+          threadId,
+          fallbackSettings,
+        );
+      }
       await this.#writer.json(
         rpcEnvelope(request, { result: jsonValueSchema.parse(nativeThreadConfiguration(applied)) }),
       );
@@ -11213,9 +11211,7 @@ export class AppServerHost {
       await this.#selectOfficialThreadSettings(
         request,
         params.data.threadId,
-        params.data.permissionModeId === CODEX_APPROVE_FOR_ME_MODE
-          ? codexApproveForMeSettings
-          : { permissions: params.data.permissionModeId },
+        nativePermissionSettingsForMode(params.data.permissionModeId),
       );
       return;
     }
@@ -12090,6 +12086,18 @@ export class AppServerHost {
         diagnose: (error) => this.#diagnose(error),
       });
       if (!execution.ok) return execution;
+      // Align with active watch carry-over: only regular latest-turn handoffs take over the
+      // source Thread's direct delegated children; historical cut-points and Role handoffs do not.
+      const isLatestTurnHandoff =
+        execution.result.handoff.boundaryTurnNumber === execution.result.handoff.totalTurns;
+      if (!targetsRole && isLatestTurnHandoff) {
+        await reparentDelegationsAfterHandoff({
+          repository: this.#repository,
+          sourceThreadId: params.sourceThreadId,
+          targetThreadId: execution.result.threadId,
+          diagnose: (error) => this.#diagnose(error),
+        });
+      }
       let result = execution.result;
       if (shouldRebindGroups) {
         try {
@@ -12896,12 +12904,7 @@ export class AppServerHost {
   }
 
   #externalThreadBusy(thread: ExternalThread): boolean {
-    return (
-      thread.running ||
-      thread.activeTurnId !== null ||
-      thread.admittingTurnId !== null ||
-      this.#externalSteering.hasPending(thread.id)
-    );
+    return externalTurnAdmissionBusy(thread) || this.#externalSteering.hasPending(thread.id);
   }
 
   #externalThreadActive(thread: ExternalThread): boolean {
@@ -12967,14 +12970,19 @@ export class AppServerHost {
           "External Thread already has an active Turn",
         );
       }
-      const injected = beforeGroupStart
+      const compactedRole = await this.#resolveCompactedRole(thread.id, stored);
+      let injected = beforeGroupStart
         ? withRoleOnlyInjectedText(stored, text, { handoffPreview })
         : uiCardsBridge.externalFirstTurnUiCardsText(
             stored,
             await this.#rewriteExternalDelegationMentions(text),
             this.#options.externalOnly === true,
             this.#options.environment,
+            false,
+            compactedRole.envelope ? [compactedRole.envelope] : undefined,
           );
+      if (beforeGroupStart && compactedRole.envelope)
+        injected = prependCompactedRoleInjectedText(injected, compactedRole.envelope);
       if (
         (await this.#sharedHarnessDisabled(thread.harnessId)) ||
         !this.#externalAdapters.has(thread.harnessId)
@@ -12999,6 +13007,7 @@ export class AppServerHost {
       if (!this.#externalSessionAvailable(thread) || this.#outputLoopStates.get(thread)?.ended) {
         throw new Error("External Harness Session is no longer available");
       }
+      if (compactedRole.token > 0) this.#roleCompactions.clear(thread.id, compactedRole.token);
       if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.running = true;
       thread.activeTurnId = turnId;
@@ -13988,12 +13997,7 @@ export class AppServerHost {
     if (!this.#externalSessionAvailable(thread)) {
       throw new ExternalSteerError(-32073, "External Thread is no longer available");
     }
-    if (
-      thread.running ||
-      thread.activeTurnId ||
-      thread.admittingTurnId ||
-      this.#pendingExternalCommandRequests.has(thread.id)
-    ) {
+    if (externalTurnAdmissionBusy(thread) || this.#pendingExternalCommandRequests.has(thread.id)) {
       throw new ExternalSteerError(
         -32072,
         "External Thread already has an active Turn",
@@ -14028,6 +14032,9 @@ export class AppServerHost {
         await this.#notifyExternalThreadStarted(thread.thread);
       }
       const stored = await this.#repository.find(thread.id);
+      const compactedRole = hideInput
+        ? { token: 0 }
+        : await this.#resolveCompactedRole(thread.id, stored);
       const injected = await prepareExternalTurnInjection({
         stored,
         text: await this.#rewriteExternalDelegationMentions(text),
@@ -14037,6 +14044,7 @@ export class AppServerHost {
         threadId: thread.id,
         threadTurnsLength: thread.turns.length,
         hasDelegationParent: async (id) => Boolean(await this.#repository.getDelegationByChild(id)),
+        roleCompactionPrefix: compactedRole.envelope,
         environment: this.#options.environment ?? process.env,
       });
       await this.#drainPendingAutonomousOutputs(thread);
@@ -14076,12 +14084,14 @@ export class AppServerHost {
         type: "turn.start",
         turnId,
         input: [{ type: "text", text: injected.text }],
+        ...this.#client.externalSuggestions.startOption(thread),
       });
       if (!result.ok)
         throw new ExternalSteerError(-32073, result.error.message, true, result.error.code);
       if (!this.#externalSessionAvailable(thread) || this.#outputLoopStates.get(thread)?.ended) {
         throw new ExternalSteerError(-32073, "External Thread is no longer available");
       }
+      if (compactedRole.token > 0) this.#roleCompactions.clear(thread.id, compactedRole.token);
       if (thread.admittingTurnId === turnId) thread.admittingTurnId = null;
       thread.running = true;
       thread.activeTurnId = turnId;
@@ -14481,6 +14491,11 @@ export class AppServerHost {
           },
         },
       };
+    }
+    if (event.type === "turn.suggestion") {
+      if (!this.#externalThreadBusy(thread) && !this.#externalQueue.has(thread.id))
+        this.#client.externalSuggestions.suggested(thread.id, event.turnId, event.text);
+      return;
     }
     if (event.type === "session.title.changed") {
       if (
@@ -15366,7 +15381,7 @@ export class AppServerHost {
       this.#pendingDesktopQuestions.set(requestId, pending);
       this.#syncActiveFlagsForThread(thread);
       this.#syncDelegatedThreadActivity(thread);
-      // Multi-select groups have one owner/surface; never also publish a native single-choice card.
+      // Shared questions have one owner/surface; never also publish a native single-choice card.
       await this.#notifySharedQuestionsChanged(thread, true);
       return;
     }

@@ -24,7 +24,6 @@ import type {
   GroupMessage,
   ResponseAnnotation,
 } from "@codexhost/shared-contracts";
-import { isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   clampMultiClickSelection,
@@ -42,7 +41,7 @@ import {
   type ResponseAnnotationLabels,
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { downloadViaBlobFetch } from "../relay-v2-download.ts";
+import { startUnifiedUrlDownload } from "../download-dispatch.ts";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import { UiCardView } from "../ui-cards/UiCardView.tsx";
 import {
@@ -622,9 +621,22 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             className={clsx(css.msgFileCard, css.msgFileCardBtn)}
             title={item.path}
             onClick={(event) => {
-              if (!isRelayV2NoSw()) return;
+              if (
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey ||
+                event.button !== 0
+              ) {
+                return;
+              }
               event.preventDefault();
-              void downloadViaBlobFetch(downloadUrl, item.name).catch(() => undefined);
+              void startUnifiedUrlDownload({
+                url: downloadUrl,
+                fileName: item.name,
+                sizeBytes: item.bytes,
+                isRemote: isRemoteRoom,
+              }).catch(() => undefined);
             }}
             onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
           >
@@ -774,7 +786,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             <div className={clsx(css.userBubble, isPrivate && css.userBubblePrivate)}>
               {replyQuoteNode}
               {hasText && (
-                <div>
+                <div data-group-msg-body="">
                   {segments.map((segment, index) =>
                     segment.kind === "mention" ? (
                       <span
@@ -934,6 +946,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
         <div
           ref={answerRef}
           className={clsx(css.agentBody, selectionAnswerClassName)}
+          data-group-msg-body=""
           data-selection-answer={answerKey}
           data-selection-from={displayName}
           data-selection-seq={String(msg.seq)}
@@ -942,6 +955,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           {(!msg.uiCardId || msg.uiCardId.length === 0) && msg.content.trim().length > 0 && (
             <AgentMessageMarkdown
               content={msg.content}
+              localImagePreviews
               roomId={msg.roomId}
               defaultCwd={defaultCwd}
               isRemoteRoom={effectiveRemoteSender}

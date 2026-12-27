@@ -35,7 +35,6 @@ import {
   clampWidth,
   computeColumns,
   PHONE_BREAKPOINT,
-  RIGHTBAR_DEFAULT_RATIO,
   RIGHTBAR_MAX_RATIO,
   RIGHTBAR_MIN,
   SIDEBAR_AUTO_COLLAPSE,
@@ -52,7 +51,13 @@ import { usePhoneDrawerMotion } from "./use-phone-drawer-motion.ts";
 import { useMobileWebBack } from "./use-mobile-web-back.ts";
 import { isMainPanelDismissibleByEscape, shouldDismissMainPanelOnEscape } from "./panel-escape.ts";
 import type { MainPanelId } from "./service.ts";
-import { saveSidebarWidth, type createLayoutStore } from "./stores.ts";
+import {
+  isRightbarFocusActive,
+  resolveEffectiveRightbarWidth,
+  resolveEffectiveSidebarCollapsed,
+  saveSidebarWidth,
+  type createLayoutStore,
+} from "./stores.ts";
 import css from "./AppFrame.module.css";
 
 /** Full composed props: runtime share + child-slot render share + store share. */
@@ -224,7 +229,7 @@ export function AppFrame({
   const narrow = viewport < SIDEBAR_AUTO_COLLAPSE;
   // Phone frames keep no icon rail: the sidebar opens as a drawer over the conversation.
   const phone = viewport < PHONE_BREAKPOINT;
-  const sidebarCollapsed = narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebarCollapsed;
+  const sidebarCollapsed = resolveEffectiveSidebarCollapsed(layoutInfo);
   const drawerRef = useRef<HTMLDivElement>(null);
   const drawerBodyRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -331,9 +336,7 @@ export function AppFrame({
     }
   }, [phone, drawerPresent]);
   const sidebarPreference = sidebarCollapsed ? 0 : layoutInfo.sidebar;
-  const rightbarPreference =
-    layoutInfo.rightbar ??
-    (layoutInfo.rightbarDefault === "min" ? RIGHTBAR_MIN : viewport * RIGHTBAR_DEFAULT_RATIO);
+  const rightbarPreference = resolveEffectiveRightbarWidth(layoutInfo);
   // Desktop reopen controls occupy the frame's shell.leading seat (macOS) or
   // the Windows caption row; neither platform keeps an icon rail.
   const darwin = document.documentElement.dataset.platform === "darwin";
@@ -368,19 +371,26 @@ export function AppFrame({
   const sidebarBase = useRef(0);
   const rightbarBase = useRef(0);
   const rightbarDragSlot = useRef<MainPanelId | null>(null);
+  const rightbarMoved = useRef(false);
   // Track-level transitions pause for the whole gesture: eased tracks would
   // detach the column edge from the pointer (AppFrame.module.css).
   const [dragging, setDragging] = useState(false);
-  // Track easing is scoped to a discrete open/close toggle: data-animating
-  // goes up when the collapse state or the rightbar track flips and comes down
-  // at transition end (timeout as the reduced-motion/covered-frame fallback).
-  // Steady-state viewport updates stay instant (AppFrame.module.css), and so
-  // does a toggle arriving together with a viewport change — that is the
-  // responsive auto-collapse firing mid window-resize, where easing would
-  // chase the live window edge. The counter restarts the settle window when a
-  // re-toggle interrupts a running transition.
+  const draggingRef = useRef(false);
+  draggingRef.current = dragging;
+  // Track easing is scoped to a discrete open/close toggle or focus ratio change:
+  // data-animating goes up when the collapse state, rightbar track, or focus width
+  // ratio flips and comes down at transition end (timeout as the reduced-motion /
+  // covered-frame fallback). Steady-state viewport updates stay instant
+  // (AppFrame.module.css), and so does a toggle arriving together with a viewport
+  // change — that is the responsive auto-collapse firing mid window-resize, where
+  // easing would chase the live window edge. The counter restarts the settle window
+  // when a re-toggle interrupts a running transition.
   const [animating, setAnimating] = useState(0);
-  const trackToggle = `${sidebarCollapsed}:${layoutInfo.rightbarTrack}`;
+  const effectiveFocusRatio =
+    isRightbarFocusActive(layoutInfo) && !layoutInfo.rightbarFocusWidthBroken
+      ? (layoutInfo.rightbarFocus?.minWidthRatio ?? 0)
+      : 0;
+  const trackToggle = `${sidebarCollapsed}:${layoutInfo.rightbarTrack}:${effectiveFocusRatio}`;
   const previousToggle = useRef(trackToggle);
   const previousViewport = useRef(viewport);
   useLayoutEffect(() => {
@@ -388,7 +398,7 @@ export function AppFrame({
     previousViewport.current = viewport;
     if (previousToggle.current === trackToggle) return;
     previousToggle.current = trackToggle;
-    if (viewportChanged || phone) return;
+    if (viewportChanged || phone || draggingRef.current) return;
     setAnimating((token) => token + 1);
   }, [trackToggle, viewport, phone]);
   useEffect(() => {
@@ -427,10 +437,13 @@ export function AppFrame({
   const onRightbarStart = useCallback(() => {
     rightbarBase.current = rightbarWidth.current;
     rightbarDragSlot.current = rightbarSlot.current;
+    rightbarMoved.current = false;
     setDragging(true);
   }, []);
   const onRightbarDrag = useCallback(
     (dx: number) => {
+      if (dx === 0 && !rightbarMoved.current) return;
+      rightbarMoved.current = true;
       actions.setRightbar(rightbarBase.current - dx, rightbarDragSlot.current);
     },
     [actions],

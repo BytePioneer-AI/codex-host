@@ -64,7 +64,10 @@ import type { DelegationWatchStore } from "./delegation-watch-store.js";
 import { clientOrigin, isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
 import { interruptAndSend } from "./delegation-interrupt-send.js";
 import { threadRoleFields } from "./role-threads.js";
-import type { SidebarBrowserControlApi } from "./sidebar-browser-bridge-client.js";
+import {
+  forwardPeerBrowserRequest,
+  type SidebarBrowserControlApi,
+} from "./sidebar-browser-bridge-client.js";
 import { validateThreadExportInput, type ThreadExportInput } from "./delegation-thread-export.js";
 import type { PeerStartIdempotencyStore } from "./peer-start-idempotency-store.js";
 import { mergeRefs, normalizeRefs, type ThreadRefsStore } from "./thread-refs.js";
@@ -595,6 +598,8 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
       (registration) => typeof registration.activeNativeThreadIds === "function",
     );
     return {
+      forwardRemote: (request, options) =>
+        forwardPeerBrowserRequest(this.#environment ?? process.env, request, options?.signal),
       ...(hasNativeTracking
         ? {
             activeNativeThreadIds: async () => [

@@ -111,3 +111,24 @@ it("resolves bare and mailbox-wrapped UI card receipts while preserving mixed ma
   expect(mixedMailbox.uiCardReceipt).toBeNull();
   expect(mixedMailbox.uiCardReceipts).toBeNull();
 });
+
+it("resolves browser handback wake-up envelopes with and without reason while keeping quoted prose plain", () => {
+  const withReason = [
+    "[codexhost browser handback] User handed back tab collab:1 (https://github.com/login). Run 'codexhost browser snapshot' to inspect the latest page state and continue without repeating completed steps.",
+    "Reason: Complete 2FA sign-in",
+  ].join("\n");
+  expect(resolveUserBubbleEnvelope([withReason]).browserHandback).toEqual({
+    tabKey: "collab:1",
+    url: "https://github.com/login",
+    reason: "Complete 2FA sign-in",
+  });
+
+  const withoutReason =
+    "[codexhost browser handback] User handed back tab collab:2 (http://localhost:3000/app). Run 'codexhost browser snapshot' to inspect the latest page state and continue without repeating completed steps.";
+  expect(resolveUserBubbleEnvelope([withoutReason]).browserHandback).toEqual({
+    tabKey: "collab:2",
+    url: "http://localhost:3000/app",
+  });
+
+  expect(resolveUserBubbleEnvelope([`Note: ${withoutReason}`]).browserHandback).toBeUndefined();
+});

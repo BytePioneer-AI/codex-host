@@ -204,6 +204,7 @@ describe("browser selection, sorting, and keychain helpers", () => {
     expect(defaultKeychainItem("arc")).toBe("Arc Safe Storage");
     expect(defaultKeychainItem("edge")).toBe("Microsoft Edge Safe Storage");
     expect(defaultKeychainItem("brave")).toBe("Brave Safe Storage");
+    expect(defaultKeychainItem("ego-lite")).toBe("ego safe storage");
   });
 
   it("prefers the highest siteCount browser source and sorts available browsers first", () => {

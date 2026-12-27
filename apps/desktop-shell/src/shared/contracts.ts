@@ -12,6 +12,7 @@ export const SHELL_READY_FILE = "desktop-shell-ready.json";
 export const SHELL_INSTANCE_FILE = "desktop-shell-instance.json";
 export const SHELL_ZOOM_FILE = "desktop-shell-zoom-v1.json";
 export const SHELL_MENU_BAR_FILE = "desktop-shell-menu-bar-v1.json";
+export const SHELL_APP_ICON_FILE = "desktop-shell-app-icon-v1.json";
 export const SHELL_WINDOW_STATE_FILE = "main-window-state.json";
 export const WEB_READY_FILE = "web-service-ready.json";
 export const RUNTIME_MANIFEST_RELATIVE = "app/desktop-shell-runtime.json";
@@ -28,6 +29,17 @@ export const ENV_DEV_WEB_UI = "CODEXHOST_DEV_WEB_UI";
 export const ZOOM_LADDER = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200] as const;
 export const DEFAULT_ZOOM_PERCENT = 100;
 export const DEFAULT_MENU_BAR_ICON_VISIBLE = true;
+export const APP_ICON_PRESETS = [
+  "obsidian",
+  "otter-white",
+  "otter-wave",
+  "otter-midnight",
+] as const;
+export type AppIconPreset = (typeof APP_ICON_PRESETS)[number];
+export const DEFAULT_APP_ICON: AppIconPreset = "obsidian";
+export const MENU_BAR_ICON_PRESETS = ["follow", "obsidian", "otter"] as const;
+export type MenuBarIconPreset = (typeof MENU_BAR_ICON_PRESETS)[number];
+export const DEFAULT_MENU_BAR_ICON: MenuBarIconPreset = "follow";
 export const MAX_SESSION_WINDOWS = 12;
 export const HIBERNATE_IDLE_MS = 5 * 60 * 1000;
 export const RECOVERY_WINDOW_MS = 60 * 1000;
@@ -89,6 +101,7 @@ export const SHELL_IPC_COMMANDS = [
   "window_close",
   "window_minimize",
   "window_open_session",
+  "window_set_app_icon",
   "window_set_media_activity",
   "window_set_memory_draft",
   "window_set_theme",
@@ -189,6 +202,12 @@ export interface MenuBarIconStatePayload {
   revision: number;
 }
 
+export interface AppIconStatePayload {
+  icon: AppIconPreset;
+  menuBarIcon: MenuBarIconPreset;
+  revision: number;
+}
+
 export interface WindowVisibilityPayload {
   hidden: boolean;
   focused: boolean;
@@ -202,16 +221,20 @@ export interface NotificationClickPayload {
 
 export type NotificationPermissionState = "granted" | "denied" | "prompt" | "unsupported";
 export type NotificationMode = "banner" | "badge" | "both";
-export const BUILTIN_NOTIFICATION_SOUNDS = ["chime", "bell", "ping", "pop", "drop"] as const;
+export const MACOS_NOTIFICATION_SOUNDS = ["Basso", "Glass", "Ping", "Pop", "Purr", "Tink"] as const;
+export const BUILTIN_NOTIFICATION_SOUNDS = [
+  "default",
+  "classic",
+  ...MACOS_NOTIFICATION_SOUNDS,
+] as const;
 export type BuiltinNotificationSound = (typeof BUILTIN_NOTIFICATION_SOUNDS)[number];
 export const NOTIFICATION_SOUND_PRESETS = [
-  "system",
   "none",
   ...BUILTIN_NOTIFICATION_SOUNDS,
   "custom",
 ] as const;
 export type NotificationSoundPreset = (typeof NOTIFICATION_SOUND_PRESETS)[number];
-export const DEFAULT_NOTIFICATION_SOUND: NotificationSoundPreset = "system";
+export const DEFAULT_NOTIFICATION_SOUND: NotificationSoundPreset = "default";
 export const DEFAULT_NOTIFICATION_SOUND_VOLUME = 70;
 
 export interface NotificationSoundConfig {
@@ -232,6 +255,8 @@ export interface NotificationStatePayload {
   mode: NotificationMode;
   badgeSupported: boolean;
   soundSupported: boolean;
+  /** Presets supported by the platform, with no installation paths exposed. */
+  builtinSounds?: readonly { sound: BuiltinNotificationSound; available: boolean }[];
   sound: NotificationSoundPreset;
   soundVolume: number;
   customSoundPath: string | null;
@@ -285,7 +310,21 @@ export type SidebarBrowserEvent =
       kind: "closed";
     };
 
-export type SidebarCookieBrowserId = "chrome" | "arc" | "edge" | "brave" | "firefox" | "safari";
+const SIDEBAR_COOKIE_BROWSER_IDS = [
+  "chrome",
+  "arc",
+  "edge",
+  "brave",
+  "ego-lite",
+  "firefox",
+  "safari",
+] as const;
+
+export type SidebarCookieBrowserId = (typeof SIDEBAR_COOKIE_BROWSER_IDS)[number];
+
+export function isSidebarCookieBrowserId(value: unknown): value is SidebarCookieBrowserId {
+  return SIDEBAR_COOKIE_BROWSER_IDS.some((id) => id === value);
+}
 
 export type SidebarCookieSourceUnavailableReason =
   "windows_locked" | "safari_fda" | "linux_keyring" | "not_installed";
@@ -439,7 +478,7 @@ export interface NativeDownloadController {
 }
 
 export interface NativeNotificationController {
-  getState(): Promise<NotificationStatePayload>;
+  getState(includeSounds?: boolean): Promise<NotificationStatePayload>;
   requestPermission(): Promise<NotificationPermissionState>;
   setEnabled(enabled: boolean): Promise<boolean>;
   setMode(mode: NotificationMode): Promise<NotificationMode>;
@@ -457,6 +496,7 @@ export interface NativeNotificationController {
 export interface NativeTrayAndMenuController {
   ensureTray(): void;
   setTrayVisible(visible: boolean): void;
+  setAppIcon?(icon: AppIconPreset, menuBarIcon?: MenuBarIconPreset): void;
   updateTrayMenu(): void;
   setBadgeCount(count: number): void;
   setShortcutRecording(windowId: string, active: boolean): void;

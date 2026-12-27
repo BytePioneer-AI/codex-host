@@ -504,11 +504,16 @@ async function drawAndEncodeThumbnail(
 ): Promise<Blob> {
   if (typeof globalThis.OffscreenCanvas === "function") {
     const canvas = new globalThis.OffscreenCanvas(outWidth, outHeight);
-    const ctx2d = canvas.getContext("2d");
-    if (ctx2d === null) throw new Error("OffscreenCanvas 2d context unavailable");
-    ctx2d.drawImage(bitmap, 0, 0, outWidth, outHeight);
-    closeBitmap();
-    return encodeOffscreenCanvas(canvas, mediaType);
+    try {
+      const ctx2d = canvas.getContext("2d");
+      if (ctx2d === null) throw new Error("OffscreenCanvas 2d context unavailable");
+      ctx2d.drawImage(bitmap, 0, 0, outWidth, outHeight);
+      closeBitmap();
+      return await encodeOffscreenCanvas(canvas, mediaType);
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   }
   if (typeof document !== "undefined" && typeof document.createElement === "function") {
     const canvas = document.createElement("canvas");

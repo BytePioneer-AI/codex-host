@@ -8,6 +8,25 @@ it("accepts native Session title and quota updates without accepting unknown fie
   expect(valid({ type: "session.title.changed", title: 42 })).toBe(false);
   expect(valid({ type: "session.accountCredits.changed" })).toBe(true);
   expect(valid({ type: "session.accountCredits.changed", credits: {} })).toBe(false);
+  expect(valid({ type: "turn.suggestion", turnId: "turn-1", text: "run the tests" })).toBe(true);
+  expect(valid({ type: "turn.suggestion", turnId: "turn-1", text: null })).toBe(false);
+});
+
+it("accepts an optional boolean sharedCard on question interactions only", () => {
+  const output = (fields: Record<string, unknown>) => ({
+    kind: "interaction",
+    interaction: {
+      type: "question",
+      interactionId: "ask-1",
+      turnId: "turn-1",
+      questions: [],
+      ...fields,
+    },
+  });
+  expect(harnessOutputSchema.safeParse(output({})).success).toBe(true);
+  expect(harnessOutputSchema.safeParse(output({ sharedCard: true })).success).toBe(true);
+  expect(harnessOutputSchema.safeParse(output({ sharedCard: false })).success).toBe(true);
+  expect(harnessOutputSchema.safeParse(output({ sharedCard: "yes" })).success).toBe(false);
 });
 
 it("validates explicit compaction receipts", () => {

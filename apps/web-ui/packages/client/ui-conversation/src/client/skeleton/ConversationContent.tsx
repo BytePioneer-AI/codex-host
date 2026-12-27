@@ -408,7 +408,6 @@ export function ConversationContent(props: ConversationContentProps) {
       {hero && <HeroShell t={t} />}
       <ConversationInputDock session={session} useInput={useInput} renderSlot={renderSlot} />
       {inputBar}
-      {hero && props.variant === "main" && renderSlot("conversation.hero.recent", {})}
     </div>
   );
 

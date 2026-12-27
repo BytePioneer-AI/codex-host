@@ -254,7 +254,17 @@ pub fn prepare_host_for_update(
     host_service::run(&resolved.host_arguments("ensure"))
 }
 
-fn record_failure(error: &dyn std::fmt::Display) {
+fn record_failure(error: &(dyn Error + 'static)) {
+    // The updater owns service recovery. A concurrent launch was deferred
+    // before it could try starting Web, so preserve the last real failure.
+    if error
+        .downcast_ref::<io::Error>()
+        .and_then(io::Error::get_ref)
+        .is_some_and(|cause| cause.is::<crate::service_update::UpdateInProgress>())
+    {
+        return;
+    }
+
     if let Some(data) = data_directory() {
         let _ = fs::create_dir_all(&data);
         let _ = host_service::publish_status(&data.join(web_service::FAILURE), &error.to_string());
@@ -285,7 +295,7 @@ pub fn start_for_launch(options: &LaunchOptions, desktop_root: Option<&Path>) {
     let resolved = match prepare() {
         Ok(options) => options,
         Err(error) => {
-            record_failure(&error);
+            record_failure(error.as_ref());
             return;
         }
     };
@@ -299,7 +309,7 @@ pub fn start_for_launch(options: &LaunchOptions, desktop_root: Option<&Path>) {
             web_service::ensure(&resolved, expected_runtime)
         };
         if let Err(error) = start() {
-            record_failure(&error);
+            record_failure(error.as_ref());
         }
     });
     if let Ok(mut slot) = WEB_STARTUP.lock() {
@@ -672,7 +682,7 @@ pub fn run(action: &str, arguments: &[String]) -> Result<(), Box<dyn Error>> {
         if background {
             let result = ensure_current(&options, &settings, update_recovery);
             if let Err(error) = &result {
-                record_failure(error);
+                record_failure(error.as_ref());
             }
             result
         } else {

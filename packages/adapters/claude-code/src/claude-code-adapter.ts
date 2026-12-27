@@ -3,12 +3,15 @@ import {
   configureSubagentSnapshot,
   type SubagentConfiguration,
 } from "@codexhost/harness-adapter";
-import { claudeUsageHistory, type ClaudeUsageRecord } from "./claude-usage.js";
+import {
+  claudeUsageHistory,
+  transcriptRequestUsage,
+  type ClaudeUsageRecord,
+} from "./claude-usage.js";
 import { createClaudeUsageStatistics } from "./claude-usage-statistics.js";
 import {
   claudePromptCacheFromMessages,
   claudePromptCacheIndicators,
-  claudePromptCacheTtlSeconds,
   type ClaudePromptCacheTtlSeconds,
 } from "./claude-prompt-cache.js";
 import { randomUUID } from "node:crypto";
@@ -378,61 +381,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const SYNTHETIC_AUTONOMOUS_TURN_KEY_PATTERN = /^autonomous-\d+$/u;
 
-function safeNonNegativeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function transcriptRequestUsage(
-  messages: readonly unknown[],
-  messageId: string,
-): ClaudeLastRequestUsage | undefined {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const entry = messages[index];
-    if (
-      !isRecord(entry) ||
-      entry.type !== "assistant" ||
-      (entry.parent_tool_use_id !== null && entry.parent_tool_use_id !== undefined) ||
-      !isRecord(entry.message) ||
-      entry.message.id !== messageId ||
-      !isRecord(entry.message.usage)
-    ) {
-      continue;
-    }
-    const inputTokens = entry.message.usage.input_tokens;
-    const outputTokens = entry.message.usage.output_tokens;
-    const cacheCreationInputTokens = entry.message.usage.cache_creation_input_tokens;
-    const cacheReadInputTokens = entry.message.usage.cache_read_input_tokens;
-    if (
-      safeNonNegativeInteger(inputTokens) &&
-      safeNonNegativeInteger(outputTokens) &&
-      safeNonNegativeInteger(cacheCreationInputTokens) &&
-      safeNonNegativeInteger(cacheReadInputTokens)
-    ) {
-      const promptCacheTtlSeconds = claudePromptCacheTtlSeconds(entry.message.usage);
-      return {
-        requestId:
-          typeof entry.request_id === "string" && entry.request_id.length > 0
-            ? entry.request_id
-            : messageId,
-        ...(typeof entry.message.model === "string" && entry.message.model.length > 0
-          ? { model: entry.message.model }
-          : {}),
-        ...(typeof entry.provider === "string" && entry.provider.length > 0
-          ? { provider: entry.provider }
-          : typeof entry.message.provider === "string" && entry.message.provider.length > 0
-            ? { provider: entry.message.provider }
-            : {}),
-        inputTokens,
-        outputTokens,
-        cacheCreationInputTokens,
-        cacheReadInputTokens,
-        ...(promptCacheTtlSeconds !== undefined ? { promptCacheTtlSeconds } : {}),
-      };
-    }
-  }
-  return undefined;
-}
-
 function invalidState(message: string): HarnessError {
   return { code: "invalidState", message, retryable: false };
 }
@@ -619,6 +567,7 @@ class ClaudeHarnessSession implements HarnessSession {
     nativeAutoTitle: true,
     // Native tasks (TaskCreate/TaskUpdate) persist across Turns of the conversation.
     persistentPlan: true,
+    composerSuggestions: true,
     // Read live: native delivery joins this Turn while a root tool call runs, or while a held
     // Turn's continuation waits on background work, on a CLI that confirms steers
     // (`msg_lifecycle_v1`). A Turn whose cancellation is in flight must not take more input;
@@ -678,6 +627,12 @@ class ClaudeHarnessSession implements HarnessSession {
   #statePublished = false;
   #unpersistedMessageIds: string[] = [];
   #transport: ClaudeTurnTransport | null = null;
+  /** Prompt suggestion option of the running process, or of the next one to start. */
+  #composerSuggestions = false;
+  /** Last Turn, if it succeeded: the only one a suggestion can follow. */
+  #succeededTurnId: TurnStartCommand["turnId"] | null = null;
+  /** Follows the latest output of a held Turn; sent when that Turn completes. */
+  #heldSuggestion: string | null = null;
   readonly #transportCloses = new WeakMap<ClaudeTurnTransport, Promise<void>>();
   #hardCancelTask: Promise<void> | null = null;
   #usageGeneration = 0;
@@ -1020,10 +975,10 @@ class ClaudeHarnessSession implements HarnessSession {
 
     this.#acceptingTurn = true;
     const content = await claudeUserContent(text);
-    const startingTransport = this.#transport === null;
+    const previousTransport = this.#transport;
     let transport: ClaudeTurnTransport;
     try {
-      transport = await this.#ensureTransport();
+      transport = await this.#ensureTransport(command.composerSuggestions);
     } catch (error) {
       this.#acceptingTurn = false;
       return { ok: false, error: startupFailure(error) };
@@ -1043,7 +998,7 @@ class ClaudeHarnessSession implements HarnessSession {
         },
       };
     }
-    if (startingTransport) this.#publishState();
+    if (transport !== previousTransport) this.#publishState();
     this.#usageGeneration += 1;
     this.#contextUsageFreshUntilMs = 0;
     this.#contextUsageCooldownUntilMs = 0;
@@ -1236,10 +1191,10 @@ class ClaudeHarnessSession implements HarnessSession {
     }
 
     this.#acceptingTurn = true;
-    const startingTransport = this.#transport === null;
+    const previousTransport = this.#transport;
     let transport: ClaudeTurnTransport;
     try {
-      transport = await this.#ensureTransport();
+      transport = await this.#ensureTransport(command.composerSuggestions);
     } catch (error) {
       this.#acceptingTurn = false;
       return { ok: false, error: startupFailure(error) };
@@ -1259,7 +1214,7 @@ class ClaudeHarnessSession implements HarnessSession {
         },
       };
     }
-    if (startingTransport) this.#publishState();
+    if (transport !== previousTransport) this.#publishState();
     this.#usageGeneration += 1;
     this.#contextUsageFreshUntilMs = 0;
     this.#contextUsageCooldownUntilMs = 0;
@@ -1949,9 +1904,21 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#onClosed();
   }
 
-  #ensureTransport(): Promise<ClaudeTurnTransport> {
+  /**
+   * Claude Code reads the suggestion option only at process start, so a new choice needs a new
+   * process. Background work would end with the old one, and a Session without a succeeded Turn
+   * may not be saved yet; both keep the running process until a later Turn.
+   */
+  #ensureTransport(suggestions = this.#composerSuggestions): Promise<ClaudeTurnTransport> {
     if (this.#startupTask) return this.#startupTask;
-    if (this.#transport) return Promise.resolve(this.#transport);
+    if (
+      this.#transport &&
+      (suggestions === this.#composerSuggestions ||
+        !this.#succeededTurnId ||
+        this.hasBackgroundWork())
+    )
+      return Promise.resolve(this.#transport);
+    this.#composerSuggestions = suggestions;
     const task = this.#startTransport();
     this.#startupTask = task;
     void task
@@ -1978,6 +1945,7 @@ class ClaudeHarnessSession implements HarnessSession {
     const permissionMode = decodeClaudePermissionModeId(this.#requestedPermissionModeId);
     let transport: ClaudeTurnTransport;
     try {
+      await this.#closeTransport(this.#transport);
       transport = this.#createTransport({
         cwd: this.#cwd,
         sessionId: this.#sessionId,
@@ -1989,6 +1957,9 @@ class ClaudeHarnessSession implements HarnessSession {
         onPermissionModeChanged: (mode) => this.#handlePermissionModeChanged(mode),
         onFault: () => this.#fault(faultError()),
         onPlanLimit: (planLimit) => this.#handlePlanLimit(planLimit),
+        ...(this.#composerSuggestions
+          ? { onPromptSuggestion: (text: string) => this.#suggest(text) }
+          : {}),
       });
       this.#transport = transport;
       transport.setAutonomousTurnHandler({
@@ -2034,6 +2005,12 @@ class ClaudeHarnessSession implements HarnessSession {
     this.#openMode = "resume";
     this.#transport = transport;
     return transport;
+  }
+
+  #suggest(text: string): void {
+    const turnId = this.#succeededTurnId;
+    if (this.#active) this.#heldSuggestion = this.#active.held ? text : null;
+    else if (turnId) this.#event({ type: "turn.suggestion", turnId, text });
   }
 
   async #releaseUnusedClaim(): Promise<void> {
@@ -3211,6 +3188,7 @@ class ClaudeHarnessSession implements HarnessSession {
 
   #observeRootOutput(active: ActiveTurn): void {
     active.rootSegmentActive = true;
+    this.#heldSuggestion = null;
     this.#clearContinuationQuiescence();
   }
 
@@ -3312,9 +3290,12 @@ class ClaudeHarnessSession implements HarnessSession {
       outcome: checkpoint ? { ...outcome, checkpoint } : outcome,
     });
     this.#active = null;
+    this.#succeededTurnId = outcome.status === "succeeded" ? active.command.turnId : null;
     this.#occupancy.clear();
     this.#transport?.setIdleLive(false);
     active.resolveCompletion();
+    if (this.#heldSuggestion) this.#suggest(this.#heldSuggestion);
+    this.#heldSuggestion = null;
     if (outcome.status === "succeeded") this.#nativeTitle.refresh();
   }
 

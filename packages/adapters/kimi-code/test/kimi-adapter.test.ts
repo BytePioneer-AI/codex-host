@@ -9,6 +9,7 @@ import {
   harnessInspectionSchema,
   harnessPermissionModeIdSchema,
   harnessThinkingOptionIdSchema,
+  hostTurnIdSchema,
   nativeSessionRefSchema,
 } from "@codexhost/shared-contracts";
 
@@ -700,96 +701,70 @@ effort = "medium"
   });
 
   describe("commandCatalog", () => {
-    it("provides default catalog initially and conforms to schema", () => {
+    it("declares liveCommandCatalog and keeps default static catalog immutable", () => {
       const adapter = new KimiAdapter();
+      expect(adapter.liveCommandCatalog).toBe(true);
       expect(adapter.commandCatalog).toEqual(KIMI_DEFAULT_COMMAND_CATALOG);
+      expect(adapter.commandCatalog.source).toBe("static");
       expect(harnessCommandCatalogSchema.parse(adapter.commandCatalog)).toEqual(
         KIMI_DEFAULT_COMMAND_CATALOG,
       );
     });
 
-    it("dynamically synchronizes commandCatalog upon session creation", async () => {
+    it("isolates live command updates per session without mutating adapter or sibling sessions", async () => {
+      const transports: FakeTransport[] = [];
       const adapter = new KimiAdapter(
         { homeDirectory: tempDir },
         {
           resolveExecutable: () => "kimi",
-          createTransport: () => fakeTransport,
+          createTransport: () => {
+            const transport = new FakeTransport();
+            transports.push(transport);
+            return transport;
+          },
         },
       );
+
+      const first = await adapter.open({ kind: "create", cwd: tempDir });
+      const second = await adapter.open({ kind: "create", cwd: tempDir });
+      expect(first.ok).toBe(true);
+      expect(second.ok).toBe(true);
+      if (!first.ok || !second.ok) return;
 
       expect(adapter.commandCatalog).toEqual(KIMI_DEFAULT_COMMAND_CATALOG);
+      const secondInitial = await second.value.commands?.list();
 
-      const result = await adapter.open({
-        kind: "create",
-        cwd: tempDir,
-      });
-
-      expect(result.ok).toBe(true);
-      expect(adapter.commandCatalog.commands).toHaveLength(1);
-      expect(adapter.commandCatalog.commands[0]).toEqual({
-        id: "compact",
-        invocation: "/compact",
-        label: "compact",
-        description: "Compact the current session",
-        argumentMode: "text",
-      });
-    });
-
-    it("dynamically updates commandCatalog when session emits commands.update", async () => {
-      const adapter = new KimiAdapter(
-        { homeDirectory: tempDir },
-        {
-          resolveExecutable: () => "kimi",
-          createTransport: () => fakeTransport,
-        },
-      );
-
-      const result = await adapter.open({
-        kind: "create",
-        cwd: tempDir,
-      });
-      expect(result.ok).toBe(true);
-      expect(adapter.commandCatalog.commands).toHaveLength(1);
-
-      // Simulate ACP sending an updated commands notification
-      fakeTransport.sessionEventHandler?.({
+      transports[0]?.sessionEventHandler?.({
         type: "commands.update",
         commands: [
           { name: "compact", description: "Compact session", input: { hint: "prompt" } },
           { name: "/clear", description: "Clear context", input: null },
+          { name: "model", description: "Change model", input: null },
           { name: "export", description: "Export session data", input: { hint: "filename" } },
         ],
       });
 
-      expect(adapter.commandCatalog.commands).toHaveLength(3);
-      expect(adapter.commandCatalog.commands.map((c) => c.id)).toEqual([
-        "compact",
-        "clear",
-        "export",
-      ]);
-      expect(adapter.commandCatalog.commands[1]?.invocation).toBe("/clear");
-      expect(adapter.commandCatalog.commands[1]?.argumentMode).toBe("none");
-      expect(adapter.commandCatalog.commands[2]?.argumentMode).toBe("text");
-    });
+      expect(adapter.commandCatalog).toEqual(KIMI_DEFAULT_COMMAND_CATALOG);
+      expect(await second.value.commands?.list()).toEqual(secondInitial);
 
-    it("resets commandCatalog to default catalog upon adapter.close()", async () => {
-      const adapter = new KimiAdapter(
-        { homeDirectory: tempDir },
-        {
-          resolveExecutable: () => "kimi",
-          createTransport: () => fakeTransport,
-        },
-      );
+      const firstList = await first.value.commands?.list();
+      expect(firstList?.ok).toBe(true);
+      if (firstList?.ok) {
+        expect(firstList.value.source).toBe("live");
+        expect(firstList.value.commands.map((c) => c.id)).toEqual(["compact", "export"]);
+        expect(firstList.value.commands[1]?.argumentMode).toBe("text");
+      }
 
-      await adapter.open({
-        kind: "create",
-        cwd: tempDir,
+      const blocked = await first.value.commands?.execute({
+        commandId: "clear",
+        turnId: hostTurnIdSchema.parse("turn-blocked-clear"),
       });
-
-      expect(adapter.commandCatalog.commands.length).toBeGreaterThan(0);
+      expect(blocked?.ok).toBe(false);
+      if (blocked && !blocked.ok) {
+        expect(blocked.error.code).toBe("invalidRequest");
+      }
 
       await adapter.close();
-
       expect(adapter.commandCatalog).toEqual(KIMI_DEFAULT_COMMAND_CATALOG);
     });
   });

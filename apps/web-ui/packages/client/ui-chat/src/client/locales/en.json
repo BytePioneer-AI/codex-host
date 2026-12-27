@@ -199,6 +199,7 @@
   "message.bringToMain": "Bring to main chat",
   "message.bringToMainAdded": "Quoted in main chat",
   "message.bringToMainFailed": "Could not quote in main chat",
+  "message.browserHandback.label": "Handed back sidebar browser",
   "message.collapse": "Show less",
   "message.compaction": "Context compacted",
   "message.compaction.commandTitle": "compact",

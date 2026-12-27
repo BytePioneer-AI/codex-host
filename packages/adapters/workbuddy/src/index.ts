@@ -1,4 +1,5 @@
 export { WorkBuddyAdapter, type WorkBuddyAdapterOptions } from "./workbuddy-adapter.js";
+export type { WorkBuddyBalanceDependencies } from "./account-balance.js";
 export {
   WORKBUDDY_MACOS_CLI,
   WORKBUDDY_MACOS_ELECTRON,

@@ -24,40 +24,67 @@ describe("computeStreamCanvasLayout", () => {
     expect(computeStreamCanvasLayout(599, 798, 600, 800).framed).toBe(false);
   });
 
-  it("centers a fixed-aspect landscape frame vertically and enables framed presentation", () => {
-    expect(computeStreamCanvasLayout(1280, 800, 640, 860)).toEqual({
-      scale: 0.5,
-      displayWidth: 640,
-      displayHeight: 400,
+  it("frames a fixed-aspect landscape viewport with symmetric side padding and optical HUD clearance", () => {
+    const layout = computeStreamCanvasLayout(1280, 800, 640, 860);
+    expect(layout).toEqual({
+      scale: 600 / 1280,
+      displayWidth: 600,
+      displayHeight: 375,
       sourceWidth: 1280,
       sourceHeight: 800,
-      offsetX: 0,
-      offsetY: 230,
+      offsetX: 20,
+      offsetY: 219,
+      framed: true,
+    });
+    // Optical vertical center sits slightly above geometric midpoint to leave breathing room for the bottom HUD.
+    const bottomSpace = 860 - layout.offsetY - layout.displayHeight;
+    expect(layout.offsetX).toBeGreaterThan(0);
+    expect(bottomSpace).toBeGreaterThan(layout.offsetY);
+  });
+
+  it("keeps breathing insets around a landscape frame on 390px mobile widths", () => {
+    const layout = computeStreamCanvasLayout(1280, 800, 390, 768);
+    expect(layout).toEqual({
+      scale: 366 / 1280,
+      displayWidth: 366,
+      displayHeight: 229,
+      sourceWidth: 1280,
+      sourceHeight: 800,
+      offsetX: 12,
+      offsetY: 246,
       framed: true,
     });
   });
 
-  it("centers a portrait mobile preset both horizontally and vertically inside a desktop sidebar", () => {
-    expect(computeStreamCanvasLayout(390, 844, 640, 900)).toEqual({
-      scale: 1,
-      displayWidth: 390,
-      displayHeight: 844,
-      sourceWidth: 390,
-      sourceHeight: 844,
-      offsetX: 125,
-      offsetY: 28,
-      framed: true,
-    });
+  it("centers a portrait mobile preset inside a desktop sidebar while preserving stage padding", () => {
+    const layout = computeStreamCanvasLayout(390, 844, 640, 900);
+    expect(layout.scale).toBeCloseTo(812 / 844, 6);
+    expect(layout.displayWidth).toBe(375);
+    expect(layout.displayHeight).toBe(812);
+    expect(layout.offsetX).toBe(133);
+    expect(layout.offsetY).toBe(20);
+    expect(layout.framed).toBe(true);
   });
 
   it("scales and centers a portrait preset horizontally when constrained by container height", () => {
     const layout = computeStreamCanvasLayout(390, 844, 640, 700);
-    expect(layout.scale).toBeCloseTo(700 / 844, 6);
-    expect(layout.displayHeight).toBe(700);
-    expect(layout.displayWidth).toBe(323);
-    expect(layout.offsetX).toBe(159);
-    expect(layout.offsetY).toBe(0);
+    expect(layout.scale).toBeCloseTo(612 / 844, 6);
+    expect(layout.displayHeight).toBe(612);
+    expect(layout.displayWidth).toBe(283);
+    expect(layout.offsetX).toBe(179);
+    expect(layout.offsetY).toBe(20);
     expect(layout.framed).toBe(true);
+  });
+
+  it("stays bounded with positive integer geometry in tiny containers", () => {
+    const layout = computeStreamCanvasLayout(1280, 800, 80, 60);
+    expect(layout.framed).toBe(true);
+    expect(layout.displayWidth).toBeGreaterThanOrEqual(1);
+    expect(layout.displayHeight).toBeGreaterThanOrEqual(1);
+    expect(layout.offsetX).toBeGreaterThanOrEqual(0);
+    expect(layout.offsetY).toBeGreaterThanOrEqual(0);
+    expect(layout.offsetX + layout.displayWidth).toBeLessThanOrEqual(80);
+    expect(layout.offsetY + layout.displayHeight).toBeLessThanOrEqual(60);
   });
 
   it("falls back cleanly before container measurement", () => {
@@ -157,33 +184,34 @@ describe("RemotePresentation centered frame metrics and pointer coordinate align
       () => true,
     );
 
-    // Canvas CSS placement and streamMetrics match to the exact pixel.
+    // Canvas CSS placement, stage framed flag, and streamMetrics match to the exact integer pixel.
+    expect(root.dataset.framed).toBe("true");
     expect(canvas.dataset.framed).toBe("true");
-    expect(canvas.style.width).toBe("640px");
-    expect(canvas.style.height).toBe("400px");
-    expect(canvas.style.left).toBe("0px");
-    expect(canvas.style.top).toBe("230px");
+    expect(canvas.style.width).toBe("600px");
+    expect(canvas.style.height).toBe("375px");
+    expect(canvas.style.left).toBe("20px");
+    expect(canvas.style.top).toBe("219px");
     const latestMetrics = metricsHistory.at(-1);
     expect(latestMetrics).toEqual({
-      scale: 0.5,
-      displayWidth: 640,
-      displayHeight: 400,
+      scale: 600 / 1280,
+      displayWidth: 600,
+      displayHeight: 375,
       sourceWidth: 1280,
       sourceHeight: 800,
-      offsetX: 0,
-      offsetY: 230,
+      offsetX: 20,
+      offsetY: 219,
     });
 
-    // Mock the centered canvas bounding rect (root left=100, top=50 + offsetY=230 => top=280).
+    // Mock the framed canvas bounding rect (root left=100 + offsetX=20 => 120, top=50 + offsetY=219 => 269).
     vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({
-      x: 100,
-      y: 280,
-      left: 100,
-      top: 280,
-      right: 740,
-      bottom: 680,
-      width: 640,
-      height: 400,
+      x: 120,
+      y: 269,
+      left: 120,
+      top: 269,
+      right: 720,
+      bottom: 644,
+      width: 600,
+      height: 375,
       toJSON: () => ({}),
     } as DOMRect);
 
@@ -198,8 +226,8 @@ describe("RemotePresentation centered frame metrics and pointer coordinate align
       new MouseEvent("mousedown", {
         bubbles: true,
         cancelable: true,
-        clientX: 420, // 100 + 320 => 320 / 640 * 1280 = 640
-        clientY: 480, // 280 + 200 => 200 / 400 * 800 = 400
+        clientX: 420, // 120 + 300 => 300 / 600 * 1280 = 640
+        clientY: 456.5, // 269 + 187.5 => 187.5 / 375 * 800 = 400
         button: 0,
         detail: 1,
       }),
@@ -212,11 +240,53 @@ describe("RemotePresentation centered frame metrics and pointer coordinate align
     expect(mouseEvent).toMatchObject({ type: "mouse", action: "down", x: 640, y: 400 });
     expect(focusSpy).toHaveBeenCalledTimes(1);
 
-    // Switching to a full-fill frame removes the device frame and resets offsets to (0, 0).
+    // Desktop visible reports touch: false so the server skips touch-only editable DOM scans.
+    expect(presentation.current).toContainEqual({
+      type: "visible",
+      visible: false,
+      touch: false,
+    });
+
+    // Wheel delta is compensated by 1/scale (1280/600) for 1:1 scroll feel in scaled sidebars.
+    canvas.dispatchEvent(
+      new WheelEvent("wheel", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 420,
+        clientY: 456.5,
+        deltaX: 10,
+        deltaY: 50,
+        deltaMode: WheelEvent.DOM_DELTA_PIXEL,
+      }),
+    );
+    const wheelEvent = sent.find(
+      (msg): msg is { type: "wheel"; deltaX: number; deltaY: number } =>
+        typeof msg === "object" && msg !== null && (msg as { type?: string }).type === "wheel",
+    );
+    expect(wheelEvent?.deltaX).toBeCloseTo(10 * (1280 / 600), 6);
+    expect(wheelEvent?.deltaY).toBeCloseTo(50 * (1280 / 600), 6);
+
+    // Repeating the same frame dimensions does not re-read root getBoundingClientRect().
+    const rootRectSpy = vi.spyOn(root, "getBoundingClientRect");
+    rootRectSpy.mockClear();
     await presentation.draw(
       frameBuffer,
       {
         sequence: 2,
+        generation: 1,
+        width: 1280,
+        height: 800,
+        format: "jpeg",
+      },
+      () => true,
+    );
+    expect(rootRectSpy).not.toHaveBeenCalled();
+
+    // Switching to a full-fill frame removes the device frame and resets offsets to (0, 0).
+    await presentation.draw(
+      frameBuffer,
+      {
+        sequence: 3,
         generation: 2,
         width: 640,
         height: 860,
@@ -224,6 +294,7 @@ describe("RemotePresentation centered frame metrics and pointer coordinate align
       },
       () => true,
     );
+    expect(root.dataset.framed).toBeUndefined();
     expect(canvas.dataset.framed).toBeUndefined();
     expect(canvas.style.left).toBe("0px");
     expect(canvas.style.top).toBe("0px");
@@ -237,7 +308,67 @@ describe("RemotePresentation centered frame metrics and pointer coordinate align
       offsetY: 0,
     });
 
+    // Sustained hidden while not visible releases the canvas backing store and drops late decoded frames.
+    const lateBitmapClose = vi.fn();
+    const lateGate = Promise.withResolvers<void>();
+    (globalThis.createImageBitmap as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+      await lateGate.promise;
+      return {
+        width: 640,
+        height: 860,
+        close: lateBitmapClose,
+      };
+    });
+    const lateDraw = presentation.draw(
+      frameBuffer,
+      {
+        sequence: 3,
+        generation: 2,
+        width: 640,
+        height: 860,
+        format: "jpeg",
+      },
+      () => true,
+    );
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("codexhost:window-hidden-sustained"));
+    expect(canvas.width).toBe(0);
+    expect(canvas.height).toBe(0);
+
+    lateGate.resolve();
+    await lateDraw;
+    expect(lateBitmapClose).toHaveBeenCalledTimes(1);
+    expect(canvas.width).toBe(0);
+    expect(canvas.height).toBe(0);
+
+    // Restoring visibility and drawing a new frame repaints cleanly, then unmount releases backing store.
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await presentation.draw(
+      frameBuffer,
+      {
+        sequence: 4,
+        generation: 3,
+        width: 640,
+        height: 860,
+        format: "jpeg",
+      },
+      () => true,
+    );
+    expect(canvas.width).toBeGreaterThan(0);
+    expect(canvas.height).toBeGreaterThan(0);
+
     unmount();
+    expect(canvas.width).toBe(0);
+    expect(canvas.height).toBe(0);
     presentation.dispose();
   });
 });

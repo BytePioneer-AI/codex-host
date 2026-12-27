@@ -1,0 +1,31 @@
+/* Plain text keeps the document inset while edge-to-edge renderers can fill the scroller. */
+.textDocument {
+  box-sizing: border-box;
+  min-width: 100%;
+  min-height: 100%;
+  padding: 8px;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre;
+}
+
+.textDocument[data-wrap="true"] {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* One page of lines; pages abut so the file reads as one. */
+.page {
+  margin: 0;
+  font: var(--dsw-font-markdown-code-block);
+  font-variant-ligatures: none;
+  white-space: inherit;
+}
+
+/* The files tree row's 10px side inset, so a line's text sits where a row's does. */
+.line {
+  padding: 0 10px;
+}
+
+.lineTarget {
+  background: var(--dsw-alias-interactive-bg-hover);
+}

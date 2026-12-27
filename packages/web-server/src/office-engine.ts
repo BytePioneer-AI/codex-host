@@ -15,6 +15,63 @@ interface OfficeEngineArtifact {
 }
 
 const extract = promisify(execFile);
+const responseTimeoutMs = 15_000;
+const stallTimeoutMs = 30_000;
+
+async function download(engine: OfficeEngineArtifact): Promise<Buffer> {
+  const official = new URL(engine.url);
+  const urls = [engine.url];
+  if (
+    official.origin === "https://registry.npmjs.org" &&
+    !official.username &&
+    !official.password
+  ) {
+    urls.unshift(`https://registry.npmmirror.com${official.pathname}${official.search}`);
+  }
+  const failures: string[] = [];
+  for (const url of urls) {
+    const controller = new AbortController();
+    let timer = setTimeout(
+      () => controller.abort(new Error("Office engine response timed out")),
+      responseTimeoutMs,
+    );
+    timer.unref();
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!response.ok) {
+        throw new Error(`Office engine download failed: HTTP ${response.status}`);
+      }
+      const chunks: Buffer[] = [];
+      if (!response.body) {
+        throw new Error("Office engine response has no body");
+      }
+      timer = setTimeout(
+        () => controller.abort(new Error("Office engine download stalled")),
+        stallTimeoutMs,
+      );
+      timer.unref();
+      for await (const chunk of response.body) {
+        if (chunk.length > 0) {
+          chunks.push(Buffer.from(chunk));
+          timer.refresh();
+        }
+      }
+      const bytes = Buffer.concat(chunks);
+      if (`sha512-${createHash("sha512").update(bytes).digest("base64")}` !== engine.integrity) {
+        throw new Error("Office engine SHA-512 verification failed");
+      }
+      return bytes;
+    } catch (error) {
+      controller.abort();
+      const reason = error instanceof Error ? error.message : String(error);
+      failures.push(`${new URL(url).hostname}: ${reason}`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error(`Office engine download failed: ${failures.join("; ")}`);
+}
 
 /** The artifact list comes from the release's locked manifest; tests supply a local source. */
 export function createOfficeEngine(
@@ -45,11 +102,7 @@ export function createOfficeEngine(
       // A Web restart discards any incomplete download from the previous process.
       await rm(temporary, { recursive: true, force: true });
       await mkdir(temporary, { recursive: true });
-      const response = await fetch(engine.url);
-      if (!response.ok) throw new Error(`Office engine download failed: HTTP ${response.status}`);
-      const bytes = Buffer.from(await response.arrayBuffer());
-      if (`sha512-${createHash("sha512").update(bytes).digest("base64")}` !== engine.integrity)
-        throw new Error("Office engine SHA-512 verification failed");
+      const bytes = await download(engine);
       const archive = join(temporary, "engine.tgz");
       await writeFile(archive, bytes);
       await extract("tar", ["-xzf", "engine.tgz"], { cwd: temporary });

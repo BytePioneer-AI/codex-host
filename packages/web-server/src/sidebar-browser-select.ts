@@ -376,6 +376,7 @@ export async function applySidebarBrowserInput(
   message: SidebarBrowserInput,
   selectPopups: SidebarBrowserSelectPopupManager,
   lastMousePosition?: { readonly x: number; readonly y: number },
+  { suppressSelectPopup = false }: { readonly suppressSelectPopup?: boolean } = {},
 ): Promise<{ readonly x: number; readonly y: number } | undefined> {
   switch (message.type) {
     case "mouse": {
@@ -385,14 +386,16 @@ export async function applySidebarBrowserInput(
       const button = message.button === "none" ? "left" : message.button;
       const options = { button, clickCount: Math.max(1, message.clickCount) };
       if (message.action === "down") {
-        selectPopups.recordMouseDown(viewer, message.x, message.y, button);
+        if (!suppressSelectPopup)
+          selectPopups.recordMouseDown(viewer, message.x, message.y, button);
         await page.mouse.down(options);
         viewer.heldButtons.add(button);
         return nextPos;
       }
       await page.mouse.up(options);
       viewer.heldButtons.delete(button);
-      await selectPopups.inspectAfterMouseUp(viewer, page, message.x, message.y, button);
+      if (suppressSelectPopup) selectPopups.clearViewer(viewer);
+      else await selectPopups.inspectAfterMouseUp(viewer, page, message.x, message.y, button);
       return nextPos;
     }
     case "wheel": {

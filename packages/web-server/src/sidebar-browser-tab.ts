@@ -28,6 +28,7 @@ import {
   type SidebarBrowserTakeoverReason,
 } from "@codexhost/shared-contracts/sidebar-browser";
 
+import { SidebarBrowserAnnotate } from "./sidebar-browser-annotate.ts";
 import { SidebarBrowserDelivery } from "./sidebar-browser-delivery.ts";
 import {
   DEFAULT_COLLAB_DESKTOP_VIEWPORT,
@@ -161,6 +162,14 @@ export class SidebarBrowserTab {
   private casting: SidebarBrowserCast | undefined;
   private castUpdates = Promise.resolve();
   private readonly idleLifecycle: SidebarBrowserIdleLifecycle;
+  private readonly annotate = new SidebarBrowserAnnotate<Viewer>({
+    isCurrent: (page, cdp) => !this.closed && this.page === page && this.cdp === cdp,
+    canEnable: () => !this.control.isDrivingForTakeover && !this.pendingDialog,
+    resumeLifecycle: () => this.idleLifecycle.resume(),
+    toDisplayUrl: (url) => this.toDisplayUrl(url),
+    currentTitle: () => this.currentTitle(),
+    sendToViewer: (viewer, message) => this.send(viewer, message),
+  });
   private activeLifecycleOps = 0;
   private freshPicture = false;
   private pictureQuality: SidebarBrowserQualitySelection;
@@ -209,7 +218,8 @@ export class SidebarBrowserTab {
         !this.closed &&
         Boolean(this.cdp && this.page) &&
         !this.hasVisibleViewer() &&
-        !this.isDrivingForTakeover() &&
+        !this.annotate.active &&
+        !this.control.isDrivingForTakeover &&
         !(this.controlMode === "awaiting_user" || this.controlMode === "user_control") &&
         this.activeLifecycleOps === 0 &&
         !this.dialogManagerValue?.hasPendingDialog,
@@ -624,6 +634,7 @@ export class SidebarBrowserTab {
     });
     socket.on("close", () => {
       this.viewers.delete(viewer);
+      this.annotate.detachViewer(viewer);
       const primaryClosed = this.primaryViewer === viewer;
       if (primaryClosed) {
         this.primaryViewer = this.pickPrimaryViewer();
@@ -662,6 +673,7 @@ export class SidebarBrowserTab {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.annotate.detachPage();
     this.idleLifecycle.reset();
     clearInterval(this.titlePoll);
     this.editables.pause();
@@ -683,10 +695,6 @@ export class SidebarBrowserTab {
     await page?.close().catch(() => undefined);
   }
 
-  private isDrivingForTakeover(): boolean {
-    return this.control.isDrivingForTakeover;
-  }
-
   private receive(viewer: Viewer, message: SidebarBrowserClientMessage): void {
     switch (message.type) {
       case "ack":
@@ -705,6 +713,9 @@ export class SidebarBrowserTab {
           this.dismiss();
         }
         return;
+      case "annotate":
+        void this.annotate.setEnabled(viewer, message.enabled);
+        return;
       case "visible": {
         const nextTouch = message.touch ?? true;
         if (viewer.visible === message.visible && viewer.touch === nextTouch) return;
@@ -715,6 +726,7 @@ export class SidebarBrowserTab {
         const hasTouch = this.hasTouchVisibleViewer();
         if (viewer.visible && viewer.touch) this.send(viewer, this.editables.current);
         if (!viewer.visible) {
+          this.annotate.viewerHidden(viewer);
           viewer.pending = undefined;
           viewer.delivery = new SidebarBrowserDelivery();
           if (!this.hasVisibleViewer()) this.selectPopups.clear();
@@ -733,30 +745,22 @@ export class SidebarBrowserTab {
         void this.resizeFromViewer(viewer, message);
         return;
       case "navigate":
-        this.primaryViewer = viewer;
-        this.touchLease();
-        if (this.isDrivingForTakeover() || this.controlMode === "awaiting_user")
-          this.takeover("navigation");
-        this.selectPopups.clear();
-        this.inputBatcher.seal();
-        void this.navigate(message.url);
-        return;
       case "back":
       case "forward":
       case "reload":
         this.primaryViewer = viewer;
         this.touchLease();
-        if (this.isDrivingForTakeover() || this.controlMode === "awaiting_user")
+        if (this.control.isDrivingForTakeover || this.controlMode === "awaiting_user")
           this.takeover("navigation");
         this.selectPopups.clear();
         this.inputBatcher.seal();
-        void this.history(message.type);
+        void this.navigate(message);
         return;
       case "select-dismiss":
         this.selectPopups.dismiss(message.id);
         return;
       default: {
-        if (this.isDrivingForTakeover()) {
+        if (this.control.isDrivingForTakeover || this.annotate.blocksInput(viewer)) {
           this.releaseHeldInputIfMatching(viewer, message);
           return;
         }
@@ -871,58 +875,44 @@ export class SidebarBrowserTab {
     this.adapt();
   }
 
-  private async navigate(url: string): Promise<void> {
-    if (!/^https?:\/\//iu.test(url)) {
-      this.fail("Only HTTP and HTTPS addresses can be opened.");
-      return;
+  private async navigate(
+    command: Extract<
+      SidebarBrowserClientMessage,
+      { type: "navigate" | "back" | "forward" | "reload" }
+    >,
+  ): Promise<void> {
+    this.annotate.disable(true);
+    let page = this.page;
+    let url = command.type === "navigate" ? command.url : undefined;
+    if (command.type === "reload" && !page) url = this.state.url;
+    if (url !== undefined) {
+      if (!/^https?:\/\//iu.test(url))
+        return this.fail("Only HTTP and HTTPS addresses can be opened.");
+      this.publish({ ...this.state, url: this.state.url ?? url, loading: true, error: undefined });
+      try {
+        page = await this.open();
+      } catch (error) {
+        return this.fail(message(error));
+      }
     }
-    this.publish({ ...this.state, url: this.state.url ?? url, loading: true, error: undefined });
-    let page: Page;
-    try {
-      page = await this.open();
-      await this.idleLifecycle.resume();
-    } catch (error) {
-      this.fail(message(error));
-      return;
-    }
-    this.editables.invalidate();
-    await this.dialogManagerValue?.clear("navigation");
-    await page
-      .goto(url, { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS })
-      .catch(async (error: unknown) => {
-        if (this.dialogManagerValue?.hasPendingDialog || page.isClosed() || this.page !== page) {
-          await this.dialogManagerValue?.clear("navigation_error");
-        }
-        if (this.page === page)
-          this.publish({ ...this.state, loading: false, error: message(error) });
-      });
-    await this.observe();
-  }
-
-  private async history(command: "back" | "forward" | "reload"): Promise<void> {
-    const page = this.page;
-    if (page === undefined) {
-      if (command === "reload" && this.state.url !== undefined) await this.navigate(this.state.url);
-      return;
-    }
+    if (!page) return;
     await this.idleLifecycle.resume();
-    this.publish({ ...this.state, error: undefined });
+    if (url === undefined) this.publish({ ...this.state, error: undefined });
     this.editables.invalidate();
     await this.dialogManagerValue?.clear("navigation");
     const options = { waitUntil: "commit" as const, timeout: NAVIGATION_TIMEOUT_MS };
-    await (
-      command === "back"
-        ? page.goBack(options)
-        : command === "forward"
-          ? page.goForward(options)
-          : page.reload(options)
-    ).catch(async (error: unknown) => {
+    try {
+      if (url !== undefined) await page.goto(url, options);
+      else if (command.type === "back") await page.goBack(options);
+      else if (command.type === "forward") await page.goForward(options);
+      else await page.reload(options);
+    } catch (error) {
       if (this.dialogManagerValue?.hasPendingDialog || page.isClosed() || this.page !== page) {
         await this.dialogManagerValue?.clear("navigation_error");
       }
       if (this.page === page)
         this.publish({ ...this.state, loading: false, error: message(error) });
-    });
+    }
     await this.observe();
   }
 
@@ -970,6 +960,7 @@ export class SidebarBrowserTab {
       if (this.page === page) this.page = undefined;
       if (cdp !== undefined && this.cdp === cdp) this.cdp = undefined;
       if (this.page === undefined) {
+        this.annotate.detachPage();
         this.idleLifecycle.reset();
         this.selectPopups.clear();
         this.pageInstanceIdValue = undefined;
@@ -1045,6 +1036,7 @@ export class SidebarBrowserTab {
       });
       await activeCdp.send("Page.enable");
       this.mainFrame = (await activeCdp.send("Page.getFrameTree")).frameTree.frame.id;
+      this.annotate.attachPage(page, activeCdp, this.mainFrame);
       await this.emulate();
       await this.updateCasting(true);
       return page;
@@ -1407,27 +1399,29 @@ export class SidebarBrowserTab {
   private dispatchInput(viewer: Viewer, message: SidebarBrowserInput): void {
     const page = this.page;
     if (page === undefined) return;
-    if (
-      viewer.visible &&
-      (message.type !== "mouse" || message.action !== "move" || viewer.heldButtons.size > 0)
-    ) {
+    const hover = message.type === "mouse" && message.action === "move" && !viewer.heldButtons.size;
+    if (viewer.visible && (!hover || this.annotate.active)) {
       const now = performance.now();
       this.pictureQuality.input(now);
       this.casting?.resetPace();
       this.adapt(now);
     }
+    const picking = this.annotate.active;
     const take = this.inputBatcher.enqueue(viewer, page, message);
     if (take === undefined) return;
     this.input = this.input
       .then(async () => {
         const message = take();
         if (this.page !== page) return;
+        if (picking !== this.annotate.active || this.annotate.blocksInput(viewer))
+          return this.releaseHeldInputIfMatching(viewer, message);
         this.lastMousePosition = await applySidebarBrowserInput(
           page,
           viewer,
           message,
           this.selectPopups,
           this.lastMousePosition,
+          { suppressSelectPopup: this.annotate.active },
         );
       })
       .catch(() => undefined);
@@ -1435,6 +1429,7 @@ export class SidebarBrowserTab {
 
   /** Release keys and mouse buttons held by viewers when control shifts to the Agent. */
   private releaseAllViewerHeldInput(): void {
+    this.annotate.disable(true);
     const page = this.page;
     this.inputBatcher.seal();
     this.input = this.input

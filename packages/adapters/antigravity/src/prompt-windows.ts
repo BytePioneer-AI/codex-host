@@ -12,10 +12,14 @@ export interface AntigravityPromptWindow {
 const VALID_SESSION_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u;
 const WINDOWS_RETRY_DELAYS_MS = [10, 30, 70, 150, 300] as const;
 
+export function codexhostDataDirectory(environment: NodeJS.ProcessEnv): string {
+  return path.resolve(
+    environment.CODEXHOST_DATA_DIR?.trim() || path.join(antigravityHome(environment), ".codexhost"),
+  );
+}
+
 export function promptWindowsDirectory(environment: NodeJS.ProcessEnv): string {
-  const dataDir =
-    environment.CODEXHOST_DATA_DIR?.trim() || path.join(antigravityHome(environment), ".codexhost");
-  return path.resolve(dataDir, "antigravity-prompt-windows");
+  return path.join(codexhostDataDirectory(environment), "antigravity-prompt-windows");
 }
 
 export function promptWindowsPath(sessionId: string, environment: NodeJS.ProcessEnv): string {

@@ -280,9 +280,23 @@ it("keeps an unconfirmed startup shutdown visible across later attempts", async 
   expect(session.failedStartupReleased).toBe(false);
 });
 
-it("ends a running sample with its Session and waits until it has cleaned up", async () => {
+/** A Session after its first Turn, on an account that agy reads from a file in its home. */
+async function signedInSession(environment: NodeJS.ProcessEnv = {}) {
+  const home = await mkdtemp(path.join(os.tmpdir(), "agy-sample-account-"));
+  directories.push(home);
+  const tokenFile = path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+  await mkdir(path.dirname(tokenFile), { recursive: true });
+  const signIn = (email: string) =>
+    writeFile(tokenFile, JSON.stringify({ id_token_email: email, refresh_token: email }));
+  await signIn("old@example.com");
   const { adapter, transports } = fixture(
-    { command: path.join(os.tmpdir(), "codexhost-no-agy") },
+    {
+      command: path.join(home, "no-agy"),
+      environment: { HOME: home, USERPROFILE: home, ...environment },
+      authDependencies: {
+        storage: { platform: "linux", homeDirectory: home, isWsl: async () => true },
+      },
+    },
     (transport) => {
       transport.initialize.mockResolvedValue({
         protocolVersion: 1,
@@ -290,11 +304,40 @@ it("ends a running sample with its Session and waits until it has cleaned up", a
       });
     },
   );
-  const { session } = await sessionOf(await adapter.open({ kind: "create", cwd: process.cwd() }));
-  await start(session, transports);
+  const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+  (await start(session, transports)).result.resolve({ stopReason: "end_turn" });
+  await completed(outputs);
   const { signal } = new AbortController();
-  const sample = required(session.sample?.({ instructions: "", input: "", signal }));
-  sample.catch(() => undefined);
+  const sample = () => {
+    const answer = required(session.sample?.({ instructions: "", input: "", signal }));
+    answer.catch(() => undefined);
+    return answer;
+  };
+  return { session, transports, sample, signIn, signOut: () => rm(tokenFile) };
+}
+
+it.each(["switched", "signed out"] as const)(
+  "does not sample when the account was %s during the Turn",
+  async (change) => {
+    const { session, transports, sample, signIn, signOut } = await signedInSession();
+    await (change === "switched" ? signIn("new@example.com") : signOut());
+    await expect(sample()).rejects.toThrow(/account/u);
+    expect(transports).toHaveLength(1);
+    await session.close();
+  },
+);
+
+it("samples without an account when the environment holds the credentials of every process", async () => {
+  const { session, transports, sample, signOut } = await signedInSession({ GEMINI_API_KEY: "key" });
+  await signOut();
+  sample();
+  await vi.waitFor(() => expect(transports[1]?.handler).toBeDefined());
+  await session.close();
+});
+
+it("ends a running sample with its Session and waits until it has cleaned up", async () => {
+  const { session, transports, sample: request } = await signedInSession();
+  const sample = request();
   await vi.waitFor(() => expect(transports[1]?.handler).toBeDefined());
   await session.close();
   expect(fs.existsSync(required(transports[1]).options.cwd)).toBe(false);

@@ -717,12 +717,14 @@ export class AntigravitySession implements HarnessSession {
     const sample = sampleAntigravity({
       request: { ...request, signal: AbortSignal.any([request.signal, this.#abort.signal]) },
       version: this.#agyVersion,
+      account: this.#transportAccount,
+      liveAccount: this.#options.liveAccount,
       model: findModelConfigOption(this.#configOptions)?.currentValue,
-      home: antigravityHome(environment),
+      environment,
       createTransport: (options) => this.#newTransport(false, options),
-      runCli: async (args) => {
+      runCli: async (args, cancel) => {
         const executable = resolveAntigravityExecutable({ ...adapter, environment });
-        const signal = AbortSignal.timeout(20_000);
+        const signal = AbortSignal.any([AbortSignal.timeout(20_000), ...(cancel ? [cancel] : [])]);
         if (executable) await runCli(executable, args, os.tmpdir(), environment, 20_000, signal);
       },
     });

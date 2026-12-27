@@ -179,6 +179,7 @@ export class RemotePresentation implements BrowserPresentation {
   private visibleValue = false;
   private touchEnabled = detectCoarsePointer();
   private releasedWhileHidden = false;
+  private annotating = false;
   private readonly heldKeys = new Set<string>();
   private editables: Extract<SidebarBrowserServerMessage, { type: "editable" }> | undefined;
 
@@ -280,6 +281,7 @@ export class RemotePresentation implements BrowserPresentation {
     const canvas = document.createElement("canvas");
     canvas.className = css.canvas as string;
     canvas.dataset.sidebarBrowserFrame = "remote";
+    if (this.annotating) canvas.dataset.annotating = "true";
     canvas.tabIndex = 0;
     canvas.setAttribute("aria-label", this.inputLabel);
     const input = document.createElement("textarea");
@@ -419,8 +421,16 @@ export class RemotePresentation implements BrowserPresentation {
     }
   }
 
+  setAnnotating(active: boolean): void {
+    this.annotating = active;
+    if (this.canvas === undefined) return;
+    if (active) this.canvas.dataset.annotating = "true";
+    else delete this.canvas.dataset.annotating;
+  }
+
   /** Forget the canvas and any native iframe; the frame closes the connection. */
   dispose(): void {
+    this.annotating = false;
     this.nativeIframe = undefined;
     this.mountedHost = undefined;
     this.rootElement = undefined;

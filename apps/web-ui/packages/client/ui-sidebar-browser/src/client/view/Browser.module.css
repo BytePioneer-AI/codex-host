@@ -44,6 +44,116 @@
   cursor: default;
 }
 
+.toolTriggerWrap {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.toolTriggerWrap > .tool:disabled {
+  pointer-events: none;
+}
+
+.toolActive {
+  color: var(--dsw-alias-button-tinted-label);
+  background: var(--dsw-alias-button-tinted-fill);
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.toolActive:hover:not(:disabled) {
+  color: var(--dsw-alias-button-tinted-label);
+  background: var(--dsw-alias-button-tinted-hover);
+}
+
+.annotateBar {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  min-height: 30px;
+  padding: 3px 10px;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 5%,
+    var(--dsw-alias-bg-layer-1)
+  );
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+}
+
+.annotateBarText {
+  display: inline-flex;
+  flex: 1 1 auto;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.annotateBarIcon {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.annotateBarLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.annotateDone {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 10px;
+  color: var(--dsw-alias-button-tinted-label);
+  font: var(--dsw-font-xxxs-strong-11);
+  background: var(--dsw-alias-button-tinted-fill);
+  border: 0;
+  border-radius: var(--dsw-radius-pill);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.annotateDone:hover {
+  background: var(--dsw-alias-button-tinted-hover);
+}
+
+.annotateDone:active {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.annotateDone:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+  .annotateDone {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .annotateDone {
+    transition: none;
+  }
+  .annotateDone:active {
+    transform: none;
+  }
+}
+
 .sandboxOff {
   color: var(--dsw-alias-state-error-primary);
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { composeAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
+import { formatBrowserAnnotationsPrompt } from "@codexhost/shared-contracts/browser-annotation";
 import { Button, hasCoarsePrimaryPointer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewInjected, ChatViewSlotProps, SentMessageEditing } from "../contract/slots.ts";
 import css from "./MessageItem.module.css";
@@ -16,9 +17,17 @@ export function useSentMessageEditing(
     () => ({
       targetSeq: send && !unavailable ? targetSeq : null,
       draft,
-      begin(seq, text, content, responseAnnotations = []) {
+      begin(seq, text, content, responseAnnotations = [], browserAnnotations = []) {
         if (pending.current || unavailable || seq !== targetSeq) return;
-        setDraft({ seq, text, content, responseAnnotations, pending: false, blocked: false });
+        setDraft({
+          seq,
+          text,
+          content,
+          responseAnnotations,
+          browserAnnotations,
+          pending: false,
+          blocked: false,
+        });
       },
       change(text) {
         setDraft((d) => (d && !d.pending ? { ...d, text } : d));
@@ -33,12 +42,20 @@ export function useSentMessageEditing(
           draft.blocked ||
           pending.current ||
           unavailable ||
-          (!draft.text.trim() && draft.responseAnnotations.length === 0)
+          (!draft.text.trim() &&
+            draft.responseAnnotations.length === 0 &&
+            (draft.browserAnnotations?.length ?? 0) === 0)
         )
           return;
         pending.current = true;
         setDraft({ ...draft, pending: true, error: undefined });
-        void send(draft.seq, composeAnnotatedMessage(draft.responseAnnotations, draft.text))
+        void send(
+          draft.seq,
+          formatBrowserAnnotationsPrompt(
+            composeAnnotatedMessage(draft.responseAnnotations, draft.text),
+            draft.browserAnnotations ?? [],
+          ),
+        )
           .then(
             (receipt) => {
               if (receipt.status === "accepted") setDraft(null);
@@ -138,7 +155,9 @@ export function SentMessageEditor({
           disabled={
             draft.pending ||
             draft.blocked ||
-            (!draft.text.trim() && draft.responseAnnotations.length === 0) ||
+            (!draft.text.trim() &&
+              draft.responseAnnotations.length === 0 &&
+              (draft.browserAnnotations?.length ?? 0) === 0) ||
             editing.targetSeq !== draft.seq
           }
         >

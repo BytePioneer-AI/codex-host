@@ -4,6 +4,8 @@
  * Rust launcher / runtime delivery (Track C), and extension floating windows (Track D).
  */
 
+import type { BrowserElementAnnotation } from "@codexhost/shared-contracts/browser-annotation";
+
 export const ELECTRON_PINNED_VERSION = "45.8.2";
 export const SHELL_BUNDLE_ID = "com.codexhost.shell";
 export const SHELL_USER_DATA_DIR_NAME = "desktop-shell-electron";
@@ -94,6 +96,7 @@ export const SHELL_IPC_COMMANDS = [
   "sidebar_browser_import_run",
   "sidebar_browser_nav_action",
   "sidebar_browser_navigate",
+  "sidebar_browser_set_annotate",
   "sidebar_browser_set_bounds",
   "startup_diagnostic_report",
   "window_allow_foreground",
@@ -290,6 +293,8 @@ export interface SidebarBrowserBounds {
 export type SidebarBrowserNavAction = "back" | "forward" | "reload";
 
 export type SidebarBrowserEvent =
+  | { tabId: string; kind: "annotateState"; active: boolean }
+  | { tabId: string; kind: "annotated"; annotation: BrowserElementAnnotation }
   | {
       tabId: string;
       kind: "state";
@@ -439,6 +444,7 @@ export interface ExtensionHitRegion {
 export interface NativeSidebarController {
   ensure(tabId: string, bounds: SidebarBrowserBounds, url?: string | null): Promise<void>;
   navigate(tabId: string, url: string): Promise<void>;
+  setAnnotate?(tabId: string, enabled: boolean): Promise<boolean>;
   setBounds(tabId: string, bounds: SidebarBrowserBounds): Promise<void>;
   navAction(tabId: string, action: SidebarBrowserNavAction): Promise<void>;
   close(tabId: string): Promise<void>;

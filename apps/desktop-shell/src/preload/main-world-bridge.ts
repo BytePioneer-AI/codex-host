@@ -797,6 +797,9 @@ export function installMainWorldBridge(
                 url: String(url ?? ""),
               });
             },
+            // prettier-ignore
+            setAnnotate: (tabId: string, enabled: boolean) =>
+              invoke("sidebar_browser_set_annotate", { tabId: String(tabId ?? ""), enabled: Boolean(enabled) }),
             setBounds: async (tabId: string, bounds: Record<string, unknown>) => {
               await invoke("sidebar_browser_set_bounds", {
                 tabId: String(tabId ?? ""),

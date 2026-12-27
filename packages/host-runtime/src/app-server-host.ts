@@ -173,6 +173,7 @@ import {
 import { RoleCatalogService } from "./role-catalog.js";
 import { RoleStore } from "./role-store.js";
 import { isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
+import { reparentDelegationsAfterHandoff } from "./handoff-delegation-reparent.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import {
   GroupRoomHost,
@@ -12056,6 +12057,18 @@ export class AppServerHost {
         diagnose: (error) => this.#diagnose(error),
       });
       if (!execution.ok) return execution;
+      // Align with active watch carry-over: only regular latest-turn handoffs take over the
+      // source Thread's direct delegated children; historical cut-points and Role handoffs do not.
+      const isLatestTurnHandoff =
+        execution.result.handoff.boundaryTurnNumber === execution.result.handoff.totalTurns;
+      if (!targetsRole && isLatestTurnHandoff) {
+        await reparentDelegationsAfterHandoff({
+          repository: this.#repository,
+          sourceThreadId: params.sourceThreadId,
+          targetThreadId: execution.result.threadId,
+          diagnose: (error) => this.#diagnose(error),
+        });
+      }
       let result = execution.result;
       if (shouldRebindGroups) {
         try {

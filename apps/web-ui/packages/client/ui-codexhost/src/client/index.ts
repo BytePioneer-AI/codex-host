@@ -167,6 +167,7 @@ import {
   parseRelayV2ReadyPayload,
 } from "./relay-migration-events.ts";
 import { SessionOpeningOverlayNotice } from "./SessionOpeningNotice.tsx";
+import { handleBoundDraftSession } from "./bind-draft-session.ts";
 import { registerConversationHeaderNotices } from "./register-header-notices.ts";
 import { HostUsageDock } from "./HostUsageDock.tsx";
 import type {
@@ -213,9 +214,7 @@ import {
 import { bindRemotePeerIconAvailability } from "./remote-peer-icon-availability.ts";
 import {
   dispatchRemotePeersUpdated,
-  OPEN_ADD_REMOTE_WORKSPACE_EVENT,
   OPEN_REMOTE_PEERS_SETTINGS_EVENT,
-  type OpenAddRemoteWorkspaceDetail,
 } from "./remote-peers-events.ts";
 import type { PluginsSectionFace } from "./PluginsSection.tsx";
 import { LazyPluginsSection } from "./LazyPluginsSection.tsx";
@@ -389,7 +388,7 @@ export function apply(ctx: ClientContext): void {
     schedulesPanelId: SCHEDULES_PANEL_ID,
     importPanelId: PANEL_ID,
   });
-  registerWorkspaceDownloads(ctx, NS);
+  const downloads = registerWorkspaceDownloads(ctx, NS);
   const wallpaper = new LazyWallpaperController();
   ctx.effect(() => () => wallpaper.dispose(), "ui-codexhost: wallpaper");
   ctx.slots.inject("settings.general.item", () =>
@@ -1916,21 +1915,10 @@ export function apply(ctx: ClientContext): void {
     }, "ui-codexhost: open remote peers settings event");
   });
   const remoteWorkspaceDialog = new RemoteWorkspaceDialogController();
-  ctx.effect(() => {
-    const onOpenAddRemoteWorkspace = (event: Event): void => {
-      event.preventDefault();
-      const detail = (event as CustomEvent<OpenAddRemoteWorkspaceDetail | undefined>).detail;
-      remoteWorkspaceDialog.open({
-        ...(detail?.hostId === undefined ? {} : { hostId: detail.hostId }),
-        ...(detail?.preferRemote === undefined ? {} : { preferRemote: detail.preferRemote }),
-        ...(detail?.sectionId === undefined ? {} : { sectionId: detail.sectionId }),
-      });
-    };
-    window.addEventListener(OPEN_ADD_REMOTE_WORKSPACE_EVENT, onOpenAddRemoteWorkspace);
-    return () => {
-      window.removeEventListener(OPEN_ADD_REMOTE_WORKSPACE_EVENT, onOpenAddRemoteWorkspace);
-    };
-  }, "ui-codexhost: open remote workspace dialog event");
+  ctx.effect(
+    () => remoteWorkspaceDialog.bindWindowEvents(),
+    "ui-codexhost: open workspace create and settings dialog events",
+  );
   ctx.slots.inject("shell.overlay", () =>
     ctx.slots.register(
       {
@@ -2308,15 +2296,17 @@ export function apply(ctx: ClientContext): void {
     ),
   );
 
+  const boundDraftDeps = {
+    sessions: ctx.sessions,
+    bindVoice: (draftId: SessionId, threadId: SessionId) =>
+      realtimeVoice.bindSession(draftId, threadId),
+    getConversation: () => ctx.get("conversation"),
+    openSession: (sessionId: SessionId) => ctx.uiWorkspace.openSession(sessionId),
+  };
   ctx.effect(
     () =>
       ctx.remote.$on("codexhost/session-bound", (draftId, threadId) => {
-        realtimeVoice.bindSession(draftId as SessionId, threadId as SessionId);
-        ctx.sessions.handoffSubmissions(draftId as SessionId, threadId as SessionId);
-        if (
-          (ctx.sessions.list.getSnapshot().byId[draftId as SessionId]?.retainedBy.mainView ?? 0) > 0
-        )
-          ctx.uiWorkspace.openSession(threadId as SessionId);
+        handleBoundDraftSession(boundDraftDeps, draftId as SessionId, threadId as SessionId);
       }),
     "ui-codexhost: canonical CH identity",
   );

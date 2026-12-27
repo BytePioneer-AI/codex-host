@@ -240,6 +240,15 @@ export class ElectronWebViewImpl implements BrowserFrame {
       },
       { signal },
     );
+    element.addEventListener(
+      "close",
+      () => {
+        if (this.element === element && !signal.aborted) {
+          this.options.closeRequested?.();
+        }
+      },
+      { signal },
+    );
     for (const name of ["render-process-gone", "destroyed"]) {
       element.addEventListener(
         name,

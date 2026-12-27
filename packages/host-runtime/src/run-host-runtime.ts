@@ -84,6 +84,7 @@ import { consoleEntrypoint, createHostConsoleOpener } from "./console-opener.js"
 import { createHostDesktopShellOpener } from "./desktop-shell-opener.js";
 import { createHostWebOpener } from "./web-opener.js";
 import { createHostUpdateCoordinator } from "./update-coordinator.js";
+import { readUpdateBackgroundStagingPreference } from "./update-rpc.js";
 import { HostReleaseAnnouncement } from "./release-announcement.js";
 import { HostProductTelemetry } from "./product-telemetry.js";
 import { ModelPriceCatalog, defaultModelPriceDirectory } from "./model-prices.js";
@@ -404,8 +405,10 @@ export async function runFullHostRuntime(
   const usageStatistics = new UsageStatistics({
     directory: path.join(defaultModelPriceDirectory(input.environment), "usage-statistics"),
     prices: modelPrices,
+    staleAfterMs: 20_000,
     diagnose: (message) => process.stderr.write(`codexhost Host Runtime: ${message}\n`),
   });
+  usageStatistics.scheduleWarmup();
   const ownedUpdateCoordinator =
     !input.updateCoordinator &&
     hostRuntimePath &&
@@ -414,6 +417,8 @@ export async function runFullHostRuntime(
           hostRuntimePath,
           environment: input.environment,
           background: { enabled: true },
+          readBackgroundStagingEnabled: () =>
+            readUpdateBackgroundStagingPreference(input.environment),
         })
       : undefined;
   const updateCoordinator = input.updateCoordinator ?? ownedUpdateCoordinator;
@@ -829,6 +834,7 @@ export async function runFullHostRuntime(
   try {
     return await runBody();
   } finally {
+    usageStatistics.close();
     ownedUpdateCoordinator?.dispose?.();
   }
 }

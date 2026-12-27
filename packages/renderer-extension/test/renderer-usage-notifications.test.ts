@@ -119,6 +119,23 @@ describe("Host usage notifications before Desktop's method filter", () => {
     },
   );
 
+  it("includes descendant usage only when the subscriber opts in", async () => {
+    const f = fixture();
+    const changed = vi.fn();
+    const unsubscribe = f.client.subscribeThreadUsage?.(changed, undefined, undefined, () => true);
+    try {
+      f.post();
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+      expect(f.manager.sendRequest).toHaveBeenCalledWith("codexhost/thread/usage/inspect", {
+        threadId: "thread",
+        includeSubagents: true,
+      });
+    } finally {
+      unsubscribe?.();
+      f.clients.dispose();
+    }
+  });
+
   it("ignores other Hosts, frames and methods; retains native notifications and unsubscribes", async () => {
     const f = fixture();
     const changed = vi.fn();

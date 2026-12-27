@@ -434,6 +434,36 @@ export class DraftEditorRuntime implements DraftEditorHandle {
     this.apply(tr.setMeta("addToHistory", false), true);
   }
 
+  isEmpty(): boolean {
+    return (
+      this.projection.clipboardText === "" &&
+      this.projection.occurrences.length === 0 &&
+      !hasRichMarkdown(this.state.doc)
+    );
+  }
+
+  /**
+   * Copy another editor's live ProseMirror document and selection losslessly
+   * (preserving rich Markdown blocks, reference chips, and caret position).
+   * Returns false when the source document is empty.
+   */
+  adoptFrom(source: DraftEditorRuntime): boolean {
+    source.flush();
+    if (source.isEmpty()) return false;
+    this.occurrenceSeq = Math.max(this.occurrenceSeq, source.occurrenceSeq);
+    const tr = this.state.tr.replaceWith(0, this.state.doc.content.size, source.state.doc.content);
+    let selection: Selection;
+    try {
+      selection = Selection.fromJSON(tr.doc, source.state.selection.toJSON());
+    } catch {
+      selection = Selection.atEnd(tr.doc);
+    }
+    tr.setSelection(selection);
+    this.apply(tr.setMeta("addToHistory", false), false, false);
+    this.clearHistory();
+    return true;
+  }
+
   setDraft(text: string, undoable = false): void {
     const clean = cleanText(text);
     if (

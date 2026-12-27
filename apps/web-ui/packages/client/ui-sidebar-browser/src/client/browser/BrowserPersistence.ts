@@ -23,6 +23,8 @@ export interface BrowserTabState {
   readonly failure: BrowserFailure | undefined;
   /** True when this tab was opened as an Agent-collaborative stream tab. */
   readonly collabTab?: boolean;
+  /** True when this tab attaches to an existing server-side stream without navigating. */
+  readonly attachOnly?: boolean;
   /** Explicit server-side tab key bound to this tab occurrence. */
   readonly remoteTabKey?: string;
   /** True when the server-side collaborative page was created by an Agent rather than the user. */
@@ -51,6 +53,7 @@ export function browserAddressCheckpoint(
   revision: number,
   meta?: {
     readonly collabTab?: boolean;
+    readonly attachOnly?: boolean;
     readonly remoteTabKey?: string;
     readonly createdByAgent?: boolean;
   },
@@ -62,6 +65,7 @@ export function browserAddressCheckpoint(
     navigation: { status: "known", revision },
     failure: undefined,
     ...(meta?.collabTab === true ? { collabTab: true } : {}),
+    ...(meta?.attachOnly === true ? { attachOnly: true } : {}),
     ...(meta?.remoteTabKey === undefined ? {} : { remoteTabKey: meta.remoteTabKey }),
     ...(meta?.createdByAgent === undefined ? {} : { createdByAgent: meta.createdByAgent }),
   };

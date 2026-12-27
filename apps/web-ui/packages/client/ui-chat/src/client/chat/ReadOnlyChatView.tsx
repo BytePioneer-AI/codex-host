@@ -547,6 +547,7 @@ export function useReadOnlyFind({
     error: false,
     inputRef,
     setQuery,
+    setComposing: () => {},
     step,
     close,
   };

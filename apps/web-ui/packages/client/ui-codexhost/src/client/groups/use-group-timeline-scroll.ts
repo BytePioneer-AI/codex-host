@@ -35,6 +35,7 @@ import {
   createFollowPolicyState,
   estimateMarkdownVisualLines,
   hasUnseenScrollWrite,
+  installTopOverscanMeasureSync,
   isEditableScrollTarget,
   isIOSWebKitBrowser,
   measureVirtualRowHeight,
@@ -54,7 +55,8 @@ import {
   type ScrollCause,
   type ScrollDirection,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { GroupScrollState, GroupStore } from "./store.ts";
+import { resolveSavedRestoreTarget } from "./group-timeline-restore.ts";
+import type { GroupStore } from "./store.ts";
 
 export { OWN_INPUT_FOLLOW_THRESHOLD_PX as GROUP_OWN_MESSAGE_FOLLOW_THRESHOLD_PX };
 
@@ -108,6 +110,10 @@ export interface GroupTimelineScrollInput {
   readonly isFilterActive: boolean;
   readonly messages: readonly GroupMessage[];
   readonly allMessages: readonly GroupMessage[];
+  /** Known height of a row that does not render its message, such as a collapsed fold. */
+  readonly fixedRowSize?: ((msg: GroupMessage) => number | undefined) | undefined;
+  /** Optional representation-scoped row key so collapsed/expanded rows never reuse stale heights. */
+  readonly rowKey?: ((msg: GroupMessage) => string) | undefined;
   readonly activeFilterIds: ReadonlySet<string>;
   readonly matchesFilter: (msg: GroupMessage, filter: ReadonlySet<string>) => boolean;
   readonly hasMore: boolean;
@@ -133,30 +139,6 @@ export interface GroupTimelineScrollController {
   readonly scrollToNavigationTop: (targetTop: number) => void;
 }
 
-function resolveSavedRestoreTarget(
-  messages: readonly GroupMessage[],
-  saved: GroupScrollState | undefined,
-): { readonly index: number; readonly offsetInRow: number } | null {
-  if (saved === undefined || saved.followingTail) return null;
-  if (saved.anchorKey !== undefined) {
-    const idx = messages.findIndex((msg) => msg.messageId === saved.anchorKey);
-    if (idx >= 0) {
-      return { index: idx, offsetInRow: Math.max(0, saved.offsetInRow ?? 0) };
-    }
-  }
-  if (saved.anchorSeq !== undefined && saved.anchorSeq > 0) {
-    const idx = messages.findIndex((msg) => msg.seq === saved.anchorSeq);
-    if (idx >= 0) {
-      const fallbackOffset =
-        saved.offsetInRow !== undefined
-          ? Math.max(0, saved.offsetInRow)
-          : Math.max(0, -(saved.anchorOffsetTop ?? 0));
-      return { index: idx, offsetInRow: fallbackOffset };
-    }
-  }
-  return null;
-}
-
 export function useGroupTimelineScroll(
   input: GroupTimelineScrollInput,
 ): GroupTimelineScrollController {
@@ -166,6 +148,7 @@ export function useGroupTimelineScroll(
     isFilterActive,
     messages,
     allMessages,
+    rowKey,
     activeFilterIds,
     matchesFilter,
     hasMore,
@@ -234,6 +217,8 @@ export function useGroupTimelineScroll(
   const lastColumnWidthRef = useRef<number | null>(null);
   const reportedFollowingTailRef = useRef<boolean | null>(null);
   const virtualizerRef = useRef<Virtualizer<HTMLDivElement, HTMLDivElement> | null>(null);
+  const baseMeasureElementRef = useRef<((node: HTMLDivElement | null) => void) | null>(null);
+  const syncMeasuringTopOverscanRef = useRef(false);
 
   const onFollowingTailChangeRef = useRef(onFollowingTailChange);
   onFollowingTailChangeRef.current = onFollowingTailChange;
@@ -402,7 +387,10 @@ export function useGroupTimelineScroll(
     [notifyFollowingTail, publishUiState],
   );
 
-  const rawRowKeys = useMemo(() => messages.map((msg) => msg.messageId), [messages]);
+  const rawRowKeys = useMemo(
+    () => messages.map((msg) => rowKey?.(msg) ?? msg.messageId),
+    [messages, rowKey],
+  );
   const stableRowKeys = useRetainedKeySequence(rawRowKeys);
 
   const getScrollElement = useCallback(() => scrollRef.current, []);
@@ -416,12 +404,11 @@ export function useGroupTimelineScroll(
   const estimateSize = useCallback((index: number) => {
     const msg = messagesRef.current[index];
     if (msg === undefined) return 88;
+    const key = inputRef.current.rowKey?.(msg) ?? msg.messageId;
     return (
-      groupRowSizeCache.getSize(
-        inputRef.current.viewKey,
-        msg.messageId,
-        lastColumnWidthRef.current,
-      ) ?? estimateGroupMessageSize(msg)
+      inputRef.current.fixedRowSize?.(msg) ??
+      groupRowSizeCache.getSize(inputRef.current.viewKey, key, lastColumnWidthRef.current) ??
+      estimateGroupMessageSize(msg)
     );
   }, []);
 
@@ -467,8 +454,13 @@ export function useGroupTimelineScroll(
       entry: ResizeObserverEntry | undefined,
       instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
     ): number =>
-      measureVirtualRowHeight(element, entry, instance, deferredMeasureKeysRef.current, () =>
-        defaultMeasureElement(element, entry, instance),
+      measureVirtualRowHeight(
+        element,
+        entry,
+        instance,
+        deferredMeasureKeysRef.current,
+        () => defaultMeasureElement(element, entry, instance),
+        { syncTopOverscan: policyRef.current.mode === "released" },
       ),
     [],
   );
@@ -508,7 +500,8 @@ export function useGroupTimelineScroll(
     }
     const el = scrollRef.current;
     const iosHoldingGesture =
-      isIOSWebKitBrowser() && (instance.isScrolling || policyRef.current.inputHeld);
+      isIOSWebKitBrowser() &&
+      (instance.isScrolling || syncMeasuringTopOverscanRef.current || policyRef.current.inputHeld);
     if (!iosHoldingGesture) {
       const elementMax = el === null ? 0 : Math.max(0, el.scrollHeight - el.clientHeight);
       const holdOffset = el === null ? 0 : instance.getMaxScrollOffset() - elementMax;
@@ -518,6 +511,13 @@ export function useGroupTimelineScroll(
     }
     return true;
   };
+
+  installTopOverscanMeasureSync(
+    virtualizer,
+    baseMeasureElementRef,
+    syncMeasuringTopOverscanRef,
+    () => policyRef.current.mode === "released",
+  );
 
   virtualizerRef.current = virtualizer;
 
@@ -569,27 +569,41 @@ export function useGroupTimelineScroll(
    * then align to the real DOM floor so live streaming cards rendered below virtualized
    * history rows (`GroupLiveStack`) stay pinned cleanly at the bottom.
    */
-  const scrollToEndFollow = useCallback((): FollowMetrics | null => {
-    cancelLayoutMetricsSync();
-    const el = scrollRef.current;
-    if (el === null) return null;
-    const v = virtualizerRef.current;
-    if (v !== null && v.scrollElement !== null && messagesRef.current.length > 0) {
-      virtualizerNavActiveRef.current = true;
-      navigationSupersededRef.current = false;
-      activeWriteCauseRef.current = "follow";
-      v.scrollToEnd({ behavior: "auto" });
-      activeWriteCauseRef.current = null;
-    }
-    const floor = Math.max(0, el.scrollHeight - el.clientHeight);
-    if (Math.abs(el.scrollTop - floor) > 0.5) {
-      return writeScrollTop(floor, "follow");
-    }
-    const landed = scrollMetrics(el);
-    lastObservedTopRef.current = landed.top;
-    baselineMetricsRef.current = landed;
-    return landed;
-  }, [cancelLayoutMetricsSync, writeScrollTop]);
+  const scrollToEndFollow = useCallback(
+    (direct = false): FollowMetrics | null => {
+      cancelLayoutMetricsSync();
+      const el = scrollRef.current;
+      if (el === null) return null;
+      const v = virtualizerRef.current;
+      const floor = Math.max(0, el.scrollHeight - el.clientHeight);
+      const needsCommand =
+        !direct ||
+        Math.abs(floor - (v?.scrollOffset ?? el.scrollTop)) > Math.max(el.clientHeight * 0.5, 400);
+      if (
+        needsCommand &&
+        v !== null &&
+        v.scrollElement !== null &&
+        messagesRef.current.length > 0
+      ) {
+        virtualizerNavActiveRef.current = true;
+        navigationSupersededRef.current = false;
+        activeWriteCauseRef.current = "follow";
+        v.scrollToEnd({ behavior: "auto" });
+        activeWriteCauseRef.current = null;
+      } else {
+        v?.cancelScroll();
+      }
+      const latestFloor = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (Math.abs(el.scrollTop - latestFloor) > 0.5) {
+        return writeScrollTop(latestFloor, "follow");
+      }
+      const landed = scrollMetrics(el);
+      lastObservedTopRef.current = landed.top;
+      baselineMetricsRef.current = landed;
+      return landed;
+    },
+    [cancelLayoutMetricsSync, writeScrollTop],
+  );
 
   const notifyTailGrowth = useCallback((): void => {
     if (!canWriteFollow(policyRef.current)) return;
@@ -597,7 +611,7 @@ export function useGroupTimelineScroll(
     if (el !== null && initializedRef.current) {
       const floor = Math.max(0, el.scrollHeight - el.clientHeight);
       if (Math.abs(floor - el.scrollTop) > 0.5) {
-        const landed = scrollToEndFollow();
+        const landed = scrollToEndFollow(true);
         if (landed !== null) {
           dispatchPolicy({ type: "layout-metrics", metrics: landed });
         }
@@ -728,6 +742,7 @@ export function useGroupTimelineScroll(
       navigationSupersededRef.current = true;
       virtualizerNavActiveRef.current = false;
     }
+    virtualizerRef.current?.cancelScroll();
     setRestorePaddingStart((prev) => (prev === null ? prev : null));
     if (policyRef.current.navigationOwnsPosition) {
       dispatchPolicy({ type: "set-navigation-owns", owns: false });
@@ -1358,7 +1373,7 @@ export function useGroupTimelineScroll(
     }
     const floor = Math.max(0, el.scrollHeight - el.clientHeight);
     if (Math.abs(floor - el.scrollTop) > 0.5) {
-      const landed = scrollToEndFollow();
+      const landed = scrollToEndFollow(true);
       if (landed !== null) {
         dispatchPolicy({ type: "layout-metrics", metrics: landed });
       }

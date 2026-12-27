@@ -148,7 +148,7 @@ import { WebHarnessPreferences } from "./harness-preferences.ts";
 import { createChHostClient } from "./ch-host-client.ts";
 import { RemoteSessions } from "./remote-sessions.ts";
 import { DesktopSshFiles } from "./desktop-ssh-files.ts";
-import { tryServeChGatewayOrUiCardAsset } from "./ch-client-gateway.ts";
+import { mayUseSuggestions, tryServeChGatewayOrUiCardAsset } from "./ch-client-gateway.ts";
 import { DshWebServices, type WebPluginRuntime } from "./dsh-web-services.ts";
 import { createOfficeEngine } from "./office-engine.ts";
 import { harnessIconStyles } from "./harness-icon-styles.ts";
@@ -169,6 +169,7 @@ import { SESSION_ATTACHMENT_HTTP_PATH, serveSessionAttachment } from "./session-
 import { WebRoles } from "./roles.ts";
 import { WebGroups } from "./groups.ts";
 import { WebGit } from "./web-git.ts";
+import { RemoteGitReadonly } from "./remote-git-readonly.ts";
 import {
   GROUP_ATTACHMENT_DOWNLOAD_PATH,
   GROUP_ATTACHMENT_IMAGE_PATH,
@@ -832,6 +833,9 @@ peerManager.register(rpc, {
     const catalog = await sessions.catalog.models().catch(() => undefined);
     return (catalog?.groups ?? []).map((group) => ({ id: group.id, name: group.name }));
   },
+  onPeerReconnect: ({ nodeId }) => {
+    accountServices?.devicePairing?.notifyPeerReconnectRequested(nodeId);
+  },
 });
 const peerDelegationBridge = await startPeerDelegationBridge({
   forwardBrowser: (request, signal) => peerBrowser.forward(request, signal),
@@ -895,8 +899,13 @@ const previousPeerOnConnection = peerManager.onConnection;
 peerManager.onConnection = (hostId, online) => {
   if (!online) {
     peerPortForwardClient.closePeer(hostId);
-    if (peerManager.client(hostId)?.state !== "connected") {
+    const client = peerManager.client(hostId);
+    if (client?.state !== "connected") {
       remoteTerminals.dropPeer(hostId);
+    }
+    const nodeId = client?.manifest?.nodeId ?? client?.record.nodeId;
+    if (nodeId && client?.record.enabled) {
+      accountServices?.devicePairing?.notifyPeerDisconnected(nodeId);
     }
   }
   previousPeerOnConnection?.(hostId, online);
@@ -933,13 +942,17 @@ const roles = new WebRoles(
   () => accountServices.syncEngine.scheduleAutoSync(),
 );
 roles.register(rpc);
-new WebGit(
+const webGit = new WebGit(
   {
+    fileWorkspaceRoots: (id) => sessions.fileWorkspaceRoots(id),
     fileWorkspaceRoot: (id) => sessions.fileWorkspaceRoot(id),
     ensureLocalWorkspaceRoot: (id, signal) => sessions.ensureLocalWorkspaceRoot(id, signal),
   },
   { dataDir: data, worktreeStorage: chHost },
-).register(rpc);
+);
+webGit.register(rpc);
+const remoteGitReadonly = new RemoteGitReadonly(remoteSessions, webGit);
+remoteGitReadonly.register(rpc);
 const remoteGroupAttachments: RemoteGroupAttachmentsProxy = {
   peerClient: (hostId) => peerManager.client(hostId),
   uploadGroupAttachment: (...args) => peerAttachments.uploadGroupAttachment(...args),
@@ -1199,6 +1212,7 @@ const server = createWebServer((request, response) => {
         images,
         rpc,
         workspaces,
+        webGit,
         dsh,
         searchCache: sharedWorkspaceSearchCache,
         resolveTerminalWorkspaceRoot: localTerminalWorkspace.ensure,
@@ -1208,12 +1222,10 @@ const server = createWebServer((request, response) => {
       });
       return;
     }
+    const gate = { trust, hasAuth: auth !== undefined, requestAuth, safeMode: values["safe-mode"] };
     if (
       await tryServeChGatewayOrUiCardAsset(pathname, chHost, request, response, {
-        trust,
-        hasAuth: auth !== undefined,
-        requestAuth,
-        safeMode: values["safe-mode"],
+        ...gate,
         resolvePeerHost: (hostId) => peerManager.peerHost(hostId),
       })
     ) {
@@ -1324,6 +1336,7 @@ const server = createWebServer((request, response) => {
           },
           rpcAbort.signal,
           isLocalConnection(request),
+          mayUseSuggestions(request, gate),
         );
       } finally {
         response.off("close", abortRpc);

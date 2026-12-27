@@ -23,7 +23,7 @@ afterEach(async () => {
   );
 });
 
-it("seeds three editable defaults once, bound to an installed Harness", async () => {
+it("seeds five editable defaults once, bound to an installed Harness", async () => {
   const codexhostHome = await home();
   const store = new RoleStore({
     codexhostHome,
@@ -33,16 +33,38 @@ it("seeds three editable defaults once, bound to an installed Harness", async ()
   const roles = await store.list();
   expect(roles.map(({ slug, name, harnessId }) => [slug, name, harnessId])).toEqual([
     ["frontend-designer", "前端设计师", "pi"],
+    ["group-lead", "群聊总控", "pi"],
+    ["group-moderator", "群聊主持", "pi"],
     ["lead", "总控工程师", "pi"],
     ["reviewer", "代码审查员", "pi"],
   ]);
   const lead = roles.find(({ slug }) => slug === "lead")!;
+  expect(lead.description).toContain("单聊干活");
   expect(lead.instructions).toContain("codexhost delegate");
+  const groupLead = roles.find(({ slug }) => slug === "group-lead")!;
+  expect(groupLead).toMatchObject({
+    avatar: "builtin:architect-otter",
+    accentColor: "aqua",
+  });
+  expect(groupLead.description).toContain("群聊干活");
+  expect(groupLead.instructions).toContain("Self-contained handoffs");
+  const groupModerator = roles.find(({ slug }) => slug === "group-moderator")!;
+  expect(groupModerator).toMatchObject({
+    avatar: "builtin:advisor-otter",
+    accentColor: "amber",
+  });
+  expect(groupModerator.description).toContain("群聊开会");
+  expect(groupModerator.instructions).toContain("Converge within one screen");
   await store.save({ ...lead, name: "Coordinator" });
   expect(await store.delete("reviewer")).toBe(true);
   expect(await store.delete("reviewer")).toBe(false);
   const reopened = new RoleStore({ codexhostHome, locale: "en-US" });
-  expect((await reopened.list()).map(({ name }) => name)).toEqual(["前端设计师", "Coordinator"]);
+  expect((await reopened.list()).map(({ name }) => name)).toEqual([
+    "前端设计师",
+    "群聊总控",
+    "群聊主持",
+    "Coordinator",
+  ]);
   expect(await reopened.get("reviewer")).toBeNull();
 
   const enHome = await home();
@@ -50,10 +72,19 @@ it("seeds three editable defaults once, bound to an installed Harness", async ()
   const enRoles = await enStore.list("en-US");
   expect(enRoles.map(({ slug, name, harnessId }) => [slug, name, harnessId])).toEqual([
     ["frontend-designer", "Frontend Designer", "codex"],
+    ["group-lead", "Group Lead", "codex"],
+    ["group-moderator", "Group Moderator", "codex"],
     ["lead", "Lead Engineer", "codex"],
     ["reviewer", "Code Reviewer", "codex"],
   ]);
+  expect(enRoles.find(({ slug }) => slug === "lead")?.description).toContain("Solo multi-tasking");
   expect(enRoles.find(({ slug }) => slug === "lead")?.instructions).toBe(lead.instructions);
+  expect(enRoles.find(({ slug }) => slug === "group-lead")?.instructions).toBe(
+    groupLead.instructions,
+  );
+  expect(enRoles.find(({ slug }) => slug === "group-moderator")?.instructions).toBe(
+    groupModerator.instructions,
+  );
 });
 
 it("atomically replaces YAML and preserves the full Markdown body and Unicode metadata", async () => {

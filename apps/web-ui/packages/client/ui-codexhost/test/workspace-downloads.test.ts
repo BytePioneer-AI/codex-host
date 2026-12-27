@@ -133,6 +133,74 @@ describe("WorkspaceDownloadManager", () => {
     mgr.dispose();
   });
 
+  test("does not deduplicate an explicit Save As behind an active preview download", () => {
+    const picker = vi.fn(() =>
+      Promise.resolve({
+        createWritable: async () => ({
+          write: async () => {},
+          close: async () => {},
+        }),
+      }),
+    );
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      fetchImpl: vi.fn(() => new Promise<Response>(() => {})),
+      isIosPwa: () => false,
+      isMobileBrowser: () => false,
+      showSaveFilePicker: picker,
+      saveBlob: vi.fn(),
+    });
+
+    const previewId = mgr.start({ sessionId: "s1", filePath: "docs/report.pdf" });
+    const saveAsId = mgr.start({ sessionId: "s1", filePath: "docs/report.pdf", saveAs: true });
+
+    expect(saveAsId).not.toBe(previewId);
+    expect(picker).toHaveBeenCalledWith({ suggestedName: "report.pdf" });
+    mgr.dispose();
+  });
+
+  test("preserves Save As intent when retrying a failed picker download", async () => {
+    let pickerAttempt = 0;
+    const picker = vi.fn(async () => {
+      pickerAttempt += 1;
+      if (pickerAttempt === 1) throw new Error("picker failed");
+      return {
+        createWritable: async () => ({
+          write: async () => {},
+          close: async () => {},
+        }),
+      };
+    });
+    const fetchSpy = vi.fn(async () =>
+      makeStreamResponse([new Uint8Array([1])], { "content-length": "1" }),
+    );
+    const mgr = new WorkspaceDownloadManager({
+      desktopBridge: null,
+      fetchImpl: fetchSpy as unknown as typeof fetch,
+      isIosPwa: () => false,
+      isMobileBrowser: () => false,
+      showSaveFilePicker: picker,
+    });
+
+    const firstId = mgr.start({
+      sessionId: "web-remote:host:t1",
+      filePath: "docs/report.pdf",
+      saveAs: true,
+    });
+    await vi.waitFor(() => {
+      expect(mgr.getSnapshot().items[0]?.phase).toBe("failed");
+    });
+
+    const retryId = mgr.retry(firstId);
+    expect(retryId).not.toBe(firstId);
+    await vi.waitFor(() => {
+      expect(mgr.getSnapshot().items[0]?.phase).toBe("completed");
+    });
+    expect(picker).toHaveBeenCalledTimes(2);
+    expect(mgr.getSnapshot().items[0]?.saveAs).toBe(true);
+    mgr.dispose();
+  });
+
   test("hands off files exceeding memory limit without buffering into browser RAM", async () => {
     const handedOff: Array<{ url: string; name: string }> = [];
     const fetchSpy = vi.fn();

@@ -77,7 +77,7 @@ export interface GitStoreOptions {
 
 const DIFF_MODE_STORAGE_KEY = "codexhost.git.diffMode";
 const FILE_VIEW_MODE_STORAGE_KEY = "codexhost.git.fileViewMode";
-const DEFAULT_THROTTLE_MS = 1500;
+const DEFAULT_THROTTLE_MS = 5_000;
 const DEFAULT_COMMIT_PAGE_SIZE = 60;
 export const DEFAULT_MAX_CACHED_GIT_SESSIONS = 8;
 export const DEFAULT_MAX_CACHED_GIT_DIFF_BYTES = 8 * 1024 * 1024;

@@ -580,6 +580,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   groupAttachments: z.literal(1).optional(),
   /** /api/peer/v1/workspace-files/rpc and /api/peer/v1/workspace-files/download are available. */
   workspaceFiles: z.literal(1).optional(),
+  /** /api/peer/v1/git/rpc is available for bounded read-only remote Git inspection. */
+  gitReadonly: z.literal(1).optional(),
   /** Peer supports officeToPdf/render over /api/peer/v1/workspace-files/rpc. */
   officePreview: z.literal(1).optional(),
   /** /api/peer/v1/terminals/rpc and /api/peer/v1/terminals/mux are available. */
@@ -597,6 +599,8 @@ export const remotePeerCapabilitiesSchema = z.object({
   groupSharedMemory: z.literal(1).optional(),
   /** Peer supports optional leader mode (`leaderMemberId` in `codexhost/groups/update`). */
   groupLeaderMode: z.literal(1).optional(),
+  /** Peer supports opt-in lightweight mode (`lightweightMode` in `codexhost/groups/create` and `codexhost/groups/update`). */
+  groupLightweightMode: z.literal(1).optional(),
   /** Peer supports per-room `memoryMaxBytes` in `codexhost/groups/create` and `codexhost/groups/update`. */
   groupSharedMemoryMaxBytes: z.literal(1).optional(),
   /** Peer supports per-room `avatar` in `codexhost/groups/create` and `codexhost/groups/update`. */

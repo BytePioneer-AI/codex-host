@@ -1,9 +1,10 @@
 import { createReadStream } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { readdir, stat } from "node:fs/promises";
 
 import { sessionImportTitle } from "@codexhost/harness-adapter/session-import";
+
+import { resolveClaudeConfigRoot } from "./claude-sdk.js";
 
 const CLAUDE_NATIVE_TITLE_MAX_LENGTH = 120;
 const CLAUDE_TITLE_RECORD = /"(?:ai-title|custom-title|summary)"/u;
@@ -13,9 +14,7 @@ function projectDirectoryName(cwd: string): string {
 }
 
 function configDirectory(environment: NodeJS.ProcessEnv): string {
-  return environment.CLAUDE_CONFIG_DIR
-    ? path.resolve(environment.CLAUDE_CONFIG_DIR)
-    : path.join(os.homedir(), ".claude");
+  return resolveClaudeConfigRoot(environment);
 }
 
 async function existingFile(file: string): Promise<boolean> {

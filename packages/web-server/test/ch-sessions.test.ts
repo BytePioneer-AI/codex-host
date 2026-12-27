@@ -25,6 +25,7 @@ import {
   type StreamHandler,
 } from "../src/transport.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { tryGenerateThreadTitle } from "../src/ch-thread-titles.ts";
 import { createChHostClient, DesktopChHostClient } from "../src/ch-host-client.ts";
 import { nativeProjectRootOwners, projectGroupRoot } from "../src/ch-project-groups.ts";
 import { nativeProjectCommands } from "../src/ch-project-commands.ts";
@@ -848,7 +849,6 @@ it("shares canonical CH identity and cwd without a Web index/history or physical
       requestId: "send-1",
       content: [{ type: "text", text: "hello from Web" }],
       mode: "queue",
-      composerSuggestions: true,
     },
   });
   const created = [...host.threads.values()].find((row) => row.id !== "gui-thread");
@@ -866,12 +866,7 @@ it("shares canonical CH identity and cwd without a Web index/history or physical
   const start = host.requests.find((req) => req.method === "thread/start");
   assert.ok(start);
   assert.equal("projectId" in start.params, false);
-  assert.deepEqual(
-    host.requests
-      .filter((req) => req.method === "turn/start")
-      .map((req) => req.params.composerSuggestions),
-    [true],
-  );
+  assert.equal(host.requests.filter((req) => req.method === "turn/start").length, 1);
   const again = await call<{ items: Array<{ sessionId: string }> }>("session/list");
   assert.ok(again.items.some((row) => row.sessionId === created.id));
   assert.ok(!again.items.some((row) => row.sessionId === draft.sessionId));
@@ -952,6 +947,38 @@ it("respects native titles, manual renames and prompt fallback on new external T
       assert.equal(thread.name, expected);
     });
   }
+});
+
+it("retries codexhost/thread/title/generate without threadId when a legacy host rejects -32602", async () => {
+  const seenParams: Array<Record<string, unknown>> = [];
+  const row = { id: "thread-legacy", cwd: "/synthetic", name: "" };
+  const host = {
+    request: async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      if (method === "codexhost/thread/title/generate") {
+        seenParams.push(params);
+        if ("threadId" in params) {
+          throw new RpcError("host/rejected", "Invalid title generation input", {
+            hostCode: -32602,
+          });
+        }
+        return "Legacy host title" as T;
+      }
+      if (method === "thread/read") return { thread: { ...row } } as T;
+      if (method === "thread/name/set") {
+        row.name = String(params.name);
+        return {} as T;
+      }
+      throw new Error(`Unexpected method: ${method}`);
+    },
+  } as unknown as Parameters<typeof tryGenerateThreadTitle>[0];
+
+  const changed = await tryGenerateThreadTitle(host, row as never, "Fix bug", true, () => true);
+  assert.equal(changed, true);
+  assert.equal(row.name, "Legacy host title");
+  assert.deepEqual(seenParams, [
+    { prompt: "Fix bug", cwd: "/synthetic", threadId: "thread-legacy" },
+    { prompt: "Fix bug", cwd: "/synthetic" },
+  ]);
 });
 
 it("propagates native section membership and summaries to browsers that did not paginate", async (t) => {
@@ -1919,6 +1946,46 @@ it("binds local Web steer to the displayed Turn and a supporting external Host",
       },
     ],
   );
+});
+
+it("states the suggestion switch from the first message on, but only where suggestions are allowed", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-suggestion-switch-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = new FakeChHost();
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  const draft = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+  assert.ok(draft.ok);
+  const { sessionId } = draft.value as { sessionId: string };
+  const send = async (allowed: boolean | undefined, switchedOn?: boolean) => {
+    const request = {
+      sessionId,
+      content: [{ type: "text", text: "hello" }],
+      mode: "queue",
+      ...(switchedOn === undefined ? {} : { composerSuggestions: switchedOn }),
+    };
+    const none = undefined;
+    const sent = await rpc.dispatch(
+      "session/prompt",
+      { args: { request } },
+      ...([none, none, false, none, none, none, allowed] as const),
+    );
+    assert.ok(sent.ok);
+    return host.requests.findLast(({ method }) => method === "turn/start")?.params
+      .composerSuggestions;
+  };
+  assert.equal(await send(true, true), true);
+  // Safe mode or an unknown remote user: a process that already generates them must stop.
+  assert.equal(await send(false, true), false);
+  assert.equal(await send(undefined, true), false);
+  assert.equal(await send(true, false), false);
+  assert.equal(await send(true), undefined);
 });
 
 it("shares one native history read across concurrent browser consumers", async (t) => {

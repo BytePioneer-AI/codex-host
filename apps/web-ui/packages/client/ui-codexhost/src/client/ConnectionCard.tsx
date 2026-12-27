@@ -103,7 +103,8 @@ export function ConnectionCard({
   onEnable: (method: "direct" | "https") => void;
   onRelay: (enabled: boolean, settings?: WebRelaySetSettings) => void;
   onRefresh: () => void;
-  onProbeRelayNodes?: (() => Promise<WebRelayV2Node[] | void>) | undefined;
+  onProbeRelayNodes?:
+    ((options?: { force?: boolean }) => Promise<WebRelayV2Node[] | void>) | undefined;
   onOpenV2Migration?: (() => void) | undefined;
   v2MigrationPeerHint?: string | undefined;
   t: Translate;

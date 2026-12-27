@@ -499,17 +499,21 @@ export {
   accountResetCreditsSchema,
   accountCreditsSnapshotSchema,
   composerIndicatorsSchema,
+  threadSubagentUsageEntrySchema,
   threadUsageInspectionParamsSchema,
   threadUsageInspectionSchema,
   threadUsageSnapshotSchema,
+  threadUsageSubagentRollupSchema,
 } from "./thread-usage.js";
 export type {
   AccountCreditBalance,
   AccountCreditsSnapshot,
   AccountResetCredits,
+  ThreadSubagentUsageEntry,
   ThreadUsageInspection,
   ThreadUsageInspectionParams,
   ThreadUsageSnapshot,
+  ThreadUsageSubagentRollup,
 } from "./thread-usage.js";
 export {
   harnessIdSchema,
@@ -562,6 +566,8 @@ export type {
 } from "./native-refs.js";
 export {
   UPDATE_ERROR_MAX_LENGTH,
+  UPDATE_PREFERENCES_GET_METHOD,
+  UPDATE_PREFERENCES_SET_METHOD,
   UPDATE_SEMVER_PATTERN,
   updateBackgroundDownloadSchema,
   updateBackgroundPhaseSchema,
@@ -570,6 +576,8 @@ export {
   updateEmptyParamsSchema,
   updateInstallationSchema,
   updatePhaseSchema,
+  updatePreferencesSchema,
+  updatePreferencesSetParamsSchema,
   updateReleaseHistoryEntrySchema,
   updateReleaseHistoryParamsSchema,
   updateReleaseHistoryResultSchema,
@@ -588,6 +596,8 @@ export type {
   UpdateCheckResult,
   UpdateInstallation,
   UpdatePhase,
+  UpdatePreferences,
+  UpdatePreferencesSetParams,
   UpdateReleaseHistoryEntry,
   UpdateReleaseHistoryParams,
   UpdateReleaseHistoryResult,
@@ -692,6 +702,12 @@ export {
   type ResponseAnnotation,
 } from "./response-annotation.js";
 
+export * from "./browser-annotation.js";
+export type {
+  BrowserAnnotateCdpOptions,
+  BrowserCdpTransport,
+} from "./browser-annotation-engine.js";
+
 export {
   REMOTE_SSH_SETUP_METHOD,
   remoteSshSetupParamsSchema,
@@ -719,9 +735,12 @@ export {
 
 export {
   THREAD_NAME_AUTO_SOURCE_PARAM,
+  THREAD_TITLE_SOURCES,
   threadTitleInputSchema,
   threadTitleResultSchema,
+  threadTitleSourceSchema,
   type ThreadTitleInput,
+  type ThreadTitleSource,
 } from "./thread-title.js";
 
 export {
@@ -982,7 +1001,12 @@ export {
   officialCodexModelSelection,
   normalizeOfficialCodexModelRef,
 } from "./official-codex-model-ref.js";
-export { desktopProjectDefinitions, desktopProjectPathKey } from "./desktop-project-definitions.js";
+export {
+  MAX_WORKSPACE_ROOT_PATHS,
+  desktopProjectDefinitions,
+  desktopProjectPathKey,
+  workspaceRootPathKey,
+} from "./desktop-project-definitions.js";
 
 export * from "./harness-enablement.js";
 export * from "./worktree.js";

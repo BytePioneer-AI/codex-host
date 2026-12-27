@@ -3,6 +3,8 @@ import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 
 export const OPEN_REMOTE_PEERS_SETTINGS_EVENT = "codexhost:open-remote-peers-settings";
 export const OPEN_ADD_REMOTE_WORKSPACE_EVENT = "codexhost:open-add-remote-workspace";
+export const OPEN_WORKSPACE_SETTINGS_EVENT = "codexhost:open-workspace-settings";
+export const REQUEST_DELETE_WORKSPACE_EVENT = "codexhost:request-delete-workspace";
 export const REMOTE_PEERS_UPDATED_EVENT = "codexhost:remote-peers-updated";
 export const REMOTE_PEERS_SERVER_CHANGED_EVENT = "codexhost:remote-peers-server-changed";
 export const REMOTE_WORKSPACE_CREATED_EVENT = "codexhost:remote-workspace-created";
@@ -15,6 +17,18 @@ export interface OpenAddRemoteWorkspaceDetail {
   hostId?: string;
   preferRemote?: boolean;
   sectionId?: string;
+}
+
+export interface OpenWorkspaceSettingsDetail {
+  returnFocusTo?: HTMLElement;
+  workspaceId: string;
+  title?: string;
+  rootPaths?: readonly string[];
+}
+
+export interface RequestDeleteWorkspaceDetail {
+  workspaceId: string;
+  title: string;
 }
 
 export interface RemoteWorkspaceCreatedDetail {
@@ -42,6 +56,13 @@ export function dispatchOpenAddRemoteWorkspace(hostId?: string): void {
   const detail: OpenAddRemoteWorkspaceDetail = hostId === undefined ? {} : { hostId };
   window.dispatchEvent(
     new CustomEvent<OpenAddRemoteWorkspaceDetail>(OPEN_ADD_REMOTE_WORKSPACE_EVENT, { detail }),
+  );
+}
+
+export function dispatchRequestDeleteWorkspace(detail: RequestDeleteWorkspaceDetail): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent<RequestDeleteWorkspaceDetail>(REQUEST_DELETE_WORKSPACE_EVENT, { detail }),
   );
 }
 

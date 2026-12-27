@@ -112,20 +112,32 @@ export function codeBuddyPrimaryHistoryPath(
   );
 }
 
-function derivedLocator(ref: NativeSessionRef): DerivedLocator | undefined {
+function derivedLocator(
+  ref: NativeSessionRef,
+  profile: CodeBuddyRuntimeProfile = CODEBUDDY_RUNTIME_PROFILE,
+): DerivedLocator | undefined {
   const locator = record(ref.locator);
   if (locator.codebuddyDerived !== 1) return undefined;
-  const fields = [
-    locator.boundCwd,
+  const provenanceFields = [
     locator.targetProjectSlug,
     locator.inheritedPrefixRows,
     locator.inheritedPrefixSha256,
     locator.bindingMarkerId,
   ];
-  // CodeBuddy's original same-directory derivation locator predates the
-  // cross-directory provenance fields. An all-legacy locator remains valid;
-  // a partially populated provenance locator must fail closed.
-  if (fields.every((value) => value === undefined)) return undefined;
+  // Same-directory derivation profiles omit cross-directory provenance fields,
+  // while session initialization records boundCwd for workspace binding.
+  // Profiles with forkAcrossCwd enabled and any partial provenance locator must fail closed.
+  if (
+    profile.historyCapabilities?.forkAcrossCwd !== true &&
+    provenanceFields.every((value) => value === undefined)
+  ) {
+    if (
+      locator.boundCwd !== undefined &&
+      (typeof locator.boundCwd !== "string" || !locator.boundCwd)
+    )
+      throw new CodeBuddyError("protocolError", "Derived Native Session locator is incomplete");
+    return undefined;
+  }
   if (
     typeof locator.boundCwd !== "string" ||
     !locator.boundCwd ||
@@ -146,6 +158,59 @@ function derivedLocator(ref: NativeSessionRef): DerivedLocator | undefined {
     inheritedPrefixSha256: locator.inheritedPrefixSha256,
     bindingMarkerId: locator.bindingMarkerId,
   };
+}
+
+const FORK_STRIPPED_PROVIDER_DATA_KEYS = ["goalStatus", "goalSnapshot", "goalScopeId"] as const;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Drop per-session goal metadata stripped by CodeBuddy's fork clone when absent on the copy. */
+export function normalizeForkProviderData(
+  source: Record<string, unknown>,
+  copied: Record<string, unknown>,
+): { source: Record<string, unknown>; copied: Record<string, unknown> } {
+  if (!isPlainRecord(source.providerData) || !isPlainRecord(copied.providerData)) {
+    return { source, copied };
+  }
+  let sourceProviderData: Record<string, unknown> | undefined;
+  for (const key of FORK_STRIPPED_PROVIDER_DATA_KEYS) {
+    if (key in source.providerData && !(key in copied.providerData)) {
+      sourceProviderData ??= { ...source.providerData };
+      delete sourceProviderData[key];
+    }
+  }
+  return {
+    source: sourceProviderData ? { ...source, providerData: sourceProviderData } : source,
+    copied,
+  };
+}
+
+/**
+ * Compare a source row against a native `--fork-session` copy.
+ * Native `--fork-session` preserves message IDs, parent links, and content while stripping
+ * `sessionId` and per-session goal metadata.
+ */
+export function sameInheritedCopyRow(
+  source: Record<string, unknown>,
+  copied: Record<string, unknown>,
+  targetSessionId?: string,
+): boolean {
+  const copiedSessionId = copied.sessionId;
+  if (
+    copiedSessionId !== undefined &&
+    copiedSessionId !== source.sessionId &&
+    (targetSessionId === undefined || copiedSessionId !== targetSessionId)
+  ) {
+    return false;
+  }
+  const normalized = normalizeForkProviderData(source, copied);
+  const left = { ...normalized.source };
+  const right = { ...normalized.copied };
+  delete left.sessionId;
+  delete right.sessionId;
+  return isDeepStrictEqual(left, right);
 }
 
 export function nativeRowsDigest(rows: readonly Record<string, unknown>[]) {
@@ -245,7 +310,7 @@ async function codeBuddyHistory(
   const root = path.join(configRoot, "projects");
   const slug = codeBuddyProjectSlug(cwd, profile);
   const primary = path.join(root, slug, `${ref.nativeSessionId}.jsonl`);
-  const provenance = derivedLocator(ref);
+  const provenance = derivedLocator(ref, profile);
   let candidates: string[] = [];
   try {
     await access(primary);
@@ -304,8 +369,9 @@ async function codeBuddyHistory(
     inheritedRows.set(id, candidates);
   }
   const inherited = (row: Record<string, unknown>) =>
-    inheritedRows.get(text(row.id))?.some((candidate) => isDeepStrictEqual(candidate, row)) ===
-    true;
+    inheritedRows
+      .get(text(row.id))
+      ?.some((candidate) => sameInheritedCopyRow(candidate, row, ref.nativeSessionId)) === true;
   if (transaction) {
     for (const row of parsed.rows) {
       if (inherited(row)) {
@@ -372,6 +438,13 @@ async function codeBuddyHistory(
       }
     }
   } else {
+    const locator = record(ref.locator);
+    if (
+      locator.codebuddyDerived === 1 &&
+      typeof locator.boundCwd === "string" &&
+      !(await sameCwd(locator.boundCwd, cwd))
+    )
+      throw new CodeBuddyError("invalidRequest", "Derived Native Session target binding changed");
     for (const row of parsed.rows) {
       if (row.sessionId && row.sessionId !== ref.nativeSessionId)
         throw new CodeBuddyError(

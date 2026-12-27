@@ -150,7 +150,13 @@ export type {
   UseControlledImagePreviewOptions,
 } from "./image-downsample/index.ts";
 export { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";
+export type { ImageAnnotatorOverlayProps } from "./ImageAnnotatorOverlay.tsx";
 export type { ImageAnnotatorProps } from "./ImageAnnotator.tsx";
+export {
+  enterOptionalChunkPreload,
+  isOptionalChunkPreloadActive,
+  withOptionalChunkPreload,
+} from "./optional-chunk-preload.ts";
 export {
   ANNOTATED_IMAGE_INSERT_EVENT,
   ANNOTATION_COLORS,
@@ -562,13 +568,25 @@ export {
 export type { SessionRowSizeEntry } from "./chat-scroll/session-row-sizes.ts";
 export {
   estimateMarkdownVisualLines,
+  installTopOverscanMeasureSync,
   isEditableScrollTarget,
   isIOSWebKitBrowser,
   measureExactBlockHeight,
+  measureRowWithTopOverscanSync,
   measureVirtualRowHeight,
   OLDER_HISTORY_PREFETCH_PX,
   readResizeObserverBoxSize,
   useRetainedKeySequence,
   VIRTUAL_WINDOW_OVERSCAN,
+  type TopOverscanSyncVirtualizer,
 } from "./chat-scroll/virtual-helpers.ts";
 export type { VirtualRowMeasurerInstance } from "./chat-scroll/virtual-helpers.ts";
+export {
+  createShellResizeDeferrer,
+  isShellResizing,
+  observeShellResize,
+  observeVerticalScrollRect,
+  SHELL_APP_SELECTOR,
+  SHELL_RESIZE_SELECTOR,
+} from "./shell-resize.ts";
+export type { ShellResizeDeferrer } from "./shell-resize.ts";

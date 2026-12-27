@@ -111,6 +111,7 @@ export interface ShellIpcHandlers {
     url: string | null,
   ): Promise<void>;
   sidebarBrowserNavigate(tabId: string, url: string): Promise<void>;
+  sidebarBrowserSetAnnotate(tabId: string, enabled: boolean): Promise<boolean>;
   sidebarBrowserSetBounds(tabId: string, bounds: SidebarBrowserBounds): Promise<void>;
   sidebarBrowserNavAction(tabId: string, action: SidebarBrowserNavAction): Promise<void>;
   sidebarBrowserClose(tabId: string): Promise<void>;
@@ -482,6 +483,11 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
         );
       case "sidebar_browser_navigate":
         return handlers.sidebarBrowserNavigate(String(args.tabId ?? ""), String(args.url ?? ""));
+      case "sidebar_browser_set_annotate":
+        return handlers.sidebarBrowserSetAnnotate(
+          typeof args.tabId === "string" ? args.tabId : "",
+          Boolean(args.enabled),
+        );
       case "sidebar_browser_set_bounds":
         return handlers.sidebarBrowserSetBounds(
           String(args.tabId ?? ""),

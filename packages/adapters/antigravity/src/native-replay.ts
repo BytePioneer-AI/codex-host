@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { AntigravityAcpEvent } from "./acp-types.js";
+import type { AntigravityAppDataDir } from "./native-app-data.js";
 import { readProtoFields, type ProtoField } from "./native-protobuf.js";
 import { MAX_METADATA_BYTES, nativeStepCreatedAtMs } from "./native-request-timing.js";
 import { nativeConversationDbPath } from "./native-turn-boundaries.js";
@@ -8,6 +9,7 @@ import { isTimestampInPromptWindows, type AntigravityPromptWindow } from "./prom
 
 export interface DecodeNativeHistoryOptions {
   readonly afterStepIndex?: number;
+  readonly appDataDir?: AntigravityAppDataDir;
   readonly promptWindows?:
     readonly AntigravityPromptWindow[] | (() => readonly AntigravityPromptWindow[]);
 }
@@ -136,7 +138,9 @@ export async function readNativeHistory(
 ): Promise<ReturnType<typeof decodeNativeHistory>> {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u.test(sessionId)) throw new Error("Invalid native Session ID");
   const { DatabaseSync } = await import("node:sqlite");
-  const db = new DatabaseSync(nativeConversationDbPath(sessionId, home), { readOnly: true });
+  const db = new DatabaseSync(nativeConversationDbPath(sessionId, home, options?.appDataDir), {
+    readOnly: true,
+  });
   try {
     db.exec("BEGIN");
     return decodeNativeHistory(db, options);

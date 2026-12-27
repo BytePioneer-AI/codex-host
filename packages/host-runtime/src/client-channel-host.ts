@@ -1,4 +1,8 @@
-import type { HostApprovalInteraction, HostQuestionInteraction } from "@codexhost/harness-adapter";
+import type {
+  HarnessAdapter,
+  HostApprovalInteraction,
+  HostQuestionInteraction,
+} from "@codexhost/harness-adapter";
 import type { StoredSectionPlacementV1, StoredThreadSummaryV1 } from "@codexhost/mapping-store";
 import {
   decodeExternalTransportSelection,
@@ -43,6 +47,7 @@ import {
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import { NativeThreadTitles, type NativeTitleDiagnostic } from "./native-thread-title.js";
+import { ThreadTitleGenerator } from "./cross-harness-thread-title.js";
 
 import type { ConsoleHostReply } from "./app-server-host.js";
 import {
@@ -238,6 +243,8 @@ export interface ClientChannelHostDependencies {
   onNativeThreadArchived?(threadId: string): void | Promise<void>;
   /** Native Codex calls use the shared service's already-attached official client. */
   readonly native?: NativeClientChannelDependencies;
+  /** Installed external Harness adapters used for ephemeral title fallback sampling. */
+  titleAdapters?(): ReadonlyMap<string, HarnessAdapter>;
   diagnoseNativeTitle?(event: NativeTitleDiagnostic): void;
   /** Runs one client request through the shared Desktop request handling. */
   submit(
@@ -256,6 +263,7 @@ export class ClientChannelHost {
   readonly #host: ClientChannelHostDependencies;
   readonly #native: NativeClientChannel | undefined;
   readonly #titles: NativeThreadTitles | undefined;
+  readonly #titleGenerator: ThreadTitleGenerator;
   readonly #clientOwnedThreads = new Set<string>();
   readonly #clientReceipts = new ClientCommandReceipts();
   readonly #snapshotPages = new WeakMap<ExternalThread, ExternalSnapshotPage>();
@@ -270,6 +278,11 @@ export class ClientChannelHost {
     this.#titles = host.native
       ? new NativeThreadTitles(host.native, undefined, host.diagnoseNativeTitle)
       : undefined;
+    this.#titleGenerator = new ThreadTitleGenerator({
+      ...(this.#titles ? { nativeGenerate: (input) => this.#titles!.generate(input) } : {}),
+      loadedThread: (threadId) => host.loadedThread(threadId),
+      ...(host.titleAdapters ? { adapters: host.titleAdapters } : {}),
+    });
     this.clientEvents = host.events;
   }
 
@@ -337,6 +350,7 @@ export class ClientChannelHost {
 
   resetNativeSession(): void {
     this.#titles?.reset();
+    this.#titleGenerator.reset("codex");
     this.#native?.resetGeneration();
   }
 
@@ -411,7 +425,7 @@ export class ClientChannelHost {
       const title = threadTitleInputSchema.safeParse(params);
       if (!title.success)
         return { error: { code: -32602, message: "Invalid title generation input" } };
-      return { result: this.#titles ? await this.#titles.generate(title.data) : null };
+      return { result: await this.#titleGenerator.generate(title.data) };
     }
     if (method === "codexhost/voice/status")
       return {

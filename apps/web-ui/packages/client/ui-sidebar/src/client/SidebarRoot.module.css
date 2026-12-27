@@ -24,6 +24,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
+  width: 100%;
   height: 100%;
   padding: 6px var(--dsh-sidebar-inline-padding);
   box-sizing: border-box;
@@ -67,15 +68,21 @@
   max-width: 100%;
 }
 
-.root.compact {
+:global([data-cx-region="app"]:not([data-dragging])) .root.compact,
+:global([data-sidebar-compact]) .root {
   --dsh-sidebar-inline-padding: 6px;
 }
 
 /* Narrow expanded sidebars (< 180px) hide inline Back/Forward so the brand,
    traffic lights, and toggle stay uncrowded; shortcuts and mouse side buttons
    still work. Windows keeps its fixed caption-row controls. */
-:global(html:not([data-windows-titlebar])) .root.compact .logoRowHistory,
-.root.compact .topStripHistory {
+:global(html:not([data-windows-titlebar]))
+  :global([data-cx-region="app"]:not([data-dragging]))
+  .root.compact
+  .logoRowHistory,
+:global(html:not([data-windows-titlebar])) :global([data-sidebar-compact]) .root .logoRowHistory,
+:global([data-cx-region="app"]:not([data-dragging])) .root.compact .topStripHistory,
+:global([data-sidebar-compact]) .root .topStripHistory {
   display: none;
 }
 

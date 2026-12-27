@@ -19,6 +19,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { isMobileDevice } from "./focus.ts";
+import { isShellResizing } from "./shell-resize.ts";
 import { highlightResponseRanges, lastSelectionRect } from "./ResponseAnnotationMarks.tsx";
 import {
   captureResponseAnnotationAnchor,
@@ -293,6 +294,16 @@ export function SelectionActions({
   // Selection dismissed with Escape stays suppressed until the user clears or changes selection.
   const dismissedRef = useRef<{ host: Element; text: string } | null>(null);
   const visibleSelectionRef = useRef<AnswerSelection | null>(null);
+  // Mirrors whether a non-collapsed selection may exist for this container so
+  // idle scroll events short-circuit without walking the DOM or querying Selection.
+  const hasNonCollapsedSelectionRef = useRef(false);
+
+  const syncLiveSelectionPresence = useCallback((): boolean => {
+    const live = window.getSelection();
+    const active = live !== null && live.rangeCount > 0 && !live.isCollapsed;
+    hasNonCollapsedSelectionRef.current = active;
+    return active;
+  }, []);
 
   const updateSelection = useCallback((next: AnswerSelection | null) => {
     visibleSelectionRef.current = next;
@@ -310,6 +321,7 @@ export function SelectionActions({
     // Keep the latest range endpoints even when the selected text and line
     // remain unchanged; repeated prose can otherwise retain an old anchor.
     const result = readSelection(container.current, mobileTouchRef.current);
+    hasNonCollapsedSelectionRef.current = result.kind !== "none";
     if (result.kind === "offscreen") {
       // Preserve Escape dismissal across offscreen scroll; only hide the popover temporarily.
       const dismissed = dismissedRef.current;
@@ -355,6 +367,7 @@ export function SelectionActions({
   }, [sync]);
 
   useEffect(() => {
+    syncLiveSelectionPresence();
     const clearDragSuppression = (): void => {
       if (!suppressRef.current) return;
       suppressRef.current = false;
@@ -365,6 +378,7 @@ export function SelectionActions({
     const onPointerMoveWhileSuppressed = (event: PointerEvent): void => {
       if (event.buttons === 0) {
         clearDragSuppression();
+        syncLiveSelectionPresence();
         schedule();
       }
     };
@@ -372,6 +386,11 @@ export function SelectionActions({
     // selection settle without one.
     const onPointerUp = (): void => {
       clearDragSuppression();
+      syncLiveSelectionPresence();
+      schedule();
+    };
+    const onKeyUp = (): void => {
+      syncLiveSelectionPresence();
       schedule();
     };
     const onPointerDown = (event: PointerEvent): void => {
@@ -392,8 +411,7 @@ export function SelectionActions({
       closeComposing();
     };
     const onSelectionChange = (): void => {
-      const live = window.getSelection();
-      if (live === null || live.rangeCount === 0 || live.isCollapsed) {
+      if (!syncLiveSelectionPresence()) {
         dismissedRef.current = null;
         updateSelection(null);
         return;
@@ -401,6 +419,16 @@ export function SelectionActions({
       schedule();
     };
     const onScroll = (event: Event): void => {
+      if (
+        !composingRef.current &&
+        visibleSelectionRef.current === null &&
+        !hasNonCollapsedSelectionRef.current
+      ) {
+        return;
+      }
+      if (!composingRef.current && visibleSelectionRef.current === null && isShellResizing()) {
+        return;
+      }
       // The note field scrolls itself when its text overflows; that is not
       // the transcript moving away from the passage.
       const target = event.target;
@@ -467,7 +495,7 @@ export function SelectionActions({
     window.addEventListener("blur", onPointerUp);
     document.addEventListener("selectionchange", onSelectionChange);
     document.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", schedule);
+    window.addEventListener("keyup", onKeyUp);
     // Capture also observes non-bubbling scrolls in the containing chat scrollport.
     window.addEventListener("scroll", onScroll, true);
     return () => {
@@ -480,12 +508,12 @@ export function SelectionActions({
       window.removeEventListener("blur", onPointerUp);
       document.removeEventListener("selectionchange", onSelectionChange);
       document.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", schedule);
+      window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("scroll", onScroll, true);
       if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
       frameRef.current = null;
     };
-  }, [closeComposing, container, schedule, updateSelection]);
+  }, [closeComposing, container, schedule, syncLiveSelectionPresence, updateSelection]);
 
   const composingRect = composing?.rect;
   const composingRange = composing?.range;
@@ -551,6 +579,7 @@ export function SelectionActions({
               : { text: composing.text, annotation: comment, anchor: composing.anchor };
           if (!onAdd(annotation, composing.host)) return false;
           if (composing.host.isConnected) clearSelection(composing.host);
+          syncLiveSelectionPresence();
           closeComposing();
           return true;
         }}
@@ -601,6 +630,7 @@ export function SelectionActions({
               anchor === undefined ? { text: selection.text } : { text: selection.text, anchor };
             if (!onAdd(annotation, selection.host)) return;
             clearSelection(selection.host);
+            syncLiveSelectionPresence();
             updateSelection(null);
           }}
         >
@@ -635,6 +665,7 @@ export function SelectionActions({
               ? undefined
               : captureResponseAnnotationAnchor(selection.host, selection.range);
             clearSelection(selection.host);
+            syncLiveSelectionPresence();
             // Set before state so a selection frame already queued sees the card.
             composingRef.current = true;
             setComposing({
@@ -661,6 +692,7 @@ export function SelectionActions({
               anchor === undefined ? { text: selection.text } : { text: selection.text, anchor };
             if (!action.onSelect(draft, selection.host)) return;
             clearSelection(selection.host);
+            syncLiveSelectionPresence();
             updateSelection(null);
           }}
         >

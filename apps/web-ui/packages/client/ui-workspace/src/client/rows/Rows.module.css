@@ -263,6 +263,7 @@
   --dsh-row-surface: var(--dsw-specific-sidebar-fill);
   position: relative;
   isolation: isolate;
+  contain: layout style;
   z-index: 1;
   display: flex;
   align-items: center;
@@ -704,24 +705,17 @@
   line-height: 20px;
 }
 
-/* Soft right-edge fade on full-width sidebar project, session, and search
-   titles only when text actually overflows its available box, so fitting
-   labels stay crisp without masking trailing badges, dots, actions, or
-   shrink-to-fit remote host labels (.remoteHostText .title). Symmetric ink
-   bleed padding keeps overhanging glyphs (italics, combining marks) unclipped
-   inside the mask box without altering layout width. */
+/* Single-line native ellipsis on sidebar project, session, and search titles.
+   Avoids per-row inline-size container queries and alpha mask rasterization so
+   dragging the sidebar resizes smoothly across long lists. */
 .projectRow .projectText > .title,
 .sessionRow .title,
 .searchResultTitle {
-  --dsh-title-ink-bleed: 4px;
-  container-type: inline-size;
-  display: flex;
-  align-items: center;
-  padding-inline-end: var(--dsh-title-ink-bleed);
-  margin-inline-end: calc(-1 * var(--dsh-title-ink-bleed));
-  overflow-x: clip;
-  overflow-y: visible;
-  text-overflow: clip;
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   /* A long title's max-content text is wider than a phone screen, and iPhone
      text autosizing enlarges it wherever no fixed-height row contains it
      (collapsed phone Thread rows, search results). 100% keeps browser zoom
@@ -731,54 +725,18 @@
 }
 
 .sessionRow .title {
-  margin-inline-end: calc(6px - var(--dsh-title-ink-bleed));
+  margin-inline-end: 6px;
 }
 
 :global([data-sidebar-pinned]) .sessionRow .title {
-  display: block;
-  min-width: 0;
   margin-inline-end: 8px;
-  padding-inline-end: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-:global([data-sidebar-pinned]) .sessionRow .title > .titleText {
-  display: inline;
-  padding: 0;
-  margin: 0;
-  -webkit-mask-image: none;
-  mask-image: none;
 }
 
 .projectRow .projectText > .title > .titleText,
 .sessionRow .title > .titleText,
 .searchResultTitle > .titleText {
-  flex: none;
-  box-sizing: content-box;
-  padding: var(--dsh-title-ink-bleed);
-  margin: calc(-1 * var(--dsh-title-ink-bleed));
+  display: inline;
   white-space: nowrap;
-  --dsh-title-fade: clamp(
-    0px,
-    (
-        min(100%, 100cqw + 20px + var(--dsh-title-ink-bleed) * 2) - 100cqw -
-          var(--dsh-title-ink-bleed) * 2 - 0.5px
-      ) *
-      48,
-    20px + var(--dsh-title-ink-bleed)
-  );
-  -webkit-mask-image: linear-gradient(
-    to right,
-    #000 calc(100cqw + var(--dsh-title-ink-bleed) * 2 - var(--dsh-title-fade)),
-    transparent calc(100cqw + var(--dsh-title-ink-bleed) * 2 + 20px - var(--dsh-title-fade))
-  );
-  mask-image: linear-gradient(
-    to right,
-    #000 calc(100cqw + var(--dsh-title-ink-bleed) * 2 - var(--dsh-title-fade)),
-    transparent calc(100cqw + var(--dsh-title-ink-bleed) * 2 + 20px - var(--dsh-title-fade))
-  );
 }
 
 .renameInput {
@@ -1093,7 +1051,7 @@
 }
 
 :global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .title {
-  margin: 0 calc(-1 * var(--dsh-title-ink-bleed)) 0 0;
+  margin: 0;
 }
 
 :global([data-phone-drawer])
@@ -1204,11 +1162,30 @@
   overflow-wrap: break-word;
 }
 
+.hoverPathList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .hoverPath {
   font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 16px;
   color: var(--dsw-alias-label-secondary);
   word-break: break-all;
+}
+
+.folderCountBadge {
+  flex: none;
+  padding: 1px 6px;
+  margin-inline-start: 4px;
+  border-radius: var(--dsw-radius-pill);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: var(--dsw-font-xxxs-11-line-height);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--dsw-alias-label-tertiary);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
 }
 
 .hoverTime {

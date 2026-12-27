@@ -1,6 +1,4 @@
 import { canReorderWorkspaces, resolveWorkspaceDropAnchor } from "./workspace-reorder.ts";
-import { workspaceRenameTarget, type WorkspaceRenameTarget } from "./workspace-rename.ts";
-import { WorkspaceRenameDialog } from "./WorkspaceRenameDialog.tsx";
 import {
   partitionRootWorkspaceGroups,
   resolveWorkspaceSectionOwners,
@@ -105,7 +103,6 @@ import { threadTreeOrderSource, workspaceTreeMembers } from "../thread-tree-orde
 import { ActivityFilterIcon, ActivityViewList } from "./ActivityViewList.tsx";
 import { ThreadTreeViewProvider, useThreadTreeView } from "./ThreadTreeView.tsx";
 import { ProjectRowItem, type RowDragProps, SearchResultItem, SessionNodeItem } from "./Rows.tsx";
-import { ProjectDefaultHarnessDialog } from "./ProjectDefaultHarnessDialog.tsx";
 import { indexThreadForest } from "../thread-tree.ts";
 import {
   collectGroupShownMemberIds,
@@ -114,6 +111,7 @@ import {
 } from "./group-member-tree.ts";
 import { ThreadTreeRows, GroupThreadTreeBranch } from "./ThreadTreeControls.tsx";
 import { AnimatedRows } from "./AnimatedRows.tsx";
+import { markScrollContainerScrolling } from "./sidebar-hover.ts";
 import {
   focusSidebarTabStop,
   navigateSidebar,
@@ -558,9 +556,8 @@ type SessionTreeProps = Pick<
     onSectionAddProject?: (sectionId: string) => void;
     /** Switch the archived filter back to the default hide-archived view. */
     onLeaveArchivedOnly: () => void;
-    /** Open the browser-owned rename dialog for a real Workspace group. */
-    onRenameRequest: (workspaceId: WorkspaceId, currentTitle: string) => void;
-    onDefaultHarnessRequest: (
+    /** Open the unified Workspace Settings dialog for a real local Workspace group. */
+    onSettingsRequest: (
       workspaceId: WorkspaceId,
       title: string,
       returnFocusTo: HTMLElement | null,
@@ -673,8 +670,7 @@ function SessionTree({
   allWorkspacesShown,
   setAllWorkspacesShown,
   usePanelInfo,
-  onRenameRequest,
-  onDefaultHarnessRequest,
+  onSettingsRequest,
   onDeleteRequest,
   onSessionRenameRequest,
   renderSlot,
@@ -1647,9 +1643,8 @@ function SessionTree({
                     ...(canMoveToSection
                       ? { moveToSection: () => setSectionMoveId(workspaceId) }
                       : {}),
-                    rename: () => onRenameRequest(workspaceId, group.label),
-                    defaultHarness: (returnFocusTo) =>
-                      onDefaultHarnessRequest(workspaceId, group.label, returnFocusTo),
+                    settings: (returnFocusTo) =>
+                      onSettingsRequest(workspaceId, group.label, returnFocusTo),
                     delete: () => onDeleteRequest(workspaceId, group.label),
                   }
                 : undefined
@@ -2491,7 +2486,6 @@ function WorkspaceBrowserContent({
   markGroupRoomsRead,
   requestSessionRename,
   notifyArchivedNotOpenable,
-  renameWorkspace,
   deleteWorkspace,
   insertWorkspaceBefore,
   moveWorkspaceToSection,
@@ -3227,11 +3221,7 @@ function WorkspaceBrowserContent({
   }, []);
 
   const onScroll: UIEventHandler<HTMLDivElement> = ({ currentTarget: node }) => {
-    node.dataset.scrolling = "true";
-    window.clearTimeout(scrollTimer.current);
-    scrollTimer.current = window.setTimeout(() => {
-      delete node.dataset.scrolling;
-    }, 900);
+    scrollTimer.current = markScrollContainerScrolling(node, scrollTimer.current);
     const state = scrollState.current;
     if (!wide || state?.key !== scrollKey || state.node !== node) return;
     const top = node.scrollTop;
@@ -3496,19 +3486,22 @@ function WorkspaceBrowserContent({
     };
   }, [normalizedQuery, searchSessions]);
 
-  // Rename dialog (browser-owned so it outlives row unmounts during collapse).
-  const [renameTarget, setRenameTarget] = useState<WorkspaceRenameTarget | null>(null);
-  const [defaultHarnessTarget, setDefaultHarnessTarget] = useState<{
-    workspaceId: WorkspaceId;
-    title: string;
-  } | null>(null);
-  const defaultHarnessReturnFocusRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    if (defaultHarnessTarget !== null) return;
-    const returnFocusTo = defaultHarnessReturnFocusRef.current;
-    defaultHarnessReturnFocusRef.current = null;
-    if (returnFocusTo?.isConnected) returnFocusTo.focus();
-  }, [defaultHarnessTarget]);
+    const onRequestDelete = (event: Event): void => {
+      const detail = (event as CustomEvent<{ workspaceId?: string; title?: string } | undefined>)
+        .detail;
+      if (!detail?.workspaceId) return;
+      setDeleteTarget({
+        workspaceId: detail.workspaceId as WorkspaceId,
+        title: detail.title ?? "",
+      });
+      setDeleteError(null);
+    };
+    window.addEventListener("codexhost:request-delete-workspace", onRequestDelete);
+    return () => {
+      window.removeEventListener("codexhost:request-delete-workspace", onRequestDelete);
+    };
+  }, []);
 
   // The search results' restore button; the row actions own the rest of the
   // Session verbs as slot entries.
@@ -3958,19 +3951,30 @@ function WorkspaceBrowserContent({
               addWorkspaceButtonRef={wsPlusRef}
               home={home}
               t={t}
-              onRenameRequest={(workspaceId, displayTitle) => {
-                const stored = storedWorkspaces.find((w) => w.workspaceId === workspaceId);
-                setRenameTarget(
-                  workspaceRenameTarget(stored, workspaceId, displayTitle, defaultWorkspaceName),
-                );
+              onSettingsRequest={(workspaceId, displayTitle, returnFocusTo) => {
+                const matched = storedWorkspaces.find((w) => w.workspaceId === workspaceId);
+                const rootPaths =
+                  matched?.rootPaths && matched.rootPaths.length > 0
+                    ? matched.rootPaths
+                    : matched?.path
+                      ? [matched.path]
+                      : [];
+                const event = new CustomEvent("codexhost:open-workspace-settings", {
+                  cancelable: true,
+                  detail: {
+                    workspaceId,
+                    returnFocusTo,
+                    title: matched?.title ?? displayTitle,
+                    rootPaths,
+                  },
+                });
+                if (!window.dispatchEvent(event)) {
+                  phoneSidebar?.close();
+                }
               }}
               onDeleteRequest={(workspaceId, title) => {
                 setDeleteTarget({ workspaceId, title });
                 setDeleteError(null);
-              }}
-              onDefaultHarnessRequest={(workspaceId, title, returnFocusTo) => {
-                defaultHarnessReturnFocusRef.current = returnFocusTo;
-                setDefaultHarnessTarget({ workspaceId, title });
               }}
             />
           ))}
@@ -3984,24 +3988,6 @@ function WorkspaceBrowserContent({
           t={t}
         />
       )}
-
-      {defaultHarnessTarget && (
-        <ProjectDefaultHarnessDialog
-          key={defaultHarnessTarget.workspaceId}
-          {...defaultHarnessTarget}
-          t={t}
-          onClose={() => setDefaultHarnessTarget(null)}
-        />
-      )}
-
-      <WorkspaceRenameDialog
-        target={renameTarget}
-        workspaces={workspaces}
-        home={home}
-        renameWorkspace={renameWorkspace}
-        onClose={() => setRenameTarget(null)}
-        t={t}
-      />
 
       <Modal
         open={deleteTarget !== null}

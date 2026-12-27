@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -63,8 +62,6 @@ import {
   hostTurnIdSchema,
   type HarnessCommandCatalog,
   type HarnessModelCatalog,
-  type HarnessModelRef,
-  type HarnessPermissionModeId,
   type HarnessThinkingOptionId,
   type HostTurnId,
   type NativeSessionRef,
@@ -75,6 +72,7 @@ import { AntigravityAcpTransport } from "./acp-transport.js";
 import {
   ANTIGRAVITY_MIN_ACP_VERSION,
   AntigravityTransportError,
+  buildAntigravityOpenSessionInput,
   type AntigravityAcpAvailableModel,
   type AntigravityAcpConfigOption,
   type AntigravityAcpEvent,
@@ -83,6 +81,7 @@ import {
   type AntigravityAcpTransportOptions,
   type AntigravityPromptResult,
   type AntigravityPromptUsage,
+  type AntigravityRequestedConfiguration,
 } from "./acp-types.js";
 import {
   AntigravityToolTracker,
@@ -105,8 +104,12 @@ import {
   AntigravityBackgroundWaitDetector,
   createAntigravityTranscriptTailReader,
 } from "./background-wait.js";
-import { resolveAntigravityExecutable, runCli } from "./command.js";
-import { sampleAntigravity } from "./sample.js";
+import { resolveAntigravityExecutable, runCli, waitWithAbort } from "./command.js";
+import {
+  findModelConfigOption,
+  sampleAntigravityAdapter,
+  sampleAntigravitySession,
+} from "./sample.js";
 import { forkAntigravitySession, nativeConversationDbPath, validNativeSessionRef } from "./fork.js";
 import * as liveFork from "./live-fork.js";
 import {
@@ -159,6 +162,13 @@ import {
 } from "./subagents.js";
 import { readSubagentTranscript } from "./subagent-transcript.js";
 import { antigravityHome, createAntigravityUsageStatistics } from "./usage-statistics.js";
+import {
+  ANTIGRAVITY_CLI_APP_DATA_DIR,
+  antigravityLocatorRecord,
+  antigravityTranscriptPath,
+  resolveAntigravityAppDataDir,
+  type AntigravityAppDataDir,
+} from "./native-app-data.js";
 
 const harnessId = harnessIdSchema.parse("antigravity");
 const SKIP = "dangerously-skip-permissions";
@@ -200,43 +210,11 @@ export interface AntigravityAdapterOptions {
   backgroundWaitRetryDelaysMs?: readonly number[];
   createTransport?: (options: AntigravityAcpTransportOptions) => AntigravityAcpTransportLike;
 }
-function antigravityTranscriptPath(nativeSessionId: string, home: string): string {
-  return path.join(
-    home,
-    ".gemini",
-    "antigravity-cli",
-    "brain",
-    nativeSessionId,
-    ".system_generated",
-    "logs",
-    "transcript.jsonl",
-  );
-}
-function findModelConfigOption(
-  configOptions: readonly AntigravityAcpConfigOption[],
-): AntigravityAcpConfigOption | undefined {
-  return configOptions.find((entry) => entry.category === "model" || entry.id === "model");
-}
 function emptyModelCatalogError(): AntigravityTransportError {
   return new AntigravityTransportError(
     "unavailable",
     "Antigravity did not return model configuration (upstream network or service may be temporarily unavailable)",
   );
-}
-async function waitWithAbort(delayMs: number, signal: AbortSignal): Promise<boolean> {
-  if (signal.aborted) return false;
-  if (delayMs <= 0) return true;
-  return new Promise<boolean>((resolve) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      resolve(false);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve(!signal.aborted);
-    }, delayMs);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
 }
 function ok<T>(value: T): HarnessResult<T> {
   return { ok: true, value };
@@ -345,13 +323,9 @@ function runQuotaCli(
     });
   });
 }
-interface RequestedConfiguration {
-  model?: HarnessModelRef | undefined;
-  thinkingOptionId?: HarnessThinkingOptionId | undefined;
-  permissionModeId?: HarnessPermissionModeId | undefined;
-}
-interface SessionOptions extends RequestedConfiguration {
+interface SessionOptions extends AntigravityRequestedConfiguration {
   cwd: string;
+  additionalDirectories?: readonly string[] | undefined;
   environment: NodeJS.ProcessEnv;
   nativeRef?: NativeSessionRef;
   unattended: boolean;
@@ -445,10 +419,11 @@ export class AntigravitySession implements HarnessSession {
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly outputs = this.#channel.outputs;
   readonly #options: SessionOptions;
+  readonly #appDataDir: AntigravityAppDataDir;
   readonly #subagents: AntigravitySubagents;
   readonly #schedules = new AntigravityScheduleTracker();
   #state: HarnessSessionState = {};
-  #requested: RequestedConfiguration;
+  #requested: AntigravityRequestedConfiguration;
   #explicitThinkingRequested = false;
   #transport: AntigravityAcpTransportLike | undefined;
   #startupCleanup: "released" | "uncertain" | undefined;
@@ -502,6 +477,7 @@ export class AntigravitySession implements HarnessSession {
 
   constructor(options: SessionOptions) {
     this.#options = options;
+    this.#appDataDir = resolveAntigravityAppDataDir(options.nativeRef?.locator);
     if (options.nativeRef) this.#state = { nativeRef: options.nativeRef };
     this.#requested = {
       model: options.model,
@@ -513,6 +489,7 @@ export class AntigravitySession implements HarnessSession {
       parentId: () => this.nativeRef?.nativeSessionId,
       cwd: options.cwd,
       home: antigravityHome(options.environment),
+      appDataDir: this.#appDataDir,
       outputLimit: options.adapter.toolOutputLimit ?? 64_000,
       observationTimeoutMs: options.adapter.subagentObservationTimeoutMs ?? 30_000,
       emit: (event) => this.#emit(event),
@@ -588,7 +565,7 @@ export class AntigravitySession implements HarnessSession {
   }
   async #readPersistedPromptWindows(nativeSessionId: string): Promise<AntigravityPromptWindow[]> {
     try {
-      return await readPromptWindows(nativeSessionId, this.#options.environment);
+      return await readPromptWindows(nativeSessionId, this.#options.environment, this.#appDataDir);
     } catch {
       // Prompt windows are auxiliary replay metadata; degrade to unmerged wakes instead of failing open/history.
       return [];
@@ -615,7 +592,7 @@ export class AntigravitySession implements HarnessSession {
     const attempt = this.#promptWindowWrites.then(async () => {
       const batch = mergePromptWindows(this.#unsavedPromptWindows);
       if (!batch.length) return;
-      await savePromptWindows(nativeSessionId, batch, this.#options.environment);
+      await savePromptWindows(nativeSessionId, batch, this.#options.environment, this.#appDataDir);
       const saved = new Set(batch.map((entry) => `${entry.submittedAtMs}:${entry.returnedAtMs}`));
       this.#unsavedPromptWindows = this.#unsavedPromptWindows.filter(
         (entry) => !saved.has(`${entry.submittedAtMs}:${entry.returnedAtMs}`),
@@ -693,6 +670,7 @@ export class AntigravitySession implements HarnessSession {
         nativeSessionId,
         antigravityHome(this.#options.environment),
         this.#abort.signal,
+        this.#appDataDir,
       );
       // A realtime session_info_update wins; a stored title only fills the gap.
       if (title && !this.#publishedTitle) this.#publishTitle(title);
@@ -713,18 +691,16 @@ export class AntigravitySession implements HarnessSession {
   }
 
   sample(request: HarnessSampleRequest): Promise<string> {
-    const { adapter, environment } = this.#options;
-    const sample = sampleAntigravity({
+    const sample = sampleAntigravitySession({
       request: { ...request, signal: AbortSignal.any([request.signal, this.#abort.signal]) },
       version: this.#agyVersion,
+      account: this.#transportAccount,
+      liveAccount: this.#options.liveAccount,
       model: findModelConfigOption(this.#configOptions)?.currentValue,
-      home: antigravityHome(environment),
-      createTransport: (options) => this.#newTransport(false, options),
-      runCli: async (args) => {
-        const executable = resolveAntigravityExecutable({ ...adapter, environment });
-        const signal = AbortSignal.timeout(20_000);
-        if (executable) await runCli(executable, args, os.tmpdir(), environment, 20_000, signal);
-      },
+      environment: this.#options.environment,
+      adapter: this.#options.adapter,
+      createTransport: (options) =>
+        this.#newTransport(false, { ...options, appDataDir: ANTIGRAVITY_CLI_APP_DATA_DIR }),
     });
     this.#sampling = Promise.allSettled([this.#sampling, sample]).then(() => undefined);
     return sample;
@@ -738,6 +714,7 @@ export class AntigravitySession implements HarnessSession {
       cwd: this.#options.cwd,
       ...(this.#options.adapter.command ? { command: this.#options.adapter.command } : {}),
       environment: this.#options.environment,
+      appDataDir: this.#appDataDir,
       skipPermissions,
       ...(this.#options.adapter.commandTimeoutMs !== undefined
         ? { commandTimeoutMs: this.#options.adapter.commandTimeoutMs }
@@ -816,11 +793,9 @@ export class AntigravitySession implements HarnessSession {
         return "ready";
       }
       const ref = this.nativeRef ?? this.#options.nativeRef;
-      const { opened } = await transport.openSession({
-        kind: ref ? "resume" : "create",
-        ...(ref ? { sessionId: ref.nativeSessionId } : {}),
-        cwd: this.#options.cwd,
-      });
+      const { opened } = await transport.openSession(
+        buildAntigravityOpenSessionInput(this.#options, ref),
+      );
       if (ref && opened.sessionId !== ref.nativeSessionId)
         throw new AntigravityTransportError(
           "protocolError",
@@ -850,7 +825,7 @@ export class AntigravitySession implements HarnessSession {
       // A transport rebuild is not proof that a previously unconfirmed write settled.
       if (!this.#wakes) {
         this.#confirmedCount = await readNativeTurnCount(
-          nativeConversationDbPath(opened.sessionId, home),
+          nativeConversationDbPath(opened.sessionId, home, this.#appDataDir),
         ).catch((error: NodeJS.ErrnoException) => (!ref && error.code === "ENOENT" ? 0 : null));
       }
       this.#initializeUsage(opened.sessionId);
@@ -866,6 +841,7 @@ export class AntigravitySession implements HarnessSession {
               nativeSessionId: opened.sessionId,
               cwd: this.#options.cwd,
               home,
+              appDataDir: this.#appDataDir,
               promptWindows: () => this.currentPromptWindows(),
               outputLimit: this.#options.adapter.toolOutputLimit,
               confirmedCheckpoints: this.#confirmedCheckpoints,
@@ -876,6 +852,7 @@ export class AntigravitySession implements HarnessSession {
           nativeSessionId: opened.sessionId,
           cwd: this.#options.cwd,
           home,
+          appDataDir: this.#appDataDir,
           cursor,
           outputLimit: this.#options.adapter.toolOutputLimit,
           canPublish: () => this.#active?.promptPhase !== "returned",
@@ -948,6 +925,7 @@ export class AntigravitySession implements HarnessSession {
         const runningIds = await readRunningNativeSubagentIds(
           antigravityHome(this.#options.environment),
           opened.sessionId,
+          this.#appDataDir,
         );
         if (this.#closed || this.#faulted) return "ready";
         for (const id of runningIds) {
@@ -995,6 +973,7 @@ export class AntigravitySession implements HarnessSession {
     this.#usage = new AntigravitySessionUsageTracker({
       nativeSessionId,
       homedir: antigravityHome(this.#options.environment),
+      appDataDir: this.#appDataDir,
       expectedInitialTurns: this.#confirmedCount ?? 0,
       ...(this.#state.effectiveModel ? { activeModel: this.#state.effectiveModel.id } : {}),
     });
@@ -1017,13 +996,12 @@ export class AntigravitySession implements HarnessSession {
   #setLocatorPermissionMode(permissionModeId: string): void {
     const ref = this.#state.nativeRef;
     if (!ref) return;
-    const locator =
-      ref.locator && typeof ref.locator === "object" && !Array.isArray(ref.locator)
-        ? ref.locator
-        : {};
     this.#state = {
       ...this.#state,
-      nativeRef: { ...ref, locator: { ...locator, permissionModeId } },
+      nativeRef: {
+        ...ref,
+        locator: { ...antigravityLocatorRecord(ref.locator), permissionModeId },
+      },
     };
   }
   #applyOpened(opened: AntigravityAcpSessionOpenResult, skip: boolean): void {
@@ -1035,11 +1013,8 @@ export class AntigravitySession implements HarnessSession {
       this.#availableModels.length || this.#configOptions.some((entry) => entry.id === "model")
         ? parseAntigravityAcpModelCatalog(this.#availableModels, this.#configOptions)
         : undefined;
-    const savedLocator = this.#options.nativeRef?.locator;
     const locator = {
-      ...(savedLocator && typeof savedLocator === "object" && !Array.isArray(savedLocator)
-        ? savedLocator
-        : {}),
+      ...antigravityLocatorRecord(this.#options.nativeRef?.locator),
       executionPolicy: this.#options.unattended ? "unattended-full-access" : "default",
       permissionModeId: skip ? SKIP : (opened.modes?.currentModeId ?? "default"),
     };
@@ -1428,6 +1403,7 @@ export class AntigravitySession implements HarnessSession {
         nativeSessionId,
         cwd: this.#options.cwd,
         home: antigravityHome(this.#options.environment),
+        appDataDir: this.#appDataDir,
         promptWindows,
         outputLimit: this.#options.adapter.toolOutputLimit,
       });
@@ -1895,7 +1871,7 @@ export class AntigravitySession implements HarnessSession {
       if (!ref)
         throw new AntigravityTransportError("unavailable", "Native Session is not connected");
       const home = antigravityHome(this.#options.environment);
-      const file = nativeConversationDbPath(ref.nativeSessionId, home);
+      const file = nativeConversationDbPath(ref.nativeSessionId, home, this.#appDataDir);
       const parts = promptParts(command);
       mayWriteInput = !isLocalAntigravityCommandPrompt(parts);
       while (this.#configurationQueue && !turn.cancelled && this.#isCurrent(turn)) {
@@ -1945,7 +1921,7 @@ export class AntigravitySession implements HarnessSession {
       });
       const before = this.#confirmedCount;
       turn.dbPath = file;
-      const transcriptPath = antigravityTranscriptPath(ref.nativeSessionId, home);
+      const transcriptPath = antigravityTranscriptPath(ref.nativeSessionId, home, this.#appDataDir);
       const tailReader = createAntigravityTranscriptTailReader(transcriptPath);
       const [compactionAfterStep] = await Promise.all([
         readNativeStepWatermark(file),
@@ -2921,6 +2897,7 @@ export class AntigravityAdapter implements HarnessAdapter {
   readonly auth: AntigravityAuthController;
   readonly commandCatalog = ANTIGRAVITY_COMMAND_CATALOG;
   readonly liveCommandCatalog = true;
+  readonly supportsAdditionalDirectories = true;
   readonly normalizeStoredModelRef = normalizeAntigravityStoredModelRef;
   readonly recoverStoredThinkingOption = recoverAntigravityStoredThinkingOption;
   readonly sessionImport: AntigravitySessionImport;
@@ -2941,6 +2918,8 @@ export class AntigravityAdapter implements HarnessAdapter {
   #quotaCwd = process.cwd();
   #activePlan: string | undefined;
   #planProbe: Promise<string | undefined> | undefined;
+  #agyVersion: string | undefined;
+  #sampling: Promise<void> = Promise.resolve();
   readonly #activeProbes = new Set<{ abort: AbortController; done: Promise<void> }>();
   constructor(readonly options: AntigravityAdapterOptions = {}) {
     this.#environment = options.environment ?? process.env;
@@ -3089,6 +3068,7 @@ export class AntigravityAdapter implements HarnessAdapter {
             retryable: false,
           },
         };
+      this.#agyVersion = version[0];
       this.#quotaCwd = cwd;
       const catalog =
         purpose === "availability"
@@ -3174,14 +3154,12 @@ export class AntigravityAdapter implements HarnessAdapter {
     }
     if (input.kind === "resume" && !validNativeSessionRef(input.nativeRef, harnessId))
       return err("invalidRequest", "Invalid Antigravity Native Session");
-    const locator = input.kind === "resume" ? input.nativeRef.locator : undefined;
+    const locator =
+      input.kind === "resume" ? antigravityLocatorRecord(input.nativeRef.locator) : {};
     const unattended =
       input.kind === "create"
         ? input.executionPolicy === "unattended-full-access"
-        : !!locator &&
-          typeof locator === "object" &&
-          !Array.isArray(locator) &&
-          locator.executionPolicy === "unattended-full-access";
+        : locator.executionPolicy === "unattended-full-access";
     if (unattended && input.permissionModeId && input.permissionModeId !== SKIP)
       return err("invalidRequest", "Unattended execution requires Skip permissions");
     if (input.permissionModeId) {
@@ -3191,13 +3169,10 @@ export class AntigravityAdapter implements HarnessAdapter {
         return err("invalidRequest", "Unknown Antigravity Permission Mode");
       }
     }
-    const savedSkip =
-      locator &&
-      typeof locator === "object" &&
-      !Array.isArray(locator) &&
-      locator.permissionModeId === SKIP;
+    const savedSkip = locator.permissionModeId === SKIP;
     const session = new AntigravitySession({
       cwd: input.cwd,
+      additionalDirectories: input.additionalDirectories,
       environment: { ...this.#environment, ...input.environment },
       model: input.model,
       thinkingOptionId: input.thinkingOptionId,
@@ -3249,6 +3224,7 @@ export class AntigravityAdapter implements HarnessAdapter {
         cwd: input.cwd,
         adapterEnvironment: this.#environment,
         environment: input.environment,
+        appDataDir: resolveAntigravityAppDataDir(input.nativeRef.locator),
         outputLimit: this.options.toolOutputLimit,
       });
       return ok({ turns });
@@ -3266,6 +3242,7 @@ export class AntigravityAdapter implements HarnessAdapter {
         antigravityHome(this.#environment),
         input.parent.nativeSessionId,
         input.nativeSubagentId,
+        resolveAntigravityAppDataDir(input.parent.locator),
       );
     },
     readSnapshot: async (input) => {
@@ -3273,10 +3250,12 @@ export class AntigravityAdapter implements HarnessAdapter {
       if (!validNativeSessionRef(input.parent, harnessId))
         return err("invalidRequest", "Invalid parent Native Session");
       const home = antigravityHome(this.#environment);
+      const appDataDir = resolveAntigravityAppDataDir(input.parent.locator);
       const status = await readNativeSubagentStatus(
         home,
         input.parent.nativeSessionId,
         input.nativeSubagentId,
+        appDataDir,
       );
       if (!status)
         return err("sessionNotFound", "Native Subagent does not belong to this parent Session");
@@ -3287,6 +3266,7 @@ export class AntigravityAdapter implements HarnessAdapter {
         status,
         outputLimit: this.options.toolOutputLimit ?? 64_000,
         home,
+        appDataDir,
       });
     },
   };
@@ -3444,6 +3424,18 @@ export class AntigravityAdapter implements HarnessAdapter {
       credits: projectedCredits,
     };
   }
+  sample(request: HarnessSampleRequest): Promise<string> {
+    if (this.#closed) return Promise.reject(new Error("Adapter is closed"));
+    const work = sampleAntigravityAdapter({
+      ...this.options,
+      request: { ...request, signal: AbortSignal.any([request.signal, this.#abort.signal]) },
+      environment: this.#environment,
+      ...(this.#agyVersion ? { cachedVersion: this.#agyVersion } : {}),
+      liveAccount: () => this.auth.liveAccountEmail(),
+    });
+    this.#sampling = Promise.allSettled([this.#sampling, work]).then(() => undefined);
+    return work;
+  }
   async close(): Promise<void> {
     this.#closed = true;
     this.#abort.abort();
@@ -3460,6 +3452,7 @@ export class AntigravityAdapter implements HarnessAdapter {
     await Promise.all([
       ...[...this.#sessions].map((session) => session.close()),
       this.#abortAndAwaitLiveProbes(),
+      this.#sampling,
     ]);
     this.#sessions.clear();
   }

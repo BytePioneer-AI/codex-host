@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -412,6 +412,19 @@ function qwenRuntimeBase(cwd: string, environment: NodeJS.ProcessEnv | undefined
   return configured ? resolveQwenDirectory(configured, cwd) : path.join(os.homedir(), ".qwen");
 }
 
+async function candidateChatDirs(runtimeBase: string, cwd: string): Promise<string[]> {
+  const projectIds: string[] = [];
+  const addCandidate = (candidate: string): void => {
+    const projectId = sanitizeCwd(candidate);
+    if (!projectIds.includes(projectId)) projectIds.push(projectId);
+  };
+  const resolvedRealCwd = await realpath(cwd).catch(() => null);
+  if (resolvedRealCwd) addCandidate(resolvedRealCwd);
+  addCandidate(path.resolve(cwd));
+  addCandidate(cwd);
+  return projectIds.map((projectId) => path.join(runtimeBase, "projects", projectId, "chats"));
+}
+
 export async function readQwenCodeHistory(
   cwd: string,
   harnessId: HarnessId,
@@ -421,10 +434,10 @@ export async function readQwenCodeHistory(
   environment?: NodeJS.ProcessEnv,
 ): Promise<HostThreadSnapshot> {
   const runtimeBase = qwenRuntimeBase(cwd, environment);
-  const projectDir = path.join(runtimeBase, "projects", sanitizeCwd(cwd), "chats");
+  const projectDirs = await candidateChatDirs(runtimeBase, cwd);
   const paths = [
-    path.join(projectDir, `${sessionId}.jsonl`),
-    path.join(projectDir, "archive", `${sessionId}.jsonl`),
+    ...projectDirs.map((projectDir) => path.join(projectDir, `${sessionId}.jsonl`)),
+    ...projectDirs.map((projectDir) => path.join(projectDir, "archive", `${sessionId}.jsonl`)),
   ];
   let lastReadError: unknown;
   for (const filePath of paths) {

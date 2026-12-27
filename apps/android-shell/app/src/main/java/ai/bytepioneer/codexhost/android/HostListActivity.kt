@@ -118,12 +118,31 @@ internal class HostListActivity : NativeActivity() {
         emptyAddButton.setOnClickListener { openPair() }
         findViewById<View>(R.id.viewGuideButton).setOnClickListener { openGuide() }
         findViewById<MaterialButton>(R.id.addHostButton).setOnClickListener { openPair() }
-        findViewById<MaterialButton>(R.id.notificationsButton).setOnClickListener { showNotificationSettings() }
-        findViewById<MaterialButton>(R.id.checkUpdateButton).setOnClickListener {
-            HostActions.checkForUpdates(this, { checking }, { checking = it }, ::openInBrowser)
-        }
+        findViewById<View>(R.id.moreActionsButton).setOnClickListener { showTopBarMenu(it) }
         ApkUpdater.checkOnStartup(this, ::openInBrowser)
         if (savedInstanceState == null) checkOnboarding()
+    }
+
+    private fun showTopBarMenu(anchor: View) {
+        PopupMenu(this, anchor).apply {
+            menu.add(0, MENU_SETTINGS, 0, R.string.settings_title)
+            menu.add(0, MENU_NOTIFICATIONS, 1, R.string.notify_settings)
+            menu.add(0, MENU_CHECK_UPDATE, 2, R.string.check_update)
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    MENU_SETTINGS -> AppSettingsDialog.show(this@HostListActivity)
+                    MENU_NOTIFICATIONS -> showNotificationSettings()
+                    MENU_CHECK_UPDATE -> HostActions.checkForUpdates(
+                        this@HostListActivity,
+                        { checking },
+                        { checking = it },
+                        ::openInBrowser,
+                    )
+                }
+                true
+            }
+            show()
+        }
     }
 
     private fun openGuide() {
@@ -535,5 +554,8 @@ internal class HostListActivity : NativeActivity() {
     private companion object {
         private const val MENU_RENAME = 1
         private const val MENU_DELETE = 2
+        private const val MENU_SETTINGS = 3
+        private const val MENU_NOTIFICATIONS = 4
+        private const val MENU_CHECK_UPDATE = 5
     }
 }

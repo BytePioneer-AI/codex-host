@@ -34,6 +34,7 @@ import {
   type ScheduleRecord,
   type ScheduleRunRecord,
   type ThreadHandoffMetadata,
+  type ThreadTitleSource,
   type UiCardAssetId,
   type UiCardAssetMeta,
   type UiCardExpiredReason,
@@ -48,6 +49,11 @@ import {
   planAntigravityTurnRepair,
   type SnapshotTurnIdentity,
 } from "./antigravity-turn-repair.js";
+import {
+  applyReparentDelegations,
+  buildCreatedDelegationRecord,
+  buildUpdatedDelegationStatusRecord,
+} from "./delegation-mutations.js";
 import { MappingStoreError, type MappingStoreErrorCode } from "./errors.js";
 import { GroupRooms, type ReadGroupMessagesOptions } from "./group-rooms.js";
 import { SchedulesStore, type ListScheduleRunsOptions } from "./schedules.js";
@@ -65,7 +71,9 @@ import {
   threadMetadataOf,
   withThreadMetadata,
   withoutThreadMetadata,
+  provisionalWorkspaceMetadata,
 } from "./thread-metadata-helpers.js";
+import { canOverwriteTitleSource } from "./title-source.js";
 import {
   TurnMappingsCache,
   type TurnMappingsCacheOptions,
@@ -680,31 +688,19 @@ export class MappingStore {
 
   async createDelegation(input: CreateDelegationInput): Promise<StoredDelegationRecordV1> {
     this.#requireInitialized();
-    if (this.#delegations.has(input.delegationId)) {
-      throw new MappingStoreError("DUPLICATE_DELEGATION_ID", "Delegation ID already exists");
-    }
-    if (this.#delegationChildren.has(input.childHostThreadId)) {
-      throw new MappingStoreError("MAPPING_CONFLICT", "Child Thread already has a Delegation");
-    }
-    if (input.requestId && this.#delegationRequests.has(input.requestId)) {
-      throw new MappingStoreError(
-        "DUPLICATE_CREATE_REQUEST",
-        "Delegation Request ID already exists",
-      );
-    }
-    const timestamp = this.#now().toISOString();
-    const record = storedDelegationRecordV1Schema.parse({
-      formatVersion: 1,
-      revision: 1,
-      ...input,
-      status: input.status ?? "creating",
-      createdAt: timestamp,
-      updatedAt: timestamp,
-    }) as StoredDelegationRecordV1;
-    await this.#replaceDelegationFile(record);
-    this.#indexDelegation(record);
-    this.#setDelegation(record.delegationId, record);
-    return cloneRecord(record);
+    return this.#enqueue(async () => {
+      const record = buildCreatedDelegationRecord({
+        delegations: this.#delegations,
+        delegationChildren: this.#delegationChildren,
+        delegationRequests: this.#delegationRequests,
+        input,
+        now: this.#now(),
+      });
+      await this.#replaceDelegationFile(record);
+      this.#indexDelegation(record);
+      this.#setDelegation(record.delegationId, record);
+      return cloneRecord(record);
+    });
   }
 
   async setDelegationStatus(
@@ -714,22 +710,36 @@ export class MappingStore {
     this.#requireInitialized();
     return this.#enqueue(async () => {
       const current = this.#delegations.get(delegationId);
-      if (!current) {
-        throw new MappingStoreError("DELEGATION_NOT_FOUND", "Delegation was not found");
-      }
-      if (current.status === status) return cloneRecord(current);
-      const terminal = new Set<DelegationStatus>(["completed", "failed", "interrupted"]);
-      if (terminal.has(current.status) && !terminal.has(status)) return cloneRecord(current);
-      const next = storedDelegationRecordV1Schema.parse({
-        ...current,
-        revision: current.revision + 1,
-        status,
-        updatedAt: this.#now().toISOString(),
-      }) as StoredDelegationRecordV1;
+      const next = buildUpdatedDelegationStatusRecord(current, status, this.#now());
+      if (!next) return cloneRecord(current!);
       await this.#replaceDelegationFile(next);
       this.#setDelegation(delegationId, next);
       return cloneRecord(next);
     });
+  }
+
+  /**
+   * Moves direct delegated children of `fromParentHostThreadId` to `toParentHostThreadId`.
+   * Preserves `createdAt` / `updatedAt`, skips detached records, and skips any child that would
+   * create a self-loop or cycle.
+   */
+  async reparentDelegations(
+    fromParentHostThreadId: HostThreadId,
+    toParentHostThreadId: HostThreadId,
+    options?: { onError?: (error: unknown, delegationId: HostThreadId) => void },
+  ): Promise<StoredDelegationRecordV1[]> {
+    this.#requireInitialized();
+    return this.#enqueue(() =>
+      applyReparentDelegations({
+        delegations: this.#delegations,
+        delegationChildren: this.#delegationChildren,
+        fromParentHostThreadId,
+        toParentHostThreadId,
+        replaceDelegationFile: (next) => this.#replaceDelegationFile(next),
+        setDelegation: (delegationId, next) => this.#setDelegation(delegationId, next),
+        onError: options?.onError,
+      }),
+    );
   }
 
   /** Keep the creation receipt for retries and terminal events, but drop the live parent edge. */
@@ -807,10 +817,7 @@ export class MappingStore {
           transportModelId: input.transportModelId,
           ephemeral: input.ephemeral,
           historyMode: input.historyMode,
-          ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
-          ...(input.projectlessWorkspace
-            ? { projectlessWorkspace: input.projectlessWorkspace }
-            : {}),
+          ...provisionalWorkspaceMetadata(input),
           ...(input.forkSource ? { forkSource: input.forkSource } : {}),
           ...(input.attachedToThreadId ? { attachedToThreadId: input.attachedToThreadId } : {}),
           ...(input.inheritedTurnCount !== undefined
@@ -1504,7 +1511,7 @@ export class MappingStore {
     options?: {
       ifUnnamed?: boolean;
       expectedTitle?: string | undefined;
-      source?: "prompt-fallback" | "native";
+      source?: ThreadTitleSource;
     },
   ): Promise<StoredThreadRecordV1> {
     return this.#update(
@@ -1512,14 +1519,17 @@ export class MappingStore {
       (current) => {
         if (options && "expectedTitle" in options && current.title !== options.expectedTitle)
           return null;
-        if (
-          options?.ifUnnamed &&
-          current.title &&
-          !(options.source === "native" && current.titleIsPromptFallback)
-        )
-          return null;
-        const next = { ...current, title };
-        if (options?.source === "prompt-fallback") next.titleIsPromptFallback = true;
+        if (options?.ifUnnamed) {
+          if (options.source) {
+            if (!canOverwriteTitleSource(current, options.source)) return null;
+          } else if (current.title) {
+            return null;
+          }
+        }
+        const source: ThreadTitleSource =
+          options?.source ?? (options?.ifUnnamed ? "native" : "user");
+        const next: StoredThreadRecordV1 = { ...current, title, titleSource: source };
+        if (source === "prompt-fallback") next.titleIsPromptFallback = true;
         else delete next.titleIsPromptFallback;
         return next;
       },
@@ -2307,13 +2317,12 @@ export class MappingStore {
 
   async close(): Promise<void> {
     while (true) {
-      const pending = [
-        this.#globalWriteTail,
-        ...this.#threadWriteTails.values(),
-        this.#schedules.flush(),
-      ];
+      const globalTail = this.#globalWriteTail;
+      const pending = [globalTail, ...this.#threadWriteTails.values(), this.#schedules.flush()];
       await Promise.all(pending);
-      if (this.#threadWriteTails.size === 0) break;
+      if (this.#threadWriteTails.size === 0 && this.#globalWriteTail === globalTail) {
+        break;
+      }
     }
     await this.#schedules.flush();
     this.#initialized = false;

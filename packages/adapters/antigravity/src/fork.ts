@@ -15,6 +15,14 @@ import {
   type HarnessId,
   type NativeSessionRef,
 } from "@codexhost/shared-contracts";
+import {
+  antigravityBrainDirPath,
+  antigravityBrainRoot,
+  antigravitySummariesDbPath,
+  readAntigravityLocatorAppDataDir,
+  resolveAntigravityAppDataDir,
+  type AntigravityAppDataDir,
+} from "./native-app-data.js";
 import { holdNativeDbFingerprintExclusion } from "./native-db-fingerprint.js";
 import { readProtoFields } from "./native-protobuf.js";
 import { generatorStepIndices, nativeStepCreatedAtMs } from "./native-request-timing.js";
@@ -50,21 +58,29 @@ export {
 export type { AntigravityLiveForkContext } from "./live-fork.js";
 
 export { nativeConversationDbPath } from "./native-turn-boundaries.js";
-export function nativeConversationSummariesDbPath(home = os.homedir()): string {
-  return path.join(home, ".gemini", "antigravity-cli", "conversation_summaries.db");
+export function nativeConversationSummariesDbPath(
+  home = os.homedir(),
+  appDataDir?: AntigravityAppDataDir,
+): string {
+  return antigravitySummariesDbPath(home, appDataDir);
 }
-export function nativeBrainRoot(home = os.homedir()): string {
-  return path.join(home, ".gemini", "antigravity-cli", "brain");
+export function nativeBrainRoot(home = os.homedir(), appDataDir?: AntigravityAppDataDir): string {
+  return antigravityBrainRoot(home, appDataDir);
 }
-export function nativeBrainDirPath(id: string, home = os.homedir()): string {
-  return path.join(nativeBrainRoot(home), id);
+export function nativeBrainDirPath(
+  id: string,
+  home = os.homedir(),
+  appDataDir?: AntigravityAppDataDir,
+): string {
+  return antigravityBrainDirPath(id, home, appDataDir);
 }
 
 export function validNativeSessionRef(ref: NativeSessionRef, harnessId: HarnessId): boolean {
   return (
     nativeSessionRefSchema.safeParse(ref).success &&
     ref.harnessId === harnessId &&
-    /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u.test(ref.nativeSessionId)
+    /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u.test(ref.nativeSessionId) &&
+    readAntigravityLocatorAppDataDir(ref.locator) !== null
   );
 }
 
@@ -81,6 +97,7 @@ export async function cloneNativeConversationDb(
   retainedTurnsCountOrHome?: number | string | DerivationBoundary,
   homeOption = os.homedir(),
   fork?: {
+    appDataDir?: AntigravityAppDataDir;
     live?: boolean;
     activeTurnIndex?: number;
     activeTurnSubagentIds?: ReadonlySet<string>;
@@ -95,10 +112,11 @@ export async function cloneNativeConversationDb(
   if (![sourceId, derivedId].every((id) => /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u.test(id)))
     throw new Error("Invalid native conversation ID");
   const home = typeof retainedTurnsCountOrHome === "string" ? retainedTurnsCountOrHome : homeOption;
+  const appDataDir = fork?.appDataDir;
   const retained =
     typeof retainedTurnsCountOrHome === "number" ? retainedTurnsCountOrHome : undefined;
-  const sourcePath = nativeConversationDbPath(sourceId, home);
-  const targetPath = nativeConversationDbPath(derivedId, home);
+  const sourcePath = nativeConversationDbPath(sourceId, home, appDataDir);
+  const targetPath = nativeConversationDbPath(derivedId, home, appDataDir);
   await access(sourcePath);
   const { DatabaseSync, backup } = await import("node:sqlite");
   let owned = false;
@@ -188,7 +206,7 @@ export async function cloneNativeConversationDb(
           DatabaseSyncCtor: DatabaseSync,
           source,
           sourceId,
-          summaryPath: nativeConversationSummariesDbPath(home),
+          summaryPath: nativeConversationSummariesDbPath(home, appDataDir),
           cutoff,
           activeTurnIndex,
           activeTurnSubagentIds: fork?.activeTurnSubagentIds,
@@ -299,10 +317,10 @@ export async function cloneNativeConversationDb(
     } finally {
       target.close();
     }
-    await registerDerivedSummary(sourceId, derivedId, home, liveForkSummary);
+    await registerDerivedSummary(sourceId, derivedId, home, liveForkSummary, appDataDir);
     return true;
   } catch (error) {
-    if (owned) await removeDerivedDb(derivedId, home);
+    if (owned) await removeDerivedDb(derivedId, home, appDataDir);
     throw error;
   }
 }
@@ -312,8 +330,9 @@ async function registerDerivedSummary(
   derivedId: string,
   home: string,
   liveFork: LiveForkSummaryState | undefined,
+  appDataDir?: AntigravityAppDataDir,
 ): Promise<void> {
-  const summaryPath = nativeConversationSummariesDbPath(home);
+  const summaryPath = nativeConversationSummariesDbPath(home, appDataDir);
   try {
     await access(summaryPath);
   } catch (error) {
@@ -327,7 +346,9 @@ async function registerDerivedSummary(
       .prepare("SELECT * FROM conversation_summaries WHERE conversation_id = ?")
       .get(sourceId);
     if (!template) return;
-    const derived = new DatabaseSync(nativeConversationDbPath(derivedId, home), { readOnly: true });
+    const derived = new DatabaseSync(nativeConversationDbPath(derivedId, home, appDataDir), {
+      readOnly: true,
+    });
     let row;
     try {
       if (liveFork && "parent_conversation_id" in template) {
@@ -382,15 +403,20 @@ async function registerDerivedSummary(
   }
 }
 
-async function removeDerivedSummary(id: string, home: string): Promise<void> {
+async function removeDerivedSummary(
+  id: string,
+  home: string,
+  appDataDir?: AntigravityAppDataDir,
+): Promise<void> {
+  const summaryPath = nativeConversationSummariesDbPath(home, appDataDir);
   try {
-    await access(nativeConversationSummariesDbPath(home));
+    await access(summaryPath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
   }
   const { DatabaseSync } = await import("node:sqlite");
-  const db = new DatabaseSync(nativeConversationSummariesDbPath(home));
+  const db = new DatabaseSync(summaryPath);
   try {
     db.prepare("DELETE FROM conversation_summaries WHERE conversation_id = ?").run(id);
   } finally {
@@ -398,8 +424,12 @@ async function removeDerivedSummary(id: string, home: string): Promise<void> {
   }
 }
 
-async function removeDerivedDb(id: string, home: string): Promise<void> {
-  const file = nativeConversationDbPath(id, home);
+async function removeDerivedDb(
+  id: string,
+  home: string,
+  appDataDir?: AntigravityAppDataDir,
+): Promise<void> {
+  const file = nativeConversationDbPath(id, home, appDataDir);
   await Promise.all(
     [file, `${file}-wal`, `${file}-shm`].map((target) => rm(target, { force: true })),
   );
@@ -411,14 +441,16 @@ export async function copyNativeBrainDirIfExists(
   sourceId: string,
   derivedId: string,
   home = os.homedir(),
+  appDataDir?: AntigravityAppDataDir,
 ): Promise<boolean> {
+  const sourceBrain = nativeBrainDirPath(sourceId, home, appDataDir);
   try {
-    await access(nativeBrainDirPath(sourceId, home));
+    await access(sourceBrain);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
-  await cp(nativeBrainDirPath(sourceId, home), nativeBrainDirPath(derivedId, home), {
+  await cp(sourceBrain, nativeBrainDirPath(derivedId, home, appDataDir), {
     recursive: true,
     errorOnExist: true,
     force: false,
@@ -459,12 +491,14 @@ export async function openDerivedAntigravitySession(
 ): Promise<HarnessResult<HarnessSession>> {
   const environment = { ...options.adapterEnvironment, ...input.environment };
   const home = antigravityHome(environment);
+  const appDataDir = resolveAntigravityAppDataDir(sourceRef.locator);
   const derivedId = randomUUID();
   let cloned = false;
   try {
     const persistedPromptWindows = await readPromptWindows(
       sourceRef.nativeSessionId,
       environment,
+      appDataDir,
     ).catch(() => []);
     const resolveSourcePromptWindows = () =>
       mergePromptWindows(
@@ -479,6 +513,7 @@ export async function openDerivedAntigravitySession(
     } = { cutoff: undefined, maxRetainedStepCreatedAtMs: undefined };
     await cloneNativeConversationDb(sourceRef.nativeSessionId, derivedId, retained, home, {
       ...fork,
+      appDataDir,
       promptWindows: resolveSourcePromptWindows,
       onRetainedBounds: (bounds) => {
         retainedBounds = bounds;
@@ -492,11 +527,13 @@ export async function openDerivedAntigravitySession(
     );
     if (inheritedWindows.length) {
       // Auxiliary replay metadata must not block Fork or Rollback.
-      await savePromptWindows(derivedId, inheritedWindows, environment).catch(() => undefined);
+      await savePromptWindows(derivedId, inheritedWindows, environment, appDataDir).catch(
+        () => undefined,
+      );
     }
     // Brain files have neither a snapshot nor a Turn boundary. Resume can load the SQLite prefix alone.
     if (!fork?.live && fork?.activeTurnIndex === undefined)
-      await copyNativeBrainDirIfExists(sourceRef.nativeSessionId, derivedId, home);
+      await copyNativeBrainDirIfExists(sourceRef.nativeSessionId, derivedId, home, appDataDir);
     const result = await options.openSession({
       ...input,
       environment,
@@ -537,10 +574,10 @@ export async function openDerivedAntigravitySession(
   async function cleanup() {
     if (!cloned) return;
     await Promise.all([
-      removeDerivedDb(derivedId, home),
-      rm(nativeBrainDirPath(derivedId, home), { recursive: true, force: true }),
-      removeDerivedSummary(derivedId, home),
-      removePromptWindows(derivedId, environment).catch(() => undefined),
+      removeDerivedDb(derivedId, home, appDataDir),
+      rm(nativeBrainDirPath(derivedId, home, appDataDir), { recursive: true, force: true }),
+      removeDerivedSummary(derivedId, home, appDataDir),
+      removePromptWindows(derivedId, environment, appDataDir).catch(() => undefined),
     ]);
   }
 }
@@ -598,6 +635,9 @@ export async function forkAntigravitySession(
       kind: "resume",
       nativeRef: input.sourceRef,
       cwd: input.cwd,
+      ...(input.additionalDirectories?.length
+        ? { additionalDirectories: input.additionalDirectories }
+        : {}),
       ...(input.environment ? { environment: input.environment } : {}),
     },
     input.sourceRef,

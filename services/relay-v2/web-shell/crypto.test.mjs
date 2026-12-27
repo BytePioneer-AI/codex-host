@@ -2457,7 +2457,7 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
     assert.equal(shown.opts.requireInteraction, true);
     assert.equal(shown.opts.data.hostId, "host-b");
     assert.equal(shown.opts.data.sessionId, "sess-9");
-    assert.equal(shown.opts.data.url, "/#session=sess-9");
+    assert.equal(shown.opts.data.url, "/?hostId=host-b#session=sess-9");
 
     let closedCount = 0;
     await sw.dispatchEvent("notificationclick", {
@@ -2478,16 +2478,16 @@ describe("Relay v2 Service Worker per-clientId routing, idle-rebind, Content-Len
         sessionId: "sess-9",
         roomId: "room-2",
         hostId: "host-b",
-        url: "/#session=sess-9",
+        url: "/?hostId=host-b#session=sess-9",
       },
     );
 
-    // When no window is open, openWindow preserves URL metadata.
+    // When no window is open, openWindow preserves URL metadata with hostId.
     sw.clientsMap.clear();
     await sw.dispatchEvent("notificationclick", {
       notification: { data: shown.opts.data, close: () => {} },
     });
-    assert.deepEqual(sw.openedWindows, ["https://app.chost.dev/#session=sess-9"]);
+    assert.deepEqual(sw.openedWindows, ["https://app.chost.dev/?hostId=host-b#session=sess-9"]);
   });
 
   it("bypasses SW tunnel interception for /v2/* relay endpoints such as /v2/info", async () => {
@@ -4887,7 +4887,7 @@ describe("Relay v2 No-SW HTTP/DOM Parity & Tunnel ES-Module Loader", () => {
 });
 
 describe("Relay v2 __CODEXHOST_RELAY_V2__ global bridge contract", () => {
-  it("exposes hostId, noSw, updateCurrentHostKey, and signOut cleanly", () => {
+  it("exposes hostId, noSw, updateCurrentHostKey, and signOut cleanly", async () => {
     const store = new Map();
     const prevStorage = globalThis.localStorage;
     const prevGlobal = globalThis.__CODEXHOST_RELAY_V2__;
@@ -4950,7 +4950,7 @@ describe("Relay v2 __CODEXHOST_RELAY_V2__ global bridge contract", () => {
         },
       };
       const prevSession = app.session;
-      bridge.signOut();
+      await bridge.signOut();
       assert.equal(prevSession._closedByUser, true);
       assert.equal(swUnbound, 1);
       assert.equal(bridge.hostId, "");
@@ -5305,7 +5305,7 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.equal(store.has("codexhost.relayV2.hosts.v1"), false);
 
       app.appMounted = false;
-      bridge.signOut();
+      await bridge.signOut();
       assert.equal(store.has("codexhost.relayV2.hosts.v1"), false);
       assert.equal(store.has("codexhost.relayV2.activeHost.v1"), false);
 
@@ -5405,7 +5405,7 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
         label: "Temp",
         ephemeral: true,
       });
-      bridge.signOut();
+      await bridge.signOut();
       assert.equal(JSON.parse(store.get("codexhost.relayV2.hosts.v1")).length, 1);
 
       // Add a second saved host -> hosts list renders adaptive 2-host grid + "clear all" button,

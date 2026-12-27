@@ -37,6 +37,7 @@ export const vitestInclude = [
   "apps/web-ui/packages/client/ui-sidebar-right/test/*.test.ts",
   "apps/web-ui/packages/client/ui-theme/test/*.test.ts",
   "apps/web-ui/packages/client/ui-tool/test/*.test.ts",
+  "apps/web-ui/packages/client/ui-user-questions/test/*.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/activity-view.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/delegated-completion-ack.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/navigation-history.test.ts",
@@ -75,6 +76,23 @@ export default defineConfig({
   root,
   test: {
     environment: "node",
+    // Unit tests are hermetic: extension downloads now honor the developer's proxy environment,
+    // so the shared vitest run neutralizes the proxy names (blank reads as unset) instead of
+    // letting a proxied machine redirect stubbed-network tests through a live proxy.
+    env: Object.fromEntries(
+      [
+        "http_proxy",
+        "HTTP_PROXY",
+        "https_proxy",
+        "HTTPS_PROXY",
+        "all_proxy",
+        "ALL_PROXY",
+        "no_proxy",
+        "NO_PROXY",
+        "node_use_env_proxy",
+        "NODE_USE_ENV_PROXY",
+      ].map((name) => [name, ""]),
+    ),
     // Allow explicit `?raw` CSS text imports (e.g. renderer-extension stylesheet regression tests)
     // without enabling full CSS/PostCSS processing for regular `.css` imports.
     css: { include: [/[?&]raw(?:&|$)/u] },

@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { codexhostDataDirectory } from "./external-clients.js";
 
-const SKILL_VERSION = 8;
+const SKILL_VERSION = 9;
 export const SIDEBAR_BROWSER_SKILL_NAME = "codexhost-browser";
 export const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "22517ae95809c0a7bf8bc55418f9fe8e412cbc1c5f72ac7daa479e32dce54f8a",
@@ -14,6 +14,7 @@ export const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "ad1c7e8065ce21a441eeaae4871b4cf19a8378bf66b9ed8cf02af98009b9ef6b",
   "c67da95df5d9295f0bb1165d36b4b797dbdadd4239bf9d87fd0d439603d47ea6",
   "e1ccf041c563e9e109a8386528aa3aa6e4db35f295c41679ba2b0d104e5501b5",
+  "d5218587837f6a6b8d0cbc5b9e093fb43fcfffe1b1d725ad2e716d7f529d4aee",
 ];
 
 export const CODEXHOST_BROWSER_SKILL = `---
@@ -42,7 +43,7 @@ Run \`browser --help\` or \`browser <command> --help\` for full option syntax.
 ## Recommended Workflow
 
 1. **Open or attach to a page**:
-   - \`browser open <url>\` opens or reuses your bound collaborative tab and brings it into the user's sidebar.
+   - \`browser open <url>\` opens or reuses your bound collaborative tab and brings it into the user's sidebar. Pass \`open --no-snapshot\` when you plan to inspect via \`run-code\` or \`screenshot\` right away (skips the initial accessibility snapshot while keeping navigation, settle, and error diagnostics).
    - Omit \`--viewport\` for normal interactive work so desktop tabs automatically fill the sidebar height with a readable desktop width. Pass \`--new\` for a fresh tab, \`--viewport 1280x800\` or \`--device phone\` (\`390x844\`, touch + mobile UA) when locking exact dimensions for screenshot verification, and \`--viewport auto\` afterward to restore automatic sidebar height filling.
    - Use \`browser tabs\` to list active collaborative tabs or attach via \`--tab <key>\`.
 2. **Inspect structure first**:
@@ -65,8 +66,8 @@ Run \`browser --help\` or \`browser <command> --help\` for full option syntax.
    - \`browser console\` and \`browser network\` default to \`--since-open\` (the current navigation window) so stale logs from earlier pages do not drown out fresh issues. Pass \`--all-navigations\` or \`--since-action <seq>\` when needed.
    - \`browser screenshot [--full-page] [--out <path>]\` captures the rendered page and prints a local readable absolute path (including cross-host captures downloaded automatically to a local temp directory). For mobile layout checks, open with \`--device phone\` first.
 6. **Complex escape hatch & batch regression (\`run-code\`)**:
-   - For multi-page/multi-screenshot regression checks, canvas interactions, multi-step drag-and-drop, or unfamiliar admin consoles where standard steps are insufficient, batch them in a single \`browser run-code --code '<js>'\` (or \`--file <path|->\`), optionally with \`--timeout-ms <ms>\` (default \`15000\`, up to \`120000\`) and \`--no-snapshot\` to skip the trailing accessibility snapshot while keeping settle and error diagnostics (\`[ERRORS DETECTED]\`).
-   - \`run-code\` exposes an allowlisted Playwright \`(page, signal)\` sandbox: \`page.goto/reload/screenshot(opts?)/setViewport("phone"|"desktop"|"auto"|{width,height})/evaluate/locator/getBy*/frameLocator/mouse/keyboard/waitForSelector/waitForFunction/waitForTimeout/waitForLoadState/waitForURL\`, and \`locator.click/dblclick/dragTo(target, opts?)/fill/press/hover/check/selectOption/or/and/all/allInnerTexts/allTextContents/waitFor/count/innerText/textContent/inputValue/getAttribute/isVisible/boundingBox/evaluate\`. Interactive actions and read/state calls default to a 6s fast-fail timeout unless \`{ timeout }\` is explicitly passed; navigations and explicit waits retain longer timeouts. Cross-tab access (\`context.pages()\`) is disallowed.
+   - For multi-page/multi-screenshot regression checks, canvas interactions, multi-step drag-and-drop, or unfamiliar admin consoles where standard steps are insufficient, batch them in a single \`browser run-code --code '<js>'\` (or \`--file <path|->\`), optionally with \`--settle-ms <ms>\` (default \`1500\`; pass \`run-code --settle-ms 0\` to skip trailing settle wait after explicit waits or screenshots), \`--timeout-ms <ms>\` (default \`15000\`, up to \`120000\`), and \`--no-snapshot\` to skip the trailing accessibility snapshot while keeping settle and error diagnostics (\`[ERRORS DETECTED]\`).
+   - \`run-code\` exposes an allowlisted Playwright \`(page, signal)\` sandbox: \`page.goto/reload/screenshot(opts?)/setViewport("phone"|"desktop"|"auto"|{width,height})/evaluate/locator/getBy*/frameLocator/mouse/keyboard/waitForSelector/waitForFunction/waitForTimeout/waitForLoadState/waitForURL\`, and \`locator.click/dblclick/dragTo(target, opts?)/fill/press/hover/check/selectOption/or/and/all/allInnerTexts/allTextContents/waitFor/count/innerText/textContent/inputValue/getAttribute/isVisible/boundingBox/evaluate\`. Inside \`run-code\`, \`page.screenshot({ path | out })\` (with optional \`fullPage: true\`) saves named screenshots directly to local disk without a separate \`browser screenshot\` call. Interactive actions and read/state calls default to a 6s fast-fail timeout unless \`{ timeout }\` is explicitly passed; navigations and explicit waits retain longer timeouts. Cross-tab access (\`context.pages()\`) is disallowed.
 
 ## When the User Must Act
 

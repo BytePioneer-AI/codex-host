@@ -304,12 +304,13 @@ export function hasUnseenScrollWrite(
  *
  * - Never compensates while `following` (the follow layout effect owns the floor)
  *   or while explicit navigation owns scroll position.
- * - On first measurement (`isFirstMeasure: true`), matches `@tanstack/virtual-core`'s
- *   built-in `item.start < scrollOffset` rule so an unmeasured row straddling the top
- *   fold on narrow mobile viewports does not yank every visible message below it.
- * - On re-measurement, skips during backward scroll and only compensates rows completely
- *   above the viewport (`item.end <= scrollOffset + 0.5`), preventing partially-visible
- *   streaming rows from pushing the reader downward.
+ * - On first measurement (`isFirstMeasure: true`), compensates any row starting
+ *   above the fold (`item.start < scrollOffset`) so estimate-to-actual deltas
+ *   above or straddling the top edge do not shift visible rows below it.
+ * - On re-measurement, compensates rows completely above the viewport
+ *   (`item.end <= scrollOffset + 0.5`) regardless of scroll direction, while
+ *   skipping rows straddling the top fold (`item.start < offset < item.end`)
+ *   so partially visible streaming or expanding content does not push the reader down.
  */
 export function shouldAdjustForRowResize(
   policy: Pick<FollowPolicyState, "mode" | "navigationOwnsPosition">,
@@ -326,9 +327,6 @@ export function shouldAdjustForRowResize(
   const offset = scrollOffset ?? 0;
   if (options?.isFirstMeasure) {
     return (item.start ?? item.end) < offset;
-  }
-  if (options?.scrollDirection === "backward") {
-    return false;
   }
   return item.end <= offset + 0.5;
 }

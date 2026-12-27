@@ -57,6 +57,7 @@ export const DEFAULT_PEER_CAPABILITIES = {
   groupMemberSidebarVisibility: true,
   groupSharedMemory: true,
   groupLeaderMode: true,
+  groupLightweightMode: true,
   groupSharedMemoryMaxBytes: true,
   groupRoomAvatar: true,
   schedules: true,
@@ -67,6 +68,7 @@ export interface PeerEndpointOptions {
   attachments?: boolean;
   groupAttachments?: boolean;
   workspaceFiles?: boolean;
+  gitReadonly?: boolean;
   officePreview?: boolean;
   terminals?: boolean;
   delegation?: boolean;
@@ -75,6 +77,7 @@ export interface PeerEndpointOptions {
   groupMemberSidebarVisibility?: boolean;
   groupSharedMemory?: boolean;
   groupLeaderMode?: boolean;
+  groupLightweightMode?: boolean;
   groupSharedMemoryMaxBytes?: boolean;
   groupRoomAvatar?: boolean;
   schedules?: boolean;
@@ -109,6 +112,7 @@ export async function peerEndpoint(
       ...(options?.attachments ? { attachments: 1 } : {}),
       ...(options?.groupAttachments ? { groupAttachments: 1 } : {}),
       ...(options?.workspaceFiles ? { workspaceFiles: 1 } : {}),
+      ...(options?.gitReadonly ? { gitReadonly: 1 } : {}),
       ...(options?.officePreview ? { officePreview: 1 } : {}),
       ...(options?.terminals ? { terminals: 1 } : {}),
       ...(options?.delegation ? { delegation: 1 } : {}),
@@ -117,6 +121,7 @@ export async function peerEndpoint(
       ...(options?.groupMemberSidebarVisibility ? { groupMemberSidebarVisibility: 1 } : {}),
       ...(options?.groupSharedMemory ? { groupSharedMemory: 1 } : {}),
       ...(options?.groupLeaderMode ? { groupLeaderMode: 1 } : {}),
+      ...(options?.groupLightweightMode ? { groupLightweightMode: 1 } : {}),
       ...(options?.groupSharedMemoryMaxBytes ? { groupSharedMemoryMaxBytes: 1 } : {}),
       ...(options?.groupRoomAvatar ? { groupRoomAvatar: 1 } : {}),
       ...(options?.schedules ? { schedules: 1 } : {}),

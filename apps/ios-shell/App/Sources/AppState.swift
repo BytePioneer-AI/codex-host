@@ -32,6 +32,18 @@ struct PendingNotificationClick: Equatable, Identifiable {
     }
 }
 
+struct UnmatchedNotificationAlert: Equatable, Identifiable {
+    let id: UUID
+    let hostName: String?
+    let hostId: String?
+
+    init(id: UUID = UUID(), hostName: String? = nil, hostId: String? = nil) {
+        self.id = id
+        self.hostName = hostName
+        self.hostId = hostId
+    }
+}
+
 @MainActor
 final class AppState: ObservableObject {
     struct StagedRelayV2Pairing: Equatable, Sendable {
@@ -116,6 +128,7 @@ final class AppState: ObservableObject {
     @Published var isShowingAccountLogin = false
     @Published var isShowingAccountSheet = false
     @Published var pendingNotificationClick: PendingNotificationClick?
+    @Published var unmatchedNotificationAlert: UnmatchedNotificationAlert?
     @Published var repairHostID: UUID?
     @Published var repairSeedAddress: String = ""
     @Published var repairSeedName: String = ""
@@ -139,6 +152,13 @@ final class AppState: ObservableObject {
         }
         self.accountManager.onClearAccountCachedHosts = { [weak self] excludingUserId in
             guard let self else { return }
+            let targets = self.store.accountCachedProfilesForCleanup(excludingUserId: excludingUserId)
+            if !targets.isEmpty {
+                await self.pushManager.bestEffortUnregister(
+                    profiles: targets,
+                    activeHostID: self.activeHostID
+                )
+            }
             let removed = await self.store.clearAccountCachedHosts(excludingUserId: excludingUserId)
             if let active = self.activeHostID, removed.contains(active) {
                 self.stagedRelayV2Pairing = nil
@@ -308,7 +328,21 @@ final class AppState: ObservableObject {
         }
     }
 
+    func handleServerHostIdUpdated(id: UUID) {
+        reloadHosts()
+        if activeHostID == id {
+            pushManager.setActiveHost(activeHost)
+        }
+    }
+
     func deleteHost(id: UUID) async throws {
+        let targets = store.profilesForDeletion(id: id)
+        if !targets.isEmpty {
+            await pushManager.bestEffortUnregister(
+                profiles: targets,
+                activeHostID: activeHostID
+            )
+        }
         if stagedRelayV2Pairing?.targetProfileID == id {
             stagedRelayV2Pairing = nil
         }
@@ -330,8 +364,17 @@ final class AppState: ObservableObject {
             in: hosts,
             activeHostID: activeHostID
         ) else {
+            pendingNotificationClick = nil
+            if activeHostID != nil {
+                closeSession()
+            }
+            unmatchedNotificationAlert = UnmatchedNotificationAlert(
+                hostName: deepLink.hostName.isEmpty ? nil : deepLink.hostName,
+                hostId: deepLink.hostId.isEmpty ? nil : deepLink.hostId
+            )
             return
         }
+        unmatchedNotificationAlert = nil
         pendingNotificationClick = nil
         if activeHostID != targetHostID {
             openHost(targetHostID)

@@ -130,6 +130,8 @@ function LocationGlyph({
   return <RemoteHostIcon className={className} />;
 }
 
+const HERO_PEERS_INITIAL_DELAY_MS = 1_200;
+
 async function fetchConfiguredRemotePeers(
   signal?: AbortSignal,
 ): Promise<ConfiguredRemotePeer[] | null> {
@@ -275,21 +277,34 @@ export function HeroLocationWorkspacePicker({
     });
   }, []);
 
+  const initialPeersTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   useEffect(() => {
     const controller = new AbortController();
-    refreshPeers(controller.signal);
+    const timer = setTimeout(() => {
+      initialPeersTimerRef.current = undefined;
+      if (!controller.signal.aborted) refreshPeers(controller.signal);
+    }, HERO_PEERS_INITIAL_DELAY_MS);
+    initialPeersTimerRef.current = timer;
     const onPeersUpdated = (): void => {
+      clearTimeout(initialPeersTimerRef.current);
+      initialPeersTimerRef.current = undefined;
       refreshPeers();
     };
     window.addEventListener(REMOTE_PEERS_UPDATED_EVENT, onPeersUpdated);
     return () => {
+      clearTimeout(timer);
+      if (initialPeersTimerRef.current === timer) initialPeersTimerRef.current = undefined;
       controller.abort();
       window.removeEventListener(REMOTE_PEERS_UPDATED_EVENT, onPeersUpdated);
     };
   }, [refreshPeers]);
 
   useEffect(() => {
-    if (locationOpen) refreshPeers();
+    if (!locationOpen) return;
+    clearTimeout(initialPeersTimerRef.current);
+    initialPeersTimerRef.current = undefined;
+    refreshPeers();
   }, [locationOpen, refreshPeers]);
 
   // Auto-select a remote workspace newly created from our "+ New project" CTA.

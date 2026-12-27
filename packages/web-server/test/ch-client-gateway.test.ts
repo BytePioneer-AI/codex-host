@@ -19,6 +19,7 @@ import {
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
+  HARNESS_AUTH_METHOD,
   HARNESS_INSTALLATION_METHOD,
   HOST_EXTENSIONS_RPC,
   HOST_EXTENSION_ASSETS_PREFIX,
@@ -39,9 +40,13 @@ import { startFakeChDebugger } from "./support/ch-host.ts";
 import { startServer } from "./support/server.ts";
 import { defined } from "./support/defined.ts";
 import { AccessTokenStore } from "../src/access-tokens.ts";
-import { LOCAL_CREDENTIAL } from "../src/auth.ts";
+import { LOCAL_CREDENTIAL, type RequestAuth } from "../src/auth.ts";
 import { createChHostClient } from "../src/ch-host-client.ts";
-import { isLocalOwnerRequest, serveChClientGateway } from "../src/ch-client-gateway.ts";
+import {
+  isLocalOwnerRequest,
+  mayUseSuggestions,
+  serveChClientGateway,
+} from "../src/ch-client-gateway.ts";
 import { RequestTrust } from "../src/request-trust.ts";
 import { DataDir } from "../src/store.ts";
 
@@ -882,6 +887,56 @@ it("denies localOwner for remote credentials and unauthenticated loopback revers
     isLocalOwnerRequest(relayed, plainTrust, true, { credential: LOCAL_CREDENTIAL, local: true }),
     false,
   );
+
+  // Suggestions use quota unasked: known users only, and never in safe mode.
+  const allowed = (request: IncomingMessage, requestAuth?: RequestAuth, safeMode = false) =>
+    mayUseSuggestions(request, {
+      trust: plainTrust,
+      hasAuth: requestAuth !== undefined,
+      requestAuth,
+      safeMode,
+    });
+  const signedIn = { credential: "token", local: false } as RequestAuth;
+  assert.equal(allowed(direct), true);
+  assert.equal(allowed(relayed), false);
+  assert.equal(allowed(relayed, signedIn), true);
+  assert.equal(allowed(direct, undefined, true), false);
+  assert.equal(allowed(relayed, signedIn, true), false);
+});
+
+it("does not let a raw client message turn suggestions on where they are not allowed", async (t) => {
+  const host = new FakeChChannel();
+  const flags = { authenticated: true, localOwner: false, safeMode: false };
+  const forwarded: unknown[] = [];
+  t.mock.method(host, "request", async (_method: string, params: Record<string, unknown>) => {
+    forwarded.push(params.composerSuggestions);
+    return {};
+  });
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response, flags);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const send = async (method: string, stated: object) => {
+    const params = { threadId: "thread", input: [], ...stated };
+    const sent = await fetch(url, { method: "POST", body: JSON.stringify({ method, params }) });
+    assert.equal(sent.status, 200);
+    return forwarded.at(-1);
+  };
+  const on = { composerSuggestions: true };
+  assert.equal(await send("turn/start", on), true);
+  for (const refused of [{ safeMode: true }, { safeMode: false, authenticated: false }]) {
+    Object.assign(flags, refused);
+    // The Host keeps the last stated switch: leaving the field out would keep suggestions on.
+    for (const method of ["turn/start", "turn/steer", "codexhost/thread/command/execute"])
+      assert.equal(await send(method, on), false);
+    assert.equal(await send("turn/start", {}), undefined);
+  }
 });
 
 it("allows enablement reads and guards mutations at the Web gateway", async (t) => {
@@ -1049,4 +1104,153 @@ it("deduplicates concurrent read-only /api/ch/v1/rpc calls while bypassing cache
   assert.deepEqual(firstReply, { result: { harnessId: "pi", harnessName: "Pi", account: null } });
   assert.deepEqual(secondReply, { result: { harnessId: "pi", harnessName: "Pi", account: null } });
   assert.equal(calls, 2);
+});
+
+it("coalesces read-only harness/inspect and harness/auth(status) while bypassing refresh, retry, and mutations", async (t) => {
+  const host = new FakeChChannel();
+  let inspectCalls = 0;
+  let authStatusCalls = 0;
+  let authMutationCalls = 0;
+  const inspectGate = Promise.withResolvers<{ status: string }>();
+  const authGate = Promise.withResolvers<{ authenticated: boolean }>();
+
+  t.mock.method(host, "request", async (method: string, params: Record<string, unknown>) => {
+    if (method === "codexhost/harness/inspect") {
+      inspectCalls += 1;
+      if (params.refresh === true || params.credentialAccess === "retry") {
+        return { status: "ready", mode: params.credentialAccess ?? "refresh" };
+      }
+      return inspectGate.promise;
+    }
+    if (method === HARNESS_AUTH_METHOD) {
+      if (params.action === "status") {
+        authStatusCalls += 1;
+        if (params.refresh === true) return { authenticated: true, refreshed: true };
+        return authGate.promise;
+      }
+      authMutationCalls += 1;
+      return { authenticated: true, mutated: params.action };
+    }
+    return {};
+  });
+
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const post = (method: string, params: Record<string, unknown>) =>
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ method, params }),
+    }).then((res) => res.json());
+
+  // 1. Concurrent identical harness/inspect coalesce; retry and refresh bypass dedupe.
+  const inspectA = post("codexhost/harness/inspect", { harnessId: "pi" });
+  const inspectB = post("codexhost/harness/inspect", { harnessId: "pi" });
+  const inspectRetry = post("codexhost/harness/inspect", {
+    harnessId: "pi",
+    credentialAccess: "retry",
+  });
+  const inspectRefresh = post("codexhost/harness/inspect", { harnessId: "pi", refresh: true });
+  assert.deepEqual(await inspectRetry, { result: { status: "ready", mode: "retry" } });
+  assert.deepEqual(await inspectRefresh, { result: { status: "ready", mode: "refresh" } });
+  assert.equal(inspectCalls, 3);
+  inspectGate.resolve({ status: "ready" });
+  assert.deepEqual(await Promise.all([inspectA, inspectB]), [
+    { result: { status: "ready" } },
+    { result: { status: "ready" } },
+  ]);
+
+  // 2. Concurrent identical harness/auth(status) coalesce; refresh and non-status actions bypass dedupe.
+  const authA = post(HARNESS_AUTH_METHOD, { harnessId: "pi", action: "status" });
+  const authB = post(HARNESS_AUTH_METHOD, { harnessId: "pi", action: "status" });
+  const authRefresh = post(HARNESS_AUTH_METHOD, {
+    harnessId: "pi",
+    action: "status",
+    refresh: true,
+  });
+  const authSwitch = post(HARNESS_AUTH_METHOD, {
+    harnessId: "pi",
+    action: "switchAccount",
+    accountId: "slot-2",
+  });
+  assert.deepEqual(await authRefresh, { result: { authenticated: true, refreshed: true } });
+  assert.deepEqual(await authSwitch, { result: { authenticated: true, mutated: "switchAccount" } });
+  assert.equal(authStatusCalls, 2);
+  assert.equal(authMutationCalls, 1);
+  authGate.resolve({ authenticated: true });
+  assert.deepEqual(await Promise.all([authA, authB]), [
+    { result: { authenticated: true } },
+    { result: { authenticated: true } },
+  ]);
+});
+
+it("clears in-flight probes started during a failed mutation", { timeout: 10_000 }, async (t) => {
+  const host = new FakeChChannel();
+  const mutationStarted = Promise.withResolvers<void>();
+  const mutationGate = Promise.withResolvers<never>();
+  const probeStarted = Promise.withResolvers<void>();
+  const staleProbeGate = Promise.withResolvers<{ status: string }>();
+  let probeCalls = 0;
+
+  t.mock.method(host, "request", async (method: string, params: Record<string, unknown>) => {
+    if (method === HARNESS_AUTH_METHOD && params.action === "switchAccount") {
+      mutationStarted.resolve();
+      return mutationGate.promise;
+    }
+    if (method === "codexhost/harness/inspect") {
+      probeCalls += 1;
+      if (probeCalls === 1) {
+        probeStarted.resolve();
+        return staleProbeGate.promise;
+      }
+      return { status: "ready", fresh: true };
+    }
+    return {};
+  });
+
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const post = (method: string, params: Record<string, unknown>) =>
+    fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ method, params }),
+    }).then((res) => res.json());
+
+  const mutation = post(HARNESS_AUTH_METHOD, {
+    harnessId: "pi",
+    action: "switchAccount",
+    accountId: "slot-2",
+  });
+  await mutationStarted.promise;
+  const midFlightProbe = post("codexhost/harness/inspect", { harnessId: "pi" });
+  await probeStarted.promise;
+  assert.equal(probeCalls, 1);
+
+  mutationGate.reject(new Error("mutation failed"));
+  const mutationReply = (await mutation) as { error?: { message?: string } };
+  assert.match(mutationReply.error?.message ?? "", /mutation failed/u);
+
+  const postMutationProbe = await post("codexhost/harness/inspect", { harnessId: "pi" });
+  assert.deepEqual(postMutationProbe, { result: { status: "ready", fresh: true } });
+  assert.equal(probeCalls, 2);
+
+  staleProbeGate.resolve({ status: "stale" });
+  assert.deepEqual(await midFlightProbe, { result: { status: "stale" } });
 });

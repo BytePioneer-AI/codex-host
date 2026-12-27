@@ -383,6 +383,7 @@ export interface ClaudeTurnTransport {
 
 export interface ClaudeTransportFactoryInput {
   cwd: string;
+  additionalDirectories?: readonly string[];
   environment?: NodeJS.ProcessEnv;
   sessionId: string;
   openMode: "create" | "resume";
@@ -444,5 +445,9 @@ export interface ClaudeAdapterDependencies {
     sessionId: string;
     nativeSubagentId: string;
   }): Promise<unknown[]>;
+  sample?(input: {
+    request: { instructions: string; input: string; signal: AbortSignal };
+    model?: string;
+  }): Promise<string>;
   randomUUID(): string;
 }

@@ -179,6 +179,7 @@ export type {
   UseConversationViews,
 } from "./contract/slots.ts";
 export type {
+  AddBrowserAnnotationResult,
   BeginCommandRequest,
   CommandClaim,
   ComposerPrimaryAction,

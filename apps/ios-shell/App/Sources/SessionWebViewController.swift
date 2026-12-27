@@ -79,6 +79,7 @@ final class SessionWebViewController: UIViewController {
     private var lastDispatchedRegistrationJSON: String?
     private var pendingNotificationClick: PendingNotificationClick?
     private var notificationClickAttempt: UUID?
+    private var relayResumeID: UUID?
     private var pendingUnregisterContinuations: [String: CheckedContinuation<Bool, Never>] = [:]
 
     private var currentNotificationHostId: String {
@@ -312,27 +313,26 @@ final class SessionWebViewController: UIViewController {
     private func deliverPendingNotificationClickIfReady() {
         guard let click = pendingNotificationClick,
               click.hostProfileID == hostID,
-              notificationClickAttempt == nil,
+              notificationClickAttempt == nil, !enteredBackground, relayResumeID == nil,
               UIApplication.shared.applicationState == .active,
               let webView,
               opened,
               !failed, !revoked else {
             return
         }
-        // A tap can wake the app before the restored document has its bridge.
-        // Consume it only after this document accepts or buffers the destination.
+        // A document can buffer the tap and then disappear during reconnect. Keep
+        // the native destination until this attempt reports a terminal result.
         let attempt = UUID()
         notificationClickAttempt = attempt
         let script = NativeBridgeScript.makeNotificationClickDispatchScript(
-            payloadJSON: click.deepLink.clickEventJSON()
+            payloadJSON: click.deepLink.clickEventJSON(deliveryId: attempt)
         )
         webView.evaluateJavaScript(script) { [weak self, weak webView] result, error in
             guard let self, let webView, self.webView === webView,
                   self.notificationClickAttempt == attempt, self.hostID == click.hostProfileID else { return }
-            self.notificationClickAttempt = nil
-            guard error == nil, (result as? Bool) == true else { return }
-            self.pendingNotificationClick = nil
-            self.onConsumeNotificationClick?(click.id)
+            if error != nil || (result as? Bool) != true {
+                self.notificationClickAttempt = nil
+            }
         }
     }
 
@@ -575,11 +575,22 @@ final class SessionWebViewController: UIViewController {
     }
 
     @objc private func handleDidBecomeActive() {
-        if enteredBackground {
-            enteredBackground = false
-            relayTransport?.handleDidBecomeActiveAfterBackground()
+        let resuming = enteredBackground
+        enteredBackground = false
+        guard resuming, let relayTransport else {
+            deliverPendingNotificationClickIfReady()
+            return
         }
-        deliverPendingNotificationClickIfReady()
+        let resumeID = UUID()
+        relayResumeID = resumeID
+        relayTransport.handleDidBecomeActiveAfterBackground { [weak self] in
+            guard let self, self.relayResumeID == resumeID else { return }
+            self.flushRelayEvents { [weak self] in
+                guard let self, self.relayResumeID == resumeID else { return }
+                self.relayResumeID = nil
+                self.deliverPendingNotificationClickIfReady()
+            }
+        }
     }
 
     @objc private func handleWillEnterForeground() {
@@ -869,6 +880,7 @@ final class SessionWebViewController: UIViewController {
     }
 
     private func teardownWebView() {
+        relayResumeID = nil
         notificationClickAttempt = nil
         hardReloadTask?.cancel()
         hardReloadTask = nil
@@ -1049,16 +1061,23 @@ final class SessionWebViewController: UIViewController {
         pendingRelayEventsWebView = nil
     }
 
-    private func flushRelayEvents() {
+    private func flushRelayEvents(completion: (() -> Void)? = nil) {
         relayEventFlushScheduled = false
         let events = pendingRelayEvents
         let target = pendingRelayEventsWebView
         clearPendingRelayEvents()
-        guard !events.isEmpty, let target, webView === target else { return }
+        guard !events.isEmpty, let target, webView === target else {
+            completion?()
+            return
+        }
         let script = events.count == 1
             ? NativeBridgeScript.makeRelayEventDispatchScript(payloadJSON: events[0])
             : NativeBridgeScript.makeRelayEventBatchDispatchScript(payloadJSONs: events)
-        target.evaluateJavaScript(script, completionHandler: nil)
+        if let completion {
+            target.evaluateJavaScript(script) { _, _ in completion() }
+        } else {
+            target.evaluateJavaScript(script, completionHandler: nil)
+        }
     }
 
     private func applyHeaderChromeState(_ state: NativeHeaderChromeState) {
@@ -1628,6 +1647,14 @@ extension SessionWebViewController: WKScriptMessageHandler {
                     onServerHostIdUpdated?(hostID)
                 }
             }
+        case "notificationClickReceipt":
+            guard let click = pendingNotificationClick, click.hostProfileID == hostID,
+                  let attempt = notificationClickAttempt,
+                  body["deliveryId"] as? String == attempt.uuidString,
+                  let result = body["result"] as? String, result == "opened" || result == "cancelled" else { return }
+            notificationClickAttempt = nil
+            pendingNotificationClick = nil
+            onConsumeNotificationClick?(click.id)
         case "updateForegroundState":
             let effectiveHostId = currentNotificationHostId
             pushManager.handleForegroundStateUpdate(

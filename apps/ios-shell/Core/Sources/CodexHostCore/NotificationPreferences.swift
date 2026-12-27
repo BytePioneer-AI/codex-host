@@ -370,8 +370,9 @@ public struct NotificationDeepLink: Equatable, Hashable, Sendable {
         )
     }
 
-    public func clickEventJSON() -> String {
+    public func clickEventJSON(deliveryId: UUID? = nil) -> String {
         var obj: [String: String] = [:]
+        if let deliveryId { obj["deliveryId"] = deliveryId.uuidString }
         if !sessionId.isEmpty {
             obj["sessionId"] = sessionId
         }

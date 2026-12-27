@@ -35,7 +35,7 @@ A lightweight SwiftUI + `WKWebView` iOS shell (iOS 17.0+, with native iOS 26 Liq
 
 An ongoing WebRTC conversation uses WebKit's audio session and the app's background audio mode. Start the call in the foreground. Switching apps or locking the screen does not start a new recording. When the app goes into the background, a one-shot dictation stops capturing. The timer freezes at the recorded duration and the clip stays available to transcribe or discard. System interruptions, network loss and WebContent termination can still end a call.
 
-Text tasks continue on the paired computer. Enable notifications and task completion alerts to receive APNs updates. A tap opens the original conversation once the app is active and its document accepts the destination. The Web UI holds the destination during reconnection. No background audio is needed for text delivery.
+Text tasks continue on the paired computer. Enable notifications and task completion alerts to receive APNs updates. When the app resumes, the shell delivers Relay disconnect events before forwarding a tap. It keeps the latest destination for the selected computer across reconnects and page reloads until the Web UI confirms the conversation is visible, the related thread is open, or navigation was cancelled. A superseded page cannot acknowledge a newer tap. Older pages without click receipts can only confirm a session or room through foreground state. No background audio is needed for text delivery.
 
 ## Local unit tests
 

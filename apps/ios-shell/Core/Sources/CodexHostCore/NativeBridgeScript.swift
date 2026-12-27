@@ -628,6 +628,7 @@ public enum NativeBridgeScript {
             var notifHandlerName = \(notificationsHandlerName);
             var latestRegistration = \(initialRegLiteral);
             var pendingNotificationClick = null;
+            var activeNotificationClick = null;
             var registrationListeners = [];
             var testRequestListeners = [];
             var notificationClickListeners = [];
@@ -663,16 +664,26 @@ public enum NativeBridgeScript {
               }
               if (ev.type === "notificationClick") {
                 var clickPayload = ev.payload && typeof ev.payload === "object" ? ev.payload : {};
+                var deliveryId = clickPayload.deliveryId;
+                var click = {
+                  payload: clickPayload,
+                  confirm: function (result) {
+                    if (activeNotificationClick !== click || (result !== "opened" && result !== "cancelled")) return;
+                    activeNotificationClick = null;
+                    postNotificationToNative({action: "notificationClickReceipt", deliveryId: deliveryId, result: result});
+                  }
+                };
+                activeNotificationClick = click;
                 if (notificationClickListeners.length > 0) {
                   pendingNotificationClick = null;
                   var clickSnapshot = notificationClickListeners.slice();
                   var delivered = false;
                   for (var k = 0; k < clickSnapshot.length; k++) {
-                    try { clickSnapshot[k](clickPayload); delivered = true; } catch (_e) {}
+                    try { clickSnapshot[k](click); delivered = true; } catch (_e) {}
                   }
                   return delivered;
                 } else {
-                  pendingNotificationClick = clickPayload;
+                  pendingNotificationClick = click;
                   return true;
                 }
               }
@@ -733,21 +744,25 @@ public enum NativeBridgeScript {
                 if (requestId) payload.requestId = requestId;
                 postNotificationToNative(payload);
               },
-              onNotificationClick: function (listener) {
+              onNotificationClick: function (listener, protocol) {
                 if (typeof listener !== "function") {
                   return function () {};
                 }
-                notificationClickListeners.push(listener);
+                function deliver(click) {
+                  click.legacy = protocol !== "receipts:v2";
+                  listener(click.payload, click.confirm);
+                }
+                notificationClickListeners.push(deliver);
                 if (pendingNotificationClick !== null) {
                   var queued = pendingNotificationClick;
                   pendingNotificationClick = null;
-                  try { listener(queued); } catch (_e) {}
+                  try { deliver(queued); } catch (_e) {}
                 }
                 var unsubscribed = false;
                 return function () {
                   if (unsubscribed) return;
                   unsubscribed = true;
-                  var idx = notificationClickListeners.indexOf(listener);
+                  var idx = notificationClickListeners.indexOf(deliver);
                   if (idx >= 0) notificationClickListeners.splice(idx, 1);
                 };
               },
@@ -767,6 +782,13 @@ public enum NativeBridgeScript {
                   roomId: typeof state.roomId === "string" ? state.roomId : ""
                 };
                 postNotificationToNative(payload);
+                // Older Web clients report their visible target but have no navigation receipts.
+                var click = activeNotificationClick;
+                if (click && click.legacy && (click.payload.roomId
+                  ? click.payload.roomId === payload.activeRoomId
+                  : click.payload.sessionId && click.payload.sessionId === payload.activeSessionId)) {
+                  click.confirm("opened");
+                }
               }
             });
 

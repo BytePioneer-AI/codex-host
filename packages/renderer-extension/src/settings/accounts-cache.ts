@@ -21,13 +21,15 @@ export async function runWithConcurrencyLimit<T>(
   items: readonly T[],
   limit: number,
   worker: (item: T) => Promise<void>,
+  shouldStop?: () => boolean,
 ): Promise<void> {
-  if (items.length === 0) return;
+  if (items.length === 0 || shouldStop?.()) return;
   const workerCount = Math.max(1, Math.min(limit, items.length));
   let nextIndex = 0;
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
       while (nextIndex < items.length) {
+        if (shouldStop?.()) return;
         const index = nextIndex++;
         await worker(items[index]!);
       }

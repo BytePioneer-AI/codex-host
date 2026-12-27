@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemotePeerSwitchTargetResult } from "@codexhost/shared-contracts";
 import {
+  COMPUTER_SWITCHER_PEERS_INITIAL_DELAY_MS,
   ComputerSwitcher,
   HOST_SWITCH_FAILED_EVENT,
   HOST_SWITCH_INDICATOR_DELAY_MS,
@@ -160,6 +161,11 @@ describe("ComputerSwitcher loading & lifecycle UX", () => {
 
     await renderSwitcher({ navigateToUrl: (url) => navigatedUrls.push(url) });
     const trigger = getTrigger();
+    expect(remotePeersApi.list).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(COMPUTER_SWITCHER_PEERS_INITIAL_DELAY_MS);
+      await Promise.resolve();
+    });
     expect(trigger.textContent).toContain("Work Mac");
 
     await clickElement(trigger);

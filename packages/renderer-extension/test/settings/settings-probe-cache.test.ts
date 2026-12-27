@@ -19,6 +19,7 @@ import {
   clearPausedAccountProbes,
   readAccountsPageSnapshot,
   resolveFreshAccountsSnapshotFlags,
+  runWithConcurrencyLimit,
   writeAccountsPageSnapshot,
 } from "../../src/settings/accounts-cache.js";
 import {
@@ -671,5 +672,30 @@ describe("Settings cross-tab caching and bounded probe concurrency", () => {
     await vi.waitFor(() => expect(inspectHarness).toHaveBeenCalledTimes(4));
     dCleanup2?.();
     dScope2.dispose();
+  });
+
+  it("stops dispatching queued concurrency-pool items immediately when shouldStop flips true", async () => {
+    const started: string[] = [];
+    const gates = new Map<string, PromiseWithResolvers<void>>();
+    let stopped = false;
+
+    const task = runWithConcurrencyLimit(
+      ["a", "b", "c", "d", "e"],
+      2,
+      async (item) => {
+        started.push(item);
+        const gate = Promise.withResolvers<void>();
+        gates.set(item, gate);
+        await gate.promise;
+      },
+      () => stopped,
+    );
+
+    await vi.waitFor(() => expect(started).toEqual(["a", "b"]));
+    stopped = true;
+    gates.get("a")!.resolve();
+    gates.get("b")!.resolve();
+    await task;
+    expect(started).toEqual(["a", "b"]);
   });
 });

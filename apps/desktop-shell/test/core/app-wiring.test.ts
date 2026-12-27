@@ -254,6 +254,7 @@ const mockEnv = vi.hoisted(() => {
   const cookieImportRemoveImportedSiteSpy = vi.fn(async () => []);
   const cookieImportFindOfferSpy = vi.fn(async (_url: string) => null);
   const downloadStartSpy = vi.fn(async () => {});
+  const notificationSetBadgeCountSpy = vi.fn(async (_count: number, _sessions?: unknown) => true);
   const notificationGetStateSpy = vi.fn(async () => ({
     enabled: initialNotificationState.enabled,
     permission: "granted" as const,
@@ -324,7 +325,7 @@ const mockEnv = vi.hoisted(() => {
           })),
           previewSound: vi.fn(async () => false),
           pickSoundFile: vi.fn(async () => null),
-          setBadgeCount: vi.fn(async () => true),
+          setBadgeCount: notificationSetBadgeCountSpy,
           send: vi.fn(async () => true),
           openSettings: vi.fn(async () => {}),
           takePendingClick: vi.fn(() => null),
@@ -376,6 +377,7 @@ const mockEnv = vi.hoisted(() => {
     cookieImportFindOfferSpy,
     downloadStartSpy,
     notificationGetStateSpy,
+    notificationSetBadgeCountSpy,
     getCapturedNativeHost: () => capturedNativeHost,
     getCapturedNativeDeps: () => capturedNativeDeps,
     getAttachSessionFallbackArgs: () => attachSessionFallbackArgs,
@@ -644,6 +646,42 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     if (process.platform === "darwin") {
       expect(mockEnv.setActivationPolicySpy).toHaveBeenCalledWith("regular");
     }
+  });
+
+  it("passes only valid badge sessions from the page to the notification controller", async () => {
+    const dataDir = makeTempDir();
+    const fakeLauncher = path.join(dataDir, "codexhost");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
+    process.env[ENV_LAUNCHER_EXECUTABLE] = fakeLauncher;
+    process.argv = [process.execPath, "--data-dir", dataDir];
+    const loginUrl = writeLiveWebReadyFile(dataDir, await startDummyLoopbackServer());
+    const application = await startDesktopShell({ version: "0.57.0" });
+    startedApps.push(application as unknown as { cleanupSync(): void });
+    const mainWin = mockEnv.windows[0]!;
+    await vi.waitFor(() => expect(mainWin.loadedUrls).toContain(loginUrl));
+
+    const setBadge = (sessions: unknown) =>
+      invokeIpc("notification_set_badge_count", mainWin.webContents, loginUrl, {
+        count: 25,
+        sessions,
+      });
+    await setBadge([
+      { sessionId: " s-1 ", title: "  Two\n lines ", waiting: true },
+      { sessionId: "s-2", title: "Done", waiting: "yes" },
+      { sessionId: "", title: "No id" },
+      { sessionId: "s-3", title: " " },
+      null,
+    ]);
+    expect(mockEnv.notificationSetBadgeCountSpy).toHaveBeenLastCalledWith(25, [
+      { sessionId: "s-1", title: "Two lines", waiting: true },
+      { sessionId: "s-2", title: "Done", waiting: false },
+    ]);
+
+    await setBadge(Array.from({ length: 25 }, (_, i) => ({ sessionId: `s-${i}`, title: "T" })));
+    expect(mockEnv.notificationSetBadgeCountSpy.mock.lastCall?.[1]).toHaveLength(20);
+    // A page from an older version sends only the number.
+    await setBadge(undefined);
+    expect(mockEnv.notificationSetBadgeCountSpy).toHaveBeenLastCalledWith(25, []);
   });
 
   it("toggles the macOS menu bar icon over IPC, persists it, and keeps the Dock policy regular while hidden", async () => {

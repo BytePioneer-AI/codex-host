@@ -5,6 +5,7 @@ import {
   SHELL_IPC_COMMANDS,
   isSidebarCookieBrowserId,
   type AppIconPreset,
+  type BadgeSession,
   type DownloadStartParams,
   type MenuBarIconPreset,
   type MenuBarIconStatePayload,
@@ -96,7 +97,7 @@ export interface ShellIpcHandlers {
   notificationSetSound(patch: NotificationSoundPatch): Promise<NotificationSoundConfig>;
   notificationPreviewSound(override?: NotificationSoundPatch): Promise<boolean>;
   notificationPickSoundFile(): Promise<string | null>;
-  notificationSetBadgeCount(count: number): Promise<boolean>;
+  notificationSetBadgeCount(count: number, sessions: readonly BadgeSession[]): Promise<boolean>;
   notificationSend(payload: NotificationSendPayload): Promise<boolean>;
   notificationStreamHandoff(payload?: NotificationStreamHandoffPayload): void;
   notificationOpenSettings(): Promise<void>;
@@ -315,6 +316,21 @@ function parseNotificationStreamHandoff(raw: unknown): NotificationStreamHandoff
   };
 }
 
+/** Bounds the Dock menu; the badge number still counts every session. */
+const MAX_BADGE_SESSIONS = 20;
+
+function parseBadgeSessions(raw: unknown): BadgeSession[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, MAX_BADGE_SESSIONS).flatMap((entry) => {
+    const obj = asRecord(entry);
+    const sessionId = parseOptionalOpaqueId(obj.sessionId);
+    const title = typeof obj.title === "string" ? obj.title.replace(/\s+/g, " ").trim() : "";
+    return sessionId === null || title.length === 0
+      ? []
+      : [{ sessionId, title, waiting: obj.waiting === true }];
+  });
+}
+
 function parseCookieOfferUrl(raw: unknown): string | null {
   if (typeof raw !== "string" || raw.length > MAX_COOKIE_OFFER_URL_LEN) {
     return null;
@@ -453,7 +469,10 @@ export function registerShellIpcHandlers(handlers: ShellIpcHandlers): () => void
       case "notification_pick_sound_file":
         return handlers.notificationPickSoundFile();
       case "notification_set_badge_count":
-        return handlers.notificationSetBadgeCount(Number(args.count));
+        return handlers.notificationSetBadgeCount(
+          Number(args.count),
+          parseBadgeSessions(args.sessions),
+        );
       case "notification_send":
         return handlers.notificationSend(args.payload as NotificationSendPayload);
       case "notification_stream_handoff":

@@ -34,6 +34,7 @@ export const DESKTOP_SHELL_ICON_FILES = Object.freeze([
   "dock-otter-white.png",
   "dock.png",
   "icon.ico",
+  "status-marks.ttf",
   "tray-macos.png",
   "tray-otter-midnight.png",
   "tray-otter-wave.png",

@@ -23,6 +23,7 @@ import {
   DEFAULT_APP_ICON,
   DEFAULT_MENU_BAR_ICON,
   type AppIconPreset,
+  type BadgeSession,
   type MenuBarIconPreset,
   type NativeTrayAndMenuController,
   type ShellCoreHostContext,
@@ -34,6 +35,7 @@ import {
   resolveTrayIconFilename,
 } from "../core/app-icon.js";
 import { resolveIconsDir } from "../core/shell-paths.js";
+import { buildDockMenuTemplate } from "./dock-menu.js";
 import {
   formatBadgeLabel,
   formatTrayTooltip,
@@ -285,6 +287,10 @@ export interface TrayMenuDeps {
   actions: ShellMenuActions;
   getMainWindow(): BrowserWindow | null;
   getWindowById(windowId: string): BrowserWindow | null;
+  /** Opens a session chosen in the macOS Dock menu. */
+  openSession(sessionId: string): void;
+  /** Lets the Dock draw the status marks; asked once, when the first session is listed. */
+  registerStatusMarks(): Promise<boolean>;
   showError?(message: string): void;
   schedule?(callback: () => void, delayMs: number): () => void;
 }
@@ -333,6 +339,8 @@ export function createTrayAndMenuController(
   let currentAppIcon: AppIconPreset = DEFAULT_APP_ICON;
   let currentMenuBarIcon: MenuBarIconPreset = DEFAULT_MENU_BAR_ICON;
   let badgeCount = 0;
+  let badgeSessions: readonly BadgeSession[] = [];
+  let statusMarks: boolean | undefined;
   let pendingTimers: Array<() => void> = [];
 
   const run = (action: () => void | Promise<void>) => {
@@ -533,6 +541,27 @@ export function createTrayAndMenuController(
     }
   };
 
+  const applyDockMenu = () => {
+    const template = buildDockMenuTemplate({
+      label: localizer(deps.locale),
+      count: badgeCount,
+      sessions: badgeSessions,
+      statusMarks: statusMarks === true,
+      openSession: deps.openSession,
+      showMain: () => dispatchTray("show"),
+    });
+    electron.app.dock?.setMenu(electron.Menu.buildFromTemplate(template));
+    if (badgeSessions.length === 0 || statusMarks !== undefined) return;
+    statusMarks = false;
+    deps.registerStatusMarks().then(
+      (ready) => {
+        statusMarks = ready;
+        applyDockMenu();
+      },
+      (error: unknown) => console.error("CodexHost: Dock status marks are unavailable", error),
+    );
+  };
+
   const destroyTray = () => {
     if (tray && !tray.isDestroyed()) tray.destroy();
     tray = null;
@@ -605,9 +634,11 @@ export function createTrayAndMenuController(
       if (appMenuInstalled && isMac) installApplicationMenu();
     },
 
-    setBadgeCount(count) {
+    setBadgeCount(count, sessions = []) {
       badgeCount = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
       applyBadge();
+      badgeSessions = sessions;
+      if (isMac) applyDockMenu();
     },
 
     syncBadgeAfterWindowShow(wasVisible) {

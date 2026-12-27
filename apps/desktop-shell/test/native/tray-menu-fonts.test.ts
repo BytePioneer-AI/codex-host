@@ -72,7 +72,9 @@ function setup(
     EventEmitter & Record<string, ReturnType<typeof vi.fn>> & { initialImage?: unknown }
   > = [];
   const overlay = vi.fn();
-  const dock = { setBadge: vi.fn() };
+  const dock = { setBadge: vi.fn(), setMenu: vi.fn() };
+  const openSession = vi.fn();
+  const registerStatusMarks = vi.fn(async () => true);
   const commands: string[] = [];
   const createdBitmaps: Array<{
     buffer: Buffer;
@@ -129,6 +131,8 @@ function setup(
       actions,
       getMainWindow: () => window as never,
       getWindowById: (id) => (id === "main" ? (window as never) : null),
+      openSession,
+      registerStatusMarks,
       schedule: (callback) => {
         callback();
         return noop;
@@ -142,6 +146,8 @@ function setup(
     trays,
     overlay,
     dock,
+    openSession,
+    registerStatusMarks,
     commands,
     actions,
     window,
@@ -240,8 +246,45 @@ describe("tray and menu controller", () => {
     expect(dock.setBadge).toHaveBeenLastCalledWith("");
   });
 
+  it("lists the sessions behind the Dock badge and opens the clicked one", async () => {
+    const { controller, dock, openSession, actions, registerStatusMarks } = setup("darwin");
+    const dockMenu = (): MenuItemConstructorOptions[] => dock.setMenu.mock.lastCall?.[0].template;
+    const labels = () => dockMenu().map((item) => item.label ?? item.type);
+    controller.setBadgeCount(0);
+    expect(registerStatusMarks).not.toHaveBeenCalled();
+    controller.setBadgeCount(23, [
+      { sessionId: "asks", title: "x".repeat(60), waiting: true },
+      { sessionId: "done", title: "R&D notes", waiting: false },
+    ]);
+    // Without its font a mark would show as a box, so the headings start as plain text.
+    expect(labels()).toEqual([
+      "Waiting for You",
+      `\u2003${"x".repeat(31)}…`,
+      "separator",
+      "Completed",
+      "\u2003R&&D notes",
+      "21 More",
+    ]);
+    await vi.waitFor(() => expect(labels()[0]).toBe("\u{FCD11}\u200DWaiting for You"));
+    expect(labels()[3]).toBe("\u{FCD12}\u200DCompleted");
+    const click = (index: number) =>
+      dockMenu()[index]!.click!(undefined as never, undefined as never, undefined as never);
+    click(4);
+    expect(openSession.mock.calls).toEqual([["done"]]);
+
+    // The Dock draws disabled items in faint gray, so the headings must stay enabled.
+    const disabled = dockMenu().filter((item) => item.enabled === false);
+    expect(disabled.map((item) => item.label)).toEqual(["21 More"]);
+    click(0);
+    await vi.waitFor(() => expect(actions.showMain).toHaveBeenCalledTimes(1));
+
+    controller.setBadgeCount(0);
+    expect(dockMenu()).toEqual([]);
+    expect(registerStatusMarks).toHaveBeenCalledTimes(1);
+  });
+
   it("clears the default application menu on Windows/Linux and applies Windows overlay and tray badges", () => {
-    const { controller, trays, overlay, appMenus } = setup("win32");
+    const { controller, trays, overlay, appMenus, dock } = setup("win32");
     controller.ensureTray();
     expect(appMenus).toEqual([null]);
     controller.updateTrayMenu();
@@ -257,6 +300,7 @@ describe("tray and menu controller", () => {
     controller.setBadgeCount(0);
     expect(overlay).toHaveBeenLastCalledWith(null, "");
     expect(trays[0]!.setToolTip).toHaveBeenLastCalledWith("CodexHost");
+    expect(dock.setMenu).not.toHaveBeenCalled();
 
     const linux = setup("linux");
     linux.controller.ensureTray();

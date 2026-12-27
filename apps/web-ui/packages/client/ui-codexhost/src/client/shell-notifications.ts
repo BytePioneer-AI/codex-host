@@ -83,6 +83,14 @@ export interface ShellNotificationHandoffPayload {
   readonly viewingRoomId?: string | null;
 }
 
+/** A session behind the application icon badge number; the macOS Dock menu lists it. */
+export interface ShellBadgeSession {
+  readonly sessionId: string;
+  readonly title: string;
+  /** Waits for an answer or approval; otherwise it finished unread. */
+  readonly waiting: boolean;
+}
+
 export interface ShellNotificationBridge {
   getState(includeSounds?: boolean): Promise<ShellNotificationState>;
   requestPermission(): Promise<ShellNotificationPermission>;
@@ -97,7 +105,7 @@ export interface ShellNotificationBridge {
   /** Opens the native file picker for selecting a custom notification audio file. */
   pickSoundFile?(): Promise<string | null>;
   /** Shows the unread session count on the application icon; `0` clears it. */
-  setBadgeCount?(count: number): Promise<boolean>;
+  setBadgeCount?(count: number, sessions?: readonly ShellBadgeSession[]): Promise<boolean>;
   /** Signals the desktop shell that live Web notification delivery is connected and ready for handoff. */
   notifyReady?(handoff?: ShellNotificationHandoffPayload): Promise<void>;
   onClick(listener: (payload: ShellNotificationClickPayload) => void): () => void;

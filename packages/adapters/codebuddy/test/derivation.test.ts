@@ -4,7 +4,12 @@ import os from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { nativeSessionRefSchema, nativeCheckpointRefSchema } from "@codexhost/shared-contracts";
 import { assertCopiedPrefix, deriveCodeBuddySession, retainedRowCount } from "../src/derivation.js";
-import { codeBuddyNativeHistory, nativeHistoryRows, snapshotFromHistory } from "../src/history.js";
+import {
+  codeBuddyCanonicalCwd,
+  codeBuddyNativeHistory,
+  nativeHistoryRows,
+  snapshotFromHistory,
+} from "../src/history.js";
 import { CodeBuddySession } from "../src/session.js";
 import { modelRef } from "../src/configuration.js";
 import type { CodeBuddyClientFactory } from "../src/acp-client.js";
@@ -980,5 +985,111 @@ describe("native rewind and configuration restoration", () => {
     } finally {
       await invalidSession.close();
     }
+  });
+
+  it.each(["fork", "rollbackLastTurn"] as const)(
+    "opens a same-cwd derived session via %s and reads its truncated snapshot after boundCwd is recorded",
+    async (kind) => {
+      const deriveFixture = await setup();
+      const input =
+        kind === "fork"
+          ? { kind: "fork" as const, cwd: deriveFixture.cwd, sourceRef: ref, checkpoint }
+          : { kind: "rollbackLastTurn" as const, cwd: deriveFixture.cwd, sourceRef: ref };
+      const derived = await deriveFixture.run({ input });
+      const session = new CodeBuddySession(
+        derived,
+        deriveFixture.environment,
+        deriveFixture.factory,
+      );
+      let persistedRef;
+      try {
+        await session.initialize();
+        persistedRef = session.initialState.nativeRef;
+        expect(persistedRef?.locator).toMatchObject({
+          codebuddyDerived: 1,
+          boundCwd: codeBuddyCanonicalCwd(deriveFixture.cwd),
+        });
+        const snapshot = await session.readSnapshot();
+        expect(snapshot.ok).toBe(true);
+        if (!snapshot.ok) throw new Error(snapshot.error.message);
+        expect(snapshot.value.turns).toHaveLength(1);
+        expect(snapshot.value.turns[0]).toMatchObject({
+          nativeTurnRef: { nativeTurnKey: "new-u1" },
+          checkpoint: { checkpointId: "new-u1" },
+        });
+      } finally {
+        await session.close();
+      }
+
+      if (!persistedRef) throw new Error("Missing persisted derived nativeRef");
+      const reopened = new CodeBuddySession(
+        { kind: "resume", cwd: deriveFixture.cwd, nativeRef: persistedRef },
+        deriveFixture.environment,
+        deriveFixture.factory,
+      );
+      try {
+        await reopened.initialize();
+        const snapshot = await reopened.readSnapshot();
+        expect(snapshot.ok).toBe(true);
+        if (!snapshot.ok) throw new Error(snapshot.error.message);
+        expect(snapshot.value.turns).toHaveLength(1);
+        expect(snapshot.value.turns[0]?.nativeTurnRef.nativeTurnKey).toBe("new-u1");
+      } finally {
+        await reopened.close();
+      }
+    },
+  );
+
+  it("rejects partial provenance fields or a mismatched boundCwd on same-cwd derived refs", async () => {
+    const deriveFixture = await setup();
+    const derived = await deriveFixture.run();
+    const otherCwd = await mkdtemp(path.join(os.tmpdir(), "cb-other-"));
+    roots.push(otherCwd);
+
+    await expect(
+      codeBuddyNativeHistory(
+        deriveFixture.cwd,
+        {
+          ...derived.nativeRef,
+          locator: {
+            codebuddyDerived: 1,
+            boundCwd: codeBuddyCanonicalCwd(deriveFixture.cwd),
+            targetProjectSlug: "partial-only",
+          },
+        },
+        deriveFixture.environment,
+      ),
+    ).rejects.toMatchObject({
+      code: "protocolError",
+      message: "Derived Native Session locator is incomplete",
+    });
+
+    await expect(
+      codeBuddyNativeHistory(
+        deriveFixture.cwd,
+        {
+          ...derived.nativeRef,
+          locator: { codebuddyDerived: 1, boundCwd: "" },
+        },
+        deriveFixture.environment,
+      ),
+    ).rejects.toMatchObject({
+      code: "protocolError",
+      message: "Derived Native Session locator is incomplete",
+    });
+
+    await expect(
+      codeBuddyNativeHistory(
+        deriveFixture.cwd,
+        {
+          ...derived.nativeRef,
+          locator: { codebuddyDerived: 1, boundCwd: codeBuddyCanonicalCwd(otherCwd) },
+        },
+        deriveFixture.environment,
+      ),
+    ).rejects.toMatchObject({
+      code: "invalidRequest",
+      message: "Derived Native Session target binding changed",
+    });
   });
 });

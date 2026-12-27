@@ -658,6 +658,7 @@ export function createAccountsSettingsPage(
             targets,
             accountsCache.ACCOUNTS_PROBE_CONCURRENCY,
             async (candidate) => {
+              if (context.signal.aborted) return;
               const generation = bumpAuthGeneration(candidate.id);
               try {
                 const cached = readHarnessAuthCachedStatus(document, "local", candidate.id);
@@ -710,6 +711,7 @@ export function createAccountsSettingsPage(
                 }
               }
             },
+            () => context.signal.aborted,
           );
         } finally {
           authInFlightCount = Math.max(0, authInFlightCount - 1);
@@ -2024,6 +2026,7 @@ export function createAccountsSettingsPage(
           requests,
           accountsCache.ACCOUNTS_PROBE_CONCURRENCY,
           async ({ account, token, hadReady }) => {
+            if (context.signal.aborted) return;
             try {
               const result = await inspect(
                 force
@@ -2065,6 +2068,7 @@ export function createAccountsSettingsPage(
             }
             if (!context.signal.aborted) render();
           },
+          () => context.signal.aborted,
         );
       };
 

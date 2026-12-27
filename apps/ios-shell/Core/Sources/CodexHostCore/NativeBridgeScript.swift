@@ -99,6 +99,9 @@ public enum NativeBridgeScript {
             openHostSwitcher: function () {
               postToNative({ action: "openHostSwitcher" });
             },
+            hardReload: function () {
+              postToNative({ action: "hardReload" });
+            },
             registerMounted: function () {
               postToNative({ action: "registerMounted" });
             },

@@ -132,28 +132,33 @@ export function createHarnessAccounts(
     }
     onChange();
     let hadFailure = false;
-    await runWithConcurrencyLimit(sources.sources, ACCOUNTS_PROBE_CONCURRENCY, async (source) => {
-      if (initial?.shouldSkipHarness?.(source.harnessId)) return;
-      const generation = harnessGenerations.get(source.harnessId) ?? 0;
-      const isFresh = (): boolean =>
-        isCurrent() && (harnessGenerations.get(source.harnessId) ?? 0) === generation;
-      try {
-        const result = await client.inspectHarnessAccount({
-          harnessId: source.harnessId,
-          ...(force ? { refresh: true } : {}),
-          ...(silent ? { allowCredentialRefresh: false } : {}),
-        });
-        if (!isFresh() || result.harnessId !== source.harnessId) return;
-        replaceHarnessRows(result.harnessId, result);
-      } catch {
-        if (!isFresh()) return;
-        hadFailure = true;
-        accounts = accounts.filter((account) => account.harnessId !== source.harnessId);
-      }
-      if (isFresh()) {
-        onChange();
-      }
-    });
+    await runWithConcurrencyLimit(
+      sources.sources,
+      ACCOUNTS_PROBE_CONCURRENCY,
+      async (source) => {
+        if (!isCurrent() || initial?.shouldSkipHarness?.(source.harnessId)) return;
+        const generation = harnessGenerations.get(source.harnessId) ?? 0;
+        const isFresh = (): boolean =>
+          isCurrent() && (harnessGenerations.get(source.harnessId) ?? 0) === generation;
+        try {
+          const result = await client.inspectHarnessAccount({
+            harnessId: source.harnessId,
+            ...(force ? { refresh: true } : {}),
+            ...(silent ? { allowCredentialRefresh: false } : {}),
+          });
+          if (!isFresh() || result.harnessId !== source.harnessId) return;
+          replaceHarnessRows(result.harnessId, result);
+        } catch {
+          if (!isFresh()) return;
+          hadFailure = true;
+          accounts = accounts.filter((account) => account.harnessId !== source.harnessId);
+        }
+        if (isFresh()) {
+          onChange();
+        }
+      },
+      () => !isCurrent(),
+    );
     if (isCurrent()) {
       const pruned = accounts.filter((row) => sourceHarnessIds.has(row.harnessId));
       if (pruned.length !== accounts.length) {

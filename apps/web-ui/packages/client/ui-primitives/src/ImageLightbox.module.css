@@ -140,6 +140,33 @@
   right: 20px;
 }
 
+.annotateButton {
+  position: fixed;
+  top: max(20px, env(safe-area-inset-top, 20px));
+  right: 66px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: var(--dsw-elevation-panel);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
 .navButton {
   top: 50%;
   width: 38px;
@@ -174,6 +201,7 @@
 }
 
 .backdrop[data-leaving="true"] .close,
+.backdrop[data-leaving="true"] .annotateButton,
 .backdrop[data-leaving="true"] .navButton,
 .backdrop[data-leaving="true"] .counter {
   animation: lightbox-fade-out 160ms var(--dsw-ease-in) both;
@@ -185,16 +213,24 @@
     width: 44px;
     height: 44px;
   }
+
+  .annotateButton {
+    right: 74px;
+    min-height: 44px;
+    padding: 0 14px;
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {
   .close:hover,
+  .annotateButton:hover,
   .navButton:hover {
     background: var(--dsw-alias-interactive-bg-hover-solid);
   }
 }
 
-.close:active {
+.close:active,
+.annotateButton:active {
   transform: scale(var(--dsw-press-scale-sm));
 }
 
@@ -203,6 +239,7 @@
 }
 
 .close:focus-visible,
+.annotateButton:focus-visible,
 .navButton:focus-visible {
   outline: var(--dsw-focus-ring-width) solid
     var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
@@ -251,12 +288,14 @@
   .backdropAnnotatable[data-leaving="true"] .image[data-reader-stage="true"],
   .backdrop[data-leaving="true"] .fallback,
   .backdrop[data-leaving="true"] .close,
+  .backdrop[data-leaving="true"] .annotateButton,
   .backdrop[data-leaving="true"] .navButton,
   .backdrop[data-leaving="true"] .counter {
     animation: none;
   }
 
   .close,
+  .annotateButton,
   .navButton {
     transition: none;
   }

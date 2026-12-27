@@ -787,7 +787,7 @@ export function mountContributorsPool(
 
   let hasInteracted = false;
   let hintFadeTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastCardBodyId: number | null = null;
+  let lastCardKey: string | null = null;
   let lastCardPeerCount = -1;
   let destroyed = false;
   let isInViewport = true;
@@ -919,7 +919,7 @@ export function mountContributorsPool(
           doc,
           avWrap,
           person,
-          engine.avatarCache.get(person.id),
+          engine.getAvatar(person),
           "",
           getInitials(person.login),
           (item) => engine.prioritizeAvatar(item),
@@ -1171,7 +1171,7 @@ export function mountContributorsPool(
   const hideHoverCard = (): void => {
     hoverCard.classList.remove("visible", "interactive");
     hoverCard.setAttribute("aria-hidden", "true");
-    lastCardBodyId = null;
+    lastCardKey = null;
     lastCardPeerCount = -1;
   };
 
@@ -1185,10 +1185,11 @@ export function mountContributorsPool(
       return;
     }
     const c = body.data;
-    if (lastCardBodyId !== c.id || lastCardPeerCount !== peerCount) {
-      lastCardBodyId = c.id;
+    const av = engine.getAvatar(c);
+    const cardKey = `${c.login.toLowerCase()}|${c.avatar}|${av?.loaded ? "1" : "0"}|${c.contributions}|${c.prs}|${c.tier}`;
+    if (lastCardKey !== cardKey || lastCardPeerCount !== peerCount) {
+      lastCardKey = cardKey;
       lastCardPeerCount = peerCount;
-      const av = engine.avatarCache.get(c.id);
       hcAvatarWrap.style.background = av ? av.color : "#52525b";
       hcAvatarWrap.innerHTML = "";
       renderPoolAvatarNode(doc, hcAvatarWrap, c, av, c.login, av ? av.initials : "?", (item) =>
@@ -1693,6 +1694,8 @@ export function mountContributorsPool(
   return {
     updateDataset(next) {
       if (destroyed) return;
+      lastCardKey = null;
+      lastCardPeerCount = -1;
       engine.updateDataset(next);
       rebuildEvolutionTimeline(next);
     },

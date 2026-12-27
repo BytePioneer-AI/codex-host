@@ -112,20 +112,32 @@ export function codeBuddyPrimaryHistoryPath(
   );
 }
 
-function derivedLocator(ref: NativeSessionRef): DerivedLocator | undefined {
+function derivedLocator(
+  ref: NativeSessionRef,
+  profile: CodeBuddyRuntimeProfile = CODEBUDDY_RUNTIME_PROFILE,
+): DerivedLocator | undefined {
   const locator = record(ref.locator);
   if (locator.codebuddyDerived !== 1) return undefined;
-  const fields = [
-    locator.boundCwd,
+  const provenanceFields = [
     locator.targetProjectSlug,
     locator.inheritedPrefixRows,
     locator.inheritedPrefixSha256,
     locator.bindingMarkerId,
   ];
-  // CodeBuddy's original same-directory derivation locator predates the
-  // cross-directory provenance fields. An all-legacy locator remains valid;
-  // a partially populated provenance locator must fail closed.
-  if (fields.every((value) => value === undefined)) return undefined;
+  // Same-directory derivation profiles omit cross-directory provenance fields,
+  // while session initialization records boundCwd for workspace binding.
+  // Profiles with forkAcrossCwd enabled and any partial provenance locator must fail closed.
+  if (
+    profile.historyCapabilities?.forkAcrossCwd !== true &&
+    provenanceFields.every((value) => value === undefined)
+  ) {
+    if (
+      locator.boundCwd !== undefined &&
+      (typeof locator.boundCwd !== "string" || !locator.boundCwd)
+    )
+      throw new CodeBuddyError("protocolError", "Derived Native Session locator is incomplete");
+    return undefined;
+  }
   if (
     typeof locator.boundCwd !== "string" ||
     !locator.boundCwd ||
@@ -298,7 +310,7 @@ async function codeBuddyHistory(
   const root = path.join(configRoot, "projects");
   const slug = codeBuddyProjectSlug(cwd, profile);
   const primary = path.join(root, slug, `${ref.nativeSessionId}.jsonl`);
-  const provenance = derivedLocator(ref);
+  const provenance = derivedLocator(ref, profile);
   let candidates: string[] = [];
   try {
     await access(primary);
@@ -426,6 +438,13 @@ async function codeBuddyHistory(
       }
     }
   } else {
+    const locator = record(ref.locator);
+    if (
+      locator.codebuddyDerived === 1 &&
+      typeof locator.boundCwd === "string" &&
+      !(await sameCwd(locator.boundCwd, cwd))
+    )
+      throw new CodeBuddyError("invalidRequest", "Derived Native Session target binding changed");
     for (const row of parsed.rows) {
       if (row.sessionId && row.sessionId !== ref.nativeSessionId)
         throw new CodeBuddyError(

@@ -252,6 +252,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
   let controlGeneration = 0;
   let sendRefreshAuth: ((relayToken: string) => void) | undefined;
   let sendUpdateProfile: ((profile: RelayV2AccountProfile) => void) | undefined;
+  let pendingRefreshAuth: string | undefined;
   let pendingProfile: RelayV2AccountProfile | undefined;
   let standbyEnabled = false;
   let standbyTarget = 0;
@@ -688,6 +689,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     let finished = false;
     let registered = false;
     let challenged = false;
+    let sentRegisterRelayToken: string | undefined;
     let draining = false;
     let drainDelayMs = INITIAL_BACKOFF_MS;
     let heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS * 3;
@@ -881,7 +883,12 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         };
         if (options.accessKey) payload.accessKey = options.accessKey;
         if (options.region) payload.region = options.region;
-        const relayToken = options.getRelayToken?.();
+        const relayToken =
+          pendingRefreshAuth !== undefined
+            ? pendingRefreshAuth || undefined
+            : options.getRelayToken?.();
+        pendingRefreshAuth = undefined;
+        sentRegisterRelayToken = relayToken;
         if (relayToken) payload.relayToken = relayToken;
         const profile = options.accountPresence?.getProfile();
         if (profile) {
@@ -909,6 +916,13 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
             ws.send(JSON.stringify({ type: "update_profile", ...nextProfile }));
           }
         };
+        if (pendingRefreshAuth !== undefined) {
+          const queuedToken = pendingRefreshAuth;
+          pendingRefreshAuth = undefined;
+          if (queuedToken !== (sentRegisterRelayToken ?? "")) {
+            sendRefreshAuth(queuedToken);
+          }
+        }
         if (pendingProfile !== undefined) {
           const queued = pendingProfile;
           pendingProfile = undefined;
@@ -1166,7 +1180,12 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     },
     refreshAuth(relayToken: string): void {
       if (closed || drainingForCutover) return;
-      sendRefreshAuth?.(relayToken);
+      if (sendRefreshAuth) {
+        pendingRefreshAuth = undefined;
+        sendRefreshAuth(relayToken);
+      } else {
+        pendingRefreshAuth = relayToken;
+      }
     },
     updateProfile(profile: RelayV2AccountProfile): void {
       if (closed || drainingForCutover) return;

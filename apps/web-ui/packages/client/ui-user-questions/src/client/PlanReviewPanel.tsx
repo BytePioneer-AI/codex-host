@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   Button,
   extractMarkdownPlainText,
@@ -34,21 +34,33 @@ function tooltip(description: string | undefined): { title?: string } {
 export function PlanReviewPanel({ pending, review, t, renderSlot }: PlanReviewPanelProps) {
   // Foreground decisions wait for the resolved frame; accepted Remote decisions
   // hide the panel. A failed send re-enables the buttons and shows the error.
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"answer" | "dismiss" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const settle = (send: () => Promise<void>, remote = false): void => {
-    setBusy(true);
+  const submitting = useSyncExternalStore(pending.subscribe, pending.getSnapshot).submitting;
+  const locked = busy !== null || submitting;
+  // A waterfall answer that flips to continued clears the request-level flag;
+  // release the local answer lock so the same card can answer through the Remote path.
+  useEffect(() => {
+    if (busy === "answer" && !submitting) setBusy(null);
+  }, [busy, submitting]);
+  const settle = (
+    send: () => Promise<void>,
+    remote = false,
+    reason: "answer" | "dismiss" = "dismiss",
+  ): void => {
+    if (locked) return;
+    setBusy(reason);
     setError(null);
     void send()
       .then(() => {
         if (!remote) return;
-        setBusy(false);
+        setBusy(null);
         void pending.dismiss().catch(() => {
           setError(t("status.sent"));
         });
       })
       .catch((cause: unknown) => {
-        setBusy(false);
+        setBusy(null);
         setError(cause instanceof Error ? cause.message : String(cause));
       });
   };
@@ -56,6 +68,7 @@ export function PlanReviewPanel({ pending, review, t, renderSlot }: PlanReviewPa
     settle(
       () => pending.answer({ answers: [{ id: review.id, selected: [label] }] }),
       pending.snapshot().channel === "rpc",
+      "answer",
     );
   };
   const summary = useMemo(() => {
@@ -66,9 +79,9 @@ export function PlanReviewPanel({ pending, review, t, renderSlot }: PlanReviewPa
 
   return (
     <div className={css.frame} data-plan-review-key={pending.key}>
-      <section className={css.card} aria-label={review.question} aria-busy={busy}>
+      <section className={css.card} aria-label={review.question} aria-busy={locked}>
         <div className={css.strip}>
-          <StateDot state={busy ? "ongoing" : "warning"} />
+          <StateDot state={locked ? "ongoing" : "warning"} />
           {t("plan.header")}
           <div className={css.previewActions}>
             {renderSlot("conversation.plan-review.actions", { review, requestKey: pending.key })}
@@ -87,7 +100,7 @@ export function PlanReviewPanel({ pending, review, t, renderSlot }: PlanReviewPa
               variant="outline"
               className={css.discuss}
               icon={<IconEditOutlineRegular size={14} />}
-              disabled={busy}
+              disabled={locked}
               onClick={() => {
                 settle(() => pending.dismiss());
               }}
@@ -97,7 +110,7 @@ export function PlanReviewPanel({ pending, review, t, renderSlot }: PlanReviewPa
             <Button
               variant="primary"
               {...tooltip(review.approve.description)}
-              disabled={busy}
+              disabled={locked}
               onClick={() => {
                 decide(review.approve.label);
               }}

@@ -294,7 +294,15 @@ describe("tray and menu controller", () => {
         },
       });
       controller.setTrayVisible(false);
-      controller.setAppIcon?.("otter-wave");
+      // A busy temporary link must not suppress the refresh or block the next change.
+      const busy = vi.spyOn(fs, "unlinkSync").mockImplementationOnce(() => {
+        throw new Error("sharing violation");
+      });
+      try {
+        controller.setAppIcon?.("otter-wave");
+      } finally {
+        busy.mockRestore();
+      }
       expect(readShortcutLink(link)).toEqual({ ...original, icon: wave });
       expect(window.setSkipTaskbar).toHaveBeenLastCalledWith(false);
       save(link, {
@@ -304,6 +312,14 @@ describe("tray and menu controller", () => {
       });
       controller.setAppIcon?.("obsidian");
       expect(readShortcutLink(link).icon).toBe("");
+      expect(fs.statSync(link).nlink).toBe(1);
+
+      const userLink = path.join(root, "personal.lnk");
+      fs.linkSync(link, userLink);
+      controller.setAppIcon?.("otter-wave");
+      expect(readShortcutLink(userLink).icon).toBe("");
+      fs.unlinkSync(userLink);
+      controller.setAppIcon?.("obsidian");
 
       for (const change of [
         { target: path.join(root, "another-install", "codexhost-shell.exe") },

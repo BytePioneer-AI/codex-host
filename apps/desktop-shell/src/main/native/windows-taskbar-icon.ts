@@ -12,8 +12,23 @@ import {
 } from "../../shared/contracts.js";
 import type { TrayMenuElectron } from "./tray-menu.js";
 
+const PIN_NAME =
+  /^\.codexhost-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.lnk$/u;
+
 function samePath(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
+}
+
+function removePin(pinned: string, expected: fs.BigIntStats): boolean {
+  try {
+    const file = fs.lstatSync(pinned, { bigint: true });
+    if (file.dev !== expected.dev || file.ino !== expected.ino) return false;
+    fs.unlinkSync(pinned);
+    return true;
+  } catch {
+    // A sharing violation must not cancel a successful update. Retry on the next sync.
+    return false;
+  }
 }
 
 /** Explorer takes the group icon from the matching Start menu link ahead of the window icon. */
@@ -40,7 +55,7 @@ export function syncWindowsTaskbarIcon(
       "codexhost.lnk",
     );
     const stat = fs.lstatSync(link, { bigint: true, throwIfNoEntry: false });
-    if (!stat?.isFile() || stat.nlink !== 1n || stat.ino === 0n) return false;
+    if (!stat?.isFile() || stat.ino === 0n || stat.nlink > 2n) return false;
     const shortcut = shell.readShortcutLink(link);
     const launcher = path.join(root, "bin", "codexhost-start.exe");
     if (
@@ -61,6 +76,16 @@ export function syncWindowsTaskbarIcon(
     if (!inherited && !APP_ICON_PRESETS.some((name) => samePath(current, iconFor(name)))) {
       return false;
     }
+
+    // Recover an interrupted update even when the requested icon is already set.
+    // Never remove a second link unless both its generated name and file identity match.
+    if (stat.nlink === 2n) {
+      const recovered = fs
+        .readdirSync(appData)
+        .some((name) => PIN_NAME.test(name) && removePin(path.join(appData, name), stat));
+      if (!recovered) return false;
+    }
+
     const icon = iconFor(preset);
     if (icon ? samePath(current, icon) : inherited) return false;
     if (icon && !fs.lstatSync(icon, { throwIfNoEntry: false })?.isFile()) return false;
@@ -71,8 +96,9 @@ export function syncWindowsTaskbarIcon(
     const matchesPinnedFile = (file: fs.BigIntStats) =>
       file.dev === stat.dev && file.ino === stat.ino && file.nlink === 2n;
     fs.linkSync(link, pinned);
+    let file = stat;
     try {
-      const file = fs.lstatSync(pinned, { bigint: true });
+      file = fs.lstatSync(pinned, { bigint: true });
       if (!matchesPinnedFile(file) || file.size !== stat.size || file.mtimeNs !== stat.mtimeNs) {
         return false;
       }
@@ -82,7 +108,7 @@ export function syncWindowsTaskbarIcon(
       if (!shell.writeShortcutLink(pinned, "update", update)) return false;
       return matchesPinnedFile(fs.lstatSync(link, { bigint: true }));
     } finally {
-      fs.unlinkSync(pinned);
+      removePin(pinned, file);
     }
   } catch {
     // Missing or inaccessible shortcuts must not interrupt startup or tray/window updates.

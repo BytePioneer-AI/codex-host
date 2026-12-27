@@ -23,6 +23,7 @@ import {
   type SidebarBrowserCollabTabSummary,
   type SidebarBrowserControlMode,
   type SidebarBrowserControlState,
+  type SidebarBrowserOpenMessage,
   type SidebarBrowserServerMessage,
   type SidebarBrowserState,
   type SidebarBrowserTakeoverReason,
@@ -67,7 +68,7 @@ import {
   type CollabTabMetadata,
   type UrlForwardMapping,
 } from "./sidebar-browser-control-state.ts";
-import { captureTabScreenshotViaCdp } from "./sidebar-browser-popup.ts";
+import { adoptPopupPage, captureTabScreenshotViaCdp } from "./sidebar-browser-popup.ts";
 import {
   SidebarBrowserIdleLifecycle,
   formatBrowserError as message,
@@ -114,6 +115,7 @@ export interface SidebarBrowserTabOptions {
   readonly initialForwardMapping?: UrlForwardMapping;
   readonly onCollabChange?: () => void;
   readonly onHandbackResume?: (payload: BrowserHandbackResumePayload) => Promise<void> | void;
+  readonly onPageClosed?: () => void;
   readonly getDefaultUserAgent?: () => string | undefined;
   readonly thinkingHoldMs?: number;
   /** Grace delay before freezing a hidden idle page via CDP WebLifecycleState. */
@@ -427,25 +429,20 @@ export class SidebarBrowserTab {
   }
 
   /** Adopt an already-created Playwright popup page into this tab without closing it. */
-  async adoptPage(page: Page): Promise<{ page: Page; pageInstanceId: string }> {
-    const adopted = await (this.opening ??= (async () => {
-      await this.attachPage(page);
-      if (page.url() === "about:blank" && !page.isClosed()) {
-        await page
-          .waitForURL((url) => url.href !== "about:blank", {
-            waitUntil: "commit",
-            timeout: 2_000,
-          })
-          .catch(() => undefined);
-      }
-      if (!page.isClosed()) {
-        await page.waitForLoadState("domcontentloaded", { timeout: 2_000 }).catch(() => undefined);
-        await this.observe();
+  async adoptPage(
+    page: Page,
+    onAttached?: () => void,
+  ): Promise<{ page: Page; pageInstanceId: string }> {
+    const adopted = await (this.opening ??= adoptPopupPage(page, {
+      attach: () => this.attachPage(page),
+      setLoading: (loading) => this.publish({ ...this.state, loading }),
+      observe: () => this.observe(),
+      refreshAfterSettle: () => {
         this.editables.refresh();
         this.tabOptions.onCollabChange?.();
-      }
-      return page;
-    })().finally(() => {
+      },
+      ...(onAttached === undefined ? {} : { onAttached }),
+    }).finally(() => {
       this.opening = undefined;
     }));
     if (this.pageInstanceIdValue === undefined || this.page !== adopted || adopted.isClosed()) {
@@ -661,9 +658,11 @@ export class SidebarBrowserTab {
     this.send(viewer, this.currentControlState());
   }
 
-  /** The page opened a window; viewers open its address as another tab. */
-  openRequested(url: string): void {
-    this.broadcast({ type: "open", url });
+  /** The page opened a window; viewers open it as another tab or attach to the adopted tab. */
+  openRequested(request: string | Omit<SidebarBrowserOpenMessage, "type">): void {
+    this.broadcast(
+      typeof request === "string" ? { type: "open", url: request } : { type: "open", ...request },
+    );
   }
 
   /** Report a failure that prevents the page from existing, such as a missing browser. */
@@ -1020,7 +1019,9 @@ export class SidebarBrowserTab {
         reset("page_closed");
         this.resetPictureQuality();
         this.control.abortAll(new Error("The page was closed."));
+        this.broadcast({ type: "closed", reason: "page_closed" });
         this.publish({ ...this.state, loading: false, error: "The page was closed." });
+        this.tabOptions.onPageClosed?.();
         this.tabOptions.onCollabChange?.();
       });
       bindPage("crash", () => {

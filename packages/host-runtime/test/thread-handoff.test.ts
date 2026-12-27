@@ -3063,4 +3063,138 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       restartedRegistry.resolveRemoteOriginHopCount(remoteGrandchild),
     ).resolves.toBeGreaterThanOrEqual(1);
   });
+
+  it("does not reparent delegated children on historical turn cut-point or Role handoffs", async () => {
+    const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+    const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const registry = new DelegationControlRegistry({ watchOptions: { pollIntervalMs: 25 } });
+    const fixture = createFixture({
+      externalAdapters: new Map([
+        ["pi", piAdapter],
+        ["claude-code", claudeAdapter],
+      ]),
+      onDelegationApi: (api) => registry.register(api),
+      watchRebindRegistry: registry,
+    });
+    cleanups.push(
+      () => stopFixture(fixture),
+      () => registry.close(),
+    );
+
+    const completeAdapterTurn = async (
+      session: FakeHarnessSession | undefined,
+      threadId: string,
+      requestIdValue: number,
+    ) => {
+      if (!session) throw new Error("Expected fake session");
+      const turnId = await startPiTurn(fixture, threadId, requestIdValue);
+      await fixture.collector.waitFor((m) => turnEvent(m, "turn/started", turnId));
+      session.appendText(`answer ${requestIdValue}`);
+      session.succeedTurn();
+      await fixture.collector.waitFor((m) => turnEvent(m, "turn/completed", turnId));
+      return turnId;
+    };
+
+    const source = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+      cwd: "/reparent-scope-project",
+    });
+    const turn1Id = await completeAdapterTurn(piAdapter.sessions[0], source, 2);
+    await completeAdapterTurn(piAdapter.sessions[0], source, 3);
+
+    const child = await startExternalThread(fixture, "codexhost/pi-native", 4, {
+      cwd: "/reparent-scope-project",
+    });
+    await completeAdapterTurn(piAdapter.sessions[1], child, 5);
+
+    await fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-scope-child"),
+      parentHostThreadId: hostThreadIdSchema.parse(source),
+      childHostThreadId: hostThreadIdSchema.parse(child),
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status: "completed",
+      taskDigest: "d".repeat(64),
+    });
+
+    const targetRole = rolesSaveResultSchema.parse(
+      (
+        await callDesktop(fixture, 6, ROLES_SAVE_METHOD, {
+          name: "Claude Reviewer",
+          description: "Reviews changes",
+          avatar: "builtin:reviewer-otter",
+          accentColor: "sage",
+          instructions: "Review carefully.",
+          harnessId: "claude-code",
+        })
+      ).result,
+    ).role;
+
+    const historicalHandoff = threadHandoffResultSchema.parse(
+      (
+        await callDesktop(fixture, 7, THREAD_HANDOFF_METHOD, {
+          sourceThreadId: source,
+          lastTurnId: turn1Id,
+          targetHarnessId: "claude-code",
+        })
+      ).result,
+    );
+    expect(historicalHandoff.handoff.boundaryTurnNumber).toBe(1);
+    expect(historicalHandoff.handoff.totalTurns).toBe(2);
+    await expect(
+      fixture.mappingStore.getDelegationByChild(hostThreadIdSchema.parse(child)),
+    ).resolves.toMatchObject({ parentHostThreadId: source });
+    expect(
+      (
+        await registry.list({
+          parentThreadId: historicalHandoff.threadId,
+          limit: 20,
+          sort: "created-asc",
+        })
+      ).threads,
+    ).toEqual([]);
+
+    const roleHandoff = threadHandoffResultSchema.parse(
+      (
+        await callDesktop(fixture, 8, THREAD_HANDOFF_METHOD, {
+          sourceThreadId: source,
+          targetHarnessId: "claude-code",
+          targetRoleSlug: targetRole.slug,
+        })
+      ).result,
+    );
+    await expect(
+      fixture.mappingStore.getDelegationByChild(hostThreadIdSchema.parse(child)),
+    ).resolves.toMatchObject({ parentHostThreadId: source });
+    expect(
+      (
+        await registry.list({
+          parentThreadId: roleHandoff.threadId,
+          limit: 20,
+          sort: "created-asc",
+        })
+      ).threads,
+    ).toEqual([]);
+
+    // Control: a regular latest-turn handoff still reparents the direct delegated child.
+    const regularHandoff = threadHandoffResultSchema.parse(
+      (
+        await callDesktop(fixture, 9, THREAD_HANDOFF_METHOD, {
+          sourceThreadId: source,
+          targetHarnessId: "claude-code",
+        })
+      ).result,
+    );
+    await expect(
+      fixture.mappingStore.getDelegationByChild(hostThreadIdSchema.parse(child)),
+    ).resolves.toMatchObject({ parentHostThreadId: regularHandoff.threadId });
+    expect(
+      (
+        await registry.list({
+          parentThreadId: regularHandoff.threadId,
+          limit: 20,
+          sort: "created-asc",
+        })
+      ).threads.map((item) => item.threadId),
+    ).toEqual([child]);
+  });
 });

@@ -535,6 +535,66 @@ describe("mapping-store package", () => {
     await reopened.close();
   });
 
+  it("skips detached delegation records in reparent candidate filtering and ancestor traversal", async () => {
+    const directory = await temporaryStoreDirectory();
+    const store = new MappingStore({ directory, instanceId: "reparent-detached" });
+    await store.initialize();
+    const root = hostThreadIdSchema.parse("detach-root");
+    const liveChild = hostThreadIdSchema.parse("detach-live-child");
+    const detachedChild = hostThreadIdSchema.parse("detach-dropped-child");
+    const target = hostThreadIdSchema.parse("detach-target");
+    const newParent = hostThreadIdSchema.parse("detach-new-parent");
+
+    await store.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-detach-live"),
+      parentHostThreadId: root,
+      childHostThreadId: liveChild,
+      sourceHarnessId: harnessId,
+      targetHarnessId: harnessId,
+      status: "completed",
+      taskDigest: "1".repeat(64),
+    });
+    await store.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-detach-dropped"),
+      parentHostThreadId: root,
+      childHostThreadId: detachedChild,
+      sourceHarnessId: harnessId,
+      targetHarnessId: harnessId,
+      status: "completed",
+      taskDigest: "2".repeat(64),
+    });
+    await store.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-detach-bridge"),
+      parentHostThreadId: liveChild,
+      childHostThreadId: target,
+      sourceHarnessId: harnessId,
+      targetHarnessId: harnessId,
+      status: "completed",
+      taskDigest: "3".repeat(64),
+    });
+
+    await expect(
+      store.detachDelegation(hostThreadIdSchema.parse("del-detach-dropped")),
+    ).resolves.toBe(true);
+    await expect(
+      store.detachDelegation(hostThreadIdSchema.parse("del-detach-bridge")),
+    ).resolves.toBe(true);
+
+    // Ancestor traversal stops at detached bridge `del-detach-bridge`, so `liveChild` can move
+    // under `target`; detached `del-detach-dropped` is skipped and remains under `root`.
+    const movedToTarget = await store.reparentDelegations(root, target);
+    expect(movedToTarget.map((r) => r.childHostThreadId)).toEqual([liveChild]);
+    await expect(
+      store.getDelegationByChild(detachedChild, { includeDetached: true }),
+    ).resolves.toMatchObject({ parentHostThreadId: root, detached: true });
+
+    await expect(store.reparentDelegations(root, newParent)).resolves.toEqual([]);
+    await expect(
+      store.getDelegationByChild(detachedChild, { includeDetached: true }),
+    ).resolves.toMatchObject({ parentHostThreadId: root, detached: true });
+    await store.close();
+  });
+
   it("serializes concurrent setDelegationStatus and reparentDelegations and isolates partial I/O errors via onError", async () => {
     const directory = await temporaryStoreDirectory();
     const store = new MappingStore({ directory, instanceId: "reparent-concurrent" });

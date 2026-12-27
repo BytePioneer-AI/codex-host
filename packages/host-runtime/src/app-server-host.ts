@@ -173,6 +173,7 @@ import {
 import { RoleCatalogService } from "./role-catalog.js";
 import { RoleStore } from "./role-store.js";
 import { isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
+import { reparentDelegationsAfterHandoff } from "./handoff-delegation-reparent.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import {
   GroupRoomHost,
@@ -12056,29 +12057,17 @@ export class AppServerHost {
         diagnose: (error) => this.#diagnose(error),
       });
       if (!execution.ok) return execution;
-      if (
-        !isSyntheticOrigin(params.sourceThreadId) &&
-        !isSyntheticOrigin(execution.result.threadId)
-      ) {
-        try {
-          if (!(await this.#hasPeerDelegationAncestor(params.sourceThreadId))) {
-            await this.#repository.reparentDelegations(
-              params.sourceThreadId,
-              execution.result.threadId,
-              {
-                onError: (error, delegationId) => {
-                  this.#diagnose(
-                    new Error(
-                      `Delegation reparent failed after handoff (${delegationId}): ${errorMessage(error)}`,
-                    ),
-                  );
-                },
-              },
-            );
-          }
-        } catch (error) {
-          this.#diagnose(error);
-        }
+      // Align with active watch carry-over: only regular latest-turn handoffs take over the
+      // source Thread's direct delegated children; historical cut-points and Role handoffs do not.
+      const isLatestTurnHandoff =
+        execution.result.handoff.boundaryTurnNumber === execution.result.handoff.totalTurns;
+      if (!targetsRole && isLatestTurnHandoff) {
+        await reparentDelegationsAfterHandoff({
+          repository: this.#repository,
+          sourceThreadId: params.sourceThreadId,
+          targetThreadId: execution.result.threadId,
+          diagnose: (error) => this.#diagnose(error),
+        });
       }
       let result = execution.result;
       if (shouldRebindGroups) {
@@ -12158,25 +12147,6 @@ export class AppServerHost {
         }
       }
     }
-  }
-
-  /**
-   * True when `threadId` descends from a remote-peer delegation (`peer:<scope>`), or when its
-   * persisted lineage cannot be safely bounded (cycle or excessive depth). Handoff skips
-   * reparenting in that case so delegated children retain their persisted 1-hop remote lineage
-   * across Host restarts.
-   */
-  async #hasPeerDelegationAncestor(threadId: HostThreadId): Promise<boolean> {
-    const visited = new Set<string>();
-    let current: HostThreadId | undefined = threadId;
-    for (let depth = 0; depth < 64 && current; depth += 1) {
-      if (visited.has(current)) return true;
-      visited.add(current);
-      if (isPeerOrigin(current)) return true;
-      const delegation = await this.#repository.getDelegationByChild(current);
-      current = delegation?.parentHostThreadId;
-    }
-    return current !== undefined;
   }
 
   async #forkExternalThread(

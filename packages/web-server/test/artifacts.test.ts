@@ -2,18 +2,24 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, it } from "node:test";
+import { inflateRawSync } from "node:zlib";
 
 import {
   ARTIFACTS_CHANGED_WEB_EVENT,
+  ARTIFACTS_COMMENTS_LIST_METHOD,
   ARTIFACTS_GET_METHOD,
+  ARTIFACTS_LIST_BY_SOURCE_UI_CARDS_METHOD,
   ARTIFACTS_LIST_METHOD,
   ARTIFACTS_READ_FILE_METHOD,
   ARTIFACTS_RPC_METHODS,
+  ARTIFACTS_SHARES_LIST_METHOD,
+  ARTIFACTS_WORKSPACE_SYNC_METHOD,
   ARTIFACT_EVENT_SOURCE_KIND,
   type ArtifactStreamEvent,
   type GroupMessage,
 } from "@codexhost/shared-contracts";
 import {
+  ARTIFACTS_BOUNDED_READ_RPC_METHODS,
   createWebArtifacts,
   injectArtifactEvents,
   mergeGroupArtifactEvents,
@@ -81,6 +87,12 @@ describe("WebArtifacts RPC bridge & peer forwarding", () => {
       for (const method of ARTIFACTS_RPC_METHODS) {
         assert.equal(handlers.has(method), true, `missing RPC registration for ${method}`);
       }
+      assert.ok(
+        ARTIFACTS_BOUNDED_READ_RPC_METHODS.includes(ARTIFACTS_LIST_BY_SOURCE_UI_CARDS_METHOD),
+      );
+      assert.ok(ARTIFACTS_BOUNDED_READ_RPC_METHODS.includes(ARTIFACTS_COMMENTS_LIST_METHOD));
+      assert.ok(ARTIFACTS_BOUNDED_READ_RPC_METHODS.includes(ARTIFACTS_SHARES_LIST_METHOD));
+      assert.equal(handlers.has(ARTIFACTS_WORKSPACE_SYNC_METHOD), true);
 
       const localRes = (await handlers.get(ARTIFACTS_LIST_METHOD)!({ kind: "document" })) as {
         source: string;
@@ -350,6 +362,135 @@ describe("serveArtifactExport HTTP security headers and rendering", () => {
         offlinePeerResp.headers.get("content-security-policy"),
         "sandbox; default-src 'none'",
       );
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("exports multi-file artifacts as a valid zip archive with mandatory download-only security headers", async () => {
+    const artifactId = "art_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const files: Record<string, { mediaType: string; data: Buffer }> = {
+      "index.html": {
+        mediaType: "text/html",
+        data: Buffer.from(
+          "<!doctype html><h1>Offline App</h1><script src='./app.js'></script>",
+          "utf8",
+        ),
+      },
+      "app.js": {
+        mediaType: "application/javascript",
+        data: Buffer.from("console.log('offline');\n".repeat(40), "utf8"),
+      },
+      "assets/pixel.png": {
+        mediaType: "image/png",
+        data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0x02]),
+      },
+    };
+
+    const localHost = {
+      request: (async (method: string, params: Record<string, unknown>) => {
+        if (method === ARTIFACTS_GET_METHOD) {
+          const entries = Object.entries(files).map(([filePath, entry]) => ({
+            path: filePath,
+            sha256: "b".repeat(64),
+            mediaType: entry.mediaType,
+            byteLength: entry.data.byteLength,
+          }));
+          const totalBytes = entries.reduce((sum, e) => sum + e.byteLength, 0);
+          return {
+            artifact: {
+              id: artifactId,
+              kind: "web",
+              title: "Offline Bundle",
+              excerpt: "Offline App",
+              entryPath: "index.html",
+              projectPath: null,
+              originThreadId: null,
+              originRoomId: null,
+              sourceUiCardId: null,
+              workspaceSyncPath: null,
+              headVersion: 2,
+              fileCount: entries.length,
+              totalBytes,
+              createdAt: "2026-06-05T10:00:00.000Z",
+              updatedAt: "2026-06-05T10:00:00.000Z",
+              deletedAt: null,
+            },
+            version: {
+              version: 2,
+              authorKind: "agent",
+              authorId: null,
+              note: null,
+              restoredFromVersion: null,
+              fileCount: entries.length,
+              totalBytes,
+              createdAt: "2026-06-05T10:00:00.000Z",
+            },
+            files: entries,
+          };
+        }
+        if (method === ARTIFACTS_READ_FILE_METHOD) {
+          const relPath = String(params.path);
+          const entry = files[relPath];
+          if (!entry) throw new Error(`missing file ${relPath}`);
+          return {
+            artifactId,
+            version: 2,
+            path: relPath,
+            sha256: "b".repeat(64),
+            mediaType: entry.mediaType,
+            byteLength: entry.data.byteLength,
+            encoding: "base64",
+            content: entry.data.toString("base64"),
+            truncated: false,
+          };
+        }
+        throw new Error(`unexpected method ${method}`);
+      }) as ArtifactsHostClient["request"],
+    };
+
+    const server = createServer((req, res) => {
+      void serveArtifactExport(localHost, req, res);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+
+    try {
+      const zipResp = await fetch(
+        `http://127.0.0.1:${port}/api/artifacts/${artifactId}/export?version=2&format=zip`,
+      );
+      assert.equal(zipResp.status, 200);
+      assert.equal(zipResp.headers.get("content-type"), "application/octet-stream");
+      assert.equal(
+        zipResp.headers.get("content-disposition"),
+        'attachment; filename="Offline-Bundle.zip"',
+      );
+      assert.equal(zipResp.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(zipResp.headers.get("cache-control"), "no-store");
+      assert.equal(zipResp.headers.get("content-security-policy"), "sandbox; default-src 'none'");
+
+      const zipBuf = Buffer.from(await zipResp.arrayBuffer());
+      // Parse local file headers from ZIP archive to verify every entry and payload round-trips cleanly.
+      const extracted = new Map<string, Buffer>();
+      let offset = 0;
+      while (offset + 4 <= zipBuf.byteLength && zipBuf.readUInt32LE(offset) === 0x04034b50) {
+        const method = zipBuf.readUInt16LE(offset + 8);
+        const compSize = zipBuf.readUInt32LE(offset + 18);
+        const nameLen = zipBuf.readUInt16LE(offset + 26);
+        const extraLen = zipBuf.readUInt16LE(offset + 28);
+        const nameStart = offset + 30;
+        const name = zipBuf.subarray(nameStart, nameStart + nameLen).toString("utf8");
+        const dataStart = nameStart + nameLen + extraLen;
+        const rawPayload = zipBuf.subarray(dataStart, dataStart + compSize);
+        const decoded = method === 8 ? inflateRawSync(rawPayload) : rawPayload;
+        extracted.set(name, decoded);
+        offset = dataStart + compSize;
+      }
+
+      assert.deepEqual([...extracted.keys()].sort(), Object.keys(files).sort());
+      for (const [filePath, entry] of Object.entries(files)) {
+        assert.deepEqual(extracted.get(filePath), entry.data);
+      }
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

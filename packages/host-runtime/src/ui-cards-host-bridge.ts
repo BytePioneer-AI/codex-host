@@ -377,6 +377,7 @@ export function createHostAuxiliaryEngines(input: {
     repository: input.repository,
     store: input.store,
     groups: input.groups,
+    getUiCard: (cardId) => uiCards.service.getCard(cardId),
     ...(input.resolveActiveTurnId ? { resolveActiveTurnId: input.resolveActiveTurnId } : {}),
     ...(input.resolveThreadCwd ? { resolveThreadCwd: input.resolveThreadCwd } : {}),
     clientEvents: input.clientEvents,

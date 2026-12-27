@@ -8,6 +8,7 @@ import {
   ArtifactsService,
   type ArtifactActiveTurnResolver,
   type ArtifactThreadCwdResolver,
+  type ArtifactUiCardLookup,
   type ResolvedArtifactGroupContext,
 } from "./service.js";
 
@@ -17,6 +18,7 @@ export interface CreateHostArtifactsBindingInput {
   readonly repository?: ExternalThreadRepository | undefined;
   readonly store: unknown;
   readonly groups: GroupRoomHost;
+  readonly getUiCard?: ArtifactUiCardLookup | undefined;
   readonly resolveActiveTurnId?: ArtifactActiveTurnResolver | undefined;
   readonly resolveThreadCwd?: ArtifactThreadCwdResolver | undefined;
   readonly clientEvents: ClientChannelEvents;
@@ -57,10 +59,14 @@ export function createHostArtifactsService(
     const unsubscribeCwdResolver = input.resolveThreadCwd
       ? shared.registerThreadCwdResolver(input.resolveThreadCwd)
       : undefined;
+    const unsubscribeUiCardLookup = input.getUiCard
+      ? shared.registerUiCardLookup(input.getUiCard)
+      : undefined;
     return {
       service: shared,
       owns: false,
       close: () => {
+        unsubscribeUiCardLookup?.();
         unsubscribeCwdResolver?.();
         unsubscribeTurnResolver?.();
         unsubscribeChanged();
@@ -78,6 +84,7 @@ export function createHostArtifactsService(
     directory: artifactsDir,
     changed: emitChanged,
     diagnose: input.diagnose,
+    ...(input.getUiCard ? { getUiCard: input.getUiCard } : {}),
     ...(input.resolveActiveTurnId ? { resolveActiveTurnId: input.resolveActiveTurnId } : {}),
     ...(input.repository
       ? {

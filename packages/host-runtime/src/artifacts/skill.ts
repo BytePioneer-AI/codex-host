@@ -4,17 +4,21 @@ import path from "node:path";
 
 import { codexhostDataDirectory } from "../external-clients.js";
 
-export const ARTIFACTS_SKILL_VERSION = 1;
+export const ARTIFACTS_SKILL_VERSION = 2;
 export const ARTIFACTS_SKILL_NAME = "codexhost-artifacts";
 const ARTIFACTS_SKILL_RELATIVE_PATH = path.join("skills", ARTIFACTS_SKILL_NAME, "SKILL.md");
+
+export const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
+  "d0197d667ce107c07a5668e9ac57e5a3ecb2f7708a33945165f20eb8b15943c4",
+];
 
 export const CODEXHOST_ARTIFACTS_SKILL = `---
 name: codexhost-artifacts
 version: ${ARTIFACTS_SKILL_VERSION}
 description: >
-  Private CodexHost-only Skill for creating, reading, patching, versioning, and
-  restoring standalone durable Artifacts (long-form documents, specs, RFCs,
-  reports) via \`codexhost artifact\`.
+  Private CodexHost-only Skill for creating, reading, patching, versioning,
+  restoring, and addressing comments on standalone durable Artifacts (documents,
+  Mermaid/SVG diagrams, and offline static web bundles) via \`codexhost artifact\`.
 ---
 
 # CodexHost Artifacts
@@ -24,32 +28,67 @@ Use this CLI only inside a CodexHost-managed session (where \`CODEXHOST_CLI_PATH
 
 ## When to Use vs Not Use
 
-- **Use \`codexhost artifact\`** for standalone, multi-section deliverables the user will read,
-  revise across turns, inspect diffs on, or export: design documents, RFCs, specs, PRDs,
-  architecture proposals, audit reports, runbooks, and long-form writing.
+- **Use \`codexhost artifact\`** for standalone, durable deliverables the user will read,
+  annotate, revise across turns, inspect diffs on, sync to workspace Markdown, or export:
+  - \`--kind document\` (entry \`document.md\`): design docs, RFCs, specs, PRDs, architecture
+    proposals, audit reports, runbooks, and long-form writing.
+  - \`--kind diagram\` (entry \`diagram.mmd\` or \`diagram.svg\`): standalone Mermaid or pure-SVG
+    architecture, sequence, state, and data-flow diagrams.
+  - \`--kind web\` (entry \`index.html\`): self-contained offline interactive HTML/CSS/JS bundles,
+    dashboards, prototypes, and visual reports.
 - **Do not use \`codexhost artifact\`** for short chat answers, routine repository source code
-  edits (edit files in the workspace directly), or interactive calculators / visual option
-  comparisons (use \`codexhost-ui\` for interactive cards).
+  edits (edit files in the workspace directly), or in-chat blocking decision cards (use
+  \`codexhost-ui\` for interactive decision cards).
+
+## Diagram & Offline Web Packaging Rules
+
+- **Diagrams (\`--kind diagram\`)**:
+  - Prefer Mermaid source in \`diagram.mmd\` or clean self-contained SVG in \`diagram.svg\` (no
+    inline \`<script>\`, no external fonts/images/URLs).
+  - Pass \`--entry diagram.svg\` when creating an SVG diagram (default entry is \`diagram.mmd\`).
+- **Offline static web bundles (\`--kind web\`)**:
+  - Rendered inside an offline sandbox with **\`connect-src 'none'\`**: all network requests
+    (\`fetch\`, \`XHR\`, \`WebSocket\`, external CDNs, remote fonts, remote images) are blocked.
+  - Bundle every script, stylesheet, image, and dataset inside the artifact using **relative
+    paths** (e.g. \`./app.js\`, \`./styles.css\`, \`./assets/chart.png\`, \`./data.json\`) via
+    \`--files-dir <dir>\` or \`--file relPath=localPath\`, or embed data inline as JSON/inline
+    scripts.
+  - Never depend on \`window.codexhostUi\` inside a \`web\` artifact—that bridge exists only for
+    in-chat \`codexhost-ui\` cards.
 
 ## Commands (invoke via \`"$CODEXHOST_CLI_PATH"\`)
 
 - **Create**:
-  \`"$CODEXHOST_CLI_PATH" artifact create --title "<Title>" --file - [--kind document] [--note "<note>"] [--json]\`
-  Use \`--file <path>\` or \`--files-dir <dir>\` when the content exceeds 1.5 MiB or already lives on disk in the workspace.
+  \`"$CODEXHOST_CLI_PATH" artifact create --title "<Title>" --file - [--kind document|diagram|web] [--entry <relPath>] [--note "<note>"] [--json]\`
+  Use \`--file <path>\`, \`--file relPath=localPath\`, or \`--files-dir <dir>\` for multi-file
+  bundles or files exceeding 1.5 MiB.
 - **Targeted patch update (preferred for revisions)**:
   \`"$CODEXHOST_CLI_PATH" artifact update <artifactId> --base-version <N> --patch-file document.md --old "<exact snippet>" --new "<replacement>" [--note "<note>"] [--json]\`
   For multiple patches in one atomic version, pipe a JSON array \`[{"path":"document.md","old":"...","new":"..."}]\` with \`--patches-stdin\`.
   Every \`old\` snippet must match **exactly once** in the target file.
 - **Replace/add/remove files or update title**:
-  \`"$CODEXHOST_CLI_PATH" artifact update <artifactId> --base-version <N> [--file <localPath|relPath=localPath>] [--remove <relPath>] [--title "<Title>"] [--note "<note>"] [--json]\`
+  \`"$CODEXHOST_CLI_PATH" artifact update <artifactId> --base-version <N> [--file <localPath|relPath=localPath>] [--files-dir <dir>] [--remove <relPath>] [--title "<Title>"] [--note "<note>"] [--json]\`
 - **Read**:
   \`"$CODEXHOST_CLI_PATH" artifact read <artifactId> [--version <N>] [--path <relPath>] [--offset <N>] [--limit <N>] [--json]\`
 - **List**:
-  \`"$CODEXHOST_CLI_PATH" artifact list [--kind document] [--query "<text>"] [--json]\`
+  \`"$CODEXHOST_CLI_PATH" artifact list [--kind document|diagram|web] [--query "<text>"] [--json]\`
 - **Version history**:
   \`"$CODEXHOST_CLI_PATH" artifact versions <artifactId> [--json]\`
 - **Restore an earlier version (append-only, creates a new head version)**:
   \`"$CODEXHOST_CLI_PATH" artifact restore <artifactId> --version <targetN> --base-version <headN> [--note "<note>"] [--json]\`
+- **Comments (user annotations sent to this session)**:
+  - List open sent comments: \`"$CODEXHOST_CLI_PATH" artifact comments <artifactId> list [--all] [--json]\`
+  - Reply to a comment: \`"$CODEXHOST_CLI_PATH" artifact comments reply <commentId> --text "<reply>" [--json]\`
+  - Mark a comment resolved: \`"$CODEXHOST_CLI_PATH" artifact comments resolve <commentId> [--json]\`
+
+## Handling User Comments & \`<artifact-annotations>\`
+
+1. When the user sends inline annotations, their message includes an \`<artifact-annotations>\`
+   JSON block (and you can inspect current sent comments via \`artifact comments <artifactId> list\`).
+   Unsent user drafts are private and never visible to the CLI.
+2. Read the latest artifact version if needed, apply the requested revisions in one atomic
+   \`artifact update\`, then reply to each addressed comment (\`artifact comments reply\`) and
+   resolve it (\`artifact comments resolve\`) once the revision is complete.
 
 ## Concurrency & Links
 
@@ -62,11 +101,13 @@ Use this CLI only inside a CodexHost-managed session (where \`CODEXHOST_CLI_PATH
    Artifact instead of pasting the entire document into the message.
 `;
 
-const CURRENT_ARTIFACTS_SKILL_DIGEST = createHash("sha256")
-  .update(CODEXHOST_ARTIFACTS_SKILL)
-  .digest("hex");
+function sha256Hex(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
 
-export type ArtifactsSkillInstallStatus = "installed" | "updated" | "current";
+const CURRENT_ARTIFACTS_SKILL_DIGEST = sha256Hex(CODEXHOST_ARTIFACTS_SKILL);
+
+export type ArtifactsSkillInstallStatus = "installed" | "updated" | "current" | "conflict";
 
 export interface ArtifactsSkillInstallResult {
   readonly path: string;
@@ -79,6 +120,7 @@ export interface ArtifactsSkillLocationOptions {
   readonly dataDirectory?: string | undefined;
   readonly environment?: NodeJS.ProcessEnv | undefined;
   readonly platform?: NodeJS.Platform | undefined;
+  readonly previousManagedDigests?: readonly string[] | undefined;
 }
 
 /**
@@ -142,6 +184,22 @@ export async function ensureArtifactsSkill(
       version: ARTIFACTS_SKILL_VERSION,
       digest: CURRENT_ARTIFACTS_SKILL_DIGEST,
     };
+  }
+  if (existing !== null) {
+    const existingDigest = sha256Hex(existing);
+    const knownDigests = new Set([
+      CURRENT_ARTIFACTS_SKILL_DIGEST,
+      ...PREVIOUS_MANAGED_DIGESTS,
+      ...(options.previousManagedDigests ?? []),
+    ]);
+    if (!knownDigests.has(existingDigest)) {
+      return {
+        path: destination,
+        status: "conflict",
+        version: ARTIFACTS_SKILL_VERSION,
+        digest: existingDigest,
+      };
+    }
   }
   await atomicWrite(destination, CODEXHOST_ARTIFACTS_SKILL);
   return {

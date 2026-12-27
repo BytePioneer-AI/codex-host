@@ -6,6 +6,8 @@ import {
   ARTIFACT_ERROR_CODES,
   ARTIFACT_INLINE_FILE_MAX_BYTES,
   formatArtifactLink,
+  type ArtifactCommentRecord,
+  type ArtifactCommentsListResult,
   type ArtifactDetail,
   type ArtifactListResult,
   type ArtifactListVersionsResult,
@@ -23,6 +25,9 @@ import {
   type DelegationControlErrorCode,
 } from "../delegation-types.js";
 import {
+  ARTIFACTS_CLI_COMMENTS_LIST,
+  ARTIFACTS_CLI_COMMENTS_REPLY,
+  ARTIFACTS_CLI_COMMENTS_RESOLVE,
   ARTIFACTS_CLI_CREATE,
   ARTIFACTS_CLI_LIST,
   ARTIFACTS_CLI_READ,
@@ -32,9 +37,9 @@ import {
 } from "./control-routes.js";
 import type { CliArtifactDiskFileInput, CliArtifactInlineFileInput } from "./service.js";
 
-export const ARTIFACT_CLI_HELP = `usage: codexhost artifact <create|update|read|list|versions|restore> [options]
+export const ARTIFACT_CLI_HELP = `usage: codexhost artifact <create|update|read|list|versions|restore|comments> [options]
 
-Create, read, patch, version, and restore CodexHost Artifacts inside a managed session.
+Create, read, patch, version, restore, and respond to comments on CodexHost Artifacts inside a managed session.
 Requires CODEXHOST_THREAD_ID, CODEXHOST_RUNTIME_TOKEN, and CODEXHOST_RUNTIME_ENDPOINT.
 
 Commands:
@@ -44,6 +49,7 @@ Commands:
   list      List Artifacts with optional filters
   versions  List version history for an Artifact
   restore   Append a new version restored from a prior version
+  comments  List, reply to, or resolve sent user comments on an Artifact
 
 Run \`codexhost artifact <command> --help\` for detailed usage.
 `;
@@ -60,6 +66,11 @@ const ARTIFACT_SUBCOMMAND_HELP: Readonly<Record<string, string>> = {
   versions: `usage: codexhost artifact versions <artifactId> [--json]
 `,
   restore: `usage: codexhost artifact restore <artifactId> --version <targetN> --base-version <headN> [--note <text>] [--room <roomId>] [--json]
+`,
+  comments: `usage:
+  codexhost artifact comments <artifactId> list [--all] [--room <roomId>] [--json]
+  codexhost artifact comments reply <commentId> --text <text> [--room <roomId>] [--json]
+  codexhost artifact comments resolve <commentId> [--reopen] [--room <roomId>] [--json]
 `,
 };
 
@@ -104,9 +115,10 @@ const VALUE_FLAGS = new Set([
   "--cursor",
   "--sort",
   "--format",
+  "--text",
 ]);
 
-const BOOLEAN_FLAGS = new Set(["--json", "--patches-stdin"]);
+const BOOLEAN_FLAGS = new Set(["--json", "--patches-stdin", "--all", "--reopen"]);
 
 interface ParsedArtifactArgs {
   readonly positionals: string[];
@@ -395,6 +407,30 @@ function formatVersionsText(result: ArtifactListVersionsResult): string {
   return `${lines.join("\n")}\n`;
 }
 
+function formatCommentText(comment: ArtifactCommentRecord): string {
+  const anchorSummary =
+    comment.anchor.kind === "document_text"
+      ? `${comment.anchor.filePath} "${comment.anchor.quote.slice(0, 60)}"`
+      : comment.anchor.kind === "web_element"
+        ? `${comment.anchor.filePath} ${comment.anchor.selector}`
+        : comment.anchor.kind === "diagram_region"
+          ? `${comment.anchor.filePath} ${comment.anchor.label ?? comment.anchor.nodeId ?? "region"}`
+          : (comment.anchor.filePath ?? "general");
+  const lines = [
+    `${comment.id}  [${comment.status}]  (anchor:${comment.anchorStatus} v${comment.anchorVersion})  ${anchorSummary}`,
+    `  ${comment.body}`,
+  ];
+  for (const reply of comment.replies) {
+    lines.push(`  - [${reply.authorKind}] ${reply.body}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function formatCommentsListText(result: ArtifactCommentsListResult): string {
+  if (result.comments.length === 0) return "No comments found.\n";
+  return result.comments.map((comment) => formatCommentText(comment).trimEnd()).join("\n") + "\n";
+}
+
 export async function runArtifactCli(input: {
   readonly command: string | undefined;
   readonly arguments: readonly string[];
@@ -414,7 +450,8 @@ export async function runArtifactCli(input: {
     command !== "read" &&
     command !== "list" &&
     command !== "versions" &&
-    command !== "restore"
+    command !== "restore" &&
+    command !== "comments"
   ) {
     throw invalid(
       `Unknown artifact command '${command ?? ""}'. Run \`codexhost artifact --help\`.`,
@@ -765,6 +802,96 @@ export async function runArtifactCli(input: {
       fetchImpl: input.fetchImpl,
     });
     return asJson ? `${JSON.stringify(detail, null, 2)}\n` : formatDetailText(detail);
+  }
+
+  if (command === "comments") {
+    const pos = parsed.positionals;
+    let sub: "list" | "reply" | "resolve";
+    let artifactId: string | undefined;
+    let commentId: string | undefined;
+
+    if (pos.length === 2 && pos[1] === "list") {
+      sub = "list";
+      artifactId = pos[0];
+    } else if (pos.length === 2 && pos[0] === "list") {
+      sub = "list";
+      artifactId = pos[1];
+    } else if (pos.length === 2 && pos[0] === "reply") {
+      sub = "reply";
+      commentId = pos[1];
+    } else if (pos.length === 3 && pos[1] === "reply") {
+      sub = "reply";
+      commentId = pos[2];
+    } else if (pos.length === 2 && pos[0] === "resolve") {
+      sub = "resolve";
+      commentId = pos[1];
+    } else if (pos.length === 3 && pos[1] === "resolve") {
+      sub = "resolve";
+      commentId = pos[2];
+    } else {
+      throw invalid(
+        "Invalid comments subcommand. Run `codexhost artifact comments --help` for usage.",
+      );
+    }
+
+    if (sub === "list") {
+      rejectUnknownOptions(parsed, ["--room"], ["--all"]);
+      const result = await postControlRequest<ArtifactCommentsListResult>({
+        endpoint: session.endpoint,
+        token: session.token,
+        route: ARTIFACTS_CLI_COMMENTS_LIST,
+        body: {
+          threadId: session.threadId,
+          ...(artifactId !== undefined ? { artifactId } : {}),
+          includeResolved: parsed.flags.has("--all"),
+          ...(parsed.options.get("--room") !== undefined
+            ? { roomId: parsed.options.get("--room") }
+            : {}),
+        },
+        fetchImpl: input.fetchImpl,
+      });
+      return asJson ? `${JSON.stringify(result, null, 2)}\n` : formatCommentsListText(result);
+    }
+
+    if (sub === "reply") {
+      rejectUnknownOptions(parsed, ["--text", "--room"]);
+      const text = parsed.options.get("--text");
+      if (!text || !text.trim()) {
+        throw invalid("artifact comments reply requires --text <text>");
+      }
+      const result = await postControlRequest<ArtifactCommentRecord>({
+        endpoint: session.endpoint,
+        token: session.token,
+        route: ARTIFACTS_CLI_COMMENTS_REPLY,
+        body: {
+          threadId: session.threadId,
+          commentId,
+          body: text,
+          ...(parsed.options.get("--room") !== undefined
+            ? { roomId: parsed.options.get("--room") }
+            : {}),
+        },
+        fetchImpl: input.fetchImpl,
+      });
+      return asJson ? `${JSON.stringify(result, null, 2)}\n` : formatCommentText(result);
+    }
+
+    rejectUnknownOptions(parsed, ["--room"], ["--reopen"]);
+    const result = await postControlRequest<ArtifactCommentRecord>({
+      endpoint: session.endpoint,
+      token: session.token,
+      route: ARTIFACTS_CLI_COMMENTS_RESOLVE,
+      body: {
+        threadId: session.threadId,
+        commentId,
+        resolved: !parsed.flags.has("--reopen"),
+        ...(parsed.options.get("--room") !== undefined
+          ? { roomId: parsed.options.get("--room") }
+          : {}),
+      },
+      fetchImpl: input.fetchImpl,
+    });
+    return asJson ? `${JSON.stringify(result, null, 2)}\n` : formatCommentText(result);
   }
 
   throw invalid(`Unknown artifact command '${command}'. Run \`codexhost artifact --help\`.`);

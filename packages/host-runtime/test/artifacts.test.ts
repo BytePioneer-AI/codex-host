@@ -6,15 +6,27 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   ARTIFACTS_CAPABILITY,
+  ARTIFACTS_COMMENTS_CREATE_DRAFT_METHOD,
+  ARTIFACTS_COMMENTS_LIST_METHOD,
+  ARTIFACTS_COMMENTS_MARK_SENT_METHOD,
   ARTIFACTS_GET_METHOD,
+  ARTIFACTS_LIST_BY_SOURCE_UI_CARDS_METHOD,
   ARTIFACTS_LIST_METHOD,
+  ARTIFACTS_PROMOTE_FROM_UI_CARD_METHOD,
   ARTIFACTS_RENAME_METHOD,
+  ARTIFACTS_SHARES_LIST_METHOD,
+  ARTIFACTS_SHARES_REMOVE_METHOD,
+  ARTIFACTS_SHARES_UPSERT_METHOD,
   ARTIFACTS_UPDATE_USER_EDIT_METHOD,
+  ARTIFACTS_WORKSPACE_SYNC_METHOD,
   ARTIFACT_ERROR_CODES,
   ARTIFACT_INLINE_FILE_MAX_BYTES,
   hostThreadIdSchema,
+  type UiCardRecord,
 } from "@codexhost/shared-contracts";
 import {
+  ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS,
+  ARTIFACTS_SKILL_VERSION,
   ArtifactsService,
   ClientChannelEvents,
   ensureArtifactsSkill,
@@ -315,20 +327,419 @@ describe("ArtifactsService, RPC, CLI, and Control Routes", () => {
       service.close();
     }
   });
+
+  it("supports Promote RPC, Comments draft-hiding + scope isolation in CLI, Workspace sync RPC, and Shares ledger RPC", async () => {
+    const root = await makeTempDir("codexhost-artifacts-w23-host-");
+    const workspaceDir = await makeTempDir("codexhost-artifacts-w23-ws-");
+    const dataDir = path.join(root, "data");
+
+    const htmlCardId = "card-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const specCardId = "card-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const cards = new Map<string, UiCardRecord>([
+      [
+        htmlCardId,
+        {
+          cardId: htmlCardId,
+          scope: { kind: "thread", threadId: "thread-a", turnId: "turn-1" },
+          kind: "html",
+          interactionMode: "passive",
+          status: "pending",
+          payload: {
+            kind: "html",
+            title: "Interactive Mockup",
+            interactionMode: "passive",
+            html: "<main><script>window.codexhostUi.submit({ ok: true })</script></main>",
+          },
+          version: 1,
+          createdAt: "2026-06-05T10:00:00.000Z",
+          updatedAt: "2026-06-05T10:00:00.000Z",
+        },
+      ],
+      [
+        specCardId,
+        {
+          cardId: specCardId,
+          scope: { kind: "thread", threadId: "thread-a" },
+          kind: "spec",
+          interactionMode: "passive",
+          status: "pending",
+          payload: {
+            kind: "spec",
+            title: "Spec Calculator",
+            interactionMode: "passive",
+            nodes: [{ type: "text", content: "Hello" }],
+          },
+          version: 1,
+          createdAt: "2026-06-05T10:00:00.000Z",
+          updatedAt: "2026-06-05T10:00:00.000Z",
+        },
+      ],
+    ]);
+
+    const changedEvents: Array<{ artifactId?: string }> = [];
+    const service = new ArtifactsService({
+      directory: path.join(dataDir, "artifacts"),
+      getUiCard: async (cardId) => cards.get(cardId) ?? null,
+      resolveThreadCwd: () => workspaceDir,
+      changed: (event) => changedEvents.push(event),
+      sweepIntervalMs: 0,
+    });
+    const registry = new DelegationControlRegistry();
+    const unregister = registry.register(
+      {
+        artifacts: service,
+        listHarnesses: async () => ({ harnesses: [] }),
+        inspect: async () => {
+          throw new Error("unused");
+        },
+        start: async () => {
+          throw new Error("unused");
+        },
+        send: async () => {
+          throw new Error("unused");
+        },
+        cancel: async () => {
+          throw new Error("unused");
+        },
+        read: async () => {
+          throw new Error("unused");
+        },
+        wait: async () => {
+          throw new Error("unused");
+        },
+        answer: async () => {
+          throw new Error("unused");
+        },
+        list: async () => ({ threads: [], nextCursor: null }),
+      },
+      { harnessCatalog: true },
+    );
+    const controlServer = await startDelegationControlServer({
+      token: "test-w23-token",
+      api: registry,
+      environment: { CODEXHOST_DATA_DIR: dataDir },
+    });
+
+    try {
+      // 1. Non-HTML card promote rejected with ARTIFACT_PROMOTE_UNSUPPORTED
+      const badPromote = await handleArtifactsRequest(
+        {
+          id: 10,
+          method: ARTIFACTS_PROMOTE_FROM_UI_CARD_METHOD,
+          params: { cardId: specCardId },
+        },
+        service,
+      );
+      expect("error" in badPromote && badPromote.error?.data).toMatchObject({
+        code: ARTIFACT_ERROR_CODES.PROMOTE_UNSUPPORTED,
+      });
+
+      // 2. HTML card promote creates web artifact, detects window.codexhostUi, is idempotent, and reports inTrash
+      const promote1 = await handleArtifactsRequest(
+        {
+          id: 11,
+          method: ARTIFACTS_PROMOTE_FROM_UI_CARD_METHOD,
+          params: { cardId: htmlCardId },
+        },
+        service,
+      );
+      expect("result" in promote1).toBe(true);
+      const promotedRes = (
+        promote1 as {
+          result: {
+            created: boolean;
+            containsCardBridgeCalls: boolean;
+            artifact: { id: string; kind: string; sourceUiCardId: string };
+          };
+        }
+      ).result;
+      expect(promotedRes.created).toBe(true);
+      expect(promotedRes.containsCardBridgeCalls).toBe(true);
+      expect(promotedRes.artifact.kind).toBe("web");
+      expect(promotedRes.artifact.sourceUiCardId).toBe(htmlCardId);
+
+      const promote2 = await handleArtifactsRequest(
+        {
+          id: 12,
+          method: ARTIFACTS_PROMOTE_FROM_UI_CARD_METHOD,
+          params: { cardId: htmlCardId },
+        },
+        service,
+      );
+      expect("result" in promote2 && (promote2.result as { created: boolean }).created).toBe(false);
+
+      const byCards = await handleArtifactsRequest(
+        {
+          id: 13,
+          method: ARTIFACTS_LIST_BY_SOURCE_UI_CARDS_METHOD,
+          params: { cardIds: [htmlCardId, specCardId] },
+        },
+        service,
+      );
+      expect(
+        "result" in byCards &&
+          Object.keys((byCards.result as { items: Record<string, unknown> }).items),
+      ).toEqual([htmlCardId]);
+
+      await service.delete(promotedRes.artifact.id);
+      const promoteTrashed = await handleArtifactsRequest(
+        {
+          id: 14,
+          method: ARTIFACTS_PROMOTE_FROM_UI_CARD_METHOD,
+          params: { cardId: htmlCardId },
+        },
+        service,
+      );
+      expect("result" in promoteTrashed && promoteTrashed.result).toMatchObject({
+        created: false,
+        inTrash: true,
+      });
+
+      // 3. Comments RPC + Agent CLI strict draft hiding & scope isolation
+      const doc = await service.createFromCli({
+        threadId: "thread-a",
+        title: "Agent Reviewed Doc",
+        inlineFiles: [{ path: "document.md", content: "# Doc\n\nParagraph A.\n" }],
+      });
+      const artifactId = doc.artifact.id;
+
+      const draftResp = await handleArtifactsRequest(
+        {
+          id: 20,
+          method: ARTIFACTS_COMMENTS_CREATE_DRAFT_METHOD,
+          params: {
+            artifactId,
+            anchorVersion: 1,
+            anchor: { kind: "document_text", filePath: "document.md", quote: "Paragraph A." },
+            body: "Private unsent draft",
+            targetScope: { hostId: "local", scopeKind: "thread", threadId: "thread-a" },
+          },
+        },
+        service,
+      );
+      const draftId = (draftResp as { result: { id: string } }).result.id;
+
+      const sentAResp = await handleArtifactsRequest(
+        {
+          id: 21,
+          method: ARTIFACTS_COMMENTS_CREATE_DRAFT_METHOD,
+          params: {
+            artifactId,
+            anchorVersion: 1,
+            anchor: { kind: "document_text", filePath: "document.md", quote: "Paragraph A." },
+            body: "Fix paragraph A",
+            targetScope: { hostId: "local", scopeKind: "thread", threadId: "thread-a" },
+          },
+        },
+        service,
+      );
+      const sentAId = (sentAResp as { result: { id: string } }).result.id;
+
+      const sentBResp = await handleArtifactsRequest(
+        {
+          id: 22,
+          method: ARTIFACTS_COMMENTS_CREATE_DRAFT_METHOD,
+          params: {
+            artifactId,
+            anchorVersion: 1,
+            anchor: { kind: "general" },
+            body: "Comment for thread B",
+            targetScope: { hostId: "local", scopeKind: "thread", threadId: "thread-b" },
+          },
+        },
+        service,
+      );
+      const sentBId = (sentBResp as { result: { id: string } }).result.id;
+
+      await handleArtifactsRequest(
+        {
+          id: 23,
+          method: ARTIFACTS_COMMENTS_MARK_SENT_METHOD,
+          params: { commentIds: [sentAId, sentBId] },
+        },
+        service,
+      );
+
+      // User RPC sees all 3 comments (including draft)
+      const userComments = await handleArtifactsRequest(
+        { id: 24, method: ARTIFACTS_COMMENTS_LIST_METHOD, params: { artifactId } },
+        service,
+      );
+      expect(
+        "result" in userComments &&
+          (userComments.result as { comments: unknown[] }).comments.length,
+      ).toBe(3);
+
+      // Agent CLI in thread-a sees ONLY sentAId (never draftId, never sentBId)
+      const cliEnvA: NodeJS.ProcessEnv = {
+        CODEXHOST_RUNTIME_ENDPOINT: controlServer.endpoint,
+        CODEXHOST_RUNTIME_TOKEN: "test-w23-token",
+        CODEXHOST_THREAD_ID: "thread-a",
+      };
+      const cliListA = JSON.parse(
+        await runArtifactCli({
+          command: "comments",
+          arguments: [artifactId, "list", "--json"],
+          environment: cliEnvA,
+        }),
+      ) as { comments: Array<{ id: string }> };
+      expect(cliListA.comments.map((c) => c.id)).toEqual([sentAId]);
+
+      // Agent CLI cannot reply/resolve unsent draft or another thread's comment
+      await expect(
+        runArtifactCli({
+          command: "comments",
+          arguments: ["reply", draftId, "--text", "peeking"],
+          environment: cliEnvA,
+        }),
+      ).rejects.toMatchObject({ details: { code: ARTIFACT_ERROR_CODES.COMMENT_NOT_FOUND } });
+
+      await expect(
+        runArtifactCli({
+          command: "comments",
+          arguments: ["resolve", sentBId],
+          environment: cliEnvA,
+        }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+      // Agent CLI replies and resolves sentAId
+      const replyOut = JSON.parse(
+        await runArtifactCli({
+          command: "comments",
+          arguments: ["reply", sentAId, "--text", "Updated paragraph A", "--json"],
+          environment: cliEnvA,
+        }),
+      ) as { replies: Array<{ authorKind: string; body: string }> };
+      expect(replyOut.replies[0]).toMatchObject({
+        authorKind: "agent",
+        body: "Updated paragraph A",
+      });
+
+      const resolveOut = JSON.parse(
+        await runArtifactCli({
+          command: "comments",
+          arguments: ["resolve", sentAId, "--json"],
+          environment: cliEnvA,
+        }),
+      ) as { status: string; resolvedBy: string };
+      expect(resolveOut.status).toBe("resolved");
+      expect(resolveOut.resolvedBy).toBe("thread-a");
+
+      // Without --all, resolved comment is hidden; with --all, it is returned
+      const afterResolve = JSON.parse(
+        await runArtifactCli({
+          command: "comments",
+          arguments: [artifactId, "list", "--json"],
+          environment: cliEnvA,
+        }),
+      ) as { comments: unknown[] };
+      expect(afterResolve.comments).toHaveLength(0);
+
+      const withAll = JSON.parse(
+        await runArtifactCli({
+          command: "comments",
+          arguments: [artifactId, "list", "--all", "--json"],
+          environment: cliEnvA,
+        }),
+      ) as { comments: Array<{ id: string }> };
+      expect(withAll.comments.map((c) => c.id)).toEqual([sentAId]);
+
+      // 4. Workspace sync & Shares RPCs
+      const syncBind = await handleArtifactsRequest(
+        {
+          id: 30,
+          method: ARTIFACTS_WORKSPACE_SYNC_METHOD,
+          params: { artifactId, action: "bind", relPath: "README.md" },
+        },
+        service,
+      );
+      expect("result" in syncBind && (syncBind.result as { state: string }).state).toBe("missing");
+
+      const shareUpsert = await handleArtifactsRequest(
+        {
+          id: 31,
+          method: ARTIFACTS_SHARES_UPSERT_METHOD,
+          params: {
+            share: {
+              artifactId,
+              provider: "cloudflare_byo",
+              remoteRef: "cf-1",
+              shareUrl: "https://artifacts.example.workers.dev/cf-1",
+              accountId: "cf-acct",
+              titleSnapshot: "Agent Reviewed Doc",
+              publishedVersion: 1,
+              revision: 1,
+              accessMode: "code",
+              expiresAt: null,
+              publishedAt: "2026-06-05T10:10:00.000Z",
+              updatedAt: "2026-06-05T10:10:00.000Z",
+            },
+          },
+        },
+        service,
+      );
+      expect("result" in shareUpsert).toBe(true);
+
+      const shareList = await handleArtifactsRequest(
+        { id: 32, method: ARTIFACTS_SHARES_LIST_METHOD, params: { artifactId } },
+        service,
+      );
+      expect(
+        "result" in shareList && (shareList.result as { shares: unknown[] }).shares.length,
+      ).toBe(1);
+
+      const shareRemove = await handleArtifactsRequest(
+        {
+          id: 33,
+          method: ARTIFACTS_SHARES_REMOVE_METHOD,
+          params: { artifactId, provider: "cloudflare_byo" },
+        },
+        service,
+      );
+      expect("result" in shareRemove && (shareRemove.result as { removed: boolean }).removed).toBe(
+        true,
+      );
+      expect(changedEvents.length).toBeGreaterThan(0);
+    } finally {
+      await controlServer.close();
+      unregister();
+      registry.close();
+      service.close();
+    }
+  });
 });
 
 describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel Compat", () => {
-  it("installs managed private SKILL.md under dataDir idempotently", async () => {
+  it("installs managed private SKILL.md under dataDir idempotently and upgrades v1 cleanly", async () => {
     const dataDir = await makeTempDir("codexhost-artifacts-skill-");
     const first = await ensureArtifactsSkill({ dataDirectory: dataDir });
     expect(first.status).toBe("installed");
+    expect(first.version).toBe(ARTIFACTS_SKILL_VERSION);
+    expect(ARTIFACTS_SKILL_VERSION).toBe(2);
+    expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
+      "d0197d667ce107c07a5668e9ac57e5a3ecb2f7708a33945165f20eb8b15943c4",
+    );
     expect(first.path).toBe(path.join(dataDir, "skills", "codexhost-artifacts", "SKILL.md"));
     const content = await readFile(first.path, "utf8");
     expect(content).toContain("codexhost artifact");
     expect(content).toContain("codexhost://artifact/<artifactId>");
+    expect(content).toContain("connect-src 'none'");
+    expect(content).toContain("diagram.mmd");
+    expect(content).toContain("artifact comments <artifactId> list");
 
     const second = await ensureArtifactsSkill({ dataDirectory: dataDir });
     expect(second.status).toBe("current");
+
+    // User-customized SKILL.md is preserved (conflict) while known prior digest upgrades cleanly
+    await writeFile(first.path, "# custom user skill\n", "utf8");
+    const conflict = await ensureArtifactsSkill({ dataDirectory: dataDir });
+    expect(conflict.status).toBe("conflict");
+
+    const upgraded = await ensureArtifactsSkill({
+      dataDirectory: dataDir,
+      previousManagedDigests: [conflict.digest],
+    });
+    expect(upgraded.status).toBe("updated");
   });
 
   it("folds codexhost-artifacts into <codexhost_skills> and injects ZERO prompt for native Desktop/ephemeral/delegated/schedule origins", async () => {

@@ -6,7 +6,10 @@ import {
   ArtifactsStoreError,
   type ArtifactFileWriteInput,
   type ArtifactPatchInput,
+  type ArtifactSharesListResult,
+  type ArtifactSharesRemoveResult,
   type ArtifactStreamEventScopeInput,
+  type DeleteArtifactCommentDraftResult,
   type SweepArtifactsTrashResult,
 } from "@codexhost/mapping-store";
 import {
@@ -15,15 +18,31 @@ import {
   ARTIFACT_INLINE_FILE_MAX_BYTES,
   ARTIFACT_VERSION_MAX_BYTES,
   ARTIFACT_VERSION_MAX_FILES,
+  artifactCommentIdSchema,
+  artifactIdSchema,
+  artifactListBySourceUiCardsParamsSchema,
+  artifactPromoteFromUiCardParamsSchema,
+  artifactWorkspaceSyncParamsSchema,
   groupRoomIdSchema,
   hostThreadIdSchema,
   normalizeArtifactRelPath,
+  type ArtifactCommentRecord,
+  type ArtifactCommentsCreateDraftParams,
+  type ArtifactCommentsDeleteDraftParams,
+  type ArtifactCommentsListParams,
+  type ArtifactCommentsListResult,
+  type ArtifactCommentsMarkSentParams,
+  type ArtifactCommentsReplyParams,
+  type ArtifactCommentsResolveParams,
+  type ArtifactCommentsUpdateDraftParams,
   type ArtifactDetail,
   type ArtifactDiffResult,
   type ArtifactDiffVersionsParams,
   type ArtifactGetManifestParams,
   type ArtifactGetParams,
   type ArtifactKind,
+  type ArtifactListBySourceUiCardsParams,
+  type ArtifactListBySourceUiCardsResult,
   type ArtifactListEventsForScopeParams,
   type ArtifactListEventsForScopeResult,
   type ArtifactListParams,
@@ -31,14 +50,24 @@ import {
   type ArtifactListVersionsParams,
   type ArtifactListVersionsResult,
   type ArtifactManifest,
+  type ArtifactPromoteFromUiCardParams,
+  type ArtifactPromoteFromUiCardResult,
   type ArtifactReadFileParams,
   type ArtifactReadFileResult,
   type ArtifactRenameParams,
   type ArtifactRestoreVersionParams,
+  type ArtifactShareRecord,
+  type ArtifactSharesListParams,
+  type ArtifactSharesRemoveParams,
+  type ArtifactSharesUpsertParams,
   type ArtifactSummary,
   type ArtifactUpdateUserEditParams,
+  type ArtifactWorkspaceSyncParams,
+  type ArtifactWorkspaceSyncResult,
   type GroupRoomId,
   type HostThreadId,
+  type UiCardId,
+  type UiCardRecord,
 } from "@codexhost/shared-contracts";
 
 import { DelegationControlError } from "../delegation-types.js";
@@ -64,10 +93,13 @@ export interface ResolvedArtifactGroupContext {
   readonly groupSeq?: number | undefined;
 }
 
+export type ArtifactUiCardLookup = (cardId: UiCardId) => Promise<UiCardRecord | null>;
+
 export interface ArtifactsServiceOptions {
   readonly directory?: string | undefined;
   readonly store?: ArtifactsStore | undefined;
   readonly changed?: ((event: ArtifactsChangedPayload) => void) | undefined;
+  readonly getUiCard?: ArtifactUiCardLookup | undefined;
   readonly resolveActiveTurnId?: ArtifactActiveTurnResolver | undefined;
   readonly resolveFallbackTurnId?: ArtifactActiveTurnResolver | undefined;
   readonly resolveThreadCwd?: ArtifactThreadCwdResolver | undefined;
@@ -137,6 +169,27 @@ export interface RestoreArtifactFromCliInput {
   readonly note?: string | undefined;
 }
 
+export interface ListArtifactCommentsFromCliInput {
+  readonly threadId: string;
+  readonly roomId?: string | undefined;
+  readonly artifactId?: string | undefined;
+  readonly includeResolved?: boolean | undefined;
+}
+
+export interface ReplyArtifactCommentFromCliInput {
+  readonly threadId: string;
+  readonly roomId?: string | undefined;
+  readonly commentId: string;
+  readonly body: string;
+}
+
+export interface ResolveArtifactCommentFromCliInput {
+  readonly threadId: string;
+  readonly roomId?: string | undefined;
+  readonly commentId: string;
+  readonly resolved?: boolean | undefined;
+}
+
 function isWithinRoot(candidateRealPath: string, rootRealPath: string): boolean {
   const rel = path.relative(rootRealPath, candidateRealPath);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
@@ -161,6 +214,8 @@ export class ArtifactsService {
   readonly #changeListeners = new Set<(event: ArtifactsChangedPayload) => void>();
   readonly #activeTurnResolvers = new Set<ArtifactActiveTurnResolver>();
   readonly #threadCwdResolvers = new Set<ArtifactThreadCwdResolver>();
+  readonly #uiCardLookups = new Set<ArtifactUiCardLookup>();
+  readonly #promoteChains = new Map<string, Promise<void>>();
   #sweepTimer: NodeJS.Timeout | undefined;
   #closed = false;
 
@@ -180,6 +235,9 @@ export class ArtifactsService {
     }
     if (options.resolveThreadCwd) {
       this.#threadCwdResolvers.add(options.resolveThreadCwd);
+    }
+    if (options.getUiCard) {
+      this.#uiCardLookups.add(options.getUiCard);
     }
 
     const sweepInterval = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
@@ -214,6 +272,101 @@ export class ArtifactsService {
     return () => {
       this.#threadCwdResolvers.delete(resolver);
     };
+  }
+
+  registerUiCardLookup(lookup: ArtifactUiCardLookup): () => void {
+    this.#uiCardLookups.add(lookup);
+    return () => {
+      this.#uiCardLookups.delete(lookup);
+    };
+  }
+
+  #serializePromote<T>(cardId: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.#promoteChains.get(cardId) ?? Promise.resolve();
+    const run = previous.then(work, work);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#promoteChains.set(cardId, tail);
+    void tail.finally(() => {
+      if (this.#promoteChains.get(cardId) === tail) {
+        this.#promoteChains.delete(cardId);
+      }
+    });
+    return run;
+  }
+
+  async #lookupUiCard(cardId: UiCardId): Promise<UiCardRecord | null> {
+    if (this.#uiCardLookups.size === 0) {
+      throw new ArtifactsStoreError(
+        ARTIFACT_ERROR_CODES.PROMOTE_UNSUPPORTED,
+        "UI Card lookup is unavailable on this Host Runtime",
+      );
+    }
+    for (const lookup of this.#uiCardLookups) {
+      const found = await lookup(cardId);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  #emitChangedForArtifactId(artifactId: string): void {
+    try {
+      const detail = this.#store.get({ artifactId, includeDeleted: true });
+      this.#emitChanged(this.#summaryChangedEvent(detail.artifact));
+    } catch {
+      this.#emitChanged({ artifactId });
+    }
+  }
+
+  async #isCallerMemberOfRoom(
+    threadId: HostThreadId,
+    roomId: string,
+    explicitRoomId?: GroupRoomId,
+  ): Promise<boolean> {
+    const parsedRoom = groupRoomIdSchema.safeParse(roomId);
+    if (!parsedRoom.success) return false;
+    if (this.#options.resolveGroupContextForThread) {
+      const ctx = await this.#options.resolveGroupContextForThread(threadId, parsedRoom.data);
+      return ctx !== null && ctx.roomId === parsedRoom.data;
+    }
+    return explicitRoomId !== undefined && explicitRoomId === parsedRoom.data;
+  }
+
+  async #isCommentVisibleToCaller(
+    comment: ArtifactCommentRecord,
+    callerThreadId: HostThreadId,
+    explicitRoomId?: GroupRoomId,
+  ): Promise<boolean> {
+    if (comment.status === "draft") return false;
+    const target = comment.targetScope;
+    if (target) {
+      if (target.scopeKind === "thread") {
+        return target.threadId === callerThreadId;
+      }
+      if (target.roomId) {
+        if (await this.#isCallerMemberOfRoom(callerThreadId, target.roomId, explicitRoomId)) {
+          return true;
+        }
+      }
+      return target.threadId !== undefined && target.threadId === callerThreadId;
+    }
+
+    try {
+      const detail = this.#store.get({ artifactId: comment.artifactId, includeDeleted: true });
+      if (detail.artifact.originThreadId === callerThreadId) return true;
+      if (detail.artifact.originRoomId) {
+        return this.#isCallerMemberOfRoom(
+          callerThreadId,
+          detail.artifact.originRoomId,
+          explicitRoomId,
+        );
+      }
+    } catch {
+      return false;
+    }
+    return false;
   }
 
   #emitChanged(event: ArtifactsChangedPayload): void {
@@ -654,6 +807,327 @@ export class ArtifactsService {
     return this.#store.listEventsForScope(params);
   }
 
+  // ---- Wave 2: Promote from HTML UI Card ----
+
+  async promoteFromUiCard(
+    params: ArtifactPromoteFromUiCardParams,
+  ): Promise<ArtifactPromoteFromUiCardResult> {
+    const parsed = artifactPromoteFromUiCardParamsSchema.parse(params);
+    return this.#serializePromote(parsed.cardId, async () => {
+      const existing = this.#store.findBySourceUiCardId(parsed.cardId);
+      if (existing) {
+        return {
+          created: false,
+          ...(existing.deletedAt !== null ? { inTrash: true } : {}),
+          artifact: existing,
+        };
+      }
+
+      const card = await this.#lookupUiCard(parsed.cardId);
+      if (!card) {
+        throw new ArtifactsStoreError(
+          ARTIFACT_ERROR_CODES.NOT_FOUND,
+          `UI Card not found: ${parsed.cardId}`,
+          { cardId: parsed.cardId },
+        );
+      }
+      if (card.payload.kind !== "html") {
+        throw new ArtifactsStoreError(
+          ARTIFACT_ERROR_CODES.PROMOTE_UNSUPPORTED,
+          `Only HTML UI cards can be promoted to Artifacts (got "${card.payload.kind}")`,
+          { cardId: card.cardId, kind: card.payload.kind },
+        );
+      }
+
+      const html = card.payload.html;
+      const containsCardBridgeCalls = html.includes("window.codexhostUi");
+      const title = parsed.title ?? card.payload.title;
+
+      let originThreadId: string | null = null;
+      let originRoomId: string | null = null;
+      let projectPath: string | null = null;
+      let streamEvent: ArtifactStreamEventScopeInput;
+
+      if (card.scope.kind === "group") {
+        originRoomId = card.scope.roomId;
+        originThreadId = card.scope.senderThreadId ?? null;
+        if (card.scope.senderThreadId) {
+          projectPath = await this.#resolveThreadCwd(card.scope.senderThreadId);
+        }
+        streamEvent = {
+          scopeKind: "group",
+          roomId: card.scope.roomId,
+          threadId: originThreadId,
+          groupSeq: card.scope.seq ?? null,
+        };
+      } else {
+        originThreadId = card.scope.threadId;
+        projectPath = await this.#resolveThreadCwd(card.scope.threadId);
+        streamEvent = {
+          scopeKind: "thread",
+          threadId: card.scope.threadId,
+          turnId: card.scope.turnId ?? null,
+          anchorAfterItemId: card.scope.anchorAfterItemId ?? null,
+        };
+      }
+
+      const detail = await this.#store.create({
+        kind: "web",
+        title,
+        entryPath: "index.html",
+        files: [{ path: "index.html", data: html, mediaType: "text/html" }],
+        projectPath,
+        originThreadId,
+        originRoomId,
+        sourceUiCardId: card.cardId,
+        authorKind: "promote",
+        authorId: null,
+        note: `Promoted from UI card ${card.cardId}`,
+        streamEvent,
+      });
+
+      this.#emitChanged(this.#summaryChangedEvent(detail.artifact));
+      return {
+        created: true,
+        artifact: detail.artifact,
+        containsCardBridgeCalls,
+      };
+    });
+  }
+
+  async listBySourceUiCards(
+    params: ArtifactListBySourceUiCardsParams,
+  ): Promise<ArtifactListBySourceUiCardsResult> {
+    const parsed = artifactListBySourceUiCardsParamsSchema.parse(params);
+    return {
+      items: this.#store.listBySourceUiCards(parsed.cardIds),
+    };
+  }
+
+  // ---- Wave 3: Comments ----
+
+  async listComments(params: ArtifactCommentsListParams = {}): Promise<ArtifactCommentsListResult> {
+    return this.#store.listComments(params);
+  }
+
+  async createCommentDraft(
+    params: ArtifactCommentsCreateDraftParams,
+  ): Promise<ArtifactCommentRecord> {
+    const created = await this.#store.createCommentDraft(params);
+    this.#emitChangedForArtifactId(created.artifactId);
+    return created;
+  }
+
+  async updateCommentDraft(
+    params: ArtifactCommentsUpdateDraftParams,
+  ): Promise<ArtifactCommentRecord> {
+    const updated = await this.#store.updateCommentDraft(params);
+    this.#emitChangedForArtifactId(updated.artifactId);
+    return updated;
+  }
+
+  async deleteCommentDraft(
+    params: ArtifactCommentsDeleteDraftParams,
+  ): Promise<DeleteArtifactCommentDraftResult> {
+    const deleted = this.#store.deleteCommentDraft(params);
+    this.#emitChangedForArtifactId(deleted.artifactId);
+    return deleted;
+  }
+
+  async markCommentsSent(
+    params: ArtifactCommentsMarkSentParams,
+  ): Promise<ArtifactCommentsListResult> {
+    const result = await this.#store.markCommentsSent(params);
+    const notified = new Set<string>();
+    for (const comment of result.comments) {
+      if (!notified.has(comment.artifactId)) {
+        notified.add(comment.artifactId);
+        this.#emitChangedForArtifactId(comment.artifactId);
+      }
+    }
+    return result;
+  }
+
+  async replyComment(params: ArtifactCommentsReplyParams): Promise<ArtifactCommentRecord> {
+    const updated = await this.#store.replyComment(params);
+    this.#emitChangedForArtifactId(updated.artifactId);
+    return updated;
+  }
+
+  async resolveComment(params: ArtifactCommentsResolveParams): Promise<ArtifactCommentRecord> {
+    const updated = await this.#store.resolveComment(params);
+    this.#emitChangedForArtifactId(updated.artifactId);
+    return updated;
+  }
+
+  // ---- Wave 3: Workspace .md Sync ----
+
+  async workspaceSync(params: ArtifactWorkspaceSyncParams): Promise<ArtifactWorkspaceSyncResult> {
+    const parsed = artifactWorkspaceSyncParamsSchema.parse(params);
+    const existing = this.#store.get({ artifactId: parsed.artifactId });
+    const projectPath = existing.artifact.projectPath;
+    if (!projectPath || !path.isAbsolute(projectPath)) {
+      throw new ArtifactsStoreError(
+        ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
+        `Artifact ${parsed.artifactId} does not have a valid absolute projectPath`,
+      );
+    }
+    let realProjectPath: string;
+    try {
+      realProjectPath = await realpath(projectPath);
+      const info = await lstat(realProjectPath);
+      if (!info.isDirectory() || path.dirname(realProjectPath) === realProjectPath) {
+        throw new Error("invalid project root");
+      }
+    } catch {
+      throw new ArtifactsStoreError(
+        ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
+        `Artifact projectPath "${projectPath}" is not an accessible workspace directory`,
+      );
+    }
+
+    const result = await this.#store.workspaceSync(parsed);
+    if (
+      parsed.action === "bind" ||
+      parsed.action === "unbind" ||
+      parsed.action === "pull" ||
+      parsed.action === "push"
+    ) {
+      this.#emitChanged(this.#summaryChangedEvent(result.detail?.artifact ?? existing.artifact));
+    }
+    return result;
+  }
+
+  // ---- Wave 4: Share Ledger Persistence ----
+
+  async listShares(params: ArtifactSharesListParams = {}): Promise<ArtifactSharesListResult> {
+    return this.#store.listShares(params);
+  }
+
+  async upsertShare(params: ArtifactSharesUpsertParams): Promise<ArtifactShareRecord> {
+    const record = this.#store.upsertShare(params);
+    this.#emitChangedForArtifactId(record.artifactId);
+    return record;
+  }
+
+  async removeShare(params: ArtifactSharesRemoveParams): Promise<ArtifactSharesRemoveResult> {
+    const result = this.#store.removeShare(params);
+    if (result.removed) {
+      this.#emitChangedForArtifactId(result.artifactId);
+    }
+    return result;
+  }
+
+  // ---- CLI Comments Operations (strictly hideDrafts: true + caller scope isolation) ----
+
+  async listCommentsFromCli(
+    input: ListArtifactCommentsFromCliInput,
+  ): Promise<ArtifactCommentsListResult> {
+    const parsedThread = hostThreadIdSchema.safeParse(input.threadId);
+    if (!parsedThread.success) throw invalid("threadId is invalid");
+    const callerThreadId = parsedThread.data;
+
+    let explicitRoomId: GroupRoomId | undefined;
+    if (input.roomId !== undefined) {
+      const checked = groupRoomIdSchema.safeParse(input.roomId);
+      if (!checked.success) throw invalid("roomId is invalid");
+      explicitRoomId = checked.data;
+    }
+
+    let artifactId: string | undefined;
+    if (input.artifactId !== undefined) {
+      const checked = artifactIdSchema.safeParse(input.artifactId);
+      if (!checked.success) throw invalid("artifactId is invalid");
+      artifactId = checked.data;
+    }
+
+    const raw = await this.#store.listComments({
+      ...(artifactId !== undefined ? { artifactId } : {}),
+      ...(input.includeResolved !== undefined ? { includeResolved: input.includeResolved } : {}),
+      hideDrafts: true,
+    });
+    const visible: ArtifactCommentRecord[] = [];
+    for (const comment of raw.comments) {
+      if (await this.#isCommentVisibleToCaller(comment, callerThreadId, explicitRoomId)) {
+        visible.push(comment);
+      }
+    }
+    return { comments: visible };
+  }
+
+  async replyCommentFromCli(
+    input: ReplyArtifactCommentFromCliInput,
+  ): Promise<ArtifactCommentRecord> {
+    const parsedThread = hostThreadIdSchema.safeParse(input.threadId);
+    if (!parsedThread.success) throw invalid("threadId is invalid");
+    const callerThreadId = parsedThread.data;
+    const parsedCommentId = artifactCommentIdSchema.safeParse(input.commentId);
+    if (!parsedCommentId.success) throw invalid("commentId is invalid");
+    let explicitRoomId: GroupRoomId | undefined;
+    if (input.roomId !== undefined) {
+      const checked = groupRoomIdSchema.safeParse(input.roomId);
+      if (!checked.success) throw invalid("roomId is invalid");
+      explicitRoomId = checked.data;
+    }
+
+    const existing = await this.#store.getComment(parsedCommentId.data);
+    if (!existing || existing.status === "draft") {
+      throw new ArtifactsStoreError(
+        ARTIFACT_ERROR_CODES.COMMENT_NOT_FOUND,
+        `Artifact comment not found: ${parsedCommentId.data}`,
+      );
+    }
+    const visible = await this.#isCommentVisibleToCaller(existing, callerThreadId, explicitRoomId);
+    if (!visible) {
+      throw forbidden(`Comment ${parsedCommentId.data} is not accessible from this session`);
+    }
+
+    const updated = await this.#store.replyComment({
+      commentId: parsedCommentId.data,
+      body: input.body,
+      authorKind: "agent",
+      authorId: callerThreadId,
+    });
+    this.#emitChangedForArtifactId(updated.artifactId);
+    return updated;
+  }
+
+  async resolveCommentFromCli(
+    input: ResolveArtifactCommentFromCliInput,
+  ): Promise<ArtifactCommentRecord> {
+    const parsedThread = hostThreadIdSchema.safeParse(input.threadId);
+    if (!parsedThread.success) throw invalid("threadId is invalid");
+    const callerThreadId = parsedThread.data;
+    const parsedCommentId = artifactCommentIdSchema.safeParse(input.commentId);
+    if (!parsedCommentId.success) throw invalid("commentId is invalid");
+    let explicitRoomId: GroupRoomId | undefined;
+    if (input.roomId !== undefined) {
+      const checked = groupRoomIdSchema.safeParse(input.roomId);
+      if (!checked.success) throw invalid("roomId is invalid");
+      explicitRoomId = checked.data;
+    }
+
+    const existing = await this.#store.getComment(parsedCommentId.data);
+    if (!existing || existing.status === "draft") {
+      throw new ArtifactsStoreError(
+        ARTIFACT_ERROR_CODES.COMMENT_NOT_FOUND,
+        `Artifact comment not found: ${parsedCommentId.data}`,
+      );
+    }
+    const visible = await this.#isCommentVisibleToCaller(existing, callerThreadId, explicitRoomId);
+    if (!visible) {
+      throw forbidden(`Comment ${parsedCommentId.data} is not accessible from this session`);
+    }
+
+    const updated = await this.#store.resolveComment({
+      commentId: parsedCommentId.data,
+      resolved: input.resolved ?? true,
+      resolvedBy: callerThreadId,
+    });
+    this.#emitChangedForArtifactId(updated.artifactId);
+    return updated;
+  }
+
   // ---- CLI Operations ----
 
   async createFromCli(input: CreateArtifactFromCliInput): Promise<ArtifactDetail> {
@@ -748,6 +1222,8 @@ export class ArtifactsService {
     this.#changeListeners.clear();
     this.#activeTurnResolvers.clear();
     this.#threadCwdResolvers.clear();
+    this.#uiCardLookups.clear();
+    this.#promoteChains.clear();
     if (this.#ownsStore) {
       this.#store.close();
     }

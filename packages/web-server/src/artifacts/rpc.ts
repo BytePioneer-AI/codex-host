@@ -1,13 +1,16 @@
 import {
   ARTIFACTS_CHANGED_WEB_EVENT,
+  ARTIFACTS_COMMENTS_LIST_METHOD,
   ARTIFACTS_DIFF_VERSIONS_METHOD,
   ARTIFACTS_GET_MANIFEST_METHOD,
   ARTIFACTS_GET_METHOD,
+  ARTIFACTS_LIST_BY_SOURCE_UI_CARDS_METHOD,
   ARTIFACTS_LIST_EVENTS_FOR_SCOPE_METHOD,
   ARTIFACTS_LIST_METHOD,
   ARTIFACTS_LIST_VERSIONS_METHOD,
   ARTIFACTS_READ_FILE_METHOD,
   ARTIFACTS_RPC_METHODS,
+  ARTIFACTS_SHARES_LIST_METHOD,
   remotePeerHostIdSchema,
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "../ch-host-client.ts";
@@ -25,6 +28,9 @@ export const ARTIFACTS_BOUNDED_READ_RPC_METHODS = [
   ARTIFACTS_LIST_VERSIONS_METHOD,
   ARTIFACTS_DIFF_VERSIONS_METHOD,
   ARTIFACTS_LIST_EVENTS_FOR_SCOPE_METHOD,
+  ARTIFACTS_LIST_BY_SOURCE_UI_CARDS_METHOD,
+  ARTIFACTS_COMMENTS_LIST_METHOD,
+  ARTIFACTS_SHARES_LIST_METHOD,
 ] as const;
 
 export type ArtifactsHostClient = Pick<ChHostClient, "request"> & {
@@ -165,7 +171,12 @@ export class WebArtifacts {
         } catch (error) {
           if (error instanceof RpcError && "hostData" in error.details) {
             const hostData = asRecord(error.details.hostData);
-            if (typeof hostData.code === "string" && hostData.code.startsWith("ARTIFACT_")) {
+            if (
+              typeof hostData.code === "string" &&
+              (hostData.code.startsWith("ARTIFACT_") ||
+                hostData.code.startsWith("WORKSPACE_SYNC_") ||
+                hostData.code.startsWith("SHARE_"))
+            ) {
               throw new RpcError(hostData.code, error.message, hostData);
             }
           }

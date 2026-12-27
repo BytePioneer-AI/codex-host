@@ -28,17 +28,25 @@ Use this CLI only inside a CodexHost-managed session (where \`CODEXHOST_CLI_PATH
 
 ## When to Use vs Not Use
 
-- **Use \`codexhost artifact\`** for standalone, durable deliverables the user will read,
-  annotate, revise across turns, inspect diffs on, sync to workspace Markdown, or export:
+- **Proactively use \`codexhost artifact\`** (even when the user does not explicitly say "artifact")
+  for substantial, self-contained, durable deliverables (typically >15–20 lines for documents, or
+  any standalone diagram or offline web bundle) that the user will read, save, annotate, revise
+  across turns, inspect diffs on, sync to workspace Markdown, export, or share via public link:
   - \`--kind document\` (entry \`document.md\`): design docs, RFCs, specs, PRDs, architecture
     proposals, audit reports, runbooks, and long-form writing.
   - \`--kind diagram\` (entry \`diagram.mmd\` or \`diagram.svg\`): standalone Mermaid or pure-SVG
     architecture, sequence, state, and data-flow diagrams.
   - \`--kind web\` (entry \`index.html\`): self-contained offline interactive HTML/CSS/JS bundles,
     dashboards, prototypes, and visual reports.
-- **Do not use \`codexhost artifact\`** for short chat answers, routine repository source code
-  edits (edit files in the workspace directly), or in-chat blocking decision cards (use
-  \`codexhost-ui\` for interactive decision cards).
+- **Keep artifacts clean and consolidated**:
+  - Do **not** duplicate the full document or HTML source into chat prose—summarize key points in
+    2–3 lines and link the Artifact instead.
+  - On follow-up revision requests, default to patching the existing Artifact in place via
+    \`artifact update\` rather than creating a second fragmented Artifact.
+- **Do not use \`codexhost artifact\`** for short chat answers, brief code snippets, routine
+  repository source edits (edit workspace files directly), or ephemeral in-chat interactive
+  decision/calculator/option widgets where the user clicks controls to send a choice back (use
+  \`codexhost-ui\` for those).
 
 ## Diagram & Offline Web Packaging Rules
 

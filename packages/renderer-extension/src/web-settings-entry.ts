@@ -59,7 +59,7 @@ interface WebSettingsMountOptions {
 
 let sharedConnectionDiagnostics: RendererConnectionDiagnostics | null = null;
 let sharedInstallationCache: CliInstallationCache | undefined;
-const sharedUpdatePageCache = createRendererUpdatePageCache();
+const sharedUpdatePageCache = createRendererUpdatePageCache({ persist: true });
 
 function getWebConnectionDiagnostics(
   client: RendererModelClient,

@@ -55,10 +55,23 @@ const event: ClientChannelEvent = {
 
 async function fixture(
   t: TestContext,
-  { noAuth = false, safeMode = false, offline = false, result = {} as unknown } = {},
+  {
+    noAuth = false,
+    safeMode = false,
+    offline = false,
+    result = {} as unknown,
+    handler,
+  }: {
+    noAuth?: boolean;
+    safeMode?: boolean;
+    offline?: boolean;
+    result?: unknown;
+    handler?: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+  } = {},
 ) {
   const mock = t.mock.fn<(method: string, params: Record<string, unknown>) => Promise<unknown>>(
-    async () => {
+    async (method, params) => {
+      if (handler) return handler(method, params);
       if (result instanceof Error) throw result;
       return result;
     },
@@ -352,6 +365,35 @@ test("catalog icon route validates extension id and proxies cached image bytes",
     headers: auth,
   });
   assert.equal(bad.status, 400);
+});
+
+test("catalog icon route deduplicates concurrent in-flight Host RPCs", async (t) => {
+  const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+  let releaseRpc!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseRpc = resolve;
+  });
+  const { origin, auth, calls } = await fixture(t, {
+    handler: async () => {
+      await gate;
+      return { mimeType: "image/png", base64: pngBytes.toString("base64") };
+    },
+  });
+
+  const p1 = fetch(`${origin}${HOST_EXTENSION_CATALOG_ICON_PATH}?id=${id}&v=1.0.0`, {
+    headers: auth,
+  });
+  const p2 = fetch(`${origin}${HOST_EXTENSION_CATALOG_ICON_PATH}?id=${id}&v=1.0.0`, {
+    headers: auth,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  releaseRpc();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  assert.deepEqual(Buffer.from(await r1.arrayBuffer()), pngBytes);
+  assert.deepEqual(Buffer.from(await r2.arrayBuffer()), pngBytes);
+  assert.equal(calls().length, 1);
 });
 
 test("catalog screenshot route validates id and index and proxies cached image bytes", async (t) => {

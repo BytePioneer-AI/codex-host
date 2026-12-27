@@ -32,6 +32,24 @@ interface RemoteCreditsCacheEntry {
 }
 
 let remoteCreditsCache: RemoteCreditsCacheEntry | null = null;
+let remoteCreditsInFlight: {
+  readonly url: string;
+  readonly promise: Promise<readonly SponsorCreditEntry[] | null>;
+} | null = null;
+
+function getCachedRemoteSponsorCredits(
+  url: string,
+  now = Date.now(),
+): readonly SponsorCreditEntry[] | null {
+  if (
+    remoteCreditsCache &&
+    remoteCreditsCache.url === url &&
+    now - remoteCreditsCache.fetchedAt < REMOTE_CREDITS_CACHE_TTL_MS
+  ) {
+    return remoteCreditsCache.credits;
+  }
+  return null;
+}
 
 function creditsFingerprint(list: readonly SponsorCreditEntry[]): string {
   return JSON.stringify(list);
@@ -42,43 +60,66 @@ async function fetchRemoteSponsorCredits(
   signal: AbortSignal,
   fetcher?: typeof fetch,
 ): Promise<readonly SponsorCreditEntry[] | null> {
-  const now = Date.now();
-  if (
-    !fetcher &&
-    remoteCreditsCache &&
-    remoteCreditsCache.url === url &&
-    now - remoteCreditsCache.fetchedAt < REMOTE_CREDITS_CACHE_TTL_MS
-  ) {
-    return remoteCreditsCache.credits;
+  if (!fetcher) {
+    const cached = getCachedRemoteSponsorCredits(url);
+    if (cached) return cached;
+    if (remoteCreditsInFlight && remoteCreditsInFlight.url === url) {
+      if (signal.aborted) return null;
+      return new Promise<readonly SponsorCreditEntry[] | null>((resolve) => {
+        const onAbort = (): void => resolve(null);
+        signal.addEventListener("abort", onAbort, { once: true });
+        void remoteCreditsInFlight!.promise.then((data) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(signal.aborted ? null : data);
+        });
+      });
+    }
   }
 
   const runFetch = fetcher ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : null);
   if (!runFetch || signal.aborted) return null;
 
   const controller = new AbortController();
-  const onParentAbort = (): void => controller.abort();
+  const onParentAbort = (): void => {
+    if (fetcher) controller.abort();
+  };
   signal.addEventListener("abort", onParentAbort, { once: true });
   const timeout = setTimeout(() => controller.abort(), REMOTE_CREDITS_TIMEOUT_MS);
 
-  try {
-    const response = await runFetch(url, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      cache: "no-cache",
-      signal: controller.signal,
-    });
-    if (!response.ok) return null;
-    const payload: unknown = await response.json();
-    const parsed = parseSponsorCreditsPayload(payload);
-    if (!parsed || parsed.length === 0) return null;
-    if (!fetcher) {
-      remoteCreditsCache = { url, fetchedAt: Date.now(), credits: parsed };
+  let task: Promise<readonly SponsorCreditEntry[] | null> | undefined;
+  task = (async (): Promise<readonly SponsorCreditEntry[] | null> => {
+    try {
+      const response = await runFetch(url, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+      if (!response.ok) return null;
+      const payload: unknown = await response.json();
+      const parsed = parseSponsorCreditsPayload(payload);
+      if (!parsed || parsed.length === 0) return null;
+      if (!fetcher) {
+        remoteCreditsCache = { url, fetchedAt: Date.now(), credits: parsed };
+      }
+      return parsed;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+      if (!fetcher && remoteCreditsInFlight?.promise === task) {
+        remoteCreditsInFlight = null;
+      }
     }
-    return parsed;
-  } catch {
-    return null;
+  })();
+
+  if (!fetcher) {
+    remoteCreditsInFlight = { url, promise: task };
+  }
+
+  try {
+    const result = await task;
+    return signal.aborted ? null : result;
   } finally {
-    clearTimeout(timeout);
     signal.removeEventListener("abort", onParentAbort);
   }
 }
@@ -475,7 +516,11 @@ export function createSponsorSettingsPage(
       heroShell.append(heroHead, heroPanel);
 
       // ================= Supporters Honor Ledger (TuffUI Shell + affectUI Clean Rows) =================
-      let activeCredits: readonly SponsorCreditEntry[] = credits;
+      const initialCredits: readonly SponsorCreditEntry[] =
+        (!options.fetchImpl && resolvedRemoteUrl
+          ? getCachedRemoteSponsorCredits(resolvedRemoteUrl)
+          : null) ?? credits;
+      let activeCredits: readonly SponsorCreditEntry[] = initialCredits;
       let userToggledCredits = false;
       const creditsShell = document.createElement("section");
       creditsShell.className = "sponsor-shell sponsor-credits-shell";
@@ -766,7 +811,7 @@ export function createSponsorSettingsPage(
         syncTierLinkage();
       };
 
-      renderCredits(credits);
+      renderCredits(initialCredits);
 
       creditsToggle.addEventListener("click", () => {
         userToggledCredits = true;

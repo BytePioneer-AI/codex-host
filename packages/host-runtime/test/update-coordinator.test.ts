@@ -1357,4 +1357,71 @@ describe("Host update coordinator", () => {
       coordinator.dispose?.();
     }
   });
+
+  it("deduplicates in-flight releases(), isolates caller aborts, and bypasses TTL on force: true", async () => {
+    const fixture = await npmFixture();
+    let clockMs = 1_700_000_000_000;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let callCount = 0;
+
+    const fetchRecentReleases = vi.fn(async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        await firstGate;
+      }
+      return [
+        {
+          version: callCount === 1 ? "1.2.3" : "1.2.4",
+          tagName: callCount === 1 ? "v1.2.3" : "v1.2.4",
+          publishedAt: "2026-12-23T00:00:00Z",
+          releaseNotes: `Release #${callCount}`,
+          releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+        },
+      ];
+    });
+
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+      fetchLatest: async () => release("1.2.3"),
+      fetchRecentReleases,
+      releaseHistoryTtlMs: 60_000,
+      now: () => clockMs,
+    });
+
+    try {
+      const abort1 = new AbortController();
+      const abort2 = new AbortController();
+      const p1 = coordinator.releases!({ limit: 8, signal: abort1.signal });
+      const p2 = coordinator.releases!({ limit: 8, signal: abort2.signal });
+
+      // Aborting caller 1 must not cancel the shared fetch for caller 2.
+      abort1.abort();
+      const r1 = await p1;
+      expect(r1.degraded).toBe(true);
+
+      releaseFirst();
+      const r2 = await p2;
+      expect(r2.degraded).toBeUndefined();
+      expect(r2.releases.map((entry) => entry.version)).toEqual(["1.2.3"]);
+      expect(fetchRecentReleases).toHaveBeenCalledTimes(1);
+
+      // Within TTL, non-force returns cached result.
+      clockMs += 10_000;
+      const cached = await coordinator.releases!({ limit: 8 });
+      expect(cached.releases.map((entry) => entry.version)).toEqual(["1.2.3"]);
+      expect(fetchRecentReleases).toHaveBeenCalledTimes(1);
+
+      // force: true bypasses TTL and fetches fresh release history.
+      const forced = await coordinator.releases!({ limit: 8, force: true });
+      expect(forced.releases.map((entry) => entry.version)).toEqual(["1.2.4"]);
+      expect(fetchRecentReleases).toHaveBeenCalledTimes(2);
+    } finally {
+      coordinator.dispose?.();
+    }
+  });
 });

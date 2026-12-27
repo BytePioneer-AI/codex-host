@@ -46,7 +46,12 @@ import {
   type RelayV2DirectoryNode,
   type RelayV2RankedNode,
 } from "../remote-relay-v2/nodes.ts";
-import { OfficialV2CatalogCache, previewOfficialV2Nodes } from "./v2-catalog-cache.ts";
+import {
+  DEFAULT_V2_PROBE_CACHE_TTL_MS,
+  OfficialV2CatalogCache,
+  OfficialV2ProbeCache,
+  previewOfficialV2Nodes,
+} from "./v2-catalog-cache.ts";
 import {
   buildOfficialConnectedV2State,
   normalizeNodeUrlKey,
@@ -111,6 +116,7 @@ export class RemoteRelay {
   private readonly v2PinnedChannel: OfficialV2PinnedChannel;
   private readonly v2AuxiliaryPool: OfficialV2AuxiliaryPool;
   private readonly v2CatalogCache: OfficialV2CatalogCache;
+  private readonly v2ProbeCache: OfficialV2ProbeCache;
   private readonly drainingV2Handles = new Set<RelayV2ClientHandle>();
   private v2SupportsCompactLink = false;
   private readonly selfHostedUpdater: SelfHostedRelayV2Updater;
@@ -176,6 +182,10 @@ export class RemoteRelay {
         this.v2Options?.allDrainingRetryMs ?? DEFAULT_V2_ALL_DRAINING_RETRY_MS,
     });
     this.v2CatalogCache = new OfficialV2CatalogCache(data);
+    this.v2ProbeCache = new OfficialV2ProbeCache(
+      () => this.v2Options?.probeCacheTtlMs ?? DEFAULT_V2_PROBE_CACHE_TTL_MS,
+      () => this.v2Options?.probeNow?.() ?? Date.now(),
+    );
     this.v2AuxiliaryPool = new OfficialV2AuxiliaryPool({
       ...sharedChannelDeps,
       getProbeResults: () => this.v2CatalogCache.probes,
@@ -235,14 +245,16 @@ export class RemoteRelay {
     return this.authenticated && saved.relayEnabled && isOfficialV2SavedConfig(saved);
   }
 
+  private connectedV2RelayUrl(): string | undefined {
+    return this.state.status === "connected" && this.state.protocol === "v2"
+      ? this.state.relayUrl
+      : undefined;
+  }
+
   get access(): NonNullable<WebAccessState["relay"]> {
     const saved = readServiceOptions(this.data);
-    const connectedRelayUrl =
-      this.state.status === "connected" && this.state.protocol === "v2"
-        ? this.state.relayUrl
-        : undefined;
     const v2Nodes: WebRelayV2Node[] | undefined = this.isOfficialV2DirectoryAllowed()
-      ? this.v2CatalogCache.toWebNodes(connectedRelayUrl)
+      ? this.v2CatalogCache.toWebNodes(this.connectedV2RelayUrl())
       : undefined;
     return projectRelayAccess({
       saved,
@@ -571,8 +583,19 @@ export class RemoteRelay {
    * stuck waiting on the retry timer with no active primary handle, immediately attaches to the
    * best usable node discovered by the probe.
    */
-  async probeV2Nodes(): Promise<WebRelayV2Node[]> {
-    if (!this.isOfficialV2DirectoryAllowed()) return previewOfficialV2Nodes(this.v2Options);
+  async probeV2Nodes(options: { readonly force?: boolean } = {}): Promise<WebRelayV2Node[]> {
+    const officialAllowed = this.isOfficialV2DirectoryAllowed();
+    const { nodes, fromCache } = await this.v2ProbeCache.run(
+      `${this.v2Session}:${officialAllowed ? "official" : "preview"}`,
+      { force: options.force === true, bypassCache: this.v2AllDrainingRetryTimer !== undefined },
+      () => this.runProbeV2NodesLive(officialAllowed),
+    );
+    if (!fromCache || !officialAllowed) return nodes;
+    return this.v2CatalogCache.toWebNodes(this.connectedV2RelayUrl()) ?? nodes;
+  }
+
+  private async runProbeV2NodesLive(officialAllowed: boolean): Promise<WebRelayV2Node[]> {
+    if (!officialAllowed) return previewOfficialV2Nodes(this.v2Options);
     const session = this.v2Session;
     const catalog = await this.refreshV2Nodes(true);
     const healthyNodes = catalog.filter((node) => isRelayV2NodePrimaryEligible(node));
@@ -623,12 +646,8 @@ export class RemoteRelay {
       }
     }
 
-    const connectedRelayUrl =
-      this.state.status === "connected" && this.state.protocol === "v2"
-        ? this.state.relayUrl
-        : undefined;
     return toWebRelayV2Nodes(this.v2CatalogCache.nodes, this.v2CatalogCache.probes, {
-      connectedRelayUrl,
+      connectedRelayUrl: this.connectedV2RelayUrl(),
     });
   }
 

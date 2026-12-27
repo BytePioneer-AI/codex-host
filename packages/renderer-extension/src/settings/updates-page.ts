@@ -1388,11 +1388,14 @@ export function createUpdatesSettingsPage(
 
       const initialClient = getClient();
       if (initialClient && latestCheckResult) {
-        // Instant paint from session cache without blocking skeleton or spinner.
+        // Instant paint from session/localStorage cache without blocking skeleton or spinner.
         renderCheck(latestCheckResult, initialClient);
         loadReleaseHistory(initialClient, false);
         void load({ silent: true });
       } else {
+        if (latestHistoryResult && latestHistoryResult.releases.length > 0) {
+          renderReleaseTimeline();
+        }
         if (initialClient) loadReleaseHistory(initialClient, false);
         void load();
       }

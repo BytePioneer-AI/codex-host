@@ -224,6 +224,9 @@ export function createHostUpdateCoordinator(
   } | null = null;
   let activeReleaseHistory: {
     capacity: number;
+    force: boolean;
+    controller: AbortController;
+    waiters: number;
     promise: Promise<UpdateReleaseHistoryResult>;
   } | null = null;
   let currentStatusPath: string | null = null;
@@ -865,6 +868,74 @@ export function createHostUpdateCoordinator(
     }
   }
 
+  function startReleaseHistoryFlight(
+    limit: number,
+    force: boolean,
+  ): NonNullable<typeof activeReleaseHistory> {
+    const controller = new AbortController();
+    const flight = {
+      capacity: limit,
+      force,
+      controller,
+      waiters: 0,
+      promise: undefined as unknown as Promise<UpdateReleaseHistoryResult>,
+    };
+    flight.promise = fetchReleaseHistoryLive(limit, controller.signal).finally(() => {
+      if (activeReleaseHistory === flight) activeReleaseHistory = null;
+    });
+    activeReleaseHistory = flight;
+    return flight;
+  }
+
+  function awaitReleaseHistoryFlight(
+    flight: NonNullable<typeof activeReleaseHistory>,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<UpdateReleaseHistoryResult> {
+    if (signal?.aborted) {
+      return Promise.resolve(fallbackReleaseHistory(limit));
+    }
+    flight.waiters += 1;
+    let settled = false;
+    const releaseWaiter = (): void => {
+      if (settled) return;
+      settled = true;
+      flight.waiters = Math.max(0, flight.waiters - 1);
+      if (flight.waiters === 0) flight.controller.abort();
+    };
+    if (!signal) {
+      return flight.promise.then(
+        (result) => {
+          releaseWaiter();
+          return { ...result, releases: result.releases.slice(0, limit) };
+        },
+        (error: unknown) => {
+          releaseWaiter();
+          throw error;
+        },
+      );
+    }
+    return new Promise<UpdateReleaseHistoryResult>((resolve, reject) => {
+      const onAbort = (): void => {
+        releaseWaiter();
+        resolve(fallbackReleaseHistory(limit));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      flight.promise.then(
+        (result) => {
+          signal.removeEventListener("abort", onAbort);
+          releaseWaiter();
+          resolve({ ...result, releases: result.releases.slice(0, limit) });
+        },
+        (error: unknown) => {
+          signal.removeEventListener("abort", onAbort);
+          releaseWaiter();
+          reject(error);
+        },
+      );
+    });
+  }
+
   const coordinator: HostUpdateCoordinator = Object.freeze({
     async check(
       signalOrOptions?: AbortSignal | HostUpdateCheckOptions,
@@ -920,37 +991,27 @@ export function createHostUpdateCoordinator(
         const ageMs = Math.max(0, now() - cachedReleaseHistory.fetchedAt);
         const isStale = releaseHistoryTtlMs === 0 || ageMs >= releaseHistoryTtlMs;
         if (isStale && !disposed && activeReleaseHistory === null) {
-          const refresh = {
-            capacity: cachedReleaseHistory.capacity,
-            promise: fetchReleaseHistoryLive(
-              cachedReleaseHistory.capacity,
-              backgroundAbort.signal,
-            ).finally(() => {
-              if (activeReleaseHistory === refresh) activeReleaseHistory = null;
-            }),
-          };
-          activeReleaseHistory = refresh;
-          void refresh.promise.catch(() => undefined);
+          const refresh = startReleaseHistoryFlight(cachedReleaseHistory.capacity, false);
+          void awaitReleaseHistoryFlight(
+            refresh,
+            cachedReleaseHistory.capacity,
+            backgroundAbort.signal,
+          ).catch(() => undefined);
         }
         return {
           releases: cachedReleaseHistory.entries.slice(0, limit),
           fetchedAt: cachedReleaseHistory.fetchedAt,
         };
       }
-      if (!activeReleaseHistory || activeReleaseHistory.capacity < limit) {
-        const flight = {
-          capacity: limit,
-          promise: fetchReleaseHistoryLive(limit, releaseOptions.signal).finally(() => {
-            if (activeReleaseHistory === flight) activeReleaseHistory = null;
-          }),
-        };
-        activeReleaseHistory = flight;
+      if (releaseOptions.signal?.aborted) {
+        return fallbackReleaseHistory(limit);
       }
-      const result = await activeReleaseHistory.promise;
-      return {
-        ...result,
-        releases: result.releases.slice(0, limit),
-      };
+      const existing = activeReleaseHistory;
+      const flight =
+        !existing || existing.capacity < limit || (force && !existing.force)
+          ? startReleaseHistoryFlight(Math.max(limit, existing?.capacity ?? limit), force)
+          : existing;
+      return awaitReleaseHistoryFlight(flight, limit, releaseOptions.signal);
     },
 
     async start(): Promise<UpdateStartResult> {

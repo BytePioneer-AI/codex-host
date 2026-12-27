@@ -59,6 +59,8 @@ export interface RemoteRelayV2Options {
   triggerSelfHostedUpdate?: typeof triggerRelayV2RemoteSelfUpdate | undefined;
   onStateChanged?: (() => void) | undefined;
   auxiliaryExcludeTtlMs?: number | undefined;
+  probeCacheTtlMs?: number | undefined;
+  probeNow?: (() => number) | undefined;
 }
 
 export interface RelaySetConfiguration {

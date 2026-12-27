@@ -172,6 +172,29 @@ interface RemoteContributorsCacheEntry {
 }
 
 let remoteContributorsCache: RemoteContributorsCacheEntry | null = null;
+let remoteContributorsInFlight: {
+  readonly url: string;
+  readonly promise: Promise<ContributorsDataset | null>;
+} | null = null;
+
+export function getCachedRemoteContributorsData(
+  url: string,
+  now = Date.now(),
+): ContributorsDataset | null {
+  if (
+    remoteContributorsCache &&
+    remoteContributorsCache.url === url &&
+    now - remoteContributorsCache.fetchedAt < REMOTE_CONTRIBUTORS_CACHE_TTL_MS
+  ) {
+    return remoteContributorsCache.data;
+  }
+  return null;
+}
+
+export function clearRemoteContributorsCache(): void {
+  remoteContributorsCache = null;
+  remoteContributorsInFlight = null;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -316,43 +339,66 @@ export async function fetchRemoteContributorsData(
   signal: AbortSignal,
   fetcher?: typeof fetch,
 ): Promise<ContributorsDataset | null> {
-  const now = Date.now();
-  if (
-    !fetcher &&
-    remoteContributorsCache &&
-    remoteContributorsCache.url === url &&
-    now - remoteContributorsCache.fetchedAt < REMOTE_CONTRIBUTORS_CACHE_TTL_MS
-  ) {
-    return remoteContributorsCache.data;
+  if (!fetcher) {
+    const cached = getCachedRemoteContributorsData(url);
+    if (cached) return cached;
+    if (remoteContributorsInFlight && remoteContributorsInFlight.url === url) {
+      if (signal.aborted) return null;
+      return new Promise<ContributorsDataset | null>((resolve) => {
+        const onAbort = (): void => resolve(null);
+        signal.addEventListener("abort", onAbort, { once: true });
+        void remoteContributorsInFlight!.promise.then((data) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(signal.aborted ? null : data);
+        });
+      });
+    }
   }
 
   const runFetch = fetcher ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : null);
   if (!runFetch || signal.aborted) return null;
 
   const controller = new AbortController();
-  const onParentAbort = (): void => controller.abort();
+  const onParentAbort = (): void => {
+    if (fetcher) controller.abort();
+  };
   signal.addEventListener("abort", onParentAbort, { once: true });
   const timeout = setTimeout(() => controller.abort(), REMOTE_CONTRIBUTORS_TIMEOUT_MS);
 
-  try {
-    const response = await runFetch(url, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      cache: "no-cache",
-      signal: controller.signal,
-    });
-    if (!response.ok) return null;
-    const payload: unknown = await response.json();
-    const parsed = parseContributorsPayload(payload);
-    if (!parsed) return null;
-    if (!fetcher) {
-      remoteContributorsCache = { url, fetchedAt: Date.now(), data: parsed };
+  let task: Promise<ContributorsDataset | null> | undefined;
+  task = (async (): Promise<ContributorsDataset | null> => {
+    try {
+      const response = await runFetch(url, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+      if (!response.ok) return null;
+      const payload: unknown = await response.json();
+      const parsed = parseContributorsPayload(payload);
+      if (!parsed) return null;
+      if (!fetcher) {
+        remoteContributorsCache = { url, fetchedAt: Date.now(), data: parsed };
+      }
+      return parsed;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+      if (!fetcher && remoteContributorsInFlight?.promise === task) {
+        remoteContributorsInFlight = null;
+      }
     }
-    return parsed;
-  } catch {
-    return null;
+  })();
+
+  if (!fetcher) {
+    remoteContributorsInFlight = { url, promise: task };
+  }
+
+  try {
+    const result = await task;
+    return signal.aborted ? null : result;
   } finally {
-    clearTimeout(timeout);
     signal.removeEventListener("abort", onParentAbort);
   }
 }

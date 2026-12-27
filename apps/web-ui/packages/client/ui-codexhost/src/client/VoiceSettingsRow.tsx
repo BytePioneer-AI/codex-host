@@ -25,6 +25,11 @@ import {
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import { ApiError, voiceApi } from "./api.ts";
+import {
+  fetchVoiceConfigSwr,
+  getCachedVoiceConfig,
+  setCachedVoiceConfig,
+} from "./voice-config-cache.ts";
 import css from "./VoiceSettingsRow.module.css";
 
 export type VoiceSettingsRowProps = PropsRuntime<"settings.general.item"> &
@@ -69,17 +74,23 @@ function slotForMode(
 export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
   const id = useId();
   const selectorRef = useRef<HTMLButtonElement>(null);
+  const initialSnapshot = getCachedVoiceConfig();
+  const initialMode: VoiceProviderMode = initialSnapshot?.mode ?? "codex";
+  const initialSlot = initialMode === "codex" ? null : slotForMode(initialSnapshot, initialMode);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [snapshot, setSnapshot] = useState<VoiceConfigSnapshot | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [snapshot, setSnapshot] = useState<VoiceConfigSnapshot | null>(initialSnapshot);
+  const [loading, setLoading] = useState(initialSnapshot === null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [mode, setMode] = useState<VoiceProviderMode>("codex");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [model, setModel] = useState("");
+  const [mode, setMode] = useState<VoiceProviderMode>(initialMode);
+  const [baseUrl, setBaseUrl] = useState(initialSlot?.baseUrl ?? "");
+  const [model, setModel] = useState(initialSlot?.model ?? "");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [clearApiKey, setClearApiKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "saved" | "error"; text: string } | null>(null);
+  const userEditedRef = useRef(false);
+  const hasSnapshotRef = useRef(initialSnapshot !== null);
+  hasSnapshotRef.current = snapshot !== null;
 
   const loadDraftForMode = (
     nextSnapshot: VoiceConfigSnapshot | null,
@@ -100,21 +111,25 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
 
   useEffect(() => {
     let active = true;
-    void voiceApi.getConfig().then(
+    void fetchVoiceConfigSwr(() => voiceApi.getConfig()).then(
       (next) => {
         if (!active) return;
         setSnapshot(next);
-        loadDraftForMode(next, next.mode);
+        if (!userEditedRef.current) {
+          loadDraftForMode(next, next.mode);
+        }
         setLoadError(null);
         setLoading(false);
       },
       (error: unknown) => {
         if (!active) return;
-        setLoadError(
-          error instanceof ApiError && error.code === "voice/host-incompatible"
-            ? t("voice.error.host-incompatible")
-            : t("voiceSettings.loadFailed"),
-        );
+        if (!hasSnapshotRef.current) {
+          setLoadError(
+            error instanceof ApiError && error.code === "voice/host-incompatible"
+              ? t("voice.error.host-incompatible")
+              : t("voiceSettings.loadFailed"),
+          );
+        }
         setLoading(false);
       },
     );
@@ -124,6 +139,8 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
   }, [t]);
 
   const applySavedSnapshot = (next: VoiceConfigSnapshot): void => {
+    userEditedRef.current = false;
+    setCachedVoiceConfig(next);
     setSnapshot(next);
     loadDraftForMode(next, next.mode);
   };
@@ -132,6 +149,7 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
     selectorRef.current?.focus({ preventScroll: true });
     setMenuOpen(false);
     if (saving || nextMode === mode) return;
+    userEditedRef.current = true;
     setFeedback(null);
     if (nextMode === "codex") {
       setSaving(true);
@@ -235,8 +253,8 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
   const savedHost = savedSlot ? hostFromUrl(savedSlot.baseUrl) : null;
 
   let subtitle: string;
-  if (loading) {
-    subtitle = t("voiceSettings.loading");
+  if (loading && snapshot === null) {
+    subtitle = "";
   } else if (loadError !== null) {
     subtitle = loadError;
   } else if (mode === "codex") {
@@ -377,6 +395,7 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
                     disabled={saving || panelPhase === "closing"}
                     data-voice-base-url
                     onChange={(event) => {
+                      userEditedRef.current = true;
                       setBaseUrl(event.currentTarget.value);
                       setFeedback(null);
                     }}
@@ -408,6 +427,7 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
                     disabled={saving || panelPhase === "closing"}
                     data-voice-model
                     onChange={(event) => {
+                      userEditedRef.current = true;
                       setModel(event.currentTarget.value);
                       setFeedback(null);
                     }}
@@ -435,6 +455,7 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
                     disabled={saving || panelPhase === "closing"}
                     data-voice-api-key
                     onChange={(event) => {
+                      userEditedRef.current = true;
                       setApiKeyInput(event.currentTarget.value);
                       if (clearApiKey) setClearApiKey(false);
                       setFeedback(null);
@@ -473,6 +494,7 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
                     disabled={saving || panelPhase === "closing"}
                     data-voice-base-url
                     onChange={(event) => {
+                      userEditedRef.current = true;
                       setBaseUrl(event.currentTarget.value);
                       setFeedback(null);
                     }}
@@ -546,7 +568,7 @@ export function VoiceSettingsRow({ t }: VoiceSettingsRowProps): ReactNode {
               ref={selectorRef}
               type="button"
               className={settingsControlStyles.trigger}
-              disabled={loading || saving || loadError !== null}
+              disabled={saving || loadError !== null}
               aria-labelledby={`${id}-title ${id}-mode-value`}
               aria-haspopup="menu"
               aria-expanded={menuOpen}

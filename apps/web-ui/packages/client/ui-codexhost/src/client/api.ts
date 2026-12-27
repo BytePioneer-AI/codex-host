@@ -849,8 +849,8 @@ export async function copyText(text: string): Promise<void> {
 export const accessTokenApi = {
   relay: async (enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState> =>
     call<WebRelayState>("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
-  probeRelayNodes: async (): Promise<WebRelayV2Node[]> =>
-    call<WebRelayV2Node[]>("codexhost/relayProbeV2Nodes", {}),
+  probeRelayNodes: async (options?: { force?: boolean }): Promise<WebRelayV2Node[]> =>
+    call<WebRelayV2Node[]>("codexhost/relayProbeV2Nodes", options?.force ? { force: true } : {}),
   updateSelfHostedRelay: async (): Promise<WebRelaySelfUpdateResult> =>
     call<WebRelaySelfUpdateResult>("codexhost/relayUpdateSelfHosted", {}),
   migrateToV2: async (params: RelayMigrateToV2Params = {}): Promise<RelayMigrateToV2Result> =>

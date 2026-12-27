@@ -328,11 +328,10 @@ export function SlidingTabs<T extends string = string>({
     if (typeof ResizeObserver === "function") {
       ro = new ResizeObserver((entries) => {
         if (shellDeferrer.defer()) {
-          // For flex (non-fullWidth) tabs, left-aligned option offsets stay fixed
-          // while the container resizes; only fullWidth grid tracks need live pill
-          // alignment, and running it here (post-layout) avoids forcing a layout
-          // inside requestAnimationFrame.
-          if (fullWidth) place(false);
+          // `.pill` is positioned via `left` + `right` relative to `.track`, so
+          // keep it aligned directly inside ResizeObserver (post-layout, zero
+          // forced reflow) while deferring `measure()` and `fades()` until release.
+          place(false);
           return;
         }
         const contentResized = entries.some(

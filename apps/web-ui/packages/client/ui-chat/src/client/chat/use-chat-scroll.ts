@@ -34,7 +34,9 @@ import {
 import {
   installTopOverscanMeasureSync,
   isIOSWebKitBrowser,
+  isShellResizing,
   measureVirtualRowHeight,
+  observeVerticalScrollRect,
   readResizeObserverBoxSize,
   useRetainedKeySequence,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -57,7 +59,14 @@ import {
   type ScrollDirection,
 } from "./follow-policy.ts";
 import { locateResponseAnnotation } from "./response-selection.ts";
-import { captureReadingAnchor, readingAnchorDelta, type ReadingAnchor } from "./reading-anchor.ts";
+import {
+  captureReadingAnchor,
+  createWidthResizeSettler,
+  pruneOffscreenVirtualSizes,
+  readingAnchorDelta,
+  readViewportAndColumnResize,
+  type ReadingAnchor,
+} from "./reading-anchor.ts";
 import {
   normalizedScrollMetrics,
   registerReflowScrollWriter,
@@ -573,6 +582,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     followOnAppend: false,
     scrollEndThreshold: -1,
     scrollToFn: markedElementScroll,
+    observeElementRect: observeVerticalScrollRect,
     useCachedMeasurements: false,
     useAnimationFrameWithResizeObserver: false,
     useScrollendEvent: false,
@@ -946,7 +956,11 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       if (!v || policyRef.current.mode !== "released" || policyRef.current.inputHeld) {
         return;
       }
-      if (widthResizeSettleTimerRef.current !== null && widthResizeAnchorRef.current) return;
+      if (
+        (widthResizeSettleTimerRef.current !== null || isShellResizing(el)) &&
+        widthResizeAnchorRef.current
+      )
+        return;
       const item = v.getVirtualItemForOffset((v.scrollOffset ?? el.scrollTop) + headerInset);
       const row = item && v.elementsCache.get(item.key);
       if (!row?.isConnected) return;
@@ -994,35 +1008,18 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     if (el === null || typeof ResizeObserver === "undefined") return;
 
     const colTarget = col ?? el;
-    const handleResize = (entries: readonly ResizeObserverEntry[]): void => {
-      let nextViewportHeight: number | null = null;
-      let nextViewportWidth: number | null = null;
-      let nextColWidth: number | null = null;
-      let sawViewport = false;
-      let sawCol = false;
+    const settler = createWidthResizeSettler(el, 140, widthResizeSettleTimerRef, (settled) => {
+      pruneOffscreenVirtualSizes(virtualizerRef.current, deferredMeasureKeysRef.current);
+      setSettledWidth(settled);
+      if (policyRef.current.mode === "released") schedulePersistReadingPosition();
+    });
 
-      for (const entry of entries) {
-        if (entry.target === el) {
-          sawViewport = true;
-        }
-        if (entry.target === colTarget) {
-          sawCol = true;
-          const borderBox = readResizeObserverBoxSize(entry, "border-box");
-          if (borderBox !== null) {
-            nextColWidth = Math.round(borderBox.inlineSize);
-          }
-        }
-      }
-
-      // Read viewport padding-box geometry (matching `wideTables` CSS padding deduction)
-      // and any missing column width BEFORE mutating CSS custom properties or React state.
-      if (sawViewport) {
-        nextViewportHeight = Math.round(el.clientHeight);
-        nextViewportWidth = Math.round(el.clientWidth);
-      }
-      if (sawCol && nextColWidth === null) {
-        nextColWidth = Math.round(colTarget.getBoundingClientRect().width);
-      }
+    const observer = new ResizeObserver((entries) => {
+      const {
+        viewportHeight: nextViewportHeight,
+        viewportWidth: nextViewportWidth,
+        colWidth: nextColWidth,
+      } = readViewportAndColumnResize(entries, el, colTarget);
 
       if (nextViewportHeight !== null) {
         setViewportHeight((prev) => (prev === nextViewportHeight ? prev : nextViewportHeight));
@@ -1053,31 +1050,13 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
         }
       }
 
-      if (widthResizeSettleTimerRef.current !== null)
-        clearTimeout(widthResizeSettleTimerRef.current);
-      widthResizeSettleTimerRef.current = setTimeout(() => {
-        widthResizeSettleTimerRef.current = null;
-        const v = virtualizerRef.current;
-        if (v === null) return;
-        for (const key of v.itemSizeCache.keys()) {
-          if (!v.elementsCache.has(key)) {
-            v.itemSizeCache.delete(key);
-            deferredMeasureKeysRef.current.delete(key);
-          }
-        }
-        setSettledWidth(nextColWidth);
-        if (policyRef.current.mode === "released") schedulePersistReadingPosition();
-      }, 140);
-    };
-
-    const observer = new ResizeObserver(handleResize);
+      settler.schedule(nextColWidth);
+    });
     observer.observe(el);
     if (col !== null) observer.observe(col);
     return () => {
+      settler.dispose();
       observer.disconnect();
-      if (widthResizeSettleTimerRef.current !== null)
-        clearTimeout(widthResizeSettleTimerRef.current);
-      widthResizeSettleTimerRef.current = null;
     };
   }, [headerInset, schedulePersistReadingPosition, scrollToEndFollow, wideTables, writeScrollTop]);
 

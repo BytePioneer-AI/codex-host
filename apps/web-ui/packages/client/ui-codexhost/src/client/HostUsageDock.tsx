@@ -12,6 +12,7 @@ import { createPortal } from "react-dom";
 import type { UseProjection } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  createShellResizeDeferrer,
   Tooltip,
   useAnchoredPosition,
   useDismissOnOutsidePointer,
@@ -666,11 +667,18 @@ function ComposerIndicators({
       });
     };
     check();
-    const observer = new ResizeObserver(check);
+    const deferrer = createShellResizeDeferrer(el, check);
+    const observer = new ResizeObserver(() => {
+      if (deferrer.defer()) return;
+      check();
+    });
     observer.observe(el);
     if (dock) observer.observe(dock);
     if (container && container !== dock) observer.observe(container);
-    return () => observer.disconnect();
+    return () => {
+      deferrer.dispose();
+      observer.disconnect();
+    };
   }, [active.length]);
 
   if (active.length === 0) return null;

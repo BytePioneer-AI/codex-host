@@ -1,3 +1,5 @@
+import { createShellResizeDeferrer } from "@deepseek-ai/dsh-client-ui-primitives";
+
 /** Content-sized model collapse and opt-in phone action overflow. */
 export interface ControlRowLayout {
   readonly phone: boolean;
@@ -189,7 +191,14 @@ export function observeControlRow(
       measure();
     }
   };
-  const resize = new ResizeObserver(scheduleMeasure);
+  const shellDeferrer = createShellResizeDeferrer(row, () => {
+    if (!disposed) scheduleMeasure();
+  });
+  const onResizeOrPosture = (): void => {
+    if (shellDeferrer.defer()) return;
+    scheduleMeasure();
+  };
+  const resize = new ResizeObserver(onResizeOrPosture);
   const watchControls = (): void => {
     const current = collectLayoutControls();
     for (const node of observed) {
@@ -227,7 +236,7 @@ export function observeControlRow(
       "data-toolbar-activity",
     ],
   });
-  const posture = new MutationObserver(scheduleMeasure);
+  const posture = new MutationObserver(onResizeOrPosture);
   for (let parent = row.parentElement; parent !== null; parent = parent.parentElement) {
     posture.observe(parent, {
       attributes: true,
@@ -250,6 +259,7 @@ export function observeControlRow(
   measure();
   return () => {
     disposed = true;
+    shellDeferrer.dispose();
     if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
     resize.disconnect();
     mutation.disconnect();

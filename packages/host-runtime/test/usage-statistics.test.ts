@@ -2331,4 +2331,136 @@ describe("UsageStatistics queries", () => {
       await rm(otherDir, { recursive: true, force: true });
     }
   });
+
+  it("serves warm reads from #resultCache within staleAfterMs, revalidates stale reads asynchronously, and invalidates on price or filter changes", async () => {
+    let now = NOW;
+    const sourceMap = new Map<string, { fingerprint: string; entries: HarnessUsageEntry[] }>([
+      ["s1", { fingerprint: "fp-1", entries: [entry("e1", { occurredAtMs: NOW })] }],
+    ]);
+    const storage = new FakeStorage(sourceMap);
+    const stats = new UsageStatistics({
+      directory: path.join(directory, "usage-statistics"),
+      prices: new ModelPriceCatalog({ directory }),
+      staleAfterMs: 20_000,
+      now: () => now,
+    });
+    stats.attach(() => [{ harness: "pi", capability: storage }]);
+    try {
+      const initial = await settledGet(stats, "all");
+      expect(initial.totals.requests).toBe(1);
+      expect(initial.totals.costUsd).toBe(3);
+
+      const listSpy = vi.spyOn(storage, "listSources");
+      const readSpy = vi.spyOn(storage, "readSource");
+
+      // Warm read 15s later (inside 20s freshness window): returns cached snapshot with zero disk rescan.
+      now += 15_000;
+      const startedMs = performance.now();
+      const warm = await stats.get("all");
+      const elapsedMs = performance.now() - startedMs;
+      expect(warm.reading.complete).toBe(true);
+      expect(warm.totals.requests).toBe(1);
+      expect(warm.totals.costUsd).toBe(3);
+      expect(listSpy).not.toHaveBeenCalled();
+      expect(readSpy).not.toHaveBeenCalled();
+      expect(elapsedMs).toBeLessThan(50);
+
+      // Filter change within freshness window computes filtered result without triggering a refresh.
+      const filtered = await stats.get({ range: "all", harness: "other" });
+      expect(filtered.reading.complete).toBe(true);
+      expect(filtered.totals.requests).toBe(0);
+      expect(listSpy).not.toHaveBeenCalled();
+
+      // Editing pricing.json within freshness window immediately invalidates #resultCache and reprices.
+      await writeFile(
+        path.join(directory, "pricing.json"),
+        JSON.stringify({
+          models: {
+            "priced-model": { input: 4, output: 6, cacheRead: 0.1, cacheWrite: 1.25 },
+          },
+        }),
+      );
+      const repriced = await stats.get("all");
+      expect(repriced.reading.complete).toBe(true);
+      expect(repriced.totals.costUsd).toBe(10);
+      expect(listSpy).not.toHaveBeenCalled();
+
+      // Past staleAfterMs: returns stale cached snapshot immediately while refreshing in background.
+      const gate = Promise.withResolvers<HarnessUsageSource[]>();
+      sourceMap.set("s1", {
+        fingerprint: "fp-2",
+        entries: [entry("e1", { occurredAtMs: NOW }), entry("e2", { occurredAtMs: NOW })],
+      });
+      listSpy.mockReturnValueOnce(gate.promise);
+      now += 6_000; // 21s total since last refresh (> 20s staleAfterMs)
+      const stale = await stats.get("all");
+      expect(stale.reading.complete).toBe(false);
+      expect(stale.totals.requests).toBe(1);
+      expect(stale.totals.costUsd).toBe(10);
+
+      gate.resolve([...sourceMap].map(([id, { fingerprint }]) => ({ id, fingerprint })));
+      await stats.settled();
+      const refreshed = await stats.get("all");
+      expect(refreshed.reading.complete).toBe(true);
+      expect(refreshed.totals.requests).toBe(2);
+      expect(refreshed.totals.costUsd).toBe(20);
+    } finally {
+      stats.close();
+    }
+  });
+
+  it("prewarms default usage statistics in the background and aborts cleanly on close()", async () => {
+    let now = NOW;
+    const sourceMap = new Map<string, { fingerprint: string; entries: HarnessUsageEntry[] }>([
+      ["s1", { fingerprint: "fp-1", entries: [entry("e1", { occurredAtMs: NOW })] }],
+    ]);
+    const storage = new FakeStorage(sourceMap);
+    // Seed persisted SQLite cache first.
+    const seeder = new UsageStatistics({
+      directory: path.join(directory, "usage-statistics"),
+      prices: new ModelPriceCatalog({ directory }),
+      now: () => now,
+    });
+    seeder.attach(() => [{ harness: "pi", capability: storage }]);
+    await settledGet(seeder, "all");
+    seeder.close();
+
+    // Fresh cold instance with idle warm-up scheduled before attach(): first user get("30d") is already warm.
+    const warmStorage = new FakeStorage(sourceMap);
+    const listSpy = vi.spyOn(warmStorage, "listSources");
+    const warmed = new UsageStatistics({
+      directory: path.join(directory, "usage-statistics"),
+      prices: new ModelPriceCatalog({ directory }),
+      staleAfterMs: 20_000,
+      now: () => now,
+    });
+    try {
+      warmed.scheduleWarmup(5);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      warmed.attach(() => [{ harness: "pi", capability: warmStorage }]);
+      await warmed.settled();
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      const firstClick = await warmed.get({ range: "30d" });
+      expect(firstClick.reading.complete).toBe(true);
+      expect(firstClick.totals.requests).toBe(1);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warmed.close();
+    }
+
+    // Closing before warmup timer fires cancels cleanly without calling sources or hanging.
+    const cancelledStorage = new FakeStorage(sourceMap);
+    const cancelledListSpy = vi.spyOn(cancelledStorage, "listSources");
+    const cancelled = new UsageStatistics({
+      directory: path.join(directory, "usage-statistics"),
+      prices: new ModelPriceCatalog({ directory }),
+      now: () => now,
+    });
+    cancelled.attach(() => [{ harness: "pi", capability: cancelledStorage }]);
+    cancelled.scheduleWarmup(5_000);
+    cancelled.close();
+    await cancelled.settled();
+    expect(cancelledListSpy).not.toHaveBeenCalled();
+  });
 });

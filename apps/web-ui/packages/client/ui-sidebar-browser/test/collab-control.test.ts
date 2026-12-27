@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   encodeSidebarBrowserFrameHeader,
+  parseSidebarBrowserClosedMessage,
+  parseSidebarBrowserOpenMessage,
   type SidebarBrowserCollabTabSummary,
   type SidebarBrowserControlState,
   type SidebarBrowserState,
 } from "@codexhost/shared-contracts/sidebar-browser";
 import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import { BrowserController } from "../src/client/browser/BrowserController.ts";
+import { browserAddressCheckpoint } from "../src/client/browser/BrowserPersistence.ts";
 import {
   findExistingCollabTabForKey,
   planCollabTabReconciliation,
@@ -15,6 +18,7 @@ import {
 } from "../src/client/collab/collab-reconcile.ts";
 import {
   decodeSessionIdentity,
+  isPopupTabKey,
   matchesSessionId,
   SidebarBrowserCollabStore,
 } from "../src/client/collab/collab-store.ts";
@@ -220,6 +224,182 @@ describe("collaborative attach-only RemoteFrame & BrowserController", () => {
     void controller.dispose();
   });
 
+  it("forwards attachOnly popup open messages without re-navigating and closes cleanly on remote closed", () => {
+    setupBrowserEnv();
+    const collabStore = new SidebarBrowserCollabStore();
+    const makePresentation = () =>
+      ({
+        current: [{ type: "visible", visible: true }],
+        mount: vi.fn(() => () => {}),
+        setNativeIframe: vi.fn(),
+        setEditables: vi.fn(),
+        dispose: vi.fn(),
+      }) as unknown as RemotePresentation;
+    const direct = {
+      subscribe: vi.fn(() => () => {}),
+    } as unknown as DirectSession;
+
+    expect(
+      parseSidebarBrowserOpenMessage({
+        type: "open",
+        url: "",
+        tabKey: "collab:popup-blank",
+        collabTab: true,
+        attachOnly: true,
+        createdByAgent: false,
+      }),
+    ).toEqual({
+      type: "open",
+      url: "",
+      tabKey: "collab:popup-blank",
+      collabTab: true,
+      attachOnly: true,
+      createdByAgent: false,
+    });
+    expect(
+      parseSidebarBrowserOpenMessage({
+        type: "open",
+        url: "https://example.com/",
+        attachOnly: true,
+      }),
+    ).toBeUndefined();
+    expect(parseSidebarBrowserClosedMessage({ type: "closed", reason: "page_closed" })).toEqual({
+      type: "closed",
+      reason: "page_closed",
+    });
+
+    const openerAbort = new AbortController();
+    const openedRequests: Array<Record<string, unknown>> = [];
+    const openerController = new BrowserController({
+      tabId: "tab-opener" as TabId,
+      signal: openerAbort.signal,
+      applicationOrigin: "http://127.0.0.1:4400",
+      initial: undefined,
+      actions: { replace: vi.fn(), forget: vi.fn() } as never,
+      remoteTabKey: "collab:thread-9:1",
+      collabTab: true,
+      openTab: (request) => {
+        openedRequests.push(request as Record<string, unknown>);
+      },
+      preferences: {
+        searchEngine: () => "google",
+        addressOpening: () => "sidebar",
+        openExternal: vi.fn(),
+      },
+      createPage: (options) => {
+        const presentation = makePresentation();
+        const frame = new RemoteFrame(
+          options,
+          "collab:thread-9:1",
+          presentation,
+          direct,
+          { sessionId: "thread-9", isLocalOrigin: () => true },
+          { forceStream: true, collabTab: true, collabStore },
+        );
+        return { frame, presentation };
+      },
+    });
+    openerController.mount("viewport-opener");
+    const openerSocket = FakeSocket.instances[0]!;
+    openerSocket.emitOpen();
+
+    // 1. Adopted popup with checkout URL forwards tabKey + attachOnly + createdByAgent=false.
+    openerSocket.emitJson({
+      type: "open",
+      url: "https://checkout.example/session?token=once",
+      tabKey: "collab:popup-pay-1",
+      collabTab: true,
+      attachOnly: true,
+      createdByAgent: false,
+    });
+    // 2. Adopted popup whose URL is still about:blank / empty still opens cleanly without addressFailure.
+    openerSocket.emitJson({
+      type: "open",
+      url: "",
+      tabKey: "popup:blank-1",
+      collabTab: false,
+      attachOnly: true,
+      createdByAgent: false,
+    });
+    expect(openerController.getSnapshot().addressFailure).toBeUndefined();
+    expect(openedRequests).toEqual([
+      {
+        tabKey: "collab:popup-pay-1",
+        collabTab: true,
+        attachOnly: true,
+        createdByAgent: false,
+        url: "https://checkout.example/session?token=once",
+      },
+      {
+        tabKey: "popup:blank-1",
+        collabTab: false,
+        attachOnly: true,
+        createdByAgent: false,
+      },
+    ]);
+
+    // 3. Opening the popup tab with those params attaches directly to tabKey without sending navigate,
+    // and closes cleanly when the server broadcasts { type: "closed", reason: "page_closed" }.
+    const popupAbort = new AbortController();
+    const closeTab = vi.fn();
+    const firstReq = openedRequests[0]!;
+    const popupController = new BrowserController({
+      tabId: "tab-popup-1" as TabId,
+      signal: popupAbort.signal,
+      applicationOrigin: "http://127.0.0.1:4400",
+      initial: undefined,
+      actions: { replace: vi.fn(), forget: vi.fn() } as never,
+      remoteTabKey: String(firstReq.tabKey),
+      collabTab: Boolean(firstReq.collabTab),
+      attachOnly: Boolean(firstReq.attachOnly),
+      createdByAgent: Boolean(firstReq.createdByAgent),
+      initialDisplayUrl: String(firstReq.url),
+      openTab: vi.fn(),
+      closeTab,
+      preferences: {
+        searchEngine: () => "google",
+        addressOpening: () => "sidebar",
+        openExternal: vi.fn(),
+      },
+      createPage: (options) => {
+        const presentation = makePresentation();
+        const frame = new RemoteFrame(
+          options,
+          String(firstReq.tabKey),
+          presentation,
+          direct,
+          { sessionId: "thread-9", isLocalOrigin: () => true },
+          {
+            forceStream: true,
+            collabTab: true,
+            attachOnly: true,
+            createdByAgent: false,
+            collabStore,
+          },
+        );
+        return { frame, presentation };
+      },
+    });
+    popupController.mount("viewport-popup");
+    popupController.start(undefined, true);
+    const popupSocket = FakeSocket.instances[1]!;
+    expect(popupSocket.url).toContain("tab=collab%3Apopup-pay-1");
+    popupSocket.emitOpen();
+    expect(
+      popupSocket.sent
+        .map((raw) => JSON.parse(raw) as { type: string })
+        .filter((m) => m.type === "navigate"),
+    ).toHaveLength(0);
+
+    popupSocket.emitJson({ type: "closed", reason: "page_closed" });
+    expect(closeTab).toHaveBeenCalledTimes(1);
+    expect(popupSocket.readyState).toBe(3);
+    expect(popupController.getSnapshot().frame.error).toBeUndefined();
+
+    void popupController.dispose();
+    void openerController.dispose();
+  });
+
   it("drops intermediate queued frames during decode, ACKs skipped frames, and shields canvas input while agent_driving", async () => {
     setupBrowserEnv();
     const drawnSequences: number[] = [];
@@ -332,6 +512,133 @@ describe("collaborative attach-only RemoteFrame & BrowserController", () => {
     ]);
 
     await frame.dispose();
+  });
+
+  it("persists attachOnly only when true and keeps non-collab popup tabs in remote attach-only mode", () => {
+    setupBrowserEnv();
+    const target = { url: "https://oauth.example/callback", title: "OAuth" };
+    expect(browserAddressCheckpoint(target, 1)).not.toHaveProperty("attachOnly");
+    expect(browserAddressCheckpoint(target, 1, { attachOnly: false })).not.toHaveProperty(
+      "attachOnly",
+    );
+    expect(
+      browserAddressCheckpoint(target, 1, {
+        attachOnly: true,
+        remoteTabKey: "popup:oauth-1",
+      }),
+    ).toMatchObject({
+      attachOnly: true,
+      remoteTabKey: "popup:oauth-1",
+    });
+    expect(isPopupTabKey("popup:oauth-1")).toBe(true);
+    expect(isPopupTabKey("collab:oauth-1")).toBe(false);
+
+    const persisted: Array<Record<string, unknown>> = [];
+    const presentation = {
+      current: [{ type: "visible", visible: true }],
+      mount: vi.fn(() => () => {}),
+      setNativeIframe: vi.fn(),
+      setEditables: vi.fn(),
+      dispose: vi.fn(),
+    } as unknown as RemotePresentation;
+    const direct = {
+      subscribe: vi.fn(() => () => {}),
+    } as unknown as DirectSession;
+    const abort = new AbortController();
+    const controller = new BrowserController({
+      tabId: "tab-popup-persist" as TabId,
+      signal: abort.signal,
+      applicationOrigin: "http://127.0.0.1:4400",
+      initial: undefined,
+      actions: {
+        replace: (_tabId: string, state: Record<string, unknown>) => {
+          persisted.push(state);
+        },
+        forget: vi.fn(),
+      } as never,
+      remoteTabKey: "popup:oauth-1",
+      collabTab: false,
+      attachOnly: true,
+      openTab: vi.fn(),
+      preferences: {
+        searchEngine: () => "google",
+        addressOpening: () => "sidebar",
+        openExternal: vi.fn(),
+      },
+      createPage: (options) => {
+        const frame = new RemoteFrame(
+          options,
+          "popup:oauth-1",
+          presentation,
+          direct,
+          { sessionId: "thread-9", isLocalOrigin: () => true },
+          { forceStream: true, collabTab: false, attachOnly: true },
+        );
+        return { frame, presentation };
+      },
+    });
+
+    controller.mount("viewport-popup-persist");
+    controller.start(undefined, true);
+    expect(persisted.at(-1)).toMatchObject({
+      attachOnly: true,
+      remoteTabKey: "popup:oauth-1",
+    });
+    expect(persisted.at(-1)).not.toHaveProperty("collabTab");
+
+    const socket = FakeSocket.instances[0]!;
+    socket.emitOpen();
+    socket.emitJson({
+      type: "state",
+      url: "https://oauth.example/step-2",
+      title: "Step 2",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: undefined,
+    });
+    expect(persisted.at(-1)).toMatchObject({
+      attachOnly: true,
+      remoteTabKey: "popup:oauth-1",
+      entries: [{ url: "https://oauth.example/step-2", title: "Step 2" }],
+    });
+    expect(persisted.at(-1)).not.toHaveProperty("collabTab");
+
+    // Re-mounting with only persisted state restores attachOnly without sending navigate.
+    const restoredAbort = new AbortController();
+    const restoredController = new BrowserController({
+      tabId: "tab-popup-persist" as TabId,
+      signal: restoredAbort.signal,
+      applicationOrigin: "http://127.0.0.1:4400",
+      initial: persisted.at(-1) as never,
+      actions: { replace: vi.fn(), forget: vi.fn() } as never,
+      remoteTabKey: "popup:oauth-1",
+      openTab: vi.fn(),
+      preferences: {
+        searchEngine: () => "google",
+        addressOpening: () => "sidebar",
+        openExternal: vi.fn(),
+      },
+      createPage: (options) => {
+        const frame = new RemoteFrame(options, "popup:oauth-1", presentation, direct, {
+          sessionId: "thread-9",
+          isLocalOrigin: () => true,
+        });
+        return { frame, presentation };
+      },
+    });
+    restoredController.mount("viewport-popup-restored");
+    restoredController.start(undefined, true);
+    const restoredSocket = FakeSocket.instances[1]!;
+    restoredSocket.emitOpen();
+    expect(
+      restoredSocket.sent
+        .map((raw) => JSON.parse(raw) as { type: string })
+        .filter((msg) => msg.type === "navigate"),
+    ).toHaveLength(0);
+
+    void controller.dispose();
+    void restoredController.dispose();
   });
 });
 
@@ -851,5 +1158,130 @@ describe("collaborative tab deduplication and zombie cleanup", () => {
     await store.dismiss("collab:user-1");
     expect(sentControls.at(-1)).toEqual({ tabKey: "collab:user-1", action: "dismiss" });
     expect(store.getSnapshot().byKey.get("collab:user-1")?.controlMode).toBe("idle");
+  });
+
+  it("defers auto-open until target session mounts and reattaches unshown idle Agent tabs", () => {
+    const store = new SidebarBrowserCollabStore();
+    let mountedSession = "other-room-or-thread";
+    const opened: string[] = [];
+
+    store.onAutoOpen((tab) => {
+      if (tab.boundThreadId !== undefined && tab.boundThreadId !== mountedSession) {
+        return false;
+      }
+      opened.push(tab.tabKey);
+      return true;
+    });
+
+    // Agent opens a tab while the user is viewing another thread/group room.
+    const drivingTab = summary("collab:agent-delayed", {
+      boundThreadId: "thread-target",
+      controlMode: "agent_driving",
+      createdByAgent: true,
+      updatedAt: 100,
+    });
+    store.applyServerTabs([drivingTab]);
+    expect(opened).toEqual([]);
+    expect(store.hasAutoOpened(drivingTab)).toBe(false);
+
+    // Agent finishes its command and the tab settles to idle before the user switches threads.
+    const idleTab = { ...drivingTab, controlMode: "idle" as const, updatedAt: 200 };
+    store.applyServerTabs([idleTab]);
+
+    // Switching into thread-target discovers the unshown surviving Agent tab.
+    mountedSession = "thread-target";
+    expect(store.getPendingAgentTabsForSession("thread-other", new Set())).toEqual([]);
+    const pending = store.getPendingAgentTabsForSession(mountedSession, new Set());
+    expect(pending.map((tab) => tab.tabKey)).toEqual(["collab:agent-delayed"]);
+
+    // Once marked shown, subsequent reconciles do not reopen it after manual close.
+    store.markAutoOpened(pending[0]!);
+    expect(store.getPendingAgentTabsForSession(mountedSession, new Set())).toEqual([]);
+
+    // User-created tabs are not auto-attached.
+    store.applyServerTabs([
+      idleTab,
+      summary("collab:user-tab", {
+        boundThreadId: "thread-target",
+        controlMode: "idle",
+        createdByAgent: false,
+        updatedAt: 250,
+      }),
+    ]);
+    expect(store.getPendingAgentTabsForSession("thread-target", new Set())).toEqual([]);
+
+    // If the tab later enters awaiting_user, it gets a distinct signature and re-triggers auto-open.
+    const handoffTab = {
+      ...idleTab,
+      controlMode: "awaiting_user" as const,
+      handoffReason: "Complete verification",
+      updatedAt: 300,
+    };
+    store.applyServerTabs([handoffTab]);
+    expect(opened).toEqual(["collab:agent-delayed"]);
+    expect(store.hasAutoOpened(handoffTab)).toBe(true);
+  });
+
+  it("does not fall back to tabKey prefix or local binding when boundThreadId mismatches", () => {
+    const store = new SidebarBrowserCollabStore();
+    const unbind = store.bindTab("tab1", "thread-a", "collab:thread-a:tab1");
+    try {
+      const tab = summary("collab:thread-a:tab1", {
+        boundThreadId: "thread-b",
+        controlMode: "idle",
+        createdByAgent: true,
+        updatedAt: 100,
+      });
+      store.applyServerTabs([tab]);
+
+      expect(store.getPendingAgentTabsForSession("thread-a", new Set())).toEqual([]);
+      expect(
+        store.getPendingAgentTabsForSession("thread-b", new Set()).map((t) => t.tabKey),
+      ).toEqual(["collab:thread-a:tab1"]);
+    } finally {
+      unbind();
+    }
+  });
+
+  it("records the page-level signature when marking an awaiting_user tab as opened", () => {
+    const store = new SidebarBrowserCollabStore();
+    const handoffTab = summary("collab:handoff-first", {
+      boundThreadId: "thread-1",
+      controlMode: "awaiting_user",
+      handoffReason: "Approve step",
+      createdByAgent: true,
+      updatedAt: 100,
+    });
+    store.applyServerTabs([handoffTab]);
+    store.markAutoOpened(handoffTab);
+
+    // Settling back to idle clears ::awaiting_user:: signatures, but must not reopen the page.
+    const idleTab = {
+      ...handoffTab,
+      controlMode: "idle" as const,
+      handoffReason: undefined,
+      updatedAt: 200,
+    };
+    store.applyServerTabs([idleTab]);
+
+    expect(store.hasAutoOpened(idleTab)).toBe(true);
+    expect(store.getPendingAgentTabsForSession("thread-1", new Set())).toEqual([]);
+  });
+
+  it("marks already-open Agent tabs as seen so closing them manually does not reopen them", () => {
+    const store = new SidebarBrowserCollabStore();
+    const idleTab = summary("collab:already-open", {
+      boundThreadId: "thread-1",
+      controlMode: "idle",
+      createdByAgent: true,
+      updatedAt: 150,
+    });
+    store.applyServerTabs([idleTab]);
+
+    expect(
+      store.getPendingAgentTabsForSession("thread-1", new Set(["collab:already-open"])),
+    ).toEqual([]);
+    expect(store.hasAutoOpened(idleTab)).toBe(true);
+    expect(store.getPendingAgentTabsForSession("thread-1", new Set())).toEqual([]);
   });
 });

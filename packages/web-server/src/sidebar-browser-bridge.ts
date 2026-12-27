@@ -4,16 +4,19 @@
  */
 
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import {
   REMOTE_PEER_HOST_ID_PREFIX,
   SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE,
+  SIDEBAR_BROWSER_BRIDGE_DIR,
   SIDEBAR_BROWSER_BRIDGE_ROUTE,
   SIDEBAR_BROWSER_BRIDGE_VERSION,
   formatBrowserHandbackNotice,
+  sidebarBrowserBridgeDescriptorSchema,
   sidebarBrowserBridgeRequestSchema,
   type SidebarBrowserBridgeDescriptor,
   type SidebarBrowserBridgeResponse,
@@ -42,6 +45,7 @@ import type { BrowserHandbackResumePayload } from "./sidebar-browser-tab.ts";
 import { RpcError, type EventHub, type RpcRegistry } from "./transport.ts";
 
 const MAX_BRIDGE_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_BRIDGE_DESCRIPTOR_BYTES = 4096;
 
 export interface SidebarBrowserBridge {
   readonly descriptorPath: string;
@@ -54,6 +58,7 @@ export interface SidebarBrowserBridgeOptions {
   readonly controller: SidebarBrowserCollabController;
   readonly localAvailable?: () => Promise<boolean>;
   readonly dataDirectory: string;
+  readonly isProcessAlive?: ((pid: number) => boolean) | undefined;
 }
 
 function sendJson(response: ServerResponse, status: number, body: unknown): void {
@@ -106,24 +111,115 @@ async function readBridgeBody(
   return Buffer.concat(chunks, total).toString("utf8");
 }
 
-async function removeOwnedDescriptor(
-  descriptorPath: string,
-  expectedInstanceId: string,
-): Promise<void> {
+function defaultIsProcessAlive(pid: number): boolean {
   try {
-    const raw = await readFile(descriptorPath, "utf8");
-    const parsed = JSON.parse(raw) as unknown;
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      (parsed as { instanceId?: unknown }).instanceId !== expectedInstanceId
-    ) {
-      return;
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+async function writeAtomicJsonFile(filePath: string, payload: string): Promise<void> {
+  const temporary = `${filePath}.${randomBytes(8).toString("hex")}.tmp`;
+  try {
+    await writeFile(temporary, payload, { flag: "wx", mode: 0o600 });
+    await rename(temporary, filePath);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function readOwnedBridgeDescriptorFile(
+  filePath: string,
+): Promise<SidebarBrowserBridgeDescriptor | undefined> {
+  let handle;
+  try {
+    handle = await open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const info = await handle.stat();
+    if (!info.isFile() || info.size <= 0 || info.size > MAX_BRIDGE_DESCRIPTOR_BYTES) {
+      return undefined;
     }
+    if (process.platform !== "win32" && typeof process.getuid === "function") {
+      if (info.uid !== process.getuid() || (info.mode & 0o077) !== 0) {
+        return undefined;
+      }
+    }
+    const raw = await handle.readFile({ encoding: "utf8" });
+    const parsed = sidebarBrowserBridgeDescriptorSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : undefined;
   } catch {
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
+async function collectLiveBridgeDescriptors(
+  bridgeDir: string,
+  options: {
+    readonly isProcessAlive: (pid: number) => boolean;
+    readonly excludeInstanceId?: string | undefined;
+    readonly pruneDead?: boolean | undefined;
+  },
+): Promise<SidebarBrowserBridgeDescriptor[]> {
+  let names: string[];
+  try {
+    names = await readdir(bridgeDir);
+  } catch {
+    return [];
+  }
+  const candidates = names.filter((name) => name.startsWith("bridge-") && name.endsWith(".json"));
+  const live: SidebarBrowserBridgeDescriptor[] = [];
+  await Promise.all(
+    candidates.map(async (name) => {
+      const filePath = join(bridgeDir, name);
+      const parsed = await readOwnedBridgeDescriptorFile(filePath);
+      if (!parsed) return;
+      if (!options.isProcessAlive(parsed.pid)) {
+        if (options.pruneDead) {
+          await rm(filePath, { force: true }).catch(() => undefined);
+        }
+        return;
+      }
+      if (parsed.instanceId === options.excludeInstanceId) return;
+      live.push(parsed);
+    }),
+  );
+  live.sort((left, right) => right.startedAt - left.startedAt);
+  return live;
+}
+
+async function reconcileLegacyDescriptor(
+  bridgeDir: string,
+  legacyDescriptorPath: string,
+  closingInstanceId: string,
+  isProcessAlive: (pid: number) => boolean,
+): Promise<void> {
+  const current = await readOwnedBridgeDescriptorFile(legacyDescriptorPath);
+  if (
+    current !== undefined &&
+    current.instanceId !== closingInstanceId &&
+    isProcessAlive(current.pid)
+  ) {
     return;
   }
-  await rm(descriptorPath, { force: true });
+  const survivors = await collectLiveBridgeDescriptors(bridgeDir, {
+    isProcessAlive,
+    excludeInstanceId: closingInstanceId,
+    pruneDead: true,
+  });
+  const replacement = survivors[0];
+  if (replacement !== undefined) {
+    await writeAtomicJsonFile(legacyDescriptorPath, JSON.stringify(replacement)).catch(
+      () => undefined,
+    );
+    return;
+  }
+  if (current !== undefined) {
+    await rm(legacyDescriptorPath, { force: true }).catch(() => undefined);
+  }
 }
 
 export async function startSidebarBrowserBridge(
@@ -234,16 +330,20 @@ export async function startSidebarBrowserBridge(
     startedAt: Date.now(),
   };
 
-  const descriptorPath = join(options.dataDirectory, SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE);
-  const temporary = `${descriptorPath}.${randomBytes(8).toString("hex")}.tmp`;
+  const alive = options.isProcessAlive ?? defaultIsProcessAlive;
+  const bridgeDir = join(options.dataDirectory, SIDEBAR_BROWSER_BRIDGE_DIR);
+  const descriptorPath = join(bridgeDir, `bridge-${process.pid}-${instanceId}.json`);
+  const legacyDescriptorPath = join(options.dataDirectory, SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE);
+  const serialized = JSON.stringify(descriptor);
   try {
-    await mkdir(options.dataDirectory, { recursive: true, mode: 0o700 });
-    await writeFile(temporary, JSON.stringify(descriptor), { flag: "wx", mode: 0o600 });
-    await rename(temporary, descriptorPath);
+    await mkdir(bridgeDir, { recursive: true, mode: 0o700 });
+    await collectLiveBridgeDescriptors(bridgeDir, { isProcessAlive: alive, pruneDead: true });
+    await writeAtomicJsonFile(descriptorPath, serialized);
+    await writeAtomicJsonFile(legacyDescriptorPath, serialized);
   } catch (error) {
     server.closeAllConnections();
     server.close();
-    await rm(temporary, { force: true });
+    await rm(descriptorPath, { force: true }).catch(() => undefined);
     throw error;
   }
 
@@ -258,7 +358,13 @@ export async function startSidebarBrowserBridge(
           server.close(() => resolveClose());
           server.closeAllConnections();
         });
-        await removeOwnedDescriptor(descriptorPath, descriptor.instanceId);
+        await rm(descriptorPath, { force: true });
+        await reconcileLegacyDescriptor(
+          bridgeDir,
+          legacyDescriptorPath,
+          descriptor.instanceId,
+          alive,
+        );
         await closed;
       })());
     },

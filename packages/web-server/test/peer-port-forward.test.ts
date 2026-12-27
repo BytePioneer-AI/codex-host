@@ -105,6 +105,7 @@ it("enforces auth, origin, literal loopback host, blocked internal ports, concur
   // Create mock CodexHost internal runtime & bridge descriptor files to verify blocked-port discovery.
   mkdirSync(join(dir, "client-hosts"), { recursive: true });
   mkdirSync(join(dir, "peer-delegation-bridges"), { recursive: true });
+  mkdirSync(join(dir, "sidebar-browser-bridges"), { recursive: true });
   writeFileSync(
     join(dir, "client-hosts", "host-12345.json"),
     JSON.stringify({ port: 43123 }),
@@ -113,6 +114,11 @@ it("enforces auth, origin, literal loopback host, blocked internal ports, concur
   writeFileSync(
     join(dir, "peer-delegation-bridges", "bridge-1.json"),
     JSON.stringify({ endpoint: "http://127.0.0.1:43124/v1/peer/delegation" }),
+    "utf8",
+  );
+  writeFileSync(
+    join(dir, "sidebar-browser-bridges", "bridge-1.json"),
+    JSON.stringify({ endpoint: "http://127.0.0.1:43125" }),
     "utf8",
   );
 
@@ -251,7 +257,7 @@ it("enforces auth, origin, literal loopback host, blocked internal ports, concur
   }
 
   // 5. Reject CodexHost own listening port & internal runtime/bridge ports
-  for (const blockedPort of [peerHttpPort, 43123, 43124]) {
+  for (const blockedPort of [peerHttpPort, 43123, 43124, 43125]) {
     assert.equal(
       (await openRawWsUpgrade(`${baseWs}?host=127.0.0.1&port=${String(blockedPort)}`, authHeaders))
         .status,

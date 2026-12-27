@@ -35,6 +35,7 @@ import type { BrowserStore } from "../browser/store.ts";
 import {
   buildCollabTabKey,
   isCollabTabKey,
+  isPopupTabKey,
   type SidebarBrowserCollabStore,
 } from "../collab/collab-store.ts";
 import { getSidebarCookieImportBridge, type SidebarBrowserCookieOffer } from "../tauri/bridge.ts";
@@ -131,7 +132,10 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       }
     | undefined;
   const attachOnlyParam = useRef(
-    navParams?.attachOnly === true || (saved?.collabTab === true && navParams?.url === undefined),
+    navParams?.attachOnly === true ||
+      (navParams?.attachOnly !== false &&
+        (saved?.attachOnly === true || isPopupTabKey(navParams?.tabKey ?? saved?.remoteTabKey))) ||
+      (saved?.collabTab === true && navParams?.url === undefined),
   );
   const initialUrl = useRef(attachOnlyParam.current ? undefined : navParams?.url);
   const initialDisplayUrl = useRef(
@@ -139,10 +143,9 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   );
   const remoteTabKey = useRef(navParams?.tabKey ?? saved?.remoteTabKey);
   const isCollabParam = useRef(
-    navParams?.collabTab === true ||
-      attachOnlyParam.current ||
-      saved?.collabTab === true ||
-      isCollabTabKey(navParams?.tabKey ?? saved?.remoteTabKey),
+    navParams?.collabTab !== undefined
+      ? navParams.collabTab
+      : saved?.collabTab === true || isCollabTabKey(navParams?.tabKey ?? saved?.remoteTabKey),
   );
   const createdByAgentParam = useRef(navParams?.createdByAgent ?? saved?.createdByAgent);
   const viewportId = useId();
@@ -180,7 +183,11 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       initial: initial.current,
       initialUrl: initialUrl.current,
       ...(remoteTabKey.current === undefined ? {} : { remoteTabKey: remoteTabKey.current }),
-      ...(isCollabParam.current ? { collabTab: true } : {}),
+      ...(isCollabParam.current
+        ? { collabTab: true }
+        : navParams?.collabTab === false
+          ? { collabTab: false }
+          : {}),
       ...(createdByAgentParam.current === undefined
         ? {}
         : { createdByAgent: createdByAgentParam.current }),
@@ -188,8 +195,22 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       ...(initialDisplayUrl.current === undefined
         ? {}
         : { initialDisplayUrl: initialDisplayUrl.current }),
-      openTab: (url) => {
-        tab.actions.openTab("browser", { params: { url }, revealIfOpened: false });
+      openTab: (request) => {
+        tab.actions.openTab("browser", {
+          params: {
+            ...(request.url === undefined ? {} : { url: request.url }),
+            ...(request.tabKey === undefined ? {} : { tabKey: request.tabKey }),
+            ...(request.collabTab === undefined ? {} : { collabTab: request.collabTab }),
+            ...(request.attachOnly === undefined ? {} : { attachOnly: request.attachOnly }),
+            ...(request.createdByAgent === undefined
+              ? {}
+              : { createdByAgent: request.createdByAgent }),
+          },
+          revealIfOpened: false,
+        });
+      },
+      closeTab: () => {
+        tab.actions.close();
       },
     });
     setMountEpoch((value) => value + 1);
@@ -606,18 +627,17 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           </section>
         )}
         {restoreTarget === undefined &&
-          !(
-            attachOnlyParam.current &&
-            (target !== undefined ||
-              frame.agentControl?.mode === "agent_driving" ||
-              frame.agentControl?.mode === "awaiting_user" ||
-              frame.agentControl?.mode === "user_control")
-          ) &&
-          (target === undefined || frame.loading) &&
-          error === undefined && (
+          error === undefined &&
+          (attachOnlyParam.current
+            ? frame.loading &&
+              target === undefined &&
+              frame.agentControl?.mode !== "agent_driving" &&
+              frame.agentControl?.mode !== "awaiting_user" &&
+              frame.agentControl?.mode !== "user_control"
+            : target === undefined || frame.loading) && (
             <div className={css.placeholder}>
               <div className={css.start}>
-                {target === undefined ? (
+                {target === undefined && !attachOnlyParam.current ? (
                   <>
                     <UiIcon
                       icon={Globe02Icon}
@@ -634,14 +654,16 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
                 ) : (
                   <p className={css.startText}>{t("loading")}</p>
                 )}
-                {target === undefined && cookieImportBridge !== undefined && (
-                  <BrowserEmptySignInOffer
-                    bridge={cookieImportBridge}
-                    refreshVersion={cookieRefreshVersion}
-                    onOpenModal={handleOpenBatchImport}
-                    t={t}
-                  />
-                )}
+                {target === undefined &&
+                  !attachOnlyParam.current &&
+                  cookieImportBridge !== undefined && (
+                    <BrowserEmptySignInOffer
+                      bridge={cookieImportBridge}
+                      refreshVersion={cookieRefreshVersion}
+                      onOpenModal={handleOpenBatchImport}
+                      t={t}
+                    />
+                  )}
               </div>
             </div>
           )}

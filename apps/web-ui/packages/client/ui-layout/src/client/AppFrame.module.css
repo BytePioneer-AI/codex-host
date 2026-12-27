@@ -47,11 +47,20 @@
     border-radius var(--dsh-shell-duration) var(--dsh-shell-ease);
 }
 
-/* Dragging writes widths at pointer cadence; easing them would detach the
-   column from the handle. */
+/* Dragging writes widths synchronously in pointermove; disable transitions and
+   block pointer hit-testing/hover churn across the three columns until release. */
+.frame[data-dragging] {
+  cursor: col-resize;
+  user-select: none;
+}
+
 .frame[data-dragging],
 .frame[data-dragging] .centerCol {
   transition: none;
+}
+
+.frame[data-dragging] :is(.sidebarCol, .centerCol, .rightbarCol) {
+  pointer-events: none;
 }
 
 /* The Windows caption row remains outside every conversation and file panel. */

@@ -51,6 +51,10 @@ export function groupMarkdownLabels(t: TranslateNS<"codexhostGroups">): Markdown
       source: t("markdown.mermaid.source"),
       failed: t("markdown.mermaid.failed"),
     },
+    table: {
+      fitWidthLabel: t("markdown.table.fitWidth"),
+      restoreWidthLabel: t("markdown.table.restoreWidth"),
+    },
   };
 }
 
@@ -98,6 +102,7 @@ export function groupAnnotationTrayLabels(
 
 export function groupImageAnnotatorLabels(t: TranslateNS<"codexhostGroups">): ImageAnnotatorLabels {
   return {
+    annotate: t("image.annotator.annotate"),
     toolbarAria: t("image.annotator.toolbarAria"),
     toolsGroupAria: t("image.annotator.toolsGroupAria"),
     historyGroupAria: t("image.annotator.historyGroupAria"),

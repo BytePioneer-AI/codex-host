@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import CodexHostCore
@@ -88,7 +89,7 @@ struct NotificationAndLiveActivityTests {
     @Test func apnsUserInfoParsingAndForegroundSuppression() throws {
         let userInfo: [AnyHashable: Any] = [
             "aps": [
-                "alert": ["title": "Approval Needed", "body": "Run tests?"],
+                "alert": ["title": "Approval Needed", "subtitle": "Studio Mac", "body": "Run tests?"],
                 "sound": "default",
                 "badge": 1,
             ],
@@ -103,6 +104,7 @@ struct NotificationAndLiveActivityTests {
         let parsed = try #require(NotificationDeepLink.parse(apnsUserInfo: userInfo))
         #expect(parsed.kind == "approval")
         #expect(parsed.hostId == "relay-host-1")
+        #expect(parsed.hostName == "Studio Mac")
         #expect(parsed.sessionId == "session-7")
         #expect(parsed.roomId == "")
 
@@ -142,6 +144,17 @@ struct NotificationAndLiveActivityTests {
         )
         #expect(
             testPush.shouldSuppressInForeground(
+                activeHostId: "relay-host-1",
+                activeHostUUID: activeUUID,
+                activeSessionId: "session-7",
+                activeRoomId: ""
+            ) == false
+        )
+
+        // Empty hostId is never suppressed in foreground (fail-closed).
+        let hostlessForeground = NotificationDeepLink(hostId: "", sessionId: "session-7", roomId: "")
+        #expect(
+            hostlessForeground.shouldSuppressInForeground(
                 activeHostId: "relay-host-1",
                 activeHostUUID: activeUUID,
                 activeSessionId: "session-7",
@@ -279,7 +292,8 @@ struct NotificationAndLiveActivityTests {
         let directHost = HostProfile(
             id: UUID(),
             name: "Direct Mac",
-            origin: "http://192.168.1.5:3210"
+            origin: "http://192.168.1.5:3210",
+            serverHostId: "direct-server-id-42"
         )
         let relayHost = HostProfile(
             id: UUID(),
@@ -288,12 +302,21 @@ struct NotificationAndLiveActivityTests {
             relayV2: RelayV2Profile(relayUrl: "https://ws.chost.dev", hostId: "relay-host-xyz")
         )
 
+        #expect(directHost.notificationHostId == "direct-server-id-42")
+        #expect(relayHost.notificationHostId == "relay-host-xyz")
         #expect(HostProfile.findMatch(hostId: "relay-host-xyz", in: [directHost, relayHost]) == relayHost)
+        #expect(HostProfile.findMatch(hostId: "direct-server-id-42", in: [directHost, relayHost]) == directHost)
         #expect(HostProfile.findMatch(hostId: directHost.id.uuidString.lowercased(), in: [directHost, relayHost]) == directHost)
         #expect(HostProfile.findMatch(hostId: "unknown", in: [directHost, relayHost]) == nil)
+
+        // Legacy Keychain JSON without serverHostId decodes cleanly with serverHostId == nil.
+        let legacyJSON = Data(#"{"id":"11111111-2222-3333-4444-555555555555","name":"Legacy Mac","origin":"http://192.168.1.10:3210"}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(HostProfile.self, from: legacyJSON)
+        #expect(decodedLegacy.serverHostId == nil)
+        #expect(decodedLegacy.notificationHostId == "11111111-2222-3333-4444-555555555555")
     }
 
-    @Test func deepLinkTargetHostResolutionDoesNotFallbackForUnknownHostId() {
+    @Test func deepLinkTargetHostResolutionIsStrictlyFailClosed() {
         let hostA = HostProfile(
             id: UUID(),
             name: "Mac A",
@@ -306,21 +329,30 @@ struct NotificationAndLiveActivityTests {
             origin: "https://app.chost.dev",
             relayV2: RelayV2Profile(relayUrl: "https://ws.chost.dev", hostId: "relay-b")
         )
+        let directHost = HostProfile(
+            id: UUID(),
+            name: "LAN Mac",
+            origin: "http://192.168.1.8:3210",
+            serverHostId: "lan-server-99"
+        )
 
         // Explicit unknown hostId stops routing even when another host is active or is the only saved host.
         let staleLink = NotificationDeepLink(hostId: "relay-deleted-a", sessionId: "sess-a", roomId: "")
         #expect(staleLink.resolveTargetHostID(in: [hostB], activeHostID: hostB.id) == nil)
         #expect(staleLink.resolveTargetHostID(in: [hostB], activeHostID: nil) == nil)
 
-        // Explicit known hostId routes to the matching host.
+        // Explicit known hostId routes to the matching Relay or direct host.
         let knownLink = NotificationDeepLink(hostId: "relay-a", sessionId: "sess-a", roomId: "")
         #expect(knownLink.resolveTargetHostID(in: [hostA, hostB], activeHostID: hostB.id) == hostA.id)
 
-        // Empty hostId falls back to active host, or the only remaining host, otherwise stops.
+        let directLink = NotificationDeepLink(hostId: "lan-server-99", sessionId: "sess-lan", roomId: "")
+        #expect(directLink.resolveTargetHostID(in: [hostB, directHost], activeHostID: hostB.id) == directHost.id)
+
+        // Empty hostId is strictly fail-closed: never falls back to activeHostID or single remaining host.
         let hostlessLink = NotificationDeepLink(hostId: "", sessionId: "sess-1", roomId: "")
-        #expect(hostlessLink.resolveTargetHostID(in: [hostA, hostB], activeHostID: hostB.id) == hostB.id)
-        #expect(hostlessLink.resolveTargetHostID(in: [hostA, hostB], activeHostID: UUID()) == nil)
-        #expect(hostlessLink.resolveTargetHostID(in: [hostB], activeHostID: nil) == hostB.id)
+        #expect(hostlessLink.resolveTargetHostID(in: [hostA, hostB], activeHostID: hostB.id) == nil)
+        #expect(hostlessLink.resolveTargetHostID(in: [hostB], activeHostID: hostB.id) == nil)
+        #expect(hostlessLink.resolveTargetHostID(in: [hostB], activeHostID: nil) == nil)
         #expect(hostlessLink.resolveTargetHostID(in: [hostA, hostB], activeHostID: nil) == nil)
     }
 
@@ -475,5 +507,202 @@ struct NotificationAndLiveActivityTests {
             payloadJSON: #"{"sessionId":"s1"}"#
         )
         #expect(dispatchClick.contains(#"type:"notificationClick""#))
+    }
+
+    @Test func relayV2OneShotUnregisterCompletesE2eeHandshakeAndSendsRpc() async throws {
+        let hostId = "hostaaaaaaaaaaaaaaaaaaaaaa"
+        let accessKey = "super-secret-relay-access-key-0123456789"
+        let deviceId = "iphone-test-device-1"
+
+        final class MockRelayServerConnection: RelayV2OneShotConnection, @unchecked Sendable {
+            private let lock = NSLock()
+            private let hostId: String
+            private let psk: String
+            private let failAuth: Bool
+            private var incomingQueue: [URLSessionWebSocketTask.Message] = [
+                .string(#"{"type":"paired"}"#)
+            ]
+            private var hostKeys: (keyH2C: SymmetricKey, keyC2H: SymmetricKey)?
+            private var expectedClientSeq: UInt64 = 1
+            private(set) var receivedReqHead: [String: Any]?
+            private(set) var receivedReqBody: [String: Any]?
+            private(set) var closed = false
+
+            init(hostId: String, psk: String, failAuth: Bool = false) {
+                self.hostId = hostId
+                self.psk = psk
+                self.failAuth = failAuth
+            }
+
+            func receive() async throws -> URLSessionWebSocketTask.Message {
+                try lock.withLock {
+                    guard !incomingQueue.isEmpty else {
+                        throw RelayV2OneShotError.transportFailed("queue_empty")
+                    }
+                    return incomingQueue.removeFirst()
+                }
+            }
+
+            func send(_ message: URLSessionWebSocketTask.Message) async throws {
+                guard case .data(let raw) = message else { return }
+                try lock.withLock {
+                    let packetType = raw[raw.startIndex]
+                if packetType == RelayV2OneShotE2eeCodec.packetClientHello {
+                    let clientPub = raw.subdata(in: 1..<66)
+                    let clientNonce = raw.subdata(in: 66..<82)
+                    let clientProof = raw.subdata(in: 82..<114)
+                    let pskData = Data(psk.utf8)
+                    let expected = RelayV2OneShotE2eeCodec.computeClientProof(
+                        psk: pskData,
+                        hostId: hostId,
+                        clientPub: clientPub,
+                        clientNonce: clientNonce
+                    )
+                    #expect(clientProof == expected)
+
+                    let serverPrivate = P256.KeyAgreement.PrivateKey()
+                    let serverPub = serverPrivate.publicKey.x963Representation
+                    let serverNonce = RelayV2OneShotE2eeCodec.randomNonce()
+                    var serverProof = RelayV2OneShotE2eeCodec.computeServerProof(
+                        psk: pskData,
+                        hostId: hostId,
+                        clientPub: clientPub,
+                        serverPub: serverPub,
+                        clientNonce: clientNonce,
+                        serverNonce: serverNonce
+                    )
+                    if failAuth {
+                        serverProof[0] ^= 0xff
+                    }
+
+                    let clientPubKey = try P256.KeyAgreement.PublicKey(x963Representation: clientPub)
+                    let shared = try serverPrivate.sharedSecretFromKeyAgreement(with: clientPubKey)
+                    var ikm = shared.withUnsafeBytes { Data($0) }
+                    ikm.append(pskData)
+                    var salt = Data()
+                    salt.append(clientNonce)
+                    salt.append(serverNonce)
+                    let okm = HKDF<SHA256>.deriveKey(
+                        inputKeyMaterial: SymmetricKey(data: ikm),
+                        salt: salt,
+                        info: Data("ch-v2-session|\(hostId)".utf8),
+                        outputByteCount: 96
+                    ).withUnsafeBytes { Data($0) }
+                    let keyC2H = SymmetricKey(data: okm.subdata(in: 0..<32))
+                    let keyH2C = SymmetricKey(data: okm.subdata(in: 32..<64))
+                    hostKeys = (keyH2C: keyH2C, keyC2H: keyC2H)
+
+                    let seq0 = RelayV2OneShotE2eeCodec.encodeUInt64BE(0)
+                    var nonce0 = Data(repeating: 0, count: 4)
+                    nonce0.append(seq0)
+                    let sealedMeta = try AES.GCM.seal(
+                        Data(#"{"appVersion":"1.0.0"}"#.utf8),
+                        using: keyH2C,
+                        nonce: try AES.GCM.Nonce(data: nonce0),
+                        authenticating: seq0
+                    )
+                    var encryptedMeta = Data(sealedMeta.ciphertext)
+                    encryptedMeta.append(sealedMeta.tag)
+
+                    var serverHello = Data()
+                    serverHello.append(RelayV2OneShotE2eeCodec.packetServerHello)
+                    serverHello.append(serverPub)
+                    serverHello.append(serverNonce)
+                    serverHello.append(serverProof)
+                    serverHello.append(UInt8((encryptedMeta.count >> 8) & 0xff))
+                    serverHello.append(UInt8(encryptedMeta.count & 0xff))
+                    serverHello.append(encryptedMeta)
+                    incomingQueue.append(.data(serverHello))
+                    return
+                }
+
+                if packetType == RelayV2OneShotE2eeCodec.packetEncryptedMux, let keys = hostKeys {
+                    let frame = try RelayV2OneShotE2eeCodec.decryptMuxFrame(
+                        key: keys.keyC2H,
+                        expectedSeq: expectedClientSeq,
+                        encryptedFrame: raw
+                    )
+                    expectedClientSeq += 1
+                    if frame.type == RelayV2OneShotE2eeCodec.muxHttpReqHead {
+                        receivedReqHead = try JSONSerialization.jsonObject(with: frame.payload) as? [String: Any]
+                    } else if frame.type == RelayV2OneShotE2eeCodec.muxHttpReqBody {
+                        receivedReqBody = try JSONSerialization.jsonObject(with: frame.payload) as? [String: Any]
+                    } else if frame.type == RelayV2OneShotE2eeCodec.muxHttpReqEnd {
+                        let resHead = try RelayV2OneShotE2eeCodec.encryptMuxFrame(
+                            key: keys.keyH2C,
+                            seq: 1,
+                            frame: RelayV2OneShotMuxFrame(
+                                type: RelayV2OneShotE2eeCodec.muxHttpResHead,
+                                streamId: frame.streamId,
+                                payload: Data(#"{"status":200,"headers":{}}"#.utf8)
+                            )
+                        )
+                        let resEnd = try RelayV2OneShotE2eeCodec.encryptMuxFrame(
+                            key: keys.keyH2C,
+                            seq: 2,
+                            frame: RelayV2OneShotMuxFrame(
+                                type: RelayV2OneShotE2eeCodec.muxHttpResEnd,
+                                streamId: frame.streamId,
+                                payload: Data()
+                            )
+                        )
+                        incomingQueue.append(.data(resHead))
+                        incomingQueue.append(.data(resEnd))
+                    }
+                }
+                }
+            }
+
+            func close() {
+                lock.withLock {
+                    closed = true
+                }
+            }
+        }
+
+        final class MockTransport: RelayV2OneShotWebSocketTransport, @unchecked Sendable {
+            let connection: MockRelayServerConnection
+            init(connection: MockRelayServerConnection) {
+                self.connection = connection
+            }
+            func connect(
+                wsURL: URL,
+                relayOrigin: Origin?,
+                relayPin: String?,
+                timeoutSeconds: TimeInterval
+            ) async throws -> any RelayV2OneShotConnection {
+                connection
+            }
+        }
+
+        let profile = RelayV2Profile(relayUrl: "https://ws.chost.dev", hostId: hostId)
+
+        // 1. Happy path completes 1-RTT E2EE handshake, sends apnsUnregister RPC, and closes socket.
+        let okConn = MockRelayServerConnection(hostId: hostId, psk: accessKey)
+        let ok = await RelayV2OneShotHttpClient.unregisterApns(
+            relayV2: profile,
+            accessKey: accessKey,
+            deviceId: deviceId,
+            transport: MockTransport(connection: okConn)
+        )
+        #expect(ok == true)
+        #expect(okConn.closed == true)
+        #expect(okConn.receivedReqHead?["method"] as? String == "POST")
+        #expect(okConn.receivedReqHead?["path"] as? String == "/api/codexhost/apnsUnregister")
+        #expect(okConn.receivedReqBody?["method"] as? String == "codexhost/apnsUnregister")
+        let payload = try #require(okConn.receivedReqBody?["payload"] as? [String: Any])
+        let args = try #require(payload["args"] as? [String: Any])
+        #expect(args["deviceId"] as? String == deviceId)
+
+        // 2. Tampered server proof fails cleanly and closes socket without throwing.
+        let badConn = MockRelayServerConnection(hostId: hostId, psk: accessKey, failAuth: true)
+        let badOk = await RelayV2OneShotHttpClient.unregisterApns(
+            relayV2: profile,
+            accessKey: accessKey,
+            deviceId: deviceId,
+            transport: MockTransport(connection: badConn)
+        )
+        #expect(badOk == false)
+        #expect(badConn.closed == true)
     }
 }

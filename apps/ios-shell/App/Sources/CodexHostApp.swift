@@ -41,6 +41,31 @@ struct CodexHostApp: App {
             .sheet(isPresented: $appState.isShowingAccountSheet) {
                 AccountSheetView(appState: appState)
             }
+            .alert(
+                L10n.Notifications.unmatchedHostTitle,
+                isPresented: Binding(
+                    get: { appState.unmatchedNotificationAlert != nil },
+                    set: { if !$0 { appState.unmatchedNotificationAlert = nil } }
+                ),
+                presenting: appState.unmatchedNotificationAlert
+            ) { _ in
+                Button(L10n.Common.ok, role: .cancel) {
+                    appState.unmatchedNotificationAlert = nil
+                }
+            } message: { alert in
+                Text(unmatchedNotificationMessage(for: alert))
+            }
         }
+    }
+
+    private func unmatchedNotificationMessage(for alert: UnmatchedNotificationAlert) -> String {
+        if let name = alert.hostName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return L10n.Notifications.unmatchedHostNamedMessage(name)
+        }
+        if let hostId = alert.hostId?.trimmingCharacters(in: .whitespacesAndNewlines), !hostId.isEmpty {
+            let shortId = hostId.count > 10 ? "\(hostId.prefix(8))…" : hostId
+            return L10n.Notifications.unmatchedHostIdMessage(shortId)
+        }
+        return L10n.Notifications.unmatchedHostGenericMessage
     }
 }

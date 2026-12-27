@@ -6,6 +6,7 @@ import {
 import {
   downloadDirectDispatcher,
   downloadProxyDispatcherFor,
+  loadDownloadUndici,
   processEnvLookup,
   resolveDownloadProxySlots,
   type ProxyEnvLookup,
@@ -122,7 +123,7 @@ export async function downloadExtensionBytes(
         // that flag the built-in fetch keeps its previous behavior unchanged.
         const dispatcher = await downloadProxyDispatcherFor(proxySlots, target);
         if (dispatcher !== undefined || proxySlots.envProxyActive) {
-          const { fetch: undiciFetch } = await import("undici");
+          const { fetch: undiciFetch } = await loadDownloadUndici();
           response = (await undiciFetch(target.href, {
             signal,
             redirect: "manual",

@@ -375,7 +375,20 @@ describe("ImageLightbox inline annotation integration", () => {
     });
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.hasAttribute("data-image-annotator-native")).toBe(false);
+    expect(document.querySelector('[role="toolbar"]')).toBeNull();
+
+    // Clicking the Annotate trigger activates and mounts the lazy annotator dock on demand.
+    const triggerBtn = document.querySelector<HTMLButtonElement>("[data-image-annotator-trigger]");
+    expect(triggerBtn).not.toBeNull();
+    await act(async () => {
+      triggerBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
     expect(dialog?.hasAttribute("data-image-annotator-native")).toBe(true);
+    expect(document.querySelector("[data-image-annotator-trigger]")).toBeNull();
 
     const toolbar = document.querySelector<HTMLElement>('[role="toolbar"]');
     expect(toolbar).not.toBeNull();
@@ -684,6 +697,10 @@ describe("ImageLightbox inline annotation integration", () => {
       await act(async () => {
         root.render(renderLightbox(true));
         await Promise.resolve();
+      });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>("[data-image-annotator-trigger]")?.click();
+        await Promise.resolve();
         await Promise.resolve();
       });
 
@@ -697,13 +714,23 @@ describe("ImageLightbox inline annotation integration", () => {
         "true",
       );
 
-      // Close and reopen before the 160ms exit timer expires: annotator must remount cleanly.
+      // Close and reopen before the 160ms exit timer expires: lightbox returns to plain preview,
+      // and clicking Annotate again mounts a fresh annotator session cleanly.
       await act(async () => {
         root.render(renderLightbox(false));
       });
       await act(async () => {
         vi.advanceTimersByTime(50);
         root.render(renderLightbox(true));
+        await Promise.resolve();
+      });
+      expect(document.querySelector('[role="toolbar"]')).toBeNull();
+      const reopenedTrigger = document.querySelector<HTMLButtonElement>(
+        "[data-image-annotator-trigger]",
+      );
+      expect(reopenedTrigger).not.toBeNull();
+      await act(async () => {
+        reopenedTrigger!.click();
         await Promise.resolve();
         await Promise.resolve();
       });
@@ -753,6 +780,10 @@ describe("ImageLightbox inline annotation integration", () => {
             },
           }),
         );
+        await Promise.resolve();
+      });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>("[data-image-annotator-trigger]")?.click();
         await Promise.resolve();
         await Promise.resolve();
       });

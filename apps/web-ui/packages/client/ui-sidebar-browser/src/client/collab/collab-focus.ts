@@ -36,7 +36,7 @@ export function resolveCollabBrowserFocusPolicy(
   }
   const isCollab =
     input.collabTab === true ||
-    input.attachOnly === true ||
+    (input.collabTab !== false && input.attachOnly === true) ||
     isCollabTabKey(input.tabKey) ||
     input.controlMode === "agent_driving" ||
     input.controlMode === "awaiting_user" ||

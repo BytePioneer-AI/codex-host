@@ -240,6 +240,7 @@
   "hint.goal.active": "当前目标进行中。可输入 edit 修改 / pause 暂停 / resume 继续 / clear 清除",
   "hint.plan": "描述你的任务以生成计划",
   "image.annotator.addAsNewTip": "作为新附件插入",
+  "image.annotator.annotate": "标注",
   "image.annotator.arrow": "箭头 · A",
   "image.annotator.clear": "清空标注",
   "image.annotator.colorsGroupAria": "标注颜色",

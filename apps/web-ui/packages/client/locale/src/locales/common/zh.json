@@ -35,6 +35,8 @@
   "markdown.mermaid.source": "查看源码",
   "markdown.mermaid.zoomIn": "放大",
   "markdown.mermaid.zoomOut": "缩小",
+  "markdown.table.fitWidth": "适应宽度",
+  "markdown.table.restoreWidth": "恢复原宽",
   "markdown.truncatedCharacters": "… 已截断，共 {total} 字符",
   "more": "更多",
   "next": "下一步",

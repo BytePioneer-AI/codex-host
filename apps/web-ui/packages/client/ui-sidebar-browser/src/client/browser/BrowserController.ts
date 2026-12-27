@@ -9,7 +9,7 @@ import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 import type { BrowserElementAnnotation } from "@codexhost/shared-contracts/browser-annotation";
 import type { SidebarBrowserTakeoverReason } from "@codexhost/shared-contracts/sidebar-browser";
 import type { BrowserFrameState } from "./BrowserFrame.ts";
-import type { BrowserPage, BrowserPageFactory } from "./BrowserPage.ts";
+import type { BrowserOpenTabRequest, BrowserPage, BrowserPageFactory } from "./BrowserPage.ts";
 import { currentBrowserTarget, type BrowserTabState } from "./BrowserPersistence.ts";
 import type { BrowserStore } from "./store.ts";
 import {
@@ -49,7 +49,8 @@ export interface BrowserControllerOptions {
   readonly initial: BrowserTabState | undefined;
   readonly actions: BoundActions<BrowserStore>;
   readonly createPage: BrowserPageFactory;
-  readonly openTab: (url: string) => void;
+  readonly openTab: (request: BrowserOpenTabRequest) => void;
+  readonly closeTab?: () => void;
   readonly preferences: BrowserPreferences;
   readonly remoteTabKey?: string;
   readonly collabTab?: boolean;
@@ -93,9 +94,11 @@ export class BrowserController implements HostObservable<BrowserControllerState>
       persist: (state) => {
         if (this.disposed) return;
         const createdByAgent = state.createdByAgent ?? options.createdByAgent;
+        const attachOnly = options.attachOnly === true || state.attachOnly === true;
         const enriched: BrowserTabState = {
           ...state,
           ...(options.collabTab === true || state.collabTab === true ? { collabTab: true } : {}),
+          ...(attachOnly ? { attachOnly: true } : {}),
           ...(options.remoteTabKey !== undefined
             ? { remoteTabKey: options.remoteTabKey }
             : state.remoteTabKey !== undefined
@@ -106,14 +109,51 @@ export class BrowserController implements HostObservable<BrowserControllerState>
         this.checkpoint = enriched;
         this.actions.replace(options.tabId, enriched);
       },
-      openRequested: (value) => {
+      openRequested: (request) => {
         if (this.disposed) return;
-        const result = this.parse(value);
+        if (typeof request === "string") {
+          const result = this.parse(request);
+          if (!result.ok) {
+            this.addressFailed(result.reason);
+            return;
+          }
+          options.openTab({ url: result.target.url });
+          return;
+        }
+        if (request.attachOnly === true && request.tabKey !== undefined) {
+          const parsedUrl =
+            request.url !== undefined && request.url !== "" && request.url !== "about:blank"
+              ? this.parse(request.url)
+              : undefined;
+          options.openTab({
+            tabKey: request.tabKey,
+            attachOnly: true,
+            ...(request.collabTab === undefined ? {} : { collabTab: request.collabTab }),
+            ...(request.createdByAgent === undefined
+              ? {}
+              : { createdByAgent: request.createdByAgent }),
+            ...(parsedUrl?.ok ? { url: parsedUrl.target.url } : {}),
+          });
+          return;
+        }
+        if (request.url === undefined) return;
+        const result = this.parse(request.url);
         if (!result.ok) {
           this.addressFailed(result.reason);
           return;
         }
-        options.openTab(result.target.url);
+        options.openTab({
+          url: result.target.url,
+          ...(request.tabKey === undefined ? {} : { tabKey: request.tabKey }),
+          ...(request.collabTab === undefined ? {} : { collabTab: request.collabTab }),
+          ...(request.createdByAgent === undefined
+            ? {}
+            : { createdByAgent: request.createdByAgent }),
+        });
+      },
+      closeRequested: () => {
+        if (this.disposed) return;
+        options.closeTab?.();
       },
     });
     const initialFrame = this.page.frame.getSnapshot();
@@ -131,6 +171,7 @@ export class BrowserController implements HostObservable<BrowserControllerState>
             : { status: "known", revision: 0 },
         failure: undefined,
         ...(options.collabTab === true ? { collabTab: true } : {}),
+        ...(options.attachOnly === true ? { attachOnly: true } : {}),
         ...(options.remoteTabKey === undefined ? {} : { remoteTabKey: options.remoteTabKey }),
         ...(options.createdByAgent === undefined ? {} : { createdByAgent: options.createdByAgent }),
       };
@@ -376,7 +417,8 @@ export interface BrowserMountRequest {
   readonly applicationOrigin: string;
   readonly initial: BrowserTabState | undefined;
   readonly initialUrl: string | undefined;
-  readonly openTab: (url: string) => void;
+  readonly openTab: (request: BrowserOpenTabRequest) => void;
+  readonly closeTab?: () => void;
   readonly remoteTabKey?: string;
   readonly collabTab?: boolean;
   readonly createdByAgent?: boolean;

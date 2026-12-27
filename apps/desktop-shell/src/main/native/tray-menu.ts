@@ -16,6 +16,7 @@ import type {
   Menu as ElectronMenu,
   MenuItemConstructorOptions,
   NativeImage,
+  Shell,
   Tray as ElectronTray,
 } from "electron";
 
@@ -45,6 +46,7 @@ import {
   rgbaToPremultipliedBgra,
   BADGE_ICON_SIZE,
 } from "./windows-badge.js";
+import { syncWindowsTaskbarIcon } from "./windows-taskbar-icon.js";
 
 export type DefaultSurface = "native-shell" | "codex-desktop";
 
@@ -276,7 +278,8 @@ export interface TrayMenuElectron {
       options: { width: number; height: number; scaleFactor?: number },
     ): NativeImage;
   };
-  app: Pick<App, "dock">;
+  app: Pick<App, "dock" | "getPath" | "isPackaged">;
+  shell: Pick<Shell, "readShortcutLink" | "writeShortcutLink">;
 }
 
 export interface TrayMenuDeps {
@@ -309,6 +312,7 @@ export interface TrayAndMenuController extends NativeTrayAndMenuController {
 }
 
 const WINDOWS_BADGE_RESYNC_DELAYS_MS = [150, 500];
+const WINDOWS_TASKBAR_REFRESH_DELAY_MS = 3000;
 const MACOS_TRAY_ICON_HEIGHT_PT = 18;
 const MACOS_TRAY_ICON_SCALE_FACTOR = 2;
 
@@ -336,7 +340,8 @@ export function createTrayAndMenuController(
   } | null = null;
   let appMenuInstalled = false;
   let trayVisible = true;
-  let currentAppIcon: AppIconPreset = DEFAULT_APP_ICON;
+  let currentAppIcon: AppIconPreset | undefined;
+  let cancelTaskbarRefresh: (() => void) | undefined;
   let currentMenuBarIcon: MenuBarIconPreset = DEFAULT_MENU_BAR_ICON;
   let badgeCount = 0;
   let badgeSessions: readonly BadgeSession[] = [];
@@ -440,14 +445,12 @@ export function createTrayAndMenuController(
   const loadTrayBase = () => {
     if (trayBase) return trayBase;
     const iconsDir = deps.iconsDir ?? resolveIconsDir(__dirname);
-    let file = path.join(
-      iconsDir,
-      resolveTrayIconFilename(currentAppIcon, isMac, currentMenuBarIcon),
-    );
+    const icon = currentAppIcon ?? DEFAULT_APP_ICON;
+    let file = path.join(iconsDir, resolveTrayIconFilename(icon, isMac, currentMenuBarIcon));
     let image = electron.nativeImage.createFromPath(file);
     if (
       image.isEmpty() &&
-      (currentAppIcon !== DEFAULT_APP_ICON || currentMenuBarIcon !== DEFAULT_MENU_BAR_ICON)
+      (icon !== DEFAULT_APP_ICON || currentMenuBarIcon !== DEFAULT_MENU_BAR_ICON)
     ) {
       file = path.join(
         iconsDir,
@@ -484,7 +487,7 @@ export function createTrayAndMenuController(
           });
         }
       }
-      image.setTemplateImage(isMacOsTemplateMenuBarIcon(currentAppIcon, currentMenuBarIcon));
+      image.setTemplateImage(isMacOsTemplateMenuBarIcon(icon, currentMenuBarIcon));
     }
     let rgba: Uint8Array | null = null;
     let width = 0;
@@ -562,6 +565,16 @@ export function createTrayAndMenuController(
     );
   };
 
+  const refreshTaskbarButton = () => {
+    const window = deps.getMainWindow();
+    // A minimized window still has a taskbar button. A window hidden to the tray does not.
+    if (!window || window.isDestroyed() || (!window.isVisible() && !window.isMinimized())) return;
+    // Recreate just the button after Explorer has indexed the updated link.
+    window.setSkipTaskbar(true);
+    window.setSkipTaskbar(false);
+    if (badgeCount > 0) applyWindowsOverlay();
+  };
+
   const destroyTray = () => {
     if (tray && !tray.isDestroyed()) tray.destroy();
     tray = null;
@@ -617,6 +630,10 @@ export function createTrayAndMenuController(
       const nextIcon = normalizeAppIcon(icon);
       const nextMenuBarIcon = normalizeMenuBarIcon(menuBarIcon);
       if (nextIcon === currentAppIcon && nextMenuBarIcon === currentMenuBarIcon) return;
+      if (isWindows && nextIcon !== currentAppIcon && syncWindowsTaskbarIcon(electron, nextIcon)) {
+        cancelTaskbarRefresh?.();
+        cancelTaskbarRefresh = schedule(refreshTaskbarButton, WINDOWS_TASKBAR_REFRESH_DELAY_MS);
+      }
       currentAppIcon = nextIcon;
       currentMenuBarIcon = nextMenuBarIcon;
       trayBase = null;
@@ -694,6 +711,7 @@ export function createTrayAndMenuController(
     },
 
     dispose() {
+      cancelTaskbarRefresh?.();
       for (const cancel of pendingTimers) cancel();
       pendingTimers = [];
       destroyTray();

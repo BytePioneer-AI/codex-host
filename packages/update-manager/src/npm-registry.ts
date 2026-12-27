@@ -205,11 +205,13 @@ export async function fetchLatestNpmRelease(
   nodePath: string,
   npmCliPath: string,
   run: NpmCommandRunner = runNpmCommand,
+  timeoutMs: number = VIEW_TIMEOUT_MS,
 ): Promise<CodexhostLatestRelease | null> {
+  if (timeoutMs <= 0) return null;
   const result = await run(
     { nodePath, npmCliPath, packageRoot: "", version: "" },
     ["view", CLI_PACKAGE, "dist-tags.latest"],
-    VIEW_TIMEOUT_MS,
+    timeoutMs,
   );
   if (result.code !== 0) return null;
   try {

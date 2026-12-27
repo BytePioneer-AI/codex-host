@@ -3,7 +3,9 @@
  * management for in-room Group Chat find (Cmd/Ctrl+F).
  */
 import type { GroupMessage } from "@codexhost/shared-contracts";
+import { stripGroupMentionLinks } from "@codexhost/shared-contracts/group-chat";
 import { extractMarkdownPlainText } from "@deepseek-ai/dsh-client-ui-primitives";
+import { parseGroupAnnotatedContent } from "./response-annotations.tsx";
 import { matchesSenderFilter } from "./sender-filter.ts";
 
 export const GROUP_FIND_HIGHLIGHT_ALL = "codexhost-group-find-match";
@@ -120,16 +122,26 @@ export function shouldHandleGroupFindKeyEvent(
   doc: Document,
   scopeEl: HTMLElement | null,
 ): boolean {
+  if (event.defaultPrevented) return false;
   if (scopeEl === null || !scopeEl.isConnected) return false;
   const target = event.target instanceof Element ? event.target : null;
-  if (target?.closest(BLOCKING_OVERLAY_SELECTOR) !== null) return false;
+  if (target !== null && target.closest(BLOCKING_OVERLAY_SELECTOR) !== null) return false;
   if (
     doc.querySelector('[role="dialog"]:not([data-group-find-bar]), [role="alertdialog"]') !== null
   ) {
     return false;
   }
   const activeEl = doc.activeElement instanceof Element ? doc.activeElement : null;
-  if (activeEl?.closest(BLOCKING_OVERLAY_SELECTOR) !== null) return false;
+  if (activeEl !== null && activeEl.closest(BLOCKING_OVERLAY_SELECTOR) !== null) return false;
+  for (const el of [target, activeEl]) {
+    if (el === null) continue;
+    if (
+      el.closest("[data-dockkit-pane], [data-dockkit-float], [data-chat-find-scope]") !== null &&
+      !scopeEl.contains(el)
+    ) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -150,7 +162,7 @@ function getFoldedMessageText(msg: GroupMessage): string {
   const rawText =
     msg.senderType === "agent"
       ? extractMarkdownPlainText(msg.content, { math: true })
-      : msg.content;
+      : stripGroupMentionLinks(parseGroupAnnotatedContent(msg.content).body);
   const folded = rawText.replace(/\s+/gu, " ").toLowerCase();
   foldedMessageTextCache.set(msg, folded);
   return folded;
@@ -245,7 +257,8 @@ function nearestBlockAncestor(node: Text, stopAt: Element): Element {
 /** Find all visible text `Range` occurrences of `foldedQuery` within a single message row element. */
 export function findRangesInGroupMessage(messageEl: HTMLElement, foldedQuery: string): Range[] {
   if (foldedQuery.length === 0) return [];
-  const bodyRoot = messageEl.querySelector<HTMLElement>("[data-group-msg-body]") ?? messageEl;
+  const bodyRoot = messageEl.querySelector<HTMLElement>("[data-group-msg-body]");
+  if (bodyRoot === null) return [];
   const doc = bodyRoot.ownerDocument;
   const walker = doc.createTreeWalker(
     bodyRoot,

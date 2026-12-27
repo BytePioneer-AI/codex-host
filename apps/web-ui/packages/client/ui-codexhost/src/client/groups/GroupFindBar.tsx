@@ -160,8 +160,13 @@ export function GroupFindBar({
   );
 
   const selectedSenderNames = useMemo(
-    () => formatSelectedSenderLabels(availableSenderOptions, effectiveSenderIds, "、"),
-    [availableSenderOptions, effectiveSenderIds],
+    () =>
+      formatSelectedSenderLabels(
+        availableSenderOptions,
+        effectiveSenderIds,
+        t("timeline.nameSeparator"),
+      ),
+    [availableSenderOptions, effectiveSenderIds, t],
   );
 
   const senderButtonLabel = useMemo(() => {
@@ -392,6 +397,7 @@ export function GroupFindBar({
     if (typeof window === "undefined" || typeof document === "undefined") return;
     const isMac = isMacPlatform();
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (!isGroupFindShortcutEvent(event, isMac)) return;
       if (!shouldHandleGroupFindKeyEvent(event, document, scopeRef.current)) return;
       event.preventDefault();

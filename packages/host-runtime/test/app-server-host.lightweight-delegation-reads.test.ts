@@ -161,7 +161,8 @@ describe("Lightweight delegation and interrupt official Thread reads", () => {
         cancelled: true,
       });
 
-      // Failed interrupt recheck uses includeTurns:false ONLY (no thread/turns/list or includeTurns:true).
+      // Failed interrupt recheck also checks the newest header when the lightweight
+      // thread status is notLoaded, without ever loading full Turn items.
       failInterrupt = true;
       const raced = await api.cancel({ threadId: "huge-active-thread" });
       expect(raced).toEqual({
@@ -180,6 +181,15 @@ describe("Lightweight delegation and interrupt official Thread reads", () => {
           params: {
             threadId: "huge-active-thread",
             limit: 5,
+            sortDirection: "desc",
+            itemsView: "notLoaded",
+          },
+        },
+        {
+          method: "thread/turns/list",
+          params: {
+            threadId: "huge-active-thread",
+            limit: 1,
             sortDirection: "desc",
             itemsView: "notLoaded",
           },

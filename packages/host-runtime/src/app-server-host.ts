@@ -7282,7 +7282,7 @@ export class AppServerHost {
       const rechecked = await readOfficialThreadWithRecentTurns(
         (method, params) => this.#requestOfficial(method, params),
         input.threadId,
-        { turnLimit: 0 },
+        { turnLimit: 1, includeIdleTurns: true },
       ).catch(() => undefined);
       const recheckedResult = rechecked && isRecord(rechecked.result) ? rechecked.result : null;
       const recheckedThread =

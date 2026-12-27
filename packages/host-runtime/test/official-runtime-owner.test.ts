@@ -2382,6 +2382,59 @@ describe("single official runtime owner", () => {
     },
   );
 
+  it("keeps an active Turn when a notLoaded lightweight snapshot omits Turn history", async () => {
+    const f = fixture();
+    const a = f.attach();
+    const b = f.attach();
+    try {
+      await f.owner.start();
+      await a.client.initialize(initialization);
+      await b.client.initialize(initialization);
+      f.gate.initialized();
+
+      f.connection(0, 0).emit({
+        method: "turn/started",
+        params: {
+          threadId: "thread-lightweight",
+          turn: { id: "turn-live", status: "inProgress" },
+        },
+      });
+      await vi.waitFor(() => expect(f.owner.hasActiveTurn("thread-lightweight")).toBe(true));
+      a.client.close();
+
+      f.connection(0, 1).setResponse((request) =>
+        request.method === "thread/read"
+          ? {
+              id: request.id ?? null,
+              result: {
+                thread: {
+                  id: "thread-lightweight",
+                  status: { type: "notLoaded" },
+                  turns: [],
+                },
+              },
+            }
+          : { id: request.id ?? null, result: {} },
+      );
+
+      await b.client.request("thread/read", {
+        threadId: "thread-lightweight",
+        includeTurns: false,
+      });
+      expect(f.owner.activeTurnId("thread-lightweight")).toBe("turn-live");
+      expect(f.owner.hasActiveWork).toBe(true);
+
+      await b.client.request("thread/read", {
+        threadId: "thread-lightweight",
+        includeTurns: true,
+      });
+      expect(f.owner.hasActiveTurn("thread-lightweight")).toBe(false);
+    } finally {
+      await f.owner.stop();
+      b.client.close();
+    }
+  });
+
   it("reconciles a long Thread snapshot without evicting recent completed Turns of other Threads", async () => {
     const f = fixture();
     const a = f.attach();

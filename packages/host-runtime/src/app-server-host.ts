@@ -642,7 +642,8 @@ import {
   type ClientChannelResponse,
 } from "@codexhost/shared-contracts";
 
-export type ConsoleHostReply = { result: JsonValue } | { error: { code: number; message: string } };
+export type ConsoleHostReply =
+  { result: JsonValue } | { error: { code: number; message: string; data?: JsonValue } };
 
 const SUBAGENT_TERMINAL_REFRESH_DELAYS_MS = [0, 50, 100, 150] as const;
 const THREAD_USAGE_UPDATED_METHOD = "codexhost/thread/usage/updated";
@@ -3452,6 +3453,7 @@ export class AppServerHost {
         error: {
           code: typeof error?.code === "number" ? error.code : -32603,
           message: typeof error?.message === "string" ? error.message : "Host request failed",
+          ...(error?.data !== undefined ? { data: error.data as JsonValue } : {}),
         },
       };
     } finally {

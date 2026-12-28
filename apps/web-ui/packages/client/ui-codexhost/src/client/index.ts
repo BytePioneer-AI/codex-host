@@ -111,6 +111,7 @@ import { registerRealtimeVoice } from "./codex-realtime-voice/register-realtime-
 import { RealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
 import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
+  canFinishVoiceClip,
   groupVoiceKey,
   refreshCachedVoiceStatus,
   roomIdFromGroupVoiceKey,
@@ -247,9 +248,11 @@ import {
   getShellNotificationBridge,
   isNativeShell,
   listenServiceWorkerSessionOpen,
+  openMobileNotificationTarget,
   resolveShellHandoffViewingTarget,
   watchShellNotificationHandoff,
-  type AndroidNotificationReceipt,
+  type MobileNotificationClickHandlers,
+  type MobileNotificationReceipt,
   type ShellNotificationClickPayload,
 } from "./shell-notifications.ts";
 import {
@@ -534,7 +537,7 @@ export function apply(ctx: ClientContext): void {
       const sessionId = activeVoiceSessionId();
       if (!sessionId) return;
       const { phase } = voice.getSnapshot(sessionId);
-      if (event.key === "Escape" && (phase === "recording" || phase === "transcribing")) {
+      if (event.key === "Escape" && (canFinishVoiceClip(phase) || phase === "transcribing")) {
         event.preventDefault();
         voice.cancel(sessionId);
       } else if (
@@ -725,7 +728,7 @@ export function apply(ctx: ClientContext): void {
     input: string | RelatedThreadTarget,
     navigation = ctx.layout.beginNavigation(),
     onUnavailable?: (offline?: { message: string }) => void,
-    receipt?: (result: AndroidNotificationReceipt) => void,
+    receipt?: (result: MobileNotificationReceipt) => void,
     retryOffline = true,
   ): void => {
     const signal = AbortSignal.any([navigation, relatedLifetime.signal]);
@@ -2435,6 +2438,14 @@ export function apply(ctx: ClientContext): void {
       }),
     "ui-codexhost: release announcement",
   );
+  const mobileClickHandlers: MobileNotificationClickHandlers = {
+    lifetimeSignal: relatedLifetime.signal,
+    beginNavigation: () => ctx.layout.beginNavigation(),
+    openRoom: openGroupRoom,
+    navigateSession: (sessionId, navigation, receipt) =>
+      navigateRelated(sessionId, navigation, undefined, receipt),
+    openLegacyNotification: openNotification,
+  };
   const mobileNotifications = getMobileNotificationsBridge();
   if (mobileNotifications !== undefined) {
     ctx.inject(["uiSession", "layout"], (scope) => {
@@ -2443,7 +2454,11 @@ export function apply(ctx: ClientContext): void {
           startMobileNotificationsBridge({
             bridge: mobileNotifications,
             connection: (ctx.get("connection") as ConnectionHandle).state,
-            openNotification,
+            openNotification: (payload, receipt) => {
+              if (receipt)
+                openMobileNotificationTarget(mobileClickHandlers, payload, receipt, true);
+              else openNotification(payload);
+            },
             getForegroundCopy: () => ({
               needsYou: t("notifications.mobile.needsAttention"),
               running: t("notifications.mobile.running"),
@@ -2464,14 +2479,7 @@ export function apply(ctx: ClientContext): void {
       );
     });
   }
-  const androidNotifications = createAndroidNotificationBridge({
-    lifetimeSignal: relatedLifetime.signal,
-    beginNavigation: () => ctx.layout.beginNavigation(),
-    openRoom: openGroupRoom,
-    navigateSession: (sessionId, navigation, receipt) =>
-      navigateRelated(sessionId, navigation, undefined, receipt),
-    openLegacyNotification: openNotification,
-  });
+  const androidNotifications = createAndroidNotificationBridge(mobileClickHandlers);
   const openFromUrl = (): void => {
     const url = new URL(window.location.href);
     const parsed = parseRelatedDeepLink(url, isNativeShell());

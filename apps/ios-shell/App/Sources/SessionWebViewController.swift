@@ -78,6 +78,8 @@ final class SessionWebViewController: UIViewController {
     private var registrationCancellable: AnyCancellable?
     private var lastDispatchedRegistrationJSON: String?
     private var pendingNotificationClick: PendingNotificationClick?
+    private var notificationClickAttempt: UUID?
+    private var relayResumeID: UUID?
     private var pendingUnregisterContinuations: [String: CheckedContinuation<Bool, Never>] = [:]
 
     private var currentNotificationHostId: String {
@@ -230,6 +232,7 @@ final class SessionWebViewController: UIViewController {
     }
 
     func setPendingNotificationClick(_ click: PendingNotificationClick?) {
+        if click?.id != pendingNotificationClick?.id { notificationClickAttempt = nil }
         pendingNotificationClick = click
         deliverPendingNotificationClickIfReady()
     }
@@ -324,20 +327,27 @@ final class SessionWebViewController: UIViewController {
     private func deliverPendingNotificationClickIfReady() {
         guard let click = pendingNotificationClick,
               click.hostProfileID == hostID,
+              notificationClickAttempt == nil, !enteredBackground, relayResumeID == nil,
+              UIApplication.shared.applicationState == .active,
               let webView,
               opened,
-              !failed else {
+              !failed, !revoked else {
             return
         }
-        pendingNotificationClick = nil
-        let clickID = click.id
-        Task { @MainActor [weak self] in
-            self?.onConsumeNotificationClick?(clickID)
-        }
+        // A document can buffer the tap and then disappear during reconnect. Keep
+        // the native destination until this attempt reports a terminal result.
+        let attempt = UUID()
+        notificationClickAttempt = attempt
         let script = NativeBridgeScript.makeNotificationClickDispatchScript(
-            payloadJSON: click.deepLink.clickEventJSON()
+            payloadJSON: click.deepLink.clickEventJSON(deliveryId: attempt)
         )
-        webView.evaluateJavaScript(script, completionHandler: nil)
+        webView.evaluateJavaScript(script) { [weak self, weak webView] result, error in
+            guard let self, let webView, self.webView === webView,
+                  self.notificationClickAttempt == attempt, self.hostID == click.hostProfileID else { return }
+            if error != nil || (result as? Bool) != true {
+                self.notificationClickAttempt = nil
+            }
+        }
     }
 
     // MARK: - Layout Setup
@@ -573,12 +583,28 @@ final class SessionWebViewController: UIViewController {
 
     @objc private func handleDidEnterBackground() {
         enteredBackground = true
+        if let seconds = voiceRecorder.finishForBackground() {
+            dispatchVoiceRecorderEvent(["type": "captureFinished", "seconds": seconds])
+        }
     }
 
     @objc private func handleDidBecomeActive() {
-        guard enteredBackground else { return }
+        let resuming = enteredBackground
         enteredBackground = false
-        relayTransport?.handleDidBecomeActiveAfterBackground()
+        guard resuming, let relayTransport else {
+            deliverPendingNotificationClickIfReady()
+            return
+        }
+        let resumeID = UUID()
+        relayResumeID = resumeID
+        relayTransport.handleDidBecomeActiveAfterBackground { [weak self] in
+            guard let self, self.relayResumeID == resumeID else { return }
+            self.flushRelayEvents { [weak self] in
+                guard let self, self.relayResumeID == resumeID else { return }
+                self.relayResumeID = nil
+                self.deliverPendingNotificationClickIfReady()
+            }
+        }
     }
 
     @objc private func handleWillEnterForeground() {
@@ -868,6 +894,8 @@ final class SessionWebViewController: UIViewController {
     }
 
     private func teardownWebView() {
+        relayResumeID = nil
+        notificationClickAttempt = nil
         hardReloadTask?.cancel()
         hardReloadTask = nil
         lastEntryURL = nil
@@ -1047,16 +1075,23 @@ final class SessionWebViewController: UIViewController {
         pendingRelayEventsWebView = nil
     }
 
-    private func flushRelayEvents() {
+    private func flushRelayEvents(completion: (() -> Void)? = nil) {
         relayEventFlushScheduled = false
         let events = pendingRelayEvents
         let target = pendingRelayEventsWebView
         clearPendingRelayEvents()
-        guard !events.isEmpty, let target, webView === target else { return }
+        guard !events.isEmpty, let target, webView === target else {
+            completion?()
+            return
+        }
         let script = events.count == 1
             ? NativeBridgeScript.makeRelayEventDispatchScript(payloadJSON: events[0])
             : NativeBridgeScript.makeRelayEventBatchDispatchScript(payloadJSONs: events)
-        target.evaluateJavaScript(script, completionHandler: nil)
+        if let completion {
+            target.evaluateJavaScript(script) { _, _ in completion() }
+        } else {
+            target.evaluateJavaScript(script, completionHandler: nil)
+        }
     }
 
     private func applyHeaderChromeState(_ state: NativeHeaderChromeState) {
@@ -1192,7 +1227,12 @@ final class SessionWebViewController: UIViewController {
         let format: NativeVoiceRecorder.AudioFormat = (body["audioFormat"] as? String) == "wav" ? .wav : .native
         Task { @MainActor [weak self, weak webView] in
             guard let self, let webView else { return }
-            let result = await self.voiceRecorder.start(format: format)
+            let result: Result<Void, NativeVoiceRecorder.RecorderError>
+            if self.enteredBackground || UIApplication.shared.applicationState == .background {
+                result = .failure(.interrupted)
+            } else {
+                result = await self.voiceRecorder.start(format: format)
+            }
             guard self.webView === webView, self.opened, !self.failed, !self.revoked else {
                 if case .success = result {
                     self.voiceRecorder.cancelImmediately()
@@ -1685,6 +1725,14 @@ extension SessionWebViewController: WKScriptMessageHandler {
                     onServerHostIdUpdated?(hostID)
                 }
             }
+        case "notificationClickReceipt":
+            guard let click = pendingNotificationClick, click.hostProfileID == hostID,
+                  let attempt = notificationClickAttempt,
+                  body["deliveryId"] as? String == attempt.uuidString,
+                  let result = body["result"] as? String, result == "opened" || result == "cancelled" else { return }
+            notificationClickAttempt = nil
+            pendingNotificationClick = nil
+            onConsumeNotificationClick?(click.id)
         case "updateForegroundState":
             let effectiveHostId = currentNotificationHostId
             pushManager.handleForegroundStateUpdate(
@@ -1822,6 +1870,7 @@ extension SessionWebViewController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         if self.webView === webView {
+            notificationClickAttempt = nil
             clearPendingRelayEvents()
         }
         guard webView === self.webView, !failed, let selectedOrigin else { return }
@@ -1864,6 +1913,7 @@ extension SessionWebViewController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView, !failed, opened else { return }
+        deliverPendingNotificationClickIfReady()
         if pageFinishedAtMs == nil {
             pageFinishedAtMs = Self.monotonicNowMs()
         }
@@ -1976,6 +2026,8 @@ extension SessionWebViewController: WKUIDelegate {
         guard webView === self.webView,
               !failed,
               !coverActive,
+              !enteredBackground,
+              UIApplication.shared.applicationState != .background,
               type == .microphone,
               let selectedOrigin,
               BrowserBoundary.matchesSecurityOrigin(origin, expected: selectedOrigin) else {

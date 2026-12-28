@@ -699,6 +699,7 @@
   "voice.error.timeout": "转写超时。录音已保留，不需要重新说。",
   "voice.insert": "插入到光标处",
   "voice.label": "语音输入",
+  "voice.paused": "录音已停止",
   "voice.permission": "等待麦克风权限…",
   "voice.rerecord": "重新录音",
   "voice.retry": "重试转写",

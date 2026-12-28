@@ -16,9 +16,15 @@ import type {
 } from "@codexhost/harness-adapter";
 import {
   harnessInspectionSchema,
+  type HarnessAccountSnapshot,
   type HarnessSessionCapabilities,
 } from "@codexhost/shared-contracts";
-import { createCommandCodeAuth, type CommandCodeAuthController } from "./auth.js";
+import { readCommandCodeAccountUsage } from "./account-usage.js";
+import {
+  commandCodeNativeCredential,
+  createCommandCodeAuth,
+  type CommandCodeAuthController,
+} from "./auth.js";
 import {
   cliVersion,
   COMMAND_CODE_BYPASS_PERMISSIONS,
@@ -91,6 +97,20 @@ export class CommandCodeAdapter implements HarnessAdapter {
         this.#availability = undefined;
       },
     });
+  }
+
+  accountCacheVersion(): string {
+    return String(this.#authGeneration);
+  }
+
+  async inspectAccount(): Promise<HarnessAccountSnapshot | null> {
+    if (this.#closed) return null;
+    const generation = this.#authGeneration;
+    const environment = await this.auth.resolveEnvironment(this.#environment);
+    const credential = await commandCodeNativeCredential(environment);
+    if (!credential || this.#closed || generation !== this.#authGeneration) return null;
+    const snapshot = await readCommandCodeAccountUsage(credential.apiKey);
+    return !this.#closed && generation === this.#authGeneration ? snapshot : null;
   }
 
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {

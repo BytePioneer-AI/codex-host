@@ -1,9 +1,11 @@
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceBrowserProps } from "../contract/slots.ts";
-import type { GroupNode } from "../tree.ts";
+import { delegatedChildrenByParent, type ArchivedFilter, type GroupNode } from "../tree.ts";
 import {
   recentExpandCrossesWatermark,
+  recentPaginatedCatalogWatermark,
   recentShouldPrefetchPage,
   recentSidebarWindow,
   SIDEBAR_PAGE_ROWS,
@@ -37,6 +39,53 @@ type RecentPaginationState = {
   readonly continueRecent: () => void;
 };
 
+type RecentWatermarkProps = {
+  list: SessionListState;
+  archivedSessionSet: ReadonlySet<string>;
+  archivedFilter: ArchivedFilter;
+  pinnedSessionIds: readonly string[];
+  sectionedSessionIds?: readonly string[];
+};
+
+export function useRecentCatalogWatermark({
+  list,
+  archivedSessionSet,
+  archivedFilter,
+  pinnedSessionIds,
+  sectionedSessionIds,
+}: RecentWatermarkProps): number | undefined {
+  return useMemo(() => {
+    if (!list.hasMore) return undefined;
+    const excludedIds = new Set<string>([
+      ...pinnedSessionIds,
+      ...(sectionedSessionIds ?? []),
+      ...(list.workspaceOnlyIds ?? []),
+      ...(list.summaryOnlyIds ?? []),
+    ]);
+    const parentIds = new Set<string>(delegatedChildrenByParent(list).keys());
+    const catalogSessions = list.ids.flatMap((id) => {
+      const summary = list.byId[id];
+      if (summary === undefined) return [];
+      return [
+        {
+          id: summary.id,
+          updatedAt: summary.updatedAt,
+          blank: summary.blank,
+          origin: summary.origin,
+          remote: summary.projectionValues?.remoteHost,
+          harnessId: summary.projectionValues?.harnessIdentity?.id,
+        },
+      ];
+    });
+    return recentPaginatedCatalogWatermark(catalogSessions, {
+      excludedIds,
+      archivedIds: archivedSessionSet,
+      archivedFilter,
+      parentIds,
+    });
+  }, [archivedFilter, archivedSessionSet, list, pinnedSessionIds, sectionedSessionIds]);
+}
+
 type RecentTreePaginationProps = Omit<
   RecentPaginationProps,
   "recentGroup" | "recentSessionLimit"
@@ -44,6 +93,34 @@ type RecentTreePaginationProps = Omit<
   groups: readonly GroupNode[];
   sessionLimits: Readonly<Record<string, number>>;
 };
+
+export function useRecentTreePaginationForSessionTree(
+  list: SessionListState,
+  catalogList: CatalogPaginationSnapshot,
+  groups: readonly GroupNode[],
+  sessionLimits: Readonly<Record<string, number>>,
+  recentGroupRooms: readonly RecentSidebarGroupRoom[],
+  current: string | undefined,
+  revealSessionId: string | undefined,
+  hiddenMetadataSessionIds: ReadonlySet<string>,
+  archivedOnly: boolean,
+  recentCatalogWatermark: number | undefined,
+  loadMoreSessions: WorkspaceBrowserProps["loadMoreSessions"],
+) {
+  return useRecentTreePagination({
+    list,
+    catalogList,
+    groups,
+    sessionLimits,
+    recentGroupRooms,
+    current,
+    revealSessionId,
+    hiddenMetadataSessionIds,
+    archivedOnly,
+    recentCatalogWatermark,
+    loadMoreSessions,
+  });
+}
 
 export function useRecentTreePagination({
   groups,

@@ -87,7 +87,6 @@ import type {
   SessionStatuses,
 } from "../tree.ts";
 import {
-  delegatedChildrenByParent,
   deriveFlat,
   deriveGroups,
   deriveSearchResults,
@@ -128,7 +127,10 @@ import { nativeSectionOrderKey, RECENTS_SECTION_KEY } from "./section-order.ts";
 import { useSidebarSectionOrder } from "./use-sidebar-section-order.ts";
 import { MoveSectionForm } from "./MoveSectionForm.tsx";
 import { HostScopeTabBar } from "./HostScopeFilter.tsx";
-import { useRecentTreePagination } from "./recent-pagination.ts";
+import {
+  useRecentCatalogWatermark,
+  useRecentTreePaginationForSessionTree,
+} from "./recent-pagination.ts";
 import {
   localReorderGapTarget,
   isInsideSectionDropExclusion,
@@ -167,7 +169,6 @@ import {
   GROUP_INITIAL_ROWS,
   needsWorkspaceHistoryFill,
   recentExpandCrossesWatermark,
-  recentPaginatedCatalogWatermark,
   recentSidebarWindow,
   SIDEBAR_PAGE_ROWS,
   sessionGroupCanExpand,
@@ -1215,47 +1216,18 @@ function SessionTree({
     () => new Set(rowState.archivedSessionIds),
     [rowState.archivedSessionIds],
   );
-  const recentCatalogWatermark = useMemo(() => {
-    if (!list.hasMore) return undefined;
-    const excludedIds = new Set<string>([
-      ...rowState.pinnedSessionIds,
-      ...(rowState.sectionedSessionIds ?? []),
-      ...(list.workspaceOnlyIds ?? []),
-      ...(list.summaryOnlyIds ?? []),
-    ]);
-    const parentIds = new Set<string>(delegatedChildrenByParent(list).keys());
-    const catalogSessions = list.ids.flatMap((id) => {
-      const summary = list.byId[id];
-      if (summary === undefined) return [];
-      return [
-        {
-          id: summary.id,
-          updatedAt: summary.updatedAt,
-          blank: summary.blank,
-          origin: summary.origin,
-          remote: summary.projectionValues?.remoteHost,
-          harnessId: summary.projectionValues?.harnessIdentity?.id,
-        },
-      ];
-    });
-    return recentPaginatedCatalogWatermark(catalogSessions, {
-      excludedIds,
-      archivedIds: archivedSessionSet,
-      archivedFilter: rowState.archivedFilter,
-      parentIds,
-    });
-  }, [
-    archivedSessionSet,
+  const recentCatalogWatermark = useRecentCatalogWatermark({
     list,
-    rowState.archivedFilter,
-    rowState.pinnedSessionIds,
-    rowState.sectionedSessionIds,
-  ]);
+    archivedSessionSet,
+    archivedFilter: rowState.archivedFilter,
+    pinnedSessionIds: rowState.pinnedSessionIds,
+    sectionedSessionIds: rowState.sectionedSessionIds,
+  });
   const {
     recentGroup,
     canContinue: canContinueRecent,
     continueRecent,
-  } = useRecentTreePagination({
+  } = useRecentTreePaginationForSessionTree(
     list,
     catalogList,
     groups,
@@ -1264,10 +1236,10 @@ function SessionTree({
     current,
     revealSessionId,
     hiddenMetadataSessionIds,
-    archivedOnly: rowState.archivedFilter === "only",
+    rowState.archivedFilter === "only",
     recentCatalogWatermark,
     loadMoreSessions,
-  });
+  );
   const workspaceById = useMemo(
     () => new Map(allWorkspaces.map((item) => [item.workspaceId, item])),
     [allWorkspaces],

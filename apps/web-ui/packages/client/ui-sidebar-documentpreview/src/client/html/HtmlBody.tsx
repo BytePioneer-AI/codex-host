@@ -1,175 +1,115 @@
-/** Static or interactive HTML in an opaque iframe, without parent application access. */
-import { useEffect, useMemo, useState } from "react";
-import type { ReactNode } from "react";
-import type { InjectFace, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+/** Static HTML in an opaque iframe without scripts or parent application access. */
+import { useEffect, useState, type ReactNode } from "react";
+import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { DocumentPreviewProps } from "../document/contract.ts";
-import { createHtmlDocument } from "./bootstrap.ts";
-import { createBasicHtmlDocument } from "./basic-document.ts";
-import { packHtml } from "./pack.ts";
-import type { ReadHtmlRelated, createReadHtmlRelative } from "./read-relative.ts";
+import { hostFileOf } from "../rpc.ts";
+import { createBasicHtmlDocument, type HtmlPreview } from "./basic-document.ts";
+import { watchImageLinks, type ImageWatch } from "./image-links.ts";
 import type {} from "./locales.ts";
 import css from "./HtmlBody.module.css";
 
-/** Standard document inputs plus this renderer's dictionary. */
-export type HtmlBodyProps = DocumentPreviewProps &
-  PropsLocale<"documentHtml"> &
-  InjectFace<HtmlBodyInjected>;
+export type HtmlBodyInjected = Pick<HtmlPreview, "read"> & ImageWatch;
+export type HtmlBodyProps = DocumentPreviewProps & PropsLocale<"documentHtml"> & HtmlBodyInjected;
 
-/** Related-file reader and accepted preview mode supplied by the plugin. */
-export interface HtmlBodyInjected {
-  hooks: { interactivePreview: ObservableSnapshot<boolean> };
-  /** Ordinary Remote callback bound by this renderer's Slot inject. */
-  readonly readRelated: ReadHtmlRelated;
-}
-
-type FrameInput = Pick<
-  HtmlBodyProps,
-  "resourceAddress" | "readRelated" | "addResource" | "setResources"
-> & {
+interface Frame {
+  readonly address: string;
   readonly data: Uint8Array<ArrayBuffer>;
-  readonly signal: AbortSignal;
-  readonly frameName: string;
-  readonly loading: ReactNode;
-  readonly createReadRelative: typeof createReadHtmlRelative;
-};
-
-type FrameState = Pick<FrameInput, "data" | "readRelated"> & { readonly url: string | undefined };
-
-/** One mounted file owns its root Blob; replacing content also replaces the browsing context. */
-function HtmlFrame({
-  data,
-  resourceAddress,
-  readRelated,
-  addResource,
-  setResources,
-  signal,
-  frameName,
-  loading,
-  createReadRelative,
-  t,
-}: FrameInput & { t: HtmlBodyProps["t"] }): ReactNode {
-  const [frame, setFrame] = useState<FrameState>();
-  useEffect(() => {
-    const controller = new AbortController();
-    const resources = new Set<string>();
-    const readRelative = createReadRelative(readRelated, resourceAddress, signal, (address) => {
-      resources.add(address);
-      addResource(address);
-    });
-    let url: string | undefined;
-    void (async () => {
-      try {
-        const bundle = await packHtml(data, readRelative, controller.signal);
-        controller.signal.throwIfAborted();
-        const html = createHtmlDocument(bundle);
-        url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
-        setFrame({ data, readRelated, url });
-      } catch {
-        if (!controller.signal.aborted) setFrame({ data, readRelated, url: undefined });
-      } finally {
-        if (!controller.signal.aborted && !signal.aborted) setResources([...resources]);
-      }
-    })();
-    return () => {
-      controller.abort();
-      if (url !== undefined) URL.revokeObjectURL(url);
-    };
-  }, [data, readRelated, resourceAddress, addResource, setResources, signal, createReadRelative]);
-
-  if (frame?.data !== data || frame.readRelated !== readRelated) {
-    return loading;
-  }
-  if (frame.url === undefined)
-    return (
-      <p className={css.status} role="alert">
-        {t("failed")}
-      </p>
-    );
-  return (
-    <iframe
-      key={frame.url}
-      name={frameName}
-      className={css.frame}
-      src={frame.url}
-      sandbox="allow-scripts"
-      title={t("frame")}
-      data-html-preview
-    />
-  );
+  readonly html: string | undefined;
 }
 
-/**
- * Render complete HTML with the standard file and tab hooks.
- * @param props - document bytes, hooks, related-file reader and locale.
- * @returns an isolated HTML document, or nothing for text delivery.
- */
+/** Load the document first, then replace it once if local images were embedded. */
 export function HtmlBody({
   content,
-  resourceAddress,
-  readRelated,
+  resourceAddress: address,
+  read,
+  changes,
+  stat,
+  $stream,
   useTabInfo,
-  useInteractivePreview,
   addResource,
   setResources,
   t,
   loading,
-  createReadRelative,
-}: HtmlBodyProps & {
-  readonly loading: ReactNode;
-  readonly createReadRelative: typeof createReadHtmlRelative;
-}): ReactNode {
-  const interactivePreview = useInteractivePreview((value) => value);
+}: HtmlBodyProps & { readonly loading: ReactNode }): ReactNode {
   const { tab } = useTabInfo();
+  const data = content.kind === "bytes" ? content.data : undefined;
+  const absolutePath = content.kind === "bytes" ? content.absolutePath : undefined;
+  const changed = content.kind === "bytes" ? content.changed : undefined;
+  const [frame, setFrame] = useState<Frame>();
   useEffect(() => {
-    if (!interactivePreview) setResources([]);
-  }, [interactivePreview, setResources]);
-  if (content.kind !== "bytes") return null;
-  const frameName = `dsh-sidebar-html-${tab.id}`;
-  if (!interactivePreview)
-    return <BasicHtmlFrame data={content.data} frameName={frameName} t={t} />;
-  return (
-    <HtmlFrame
-      key={resourceAddress}
-      data={content.data}
-      resourceAddress={resourceAddress}
-      readRelated={readRelated}
-      signal={tab.signal}
-      frameName={frameName}
-      loading={loading}
-      createReadRelative={createReadRelative}
-      addResource={addResource}
-      setResources={setResources}
-      t={t}
-    />
-  );
-}
-
-/** Static preview mounts a separate browsing context so a mode change retires running scripts. */
-function BasicHtmlFrame({
-  data,
-  frameName,
-  t,
-}: Pick<FrameInput, "data" | "frameName"> & { t: HtmlBodyProps["t"] }): ReactNode {
-  const html = useMemo(() => {
-    try {
-      return createBasicHtmlDocument(data);
-    } catch {
-      // Malformed UTF-8 files cannot produce a document.
-      return undefined;
+    if (!data) {
+      return;
     }
-  }, [data]);
-  if (html === undefined)
+    const controller = new AbortController();
+    const signal = AbortSignal.any([tab.signal, controller.signal]);
+    const resources = new Set<string>();
+    const references = new Map<string, string>();
+    const show = (html: string | undefined) => {
+      if (!signal.aborted) {
+        setFrame({ address, data, html });
+      }
+    };
+    void createBasicHtmlDocument(data, {
+      address,
+      read,
+      signal,
+      show,
+      addResource: (resource, version, path) => {
+        resources.add(resource);
+        addResource(resource, version);
+        if (path) {
+          references.set(path, resource);
+        }
+      },
+    })
+      .then(show, () => show(undefined))
+      .finally(() => {
+        if (!signal.aborted) {
+          setResources([...resources]);
+          if (absolutePath && changed) {
+            watchImageLinks(
+              { $stream, stat, changes },
+              hostFileOf(address).sessionId,
+              absolutePath,
+              references,
+              signal,
+              changed,
+            );
+          }
+        }
+      });
+    return () => controller.abort();
+  }, [
+    data,
+    address,
+    read,
+    tab.signal,
+    addResource,
+    setResources,
+    absolutePath,
+    changed,
+    stat,
+    changes,
+  ]);
+
+  if (!data) {
+    return null;
+  }
+  if (frame?.data !== data || frame.address !== address) {
+    return loading;
+  }
+  if (frame.html === undefined) {
     return (
       <p className={css.status} role="alert">
         {t("failed")}
       </p>
     );
+  }
   return (
     <iframe
-      name={frameName}
+      name={`dsh-sidebar-html-${tab.id}`}
       className={css.frame}
-      srcDoc={html}
+      srcDoc={frame.html}
       sandbox=""
       title={t("frame")}
       data-html-preview

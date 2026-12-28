@@ -460,9 +460,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
   }, []);
 
   const add = useCallback(
-    (address: string) => {
-      addResource(tab.id, address, signal);
-    },
+    (address: string, version?: string | null) => addResource(tab.id, address, signal, version),
     [addResource, tab.id, signal],
   );
   const set = useCallback(
@@ -753,6 +751,8 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
         : {
             kind: "bytes",
             data: current.complete.data,
+            absolutePath: current.complete.absolutePath,
+            changed: () => actions.resourceChanged(tab.id),
           };
     }
     if (current === undefined || loaded.length === 0) return undefined;

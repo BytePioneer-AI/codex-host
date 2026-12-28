@@ -2,6 +2,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -81,6 +82,14 @@ import {
   type LibraryKindTab,
   type LibraryTab,
 } from "./use-artifacts-library.ts";
+import {
+  computeOriginMorph,
+  MOTION_EASE_IN,
+  MOTION_EASE_OUT,
+  prefersReducedMotion,
+  useFlipGrid,
+  type MotionRectLike,
+} from "./use-flip-grid.ts";
 import css from "./ArtifactsLibraryPage.module.css";
 
 export interface ArtifactsLibraryPageFace {
@@ -112,7 +121,9 @@ const EMPTY_SESSIONS_STATE: SessionListState = {
 
 const noopSubscribe = (): (() => void) => () => {};
 const getEmptySessions = (): SessionListState => EMPTY_SESSIONS_STATE;
-const GROUP_COLLAPSE_EXIT_MS = 140;
+const STAGE_EXIT_MS = 190;
+const STAGE_ENTER_DURATION_MS = 260;
+const STAGE_EXIT_DURATION_MS = 185;
 const MAX_BLANK_TITLE_CHARS = 60;
 
 export function buildBlankArtifactDraft(params: {
@@ -168,7 +179,6 @@ function ArtifactGroupSection({
   renderCard,
   t,
 }: ArtifactGroupSectionProps): ReactNode {
-  const { mounted, leaving } = usePresenceExit(!collapsed, GROUP_COLLAPSE_EXIT_MS);
   const toggleLabel = collapsed ? t("library.groupExpand") : t("library.groupCollapse");
 
   return (
@@ -249,13 +259,16 @@ function ArtifactGroupSection({
         )}
       </div>
 
-      {mounted && (
-        <div className={css.groupGridWrap} data-leaving={leaving ? "true" : undefined}>
+      <div
+        className={clsx(css.groupGridWrap, collapsed && css.groupGridWrapCollapsed)}
+        aria-hidden={collapsed || undefined}
+      >
+        <div className={css.groupGridInner}>
           <div className={css.grid} data-artifacts-gallery-grid="">
             {group.items.map(renderCard)}
           </div>
         </div>
-      )}
+      </div>
     </section>
   );
 }
@@ -267,6 +280,11 @@ export function ArtifactsLibraryPage({
   t,
 }: ArtifactsLibraryPageProps): ReactNode {
   const pageRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLElement | null>(null);
+  const stageOriginRef = useRef<MotionRectLike | null>(null);
+  const stageAnimRef = useRef<Animation | null>(null);
+  const lastStageIdRef = useRef<string | null>(null);
+  const flatGridRef = useRef<HTMLDivElement | null>(null);
   const toastSeqRef = useRef(1);
   const [pageWidth, setPageWidth] = useState(1120);
   const [tab, setTab] = useState<LibraryTab>("all");
@@ -526,6 +544,20 @@ export function ArtifactsLibraryPage({
     [onClose],
   );
 
+  const readCardRect = useCallback((artifactId: string | null): MotionRectLike | null => {
+    if (artifactId === null) return null;
+    const pageEl = pageRef.current;
+    if (pageEl === null || typeof CSS === "undefined" || typeof CSS.escape !== "function") {
+      return null;
+    }
+    const cardEl = pageEl.querySelector<HTMLElement>(
+      `[data-artifact-card-id="${CSS.escape(artifactId)}"]`,
+    );
+    if (cardEl === null) return null;
+    const rect = cardEl.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 ? rect : null;
+  }, []);
+
   const handleCreateBlank = useCallback(
     async (kind: "document" | "diagram", customTitle?: string) => {
       if (creatingManual) return;
@@ -544,6 +576,7 @@ export function ArtifactsLibraryPage({
         });
         artifactsStore.recordSummary(created.artifact);
         artifactsStore.notifyMutation(created.artifact.id);
+        stageOriginRef.current = null;
         const targetMode: ArtifactViewerMode = kind === "document" ? "edit" : "read";
         setStageInitialMode(targetMode);
         if (tab === "trash") setTab("all");
@@ -569,11 +602,12 @@ export function ArtifactsLibraryPage({
           return next;
         });
       }
+      stageOriginRef.current = readCardRect(item.id);
       setStageInitialMode(undefined);
       if (isCompactViewport) setNarrowViewerId(item.id);
       else artifactsStore.selectLibraryArtifact(item.id);
     },
-    [changedIds, isCompactViewport, isTrash],
+    [changedIds, isCompactViewport, isTrash, readCardRect],
   );
 
   const handleOpenOriginSession = useCallback((item: ArtifactSummary) => {
@@ -706,6 +740,93 @@ export function ArtifactsLibraryPage({
   );
 
   const activeStageId = !isTrash && !isCompactViewport ? lib.selectedId : null;
+  if (activeStageId !== null) lastStageIdRef.current = activeStageId;
+  const { mounted: stageMounted, leaving: stageLeaving } = usePresenceExit(
+    activeStageId !== null,
+    STAGE_EXIT_MS,
+  );
+  const renderedStageId = activeStageId ?? lastStageIdRef.current;
+  const isStageOpen = activeStageId !== null;
+
+  useLayoutEffect(() => {
+    const stageEl = stageRef.current;
+    stageAnimRef.current?.cancel();
+    stageAnimRef.current = null;
+
+    if (!stageMounted || stageEl === null) return;
+    if (prefersReducedMotion() || typeof stageEl.animate !== "function") return;
+
+    const containerRect = stageEl.getBoundingClientRect();
+
+    if (stageLeaving) {
+      const exitRect = readCardRect(lastStageIdRef.current) ?? stageOriginRef.current;
+      const morph = computeOriginMorph(exitRect, containerRect);
+      stageEl.style.transformOrigin = morph.transformOrigin;
+      const exitDx = Math.round(morph.dx * 0.8 * 10) / 10;
+      const exitDy = Math.round(morph.dy * 0.8 * 10) / 10;
+      stageAnimRef.current = stageEl.animate(
+        [
+          {
+            transform: "translate3d(0, 0, 0) scale(1)",
+            opacity: 1,
+            borderRadius: "0px",
+          },
+          {
+            transform: `translate3d(${exitDx}px, ${exitDy}px, 0) scale(0.955)`,
+            opacity: 0,
+            borderRadius: "14px",
+          },
+        ],
+        {
+          duration: STAGE_EXIT_DURATION_MS,
+          easing: MOTION_EASE_IN,
+          fill: "forwards",
+        },
+      );
+      return;
+    }
+
+    const enterRect = stageOriginRef.current ?? readCardRect(lastStageIdRef.current);
+    const morph = computeOriginMorph(enterRect, containerRect);
+    stageEl.style.transformOrigin = morph.transformOrigin;
+    const startScale = morph.hasSourceCard ? 0.945 : 0.97;
+    stageAnimRef.current = stageEl.animate(
+      [
+        {
+          transform: `translate3d(${morph.dx}px, ${morph.dy}px, 0) scale(${startScale})`,
+          opacity: 0,
+          borderRadius: "14px",
+        },
+        {
+          transform: "translate3d(0, 0, 0) scale(1)",
+          opacity: 1,
+          borderRadius: "0px",
+        },
+      ],
+      {
+        duration: STAGE_ENTER_DURATION_MS,
+        easing: MOTION_EASE_OUT,
+      },
+    );
+  }, [readCardRect, stageLeaving, stageMounted]);
+
+  useEffect(
+    () => () => {
+      stageAnimRef.current?.cancel();
+      stageAnimRef.current = null;
+    },
+    [],
+  );
+
+  const showFlatGrid =
+    !isBookView && !lib.loading && filteredItems.length > 0 && (isTrash || viewMode === "flat");
+  const flatGridItemKeys = useMemo(
+    () => (showFlatGrid ? filteredItems.map((item) => item.id) : []),
+    [filteredItems, showFlatGrid],
+  );
+  useFlipGrid(flatGridRef, flatGridItemKeys);
+
+  const panelViewKey = isTrash ? "trash" : viewMode;
   const switcherItems = useMemo(() => (isTrash ? [] : filteredItems), [filteredItems, isTrash]);
   const hasSearchQuery = query.trim().length > 0;
   const activeFilterCount = countActiveLibraryFilters(filters);
@@ -752,32 +873,7 @@ export function ArtifactsLibraryPage({
 
   return (
     <div ref={pageRef} className={css.page} data-artifacts-library="">
-      {activeStageId !== null ? (
-        <main className={css.fullStage}>
-          <ArtifactViewer
-            artifactId={activeStageId}
-            initialMode={stageInitialMode}
-            surface="main"
-            sessionsById={sessionsState.byId}
-            onOpenOriginSession={onOpenSession}
-            switcherItems={switcherItems}
-            onSwitchArtifact={(nextId) => {
-              setStageInitialMode(undefined);
-              artifactsStore.selectLibraryArtifact(nextId);
-            }}
-            onBack={() => {
-              setStageInitialMode(undefined);
-              artifactsStore.selectLibraryArtifact(null);
-            }}
-            onDeleted={() => {
-              setStageInitialMode(undefined);
-              artifactsStore.selectLibraryArtifact(null);
-              artifactsStore.notifyMutation();
-            }}
-            t={t}
-          />
-        </main>
-      ) : isBookView ? (
+      {isBookView ? (
         <ArtifactProjectBookView
           items={lib.items}
           projectKey={bookProjectKey}
@@ -794,7 +890,10 @@ export function ArtifactsLibraryPage({
           t={t}
         />
       ) : (
-        <div className={css.scroller}>
+        <div
+          className={clsx(css.scroller, isStageOpen && css.scrollerReceded)}
+          aria-hidden={isStageOpen || undefined}
+        >
           <div className={css.container}>
             <header className={css.header}>
               <div className={css.headerLead}>
@@ -1016,110 +1115,143 @@ export function ArtifactsLibraryPage({
                   aria-label={t("library.title")}
                   aria-busy={lib.loading || lib.refreshing || undefined}
                 >
-                  {lib.loading ? (
-                    lib.showSkeleton ? (
-                      <div className={css.grid}>
-                        <Skeleton height={236} className={css.skeletonCard} />
-                        <Skeleton height={236} className={css.skeletonCard} />
-                        <Skeleton height={236} className={css.skeletonCard} />
-                        <Skeleton height={236} className={css.skeletonCard} />
-                      </div>
-                    ) : null
-                  ) : filteredItems.length === 0 ? (
-                    <div className={css.emptyPane}>
-                      <span className={css.emptyIconTile} aria-hidden="true">
-                        <UiIcon icon={emptyIcon} size={20} />
-                      </span>
-                      <p className={css.emptyTitle}>{emptyTitle}</p>
-                      <p className={css.emptyHint}>{emptyHint}</p>
-                      {(hasAnyActiveFilter || (tab !== "all" && !isTrash)) && (
-                        <div className={css.emptyActions}>
-                          {hasSearchQuery && (
-                            <Button size="sm" variant="outline" onClick={() => setQuery("")}>
-                              {t("library.searchClear")}
-                            </Button>
-                          )}
-                          {activeFilterCount > 0 && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => setFilters(EMPTY_LIBRARY_FILTERS)}
-                            >
-                              {t("library.filterClearAll")}
-                            </Button>
-                          )}
-                          {showChangedOnly && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => setShowChangedOnly(false)}
-                            >
-                              {t("library.changedShowAll")}
-                            </Button>
-                          )}
-                          {tab !== "all" && !isTrash && (
-                            <Button size="sm" variant="ghost" onClick={() => setTab("all")}>
-                              {t("kind.all")}
-                            </Button>
-                          )}
+                  <div key={panelViewKey} className={css.viewPanel}>
+                    {lib.loading ? (
+                      lib.showSkeleton ? (
+                        <div className={css.grid}>
+                          <Skeleton height={236} className={css.skeletonCard} />
+                          <Skeleton height={236} className={css.skeletonCard} />
+                          <Skeleton height={236} className={css.skeletonCard} />
+                          <Skeleton height={236} className={css.skeletonCard} />
                         </div>
-                      )}
-                    </div>
-                  ) : !isTrash && viewMode !== "flat" && viewMode !== "book" ? (
-                    <>
-                      <div className={css.groupList} data-artifacts-group-list={viewMode}>
-                        {groups.map((group) => (
-                          <ArtifactGroupSection
-                            key={group.key}
-                            group={group}
-                            collapsed={collapsedGroups.has(group.key)}
-                            onToggleCollapse={toggleGroupCollapsed}
-                            onOpenSession={onOpenSession}
-                            onOpenProjectBook={handleOpenProjectBook}
-                            renderCard={renderCard}
-                            t={t}
-                          />
-                        ))}
+                      ) : null
+                    ) : filteredItems.length === 0 ? (
+                      <div className={css.emptyPane}>
+                        <span className={css.emptyIconTile} aria-hidden="true">
+                          <UiIcon icon={emptyIcon} size={20} />
+                        </span>
+                        <p className={css.emptyTitle}>{emptyTitle}</p>
+                        <p className={css.emptyHint}>{emptyHint}</p>
+                        {(hasAnyActiveFilter || (tab !== "all" && !isTrash)) && (
+                          <div className={css.emptyActions}>
+                            {hasSearchQuery && (
+                              <Button size="sm" variant="outline" onClick={() => setQuery("")}>
+                                {t("library.searchClear")}
+                              </Button>
+                            )}
+                            {activeFilterCount > 0 && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setFilters(EMPTY_LIBRARY_FILTERS)}
+                              >
+                                {t("library.filterClearAll")}
+                              </Button>
+                            )}
+                            {showChangedOnly && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setShowChangedOnly(false)}
+                              >
+                                {t("library.changedShowAll")}
+                              </Button>
+                            )}
+                            {tab !== "all" && !isTrash && (
+                              <Button size="sm" variant="ghost" onClick={() => setTab("all")}>
+                                {t("kind.all")}
+                              </Button>
+                            )}
+                          </div>
+                        )}
                       </div>
+                    ) : !isTrash && viewMode !== "flat" && viewMode !== "book" ? (
+                      <>
+                        <div className={css.groupList} data-artifacts-group-list={viewMode}>
+                          {groups.map((group) => (
+                            <ArtifactGroupSection
+                              key={group.key}
+                              group={group}
+                              collapsed={collapsedGroups.has(group.key)}
+                              onToggleCollapse={toggleGroupCollapsed}
+                              onOpenSession={onOpenSession}
+                              onOpenProjectBook={handleOpenProjectBook}
+                              renderCard={renderCard}
+                              t={t}
+                            />
+                          ))}
+                        </div>
 
-                      {lib.nextCursor !== null && (
-                        <div className={css.loadMoreRow}>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={lib.loadingMore}
-                            onClick={() => void lib.handleLoadMore()}
-                          >
-                            {t("action.loadMore")}
-                          </Button>
+                        {lib.nextCursor !== null && (
+                          <div className={css.loadMoreRow}>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={lib.loadingMore}
+                              onClick={() => void lib.handleLoadMore()}
+                            >
+                              {t("action.loadMore")}
+                            </Button>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <div ref={flatGridRef} className={css.grid} data-artifacts-gallery-grid="">
+                          {filteredItems.map(renderCard)}
                         </div>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      <div className={css.grid} data-artifacts-gallery-grid="">
-                        {filteredItems.map(renderCard)}
-                      </div>
 
-                      {lib.nextCursor !== null && (
-                        <div className={css.loadMoreRow}>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={lib.loadingMore}
-                            onClick={() => void lib.handleLoadMore()}
-                          >
-                            {t("action.loadMore")}
-                          </Button>
-                        </div>
-                      )}
-                    </>
-                  )}
+                        {lib.nextCursor !== null && (
+                          <div className={css.loadMoreRow}>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={lib.loadingMore}
+                              onClick={() => void lib.handleLoadMore()}
+                            >
+                              {t("action.loadMore")}
+                            </Button>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </section>
               </>
             )}
           </div>
         </div>
+      )}
+
+      {stageMounted && renderedStageId !== null && (
+        <main
+          ref={stageRef}
+          className={css.fullStage}
+          data-leaving={stageLeaving ? "true" : undefined}
+        >
+          <ArtifactViewer
+            artifactId={renderedStageId}
+            initialMode={stageInitialMode}
+            surface="main"
+            sessionsById={sessionsState.byId}
+            onOpenOriginSession={onOpenSession}
+            switcherItems={switcherItems}
+            onSwitchArtifact={(nextId) => {
+              setStageInitialMode(undefined);
+              artifactsStore.selectLibraryArtifact(nextId);
+            }}
+            onBack={() => {
+              setStageInitialMode(undefined);
+              artifactsStore.selectLibraryArtifact(null);
+            }}
+            onDeleted={() => {
+              setStageInitialMode(undefined);
+              artifactsStore.selectLibraryArtifact(null);
+              artifactsStore.notifyMutation();
+            }}
+            t={t}
+          />
+        </main>
       )}
 
       {isCompactViewport && (

@@ -264,6 +264,7 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
         multiSelectMode && !isTrash && css.cardSelecting,
         !isTrash && selected && css.cardSelected,
       )}
+      data-artifact-card-id={item.id}
       data-artifact-kind={item.kind}
       data-artifact-library-item={item.id}
       data-menu-open={menuOpen ? "true" : undefined}

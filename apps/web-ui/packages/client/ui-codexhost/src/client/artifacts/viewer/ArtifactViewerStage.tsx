@@ -162,8 +162,17 @@ export function ArtifactViewerStage({
   const renderedRail = activeRightRail ?? lastRailRef.current;
 
   const isStaleVersion = detail !== null && loading;
+  const isExcalidraw =
+    detail !== null &&
+    detail.artifact.kind === "diagram" &&
+    isExcalidrawPath(detail.artifact.entryPath, entryMediaType);
+  // Keep Excalidraw canvas mounted across mode changes so unsaved strokes never reload.
   const stageKey =
-    detail !== null ? `${detail.artifact.id}:${detail.artifact.kind}:${mode}` : "empty";
+    detail !== null
+      ? isExcalidraw
+        ? `${detail.artifact.id}:${detail.artifact.kind}:excalidraw`
+        : `${detail.artifact.id}:${detail.artifact.kind}:${mode}`
+      : "empty";
 
   return (
     <div className={css.body} aria-busy={loading || undefined}>
@@ -273,7 +282,7 @@ export function ArtifactViewerStage({
                 );
               }
               if (detail.artifact.kind === "diagram") {
-                if (isExcalidrawPath(detail.artifact.entryPath, entryMediaType)) {
+                if (isExcalidraw) {
                   return (
                     <ArtifactExcalidrawView
                       artifactId={artifactId}

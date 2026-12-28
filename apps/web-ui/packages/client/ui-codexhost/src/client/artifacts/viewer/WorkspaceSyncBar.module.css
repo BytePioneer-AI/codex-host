@@ -1,5 +1,16 @@
 /* Restrained inline project file sync strip (rendered only when bound) and diff modal. */
 
+@keyframes syncBarReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .bar {
   display: flex;
   align-items: center;
@@ -14,6 +25,10 @@
   font: var(--dsw-font-xxs-12);
   color: var(--dsw-alias-label-tertiary);
   flex: none;
+  animation: syncBarReveal var(--dsw-duration-normal) var(--dsw-ease-out) both;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .bar[data-needs-sync="true"] {
@@ -53,6 +68,19 @@
   flex: none;
 }
 
+.actions :global(button) {
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.actions :global(button):active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
 .actionBtn {
   color: var(--dsw-alias-label-tertiary);
 }
@@ -87,5 +115,16 @@
 @media (pointer: coarse) {
   .actions :global(button) {
     min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar {
+    animation: none;
+    transition: none;
+  }
+
+  .actions :global(button) {
+    transition: none;
   }
 }

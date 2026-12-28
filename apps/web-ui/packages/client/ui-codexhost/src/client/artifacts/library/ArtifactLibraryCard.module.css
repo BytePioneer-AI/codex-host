@@ -66,6 +66,14 @@
     var(--dsw-shadow-lv2);
 }
 
+.card:not(.cardTrashed):has(.cardInteractive:active) {
+  transform: scale(var(--dsw-press-scale));
+  transition:
+    transform var(--dsw-duration-instant) var(--dsw-ease-out),
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
 .card:has(.cardInteractive:focus-visible) {
   box-shadow:
     0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 24%, transparent),
@@ -350,7 +358,9 @@
     inset 0 0 0 var(--dsw-hairline-width)
       color-mix(in srgb, var(--dsw-alias-border-l2) 78%, transparent),
     var(--dsw-shadow-lv1);
-  transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
+  transition:
+    transform var(--dsw-duration-normal) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 :global(body[data-ds-dark-theme]) .previewPaper {
@@ -363,6 +373,7 @@
 
 .card:not(.cardTrashed):hover .previewPaper,
 .card[data-menu-open="true"] .previewPaper {
+  transform: scale(1.012);
   box-shadow:
     inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3),
     var(--dsw-shadow-lv2);
@@ -810,7 +821,10 @@
   }
 
   .card:not(.cardTrashed):hover,
-  .card[data-menu-open="true"] {
+  .card[data-menu-open="true"],
+  .card:not(.cardTrashed):has(.cardInteractive:active),
+  .card:not(.cardTrashed):hover .previewPaper,
+  .card[data-menu-open="true"] .previewPaper {
     transform: none;
   }
 

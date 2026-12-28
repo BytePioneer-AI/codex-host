@@ -1,5 +1,56 @@
 /* Dual-pane Project Knowledge Book layout styled exclusively with --dsw-* tokens. */
 
+@keyframes bookStageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes bookDrawerEnter {
+  from {
+    opacity: 0;
+    transform: translateX(-100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes bookDrawerExit {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes bookBackdropEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes bookBackdropExit {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
 .root {
   position: relative;
   display: flex;
@@ -11,6 +62,7 @@
   background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary);
   overflow: hidden;
+  animation: bookStageEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
 }
 
 .sidebar {
@@ -20,20 +72,49 @@
   flex: 0 0 276px;
   min-width: 0;
   min-height: 0;
+  opacity: 1;
+  visibility: visible;
   border-right: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
   background: var(--dsw-specific-sidebar-fill);
   overflow: hidden;
   transition:
-    transform var(--dsw-duration-normal) var(--dsw-ease-out),
-    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+    width var(--dsw-duration-normal) var(--dsw-ease-out),
+    flex-basis var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-normal) var(--dsw-ease-out),
+    border-color var(--dsw-duration-normal) var(--dsw-ease-out),
+    visibility var(--dsw-duration-normal) var(--dsw-ease-out);
 }
 
 :global(body[data-ds-dark-theme]) .sidebar {
   border-right-color: var(--dsw-alias-border-l2);
 }
 
-.sidebarHidden {
-  display: none;
+.sidebarInner {
+  display: flex;
+  flex-direction: column;
+  width: 276px;
+  min-width: 276px;
+  height: 100%;
+  min-height: 0;
+  transform: translateX(0);
+  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.sidebarCollapsed {
+  width: 0;
+  flex-basis: 0;
+  opacity: 0;
+  border-right-color: transparent;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+:global(body[data-ds-dark-theme]) .sidebarCollapsed {
+  border-right-color: transparent;
+}
+
+.sidebarCollapsed .sidebarInner {
+  transform: translateX(-16px);
 }
 
 .sidebarDrawer {
@@ -42,6 +123,17 @@
   z-index: 20;
   max-width: calc(100% - 48px);
   box-shadow: var(--dsw-elevation-prominent-shadow);
+  animation: bookDrawerEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+.sidebarDrawer .sidebarInner {
+  width: 100%;
+  min-width: 0;
+}
+
+.sidebarDrawer[data-leaving="true"] {
+  pointer-events: none;
+  animation: bookDrawerExit var(--dsw-duration-normal) var(--dsw-ease-in) both;
 }
 
 .drawerBackdrop {
@@ -49,6 +141,12 @@
   inset: 0;
   z-index: 15;
   background: color-mix(in srgb, var(--dsw-static-neutral-1000) 28%, transparent);
+  animation: bookBackdropEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+.drawerBackdrop[data-leaving="true"] {
+  pointer-events: none;
+  animation: bookBackdropExit var(--dsw-duration-normal) var(--dsw-ease-in) both;
 }
 
 .sidebarTop {
@@ -516,6 +614,16 @@
   overflow: hidden;
 }
 
+.readerCanvas {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
 .expandSidebarBtn {
   position: absolute;
   top: calc(12px + var(--dsh-frame-top-clearance, 0px));
@@ -651,7 +759,13 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .root,
   .sidebar,
+  .sidebarInner,
+  .sidebarDrawer,
+  .sidebarDrawer[data-leaving="true"],
+  .drawerBackdrop,
+  .drawerBackdrop[data-leaving="true"],
   .backButton,
   .iconButton,
   .projectPicker,
@@ -662,5 +776,10 @@
   .pagerBtn,
   .expandSidebarBtn {
     transition: none;
+    animation: none;
+  }
+
+  .sidebarCollapsed .sidebarInner {
+    transform: none;
   }
 }

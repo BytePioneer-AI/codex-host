@@ -3,29 +3,29 @@
 @keyframes outlineEnter {
   from {
     opacity: 0;
-    transform: translateY(calc(var(--dsw-enter-offset) * -1)) scale(var(--dsw-enter-scale));
+    transform: translateX(-14px) scale(0.98);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateX(0) scale(1);
   }
 }
 
 @keyframes outlineLeave {
   from {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateX(0) scale(1);
   }
   to {
     opacity: 0;
-    transform: translateY(calc(var(--dsw-enter-offset) * -1)) scale(var(--dsw-enter-scale));
+    transform: translateX(-14px) scale(0.98);
   }
 }
 
 @keyframes dockedEnter {
   from {
     opacity: 0;
-    transform: translateX(calc(var(--dsw-enter-offset) * -1));
+    transform: translateX(-14px);
   }
   to {
     opacity: 1;
@@ -40,7 +40,7 @@
   }
   to {
     opacity: 0;
-    transform: translateX(calc(var(--dsw-enter-offset) * -1));
+    transform: translateX(-14px);
   }
 }
 
@@ -212,10 +212,34 @@
   font: var(--dsw-font-xxs-12);
   text-align: left;
   cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.item::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-brand-primary);
+  opacity: 0;
+  transform: scaleY(0.35);
+  transition:
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-normal) var(--dsw-ease-snappy);
 }
 
 .item:hover {
   color: var(--dsw-alias-label-primary);
+}
+
+.item:active {
+  transform: scale(var(--dsw-press-scale));
 }
 
 .item:focus-visible {
@@ -227,6 +251,11 @@
   color: var(--dsw-alias-label-primary);
   font-weight: 500;
   background: var(--dsw-specific-sidebar-nav-item-active);
+}
+
+.itemActive::before {
+  opacity: 1;
+  transform: scaleY(1);
 }
 
 .itemText {
@@ -282,7 +311,8 @@
     animation: none;
   }
 
-  .item {
+  .item,
+  .item::before {
     transition: none;
   }
 }

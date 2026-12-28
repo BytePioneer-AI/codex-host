@@ -102,6 +102,39 @@
   pointer-events: none;
 }
 
+@keyframes saveBarEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes saveBarCenteredEnter {
+  from {
+    opacity: 0;
+    transform: translateX(50%) translateY(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(50%) translateY(0) scale(1);
+  }
+}
+
+@keyframes dockEnter {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
 /* Floating unsaved-changes capsule bar */
 .saveBar {
   position: absolute;
@@ -119,11 +152,19 @@
   background: var(--dsw-menu-surface-fill);
   backdrop-filter: var(--dsw-menu-backdrop-filter);
   box-shadow: var(--dsw-elevation-prominent-shadow);
+  transform-origin: bottom right;
+  animation: saveBarEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
 }
 
 .saveBar :global(button) {
   white-space: nowrap;
   flex: none;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 /* Compact bottom-center glass pill dock (mode switch + SVG/PNG export) */
@@ -144,11 +185,23 @@
   backdrop-filter: var(--dsw-menu-backdrop-filter);
   box-shadow: var(--dsw-elevation-prominent-shadow);
   overflow-x: auto;
+  transform-origin: bottom center;
+  animation: dockEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
 }
 
 .dock :global(button) {
   white-space: nowrap;
   flex: none;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.saveBar :global(button):active:not(:disabled),
+.dock :global(button):active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .dockDivider {
@@ -174,6 +227,8 @@
     right: 50%;
     transform: translateX(50%);
     bottom: 110px;
+    transform-origin: bottom center;
+    animation-name: saveBarCenteredEnter;
   }
 }
 
@@ -187,5 +242,17 @@
   .dock :global(button),
   .saveBar :global(button) {
     min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .saveBar,
+  .dock {
+    animation: none;
+  }
+
+  .saveBar :global(button),
+  .dock :global(button) {
+    transition: none;
   }
 }

@@ -2,6 +2,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -27,6 +28,7 @@ import {
   SlidingListHighlight,
   Tooltip,
   UiIcon,
+  usePresenceExit,
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { artifactKindIconData } from "../artifact-format.ts";
@@ -40,9 +42,12 @@ import {
   resolveAdjacentBookArtifact,
   type ProjectBookTreeNode,
 } from "./project-book-tree.ts";
+import { MOTION_EASE_OUT, prefersReducedMotion } from "./use-flip-grid.ts";
 import css from "./ArtifactProjectBookView.module.css";
 
 const NARROW_BREAKPOINT_PX = 768;
+const DRAWER_EXIT_MS = 200;
+const DOC_SWITCH_DURATION_MS = 160;
 
 export interface ArtifactProjectBookViewProps {
   readonly items: readonly ArtifactSummary[];
@@ -73,6 +78,9 @@ export function ArtifactProjectBookView({
 }: ArtifactProjectBookViewProps): ReactNode {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const treeScrollRef = useRef<HTMLDivElement | null>(null);
+  const readerCanvasRef = useRef<HTMLDivElement | null>(null);
+  const prevActiveDocIdRef = useRef<string | null>(null);
+  const readerAnimRef = useRef<Animation | null>(null);
   const [narrowLayout, setNarrowLayout] = useState(
     () => typeof window !== "undefined" && window.innerWidth < NARROW_BREAKPOINT_PX,
   );
@@ -81,6 +89,11 @@ export function ArtifactProjectBookView({
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [bookQuery, setBookQuery] = useState("");
   const [collapsedFolders, setCollapsedFolders] = useState<ReadonlySet<string>>(() => new Set());
+
+  const { mounted: drawerMounted, leaving: drawerLeaving } = usePresenceExit(
+    narrowLayout && drawerOpen,
+    DRAWER_EXIT_MS,
+  );
 
   useEffect(() => {
     const el = rootRef.current;
@@ -181,6 +194,38 @@ export function ArtifactProjectBookView({
     );
     row?.scrollIntoView({ block: "nearest" });
   }, [resolvedActiveId]);
+
+  useLayoutEffect(() => {
+    const prevId = prevActiveDocIdRef.current;
+    prevActiveDocIdRef.current = resolvedActiveId;
+    if (prevId === null || resolvedActiveId === null || prevId === resolvedActiveId) return;
+
+    const canvasEl = readerCanvasRef.current;
+    readerAnimRef.current?.cancel();
+    readerAnimRef.current = null;
+    if (canvasEl === null || prefersReducedMotion() || typeof canvasEl.animate !== "function") {
+      return;
+    }
+
+    readerAnimRef.current = canvasEl.animate(
+      [
+        { opacity: 0.72, transform: "translate3d(0, 4px, 0)" },
+        { opacity: 1, transform: "translate3d(0, 0, 0)" },
+      ],
+      {
+        duration: DOC_SWITCH_DURATION_MS,
+        easing: MOTION_EASE_OUT,
+      },
+    );
+  }, [resolvedActiveId]);
+
+  useEffect(
+    () => () => {
+      readerAnimRef.current?.cancel();
+      readerAnimRef.current = null;
+    },
+    [],
+  );
 
   const activeIndex = useMemo(
     () =>
@@ -351,151 +396,166 @@ export function ArtifactProjectBookView({
       );
     });
 
-  return (
-    <div ref={rootRef} className={css.root} data-artifacts-project-book="">
-      {narrowLayout && drawerOpen && (
-        <div
-          className={css.drawerBackdrop}
-          aria-hidden="true"
-          onClick={() => setDrawerOpen(false)}
-        />
-      )}
-
-      <aside
-        className={clsx(
-          css.sidebar,
-          narrowLayout && css.sidebarDrawer,
-          !sidebarVisible && css.sidebarHidden,
-        )}
-        aria-label={t("library.bookSidebarAria")}
-        aria-hidden={!sidebarVisible || undefined}
-      >
-        <div className={css.sidebarTop}>
-          <div className={css.sidebarHeaderRow}>
+  const sidebarContent = (
+    <>
+      <div className={css.sidebarTop}>
+        <div className={css.sidebarHeaderRow}>
+          <button
+            type="button"
+            className={css.backButton}
+            data-book-back-to-grid=""
+            onClick={onBackToGrid}
+          >
+            <UiIcon icon={ArrowLeft01Icon} size={14} />
+            <span>{t("library.bookBackToGrid")}</span>
+          </button>
+          <Tooltip label={t("library.bookToggleSidebar")} side="bottom">
             <button
               type="button"
-              className={css.backButton}
-              data-book-back-to-grid=""
-              onClick={onBackToGrid}
+              className={css.iconButton}
+              aria-label={t("library.bookToggleSidebar")}
+              onClick={handleToggleSidebar}
             >
-              <UiIcon icon={ArrowLeft01Icon} size={14} />
-              <span>{t("library.bookBackToGrid")}</span>
+              <UiIcon icon={SidebarLeft01Icon} size={15} />
             </button>
-            <Tooltip label={t("library.bookToggleSidebar")} side="bottom">
-              <button
-                type="button"
-                className={css.iconButton}
-                aria-label={t("library.bookToggleSidebar")}
-                onClick={handleToggleSidebar}
-              >
-                <UiIcon icon={SidebarLeft01Icon} size={15} />
-              </button>
-            </Tooltip>
-          </div>
-
-          <Menu
-            open={projectMenuOpen}
-            onClose={() => setProjectMenuOpen(false)}
-            items={projectMenuItems}
-            selectedId={tree.projectKey}
-            onSelect={(nextKey) => {
-              onProjectKeyChange(nextKey);
-              setProjectMenuOpen(false);
-            }}
-            align="start"
-            portal
-            anchor={
-              <button
-                type="button"
-                className={css.projectPicker}
-                aria-label={t("library.bookProjectAria")}
-                aria-expanded={projectMenuOpen}
-                onClick={() => setProjectMenuOpen((open) => !open)}
-              >
-                <span className={css.projectPickerIcon} aria-hidden="true">
-                  <UiIcon
-                    icon={tree.projectKey === PROJECT_BOOK_ALL_KEY ? BookOpen01Icon : Folder01Icon}
-                    size={14}
-                  />
-                </span>
-                <span className={css.projectPickerLabel}>{currentProjectLabel}</span>
-                <span className={css.projectPickerCount}>{String(currentProjectCount)}</span>
-                <span className={css.projectPickerCaret} aria-hidden="true">
-                  <UiIcon icon={UnfoldMoreIcon} size={13} />
-                </span>
-              </button>
-            }
-          />
-
-          <SearchField
-            className={css.searchField}
-            value={bookQuery}
-            onChange={setBookQuery}
-            onClear={() => setBookQuery("")}
-            placeholder={t("library.bookSearchPlaceholder")}
-            clearLabel={t("library.searchClear")}
-            aria-label={t("library.bookSearchPlaceholder")}
-          />
+          </Tooltip>
         </div>
 
-        <div
-          ref={treeScrollRef}
-          className={css.treeViewport}
-          tabIndex={0}
-          onKeyDown={handleTreeKeyDown}
-        >
-          {tree.nodes.length === 0 ? (
-            <div className={css.treeEmpty}>
-              <p className={css.treeEmptyText}>{t("library.bookEmpty")}</p>
-              {hasSearch && (
-                <Button size="sm" variant="ghost" onClick={() => setBookQuery("")}>
-                  {t("library.searchClear")}
-                </Button>
-              )}
-            </div>
-          ) : (
-            <SlidingListHighlight
-              className={css.treeList}
-              itemSelector="[data-book-tree-row]"
-              indicatorClassName={css.slideIndicator}
+        <Menu
+          open={projectMenuOpen}
+          onClose={() => setProjectMenuOpen(false)}
+          items={projectMenuItems}
+          selectedId={tree.projectKey}
+          onSelect={(nextKey) => {
+            onProjectKeyChange(nextKey);
+            setProjectMenuOpen(false);
+          }}
+          align="start"
+          portal
+          anchor={
+            <button
+              type="button"
+              className={css.projectPicker}
+              aria-label={t("library.bookProjectAria")}
+              aria-expanded={projectMenuOpen}
+              onClick={() => setProjectMenuOpen((open) => !open)}
             >
-              {renderTreeNodes(tree.nodes, 0)}
-            </SlidingListHighlight>
-          )}
-        </div>
+              <span className={css.projectPickerIcon} aria-hidden="true">
+                <UiIcon
+                  icon={tree.projectKey === PROJECT_BOOK_ALL_KEY ? BookOpen01Icon : Folder01Icon}
+                  size={14}
+                />
+              </span>
+              <span className={css.projectPickerLabel}>{currentProjectLabel}</span>
+              <span className={css.projectPickerCount}>{String(currentProjectCount)}</span>
+              <span className={css.projectPickerCaret} aria-hidden="true">
+                <UiIcon icon={UnfoldMoreIcon} size={13} />
+              </span>
+            </button>
+          }
+        />
 
-        {tree.flatOrder.length >= 2 && (
-          <footer className={css.sidebarFooter}>
-            <span className={css.pagerStatus}>
-              {activeIndex >= 0 ? activeIndex + 1 : 1} / {tree.flatOrder.length}
-            </span>
-            <div className={css.pagerButtons}>
-              <button
-                type="button"
-                className={css.pagerBtn}
-                disabled={prevArtifact === null}
-                onClick={() => {
-                  if (prevArtifact !== null) handleSelectArtifact(prevArtifact.id);
-                }}
-              >
-                <UiIcon icon={ArrowLeft01Icon} size={13} />
-                <span>{t("library.bookPrev")}</span>
-              </button>
-              <button
-                type="button"
-                className={css.pagerBtn}
-                disabled={nextArtifact === null}
-                onClick={() => {
-                  if (nextArtifact !== null) handleSelectArtifact(nextArtifact.id);
-                }}
-              >
-                <span>{t("library.bookNext")}</span>
-                <UiIcon icon={ArrowRight01Icon} size={13} />
-              </button>
-            </div>
-          </footer>
+        <SearchField
+          className={css.searchField}
+          value={bookQuery}
+          onChange={setBookQuery}
+          onClear={() => setBookQuery("")}
+          placeholder={t("library.bookSearchPlaceholder")}
+          clearLabel={t("library.searchClear")}
+          aria-label={t("library.bookSearchPlaceholder")}
+        />
+      </div>
+
+      <div
+        ref={treeScrollRef}
+        className={css.treeViewport}
+        tabIndex={0}
+        onKeyDown={handleTreeKeyDown}
+      >
+        {tree.nodes.length === 0 ? (
+          <div className={css.treeEmpty}>
+            <p className={css.treeEmptyText}>{t("library.bookEmpty")}</p>
+            {hasSearch && (
+              <Button size="sm" variant="ghost" onClick={() => setBookQuery("")}>
+                {t("library.searchClear")}
+              </Button>
+            )}
+          </div>
+        ) : (
+          <SlidingListHighlight
+            className={css.treeList}
+            itemSelector="[data-book-tree-row]"
+            indicatorClassName={css.slideIndicator}
+          >
+            {renderTreeNodes(tree.nodes, 0)}
+          </SlidingListHighlight>
         )}
-      </aside>
+      </div>
+
+      {tree.flatOrder.length >= 2 && (
+        <footer className={css.sidebarFooter}>
+          <span className={css.pagerStatus}>
+            {activeIndex >= 0 ? activeIndex + 1 : 1} / {tree.flatOrder.length}
+          </span>
+          <div className={css.pagerButtons}>
+            <button
+              type="button"
+              className={css.pagerBtn}
+              disabled={prevArtifact === null}
+              onClick={() => {
+                if (prevArtifact !== null) handleSelectArtifact(prevArtifact.id);
+              }}
+            >
+              <UiIcon icon={ArrowLeft01Icon} size={13} />
+              <span>{t("library.bookPrev")}</span>
+            </button>
+            <button
+              type="button"
+              className={css.pagerBtn}
+              disabled={nextArtifact === null}
+              onClick={() => {
+                if (nextArtifact !== null) handleSelectArtifact(nextArtifact.id);
+              }}
+            >
+              <span>{t("library.bookNext")}</span>
+              <UiIcon icon={ArrowRight01Icon} size={13} />
+            </button>
+          </div>
+        </footer>
+      )}
+    </>
+  );
+
+  return (
+    <div ref={rootRef} className={css.root} data-artifacts-project-book="">
+      {narrowLayout ? (
+        drawerMounted && (
+          <>
+            <div
+              className={css.drawerBackdrop}
+              data-leaving={drawerLeaving ? "true" : undefined}
+              aria-hidden="true"
+              onClick={() => setDrawerOpen(false)}
+            />
+            <aside
+              className={clsx(css.sidebar, css.sidebarDrawer)}
+              data-leaving={drawerLeaving ? "true" : undefined}
+              aria-label={t("library.bookSidebarAria")}
+              aria-hidden={drawerLeaving || undefined}
+            >
+              <div className={css.sidebarInner}>{sidebarContent}</div>
+            </aside>
+          </>
+        )
+      ) : (
+        <aside
+          className={clsx(css.sidebar, sidebarCollapsed && css.sidebarCollapsed)}
+          aria-label={t("library.bookSidebarAria")}
+          aria-hidden={sidebarCollapsed || undefined}
+        >
+          <div className={css.sidebarInner}>{sidebarContent}</div>
+        </aside>
+      )}
 
       <main className={css.readerStage}>
         {!sidebarVisible && resolvedActiveId === null && (
@@ -512,30 +572,32 @@ export function ArtifactProjectBookView({
         )}
 
         {resolvedActiveId !== null ? (
-          <ArtifactViewer
-            artifactId={resolvedActiveId}
-            surface="main"
-            sessionsById={sessionsById}
-            onOpenOriginSession={onOpenOriginSession}
-            switcherItems={tree.flatOrder}
-            onSwitchArtifact={handleSelectArtifact}
-            onDeleted={handleArtifactDeleted}
-            leadingSlot={
-              !sidebarVisible ? (
-                <Tooltip label={t("library.bookToggleSidebar")} side="bottom">
-                  <button
-                    type="button"
-                    className={css.iconButton}
-                    aria-label={t("library.bookToggleSidebar")}
-                    onClick={handleToggleSidebar}
-                  >
-                    <UiIcon icon={SidebarLeft01Icon} size={15} />
-                  </button>
-                </Tooltip>
-              ) : undefined
-            }
-            t={t}
-          />
+          <div ref={readerCanvasRef} className={css.readerCanvas}>
+            <ArtifactViewer
+              artifactId={resolvedActiveId}
+              surface="main"
+              sessionsById={sessionsById}
+              onOpenOriginSession={onOpenOriginSession}
+              switcherItems={tree.flatOrder}
+              onSwitchArtifact={handleSelectArtifact}
+              onDeleted={handleArtifactDeleted}
+              leadingSlot={
+                !sidebarVisible ? (
+                  <Tooltip label={t("library.bookToggleSidebar")} side="bottom">
+                    <button
+                      type="button"
+                      className={css.iconButton}
+                      aria-label={t("library.bookToggleSidebar")}
+                      onClick={handleToggleSidebar}
+                    >
+                      <UiIcon icon={SidebarLeft01Icon} size={15} />
+                    </button>
+                  </Tooltip>
+                ) : undefined
+              }
+              t={t}
+            />
+          </div>
         ) : (
           <div className={css.emptyCanvas}>
             <div className={css.emptyCard}>

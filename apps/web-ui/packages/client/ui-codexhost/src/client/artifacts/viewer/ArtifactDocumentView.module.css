@@ -93,13 +93,18 @@
   transition:
     background-color var(--dsw-duration-fast) var(--dsw-ease-out),
     border-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    color var(--dsw-duration-fast) var(--dsw-ease-out);
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .breadcrumbPill:hover,
 .breadcrumbPillOpen {
   background: var(--dsw-alias-bg-layer-2);
   border-color: var(--dsw-alias-border-l3);
+}
+
+.breadcrumbPill:active {
+  transform: scale(var(--dsw-press-scale));
 }
 
 .breadcrumbPill:focus-visible {
@@ -604,12 +609,17 @@
   cursor: pointer;
   transition:
     background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    color var(--dsw-duration-fast) var(--dsw-ease-out);
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .stepBtn:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+.stepBtn:active {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .stepBtn:focus-visible {
@@ -681,6 +691,17 @@
   gap: 6px;
 }
 
+@keyframes conflictBannerEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .conflictBanner {
   display: flex;
   flex-direction: column;
@@ -690,6 +711,7 @@
   border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-state-warn-secondary);
   color: var(--dsw-alias-label-primary);
   flex: none;
+  animation: conflictBannerEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
 }
 
 .conflictHeader {
@@ -711,6 +733,19 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.conflictActions :global(button) {
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.conflictActions :global(button):active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .conflictDiffWrap {
@@ -766,6 +801,17 @@
   border-left: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
 }
 
+@keyframes zoomPillEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .zoomPill {
   position: absolute;
   right: 16px;
@@ -781,6 +827,8 @@
   background: var(--dsw-menu-surface-fill);
   backdrop-filter: var(--dsw-menu-backdrop-filter);
   box-shadow: var(--dsw-elevation-prominent-shadow);
+  transform-origin: bottom right;
+  animation: zoomPillEnter var(--dsw-duration-normal) var(--dsw-ease-snappy) both;
 }
 
 :global(body[data-ds-dark-theme]) .zoomPill {
@@ -800,7 +848,8 @@
   cursor: pointer;
   transition:
     background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    color var(--dsw-duration-fast) var(--dsw-ease-out);
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .zoomBtn {
@@ -819,6 +868,11 @@
 .zoomReset:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+.zoomBtn:active:not(:disabled),
+.zoomReset:active {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .zoomBtn:disabled {
@@ -918,7 +972,9 @@
 @media (prefers-reduced-motion: reduce) {
   .breadcrumbDock,
   .breadcrumbDock[data-leaving="true"],
-  .breadcrumbMenu {
+  .breadcrumbMenu,
+  .conflictBanner,
+  .zoomPill {
     animation: none;
   }
 
@@ -926,6 +982,7 @@
   .breadcrumbChevron,
   .breadcrumbMenuItem,
   .stepBtn,
+  .conflictActions :global(button),
   .zoomBtn,
   .zoomReset {
     transition: none;

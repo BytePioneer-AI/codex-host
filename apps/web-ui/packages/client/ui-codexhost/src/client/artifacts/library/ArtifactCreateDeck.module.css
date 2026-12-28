@@ -73,8 +73,8 @@
       color-mix(in srgb, var(--dsw-alias-border-l2) 75%, transparent),
     var(--dsw-shadow-lv1);
   transition:
-    background-color var(--dsw-duration-instant) var(--dsw-ease-out),
-    box-shadow var(--dsw-duration-instant) var(--dsw-ease-out);
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 :global(body[data-ds-dark-theme]) .inputBar {
@@ -107,6 +107,11 @@
   justify-content: center;
   flex: none;
   color: var(--dsw-alias-label-tertiary);
+  transition: color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.inputBar:focus-within .leadingIcon {
+  color: var(--dsw-alias-label-secondary);
 }
 
 .input {
@@ -227,6 +232,7 @@
 
 .entry:active:not(:disabled) {
   transform: scale(var(--dsw-press-scale-sm));
+  transition-duration: var(--dsw-duration-instant);
 }
 
 .entry:disabled {
@@ -248,6 +254,11 @@
   border-radius: var(--dsw-radius-sm);
   background: color-mix(in srgb, var(--dsw-alias-brand-primary) 11%, transparent);
   color: var(--dsw-alias-brand-primary);
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.entry:hover:not(:disabled) .entryIcon {
+  transform: scale(1.04);
 }
 
 .entryIcon[data-kind="diagram"] {
@@ -304,12 +315,44 @@
   gap: 10px;
 }
 
+@keyframes emptyCardEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .entryEmpty {
   height: auto;
   min-height: 64px;
   padding: 12px 14px;
   gap: 12px;
   white-space: normal;
+  animation: emptyCardEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+.entryEmpty:nth-child(2) {
+  animation-delay: 22ms;
+}
+
+.entryEmpty:nth-child(3) {
+  animation-delay: 44ms;
+}
+
+.entryEmpty:nth-child(4) {
+  animation-delay: 66ms;
+}
+
+.entryEmpty:nth-child(5) {
+  animation-delay: 88ms;
+}
+
+.entryEmpty:nth-child(6) {
+  animation-delay: 110ms;
 }
 
 .entryIconEmpty {
@@ -409,13 +452,19 @@
 
 @media (prefers-reduced-motion: reduce) {
   .inputBar,
+  .leadingIcon,
   .submitButton,
   .entry,
   .entryIcon {
     transition: none;
   }
 
-  .entry:hover:not(:disabled) {
+  .entryEmpty {
+    animation: none;
+  }
+
+  .entry:hover:not(:disabled),
+  .entry:hover:not(:disabled) .entryIcon {
     transform: none;
   }
 }

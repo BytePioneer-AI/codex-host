@@ -1,9 +1,20 @@
 /* Lightweight Ask Agent floating pill / dock trigger and upward portal direct-send bubble. */
 
+@keyframes askFloatingEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 @keyframes askPopoverEnter {
   from {
     opacity: 0;
-    transform: translateY(var(--dsw-enter-offset)) scale(var(--dsw-enter-scale));
+    transform: translateY(8px) scale(0.97);
   }
   to {
     opacity: 1;
@@ -36,7 +47,12 @@
   transition:
     background-color var(--dsw-duration-fast) var(--dsw-ease-out),
     color var(--dsw-duration-fast) var(--dsw-ease-out),
-    border-color var(--dsw-duration-fast) var(--dsw-ease-out);
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.trigger:active {
+  transform: scale(var(--dsw-press-scale));
 }
 
 .triggerFloating {
@@ -47,6 +63,8 @@
   backdrop-filter: var(--dsw-menu-backdrop-filter);
   box-shadow: var(--dsw-elevation-prominent-shadow);
   color: var(--dsw-alias-label-primary);
+  transform-origin: bottom center;
+  animation: askFloatingEnter var(--dsw-duration-normal) var(--dsw-ease-snappy) backwards;
 }
 
 .triggerFloating:hover,
@@ -120,7 +138,7 @@
   backdrop-filter: var(--dsw-menu-backdrop-filter);
   box-shadow: var(--dsw-elevation-prominent-shadow);
   transform-origin: bottom center;
-  animation: askPopoverEnter var(--dsw-duration-fast) var(--dsw-ease-out) both;
+  animation: askPopoverEnter var(--dsw-duration-normal) var(--dsw-ease-snappy) both;
 }
 
 :global(body[data-ds-dark-theme]) .popover {
@@ -181,12 +199,17 @@
   white-space: nowrap;
   transition:
     background-color var(--dsw-duration-instant) var(--dsw-ease-out),
-    color var(--dsw-duration-instant) var(--dsw-ease-out);
+    color var(--dsw-duration-instant) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .targetPill:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+.targetPill:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .targetPillActive {
@@ -279,6 +302,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .trigger,
+  .triggerFloating,
   .targetPill,
   .popover {
     animation: none;

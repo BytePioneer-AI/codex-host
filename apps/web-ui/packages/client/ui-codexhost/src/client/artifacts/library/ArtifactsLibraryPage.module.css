@@ -1,6 +1,7 @@
 /* CodexHost Artifacts workbench: single-row top bar with first-class view tabs, monochrome composer deck, kind/search toolbar, and gallery grid. */
 
 .page {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -13,14 +14,22 @@
 }
 
 .fullStage {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
   width: 100%;
   height: 100%;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
   background: var(--dsw-alias-bg-base);
+  will-change: transform, opacity;
+}
+
+.fullStage[data-leaving="true"] {
+  pointer-events: none;
 }
 
 .scroller {
@@ -30,6 +39,16 @@
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-gutter: stable;
+  transform-origin: center top;
+  transition:
+    transform var(--dsw-duration-slow) var(--dsw-ease-out),
+    opacity var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.scrollerReceded {
+  transform: scale(0.98);
+  opacity: 0.32;
+  pointer-events: none;
 }
 
 .container {
@@ -541,10 +560,10 @@
   white-space: nowrap;
 }
 
-@keyframes groupGridEnter {
+@keyframes viewPanelEnter {
   from {
     opacity: 0;
-    transform: translateY(calc(var(--dsw-enter-offset) * -1));
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -552,24 +571,31 @@
   }
 }
 
-@keyframes groupGridExit {
-  from {
-    opacity: 1;
-    transform: translateY(0);
-  }
-  to {
-    opacity: 0;
-    transform: translateY(calc(var(--dsw-enter-offset) * -1));
-  }
+.viewPanel {
+  animation: viewPanelEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
 }
 
 .groupGridWrap {
-  animation: groupGridEnter var(--dsw-duration-fast) var(--dsw-ease-out) both;
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition:
+    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    visibility var(--dsw-duration-normal) var(--dsw-ease-out);
 }
 
-.groupGridWrap[data-leaving="true"] {
+.groupGridWrapCollapsed {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  animation: groupGridExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+.groupGridInner {
+  min-height: 0;
+  overflow: hidden;
 }
 
 .groupGridWrap .grid {
@@ -716,6 +742,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .scroller,
   .toolbarButton,
   .toolbarRight .searchField,
   .inlineBrandAction,
@@ -724,9 +751,13 @@
   .groupToggle,
   .groupChevron,
   .groupIcon,
-  .groupGridWrap,
-  .groupGridWrap[data-leaving="true"] {
+  .viewPanel,
+  .groupGridWrap {
     transition: none;
     animation: none;
+  }
+
+  .scrollerReceded {
+    transform: none;
   }
 }

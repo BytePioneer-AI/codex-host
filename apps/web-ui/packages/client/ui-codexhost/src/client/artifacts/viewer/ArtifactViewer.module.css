@@ -27,6 +27,7 @@
   font: var(--dsw-font-xxs-12);
   color: var(--dsw-alias-label-secondary);
   flex: none;
+  animation: stripReveal var(--dsw-duration-normal) var(--dsw-ease-out) both;
 }
 
 .historicalLead {
@@ -72,6 +73,7 @@
   font: var(--dsw-font-xs-13);
   color: var(--dsw-alias-label-primary);
   flex: none;
+  animation: stripReveal var(--dsw-duration-normal) var(--dsw-ease-out) both;
 }
 
 .pendingDraftsLead {
@@ -111,6 +113,32 @@
   border-radius: var(--dsw-radius-pill);
 }
 
+.historicalActions :global(button),
+.pendingDraftsActions :global(button) {
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.historicalActions :global(button):active:not(:disabled),
+.pendingDraftsActions :global(button):active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+@keyframes stripReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .body {
   position: relative;
   display: flex;
@@ -124,7 +152,7 @@
 @keyframes drawerSlideIn {
   from {
     opacity: 0;
-    transform: translateY(calc(var(--dsw-enter-offset) * -1)) scale(var(--dsw-enter-scale));
+    transform: translateY(8px) scale(0.975);
   }
   to {
     opacity: 1;
@@ -139,14 +167,14 @@
   }
   to {
     opacity: 0;
-    transform: translateY(calc(var(--dsw-enter-offset) * -1)) scale(var(--dsw-enter-scale));
+    transform: translateY(8px) scale(0.975);
   }
 }
 
 @keyframes drawerDockedIn {
   from {
     opacity: 0;
-    transform: translateX(var(--dsw-enter-offset));
+    transform: translateX(24px);
   }
   to {
     opacity: 1;
@@ -161,18 +189,18 @@
   }
   to {
     opacity: 0;
-    transform: translateX(var(--dsw-enter-offset));
+    transform: translateX(24px);
   }
 }
 
 @keyframes stageContentEnter {
   from {
     opacity: 0;
-    transform: translateY(var(--dsw-enter-offset));
+    transform: translateY(6px) scale(0.994);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
 }
 
@@ -193,7 +221,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  animation: stageContentEnter var(--dsw-duration-fast) var(--dsw-ease-out) both;
+  animation: stageContentEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
 }
 
 .stageContent[data-transitioning="true"] {
@@ -321,6 +349,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .historicalStrip,
+  .pendingDraftsBar,
+  .historicalActions :global(button),
+  .pendingDraftsActions :global(button),
   .stageContent,
   .stageContent[data-transitioning="true"],
   .drawerSlot,

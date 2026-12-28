@@ -2,10 +2,7 @@ import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import { handleHostUpdateRequest } from "./update-rpc.js";
 import {
-  collectHostRecoveryThreads,
-  collectHostRunningTasks,
-  readDelegationParentMap,
-  runHostUpdateShutdown,
+  HostUpdateShutdownState,
   type HostUpdateShutdownOptions,
   type UpdateRecoveryManifest,
   type UpdateRecoveryThreadSnapshot,
@@ -1379,11 +1376,28 @@ export class AppServerHost {
     }
   >();
   #activeWorkDrainWaiters = new Set<() => void>();
-  readonly #activeTurnStartedAtMs = new Map<string, number>();
-  readonly #activeWorkListeners = new Set<() => void>();
-  #shutdownReason: string | undefined;
-  #updateShutdownPrepared = false;
-  #capturedUpdateShutdownThreads: UpdateRecoveryThreadSnapshot[] | undefined;
+  readonly #updateShutdown = new HostUpdateShutdownState({
+    adapters: {
+      externalThreads: () => this.#externalRuntime.values(),
+      subagentThreadStatuses: () => this.#subagentThreadStatuses,
+      runningSubagentsByParent: () => this.#runningSubagentsByParent,
+      officialActiveTurns: this.#activeOfficialTurns,
+      officialOwnerActiveThreadIds: () => this.#officialRuntimeScope.owner.activeThreadIds,
+      officialOwnerPendingTurnStartThreadIds: () =>
+        this.#officialRuntimeScope.owner.pendingTurnStartThreadIds,
+      officialOwnerActiveTurnId: (id) => this.#officialRuntimeScope.owner.activeTurnId(id),
+      pendingOfficialTurnStartThreadIds: () =>
+        [...this.#pendingOfficialTurnStarts.values()].map((pending) => pending.threadId),
+      isDelegatedChild: (id) => this.#delegatedActivityOwned.has(id),
+      isWaitingForInteraction: (id) =>
+        this.#isLocalThreadBlocked(id) ||
+        this.#officialRuntimeScope.owner.hasPendingServerRequest(id),
+      startedAtMsMap: new Map<string, number>(),
+    },
+    listDelegations: () => this.#repository.listDelegations(),
+    pendingIntent: () => this.#options.updateCoordinator?.pendingUpdateIntent?.() ?? null,
+    defaultDataDirectory: () => codexhostDataDirectory(this.#options.environment ?? process.env),
+  });
   #pendingOfficialDelegationThreads = new Set<string>();
   /** Desktop `thread/delete` requests forwarded to the official runtime, by request ID. */
   #pendingOfficialDeletes = new Map<string | number, string>();
@@ -2717,15 +2731,11 @@ export class AppServerHost {
   }
 
   close(options?: { reason?: string }): void {
-    if (options?.reason) this.#shutdownReason = options.reason;
-    if (this.#closeRequested) return;
-    if (
-      !this.#updateShutdownPrepared &&
-      (this.#shutdownReason === "update" ||
-        Boolean(this.#options.updateCoordinator?.pendingUpdateIntent?.()))
-    ) {
-      this.#capturedUpdateShutdownThreads = collectHostRecoveryThreads(this.#activeTaskSource());
+    if (this.#closeRequested) {
+      if (options?.reason) this.#updateShutdown.noteClose(options.reason);
+      return;
     }
+    this.#updateShutdown.noteClose(options?.reason);
     this.#closeRequested = true;
     this.#closeDelegatedActivity();
     this.#releaseExtensionActivity();
@@ -3257,15 +3267,7 @@ export class AppServerHost {
       this.#nativeIdleRelease?.stop();
       await this.#nativeIdleRelease?.drain();
       await this.#pluginLoading;
-      if (
-        !this.#updateShutdownPrepared &&
-        (this.#shutdownReason === "update" ||
-          Boolean(this.#options.updateCoordinator?.pendingUpdateIntent?.()))
-      ) {
-        await this.prepareForUpdateShutdown({
-          additionalThreads: this.#capturedUpdateShutdownThreads ?? [],
-        }).catch((error: unknown) => this.#diagnose(error));
-      }
+      await this.#updateShutdown.flushOnShutdown().catch((error: unknown) => this.#diagnose(error));
       const threads = this.#externalRuntime.values();
       await Promise.allSettled(
         threads.map((thread) => this.#externalRuntime.idleRelease.closeForShutdown(thread)),
@@ -3316,63 +3318,22 @@ export class AppServerHost {
     ];
   }
 
-  #activeTaskSource(delegationParents?: ReadonlyMap<string, string>, nowMs?: number) {
-    return {
-      externalThreads: this.#externalRuntime.values(),
-      officialActiveTurns: this.#activeOfficialTurns,
-      officialOwnerActiveThreadIds: this.#officialRuntimeScope.owner.activeThreadIds,
-      officialOwnerActiveTurnId: (id: string) => this.#officialRuntimeScope.owner.activeTurnId(id),
-      isDelegatedChild: (id: string) => this.#delegatedActivityOwned.has(id),
-      isWaitingForInteraction: (id: string) =>
-        this.#isLocalThreadBlocked(id) ||
-        this.#officialRuntimeScope.owner.hasPendingServerRequest(id),
-      startedAtMsMap: this.#activeTurnStartedAtMs,
-      ...(delegationParents ? { delegationParents } : {}),
-      ...(nowMs !== undefined ? { nowMs } : {}),
-    };
-  }
-
   runningTasks(): UpdateRunningTask[] {
-    return collectHostRunningTasks(this.#activeTaskSource());
+    return this.#updateShutdown.runningTasks();
   }
-
   subscribeActiveWorkChanged(listener: () => void): () => void {
-    this.#activeWorkListeners.add(listener);
-    return () => this.#activeWorkListeners.delete(listener);
+    return this.#updateShutdown.subscribe(listener);
   }
-
-  async captureInterruptedThreadsSnapshot(
+  captureInterruptedThreadsSnapshot(
     interruptedAtMs = Date.now(),
   ): Promise<UpdateRecoveryThreadSnapshot[]> {
-    const parents = await readDelegationParentMap(() => this.#repository.listDelegations());
-    return collectHostRecoveryThreads(this.#activeTaskSource(parents, interruptedAtMs));
+    return this.#updateShutdown.captureSnapshot(interruptedAtMs);
   }
-
   claimExternalThreadsForUpdateShutdown() {
-    this.#updateShutdownPrepared = true;
-    return this.#externalRuntime.values();
+    return this.#updateShutdown.claimExternalThreads();
   }
-
-  async prepareForUpdateShutdown(
-    options?: HostUpdateShutdownOptions,
-  ): Promise<UpdateRecoveryManifest> {
-    this.#updateShutdownPrepared = true;
-    const intent = this.#options.updateCoordinator?.pendingUpdateIntent?.() ?? null;
-    const parents = await readDelegationParentMap(() => this.#repository.listDelegations());
-    return runHostUpdateShutdown({
-      source: this.#activeTaskSource(parents),
-      externalThreads: [
-        ...this.#externalRuntime.values(),
-        ...(options?.additionalExternalThreads ?? []),
-      ],
-      fromVersion: options?.fromVersion ?? intent?.fromVersion ?? "0.0.0",
-      toVersion: options?.toVersion ?? intent?.toVersion ?? "0.0.0",
-      autoResume: options?.autoResume ?? intent?.autoResume ?? true,
-      dataDirectory:
-        options?.dataDirectory ?? codexhostDataDirectory(this.#options.environment ?? process.env),
-      ...(options?.cancelBudgetMs !== undefined ? { cancelBudgetMs: options.cancelBudgetMs } : {}),
-      ...(options?.additionalThreads ? { additionalThreads: options.additionalThreads } : {}),
-    });
+  prepareForUpdateShutdown(options?: HostUpdateShutdownOptions): Promise<UpdateRecoveryManifest> {
+    return this.#updateShutdown.prepare(options);
   }
 
   sharedExternalStoreOwner(): NonNullable<AppServerHostOptions["sharedExternalStoreOwner"]> {
@@ -3411,13 +3372,7 @@ export class AppServerHost {
 
   #signalActiveWorkChanged(): void {
     this.#options.updateCoordinator?.notifyActiveWorkChanged?.();
-    for (const listener of [...this.#activeWorkListeners]) {
-      try {
-        listener();
-      } catch {
-        /* ignore */
-      }
-    }
+    this.#updateShutdown.notify();
     if (!this.#closeRequested && this.#hasActiveWork()) return;
     const waiters = [...this.#activeWorkDrainWaiters];
     this.#activeWorkDrainWaiters.clear();
@@ -14779,7 +14734,9 @@ export class AppServerHost {
         running = new Set();
         this.#runningSubagentsByParent.set(parentThreadId, running);
       }
+      const sizeBefore = running.size;
       running.add(childThreadId);
+      if (running.size !== sizeBefore) this.#signalActiveWorkChanged();
       return;
     }
     if (!running) return;
@@ -14869,6 +14826,7 @@ export class AppServerHost {
     }
     if (previousStatus === status) return;
     this.#subagentThreadStatuses.set(threadId, status);
+    this.#signalActiveWorkChanged();
     this.#client.noteExternalThread(threadId);
     await this.#writer.json({
       method: "thread/status/changed",

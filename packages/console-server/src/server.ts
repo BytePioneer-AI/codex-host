@@ -545,7 +545,16 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
           },
         }));
         if ("error" in reply) sendJson(response, 500, { error: reply.error.message });
-        else sendJson(response, 200, reply.result);
+        else if (
+          (method === "codexhost/update/status" || method === "codexhost/update/check") &&
+          typeof reply.result === "object" &&
+          reply.result !== null &&
+          !Array.isArray(reply.result) &&
+          "runningTasks" in reply.result
+        ) {
+          const { runningTasks: _omitted, ...sanitized } = reply.result as Record<string, unknown>;
+          sendJson(response, 200, sanitized);
+        } else sendJson(response, 200, reply.result);
         return;
       }
     }

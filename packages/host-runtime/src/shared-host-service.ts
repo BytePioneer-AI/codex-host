@@ -261,7 +261,9 @@ export async function runSharedHostService(
         const stop = async (stopOptions?: { reason?: string }) => {
           if (stopping) return;
           stopping = true;
-          const intent = updateCoordinator?.pendingUpdateIntent?.() ?? null;
+          const intent = updateCoordinator?.resolvePendingUpdateIntent
+            ? await updateCoordinator.resolvePendingUpdateIntent()
+            : (updateCoordinator?.pendingUpdateIntent?.() ?? null);
           const isUpdateShutdown = stopOptions?.reason === "update" || intent !== null;
           if (isUpdateShutdown) {
             const nowMs = Date.now();

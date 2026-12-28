@@ -8,7 +8,7 @@ import type { ExternalThread } from "./external-thread-runtime.js";
 export const UPDATE_RECOVERY_MANIFEST_FILENAME = "update-recovery-v1.json";
 export const UPDATE_RECOVERY_MANIFEST_VERSION = 1;
 export const UPDATE_SHUTDOWN_CANCEL_BUDGET_MS = 4_000;
-const UPDATE_RECOVERY_MANIFEST_MAX_BYTES = 512 * 1024;
+export const UPDATE_RECOVERY_MANIFEST_MAX_BYTES = 512 * 1024;
 
 export const updateRecoveryThreadSnapshotSchema = z.strictObject({
   threadId: z.string().min(1).max(1_024),
@@ -42,11 +42,18 @@ export async function writeUpdateRecoveryManifest(
   manifest: UpdateRecoveryManifest,
 ): Promise<string> {
   const validated = updateRecoveryManifestSchema.parse(manifest);
+  const serialized = `${JSON.stringify(validated, null, 2)}\n`;
+  const byteLength = Buffer.byteLength(serialized, "utf8");
+  if (byteLength > UPDATE_RECOVERY_MANIFEST_MAX_BYTES) {
+    throw new Error(
+      `Update recovery manifest (${byteLength} bytes) exceeds maximum size (${UPDATE_RECOVERY_MANIFEST_MAX_BYTES} bytes)`,
+    );
+  }
   const target = updateRecoveryManifestPath(dataDirectory);
   const temporary = `${target}.${randomUUID()}.tmp`;
   await mkdir(dataDirectory, { recursive: true, mode: 0o700 });
   try {
-    await writeFile(temporary, `${JSON.stringify(validated, null, 2)}\n`, {
+    await writeFile(temporary, serialized, {
       mode: 0o600,
       flag: "wx",
     });
@@ -110,29 +117,39 @@ export async function consumeUpdateRecoveryManifest(
   }
 }
 
-/**
- * Sends `turn.cancel` in parallel to active External sessions under a single total
- * wall-clock budget so Harnesses can flush completed tools/messages before `close()`.
- */
-export async function cancelActiveExternalTurnsBounded(
-  threads: readonly Pick<
-    ExternalThread,
-    "session" | "activeTurnId" | "admittingTurnId" | "sessionUnavailable"
-  >[],
+export type CancelableExternalThread = Pick<
+  ExternalThread,
+  "session" | "activeTurnId" | "admittingTurnId" | "sessionUnavailable"
+>;
+
+export interface ExternalTurnCancelTarget {
+  session: ExternalThread["session"];
+  turnId: NonNullable<ExternalThread["activeTurnId"]>;
+}
+
+function captureExternalTurnCancelTargets(
+  threads: readonly CancelableExternalThread[],
+): ExternalTurnCancelTarget[] {
+  const targets: ExternalTurnCancelTarget[] = [];
+  for (const thread of threads) {
+    if (thread.sessionUnavailable) continue;
+    const turnId = thread.activeTurnId ?? thread.admittingTurnId;
+    if (turnId === null) continue;
+    targets.push({ session: thread.session, turnId });
+  }
+  return targets;
+}
+
+async function cancelCapturedExternalTurnsBounded(
+  targets: readonly ExternalTurnCancelTarget[],
   budgetMs = UPDATE_SHUTDOWN_CANCEL_BUDGET_MS,
 ): Promise<void> {
-  const targets = threads.filter((thread) => {
-    if (thread.sessionUnavailable) return false;
-    return (thread.activeTurnId ?? thread.admittingTurnId) !== null;
-  });
   if (targets.length === 0) return;
 
   const cancelAll = Promise.allSettled(
-    targets.map(async (thread) => {
-      const turnId = thread.activeTurnId ?? thread.admittingTurnId;
-      if (turnId === null) return;
+    targets.map(async ({ session, turnId }) => {
       try {
-        await thread.session.execute({ type: "turn.cancel", turnId });
+        await session.execute({ type: "turn.cancel", turnId });
       } catch {
         // Individual session cancellation failures must not block sibling sessions or shutdown.
       }
@@ -151,6 +168,17 @@ export async function cancelActiveExternalTurnsBounded(
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+/**
+ * Sends `turn.cancel` in parallel to active External sessions under a single total
+ * wall-clock budget so Harnesses can flush completed tools/messages before `close()`.
+ */
+export async function cancelActiveExternalTurnsBounded(
+  threads: readonly CancelableExternalThread[],
+  budgetMs = UPDATE_SHUTDOWN_CANCEL_BUDGET_MS,
+): Promise<void> {
+  await cancelCapturedExternalTurnsBounded(captureExternalTurnCancelTargets(threads), budgetMs);
 }
 
 /** Deduplicates active task snapshots by threadId while preserving the richest metadata. */
@@ -206,6 +234,13 @@ export function mergeUpdateRecoveryThreads(
   return [...byThreadId.values()];
 }
 
+export interface ActiveSubagentSnapshot {
+  threadId: string;
+  parentThreadId: string | null;
+  harnessId: string;
+  title?: string;
+}
+
 export interface HostActiveTaskSource {
   externalThreads: readonly Pick<
     ExternalThread,
@@ -217,8 +252,10 @@ export interface HostActiveTaskSource {
     | "record"
     | "retainedPreview"
   >[];
+  activeSubagents?: readonly ActiveSubagentSnapshot[];
   officialActiveTurns: ReadonlyMap<string, string>;
   officialOwnerActiveThreadIds: readonly string[];
+  officialPendingTurnStartThreadIds?: readonly string[];
   officialOwnerActiveTurnId(threadId: string): string | undefined;
   isDelegatedChild(threadId: string): boolean;
   isWaitingForInteraction(threadId: string): boolean;
@@ -238,6 +275,80 @@ function resolveStartedAtMs(map: Map<string, number>, threadId: string, nowMs: n
   if (existing !== undefined) return existing;
   map.set(threadId, nowMs);
   return nowMs;
+}
+
+export interface HostActiveTaskSourceAdapters {
+  externalThreads: () => readonly ExternalThread[];
+  subagentThreadStatuses: () => ReadonlyMap<string, "active" | "idle">;
+  runningSubagentsByParent: () => ReadonlyMap<string, ReadonlySet<string>>;
+  officialActiveTurns: ReadonlyMap<string, string>;
+  officialOwnerActiveThreadIds: () => readonly string[];
+  officialOwnerPendingTurnStartThreadIds?: () => readonly string[];
+  officialOwnerActiveTurnId: (threadId: string) => string | undefined;
+  pendingOfficialTurnStartThreadIds: () => readonly string[];
+  isDelegatedChild: (threadId: string) => boolean;
+  isWaitingForInteraction: (threadId: string) => boolean;
+  startedAtMsMap: Map<string, number>;
+}
+
+export function buildHostActiveTaskSource(
+  adapters: HostActiveTaskSourceAdapters,
+  delegationParents?: ReadonlyMap<string, string>,
+  nowMs?: number,
+): HostActiveTaskSource {
+  const externalThreads = adapters.externalThreads();
+  const externalById = new Map<string, ExternalThread>(
+    externalThreads.map((thread) => [thread.id, thread] as const),
+  );
+  const subagentParents = new Map<string, string>();
+  const activeSubagentIds = new Set<string>();
+  for (const [parentId, childIds] of adapters.runningSubagentsByParent()) {
+    for (const childId of childIds) {
+      activeSubagentIds.add(childId);
+      subagentParents.set(childId, parentId);
+    }
+  }
+  for (const [childId, status] of adapters.subagentThreadStatuses()) {
+    if (status === "active") activeSubagentIds.add(childId);
+  }
+  const activeSubagents: ActiveSubagentSnapshot[] = [];
+  for (const childId of activeSubagentIds) {
+    const loaded = externalById.get(childId);
+    if (loaded && isExternalThreadActive(loaded)) continue;
+    const parentThreadId =
+      subagentParents.get(childId) ??
+      loaded?.record.subagent?.parentHostThreadId ??
+      delegationParents?.get(childId) ??
+      null;
+    const parentThread = parentThreadId ? externalById.get(parentThreadId) : undefined;
+    activeSubagents.push({
+      threadId: childId,
+      parentThreadId,
+      harnessId: loaded?.harnessId ?? parentThread?.harnessId ?? "external",
+      ...(loaded
+        ? { title: (loaded.record.title || loaded.retainedPreview || "").slice(0, 500) }
+        : {}),
+    });
+  }
+  const officialPendingTurnStartThreadIds = [
+    ...new Set([
+      ...adapters.pendingOfficialTurnStartThreadIds(),
+      ...(adapters.officialOwnerPendingTurnStartThreadIds?.() ?? []),
+    ]),
+  ];
+  return {
+    externalThreads,
+    activeSubagents,
+    officialActiveTurns: adapters.officialActiveTurns,
+    officialOwnerActiveThreadIds: adapters.officialOwnerActiveThreadIds(),
+    officialPendingTurnStartThreadIds,
+    officialOwnerActiveTurnId: adapters.officialOwnerActiveTurnId,
+    isDelegatedChild: adapters.isDelegatedChild,
+    isWaitingForInteraction: adapters.isWaitingForInteraction,
+    startedAtMsMap: adapters.startedAtMsMap,
+    ...(delegationParents ? { delegationParents } : {}),
+    ...(nowMs !== undefined ? { nowMs } : {}),
+  };
 }
 
 /** Collects waitable active Turn/Subagent task snapshots from a Host instance and prunes stale start times. */
@@ -265,9 +376,25 @@ export function collectHostRunningTasks(source: HostActiveTaskSource): UpdateRun
     });
   }
 
+  for (const subagent of source.activeSubagents ?? []) {
+    activeIds.add(subagent.threadId);
+    const parentThreadId =
+      subagent.parentThreadId ?? source.delegationParents?.get(subagent.threadId);
+    tasks.push({
+      threadId: subagent.threadId,
+      title: (subagent.title ?? "").slice(0, 500),
+      harnessId: subagent.harnessId,
+      startedAtMs: resolveStartedAtMs(source.startedAtMsMap, subagent.threadId, nowMs),
+      waitable: true,
+      kind: "subagent",
+      ...(parentThreadId ? { parentThreadId } : {}),
+    });
+  }
+
   const officialIds = new Set([
     ...source.officialActiveTurns.keys(),
     ...source.officialOwnerActiveThreadIds,
+    ...(source.officialPendingTurnStartThreadIds ?? []),
   ]);
   for (const threadId of officialIds) {
     activeIds.add(threadId);
@@ -315,9 +442,23 @@ export function collectHostRecoveryThreads(
     });
   }
 
+  for (const subagent of source.activeSubagents ?? []) {
+    snapshots.push({
+      threadId: subagent.threadId,
+      harnessId: subagent.harnessId,
+      title: (subagent.title ?? "").slice(0, 500),
+      turnId: null,
+      parentThreadId:
+        subagent.parentThreadId ?? source.delegationParents?.get(subagent.threadId) ?? null,
+      wasWaitingForInteraction: source.isWaitingForInteraction(subagent.threadId),
+      interruptedAtMs: nowMs,
+    });
+  }
+
   const officialIds = new Set([
     ...source.officialActiveTurns.keys(),
     ...source.officialOwnerActiveThreadIds,
+    ...(source.officialPendingTurnStartThreadIds ?? []),
   ]);
   for (const threadId of officialIds) {
     snapshots.push({
@@ -344,18 +485,12 @@ export interface HostUpdateShutdownOptions {
   dataDirectory?: string;
   cancelBudgetMs?: number;
   additionalThreads?: readonly UpdateRecoveryThreadSnapshot[];
-  additionalExternalThreads?: readonly Pick<
-    ExternalThread,
-    "session" | "activeTurnId" | "admittingTurnId" | "sessionUnavailable"
-  >[];
+  additionalExternalThreads?: readonly CancelableExternalThread[];
 }
 
 export async function runHostUpdateShutdown(input: {
   source: HostActiveTaskSource;
-  externalThreads: readonly Pick<
-    ExternalThread,
-    "session" | "activeTurnId" | "admittingTurnId" | "sessionUnavailable"
-  >[];
+  externalThreads: readonly CancelableExternalThread[];
   fromVersion: string;
   toVersion: string;
   autoResume: boolean;
@@ -369,6 +504,7 @@ export async function runHostUpdateShutdown(input: {
     collectHostRecoveryThreads({ ...input.source, nowMs }),
     input.additionalThreads ?? [],
   ]);
+  const cancelTargets = captureExternalTurnCancelTargets(input.externalThreads);
   const manifest: UpdateRecoveryManifest = {
     version: UPDATE_RECOVERY_MANIFEST_VERSION,
     fromVersion: input.fromVersion,
@@ -377,8 +513,13 @@ export async function runHostUpdateShutdown(input: {
     autoResume: input.autoResume,
     threads,
   };
-  await writeUpdateRecoveryManifest(input.dataDirectory, manifest);
-  await cancelActiveExternalTurnsBounded(input.externalThreads, input.cancelBudgetMs);
+  try {
+    await writeUpdateRecoveryManifest(input.dataDirectory, manifest);
+  } finally {
+    await cancelCapturedExternalTurnsBounded(cancelTargets, input.cancelBudgetMs).catch(
+      () => undefined,
+    );
+  }
   return manifest;
 }
 
@@ -391,4 +532,90 @@ export async function readDelegationParentMap(
   return new Map(
     delegations.map((entry) => [entry.childHostThreadId, entry.parentHostThreadId] as const),
   );
+}
+
+export interface HostUpdateShutdownStateOptions {
+  adapters: HostActiveTaskSourceAdapters;
+  listDelegations: () => Promise<
+    readonly { childHostThreadId: string; parentHostThreadId: string }[]
+  >;
+  pendingIntent: () => { fromVersion: string; toVersion: string; autoResume: boolean } | null;
+  defaultDataDirectory: () => string;
+}
+
+/** Coordinates safe-update task snapshots, listener fanout, and update-shutdown recovery state. */
+export class HostUpdateShutdownState {
+  readonly #options: HostUpdateShutdownStateOptions;
+  readonly #listeners = new Set<() => void>();
+  #reason: string | undefined;
+  #prepared = false;
+  #captured: UpdateRecoveryThreadSnapshot[] | undefined;
+
+  constructor(options: HostUpdateShutdownStateOptions) {
+    this.#options = options;
+  }
+
+  source(delegationParents?: ReadonlyMap<string, string>, nowMs?: number): HostActiveTaskSource {
+    return buildHostActiveTaskSource(this.#options.adapters, delegationParents, nowMs);
+  }
+
+  runningTasks(): UpdateRunningTask[] {
+    return collectHostRunningTasks(this.source());
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  notify(): void {
+    for (const listener of [...this.#listeners]) {
+      try {
+        listener();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  noteClose(reason?: string): void {
+    if (reason) this.#reason = reason;
+    if (!this.#prepared && (this.#reason === "update" || Boolean(this.#options.pendingIntent()))) {
+      this.#captured = collectHostRecoveryThreads(this.source());
+    }
+  }
+
+  async flushOnShutdown(): Promise<void> {
+    if (this.#prepared || (this.#reason !== "update" && !this.#options.pendingIntent())) return;
+    await this.prepare({ additionalThreads: this.#captured ?? [] });
+  }
+
+  async captureSnapshot(interruptedAtMs = Date.now()): Promise<UpdateRecoveryThreadSnapshot[]> {
+    const parents = await readDelegationParentMap(this.#options.listDelegations);
+    return collectHostRecoveryThreads(this.source(parents, interruptedAtMs));
+  }
+
+  claimExternalThreads(): readonly ExternalThread[] {
+    this.#prepared = true;
+    return this.#options.adapters.externalThreads();
+  }
+
+  async prepare(options?: HostUpdateShutdownOptions): Promise<UpdateRecoveryManifest> {
+    this.#prepared = true;
+    const intent = this.#options.pendingIntent();
+    const parents = await readDelegationParentMap(this.#options.listDelegations);
+    return runHostUpdateShutdown({
+      source: this.source(parents),
+      externalThreads: [
+        ...this.#options.adapters.externalThreads(),
+        ...(options?.additionalExternalThreads ?? []),
+      ],
+      fromVersion: options?.fromVersion ?? intent?.fromVersion ?? "0.0.0",
+      toVersion: options?.toVersion ?? intent?.toVersion ?? "0.0.0",
+      autoResume: options?.autoResume ?? intent?.autoResume ?? true,
+      dataDirectory: options?.dataDirectory ?? this.#options.defaultDataDirectory(),
+      ...(options?.cancelBudgetMs !== undefined ? { cancelBudgetMs: options.cancelBudgetMs } : {}),
+      ...(options?.additionalThreads ? { additionalThreads: options.additionalThreads } : {}),
+    });
+  }
 }

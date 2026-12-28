@@ -374,7 +374,10 @@ fn serve(mut options: Options) -> Result<(), Box<dyn Error>> {
     let _ = fs::remove_file(&node_ready);
     let _ = child.terminate();
     // Finish normal process-tree cleanup before the supervisor exits.
-    while child.wait_for_tree_exit(Duration::from_secs(2)).is_err() {
+    while child
+        .wait_for_tree_exit(SHUTDOWN_TREE_CLEANUP_TIMEOUT)
+        .is_err()
+    {
         let _ = child.force_terminate();
         thread::sleep(Duration::from_millis(100));
     }
@@ -383,6 +386,9 @@ fn serve(mut options: Options) -> Result<(), Box<dyn Error>> {
 }
 
 pub(super) const SHUTDOWN_ESCALATION_DELAY: Duration = Duration::from_secs(8);
+pub(super) const SHUTDOWN_TREE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+// Cover the escalation delay, supervisor tree cleanup window, and polling/termination overhead.
+pub(super) const SHUTDOWN_STOP_TIMEOUT: Duration = Duration::from_secs(14);
 
 // The supervisor exits after cleaning its managed children. This wait is only
 // for normal shutdown; it is not a startup lock or a crash-recovery proof.
@@ -458,7 +464,7 @@ fn stop(options: &Options) -> Result<(), Box<dyn Error>> {
         .stderr(Stdio::inherit())
         .status()?;
     if status.success() {
-        wait_for_shutdown(owner.as_ref(), supervisor.as_ref(), Duration::from_secs(10))
+        wait_for_shutdown(owner.as_ref(), supervisor.as_ref(), SHUTDOWN_STOP_TIMEOUT)
     } else {
         Err("Shared Host shutdown was not confirmed".into())
     }

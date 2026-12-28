@@ -6,9 +6,13 @@ import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { hostTurnIdSchema, type HostTurnId } from "@codexhost/shared-contracts";
 import {
   UPDATE_RECOVERY_MANIFEST_FILENAME,
+  buildHostActiveTaskSource,
   cancelActiveExternalTurnsBounded,
+  collectHostRecoveryThreads,
+  collectHostRunningTasks,
   consumeUpdateRecoveryManifest,
   readUpdateRecoveryManifest,
+  runHostUpdateShutdown,
   updateRecoveryManifestPath,
   writeUpdateRecoveryManifest,
   type UpdateRecoveryManifest,
@@ -106,6 +110,178 @@ describe("update-recovery-v1 manifest", () => {
     );
     await symlink(other, target);
     await expect(readUpdateRecoveryManifest(dataDir)).resolves.toBeNull();
+  });
+
+  it("rejects writing manifests exceeding the 512 KiB read limit", async () => {
+    const dataDir = await makeTempDir("codexhost-recovery-oversize-");
+    const threads = Array.from({ length: 350 }, (_, index) => ({
+      threadId: `thread-${index}`,
+      harnessId: "codex",
+      title: "中".repeat(500),
+      turnId: `turn-${index}`,
+      parentThreadId: null,
+      wasWaitingForInteraction: false,
+      interruptedAtMs: 1_753_000_000_000,
+    }));
+    await expect(
+      writeUpdateRecoveryManifest(dataDir, {
+        version: 1,
+        fromVersion: "1.2.2",
+        toVersion: "1.2.3",
+        createdAtMs: 1_753_000_000_000,
+        autoResume: true,
+        threads,
+      }),
+    ).rejects.toThrow(/exceeds maximum size/);
+    await expect(readUpdateRecoveryManifest(dataDir)).resolves.toBeNull();
+  });
+
+  it("still cancels captured turnIds when manifest write fails", async () => {
+    const dataDir = await makeTempDir("codexhost-recovery-write-fail-");
+    const execute = vi.fn(async () => ({ ok: true as const, value: undefined }));
+    const mutableThread = {
+      id: "thread-ext-1",
+      harnessId: "pi",
+      running: true,
+      activeTurnId: hostTurnIdSchema.parse("turn-original"),
+      admittingTurnId: null,
+      sessionUnavailable: false,
+      session: { execute } as never,
+      record: { title: "Title", subagent: undefined, attachedToThreadId: undefined },
+      retainedPreview: "",
+    };
+    const blocker = path.join(dataDir, "not-a-dir");
+    await writeFile(blocker, "file", "utf8");
+    await expect(
+      runHostUpdateShutdown({
+        source: {
+          externalThreads: [mutableThread as never],
+          officialActiveTurns: new Map(),
+          officialOwnerActiveThreadIds: [],
+          officialOwnerActiveTurnId: () => undefined,
+          isDelegatedChild: () => false,
+          isWaitingForInteraction: () => false,
+          startedAtMsMap: new Map(),
+        },
+        externalThreads: [mutableThread],
+        fromVersion: "1.2.2",
+        toVersion: "1.2.3",
+        autoResume: true,
+        dataDirectory: blocker,
+      }),
+    ).rejects.toThrow();
+    expect(execute).toHaveBeenCalledWith({ type: "turn.cancel", turnId: "turn-original" });
+  });
+
+  it("cancels the turnId captured at snapshot time even if the thread mutates during write", async () => {
+    const dataDir = await makeTempDir("codexhost-recovery-fixed-turn-");
+    const execute = vi.fn(async () => ({ ok: true as const, value: undefined }));
+    const mutableThread = {
+      id: "thread-ext-1",
+      harnessId: "pi",
+      running: true,
+      activeTurnId: hostTurnIdSchema.parse("turn-before"),
+      admittingTurnId: null,
+      sessionUnavailable: false,
+      session: { execute } as never,
+      record: { title: "Title", subagent: undefined, attachedToThreadId: undefined },
+      retainedPreview: "",
+    };
+    const source = {
+      externalThreads: [mutableThread as never],
+      officialActiveTurns: new Map(),
+      officialOwnerActiveThreadIds: [],
+      officialOwnerActiveTurnId: () => undefined,
+      isDelegatedChild: () => false,
+      isWaitingForInteraction: () => false,
+      startedAtMsMap: new Map(),
+    };
+    const pending = runHostUpdateShutdown({
+      source,
+      externalThreads: [mutableThread],
+      fromVersion: "1.2.2",
+      toVersion: "1.2.3",
+      autoResume: true,
+      dataDirectory: dataDir,
+    });
+    mutableThread.activeTurnId = hostTurnIdSchema.parse("turn-after");
+    await pending;
+    expect(execute).toHaveBeenCalledWith({ type: "turn.cancel", turnId: "turn-before" });
+  });
+
+  it("includes unloaded active subagents and pending official turn starts in running tasks and recovery snapshots", () => {
+    const source = buildHostActiveTaskSource(
+      {
+        externalThreads: () => [
+          {
+            id: "parent-1",
+            harnessId: "claude-code",
+            running: false,
+            activeTurnId: null,
+            admittingTurnId: null,
+            record: { title: "Parent" },
+            retainedPreview: "",
+          } as never,
+        ],
+        subagentThreadStatuses: () => new Map([["child-unloaded", "active"]]),
+        runningSubagentsByParent: () => new Map([["parent-1", new Set(["child-unloaded"])]]),
+        officialActiveTurns: new Map(),
+        officialOwnerActiveThreadIds: () => [],
+        officialOwnerPendingTurnStartThreadIds: () => ["official-pending-owner"],
+        officialOwnerActiveTurnId: () => undefined,
+        pendingOfficialTurnStartThreadIds: () => ["official-pending-local"],
+        isDelegatedChild: () => false,
+        isWaitingForInteraction: () => false,
+        startedAtMsMap: new Map(),
+      },
+      undefined,
+      1_753_000_000_000,
+    );
+
+    const tasks = collectHostRunningTasks(source);
+    expect(tasks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          threadId: "child-unloaded",
+          harnessId: "claude-code",
+          kind: "subagent",
+          parentThreadId: "parent-1",
+          waitable: true,
+        }),
+        expect.objectContaining({
+          threadId: "official-pending-local",
+          harnessId: "codex",
+          kind: "turn",
+          waitable: true,
+        }),
+        expect.objectContaining({
+          threadId: "official-pending-owner",
+          harnessId: "codex",
+          kind: "turn",
+          waitable: true,
+        }),
+      ]),
+    );
+    const snapshots = collectHostRecoveryThreads(source);
+    expect(snapshots).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          threadId: "child-unloaded",
+          parentThreadId: "parent-1",
+          turnId: null,
+        }),
+        expect.objectContaining({
+          threadId: "official-pending-local",
+          harnessId: "codex",
+          turnId: null,
+        }),
+        expect.objectContaining({
+          threadId: "official-pending-owner",
+          harnessId: "codex",
+          turnId: null,
+        }),
+      ]),
+    );
   });
 });
 

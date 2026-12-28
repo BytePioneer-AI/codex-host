@@ -814,6 +814,9 @@ it("validates and proxies restart-when-idle and cancel-restart-when-idle routes"
   });
   expect(offlineCancel.status).toBe(503);
 
+  await running?.close();
+  running = undefined;
+
   const request = vi.fn(async (method: string) => {
     if (method === "codexhost/update/restartWhenIdle") {
       return {
@@ -826,9 +829,36 @@ it("validates and proxies restart-when-idle and cancel-restart-when-idle routes"
         },
       };
     }
+    if (method === "codexhost/update/status") {
+      return {
+        result: {
+          status: null,
+          runningTaskCount: 1,
+          runningTasks: [
+            {
+              threadId: "thread-secret",
+              title: "Private prompt preview",
+              harnessId: "codex",
+              startedAtMs: 1,
+              waitable: true,
+              kind: "turn",
+            },
+          ],
+          restartWhenIdle: null,
+        },
+      };
+    }
     return { result: { cancelled: true, restartWhenIdle: null } };
   });
   const online = await start({ host: { available: async () => true, request } });
+
+  const statusRes = await fetch(`${online.base}/api/update/status`);
+  expect(statusRes.status).toBe(200);
+  await expect(statusRes.json()).resolves.toEqual({
+    status: null,
+    runningTaskCount: 1,
+    restartWhenIdle: null,
+  });
 
   const restartRes = await fetch(`${online.base}/api/update/restart-when-idle`, {
     method: "POST",

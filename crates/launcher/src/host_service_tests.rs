@@ -492,3 +492,11 @@ fn stop_command_passes_optional_reason_only_when_specified() {
 
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn shutdown_stop_timeout_covers_escalation_and_tree_cleanup() {
+    assert!(
+        super::SHUTDOWN_STOP_TIMEOUT
+            > super::SHUTDOWN_ESCALATION_DELAY + super::SHUTDOWN_TREE_CLEANUP_TIMEOUT
+    );
+}

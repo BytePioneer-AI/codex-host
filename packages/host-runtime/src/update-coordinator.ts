@@ -92,6 +92,7 @@ export interface HostUpdateCoordinator {
   restartWhenIdle?(options?: UpdateRestartWhenIdleParams): Promise<UpdateRestartWhenIdleResult>;
   cancelRestartWhenIdle?(): Promise<UpdateCancelRestartWhenIdleResult>;
   pendingUpdateIntent?(): HostUpdatePendingIntent | null;
+  resolvePendingUpdateIntent?(): Promise<HostUpdatePendingIntent | null>;
   notifyActiveWorkChanged?(): void;
   setBackgroundStagingEnabled?(enabled: boolean): void;
   dispose?(): void;
@@ -404,6 +405,10 @@ export function createHostUpdateCoordinator(
     backgroundDownload = null;
     backgroundError = null;
     backgroundTargetVersion = null;
+  }
+
+  function clearPendingIntentIfTerminal(status: UpdateStatus | null): void {
+    if (status?.phase === "failed" || status?.phase === "succeeded") pendingIntent = null;
   }
 
   async function latestStatus(context: InstalledUpdateContext): Promise<UpdateStatus | null> {
@@ -1313,12 +1318,10 @@ export function createHostUpdateCoordinator(
       try {
         const context = await installedContext();
         await recoverUpdateOperationLock(context.common.stateDirectory);
-        const status = await latestStatus(context);
-        if (status?.phase === "failed") {
-          pendingIntent = null;
-        }
+        const current = await latestStatus(context);
+        clearPendingIntentIfTerminal(current);
         return {
-          status,
+          status: current,
           ...extraFields,
         };
       } catch {
@@ -1345,6 +1348,18 @@ export function createHostUpdateCoordinator(
     },
 
     pendingUpdateIntent(): HostUpdatePendingIntent | null {
+      return pendingIntent;
+    },
+
+    async resolvePendingUpdateIntent(): Promise<HostUpdatePendingIntent | null> {
+      if (!pendingIntent) return null;
+      try {
+        const context = await installedContext();
+        await recoverUpdateOperationLock(context.common.stateDirectory);
+        clearPendingIntentIfTerminal(await latestStatus(context));
+      } catch {
+        // Keep the in-memory intent when update state cannot be read.
+      }
       return pendingIntent;
     },
 

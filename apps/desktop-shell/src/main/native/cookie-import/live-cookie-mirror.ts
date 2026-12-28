@@ -10,7 +10,9 @@ import { registrableSite } from "./domain.js";
 import type { ElectronSameSite, ExtractedCookie } from "./types.js";
 
 export const LIVE_COOKIE_MIRROR_DEBOUNCE_MS = 1_000;
+export const LIVE_COOKIE_MIRROR_MAX_WAIT_MS = 5_000;
 export const LIVE_COOKIE_MIRROR_MAX_DIRTY_SITES = 64;
+export const LIVE_COOKIE_MIRROR_RETRY_DELAYS_MS = [2_000, 6_000, 15_000] as const;
 
 export type ElectronCookieChangeCause =
   | "inserted"
@@ -42,7 +44,9 @@ export interface LiveCookieMirrorOptions {
   collabSync: CollabCookieSyncClient;
   getHomeOrigin?: () => string | null;
   debounceMs?: number;
+  maxWaitMs?: number;
   maxDirtySites?: number;
+  retryDelaysMs?: readonly number[];
   now?: () => number;
 }
 
@@ -143,14 +147,22 @@ function electronCookieToExtractedCookie(cookie: Cookie, nowSec: number): Extrac
 
 export function createLiveCookieMirror(options: LiveCookieMirrorOptions): LiveCookieMirror {
   const debounceMs = options.debounceMs ?? LIVE_COOKIE_MIRROR_DEBOUNCE_MS;
+  const maxWaitMs = Math.max(debounceMs, options.maxWaitMs ?? LIVE_COOKIE_MIRROR_MAX_WAIT_MS);
   const maxDirtySites = Math.max(1, options.maxDirtySites ?? LIVE_COOKIE_MIRROR_MAX_DIRTY_SITES);
-  const now = options.now ?? (() => Date.now());
+  const retryDelaysMs = options.retryDelaysMs ?? LIVE_COOKIE_MIRROR_RETRY_DELAYS_MS;
+  const cookieNow = options.now ?? (() => Date.now());
+  const schedulerNow = () => Date.now();
 
   const dirtySites = new Set<string>();
   const suppressedCounts = new Map<string, number>();
+  const siteGenerations = new Map<string, number>();
+  const retryDueAt = new Map<string, number>();
+  const retryCounts = new Map<string, number>();
 
   let attachedSession: LiveCookieMirrorSessionLike | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let batchFirstEnqueuedAt: number | null = null;
+  let lastEventAt: number | null = null;
   let flushing = false;
   let disposed = false;
 
@@ -161,55 +173,153 @@ export function createLiveCookieMirror(options: LiveCookieMirrorOptions): LiveCo
   };
 
   const isSuppressed = (site: string): boolean => (suppressedCounts.get(site) ?? 0) > 0;
+  const getGeneration = (site: string): number => siteGenerations.get(site) ?? 0;
 
-  const scheduleFlush = (): void => {
-    if (disposed || dirtySites.size === 0) return;
-    if (timer !== null) clearTimeout(timer);
+  const hasUnsuppressedDirtySite = (): boolean => {
+    for (const site of dirtySites) {
+      if (!isSuppressed(site)) return true;
+    }
+    return false;
+  };
+
+  const getNormalDueAt = (currentTime: number): number => {
+    const firstAt = batchFirstEnqueuedAt ?? currentTime;
+    const lastAt = lastEventAt ?? currentTime;
+    return Math.min(lastAt + debounceMs, firstAt + maxWaitMs);
+  };
+
+  const evictOldestPendingIfFull = (): void => {
+    while (dirtySites.size + retryDueAt.size >= maxDirtySites) {
+      const oldestDirty = dirtySites.values().next().value;
+      if (oldestDirty !== undefined) {
+        dirtySites.delete(oldestDirty);
+        continue;
+      }
+      const oldestRetry = retryDueAt.keys().next().value;
+      if (oldestRetry === undefined) break;
+      retryDueAt.delete(oldestRetry);
+      retryCounts.delete(oldestRetry);
+    }
+  };
+
+  const scheduleNext = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (disposed || flushing) return;
+    const currentTime = schedulerNow();
+    let nextAt: number | null = null;
+
+    if (hasUnsuppressedDirtySite()) {
+      nextAt = getNormalDueAt(currentTime);
+    }
+    for (const [site, dueAt] of retryDueAt) {
+      if (isSuppressed(site)) continue;
+      if (nextAt === null || dueAt < nextAt) {
+        nextAt = dueAt;
+      }
+    }
+    if (nextAt === null) return;
+
+    const delay = Math.max(0, nextAt - currentTime);
     timer = setTimeout(() => {
       timer = null;
       void flush();
-    }, debounceMs);
+    }, delay);
     timer.unref?.();
   };
 
-  const enqueueSite = (site: string): void => {
-    if (dirtySites.has(site)) {
-      scheduleFlush();
+  const scheduleRetry = (site: string): void => {
+    if (disposed || isSuppressed(site) || dirtySites.has(site) || retryDueAt.has(site)) return;
+    const attempt = retryCounts.get(site) ?? 0;
+    if (attempt >= retryDelaysMs.length) {
+      retryCounts.delete(site);
       return;
     }
-    while (dirtySites.size >= maxDirtySites) {
-      const oldest = dirtySites.values().next().value;
-      if (oldest === undefined) break;
-      dirtySites.delete(oldest);
+    const delayMs = Math.max(0, retryDelaysMs[attempt] ?? 0);
+    evictOldestPendingIfFull();
+    retryCounts.set(site, attempt + 1);
+    retryDueAt.set(site, schedulerNow() + delayMs);
+  };
+
+  const enqueueSite = (site: string): void => {
+    const currentTime = schedulerNow();
+    retryCounts.delete(site);
+    retryDueAt.delete(site);
+    if (batchFirstEnqueuedAt === null) {
+      batchFirstEnqueuedAt = currentTime;
     }
-    dirtySites.add(site);
-    scheduleFlush();
+    lastEventAt = currentTime;
+    if (!dirtySites.has(site)) {
+      evictOldestPendingIfFull();
+      dirtySites.add(site);
+    }
+    scheduleNext();
   };
 
   const flush = async (): Promise<void> => {
-    if (disposed || flushing || dirtySites.size === 0) return;
+    if (disposed || flushing) return;
+    const currentTime = schedulerNow();
+    const batch: Array<{ site: string; generation: number }> = [];
+    const seen = new Set<string>();
+
+    if (hasUnsuppressedDirtySite() && getNormalDueAt(currentTime) <= currentTime) {
+      for (const site of [...dirtySites]) {
+        if (isSuppressed(site)) continue;
+        dirtySites.delete(site);
+        if (seen.has(site)) continue;
+        seen.add(site);
+        batch.push({ site, generation: getGeneration(site) });
+      }
+      batchFirstEnqueuedAt = null;
+      lastEventAt = null;
+    }
+
+    for (const [site, dueAt] of [...retryDueAt.entries()]) {
+      if (isSuppressed(site) || dueAt > currentTime) continue;
+      retryDueAt.delete(site);
+      if (seen.has(site)) continue;
+      seen.add(site);
+      batch.push({ site, generation: getGeneration(site) });
+    }
+
+    if (batch.length === 0) {
+      scheduleNext();
+      return;
+    }
+
     const session = attachedSession ?? options.getSidebarSession();
     flushing = true;
     try {
-      const batch = [...dirtySites];
-      dirtySites.clear();
-
       let allCookies: Cookie[];
       try {
         allCookies = await session.cookies.get({});
       } catch {
+        for (const entry of batch) {
+          if (!isSuppressed(entry.site) && getGeneration(entry.site) === entry.generation) {
+            scheduleRetry(entry.site);
+          }
+        }
         return;
       }
       if (disposed) return;
 
-      const nowSec = Math.floor(now() / 1000);
-      const batchSet = new Set(batch);
+      const nowSec = Math.floor(cookieNow() / 1000);
+      const activeSites = new Set<string>();
+      for (const entry of batch) {
+        if (!isSuppressed(entry.site) && getGeneration(entry.site) === entry.generation) {
+          activeSites.add(entry.site);
+        }
+      }
+      if (activeSites.size === 0) return;
+
       const home = resolveHomeOriginScope(options.getHomeOrigin?.());
       const cookiesBySite = new Map<string, ExtractedCookie[]>();
 
       for (const cookie of allCookies) {
         const extracted = electronCookieToExtractedCookie(cookie, nowSec);
-        if (!extracted || !batchSet.has(extracted.site)) continue;
+        if (!extracted || !activeSites.has(extracted.site)) continue;
         let list = cookiesBySite.get(extracted.site);
         if (!list) {
           list = [];
@@ -218,24 +328,41 @@ export function createLiveCookieMirror(options: LiveCookieMirrorOptions): LiveCo
         list.push(extracted);
       }
 
-      for (const site of batch) {
+      for (const { site, generation } of batch) {
         if (disposed) return;
-        if (isSuppressed(site) || matchesHomeOrigin(site, site, home)) continue;
+        if (
+          isSuppressed(site) ||
+          getGeneration(site) !== generation ||
+          matchesHomeOrigin(site, site, home)
+        ) {
+          continue;
+        }
         const siteCookies = cookiesBySite.get(site) ?? [];
+        let ok = false;
         try {
-          if (siteCookies.length > 0) {
-            await options.collabSync.syncImportedCookies([site], siteCookies, { replace: true });
-          } else {
-            await options.collabSync.clearImportedSite(site);
-          }
+          ok =
+            siteCookies.length > 0
+              ? await options.collabSync.syncImportedCookies([site], siteCookies, { replace: true })
+              : await options.collabSync.clearImportedSite(site);
         } catch {
-          // Best-effort mirror must never throw into the desktop shell.
+          ok = false;
+        }
+        if (disposed) return;
+        if (isSuppressed(site) || getGeneration(site) !== generation) {
+          continue;
+        }
+        if (ok) {
+          if (!dirtySites.has(site) && !retryDueAt.has(site)) {
+            retryCounts.delete(site);
+          }
+        } else {
+          scheduleRetry(site);
         }
       }
     } finally {
       flushing = false;
-      if (!disposed && dirtySites.size > 0) {
-        scheduleFlush();
+      if (!disposed) {
+        scheduleNext();
       }
     }
   };
@@ -269,7 +396,12 @@ export function createLiveCookieMirror(options: LiveCookieMirrorOptions): LiveCo
         timer = null;
       }
       dirtySites.clear();
+      retryDueAt.clear();
+      retryCounts.clear();
       suppressedCounts.clear();
+      siteGenerations.clear();
+      batchFirstEnqueuedAt = null;
+      lastEventAt = null;
       if (attachedSession !== null) {
         try {
           attachedSession.cookies.removeListener("changed", onCookieChanged);
@@ -291,19 +423,35 @@ export function createLiveCookieMirror(options: LiveCookieMirrorOptions): LiveCo
       }
       for (const site of uniqueSites) {
         suppressedCounts.set(site, (suppressedCounts.get(site) ?? 0) + 1);
-        dirtySites.delete(site);
+        siteGenerations.set(site, getGeneration(site) + 1);
       }
       let released = false;
       return () => {
         if (released) return;
         released = true;
+        let shouldReschedule = false;
+        const currentTime = schedulerNow();
         for (const site of uniqueSites) {
           const next = (suppressedCounts.get(site) ?? 0) - 1;
           if (next <= 0) {
             suppressedCounts.delete(site);
+            if (dirtySites.has(site)) {
+              if (batchFirstEnqueuedAt === null) {
+                batchFirstEnqueuedAt = currentTime;
+              }
+              if (lastEventAt === null) {
+                lastEventAt = currentTime;
+              }
+              shouldReschedule = true;
+            } else if (retryDueAt.has(site)) {
+              shouldReschedule = true;
+            }
           } else {
             suppressedCounts.set(site, next);
           }
+        }
+        if (shouldReschedule) {
+          scheduleNext();
         }
       };
     },

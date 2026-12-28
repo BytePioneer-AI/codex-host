@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -15,6 +16,7 @@ import {
 
 import { LOCAL_CREDENTIAL, type RequestAuth } from "../src/auth.ts";
 import {
+  PENDING_COOKIE_CLEARS_FILE,
   authorizeLocalCookieSyncRequest,
   domainRegExpForSite,
   serveSidebarBrowserCookies,
@@ -805,5 +807,118 @@ test("serveSidebarBrowserCookies forwards replace:true to SidebarBrowser.syncCoo
     assert.deepEqual(receivedOptions, [{ replace: true }]);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("SidebarBrowser stopped replace:true does not persist bare clear across web-server restart", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "codexhost-cookie-replace-restart-"));
+  const ctx = fakeContext();
+  const browser = new SidebarBrowser({
+    profileDirectory: dir,
+    now: () => 1_800_000_000_000,
+    launchContext: async () => ctx.context,
+  });
+  let restarted: SidebarBrowser | undefined;
+  try {
+    const staged = await browser.syncCookies(
+      ["example.com"],
+      [
+        {
+          site: "example.com",
+          name: "analytics",
+          value: "keep-me",
+          domain: ".example.com",
+          path: "/",
+          secure: true,
+        },
+      ],
+      { replace: true },
+    );
+    assert.deepEqual(staged, { mode: "staged", appliedCount: 0, stagedCount: 1, skippedCount: 0 });
+    assert.equal(existsSync(join(dir, PENDING_COOKIE_CLEARS_FILE)), false);
+
+    // Simulate web-server restart before Chrome launches: cookies must NOT be wiped.
+    await browser.close();
+    restarted = new SidebarBrowser({
+      profileDirectory: dir,
+      now: () => 1_800_000_000_000,
+      launchContext: async () => ctx.context,
+    });
+    assert.equal(await restarted.available(), true);
+    assert.equal(ctx.cleared.length, 0);
+    assert.equal(ctx.added.length, 0);
+  } finally {
+    await restarted?.close();
+    await browser.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("SidebarBrowser live replace:true keeps full replacement staged when clearCookies fails", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "codexhost-cookie-replace-clear-fail-"));
+  const events: string[] = [];
+  let shouldFailClear = true;
+  let launchCount = 0;
+  const makeTrackedContext = () =>
+    fakeContext({
+      onAdd: (cookies) => {
+        for (const c of cookies) events.push(`add:${c.name}=${c.value}`);
+      },
+      onClear: (filter) => {
+        if (shouldFailClear) throw new Error("clear failed");
+        events.push(
+          `clear:${filter?.domain instanceof RegExp ? filter.domain.source : String(filter?.domain)}`,
+        );
+      },
+    });
+  const ctx1 = makeTrackedContext();
+  const ctx2 = makeTrackedContext();
+  const ctx3 = makeTrackedContext();
+  const browser = new SidebarBrowser({
+    profileDirectory: dir,
+    now: () => 1_800_000_000_000,
+    launchContext: async () => {
+      launchCount += 1;
+      if (launchCount === 1) return ctx1.context;
+      if (launchCount === 2) return ctx2.context;
+      return ctx3.context;
+    },
+  });
+  try {
+    assert.equal(await browser.available(), true);
+    const result = await browser.syncCookies(
+      ["example.com"],
+      [
+        {
+          site: "example.com",
+          name: "analytics",
+          value: "keep-me",
+          domain: ".example.com",
+          path: "/",
+          secure: true,
+        },
+      ],
+      { replace: true },
+    );
+    assert.deepEqual(result, { mode: "staged", appliedCount: 0, stagedCount: 1, skippedCount: 0 });
+    assert.equal(ctx1.added.length, 0);
+    assert.equal(existsSync(join(dir, PENDING_COOKIE_CLEARS_FILE)), false);
+
+    // Next launch also fails to clear: retained replacement must remain queued without injecting.
+    ctx1.emitClose();
+    assert.equal(await browser.available(), true);
+    assert.equal(ctx2.added.length, 0);
+
+    // Once clear succeeds on a later launch, clear runs first and the retained cookie is injected.
+    ctx2.emitClose();
+    shouldFailClear = false;
+    events.length = 0;
+    assert.equal(await browser.available(), true);
+    assert.equal(events.length, 2);
+    assert.ok(events[0]!.startsWith("clear:"));
+    assert.equal(events[1], "add:analytics=keep-me");
+  } finally {
+    await browser.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

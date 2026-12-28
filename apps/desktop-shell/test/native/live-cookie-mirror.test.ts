@@ -12,6 +12,8 @@ import {
 } from "../../src/main/native/cookie-import/index.js";
 import {
   LIVE_COOKIE_MIRROR_DEBOUNCE_MS,
+  LIVE_COOKIE_MIRROR_MAX_WAIT_MS,
+  LIVE_COOKIE_MIRROR_RETRY_DELAYS_MS,
   createLiveCookieMirror,
   type ElectronCookieChangeCause,
   type ElectronCookieChangedListener,
@@ -419,5 +421,201 @@ describe("createLiveCookieMirror", () => {
     await vi.advanceTimersByTimeAsync(LIVE_COOKIE_MIRROR_DEBOUNCE_MS * 2);
     expect(syncImportedCookies).not.toHaveBeenCalled();
     expect(clearImportedSite).not.toHaveBeenCalled();
+  });
+
+  it("retries with capped backoff when collabSync returns false, resets on new event, and clears on dispose", async () => {
+    vi.setSystemTime(1_800_000_000_000);
+    const fake = createFakeMirrorSession();
+    const syncImportedCookies = vi.fn<CollabCookieSyncClient["syncImportedCookies"]>(
+      async () => false,
+    );
+    const clearImportedSite = vi.fn<CollabCookieSyncClient["clearImportedSite"]>(async () => false);
+    const mirror = createLiveCookieMirror({
+      getSidebarSession: () => fake.session,
+      collabSync: { syncImportedCookies, clearImportedSite },
+    });
+    mirror.start();
+
+    const c = makeCookie({ name: "sid", domain: "github.com", value: "v1" });
+    fake.stored.push(c);
+    fake.emitChange(c, "explicit", false);
+
+    // Initial attempt after debounce + 3 capped retries: 2s / 6s / 15s.
+    await vi.advanceTimersByTimeAsync(LIVE_COOKIE_MIRROR_DEBOUNCE_MS);
+    expect(syncImportedCookies).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(LIVE_COOKIE_MIRROR_RETRY_DELAYS_MS[0] - 1);
+    expect(syncImportedCookies).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(syncImportedCookies).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(LIVE_COOKIE_MIRROR_RETRY_DELAYS_MS[1]);
+    expect(syncImportedCookies).toHaveBeenCalledTimes(3);
+
+    await vi.advanceTimersByTimeAsync(LIVE_COOKIE_MIRROR_RETRY_DELAYS_MS[2]);
+    expect(syncImportedCookies).toHaveBeenCalledTimes(4);
+
+    // Capped: no 5th retry without a new cookie event.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(syncImportedCookies).toHaveBeenCalledTimes(4);
+
+    // A new cookie event resets retry budget; clearImportedSite also retries and succeeds.
+    fake.stored.length = 0;
+    fake.emitChange(c, "explicit", true);
+    clearImportedSite.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await vi.advanceTimersByTimeAsync(LIVE_COOKIE_MIRROR_DEBOUNCE_MS);
+    expect(clearImportedSite).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(LIVE_COOKIE_MIRROR_RETRY_DELAYS_MS[0]);
+    expect(clearImportedSite).toHaveBeenCalledTimes(2);
+
+    // A failing sync cancelled by dispose must not fire its scheduled retry timer.
+    fake.stored.push(c);
+    fake.emitChange(c, "explicit", false);
+    await vi.advanceTimersByTimeAsync(LIVE_COOKIE_MIRROR_DEBOUNCE_MS);
+    expect(syncImportedCookies).toHaveBeenCalledTimes(5);
+    mirror.dispose();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(syncImportedCookies).toHaveBeenCalledTimes(5);
+  });
+
+  it("retries affected sites when reading cookies throws", async () => {
+    vi.setSystemTime(1_800_000_000_000);
+    const fake = createFakeMirrorSession([makeCookie({ name: "sid", domain: "github.com" })]);
+    const getSpy = vi
+      .spyOn(fake.session.cookies, "get")
+      .mockRejectedValueOnce(new Error("transient read failure"));
+    const syncImportedCookies = vi.fn<CollabCookieSyncClient["syncImportedCookies"]>(
+      async () => true,
+    );
+    const clearImportedSite = vi.fn<CollabCookieSyncClient["clearImportedSite"]>(async () => true);
+    const mirror = createLiveCookieMirror({
+      getSidebarSession: () => fake.session,
+      collabSync: { syncImportedCookies, clearImportedSite },
+    });
+    mirror.start();
+
+    fake.emitChange(makeCookie({ name: "sid", domain: "github.com" }), "explicit", false);
+    await vi.advanceTimersByTimeAsync(LIVE_COOKIE_MIRROR_DEBOUNCE_MS);
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    expect(syncImportedCookies).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(LIVE_COOKIE_MIRROR_RETRY_DELAYS_MS[0]);
+    expect(syncImportedCookies).toHaveBeenCalledTimes(1);
+
+    mirror.dispose();
+  });
+
+  it("flushes after maxWaitMs even when another site emits events continuously", async () => {
+    vi.setSystemTime(1_800_000_000_000);
+    const aCookie = makeCookie({ name: "a", domain: "alpha.com", value: "1" });
+    const bCookie = makeCookie({ name: "b", domain: "beta.com", value: "1" });
+    const fake = createFakeMirrorSession([aCookie]);
+    const syncImportedCookies = vi.fn<CollabCookieSyncClient["syncImportedCookies"]>(
+      async () => true,
+    );
+    const clearImportedSite = vi.fn<CollabCookieSyncClient["clearImportedSite"]>(async () => true);
+    const mirror = createLiveCookieMirror({
+      getSidebarSession: () => fake.session,
+      collabSync: { syncImportedCookies, clearImportedSite },
+    });
+    mirror.start();
+
+    // B stops changing immediately after logout.
+    fake.emitChange(bCookie, "explicit", true);
+    // A keeps mutating every 500ms, resetting the 1s debounce repeatedly.
+    for (let elapsed = 500; elapsed < LIVE_COOKIE_MIRROR_MAX_WAIT_MS; elapsed += 500) {
+      await vi.advanceTimersByTimeAsync(500);
+      fake.emitChange(aCookie, "explicit", false);
+    }
+    expect(clearImportedSite).not.toHaveBeenCalled();
+    expect(syncImportedCookies).not.toHaveBeenCalled();
+
+    // Reaching maxWaitMs flushes both B and A without waiting for A to go quiet.
+    await vi.advanceTimersByTimeAsync(500);
+    expect(clearImportedSite).toHaveBeenCalledTimes(1);
+    expect(clearImportedSite).toHaveBeenCalledWith("beta.com");
+    expect(syncImportedCookies).toHaveBeenCalledTimes(1);
+    expect(syncImportedCookies).toHaveBeenCalledWith(
+      ["alpha.com"],
+      [expect.objectContaining({ site: "alpha.com" })],
+      { replace: true },
+    );
+
+    mirror.dispose();
+  });
+
+  it("discards stale in-flight snapshot after suppressSites starts and releases", async () => {
+    vi.setSystemTime(1_800_000_000_000);
+    const aCookie = makeCookie({ name: "a", domain: "alpha.com", value: "1" });
+    const bCookie = makeCookie({ name: "b", domain: "beta.com", value: "old" });
+    const fake = createFakeMirrorSession([aCookie, bCookie]);
+
+    let resolveAlphaSync!: (value: boolean) => void;
+    const events: string[] = [];
+    const syncImportedCookies = vi.fn<CollabCookieSyncClient["syncImportedCookies"]>(
+      async (sites) => {
+        const site = sites[0]!;
+        events.push(`sync:${site}`);
+        if (site === "alpha.com") {
+          return new Promise<boolean>((resolve) => {
+            resolveAlphaSync = resolve;
+          });
+        }
+        return true;
+      },
+    );
+    const clearImportedSite = vi.fn<CollabCookieSyncClient["clearImportedSite"]>(async (site) => {
+      events.push(`clear:${site}`);
+      return true;
+    });
+    const mirror = createLiveCookieMirror({
+      getSidebarSession: () => fake.session,
+      collabSync: { syncImportedCookies, clearImportedSite },
+    });
+    mirror.start();
+
+    fake.emitChange(aCookie, "explicit", false);
+    fake.emitChange(bCookie, "explicit", false);
+    await vi.advanceTimersByTimeAsync(LIVE_COOKIE_MIRROR_DEBOUNCE_MS);
+    expect(events).toEqual(["sync:alpha.com"]);
+
+    // Simulate explicit removeImportedSite("beta.com") completing while alpha's sync is still open.
+    const release = mirror.suppressSites(["beta.com"]);
+    fake.stored.splice(fake.stored.indexOf(bCookie), 1);
+    await clearImportedSite("beta.com");
+    release();
+
+    resolveAlphaSync(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events).toEqual(["sync:alpha.com", "clear:beta.com"]);
+
+    mirror.dispose();
+  });
+
+  it("preserves queued manual changes across suppressSites when no explicit sync occurs", async () => {
+    vi.setSystemTime(1_800_000_000_000);
+    const fake = createFakeMirrorSession();
+    const syncImportedCookies = vi.fn<CollabCookieSyncClient["syncImportedCookies"]>(
+      async () => true,
+    );
+    const clearImportedSite = vi.fn<CollabCookieSyncClient["clearImportedSite"]>(async () => true);
+    const mirror = createLiveCookieMirror({
+      getSidebarSession: () => fake.session,
+      collabSync: { syncImportedCookies, clearImportedSite },
+    });
+    mirror.start();
+
+    // Manual logout queues beta.com before importSites suppresses and exits empty.
+    fake.emitChange(makeCookie({ name: "sid", domain: "beta.com" }), "explicit", true);
+    const release = mirror.suppressSites(["beta.com"]);
+    await vi.advanceTimersByTimeAsync(LIVE_COOKIE_MIRROR_DEBOUNCE_MS * 2);
+    expect(clearImportedSite).not.toHaveBeenCalled();
+
+    release();
+    await vi.advanceTimersByTimeAsync(LIVE_COOKIE_MIRROR_DEBOUNCE_MS);
+    expect(clearImportedSite).toHaveBeenCalledTimes(1);
+    expect(clearImportedSite).toHaveBeenCalledWith("beta.com");
+
+    mirror.dispose();
   });
 });

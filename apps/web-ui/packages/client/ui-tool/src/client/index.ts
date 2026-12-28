@@ -2,6 +2,7 @@
 export { apply, inject } from "./apply.ts";
 export type {
   StartedToolCallViewProps,
+  ToolAskQuestionOwnerProps,
   ToolCallCommonProps,
   ToolCallOwnerProps,
   ToolCallPhaseProps,

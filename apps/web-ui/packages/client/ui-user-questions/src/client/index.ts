@@ -33,6 +33,7 @@ import {
 } from "./contract/slots.ts";
 import { QuestionCards, questionPrecedence } from "./cards.ts";
 import { createQuestionDraftStore } from "./draft-store.ts";
+import { InlineQuestionSlot } from "./InlineQuestionCard.tsx";
 import { QuestionComposer } from "./QuestionComposer.tsx";
 import { questionReplyDefinition } from "./question-reply.ts";
 import { QuestionReplyView } from "./QuestionReplyView.tsx";
@@ -40,6 +41,7 @@ import { type QuestionKey, loaders as localeLoaders } from "./locales.ts";
 
 export type {
   ApprovalReview,
+  InlineQuestionSlotProps,
   PendingQuestion,
   PlanReview,
   QuestionAnswer,
@@ -284,7 +286,9 @@ export function apply(ctx: ClientContext): void {
       {
         name: "conversation.composer",
         select: ({ pendingInteraction }: ComposerChainProps): PendingQuestion | null =>
-          pendingInteraction instanceof PendingQuestion ? pendingInteraction : null,
+          pendingInteraction instanceof PendingQuestion && !pendingInteraction.inline
+            ? pendingInteraction
+            : null,
         locale: NS,
         store: questionDraftStore,
         inject: (sessionId) => ({
@@ -297,6 +301,22 @@ export function apply(ctx: ClientContext): void {
         children: { "conversation.plan-review.actions": { kind: "list", scope: "session" } },
       },
       QuestionComposer,
+    ),
+  );
+  ctx.slots.inject("tool.call.ask-question", () =>
+    ctx.slots.register(
+      {
+        name: "tool.call.ask-question",
+        locale: NS,
+        store: questionDraftStore,
+        inject: (sessionId) => ({
+          keyedHooks: {
+            inlineQuestion: (callId: string) => cards.inlineSource(sessionId, callId),
+            questionCard: (key: string) => cards.source(key),
+          },
+        }),
+      },
+      InlineQuestionSlot,
     ),
   );
   ctx.uiConversation.events.register(questionReplyDefinition);

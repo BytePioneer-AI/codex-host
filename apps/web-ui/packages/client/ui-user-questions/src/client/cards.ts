@@ -79,6 +79,7 @@ class QuestionCardList implements HostObservable<readonly PendingQuestion[]> {
 export class QuestionCards {
   readonly #cards = new Map<string, QuestionCard>();
   readonly #lists = new Map<SessionId, QuestionCardList>();
+  readonly #inlineListeners = new Map<string, Set<() => void>>();
   #parkCounter = 0;
   #publishCounter = 0;
   #disposing = false;
@@ -95,6 +96,39 @@ export class QuestionCards {
   /** Observable state for one card while the registry owns it. */
   source(key: string): PendingQuestion | undefined {
     return this.#cards.get(key)?.pending;
+  }
+
+  /**
+   * Reactive inline-card lookup for one `(sessionId, callId)` tool row.
+   * Only returns cards whose `pending.inline` is true so plan reviews and
+   * approvals stay exclusively in the bottom composer seat.
+   */
+  inlineSource(sessionId: SessionId, callId: string): HostObservable<PendingQuestion | undefined> {
+    const key = PendingQuestion.keyOf(sessionId, callId);
+    return {
+      getSnapshot: () => {
+        const pending = this.#cards.get(key)?.pending;
+        return pending !== undefined && pending.inline ? pending : undefined;
+      },
+      subscribe: (listener) => {
+        let listeners = this.#inlineListeners.get(key);
+        if (listeners === undefined) {
+          listeners = new Set();
+          this.#inlineListeners.set(key, listeners);
+        }
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+          if (listeners.size === 0) this.#inlineListeners.delete(key);
+        };
+      },
+    };
+  }
+
+  #notifyInline(key: string): void {
+    const listeners = this.#inlineListeners.get(key);
+    if (listeners === undefined) return;
+    for (const listener of [...listeners]) listener();
   }
 
   values(): readonly QuestionCard[] {
@@ -233,11 +267,15 @@ export class QuestionCards {
     };
     // Republishing is how a revealed card reaches the seat: the registry keeps
     // the last entry of equal precedence, and it rejects a duplicate key.
-    let published = true;
+    // Inline cards render on their tool row and never claim the composer seat.
+    const usesComposerSeat = !pending.inline;
+    let published = usesComposerSeat;
     let parked = false;
     let parkedOrder = 0;
-    let publishOrder = ++this.#publishCounter;
-    let unpublish: (() => void) | undefined = this.publish(pending, delegate);
+    let publishOrder = usesComposerSeat ? ++this.#publishCounter : 0;
+    let unpublish: (() => void) | undefined = usesComposerSeat
+      ? this.publish(pending, delegate)
+      : undefined;
     const card: QuestionCard = {
       pending,
       isPublished: () => published,
@@ -264,6 +302,7 @@ export class QuestionCards {
         this.#refresh(pending.sessionId);
       },
       reveal: () => {
+        if (pending.inline) return;
         unpublish?.();
         unpublish = this.publish(pending, delegate);
         published = true;
@@ -283,6 +322,7 @@ export class QuestionCards {
         published = false;
         parked = false;
         this.#refresh(pending.sessionId);
+        if (pending.inline) this.#notifyInline(pending.key);
         if (wasSelected) this.#restoreParked(pending.sessionId);
       },
       trackRequest: (completion) => {
@@ -298,6 +338,7 @@ export class QuestionCards {
     pending.attachSeat({ hide: pending.review === undefined ? card.hide : card.remove });
     this.#cards.set(pending.key, card);
     this.#refresh(pending.sessionId);
+    if (pending.inline) this.#notifyInline(pending.key);
     return card;
   }
 
@@ -310,7 +351,7 @@ export class QuestionCards {
    */
   reveal(sessionId: SessionId, callId: string): boolean {
     const card = this.byCallId(sessionId, callId);
-    if (card === undefined) return false;
+    if (card === undefined || card.pending.inline) return false;
     card.reveal();
     return true;
   }

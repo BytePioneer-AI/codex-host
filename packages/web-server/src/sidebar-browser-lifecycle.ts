@@ -4,6 +4,11 @@ import type {
   SidebarBrowserDevicePreset,
   SidebarBrowserViewportMode,
 } from "@codexhost/shared-contracts";
+
+export interface ScreencastFrame {
+  readonly data: string;
+  readonly sessionId: number;
+}
 import type {
   SidebarBrowserClientMessage,
   SidebarBrowserControlState,
@@ -346,4 +351,34 @@ export function releaseAgentHeldPageInput(
     for (const key of keys) await page.keyboard.up(key).catch(() => undefined);
     for (const button of buttons) await page.mouse.up({ button }).catch(() => undefined);
   })();
+}
+
+/**
+ * Playwright rejects registering the same binding name twice on one Page.
+ * External Chrome pages survive local detach/close, so install the binding once per Page
+ * and route callbacks to whichever `SidebarBrowserTab` currently owns that Page.
+ */
+const editableBindingRouters = new WeakMap<Page, { current?: (() => void) | undefined }>();
+
+export async function attachEditableChangeBinding(
+  page: Page,
+  bindingName: string,
+  onChange: () => void,
+): Promise<() => void> {
+  let router = editableBindingRouters.get(page);
+  if (!router) {
+    const nextRouter: { current?: (() => void) | undefined } = {};
+    await page.exposeBinding(bindingName, () => {
+      nextRouter.current?.();
+    });
+    editableBindingRouters.set(page, nextRouter);
+    router = nextRouter;
+  }
+  const activeRouter = router;
+  activeRouter.current = onChange;
+  return () => {
+    if (activeRouter.current === onChange) {
+      activeRouter.current = undefined;
+    }
+  };
 }

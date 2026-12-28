@@ -687,6 +687,7 @@ export async function createSidebarBrowserStack(
       ? {
           openExternalTab: (opts) => chromeExtension.openExternalTab(opts),
           reattachExternalTab: (tabKey) => chromeExtension.reattachExternalTab(tabKey),
+          closeExternalTab: (tabKey) => chromeExtension.closeExternalTab(tabKey),
           getChromeExtensionSummary: () => {
             const snap = chromeExtension.status();
             return {

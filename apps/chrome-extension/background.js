@@ -21,7 +21,19 @@ let codexGroupId = null;
 
 const reassembler = new IncomingChunkReassembler();
 const sharedTabIds = new Set();
+const sharedGenerations = new Map(); // tabId -> monotonic generation counter
 const attachedTabs = new Map(); // tabId -> { targetId?: string }
+const inFlightAttaches = new Map(); // tabId -> { gen: number, promise: Promise<{ targetId?: string }> }
+
+function bumpShareGeneration(tabId) {
+  const next = (sharedGenerations.get(tabId) ?? 0) + 1;
+  sharedGenerations.set(tabId, next);
+  return next;
+}
+
+function isCurrentSharedGeneration(tabId, gen) {
+  return sharedTabIds.has(tabId) && (sharedGenerations.get(tabId) ?? 0) === gen;
+}
 
 function isShareableUrl(url) {
   return typeof url === "string" && /^https?:\/\//i.test(url);
@@ -88,6 +100,7 @@ async function pruneMissingSharedTabs() {
   for (const id of [...sharedTabIds]) {
     if (!aliveIds.has(id)) {
       sharedTabIds.delete(id);
+      bumpShareGeneration(id);
       attachedTabs.delete(id);
       changed = true;
     }
@@ -184,34 +197,75 @@ async function attachDebugger(tabId) {
   if (!sharedTabIds.has(tabId)) {
     throw new Error(`Tab ${tabId} is not shared with CodexHost.`);
   }
+  const gen = sharedGenerations.get(tabId) ?? 0;
+  const inflight = inFlightAttaches.get(tabId);
+  if (inflight) {
+    if (inflight.gen === gen) return await inflight.promise;
+    await inflight.promise.catch(() => {});
+    if (!isCurrentSharedGeneration(tabId, gen)) {
+      throw new Error(`Tab ${tabId} is not shared with CodexHost.`);
+    }
+  }
   const existing = attachedTabs.get(tabId);
   if (existing) return existing;
 
+  const promise = (async () => {
+    let attachedByCall = false;
+    try {
+      await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
+      attachedByCall = true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/Another debugger is already attached/i.test(message)) {
+        throw error;
+      }
+    }
+
+    if (!isCurrentSharedGeneration(tabId, gen)) {
+      if (attachedByCall) {
+        attachedTabs.delete(tabId);
+        await chrome.debugger.detach({ tabId }).catch(() => {});
+      }
+      throw new Error(`Tab ${tabId} was unshared while attaching debugger.`);
+    }
+
+    let targetId;
+    try {
+      const info = await chrome.debugger.sendCommand({ tabId }, "Target.getTargetInfo", {});
+      if (info && info.targetInfo && typeof info.targetInfo.targetId === "string") {
+        targetId = info.targetInfo.targetId;
+      }
+    } catch {
+      // Optional targetId probe.
+    }
+
+    if (!isCurrentSharedGeneration(tabId, gen)) {
+      attachedTabs.delete(tabId);
+      await chrome.debugger.detach({ tabId }).catch(() => {});
+      throw new Error(`Tab ${tabId} was unshared while attaching debugger.`);
+    }
+
+    const state = { targetId };
+    attachedTabs.set(tabId, state);
+    return state;
+  })();
+
+  const entry = { gen, promise };
+  inFlightAttaches.set(tabId, entry);
   try {
-    await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (!/Another debugger is already attached/i.test(message)) {
-      throw error;
+    return await promise;
+  } finally {
+    if (inFlightAttaches.get(tabId) === entry) {
+      inFlightAttaches.delete(tabId);
     }
   }
-
-  let targetId;
-  try {
-    const info = await chrome.debugger.sendCommand({ tabId }, "Target.getTargetInfo", {});
-    if (info && info.targetInfo && typeof info.targetInfo.targetId === "string") {
-      targetId = info.targetInfo.targetId;
-    }
-  } catch {
-    // Optional targetId probe.
-  }
-
-  const state = { targetId };
-  attachedTabs.set(tabId, state);
-  return state;
 }
 
 async function detachDebugger(tabId) {
+  const inflight = inFlightAttaches.get(tabId);
+  if (inflight) {
+    await inflight.promise.catch(() => {});
+  }
   if (!attachedTabs.has(tabId)) return;
   attachedTabs.delete(tabId);
   try {
@@ -227,7 +281,10 @@ async function shareTab(tabId) {
   if (!isShareableUrl(tab.url || tab.pendingUrl || "")) {
     throw new Error("Only http:// and https:// pages can be shared with CodexHost.");
   }
-  sharedTabIds.add(tabId);
+  if (!sharedTabIds.has(tabId)) {
+    bumpShareGeneration(tabId);
+    sharedTabIds.add(tabId);
+  }
   await addTabToCodexGroup(tabId, tab.windowId);
   await persistSharedTabs();
   await pushSharedTabs();
@@ -237,6 +294,7 @@ async function shareTab(tabId) {
 async function unshareTab(tabId) {
   await ensureInitialized();
   sharedTabIds.delete(tabId);
+  bumpShareGeneration(tabId);
   await detachDebugger(tabId);
   try {
     await chrome.tabs.ungroup?.([tabId]);
@@ -261,6 +319,7 @@ async function handleRequest(id, method, params) {
       const active = params?.active !== false;
       const tab = await chrome.tabs.create({ url, active });
       if (typeof tab.id !== "number") throw new Error("Failed to create Chrome tab.");
+      bumpShareGeneration(tab.id);
       sharedTabIds.add(tab.id);
       await addTabToCodexGroup(tab.id, tab.windowId);
       await persistSharedTabs();
@@ -288,6 +347,7 @@ async function handleRequest(id, method, params) {
     } else if (method === "tabs.close") {
       const tabId = Number(params?.tabId);
       sharedTabIds.delete(tabId);
+      bumpShareGeneration(tabId);
       await detachDebugger(tabId);
       await persistSharedTabs();
       await chrome.tabs.remove(tabId).catch(() => {});
@@ -486,6 +546,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (!sharedTabIds.has(tabId)) return;
   sharedTabIds.delete(tabId);
+  bumpShareGeneration(tabId);
   attachedTabs.delete(tabId);
   void persistSharedTabs();
   if (connected) sendNative({ type: "tabRemoved", tabId });

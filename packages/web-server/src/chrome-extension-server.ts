@@ -8,7 +8,13 @@
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmod, lstat, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
+import {
+  createConnection,
+  createServer,
+  type AddressInfo,
+  type Server,
+  type Socket,
+} from "node:net";
 import { dirname } from "node:path";
 import type { ChromeExtensionSharedTabSummary } from "@codexhost/shared-contracts/chrome-extension-browser";
 import { formatChromeExtensionTabKey } from "@codexhost/shared-contracts/chrome-extension-browser";
@@ -366,6 +372,7 @@ export class ChromeExtensionServer {
 
   private server: Server | null = null;
   private activeEndpoint: string | null = null;
+  private ownsSocketPath = false;
   private writtenConnectContent: string | null = null;
   private tcpToken: string | null = null;
   private defaultInstanceId: string | null = null;
@@ -430,6 +437,27 @@ export class ChromeExtensionServer {
     }
   }
 
+  private isUnixSocketAlive(socketPath: string): Promise<boolean> {
+    return new Promise((resolveAlive) => {
+      const probe = createConnection(socketPath);
+      const timer = setTimeout(() => {
+        probe.destroy();
+        resolveAlive(true);
+      }, 300);
+      timer.unref?.();
+      probe.once("connect", () => {
+        clearTimeout(timer);
+        probe.destroy();
+        resolveAlive(true);
+      });
+      probe.once("error", (error: NodeJS.ErrnoException) => {
+        clearTimeout(timer);
+        probe.destroy();
+        resolveAlive(error.code !== "ECONNREFUSED" && error.code !== "ENOENT");
+      });
+    });
+  }
+
   async start(): Promise<void> {
     if (this.server) return;
     await mkdir(dirname(this.connectFilePath), { recursive: true, mode: 0o700 });
@@ -439,6 +467,11 @@ export class ChromeExtensionServer {
       await mkdir(dirname(this.socketPath), { recursive: true, mode: 0o700 });
       const existing = await lstat(this.socketPath).catch(() => null);
       if (existing?.isSocket()) {
+        if (await this.isUnixSocketAlive(this.socketPath)) {
+          throw new Error(
+            `Chrome extension IPC socket "${this.socketPath}" is already in use by another CodexHost instance.`,
+          );
+        }
         await unlink(this.socketPath).catch(() => undefined);
       }
       await new Promise<void>((resolveListen, rejectListen) => {
@@ -448,6 +481,7 @@ export class ChromeExtensionServer {
           resolveListen();
         });
       });
+      this.ownsSocketPath = true;
       await chmod(this.socketPath, 0o600).catch(() => undefined);
       const content = `${CONNECT_FILE_HEADER}\nsocket=${this.socketPath}\n`;
       await writeFile(this.connectFilePath, content, { encoding: "utf8", mode: 0o600 });
@@ -493,7 +527,8 @@ export class ChromeExtensionServer {
     if (srv) {
       await new Promise<void>((resolveClose) => srv.close(() => resolveClose()));
     }
-    if (this.mode === "unix") {
+    if (this.mode === "unix" && this.ownsSocketPath) {
+      this.ownsSocketPath = false;
       await unlink(this.socketPath).catch(() => undefined);
     }
     if (this.writtenConnectContent !== null) {

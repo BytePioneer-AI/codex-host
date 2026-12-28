@@ -149,7 +149,7 @@ export function ChromeExtensionRow({
       {!connected ? (
         <div className={styles.guideBox}>
           <div className={styles.guideTitle}>
-            <StateDot state={waitingConnect ? "running" : "idle"} />
+            <StateDot state={waitingConnect ? "ongoing" : "idle"} />
             <span>
               {waitingConnect
                 ? t("settings.chromeExtension.guideWaitingTitle")
@@ -165,47 +165,6 @@ export function ChromeExtensionRow({
             <Button variant="outline" size="sm" disabled={busy} onClick={() => void revealFolder()}>
               {t("settings.chromeExtension.openFolder")}
             </Button>
-            <div className={styles.metaRow}>
-              <span>{t("settings.chromeExtension.idleDetach.label")}</span>
-              <Menu
-                open={detachMenuOpen}
-                onClose={() => setDetachMenuOpen(false)}
-                items={CHROME_EXTENSION_IDLE_DETACH_MODES.map((mode) => ({
-                  id: mode,
-                  label: idleDetachLabel(mode),
-                }))}
-                selectedId={idleDetachMode}
-                onSelect={(id: string) => {
-                  detachTriggerRef.current?.focus({ preventScroll: true });
-                  setDetachMenuOpen(false);
-                  void setIdleDetachMode(id as ChromeExtensionIdleDetachMode);
-                }}
-                align="end"
-                portal
-                anchor={
-                  <button
-                    ref={detachTriggerRef}
-                    type="button"
-                    className={settingsControlStyles.trigger}
-                    aria-haspopup="menu"
-                    aria-expanded={detachMenuOpen}
-                    onClick={() => setDetachMenuOpen((open) => !open)}
-                  >
-                    <span className={settingsControlStyles.triggerLabel}>
-                      {idleDetachLabel(idleDetachMode)}
-                    </span>
-                    <IconChevronDownOutlineRegular
-                      size={14}
-                      className={
-                        detachMenuOpen
-                          ? settingsControlStyles.chevronOpen
-                          : settingsControlStyles.chevron
-                      }
-                    />
-                  </button>
-                }
-              />
-            </div>
 
             {status?.extensionDirectory ? (
               <Button variant="ghost" size="sm" onClick={() => void handleCopyPath()}>
@@ -332,7 +291,7 @@ export function ChromeExtensionRow({
       control={
         <div className={styles.controls}>
           <span className={styles.statusBadge}>
-            <StateDot state={connected ? "success" : waitingConnect ? "running" : "idle"} />
+            <StateDot state={connected ? "done" : waitingConnect ? "ongoing" : "idle"} />
             <span>{statusText}</span>
           </span>
           <Button

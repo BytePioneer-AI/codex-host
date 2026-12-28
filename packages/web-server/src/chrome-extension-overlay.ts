@@ -158,6 +158,8 @@ export function buildChromeOverlayScript(state: OverlayRenderState): string {
 }
 
 export class ChromeTabOverlayController {
+  private static readonly WORLD_NAME = "__codexhost_chrome_overlay__";
+
   private lastState: OverlayRenderState = {
     kind: "idle",
     agentLabel: "CodexHost Agent",
@@ -165,8 +167,20 @@ export class ChromeTabOverlayController {
     reason: "",
   };
   private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  private isolatedContextId: number | undefined;
+  private mainFrameId: string | undefined;
+  private worldReady: Promise<number | undefined> | undefined;
   private disposed = false;
-  private readonly onBindingCalled: (event: { name: string; payload: string }) => void;
+  private readonly onBindingCalled: (event: {
+    name: string;
+    payload: string;
+    executionContextId?: number;
+  }) => void;
+  private readonly onFrameNavigated: (event: {
+    frame?: { id?: string; parentId?: string };
+  }) => void;
+  private readonly onExecutionContextDestroyed: (event: { executionContextId?: number }) => void;
+  private readonly onExecutionContextsCleared: () => void;
 
   constructor(
     private readonly cdp: CDPSession,
@@ -174,6 +188,12 @@ export class ChromeTabOverlayController {
   ) {
     this.onBindingCalled = (event) => {
       if (this.disposed || event.name !== OVERLAY_BINDING_NAME) return;
+      if (
+        this.isolatedContextId === undefined ||
+        event.executionContextId !== this.isolatedContextId
+      ) {
+        return;
+      }
       try {
         const parsed = JSON.parse(event.payload) as { action?: unknown };
         if (parsed.action === "takeover" || parsed.action === "handback") {
@@ -183,9 +203,30 @@ export class ChromeTabOverlayController {
         // Ignore malformed page payloads.
       }
     };
+    this.onFrameNavigated = (event) => {
+      const frame = event.frame;
+      if (!frame || frame.parentId) return;
+      this.mainFrameId = typeof frame.id === "string" ? frame.id : this.mainFrameId;
+      this.isolatedContextId = undefined;
+      if (!this.disposed && this.lastState.kind !== "idle") {
+        void this.pushRender();
+      }
+    };
+    this.onExecutionContextDestroyed = (event) => {
+      if (
+        this.isolatedContextId !== undefined &&
+        event.executionContextId === this.isolatedContextId
+      ) {
+        this.isolatedContextId = undefined;
+      }
+    };
+    this.onExecutionContextsCleared = () => {
+      this.isolatedContextId = undefined;
+    };
     this.cdp.on("Runtime.bindingCalled", this.onBindingCalled);
-    void this.cdp.send("Runtime.enable").catch(() => undefined);
-    void this.cdp.send("Runtime.addBinding", { name: OVERLAY_BINDING_NAME }).catch(() => undefined);
+    this.cdp.on("Page.frameNavigated", this.onFrameNavigated);
+    this.cdp.on("Runtime.executionContextDestroyed", this.onExecutionContextDestroyed);
+    this.cdp.on("Runtime.executionContextsCleared", this.onExecutionContextsCleared);
   }
 
   update(state: SidebarBrowserControlState): void {
@@ -203,13 +244,69 @@ export class ChromeTabOverlayController {
       this.heartbeatTimer = undefined;
     }
     this.cdp.off("Runtime.bindingCalled", this.onBindingCalled);
+    this.cdp.off("Page.frameNavigated", this.onFrameNavigated);
+    this.cdp.off("Runtime.executionContextDestroyed", this.onExecutionContextDestroyed);
+    this.cdp.off("Runtime.executionContextsCleared", this.onExecutionContextsCleared);
     this.lastState = {
       kind: "idle",
       agentLabel: "CodexHost Agent",
       actionText: "",
       reason: "",
     };
-    void this.pushRender();
+    const contextId = this.isolatedContextId;
+    this.isolatedContextId = undefined;
+    if (contextId !== undefined) {
+      void this.cdp
+        .send("Runtime.evaluate", {
+          expression: buildChromeOverlayScript(this.lastState),
+          contextId,
+          awaitPromise: false,
+          returnByValue: false,
+        })
+        .catch(() => undefined);
+    }
+  }
+
+  private async ensureIsolatedWorld(): Promise<number | undefined> {
+    if (this.disposed) return undefined;
+    if (this.isolatedContextId !== undefined) return this.isolatedContextId;
+    if (this.worldReady) return await this.worldReady;
+
+    this.worldReady = (async () => {
+      try {
+        await this.cdp.send("Runtime.enable");
+        await this.cdp.send("Page.enable");
+        let frameId = this.mainFrameId;
+        if (!frameId) {
+          const tree = (await this.cdp.send("Page.getFrameTree")) as {
+            frameTree?: { frame?: { id?: string } };
+          };
+          frameId = tree.frameTree?.frame?.id;
+          this.mainFrameId = frameId;
+        }
+        if (!frameId || this.disposed) return undefined;
+        const created = (await this.cdp.send("Page.createIsolatedWorld", {
+          frameId,
+          worldName: ChromeTabOverlayController.WORLD_NAME,
+        })) as { executionContextId?: number };
+        const contextId = created.executionContextId;
+        if (typeof contextId !== "number" || this.disposed) return undefined;
+        await this.cdp.send("Runtime.addBinding", {
+          name: OVERLAY_BINDING_NAME,
+          executionContextId: contextId,
+        });
+        if (this.disposed) return undefined;
+        this.isolatedContextId = contextId;
+        return contextId;
+      } catch {
+        this.isolatedContextId = undefined;
+        return undefined;
+      } finally {
+        this.worldReady = undefined;
+      }
+    })();
+
+    return await this.worldReady;
   }
 
   private syncHeartbeat(): void {
@@ -229,13 +326,21 @@ export class ChromeTabOverlayController {
   }
 
   private async pushRender(): Promise<void> {
+    if (this.disposed) return;
+    if (this.lastState.kind === "idle" && this.isolatedContextId === undefined) return;
+    const contextId = await this.ensureIsolatedWorld();
+    if (contextId === undefined || this.disposed) return;
     try {
       await this.cdp.send("Runtime.evaluate", {
         expression: buildChromeOverlayScript(this.lastState),
+        contextId,
         awaitPromise: false,
         returnByValue: false,
       });
     } catch {
+      if (this.isolatedContextId === contextId) {
+        this.isolatedContextId = undefined;
+      }
       // Ignore transient navigation or detach errors; watchdog handles cleanup.
     }
   }

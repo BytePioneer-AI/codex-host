@@ -4,8 +4,43 @@ import type {
   SidebarBrowserBridgeResponse,
   SidebarBrowserErrorCode,
 } from "@codexhost/shared-contracts";
+import { isChromeExtensionTabKey } from "@codexhost/shared-contracts/chrome-extension-browser";
 import type { SettledActionDiagnostics } from "./sidebar-browser-diagnostics.ts";
 import { UserTakeoverError, type SidebarBrowserTab } from "./sidebar-browser-tab.ts";
+
+export interface ThreadTabBinding {
+  readonly tabKey: string;
+  readonly pageInstanceId: string;
+}
+
+export interface ExternalTabOpenOptions {
+  readonly tabKey?: string | undefined;
+  readonly url?: string | undefined;
+  readonly newTab?: boolean | undefined;
+  readonly tabInit?: {
+    readonly collabTab?: boolean;
+    readonly createdByAgent?: boolean;
+    readonly boundThreadId?: string;
+    readonly boundAgentLabel?: string;
+    readonly originHostId?: string;
+  };
+}
+
+export function findLatestSidebarBinding<T extends ThreadTabBinding>(
+  threadId: string,
+  latest: T | undefined,
+  byThreadAndTab: ReadonlyMap<string, T>,
+): T | undefined {
+  if (latest && !isChromeExtensionTabKey(latest.tabKey)) return latest;
+  const prefix = `${threadId}\0`;
+  let candidate: T | undefined;
+  for (const [key, binding] of byThreadAndTab) {
+    if (key.startsWith(prefix) && !isChromeExtensionTabKey(binding.tabKey)) {
+      candidate = binding;
+    }
+  }
+  return candidate;
+}
 
 export class SidebarBrowserCollabError extends Error {
   constructor(

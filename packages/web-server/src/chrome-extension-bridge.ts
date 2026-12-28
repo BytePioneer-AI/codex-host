@@ -95,6 +95,7 @@ export class ChromeExtensionBridge {
   private extensionDirectory: string | null = null;
   private webAppUrl: string | null = null;
   private idleDetachMode: ChromeExtensionIdleDetachMode;
+  private liveStatusWriteChain: Promise<void> = Promise.resolve();
   private closed = false;
 
   constructor(private readonly options: ChromeExtensionBridgeOptions) {
@@ -118,7 +119,15 @@ export class ChromeExtensionBridge {
             ?.relay.handleCdpEvent(tabId, method, params, childSessionId);
         },
         onDebuggerDetached: (conn, tabId) => {
-          this.runtimes.get(conn.instanceId)?.relay.handleDebuggerDetached(tabId);
+          const runtime = this.runtimes.get(conn.instanceId);
+          if (runtime) {
+            runtime.relay.handleDebuggerDetached(tabId);
+            runtime.pagesByTabId.delete(tabId);
+            const tabKey = formatChromeExtensionTabKey(conn.instanceId, tabId);
+            runtime.overlaysByTabKey.get(tabKey)?.dispose();
+            runtime.overlaysByTabKey.delete(tabKey);
+            void this.options.browser.closeTab(tabKey).catch(() => undefined);
+          }
           this.emitStatusChanged();
         },
         onUserAction: (conn, action, data) => this.handleUserAction(conn, action, data),
@@ -154,6 +163,7 @@ export class ChromeExtensionBridge {
     this.runtimes.clear();
     await Promise.all(runtimes.map((rt) => this.teardownRuntime(rt)));
     await this.server.close();
+    await this.liveStatusWriteChain;
     await rm(this.liveStatusPath(), { force: true }).catch(() => undefined);
   }
 
@@ -289,6 +299,30 @@ export class ChromeExtensionBridge {
         error: error instanceof Error ? error.message : String(error),
       };
     }
+  }
+
+  /** Explicitly close a real Chrome tab requested via `browser close` (distinct from idle detach). */
+  async closeExternalTab(tabKey: string): Promise<boolean> {
+    const parsed = parseChromeExtensionTabKey(tabKey);
+    if (!parsed) {
+      return await this.options.browser.closeTab(tabKey);
+    }
+    const runtime = this.runtimes.get(parsed.instanceId);
+    if (runtime) {
+      this.clearIdleDetachTimer(runtime, parsed.tabId);
+      runtime.lastControlModeByTab.delete(parsed.tabId);
+      runtime.overlaysByTabKey.get(tabKey)?.dispose();
+      runtime.overlaysByTabKey.delete(tabKey);
+      runtime.pagesByTabId.delete(parsed.tabId);
+      runtime.relay.handleTabRemoved(parsed.tabId);
+      runtime.conn.removeSharedTab(parsed.tabId);
+    }
+    const closedLocal = await this.options.browser.closeTab(tabKey).catch(() => false);
+    if (runtime && runtime.conn.alive) {
+      await runtime.conn.request("tabs.close", { tabId: parsed.tabId }).catch(() => undefined);
+    }
+    this.emitStatusChanged();
+    return closedLocal;
   }
 
   /** Re-attach a previously idle-detached Chrome tab seamlessly on the next Agent command. */
@@ -484,24 +518,31 @@ export class ChromeExtensionBridge {
     }
   }
 
-  private async writeLiveStatusFile(snapshot: ChromeExtensionStatusSnapshot): Promise<void> {
-    if (this.closed) return;
-    try {
-      const dir = chromeExtensionHostDir(this.options.dataDirectory);
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      await writeFile(
-        this.liveStatusPath(),
-        JSON.stringify({
-          connected: snapshot.instances.length > 0,
-          browsers: snapshot.instances.map((i) => i.browserName),
-          sharedTabCount: snapshot.sharedTabs.length,
-          updatedAt: Date.now(),
-        }),
-        { encoding: "utf8", mode: 0o600 },
-      );
-    } catch {
-      // Ignore transient disk write failures.
-    }
+  private writeLiveStatusFile(snapshot: ChromeExtensionStatusSnapshot): Promise<void> {
+    if (this.closed) return this.liveStatusWriteChain;
+    this.liveStatusWriteChain = this.liveStatusWriteChain
+      .catch(() => undefined)
+      .then(async () => {
+        if (this.closed) return;
+        try {
+          const dir = chromeExtensionHostDir(this.options.dataDirectory);
+          await mkdir(dir, { recursive: true, mode: 0o700 });
+          if (this.closed) return;
+          await writeFile(
+            this.liveStatusPath(),
+            JSON.stringify({
+              connected: snapshot.instances.length > 0,
+              browsers: snapshot.instances.map((i) => i.browserName),
+              sharedTabCount: snapshot.sharedTabs.length,
+              updatedAt: Date.now(),
+            }),
+            { encoding: "utf8", mode: 0o600 },
+          );
+        } catch {
+          // Ignore transient disk write failures.
+        }
+      });
+    return this.liveStatusWriteChain;
   }
 
   private clearIdleDetachTimer(runtime: ConnectedExtensionRuntime, tabId: number): void {

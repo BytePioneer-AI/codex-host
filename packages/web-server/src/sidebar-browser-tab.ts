@@ -59,18 +59,17 @@ import {
   resolveTabArtifactsDirectory,
 } from "./sidebar-browser-diagnostics.ts";
 import { SidebarBrowserDialogManager } from "./sidebar-browser-dialog.ts";
-import type { SidebarBrowserDownloads } from "./sidebar-browser-downloads.ts";
 import type { SnapshotMemory } from "./sidebar-browser-observe.ts";
 import {
   SidebarBrowserTabControlState,
   type AgentRunSession,
-  type BrowserHandbackResumePayload,
   type CollabTabMetadata,
   type UrlForwardMapping,
 } from "./sidebar-browser-control-state.ts";
 import { adoptPopupPage, captureTabScreenshotViaCdp } from "./sidebar-browser-popup.ts";
 import {
   SidebarBrowserIdleLifecycle,
+  attachEditableChangeBinding,
   formatBrowserError as message,
   hasSpareSlot as hasViewerSpareSlot,
   inFlightBytes,
@@ -79,6 +78,7 @@ import {
   releaseAllViewersHeldInput,
   releaseDisconnectedViewerInput,
   releaseMatchingViewerInput,
+  type ScreencastFrame,
   type SidebarBrowserTabOptions,
   waitForStableBrowserFrame,
 } from "./sidebar-browser-lifecycle.ts";
@@ -120,14 +120,10 @@ interface Viewer {
   pending: SidebarDirectFrame | undefined;
 }
 
-interface ScreencastFrame {
-  readonly data: string;
-  readonly sessionId: number;
-}
-
 export class SidebarBrowserTab {
   private page: Page | undefined;
   private cdp: CDPSession | undefined;
+  private detachPageListeners: (() => void) | undefined;
   private opening: Promise<Page> | undefined;
   private mainFrame: string | undefined;
   private pageInstanceIdValue: string | undefined;
@@ -199,6 +195,7 @@ export class SidebarBrowserTab {
       delayMs: tabOptions.hiddenFreezeDelayMs,
       canFreeze: () =>
         !this.closed &&
+        !this.tabOptions.externalPage &&
         Boolean(this.cdp && this.page) &&
         !this.hasVisibleViewer() &&
         !this.annotate.active &&
@@ -671,11 +668,16 @@ export class SidebarBrowserTab {
     this.dialogManagerValue = undefined;
     await dialogManager?.dispose("tab_closed");
     const page = this.page ?? (await this.opening?.catch(() => undefined));
+    this.clearPageListeners();
+    const cdp = this.cdp;
+    this.cdp = undefined;
     this.page = undefined;
     this.pageInstanceIdValue = undefined;
     this.lastSnapshotValue = undefined;
     if (!this.tabOptions.externalPage || this.tabOptions.closeExternalPageOnClose) {
       await page?.close().catch(() => undefined);
+    } else {
+      await cdp?.detach().catch(() => undefined);
     }
   }
 
@@ -773,7 +775,8 @@ export class SidebarBrowserTab {
     if (index < 0) return;
     const via = viewer.direct ? "direct" : "socket";
     const bytes = inFlightBytes(viewer, via);
-    const spareSlot = bytes === inFlightBytes(viewer) && hasSpareSlot(viewer, bytes);
+    const spareSlot =
+      bytes === inFlightBytes(viewer) && hasViewerSpareSlot(viewer, bytes, MAX_IN_FLIGHT_BYTES);
     const acknowledged = viewer.inFlight.splice(0, index + 1);
     const delivered = acknowledged.reduce(
       (sum, frame) => sum + (frame.via === via ? frame.bytes : 0),
@@ -912,6 +915,11 @@ export class SidebarBrowserTab {
     return this.opening;
   }
 
+  private clearPageListeners(): void {
+    this.detachPageListeners?.();
+    this.detachPageListeners = undefined;
+  }
+
   private async attachPage(page: Page): Promise<Page> {
     if (this.closed || (typeof page.isClosed === "function" && page.isClosed())) {
       await page.close().catch(() => undefined);
@@ -945,6 +953,7 @@ export class SidebarBrowserTab {
       if (this.page === page) this.page = undefined;
       if (cdp !== undefined && this.cdp === cdp) this.cdp = undefined;
       if (this.page === undefined) {
+        this.clearPageListeners();
         this.annotate.detachPage();
         this.idleLifecycle.reset();
         this.selectPopups.clear();
@@ -963,6 +972,9 @@ export class SidebarBrowserTab {
       const activeCdp = cdp;
       this.page = page;
       this.cdp = activeCdp;
+      this.detachPageListeners = () => {
+        for (const off of detach.splice(0)) off();
+      };
       const bindCdp = (event: string, listener: (...args: never[]) => void) => {
         activeCdp.on(event as never, listener);
         detach.push(() => activeCdp.off(event as never, listener));
@@ -1017,10 +1029,11 @@ export class SidebarBrowserTab {
       bindPage("download", (dl: Download) => {
         void this.tabOptions.downloads?.handleDownload(this.key, dl, (e) => this.broadcast(e));
       });
-      // Untrusted page content can only request a refresh; it never supplies the hit areas.
-      await page.exposeBinding(EDITABLE_CHANGE_BINDING, () => {
-        if (this.page === page) this.editables.refresh();
-      });
+      detach.push(
+        await attachEditableChangeBinding(page, EDITABLE_CHANGE_BINDING, () => {
+          if (this.page === page) this.editables.refresh();
+        }),
+      );
       await activeCdp.send("Page.enable");
       this.mainFrame = (await activeCdp.send("Page.getFrameTree")).frameTree.frame.id;
       if (!this.tabOptions.externalPage) {
@@ -1030,7 +1043,7 @@ export class SidebarBrowserTab {
       }
       return page;
     } catch (error) {
-      for (const off of detach) off();
+      this.clearPageListeners();
       reset("attach_failed");
       throw error;
     }
@@ -1148,7 +1161,7 @@ export class SidebarBrowserTab {
         return viewer.delivery.rate(
           now,
           bytes,
-          bytes === inFlightBytes(viewer) && hasSpareSlot(viewer, bytes),
+          bytes === inFlightBytes(viewer) && hasViewerSpareSlot(viewer, bytes, MAX_IN_FLIGHT_BYTES),
         );
       });
     const previous = this.pictureQuality.mode;
@@ -1482,7 +1495,4 @@ export class SidebarBrowserTab {
         if (!error) this.flush(viewer);
       });
   }
-}
-function hasSpareSlot(viewer: Viewer, bytes: number): boolean {
-  return hasViewerSpareSlot(viewer, bytes, MAX_IN_FLIGHT_BYTES);
 }

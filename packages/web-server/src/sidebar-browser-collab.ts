@@ -29,7 +29,6 @@ import {
   type SidebarBrowserActionObservation,
   type SidebarBrowserBridgeRequest,
   type SidebarBrowserBridgeResponse,
-  type SidebarBrowserErrorCode,
   type SidebarBrowserPendingDialog,
 } from "@codexhost/shared-contracts";
 import { isSidebarBrowserTabKey } from "@codexhost/shared-contracts/sidebar-browser";
@@ -40,10 +39,7 @@ import {
   buildPendingDialogObservation,
   formatPendingDialogSnapshotText,
 } from "./sidebar-browser-dialog.ts";
-import type {
-  ActionDiagnosticsWindow,
-  SettledActionDiagnostics,
-} from "./sidebar-browser-diagnostics.ts";
+import type { ActionDiagnosticsWindow } from "./sidebar-browser-diagnostics.ts";
 import { captureSidebarBrowserSnapshot } from "./sidebar-browser-observe.ts";
 import { trackAdoptedPopups } from "./sidebar-browser-popup.ts";
 import {
@@ -75,15 +71,13 @@ import {
   SidebarBrowserCollabError,
   emptySettled,
   errorResponse,
+  findLatestSidebarBinding,
   mapCollabRunError,
   okResponse,
+  type ExternalTabOpenOptions,
+  type ThreadTabBinding,
 } from "./sidebar-browser-collab-errors.ts";
 export { SidebarBrowserCollabError };
-
-interface ThreadTabBinding {
-  readonly tabKey: string;
-  readonly pageInstanceId: string;
-}
 
 export interface SidebarBrowserCollabControllerOptions {
   readonly browser: Pick<
@@ -97,19 +91,11 @@ export interface SidebarBrowserCollabControllerOptions {
   >;
   readonly getPeerClient?: (hostId: string) => PeerPortForwardEndpoint | undefined;
   readonly forwardClient?: PeerPortForwardClient;
-  readonly openExternalTab?: (options: {
-    readonly tabKey?: string | undefined;
-    readonly url?: string | undefined;
-    readonly newTab?: boolean | undefined;
-    readonly tabInit?: {
-      readonly collabTab?: boolean;
-      readonly createdByAgent?: boolean;
-      readonly boundThreadId?: string;
-      readonly boundAgentLabel?: string;
-      readonly originHostId?: string;
-    };
-  }) => Promise<SidebarBrowserTab | undefined>;
+  readonly openExternalTab?: (
+    options: ExternalTabOpenOptions,
+  ) => Promise<SidebarBrowserTab | undefined>;
   readonly reattachExternalTab?: (tabKey: string) => Promise<SidebarBrowserTab | undefined>;
+  readonly closeExternalTab?: (tabKey: string) => Promise<boolean>;
   readonly getChromeExtensionSummary?: () => {
     readonly connected: boolean;
     readonly sharedTabs: readonly unknown[];
@@ -399,6 +385,7 @@ export class SidebarBrowserCollabController {
     const wantsChrome =
       params.target === "chrome" ||
       (params.tabKey !== undefined && isChromeExtensionTabKey(params.tabKey));
+    const wantsSidebar = params.target === "sidebar";
     let tab: SidebarBrowserTab | undefined;
     if (wantsChrome) {
       tab = await this.options.openExternalTab?.({
@@ -438,7 +425,13 @@ export class SidebarBrowserCollabController {
         tab = create(params.tabKey);
       }
     } else {
-      const existingBinding = this.latestBindingByThread.get(req.callerThreadId);
+      const existingBinding = wantsSidebar
+        ? findLatestSidebarBinding(
+            req.callerThreadId,
+            this.latestBindingByThread.get(req.callerThreadId),
+            this.bindingsByThreadAndTab,
+          )
+        : this.latestBindingByThread.get(req.callerThreadId);
       const existing = existingBinding
         ? this.options.browser.getTab(existingBinding.tabKey)
         : undefined;
@@ -1435,7 +1428,11 @@ export class SidebarBrowserCollabController {
         { tabKey, createdByAgent: false },
       );
     }
-    await this.options.browser.closeTab(tabKey);
+    if (isChromeExtensionTabKey(tabKey) && this.options.closeExternalTab) {
+      await this.options.closeExternalTab(tabKey);
+    } else {
+      await this.options.browser.closeTab(tabKey);
+    }
     this.forgetTabBindings(tabKey);
     return okResponse({ tabKey, closed: true });
   }

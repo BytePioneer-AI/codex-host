@@ -148,22 +148,39 @@ test("Rust codexhost-chrome-host binary relays native frames to ChromeExtensionS
   try {
     const decoder = new NativeFrameDecoder();
     const received: unknown[] = [];
-    const waitForAck = new Promise<Record<string, unknown>>((resolveAck, rejectAck) => {
-      const timer = setTimeout(() => rejectAck(new Error("timed out waiting for helloAck")), 5_000);
-      child.stdout.on("data", (chunk: Buffer) => {
-        for (const msg of decoder.push(chunk)) {
-          received.push(msg);
-          if (
-            msg &&
-            typeof msg === "object" &&
-            (msg as Record<string, unknown>).type === "helloAck"
-          ) {
-            clearTimeout(timer);
-            resolveAck(msg as Record<string, unknown>);
-          }
+    const messageListeners = new Set<(msg: unknown) => void>();
+    child.stdout.on("data", (chunk: Buffer) => {
+      for (const msg of decoder.push(chunk)) {
+        received.push(msg);
+        for (const listener of [...messageListeners]) {
+          listener(msg);
         }
-      });
+      }
     });
+    const waitForMessageType = (type: string, timeoutMs: number) =>
+      new Promise<Record<string, unknown>>((resolveMsg, rejectMsg) => {
+        const existing = received.find(
+          (m) => m && typeof m === "object" && (m as Record<string, unknown>).type === type,
+        );
+        if (existing) {
+          resolveMsg(existing as Record<string, unknown>);
+          return;
+        }
+        const timer = setTimeout(() => {
+          messageListeners.delete(onMessage);
+          rejectMsg(new Error(`timed out waiting for ${type}`));
+        }, timeoutMs);
+        const onMessage = (msg: unknown) => {
+          if (msg && typeof msg === "object" && (msg as Record<string, unknown>).type === type) {
+            clearTimeout(timer);
+            messageListeners.delete(onMessage);
+            resolveMsg(msg as Record<string, unknown>);
+          }
+        };
+        messageListeners.add(onMessage);
+      });
+
+    const waitForAck = waitForMessageType("helloAck", 5_000);
 
     child.stdin.write(
       packNativeFrame({
@@ -185,31 +202,10 @@ test("Rust codexhost-chrome-host binary relays native frames to ChromeExtensionS
     assert.equal(server.listConnections().length, 1);
 
     // Respond to a server-initiated ping through the Rust binary.
-    child.stdout.on("data", () => undefined);
     const conn = server.getConnection("inst-rust-test");
     assert.ok(conn);
     const pingPromise = conn.ping(3_000);
-    // Find the ping frame from stdout (or listen for it).
-    const pingMsg = await new Promise<Record<string, unknown>>((resolvePing, rejectPing) => {
-      const existing = received.find(
-        (m) => m && typeof m === "object" && (m as Record<string, unknown>).type === "ping",
-      );
-      if (existing) {
-        resolvePing(existing as Record<string, unknown>);
-        return;
-      }
-      const timer = setTimeout(() => rejectPing(new Error("timed out waiting for ping")), 3_000);
-      const onData = (chunk: Buffer) => {
-        for (const msg of decoder.push(chunk)) {
-          if (msg && typeof msg === "object" && (msg as Record<string, unknown>).type === "ping") {
-            clearTimeout(timer);
-            child.stdout.off("data", onData);
-            resolvePing(msg as Record<string, unknown>);
-          }
-        }
-      };
-      child.stdout.on("data", onData);
-    });
+    const pingMsg = await waitForMessageType("ping", 3_000);
     child.stdin.write(packNativeFrame({ type: "pong", ts: pingMsg.ts }));
     const latency = await pingPromise;
     assert.ok(latency >= 0);

@@ -14,6 +14,8 @@ use std::net::TcpStream;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -78,12 +80,12 @@ fn default_connect_file_path() -> Option<PathBuf> {
             );
         }
     }
-    if let Ok(exe_path) = env::current_exe() {
-        if let Some(dir) = exe_path.parent() {
-            let sibling = dir.join("connect.txt");
-            if sibling.is_file() {
-                return Some(sibling);
-            }
+    if let Ok(exe_path) = env::current_exe()
+        && let Some(dir) = exe_path.parent()
+    {
+        let sibling = dir.join("connect.txt");
+        if sibling.is_file() {
+            return Some(sibling);
         }
     }
     default_data_directory().map(|dir| dir.join("chrome-extension-host").join("connect.txt"))
@@ -149,10 +151,10 @@ fn resolve_endpoint() -> Result<Endpoint, String> {
     #[cfg(not(unix))]
     let _ = SOCKET_ENV;
 
-    if let Some(connect_path) = default_connect_file_path() {
-        if let Ok(content) = fs::read_to_string(&connect_path) {
-            return parse_connect_file(&content);
-        }
+    if let Some(connect_path) = default_connect_file_path()
+        && let Ok(content) = fs::read_to_string(&connect_path)
+    {
+        return parse_connect_file(&content);
     }
 
     #[cfg(unix)]
@@ -273,14 +275,18 @@ fn send_host_offline(reason: &str) {
     let _ = write_json_frame(&mut stdout, &payload);
 }
 
-fn relay_streams<R, W>(
+fn relay_streams_with_readers<R, W, S, F>(
     mut ipc_reader: R,
     mut ipc_writer: W,
+    mut browser_reader: S,
     auth_token: Option<&str>,
+    on_ipc_closed: F,
 ) -> Result<(), String>
 where
     R: Read + Send + 'static,
     W: Write + Send + 'static,
+    S: Read,
+    F: FnOnce() + Send + 'static,
 {
     if let Some(token) = auth_token {
         write_json_frame(&mut ipc_writer, &json!({ "type": "auth", "token": token }))
@@ -299,46 +305,55 @@ where
     )
     .map_err(|err| format!("hostInfo handshake failed: {err}"))?;
 
+    let browser_closed = Arc::new(AtomicBool::new(false));
+    let browser_closed_for_ipc = Arc::clone(&browser_closed);
+
     // Reader thread: CodexHost IPC -> Chrome stdout
     let ipc_to_browser = thread::Builder::new()
         .name("ipc-to-browser".into())
         .spawn(move || {
             let mut stdout = io::stdout().lock();
-            loop {
-                match read_frame(&mut ipc_reader) {
-                    Ok(Some(frame)) => {
-                        if frame.is_empty() {
-                            continue;
-                        }
-                        if write_frame(&mut stdout, &frame).is_err() {
-                            break;
-                        }
-                    }
-                    Ok(None) | Err(_) => break,
+            while let Ok(Some(frame)) = read_frame(&mut ipc_reader) {
+                if frame.is_empty() {
+                    continue;
                 }
+                if write_frame(&mut stdout, &frame).is_err() {
+                    break;
+                }
+            }
+            drop(stdout);
+            if !browser_closed_for_ipc.load(Ordering::Acquire) {
+                on_ipc_closed();
             }
         })
         .map_err(|err| format!("failed to spawn relay thread: {err}"))?;
 
     // Main thread: Chrome stdin -> CodexHost IPC
-    let mut stdin = io::stdin().lock();
-    loop {
-        match read_frame(&mut stdin) {
-            Ok(Some(frame)) => {
-                if frame.is_empty() {
-                    continue;
-                }
-                if write_frame(&mut ipc_writer, &frame).is_err() {
-                    break;
-                }
-            }
-            Ok(None) | Err(_) => break,
+    while let Ok(Some(frame)) = read_frame(&mut browser_reader) {
+        if frame.is_empty() {
+            continue;
+        }
+        if write_frame(&mut ipc_writer, &frame).is_err() {
+            break;
         }
     }
 
+    browser_closed.store(true, Ordering::Release);
     drop(ipc_writer);
     let _ = ipc_to_browser.join();
     Ok(())
+}
+
+fn relay_streams<R, W>(ipc_reader: R, ipc_writer: W, auth_token: Option<&str>) -> Result<(), String>
+where
+    R: Read + Send + 'static,
+    W: Write + Send + 'static,
+{
+    let stdin = io::stdin().lock();
+    relay_streams_with_readers(ipc_reader, ipc_writer, stdin, auth_token, || {
+        send_host_offline("CodexHost browser service disconnected");
+        std::process::exit(0);
+    })
 }
 
 fn run() -> Result<(), String> {
@@ -430,6 +445,44 @@ mod tests {
         wire.extend_from_slice(&((MAX_NATIVE_FRAME_BYTES as u32) + 1).to_le_bytes());
         let mut cursor = Cursor::new(wire);
         assert!(read_frame(&mut cursor).is_err());
+    }
+
+    #[test]
+    fn notifies_when_ipc_closes_while_browser_stream_stays_open() {
+        use std::sync::mpsc;
+
+        struct BlockingReader {
+            release: mpsc::Receiver<()>,
+        }
+        impl Read for BlockingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                let _ = self.release.recv();
+                Ok(0)
+            }
+        }
+
+        let (closed_tx, closed_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let ipc_reader = Cursor::new(Vec::<u8>::new());
+        let ipc_writer = Vec::<u8>::new();
+        let browser_reader = BlockingReader {
+            release: release_rx,
+        };
+
+        let handle = thread::spawn(move || {
+            relay_streams_with_readers(ipc_reader, ipc_writer, browser_reader, None, move || {
+                let _ = closed_tx.send(());
+            })
+        });
+
+        closed_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("IPC EOF must notify disconnect even while stdin is still open");
+        let _ = release_tx.send(());
+        handle
+            .join()
+            .expect("relay thread should join")
+            .expect("relay should succeed");
     }
 
     #[test]

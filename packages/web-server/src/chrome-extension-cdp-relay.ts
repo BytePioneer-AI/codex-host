@@ -178,22 +178,7 @@ export class ChromeExtensionCdpRelay {
   handleDebuggerDetached(tabId: number): void {
     const target = this.targetsByTabId.get(tabId);
     if (!target) return;
-    if (target.attachedToClient) {
-      target.attachedToClient = false;
-      this.sendEvent("Target.detachedFromTarget", {
-        sessionId: target.primarySessionId,
-        targetId: target.targetId,
-      });
-    }
-    for (const sid of [...target.sessions]) {
-      if (sid !== target.primarySessionId) {
-        target.sessions.delete(sid);
-        this.targetsBySessionId.delete(sid);
-      }
-    }
-    for (const [childSessionId, ownerTabId] of [...this.childSessionToTabId]) {
-      if (ownerTabId === tabId) this.childSessionToTabId.delete(childSessionId);
-    }
+    this.removeTarget(target);
   }
 
   /** Forward an inbound CDP event emitted by `chrome.debugger.onEvent` to Playwright. */

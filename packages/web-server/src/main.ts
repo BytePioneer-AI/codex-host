@@ -1102,9 +1102,15 @@ const server = createWebServer((request, response) => {
   const pathname = url.split("?")[0] ?? "/";
   void (async () => {
     response.setHeader("X-Content-Type-Options", "nosniff");
+    const isExtensionIframe =
+      !trust.isRelay(request) &&
+      isLocalConnection(request) &&
+      request.headers["sec-fetch-dest"] === "iframe";
     response.setHeader(
       "Content-Security-Policy",
-      `frame-ancestors 'self' chrome-extension://${CHROME_EXTENSION_ID}`,
+      isExtensionIframe
+        ? `frame-ancestors 'self' chrome-extension://${CHROME_EXTENSION_ID}`
+        : "frame-ancestors 'self'",
     );
     if (!trust.admitsPeer(request)) {
       response

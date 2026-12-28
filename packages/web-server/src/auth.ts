@@ -212,7 +212,9 @@ export class AccessAuth {
     name = this.cookieNames(request).primary,
   ): string {
     const isExtensionIframe =
-      isLocalConnection(request) && request.headers["sec-fetch-dest"] === "iframe";
+      !this.trust.isRelay(request) &&
+      isLocalConnection(request) &&
+      request.headers["sec-fetch-dest"] === "iframe";
     if (isExtensionIframe) {
       return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=None; Secure; Partitioned; Max-Age=${String(maxAge)}`;
     }

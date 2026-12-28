@@ -85,7 +85,9 @@ export async function resolveChromeExtensionDirectory(): Promise<string | null> 
   const here = dirname(fileURLToPath(import.meta.url));
   const candidates = [
     ...(fromEnv ? [resolve(fromEnv)] : []),
+    ...ancestorCandidates(here, ["chrome-extension"]),
     ...ancestorCandidates(here, ["apps", "chrome-extension"]),
+    ...ancestorCandidates(process.cwd(), ["chrome-extension"]),
     ...ancestorCandidates(process.cwd(), ["apps", "chrome-extension"]),
   ];
   for (const candidate of new Set(candidates)) {
@@ -212,8 +214,10 @@ async function findSourceChromeHostBinary(
     env.env.CODEXHOST_LAUNCHER_EXECUTABLE
       ? join(dirname(env.env.CODEXHOST_LAUNCHER_EXECUTABLE), binaryName)
       : undefined,
+    ...ancestorCandidates(here, ["native", binaryName]),
     ...ancestorCandidates(here, ["target", "release", binaryName]),
     ...ancestorCandidates(here, ["target", "debug", binaryName]),
+    ...ancestorCandidates(process.cwd(), ["native", binaryName]),
     ...ancestorCandidates(process.cwd(), ["target", "release", binaryName]),
     ...ancestorCandidates(process.cwd(), ["target", "debug", binaryName]),
     stableChromeHostBinaryPath(env.dataDirectory, env.platform),

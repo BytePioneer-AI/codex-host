@@ -150,7 +150,7 @@
 }
 
 .statusDotDone {
-  background: var(--dsw-alias-state-success-primary);
+  background: var(--dsw-alias-state-success-dot);
 }
 
 .statusDotReady {

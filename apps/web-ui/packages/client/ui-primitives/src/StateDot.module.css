@@ -16,7 +16,7 @@
 }
 
 .dot[data-state="done"] {
-  color: var(--dsw-alias-state-success-primary);
+  color: var(--dsw-alias-state-success-dot);
 }
 
 .dot[data-state="warning"] {
@@ -88,8 +88,8 @@
     transform var(--dsw-duration-normal) var(--dsw-ease-spring);
 }
 .step[data-state="done"] {
-  border-color: var(--dsw-alias-state-success-primary);
-  background: var(--dsw-alias-state-success-primary);
+  border-color: var(--dsw-alias-state-success-dot);
+  background: var(--dsw-alias-state-success-dot);
 }
 .step[data-state="error"] {
   border-color: var(--dsw-alias-state-error-primary);

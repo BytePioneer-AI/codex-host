@@ -161,7 +161,7 @@
 }
 
 :global([data-phone]) .indicator[data-indicator="done"] {
-  background: var(--dsw-alias-state-success-primary);
+  background: var(--dsw-alias-state-success-dot);
 }
 
 /* Group Chat mobile Plan B: melt the floating circular sidebar button into a clean frameless ghost icon. */

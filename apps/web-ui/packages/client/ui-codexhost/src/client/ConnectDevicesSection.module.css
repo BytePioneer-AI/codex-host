@@ -272,7 +272,7 @@
   background: var(--dsw-alias-label-tertiary);
 }
 .statusDot[data-active="true"] {
-  background: var(--dsw-alias-state-success-primary);
+  background: var(--dsw-alias-state-success-dot);
 }
 .methodGrid {
   display: grid;

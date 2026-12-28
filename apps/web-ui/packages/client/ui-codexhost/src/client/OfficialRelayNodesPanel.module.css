@@ -179,7 +179,7 @@
 
 .badge[data-badge-tone="active"] .dot,
 .badge[data-badge-tone="healthy"] .dot {
-  background: var(--dsw-alias-state-success-primary);
+  background: var(--dsw-alias-state-success-dot);
 }
 
 .badge[data-badge-tone="busy"] .dot {
@@ -192,7 +192,7 @@
   inset: 0;
   border-radius: var(--dsw-radius-pill);
   corner-shape: round;
-  background: var(--dsw-alias-state-success-primary);
+  background: var(--dsw-alias-state-success-dot);
   opacity: 0.55;
   animation: relayNodePulse 2s var(--dsw-ease-out) infinite;
 }

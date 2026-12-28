@@ -523,6 +523,11 @@ export class GroupRoomHost {
   readonly #unresolvedCompactions = new Map<string, Set<string>>();
   readonly #roomMemberThreads = new Map<string, Set<string>>();
   readonly #memberRoomsByThread = new Map<string, Set<string>>();
+  readonly #roomSidebarVisibility = new Map<
+    string,
+    { readonly hidden: ReadonlySet<string>; readonly visible: ReadonlySet<string> }
+  >();
+  readonly #hiddenSidebarThreadIds = new Set<string>();
   readonly #settledTurnNotifications = new Map<
     string,
     { readonly roomId: string; readonly silent: boolean }
@@ -572,6 +577,8 @@ export class GroupRoomHost {
     this.#unresolvedCompactions.clear();
     this.#roomMemberThreads.clear();
     this.#memberRoomsByThread.clear();
+    this.#roomSidebarVisibility.clear();
+    this.#hiddenSidebarThreadIds.clear();
     this.#settledTurnNotifications.clear();
     this.#pendingNotifyRooms.clear();
     this.#pendingNotifyScheduled = false;
@@ -766,6 +773,24 @@ export class GroupRoomHost {
     }
   }
 
+  isHiddenFromSidebar(threadId: string): boolean {
+    return this.#hiddenSidebarThreadIds.has(threadId);
+  }
+
+  ensureSidebarVisibilityIndex(): Promise<void> {
+    return this.#ensureCompactionIndex();
+  }
+
+  #rebuildSidebarVisibilityIndex(): void {
+    this.#hiddenSidebarThreadIds.clear();
+    const visible = new Set<string>();
+    for (const entry of this.#roomSidebarVisibility.values()) {
+      for (const id of entry.visible) visible.add(id);
+      for (const id of entry.hidden) this.#hiddenSidebarThreadIds.add(id);
+    }
+    for (const id of visible) this.#hiddenSidebarThreadIds.delete(id);
+  }
+
   #syncRoomMembershipIndex(room: GroupRoom): void {
     if (this.#closed) return;
     const prevEpoch = this.#roomCurrentEpochs.get(room.roomId) ?? -1;
@@ -774,14 +799,26 @@ export class GroupRoomHost {
     }
     const prevThreads = this.#roomMemberThreads.get(room.roomId);
     const nextThreads = new Set<string>();
+    const hiddenLocal = new Set<string>();
+    const visibleLocal = new Set<string>();
     for (const member of room.members) {
       if (member.status !== "removed") {
         nextThreads.add(memberThreadKey(member));
         if (member.hostId !== undefined) {
           this.options.trackRemoteMember?.(member.hostId, member.threadId);
+        } else if (member.showInSidebar === false) {
+          hiddenLocal.add(member.threadId);
+        } else {
+          visibleLocal.add(member.threadId);
         }
       }
     }
+    if (hiddenLocal.size > 0 || visibleLocal.size > 0) {
+      this.#roomSidebarVisibility.set(room.roomId, { hidden: hiddenLocal, visible: visibleLocal });
+    } else {
+      this.#roomSidebarVisibility.delete(room.roomId);
+    }
+    this.#rebuildSidebarVisibilityIndex();
     if (prevThreads) {
       for (const oldThreadId of prevThreads) {
         if (nextThreads.has(oldThreadId)) continue;
@@ -834,6 +871,9 @@ export class GroupRoomHost {
     const prefix = `${roomId}\0`;
     for (const key of this.#compactedRoomThreads.keys()) {
       if (key.startsWith(prefix)) this.#compactedRoomThreads.delete(key);
+    }
+    if (this.#roomSidebarVisibility.delete(roomId)) {
+      this.#rebuildSidebarVisibilityIndex();
     }
     this.#excludeUnresolvedCompaction(roomId);
   }

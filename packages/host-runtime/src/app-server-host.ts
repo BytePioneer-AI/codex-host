@@ -234,7 +234,7 @@ import {
 import { groupFinalText, readExternalGroupFinalResult } from "./group-turn-text.js";
 import {
   RoleCompactionTracker,
-  attachOfficialRoleSnapshots,
+  readThreadListSidebarContext,
   prepareOfficialRoleTurnStart,
   resolveCompactedExternalRole,
   resumeUnmaterializedOfficialRoleThread,
@@ -4475,16 +4475,14 @@ export class AppServerHost {
             params: { archived: false, sortKey: "updated_at", sortDirection: "desc" },
           });
           if (!query) throw new Error("Section Thread list query could not be decoded");
-          const [{ placements, externalRows, complete }, officialRoleSnapshots] = await Promise.all(
-            [
-              this.#sectionThreadCatalog(
-                query,
-                requireComplete ? "complete" : "native-fallback",
-                officialAvailable ? definitions : "official-unavailable",
-              ),
-              this.#repository.listOfficialRoleSnapshots(),
-            ],
-          );
+          const [{ placements, externalRows, complete }, sidebar] = await Promise.all([
+            this.#sectionThreadCatalog(
+              query,
+              requireComplete ? "complete" : "native-fallback",
+              officialAvailable ? definitions : "official-unavailable",
+            ),
+            this.#readListSidebarContext(),
+          ]);
           const placementsBySection = new Map<string, StoredSectionPlacementV1[]>();
           for (const placement of placements) {
             const inSection = placementsBySection.get(placement.section.id);
@@ -4495,7 +4493,7 @@ export class AppServerHost {
             sections.map(async (section) => {
               const officialRows =
                 officialAvailable && officialSectionIds.has(section.id)
-                  ? this.#attachOfficialRoleSnapshots(
+                  ? sidebar.attachOfficial(
                       await listAllOfficialRows(
                         requestOfficial,
                         {
@@ -4507,7 +4505,6 @@ export class AppServerHost {
                         },
                         true,
                       ),
-                      officialRoleSnapshots,
                     )
                   : [];
               const inSection = placementsBySection.get(section.id);
@@ -7593,11 +7590,11 @@ export class AppServerHost {
     };
     const decoded = decodeThreadListRequest(request);
     if (!decoded) throw new Error("Delegation thread/list request could not be decoded");
-    const [{ records, sharedOwners, officialImportTimes }, delegations, officialRoleSnapshots] =
+    const [{ records, sharedOwners, officialImportTimes }, delegations, sidebar] =
       await Promise.all([
         this.#localThreadCatalog(),
         this.#repository.listDelegations(),
-        this.#repository.listOfficialRoleSnapshots(),
+        this.#readListSidebarContext(),
       ]);
     const shared = this.#options.sharedThreads;
     const sharedThreads = shared ? await shared.list(decoded.params) : undefined;
@@ -7616,14 +7613,12 @@ export class AppServerHost {
       hasLegacyOfficialRollouts: () => this.#officialStateDbProbe.hasLegacyRollouts(),
       onStateDbFallback: () => this.#officialStateDbProbe.markFallback(officialGeneration),
       runtimeFor: (threadId) => this.#listRuntimeState(threadId),
+      isHiddenFromSidebar: sidebar.isHiddenFromSidebar,
       requestOfficialPage: async (params) => {
         const page = officialThreadListPageFromResponse(
           await this.#requestOfficial("thread/list", params),
         );
-        return {
-          ...page,
-          data: this.#attachOfficialRoleSnapshots(page.data, officialRoleSnapshots),
-        };
+        return { ...page, data: sidebar.attachOfficial(page.data) };
       },
     });
     const owners = new Map<string, string>(sharedOwners);
@@ -7903,7 +7898,7 @@ export class AppServerHost {
     }
     try {
       const sharedStoreOwner = this.#activeSharedExternalStoreOwner();
-      const officialRoleSnapshots = await this.#repository.listOfficialRoleSnapshots();
+      const sidebar = await this.#readListSidebarContext();
       const result = await readThreadCatalog({
         includeArchived: parsed.data.includeArchived ?? false,
         ...(parsed.data.officialCursor ? { officialCursor: parsed.data.officialCursor } : {}),
@@ -7921,6 +7916,7 @@ export class AppServerHost {
           ? { sharedThreads: this.#options.sharedThreads }
           : {}),
         runtimeFor: (id) => sharedStoreOwner?.listRuntimeState(id) ?? this.#listRuntimeState(id),
+        isHiddenFromSidebar: sidebar.isHiddenFromSidebar,
         ...(this.#options.externalOnly
           ? { initializeOfficial: () => this.#initializeSharedOfficial() }
           : {}),
@@ -7928,10 +7924,7 @@ export class AppServerHost {
           const page = officialThreadListPageFromResponse(
             await this.#officialRuntime.request("thread/list", params),
           );
-          return {
-            ...page,
-            data: this.#attachOfficialRoleSnapshots(page.data, officialRoleSnapshots),
-          };
+          return { ...page, data: sidebar.attachOfficial(page.data) };
         },
         diagnose: (line) => this.#diagnose(line),
       });
@@ -7962,15 +7955,16 @@ export class AppServerHost {
     let ok = false;
     try {
       const sharedStoreOwner = this.#activeSharedExternalStoreOwner();
-      const [{ records, placements, officialImportTimes }, officialRoleSnapshots] =
-        await timing.measure("store", () =>
+      const [{ records, placements, officialImportTimes }, sidebar] = await timing.measure(
+        "store",
+        () =>
           Promise.all([
             sharedStoreOwner
               ? this.#readSharedStoreCatalog(sharedStoreOwner)
               : this.#localThreadCatalog(requireComplete),
-            this.#repository.listOfficialRoleSnapshots(),
+            this.#readListSidebarContext(),
           ]),
-        );
+      );
       timing.counts.mappingRecords = records.length;
       timing.counts.placements = placements.length;
       const placementById = new Map(
@@ -8011,6 +8005,7 @@ export class AppServerHost {
           runtimeFor: (threadId) =>
             sharedStoreOwner?.listRuntimeState(threadId) ?? this.#listRuntimeState(threadId),
           placementOf: (threadId) => placementById.get(threadId),
+          isHiddenFromSidebar: sidebar.isHiddenFromSidebar,
           requestOfficialPage: async (params) => {
             if (skipOfficial) return { data: [], nextCursor: null, backwardsCursor: null };
             let official;
@@ -8035,10 +8030,7 @@ export class AppServerHost {
               }
               throw error;
             }
-            return {
-              ...official,
-              data: this.#attachOfficialRoleSnapshots(official.data, officialRoleSnapshots),
-            };
+            return { ...official, data: sidebar.attachOfficial(official.data) };
           },
         }),
       );
@@ -8067,14 +8059,15 @@ export class AppServerHost {
     }
   }
 
-  #attachOfficialRoleSnapshots(
-    rows: readonly JsonObject[],
-    snapshots: ReadonlyMap<string, ThreadRoleSnapshot>,
-  ): JsonObject[] {
-    return overlayDelegatedOfficialRows(
-      attachOfficialRoleSnapshots(rows, snapshots, (id) => this.#schedules.isHiddenFromSidebar(id)),
-      this.#options.delegatedThreadActivity,
-    );
+  #readListSidebarContext() {
+    return readThreadListSidebarContext({
+      readOfficialRoleSnapshots: () => this.#repository.listOfficialRoleSnapshots(),
+      ensureGroupVisibility: () => this.#groups.ensureSidebarVisibilityIndex(),
+      isHiddenFromSidebar: (id) =>
+        this.#schedules.isHiddenFromSidebar(id) || this.#groups.isHiddenFromSidebar(id),
+      overlayOfficialRows: (rows) =>
+        overlayDelegatedOfficialRows(rows, this.#options.delegatedThreadActivity),
+    });
   }
 
   #activeSharedExternalStoreOwner():
@@ -8416,7 +8409,10 @@ export class AppServerHost {
   }> {
     const sharedStoreOwner = this.#activeSharedExternalStoreOwner();
     const shared = this.#options.sharedThreads;
-    let local = await this.#readLocalThreadCatalog(true);
+    let [local, sidebar] = await Promise.all([
+      this.#readLocalThreadCatalog(true),
+      this.#readListSidebarContext(),
+    ]);
     let sharedPlacements: StoredSectionPlacementV1[] = [];
     let sharedThreads: readonly JsonObject[] = [];
     if (shared && !sharedStoreOwner) {
@@ -8450,13 +8446,17 @@ export class AppServerHost {
         runtimeFor: (threadId) =>
           sharedStoreOwner?.listRuntimeState(threadId) ?? this.#listRuntimeState(threadId),
         placementOf: (threadId) => placementById.get(threadId),
+        isHiddenFromSidebar: sidebar.isHiddenFromSidebar,
       }).map((entry) => [String(entry.thread.id), entry.thread]),
     );
     for (const thread of sharedThreads) {
       const id = String(thread.id);
       // Older owners may still return the stored mirror. The section order is
       // built from the same definitions as the row fields.
-      externalRows.set(id, { ...thread, ...threadSectionFields(placementById.get(id)) });
+      externalRows.set(
+        id,
+        sidebar.markHidden({ ...thread, ...threadSectionFields(placementById.get(id)) }),
+      );
     }
     if (sharedStoreOwner && shared) {
       shared.rememberKnown(externalRows.keys());

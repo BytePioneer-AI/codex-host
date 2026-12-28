@@ -1,6 +1,10 @@
 /** Tracks active remote access routes and probes current listener network access URLs. */
 import type { IncomingMessage } from "node:http";
-import type { WebNetworkAccessUrl, WebTailscaleState } from "@codexhost/shared-contracts";
+import type {
+  WebAccessState,
+  WebNetworkAccessUrl,
+  WebTailscaleState,
+} from "@codexhost/shared-contracts";
 import {
   ActiveAccessRoutes,
   classifyRemoteAccessRoute,
@@ -9,7 +13,7 @@ import {
 import { networkAccessUrls } from "./network-urls.ts";
 import type { RemoteRelay } from "./remote-relay/state.ts";
 import type { RequestTrust } from "./request-trust.ts";
-import { tailscaleStatus } from "./tailscale-serve.ts";
+import { tailscaleStatus as defaultTailscaleStatus } from "./tailscale-serve.ts";
 
 export interface NetworkAccessMonitorOptions {
   trust: RequestTrust;
@@ -25,14 +29,18 @@ export interface NetworkAccessMonitorOptions {
   background: boolean;
   host(): string;
   port(): number;
+  tailscaleStatus?: typeof defaultTailscaleStatus;
 }
 
 export function createNetworkAccessMonitor(options: NetworkAccessMonitorOptions) {
   const { trust, publicUrls, background } = options;
+  const readTailscaleStatus = options.tailscaleStatus ?? defaultTailscaleStatus;
   const activeAccessRoutes = new ActiveAccessRoutes();
   let tailscaleEndpoint: WebTailscaleState | undefined;
+  let tailscaleChecked = false;
 
   const onTailscaleState = (state: WebTailscaleState): void => {
+    tailscaleChecked = true;
     trust.trustLoopback = state.status === "serving";
     tailscaleEndpoint = state.status === "serving" ? state : undefined;
   };
@@ -40,10 +48,62 @@ export function createNetworkAccessMonitor(options: NetworkAccessMonitorOptions)
   const directUrls = (host = options.host()) =>
     networkAccessUrls(host, options.port(), undefined, trust.tailscaleAddresses);
 
+  const readRouteAccess = async (): Promise<Pick<WebAccessState, "networkUrls" | "relay">> => {
+    const relay = options.relay();
+    if (publicUrls.length > 0) {
+      return { relay: relay.access, networkUrls: [...publicUrls] };
+    }
+    if (relay.state.status === "connected") {
+      return {
+        relay: relay.access,
+        networkUrls: [{ kind: "relay", url: relay.state.url }],
+      };
+    }
+    const host = options.host();
+    if (tailscaleEndpoint?.status === "serving") {
+      return {
+        relay: relay.access,
+        networkUrls: [
+          {
+            kind: tailscaleEndpoint.funnel ? "tailscale-funnel" : "tailscale-https",
+            url: tailscaleEndpoint.url,
+          },
+          ...directUrls(host),
+        ],
+      };
+    }
+    const direct = directUrls(host);
+    if (tailscaleChecked && direct.length > 0) {
+      return { relay: relay.access, networkUrls: direct };
+    }
+    const { state: tailscale, addresses } = await readTailscaleStatus(options.port(), undefined, {
+      forceRefresh: false,
+    });
+    onTailscaleState(tailscale);
+    trust.tailscaleAddresses = new Set(addresses);
+    const serve: WebNetworkAccessUrl[] =
+      tailscale.status === "serving"
+        ? [
+            {
+              kind: tailscale.funnel ? "tailscale-funnel" : "tailscale-https",
+              url: tailscale.url,
+            },
+          ]
+        : [];
+    return {
+      relay: relay.access,
+      networkUrls: [...serve, ...directUrls(options.host())],
+    };
+  };
+
   const readSnapshot = async (probeOptions?: { forceRefresh?: boolean }) => {
     const port = options.port();
     const relay = options.relay();
-    const { state: tailscale, addresses } = await tailscaleStatus(port, undefined, probeOptions);
+    const { state: tailscale, addresses } = await readTailscaleStatus(
+      port,
+      undefined,
+      probeOptions,
+    );
     const host = options.host();
     onTailscaleState(tailscale);
     trust.tailscaleAddresses = new Set(addresses);
@@ -105,6 +165,7 @@ export function createNetworkAccessMonitor(options: NetworkAccessMonitorOptions)
   return {
     activeRoutes: () => activeAccessRoutes.activeRoutes(),
     onTailscaleState,
+    readRouteAccess,
     readSnapshot,
     readAccess,
     trackUpgrade,

@@ -1024,16 +1024,14 @@ registerAccessTokenRpc(rpc, accessTokens, {
   projects: { workspaces, pairingUrl: (secret) => relay.pairingUrl(secret) },
   port: () => listeningPort,
   activeRoutes: networkAccess.activeRoutes,
+  routeAccess: networkAccess.readRouteAccess,
   onTailscaleState: networkAccess.onTailscaleState,
   access: async () => {
     const [{ host, access }, autostart] = await Promise.all([
       networkAccess.readSnapshot({ forceRefresh: true }),
       background ? autostartState(launcher) : undefined,
     ]);
-    return {
-      ...access,
-      ...(autostart && { background: { lan: isWildcardHost(host), autostart } }),
-    };
+    return autostart ? { ...access, background: { lan: isWildcardHost(host), autostart } } : access;
   },
 });
 registerMisc(rpc, { events });

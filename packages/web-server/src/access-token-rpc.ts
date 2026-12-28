@@ -34,6 +34,7 @@ export function registerAccessTokenRpc(
     port(): number;
     projects?: { workspaces: Workspaces; pairingUrl(secret: string): string | undefined };
     activeRoutes?(): WebAccessRouteKind[];
+    routeAccess?(): Promise<Pick<WebAccessState, "networkUrls" | "relay">>;
     access(): Promise<
       Pick<
         WebAccessState,
@@ -72,7 +73,7 @@ export function registerAccessTokenRpc(
     requireOwner(context);
     const store = managedAccessTokens(tokens);
     const { enabled } = z.object({ enabled: z.boolean() }).strict().parse(args);
-    if (enabled && !(await listener.access()).networkUrls.length)
+    if (enabled && !(await (listener.routeAccess ?? listener.access)()).networkUrls.length)
       throw new RpcError("project-share/unavailable", "Enable remote access first.");
     store.setProjectSharing(enabled);
     return { enabled: store.projectSharing };
@@ -91,7 +92,7 @@ export function registerAccessTokenRpc(
       .object({ workspaceId: z.string().min(1), id: z.string().uuid().optional() })
       .strict()
       .parse(args);
-    const { networkUrls, relay } = await listener.access();
+    const { networkUrls, relay } = await (listener.routeAccess ?? listener.access)();
     const address = networkUrls[0];
     const workspace = listener.projects?.workspaces
       .list()

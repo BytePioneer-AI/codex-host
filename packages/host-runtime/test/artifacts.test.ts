@@ -1020,6 +1020,224 @@ describe("ArtifactsService, RPC, CLI, and Control Routes", () => {
       expect(
         (await service.workspaceSync({ artifactId: boundDoc.artifact.id, action: "status" })).state,
       ).toBe("diverged");
+
+      // 8. Wave 11A multi-format CLI inference (--kind omitted, --entry auto-inferred, --bind-workspace)
+      await mkdir(path.join(workspaceDir, "exports"), { recursive: true });
+      await mkdir(path.join(workspaceDir, "assets"), { recursive: true });
+
+      const csvPath = path.join(workspaceDir, "exports", "metrics.csv");
+      await writeFile(csvPath, "service,p99_ms\napi,42\nworker,18\n", "utf8");
+      const createdCsv = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "Latency Metrics",
+            "--file",
+            "exports/metrics.csv",
+            "--bind-workspace",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as {
+        artifact: { id: string; kind: string; entryPath: string; workspaceSyncPath: string };
+        files: Array<{ mediaType: string }>;
+      };
+      expect(createdCsv.artifact.kind).toBe("data");
+      expect(createdCsv.artifact.entryPath).toBe("metrics.csv");
+      expect(createdCsv.artifact.workspaceSyncPath).toBe("exports/metrics.csv");
+      expect(createdCsv.files[0]!.mediaType).toBe("text/csv");
+
+      const jsonPath = path.join(workspaceDir, "exports", "schema.json");
+      await writeFile(
+        jsonPath,
+        '{"type":"object","properties":{"id":{"type":"string"}}}\n',
+        "utf8",
+      );
+      const createdJson = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "Exported API Schema",
+            "--kind",
+            "data",
+            "--file",
+            "exports/schema.json",
+            "--bind-workspace",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as { artifact: { id: string; kind: string; entryPath: string; workspaceSyncPath: string } };
+      expect(createdJson.artifact.kind).toBe("data");
+      expect(createdJson.artifact.entryPath).toBe("schema.json");
+      expect(createdJson.artifact.workspaceSyncPath).toBe("exports/schema.json");
+
+      const pngBytes = Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0x01, 0xfe,
+      ]);
+      const pngPath = path.join(workspaceDir, "assets", "hero.png");
+      await writeFile(pngPath, pngBytes);
+      const createdPng = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "Hero Graphic",
+            "--file",
+            "assets/hero.png",
+            "--bind-workspace",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as {
+        artifact: { id: string; kind: string; entryPath: string; workspaceSyncPath: string };
+        files: Array<{ mediaType: string }>;
+      };
+      expect(createdPng.artifact.kind).toBe("image");
+      expect(createdPng.artifact.entryPath).toBe("hero.png");
+      expect(createdPng.artifact.workspaceSyncPath).toBe("assets/hero.png");
+      expect(createdPng.files[0]!.mediaType).toBe("image/png");
+      const readBackPng = await service.readFile({ artifactId: createdPng.artifact.id });
+      expect(readBackPng.encoding).toBe("base64");
+      expect(Buffer.from(readBackPng.content, "base64").equals(pngBytes)).toBe(true);
+
+      const pdfBytes = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x00, 0xff]);
+      const pdfPath = path.join(workspaceDir, "docs", "report.pdf");
+      await writeFile(pdfPath, pdfBytes);
+      const createdPdf = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "Q4 Audit Report",
+            "--file",
+            "docs/report.pdf",
+            "--bind-workspace",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as {
+        artifact: { id: string; kind: string; entryPath: string; workspaceSyncPath: string };
+        files: Array<{ mediaType: string }>;
+      };
+      expect(createdPdf.artifact.kind).toBe("document");
+      expect(createdPdf.artifact.entryPath).toBe("report.pdf");
+      expect(createdPdf.artifact.workspaceSyncPath).toBe("docs/report.pdf");
+      expect(createdPdf.files[0]!.mediaType).toBe("application/pdf");
+
+      const docxPath = path.join(workspaceDir, "docs", "spec.docx");
+      await writeFile(docxPath, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x14, 0xff]));
+      const createdDocx = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "Product Spec",
+            "--file",
+            "docs/spec.docx",
+            "--bind-workspace",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as {
+        artifact: { id: string; kind: string; entryPath: string; workspaceSyncPath: string };
+        files: Array<{ mediaType: string }>;
+      };
+      expect(createdDocx.artifact.kind).toBe("document");
+      expect(createdDocx.artifact.entryPath).toBe("spec.docx");
+      expect(createdDocx.artifact.workspaceSyncPath).toBe("docs/spec.docx");
+      expect(createdDocx.files[0]!.mediaType).toBe(
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      );
+
+      const pptxPath = path.join(workspaceDir, "docs", "deck.pptx");
+      await writeFile(pptxPath, Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x15, 0xfe]));
+      const createdPptx = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "Architecture Deck",
+            "--file",
+            "docs/deck.pptx",
+            "--bind-workspace",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as {
+        artifact: { id: string; kind: string; entryPath: string; workspaceSyncPath: string };
+        files: Array<{ mediaType: string }>;
+      };
+      expect(createdPptx.artifact.kind).toBe("document");
+      expect(createdPptx.artifact.entryPath).toBe("deck.pptx");
+      expect(createdPptx.artifact.workspaceSyncPath).toBe("docs/deck.pptx");
+      expect(createdPptx.files[0]!.mediaType).toBe(
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      );
+
+      const boardPath = path.join(workspaceDir, "docs", "board.excalidraw");
+      await writeFile(
+        boardPath,
+        JSON.stringify({ type: "excalidraw", version: 2, elements: [] }),
+        "utf8",
+      );
+      const createdBoard = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "System Whiteboard",
+            "--file",
+            "docs/board.excalidraw",
+            "--bind-workspace",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as {
+        artifact: { id: string; kind: string; entryPath: string; workspaceSyncPath: string };
+        files: Array<{ mediaType: string }>;
+      };
+      expect(createdBoard.artifact.kind).toBe("diagram");
+      expect(createdBoard.artifact.entryPath).toBe("board.excalidraw");
+      expect(createdBoard.artifact.workspaceSyncPath).toBe("docs/board.excalidraw");
+      expect(createdBoard.files[0]!.mediaType).toBe("application/vnd.excalidraw+json");
+
+      const dataList = JSON.parse(
+        await runArtifactCli({
+          command: "list",
+          arguments: ["--kind", "data", "--json"],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as { items: Array<{ id: string }> };
+      expect(dataList.items.map((item) => item.id).sort()).toEqual(
+        [createdCsv.artifact.id, createdJson.artifact.id].sort(),
+      );
+
+      const imageList = JSON.parse(
+        await runArtifactCli({
+          command: "list",
+          arguments: ["--kind", "image", "--json"],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as { items: Array<{ id: string }> };
+      expect(imageList.items.map((item) => item.id)).toEqual([createdPng.artifact.id]);
     } finally {
       await controlServer.close();
       unregister();
@@ -1035,7 +1253,7 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     const first = await ensureArtifactsSkill({ dataDirectory: dataDir });
     expect(first.status).toBe("installed");
     expect(first.version).toBe(ARTIFACTS_SKILL_VERSION);
-    expect(ARTIFACTS_SKILL_VERSION).toBe(5);
+    expect(ARTIFACTS_SKILL_VERSION).toBe(6);
     expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
       "d0197d667ce107c07a5668e9ac57e5a3ecb2f7708a33945165f20eb8b15943c4",
     );
@@ -1048,6 +1266,9 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
       "bd2c56452126c8d960f5290c60af721fa6caff58359af79e8f6657b64c9d0a8a",
     );
+    expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
+      "c88830fa223fa032e5a1a431542aa49dc023ae1057de08d8402298b20e382652",
+    );
     expect(first.path).toBe(path.join(dataDir, "skills", "codexhost-artifacts", "SKILL.md"));
     const content = await readFile(first.path, "utf8");
     expect(content).toContain("codexhost artifact");
@@ -1055,6 +1276,14 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     expect(content).toContain("connect-src 'none'");
     expect(content).toContain("about:srcdoc");
     expect(content).toContain("diagram.mmd");
+    expect(content).toContain(".excalidraw");
+    expect(content).toContain(".pdf");
+    expect(content).toContain(".docx");
+    expect(content).toContain(".pptx");
+    expect(content).toContain("--kind data");
+    expect(content).toContain("--kind image");
+    expect(content).toContain("package.json");
+    expect(content).toContain("tsconfig.json");
     expect(content).toContain("App.tsx");
     expect(content).toContain("React / JSX / TSX");
     expect(content).toContain("export default function App()");

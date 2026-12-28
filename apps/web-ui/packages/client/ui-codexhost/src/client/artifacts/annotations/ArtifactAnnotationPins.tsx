@@ -1,8 +1,9 @@
 /** Numbered 18px spatial annotation pins and floating draft composer for diagram & web stages. */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
+import { SentIcon } from "@hugeicons/core-free-icons";
 import type { ArtifactCommentRecord } from "@codexhost/shared-contracts/artifacts";
-import { Button, Tooltip, observeComposition } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, Tooltip, UiIcon, observeComposition } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactsTranslate } from "../locales.ts";
 import css from "./ArtifactAnnotationPins.module.css";
 
@@ -24,6 +25,7 @@ export interface ArtifactAnnotationPinsProps {
   readonly submitting?: boolean | undefined;
   readonly onSelectComment?: ((commentId: string) => void) | undefined;
   readonly onSubmitPending?: ((body: string) => Promise<void> | void) | undefined;
+  readonly onSubmitAndSendPending?: ((body: string) => Promise<void> | void) | undefined;
   readonly onCancelPending?: (() => void) | undefined;
   readonly t: ArtifactsTranslate;
 }
@@ -54,6 +56,7 @@ export function ArtifactAnnotationPins({
   submitting = false,
   onSelectComment,
   onSubmitPending,
+  onSubmitAndSendPending,
   onCancelPending,
   t,
 }: ArtifactAnnotationPinsProps): ReactNode {
@@ -91,10 +94,22 @@ export function ArtifactAnnotationPins({
     return null;
   }
 
-  const commit = (): void => {
+  const hasSendAction = onSubmitAndSendPending !== undefined;
+
+  const commitDraft = (): void => {
     const trimmed = body.trim();
     if (trimmed.length === 0 || submitting) return;
     void onSubmitPending?.(trimmed);
+  };
+
+  const commitAndSend = (): void => {
+    const trimmed = body.trim();
+    if (trimmed.length === 0 || submitting) return;
+    if (onSubmitAndSendPending !== undefined) {
+      void onSubmitAndSendPending(trimmed);
+    } else {
+      void onSubmitPending?.(trimmed);
+    }
   };
 
   return (
@@ -129,7 +144,7 @@ export function ArtifactAnnotationPins({
         <div
           className={css.composer}
           style={{
-            left: `${(Math.min(0.66, Math.max(0.04, pending.x)) * 100).toFixed(1)}%`,
+            left: `${(Math.min(0.62, Math.max(0.04, pending.x)) * 100).toFixed(1)}%`,
             top: `${(Math.min(0.68, Math.max(0.06, pending.y)) * 100).toFixed(1)}%`,
           }}
           data-artifact-pin-composer=""
@@ -154,7 +169,7 @@ export function ArtifactAnnotationPins({
                 onCancelPending?.();
               } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
                 event.preventDefault();
-                commit();
+                commitAndSend();
               }
             }}
           />
@@ -167,14 +182,39 @@ export function ArtifactAnnotationPins({
             >
               {t("action.cancel")}
             </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={submitting || body.trim().length === 0}
-              onClick={commit}
-            >
-              {t("annotations.addDraft")}
-            </Button>
+            {hasSendAction ? (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={submitting || body.trim().length === 0}
+                  data-artifact-pin-save-draft=""
+                  onClick={commitDraft}
+                >
+                  {t("annotations.saveDraft")}
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={submitting || body.trim().length === 0}
+                  data-artifact-pin-add-and-send=""
+                  icon={<UiIcon icon={SentIcon} size={13} />}
+                  onClick={commitAndSend}
+                >
+                  {t("annotations.addAndSend")}
+                </Button>
+              </>
+            ) : (
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={submitting || body.trim().length === 0}
+                data-artifact-pin-save-draft=""
+                onClick={commitDraft}
+              >
+                {t("annotations.addDraft")}
+              </Button>
+            )}
           </div>
         </div>
       )}

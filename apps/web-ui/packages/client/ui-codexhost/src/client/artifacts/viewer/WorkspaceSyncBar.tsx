@@ -11,6 +11,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import {
   ARTIFACT_ERROR_CODES,
+  normalizeArtifactRelPath,
   type ArtifactKind,
   type ArtifactWorkspaceSyncResult,
   type ArtifactWorkspaceSyncState,
@@ -54,6 +55,32 @@ export interface WorkspaceSyncBarProps {
 const FOCUS_REFRESH_COOLDOWN_MS = 800;
 const MERGE_SNIPPET_MAX_CHARS = 2400;
 
+/** Allowed project-relative file extensions per artifact kind (aligned with mapping-store workspace-sync). */
+export const WORKSPACE_SYNC_EXTENSION_BY_KIND: Readonly<Record<ArtifactKind, RegExp>> = {
+  document: /\.(?:md|markdown|pdf|docx|pptx)$/iu,
+  diagram: /\.(?:mmd|mermaid|svg|excalidraw)$/iu,
+  web: /\.(?:html|htm|jsx|tsx)$/iu,
+  data: /\.(?:csv|tsv|xlsx|xls|json|yaml|yml|toml|xml)$/iu,
+  image: /\.(?:png|jpg|jpeg|webp|gif)$/iu,
+};
+
+export function isValidWorkspaceSyncPathForKind(rawRelPath: string, kind: ArtifactKind): boolean {
+  const normalized = normalizeArtifactRelPath(rawRelPath.trim());
+  return normalized !== null && WORKSPACE_SYNC_EXTENSION_BY_KIND[kind].test(normalized);
+}
+
+function extractMatchingEntryExtension(
+  entryPath: string | undefined,
+  kind: ArtifactKind,
+): string | null {
+  if (!entryPath) return null;
+  const clean = entryPath.trim().split(/[?#]/u, 1)[0] ?? "";
+  if (!WORKSPACE_SYNC_EXTENSION_BY_KIND[kind].test(clean)) return null;
+  const dotIdx = clean.lastIndexOf(".");
+  if (dotIdx <= 0 || dotIdx === clean.length - 1) return null;
+  return clean.slice(dotIdx + 1).toLowerCase();
+}
+
 export function suggestWorkspacePath(
   title: string,
   kind: ArtifactKind = "document",
@@ -66,22 +93,43 @@ export function suggestWorkspacePath(
     .replace(/-+/gu, "-")
     .replace(/^-|-$/gu, "");
   const baseName = slug.length > 0 ? slug.slice(0, 60) : "artifact";
-  if (kind === "web") return `reports/${baseName}.html`;
-  if (kind === "diagram") {
-    const ext = entryPath !== undefined && isSvgDiagramPath(entryPath) ? "svg" : "mmd";
-    return `docs/${baseName}.${ext}`;
+  const matchedExt = extractMatchingEntryExtension(entryPath, kind);
+  switch (kind) {
+    case "web":
+      return `reports/${baseName}.${matchedExt ?? "html"}`;
+    case "diagram": {
+      const ext =
+        matchedExt ?? (entryPath !== undefined && isSvgDiagramPath(entryPath) ? "svg" : "mmd");
+      return `docs/${baseName}.${ext}`;
+    }
+    case "data":
+      return `data/${baseName}.${matchedExt ?? "csv"}`;
+    case "image":
+      return `assets/${baseName}.${matchedExt ?? "png"}`;
+    case "document":
+    default:
+      return `docs/${baseName}.${matchedExt ?? "md"}`;
   }
-  return `docs/${baseName}.md`;
 }
 
-function placeholderWorkspacePath(kind: ArtifactKind, entryPath?: string): string {
-  if (kind === "web") return "reports/index.html";
-  if (kind === "diagram") {
-    return entryPath !== undefined && isSvgDiagramPath(entryPath)
-      ? "docs/diagram.svg"
-      : "docs/diagram.mmd";
+export function placeholderWorkspacePath(kind: ArtifactKind, entryPath?: string): string {
+  const matchedExt = extractMatchingEntryExtension(entryPath, kind);
+  switch (kind) {
+    case "web":
+      return `reports/index.${matchedExt ?? "html"}`;
+    case "diagram": {
+      const ext =
+        matchedExt ?? (entryPath !== undefined && isSvgDiagramPath(entryPath) ? "svg" : "mmd");
+      return `docs/diagram.${ext}`;
+    }
+    case "data":
+      return `data/dataset.${matchedExt ?? "csv"}`;
+    case "image":
+      return `assets/image.${matchedExt ?? "png"}`;
+    case "document":
+    default:
+      return `docs/design.${matchedExt ?? "md"}`;
   }
-  return "docs/design.md";
 }
 
 function truncateMergeText(text: string): string {
@@ -292,6 +340,10 @@ export function WorkspaceSyncBar({
   const handleBind = async (): Promise<void> => {
     const trimmed = pathDraft.trim();
     if (trimmed.length === 0 || busy) return;
+    if (!isValidWorkspaceSyncPathForKind(trimmed, kind)) {
+      setModalError(t("sync.forbiddenPath"));
+      return;
+    }
     setBusy(true);
     setModalError(null);
     try {

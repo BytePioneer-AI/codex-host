@@ -338,9 +338,150 @@
   border: 1.2px solid var(--dsw-alias-brand-primary);
 }
 
+/* ---- Data: miniature structured table sheet ---- */
+
+.dataGrid {
+  display: flex;
+  flex-direction: column;
+  width: 34px;
+  height: 30px;
+  box-sizing: border-box;
+  border-radius: calc(var(--dsw-radius-sm) - 2px);
+  background: var(--dsw-alias-bg-base);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
+  box-shadow: var(--dsw-shadow-lv1);
+  overflow: hidden;
+}
+
+:global(body[data-ds-dark-theme]) .dataGrid {
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.dataHeader {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 3px;
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-green-500) 55%, var(--dsw-static-blue-500)) 16%,
+    var(--dsw-specific-sidebar-fill)
+  );
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+}
+
+.dataHeaderCell {
+  display: block;
+  height: 2.5px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-static-green-600) 56%, var(--dsw-static-blue-600));
+}
+
+:global(body[data-ds-dark-theme]) .dataHeaderCell {
+  background: color-mix(in srgb, var(--dsw-static-green-400) 58%, var(--dsw-static-blue-400));
+}
+
+.dataRow {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  flex: 1 1 0;
+  align-items: center;
+  padding: 0 3px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+}
+
+.dataRow:last-child {
+  border-bottom: none;
+}
+
+.dataCell,
+.dataCellAccent {
+  display: block;
+  height: 2px;
+  border-radius: var(--dsw-radius-pill);
+}
+
+.dataCell {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 22%, transparent);
+}
+
+.dataCellAccent {
+  background: color-mix(in srgb, var(--dsw-static-green-600) 56%, var(--dsw-static-blue-600));
+}
+
+/* ---- Image: miniature framed gallery print ---- */
+
+.imageFrame {
+  display: flex;
+  padding: 3px;
+  width: 34px;
+  height: 30px;
+  box-sizing: border-box;
+  border-radius: calc(var(--dsw-radius-sm) - 2px);
+  background: var(--dsw-alias-bg-base);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
+  box-shadow: var(--dsw-shadow-lv1);
+}
+
+:global(body[data-ds-dark-theme]) .imageFrame {
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.imageCanvas {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: calc(var(--dsw-radius-xs) / 2);
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-red-400) 48%, var(--dsw-static-deepseek-400)) 14%,
+    var(--dsw-specific-sidebar-fill)
+  );
+  overflow: hidden;
+}
+
+.imageSun {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-static-amber-400);
+}
+
+.imagePeakBack {
+  position: absolute;
+  right: -2px;
+  bottom: -4px;
+  width: 16px;
+  height: 16px;
+  transform: rotate(45deg);
+  border-radius: calc(var(--dsw-radius-xs) / 2);
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-red-500) 48%, var(--dsw-static-deepseek-500)) 46%,
+    transparent
+  );
+}
+
+.imagePeakFront {
+  position: absolute;
+  left: -1px;
+  bottom: -6px;
+  width: 18px;
+  height: 18px;
+  transform: rotate(45deg);
+  border-radius: calc(var(--dsw-radius-xs) / 2);
+  background: color-mix(in srgb, var(--dsw-static-red-500) 48%, var(--dsw-static-deepseek-500));
+}
+
 .specimenActive .docSheet,
 .specimenActive .diagramPlate,
-.specimenActive .webFrame {
+.specimenActive .webFrame,
+.specimenActive .dataGrid,
+.specimenActive .imageFrame {
   border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, var(--dsw-alias-border-l3));
 }
 

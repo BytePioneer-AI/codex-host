@@ -14,6 +14,7 @@ import {
   artifactDetailSchema,
   artifactManifestSchema,
   artifactReadFileResultSchema,
+  isBinaryArtifactPath,
   normalizeArtifactRelPath,
   type ArtifactKind,
 } from "@codexhost/shared-contracts";
@@ -59,6 +60,15 @@ export const ALLOWED_WEB_SHARE_EXTENSIONS = new Set([
   ".md",
   ".xml",
   ".csv",
+  ".tsv",
+  ".yaml",
+  ".yml",
+  ".toml",
+  ".excalidraw",
+  ".docx",
+  ".pptx",
+  ".xlsx",
+  ".xls",
   ".wasm",
   ".mp3",
   ".wav",
@@ -92,8 +102,34 @@ function escapeHtml(text: string): string {
     .replaceAll("'", "&#39;");
 }
 
-function renderSvgDiagramShellHtml(title: string): string {
+const MAX_INLINE_TEXT_PREVIEW_CHARS = 256 * 1024;
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${String(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function encodeRelativeHref(relPath: string): string {
+  return `./${relPath
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/")}`;
+}
+
+function safeAssetSharePath(rawPath: string, fallback: string): string {
+  const normalized = normalizeArtifactRelPath(rawPath);
+  if (!normalized || normalized.toLowerCase() === "index.html") return fallback;
+  return normalized;
+}
+
+function renderImageShellHtml(title: string, assetPath: string, includeDownload = false): string {
   const safeTitle = escapeHtml(title);
+  const safeHref = escapeHtml(encodeRelativeHref(assetPath));
+  const safeName = escapeHtml(assetPath);
+  const downloadHtml = includeDownload
+    ? `<a class="dl" href="${safeHref}" download="${safeName}">Download ${safeName}</a>`
+    : "";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -114,8 +150,24 @@ function renderSvgDiagramShellHtml(title: string): string {
     background: #fafafa;
     color: #18181b;
   }
-  header { width: 100%; max-width: 1100px; margin-bottom: 16px; }
+  header {
+    width: 100%;
+    max-width: 1100px;
+    margin-bottom: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
   h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  .dl {
+    font-size: 13px;
+    color: inherit;
+    text-decoration: none;
+    padding: 6px 12px;
+    border: 1px solid #d4d4d8;
+    border-radius: 8px;
+  }
   figure {
     margin: 0;
     width: 100%;
@@ -131,22 +183,40 @@ function renderSvgDiagramShellHtml(title: string): string {
   img { max-width: 100%; height: auto; display: inline-block; }
   @media (prefers-color-scheme: dark) {
     body { background: #0f0f12; color: #f4f4f5; }
+    .dl { border-color: #3f3f46; }
     figure { background: #18181b; border-color: #27272a; }
   }
 </style>
 </head>
 <body>
-<header><h1>${safeTitle}</h1></header>
+<header><h1>${safeTitle}</h1>${downloadHtml}</header>
 <figure>
-  <img src="./diagram.svg" alt="${safeTitle}">
+  <img src="${safeHref}" alt="${safeTitle}">
 </figure>
 </body>
 </html>
 `;
 }
 
-function renderTextDiagramShellHtml(title: string, source: string): string {
+function renderSvgDiagramShellHtml(title: string): string {
+  return renderImageShellHtml(title, "diagram.svg", false);
+}
+
+function renderDownloadShellHtml(
+  title: string,
+  assetPath: string,
+  mediaType: string,
+  byteLength: number,
+  embedPdf = false,
+): string {
   const safeTitle = escapeHtml(title);
+  const safeHref = escapeHtml(encodeRelativeHref(assetPath));
+  const safeName = escapeHtml(assetPath);
+  const safeMime = escapeHtml(mediaType);
+  const safeSize = escapeHtml(formatByteSize(byteLength));
+  const embedBlock = embedPdf
+    ? `<iframe class="viewer" src="${safeHref}" title="${safeTitle}"></iframe>`
+    : "";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -156,14 +226,105 @@ function renderTextDiagramShellHtml(title: string, source: string): string {
 <style>
   :root { color-scheme: light dark; }
   body {
-    max-width: 920px;
+    max-width: 1040px;
+    margin: 32px auto;
+    padding: 0 20px 48px;
+    font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    color: #18181b;
+    background: #ffffff;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  h1 { margin: 0; font-size: 20px; }
+  .meta { color: #71717a; font-size: 13px; margin: 4px 0 0; }
+  .dl {
+    display: inline-block;
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: 1px solid #d4d4d8;
+    color: inherit;
+    text-decoration: none;
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .viewer {
+    width: 100%;
+    height: 78vh;
+    border: 1px solid #e4e4e7;
+    border-radius: 10px;
+    background: #fafafa;
+  }
+  @media (prefers-color-scheme: dark) {
+    body { color: #e4e4e7; background: #111113; }
+    .meta { color: #a1a1aa; }
+    .dl { border-color: #3f3f46; }
+    .viewer { border-color: #27272a; background: #18181b; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>${safeTitle}</h1>
+    <p class="meta">${safeName} · ${safeMime} · ${safeSize}</p>
+  </div>
+  <a class="dl" href="${safeHref}" download="${safeName}">Download file</a>
+</header>
+${embedBlock}
+</body>
+</html>
+`;
+}
+
+function renderTextDiagramShellHtml(
+  title: string,
+  source: string,
+  downloadAssetPath?: string,
+): string {
+  const safeTitle = escapeHtml(title);
+  const truncated = source.length > MAX_INLINE_TEXT_PREVIEW_CHARS;
+  const previewSource = truncated ? `${source.slice(0, MAX_INLINE_TEXT_PREVIEW_CHARS)}\n…` : source;
+  const downloadHtml = downloadAssetPath
+    ? `<a class="dl" href="${escapeHtml(encodeRelativeHref(downloadAssetPath))}" download="${escapeHtml(downloadAssetPath)}">Download ${escapeHtml(downloadAssetPath)}</a>`
+    : "";
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${safeTitle}</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    max-width: 960px;
     margin: 36px auto;
     padding: 0 20px 64px;
     font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     color: #18181b;
     background: #ffffff;
   }
-  h1 { font-size: 20px; margin: 0 0 16px; }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  h1 { font-size: 20px; margin: 0; }
+  .dl {
+    font-size: 13px;
+    color: inherit;
+    text-decoration: none;
+    padding: 6px 12px;
+    border: 1px solid #d4d4d8;
+    border-radius: 8px;
+  }
   pre {
     margin: 0;
     padding: 16px 18px;
@@ -174,13 +335,14 @@ function renderTextDiagramShellHtml(title: string, source: string): string {
   }
   @media (prefers-color-scheme: dark) {
     body { color: #e4e4e7; background: #111113; }
+    .dl { border-color: #3f3f46; }
     pre { background: #1e1e22; }
   }
 </style>
 </head>
 <body>
-<h1>${safeTitle}</h1>
-<pre><code>${escapeHtml(source)}</code></pre>
+<header><h1>${safeTitle}</h1>${downloadHtml}</header>
+<pre><code>${escapeHtml(previewSource)}</code></pre>
 </body>
 </html>
 `;
@@ -289,17 +451,107 @@ export async function packArtifactForShare(
   const entryPath = manifest.entryPath || artifact.entryPath;
 
   if (artifact.kind === "document") {
-    const { bytes } = await readHostFileBytes(host, {
+    const { bytes, mediaType } = await readHostFileBytes(host, {
       artifactId: artifact.id,
       version: lockedVersion,
       path: entryPath,
     });
-    const html = renderMarkdownToOfflineHtml(artifact.title, bytes.toString("utf8"));
+    let files: PackedShareFile[];
+    if (isBinaryArtifactPath(entryPath)) {
+      const assetPath = safeAssetSharePath(entryPath, "document.pdf");
+      const embedPdf = assetPath.toLowerCase().endsWith(".pdf");
+      files = [
+        {
+          path: "index.html",
+          mediaType: "text/html; charset=utf-8",
+          bytes: Buffer.from(
+            renderDownloadShellHtml(
+              artifact.title,
+              assetPath,
+              mediaType,
+              bytes.byteLength,
+              embedPdf,
+            ),
+            "utf8",
+          ),
+        },
+        {
+          path: assetPath,
+          mediaType,
+          bytes,
+        },
+      ];
+    } else {
+      const html = renderMarkdownToOfflineHtml(artifact.title, bytes.toString("utf8"));
+      files = [
+        {
+          path: "index.html",
+          mediaType: "text/html; charset=utf-8",
+          bytes: Buffer.from(html, "utf8"),
+        },
+      ];
+    }
+    const totalBytes = assertBundleLimits(files);
+    return {
+      artifactId: artifact.id,
+      kind: artifact.kind,
+      title: artifact.title,
+      version: lockedVersion,
+      files,
+      totalBytes,
+    };
+  }
+
+  if (artifact.kind === "image") {
+    const { bytes, mediaType } = await readHostFileBytes(host, {
+      artifactId: artifact.id,
+      version: lockedVersion,
+      path: entryPath,
+    });
+    const assetPath = safeAssetSharePath(entryPath, "image.png");
     const files: PackedShareFile[] = [
       {
         path: "index.html",
         mediaType: "text/html; charset=utf-8",
-        bytes: Buffer.from(html, "utf8"),
+        bytes: Buffer.from(renderImageShellHtml(artifact.title, assetPath, true), "utf8"),
+      },
+      {
+        path: assetPath,
+        mediaType,
+        bytes,
+      },
+    ];
+    const totalBytes = assertBundleLimits(files);
+    return {
+      artifactId: artifact.id,
+      kind: artifact.kind,
+      title: artifact.title,
+      version: lockedVersion,
+      files,
+      totalBytes,
+    };
+  }
+
+  if (artifact.kind === "data") {
+    const { bytes, mediaType } = await readHostFileBytes(host, {
+      artifactId: artifact.id,
+      version: lockedVersion,
+      path: entryPath,
+    });
+    const assetPath = safeAssetSharePath(entryPath, "data.json");
+    const shellHtml = isBinaryArtifactPath(entryPath)
+      ? renderDownloadShellHtml(artifact.title, assetPath, mediaType, bytes.byteLength, false)
+      : renderTextDiagramShellHtml(artifact.title, bytes.toString("utf8"), assetPath);
+    const files: PackedShareFile[] = [
+      {
+        path: "index.html",
+        mediaType: "text/html; charset=utf-8",
+        bytes: Buffer.from(shellHtml, "utf8"),
+      },
+      {
+        path: assetPath,
+        mediaType,
+        bytes,
       },
     ];
     const totalBytes = assertBundleLimits(files);

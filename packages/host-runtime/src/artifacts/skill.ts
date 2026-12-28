@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { codexhostDataDirectory } from "../external-clients.js";
 
-export const ARTIFACTS_SKILL_VERSION = 5;
+export const ARTIFACTS_SKILL_VERSION = 6;
 export const ARTIFACTS_SKILL_NAME = "codexhost-artifacts";
 const ARTIFACTS_SKILL_RELATIVE_PATH = path.join("skills", ARTIFACTS_SKILL_NAME, "SKILL.md");
 
@@ -13,6 +13,7 @@ export const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "d1d341459d4af4b547e1cfa8537d9ebd2e7802927d9901bad736fcf2e8746aaf",
   "16d24f31a15bfe973bb1f800f8e7e9a4f1e50fc838f9c4d882a55ed380cc4a91",
   "bd2c56452126c8d960f5290c60af721fa6caff58359af79e8f6657b64c9d0a8a",
+  "c88830fa223fa032e5a1a431542aa49dc023ae1057de08d8402298b20e382652",
 ];
 
 export const CODEXHOST_ARTIFACTS_SKILL = `---
@@ -21,7 +22,8 @@ version: ${ARTIFACTS_SKILL_VERSION}
 description: >
   Private CodexHost-only Skill for creating, reading, patching, versioning,
   restoring, and addressing comments on standalone durable Artifacts (documents,
-  Mermaid/SVG diagrams, and offline static web bundles) via \`codexhost artifact\`.
+  diagrams, offline static web bundles, structured data files, and visual images)
+  via \`codexhost artifact\`.
 ---
 
 # CodexHost Artifacts
@@ -33,37 +35,53 @@ Use this CLI only inside a CodexHost-managed session (where \`CODEXHOST_CLI_PATH
 
 - **Proactively use \`codexhost artifact\`** (even when the user does not explicitly say "artifact")
   for substantial, self-contained, durable deliverables (typically >15–20 lines for documents, or
-  any standalone diagram or offline web bundle) that the user will read, save, annotate, revise
-  across turns, inspect diffs on, sync to workspace files, export, or share via public link:
-  - \`--kind document\` (entry \`document.md\`): design docs, RFCs, specs, PRDs, architecture
-    proposals, audit reports, runbooks, and long-form writing.
-  - \`--kind diagram\` (entry \`diagram.mmd\` or \`diagram.svg\`): standalone Mermaid or pure-SVG
+  any standalone diagram, offline web bundle, structured dataset/report, or visual image) that the
+  user will read, save, annotate, revise across turns, inspect diffs on, sync to workspace files,
+  export, or share via public link:
+  - \`--kind document\` (\`.md\`/\`.markdown\`, \`.pdf\`, \`.docx\`, \`.pptx\`; entry \`document.md\` or
+    auto-inferred filename for PDF/Word/PowerPoint): design docs, RFCs, specs, PRDs, architecture
+    proposals, audit reports, runbooks, slide decks, and formal office/PDF reports.
+  - \`--kind diagram\` (\`.mmd\`/\`.mermaid\`, \`.svg\`, \`.excalidraw\`; entry \`diagram.mmd\`,
+    \`diagram.svg\`, or \`*.excalidraw\`): standalone Mermaid, pure-SVG, or Excalidraw whiteboard
     architecture, sequence, state, and data-flow diagrams.
-  - \`--kind web\` (entry \`index.html\`, \`App.tsx\`, or \`App.jsx\`): self-contained offline interactive
-    HTML/CSS/JS or React/JSX/TSX bundles, dashboards, prototypes, and visual reports.
+  - \`--kind web\` (\`.html\`/\`.htm\`, \`.jsx\`/\`.tsx\`; entry \`index.html\`, \`App.tsx\`, or
+    \`App.jsx\`): self-contained offline interactive HTML/CSS/JS or React/JSX/TSX bundles,
+    dashboards, prototypes, and visual reports.
+  - \`--kind data\` (\`.csv\`, \`.tsv\`, \`.xlsx\`, \`.xls\`, \`.json\`, \`.yaml\`/\`.yml\`,
+    \`.toml\`, \`.xml\`): standalone data analysis results, benchmark/metrics spreadsheets, exported
+    datasets, and standalone API schemas.
+  - \`--kind image\` (\`.png\`, \`.jpg\`/\`.jpeg\`, \`.webp\`, \`.gif\`): generated visual images,
+    charts, mockups, and rendered illustrations.
+  - Omitting \`--kind\` or \`--entry\` with \`--file <path>\` automatically infers both from the file
+    extension and filename.
 - **Workspace-Bound Project Deliverables**:
   - When the user asks in a project workspace to write or generate a complete standalone document
-    (design doc, proposal, spec, PRD, research/evaluation/audit report, checklist, etc. as
-    \`.md\`/\`.markdown\`), standalone architecture/flow diagram (\`.mmd\`/\`.mermaid\`/\`.svg\`),
-    or standalone previewable interactive web page/report/prototype (self-contained
-    \`.html\`/\`.htm\`/\`.jsx\`/\`.tsx\`)
+    (\`.md\`/\`.markdown\`/\`.pdf\`/\`.docx\`/\`.pptx\`), standalone diagram
+    (\`.mmd\`/\`.mermaid\`/\`.svg\`/\`.excalidraw\`), standalone previewable web page/prototype
+    (\`.html\`/\`.htm\`/\`.jsx\`/\`.tsx\`), standalone data deliverable
+    (\`.csv\`/\`.tsv\`/\`.xlsx\`/\`.xls\`/\`.json\`/\`.yaml\`/\`.yml\`/\`.toml\`/\`.xml\`), or
+    standalone visual image (\`.png\`/\`.jpg\`/\`.jpeg\`/\`.webp\`/\`.gif\`)
     — **even when the user specifies a destination path inside the project** (e.g.
-    \`docs/design.md\`, \`docs/arch.svg\`, \`reports/dashboard.html\`) — first write the local project
-    file, then immediately register and bind it via:
-    \`"$CODEXHOST_CLI_PATH" artifact create --title "<Title>" --kind <document|diagram|web> --file <path> --bind-workspace\`
+    \`docs/design.md\`, \`docs/report.pdf\`, \`docs/arch.excalidraw\`, \`reports/metrics.csv\`,
+    \`reports/dashboard.html\`, \`assets/hero.png\`) — first write the local project file, then
+    immediately register and bind it via:
+    \`"$CODEXHOST_CLI_PATH" artifact create --title "<Title>" --kind <document|diagram|web|data|image> --file <path> --bind-workspace\`
     (or pass \`--bind-workspace <relPath>\` directly in one step).
   - This keeps the file in the project directory with conflict-safe two-way sync while making it
     immediately previewable in chat and indexed under **Artifacts → By Project**.
 - **Strict Anti-Bloat Blacklist (NEVER auto-register these as Artifacts)**:
   - Standard repository/meta files: \`README.md\`, \`CHANGELOG.md\`, \`CONTRIBUTING.md\`,
-    \`LICENSE*\`, \`AGENTS.md\`, \`CLAUDE.md\`, \`SKILL.md\`, \`.github/**\`, \`dist/**\`,
-    \`node_modules/**\`.
-  - Application source \`index.html\`, inline component templates or icon \`.svg\` assets, and test
-    fixtures or snapshots.
+    \`LICENSE*\`, \`AGENTS.md\`, \`SKILL.md\`, \`.github/**\`, \`dist/**\`, \`node_modules/**\`.
+  - Project source code (\`.ts\`, \`.tsx\`, \`.js\`, \`.jsx\`, \`.py\`, \`.rs\`, etc.), lockfiles
+    (\`package-lock.json\`, \`pnpm-lock.yaml\`, \`yarn.lock\`, \`Cargo.lock\`, etc.), and project
+    config files (\`package.json\`, \`tsconfig.json\`, linter/bundler/CI \`.json\`/\`.yaml\`/\`.toml\`
+    configs) must **never** be auto-registered as \`data\` or \`web\` artifacts.
+  - Application source \`index.html\`, inline component templates, icon \`.svg\`/\`.png\` assets,
+    and test fixtures or snapshots.
   - Small incremental edits to existing unbound files (tweaking a few lines, fixing typos, adding
     links).
-  - Source code or configuration files (\`.ts\`, \`.tsx\`, \`.js\`, \`.py\`, \`.rs\`, \`.json\`,
-    \`.yaml\`, etc.).
+  - Only register standalone data analysis outputs, benchmark reports, exported API schemas, formal
+    PDF/Office reports, generated visual images, and whiteboard architecture diagrams as Artifacts.
 - **Keep artifacts clean and consolidated**:
   - Do **not** duplicate the full document or HTML source into chat prose—summarize key points in
     2–3 lines and link the Artifact instead.
@@ -77,9 +95,11 @@ Use this CLI only inside a CodexHost-managed session (where \`CODEXHOST_CLI_PATH
 ## Diagram & Offline Web Packaging Rules
 
 - **Diagrams (\`--kind diagram\`)**:
-  - Prefer Mermaid source in \`diagram.mmd\` or clean self-contained SVG in \`diagram.svg\` (no
-    inline \`<script>\`, no external fonts/images/URLs).
-  - Pass \`--entry diagram.svg\` when creating an SVG diagram (default entry is \`diagram.mmd\`).
+  - Prefer Mermaid source in \`diagram.mmd\`, clean self-contained SVG in \`diagram.svg\` (no
+    inline \`<script>\`, no external fonts/images/URLs), or valid Excalidraw JSON in
+    \`*.excalidraw\`.
+  - Pass \`--entry diagram.svg\` when creating an SVG diagram from stdin (passing \`--file *.svg\`
+    or \`--file *.excalidraw\` infers the entry automatically; default entry is \`diagram.mmd\`).
 - **Offline static web bundles (\`--kind web\`)**:
   - Rendered inside an offline opaque-origin \`about:srcdoc\` sandbox (\`origin === "null"\`, no
     \`allow-same-origin\`) with **\`connect-src 'none'\`**: all network requests (\`fetch\`, \`XHR\`,
@@ -110,10 +130,11 @@ Use this CLI only inside a CodexHost-managed session (where \`CODEXHOST_CLI_PATH
 ## Commands (invoke via \`"$CODEXHOST_CLI_PATH"\`)
 
 - **Create**:
-  \`"$CODEXHOST_CLI_PATH" artifact create --title "<Title>" --file - [--kind document|diagram|web] [--entry <relPath>] [--bind-workspace [relPath]] [--note "<note>"] [--json]\`
+  \`"$CODEXHOST_CLI_PATH" artifact create --title "<Title>" --file - [--kind document|diagram|web|data|image] [--entry <relPath>] [--bind-workspace [relPath]] [--note "<note>"] [--json]\`
   Use \`--file <path>\`, \`--file relPath=localPath\`, or \`--files-dir <dir>\` for multi-file
-  bundles or files exceeding 1.5 MiB. Add \`--bind-workspace\` (auto-derived from \`--file <path>\`)
-  or \`--bind-workspace <relPath>\` to bind the entry file to a project path with two-way sync.
+  bundles, binary files, or files exceeding 1.5 MiB. Add \`--bind-workspace\` (auto-derived from
+  \`--file <path>\`) or \`--bind-workspace <relPath>\` to bind the entry file to a project path with
+  two-way sync.
 - **Targeted patch update (preferred for revisions)**:
   \`"$CODEXHOST_CLI_PATH" artifact update <artifactId> --base-version <N> --patch-file document.md --old "<exact snippet>" --new "<replacement>" [--note "<note>"] [--json]\`
   For multiple patches in one atomic version, pipe a JSON array \`[{"path":"document.md","old":"...","new":"..."}]\` with \`--patches-stdin\`.
@@ -123,7 +144,7 @@ Use this CLI only inside a CodexHost-managed session (where \`CODEXHOST_CLI_PATH
 - **Read**:
   \`"$CODEXHOST_CLI_PATH" artifact read <artifactId> [--version <N>] [--path <relPath>] [--offset <N>] [--limit <N>] [--json]\`
 - **List**:
-  \`"$CODEXHOST_CLI_PATH" artifact list [--kind document|diagram|web] [--query "<text>"] [--json]\`
+  \`"$CODEXHOST_CLI_PATH" artifact list [--kind document|diagram|web|data|image] [--query "<text>"] [--json]\`
 - **Version history**:
   \`"$CODEXHOST_CLI_PATH" artifact versions <artifactId> [--json]\`
 - **Restore an earlier version (append-only, creates a new head version)**:

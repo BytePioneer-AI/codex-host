@@ -30,9 +30,14 @@ const ULID_RAND_LEN = 16;
 const EXTENSION_MEDIA_TYPES: Readonly<Record<string, string>> = {
   ".md": "text/markdown",
   ".markdown": "text/markdown",
+  ".pdf": "application/pdf",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   ".txt": "text/plain",
   ".csv": "text/csv",
   ".tsv": "text/tab-separated-values",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".xls": "application/vnd.ms-excel",
   ".html": "text/html",
   ".htm": "text/html",
   ".css": "text/css",
@@ -50,6 +55,7 @@ const EXTENSION_MEDIA_TYPES: Readonly<Record<string, string>> = {
   ".svg": "image/svg+xml",
   ".mmd": "text/vnd.mermaid",
   ".mermaid": "text/vnd.mermaid",
+  ".excalidraw": "application/vnd.excalidraw+json",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -63,6 +69,12 @@ const EXTENSION_MEDIA_TYPES: Readonly<Record<string, string>> = {
 };
 
 const ALLOWED_NON_TEXT_MEDIA_TYPES = new Set([
+  "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-excel",
+  "application/vnd.excalidraw+json",
   "application/json",
   "application/ld+json",
   "application/xml",
@@ -296,11 +308,33 @@ export function normalizeAndValidateMediaType(
   return baseType;
 }
 
+function looksLikeBinaryText(text: string): boolean {
+  if (text.length === 0) return false;
+  const sampleLen = Math.min(text.length, 2_048);
+  let suspicious = 0;
+  let replacement = 0;
+  for (let i = 0; i < sampleLen; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code === 0) return true;
+    if (code === 0xfffd) {
+      replacement += 1;
+      suspicious += 1;
+    } else if (code < 0x09 || (code > 0x0d && code < 0x20) || code === 0x7f) {
+      suspicious += 1;
+    }
+  }
+  if (suspicious / sampleLen > 0.1) return true;
+  if (replacement >= 4 && replacement / sampleLen > 0.05) return true;
+  return false;
+}
+
 export function extractArtifactExcerpt(
   text: string,
   maxChars = ARTIFACT_EXCERPT_MAX_CHARS,
 ): string {
+  if (looksLikeBinaryText(text)) return "";
   const cleaned = text
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ufffd]+/gu, " ")
     .replace(/<!--[\s\S]*?-->/gu, " ")
     .replace(/<(style|script|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/giu, " ")
     .replace(/```[\s\S]*?```/gu, " ")
@@ -319,12 +353,37 @@ export function extractArtifactExcerpt(
 }
 
 export function defaultEntryPathForKind(kind: ArtifactKind, filePaths: readonly string[]): string {
-  if (kind === "document") return "document.md";
-  if (kind === "web") return "index.html";
-  for (const preferred of ["diagram.mmd", "diagram.svg", "diagram.html"]) {
-    if (filePaths.includes(preferred)) return preferred;
+  if (kind === "document") {
+    if (filePaths.includes("document.md")) return "document.md";
+    const matched = filePaths.find((filePath) =>
+      /\.(?:md|markdown|pdf|docx|pptx)$/iu.test(filePath),
+    );
+    return matched ?? filePaths[0] ?? "document.md";
   }
-  return filePaths[0] ?? "diagram.mmd";
+  if (kind === "diagram") {
+    for (const preferred of ["diagram.mmd", "diagram.svg", "diagram.excalidraw", "diagram.html"]) {
+      if (filePaths.includes(preferred)) return preferred;
+    }
+    const matched = filePaths.find((filePath) =>
+      /\.(?:mmd|mermaid|svg|excalidraw)$/iu.test(filePath),
+    );
+    return matched ?? filePaths[0] ?? "diagram.mmd";
+  }
+  if (kind === "web") {
+    for (const preferred of ["index.html", "App.tsx", "App.jsx"]) {
+      if (filePaths.includes(preferred)) return preferred;
+    }
+    const matched = filePaths.find((filePath) => /\.(?:html|htm|tsx|jsx)$/iu.test(filePath));
+    return matched ?? filePaths[0] ?? "index.html";
+  }
+  if (kind === "data") {
+    const matched = filePaths.find((filePath) =>
+      /\.(?:csv|tsv|xlsx|xls|json|yaml|yml|toml|xml)$/iu.test(filePath),
+    );
+    return matched ?? filePaths[0] ?? "data.json";
+  }
+  const matched = filePaths.find((filePath) => /\.(?:png|jpg|jpeg|webp|gif)$/iu.test(filePath));
+  return matched ?? filePaths[0] ?? "image.png";
 }
 
 export function normalizeTitle(rawTitle: string): string {

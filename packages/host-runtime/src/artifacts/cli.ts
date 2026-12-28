@@ -6,6 +6,7 @@ import {
   ARTIFACT_ERROR_CODES,
   ARTIFACT_INLINE_FILE_MAX_BYTES,
   formatArtifactLink,
+  inferArtifactKindFromPath,
   type ArtifactCommentRecord,
   type ArtifactCommentsListResult,
   type ArtifactDetail,
@@ -55,13 +56,13 @@ Run \`codexhost artifact <command> --help\` for detailed usage.
 `;
 
 const ARTIFACT_SUBCOMMAND_HELP: Readonly<Record<string, string>> = {
-  create: `usage: codexhost artifact create --title <text> [--kind document|diagram|web] [--file <path|-> | --content <text> | --files-dir <dir>] [--entry <relPath>] [--bind-workspace [relPath]] [--note <text>] [--room <roomId>] [--json]
+  create: `usage: codexhost artifact create --title <text> [--kind document|diagram|web|data|image] [--file <path|-> | --content <text> | --files-dir <dir>] [--entry <relPath>] [--bind-workspace [relPath]] [--note <text>] [--room <roomId>] [--json]
 `,
   update: `usage: codexhost artifact update <artifactId> --base-version <N> [--patch-file <relPath>] [--old <text> --new <text>] [--patches-stdin] [--file <localPath|relPath=localPath>] [--files-dir <dir>] [--remove <relPath>] [--title <text>] [--note <text>] [--room <roomId>] [--json]
 `,
   read: `usage: codexhost artifact read <artifactId> [--version <N>] [--path <relPath>] [--offset <N>] [--limit <N>] [--json]
 `,
-  list: `usage: codexhost artifact list [--kind document|diagram|web] [--query <text>] [--thread <id>] [--room <id>] [--limit <N>] [--cursor <token>] [--json]
+  list: `usage: codexhost artifact list [--kind document|diagram|web|data|image] [--query <text>] [--thread <id>] [--room <id>] [--limit <N>] [--cursor <token>] [--json]
 `,
   versions: `usage: codexhost artifact versions <artifactId> [--json]
 `,
@@ -319,7 +320,17 @@ async function postControlRequest<T>(input: {
 function defaultEntryForKind(kind: string): string {
   if (kind === "web") return "index.html";
   if (kind === "diagram") return "diagram.mmd";
+  if (kind === "data") return "data.json";
+  if (kind === "image") return "image.png";
   return "document.md";
+}
+
+function inferSafeBasename(rawPath: string, fallback: string): string {
+  const base = path.basename(rawPath.replaceAll("\\", "/"));
+  if (base.length > 0 && !base.startsWith(".") && !base.includes(":")) {
+    return base;
+  }
+  return fallback;
 }
 
 function inferReactEntryName(rawPath: string): string {
@@ -335,41 +346,133 @@ function inferReactEntryName(rawPath: string): string {
   return /\.jsx$/iu.test(rawPath) ? "App.jsx" : "App.tsx";
 }
 
+function inferKindForCreate(
+  explicitKind: string | undefined,
+  explicitEntry: string | undefined,
+  fileSpecs: readonly string[],
+): string {
+  if (explicitKind !== undefined) return explicitKind;
+  if (explicitEntry !== undefined) {
+    const fromEntry = inferArtifactKindFromPath(explicitEntry);
+    if (fromEntry !== null) return fromEntry;
+  }
+  for (const spec of fileSpecs) {
+    const eqIndex = spec.indexOf("=");
+    if (eqIndex > 0) {
+      const relPath = spec.slice(0, eqIndex);
+      const source = spec.slice(eqIndex + 1);
+      const inferred =
+        inferArtifactKindFromPath(relPath) ??
+        (source !== "-" ? inferArtifactKindFromPath(source) : null);
+      if (inferred !== null) return inferred;
+    } else if (spec !== "-") {
+      const inferred = inferArtifactKindFromPath(spec);
+      if (inferred !== null) return inferred;
+    }
+  }
+  return "document";
+}
+
 function inferDefaultEntryForCreate(kind: string, fileSpecs: readonly string[]): string {
-  if (kind === "diagram" && fileSpecs.length === 1) {
+  if (fileSpecs.length === 1) {
     const spec = fileSpecs[0]!;
     const eqIndex = spec.indexOf("=");
-    if (eqIndex <= 0 && /\.svg$/iu.test(spec)) {
-      return "diagram.svg";
+    const explicitRel = eqIndex > 0 ? spec.slice(0, eqIndex) : null;
+    const candidate = explicitRel ?? (spec === "-" ? "" : spec);
+
+    if (kind === "document") {
+      if (/\.(?:pdf|docx|pptx)$/iu.test(candidate)) {
+        return explicitRel ?? inferSafeBasename(candidate, "document.pdf");
+      }
+      if (explicitRel && /\.(?:md|markdown)$/iu.test(explicitRel)) {
+        return explicitRel;
+      }
+      return "document.md";
+    }
+
+    if (kind === "diagram") {
+      if (/\.svg$/iu.test(candidate)) {
+        return explicitRel ?? "diagram.svg";
+      }
+      if (/\.excalidraw$/iu.test(candidate)) {
+        return explicitRel ?? inferSafeBasename(candidate, "diagram.excalidraw");
+      }
+      if (explicitRel && /\.(?:mmd|mermaid|html|htm)$/iu.test(explicitRel)) {
+        return explicitRel;
+      }
+      return "diagram.mmd";
+    }
+
+    if (kind === "web") {
+      if (/\.(?:tsx|jsx)$/iu.test(candidate)) {
+        return explicitRel ?? inferReactEntryName(candidate);
+      }
+      if (explicitRel && /\.(?:html|htm)$/iu.test(explicitRel)) {
+        return explicitRel;
+      }
+      return "index.html";
+    }
+
+    if (kind === "data") {
+      if (/\.(?:csv|tsv|xlsx|xls|json|yaml|yml|toml|xml)$/iu.test(candidate)) {
+        return explicitRel ?? inferSafeBasename(candidate, "data.json");
+      }
+      return "data.json";
+    }
+
+    if (kind === "image") {
+      if (/\.(?:png|jpg|jpeg|webp|gif)$/iu.test(candidate)) {
+        return explicitRel ?? inferSafeBasename(candidate, "image.png");
+      }
+      return "image.png";
     }
   }
-  if (kind === "web" && fileSpecs.length > 0) {
-    if (fileSpecs.length === 1) {
-      const spec = fileSpecs[0]!;
-      const eqIndex = spec.indexOf("=");
-      if (eqIndex > 0) {
-        const relPath = spec.slice(0, eqIndex);
+
+  if (fileSpecs.length > 1) {
+    const explicitRelPaths = fileSpecs
+      .map((spec) => {
+        const eqIndex = spec.indexOf("=");
+        return eqIndex > 0 ? spec.slice(0, eqIndex) : null;
+      })
+      .filter((rel): rel is string => rel !== null);
+
+    if (kind === "web") {
+      for (const relPath of explicitRelPaths) {
+        if (/(?:^|\/)App\.(?:tsx|jsx)$/iu.test(relPath)) return relPath;
+      }
+      for (const relPath of explicitRelPaths) {
         if (/\.(?:tsx|jsx)$/iu.test(relPath)) return relPath;
-      } else if (/\.(?:tsx|jsx)$/iu.test(spec)) {
-        return inferReactEntryName(spec);
       }
-    } else {
-      for (const spec of fileSpecs) {
-        const eqIndex = spec.indexOf("=");
-        if (eqIndex > 0) {
-          const relPath = spec.slice(0, eqIndex);
-          if (/(?:^|\/)App\.(?:tsx|jsx)$/iu.test(relPath)) return relPath;
-        }
+    } else if (kind === "document") {
+      if (explicitRelPaths.includes("document.md")) return "document.md";
+      const matched = explicitRelPaths.find((rel) =>
+        /\.(?:md|markdown|pdf|docx|pptx)$/iu.test(rel),
+      );
+      if (matched) return matched;
+    } else if (kind === "diagram") {
+      for (const preferred of [
+        "diagram.mmd",
+        "diagram.svg",
+        "diagram.excalidraw",
+        "diagram.html",
+      ]) {
+        if (explicitRelPaths.includes(preferred)) return preferred;
       }
-      for (const spec of fileSpecs) {
-        const eqIndex = spec.indexOf("=");
-        if (eqIndex > 0) {
-          const relPath = spec.slice(0, eqIndex);
-          if (/\.(?:tsx|jsx)$/iu.test(relPath)) return relPath;
-        }
-      }
+      const matched = explicitRelPaths.find((rel) =>
+        /\.(?:mmd|mermaid|svg|excalidraw)$/iu.test(rel),
+      );
+      if (matched) return matched;
+    } else if (kind === "data") {
+      const matched = explicitRelPaths.find((rel) =>
+        /\.(?:csv|tsv|xlsx|xls|json|yaml|yml|toml|xml)$/iu.test(rel),
+      );
+      if (matched) return matched;
+    } else if (kind === "image") {
+      const matched = explicitRelPaths.find((rel) => /\.(?:png|jpg|jpeg|webp|gif)$/iu.test(rel));
+      if (matched) return matched;
     }
   }
+
   return defaultEntryForKind(kind);
 }
 
@@ -565,9 +668,10 @@ export async function runArtifactCli(input: {
     }
     const title = parsed.options.get("--title");
     if (!title || !title.trim()) throw invalid("artifact create requires --title <text>");
-    const kind = parsed.options.get("--kind") ?? "document";
     const fileSpecs = parsed.repeated.get("--file") ?? [];
-    const entryPath = parsed.options.get("--entry") ?? inferDefaultEntryForCreate(kind, fileSpecs);
+    const explicitEntry = parsed.options.get("--entry");
+    const kind = inferKindForCreate(parsed.options.get("--kind"), explicitEntry, fileSpecs);
+    const entryPath = explicitEntry ?? inferDefaultEntryForCreate(kind, fileSpecs);
     const inlineContent = parsed.options.get("--content");
     const filesDir = parsed.options.get("--files-dir");
     const explicitBindPath = parsed.options.get("--bind-workspace");

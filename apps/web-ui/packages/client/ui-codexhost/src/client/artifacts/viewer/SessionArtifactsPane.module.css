@@ -159,6 +159,32 @@
   color: var(--dsw-alias-state-warn-label);
 }
 
+.rowIcon[data-kind="data"] {
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-green-500) 55%, var(--dsw-static-blue-500)) 12%,
+    transparent
+  );
+  color: color-mix(in srgb, var(--dsw-static-green-600) 56%, var(--dsw-static-blue-600));
+}
+
+.rowIcon[data-kind="image"] {
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-red-500) 48%, var(--dsw-static-deepseek-500)) 12%,
+    transparent
+  );
+  color: color-mix(in srgb, var(--dsw-static-red-500) 48%, var(--dsw-static-deepseek-500));
+}
+
+:global(body[data-ds-dark-theme]) .rowIcon[data-kind="data"] {
+  color: color-mix(in srgb, var(--dsw-static-green-400) 58%, var(--dsw-static-blue-400));
+}
+
+:global(body[data-ds-dark-theme]) .rowIcon[data-kind="image"] {
+  color: color-mix(in srgb, var(--dsw-static-red-400) 48%, var(--dsw-static-deepseek-400));
+}
+
 .rowMain {
   display: flex;
   flex-direction: column;

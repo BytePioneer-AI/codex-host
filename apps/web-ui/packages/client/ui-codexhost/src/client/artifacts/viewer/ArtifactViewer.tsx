@@ -20,6 +20,7 @@ import { extractMarkdownHeadings } from "@deepseek-ai/dsh-client-ui-sidebar-docu
 import { remoteSessionHostIdOf } from "../../groups/derive.ts";
 import {
   artifactsStore,
+  resolveDefaultAskTarget,
   type ArtifactAskTarget,
   type ArtifactViewerMode,
 } from "../artifacts-store.ts";
@@ -31,12 +32,15 @@ import {
 import { matchesSessionId, resolveOriginSession } from "../session-binding.ts";
 import { useArtifactExport } from "../share/use-artifact-export.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
-import { ArtifactViewerBar } from "./ArtifactViewerBar.tsx";
+import { ArtifactViewerBar, type ViewerLayoutTier } from "./ArtifactViewerBar.tsx";
 import { ArtifactViewerOverlays } from "./ArtifactViewerOverlays.tsx";
 import { ArtifactViewerStage } from "./ArtifactViewerStage.tsx";
+import { PendingDraftsBar } from "./PendingDraftsBar.tsx";
 import { WorkspaceSyncBar } from "./WorkspaceSyncBar.tsx";
+import { classifyDocumentEntry } from "./artifact-binary-reader.ts";
+import { classifyDataEntry, isSpreadsheetFormat } from "./structured-data-parser.ts";
 import { useArtifactViewerChrome } from "./use-artifact-viewer-chrome.ts";
-import { useArtifactViewer } from "./use-artifact-viewer.ts";
+import { shouldLoadTextContent, useArtifactViewer } from "./use-artifact-viewer.ts";
 import css from "./ArtifactViewer.module.css";
 
 export interface ArtifactViewerProps {
@@ -56,6 +60,20 @@ export interface ArtifactViewerProps {
   readonly onBack?: (() => void) | undefined;
   readonly onDeleted?: ((artifactId: string) => void) | undefined;
   readonly t: ArtifactsTranslate;
+}
+
+export const AUTO_OPEN_COMMENTS_MIN_WIDTH = 820;
+
+export function shouldAutoOpenCommentsOnDraft(params: {
+  readonly commentsOpen: boolean;
+  readonly layoutTier: ViewerLayoutTier;
+  readonly containerWidth: number;
+}): boolean {
+  return (
+    !params.commentsOpen &&
+    params.layoutTier !== "narrow" &&
+    params.containerWidth >= AUTO_OPEN_COMMENTS_MIN_WIDTH
+  );
 }
 
 interface ToastState {
@@ -135,10 +153,18 @@ export function ArtifactViewer({
     setBindWorkspaceOpen(false);
   }, [artifactId, requestSeq]);
 
+  const entryMediaType = state.detail?.files.find(
+    (f) => f.path === state.detail?.artifact.entryPath,
+  )?.mediaType;
+  const docFormat =
+    state.detail?.artifact.kind === "document"
+      ? classifyDocumentEntry(state.detail.artifact.entryPath, entryMediaType)
+      : null;
+  const isMarkdownDocument = docFormat === "markdown";
+
   const headings = useMemo(
-    () =>
-      state.detail?.artifact.kind === "document" ? extractMarkdownHeadings(state.content) : [],
-    [state.content, state.detail?.artifact.kind],
+    () => (isMarkdownDocument ? extractMarkdownHeadings(state.content) : []),
+    [isMarkdownDocument, state.content],
   );
 
   const activeVersion = state.detail?.version.version ?? state.selectedVersion ?? 1;
@@ -147,17 +173,19 @@ export function ArtifactViewer({
   const isDeleted =
     state.detail?.artifact.deletedAt !== null && state.detail?.artifact.deletedAt !== undefined;
   const isDirty = state.mode === "edit" && state.draft !== state.content;
-  const canEdit = state.detail?.artifact.kind === "document" && !isHistorical && !isDeleted;
+  const canEdit = isMarkdownDocument && !isHistorical && !isDeleted;
+  const canCompare = useMemo(() => {
+    if (state.detail === null) return false;
+    const { kind, entryPath } = state.detail.artifact;
+    if (kind === "document") return isMarkdownDocument;
+    if (kind === "diagram" || kind === "web" || kind === "image") return true;
+    if (kind === "data") return !isSpreadsheetFormat(classifyDataEntry(entryPath, entryMediaType));
+    return false;
+  }, [entryMediaType, isMarkdownDocument, state.detail]);
   const hasProjectPath =
     typeof state.detail?.artifact.projectPath === "string" &&
     state.detail.artifact.projectPath.trim().length > 0;
-  const isBindableKind =
-    state.detail?.artifact.kind === "document" ||
-    state.detail?.artifact.kind === "diagram" ||
-    state.detail?.artifact.kind === "web";
-  const entryMediaType = state.detail?.files.find(
-    (f) => f.path === state.detail?.artifact.entryPath,
-  )?.mediaType;
+  const isBindableKind = state.detail !== null;
 
   const guardUnsaved = useCallback(
     (action: () => void) => {
@@ -238,8 +266,11 @@ export function ArtifactViewer({
     artifactId,
     title: state.detail?.artifact.title ?? artifactId,
     version: activeVersion,
+    entryPath: state.detail?.artifact.entryPath ?? "",
+    mediaType: entryMediaType,
     content:
-      state.detail?.artifact.kind === "document" || state.detail?.artifact.kind === "diagram"
+      state.detail !== null &&
+      shouldLoadTextContent(state.detail.artifact.kind, state.detail.artifact.entryPath)
         ? state.content
         : null,
     diagramImage,
@@ -263,6 +294,15 @@ export function ArtifactViewer({
           hostId,
         });
         chrome.setSelectedCommentId(created.id);
+        if (
+          shouldAutoOpenCommentsOnDraft({
+            commentsOpen: chrome.commentsOpen,
+            layoutTier: chrome.layoutTier,
+            containerWidth: chrome.containerWidth,
+          })
+        ) {
+          chrome.openComments();
+        }
         notify(t("annotations.createdToast"), "success");
       } catch {
         notify(t("annotations.actionFailed"));
@@ -275,6 +315,15 @@ export function ArtifactViewer({
     () => comments.filter((c) => c.status === "draft").length,
     [comments],
   );
+
+  const resolveDefaultDraftTarget = useCallback((): ArtifactAskTarget => {
+    const hasOriginThread = (state.detail?.artifact.originThreadId?.trim().length ?? 0) > 0;
+    return resolveDefaultAskTarget({
+      hasOriginThread,
+      hasCurrentThread: artifactsStore.hasCurrentThread(),
+      inLibrary: artifactsStore.isLibraryActive(),
+    });
+  }, [state.detail?.artifact.originThreadId]);
 
   const handleSendArtifactDrafts = useCallback(
     async (target: ArtifactAskTarget, extraPrompt = ""): Promise<boolean> => {
@@ -319,7 +368,8 @@ export function ArtifactViewer({
       } else if (uncoveredIds.length > 0) {
         const uncoveredSet = new Set(uncoveredIds);
         const artifactTitle = state.detail?.artifact.title ?? artifactId;
-        const uncoveredComments = comments.filter(
+        const latestComments = artifactCommentsStore.getArtifactComments(artifactId, hostId);
+        const uncoveredComments = latestComments.filter(
           (comment) => comment.status === "draft" && uncoveredSet.has(comment.id),
         );
         if (uncoveredComments.length === uncoveredIds.length) {
@@ -395,12 +445,44 @@ export function ArtifactViewer({
     },
     [
       artifactId,
-      comments,
       hostId,
       notify,
       state.detail?.artifact.originThreadId,
       state.detail?.artifact.projectPath,
       state.detail?.artifact.title,
+      t,
+    ],
+  );
+
+  const handleCreateAndSendComment = useCallback(
+    async (
+      commentAnchor: ArtifactCommentAnchor,
+      body: string,
+      targetOverride?: ArtifactAskTarget,
+    ) => {
+      try {
+        const created = await artifactCommentsStore.createDraft({
+          artifactId,
+          anchorVersion: activeVersion,
+          anchor: commentAnchor,
+          body,
+          hostId,
+        });
+        chrome.setSelectedCommentId(created.id);
+      } catch {
+        notify(t("annotations.actionFailed"));
+        return;
+      }
+      await handleSendArtifactDrafts(targetOverride ?? resolveDefaultDraftTarget());
+    },
+    [
+      activeVersion,
+      artifactId,
+      chrome,
+      handleSendArtifactDrafts,
+      hostId,
+      notify,
+      resolveDefaultDraftTarget,
       t,
     ],
   );
@@ -467,6 +549,8 @@ export function ArtifactViewer({
           surface={surface}
           isDeleted={isDeleted}
           canEdit={canEdit}
+          showEditTab={isMarkdownDocument}
+          canCompare={canCompare}
           showOutlineToggle={
             (state.mode === "read" || state.mode === "compare") && headings.length >= 2
           }
@@ -518,6 +602,7 @@ export function ArtifactViewer({
           onExportDiagramMmd={() => void exportApi.exportDiagramMmd()}
           onExportDiagramSvg={() => void exportApi.exportDiagramSvg()}
           onExportDiagramPng={() => void exportApi.exportDiagramPng()}
+          onDownloadOriginal={() => void exportApi.downloadOriginal()}
           onDelete={() => void state.handleDelete()}
           t={t}
         />
@@ -574,6 +659,17 @@ export function ArtifactViewer({
         />
       )}
 
+      {state.detail !== null && !isDeleted && pendingDraftCount > 0 && (
+        <PendingDraftsBar
+          pendingCount={pendingDraftCount}
+          commentsOpen={chrome.commentsOpen}
+          sending={sendingDrafts}
+          onReview={chrome.openComments}
+          onSend={() => void handleSendArtifactDrafts(resolveDefaultDraftTarget())}
+          t={t}
+        />
+      )}
+
       <ArtifactViewerStage
         artifactId={artifactId}
         hostId={hostId}
@@ -604,6 +700,7 @@ export function ArtifactViewer({
         conflict={state.conflict}
         onDraftChange={state.setDraft}
         onSave={(overrideVersion) => void state.handleSave(overrideVersion)}
+        onSaveRawContent={state.saveRawContent}
         onCancelEdit={() => handleModeChange("read")}
         versions={state.versions}
         versionsLoading={state.versionsLoading}
@@ -621,6 +718,7 @@ export function ArtifactViewer({
         onSendDrafts={handleSendArtifactDrafts}
         onSelectComment={chrome.openCommentInDrawer}
         onCreateComment={handleCreateComment}
+        onCreateAndSendComment={handleCreateAndSendComment}
         activeRightRail={activeRightRail}
         onCloseHistory={() => chrome.setHistoryOpen(false)}
         onCloseComments={() => chrome.setCommentsOpen(false)}
@@ -656,6 +754,7 @@ export function ArtifactViewer({
         onSelectComment={chrome.openCommentInDrawer}
         onCloseComments={() => chrome.setCommentsOpen(false)}
         onCreateComment={handleCreateComment}
+        onCreateAndSendComment={handleCreateAndSendComment}
         shareOpen={chrome.shareOpen}
         shareAnchorEl={chrome.shareAnchorEl}
         onCloseShare={() => chrome.setShareOpen(false)}

@@ -16,7 +16,12 @@ import {
   UiIcon,
   type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { artifactKindIcon, formatArtifactRelativeTime } from "../artifact-format.ts";
+import {
+  artifactFormatExtensionBadge,
+  artifactKindIcon,
+  formatArtifactRelativeTime,
+} from "../artifact-format.ts";
+import kindCss from "../artifact-kind.module.css";
 import { sanitizeWebExcerpt, stripDuplicateTitlePrefix } from "../library/ArtifactMiniPaper.tsx";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { filterArtifactsByQuery, type SessionArtifactsScope } from "../session-binding.ts";
@@ -150,6 +155,7 @@ export function SessionArtifactsPane({
           <div className={css.list} role="list">
             {filteredItems.map((item) => {
               const kindLabel = t(`kind.${item.kind}`);
+              const formatBadge = artifactFormatExtensionBadge(item.entryPath);
               const timeText = formatArtifactRelativeTime(item.updatedAt, t);
               const rawExcerpt =
                 item.kind === "web" ? sanitizeWebExcerpt(item.excerpt) : item.excerpt;
@@ -175,6 +181,14 @@ export function SessionArtifactsPane({
                     </span>
                     <span className={css.rowMeta}>
                       <span className={css.rowKind}>{kindLabel}</span>
+                      {formatBadge !== null && (
+                        <span
+                          className={kindCss.formatBadge}
+                          data-artifact-format-badge={formatBadge}
+                        >
+                          {formatBadge}
+                        </span>
+                      )}
                       <span className={css.metaSep} aria-hidden="true">
                         ·
                       </span>

@@ -52,6 +52,9 @@ export interface ArtifactCommentsDrawerProps {
   readonly sendingDrafts?: boolean | undefined;
   readonly onSelectComment?: ((commentId: string) => void) | undefined;
   readonly onCreateGeneral: (anchor: ArtifactCommentAnchor, body: string) => Promise<void>;
+  readonly onCreateAndSendGeneral?:
+    | ((anchor: ArtifactCommentAnchor, body: string, target?: ArtifactAskTarget) => Promise<void>)
+    | undefined;
   readonly onUpdateDraft: (commentId: string, body: string) => Promise<void>;
   readonly onDeleteDraft: (commentId: string) => Promise<void>;
   readonly onReply: (commentId: string, body: string) => Promise<void>;
@@ -84,6 +87,7 @@ export function ArtifactCommentsDrawer({
   sendingDrafts,
   onSelectComment,
   onCreateGeneral,
+  onCreateAndSendGeneral,
   onUpdateDraft,
   onDeleteDraft,
   onReply,
@@ -146,6 +150,7 @@ export function ArtifactCommentsDrawer({
   const annotationIndexMap = useMemo(() => buildDocumentAnnotationIndexMap(comments), [comments]);
 
   const isSendingDrafts = sendingDrafts === true || localSending;
+  const canCreateAndSend = onCreateAndSendGeneral !== undefined || onSendDrafts !== undefined;
 
   const handleSelectTarget = useCallback((target: ArtifactAskTarget) => {
     manualTargetRef.current = true;
@@ -164,13 +169,38 @@ export function ArtifactCommentsDrawer({
 
   const handleSubmitGeneral = async (): Promise<void> => {
     const trimmed = newBody.trim();
-    if (trimmed.length === 0 || submittingNew) return;
+    if (trimmed.length === 0 || submittingNew || isSendingDrafts) return;
     setSubmittingNew(true);
     try {
       await onCreateGeneral({ kind: "general" }, trimmed);
-      setNewBody("");
+      if (mountedRef.current) setNewBody("");
     } finally {
-      setSubmittingNew(false);
+      if (mountedRef.current) setSubmittingNew(false);
+    }
+  };
+
+  const handleSubmitAndSendGeneral = async (): Promise<void> => {
+    const trimmed = newBody.trim();
+    if (trimmed.length === 0 || submittingNew || isSendingDrafts) return;
+    setSubmittingNew(true);
+    try {
+      if (onCreateAndSendGeneral !== undefined) {
+        await onCreateAndSendGeneral({ kind: "general" }, trimmed, effectiveTarget);
+        if (mountedRef.current) setNewBody("");
+      } else {
+        await onCreateGeneral({ kind: "general" }, trimmed);
+        if (mountedRef.current) setNewBody("");
+        if (onSendDrafts !== undefined) {
+          setLocalSending(true);
+          try {
+            await onSendDrafts(effectiveTarget);
+          } finally {
+            if (mountedRef.current) setLocalSending(false);
+          }
+        }
+      }
+    } finally {
+      if (mountedRef.current) setSubmittingNew(false);
     }
   };
 
@@ -510,24 +540,54 @@ export function ArtifactCommentsDrawer({
             className={css.textarea}
             value={newBody}
             placeholder={t("annotations.generalPlaceholder")}
-            disabled={submittingNew}
+            disabled={submittingNew || isSendingDrafts}
+            data-artifact-comments-general-input=""
             onChange={(e) => setNewBody(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (!e.nativeEvent.isComposing && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
-                void handleSubmitGeneral();
+                if (canCreateAndSend) {
+                  void handleSubmitAndSendGeneral();
+                } else {
+                  void handleSubmitGeneral();
+                }
               }
             }}
           />
           <div className={css.composerRow}>
-            <Button
-              variant="tinted"
-              size="sm"
-              disabled={submittingNew || newBody.trim().length === 0}
-              onClick={() => void handleSubmitGeneral()}
-            >
-              {t("annotations.addDraft")}
-            </Button>
+            {canCreateAndSend ? (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={submittingNew || isSendingDrafts || newBody.trim().length === 0}
+                  data-artifact-comments-save-draft=""
+                  onClick={() => void handleSubmitGeneral()}
+                >
+                  {t("annotations.saveDraft")}
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={submittingNew || isSendingDrafts || newBody.trim().length === 0}
+                  data-artifact-comments-add-and-send=""
+                  icon={<UiIcon icon={SentIcon} size={13} />}
+                  onClick={() => void handleSubmitAndSendGeneral()}
+                >
+                  {t("annotations.addAndSend")}
+                </Button>
+              </>
+            ) : (
+              <Button
+                variant="tinted"
+                size="sm"
+                disabled={submittingNew || isSendingDrafts || newBody.trim().length === 0}
+                data-artifact-comments-save-draft=""
+                onClick={() => void handleSubmitGeneral()}
+              >
+                {t("annotations.addDraft")}
+              </Button>
+            )}
           </div>
         </div>
       )}

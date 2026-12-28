@@ -52,6 +52,7 @@ import {
 } from "../src/client/artifacts/viewer/viewer-bar-menus.ts";
 import {
   buildWorkspaceMergePrompt,
+  isValidWorkspaceSyncPathForKind,
   suggestWorkspacePath,
 } from "../src/client/artifacts/viewer/WorkspaceSyncBar.tsx";
 import { buildEditorConflictMergePrompt } from "../src/client/artifacts/viewer/ArtifactDocumentEditor.tsx";
@@ -489,11 +490,43 @@ describe("Wave 3 annotations batching & workspace sync", () => {
     expect(suggestWorkspacePath("Architecture Spec", "document", "document.md")).toBe(
       "docs/architecture-spec.md",
     );
+    expect(suggestWorkspacePath("Quarterly Report", "document", "q4.pdf")).toBe(
+      "docs/quarterly-report.pdf",
+    );
     expect(suggestWorkspacePath("Order Flow", "diagram", "flow.mmd")).toBe("docs/order-flow.mmd");
     expect(suggestWorkspacePath("System Map", "diagram", "map.svg")).toBe("docs/system-map.svg");
+    expect(suggestWorkspacePath("Whiteboard", "diagram", "board.excalidraw")).toBe(
+      "docs/whiteboard.excalidraw",
+    );
     expect(suggestWorkspacePath("Pricing Demo", "web", "index.html")).toBe(
       "reports/pricing-demo.html",
     );
+    expect(suggestWorkspacePath("Sales Metrics", "data", "sales.xlsx")).toBe(
+      "data/sales-metrics.xlsx",
+    );
+    expect(suggestWorkspacePath("Hero Banner", "image", "hero.webp")).toBe(
+      "assets/hero-banner.webp",
+    );
+
+    expect(isValidWorkspaceSyncPathForKind("docs/report.pdf", "document")).toBe(true);
+    expect(isValidWorkspaceSyncPathForKind("data/metrics.xlsx", "data")).toBe(true);
+    expect(isValidWorkspaceSyncPathForKind("assets/hero.png", "image")).toBe(true);
+    expect(isValidWorkspaceSyncPathForKind("docs/board.excalidraw", "diagram")).toBe(true);
+    expect(isValidWorkspaceSyncPathForKind("docs/report.png", "document")).toBe(false);
+
+    const pdfExport = buildExportMenuItems("document", "report.pdf", false, t);
+    expect(pdfExport.map((item) => item.id)).toEqual(["export-heading", "download-original"]);
+    const csvExport = buildExportMenuItems("data", "metrics.csv", false, t);
+    expect(csvExport.map((item) => item.id)).toEqual(["export-heading", "download-original"]);
+    const imgExport = buildExportMenuItems("image", "shot.png", false, t);
+    expect(imgExport.map((item) => item.id)).toEqual(["export-heading", "download-original"]);
+    const excalidrawExport = buildExportMenuItems("diagram", "board.excalidraw", false, t);
+    expect(excalidrawExport.map((item) => item.id)).toEqual([
+      "export-heading",
+      "download-original",
+      "export-svg",
+      "export-png",
+    ]);
 
     const mergePrompt = buildWorkspaceMergePrompt({
       artifactId: ARTIFACT_ID,

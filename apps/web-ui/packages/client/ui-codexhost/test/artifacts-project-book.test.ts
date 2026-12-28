@@ -13,6 +13,8 @@ const KIND_LABELS: Record<ArtifactKind, string> = {
   document: "Documents",
   diagram: "Diagrams",
   web: "Web",
+  data: "Data",
+  image: "Image",
 };
 
 function makeArtifact(
@@ -189,6 +191,24 @@ describe("buildProjectBookTree", () => {
       kindLabels: KIND_LABELS,
     });
     expect(unlinkedModel.flatOrder.map((item) => item.id)).toEqual(["art_unlinked"]);
+  });
+
+  it("orders unsynced data and image categories after document, diagram, and web", () => {
+    const multiKindItems: readonly ArtifactSummary[] = [
+      makeArtifact({ id: "art_img", kind: "image", title: "Hero Banner", entryPath: "hero.png" }),
+      makeArtifact({ id: "art_data", kind: "data", title: "Q4 Metrics", entryPath: "metrics.csv" }),
+      makeArtifact({ id: "art_doc", kind: "document", title: "Spec", entryPath: "spec.md" }),
+    ];
+    const model = buildProjectBookTree(multiKindItems, {
+      projectKey: "/workspace/alpha",
+      kindLabels: KIND_LABELS,
+    });
+    expect(model.nodes.map((node) => (node.type === "folder" ? node.name : node.id))).toEqual([
+      "Documents",
+      "Data",
+      "Image",
+    ]);
+    expect(model.flatOrder.map((item) => item.id)).toEqual(["art_doc", "art_data", "art_img"]);
   });
 });
 

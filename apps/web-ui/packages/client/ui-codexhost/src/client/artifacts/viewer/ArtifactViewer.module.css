@@ -58,6 +58,59 @@
   flex: none;
 }
 
+.pendingDraftsBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 16px;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 7%, var(--dsw-alias-bg-base));
+  box-shadow: inset 0 calc(var(--dsw-hairline-width) * -1) 0
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, var(--dsw-alias-border-l1));
+  font: var(--dsw-font-xs-13);
+  color: var(--dsw-alias-label-primary);
+  flex: none;
+}
+
+.pendingDraftsLead {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pendingDraftsDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-brand-primary);
+}
+
+.pendingDraftsText {
+  font: var(--dsw-font-xs-strong-13);
+  color: var(--dsw-alias-label-primary);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pendingDraftsActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: none;
+}
+
+.pendingDraftsPillBtn {
+  border-radius: var(--dsw-radius-pill);
+}
+
 .body {
   position: relative;
   display: flex;
@@ -261,7 +314,8 @@
 }
 
 @media (pointer: coarse) {
-  .historicalActions :global(button) {
+  .historicalActions :global(button),
+  .pendingDraftsActions :global(button) {
     min-height: 44px;
   }
 }

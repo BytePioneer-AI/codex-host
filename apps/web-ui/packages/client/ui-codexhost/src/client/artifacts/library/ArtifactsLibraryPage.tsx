@@ -21,8 +21,10 @@ import {
   Delete02Icon,
   File02Icon,
   Folder01Icon,
+  Image01Icon,
   Layers01Icon,
   MessageMultiple02Icon,
+  Table01Icon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
@@ -332,6 +334,8 @@ export function ArtifactsLibraryPage({
       { value: "document", label: t("kind.document"), controls: "artifacts-gallery-panel" },
       { value: "diagram", label: t("kind.diagram"), controls: "artifacts-gallery-panel" },
       { value: "web", label: t("kind.web"), controls: "artifacts-gallery-panel" },
+      { value: "data", label: t("kind.data"), controls: "artifacts-gallery-panel" },
+      { value: "image", label: t("kind.image"), controls: "artifacts-gallery-panel" },
     ],
     [t],
   );
@@ -626,6 +630,8 @@ export function ArtifactsLibraryPage({
     if (tab === "document") return File02Icon;
     if (tab === "diagram") return WorkflowSquare01Icon;
     if (tab === "web") return BrowserIcon;
+    if (tab === "data") return Table01Icon;
+    if (tab === "image") return Image01Icon;
     return Layers01Icon;
   }, [isTrash, tab]);
 

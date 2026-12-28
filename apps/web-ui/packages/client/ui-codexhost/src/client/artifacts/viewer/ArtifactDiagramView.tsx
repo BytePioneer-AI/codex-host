@@ -66,6 +66,8 @@ export interface ArtifactDiagramViewProps {
   readonly onSelectComment?: ((commentId: string) => void) | undefined;
   readonly onCreateComment?:
     ((anchor: ArtifactCommentAnchor, body: string) => Promise<void>) | undefined;
+  readonly onCreateAndSendComment?:
+    ((anchor: ArtifactCommentAnchor, body: string) => Promise<void>) | undefined;
   readonly onRenderedImageChange?: ((image: MermaidImage | null) => void) | undefined;
   readonly onNotify?: ((text: string, tone?: "success") => void) | undefined;
   readonly t: ArtifactsTranslate;
@@ -99,6 +101,7 @@ export function ArtifactDiagramView({
   selectedCommentId,
   onSelectComment,
   onCreateComment,
+  onCreateAndSendComment,
   onRenderedImageChange,
   onNotify,
   t,
@@ -323,6 +326,27 @@ export function ArtifactDiagramView({
     [entryPath, onCreateComment, pendingPin],
   );
 
+  const handleSubmitAndSendPin = useCallback(
+    async (body: string) => {
+      if (pendingPin === null || onCreateAndSendComment === undefined) return;
+      setSubmittingPin(true);
+      try {
+        await onCreateAndSendComment(
+          {
+            kind: "diagram_region",
+            filePath: entryPath,
+            pointRatio: { x: pendingPin.x, y: pendingPin.y },
+          },
+          body,
+        );
+        setPendingPin(null);
+      } finally {
+        setSubmittingPin(false);
+      }
+    },
+    [entryPath, onCreateAndSendComment, pendingPin],
+  );
+
   if (mode === "compare") {
     if (!isCompareValid) {
       return (
@@ -466,6 +490,9 @@ export function ArtifactDiagramView({
                   submitting={submittingPin}
                   onSelectComment={onSelectComment}
                   onSubmitPending={handleSubmitPin}
+                  onSubmitAndSendPending={
+                    onCreateAndSendComment !== undefined ? handleSubmitAndSendPin : undefined
+                  }
                   onCancelPending={() => setPendingPin(null)}
                   t={t}
                 />

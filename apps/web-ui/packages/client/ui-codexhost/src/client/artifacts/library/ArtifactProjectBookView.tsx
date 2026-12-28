@@ -14,12 +14,9 @@ import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
   BookOpen01Icon,
-  BrowserIcon,
-  File02Icon,
   Folder01Icon,
   SidebarLeft01Icon,
   UnfoldMoreIcon,
-  WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { ArtifactKind, ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
@@ -32,6 +29,7 @@ import {
   UiIcon,
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { artifactKindIconData } from "../artifact-format.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { ArtifactViewer } from "../viewer/ArtifactViewer.tsx";
 import {
@@ -58,18 +56,6 @@ export interface ArtifactProjectBookViewProps {
   readonly onBackToGrid: () => void;
   readonly onDeleted?: ((artifactId: string) => void) | undefined;
   readonly t: ArtifactsTranslate;
-}
-
-function kindIcon(kind: ArtifactKind) {
-  switch (kind) {
-    case "diagram":
-      return WorkflowSquare01Icon;
-    case "web":
-      return BrowserIcon;
-    case "document":
-    default:
-      return File02Icon;
-  }
 }
 
 export function ArtifactProjectBookView({
@@ -124,6 +110,8 @@ export function ArtifactProjectBookView({
       document: t("kind.document"),
       diagram: t("kind.diagram"),
       web: t("kind.web"),
+      data: t("kind.data"),
+      image: t("kind.image"),
     }),
     [t],
   );
@@ -354,7 +342,7 @@ export function ArtifactProjectBookView({
           onClick={() => handleSelectArtifact(item.id)}
         >
           <span className={css.artifactKindIcon} data-artifact-kind={item.kind} aria-hidden="true">
-            <UiIcon icon={kindIcon(item.kind)} size={14} />
+            <UiIcon icon={artifactKindIconData(item.kind)} size={14} />
           </span>
           <span className={css.artifactTitle}>{item.title}</span>
           <span className={css.artifactVersion}>v{String(item.headVersion)}</span>

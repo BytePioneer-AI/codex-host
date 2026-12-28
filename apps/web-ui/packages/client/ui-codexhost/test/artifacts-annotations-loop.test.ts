@@ -3,7 +3,11 @@ import { createElement } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ArtifactCommentRecord } from "@codexhost/shared-contracts/artifacts";
+import type {
+  ArtifactCommentAnchor,
+  ArtifactCommentRecord,
+} from "@codexhost/shared-contracts/artifacts";
+import { ArtifactAnnotationPins } from "../src/client/artifacts/annotations/ArtifactAnnotationPins.tsx";
 import { ArtifactCommentsDrawer } from "../src/client/artifacts/annotations/ArtifactCommentsDrawer.tsx";
 import { artifactsStore, type ArtifactAskTarget } from "../src/client/artifacts/artifacts-store.ts";
 import type { ArtifactsLocaleKey, ArtifactsTranslate } from "../src/client/artifacts/locales.ts";
@@ -12,6 +16,8 @@ import {
   ArtifactAskAgentPill,
   canSubmitAskAgentPill,
 } from "../src/client/artifacts/viewer/ArtifactAskAgentPill.tsx";
+import { shouldAutoOpenCommentsOnDraft } from "../src/client/artifacts/viewer/ArtifactViewer.tsx";
+import { PendingDraftsBar } from "../src/client/artifacts/viewer/PendingDraftsBar.tsx";
 import {
   applyDocumentAnnotationHighlights,
   buildDocumentAnnotationIndexMap,
@@ -371,5 +377,279 @@ describe("ArtifactAskAgentPill pending drafts integration", () => {
       disposeThread();
       disposeLibrary();
     }
+  });
+});
+
+function setNativeTextareaValue(textarea: HTMLTextAreaElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  setter?.call(textarea, value);
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+describe("ArtifactAnnotationPins dual-action composer", () => {
+  it("supports save draft, one-click add & send, and Cmd/Ctrl+Enter shortcut, falling back to single button when omitted", async () => {
+    const onSubmitPending = vi.fn(async () => {});
+    const onSubmitAndSendPending = vi.fn(async () => {});
+    const pending = { x: 0.4, y: 0.5, contextLabel: "图表位置 (40%, 50%)" };
+
+    const host = mount(
+      createElement(ArtifactAnnotationPins, {
+        comments: [],
+        pending,
+        onSubmitPending,
+        onSubmitAndSendPending,
+        onCancelPending: vi.fn(),
+        t,
+      }),
+    );
+
+    const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+    const saveDraftBtn = host.querySelector<HTMLButtonElement>("[data-artifact-pin-save-draft]")!;
+    const addAndSendBtn = host.querySelector<HTMLButtonElement>(
+      "[data-artifact-pin-add-and-send]",
+    )!;
+    expect(saveDraftBtn.textContent).toContain("先存草稿");
+    expect(addAndSendBtn.textContent).toContain("添加并发送");
+    expect(saveDraftBtn.disabled).toBe(true);
+    expect(addAndSendBtn.disabled).toBe(true);
+
+    act(() => {
+      setNativeTextareaValue(textarea, "  把标题字号加大  ");
+    });
+
+    await act(async () => {
+      saveDraftBtn.click();
+    });
+    expect(onSubmitPending).toHaveBeenCalledTimes(1);
+    expect(onSubmitPending).toHaveBeenCalledWith("把标题字号加大");
+    expect(onSubmitAndSendPending).not.toHaveBeenCalled();
+
+    await act(async () => {
+      addAndSendBtn.click();
+    });
+    expect(onSubmitAndSendPending).toHaveBeenCalledTimes(1);
+    expect(onSubmitAndSendPending).toHaveBeenCalledWith("把标题字号加大");
+
+    await act(async () => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }),
+      );
+    });
+    expect(onSubmitAndSendPending).toHaveBeenCalledTimes(2);
+
+    // Fallback without onSubmitAndSendPending renders single primary button
+    const fallbackHost = mount(
+      createElement(ArtifactAnnotationPins, {
+        comments: [],
+        pending,
+        onSubmitPending,
+        t,
+      }),
+    );
+    expect(fallbackHost.querySelector("[data-artifact-pin-add-and-send]")).toBeNull();
+    expect(fallbackHost.querySelector("[data-artifact-pin-save-draft]")?.textContent).toContain(
+      "加入待发批注",
+    );
+  });
+});
+
+describe("ArtifactCommentsDrawer general composer add-and-send loop", () => {
+  it("creates and sends general annotations directly via onCreateAndSendGeneral or fallback sequence", async () => {
+    const disposeThread = artifactsStore.setHasCurrentThreadResolver(() => true);
+    const disposeLibrary = artifactsStore.setIsLibraryActiveResolver(() => false);
+    const onCreateGeneral = vi.fn(async (_anchor: ArtifactCommentAnchor, _body: string) => {});
+    const onCreateAndSendGeneral = vi.fn(
+      async (_anchor: ArtifactCommentAnchor, _body: string, _target?: ArtifactAskTarget) => {},
+    );
+    const onSendDrafts = vi.fn(async (_target: ArtifactAskTarget) => {});
+
+    try {
+      const host = mount(
+        createElement(ArtifactCommentsDrawer, {
+          comments: [],
+          loading: false,
+          isDeleted: false,
+          surface: "rail",
+          originThreadId: "thr_origin",
+          onSendDrafts,
+          onCreateGeneral,
+          onCreateAndSendGeneral,
+          onUpdateDraft: vi.fn(async () => {}),
+          onDeleteDraft: vi.fn(async () => {}),
+          onReply: vi.fn(async () => {}),
+          onToggleResolve: vi.fn(async () => {}),
+          onClose: vi.fn(),
+          t,
+        }),
+      );
+
+      const input = host.querySelector<HTMLTextAreaElement>(
+        "[data-artifact-comments-general-input]",
+      )!;
+      const saveBtn = host.querySelector<HTMLButtonElement>("[data-artifact-comments-save-draft]")!;
+      const sendBtn = host.querySelector<HTMLButtonElement>(
+        "[data-artifact-comments-add-and-send]",
+      )!;
+
+      act(() => {
+        setNativeTextareaValue(input, "整体精简第三节");
+      });
+
+      await act(async () => {
+        sendBtn.click();
+      });
+
+      expect(onCreateAndSendGeneral).toHaveBeenCalledTimes(1);
+      expect(onCreateAndSendGeneral).toHaveBeenCalledWith(
+        { kind: "general" },
+        "整体精简第三节",
+        "current",
+      );
+      expect(input.value).toBe("");
+
+      // Save draft still uses onCreateGeneral without sending
+      act(() => {
+        setNativeTextareaValue(input, "先记一条草稿");
+      });
+      await act(async () => {
+        saveBtn.click();
+      });
+      expect(onCreateGeneral).toHaveBeenCalledWith({ kind: "general" }, "先记一条草稿");
+      expect(onSendDrafts).not.toHaveBeenCalled();
+
+      // Without onCreateAndSendGeneral, falls back to onCreateGeneral + onSendDrafts
+      const fallbackHost = mount(
+        createElement(ArtifactCommentsDrawer, {
+          comments: [],
+          loading: false,
+          isDeleted: false,
+          surface: "rail",
+          originThreadId: "thr_origin",
+          onSendDrafts,
+          onCreateGeneral,
+          onUpdateDraft: vi.fn(async () => {}),
+          onDeleteDraft: vi.fn(async () => {}),
+          onReply: vi.fn(async () => {}),
+          onToggleResolve: vi.fn(async () => {}),
+          onClose: vi.fn(),
+          t,
+        }),
+      );
+      const fallbackInput = fallbackHost.querySelector<HTMLTextAreaElement>(
+        "[data-artifact-comments-general-input]",
+      )!;
+      const fallbackSendBtn = fallbackHost.querySelector<HTMLButtonElement>(
+        "[data-artifact-comments-add-and-send]",
+      )!;
+      act(() => {
+        setNativeTextareaValue(fallbackInput, "补齐性能指标");
+      });
+      await act(async () => {
+        fallbackSendBtn.click();
+      });
+      expect(onCreateGeneral).toHaveBeenLastCalledWith({ kind: "general" }, "补齐性能指标");
+      expect(onSendDrafts).toHaveBeenCalledWith("current");
+    } finally {
+      disposeThread();
+      disposeLibrary();
+    }
+  });
+});
+
+describe("PendingDraftsBar and auto-open drawer policy", () => {
+  it("hides when count is 0, triggers review & direct send when pending, and respects open/sending states", async () => {
+    const onReview = vi.fn();
+    const onSend = vi.fn(async () => {});
+
+    const emptyHost = mount(
+      createElement(PendingDraftsBar, {
+        pendingCount: 0,
+        onReview,
+        onSend,
+        t,
+      }),
+    );
+    expect(emptyHost.querySelector("[data-artifact-pending-drafts-bar]")).toBeNull();
+
+    const host = mount(
+      createElement(PendingDraftsBar, {
+        pendingCount: 2,
+        commentsOpen: false,
+        sending: false,
+        onReview,
+        onSend,
+        t,
+      }),
+    );
+
+    const bar = host.querySelector<HTMLElement>("[data-artifact-pending-drafts-bar]")!;
+    expect(bar.textContent).toContain("已暂存 2 条批注待发送");
+
+    const reviewBtn = host.querySelector<HTMLButtonElement>("[data-artifact-pending-bar-review]")!;
+    const sendBtn = host.querySelector<HTMLButtonElement>("[data-artifact-pending-bar-send]")!;
+
+    act(() => {
+      reviewBtn.click();
+    });
+    expect(onReview).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      sendBtn.click();
+    });
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    const openSendingHost = mount(
+      createElement(PendingDraftsBar, {
+        pendingCount: 1,
+        commentsOpen: true,
+        sending: true,
+        onReview,
+        onSend,
+        t,
+      }),
+    );
+    expect(openSendingHost.querySelector("[data-artifact-pending-bar-review]")).toBeNull();
+    expect(
+      openSendingHost.querySelector<HTMLButtonElement>("[data-artifact-pending-bar-send]")
+        ?.disabled,
+    ).toBe(true);
+  });
+
+  it("auto-opens the comments drawer on draft creation only when closed, non-narrow, and wide enough", () => {
+    expect(
+      shouldAutoOpenCommentsOnDraft({
+        commentsOpen: false,
+        layoutTier: "medium",
+        containerWidth: 820,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoOpenCommentsOnDraft({
+        commentsOpen: false,
+        layoutTier: "wide",
+        containerWidth: 1120,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoOpenCommentsOnDraft({
+        commentsOpen: false,
+        layoutTier: "medium",
+        containerWidth: 819,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoOpenCommentsOnDraft({
+        commentsOpen: false,
+        layoutTier: "narrow",
+        containerWidth: 900,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAutoOpenCommentsOnDraft({
+        commentsOpen: true,
+        layoutTier: "wide",
+        containerWidth: 1120,
+      }),
+    ).toBe(false);
   });
 });

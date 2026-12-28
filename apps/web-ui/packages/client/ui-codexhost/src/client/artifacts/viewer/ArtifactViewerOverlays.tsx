@@ -42,6 +42,11 @@ export interface ArtifactViewerOverlaysProps {
   readonly onSelectComment: (commentId: string) => void;
   readonly onCloseComments: () => void;
   readonly onCreateComment: (anchor: ArtifactCommentAnchor, body: string) => Promise<void>;
+  readonly onCreateAndSendComment: (
+    anchor: ArtifactCommentAnchor,
+    body: string,
+    target?: ArtifactAskTarget,
+  ) => Promise<void>;
   readonly shareOpen: boolean;
   readonly shareAnchorEl: HTMLElement | null;
   readonly onCloseShare: () => void;
@@ -81,6 +86,7 @@ export function ArtifactViewerOverlays({
   onSelectComment,
   onCloseComments,
   onCreateComment,
+  onCreateAndSendComment,
   shareOpen,
   shareAnchorEl,
   onCloseShare,
@@ -146,6 +152,7 @@ export function ArtifactViewerOverlays({
             }}
             onSelectComment={onSelectComment}
             onCreateGeneral={onCreateComment}
+            onCreateAndSendGeneral={onCreateAndSendComment}
             onUpdateDraft={(id, body) =>
               artifactCommentsStore.updateDraft(id, body, hostId).then(() => undefined)
             }

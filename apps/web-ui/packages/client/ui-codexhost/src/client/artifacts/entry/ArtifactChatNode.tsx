@@ -21,7 +21,12 @@ import type { ArtifactKind, ArtifactStreamAction } from "@codexhost/shared-contr
 import { remoteSessionHostIdOf } from "../../groups/derive.ts";
 import { restoreDeletedArtifact } from "../artifacts-api.ts";
 import { artifactsStore } from "../artifacts-store.ts";
-import { artifactKindIcon, formatArtifactRelativeTime } from "../artifact-format.ts";
+import {
+  artifactFormatExtensionBadge,
+  artifactKindIcon,
+  formatArtifactRelativeTime,
+} from "../artifact-format.ts";
+import kindCss from "../artifact-kind.module.css";
 import { ArtifactMiniPaper } from "../library/ArtifactMiniPaper.tsx";
 import type { ArtifactsTranslate } from "../locales.ts";
 import type {} from "../artifact-node.ts";
@@ -36,6 +41,10 @@ export function resolveArtifactEntryPath(kind: ArtifactKind, entryPath?: string 
       return "diagram.mmd";
     case "web":
       return "index.html";
+    case "data":
+      return "data.csv";
+    case "image":
+      return "image.png";
     case "document":
     default:
       return "document.md";
@@ -208,6 +217,7 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
     : t("version.label", { version });
 
   const kindLabel = t(`kind.${effectiveKind}`);
+  const formatBadge = artifactFormatExtensionBadge(effectiveEntryPath);
   const timeText = formatArtifactRelativeTime(time, t);
   const compareTooltip = t("diff.compareLabel", { from: compareFrom, to: version });
 
@@ -273,6 +283,11 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
             {artifactKindIcon(effectiveKind, 12)}
             <span>{kindLabel}</span>
           </span>
+          {formatBadge !== null && (
+            <span className={kindCss.formatBadge} data-artifact-format-badge={formatBadge}>
+              {formatBadge}
+            </span>
+          )}
           <span className={css.metaSep} aria-hidden="true">
             ·
           </span>
@@ -297,7 +312,10 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
       <div className={css.previewStage}>
         <div className={css.previewMat}>
           <div
-            className={clsx(css.previewPaper, effectiveKind !== "diagram" && css.previewPaperFade)}
+            className={clsx(
+              css.previewPaper,
+              effectiveKind !== "diagram" && effectiveKind !== "image" && css.previewPaperFade,
+            )}
             aria-hidden="true"
             inert
           >
@@ -308,6 +326,7 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
               kind={effectiveKind}
               title={effectiveTitle}
               excerpt={effectiveExcerpt}
+              totalBytes={liveSummary?.totalBytes}
               t={t}
             />
           </div>

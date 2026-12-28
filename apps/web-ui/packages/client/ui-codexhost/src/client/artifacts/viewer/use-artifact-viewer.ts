@@ -7,10 +7,12 @@ import {
   useSyncExternalStore,
   type SetStateAction,
 } from "react";
-import type {
-  ArtifactDetail,
-  ArtifactDiffResult,
-  ArtifactVersionSummary,
+import {
+  isBinaryArtifactPath,
+  type ArtifactDetail,
+  type ArtifactDiffResult,
+  type ArtifactKind,
+  type ArtifactVersionSummary,
 } from "@codexhost/shared-contracts/artifacts";
 import {
   ArtifactsApiError,
@@ -27,6 +29,11 @@ import {
 import { artifactsStore, type ArtifactViewerMode } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import type { ConflictState } from "./ArtifactDocumentEditor.tsx";
+
+export function shouldLoadTextContent(kind: ArtifactKind, entryPath: string): boolean {
+  if (isBinaryArtifactPath(entryPath)) return false;
+  return kind === "document" || kind === "diagram" || kind === "data";
+}
 
 export function resolveVersionFetchTarget(
   selectedVersion: number | undefined,
@@ -180,7 +187,8 @@ export function useArtifactViewer({
           headVersion: fetched.artifact.headVersion,
         });
         let nextContent = "";
-        if (fetched.artifact.kind === "document" || fetched.artifact.kind === "diagram") {
+        const loadText = shouldLoadTextContent(fetched.artifact.kind, fetched.artifact.entryPath);
+        if (loadText) {
           const fileResult = await readArtifactFile(artifactId, {
             version: resolvedVersion,
             path: fetched.artifact.entryPath,
@@ -192,7 +200,7 @@ export function useArtifactViewer({
         }
         setDetail(fetched);
         setContent(nextContent);
-        if (fetched.artifact.kind === "document" || fetched.artifact.kind === "diagram") {
+        if (loadText && fetched.artifact.kind === "document") {
           setDraft((prev) =>
             modeRef.current === "edit" && prev !== contentRef.current ? prev : nextContent,
           );
@@ -231,11 +239,16 @@ export function useArtifactViewer({
   }, [artifactId, hostId, artifactRevision]);
 
   const detailKind = detail?.artifact.kind;
+  const detailEntryPath = detail?.artifact.entryPath;
   const detailVersion = detail?.version.version;
 
   useEffect(() => {
     if (mode === "edit") return;
-    if (detailKind !== undefined && detailKind !== "document") {
+    const isMarkdownDiffable =
+      detailKind === "document" &&
+      detailEntryPath !== undefined &&
+      !isBinaryArtifactPath(detailEntryPath);
+    if (detailKind !== undefined && !isMarkdownDiffable) {
       setDiff(null);
       diffKeyRef.current = null;
       setDiffLoading(false);
@@ -283,7 +296,16 @@ export function useArtifactViewer({
         if (!controller.signal.aborted && !isReadMode) setDiffLoading(false);
       });
     return () => controller.abort();
-  }, [artifactId, compareFrom, compareTo, detailKind, detailVersion, hostId, mode]);
+  }, [
+    artifactId,
+    compareFrom,
+    compareTo,
+    detailEntryPath,
+    detailKind,
+    detailVersion,
+    hostId,
+    mode,
+  ]);
 
   const handleSave = useCallback(
     async (overrideBaseVersion?: number) => {
@@ -335,6 +357,47 @@ export function useArtifactViewer({
     [artifactId, detail, draft, hostId, onNotify, saving, t],
   );
 
+  const saveRawContent = useCallback(
+    async (nextText: string): Promise<boolean> => {
+      if (detail === null || saving) return false;
+      setSaving(true);
+      try {
+        const updated = await updateArtifactUserEdit({
+          artifactId,
+          baseVersion: detail.artifact.headVersion,
+          content: nextText,
+          path: detail.artifact.entryPath,
+          hostId,
+        });
+        setDetail(updated);
+        setContent(nextText);
+        if (
+          updated.artifact.kind === "document" &&
+          !isBinaryArtifactPath(updated.artifact.entryPath)
+        ) {
+          setDraft(nextText);
+        }
+        followingLatestRef.current = true;
+        explicitHistoricalRef.current = false;
+        setSelectedVersionState(undefined);
+        setConflict(null);
+        artifactsStore.recordSummary(updated.artifact, hostId);
+        artifactsStore.notifyMutation(artifactId, hostId);
+        onNotify(t("toast.saved", { version: updated.version.version }), "success");
+        return true;
+      } catch (error: unknown) {
+        if (isArtifactsVersionConflict(error)) {
+          artifactsStore.notifyMutation(artifactId, hostId);
+        }
+        onNotify(t("error.saveFailed"));
+        return false;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [artifactId, detail, hostId, onNotify, saving, t],
+  );
+
   const handleRename = useCallback(
     async (nextTitle: string) => {
       try {
@@ -362,7 +425,11 @@ export function useArtifactViewer({
           { hostId },
         );
         let restoredContent = "";
-        if (restored.artifact.kind === "document" || restored.artifact.kind === "diagram") {
+        const loadRestoredText = shouldLoadTextContent(
+          restored.artifact.kind,
+          restored.artifact.entryPath,
+        );
+        if (loadRestoredText) {
           const fileResult = await readArtifactFile(artifactId, {
             version: restored.version.version,
             path: restored.artifact.entryPath,
@@ -372,7 +439,7 @@ export function useArtifactViewer({
         }
         setDetail(restored);
         setContent(restoredContent);
-        setDraft(restoredContent);
+        setDraft(loadRestoredText && restored.artifact.kind === "document" ? restoredContent : "");
         followingLatestRef.current = true;
         explicitHistoricalRef.current = false;
         setSelectedVersionState(undefined);
@@ -431,6 +498,7 @@ export function useArtifactViewer({
     conflict,
     setConflict,
     handleSave,
+    saveRawContent,
     handleRename,
     handleRestoreVersion,
     handleDelete,

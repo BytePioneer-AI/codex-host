@@ -31,6 +31,18 @@
   --artifact-aura: var(--dsw-static-blue-450);
 }
 
+.card[data-artifact-kind="data"] {
+  --artifact-aura: color-mix(in srgb, var(--dsw-static-green-450) 54%, var(--dsw-static-blue-450));
+}
+
+.card[data-artifact-kind="image"] {
+  --artifact-aura: color-mix(
+    in srgb,
+    var(--dsw-static-red-400) 48%,
+    var(--dsw-static-deepseek-400)
+  );
+}
+
 :global(body[data-ds-dark-theme]) .card {
   background: var(--dsw-alias-bg-layer-1);
   box-shadow: inset 0 0 0 var(--dsw-hairline-width)
@@ -205,6 +217,22 @@
 
 .kindMark[data-kind="diagram"] {
   color: var(--dsw-alias-state-success-primary);
+}
+
+.kindMark[data-kind="data"] {
+  color: color-mix(in srgb, var(--dsw-static-green-600) 56%, var(--dsw-static-blue-600));
+}
+
+.kindMark[data-kind="image"] {
+  color: color-mix(in srgb, var(--dsw-static-red-500) 48%, var(--dsw-static-deepseek-500));
+}
+
+:global(body[data-ds-dark-theme]) .kindMark[data-kind="data"] {
+  color: color-mix(in srgb, var(--dsw-static-green-400) 58%, var(--dsw-static-blue-400));
+}
+
+:global(body[data-ds-dark-theme]) .kindMark[data-kind="image"] {
+  color: color-mix(in srgb, var(--dsw-static-red-400) 48%, var(--dsw-static-deepseek-400));
 }
 
 .metaSep {

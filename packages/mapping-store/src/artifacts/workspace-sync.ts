@@ -16,6 +16,7 @@ import {
   ARTIFACT_DISK_FILE_MAX_BYTES,
   ARTIFACT_ERROR_CODES,
   artifactWorkspaceSyncParamsSchema,
+  isBinaryArtifactPath,
   normalizeArtifactRelPath,
   type ArtifactDetail,
   type ArtifactKind,
@@ -25,6 +26,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import type { ArtifactCasStore } from "./cas.js";
+import { looksBinaryBuffer } from "./diff.js";
 import {
   ArtifactsStoreError,
   type ArtifactRow,
@@ -42,15 +44,19 @@ export interface WorkspaceSyncStoreContext {
 }
 
 const WORKSPACE_SYNC_EXTENSION_BY_KIND: Readonly<Record<ArtifactKind, RegExp>> = {
-  document: /\.(?:md|markdown)$/iu,
-  diagram: /\.(?:mmd|mermaid|svg)$/iu,
+  document: /\.(?:md|markdown|pdf|docx|pptx)$/iu,
+  diagram: /\.(?:mmd|mermaid|svg|excalidraw)$/iu,
   web: /\.(?:html|htm|jsx|tsx)$/iu,
+  data: /\.(?:csv|tsv|xlsx|xls|json|yaml|yml|toml|xml)$/iu,
+  image: /\.(?:png|jpg|jpeg|webp|gif)$/iu,
 };
 
 const WORKSPACE_SYNC_EXTENSIONS_LABEL_BY_KIND: Readonly<Record<ArtifactKind, string>> = {
-  document: ".md/.markdown",
-  diagram: ".mmd/.mermaid/.svg",
+  document: ".md/.markdown/.pdf/.docx/.pptx",
+  diagram: ".mmd/.mermaid/.svg/.excalidraw",
   web: ".html/.htm/.jsx/.tsx",
+  data: ".csv/.tsv/.xlsx/.xls/.json/.yaml/.yml/.toml/.xml",
+  image: ".png/.jpg/.jpeg/.webp/.gif",
 };
 
 function sha256Hex(buffer: Buffer): string {
@@ -465,7 +471,25 @@ export async function runArtifactWorkspaceSync(
   });
 
   if (parsed.action === "diff") {
-    const artifactText = (await ctx.cas.readAll(artifactSha256)).toString("utf8");
+    const artifactBuf = await ctx.cas.readAll(artifactSha256);
+    const isBinary =
+      isBinaryArtifactPath(artifact.entry_path) ||
+      isBinaryArtifactPath(target.relPath) ||
+      looksBinaryBuffer(artifactBuf) ||
+      (diskBuf !== null && looksBinaryBuffer(diskBuf));
+    if (isBinary) {
+      return {
+        artifactId: artifact.id,
+        boundPath: target.relPath,
+        state,
+        headVersion: artifact.head_version,
+        artifactSha256,
+        diskSha256,
+        lastSyncedSha256: artifact.workspace_sync_sha256,
+        diskExists: target.diskExists,
+      };
+    }
+    const artifactText = artifactBuf.toString("utf8");
     const diskText = diskBuf ? diskBuf.toString("utf8") : "";
     const oldText = state === "disk_ahead" ? artifactText : diskText;
     const newText = state === "disk_ahead" ? diskText : artifactText;

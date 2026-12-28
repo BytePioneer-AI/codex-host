@@ -23,11 +23,18 @@ import { artifactCommentsStore } from "../annotations/artifact-comments-store.ts
 import { ArtifactCommentsDrawer } from "../annotations/ArtifactCommentsDrawer.tsx";
 import { VersionHistoryDrawer } from "../history/VersionHistoryDrawer.tsx";
 import type { ArtifactsTranslate } from "../locales.ts";
+import { ArtifactDataView } from "./ArtifactDataView.tsx";
 import { ArtifactDiagramView } from "./ArtifactDiagramView.tsx";
 import type { ConflictState } from "./ArtifactDocumentEditor.tsx";
 import { ArtifactDocumentView } from "./ArtifactDocumentView.tsx";
+import { ArtifactExcalidrawView } from "./ArtifactExcalidrawView.tsx";
+import { ArtifactImageView } from "./ArtifactImageView.tsx";
+import { ArtifactOfficeView } from "./ArtifactOfficeView.tsx";
+import { ArtifactPdfView } from "./ArtifactPdfView.tsx";
 import type { ViewerLayoutTier } from "./ArtifactViewerBar.tsx";
 import { ArtifactWebView } from "./ArtifactWebView.tsx";
+import { classifyDocumentEntry } from "./artifact-binary-reader.ts";
+import { isExcalidrawPath } from "./excalidraw-scene.ts";
 import css from "./ArtifactViewer.module.css";
 
 const DRAWER_EXIT_MS = 150;
@@ -62,6 +69,7 @@ export interface ArtifactViewerStageProps {
   readonly conflict: ConflictState | null;
   readonly onDraftChange: (next: string) => void;
   readonly onSave: (overrideVersion?: number) => void;
+  readonly onSaveRawContent?: ((nextText: string) => Promise<boolean>) | undefined;
   readonly onCancelEdit: () => void;
   readonly versions: readonly ArtifactVersionSummary[];
   readonly versionsLoading: boolean;
@@ -79,6 +87,11 @@ export interface ArtifactViewerStageProps {
   readonly onSendDrafts: (target: ArtifactAskTarget, extraPrompt?: string) => Promise<boolean>;
   readonly onSelectComment: (id: string) => void;
   readonly onCreateComment: (anchor: ArtifactCommentAnchor, body: string) => Promise<void>;
+  readonly onCreateAndSendComment: (
+    anchor: ArtifactCommentAnchor,
+    body: string,
+    target?: ArtifactAskTarget,
+  ) => Promise<void>;
   readonly activeRightRail: "history" | "comments" | null;
   readonly onCloseHistory: () => void;
   readonly onCloseComments: () => void;
@@ -117,6 +130,7 @@ export function ArtifactViewerStage({
   conflict,
   onDraftChange,
   onSave,
+  onSaveRawContent,
   onCancelEdit,
   versions,
   versionsLoading,
@@ -134,6 +148,7 @@ export function ArtifactViewerStage({
   onSendDrafts,
   onSelectComment,
   onCreateComment,
+  onCreateAndSendComment,
   activeRightRail,
   onCloseHistory,
   onCloseComments,
@@ -176,91 +191,205 @@ export function ArtifactViewerStage({
             className={css.stageContent}
             data-transitioning={isStaleVersion ? "true" : undefined}
           >
-            {detail !== null && detail.artifact.kind === "document" ? (
-              <ArtifactDocumentView
-                artifactId={artifactId}
-                mode={mode}
-                layoutTier={layoutTier}
-                containerWidth={containerWidth}
-                canSplitEdit={canSplitEdit}
-                title={detail.artifact.title}
-                activeVersion={activeVersion}
-                authorKind={detail.version.authorKind}
-                projectPath={detail.artifact.projectPath}
-                updatedAt={detail.version.createdAt || detail.artifact.updatedAt}
-                content={content}
-                entryPath={detail.artifact.entryPath}
-                headings={headings}
-                comments={comments}
-                selectedCommentId={selectedCommentId}
-                onSelectComment={onSelectComment}
-                originThreadId={originThreadId ?? detail.artifact.originThreadId}
-                pendingDraftCount={pendingDraftCount}
-                onSendPendingDrafts={onSendDrafts}
-                anchor={anchor}
-                anchorSeq={requestSeq}
-                outlineOpen={outlineOpen}
-                onCloseOutline={onCloseOutline}
-                diff={diff}
-                diffLoading={diffLoading}
-                compareFromVersion={compareFrom}
-                compareToVersion={compareTo}
-                draft={draft}
-                isDirty={isDirty}
-                saving={saving}
-                conflict={conflict}
-                onDraftChange={onDraftChange}
-                onSave={onSave}
-                onCancelEdit={onCancelEdit}
-                onNotify={onNotify}
-                isDeleted={isDeleted}
-                onCreateTextComment={onCreateComment}
-                t={t}
-              />
-            ) : detail !== null && detail.artifact.kind === "diagram" ? (
-              <ArtifactDiagramView
-                artifactId={artifactId}
-                title={detail.artifact.title}
-                version={activeVersion}
-                entryPath={detail.artifact.entryPath}
-                mediaType={entryMediaType}
-                content={content}
-                mode={mode}
-                compareFromVersion={compareFrom}
-                compareToVersion={compareTo}
-                hostId={hostId}
-                isDeleted={isDeleted}
-                comments={comments}
-                selectedCommentId={selectedCommentId}
-                onSelectComment={onSelectComment}
-                onCreateComment={onCreateComment}
-                onRenderedImageChange={onRenderedImageChange}
-                onNotify={onNotify}
-                t={t}
-              />
-            ) : detail !== null && detail.artifact.kind === "web" ? (
-              <ArtifactWebView
-                artifactId={artifactId}
-                title={detail.artifact.title}
-                version={activeVersion}
-                entryPath={detail.artifact.entryPath}
-                mode={mode}
-                compareFromVersion={compareFrom}
-                compareToVersion={compareTo}
-                hostId={hostId}
-                isDeleted={isDeleted}
-                comments={comments}
-                selectedCommentId={selectedCommentId}
-                onSelectComment={onSelectComment}
-                onCreateComment={onCreateComment}
-                onNotify={onNotify}
-                t={t}
-              />
-            ) : (
-              <div className={css.stateBox}>
-                <p className={css.stateHint}>{t("unsupported.kind")}</p>
-              </div>
-            )}
+            {(() => {
+              if (detail === null) {
+                return (
+                  <div className={css.stateBox}>
+                    <p className={css.stateHint}>{t("unsupported.kind")}</p>
+                  </div>
+                );
+              }
+              if (detail.artifact.kind === "document") {
+                const docFormat = classifyDocumentEntry(detail.artifact.entryPath, entryMediaType);
+                if (docFormat === "pdf") {
+                  return (
+                    <ArtifactPdfView
+                      artifactId={artifactId}
+                      title={detail.artifact.title}
+                      version={activeVersion}
+                      entryPath={detail.artifact.entryPath}
+                      hostId={hostId}
+                      onNotify={onNotify}
+                      t={t}
+                    />
+                  );
+                }
+                if (docFormat === "docx" || docFormat === "pptx") {
+                  return (
+                    <ArtifactOfficeView
+                      format={docFormat}
+                      artifactId={artifactId}
+                      title={detail.artifact.title}
+                      version={activeVersion}
+                      entryPath={detail.artifact.entryPath}
+                      mediaType={entryMediaType}
+                      hostId={hostId}
+                      onNotify={onNotify}
+                      t={t}
+                    />
+                  );
+                }
+                return (
+                  <ArtifactDocumentView
+                    artifactId={artifactId}
+                    mode={mode}
+                    layoutTier={layoutTier}
+                    containerWidth={containerWidth}
+                    canSplitEdit={canSplitEdit}
+                    title={detail.artifact.title}
+                    activeVersion={activeVersion}
+                    authorKind={detail.version.authorKind}
+                    projectPath={detail.artifact.projectPath}
+                    updatedAt={detail.version.createdAt || detail.artifact.updatedAt}
+                    content={content}
+                    entryPath={detail.artifact.entryPath}
+                    headings={headings}
+                    comments={comments}
+                    selectedCommentId={selectedCommentId}
+                    onSelectComment={onSelectComment}
+                    originThreadId={originThreadId ?? detail.artifact.originThreadId}
+                    pendingDraftCount={pendingDraftCount}
+                    onSendPendingDrafts={onSendDrafts}
+                    anchor={anchor}
+                    anchorSeq={requestSeq}
+                    outlineOpen={outlineOpen}
+                    onCloseOutline={onCloseOutline}
+                    diff={diff}
+                    diffLoading={diffLoading}
+                    compareFromVersion={compareFrom}
+                    compareToVersion={compareTo}
+                    draft={draft}
+                    isDirty={isDirty}
+                    saving={saving}
+                    conflict={conflict}
+                    onDraftChange={onDraftChange}
+                    onSave={onSave}
+                    onCancelEdit={onCancelEdit}
+                    onNotify={onNotify}
+                    isDeleted={isDeleted}
+                    onCreateTextComment={onCreateComment}
+                    t={t}
+                  />
+                );
+              }
+              if (detail.artifact.kind === "diagram") {
+                if (isExcalidrawPath(detail.artifact.entryPath, entryMediaType)) {
+                  return (
+                    <ArtifactExcalidrawView
+                      artifactId={artifactId}
+                      title={detail.artifact.title}
+                      version={activeVersion}
+                      entryPath={detail.artifact.entryPath}
+                      content={content}
+                      mode={mode}
+                      isDeleted={isDeleted}
+                      saving={saving}
+                      onSaveContent={
+                        onSaveRawContent !== undefined
+                          ? async (nextText) => {
+                              await onSaveRawContent(nextText);
+                            }
+                          : undefined
+                      }
+                      onNotify={onNotify}
+                      t={t}
+                    />
+                  );
+                }
+                return (
+                  <ArtifactDiagramView
+                    artifactId={artifactId}
+                    title={detail.artifact.title}
+                    version={activeVersion}
+                    entryPath={detail.artifact.entryPath}
+                    mediaType={entryMediaType}
+                    content={content}
+                    mode={mode}
+                    compareFromVersion={compareFrom}
+                    compareToVersion={compareTo}
+                    hostId={hostId}
+                    isDeleted={isDeleted}
+                    comments={comments}
+                    selectedCommentId={selectedCommentId}
+                    onSelectComment={onSelectComment}
+                    onCreateComment={onCreateComment}
+                    onCreateAndSendComment={onCreateAndSendComment}
+                    onRenderedImageChange={onRenderedImageChange}
+                    onNotify={onNotify}
+                    t={t}
+                  />
+                );
+              }
+              if (detail.artifact.kind === "web") {
+                return (
+                  <ArtifactWebView
+                    artifactId={artifactId}
+                    title={detail.artifact.title}
+                    version={activeVersion}
+                    entryPath={detail.artifact.entryPath}
+                    mode={mode}
+                    compareFromVersion={compareFrom}
+                    compareToVersion={compareTo}
+                    hostId={hostId}
+                    isDeleted={isDeleted}
+                    comments={comments}
+                    selectedCommentId={selectedCommentId}
+                    onSelectComment={onSelectComment}
+                    onCreateComment={onCreateComment}
+                    onCreateAndSendComment={onCreateAndSendComment}
+                    onNotify={onNotify}
+                    t={t}
+                  />
+                );
+              }
+              if (detail.artifact.kind === "data") {
+                return (
+                  <ArtifactDataView
+                    artifactId={artifactId}
+                    title={detail.artifact.title}
+                    version={activeVersion}
+                    entryPath={detail.artifact.entryPath}
+                    mediaType={entryMediaType}
+                    content={content}
+                    mode={mode}
+                    compareFromVersion={compareFrom}
+                    compareToVersion={compareTo}
+                    hostId={hostId}
+                    isDeleted={isDeleted}
+                    onNotify={onNotify}
+                    t={t}
+                  />
+                );
+              }
+              if (detail.artifact.kind === "image") {
+                return (
+                  <ArtifactImageView
+                    artifactId={artifactId}
+                    title={detail.artifact.title}
+                    version={activeVersion}
+                    entryPath={detail.artifact.entryPath}
+                    mediaType={entryMediaType}
+                    mode={mode}
+                    compareFromVersion={compareFrom}
+                    compareToVersion={compareTo}
+                    hostId={hostId}
+                    isDeleted={isDeleted}
+                    comments={comments}
+                    selectedCommentId={selectedCommentId}
+                    onSelectComment={onSelectComment}
+                    onCreateComment={onCreateComment}
+                    onCreateAndSendComment={onCreateAndSendComment}
+                    onNotify={onNotify}
+                    t={t}
+                  />
+                );
+              }
+              return (
+                <div className={css.stateBox}>
+                  <p className={css.stateHint}>{t("unsupported.kind")}</p>
+                </div>
+              );
+            })()}
           </div>
         )}
       </div>
@@ -301,6 +430,7 @@ export function ArtifactViewerStage({
               }}
               onSelectComment={onSelectComment}
               onCreateGeneral={onCreateComment}
+              onCreateAndSendGeneral={onCreateAndSendComment}
               onUpdateDraft={(id, body) =>
                 artifactCommentsStore.updateDraft(id, body, hostId).then(() => undefined)
               }

@@ -9,8 +9,73 @@ export const ARTIFACT_EVENT_ID_PATTERN = /^aev_[0-9A-HJKMNP-TV-Z]{26}$/u;
 export const ARTIFACT_COMMENT_ID_PATTERN = /^cmt_[0-9A-HJKMNP-TV-Z]{26}$/u;
 export const ARTIFACT_REPLY_ID_PATTERN = /^cmr_[0-9A-HJKMNP-TV-Z]{26}$/u;
 
-export const ARTIFACT_KINDS = ["document", "diagram", "web"] as const;
+export const ARTIFACT_KINDS = ["document", "diagram", "web", "data", "image"] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
+
+const ARTIFACT_KIND_BY_EXTENSION: Readonly<Record<string, ArtifactKind>> = {
+  ".md": "document",
+  ".markdown": "document",
+  ".pdf": "document",
+  ".docx": "document",
+  ".pptx": "document",
+  ".mmd": "diagram",
+  ".mermaid": "diagram",
+  ".svg": "diagram",
+  ".excalidraw": "diagram",
+  ".html": "web",
+  ".htm": "web",
+  ".jsx": "web",
+  ".tsx": "web",
+  ".csv": "data",
+  ".tsv": "data",
+  ".xlsx": "data",
+  ".xls": "data",
+  ".json": "data",
+  ".yaml": "data",
+  ".yml": "data",
+  ".toml": "data",
+  ".xml": "data",
+  ".png": "image",
+  ".jpg": "image",
+  ".jpeg": "image",
+  ".webp": "image",
+  ".gif": "image",
+};
+
+const BINARY_ARTIFACT_EXTENSIONS = new Set([
+  ".pdf",
+  ".docx",
+  ".pptx",
+  ".xlsx",
+  ".xls",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+]);
+
+function extractLowerArtifactExtension(relPath: string): string {
+  const trimmed = relPath.trim();
+  if (trimmed.length === 0) return "";
+  const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  const base = lastSlash === -1 ? trimmed : trimmed.slice(lastSlash + 1);
+  const dotIndex = base.lastIndexOf(".");
+  if (dotIndex <= 0 || dotIndex === base.length - 1) return "";
+  return base.slice(dotIndex).toLowerCase();
+}
+
+/** Infer an ArtifactKind from a relative or local file path extension. */
+export function inferArtifactKindFromPath(relPath: string): ArtifactKind | null {
+  const ext = extractLowerArtifactExtension(relPath);
+  return ARTIFACT_KIND_BY_EXTENSION[ext] ?? null;
+}
+
+/** Return true when a file path extension denotes a binary (non-UTF-8 text) artifact format. */
+export function isBinaryArtifactPath(relPath: string): boolean {
+  const ext = extractLowerArtifactExtension(relPath);
+  return BINARY_ARTIFACT_EXTENSIONS.has(ext);
+}
 
 export const ARTIFACT_AUTHOR_KINDS = ["agent", "user", "sync", "promote"] as const;
 export type ArtifactAuthorKind = (typeof ARTIFACT_AUTHOR_KINDS)[number];

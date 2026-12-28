@@ -8,6 +8,7 @@ import {
   Copy01Icon,
   Delete02Icon,
   Doc01Icon,
+  Download01Icon,
   File02Icon,
   FileZipIcon,
   FolderLinksIcon,
@@ -22,7 +23,19 @@ import {
 import type { ArtifactKind, ArtifactVersionSummary } from "@codexhost/shared-contracts/artifacts";
 import { UiIcon, type MenuEntry } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactsTranslate } from "../locales.ts";
+import { classifyDocumentEntry } from "./artifact-binary-reader.ts";
 import { isSvgDiagramPath } from "./diagram-utils.ts";
+import { isExcalidrawPath } from "./excalidraw-scene.ts";
+
+function entryExtensionValue(entryPath: string): string | undefined {
+  const clean = entryPath.trim().split(/[?#]/u, 1)[0]?.toLowerCase() ?? "";
+  if (clean.endsWith(".excalidraw.json")) return ".excalidraw";
+  const lastSlash = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+  const base = lastSlash === -1 ? clean : clean.slice(lastSlash + 1);
+  const dotIdx = base.lastIndexOf(".");
+  if (dotIdx <= 0 || dotIdx === base.length - 1) return undefined;
+  return base.slice(dotIdx);
+}
 
 export function buildVersionMenuItems(
   versions: readonly ArtifactVersionSummary[],
@@ -80,7 +93,15 @@ export function buildExportMenuItems(
 
   if (kind === "diagram") {
     const items: MenuEntry[] = [heading];
-    if (!isSvgDiagramPath(entryPath)) {
+    if (isExcalidrawPath(entryPath)) {
+      items.push({
+        id: "download-original",
+        label: t("action.exportExcalidraw"),
+        value: ".excalidraw",
+        icon: createElement(UiIcon, { icon: Download01Icon, size: 14 }),
+        disabled: exporting,
+      });
+    } else if (!isSvgDiagramPath(entryPath)) {
       items.push({
         id: "export-mmd",
         label: t("action.exportMmd"),
@@ -119,6 +140,25 @@ export function buildExportMenuItems(
         label: t("action.exportZip"),
         value: ".zip",
         icon: createElement(UiIcon, { icon: FileZipIcon, size: 14 }),
+        disabled: exporting,
+      },
+    ];
+    if (bindWorkspaceEntry !== null) {
+      items.push({ type: "separator", id: "sep-export-actions" }, bindWorkspaceEntry);
+    }
+    return items;
+  }
+
+  const docFormat = kind === "document" ? classifyDocumentEntry(entryPath) : null;
+  if (kind === "data" || kind === "image" || (docFormat !== null && docFormat !== "markdown")) {
+    const ext = entryExtensionValue(entryPath);
+    const items: MenuEntry[] = [
+      heading,
+      {
+        id: "download-original",
+        label: t("action.downloadOriginal"),
+        ...(ext !== undefined ? { value: ext } : {}),
+        icon: createElement(UiIcon, { icon: Download01Icon, size: 14 }),
         disabled: exporting,
       },
     ];

@@ -8,7 +8,7 @@ import {
   UiIcon,
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { artifactKindIcon } from "../artifact-format.ts";
+import { artifactFormatExtensionBadge, artifactKindIcon } from "../artifact-format.ts";
 import kindCss from "../artifact-kind.module.css";
 import type { ArtifactsTranslate } from "../locales.ts";
 import css from "./ArtifactViewerBar.module.css";
@@ -17,6 +17,7 @@ export interface ArtifactBarTitleProps {
   readonly artifactId: string;
   readonly title: string;
   readonly kind: ArtifactKind;
+  readonly entryPath?: string | undefined;
   readonly surface: "sidebar" | "main" | "sheet";
   readonly isDeleted: boolean;
   readonly renaming: boolean;
@@ -32,6 +33,7 @@ export function ArtifactBarTitle({
   artifactId,
   title,
   kind,
+  entryPath,
   surface,
   isDeleted,
   renaming,
@@ -95,6 +97,11 @@ export function ArtifactBarTitle({
     }));
   }, [canSwitch, switcherItems, t]);
 
+  const formatBadge = useMemo(
+    () => (entryPath ? artifactFormatExtensionBadge(entryPath) : null),
+    [entryPath],
+  );
+
   if (renaming) {
     return (
       <input
@@ -148,6 +155,11 @@ export function ArtifactBarTitle({
               {artifactKindIcon(kind, 12)}
             </span>
             <span className={css.titleText}>{title}</span>
+            {formatBadge !== null && (
+              <span className={kindCss.formatBadge} data-artifact-format-badge={formatBadge}>
+                {formatBadge}
+              </span>
+            )}
             <span className={css.chevron} aria-hidden="true">
               <UiIcon icon={ArrowDown01Icon} size={12} />
             </span>
@@ -171,6 +183,11 @@ export function ArtifactBarTitle({
         {artifactKindIcon(kind, 12)}
       </span>
       <span className={css.titleText}>{title}</span>
+      {formatBadge !== null && (
+        <span className={kindCss.formatBadge} data-artifact-format-badge={formatBadge}>
+          {formatBadge}
+        </span>
+      )}
     </button>
   );
 }

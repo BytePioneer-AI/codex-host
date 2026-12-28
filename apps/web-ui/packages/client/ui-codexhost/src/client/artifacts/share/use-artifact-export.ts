@@ -1,5 +1,6 @@
 /** Export and copy actions for local artifacts (Word .docx, PDF, Markdown, HTML, Diagram .mmd/.svg/.png, Web .zip). */
 import { useCallback, useState } from "react";
+import { isBinaryArtifactPath } from "@codexhost/shared-contracts/artifacts";
 import {
   diagramPng,
   saveExportedBlob,
@@ -7,7 +8,13 @@ import {
   type MermaidImage,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { buildArtifactExportUrl } from "../artifacts-api.ts";
+import { downloadArtifactBytes, readArtifactFileBytes } from "../viewer/artifact-binary-reader.ts";
 import { readIsDarkTheme } from "../viewer/diagram-utils.ts";
+import {
+  isExcalidrawPath,
+  parseExcalidrawScene,
+  renderExcalidrawToSvgString,
+} from "../viewer/excalidraw-scene.ts";
 import {
   DOCX_MIME_TYPE,
   buildMarkdownDocxBlob,
@@ -18,6 +25,8 @@ export interface UseArtifactExportOptions {
   readonly artifactId: string;
   readonly title: string;
   readonly version: number;
+  readonly entryPath: string;
+  readonly mediaType?: string | undefined;
   readonly content: string | null;
   readonly diagramImage?: MermaidImage | null | undefined;
   readonly hostId?: string | undefined;
@@ -27,6 +36,21 @@ export interface UseArtifactExportOptions {
     readonly exported: string;
     readonly exportFailed: string;
   };
+}
+
+function resolveOriginalFileName(title: string, entryPath: string): string {
+  const cleanPath = entryPath.trim().split(/[?#]/u, 1)[0] ?? "";
+  const base = cleanPath.slice(
+    Math.max(cleanPath.lastIndexOf("/"), cleanPath.lastIndexOf("\\")) + 1,
+  );
+  if (base.toLowerCase().endsWith(".excalidraw.json")) {
+    return sanitizeExportFilename(title, "excalidraw");
+  }
+  const dotIdx = base.lastIndexOf(".");
+  if (dotIdx > 0 && dotIdx < base.length - 1) {
+    return sanitizeExportFilename(title, base.slice(dotIdx + 1).toLowerCase());
+  }
+  return base.length > 0 ? base : sanitizeExportFilename(title, "bin");
 }
 
 function sanitizeExportFilename(title: string, extension: string): string {
@@ -54,6 +78,8 @@ export function useArtifactExport({
   artifactId,
   title,
   version,
+  entryPath,
+  mediaType,
   content,
   diagramImage,
   hostId,
@@ -142,12 +168,22 @@ export function useArtifactExport({
   }, [content, labels.exportFailed, labels.exported, onNotify, title]);
 
   const exportDiagramSvg = useCallback(async () => {
-    const svgText =
+    let svgText: string | null =
       diagramImage !== null && diagramImage !== undefined
         ? decodeSvgFromDataUrl(diagramImage.src)
         : content !== null && content.trim().startsWith("<svg")
           ? content
           : null;
+    if (svgText === null && content !== null && isExcalidrawPath(entryPath, mediaType)) {
+      const parsed = parseExcalidrawScene(content);
+      if (parsed.ok) {
+        svgText = renderExcalidrawToSvgString(parsed.scene, {
+          dark: readIsDarkTheme(),
+          padding: 40,
+          includeBackground: true,
+        });
+      }
+    }
     if (svgText === null) {
       onNotify(labels.exportFailed);
       return;
@@ -167,16 +203,43 @@ export function useArtifactExport({
     } finally {
       setExporting(false);
     }
-  }, [content, diagramImage, labels.exportFailed, labels.exported, onNotify, title]);
+  }, [
+    content,
+    diagramImage,
+    entryPath,
+    labels.exportFailed,
+    labels.exported,
+    mediaType,
+    onNotify,
+    title,
+  ]);
 
   const exportDiagramPng = useCallback(async () => {
-    if (diagramImage === null || diagramImage === undefined) {
+    let targetImage = diagramImage ?? null;
+    if (targetImage === null && content !== null && isExcalidrawPath(entryPath, mediaType)) {
+      const parsed = parseExcalidrawScene(content);
+      if (parsed.ok) {
+        const svgText = renderExcalidrawToSvgString(parsed.scene, {
+          dark: readIsDarkTheme(),
+          padding: 40,
+          includeBackground: true,
+        });
+        const widthMatch = /\bwidth="(\d+(?:\.\d+)?)"/u.exec(svgText);
+        const heightMatch = /\bheight="(\d+(?:\.\d+)?)"/u.exec(svgText);
+        targetImage = {
+          src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgText)}`,
+          width: Math.max(1, Math.round(Number(widthMatch?.[1] ?? 800))),
+          height: Math.max(1, Math.round(Number(heightMatch?.[1] ?? 600))),
+        };
+      }
+    }
+    if (targetImage === null) {
       onNotify(labels.exportFailed);
       return;
     }
     setExporting(true);
     try {
-      const blob = await diagramPng(diagramImage, readIsDarkTheme());
+      const blob = await diagramPng(targetImage, readIsDarkTheme());
       await saveExportedBlob({
         blob,
         fileName: sanitizeExportFilename(title, "png"),
@@ -188,7 +251,52 @@ export function useArtifactExport({
     } finally {
       setExporting(false);
     }
-  }, [diagramImage, labels.exportFailed, labels.exported, onNotify, title]);
+  }, [
+    content,
+    diagramImage,
+    entryPath,
+    labels.exportFailed,
+    labels.exported,
+    mediaType,
+    onNotify,
+    title,
+  ]);
+
+  const downloadOriginal = useCallback(async () => {
+    setExporting(true);
+    try {
+      const fileName = resolveOriginalFileName(title, entryPath);
+      if (!isBinaryArtifactPath(entryPath) && content !== null) {
+        const mimeType = mediaType?.trim() || "text/plain;charset=utf-8";
+        const blob = new Blob([content], { type: mimeType });
+        await saveExportedBlob({ blob, fileName, mimeType });
+        onNotify(labels.exported, "success");
+        return;
+      }
+      const res = await readArtifactFileBytes(artifactId, {
+        version,
+        path: entryPath,
+        hostId,
+      });
+      downloadArtifactBytes(res.bytes, fileName, res.mediaType || mediaType);
+      onNotify(labels.exported, "success");
+    } catch {
+      onNotify(labels.exportFailed);
+    } finally {
+      setExporting(false);
+    }
+  }, [
+    artifactId,
+    content,
+    entryPath,
+    hostId,
+    labels.exportFailed,
+    labels.exported,
+    mediaType,
+    onNotify,
+    title,
+    version,
+  ]);
 
   const exportDocx = useCallback(async () => {
     if (content === null) {
@@ -238,5 +346,6 @@ export function useArtifactExport({
     exportDiagramMmd,
     exportDiagramSvg,
     exportDiagramPng,
+    downloadOriginal,
   };
 }

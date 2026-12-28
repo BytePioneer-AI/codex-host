@@ -74,7 +74,7 @@ function areSummariesEquivalent(
  *
  * Resolution order:
  * 1. Exact cache hit for `(tab, normalizedQuery)`.
- * 2. For kind tabs (`document` / `diagram` / `web`), derive from cached `("all", normalizedQuery)`:
+ * 2. For kind tabs (`document` / `diagram` / `web` / `data` / `image`), derive from cached `("all", normalizedQuery)`:
  *    - When `all` is complete (`nextCursor === null`), the filtered slice is exact (even if empty).
  *    - When `all` is paginated (`nextCursor !== null`), surface non-empty matches immediately while
  *      revalidating in the background; avoid flashing an empty state when local matches are empty.

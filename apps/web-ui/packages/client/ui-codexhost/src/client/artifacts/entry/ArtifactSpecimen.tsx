@@ -60,6 +60,49 @@ export const ArtifactSpecimen = memo(function ArtifactSpecimen({
     );
   }
 
+  if (kind === "data") {
+    return (
+      <span className={rootClass} data-artifact-specimen="data" aria-hidden="true">
+        <span className={css.dataGrid}>
+          <span className={css.dataHeader}>
+            <span className={css.dataHeaderCell} />
+            <span className={css.dataHeaderCell} />
+            <span className={css.dataHeaderCell} />
+          </span>
+          <span className={css.dataRow}>
+            <span className={css.dataCellAccent} />
+            <span className={css.dataCell} />
+            <span className={css.dataCell} />
+          </span>
+          <span className={css.dataRow}>
+            <span className={css.dataCell} />
+            <span className={css.dataCell} />
+            <span className={css.dataCellAccent} />
+          </span>
+          <span className={css.dataRow}>
+            <span className={css.dataCell} />
+            <span className={css.dataCell} />
+            <span className={css.dataCell} />
+          </span>
+        </span>
+      </span>
+    );
+  }
+
+  if (kind === "image") {
+    return (
+      <span className={rootClass} data-artifact-specimen="image" aria-hidden="true">
+        <span className={css.imageFrame}>
+          <span className={css.imageCanvas}>
+            <span className={css.imageSun} />
+            <span className={css.imagePeakBack} />
+            <span className={css.imagePeakFront} />
+          </span>
+        </span>
+      </span>
+    );
+  }
+
   return (
     <span className={rootClass} data-artifact-specimen="document" aria-hidden="true">
       <span className={css.docBack} />

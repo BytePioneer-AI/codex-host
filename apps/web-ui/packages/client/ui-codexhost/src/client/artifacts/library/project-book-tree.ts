@@ -5,7 +5,7 @@ import { projectShortName } from "../session-binding.ts";
 export const PROJECT_BOOK_ALL_KEY = "__all__" as const;
 export const PROJECT_BOOK_UNLINKED_KEY = "__unlinked__" as const;
 
-const KIND_ORDER: readonly ArtifactKind[] = ["document", "diagram", "web"];
+const KIND_ORDER: readonly ArtifactKind[] = ["document", "diagram", "web", "data", "image"];
 
 export type ProjectBookFolderKind = "project" | "folder" | "category";
 

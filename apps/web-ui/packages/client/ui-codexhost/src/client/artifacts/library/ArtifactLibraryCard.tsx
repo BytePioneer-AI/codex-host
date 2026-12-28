@@ -7,18 +7,15 @@ import {
   ArrowRight01Icon,
   ArrowTurnBackwardIcon,
   ArrowUpRight01Icon,
-  BrowserIcon,
   Comment01Icon,
   Delete02Icon,
-  File02Icon,
   FolderLinksIcon,
   MoreHorizontalIcon,
   PencilEdit01Icon,
   Share01Icon,
   Tick02Icon,
-  WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
-import type { ArtifactKind, ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
+import type { ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
 import {
   Button,
   Menu,
@@ -26,7 +23,12 @@ import {
   UiIcon,
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { formatArtifactRelativeTime } from "../artifact-format.ts";
+import {
+  artifactFormatExtensionBadge,
+  artifactKindIcon,
+  formatArtifactRelativeTime,
+} from "../artifact-format.ts";
+import kindCss from "../artifact-kind.module.css";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { ArtifactMiniPaper } from "./ArtifactMiniPaper.tsx";
 import css from "./ArtifactLibraryCard.module.css";
@@ -46,30 +48,6 @@ export interface ArtifactLibraryCardProps {
   readonly onRestore: (item: ArtifactSummary) => void;
   readonly onRequestPurge: (item: ArtifactSummary) => void;
   readonly t: ArtifactsTranslate;
-}
-
-function kindLabelKey(kind: ArtifactKind): "kind.document" | "kind.diagram" | "kind.web" {
-  switch (kind) {
-    case "diagram":
-      return "kind.diagram";
-    case "web":
-      return "kind.web";
-    case "document":
-    default:
-      return "kind.document";
-  }
-}
-
-function kindIcon(kind: ArtifactKind) {
-  switch (kind) {
-    case "diagram":
-      return WorkflowSquare01Icon;
-    case "web":
-      return BrowserIcon;
-    case "document":
-    default:
-      return File02Icon;
-  }
 }
 
 export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
@@ -151,7 +129,8 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
   }, [onOpenOriginSession, t]);
 
   const relativeTime = formatArtifactRelativeTime(item.updatedAt, t);
-  const kindLabel = t(kindLabelKey(item.kind));
+  const kindLabel = t(`kind.${item.kind}`);
+  const formatBadge = artifactFormatExtensionBadge(item.entryPath);
   const activeShareCount = (item.shares ?? []).length;
   const sentCommentCount = item.sentCommentCount ?? 0;
   const workspaceSyncPath =
@@ -210,9 +189,14 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
 
       <div className={css.metaRow}>
         <span className={css.kindMark} data-kind={item.kind}>
-          <UiIcon icon={kindIcon(item.kind)} size={12} />
+          {artifactKindIcon(item.kind, 12)}
           <span>{kindLabel}</span>
         </span>
+        {formatBadge !== null && (
+          <span className={kindCss.formatBadge} data-artifact-format-badge={formatBadge}>
+            {formatBadge}
+          </span>
+        )}
         <span className={css.metaSep} aria-hidden="true">
           ·
         </span>
@@ -260,6 +244,7 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
             kind={item.kind}
             title={item.title}
             excerpt={item.excerpt}
+            totalBytes={item.totalBytes}
             t={t}
           />
         </div>

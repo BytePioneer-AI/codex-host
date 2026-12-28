@@ -55,7 +55,7 @@
 .composer {
   position: absolute;
   z-index: 20;
-  width: min(280px, calc(100% - 24px));
+  width: min(320px, calc(100% - 24px));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -97,6 +97,7 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 6px;
 }
 

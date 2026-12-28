@@ -103,6 +103,12 @@ export function useArtifactViewerChrome(options: {
     [layoutTier],
   );
 
+  const openComments = useCallback(() => {
+    setCommentsOpen(true);
+    setHistoryOpen(false);
+    if (layoutTier !== "wide") setOutlineOpen(false);
+  }, [layoutTier]);
+
   const openCommentInDrawer = useCallback((id: string) => {
     setSelectedCommentId(id);
     setCommentsOpen(true);
@@ -126,6 +132,7 @@ export function useArtifactViewerChrome(options: {
     shareAnchorEl,
     setShareAnchorEl,
     toggleDrawer,
+    openComments,
     openCommentInDrawer,
   };
 }

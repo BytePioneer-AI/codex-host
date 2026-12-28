@@ -31,6 +31,7 @@ import {
 import type { ArtifactViewerMode } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { ArtifactBarTitle } from "./ArtifactBarTitle.tsx";
+import { classifyDocumentEntry } from "./artifact-binary-reader.ts";
 import { extractProjectName } from "./document-editorial.ts";
 import {
   buildExportMenuItems,
@@ -58,6 +59,8 @@ export interface ArtifactViewerBarProps {
   readonly surface: "sidebar" | "main" | "sheet";
   readonly isDeleted: boolean;
   readonly canEdit: boolean;
+  readonly showEditTab?: boolean | undefined;
+  readonly canCompare?: boolean | undefined;
   readonly showOutlineToggle: boolean;
   readonly outlineOpen: boolean;
   readonly historyOpen: boolean;
@@ -89,6 +92,7 @@ export interface ArtifactViewerBarProps {
   readonly onExportDiagramMmd: () => void;
   readonly onExportDiagramSvg: () => void;
   readonly onExportDiagramPng: () => void;
+  readonly onDownloadOriginal?: (() => void) | undefined;
   readonly onDelete: () => void;
   readonly t: ArtifactsTranslate;
 }
@@ -110,6 +114,8 @@ export function ArtifactViewerBar({
   surface,
   isDeleted,
   canEdit,
+  showEditTab,
+  canCompare = true,
   showOutlineToggle,
   outlineOpen,
   historyOpen,
@@ -141,6 +147,7 @@ export function ArtifactViewerBar({
   onExportDiagramMmd,
   onExportDiagramSvg,
   onExportDiagramPng,
+  onDownloadOriginal,
   onDelete,
   t,
 }: ArtifactViewerBarProps): ReactNode {
@@ -156,6 +163,10 @@ export function ArtifactViewerBar({
   const isCompact = surface === "sidebar";
   const showWordButtons = surface === "main" && layoutTier === "wide";
   const iconOnlyModes = isCompact && !isNarrow;
+
+  const isMarkdownEditTab =
+    showEditTab ?? (kind === "document" && classifyDocumentEntry(entryPath) === "markdown");
+  const compareDisabled = !canCompare || (headVersion < 2 && versions.length < 2);
 
   const modeOptions = useMemo<readonly SlidingTabOption<ArtifactViewerMode>[]>(() => {
     const readOption: SlidingTabOption<ArtifactViewerMode> = iconOnlyModes
@@ -176,16 +187,19 @@ export function ArtifactViewerBar({
           icon: <UiIcon icon={GitCompareIcon} size={14} />,
           title: t("mode.compare"),
           ariaLabel: t("mode.compare"),
-          disabled: headVersion < 2 && versions.length < 2,
+          disabled: compareDisabled,
         }
       : {
           value: "compare",
           label: t("mode.compare"),
           ...(showWordButtons ? { icon: <UiIcon icon={GitCompareIcon} size={13} /> } : {}),
-          disabled: headVersion < 2 && versions.length < 2,
+          disabled: compareDisabled,
         };
-    const base: SlidingTabOption<ArtifactViewerMode>[] = [readOption, compareOption];
-    if (kind === "document") {
+    const base: SlidingTabOption<ArtifactViewerMode>[] = [readOption];
+    if (canCompare) {
+      base.push(compareOption);
+    }
+    if (isMarkdownEditTab) {
       base.push(
         iconOnlyModes
           ? {
@@ -204,7 +218,16 @@ export function ArtifactViewerBar({
       );
     }
     return base;
-  }, [canEdit, headVersion, iconOnlyModes, isDeleted, kind, showWordButtons, t, versions.length]);
+  }, [
+    canCompare,
+    canEdit,
+    compareDisabled,
+    iconOnlyModes,
+    isDeleted,
+    isMarkdownEditTab,
+    showWordButtons,
+    t,
+  ]);
 
   const versionItems = useMemo(
     () => buildVersionMenuItems(versions, headVersion, t, { includeHistoryAction: true }),
@@ -248,6 +271,7 @@ export function ArtifactViewerBar({
     else if (id === "export-mmd") onExportDiagramMmd();
     else if (id === "export-svg") onExportDiagramSvg();
     else if (id === "export-png") onExportDiagramPng();
+    else if (id === "download-original") onDownloadOriginal?.();
     else if (id === "bind-workspace") onBindWorkspace?.();
   };
 
@@ -299,6 +323,7 @@ export function ArtifactViewerBar({
             artifactId={artifactId}
             title={title}
             kind={kind}
+            entryPath={entryPath}
             surface={surface}
             isDeleted={isDeleted}
             renaming={renaming}

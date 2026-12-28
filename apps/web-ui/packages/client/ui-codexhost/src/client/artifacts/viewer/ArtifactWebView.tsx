@@ -49,6 +49,8 @@ export interface ArtifactWebViewProps {
   readonly onSelectComment?: ((commentId: string) => void) | undefined;
   readonly onCreateComment?:
     ((anchor: ArtifactCommentAnchor, body: string) => Promise<void>) | undefined;
+  readonly onCreateAndSendComment?:
+    ((anchor: ArtifactCommentAnchor, body: string) => Promise<void>) | undefined;
   readonly onNotify: (text: string, tone?: "success") => void;
   readonly t: ArtifactsTranslate;
 }
@@ -74,6 +76,7 @@ export function ArtifactWebView({
   selectedCommentId,
   onSelectComment,
   onCreateComment,
+  onCreateAndSendComment,
   onNotify,
   t,
 }: ArtifactWebViewProps): ReactNode {
@@ -135,28 +138,44 @@ export function ArtifactWebView({
     t,
   });
 
+  const buildWebElementAnchor = useCallback(
+    (pick: ArtifactWebPickPayload): ArtifactCommentAnchor => ({
+      kind: "web_element",
+      filePath: entryPath,
+      selector: pick.selector,
+      tagName: pick.tagName,
+      ...(pick.textExcerpt ? { textExcerpt: pick.textExcerpt } : {}),
+      rectRatio: pick.rectRatio,
+    }),
+    [entryPath],
+  );
+
   const handleSubmitPickPin = useCallback(
     async (body: string) => {
       if (pendingPick === null || onCreateComment === undefined) return;
       setSubmittingPin(true);
       try {
-        await onCreateComment(
-          {
-            kind: "web_element",
-            filePath: entryPath,
-            selector: pendingPick.pick.selector,
-            tagName: pendingPick.pick.tagName,
-            ...(pendingPick.pick.textExcerpt ? { textExcerpt: pendingPick.pick.textExcerpt } : {}),
-            rectRatio: pendingPick.pick.rectRatio,
-          },
-          body,
-        );
+        await onCreateComment(buildWebElementAnchor(pendingPick.pick), body);
         setPendingPick(null);
       } finally {
         setSubmittingPin(false);
       }
     },
-    [entryPath, onCreateComment, pendingPick],
+    [buildWebElementAnchor, onCreateComment, pendingPick],
+  );
+
+  const handleSubmitAndSendPickPin = useCallback(
+    async (body: string) => {
+      if (pendingPick === null || onCreateAndSendComment === undefined) return;
+      setSubmittingPin(true);
+      try {
+        await onCreateAndSendComment(buildWebElementAnchor(pendingPick.pick), body);
+        setPendingPick(null);
+      } finally {
+        setSubmittingPin(false);
+      }
+    },
+    [buildWebElementAnchor, onCreateAndSendComment, pendingPick],
   );
 
   const handleSendErrorToComposer = useCallback(() => {
@@ -371,6 +390,9 @@ export function ArtifactWebView({
               submitting={submittingPin}
               onSelectComment={onSelectComment}
               onSubmitPending={handleSubmitPickPin}
+              onSubmitAndSendPending={
+                onCreateAndSendComment !== undefined ? handleSubmitAndSendPickPin : undefined
+              }
               onCancelPending={() => setPendingPick(null)}
               t={t}
             />

@@ -41,12 +41,14 @@ import {
   readLastVisitAt,
   writeLastVisitAt,
 } from "../src/client/artifacts/library/library-filters.ts";
+import { artifactFormatExtensionBadge } from "../src/client/artifacts/artifact-format.ts";
 import {
   composeArtifactLinkResolver,
   resolveArtifactHref,
 } from "../src/client/artifacts/artifact-link-resolver.ts";
 import { parseArtifactEventSource } from "../src/client/artifacts/artifact-node.ts";
 import { resolveArtifactEntryPath } from "../src/client/artifacts/entry/ArtifactChatNode.tsx";
+import { shouldLoadTextContent } from "../src/client/artifacts/viewer/use-artifact-viewer.ts";
 
 const VALID_ID = "art_01JXYZ1234567890ABCDEFGHJK";
 
@@ -588,6 +590,31 @@ describe("artifact-link-resolver & artifact-node", () => {
     expect(resolveArtifactEntryPath("document", undefined)).toBe("document.md");
     expect(resolveArtifactEntryPath("diagram", null)).toBe("diagram.mmd");
     expect(resolveArtifactEntryPath("web", "   ")).toBe("index.html");
+    expect(resolveArtifactEntryPath("data", undefined)).toBe("data.csv");
+    expect(resolveArtifactEntryPath("image", null)).toBe("image.png");
+  });
+
+  it("maps notable entry extensions to format badges and skips UTF-8 content loading for binaries", () => {
+    expect(artifactFormatExtensionBadge("report.pdf")).toBe("PDF");
+    expect(artifactFormatExtensionBadge("spec.docx")).toBe("DOCX");
+    expect(artifactFormatExtensionBadge("deck.pptx")).toBe("PPTX");
+    expect(artifactFormatExtensionBadge("metrics.xlsx")).toBe("XLSX");
+    expect(artifactFormatExtensionBadge("table.csv")).toBe("CSV");
+    expect(artifactFormatExtensionBadge("config.yaml")).toBe("YAML");
+    expect(artifactFormatExtensionBadge("board.excalidraw")).toBe("EXCALIDRAW");
+    expect(artifactFormatExtensionBadge("App.tsx")).toBe("REACT");
+    expect(artifactFormatExtensionBadge("document.md")).toBeNull();
+    expect(artifactFormatExtensionBadge("index.html")).toBeNull();
+
+    expect(shouldLoadTextContent("document", "notes.md")).toBe(true);
+    expect(shouldLoadTextContent("document", "report.pdf")).toBe(false);
+    expect(shouldLoadTextContent("document", "spec.docx")).toBe(false);
+    expect(shouldLoadTextContent("diagram", "board.excalidraw")).toBe(true);
+    expect(shouldLoadTextContent("data", "metrics.csv")).toBe(true);
+    expect(shouldLoadTextContent("data", "config.json")).toBe(true);
+    expect(shouldLoadTextContent("data", "book.xlsx")).toBe(false);
+    expect(shouldLoadTextContent("image", "shot.png")).toBe(false);
+    expect(shouldLoadTextContent("web", "index.html")).toBe(false);
   });
 });
 
@@ -723,6 +750,113 @@ describe("artifact-thumbnail-cache", () => {
       expect(payload.image.src).toContain("data:image/svg+xml");
       expect(payload.image.width).toBe(320);
       expect(payload.image.height).toBe(200);
+    }
+  });
+
+  it("renders rich thumbnails for binary documents, spreadsheets, CSV/JSON data, and Excalidraw without leaking raw binary bytes", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    const pdfPayload = await loadArtifactThumbnail({
+      artifactId: VALID_ID,
+      version: 1,
+      kind: "document",
+      entryPath: "reports/q4.pdf",
+      dark: false,
+    });
+    expect(pdfPayload).toEqual({
+      kind: "document_binary",
+      format: "pdf",
+      fileName: "q4.pdf",
+    });
+
+    const xlsxPayload = await loadArtifactThumbnail({
+      artifactId: VALID_ID,
+      version: 1,
+      kind: "data",
+      entryPath: "sheets/budget.xlsx",
+      dark: false,
+    });
+    expect(xlsxPayload).toEqual({
+      kind: "data_spreadsheet",
+      format: "xlsx",
+      fileName: "budget.xlsx",
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          result: {
+            ok: true,
+            value: {
+              path: "metrics.csv",
+              mediaType: "text/csv",
+              encoding: "utf8",
+              content: "region,revenue\nUS,120\nEU,95",
+              byteLength: 28,
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const csvPayload = await loadArtifactThumbnail({
+      artifactId: VALID_ID,
+      version: 2,
+      kind: "data",
+      entryPath: "metrics.csv",
+      dark: false,
+    });
+    expect(csvPayload?.kind).toBe("data_table");
+    if (csvPayload?.kind === "data_table") {
+      expect(csvPayload.headers).toEqual(["region", "revenue"]);
+      expect(csvPayload.rows).toEqual([
+        ["US", "120"],
+        ["EU", "95"],
+      ]);
+    }
+
+    const excalidrawJson = JSON.stringify({
+      type: "excalidraw",
+      version: 2,
+      elements: [
+        {
+          id: "rect-1",
+          type: "rectangle",
+          x: 10,
+          y: 20,
+          width: 140,
+          height: 60,
+        },
+      ],
+    });
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          result: {
+            ok: true,
+            value: {
+              path: "board.excalidraw",
+              mediaType: "application/vnd.excalidraw+json",
+              encoding: "utf8",
+              content: excalidrawJson,
+              byteLength: excalidrawJson.length,
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const excalidrawPayload = await loadArtifactThumbnail({
+      artifactId: VALID_ID,
+      version: 1,
+      kind: "diagram",
+      entryPath: "board.excalidraw",
+      dark: false,
+    });
+    expect(excalidrawPayload?.kind).toBe("diagram");
+    if (excalidrawPayload?.kind === "diagram") {
+      expect(excalidrawPayload.image.src).toContain("data:image/svg+xml");
     }
   });
 });

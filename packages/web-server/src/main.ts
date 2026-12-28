@@ -1769,7 +1769,7 @@ function shutdown(exitCode = 0): Promise<void> {
       peerManager.close();
       accountServices.devicePairing?.stop();
       accountServices.syncEngine.stop();
-      accountServices.accountClient.close();
+      await accountServices.accountClient.close();
       relay.close();
       shellReload?.close();
       accessTokens?.close();

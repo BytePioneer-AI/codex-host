@@ -134,6 +134,20 @@ async function readJsonBody(
   throw new RequestBodyError("Request body must be a JSON object");
 }
 
+function sanitizeUpdateResult(method: string, result: unknown): unknown {
+  if (
+    !method.startsWith("codexhost/update/") ||
+    typeof result !== "object" ||
+    result === null ||
+    Array.isArray(result) ||
+    !("runningTasks" in result)
+  ) {
+    return result;
+  }
+  const { runningTasks: _omitted, ...sanitized } = result as Record<string, unknown>;
+  return sanitized;
+}
+
 function defaultLaunch(command: string, args: string[]): void {
   const child = spawn(command, args, {
     detached: true,
@@ -545,16 +559,7 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
           },
         }));
         if ("error" in reply) sendJson(response, 500, { error: reply.error.message });
-        else if (
-          (method === "codexhost/update/status" || method === "codexhost/update/check") &&
-          typeof reply.result === "object" &&
-          reply.result !== null &&
-          !Array.isArray(reply.result) &&
-          "runningTasks" in reply.result
-        ) {
-          const { runningTasks: _omitted, ...sanitized } = reply.result as Record<string, unknown>;
-          sendJson(response, 200, sanitized);
-        } else sendJson(response, 200, reply.result);
+        else sendJson(response, 200, sanitizeUpdateResult(method, reply.result));
         return;
       }
     }
@@ -608,7 +613,14 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
         return;
       }
       try {
-        sendJson(response, 200, await options.host.request(method, body.params ?? {}));
+        const reply = await options.host.request(method, body.params ?? {});
+        sendJson(
+          response,
+          200,
+          typeof reply === "object" && reply !== null && "result" in reply
+            ? { ...reply, result: sanitizeUpdateResult(method, reply.result) }
+            : reply,
+        );
       } catch (error) {
         sendJson(response, error instanceof HostUnavailableError ? 503 : 502, {
           error: {

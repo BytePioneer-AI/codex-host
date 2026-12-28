@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { hostTurnIdSchema, type HostTurnId } from "@codexhost/shared-contracts";
 import {
+  HostUpdateShutdownState,
   UPDATE_RECOVERY_MANIFEST_FILENAME,
   buildHostActiveTaskSource,
   cancelActiveExternalTurnsBounded,
@@ -12,11 +13,14 @@ import {
   collectHostRunningTasks,
   consumeUpdateRecoveryManifest,
   readUpdateRecoveryManifest,
+  refreshUnobservedActiveSubagents,
   runHostUpdateShutdown,
   updateRecoveryManifestPath,
   writeUpdateRecoveryManifest,
   type UpdateRecoveryManifest,
 } from "../src/update-recovery-manifest.js";
+import { RestartWhenIdleController } from "../src/update-restart-when-idle.js";
+import { SharedThreadOwner } from "../src/shared-thread-owner.js";
 import { startClientChannelServer } from "../src/client-channel-server.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import {
@@ -538,5 +542,235 @@ describe("bounded update shutdown cancellation and AppServerHost snapshot", () =
     } finally {
       await server.close();
     }
+  });
+
+  it("blocks new task admissions on /v1/rpc, SharedThreadOwner, and AppServerHost once shutdown begins", async () => {
+    const dataDir = await makeTempDir("codexhost-shutdown-admission-");
+    let stopping = false;
+    const handleClientRequest = vi.fn(async () => ({ result: { ok: true } }));
+    const server = await startClientChannelServer({
+      environment: { CODEXHOST_DATA_DIR: dataDir },
+      owner: "service",
+      target: {
+        clientEvents: new ClientChannelEvents(),
+        handleClientRequest,
+        clientSnapshot: async () => ({ turns: [] }) as never,
+        respondClient: async () => ({ resolved: false }),
+      },
+      shutdown: {
+        runningTasks: () => 1,
+        isStopping: () => stopping,
+        beginStop: () => {
+          stopping = true;
+        },
+        stop: () => undefined,
+      },
+    });
+    const owner = new SharedThreadOwner();
+    const peer = owner.connect();
+    const fixture = createFixture({ environment: { CODEXHOST_DATA_DIR: dataDir } });
+    try {
+      const threadId = await startPiThread(fixture);
+      const turnId = await startPiTurn(fixture, threadId, 2);
+
+      stopping = true;
+      owner.beginShutdown();
+      fixture.host.beginShutdown();
+
+      const rpcTurnStart = await fetch(`http://127.0.0.1:${server.descriptor.port}/v1/rpc`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${server.descriptor.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ method: "turn/start", params: { threadId } }),
+      });
+      expect(rpcTurnStart.status).toBe(503);
+      await expect(rpcTurnStart.json()).resolves.toMatchObject({ error: { code: -32090 } });
+      expect(handleClientRequest).not.toHaveBeenCalled();
+
+      const rpcRead = await fetch(`http://127.0.0.1:${server.descriptor.port}/v1/rpc`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${server.descriptor.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ method: "thread/read", params: { threadId } }),
+      });
+      expect(rpcRead.status).toBe(200);
+      expect(handleClientRequest).toHaveBeenCalledWith("thread/read", { threadId });
+
+      await expect(peer.request("turn/start", { threadId })).resolves.toMatchObject({
+        error: { code: -32090 },
+      });
+      await expect(
+        fixture.host.handleClientRequest("turn/start", { threadId }),
+      ).resolves.toMatchObject({
+        error: { code: -32090 },
+      });
+
+      const manifest = await fixture.host.prepareForUpdateShutdown({
+        fromVersion: "1.2.2",
+        toVersion: "1.2.3",
+        autoResume: true,
+        dataDirectory: dataDir,
+      });
+      expect(manifest.threads).toEqual([
+        expect.objectContaining({ threadId, turnId, harnessId: "pi" }),
+      ]);
+    } finally {
+      peer.close();
+      owner.close();
+      await server.close();
+      fixture.host.close();
+      await stopFixture(fixture);
+    }
+  });
+
+  it("resolves persisted harnessId, title, and delegationParents for unloaded subagents in runningTasks", async () => {
+    const state = new HostUpdateShutdownState({
+      adapters: {
+        externalThreads: () => [],
+        subagentThreadStatuses: () =>
+          new Map([
+            ["child-persisted", "active"],
+            ["child-missing", "active"],
+          ]),
+        runningSubagentsByParent: () => new Map(),
+        readThreadSummary: (id) =>
+          id === "child-persisted"
+            ? {
+                harnessId: "claude-code",
+                title: "Persisted child",
+                subagent: { parentHostThreadId: "parent-unloaded" },
+              }
+            : id === "parent-unloaded"
+              ? { harnessId: "claude-code", title: "Persisted parent" }
+              : null,
+        officialActiveTurns: new Map(),
+        officialOwnerActiveThreadIds: () => [],
+        officialOwnerActiveTurnId: () => undefined,
+        pendingOfficialTurnStartThreadIds: () => [],
+        isDelegatedChild: () => false,
+        isWaitingForInteraction: () => false,
+        startedAtMsMap: new Map(),
+      },
+      listDelegations: async () => [
+        { childHostThreadId: "child-missing", parentHostThreadId: "delegating-parent" },
+      ],
+      pendingIntent: () => null,
+      defaultDataDirectory: () => "/tmp",
+    });
+
+    await state.refreshDelegationParents();
+    const tasks = state.runningTasks();
+    expect(tasks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          threadId: "child-persisted",
+          harnessId: "claude-code",
+          title: "Persisted child",
+          parentThreadId: "parent-unloaded",
+          kind: "subagent",
+        }),
+        expect.objectContaining({
+          threadId: "child-missing",
+          harnessId: "external",
+          parentThreadId: "delegating-parent",
+          kind: "subagent",
+        }),
+      ]),
+    );
+  });
+
+  it("refreshes unobserved active subagents with bounded concurrency/timeout and keeps uncertain ones active", async () => {
+    vi.useFakeTimers();
+    const statuses = new Map<string, "active" | "idle">([
+      ["child-done", "active"],
+      ["child-running", "active"],
+      ["child-timeout", "active"],
+      ["child-error", "active"],
+      ["child-observed", "active"],
+    ]);
+    const runningByParent = new Map<string, Set<string>>([
+      ["parent-1", new Set(["child-observed"])],
+    ]);
+    const markedIdle: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const pending = refreshUnobservedActiveSubagents({
+      activeStatuses: () => statuses,
+      runningSubagentsByParent: () => runningByParent,
+      isLoadedActive: () => false,
+      isClosed: () => false,
+      concurrency: 2,
+      timeoutMs: 100,
+      probeStatus: async (childId) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          if (childId === "child-done") return "idle";
+          if (childId === "child-running") return "active";
+          if (childId === "child-error") throw new Error("probe failed");
+          await new Promise(() => undefined);
+          return null;
+        } finally {
+          inFlight -= 1;
+        }
+      },
+      markIdle: async (childId) => {
+        markedIdle.push(childId);
+        statuses.set(childId, "idle");
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(150);
+    await pending;
+
+    expect(maxInFlight).toBeLessThanOrEqual(2);
+    expect(markedIdle).toEqual(["child-done"]);
+    expect(statuses.get("child-done")).toBe("idle");
+    expect(statuses.get("child-running")).toBe("active");
+    expect(statuses.get("child-timeout")).toBe("active");
+    expect(statuses.get("child-error")).toBe("active");
+    expect(statuses.get("child-observed")).toBe("active");
+  });
+
+  it("refreshes waitable state during restartWhenIdle polling so completed unobserved subagents unblock restart", async () => {
+    vi.useFakeTimers();
+    let count = 1;
+    let listener: (() => void) | undefined;
+    const onTrigger = vi.fn(async () => undefined);
+    const refreshWaitableState = vi.fn(async () => {
+      if (refreshWaitableState.mock.calls.length >= 2) {
+        count = 0;
+        listener?.();
+      }
+    });
+    const controller = new RestartWhenIdleController({
+      readWaitableCount: () => count,
+      isBusySync: () => false,
+      isBusyAsync: async () => false,
+      onTrigger,
+      subscribeActiveWorkChanged: (cb) => {
+        listener = cb;
+        return () => {
+          listener = undefined;
+        };
+      },
+      refreshWaitableState,
+      now: () => Date.now(),
+      pollIntervalMs: 3_000,
+    });
+
+    controller.arm({ autoResume: true });
+    expect(refreshWaitableState).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(refreshWaitableState).toHaveBeenCalledTimes(2);
+    expect(onTrigger).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(onTrigger).toHaveBeenCalledWith({ autoResume: true });
+    controller.dispose();
   });
 });

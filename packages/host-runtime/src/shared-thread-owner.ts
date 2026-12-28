@@ -21,6 +21,7 @@ import {
   SHARED_SECTIONS_CHANGED_METHOD,
   SHARED_SECTIONS_WATCH_METHOD,
 } from "./external-thread-sections.js";
+import { isNewTaskAdmissionMethod } from "./update-recovery-manifest.js";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 
@@ -81,6 +82,7 @@ export class SharedThreadOwner {
   >();
   readonly #sectionClients = new Set<(message: JsonObject) => void>();
   #closed = false;
+  #admissionClosed = false;
   readonly #receipts = new Map<string, { fingerprint: string; result: Promise<JsonObject> }>();
 
   constructor() {
@@ -322,6 +324,9 @@ export class SharedThreadOwner {
       closed: ended.promise,
       request: async (method, params) => {
         if (closed) throw new Error("Shared Thread client is closed");
+        if (this.#admissionClosed && isNewTaskAdmissionMethod(method)) {
+          return { error: { code: -32090, message: "CodexHost is stopping" } };
+        }
         if (method === SHARED_SECTIONS_WATCH_METHOD) {
           this.#sectionClients.add(publish);
           return { result: {} };
@@ -448,6 +453,11 @@ export class SharedThreadOwner {
         streams.input.destroy();
       },
     };
+  }
+
+  /** Stop admitting new Turns or tasks before update recovery capture without closing active sessions. */
+  beginShutdown(): void {
+    this.#admissionClosed = true;
   }
 
   close(): void {

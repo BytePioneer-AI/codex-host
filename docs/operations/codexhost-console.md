@@ -167,7 +167,7 @@ Launcher 启动的本地 Host Runtime 在 `127.0.0.1` 的随机端口开放控�
 
 - `codexhost/update/restartWhenIdle`（Console 代理 `POST /api/update/restart-when-idle`）与 `codexhost/update/cancelRestartWhenIdle`（`POST /api/update/cancel-restart-when-idle`）提供“空闲时开始更新”的武装与取消能力。空闲判定监听活动变更并每 3 秒兜底轮询，连续两次空闲（间隔至少一个轮询周期）且当前无暂存或更新操作时触发 `start()`。可等待工作包含活跃外部 Turn、已注册或未加载的活跃子代理、活跃原生 Codex Turn 以及待确认的原生 `turn/start` 请求。当前空闲门控仅覆盖“开始更新”，不保证下载完成后实际重启瞬间仍为空闲。
 - `codexhost/update/status` 与 `codexhost/update/check` 可附带 `runningTasks`（线程级快照）与 `restartWhenIdle` 状态；未登录的 Console HTTP 代理会保留 `status`、`runningTaskCount` 与 `restartWhenIdle`，但移除包含线程标识/标题或首条输入预览的 `runningTasks` 以守住原有数据边界。
-- 触发更新停服时（`--reason update` 或存在仍有效的更新意图），共享 Host 会先将活跃任务快照以原子写入、仅所有者可读（`0600`）方式持久化到 `<数据目录>/update-recovery-v1.json`（上限 512 KiB，超出时拒绝写入），并在 4 秒总预算内并行向捕获到的固定 `turnId` 发送 `turn.cancel`（即使清单写入失败也会尝试取消）；Launcher 停止共享 Host 时在 8 秒优雅等待后再强制终止并预留进程树清理时间。`autoResume` 参数当前仅记录恢复意图，启动时的自动恢复消费尚未接入。
+- 触发更新停服时（`--reason update` 或存在仍有效的更新意图），共享 Host 会先将活跃任务快照以原子写入方式持久化到 `<数据目录>/update-recovery-v1.json`（POSIX 上为 `0600` 仅所有者可读；Windows 上继承数据目录的 ACL，使用自定义 `CODEXHOST_DATA_DIR` 时应确保该目录 ACL 限制其他本地用户访问；上限 512 KiB，超出时拒绝写入），并在 4 秒总预算内并行向捕获到的固定 `turnId` 发送 `turn.cancel`（即使清单写入失败也会尝试取消）；Launcher 停止共享 Host 时在 8 秒优雅等待后再强制终止并预留进程树清理时间。`autoResume` 参数当前仅记录恢复意图，启动时的自动恢复消费尚未接入。
 
 macOS 和 Linux 上，`stop` 和更新停服由仍在运行的 Launcher 停止其托管进程，兼容有 Launcher 的 v1 实例。新版生成的孤儿只有在原 Launcher 和 Desktop 均已退出，并确认安装、数据目录和端点身份后，才通过本地鉴权通道自行退出；不向孤儿 PID 发送信号。
 

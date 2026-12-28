@@ -3,6 +3,7 @@ import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import { handleHostUpdateRequest } from "./update-rpc.js";
 import {
   HostUpdateShutdownState,
+  isNewTaskAdmissionMethod,
   type HostUpdateShutdownOptions,
   type UpdateRecoveryManifest,
   type UpdateRecoveryThreadSnapshot,
@@ -1381,6 +1382,8 @@ export class AppServerHost {
       externalThreads: () => this.#externalRuntime.values(),
       subagentThreadStatuses: () => this.#subagentThreadStatuses,
       runningSubagentsByParent: () => this.#runningSubagentsByParent,
+      readThreadSummary: (id) => this.#repository.findSummarySync(id),
+      delegationParents: () => this.#repository.delegationParentMap(),
       officialActiveTurns: this.#activeOfficialTurns,
       officialOwnerActiveThreadIds: () => this.#officialRuntimeScope.owner.activeThreadIds,
       officialOwnerPendingTurnStartThreadIds: () =>
@@ -3318,8 +3321,39 @@ export class AppServerHost {
     ];
   }
 
+  beginShutdown(): void {
+    this.#updateShutdown.closeAdmission();
+  }
   runningTasks(): UpdateRunningTask[] {
     return this.#updateShutdown.runningTasks();
+  }
+  refreshUnobservedActiveSubagents(): Promise<void> {
+    return this.#updateShutdown.refreshUnobservedSubagents({
+      isClosed: () => this.#closeRequested || this.#desktopInputEnded,
+      probeStatus: async (childId) => {
+        const record =
+          this.#externalRuntime.get(childId)?.record ??
+          (await this.#repository.findSummary(childId).catch(() => null));
+        const subagent = record?.subagent;
+        if (!subagent) return null;
+        const readStatus = this.#externalAdapters.get(record.harnessId)?.subagents?.readStatus;
+        if (!readStatus) return null;
+        const parentRef =
+          this.#externalRuntime.get(subagent.parentHostThreadId)?.record.nativeSessionRef ??
+          (await this.#repository.findSummary(subagent.parentHostThreadId).catch(() => null))
+            ?.nativeSessionRef;
+        if (!parentRef) return null;
+        const status = await readStatus({
+          parent: parentRef,
+          nativeSubagentId: subagent.nativeSubagentId,
+          cwd: record.cwd,
+        });
+        if (status === "completed" || status === "failed" || status === "interrupted")
+          return "idle";
+        return status === "running" || status === "pending" ? "active" : null;
+      },
+      markIdle: (childId) => this.#setSubagentThreadStatus(childId, "idle"),
+    });
   }
   subscribeActiveWorkChanged(listener: () => void): () => void {
     return this.#updateShutdown.subscribe(listener);
@@ -3540,6 +3574,8 @@ export class AppServerHost {
 
   /** Public client operations stay on this owner and never fall through to official Codex. */
   handleClientRequest(method: string, input: unknown): Promise<ConsoleHostReply> {
+    if (this.#updateShutdown.isAdmissionClosed() && isNewTaskAdmissionMethod(method))
+      return Promise.resolve({ error: { code: -32090, message: "CodexHost is stopping" } });
     if (isHostExtensionManagementMethod(method))
       return handleHostExtensionRequest(this.hostExtensions, method, input);
     if (isProductTelemetryMethod(method))
@@ -3903,6 +3939,10 @@ export class AppServerHost {
     origin: HostRequestOrigin,
   ): Promise<void> {
     if (this.#closeRequested) return;
+    if (this.#updateShutdown.isAdmissionClosed() && isNewTaskAdmissionMethod(request.method)) {
+      await this.#writer.json(rpcError(request, -32090, "CodexHost is stopping"));
+      return;
+    }
     // Desktop's extension create wraps the ordinary thread/start parameters.
     // Unwrap only creations owned by CodexHost.
     if (

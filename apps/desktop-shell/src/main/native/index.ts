@@ -27,6 +27,11 @@ import {
   type NativeDownloadEvent,
 } from "./downloads.js";
 import { createSystemFontLister } from "./fonts.js";
+import {
+  createLiveActivityController,
+  createMacosLiveActivityBackend,
+  createUnsupportedLiveActivityBackend,
+} from "./live-activity.js";
 import { createOcclusionBridge, loadMacosBridge, type MacosBridge } from "./macos-bridge.js";
 import {
   allowedCustomSoundExtensions,
@@ -59,6 +64,7 @@ import { createWindowsForegroundHandoff } from "./windows-foreground.js";
 export * from "./cookie-import/index.js";
 export * from "./downloads.js";
 export * from "./fonts.js";
+export * from "./live-activity.js";
 export * from "./macos-bridge.js";
 export * from "./notification-sound.js";
 export * from "./notifications.js";
@@ -367,6 +373,13 @@ export function createNativeCapabilities(
     return result.filePaths[0] ?? null;
   };
 
+  const liveActivity = createLiveActivityController({
+    backend:
+      ctx.platform === "darwin"
+        ? createMacosLiveActivityBackend(macosBridge)
+        : createUnsupportedLiveActivityBackend(),
+  });
+
   const notifications = createNotificationController(ctx, {
     platform: createNotificationPlatform(ctx, electron, macosBridge, iconsDir),
     applyBadge: (count, sessions) => trayMenu.setBadgeCount(count, sessions),
@@ -374,6 +387,7 @@ export function createNativeCapabilities(
     soundPlayer,
     pickSoundFile,
     validateCustomSoundFile: (filePath) => validateCustomSoundFile(filePath, ctx.platform),
+    liveActivity,
     ...(deps.onNotificationSettingsChanged
       ? { onSettingsChanged: deps.onNotificationSettingsChanged }
       : {}),

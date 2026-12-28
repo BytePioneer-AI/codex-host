@@ -29,6 +29,20 @@ export interface MacosNotificationPayload {
   silent?: boolean;
 }
 
+export interface MacosLiveActivityPayload {
+  hostId: string;
+  hostName: string;
+  phase: string;
+  title: string;
+  subtitle: string;
+  runningCount: number;
+  pendingCount: number;
+  sessionId: string;
+  roomId: string;
+  updatedAt: number;
+  runningStartedAt: number;
+}
+
 /** Raw exports of `codexhost_macos_bridge.node` (see `native/codexhost_macos_bridge.c`). */
 export interface MacosBridgeBinding {
   installNotificationDelegate(onClick: (payload: NotificationClickPayload) => void): void;
@@ -40,6 +54,10 @@ export interface MacosBridgeBinding {
     nativeWindowHandle: Buffer,
     onChange: (occluded: boolean) => void,
   ): () => void;
+  isLiveActivitySupported?(): boolean;
+  areLiveActivitiesEnabled?(): boolean;
+  syncLiveActivity?(payload: MacosLiveActivityPayload): Promise<void>;
+  endAllLiveActivities?(immediate?: boolean): Promise<void>;
 }
 
 const BINDING_EXPORTS = [
@@ -65,6 +83,10 @@ export interface MacosBridge {
     nativeWindowHandle: Buffer,
     onChange: (occluded: boolean) => void,
   ): () => void;
+  isLiveActivitySupported(): boolean;
+  areLiveActivitiesEnabled(): boolean;
+  syncLiveActivity(payload: MacosLiveActivityPayload, timeoutMs?: number): Promise<void>;
+  endAllLiveActivities(immediate?: boolean, timeoutMs?: number): Promise<void>;
 }
 
 export function normalizeNativePermission(raw: unknown): NotificationPermissionState {
@@ -232,6 +254,42 @@ export function createMacosBridge(
         disposed = true;
         dispose();
       };
+    },
+
+    isLiveActivitySupported() {
+      if (!binding || typeof binding.isLiveActivitySupported !== "function") return false;
+      try {
+        return binding.isLiveActivitySupported() === true;
+      } catch {
+        return false;
+      }
+    },
+
+    areLiveActivitiesEnabled() {
+      if (!binding || typeof binding.areLiveActivitiesEnabled !== "function") return false;
+      try {
+        return binding.areLiveActivitiesEnabled() === true;
+      } catch {
+        return false;
+      }
+    },
+
+    async syncLiveActivity(payload, timeoutMs = DELIVERY_TIMEOUT_MS) {
+      if (!binding || typeof binding.syncLiveActivity !== "function") return;
+      await withTimeout(
+        binding.syncLiveActivity(payload),
+        timeoutMs,
+        () => new Error("Timed out syncing macOS Live Activity"),
+      );
+    },
+
+    async endAllLiveActivities(immediate = true, timeoutMs = DELIVERY_TIMEOUT_MS) {
+      if (!binding || typeof binding.endAllLiveActivities !== "function") return;
+      await withTimeout(
+        binding.endAllLiveActivities(immediate),
+        timeoutMs,
+        () => new Error("Timed out ending macOS Live Activities"),
+      );
     },
   };
 }

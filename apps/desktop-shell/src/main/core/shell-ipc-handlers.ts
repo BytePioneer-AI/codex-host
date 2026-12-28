@@ -470,6 +470,15 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
     notificationPickSoundFile: async () => ctx.notifications.pickSoundFile(),
     notificationSetBadgeCount: async (count, sessions) =>
       ctx.notifications.setBadgeCount(count, sessions),
+    notificationSetLiveActivityEnabled: async (enabled) =>
+      ctx.notifications.setLiveActivityEnabled
+        ? ctx.notifications.setLiveActivityEnabled(enabled)
+        : false,
+    notificationUpdateLiveActivity: async (state) => {
+      if (ctx.notifications.updateLiveActivity) {
+        await ctx.notifications.updateLiveActivity(state);
+      }
+    },
     notificationSend: (payload: NotificationSendPayload) => ctx.notifications.send(payload),
     notificationStreamHandoff: (payload?: NotificationStreamHandoffPayload) => {
       ctx.onNotificationStreamHandoff?.(payload);

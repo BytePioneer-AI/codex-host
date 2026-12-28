@@ -34,6 +34,12 @@ export const MACOS_ELECTRON_HELPER_ENTITLEMENTS_PATH = path.resolve(
   "macos",
   "entitlements-electron-helper.plist",
 );
+export const MACOS_LIVE_ACTIVITY_ENTITLEMENTS_PATH = path.resolve(
+  import.meta.dirname,
+  "macos",
+  "entitlements-live-activity.plist",
+);
+export const MACOS_LIVE_ACTIVITY_APPEX_RELATIVE = "Contents/PlugIns/CodexHostLiveActivity.appex";
 
 function escapeXml(value) {
   return String(value)
@@ -132,6 +138,8 @@ export function createMacosShellInfoPlist(version) {
   <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>CodexHost uses the microphone for voice input.</string>
+  <key>NSSupportsLiveActivities</key>
+  <true/>
 </dict>
 </plist>
 `;
@@ -158,15 +166,17 @@ export async function copyMacosAppBundle(
  * 2. Standalone framework helper executables (e.g., `chrome_crashpad_handler`, `ShipIt`)
  * 3. Nested `.framework` bundles (deepest first)
  * 4. Nested `*Helper*.app` bundles
+ * 5. Embedded app extensions (`Contents/PlugIns/*.appex`)
  */
 export function collectMacosElectronSigningTargets(appPath) {
   const libraries = [];
   const frameworkHelpers = [];
   const frameworks = [];
   const helperApps = [];
+  const appExtensions = [];
 
   if (!existsSync(appPath)) {
-    return { libraries, frameworkHelpers, frameworks, helperApps };
+    return { libraries, frameworkHelpers, frameworks, helperApps, appExtensions };
   }
 
   function walk(directory) {
@@ -181,6 +191,8 @@ export function collectMacosElectronSigningTargets(appPath) {
         walk(fullPath);
         if (entry.name.endsWith(".framework")) {
           frameworks.push(fullPath);
+        } else if (entry.name.endsWith(".appex")) {
+          appExtensions.push(fullPath);
         } else if (
           entry.name.endsWith(".app") &&
           fullPath !== appPath &&
@@ -217,7 +229,8 @@ export function collectMacosElectronSigningTargets(appPath) {
     return depthDiff !== 0 ? depthDiff : left.localeCompare(right);
   });
   helperApps.sort();
-  return { libraries, frameworkHelpers, frameworks, helperApps };
+  appExtensions.sort();
+  return { libraries, frameworkHelpers, frameworks, helperApps, appExtensions };
 }
 
 function codesignLibrary(target, identity, execFile) {
@@ -243,7 +256,7 @@ function codesignExecutable(target, identity, entitlementsPath, execFile) {
 
 /**
  * Performs strict bottom-up macOS deep code signing on `CodexHost.app`:
- * `.dylib`/`.so`/`.node` -> framework helpers -> `.framework` -> `*Helper*.app` -> `CodexHost.app`
+ * `.dylib`/`.so`/`.node` -> framework helpers -> `.framework` -> `*Helper*.app` -> `*.appex` -> `CodexHost.app`
  * followed by `codesign --verify --deep --strict`.
  */
 export function signMacosShellBundle(
@@ -253,10 +266,11 @@ export function signMacosShellBundle(
     execFile = execFileSync,
     mainEntitlements = MACOS_ELECTRON_ENTITLEMENTS_PATH,
     helperEntitlements = MACOS_ELECTRON_HELPER_ENTITLEMENTS_PATH,
+    liveActivityEntitlements = MACOS_LIVE_ACTIVITY_ENTITLEMENTS_PATH,
   } = {},
 ) {
   const identity = signIdentity ?? (process.env.CODEXHOST_MACOS_SIGN_IDENTITY || "-");
-  const { libraries, frameworkHelpers, frameworks, helperApps } =
+  const { libraries, frameworkHelpers, frameworks, helperApps, appExtensions } =
     collectMacosElectronSigningTargets(appPath);
 
   for (const library of libraries) {
@@ -270,6 +284,9 @@ export function signMacosShellBundle(
   }
   for (const helperApp of helperApps) {
     codesignExecutable(helperApp, identity, helperEntitlements, execFile);
+  }
+  for (const extension of appExtensions) {
+    codesignExecutable(extension, identity, liveActivityEntitlements, execFile);
   }
 
   // Bind Info.plist (CFBundleIdentifier = com.codexhost.shell) and seal bundle resources so

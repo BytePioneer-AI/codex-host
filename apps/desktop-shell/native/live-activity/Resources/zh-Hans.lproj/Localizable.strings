@@ -1,0 +1,11 @@
+"live_activity.fallback.active" = "活跃中";
+"live_activity.fallback.completed" = "任务已完成";
+"live_activity.fallback.error" = "运行失败，需查看";
+"live_activity.fallback.needs_you" = "等待你的处理";
+"live_activity.fallback.running" = "正在执行任务";
+"live_activity.status.action" = "待处理";
+"live_activity.status.action_count" = "待处理 %d";
+"live_activity.status.active" = "活跃";
+"live_activity.status.done" = "完成";
+"live_activity.status.error" = "失败";
+"live_activity.status.running" = "运行中";

@@ -232,6 +232,7 @@ import {
   resubmitNotifications,
 } from "./notifications.ts";
 import type {} from "@deepseek-ai/dsh-client-web";
+import { refreshShellLiveActivitySettings, startShellLiveActivity } from "./shell-live-activity.ts";
 import {
   acknowledgeShellBadge,
   isMainViewCoveredByPanel,
@@ -2399,6 +2400,37 @@ export function apply(ctx: ClientContext): void {
         };
       }, "ui-codexhost: application badge window focus");
     });
+    if (shellNotifications.updateLiveActivity !== undefined) {
+      ctx.inject(["uiSession", "layout"], (scope) => {
+        scope.effect(
+          () =>
+            startShellLiveActivity({
+              bridge: shellNotifications,
+              getCopy: () => ({
+                needsYou: t("notifications.mobile.needsAttention"),
+                running: t("notifications.mobile.running"),
+                runningCount: (count) => t("notifications.mobile.runningCount", { count }),
+                completed: t("notifications.mobile.completed"),
+              }),
+              subscribeLocale: (listener) => ctx.locale.subscribe(listener),
+              source: createMobileForegroundSource({
+                sessionStatus: scope.uiSession.sessionStatus,
+                sessionsList: ctx.sessions.list,
+                workspacesList: ctx.workspaces.list,
+                panelInfo: scope.layout.panelInfo,
+                isMainViewCoveredByPanel,
+                getGroupStore: () => activeGroupStore,
+              }),
+            }),
+          "ui-codexhost: macOS live activity",
+        );
+        scope.effect(() => {
+          const onFocus = () => refreshShellLiveActivitySettings();
+          window.addEventListener("focus", onFocus);
+          return () => window.removeEventListener("focus", onFocus);
+        }, "ui-codexhost: macOS live activity focus refresh");
+      });
+    }
     ctx.effect(() => {
       const offDelivery = ctx.remote.$on("codexhost/notification", (message) => {
         void deliverShellNotificationMessage({

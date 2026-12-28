@@ -19,6 +19,10 @@
  *   showNotification({ title, body, tag?, sessionId?, roomId?, silent? }): Promise<void>
  *   isWindowOccluded(handle: Buffer): boolean
  *   observeWindowOcclusion(handle: Buffer, onChange: (occluded: boolean) => void): () => void
+ *   isLiveActivitySupported(): boolean
+ *   areLiveActivitiesEnabled(): boolean
+ *   syncLiveActivity({ hostId, hostName, phase, title, subtitle, runningCount, pendingCount, sessionId, roomId, updatedAt, runningStartedAt }): Promise<void>
+ *   endAllLiveActivities(immediate?: boolean): Promise<void>
  */
 
 #ifndef NAPI_VERSION
@@ -41,6 +45,7 @@ typedef void (*CHPermissionCallback)(void *ctx, int32_t permission);
 typedef void (*CHRequestPermissionCallback)(void *ctx, int32_t permission, const char *error);
 typedef void (*CHShowCallback)(void *ctx, const char *error);
 typedef void (*CHWindowOcclusionCallback)(void *ctx, int occluded);
+typedef void (*CHLiveActivityCallback)(void *ctx, const char *error);
 
 extern void codexhost_macos_notifications_install(CHNotificationClickCallback on_click);
 extern void codexhost_macos_notifications_get_permission(void *ctx, CHPermissionCallback callback);
@@ -56,6 +61,15 @@ extern int codexhost_macos_window_is_occluded(void *ns_window);
 extern void *codexhost_macos_observe_window_occlusion(
     void *ns_window, void *ctx, CHWindowOcclusionCallback callback);
 extern void codexhost_macos_remove_occlusion_observer(void *observer);
+extern int32_t codexhost_macos_live_activity_is_supported(void);
+extern int32_t codexhost_macos_live_activity_are_enabled(void);
+extern void codexhost_macos_live_activity_sync(
+    const char *host_id, const char *host_name, const char *phase, const char *title,
+    const char *subtitle, int32_t running_count, int32_t pending_count, const char *session_id,
+    const char *room_id, int64_t updated_at, int64_t running_started_at, void *ctx,
+    CHLiveActivityCallback callback);
+extern void codexhost_macos_live_activity_end_all(int32_t immediate, void *ctx,
+                                                  CHLiveActivityCallback callback);
 
 /* Keep in sync with the CH_PERM_* enum in macos_notifications.m. */
 static const char *permission_name(int32_t code) {
@@ -145,6 +159,34 @@ static int read_bool_property(napi_env env, napi_value object, const char *name,
     return fallback;
   }
   return result ? 1 : 0;
+}
+
+static int32_t read_int32_property(napi_env env, napi_value object, const char *name,
+                                   int32_t fallback) {
+  napi_value value = NULL;
+  if (napi_get_named_property(env, object, name, &value) != napi_ok ||
+      !value_is(env, value, napi_number)) {
+    return fallback;
+  }
+  int32_t result = fallback;
+  if (napi_get_value_int32(env, value, &result) != napi_ok) {
+    return fallback;
+  }
+  return result;
+}
+
+static int64_t read_int64_property(napi_env env, napi_value object, const char *name,
+                                   int64_t fallback) {
+  napi_value value = NULL;
+  if (napi_get_named_property(env, object, name, &value) != napi_ok ||
+      !value_is(env, value, napi_number)) {
+    return fallback;
+  }
+  int64_t result = fallback;
+  if (napi_get_value_int64(env, value, &result) != napi_ok) {
+    return fallback;
+  }
+  return result;
 }
 
 static size_t read_args(napi_env env, napi_callback_info info, napi_value *argv, size_t max,
@@ -577,6 +619,86 @@ static napi_value observe_window_occlusion(napi_env env, napi_callback_info info
 }
 
 /* ------------------------------------------------------------------------- */
+/* Live Activities (macOS 27.3+ ActivityKit).                                 */
+/* ------------------------------------------------------------------------- */
+
+static void on_native_live_activity(void *ctx, const char *error) {
+  async_op_finish((async_op *)ctx, 0, error);
+}
+
+static napi_value is_live_activity_supported(napi_env env, napi_callback_info info) {
+  (void)info;
+  napi_value result = NULL;
+  napi_get_boolean(env, codexhost_macos_live_activity_is_supported() != 0, &result);
+  return result;
+}
+
+static napi_value are_live_activities_enabled(napi_env env, napi_callback_info info) {
+  (void)info;
+  napi_value result = NULL;
+  napi_get_boolean(env, codexhost_macos_live_activity_are_enabled() != 0, &result);
+  return result;
+}
+
+static napi_value sync_live_activity(napi_env env, napi_callback_info info) {
+  napi_value argv[1];
+  read_args(env, info, argv, 1, NULL);
+  if (!value_is(env, argv[0], napi_object)) {
+    napi_throw_type_error(env, "ERR_INVALID_ARG_TYPE", "Live Activity payload must be an object");
+    return NULL;
+  }
+
+  char *host_id = read_string_property(env, argv[0], "hostId");
+  char *host_name = read_string_property(env, argv[0], "hostName");
+  char *phase = read_string_property(env, argv[0], "phase");
+  char *title = read_string_property(env, argv[0], "title");
+  char *subtitle = read_string_property(env, argv[0], "subtitle");
+  int32_t running_count = read_int32_property(env, argv[0], "runningCount", 0);
+  int32_t pending_count = read_int32_property(env, argv[0], "pendingCount", 0);
+  char *session_id = read_string_property(env, argv[0], "sessionId");
+  char *room_id = read_string_property(env, argv[0], "roomId");
+  int64_t updated_at = read_int64_property(env, argv[0], "updatedAt", 0);
+  int64_t running_started_at = read_int64_property(env, argv[0], "runningStartedAt", 0);
+
+  napi_value promise = NULL;
+  async_op *op = create_async_op(env, OP_SHOW, "codexhost.syncLiveActivity", &promise);
+  if (op != NULL) {
+    codexhost_macos_live_activity_sync(
+        host_id != NULL ? host_id : "", host_name != NULL ? host_name : "",
+        phase != NULL ? phase : "idle", title != NULL ? title : "",
+        subtitle != NULL ? subtitle : "", running_count, pending_count,
+        session_id != NULL ? session_id : "", room_id != NULL ? room_id : "", updated_at,
+        running_started_at, op, on_native_live_activity);
+  }
+  free(host_id);
+  free(host_name);
+  free(phase);
+  free(title);
+  free(subtitle);
+  free(session_id);
+  free(room_id);
+  return promise;
+}
+
+static napi_value end_all_live_activities(napi_env env, napi_callback_info info) {
+  napi_value argv[1];
+  size_t argc = read_args(env, info, argv, 1, NULL);
+  int32_t immediate = 1;
+  if (argc >= 1 && value_is(env, argv[0], napi_boolean)) {
+    bool value = true;
+    if (napi_get_value_bool(env, argv[0], &value) == napi_ok) {
+      immediate = value ? 1 : 0;
+    }
+  }
+  napi_value promise = NULL;
+  async_op *op = create_async_op(env, OP_SHOW, "codexhost.endAllLiveActivities", &promise);
+  if (op != NULL) {
+    codexhost_macos_live_activity_end_all(immediate, op, on_native_live_activity);
+  }
+  return promise;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Module lifecycle.                                                          */
 /* ------------------------------------------------------------------------- */
 
@@ -607,7 +729,11 @@ NAPI_MODULE_EXPORT napi_value napi_register_module_v1(napi_env env, napi_value e
                        request_notification_permission) ||
       !export_function(env, exports, "showNotification", show_notification) ||
       !export_function(env, exports, "isWindowOccluded", is_window_occluded) ||
-      !export_function(env, exports, "observeWindowOcclusion", observe_window_occlusion)) {
+      !export_function(env, exports, "observeWindowOcclusion", observe_window_occlusion) ||
+      !export_function(env, exports, "isLiveActivitySupported", is_live_activity_supported) ||
+      !export_function(env, exports, "areLiveActivitiesEnabled", are_live_activities_enabled) ||
+      !export_function(env, exports, "syncLiveActivity", sync_live_activity) ||
+      !export_function(env, exports, "endAllLiveActivities", end_all_live_activities)) {
     napi_throw_error(env, NULL, "Could not initialize codexhost_macos_bridge");
     return NULL;
   }

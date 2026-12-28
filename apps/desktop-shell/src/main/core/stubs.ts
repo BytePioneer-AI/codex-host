@@ -145,6 +145,12 @@ export function createFallbackNotificationController(): NativeNotificationContro
     async setBadgeCount(): Promise<boolean> {
       return false;
     },
+    async setLiveActivityEnabled(): Promise<boolean> {
+      return false;
+    },
+    async updateLiveActivity(): Promise<void> {
+      // no-op
+    },
     async send(): Promise<boolean> {
       return false;
     },

@@ -176,6 +176,36 @@ export async function setNotificationMode(
   return normalizeShellNotificationMode(await bridge.setMode(mode));
 }
 
+export interface ShellLiveActivityConfig {
+  readonly supported: boolean;
+  readonly enabled: boolean;
+  readonly systemEnabled: boolean;
+}
+
+/** Native macOS Live Activity availability and toggle state; `undefined` when unsupported. */
+export async function notificationLiveActivityConfig(
+  targetWindow?: Window,
+): Promise<ShellLiveActivityConfig | undefined> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.setLiveActivityEnabled === undefined) return undefined;
+  const state = await bridge.getState();
+  if (state.liveActivitySupported !== true) return undefined;
+  return {
+    supported: true,
+    enabled: state.liveActivityEnabled !== false,
+    systemEnabled: state.liveActivitySystemEnabled === true,
+  };
+}
+
+export async function setNotificationLiveActivityEnabled(
+  enabled: boolean,
+  targetWindow?: Window,
+): Promise<boolean> {
+  const bridge = getShellNotificationBridge(resolveWindow(targetWindow));
+  if (bridge?.setLiveActivityEnabled === undefined) return false;
+  return bridge.setLiveActivityEnabled(enabled);
+}
+
 /** `true` when the user is currently looking at the notification's target in the foreground. */
 export function isViewingNotificationTarget(options: {
   visibilityState: DocumentVisibilityState;

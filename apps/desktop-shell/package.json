@@ -9,6 +9,7 @@
     "build": "node scripts/build.mjs",
     "build:js": "node scripts/build.mjs --js-only",
     "build:native": "node scripts/build-macos-native.mjs",
+    "build:live-activity": "node scripts/build-macos-live-activity-extension.mjs --optional",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

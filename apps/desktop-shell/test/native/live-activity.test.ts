@@ -1,0 +1,336 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { parseCodexHostUrl } from "../../src/main/core/cli.js";
+import {
+  createLiveActivityController,
+  createMacosLiveActivityBackend,
+  normalizeLiveActivityPhase,
+  resolveRunningStartedAt,
+  type LiveActivityBackend,
+} from "../../src/main/native/live-activity.js";
+import {
+  createMacosBridge,
+  type MacosBridgeBinding,
+  type MacosLiveActivityPayload,
+} from "../../src/main/native/macos-bridge.js";
+import {
+  createNotificationController,
+  createUnsupportedNotificationPlatform,
+  loadNotificationRecord,
+} from "../../src/main/native/notifications.js";
+
+function createFakeBinding(overrides: Partial<MacosBridgeBinding> = {}): MacosBridgeBinding {
+  return {
+    installNotificationDelegate: vi.fn(),
+    getNotificationPermission: vi.fn(async () => "granted"),
+    requestNotificationPermission: vi.fn(async () => "granted"),
+    showNotification: vi.fn(async () => {}),
+    isWindowOccluded: vi.fn(() => false),
+    observeWindowOcclusion: vi.fn(() => () => {}),
+    ...overrides,
+  };
+}
+
+describe("macOS Live Activity controller", () => {
+  it("normalizes phases and tracks runningStartedAt continuity", () => {
+    expect(normalizeLiveActivityPhase("RUNNING")).toBe("running");
+    expect(normalizeLiveActivityPhase("needs_you")).toBe("needs_you");
+    expect(normalizeLiveActivityPhase("unknown")).toBe("idle");
+
+    const started = resolveRunningStartedAt({
+      previousHostId: "local",
+      previousPhase: "running",
+      previousSessionId: "s1",
+      previousRoomId: "",
+      previousRunningStartedAt: 1_700_000_000,
+      hostId: "local",
+      phase: "running",
+      sessionId: "s1",
+      roomId: "",
+      nowSeconds: 1_700_000_050,
+    });
+    expect(started).toBe(1_700_000_000);
+
+    const switched = resolveRunningStartedAt({
+      previousHostId: "local",
+      previousPhase: "running",
+      previousSessionId: "s1",
+      previousRoomId: "",
+      previousRunningStartedAt: 1_700_000_000,
+      hostId: "local",
+      phase: "running",
+      sessionId: "s2",
+      roomId: "",
+      nowSeconds: 1_700_000_050,
+    });
+    expect(switched).toBe(1_700_000_050);
+
+    expect(
+      resolveRunningStartedAt({
+        previousHostId: "local",
+        previousPhase: "running",
+        previousSessionId: "s1",
+        previousRoomId: "",
+        previousRunningStartedAt: 1_700_000_000,
+        hostId: "local",
+        phase: "needs_you",
+        sessionId: "s1",
+        roomId: "",
+        nowSeconds: 1_700_000_050,
+      }),
+    ).toBe(0);
+  });
+
+  it("syncs active phases, deduplicates unchanged snapshots, and handles terminal/idle transitions", async () => {
+    let clock = 1_700_000_100;
+    const synced: MacosLiveActivityPayload[] = [];
+    const endCalls: boolean[] = [];
+    let systemEnabled = true;
+
+    const backend: LiveActivityBackend = {
+      supported: true,
+      areSystemActivitiesEnabled: () => systemEnabled,
+      sync: async (payload) => {
+        synced.push(payload);
+      },
+      endAll: async (immediate = true) => {
+        endCalls.push(immediate);
+      },
+    };
+
+    const controller = createLiveActivityController({
+      backend,
+      defaultHostName: () => "MacBook",
+      nowSeconds: () => clock,
+    });
+
+    // Terminal state without an active activity does not spawn one.
+    await controller.sync({ phase: "completed", runningCount: 0, pendingCount: 0 }, true);
+    expect(synced).toHaveLength(0);
+
+    // First running snapshot creates the activity.
+    await controller.sync(
+      {
+        phase: "running",
+        title: ` ${"A".repeat(150)} `,
+        subtitle: "Working",
+        runningCount: 2,
+        pendingCount: -5,
+        sessionId: "s1",
+      },
+      true,
+    );
+    expect(synced).toHaveLength(1);
+    expect(synced[0]).toEqual({
+      hostId: "local",
+      hostName: "MacBook",
+      phase: "running",
+      title: "A".repeat(120),
+      subtitle: "Working",
+      runningCount: 2,
+      pendingCount: 0,
+      sessionId: "s1",
+      roomId: "",
+      updatedAt: 1_700_000_100,
+      runningStartedAt: 1_700_000_100,
+    });
+
+    // Identical state at a later timestamp is deduplicated.
+    clock += 15;
+    await controller.sync(
+      {
+        phase: "running",
+        title: "A".repeat(120),
+        subtitle: "Working",
+        runningCount: 2,
+        pendingCount: 0,
+        sessionId: "s1",
+      },
+      true,
+    );
+    expect(synced).toHaveLength(1);
+
+    // Updating running count keeps original runningStartedAt.
+    clock += 10;
+    await controller.sync(
+      {
+        phase: "running",
+        title: "A".repeat(120),
+        subtitle: "3 tasks running",
+        runningCount: 3,
+        pendingCount: 0,
+        sessionId: "s1",
+      },
+      true,
+    );
+    expect(synced).toHaveLength(2);
+    expect(synced[1]?.runningStartedAt).toBe(1_700_000_100);
+
+    // Transition to completed delivers final state with runningStartedAt=0.
+    clock += 20;
+    await controller.sync(
+      {
+        phase: "completed",
+        title: "Build finished",
+        subtitle: "Completed",
+        runningCount: 0,
+        pendingCount: 0,
+        sessionId: "s1",
+      },
+      true,
+    );
+    expect(synced).toHaveLength(3);
+    expect(synced[2]).toMatchObject({
+      phase: "completed",
+      title: "Build finished",
+      runningStartedAt: 0,
+    });
+
+    // New needs_you activity starts, then disabling ends all immediately.
+    await controller.sync(
+      {
+        phase: "needs_you",
+        title: "Approve tool",
+        subtitle: "Waiting for you",
+        runningCount: 0,
+        pendingCount: 1,
+        sessionId: "s2",
+      },
+      true,
+    );
+    expect(synced).toHaveLength(4);
+
+    systemEnabled = false;
+    await controller.sync(
+      {
+        phase: "needs_you",
+        title: "Approve tool",
+        subtitle: "Waiting for you",
+        runningCount: 0,
+        pendingCount: 1,
+        sessionId: "s2",
+      },
+      true,
+    );
+    expect(endCalls).toEqual([true]);
+
+    // Dispose ends any active activity.
+    systemEnabled = true;
+    await controller.sync(
+      { phase: "running", title: "Run", runningCount: 1, pendingCount: 0, sessionId: "s3" },
+      true,
+    );
+    controller.dispose();
+    expect(endCalls).toEqual([true, true]);
+  });
+
+  it("degrades safely when the native addon predates Live Activity exports", async () => {
+    const legacyBridge = createMacosBridge(createFakeBinding());
+    expect(legacyBridge.isLiveActivitySupported()).toBe(false);
+    expect(legacyBridge.areLiveActivitiesEnabled()).toBe(false);
+    await expect(legacyBridge.endAllLiveActivities(true)).resolves.toBeUndefined();
+
+    const syncLiveActivity = vi.fn(async () => {});
+    const endAllLiveActivities = vi.fn(async () => {});
+    const modernBridge = createMacosBridge(
+      createFakeBinding({
+        isLiveActivitySupported: () => true,
+        areLiveActivitiesEnabled: () => true,
+        syncLiveActivity,
+        endAllLiveActivities,
+      }),
+    );
+    const backend = createMacosLiveActivityBackend(modernBridge);
+    expect(backend.supported).toBe(true);
+    expect(backend.areSystemActivitiesEnabled()).toBe(true);
+    await backend.endAll(true);
+    expect(endAllLiveActivities).toHaveBeenCalledWith(true);
+  });
+});
+
+describe("notification controller Live Activity persistence", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "codexhost-la-notif-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("persists liveActivityEnabled and exposes availability in getState", async () => {
+    const sync = vi.fn(async () => {});
+    const endAll = vi.fn(async () => {});
+    const liveActivity = createLiveActivityController({
+      backend: {
+        supported: true,
+        areSystemActivitiesEnabled: () => true,
+        sync,
+        endAll,
+      },
+      defaultHostName: () => "Mac",
+      nowSeconds: () => 1_700_000_000,
+    });
+
+    const controller = createNotificationController(
+      {
+        dataDir: dir,
+        activateMainWindow: vi.fn(),
+        emitToMainRenderer: vi.fn(),
+      },
+      {
+        platform: createUnsupportedNotificationPlatform(),
+        applyBadge: vi.fn(),
+        openExternal: vi.fn(async () => {}),
+        liveActivity,
+      },
+    );
+
+    expect(await controller.getState()).toMatchObject({
+      liveActivitySupported: true,
+      liveActivityEnabled: true,
+      liveActivitySystemEnabled: true,
+    });
+
+    await controller.updateLiveActivity?.({
+      phase: "running",
+      title: "Refactor",
+      runningCount: 1,
+      pendingCount: 0,
+      sessionId: "s1",
+    });
+    expect(sync).toHaveBeenCalledTimes(1);
+
+    expect(await controller.setLiveActivityEnabled?.(false)).toBe(false);
+    await controller.whenPersisted();
+    expect(endAll).toHaveBeenCalledWith(true);
+    expect(loadNotificationRecord(dir).liveActivityEnabled).toBe(false);
+    expect(await controller.getState()).toMatchObject({
+      liveActivitySupported: true,
+      liveActivityEnabled: false,
+      liveActivitySystemEnabled: true,
+    });
+    controller.dispose();
+  });
+});
+
+describe("codexhost://open Live Activity deep links", () => {
+  it("parses sessionId, roomId, and empty open links into validated host routes", () => {
+    expect(parseCodexHostUrl("codexhost://open?hostId=local&sessionId=sess-123&roomId=")).toEqual({
+      ok: true,
+      route: "/?session=sess-123",
+    });
+    expect(
+      parseCodexHostUrl("codexhost://open?hostId=local&sessionId=sess-123&roomId=room-9"),
+    ).toEqual({
+      ok: true,
+      route: "/?room=room-9",
+    });
+    expect(parseCodexHostUrl("codexhost://open")).toEqual({
+      ok: true,
+      route: "/",
+    });
+    expect(parseCodexHostUrl("codexhost://open?sessionId=bad%0Aid")).toMatchObject({ ok: false });
+  });
+});

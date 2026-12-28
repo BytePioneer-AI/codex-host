@@ -76,10 +76,12 @@ export const SHELL_IPC_COMMANDS = [
   "notification_send",
   "notification_set_badge_count",
   "notification_set_enabled",
+  "notification_set_live_activity_enabled",
   "notification_set_mode",
   "notification_set_sound",
   "notification_stream_handoff",
   "notification_take_click",
+  "notification_update_live_activity",
   "open_codex_desktop",
   "open_console",
   "open_web_browser",
@@ -272,6 +274,26 @@ export interface NotificationStatePayload {
   sound: NotificationSoundPreset;
   soundVolume: number;
   customSoundPath: string | null;
+  /** True on macOS 27.3+ packaged builds with native ActivityKit support. */
+  liveActivitySupported?: boolean;
+  /** User toggle for native macOS Live Activities (default true when supported). */
+  liveActivityEnabled?: boolean;
+  /** Whether macOS System Settings currently allows Live Activities for this app. */
+  liveActivitySystemEnabled?: boolean;
+}
+
+export type LiveActivityPhase = "idle" | "running" | "needs_you" | "completed" | "error";
+
+export interface LiveActivityStatePayload {
+  phase: LiveActivityPhase;
+  title?: string;
+  subtitle?: string;
+  runningCount: number;
+  pendingCount: number;
+  sessionId?: string;
+  roomId?: string;
+  hostId?: string;
+  hostName?: string;
 }
 
 export interface NotificationSendPayload {
@@ -501,6 +523,8 @@ export interface NativeNotificationController {
   previewSound(override?: NotificationSoundPatch): Promise<boolean>;
   pickSoundFile(): Promise<string | null>;
   setBadgeCount(count: number, sessions?: readonly BadgeSession[]): Promise<boolean>;
+  setLiveActivityEnabled?(enabled: boolean): Promise<boolean>;
+  updateLiveActivity?(state: LiveActivityStatePayload): Promise<void>;
   send(payload: NotificationSendPayload): Promise<boolean>;
   openSettings(): Promise<void>;
   takePendingClick(): NotificationClickPayload | null;

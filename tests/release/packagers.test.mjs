@@ -8,6 +8,7 @@ import {
   MACOS_APP_ENTITLEMENTS_PATH,
   MACOS_ELECTRON_ENTITLEMENTS_PATH,
   MACOS_ELECTRON_HELPER_ENTITLEMENTS_PATH,
+  MACOS_LIVE_ACTIVITY_ENTITLEMENTS_PATH,
   MACOS_SHELL_APP_RELATIVE,
   MACOS_SHELL_SIGNATURE_PATH,
   createMacosShellInfoPlist,
@@ -20,17 +21,21 @@ const root = path.resolve(import.meta.dirname, "../..");
 
 describe("platform packagers", () => {
   it("signs macOS app and DMG with hardened runtime, minimal entitlements, and ad-hoc fallback", async () => {
-    const [source, nodeEntitlements, appEntitlements, electronEntitlements, helperEntitlements] =
-      await Promise.all([
-        readFile(path.join(root, "scripts/release/macos/package.sh"), "utf8"),
-        readFile(path.join(root, "scripts/release/macos/entitlements-node.plist"), "utf8"),
-        readFile(path.join(root, "scripts/release/macos/entitlements-app.plist"), "utf8"),
-        readFile(path.join(root, "scripts/release/macos/entitlements-electron.plist"), "utf8"),
-        readFile(
-          path.join(root, "scripts/release/macos/entitlements-electron-helper.plist"),
-          "utf8",
-        ),
-      ]);
+    const [
+      source,
+      nodeEntitlements,
+      appEntitlements,
+      electronEntitlements,
+      helperEntitlements,
+      liveActivityEntitlements,
+    ] = await Promise.all([
+      readFile(path.join(root, "scripts/release/macos/package.sh"), "utf8"),
+      readFile(path.join(root, "scripts/release/macos/entitlements-node.plist"), "utf8"),
+      readFile(path.join(root, "scripts/release/macos/entitlements-app.plist"), "utf8"),
+      readFile(path.join(root, "scripts/release/macos/entitlements-electron.plist"), "utf8"),
+      readFile(path.join(root, "scripts/release/macos/entitlements-electron-helper.plist"), "utf8"),
+      readFile(path.join(root, "scripts/release/macos/entitlements-live-activity.plist"), "utf8"),
+    ]);
     expect(source).toContain('CONTENTS="$APP_PATH/Contents"');
     expect(source).toContain('RESOURCES="$CONTENTS/Resources"');
     expect(source).toContain('"$CONTENTS/Helpers/CodexHost.app"');
@@ -43,6 +48,8 @@ describe("platform packagers", () => {
     expect(source).toContain("entitlements-app.plist");
     expect(source).toContain("entitlements-electron.plist");
     expect(source).toContain("entitlements-electron-helper.plist");
+    expect(source).toContain("entitlements-live-activity.plist");
+    expect(source).toContain("Contents/PlugIns");
     expect(source).toContain("pty.node");
     expect(source).toContain("spawn-helper");
     expect(source).toContain("koffi.node");
@@ -63,6 +70,7 @@ describe("platform packagers", () => {
     expect(source).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>13\.0<\/string>/u);
     const shellPlist = createMacosShellInfoPlist("0.26.1");
     expect(shellPlist).toContain("NSMicrophoneUsageDescription");
+    expect(shellPlist).toMatch(/<key>NSSupportsLiveActivities<\/key>\s*<true\/>/u);
     expect(shellPlist).toMatch(/<key>LSMinimumSystemVersion<\/key>\s*<string>13\.0<\/string>/u);
     expect(source).toContain("create-dmg");
     expect(source).toContain("--window-size 800 400");
@@ -107,12 +115,15 @@ describe("platform packagers", () => {
     );
     expect(helperEntitlements).not.toContain("com.apple.security.device.audio-input");
     expect(helperEntitlements).not.toContain("com.apple.security.get-task-allow");
+    expect(liveActivityEntitlements).toContain("<key>com.apple.security.app-sandbox</key>");
+    expect(liveActivityEntitlements).not.toContain("com.apple.security.get-task-allow");
     if (process.platform === "darwin") {
       for (const plist of [
         "scripts/release/macos/entitlements-node.plist",
         "scripts/release/macos/entitlements-app.plist",
         "scripts/release/macos/entitlements-electron.plist",
         "scripts/release/macos/entitlements-electron-helper.plist",
+        "scripts/release/macos/entitlements-live-activity.plist",
       ]) {
         execFileSync("/usr/bin/plutil", ["-lint", path.join(root, plist)], { stdio: "pipe" });
       }
@@ -128,6 +139,7 @@ describe("platform packagers", () => {
         "Contents/Frameworks/Electron Framework.framework/Versions/A/Libraries/libffmpeg.dylib",
         "Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler",
         "Contents/Frameworks/CodexHost Helper.app/Contents/MacOS/CodexHost Helper",
+        "Contents/PlugIns/CodexHostLiveActivity.appex/Contents/MacOS/CodexHostLiveActivity",
         "Contents/MacOS/CodexHost",
       ]) {
         const full = path.join(shellAppPath, relative);
@@ -153,14 +165,19 @@ describe("platform packagers", () => {
         "Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler",
         "Contents/Frameworks/Electron Framework.framework",
         "Contents/Frameworks/CodexHost Helper.app",
+        "Contents/PlugIns/CodexHostLiveActivity.appex",
         "Contents/MacOS/CodexHost",
         ".",
       ]);
-      // Helper app receives helper entitlements (without microphone); main app receives Electron entitlements.
+      // Helper app receives helper entitlements (without microphone); Live Activity extension receives app-sandbox entitlements; main app receives Electron entitlements.
       const helperCall = shellCalls.find(([, args]) =>
         args.at(-1).endsWith("CodexHost Helper.app"),
       );
       expect(helperCall[1]).toContain(MACOS_ELECTRON_HELPER_ENTITLEMENTS_PATH);
+      const appexCall = shellCalls.find(([, args]) =>
+        args.at(-1).endsWith("CodexHostLiveActivity.appex"),
+      );
+      expect(appexCall[1]).toContain(MACOS_LIVE_ACTIVITY_ENTITLEMENTS_PATH);
       const mainAppCall = shellCalls.find(
         ([, args]) => args.includes("--sign") && args.at(-1) === shellAppPath,
       );

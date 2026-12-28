@@ -308,8 +308,7 @@ export class ChSessions {
             id = this.id(id);
             if (this.closed) throw new RpcError("host/offline", "The Web connection is closed.");
             if (this.drafts.has(id)) return id;
-            await this.readOwnership(id);
-            if (!this.rows.has(id)) await this.refresh();
+            await this.ensureAttachmentThread(id);
             const error = this.attachmentThreadError(id);
             if (error) throw error;
             return id;
@@ -606,6 +605,27 @@ export class ChSessions {
 
   private id(id: string): string {
     return this.drafts.get(id)?.canonicalId ?? id;
+  }
+  private async ensureAttachmentThread(id: string): Promise<void> {
+    if (this.rows.has(id) && this.threads.hasHarness(id)) {
+      await this.readOwnership(id);
+      return;
+    }
+    const { thread, harnessId } = await this.readThread(id).catch((error: unknown) => {
+      if (this.closed) throw new RpcError("host/offline", "The Web connection is closed.");
+      if (
+        error instanceof RpcError
+          ? error.code === "host/rejected"
+          : error instanceof Error && /missing|not found|no rollout/iu.test(error.message)
+      )
+        throw new RpcError("session/not-found", "CH Thread not found.");
+      throw error;
+    });
+    if (this.closed) throw new RpcError("host/offline", "The Web connection is closed.");
+    if (thread.parentThreadId)
+      throw new RpcError("subagent/attachment-invalid", "Subagent file uploads are unavailable.");
+    this.setRow(thread.id, thread);
+    this.threads.setHarness(thread.id, harnessId);
   }
   private attachmentThreadError(id: string): RpcError | undefined {
     if (!this.threads.hasHarness(id))

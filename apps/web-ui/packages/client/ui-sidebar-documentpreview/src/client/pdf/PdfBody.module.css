@@ -22,6 +22,7 @@
   width: 100%;
   min-width: 0;
   overflow-x: visible;
+  contain: layout style;
 }
 
 /* An unrendered page holds its place as a quiet block; the block itself is
@@ -48,6 +49,7 @@
   max-width: none;
   margin-inline: auto;
   box-shadow: var(--dsw-elevation-prominent);
+  contain: layout style;
 }
 
 .surface[hidden] {
@@ -58,6 +60,7 @@
   position: absolute;
   inset: 0;
   overflow: clip;
+  contain: strict;
 }
 
 /* TextLayerBuilder selection styles follow pdfjs-dist/web/pdf_viewer.css. */

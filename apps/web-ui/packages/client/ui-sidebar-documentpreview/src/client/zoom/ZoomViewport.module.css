@@ -8,6 +8,7 @@
 .scrollport {
   height: 100%;
   overflow: auto;
+  contain: layout style paint;
 }
 
 .frame[data-document-touch-zoom] .scrollport {

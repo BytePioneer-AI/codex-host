@@ -802,11 +802,13 @@ export function QuotaFloatingOrb({
         : anchor.edge !== null
           ? "tucked"
           : "floating";
-  const avoidRightSidebar = shouldAvoidRightSidebarEdge({
-    rightSidebarExpanded: isRightSidebarExpanded,
-    edge: anchor.edge,
-    dockMode,
-  });
+  const avoidRightSidebar =
+    prefs.quotaOrbAutoHide &&
+    shouldAvoidRightSidebarEdge({
+      rightSidebarExpanded: isRightSidebarExpanded,
+      edge: anchor.edge,
+      dockMode,
+    });
   // Keep data readouts (floating & expanded) strictly vertical; only top/bottom tucked or
   // compact icon rails lay horizontally along the top/bottom edge.
   const isHorizontal =

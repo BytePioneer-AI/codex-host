@@ -3,6 +3,7 @@ import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 export const CLI_UPDATES_MUTED_KEY = "codexhost.ops.cliUpdatesMuted";
 export const CLI_UPDATES_DISMISSED_VERSIONS_KEY = "codexhost.ops.cliUpdatesDismissedVersions";
 export const QUOTA_ORB_HIDDEN_KEY = "codexhost.ops.quotaOrbHidden";
+export const QUOTA_ORB_AUTO_HIDE_KEY = "codexhost.ops.quotaOrbAutoHide";
 export const QUOTA_ORB_TOP_RATIO_KEY = "codexhost.ops.quotaOrbTopRatio";
 export const QUOTA_ORB_POSITION_KEY = "codexhost.ops.quotaOrbPosition";
 export const QUOTA_ORB_HIDDEN_ACCOUNTS_KEY = "codexhost.ops.quotaOrbHiddenAccounts";
@@ -43,6 +44,7 @@ export interface OpsPreferencesSnapshot {
   readonly cliUpdatesMuted: boolean;
   readonly dismissedCliUpdateVersions: DismissedCliUpdateVersions;
   readonly quotaOrbHidden: boolean;
+  readonly quotaOrbAutoHide: boolean;
   readonly quotaOrbPosition: QuotaOrbPosition;
   readonly hasCustomOrbPosition: boolean;
   readonly quotaOrbHiddenAccounts: readonly HiddenQuotaOrbAccount[];
@@ -256,6 +258,7 @@ function loadInitialSnapshot(): OpsPreferencesSnapshot {
     cliUpdatesMuted: readStorage(CLI_UPDATES_MUTED_KEY) === "1",
     dismissedCliUpdateVersions: parseDismissedCliUpdateVersions(),
     quotaOrbHidden: readStorage(QUOTA_ORB_HIDDEN_KEY) === "1",
+    quotaOrbAutoHide: readStorage(QUOTA_ORB_AUTO_HIDE_KEY) !== "0",
     quotaOrbPosition: position,
     hasCustomOrbPosition: hasCustom,
     quotaOrbHiddenAccounts: accounts,
@@ -310,6 +313,7 @@ function updateSnapshot(patch: Partial<OpsPreferencesSnapshot>): void {
     dismissedCliUpdateVersions:
       patch.dismissedCliUpdateVersions ?? snapshot.dismissedCliUpdateVersions,
     quotaOrbHidden: patch.quotaOrbHidden ?? snapshot.quotaOrbHidden,
+    quotaOrbAutoHide: patch.quotaOrbAutoHide ?? snapshot.quotaOrbAutoHide,
     quotaOrbPosition:
       patch.quotaOrbPosition === undefined
         ? snapshot.quotaOrbPosition
@@ -325,6 +329,7 @@ function updateSnapshot(patch: Partial<OpsPreferencesSnapshot>): void {
       snapshot.dismissedCliUpdateVersions,
     ) &&
     next.quotaOrbHidden === snapshot.quotaOrbHidden &&
+    next.quotaOrbAutoHide === snapshot.quotaOrbAutoHide &&
     positionsEqual(next.quotaOrbPosition, snapshot.quotaOrbPosition) &&
     next.hasCustomOrbPosition === snapshot.hasCustomOrbPosition &&
     hiddenAccountsEqual(next.quotaOrbHiddenAccounts, snapshot.quotaOrbHiddenAccounts) &&
@@ -384,6 +389,11 @@ export function areCliUpdatesDismissed(
 ): boolean {
   if (updates.length === 0) return false;
   return updates.every((item) => dismissed[item.harnessId] === item.latestVersion);
+}
+
+export function setQuotaOrbAutoHide(enabled: boolean): void {
+  writeStorage(QUOTA_ORB_AUTO_HIDE_KEY, enabled ? "1" : "0");
+  updateSnapshot({ quotaOrbAutoHide: enabled });
 }
 
 export function setQuotaOrbHidden(hidden: boolean): void {

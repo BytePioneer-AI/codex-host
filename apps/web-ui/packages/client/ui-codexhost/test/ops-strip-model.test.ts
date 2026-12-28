@@ -14,6 +14,7 @@ import {
   setCliUpdatesMuted,
   setQuotaOrbAccountHidden,
   setQuotaOrbAccountVisible,
+  setQuotaOrbAutoHide,
   setQuotaOrbHidden,
   setQuotaOrbPosition,
   syncKnownHarnessAccountKeys,
@@ -994,12 +995,15 @@ describe("ops-preferences-store", () => {
       cliUpdatesMuted: false,
       dismissedCliUpdateVersions: {},
       quotaOrbHidden: false,
+      quotaOrbAutoHide: true,
       quotaOrbPosition: DEFAULT_ORB_POSITION,
       hasCustomOrbPosition: false,
       quotaOrbHiddenAccounts: [],
       knownHarnessAccountKeys: {},
     });
 
+    setQuotaOrbAutoHide(false);
+    reloadOpsPreferences();
     setCliUpdatesMuted(true);
     setQuotaOrbHidden(true);
     setQuotaOrbPosition({ xRatio: 0.42, yRatio: 0.35, edge: null });
@@ -1015,12 +1019,15 @@ describe("ops-preferences-store", () => {
       cliUpdatesMuted: true,
       dismissedCliUpdateVersions: {},
       quotaOrbHidden: true,
+      quotaOrbAutoHide: false,
       quotaOrbPosition: { xRatio: 0.42, yRatio: 0.35, edge: null },
       hasCustomOrbPosition: true,
       quotaOrbHiddenAccounts: [],
       knownHarnessAccountKeys: {},
     });
 
+    setQuotaOrbAutoHide(true);
+    expect(opsPreferencesStore.getSnapshot().quotaOrbAutoHide).toBe(true);
     setCliUpdatesMuted(false);
     setQuotaOrbHidden(false);
     setQuotaOrbPosition({ xRatio: 0.5, yRatio: 0, edge: "top" });

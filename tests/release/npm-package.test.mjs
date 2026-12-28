@@ -721,6 +721,7 @@ describe("npm package release", () => {
     ["role", "check", "architect"],
     ["thread", "file", "thread-id", "--path", "outputs/result.png"],
     ["group", "post", "room-id", "--to", "@reviewer", "--message", "Review"],
+    ["schedule", "create", "--name", "Review", "--prompt", "Review changes", "--in", "10m"],
   ])("routes discovery, file reads and help through the npm CLI: %j", async (...args) => {
     const { result, calls } = await runGeneratedWrapperLifecycle("darwin", args, [0]);
     expect(result.status, result.stderr).toBe(0);

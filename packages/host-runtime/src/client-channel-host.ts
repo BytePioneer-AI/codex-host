@@ -251,6 +251,7 @@ export interface ClientChannelHostDependencies {
     method: string,
     params: JsonObject,
     timeoutMs: number | undefined,
+    signal?: AbortSignal,
   ): Promise<ConsoleHostReply>;
 }
 
@@ -395,7 +396,11 @@ export class ClientChannelHost {
   }
 
   /** Route only to the confirmed external owner or this service's shared native client. */
-  async handleClientRequest(method: string, input: unknown): Promise<ConsoleHostReply> {
+  async handleClientRequest(
+    method: string,
+    input: unknown,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<ConsoleHostReply> {
     if (!(CLIENT_CHANNEL_METHODS as readonly string[]).includes(method))
       return { error: { code: -32601, message: "Client method is not available" } };
     const parsed = jsonRpcRequestSchema.safeParse({ id: "client", method, params: input ?? {} });
@@ -610,6 +615,7 @@ export class ClientChannelHost {
           method,
           params,
           harnessInstallationRequestTimeoutMs(method, params),
+          options?.signal,
         ),
       );
     const nativeChannel = this.#native;

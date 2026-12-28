@@ -1677,12 +1677,13 @@ export class AppServerHost {
             },
           }
         : {}),
-      submit: (method, params, timeoutMs) =>
+      submit: (method, params, timeoutMs, signal) =>
         this.#handleControlRequest(
           method,
           params,
           timeoutMs ?? CONSOLE_REQUEST_TIMEOUT_MS,
           "client",
+          signal,
         ),
     });
     this.#writer = new OrderedWriter(this.#options.desktopOutput, (value) => {
@@ -3567,6 +3568,7 @@ export class AppServerHost {
     params: unknown,
     timeoutMs = CONSOLE_REQUEST_TIMEOUT_MS,
     origin: "console" | "client" = "console",
+    signal?: AbortSignal,
   ): Promise<ConsoleHostReply> {
     if (this.#closeRequested || this.#desktopInputEnded)
       return { error: { code: -32090, message: "Codex Desktop is closing" } };
@@ -3578,13 +3580,17 @@ export class AppServerHost {
     if (!parsed.success) return { error: { code: -32602, message: "Invalid console request" } };
     const request = parsed.data;
     const id = String(request.id);
+    const requestAbort = new AbortController();
+    const onAbort = () => requestAbort.abort();
+    if (signal?.aborted) requestAbort.abort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
     let timer: NodeJS.Timeout | undefined;
     const reply = new Promise<JsonValue>((resolve) => {
       this.#consoleReplies.set(id, resolve);
-      timer = setTimeout(
-        () => resolve({ id, error: { code: -32093, message: "The Host did not answer in time" } }),
-        timeoutMs,
-      );
+      timer = setTimeout(() => {
+        requestAbort.abort();
+        resolve({ id, error: { code: -32093, message: "The Host did not answer in time" } });
+      }, timeoutMs);
     });
     const requestThreadId =
       isRecord(request.params) && typeof request.params.threadId === "string"
@@ -3599,7 +3605,12 @@ export class AppServerHost {
       : undefined;
     const handle = () =>
       this.#guardReply(request, () =>
-        this.#handleDesktopRequest(request, Buffer.from(JSON.stringify(request)), origin),
+        this.#handleDesktopRequest(
+          request,
+          Buffer.from(JSON.stringify(request)),
+          origin,
+          requestAbort.signal,
+        ),
       );
     // Serialize deletion with Turn admission and configuration writes from either client.
     this.#dispatchDesktopRequest(() =>
@@ -3627,12 +3638,17 @@ export class AppServerHost {
       };
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       this.#consoleReplies.delete(id);
     }
   }
 
   /** Public client operations stay on this owner and never fall through to official Codex. */
-  handleClientRequest(method: string, input: unknown): Promise<ConsoleHostReply> {
+  handleClientRequest(
+    method: string,
+    input: unknown,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<ConsoleHostReply> {
     if (this.#updateShutdown.isAdmissionClosed() && isNewTaskAdmissionMethod(method, input))
       return Promise.resolve({ error: { code: -32090, message: "CodexHost is stopping" } });
     if (method === "turn/start" && isRecord(input) && typeof input.threadId === "string")
@@ -3641,7 +3657,7 @@ export class AppServerHost {
       return handleHostExtensionRequest(this.hostExtensions, method, input);
     if (isProductTelemetryMethod(method))
       return handleProductTelemetryClientRequest(this.#options.productTelemetry, method, input);
-    return this.#client.handleClientRequest(method, input);
+    return this.#client.handleClientRequest(method, input, options);
   }
 
   /** Absolute, bounded state; capture fields and delivery cursor without yielding.
@@ -3998,6 +4014,7 @@ export class AppServerHost {
     request: JsonRpcRequest,
     frame: Buffer<ArrayBufferLike>,
     origin: HostRequestOrigin,
+    signal?: AbortSignal,
   ): Promise<void> {
     if (this.#closeRequested) return;
     if (
@@ -4416,7 +4433,7 @@ export class AppServerHost {
       return;
     }
     if (await this.#treeWatch.handle(request)) return;
-    if (await this.#desktopControl.handle(request, origin)) return;
+    if (await this.#desktopControl.handle(request, origin, signal)) return;
     if (request.method === "codexhost/thread/tree/read") {
       this.#dispatchDesktopReply(request, async () => {
         await this.#waitForPlugins();

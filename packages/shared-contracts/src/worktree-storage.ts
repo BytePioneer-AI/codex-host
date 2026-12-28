@@ -108,6 +108,7 @@ export const worktreeStorageListResultSchema = z.object({
   activeCount: z.number().int().nonnegative(),
   legacyCount: z.number().int().nonnegative(),
   sizesIncluded: z.boolean(),
+  sizesEstimated: z.boolean().optional(),
   totalBytes: z.number().int().nonnegative().nullable(),
   cleanableBytes: z.number().int().nonnegative().nullable(),
 });
@@ -170,6 +171,7 @@ export type StorageSummaryParams = z.infer<typeof storageSummaryParamsSchema>;
 export const storageSummaryResultSchema = z.object({
   dataDir: z.string().min(1),
   sizesIncluded: z.boolean(),
+  sizesEstimated: z.boolean().optional(),
   dataDirBytes: z.number().int().nonnegative().nullable(),
   hasLegacyWorktrees: z.boolean(),
   cleanableCacheBytes: z.number().int().nonnegative().nullable(),

@@ -37,4 +37,4 @@ CLI 和 Host 不判断任务是否应该使用 worktree，不在正常响应中�
 
 Runtime 请求或 Host 委派失败时保留已创建的 worktree 和分支，并在错误中明确返回 `details.worktree` 与 `worktreeRetained: true`，保留原错误代码及其他 details。请求失败或响应丢失不能证明子 Thread 未启动，因此不删除可能正被使用的工作目录。watch 注册失败仍返回成功委派及 worktree，`watch` 中报告 `notRegistered`。
 
-成功创建的 worktree 不自动合并，不安装依赖。用户可在「设置 → 资源管理 → 存储与 Worktrees」查看当前、跨盘与历史旧目录中的全部托管 worktree、打开本地目录，并执行一键安全清理（跳过使用中、含未提交改动及近 24 小时内新建的目录）或单条移除；所有清理操作均保留主仓库中的本地 Git 分支与提交记录。对已存在分支或目录的重试仍报重名错误；`--request-id` 不使 worktree 创建变成可复用操作。
+成功创建的 worktree 不自动合并，不安装依赖。用户可在「设置 → 资源管理 → 存储与 Worktrees」查看当前、跨盘与历史旧目录中的全部托管 worktree、打开本地目录，并执行一键安全清理（跳过使用中、含未提交改动及近 24 小时内新建的目录）或单条移除；所有清理操作均保留主仓库中的本地 Git 分支与提交记录。空间统计结果按目录 `mtime` 指纹缓存于 `<codexhost-data-dir>/worktree-size-cache-v1.json`（清理或更改根目录后失效）；同一仓库存在多个托管 worktree 时，重目录（`node_modules`、`target`）按仓库抽样测算一次并在同仓目录间复用，结果以 `sizesEstimated: true` 标记估算值，单次 `du` 超时或请求中止时直接跳过该条目而不回退 JS 递归遍历。对已存在分支或目录的重试仍报重名错误；`--request-id` 不使 worktree 创建变成可复用操作。

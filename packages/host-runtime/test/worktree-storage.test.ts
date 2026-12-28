@@ -42,6 +42,7 @@ import { USAGE_CACHE_VERSION } from "../src/usage-statistics-store.js";
 import {
   cleanManagedWorktrees,
   cleanStorageCache,
+  clearWorktreeStorageSizeCache,
   getStorageSummary,
   getWorktreeStorageSettings,
   listManagedWorktrees,
@@ -49,6 +50,7 @@ import {
   setWorktreeStorageSettings,
   type WorktreeStorageOptions,
 } from "../src/worktree-storage.js";
+import { WORKTREE_SIZE_CACHE_FILE } from "../src/worktree-storage-sizing.js";
 
 const execFileAsync = promisify(execFile);
 const TWO_DAYS_MS = 48 * 60 * 60 * 1000;
@@ -674,5 +676,103 @@ describe("storage summary, safe cache cleanup, and controlled folder open", () =
       reason: "active",
     });
     expect((await lstat(wtPath)).isDirectory()).toBe(true);
+  });
+
+  it("samples shared heavy dirs once per repo, persists mtime disk cache, and never falls back to JS on du timeout", async () => {
+    const targetA = await delegationWorktreeTarget(repoDir, "sample-a", env);
+    const targetB = await delegationWorktreeTarget(repoDir, "sample-b", env);
+    const wtA = await createWorktreeAt(repoDir, targetA.path, "sample-a", { ageMs: TWO_DAYS_MS });
+    const wtB = await createWorktreeAt(repoDir, targetB.path, "sample-b", { ageMs: TWO_DAYS_MS });
+
+    for (const wt of [wtA, wtB]) {
+      await mkdir(path.join(wt, "node_modules", "big"), { recursive: true });
+      await writeFile(path.join(wt, "node_modules", "big", "bundle.js"), "x".repeat(8192));
+    }
+
+    const duCalls: Array<{ targets: readonly string[]; excludeNames?: readonly string[] }> = [];
+    const runDu: WorktreeStorageOptions["runDu"] = async (targets, opts) => {
+      duCalls.push({
+        targets,
+        ...(opts?.excludeNames ? { excludeNames: opts.excludeNames } : {}),
+      });
+      if (targets.some((t) => t.endsWith("node_modules"))) {
+        return { status: "ok", bytes: 500_000_000 };
+      }
+      return { status: "ok", bytes: 10_000_000 };
+    };
+
+    const opts: WorktreeStorageOptions = {
+      environment: env,
+      platform: "darwin",
+      findProcessCwds: async () => [],
+      runDu,
+    };
+
+    // First call: samples node_modules ONCE across the two sibling worktrees -> sizesEstimated: true.
+    const first = await listManagedWorktrees({ includeSizes: true }, opts);
+    expect(first.sizesIncluded).toBe(true);
+    expect(first.sizesEstimated).toBe(true);
+    expect(first.totalBytes).toBe(1_020_000_000);
+    expect(duCalls.filter((c) => c.targets.some((t) => t.endsWith("node_modules")))).toHaveLength(
+      1,
+    );
+    expect((await lstat(path.join(dataDir, WORKTREE_SIZE_CACHE_FILE))).isFile()).toBe(true);
+
+    // Clear in-memory cache and re-scan -> must hit persistent disk cache with ZERO du calls!
+    clearWorktreeStorageSizeCache();
+    duCalls.length = 0;
+    const fromDisk = await listManagedWorktrees({ includeSizes: true }, opts);
+    expect(fromDisk.sizesIncluded).toBe(true);
+    expect(fromDisk.sizesEstimated).toBe(true);
+    expect(fromDisk.totalBytes).toBe(1_020_000_000);
+    expect(duCalls).toHaveLength(0);
+
+    // Timeout on du must NEVER fall back to recursive JS traversal: returns null sizes instead.
+    clearWorktreeStorageSizeCache();
+    const timedOut = await listManagedWorktrees(
+      { includeSizes: true, forceRefresh: true },
+      {
+        ...opts,
+        runDu: async () => ({ status: "timeout" }),
+      },
+    );
+    expect(timedOut.sizesIncluded).toBe(false);
+    expect(timedOut.entries.every((e) => e.sizeBytes === null)).toBe(true);
+
+    // ENOENT (du unavailable) still falls back to JS traversal cleanly.
+    const jsFallback = await listManagedWorktrees(
+      { includeSizes: true, forceRefresh: true },
+      {
+        ...opts,
+        runDu: async () => ({ status: "unavailable" }),
+      },
+    );
+    expect(jsFallback.sizesIncluded).toBe(true);
+    expect(jsFallback.totalBytes).toBeGreaterThanOrEqual(16_384);
+  });
+
+  it("skips a timed-out dataDir subdirectory in getStorageSummary without failing or JS fallback", async () => {
+    await mkdir(path.join(dataDir, "small-dir"), { recursive: true });
+    await writeFile(path.join(dataDir, "small-dir", "a.txt"), "a".repeat(1024));
+    await mkdir(path.join(dataDir, "huge-slow-dir"), { recursive: true });
+    await writeFile(path.join(dataDir, "huge-slow-dir", "b.txt"), "b".repeat(50_000));
+
+    const summary = await getStorageSummary(
+      { includeSizes: true, forceRefresh: true },
+      {
+        environment: env,
+        platform: "darwin",
+        runDu: async (targets) => {
+          if (targets.some((t) => t.endsWith("huge-slow-dir"))) {
+            return { status: "timeout" };
+          }
+          return { status: "ok", bytes: 4096 };
+        },
+      },
+    );
+
+    expect(summary.sizesIncluded).toBe(true);
+    expect(summary.sizesEstimated).toBe(true);
+    expect(summary.dataDirBytes).toBe(4096);
   });
 });

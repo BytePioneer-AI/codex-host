@@ -61,16 +61,39 @@ import {
   type GroupLocalFileOpener,
 } from "./group-local-files.js";
 import { USAGE_CACHE_VERSION } from "./usage-statistics-store.js";
+import {
+  archivedWorktreeRefName,
+  classifyCleanOrDirty,
+  execGit,
+  findUnreachableDetachedHeadCommit,
+  GIT_REMOVE_TIMEOUT_MS,
+  GIT_TIMEOUT_MS,
+  loadRepoRefSnapshot,
+  readGitHeadFast,
+  readWorktreeBranch,
+  type RepoRefSnapshot,
+} from "./worktree-storage-git.js";
+import {
+  clearDiskSizeCache,
+  clearWorktreeStorageSizeCache,
+  HEAVY_IGNORED_DIR_NAMES,
+  invalidateDirectorySizeCache,
+  invalidateDiskSizeCachePaths,
+  mapWithConcurrency,
+  measureDataDirectorySummaryBytes,
+  measureDirectoryBytes,
+  populateWorktreeListSizes,
+  readCachedDirectoryBytes,
+  SIZE_CALCULATION_CONCURRENCY,
+  type DuRunner,
+} from "./worktree-storage-sizing.js";
+
+export { clearWorktreeStorageSizeCache };
 
 const RECENT_WORKTREE_WINDOW_MS = 24 * 60 * 60 * 1000;
-const SIZE_CALCULATION_CONCURRENCY = 4;
-const SIZE_CACHE_TTL_MS = 5 * 60 * 1000;
-const DU_TIMEOUT_MS = 60_000;
-const GIT_TIMEOUT_MS = 10_000;
-const GIT_REMOVE_TIMEOUT_MS = 60_000;
+const GIT_INSPECT_CONCURRENCY = 10;
 const ENOTEMPTY_RETRY_DELAY_MS = 120;
 const PROCESS_CWD_TIMEOUT_MS = 2_500;
-const HEAVY_IGNORED_DIR_NAMES = new Set(["node_modules", "target"]);
 const SAFE_CACHE_TOP_DIRS: readonly StorageCacheCategoryId[] = [
   "recovery",
   "backups",
@@ -104,6 +127,8 @@ export interface WorktreeStorageOptions {
   readonly statDir?: ((dir: string) => Promise<VolumeStatInfo | undefined>) | undefined;
   /** Optional custom OS folder opener for tests. */
   readonly opener?: GroupLocalFileOpener | undefined;
+  /** Optional `du` runner override for deterministic timeout/fallback unit tests. */
+  readonly runDu?: DuRunner | undefined;
 }
 
 interface ScannedPoolRoot {
@@ -119,17 +144,6 @@ interface CleanableCacheTarget {
   readonly sizeBytes: number | null;
 }
 
-interface CachedSizeEntry {
-  readonly bytes: number;
-  readonly expiresAt: number;
-}
-
-const directorySizeCache = new Map<string, CachedSizeEntry>();
-const directorySizeInFlight = new Map<
-  string,
-  { readonly promise: Promise<number>; readonly generation: number }
->();
-let directorySizeGeneration = 0;
 const repoGitLocks = new Map<string, Promise<unknown>>();
 
 /** Serialize git worktree metadata mutations per repository while keeping filesystem prep parallel. */
@@ -151,149 +165,6 @@ async function withRepoGitLock<T>(repoRoot: string, fn: () => Promise<T>): Promi
       repoGitLocks.delete(key);
     }
   }
-}
-
-/** Clear in-memory directory size cache (used after mutations and in tests). */
-export function clearWorktreeStorageSizeCache(): void {
-  directorySizeGeneration += 1;
-  directorySizeCache.clear();
-}
-
-function invalidateDirectorySizeCache(targetPath: string): void {
-  directorySizeGeneration += 1;
-  const prefix = sizeCacheKey(targetPath);
-  for (const key of directorySizeCache.keys()) {
-    if (key === prefix || key.startsWith(`${prefix}\0`)) {
-      directorySizeCache.delete(key);
-    }
-  }
-}
-
-function sizeCacheKey(targetPath: string, skipTopLevelNames?: ReadonlySet<string>): string {
-  const base = normalizePathKey(path.resolve(targetPath));
-  if (!skipTopLevelNames || skipTopLevelNames.size === 0) return base;
-  return `${base}\0skip:${[...skipTopLevelNames].sort().join(",")}`;
-}
-
-function readCachedDirectoryBytes(
-  targetPath: string,
-  now: number,
-  skipTopLevelNames?: ReadonlySet<string>,
-): number | null {
-  const key = sizeCacheKey(targetPath, skipTopLevelNames);
-  const cached = directorySizeCache.get(key);
-  if (!cached) return null;
-  if (cached.expiresAt <= now) {
-    directorySizeCache.delete(key);
-    return null;
-  }
-  return cached.bytes;
-}
-
-function runDuSkBytes(targets: readonly string[], signal?: AbortSignal): Promise<number | null> {
-  if (targets.length === 0) return Promise.resolve(0);
-  if (signal?.aborted) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    execFile(
-      "du",
-      ["-sk", "--", ...targets],
-      {
-        timeout: DU_TIMEOUT_MS,
-        maxBuffer: 4 * 1024 * 1024,
-        windowsHide: true,
-        ...(signal ? { signal } : {}),
-      },
-      (error, stdout) => {
-        if (error && !stdout) {
-          resolve(null);
-          return;
-        }
-        let totalKib = 0;
-        let parsedAny = false;
-        for (const line of stdout.split(/\r?\n/u)) {
-          const match = /^\s*(\d+)\s+/u.exec(line);
-          if (match?.[1]) {
-            totalKib += Number(match[1]);
-            parsedAny = true;
-          }
-        }
-        resolve(parsedAny ? totalKib * 1024 : null);
-      },
-    );
-  });
-}
-
-async function measureDirectoryBytesUncached(
-  dir: string,
-  options?: {
-    readonly skipTopLevelNames?: ReadonlySet<string>;
-    readonly signal?: AbortSignal;
-    readonly platform?: NodeJS.Platform;
-  },
-): Promise<number> {
-  const platform = options?.platform ?? process.platform;
-  if (platform !== "win32") {
-    if (!options?.skipTopLevelNames || options.skipTopLevelNames.size === 0) {
-      const duBytes = await runDuSkBytes([dir], options?.signal);
-      if (duBytes !== null) return duBytes;
-    } else {
-      const topEntries = await readdir(dir, { withFileTypes: true }).catch(() => null);
-      if (topEntries) {
-        const targets: string[] = [];
-        for (const entry of topEntries) {
-          if (options.skipTopLevelNames.has(entry.name)) continue;
-          if (entry.isSymbolicLink()) continue;
-          targets.push(path.join(dir, entry.name));
-        }
-        if (targets.length === 0) return 0;
-        const duBytes = await runDuSkBytes(targets, options?.signal);
-        if (duBytes !== null) return duBytes;
-      }
-    }
-  }
-  return calculateDirectoryBytes(dir, {
-    ...(options?.skipTopLevelNames ? { skipTopLevelNames: options.skipTopLevelNames } : {}),
-    ...(options?.signal ? { signal: options.signal } : {}),
-  });
-}
-
-async function measureDirectoryBytes(
-  dir: string,
-  options?: {
-    readonly skipTopLevelNames?: ReadonlySet<string>;
-    readonly signal?: AbortSignal;
-    readonly platform?: NodeJS.Platform;
-    readonly now?: number;
-    readonly forceRefresh?: boolean;
-  },
-): Promise<number> {
-  const now = options?.now ?? Date.now();
-  const key = sizeCacheKey(dir, options?.skipTopLevelNames);
-  const startGeneration = directorySizeGeneration;
-  if (!options?.forceRefresh) {
-    const cached = directorySizeCache.get(key);
-    if (cached && cached.expiresAt > now) {
-      return cached.bytes;
-    }
-    const pending = directorySizeInFlight.get(key);
-    if (pending && pending.generation === startGeneration) return pending.promise;
-  }
-
-  const promise = measureDirectoryBytesUncached(dir, options)
-    .then((bytes) => {
-      if (!options?.signal?.aborted && startGeneration === directorySizeGeneration) {
-        directorySizeCache.set(key, { bytes, expiresAt: now + SIZE_CACHE_TTL_MS });
-      }
-      return bytes;
-    })
-    .finally(() => {
-      if (directorySizeInFlight.get(key)?.promise === promise) {
-        directorySizeInFlight.delete(key);
-      }
-    });
-
-  directorySizeInFlight.set(key, { promise, generation: startGeneration });
-  return promise;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -324,62 +195,11 @@ async function pathKeyVariants(target: string): Promise<Set<string>> {
   return keys;
 }
 
-function buildSanitizedGitEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const sanitized: NodeJS.ProcessEnv = {};
-  const blocked = new Set([
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-    "GIT_SUPER_PREFIX",
-    "GIT_NAMESPACE",
-    "GIT_SHALLOW_FILE",
-    "GIT_GRAFT_FILE",
-    "GIT_PREFIX",
-    "GIT_TEMPLATE_DIR",
-    "GIT_QUARANTINE_PATH",
-  ]);
-  for (const [key, value] of Object.entries(baseEnv)) {
-    if (value === undefined) continue;
-    if (blocked.has(key.toUpperCase())) continue;
-    sanitized[key] = value;
-  }
-  return sanitized;
-}
-
-function execGit(
-  cwd: string,
-  args: readonly string[],
-  env: NodeJS.ProcessEnv,
-  timeoutMs = GIT_TIMEOUT_MS,
-): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      "git",
-      ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", cwd, ...args],
-      {
-        timeout: timeoutMs,
-        maxBuffer: 2 * 1024 * 1024,
-        windowsHide: true,
-        env: buildSanitizedGitEnv(env),
-      },
-      (error, stdout, stderr) => {
-        if (error) {
-          const wrapped = error as Error & { stderr?: string };
-          wrapped.stderr = stderr;
-          reject(wrapped);
-          return;
-        }
-        resolve({ stdout, stderr });
-      },
-    );
-  });
-}
-
-async function defaultFindProcessCwds(platform: NodeJS.Platform): Promise<readonly string[]> {
-  if (platform === "win32") return [];
+async function defaultFindProcessCwds(
+  platform: NodeJS.Platform,
+  signal?: AbortSignal,
+): Promise<readonly string[]> {
+  if (platform === "win32" || signal?.aborted) return [];
   return new Promise((resolve) => {
     execFile(
       "lsof",
@@ -388,6 +208,7 @@ async function defaultFindProcessCwds(platform: NodeJS.Platform): Promise<readon
         timeout: PROCESS_CWD_TIMEOUT_MS,
         maxBuffer: 2 * 1024 * 1024,
         windowsHide: true,
+        ...(signal ? { signal } : {}),
       },
       (error, stdout) => {
         if (error || !stdout) {
@@ -404,56 +225,6 @@ async function defaultFindProcessCwds(platform: NodeJS.Platform): Promise<readon
       },
     );
   });
-}
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  worker: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let cursor = 0;
-  const workers = Array.from({ length: Math.min(limit, Math.max(items.length, 1)) }, async () => {
-    for (;;) {
-      const index = cursor;
-      cursor += 1;
-      if (index >= items.length) return;
-      results[index] = await worker(items[index]!, index);
-    }
-  });
-  await Promise.all(workers);
-  return results;
-}
-
-async function calculateDirectoryBytes(
-  dir: string,
-  options?: { readonly skipTopLevelNames?: ReadonlySet<string>; readonly signal?: AbortSignal },
-): Promise<number> {
-  if (options?.signal?.aborted) return 0;
-  let total = 0;
-  const walk = async (current: string, depth: number): Promise<void> => {
-    if (options?.signal?.aborted) return;
-    let entries;
-    try {
-      entries = await readdir(current, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (options?.signal?.aborted) return;
-      if (depth === 0 && options?.skipTopLevelNames?.has(entry.name)) continue;
-      if (entry.isSymbolicLink()) continue;
-      const fullPath = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        await walk(fullPath, depth + 1);
-      } else if (entry.isFile()) {
-        const info = await lstat(fullPath).catch(() => undefined);
-        if (info?.isFile()) total += info.size;
-      }
-    }
-  };
-  await walk(dir, 0);
-  return total;
 }
 
 function inferRepoNameFromBucket(bucketName: string): string {
@@ -630,6 +401,7 @@ export async function setWorktreeStorageSettings(
     throw error;
   }
   clearWorktreeStorageSizeCache();
+  await clearDiskSizeCache(dataDir);
   return getWorktreeStorageSettings(environment);
 }
 
@@ -713,15 +485,10 @@ async function discoverCandidatePoolRoots(
   return resolvedRoots;
 }
 
-async function resolveActivePathKeys(
+async function resolveHostActivePathKeys(
   options: WorktreeStorageOptions,
 ): Promise<Array<{ readonly key: string; readonly reason: string }>> {
-  const platform = options.platform ?? process.platform;
   const hostPaths = await resolveValueOrThunk(options.activeWorktreePaths, []);
-  const processCwds = options.findProcessCwds
-    ? await options.findProcessCwds()
-    : await defaultFindProcessCwds(platform);
-
   const items: Array<{ readonly key: string; readonly reason: string }> = [];
   const seen = new Set<string>();
   const addPath = async (raw: string, reason: string): Promise<void> => {
@@ -731,15 +498,47 @@ async function resolveActivePathKeys(
     seen.add(key);
     items.push({ key, reason });
   };
-
   for (const p of hostPaths) {
     await addPath(p, "Active session");
   }
   await addPath(process.cwd(), "Current Host process");
-  for (const p of processCwds) {
-    await addPath(p, "Running process");
-  }
   return items;
+}
+
+async function resolveProcessActivePathKeys(
+  options: WorktreeStorageOptions,
+): Promise<Array<{ readonly key: string; readonly reason: string }>> {
+  const platform = options.platform ?? process.platform;
+  const processCwds = options.findProcessCwds
+    ? await options.findProcessCwds()
+    : await defaultFindProcessCwds(platform, options.signal);
+  const items: Array<{ readonly key: string; readonly reason: string }> = [];
+  const seen = new Set<string>();
+  await mapWithConcurrency(processCwds, 16, async (raw) => {
+    if (!raw || !path.isAbsolute(raw)) return;
+    const key = await resolvePathComparisonKey(raw);
+    if (seen.has(key)) return;
+    seen.add(key);
+    items.push({ key, reason: "Running process" });
+  });
+  return items;
+}
+
+async function resolveActivePathKeys(
+  options: WorktreeStorageOptions,
+): Promise<Array<{ readonly key: string; readonly reason: string }>> {
+  const [hostItems, processItems] = await Promise.all([
+    resolveHostActivePathKeys(options),
+    resolveProcessActivePathKeys(options),
+  ]);
+  const seen = new Set(hostItems.map((item) => item.key));
+  const combined = [...hostItems];
+  for (const item of processItems) {
+    if (seen.has(item.key)) continue;
+    seen.add(item.key);
+    combined.push(item);
+  }
+  return combined;
 }
 
 async function isDirectoryEmptyExceptDsStore(dir: string): Promise<boolean> {
@@ -755,8 +554,20 @@ async function inspectManagedWorktreeEntry(input: {
   readonly activePaths: readonly { readonly key: string; readonly reason: string }[];
   readonly now: number;
   readonly environment: NodeJS.ProcessEnv;
+  readonly signal?: AbortSignal;
+  readonly getRepoSnapshot: (repoRoot: string) => Promise<RepoRefSnapshot | null>;
 }): Promise<ManagedWorktreeEntry | undefined> {
-  const { entryPath, repoBucket, poolRoot, activePaths, now, environment } = input;
+  const {
+    entryPath,
+    repoBucket,
+    poolRoot,
+    activePaths,
+    now,
+    environment,
+    signal,
+    getRepoSnapshot,
+  } = input;
+  if (signal?.aborted) return undefined;
   const lstatInfo = await lstat(entryPath).catch(() => undefined);
   if (!lstatInfo?.isDirectory() || lstatInfo.isSymbolicLink()) return undefined;
 
@@ -790,14 +601,28 @@ async function inspectManagedWorktreeEntry(input: {
   if (activeReason) {
     status = "active";
     if (!isDangling) {
-      branch = await readWorktreeBranch(realEntry, environment);
+      const fastHead = await readGitHeadFast(realEntry);
+      branch = fastHead
+        ? fastHead.branch
+        : await readWorktreeBranch(realEntry, environment, signal);
     }
   } else if (isDangling) {
     const empty = await isDirectoryEmptyExceptDsStore(realEntry);
     status = empty ? "clean" : "dirty";
   } else {
-    branch = await readWorktreeBranch(realEntry, environment);
-    status = await classifyCleanOrDirty(realEntry, repoRoot, environment);
+    const [fastHead, repoSnapshot] = await Promise.all([
+      readGitHeadFast(realEntry),
+      repoRoot ? getRepoSnapshot(repoRoot) : Promise.resolve(null),
+    ]);
+    branch = fastHead ? fastHead.branch : await readWorktreeBranch(realEntry, environment, signal);
+    status = await classifyCleanOrDirty(
+      realEntry,
+      repoRoot,
+      environment,
+      fastHead,
+      repoSnapshot,
+      signal,
+    );
   }
 
   return {
@@ -817,119 +642,10 @@ async function inspectManagedWorktreeEntry(input: {
   };
 }
 
-async function readWorktreeBranch(
-  worktreePath: string,
-  environment: NodeJS.ProcessEnv,
-): Promise<string | null> {
-  try {
-    const { stdout } = await execGit(
-      worktreePath,
-      ["symbolic-ref", "--short", "HEAD"],
-      environment,
-    );
-    const trimmed = stdout.trim();
-    if (trimmed) return trimmed;
-  } catch {
-    // Detached HEAD or unreadable; fall back to short rev.
-  }
-  try {
-    const { stdout } = await execGit(worktreePath, ["rev-parse", "--short", "HEAD"], environment);
-    const rev = stdout.trim();
-    return rev ? `HEAD@${rev}` : null;
-  } catch {
-    return null;
-  }
-}
-
-const MERGE_TARGET_REFS = ["HEAD", "main", "master", "origin/main", "origin/master"] as const;
-const ARCHIVED_WORKTREE_REF_PREFIX = "refs/codexhost/archived-worktrees";
-
-async function findUnreachableDetachedHeadCommit(
-  worktreePath: string,
-  repoRoot: string,
-  environment: NodeJS.ProcessEnv,
-): Promise<string | null> {
-  // If HEAD is attached to a branch ref, commits remain reachable from that branch.
-  const isAttached = await execGit(worktreePath, ["symbolic-ref", "--quiet", "HEAD"], environment)
-    .then(() => true)
-    .catch(() => false);
-  if (isAttached) return null;
-
-  const headCommit = await execGit(worktreePath, ["rev-parse", "HEAD"], environment)
-    .then(({ stdout }) => stdout.trim())
-    .catch(() => "");
-  if (!headCommit) return null;
-
-  try {
-    const { stdout } = await execGit(
-      repoRoot,
-      ["for-each-ref", `--contains=${headCommit}`, "--format=%(refname)"],
-      environment,
-    );
-    return stdout.trim().length === 0 ? headCommit : null;
-  } catch {
-    // Conservative: if reachability cannot be verified, treat HEAD commit as unreachable.
-    return headCommit;
-  }
-}
-
-function archivedWorktreeRefName(worktreePath: string, commitSha: string): string {
-  const safeSlug =
-    path
-      .basename(worktreePath)
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/gu, "-")
-      .replace(/^-+|-+$/gu, "")
-      .slice(0, 48) || "worktree";
-  return `${ARCHIVED_WORKTREE_REF_PREFIX}/${safeSlug}-${commitSha.slice(0, 12)}`;
-}
-
-async function classifyCleanOrDirty(
-  worktreePath: string,
-  repoRoot: string | null,
-  environment: NodeJS.ProcessEnv,
-): Promise<Exclude<ManagedWorktreeStatus, "active">> {
-  let statusOutput: string;
-  try {
-    const result = await execGit(worktreePath, ["status", "--porcelain=v1"], environment);
-    statusOutput = result.stdout.trim();
-  } catch {
-    // Conservative fallback when Git status cannot be determined.
-    return "dirty";
-  }
-  if (statusOutput.length > 0) return "dirty";
-
-  if (!repoRoot) return "clean";
-  try {
-    const { stdout: headRaw } = await execGit(worktreePath, ["rev-parse", "HEAD"], environment);
-    const wtCommit = headRaw.trim();
-    if (!wtCommit) return "clean";
-    for (const ref of MERGE_TARGET_REFS) {
-      const merged = await execGit(
-        repoRoot,
-        ["merge-base", "--is-ancestor", wtCommit, ref],
-        environment,
-      )
-        .then(() => true)
-        .catch(() => false);
-      if (merged) return "clean-merged";
-    }
-    const unreachableCommit = await findUnreachableDetachedHeadCommit(
-      worktreePath,
-      repoRoot,
-      environment,
-    );
-    if (unreachableCommit) return "dirty";
-    return "clean";
-  } catch {
-    return "clean";
-  }
-}
-
 /**
  * Scan current, cross-volume, and legacy managed worktree pools.
  * Supports two-phase loading: `includeSizes: false` returns status quickly without crawling
- * `node_modules`/`target`; `includeSizes: true` fills `sizeBytes` with bounded concurrency.
+ * `node_modules`/`target`; `includeSizes: true` fills `sizeBytes` using cached/sampled sizing.
  */
 export async function listManagedWorktrees(
   params: WorktreeStorageListParams = {},
@@ -938,6 +654,7 @@ export async function listManagedWorktrees(
   const environment = options.environment ?? process.env;
   const platform = options.platform ?? process.platform;
   const now = (options.now ?? Date.now)();
+  const dataDir = codexhostDataDirectory(environment);
   const includeSizes = params.includeSizes === true;
   const forceRefresh = params.forceRefresh === true;
 
@@ -966,51 +683,64 @@ export async function listManagedWorktrees(
     }
   }
 
-  const activePaths = rawTargets.length > 0 ? await resolveActivePathKeys(options) : [];
+  // Overlap slow OS process cwd lookup (`lsof`) with Git status inspection.
+  const hostActivePaths = rawTargets.length > 0 ? await resolveHostActivePathKeys(options) : [];
+  const processActivePromise =
+    rawTargets.length > 0 ? resolveProcessActivePathKeys(options) : Promise.resolve([]);
 
-  const inspected = await mapWithConcurrency(rawTargets, SIZE_CALCULATION_CONCURRENCY, (target) =>
-    inspectManagedWorktreeEntry({
-      entryPath: target.entryPath,
-      repoBucket: target.repoBucket,
-      poolRoot: target.poolRoot,
-      activePaths,
-      now,
-      environment,
-    }),
-  );
+  const repoSnapshots = new Map<string, Promise<RepoRefSnapshot | null>>();
+  const getRepoSnapshot = (repoRoot: string): Promise<RepoRefSnapshot | null> => {
+    const key = normalizePathKey(repoRoot);
+    let pending = repoSnapshots.get(key);
+    if (!pending) {
+      pending = loadRepoRefSnapshot(repoRoot, environment, options.signal);
+      repoSnapshots.set(key, pending);
+    }
+    return pending;
+  };
+
+  const [inspected, processActivePaths] = await Promise.all([
+    mapWithConcurrency(rawTargets, GIT_INSPECT_CONCURRENCY, (target) =>
+      inspectManagedWorktreeEntry({
+        entryPath: target.entryPath,
+        repoBucket: target.repoBucket,
+        poolRoot: target.poolRoot,
+        activePaths: hostActivePaths,
+        now,
+        environment,
+        ...(options.signal ? { signal: options.signal } : {}),
+        getRepoSnapshot,
+      }),
+    ),
+    processActivePromise,
+  ]);
 
   const entries = inspected.filter((item): item is ManagedWorktreeEntry => item !== undefined);
 
-  let sizesIncluded = false;
-  if (includeSizes) {
-    sizesIncluded = true;
-    if (entries.length > 0) {
-      await mapWithConcurrency(entries, SIZE_CALCULATION_CONCURRENCY, async (entry) => {
-        if (options.signal?.aborted) return;
-        entry.sizeBytes = await measureDirectoryBytes(entry.path, {
-          platform,
-          now,
-          forceRefresh,
-          ...(options.signal ? { signal: options.signal } : {}),
-        });
-      });
-    }
-  } else if (entries.length > 0 && !forceRefresh) {
-    let allCached = true;
+  if (processActivePaths.length > 0) {
     for (const entry of entries) {
-      const cached = readCachedDirectoryBytes(entry.path, now);
-      if (cached === null) {
-        allCached = false;
-        break;
+      if (entry.status === "active") continue;
+      const entryKey = normalizePathKey(entry.path);
+      const matched = processActivePaths.find((active) => isSameOrWithinKey(active.key, entryKey));
+      if (matched) {
+        entry.status = "active";
+        entry.activeReason = matched.reason;
       }
-      entry.sizeBytes = cached;
-    }
-    if (allCached) {
-      sizesIncluded = true;
-    } else {
-      for (const entry of entries) entry.sizeBytes = null;
     }
   }
+
+  const sizingResult = await populateWorktreeListSizes(entries, {
+    includeSizes,
+    forceRefresh,
+    dataDir,
+    platform,
+    now,
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.runDu ? { runDu: options.runDu } : {}),
+  });
+  const anyEntrySized = entries.length === 0 || entries.some((entry) => entry.sizeBytes !== null);
+  const sizesIncluded = sizingResult.sizesIncluded && !options.signal?.aborted && anyEntrySized;
+  const sizesEstimated = sizesIncluded && sizingResult.sizesEstimated;
 
   entries.sort(
     (a, b) =>
@@ -1050,6 +780,7 @@ export async function listManagedWorktrees(
     activeCount,
     legacyCount,
     sizesIncluded,
+    ...(sizesEstimated ? { sizesEstimated: true } : {}),
     totalBytes: sizesIncluded ? totalBytes : null,
     cleanableBytes: sizesIncluded ? cleanableBytes : null,
   };
@@ -1266,7 +997,12 @@ export async function cleanManagedWorktrees(
   const bytesBeforeList = await mapWithConcurrency(
     targetsToRemove,
     SIZE_CALCULATION_CONCURRENCY,
-    ({ entry }) => measureDirectoryBytes(entry.path, { platform, now }).catch(() => 0),
+    async ({ entry }) =>
+      (await measureDirectoryBytes(entry.path, {
+        platform,
+        now,
+        ...(options.runDu ? { runDu: options.runDu } : {}),
+      }).catch(() => null)) ?? 0,
   );
 
   for (let i = 0; i < targetsToRemove.length; i += 1) {
@@ -1316,10 +1052,15 @@ export async function cleanManagedWorktrees(
   for (const legacyRoot of touchedLegacyRoots) {
     await tryRemoveEmptyDir(legacyRoot);
   }
+  const removedPaths: string[] = [];
   for (const item of items) {
     if (item.status === "removed") {
       invalidateDirectorySizeCache(item.path);
+      removedPaths.push(item.path);
     }
+  }
+  if (removedPaths.length > 0) {
+    await invalidateDiskSizeCachePaths(codexhostDataDirectory(environment), removedPaths);
   }
 
   const skippedCount = items.filter((item) => item.status === "skipped").length;
@@ -1429,6 +1170,7 @@ async function discoverCleanableCacheTargets(
       now: sizing.now,
       forceRefresh: sizing.forceRefresh,
       ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.runDu ? { runDu: options.runDu } : {}),
     }),
   }));
 }
@@ -1451,30 +1193,30 @@ export async function getStorageSummary(
   const wantSizes = params.includeSizes !== false;
   const forceRefresh = params.forceRefresh === true;
 
-  const [legacyInfo, cacheTargets] = await Promise.all([
+  const [legacyInfo, cacheTargets, dataDirResult] = await Promise.all([
     lstat(legacyWorktreesDir).catch(() => undefined),
     discoverCleanableCacheTargets(dataDir, options, {
       includeSizes: wantSizes,
       forceRefresh,
       now,
     }),
-  ]);
-
-  let dataDirBytes: number | null;
-  if (wantSizes) {
-    dataDirBytes = await measureDirectoryBytes(dataDir, {
+    measureDataDirectorySummaryBytes(dataDir, {
       skipTopLevelNames: skipWorktrees,
+      includeSizes: wantSizes,
+      forceRefresh,
       platform,
       now,
-      forceRefresh,
       ...(options.signal ? { signal: options.signal } : {}),
-    });
-  } else {
-    dataDirBytes = forceRefresh ? null : readCachedDirectoryBytes(dataDir, now, skipWorktrees);
-  }
+      ...(options.runDu ? { runDu: options.runDu } : {}),
+    }),
+  ]);
 
+  const dataDirBytes = dataDirResult.bytes;
   const allTargetsSized = cacheTargets.every((target) => target.sizeBytes !== null);
-  const sizesIncluded = dataDirBytes !== null && allTargetsSized;
+  const sizesIncluded = wantSizes
+    ? dataDirBytes !== null && !options.signal?.aborted
+    : dataDirBytes !== null && allTargetsSized;
+  const sizesEstimated = sizesIncluded && (dataDirResult.estimated || !allTargetsSized);
 
   const byCategory = new Map<
     StorageCacheCategoryId,
@@ -1494,7 +1236,7 @@ export async function getStorageSummary(
     current.itemCount += 1;
     if (sizesIncluded && current.sizeBytes !== null && target.sizeBytes !== null) {
       current.sizeBytes += target.sizeBytes;
-    } else {
+    } else if (!wantSizes) {
       current.sizeBytes = null;
     }
     byCategory.set(target.category, current);
@@ -1509,6 +1251,7 @@ export async function getStorageSummary(
   return {
     dataDir,
     sizesIncluded,
+    ...(sizesEstimated ? { sizesEstimated: true } : {}),
     dataDirBytes: sizesIncluded ? dataDirBytes : null,
     hasLegacyWorktrees: legacyInfo?.isDirectory() === true,
     cleanableCacheBytes: sizesIncluded ? cleanableCacheBytes : null,
@@ -1568,6 +1311,7 @@ export async function cleanStorageCache(
 
   if (removedCount > 0) {
     clearWorktreeStorageSizeCache();
+    await clearDiskSizeCache(dataDir);
   }
 
   return {

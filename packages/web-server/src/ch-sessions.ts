@@ -2306,7 +2306,7 @@ export class ChSessions {
       const permissionModeId = draftPermissionMode(
         selection.provider,
         inspection,
-        config?.permissionModeId,
+        this.preferences && !prefSnapshot ? null : config?.permissionModeId,
       );
       if (permissionModeId) draft.permissionModeId = permissionModeId;
       this.scheduleDraftCwdCalibration(
@@ -3883,7 +3883,7 @@ export class ChSessions {
           const lookup = this.catalog.inspectPreferWarmed(request.provider, draft.cwd);
           recalibrate = lookup.recalibrate;
           const [config, loadedInspection] = await Promise.all([
-            this.preferences?.configuration(request.provider).catch(() => undefined),
+            this.preferences?.configuration(request.provider).catch(() => null),
             lookup.inspection,
           ]);
           inspection = loadedInspection;
@@ -3893,7 +3893,7 @@ export class ChSessions {
           const permissionModeId = draftPermissionMode(
             request.provider,
             inspection,
-            savedPermissionModeId,
+            config === null ? null : savedPermissionModeId,
           );
           delete draft.codexPlanMode;
           delete draft.permissionModeId;

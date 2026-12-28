@@ -133,8 +133,20 @@ export function downgradeCodexApprovalPolicy(result: unknown): string | undefine
   );
 }
 
+function shouldResetReviewer(settings: JsonObject, current: unknown): boolean {
+  return (
+    (settings.permissions === CODEX_WORKSPACE_PROFILE ||
+      settings.permissions === CODEX_READ_ONLY_PROFILE ||
+      settings.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE) &&
+    settings.approvalsReviewer === undefined &&
+    record(current) &&
+    isAutomaticCodexReviewer(current.approvalsReviewer)
+  );
+}
+
 export function needsNativePermissionRequirements(settings: JsonObject, current: unknown): boolean {
   return (
+    shouldResetReviewer(settings, current) ||
     (settings.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE &&
       settings.approvalPolicy === "never") ||
     ((settings.permissions === CODEX_WORKSPACE_PROFILE ||
@@ -152,15 +164,7 @@ export function resolveNativePermissionUpdateSettings(
 ): { readonly settings: JsonObject; readonly autoFullAccessNever: boolean } {
   let effective: JsonObject = { ...settings };
   let autoFullAccessNever = false;
-  if (
-    (settings.permissions === CODEX_WORKSPACE_PROFILE ||
-      settings.permissions === CODEX_READ_ONLY_PROFILE ||
-      settings.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE) &&
-    settings.approvalsReviewer === undefined &&
-    record(current) &&
-    isAutomaticCodexReviewer(current.approvalsReviewer) &&
-    reviewerAllowed(requirementsResult, "user")
-  ) {
+  if (shouldResetReviewer(settings, current) && reviewerAllowed(requirementsResult, "user")) {
     effective.approvalsReviewer = "user";
   }
   if (
@@ -188,7 +192,9 @@ export function resolveNativePermissionUpdateSettings(
 }
 
 function reviewerAllowed(result: unknown, reviewer: "user" | "auto_review"): boolean {
-  if (!record(result) || !record(result.requirements)) return true;
+  if (!record(result)) return false;
+  if (result.requirements === null) return true;
+  if (!record(result.requirements)) return false;
   const allowed = result.requirements.allowedApprovalsReviewers;
   if (allowed == null) return true;
   if (!Array.isArray(allowed)) return false;
@@ -200,12 +206,7 @@ export function addCodexApprovalModes(
   modes: { id: string; label: string; description?: string; dangerous?: boolean }[],
   result: unknown,
 ): void {
-  if (
-    !record(result) ||
-    (result.requirements !== null && !record(result.requirements)) ||
-    !canUseCodexApprovalPolicy(result, "on-request")
-  )
-    return;
+  if (!canUseCodexApprovalPolicy(result, "on-request")) return;
   const workspace = modes.findIndex((mode) => mode.id === CODEX_WORKSPACE_PROFILE);
   const automatic = reviewerAllowed(result, "auto_review");
   if (workspace >= 0 && automatic && modes.length < HARNESS_PERMISSION_MODE_CATALOG_MAX_LENGTH) {

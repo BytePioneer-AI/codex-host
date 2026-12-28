@@ -324,7 +324,7 @@ it("uses official profiles and waits for settings confirmation; forwards command
     approvalsReviewer: "user",
     approvalPolicy: "on-request",
   };
-  let requirements: JsonObject | null = null;
+  let requirements: JsonObject | null | undefined = null;
   const updates: JsonObject[] = [];
   const calls: Array<{ method: string; params: JsonObject }> = [];
   let buffer = "";
@@ -374,7 +374,8 @@ it("uses official profiles and waits for settings confirmation; forwards command
           ],
           nextCursor: null,
         };
-      if (method === "configRequirements/read") result = { requirements };
+      if (method === "configRequirements/read")
+        result = requirements === undefined ? {} : { requirements };
       if (method === "thread/resume")
         result = { ...settings, reasoningEffort: settings.effort ?? null };
       if (method === "thread/settings/update") updates.push(params);
@@ -730,6 +731,29 @@ it("uses official profiles and waits for settings confirmation; forwards command
   await expect(policyClamped).resolves.toMatchObject({
     result: { effectivePermissionModeId: ":codexhost-full-access-user" },
   });
+
+  // A managed or unreadable reviewer policy must not force a switch to user.
+  for (const policy of [{ allowedApprovalsReviewers: ["auto_review"] }, undefined]) {
+    requirements = policy;
+    settings = {
+      ...settings,
+      activePermissionProfile: { id: ":danger-full-access" },
+      approvalsReviewer: "auto_review",
+    };
+    const restricted = selectPermission(":read-only");
+    await vi.waitFor(() => expect(updates[0]?.permissions).toBe(":read-only"));
+    const update = updates.shift();
+    settings = {
+      ...settings,
+      activePermissionProfile: { id: ":read-only" },
+      approvalsReviewer: update?.approvalsReviewer ?? "auto_review",
+    };
+    notifySettings();
+    await expect(restricted).resolves.toMatchObject({
+      result: { effectivePermissionModeId: ":read-only" },
+    });
+    expect(update).toEqual({ threadId: "official", permissions: ":read-only" });
+  }
 });
 
 it("keeps writer-conflicted snapshots readable and falls back to queue IDs for missing client message IDs", async () => {

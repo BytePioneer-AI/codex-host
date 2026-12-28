@@ -536,9 +536,15 @@ Web 默认包含就绪的官方 Codex 与外部会话 Harness。`--harness <id,.
 
 Host 优先使用 Desktop 自带程序，其次使用本机不低于 0.161.0 的 `codex`，拒绝 shim 或代理。Web 先启动时沿用最近记录的 Desktop 参数，没有记录时使用基线参数；Desktop 接入且参数不同时，空闲后台可替换，有活动 Turn 时保留。原生 home 取自 `CODEX_HOME`，未设置时为 `~/.codex`。不提供按会话自定义 CLI 路径或版本。
 
-模型目录来自官方 `model/list`，权限菜单保留 `permissionProfile/list` 返回的可选档案。工作区档案可选且 Codex 允许按需审批和自动审查时，菜单同时提供「帮我授权」。该选项使用原生 `:workspace`、`on-request` 和 `auto_review`。Web 根据新建响应、恢复响应和设置更新通知显示原生已确认的组合，包括在 Desktop 启用的设置。如果会话当前使用自动审批，选择「只读」或「工作区写入」会将审批请求交回给用户。Codex 确认「帮我授权」或完全访问下选定的按需审批组合后才提交首条消息。设置未获确认时，Host 尝试通过原生接口删除刚创建的空 Thread，并向 Web 报告失败。新 Codex Thread 优先使用已保存且仍有效的权限偏好；已保存的完全访问按需审批组合暂不可用时，跟随 Codex 设置。其他没有有效偏好的情况默认选择原生目录中可选的 `:danger-full-access`（完全访问），界面使用草稿选择作为 `thread/start` 的权限设置，不把档案列表顺序当作默认值。原生目录未提供该档案时不传 `permissions`，界面显示“跟随 Codex 设置”。Model、Thinking、权限选择调用 `thread/settings/update`，等待匹配的 `thread/settings/updated` 后发布确认值，影响后续 Turn。未确认或未报告的配置不冒充已生效状态。
+模型目录来自官方 `model/list`，权限菜单保留 `permissionProfile/list` 返回的可选档案。工作区档案可选且 Codex 允许按需审批和自动审查时，菜单同时提供「帮我授权」。该选项使用原生 `:workspace`、`on-request` 和 `auto_review`。从自动审批切换到「只读」或「工作区写入」时，Host 通过 `configRequirements/read` 确认允许用户审批后才重置审批人。
 
-完全访问使用原生 `:danger-full-access` 档案，默认「不请求」（`never`）。当 Codex 允许该默认策略和按需审批时，选中完全访问后可在同一菜单选择审批方式。「我审批」使用 `on-request` 和 `user`，「AI 审批」使用 `on-request` 和 `auto_review`，由 Codex 审查符合条件的请求。选项受原生审批人限制。选择方式只改变审批设置，访问范围仍为完全访问。
+完全访问使用原生 `:danger-full-access` 档案，默认「不请求」（`never`）。当 Codex 允许该默认策略和按需审批时，选中完全访问后可在同一菜单选择审批方式。「我审批」使用 `on-request` 和 `user`，「AI 审批」使用 `on-request` 和 `auto_review`，由 Codex 审查符合条件的请求。可选审批人受原生策略限制。
+
+草稿中的选择保存在 CodexHost 的新会话偏好中。新 Codex Thread 优先使用仍有效的偏好。偏好读取失败或完全访问按需审批组合暂不可用时，草稿跟随 Codex 设置，切换 Harness、Model 或 Thinking 时保留原审批偏好。后台校准读取偏好失败时保留当前权限选择，继续校验 Thinking。其他没有有效偏好的情况默认选择原生目录中可选的 `:danger-full-access`（完全访问），与档案列表顺序无关。原生目录未提供该档案时，界面显示「跟随 Codex 设置」，`thread/start` 省略 `permissions`。
+
+Web 根据新建响应、恢复响应和设置更新通知显示原生已确认的组合。创建 Thread 时，Host 使用草稿选择，等待 Codex 确认「帮我授权」或完全访问下选定的按需审批组合后才提交首条消息。设置未获确认时，Host 尝试通过原生接口删除刚创建的空 Thread，并向 Web 报告失败。
+
+已有会话的 Model、Thinking、权限选择通过 `thread/settings/update` 更新当前原生 Thread，Host 收到匹配的 `thread/settings/updated` 后发布确认值，影响后续 Turn。Desktop 使用自己的权限偏好。两端打开同一原生 Thread 时共享会话设置，在 Desktop 续发消息时，Desktop 可能将自己的权限选择应用到新一轮。
 
 Turn 运行中排队发送进入官方队列，Web 可编辑、删除和立即发送，Desktop 看到同一队列。立即发送在活动 Turn 内使用原生 Steer，确认接受后删除原队列项；空闲时启动该队列项。拒绝或结果未知不自动回退或重发。官方停止中断 Turn，不保证结束原生后台终端；后台命令可以继续运行，Web 不隐式强杀或清理它们。`/compact` 与 `/review` 分别调用官方压缩和 Review 方法；Skill 菜单采用官方启用目录。置顶与用量复用同一官方 Thread。
 

@@ -10,6 +10,7 @@ import {
   harnessPreferencePatchSchema,
   HARNESS_PREFERENCES_GET_METHOD,
   HARNESS_PREFERENCES_PATCH_METHOD,
+  type HarnessInspection,
 } from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { nativeProjectRootOwners } from "../src/ch-project-groups.ts";
@@ -660,6 +661,67 @@ for (const preferred of [undefined, "removed-mode", ":workspace"])
     assert.equal((await f.controls(sessionId)).permissions.currentValue, expected);
   });
 
+it("keeps a temporarily unavailable Codex reviewer across Harness and Model changes", async (t) => {
+  const f = setup(t);
+  const preferred = ":codexhost-full-access-auto";
+  await f.preferences.remember("codex", { permissionModeId: preferred });
+  await f.sessions.catalog.inspect("codex", f.root);
+  const { sessionId } = await f.call<{ sessionId: string }>("session/create", {
+    request: { cwd: f.root },
+  });
+  await f.call("session/selectModel", {
+    request: { sessionId, provider: "fake", model: "native" },
+  });
+  for (const reasoningEffort of [undefined, "high"]) {
+    await f.call("session/selectModel", {
+      request: { sessionId, provider: "codex", model: "gpt-5.4", reasoningEffort },
+    });
+    assert.equal((await f.controls(sessionId)).permissions.currentValue, "");
+    const saved = (await f.store.get()).values.newThread?.byHarness.codex;
+    assert.equal(saved?.permissionModeId, preferred);
+    assert.equal(saved?.model?.id, "gpt-5.4");
+    assert.equal(saved?.thinkingOptionId, reasoningEffort);
+  }
+});
+
+it("keeps Codex permissions but still validates Thinking if cwd calibration cannot read preferences", async (t) => {
+  const f = setup(t);
+  await f.preferences.remember("codex", {
+    permissionModeId: ":codexhost-full-access-user",
+    model: { id: "gpt-5.4" },
+    thinkingOptionId: "high",
+  });
+  const cwdReady = Promise.withResolvers<void>();
+  const request = f.host.request.bind(f.host);
+  f.host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === HARNESS_PREFERENCES_GET_METHOD) throw new Error("Preferences unavailable");
+    if (method === "codexhost/harness/inspect" && params.harnessId === "codex" && params.cwd) {
+      await cwdReady.promise;
+      const fresh = await request<Extract<HarnessInspection, { status: "ready" }>>(method, params);
+      fresh.capabilities.configuration.selectThinkingOption = false;
+      return fresh as T;
+    }
+    return request<T>(method, params);
+  };
+  const { sessionId } = await f.call<{ sessionId: string }>("session/create", {
+    request: { cwd: f.root },
+  });
+  assert.equal((await f.controls(sessionId)).permissions.currentValue, "");
+  await assert.rejects(f.preferences.get(true), /Preferences unavailable/);
+  cwdReady.resolve();
+  await f.call("session/prompt", {
+    request: { sessionId, content: [{ type: "text", text: "hi" }] },
+  });
+  const start = f.host.requests.find(({ method }) => method === "thread/start");
+  assert.ok(start);
+  assert.equal(start.params.permissions, undefined);
+  assert.equal(
+    (start.params.config as { model_reasoning_effort?: string } | undefined)
+      ?.model_reasoning_effort,
+    undefined,
+  );
+});
+
 for (const preferred of [undefined, "removed-mode", "danger-full-access"])
   it(`submits the displayed permission after switching Harness with preference ${preferred}`, async (t) => {
     const f = setup(t);
@@ -688,13 +750,19 @@ for (const preferred of [undefined, "removed-mode", "danger-full-access"])
     assert.equal((await f.controls(sessionId)).permissions.currentValue, expected);
   });
 
-it("uses the target's default permission when preference RPCs are unavailable", async (t) => {
+it("follows Codex settings and keeps Adapter defaults when preference RPCs are unavailable", async (t) => {
   const f = setup(t, false);
   const { sessionId } = await f.call<{ sessionId: string }>("session/create", {
     request: { cwd: f.root },
   });
-  for (const provider of ["other", "fake"])
-    await f.call("session/selectModel", { request: { sessionId, provider, model: "native" } });
+  assert.equal((await f.controls(sessionId)).permissions.currentValue, "");
+  for (const provider of ["other", "codex", "fake"]) {
+    await f.call("session/selectModel", {
+      request: { sessionId, provider, model: provider === "codex" ? "gpt-5.4" : "native" },
+    });
+    if (provider === "codex")
+      assert.equal((await f.controls(sessionId)).permissions.currentValue, "");
+  }
   await f.call("session/prompt", {
     request: { sessionId, content: [{ type: "text", text: "isolated fake prompt" }] },
   });

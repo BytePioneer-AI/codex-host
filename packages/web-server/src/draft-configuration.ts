@@ -6,6 +6,7 @@ import {
   type HarnessModelRef,
 } from "@codexhost/shared-contracts";
 import { nativePermissionView } from "@codexhost/session-runtime/session-presentation";
+import type { WebHarnessPreferences } from "./harness-preferences.ts";
 import type { Inspection } from "./harnesses.ts";
 
 /** One in-memory draft selection; never a persisted Thread configuration. */
@@ -21,14 +22,18 @@ export function draftPermissionMode(
     permissionModes?:
       { modes: readonly { id: string }[]; defaultModeId?: string | undefined } | undefined;
   },
-  preferred?: string,
+  preferred?: string | null,
 ): string | undefined {
   if (inspection.status !== "ready") return undefined;
   const catalog = inspection.permissionModes;
   if (preferred && catalog?.modes.some((mode) => mode.id === preferred)) return preferred;
   if (harnessId === "codex") {
-    // An unavailable reviewer must not silently turn an explicit choice into Never.
-    if (preferred === ":codexhost-full-access-user" || preferred === ":codexhost-full-access-auto")
+    // null denotes a failed read. Only default to Never when the preference is known.
+    if (
+      preferred === null ||
+      preferred === ":codexhost-full-access-user" ||
+      preferred === ":codexhost-full-access-auto"
+    )
       return undefined;
     return catalog?.modes.find((mode) => mode.id === ":danger-full-access")?.id;
   }
@@ -77,7 +82,7 @@ export function evaluateDraftCwdCalibration(input: {
   hasRole: boolean;
   baseline: HarnessInspection | undefined;
   fresh: Extract<HarnessInspection, { status: "ready" }>;
-  preferredPermissionModeId: string | undefined;
+  preferredPermissionModeId: string | null | undefined;
 }): DraftCwdCalibrationResult {
   const nextPermissionModeId = draftPermissionMode(
     input.provider,
@@ -207,10 +212,13 @@ export function runDraftCwdCalibration<D extends CalibratableDraft>(options: {
       done = true;
       return;
     }
-    const preferredPermissionModeId = await readPreferredPermissionModeId().catch(() => undefined);
+    const preferredPermissionModeId = await readPreferredPermissionModeId().catch(() =>
+      provider === "codex" ? null : undefined,
+    );
     if (done || !canUpdateDraft(allowCreating)) return;
     done = true;
-    const samePermission = draft.permissionModeId === beforePermission;
+    const canApplyPermission =
+      preferredPermissionModeId !== null && draft.permissionModeId === beforePermission;
     const diff = evaluateDraftCwdCalibration({
       provider,
       selection: draft.selection,
@@ -220,11 +228,11 @@ export function runDraftCwdCalibration<D extends CalibratableDraft>(options: {
       fresh,
       preferredPermissionModeId,
     });
-    if (samePermission) {
+    if (canApplyPermission) {
       calibratedModeId = diff.permissionModeId;
     }
     if (diff.changed) {
-      if (samePermission) {
+      if (canApplyPermission) {
         if (diff.permissionModeId) draft.permissionModeId = diff.permissionModeId;
         else delete draft.permissionModeId;
       }
@@ -232,11 +240,11 @@ export function runDraftCwdCalibration<D extends CalibratableDraft>(options: {
         const { reasoningEffort: _unsupported, ...rest } = draft.selection;
         draft.selection = rest;
       }
-      if (samePermission || diff.stripReasoningEffort || baseline === undefined) {
+      if (canApplyPermission || diff.stripReasoningEffort || baseline === undefined) {
         await publish(fresh);
       }
     }
-    if (samePermission) {
+    if (canApplyPermission) {
       await flushPersistedPermission();
     }
   };
@@ -282,21 +290,7 @@ export function scheduleDraftCalibrationWithPreferences<D extends CalibratableDr
   baseline: HarnessInspection | undefined;
   recalibrate: Promise<HarnessInspection>;
   savedPermissionModeId: string | undefined;
-  preferences:
-    | {
-        configuration(
-          provider: string,
-        ): Promise<{ permissionModeId?: string | undefined } | undefined>;
-        remember(
-          provider: string,
-          config: {
-            model: HarnessModelRef;
-            thinkingOptionId?: string | undefined;
-            permissionModeId?: string | undefined;
-          },
-        ): Promise<void>;
-      }
-    | undefined;
+  preferences: WebHarnessPreferences | undefined;
   events: { emit(name: string, payload: unknown): void };
   isStillActive: () => boolean;
   publish: (fresh: Extract<HarnessInspection, { status: "ready" }>) => Promise<void>;
@@ -318,30 +312,33 @@ export function scheduleDraftCalibrationWithPreferences<D extends CalibratableDr
   });
 }
 
-export function rememberDraftPreference(
-  preferences:
-    | {
-        remember(
-          provider: string,
-          config: {
-            model: HarnessModelRef;
-            thinkingOptionId?: string | undefined;
-            permissionModeId?: string | undefined;
-          },
-        ): Promise<void>;
-      }
-    | undefined,
+export async function rememberDraftPreference(
+  preferences: WebHarnessPreferences | undefined,
   events: { emit(name: string, payload: unknown): void },
   provider: string,
   model: HarnessModelRef,
   thinkingOptionId: string | undefined,
   permissionModeId: string | undefined,
-): Promise<void> | undefined {
-  return preferences
-    ?.remember(provider, { model, thinkingOptionId, permissionModeId })
-    .catch(() => {
-      events.emit("codexhost/preferences-error", "New session defaults could not be saved.");
-    });
+): Promise<void> {
+  if (!preferences) return;
+  try {
+    // A draft may temporarily follow Codex. Keep the saved reviewer when writing the Model.
+    const saved =
+      provider === "codex" && permissionModeId === undefined
+        ? await preferences.readForWrite(provider)
+        : undefined;
+    await preferences.remember(
+      provider,
+      {
+        model,
+        thinkingOptionId,
+        permissionModeId: permissionModeId ?? saved?.configuration?.permissionModeId,
+      },
+      saved?.revision,
+    );
+  } catch {
+    events.emit("codexhost/preferences-error", "New session defaults could not be saved.");
+  }
 }
 
 export function resolveDraftSelectionPermissionState(input: {

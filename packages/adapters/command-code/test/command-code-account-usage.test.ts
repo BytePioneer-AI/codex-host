@@ -202,7 +202,7 @@ describe("Command Code account usage", () => {
         secrets: { apiKey: "slot-key" },
       });
       expect(adapter.accountCacheVersion()).not.toBe(version);
-      response.resolve(Response.json({ credits: { purchasedCredits: 99 } }));
+      response.resolve(Response.json({ credits: { purchasedCredits: 99, freeCredits: 0 } }));
       await expect(stale).resolves.toBeNull();
       await expect(adapter.inspectAccount()).resolves.toEqual({
         balance: { amount: 4, currency: "USD" },

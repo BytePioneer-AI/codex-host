@@ -256,6 +256,7 @@ const mockEnv = vi.hoisted(() => {
   const downloadStartSpy = vi.fn(async () => {});
   const notificationSetBadgeCountSpy = vi.fn(async (_count: number, _sessions?: unknown) => true);
   const allowSetForegroundAny = vi.fn(() => false);
+  const endLiveActivitiesSpy = vi.fn(async () => {});
   const notificationGetStateSpy = vi.fn(async () => ({
     enabled: initialNotificationState.enabled,
     permission: "granted" as const,
@@ -310,6 +311,7 @@ const mockEnv = vi.hoisted(() => {
         },
         notifications: {
           getState: notificationGetStateSpy,
+          endLiveActivities: endLiveActivitiesSpy,
           requestPermission: vi.fn(async () => "granted" as const),
           setEnabled: vi.fn(async (enabled: boolean) => {
             initialNotificationState = { ...initialNotificationState, enabled };
@@ -379,6 +381,7 @@ const mockEnv = vi.hoisted(() => {
     cookieImportFindOfferSpy,
     downloadStartSpy,
     allowSetForegroundAny,
+    endLiveActivitiesSpy,
     notificationGetStateSpy,
     notificationSetBadgeCountSpy,
     getCapturedNativeHost: () => capturedNativeHost,
@@ -427,6 +430,7 @@ const mockEnv = vi.hoisted(() => {
       cookieImportFindOfferSpy.mockClear();
       downloadStartSpy.mockClear();
       allowSetForegroundAny.mockReset();
+      endLiveActivitiesSpy.mockClear();
       notificationGetStateSpy.mockClear();
       capturedNativeHost = null;
       capturedNativeDeps = null;
@@ -617,6 +621,10 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
       expect(mainWin.loadedUrls).toContain(loginUrl);
     });
 
+    mainWin.webContents.emit("did-navigate", {}, loginUrl, 200, "OK");
+    mainWin.webContents.emit("did-navigate-in-page", {}, loginUrl + "#home", true);
+    expect(mockEnv.endLiveActivitiesSpy).not.toHaveBeenCalled();
+
     // Simulate switching to a remote peer
     const remoteUrl = "https://remote-peer.example.com/?session=r1";
     invokeIpc("host_switch_navigate", mainWin.webContents, `http://127.0.0.1:${port}/`, {
@@ -624,6 +632,8 @@ describe("startDesktopShell / ShellApplication real wiring", () => {
     });
     mainWin.webContents.url = remoteUrl;
     mainWin.webContents.emit("did-navigate", {}, remoteUrl, 200, "OK");
+
+    expect(mockEnv.endLiveActivitiesSpy).toHaveBeenCalledOnce();
 
     // 1. menuActions.returnHome closes sidebar, clears remote origin, and navigates back to homeLogin
     mockEnv.sidebarCloseAllSpy.mockClear();

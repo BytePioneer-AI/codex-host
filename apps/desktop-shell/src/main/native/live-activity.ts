@@ -214,7 +214,7 @@ export function createLiveActivityController(
         }
 
         if (phase === "completed" || phase === "error") {
-          if (!hasActiveActivity) {
+          if (!hasActiveActivity && !mayHaveNativeActivity) {
             runningContext = null;
             lastSyncedKey = null;
             return;

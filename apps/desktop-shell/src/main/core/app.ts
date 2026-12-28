@@ -1178,6 +1178,12 @@ export class ShellApplication {
         isRemoteHostNavigationActive(this.activeOrigin, this.pendingSwitch))
     ) {
       this.hibernateCoordinator.onLeftLocalWebPage();
+      void this.notifications.endLiveActivities?.().catch((error) => {
+        console.warn(
+          "CodexHost: could not end Live Activities after leaving the local page",
+          error,
+        );
+      });
     }
   }
 

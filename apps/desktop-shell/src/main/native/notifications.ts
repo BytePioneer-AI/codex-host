@@ -608,6 +608,8 @@ export function createNotificationController(
     authorizedCustomPaths.add(state.customSoundPath);
   }
   let pendingClick: NotificationClickPayload | null = null;
+  let liveActivityEnablePending = false;
+  const liveActivityEnabled = () => state.liveActivityEnabled && !liveActivityEnablePending;
   let lastPersisted: string = JSON.stringify(state.record());
   let persistChain: Promise<void> = Promise.resolve();
 
@@ -704,7 +706,7 @@ export function createNotificationController(
         ...(liveActivitySupported
           ? {
               liveActivitySupported: true,
-              liveActivityEnabled: state.liveActivityEnabled,
+              liveActivityEnabled: liveActivityEnabled(),
               liveActivitySystemEnabled: deps.liveActivity?.areSystemActivitiesEnabled() === true,
             }
           : {}),
@@ -831,6 +833,8 @@ export function createNotificationController(
       const previousRecord = state.record();
       const changed = state.setLiveActivityEnabled(value);
       if (changed || hasUnsavedState()) {
+        const reEnabling = value && previousRecord.liveActivityEnabled === false;
+        if (reEnabling) liveActivityEnablePending = true;
         try {
           await persistNowOrThrow();
         } catch (error) {
@@ -840,6 +844,8 @@ export function createNotificationController(
             state.setLiveActivityEnabled(true);
           }
           throw error;
+        } finally {
+          if (reEnabling) liveActivityEnablePending = false;
         }
         if (changed) {
           deps.onSettingsChanged?.(state.record());
@@ -855,8 +861,12 @@ export function createNotificationController(
       return value;
     },
 
+    async endLiveActivities() {
+      await deps.liveActivity?.endAll(true);
+    },
+
     async updateLiveActivity(liveActivityState: LiveActivityStatePayload) {
-      await deps.liveActivity?.sync(liveActivityState, state.liveActivityEnabled);
+      await deps.liveActivity?.sync(liveActivityState, liveActivityEnabled());
     },
 
     async send(payload) {

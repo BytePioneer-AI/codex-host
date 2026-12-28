@@ -524,6 +524,7 @@ export interface NativeNotificationController {
   pickSoundFile(): Promise<string | null>;
   setBadgeCount(count: number, sessions?: readonly BadgeSession[]): Promise<boolean>;
   setLiveActivityEnabled?(enabled: boolean): Promise<boolean>;
+  endLiveActivities?(): Promise<void>;
   updateLiveActivity?(state: LiveActivityStatePayload): Promise<void>;
   send(payload: NotificationSendPayload): Promise<boolean>;
   openSettings(): Promise<void>;

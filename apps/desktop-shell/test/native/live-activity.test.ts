@@ -232,6 +232,33 @@ describe("macOS Live Activity controller", () => {
     expect(endCalls).toEqual([true, true]);
   });
 
+  it.each(["completed", "error"] as const)(
+    "retries %s after an unconfirmed running sync and preserves the final card",
+    async (phase) => {
+      const sync = vi.fn<LiveActivityBackend["sync"]>().mockResolvedValue(undefined);
+      const endAll = vi.fn(async () => {});
+      const controller = createLiveActivityController({
+        backend: { supported: true, areSystemActivitiesEnabled: () => true, sync, endAll },
+      });
+      const terminal = { phase, runningCount: 0, pendingCount: 0 };
+      await controller.sync(terminal, true);
+      expect(sync).not.toHaveBeenCalled();
+
+      sync.mockRejectedValueOnce(new Error("running timeout"));
+      await expect(
+        controller.sync({ phase: "running", runningCount: 1, pendingCount: 0 }, true),
+      ).rejects.toThrow("running timeout");
+      sync.mockRejectedValueOnce(new Error("terminal timeout"));
+      await expect(controller.sync(terminal, true)).rejects.toThrow("terminal timeout");
+      await controller.sync(terminal, true);
+      expect(sync.mock.calls.map(([state]) => state.phase)).toEqual(["running", phase, phase]);
+      await controller.sync({ phase: "idle", runningCount: 0, pendingCount: 0 }, true);
+      expect(endAll).not.toHaveBeenCalled();
+      controller.dispose();
+      expect(endAll).toHaveBeenCalledWith(true);
+    },
+  );
+
   it("retries idle cleanup after both the first sync and the first cleanup time out", async () => {
     const endAll = vi
       .fn<LiveActivityBackend["endAll"]>()

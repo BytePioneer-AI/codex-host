@@ -98,6 +98,9 @@ export type ArtifactShareAccessMode = (typeof ARTIFACT_SHARE_ACCESS_MODES)[numbe
 export const ARTIFACT_SHARE_TTL_OPTIONS = [7, 30, 90] as const;
 export type ArtifactShareTtlDays = (typeof ARTIFACT_SHARE_TTL_OPTIONS)[number];
 
+export const ARTIFACT_OPEN_LOCAL_MODES = ["open", "reveal"] as const;
+export type ArtifactOpenLocalMode = (typeof ARTIFACT_OPEN_LOCAL_MODES)[number];
+
 export const ARTIFACT_TITLE_MAX_CHARS = 120;
 export const ARTIFACT_EXCERPT_MAX_CHARS = 200;
 export const ARTIFACT_NOTE_MAX_CHARS = 200;
@@ -133,6 +136,7 @@ export const ARTIFACT_ERROR_CODES = {
   SHARE_DISABLED: "SHARE_DISABLED",
   SHARE_UNSUPPORTED_OPTION: "SHARE_UNSUPPORTED_OPTION",
   SHARE_PROVIDER_ERROR: "SHARE_PROVIDER_ERROR",
+  LOCAL_OPEN_UNAVAILABLE: "ARTIFACT_LOCAL_OPEN_UNAVAILABLE",
 } as const;
 
 export type ArtifactErrorCode = (typeof ARTIFACT_ERROR_CODES)[keyof typeof ARTIFACT_ERROR_CODES];
@@ -169,6 +173,9 @@ export const ARTIFACTS_WORKSPACE_SYNC_METHOD = "codexhost/artifacts/workspaceSyn
 export const ARTIFACTS_SHARES_LIST_METHOD = "codexhost/artifacts/shares/list";
 export const ARTIFACTS_SHARES_UPSERT_METHOD = "codexhost/artifacts/shares/upsert";
 export const ARTIFACTS_SHARES_REMOVE_METHOD = "codexhost/artifacts/shares/remove";
+
+// Local open / reveal in OS default application or file manager
+export const ARTIFACTS_OPEN_LOCAL_METHOD = "codexhost/artifacts/openLocal";
 
 // Wave 4: Web-server exclusive sharing execution & provider credentials (never exposed to Agent CLI)
 export const ARTIFACTS_SHARE_STATUS_METHOD = "codexhost/artifacts/share/status";
@@ -214,6 +221,7 @@ export const ARTIFACTS_RPC_METHODS = [
   ARTIFACTS_SHARES_LIST_METHOD,
   ARTIFACTS_SHARES_UPSERT_METHOD,
   ARTIFACTS_SHARES_REMOVE_METHOD,
+  ARTIFACTS_OPEN_LOCAL_METHOD,
 ] as const;
 
 export const ARTIFACTS_WEB_SHARE_RPC_METHODS = [
@@ -722,4 +730,18 @@ export interface ArtifactSharePublishResult {
   readonly share: ArtifactShareRecord;
   /** Returned once on initial creation or access-code reset; never persisted in plaintext. */
   readonly accessCode?: string | undefined;
+}
+
+export interface ArtifactOpenLocalParams {
+  readonly artifactId: string;
+  readonly version?: number | undefined;
+  readonly path?: string | undefined;
+  readonly mode?: ArtifactOpenLocalMode | undefined;
+}
+
+export interface ArtifactOpenLocalResult {
+  readonly opened: true;
+  readonly mode: ArtifactOpenLocalMode;
+  readonly source: "workspace" | "materialized";
+  readonly path: string;
 }

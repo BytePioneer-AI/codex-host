@@ -15,18 +15,20 @@ import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
   Download01Icon,
+  LinkSquare02Icon,
   Pdf01Icon,
   RefreshIcon,
   Remove01Icon,
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
-import { Button, Skeleton, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, Skeleton, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   PdfDocument,
   PdfPageSize,
   PdfSession,
   RenderPdfText,
 } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/src/client/pdf/document.ts";
+import { canOpenArtifactLocally, triggerArtifactLocalOpen } from "../artifacts-api-extra.ts";
 import { artifactsStore } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { ArtifactAskAgentPill } from "./ArtifactAskAgentPill.tsx";
@@ -88,6 +90,11 @@ export interface ArtifactPdfViewLabels {
   readonly workerFailed?: string | undefined;
   readonly retry?: string | undefined;
   readonly download?: string | undefined;
+  readonly openLocal?: string | undefined;
+  readonly openLocalTooltip?: string | undefined;
+  readonly openedLocal?: string | undefined;
+  readonly revealedLocal?: string | undefined;
+  readonly openLocalFailed?: string | undefined;
   readonly prevPage?: string | undefined;
   readonly nextPage?: string | undefined;
   readonly pageInputAria?: string | undefined;
@@ -123,6 +130,11 @@ const DEFAULT_LABELS: Required<ArtifactPdfViewLabels> = {
   workerFailed: "PDF 渲染引擎启动失败，请重试或下载原文件。",
   retry: "重试",
   download: "下载原文件",
+  openLocal: "本地打开",
+  openLocalTooltip: "用系统默认应用打开",
+  openedLocal: "已用默认应用打开",
+  revealedLocal: "已在文件夹中显示",
+  openLocalFailed: "本机打开失败",
   prevPage: "上一页",
   nextPage: "下一页",
   pageInputAria: "跳转到指定页码",
@@ -406,10 +418,24 @@ export function ArtifactPdfView({
   t,
   labels: customLabels,
 }: ArtifactPdfViewProps): ReactNode {
-  const labels = useMemo<Required<ArtifactPdfViewLabels>>(
-    () => ({ ...DEFAULT_LABELS, ...customLabels }),
-    [customLabels],
-  );
+  const labels = useMemo<Required<ArtifactPdfViewLabels>>(() => {
+    const isZh = t !== undefined ? /[\u4e00-\u9fff]/u.test(t("action.openLocal")) : true;
+    return {
+      ...DEFAULT_LABELS,
+      ...(t !== undefined
+        ? {
+            download: t("action.downloadOriginal"),
+            openLocal: t("action.openLocal"),
+            openLocalTooltip: isZh ? "用系统默认应用打开" : "Open with default app",
+            openedLocal: t("toast.openedLocal"),
+            revealedLocal: t("toast.revealedLocal"),
+            openLocalFailed: t("toast.openLocalFailed"),
+          }
+        : {}),
+      ...customLabels,
+    };
+  }, [customLabels, t]);
+  const canOpenLocal = Boolean(artifactId) && canOpenArtifactLocally(hostId);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const scrollportRef = useRef<HTMLDivElement | null>(null);
@@ -655,6 +681,37 @@ export function ArtifactPdfView({
     downloadArtifactBytes(activeBytes, downloadFileName, "application/pdf");
   }, [activeBytes, downloadFileName]);
 
+  const handleOpenLocal = useCallback(() => {
+    if (!artifactId) {
+      handleDownload();
+      return;
+    }
+    void triggerArtifactLocalOpen({
+      artifactId,
+      version,
+      path: entryPath,
+      mode: "open",
+      hostId,
+      onFallbackDownload: handleDownload,
+      onNotify,
+      labels: {
+        openedLocal: labels.openedLocal,
+        revealedLocal: labels.revealedLocal,
+        openLocalFailed: labels.openLocalFailed,
+      },
+    });
+  }, [
+    artifactId,
+    entryPath,
+    handleDownload,
+    hostId,
+    labels.openLocalFailed,
+    labels.openedLocal,
+    labels.revealedLocal,
+    onNotify,
+    version,
+  ]);
+
   const handleAskAgentClick = useCallback(() => {
     const page = selectedQuote?.page ?? currentPage;
     const quote = selectedQuote?.text;
@@ -858,16 +915,30 @@ export function ArtifactPdfView({
 
             <span className={css.pillDivider} aria-hidden="true" />
 
-            <button
-              type="button"
-              className={css.pillBtn}
-              title={labels.download}
-              aria-label={labels.download}
-              onClick={handleDownload}
-            >
-              <UiIcon icon={Download01Icon} size={14} />
-              <span>{labels.download}</span>
-            </button>
+            {canOpenLocal ? (
+              <Tooltip label={labels.openLocalTooltip}>
+                <button
+                  type="button"
+                  className={css.pillBtn}
+                  aria-label={labels.openLocal}
+                  onClick={handleOpenLocal}
+                >
+                  <UiIcon icon={LinkSquare02Icon} size={14} />
+                  <span>{labels.openLocal}</span>
+                </button>
+              </Tooltip>
+            ) : (
+              <button
+                type="button"
+                className={css.pillBtn}
+                title={labels.download}
+                aria-label={labels.download}
+                onClick={handleDownload}
+              >
+                <UiIcon icon={Download01Icon} size={14} />
+                <span>{labels.download}</span>
+              </button>
+            )}
 
             {showEmbeddedAskPill ? (
               <ArtifactAskAgentPill

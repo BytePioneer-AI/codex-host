@@ -68,6 +68,7 @@ export interface ArtifactViewerBarProps {
   readonly commentsCount: number;
   readonly shareOpen: boolean;
   readonly exporting: boolean;
+  readonly canOpenLocal?: boolean | undefined;
   readonly showBindWorkspace?: boolean | undefined;
   readonly showBack?: boolean | undefined;
   readonly onBack?: (() => void) | undefined;
@@ -83,6 +84,8 @@ export interface ArtifactViewerBarProps {
   readonly onToggleComments: () => void;
   readonly onToggleShare: (anchorEl: HTMLElement | null) => void;
   readonly onBindWorkspace?: (() => void) | undefined;
+  readonly onOpenLocal?: (() => void) | undefined;
+  readonly onRevealLocal?: (() => void) | undefined;
   readonly onExportDocx?: (() => void) | undefined;
   readonly onExportPdf?: (() => void) | undefined;
   readonly onExportMarkdown: () => void;
@@ -123,6 +126,7 @@ export function ArtifactViewerBar({
   commentsCount,
   shareOpen,
   exporting,
+  canOpenLocal = false,
   showBindWorkspace = false,
   showBack,
   onBack,
@@ -138,6 +142,8 @@ export function ArtifactViewerBar({
   onToggleComments,
   onToggleShare,
   onBindWorkspace,
+  onOpenLocal,
+  onRevealLocal,
   onExportDocx,
   onExportPdf,
   onExportMarkdown,
@@ -243,8 +249,20 @@ export function ArtifactViewerBar({
       buildExportMenuItems(kind, entryPath, exporting, t, {
         showBindWorkspace: showBindWorkspace && !isDeleted && onBindWorkspace !== undefined,
         projectName,
+        canOpenLocal: canOpenLocal && onOpenLocal !== undefined,
       }),
-    [entryPath, exporting, isDeleted, kind, onBindWorkspace, projectName, showBindWorkspace, t],
+    [
+      canOpenLocal,
+      entryPath,
+      exporting,
+      isDeleted,
+      kind,
+      onBindWorkspace,
+      onOpenLocal,
+      projectName,
+      showBindWorkspace,
+      t,
+    ],
   );
 
   const moreItems = useMemo(
@@ -262,7 +280,9 @@ export function ArtifactViewerBar({
   );
 
   const handleExportSelect = (id: string): void => {
-    if (id === "export-docx") onExportDocx?.();
+    if (id === "open-local") onOpenLocal?.();
+    else if (id === "reveal-local") onRevealLocal?.();
+    else if (id === "export-docx") onExportDocx?.();
     else if (id === "export-pdf") onExportPdf?.();
     else if (id === "export-md") onExportMarkdown();
     else if (id === "copy-md") onCopyMarkdown();

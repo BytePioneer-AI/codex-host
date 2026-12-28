@@ -17,6 +17,7 @@ import {
   Cancel01Icon,
   Doc01Icon,
   Download01Icon,
+  LinkSquare02Icon,
   ListViewIcon,
   Note01Icon,
   Ppt01Icon,
@@ -26,7 +27,8 @@ import {
   SidebarLeftIcon,
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
-import { Button, Skeleton, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, Skeleton, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+import { canOpenArtifactLocally, triggerArtifactLocalOpen } from "../artifacts-api-extra.ts";
 import { artifactsStore } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { ArtifactAskAgentPill } from "./ArtifactAskAgentPill.tsx";
@@ -64,6 +66,11 @@ export interface ArtifactOfficeViewLabels {
   readonly retry?: string | undefined;
   readonly downloadDocx?: string | undefined;
   readonly downloadPptx?: string | undefined;
+  readonly openLocal?: string | undefined;
+  readonly openLocalTooltip?: string | undefined;
+  readonly openedLocal?: string | undefined;
+  readonly revealedLocal?: string | undefined;
+  readonly openLocalFailed?: string | undefined;
   readonly wordBadge?: string | undefined;
   readonly pptBadge?: string | undefined;
   readonly searchPlaceholder?: string | undefined;
@@ -109,6 +116,11 @@ const DEFAULT_LABELS: Required<ArtifactOfficeViewLabels> = {
   retry: "重试",
   downloadDocx: "下载 .docx",
   downloadPptx: "下载 .pptx",
+  openLocal: "本地打开",
+  openLocalTooltip: "用系统默认应用打开",
+  openedLocal: "已用默认应用打开",
+  revealedLocal: "已在文件夹中显示",
+  openLocalFailed: "本机打开失败",
   wordBadge: "Word · .docx",
   pptBadge: "PPT · .pptx",
   searchPlaceholder: "页内检索…",
@@ -371,6 +383,8 @@ function DocxReaderSurface({
   byteLength,
   mediaUrls,
   labels,
+  canOpenLocal,
+  onOpenLocal,
   onDownload,
   onAskAgentClick,
   embeddedAskPill,
@@ -379,6 +393,8 @@ function DocxReaderSurface({
   readonly byteLength: number;
   readonly mediaUrls: Readonly<Record<string, string>>;
   readonly labels: Required<ArtifactOfficeViewLabels>;
+  readonly canOpenLocal: boolean;
+  readonly onOpenLocal: () => void;
   readonly onDownload: () => void;
   readonly onAskAgentClick: (location?: string) => void;
   readonly embeddedAskPill: ReactNode;
@@ -459,14 +475,6 @@ function DocxReaderSurface({
               </>
             )}
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            icon={<UiIcon icon={Download01Icon} size={13} />}
-            onClick={onDownload}
-          >
-            {labels.downloadDocx}
-          </Button>
         </div>
       </div>
 
@@ -639,10 +647,19 @@ function DocxReaderSurface({
             </button>
           )}
 
-          <button type="button" className={css.pillBtn} onClick={onDownload}>
-            <UiIcon icon={Download01Icon} size={14} />
-            <span>{labels.downloadDocx}</span>
-          </button>
+          {canOpenLocal ? (
+            <Tooltip label={labels.openLocalTooltip}>
+              <button type="button" className={css.pillBtn} onClick={onOpenLocal}>
+                <UiIcon icon={LinkSquare02Icon} size={14} />
+                <span>{labels.openLocal}</span>
+              </button>
+            </Tooltip>
+          ) : (
+            <button type="button" className={css.pillBtn} onClick={onDownload}>
+              <UiIcon icon={Download01Icon} size={14} />
+              <span>{labels.downloadDocx}</span>
+            </button>
+          )}
         </div>
       </div>
     </>
@@ -804,6 +821,8 @@ function PptxStageSurface({
   byteLength,
   mediaUrls,
   labels,
+  canOpenLocal,
+  onOpenLocal,
   onDownload,
   onAskAgentClick,
   embeddedAskPill,
@@ -812,6 +831,8 @@ function PptxStageSurface({
   readonly byteLength: number;
   readonly mediaUrls: Readonly<Record<string, string>>;
   readonly labels: Required<ArtifactOfficeViewLabels>;
+  readonly canOpenLocal: boolean;
+  readonly onOpenLocal: () => void;
   readonly onDownload: () => void;
   readonly onAskAgentClick: (location?: string) => void;
   readonly embeddedAskPill: ReactNode;
@@ -877,16 +898,6 @@ function PptxStageSurface({
             <span className={css.sizeLabel}>{formatArtifactByteSize(byteLength)}</span>
           )}
           <span className={css.sizeLabel}>{labels.slideCounter(safeIdx + 1, totalSlides)}</span>
-        </div>
-        <div className={css.topBarRight}>
-          <Button
-            variant="outline"
-            size="sm"
-            icon={<UiIcon icon={Download01Icon} size={13} />}
-            onClick={onDownload}
-          >
-            {labels.downloadPptx}
-          </Button>
         </div>
       </div>
 
@@ -1052,10 +1063,19 @@ function PptxStageSurface({
             </button>
           )}
 
-          <button type="button" className={css.pillBtn} onClick={onDownload}>
-            <UiIcon icon={Download01Icon} size={14} />
-            <span>{labels.downloadPptx}</span>
-          </button>
+          {canOpenLocal ? (
+            <Tooltip label={labels.openLocalTooltip}>
+              <button type="button" className={css.pillBtn} onClick={onOpenLocal}>
+                <UiIcon icon={LinkSquare02Icon} size={14} />
+                <span>{labels.openLocal}</span>
+              </button>
+            </Tooltip>
+          ) : (
+            <button type="button" className={css.pillBtn} onClick={onDownload}>
+              <UiIcon icon={Download01Icon} size={14} />
+              <span>{labels.downloadPptx}</span>
+            </button>
+          )}
         </div>
       </div>
     </>
@@ -1079,12 +1099,25 @@ export function ArtifactOfficeView({
   t,
   labels: customLabels,
 }: ArtifactOfficeViewProps): ReactNode {
-  const labels = useMemo<Required<ArtifactOfficeViewLabels>>(
-    () => ({ ...DEFAULT_LABELS, ...customLabels }),
-    [customLabels],
-  );
+  const labels = useMemo<Required<ArtifactOfficeViewLabels>>(() => {
+    const isZh = t !== undefined ? /[\u4e00-\u9fff]/u.test(t("action.openLocal")) : true;
+    return {
+      ...DEFAULT_LABELS,
+      ...(t !== undefined
+        ? {
+            openLocal: t("action.openLocal"),
+            openLocalTooltip: isZh ? "用系统默认应用打开" : "Open with default app",
+            openedLocal: t("toast.openedLocal"),
+            revealedLocal: t("toast.revealedLocal"),
+            openLocalFailed: t("toast.openLocalFailed"),
+          }
+        : {}),
+      ...customLabels,
+    };
+  }, [customLabels, t]);
   const format = resolveOfficeFormat(explicitFormat, entryPath, mediaType);
   const downloadName = resolveOfficeFileName(format, fileName, entryPath, title);
+  const canOpenLocal = Boolean(artifactId) && canOpenArtifactLocally(hostId);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [fetchedBytes, setFetchedBytes] = useState<Uint8Array<ArrayBuffer> | null>(null);
@@ -1156,6 +1189,37 @@ export function ArtifactOfficeView({
     if (activeBytes === null || activeBytes === undefined) return;
     downloadArtifactBytes(activeBytes, downloadName, format === "pptx" ? PPTX_MIME : DOCX_MIME);
   }, [activeBytes, downloadName, format]);
+
+  const handleOpenLocal = useCallback(() => {
+    if (!artifactId) {
+      handleDownload();
+      return;
+    }
+    void triggerArtifactLocalOpen({
+      artifactId,
+      version,
+      path: entryPath,
+      mode: "open",
+      hostId,
+      onFallbackDownload: handleDownload,
+      onNotify,
+      labels: {
+        openedLocal: labels.openedLocal,
+        revealedLocal: labels.revealedLocal,
+        openLocalFailed: labels.openLocalFailed,
+      },
+    });
+  }, [
+    artifactId,
+    entryPath,
+    handleDownload,
+    hostId,
+    labels.openLocalFailed,
+    labels.openedLocal,
+    labels.revealedLocal,
+    onNotify,
+    version,
+  ]);
 
   const handleAskAgentClick = useCallback(
     (location?: string) => {
@@ -1250,15 +1314,27 @@ export function ArtifactOfficeView({
             >
               {labels.retry}
             </Button>
-            {activeBytes !== null && activeBytes !== undefined && (
+            {canOpenLocal ? (
               <Button
                 variant="tinted"
                 size="sm"
-                icon={<UiIcon icon={Download01Icon} size={14} />}
-                onClick={handleDownload}
+                icon={<UiIcon icon={LinkSquare02Icon} size={14} />}
+                onClick={handleOpenLocal}
               >
-                {format === "pptx" ? labels.downloadPptx : labels.downloadDocx}
+                {labels.openLocal}
               </Button>
+            ) : (
+              activeBytes !== null &&
+              activeBytes !== undefined && (
+                <Button
+                  variant="tinted"
+                  size="sm"
+                  icon={<UiIcon icon={Download01Icon} size={14} />}
+                  onClick={handleDownload}
+                >
+                  {format === "pptx" ? labels.downloadPptx : labels.downloadDocx}
+                </Button>
+              )
             )}
           </div>
         </div>
@@ -1268,6 +1344,8 @@ export function ArtifactOfficeView({
           byteLength={byteLength}
           mediaUrls={mediaUrls}
           labels={labels}
+          canOpenLocal={canOpenLocal}
+          onOpenLocal={handleOpenLocal}
           onDownload={handleDownload}
           onAskAgentClick={handleAskAgentClick}
           embeddedAskPill={embeddedAskPill}
@@ -1278,6 +1356,8 @@ export function ArtifactOfficeView({
           byteLength={byteLength}
           mediaUrls={mediaUrls}
           labels={labels}
+          canOpenLocal={canOpenLocal}
+          onOpenLocal={handleOpenLocal}
           onDownload={handleDownload}
           onAskAgentClick={handleAskAgentClick}
           embeddedAskPill={embeddedAskPill}

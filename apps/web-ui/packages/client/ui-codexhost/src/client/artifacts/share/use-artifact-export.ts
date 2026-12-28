@@ -8,6 +8,7 @@ import {
   type MermaidImage,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { buildArtifactExportUrl } from "../artifacts-api.ts";
+import { triggerArtifactLocalOpen } from "../artifacts-api-extra.ts";
 import { downloadArtifactBytes, readArtifactFileBytes } from "../viewer/artifact-binary-reader.ts";
 import { readIsDarkTheme } from "../viewer/diagram-utils.ts";
 import {
@@ -35,6 +36,9 @@ export interface UseArtifactExportOptions {
     readonly copiedMarkdown: string;
     readonly exported: string;
     readonly exportFailed: string;
+    readonly openedLocal: string;
+    readonly revealedLocal: string;
+    readonly openLocalFailed: string;
   };
 }
 
@@ -335,9 +339,47 @@ export function useArtifactExport({
     }
   }, [content, labels.exportFailed, labels.exported, onNotify, title]);
 
+  const openLocal = useCallback(async () => {
+    setExporting(true);
+    try {
+      await triggerArtifactLocalOpen({
+        artifactId,
+        version,
+        path: entryPath || undefined,
+        mode: "open",
+        hostId,
+        onFallbackDownload: downloadOriginal,
+        onNotify,
+        labels,
+      });
+    } finally {
+      setExporting(false);
+    }
+  }, [artifactId, downloadOriginal, entryPath, hostId, labels, onNotify, version]);
+
+  const revealLocal = useCallback(async () => {
+    setExporting(true);
+    try {
+      await triggerArtifactLocalOpen({
+        artifactId,
+        version,
+        path: entryPath || undefined,
+        mode: "reveal",
+        hostId,
+        onFallbackDownload: downloadOriginal,
+        onNotify,
+        labels,
+      });
+    } finally {
+      setExporting(false);
+    }
+  }, [artifactId, downloadOriginal, entryPath, hostId, labels, onNotify, version]);
+
   return {
     exporting,
     copyMarkdown,
+    openLocal,
+    revealLocal,
     exportDocx,
     exportPdf,
     exportMarkdown: () => exportFormat("md"),

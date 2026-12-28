@@ -18,6 +18,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { extractMarkdownHeadings } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/markdown-toc";
 import { remoteSessionHostIdOf } from "../../groups/derive.ts";
+import { canOpenArtifactLocally } from "../artifacts-api-extra.ts";
 import {
   artifactsStore,
   resolveDefaultAskTarget,
@@ -280,6 +281,9 @@ export function ArtifactViewer({
       copiedMarkdown: t("toast.copiedMarkdown"),
       exported: t("toast.exported"),
       exportFailed: t("toast.exportFailed"),
+      openedLocal: t("toast.openedLocal"),
+      revealedLocal: t("toast.revealedLocal"),
+      openLocalFailed: t("toast.openLocalFailed"),
     },
   });
 
@@ -560,6 +564,7 @@ export function ArtifactViewer({
           commentsCount={comments.filter((c) => c.status !== "resolved").length}
           shareOpen={chrome.shareOpen}
           exporting={exportApi.exporting}
+          canOpenLocal={canOpenArtifactLocally(hostId)}
           showBindWorkspace={
             isBindableKind && hasProjectPath && state.detail.artifact.workspaceSyncPath === null
           }
@@ -593,6 +598,8 @@ export function ArtifactViewer({
             chrome.setShareOpen((prev) => !prev);
           }}
           onBindWorkspace={() => setBindWorkspaceOpen(true)}
+          onOpenLocal={() => void exportApi.openLocal()}
+          onRevealLocal={() => void exportApi.revealLocal()}
           onExportDocx={() => void exportApi.exportDocx()}
           onExportPdf={() => void exportApi.exportPdf()}
           onExportMarkdown={() => void exportApi.exportMarkdown()}

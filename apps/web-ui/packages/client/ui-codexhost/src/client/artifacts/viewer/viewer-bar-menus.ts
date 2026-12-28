@@ -12,9 +12,11 @@ import {
   File02Icon,
   FileZipIcon,
   FolderLinksIcon,
+  FolderOpenIcon,
   Image01Icon,
   Image02Icon,
   LeftToRightListBulletIcon,
+  LinkSquare02Icon,
   Pdf01Icon,
   PencilEdit01Icon,
   Share01Icon,
@@ -75,8 +77,27 @@ export function buildExportMenuItems(
   options?: {
     readonly showBindWorkspace?: boolean | undefined;
     readonly projectName?: string | null | undefined;
+    readonly canOpenLocal?: boolean | undefined;
   },
 ): readonly MenuEntry[] {
+  const canOpenLocal = options?.canOpenLocal === true;
+  const localOpenPrefix: MenuEntry[] = canOpenLocal
+    ? [
+        {
+          id: "open-local",
+          label: t("action.openLocal"),
+          icon: createElement(UiIcon, { icon: LinkSquare02Icon, size: 14 }),
+          disabled: exporting,
+        },
+        {
+          id: "reveal-local",
+          label: t("action.revealLocal"),
+          icon: createElement(UiIcon, { icon: FolderOpenIcon, size: 14 }),
+          disabled: exporting,
+        },
+        { type: "separator", id: "sep-local-open" },
+      ]
+    : [];
   const heading: MenuEntry = {
     type: "label",
     id: "export-heading",
@@ -92,7 +113,7 @@ export function buildExportMenuItems(
     : null;
 
   if (kind === "diagram") {
-    const items: MenuEntry[] = [heading];
+    const items: MenuEntry[] = [...localOpenPrefix, heading];
     if (isExcalidrawPath(entryPath)) {
       items.push({
         id: "download-original",
@@ -134,6 +155,7 @@ export function buildExportMenuItems(
 
   if (kind === "web") {
     const items: MenuEntry[] = [
+      ...localOpenPrefix,
       heading,
       {
         id: "export-zip",
@@ -153,10 +175,11 @@ export function buildExportMenuItems(
   if (kind === "data" || kind === "image" || (docFormat !== null && docFormat !== "markdown")) {
     const ext = entryExtensionValue(entryPath);
     const items: MenuEntry[] = [
+      ...localOpenPrefix,
       heading,
       {
         id: "download-original",
-        label: t("action.downloadOriginal"),
+        label: canOpenLocal ? t("action.downloadCopy") : t("action.downloadOriginal"),
         ...(ext !== undefined ? { value: ext } : {}),
         icon: createElement(UiIcon, { icon: Download01Icon, size: 14 }),
         disabled: exporting,
@@ -169,6 +192,7 @@ export function buildExportMenuItems(
   }
 
   const items: MenuEntry[] = [
+    ...localOpenPrefix,
     heading,
     {
       id: "export-docx",

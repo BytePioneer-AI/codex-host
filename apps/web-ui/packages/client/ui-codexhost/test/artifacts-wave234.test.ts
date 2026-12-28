@@ -17,11 +17,19 @@ import {
   type ArtifactShareOfficialProfile,
   type ArtifactSummary,
 } from "@codexhost/shared-contracts/artifacts";
-import { buildArtifactExportUrl } from "../src/client/artifacts/artifacts-api.ts";
 import {
+  ArtifactsApiError,
+  buildArtifactExportUrl,
+} from "../src/client/artifacts/artifacts-api.ts";
+import {
+  ARTIFACTS_OPEN_LOCAL_METHOD,
+  ARTIFACT_LOCAL_OPEN_UNAVAILABLE_CODE,
+  canOpenArtifactLocally,
   claimOfficialShareSubdomain,
   getOfficialShareProfile,
+  isLocalOpenUnavailableError,
   listArtifactComments,
+  openArtifactLocal,
   publishArtifactShare,
   releaseOfficialShareSubdomain,
   setShareProviderConfig,
@@ -1020,5 +1028,155 @@ describe("Wave 4 online sharing & Cloudflare BYO settings", () => {
     expect(invalidPathDraft.usingNewSubdomain).toBe(false);
     expect(invalidPathDraft.pathIssue).toBe("invalid");
     expect(invalidPathDraft.canPublish).toBe(false);
+  });
+});
+
+describe("Wave 13B local open detection & export menu", () => {
+  it("detects local open capability across loopback, file protocol, remote hostId, and public hosts", () => {
+    try {
+      vi.stubGlobal("window", { location: { protocol: "http:", hostname: "localhost" } });
+      expect(canOpenArtifactLocally()).toBe(true);
+      expect(canOpenArtifactLocally("local")).toBe(true);
+      expect(canOpenArtifactLocally("peer-remote-1")).toBe(false);
+
+      vi.stubGlobal("window", { location: { protocol: "http:", hostname: "127.0.0.1" } });
+      expect(canOpenArtifactLocally()).toBe(true);
+      expect(canOpenArtifactLocally("peer-office")).toBe(false);
+
+      vi.stubGlobal("window", { location: { protocol: "http:", hostname: "[::1]" } });
+      expect(canOpenArtifactLocally()).toBe(true);
+
+      vi.stubGlobal("window", { location: { protocol: "file:", hostname: "" } });
+      expect(canOpenArtifactLocally()).toBe(true);
+
+      vi.stubGlobal("window", { location: { protocol: "https:", hostname: "app.chost.dev" } });
+      expect(canOpenArtifactLocally()).toBe(false);
+
+      vi.stubGlobal("window", { location: { protocol: "http:", hostname: "192.168.1.42" } });
+      expect(canOpenArtifactLocally()).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("calls codexhost/artifacts/openLocal RPC and recognizes unavailable errors for fallback", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      okRpcResponse({
+        opened: true,
+        mode: "reveal",
+        source: "workspace",
+        path: "/repo/docs/spec.pdf",
+      }),
+    );
+
+    const res = await openArtifactLocal(ARTIFACT_ID, {
+      version: 2,
+      path: "docs/spec.pdf",
+      mode: "reveal",
+    });
+    expect(res).toEqual({
+      opened: true,
+      mode: "reveal",
+      source: "workspace",
+      path: "/repo/docs/spec.pdf",
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `api/${ARTIFACTS_OPEN_LOCAL_METHOD}`,
+      expect.objectContaining({ method: "POST" }),
+    );
+    const body = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body)) as {
+      payload: { args: Record<string, unknown> };
+    };
+    expect(body.payload.args).toEqual({
+      artifactId: ARTIFACT_ID,
+      version: 2,
+      path: "docs/spec.pdf",
+      mode: "reveal",
+    });
+
+    expect(
+      isLocalOpenUnavailableError(
+        new ArtifactsApiError("Remote access", ARTIFACT_LOCAL_OPEN_UNAVAILABLE_CODE),
+      ),
+    ).toBe(true);
+    expect(
+      isLocalOpenUnavailableError(new ArtifactsApiError("Unknown method", "METHOD_NOT_FOUND")),
+    ).toBe(true);
+    expect(
+      isLocalOpenUnavailableError(new ArtifactsApiError("HTTP 404", "gateway/http-error")),
+    ).toBe(true);
+    expect(isLocalOpenUnavailableError(new ArtifactsApiError("Disk busy", "INTERNAL_ERROR"))).toBe(
+      false,
+    );
+  });
+
+  it("shows open-local, reveal-local, and download-copy in local mode and hides them in remote mode", () => {
+    const t = ((key: string) => key) as unknown as Parameters<typeof buildExportMenuItems>[3];
+
+    const localDoc = buildExportMenuItems("document", "spec.md", false, t, { canOpenLocal: true });
+    expect(localDoc.slice(0, 5).map((item) => item.id)).toEqual([
+      "open-local",
+      "reveal-local",
+      "sep-local-open",
+      "export-heading",
+      "export-docx",
+    ]);
+
+    const localPdf = buildExportMenuItems("document", "report.pdf", false, t, {
+      canOpenLocal: true,
+    });
+    expect(localPdf.map((item) => item.id)).toEqual([
+      "open-local",
+      "reveal-local",
+      "sep-local-open",
+      "export-heading",
+      "download-original",
+    ]);
+    const localPdfDownload = localPdf.find((item) => item.id === "download-original");
+    expect(localPdfDownload && "label" in localPdfDownload ? localPdfDownload.label : null).toBe(
+      "action.downloadCopy",
+    );
+
+    const remotePdf = buildExportMenuItems("document", "report.pdf", false, t, {
+      canOpenLocal: false,
+    });
+    expect(remotePdf.map((item) => item.id)).toEqual(["export-heading", "download-original"]);
+    const remotePdfDownload = remotePdf.find((item) => item.id === "download-original");
+    expect(remotePdfDownload && "label" in remotePdfDownload ? remotePdfDownload.label : null).toBe(
+      "action.downloadOriginal",
+    );
+
+    const localDiagram = buildExportMenuItems("diagram", "flow.mmd", false, t, {
+      canOpenLocal: true,
+    });
+    expect(localDiagram.slice(0, 3).map((item) => item.id)).toEqual([
+      "open-local",
+      "reveal-local",
+      "sep-local-open",
+    ]);
+
+    const localWeb = buildExportMenuItems("web", "index.html", false, t, { canOpenLocal: true });
+    expect(localWeb.slice(0, 4).map((item) => item.id)).toEqual([
+      "open-local",
+      "reveal-local",
+      "sep-local-open",
+      "export-heading",
+    ]);
+
+    const localData = buildExportMenuItems("data", "metrics.xlsx", false, t, {
+      canOpenLocal: true,
+    });
+    const localDataDownload = localData.find((item) => item.id === "download-original");
+    expect(localDataDownload && "label" in localDataDownload ? localDataDownload.label : null).toBe(
+      "action.downloadCopy",
+    );
+
+    const localImage = buildExportMenuItems("image", "hero.png", false, t, {
+      canOpenLocal: true,
+    });
+    const localImageDownload = localImage.find((item) => item.id === "download-original");
+    expect(
+      localImageDownload && "label" in localImageDownload ? localImageDownload.label : null,
+    ).toBe("action.downloadCopy");
   });
 });

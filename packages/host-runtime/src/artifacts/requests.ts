@@ -16,6 +16,7 @@ import {
   ARTIFACTS_LIST_EVENTS_FOR_SCOPE_METHOD,
   ARTIFACTS_LIST_METHOD,
   ARTIFACTS_LIST_VERSIONS_METHOD,
+  ARTIFACTS_OPEN_LOCAL_METHOD,
   ARTIFACTS_PROMOTE_FROM_UI_CARD_METHOD,
   ARTIFACTS_PURGE_DELETED_METHOD,
   ARTIFACTS_READ_FILE_METHOD,
@@ -43,6 +44,7 @@ import {
   artifactListEventsForScopeParamsSchema,
   artifactListParamsSchema,
   artifactListVersionsParamsSchema,
+  artifactOpenLocalParamsSchema,
   artifactPromoteFromUiCardParamsSchema,
   artifactPurgeDeletedParamsSchema,
   artifactReadFileParamsSchema,
@@ -89,6 +91,7 @@ export type ArtifactsRpc = Pick<
   | "listShares"
   | "upsertShare"
   | "removeShare"
+  | "openLocal"
 >;
 
 function endpoint<T>(
@@ -201,6 +204,9 @@ const handlers = {
   [ARTIFACTS_SHARES_REMOVE_METHOD]: endpoint(
     artifactSharesRemoveParamsSchema,
     (artifacts, params) => artifacts.removeShare(params),
+  ),
+  [ARTIFACTS_OPEN_LOCAL_METHOD]: endpoint(artifactOpenLocalParamsSchema, (artifacts, params) =>
+    artifacts.openLocal(params),
   ),
 };
 

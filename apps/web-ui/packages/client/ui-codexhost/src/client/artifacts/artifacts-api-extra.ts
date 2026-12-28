@@ -505,3 +505,130 @@ export async function clearShareProviderConfig(
     signal,
   );
 }
+
+/* ==================== Local Open / Reveal in Folder ==================== */
+
+export const ARTIFACTS_OPEN_LOCAL_METHOD = "codexhost/artifacts/openLocal";
+export const ARTIFACT_LOCAL_OPEN_UNAVAILABLE_CODE = "ARTIFACT_LOCAL_OPEN_UNAVAILABLE";
+
+export type ArtifactOpenLocalMode = "open" | "reveal";
+
+export interface ArtifactOpenLocalResult {
+  readonly opened: true;
+  readonly mode: ArtifactOpenLocalMode;
+  readonly source: "workspace" | "materialized";
+  readonly path: string;
+}
+
+const LOCAL_LOOPBACK_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+export function canOpenArtifactLocally(hostId?: string): boolean {
+  if (normalizeHostId(hostId) !== undefined) return false;
+  if (typeof window === "undefined") return false;
+  const loc = window.location;
+  if (loc !== undefined && loc !== null) {
+    const protocol = typeof loc.protocol === "string" ? loc.protocol.toLowerCase() : "";
+    if (protocol === "file:") return true;
+    const hostname = typeof loc.hostname === "string" ? loc.hostname.trim().toLowerCase() : "";
+    if (LOCAL_LOOPBACK_HOSTNAMES.has(hostname)) return true;
+  }
+  const hasElectronProcess =
+    typeof (
+      window as { readonly process?: { readonly versions?: { readonly electron?: unknown } } }
+    ).process?.versions?.electron === "string";
+  const hasElectronUa =
+    typeof navigator !== "undefined" &&
+    typeof navigator.userAgent === "string" &&
+    /\belectron\b/iu.test(navigator.userAgent);
+  return hasElectronProcess || hasElectronUa;
+}
+
+export async function openArtifactLocal(
+  artifactId: string,
+  options?: {
+    readonly version?: number | undefined;
+    readonly path?: string | undefined;
+    readonly mode?: ArtifactOpenLocalMode | undefined;
+    readonly hostId?: string | undefined;
+    readonly signal?: AbortSignal | undefined;
+  },
+): Promise<ArtifactOpenLocalResult> {
+  const hostId = normalizeHostId(options?.hostId);
+  const path = options?.path?.trim();
+  return callArtifactsRpc<ArtifactOpenLocalResult>(
+    ARTIFACTS_OPEN_LOCAL_METHOD,
+    {
+      artifactId,
+      ...(options?.version !== undefined ? { version: options.version } : {}),
+      ...(path !== undefined && path.length > 0 ? { path } : {}),
+      ...(options?.mode !== undefined ? { mode: options.mode } : {}),
+      ...(hostId !== undefined ? { hostId } : {}),
+    },
+    options?.signal,
+  );
+}
+
+const UNKNOWN_METHOD_CODES = new Set([
+  "METHOD_NOT_FOUND",
+  "method_not_found",
+  "UNKNOWN_METHOD",
+  "unknown_method",
+  "NOT_IMPLEMENTED",
+  "not_implemented",
+  "-32601",
+  "gateway/method-not-found",
+  "rpc/method-not-found",
+]);
+
+export function isLocalOpenUnavailableError(error: unknown): boolean {
+  if (error === null || typeof error !== "object") return false;
+  const record = error as { readonly code?: unknown; readonly message?: unknown };
+  const code = typeof record.code === "string" ? record.code.trim() : "";
+  if (code === ARTIFACT_LOCAL_OPEN_UNAVAILABLE_CODE || UNKNOWN_METHOD_CODES.has(code)) {
+    return true;
+  }
+  const message = typeof record.message === "string" ? record.message : "";
+  if (message.includes(ARTIFACT_LOCAL_OPEN_UNAVAILABLE_CODE)) return true;
+  return /\b(unknown method|method not found|not implemented|HTTP 404|HTTP 405|HTTP 501)\b/iu.test(
+    message,
+  );
+}
+
+export async function triggerArtifactLocalOpen(params: {
+  readonly artifactId: string;
+  readonly version?: number | undefined;
+  readonly path?: string | undefined;
+  readonly mode?: ArtifactOpenLocalMode | undefined;
+  readonly hostId?: string | undefined;
+  readonly onFallbackDownload?: (() => void | Promise<void>) | undefined;
+  readonly onNotify?: ((text: string, tone?: "success") => void) | undefined;
+  readonly labels: {
+    readonly openedLocal: string;
+    readonly revealedLocal?: string | undefined;
+    readonly openLocalFailed: string;
+  };
+}): Promise<boolean> {
+  const mode = params.mode ?? "open";
+  try {
+    await openArtifactLocal(params.artifactId, {
+      version: params.version,
+      path: params.path,
+      mode,
+      hostId: params.hostId,
+    });
+    params.onNotify?.(
+      mode === "reveal"
+        ? (params.labels.revealedLocal ?? params.labels.openedLocal)
+        : params.labels.openedLocal,
+      "success",
+    );
+    return true;
+  } catch (error) {
+    if (isLocalOpenUnavailableError(error) && params.onFallbackDownload !== undefined) {
+      await params.onFallbackDownload();
+      return false;
+    }
+    params.onNotify?.(params.labels.openLocalFailed);
+    return false;
+  }
+}

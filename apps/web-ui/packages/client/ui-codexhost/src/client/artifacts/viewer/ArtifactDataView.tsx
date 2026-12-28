@@ -15,15 +15,12 @@ import {
   Download04Icon,
   FilterIcon,
   HierarchyIcon,
+  LinkSquare02Icon,
   Table01Icon,
   Tick01Icon,
   UnfoldLessIcon,
   UnfoldMoreIcon,
 } from "@hugeicons/core-free-icons";
-import {
-  ARTIFACTS_READ_FILE_METHOD,
-  type ArtifactReadFileResult,
-} from "@codexhost/shared-contracts/artifacts";
 import {
   Button,
   CodeBlock,
@@ -32,6 +29,7 @@ import {
   Skeleton,
   SlidingTabs,
   Tag,
+  Tooltip,
   UiIcon,
   saveExportedBlob,
   writeClipboard,
@@ -40,10 +38,12 @@ import {
   type SlidingTabOption,
   type UiIconData,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { callArtifactsRpc, normalizeHostId, readArtifactFile } from "../artifacts-api.ts";
+import { readArtifactFile } from "../artifacts-api.ts";
+import { canOpenArtifactLocally, triggerArtifactLocalOpen } from "../artifacts-api-extra.ts";
 import type { ArtifactViewerMode } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { ArtifactAskAgentPill } from "./ArtifactAskAgentPill.tsx";
+import { readArtifactFileBytes } from "./artifact-binary-reader.ts";
 import {
   classifyDataEntry,
   computeNumericColumnStats,
@@ -76,6 +76,10 @@ const LABEL_PAIRS = {
   copyAll: ["复制全文", "Copy all"],
   copied: ["已复制", "Copied"],
   download: ["下载原文件", "Download"],
+  openLocal: ["本地打开", "Open locally"],
+  openLocalTooltip: ["用系统默认应用打开", "Open with default app"],
+  openedLocal: ["已用默认应用打开", "Opened with default app"],
+  openLocalFailed: ["本机打开失败", "Could not open locally"],
   viewTable: ["表格", "Table"],
   viewTree: ["树形", "Tree"],
   viewSource: ["源码", "Source"],
@@ -149,11 +153,12 @@ type SurfaceBaseProps = Pick<
   "artifactId" | "title" | "version" | "entryPath" | "content" | "onNotify" | "t"
 > & {
   readonly isDeleted: boolean;
+  readonly canOpenLocal: boolean;
+  readonly onOpenLocal: () => void;
   readonly onDownload: () => void;
   readonly labels: ResolvedLabels;
 };
 
-const BINARY_CHUNK_BYTES = 2 * 1024 * 1024;
 const TABLE_ROW_HEIGHT = 34;
 const TREE_ROW_HEIGHT = 30;
 const DEFAULT_TREE_EXPAND_DEPTH = 2;
@@ -194,46 +199,6 @@ function fileNameFromPath(entryPath: string, fallback: string): string {
   const clean = entryPath.split(/[?#]/u, 1)[0] ?? "";
   const base = clean.slice(Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\")) + 1).trim();
   return base.length > 0 ? base : fallback;
-}
-
-async function fetchBinaryArtifactBytes(
-  artifactId: string,
-  version: number,
-  path: string,
-  hostId: string | undefined,
-  signal: AbortSignal,
-): Promise<Uint8Array<ArrayBuffer>> {
-  const normalizedHost = normalizeHostId(hostId);
-  const chunks: Uint8Array<ArrayBuffer>[] = [];
-  let offset = 0;
-  let total = 0;
-  while (true) {
-    signal.throwIfAborted();
-    const res = await callArtifactsRpc<ArtifactReadFileResult>(
-      ARTIFACTS_READ_FILE_METHOD,
-      {
-        artifactId,
-        version,
-        path,
-        encoding: "base64",
-        offset,
-        limit: BINARY_CHUNK_BYTES,
-        ...(normalizedHost !== undefined ? { hostId: normalizedHost } : {}),
-      },
-      signal,
-    );
-    const chunk = Uint8Array.from(atob(res.content), (c) => c.charCodeAt(0));
-    if (chunk.byteLength > 0) {
-      chunks.push(chunk);
-      offset += chunk.byteLength;
-      total += chunk.byteLength;
-    }
-    if (!res.truncated || chunk.byteLength === 0 || offset >= res.byteLength) break;
-  }
-  if (chunks.length === 1) return chunks[0]!;
-  const merged = new Uint8Array(new ArrayBuffer(total));
-  chunks.reduce((pos, c) => (merged.set(c, pos), pos + c.byteLength), 0);
-  return merged;
 }
 
 function formatNodeValue(value: unknown, quoteStrings: boolean): string {
@@ -423,42 +388,51 @@ function SourceCodePane(p: {
 }
 
 function DataViewerDock<T extends string = string>(
-  props: Omit<SurfaceBaseProps, "content"> & {
+  p: Omit<SurfaceBaseProps, "content"> & {
     readonly tabValue?: T;
     readonly tabOptions?: readonly SlidingTabOption<T>[];
     readonly onTabChange?: (next: T) => void;
   },
 ): ReactNode {
-  const { artifactId, title, version, entryPath, isDeleted, onDownload, onNotify, t, labels } =
-    props;
   return (
     <div className={css.dock} data-artifact-data-dock="">
-      {props.tabOptions !== undefined &&
-        props.tabValue !== undefined &&
-        props.onTabChange !== undefined && (
-          <>
-            <SlidingTabs
-              variant="tray"
-              size="sm"
-              aria-label={entryPath}
-              value={props.tabValue}
-              options={props.tabOptions}
-              onChange={props.onTabChange}
-            />
-            <span className={css.dockDivider} aria-hidden="true" />
-          </>
-        )}
-      <ActionBtn icon={Download04Icon} label={labels.download} onClick={onDownload} />
-      {!isDeleted && onNotify !== undefined && t !== undefined && (
+      {p.tabOptions !== undefined && p.tabValue !== undefined && p.onTabChange !== undefined && (
+        <>
+          <SlidingTabs
+            variant="tray"
+            size="sm"
+            aria-label={p.entryPath}
+            value={p.tabValue}
+            options={p.tabOptions}
+            onChange={p.onTabChange}
+          />
+          <span className={css.dockDivider} aria-hidden="true" />
+        </>
+      )}
+      {p.canOpenLocal ? (
+        <Tooltip label={p.labels.openLocalTooltip}>
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={<UiIcon icon={LinkSquare02Icon} size={14} />}
+            onClick={p.onOpenLocal}
+          >
+            {p.labels.openLocal}
+          </Button>
+        </Tooltip>
+      ) : (
+        <ActionBtn icon={Download04Icon} label={p.labels.download} onClick={p.onDownload} />
+      )}
+      {!p.isDeleted && p.onNotify !== undefined && p.t !== undefined && (
         <>
           <span className={css.dockDivider} aria-hidden="true" />
           <ArtifactAskAgentPill
-            artifactId={artifactId}
-            title={title ?? fileNameFromPath(entryPath, artifactId)}
-            version={version}
+            artifactId={p.artifactId}
+            title={p.title ?? fileNameFromPath(p.entryPath, p.artifactId)}
+            version={p.version}
             variant="dock"
-            onNotify={onNotify}
-            t={t}
+            onNotify={p.onNotify}
+            t={p.t}
           />
         </>
       )}
@@ -694,7 +668,6 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
               />
             </>
           )}
-          <ActionBtn icon={Download04Icon} label={labels.download} onClick={onDownload} />
         </div>
       </div>
 
@@ -903,7 +876,7 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
 function HierarchicalDataSurface(
   props: SurfaceBaseProps & { readonly format: HierarchicalDataFormat },
 ): ReactNode {
-  const { entryPath, format, content, onDownload, onNotify, t, labels } = props;
+  const { entryPath, format, content, onNotify, t, labels } = props;
   const parsed = useMemo(() => parseStructuredTree(content, format), [content, format]);
   const [displayTab, setDisplayTab] = useState<"tree" | "source">(() =>
     parsed.ok ? "tree" : "source",
@@ -998,7 +971,6 @@ function HierarchicalDataSurface(
               })
             }
           />
-          <ActionBtn icon={Download04Icon} label={labels.download} onClick={onDownload} />
         </div>
       </div>
 
@@ -1421,7 +1393,12 @@ export function ArtifactDataView(props: ArtifactDataViewProps): ReactNode {
     const load =
       bytes !== undefined
         ? Promise.resolve(bytes)
-        : fetchBinaryArtifactBytes(artifactId, version, entryPath, hostId, ctrl.signal);
+        : readArtifactFileBytes(artifactId, {
+            version,
+            path: entryPath,
+            hostId,
+            signal: ctrl.signal,
+          }).then((res) => res.bytes);
     void load
       .then(async (resolved) => {
         if (ctrl.signal.aborted) return;
@@ -1458,6 +1435,8 @@ export function ArtifactDataView(props: ArtifactDataViewProps): ReactNode {
     return [{ name: fileNameFromPath(entryPath, format.toUpperCase()), ...parsed }];
   }, [content, entryPath, format]);
 
+  const canOpenLocal = Boolean(artifactId) && canOpenArtifactLocally(hostId);
+
   const handleDownload = (): void => {
     const fileName = fileNameFromPath(entryPath, `${artifactId}.${format}`);
     const mimeType = mediaType ?? DEFAULT_MIME_MAP[format];
@@ -1466,6 +1445,23 @@ export function ArtifactDataView(props: ArtifactDataViewProps): ReactNode {
       type: mimeType,
     });
     void saveExportedBlob({ blob, fileName, mimeType });
+  };
+
+  const handleOpenLocal = (): void => {
+    const t = props.t;
+    void triggerArtifactLocalOpen({
+      artifactId,
+      version,
+      path: entryPath,
+      mode: "open",
+      hostId,
+      onFallbackDownload: handleDownload,
+      onNotify: props.onNotify,
+      labels: {
+        openedLocal: t ? t("toast.openedLocal") : labels.openedLocal,
+        openLocalFailed: t ? t("toast.openLocalFailed") : labels.openLocalFailed,
+      },
+    });
   };
 
   if (mode === "compare")
@@ -1478,10 +1474,12 @@ export function ArtifactDataView(props: ArtifactDataViewProps): ReactNode {
     entryPath,
     content,
     isDeleted: props.isDeleted ?? false,
+    canOpenLocal,
+    onOpenLocal: handleOpenLocal,
     onDownload: handleDownload,
     onNotify: props.onNotify,
     t: props.t,
-    labels,
+    labels: props.t ? { ...labels, openLocal: props.t("action.openLocal") } : labels,
   };
   const surfaceKey = `${artifactId}:${String(version)}:${entryPath}`;
   return isHierarchicalDataFormat(format) ? (

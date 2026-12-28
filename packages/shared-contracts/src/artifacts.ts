@@ -12,6 +12,7 @@ import {
   ARTIFACT_KINDS,
   ARTIFACT_MAX_LIST_LIMIT,
   ARTIFACT_NOTE_MAX_CHARS,
+  ARTIFACT_OPEN_LOCAL_MODES,
   ARTIFACT_PATH_MAX_CHARS,
   ARTIFACT_REPLY_ID_PATTERN,
   ARTIFACT_SHARE_ACCESS_MODES,
@@ -554,3 +555,19 @@ export const artifactShareProviderConfigSetParamsSchema = z.object({
 export type ArtifactShareProviderConfigSetParams = z.infer<
   typeof artifactShareProviderConfigSetParamsSchema
 >;
+
+export const artifactOpenLocalModeSchema = z.enum(ARTIFACT_OPEN_LOCAL_MODES);
+
+export const artifactOpenLocalParamsSchema = z.object({
+  artifactId: artifactIdSchema,
+  version: z.number().int().positive().optional(),
+  path: artifactRelPathSchema.optional(),
+  mode: artifactOpenLocalModeSchema.optional(),
+});
+
+export const artifactOpenLocalResultSchema = z.object({
+  opened: z.literal(true),
+  mode: artifactOpenLocalModeSchema,
+  source: z.enum(["workspace", "materialized"]),
+  path: nonblankString,
+});

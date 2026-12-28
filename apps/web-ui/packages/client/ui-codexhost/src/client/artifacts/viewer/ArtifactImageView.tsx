@@ -20,6 +20,7 @@ import {
   GridViewIcon,
   Layers01Icon,
   LayoutTwoColumnIcon,
+  LinkSquare02Icon,
   Maximize01Icon,
   MinusSignIcon,
   Moon02Icon,
@@ -51,6 +52,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/zoom";
 import { formatArtifactBytes } from "../artifact-format.ts";
 import { callArtifactsRpc, normalizeHostId, readArtifactFile } from "../artifacts-api.ts";
+import { canOpenArtifactLocally, triggerArtifactLocalOpen } from "../artifacts-api-extra.ts";
 import type { ArtifactViewerMode } from "../artifacts-store.ts";
 import {
   ArtifactAnnotationPins,
@@ -325,6 +327,15 @@ export function ArtifactImageView({
       zoomControls: t ? t("diagram.zoomControls") : zh ? "图片缩放控制" : "Image zoom controls",
       zoomMenu: t ? t("diagram.zoomMenu") : zh ? "缩放比例" : "Zoom level",
       download: zh ? "下载原图" : "Download",
+      openLocal: t ? t("action.openLocal") : zh ? "本地打开" : "Open locally",
+      openLocalTooltip: zh ? "用系统默认应用打开" : "Open with default app",
+      openedLocal: t ? t("toast.openedLocal") : zh ? "已用默认应用打开" : "Opened with default app",
+      revealedLocal: t ? t("toast.revealedLocal") : zh ? "已在文件夹中显示" : "Revealed in folder",
+      openLocalFailed: t
+        ? t("toast.openLocalFailed")
+        : zh
+          ? "本机打开失败"
+          : "Could not open locally",
       exported: t ? t("toast.exported") : zh ? "已开始导出" : "Export started",
       exportFailed: t ? t("toast.exportFailed") : zh ? "导出失败" : "Export failed",
       loadFailed: zh ? "无法加载图片内容。" : "Failed to load image.",
@@ -649,6 +660,8 @@ export function ArtifactImageView({
     [renderZoom, zoomPreference],
   );
 
+  const canOpenLocal = Boolean(artifactId) && canOpenArtifactLocally(hostId);
+
   const handleDownloadOriginal = useCallback(async () => {
     if (asset === null) return;
     try {
@@ -663,6 +676,33 @@ export function ArtifactImageView({
       onNotify?.(copy.exportFailed);
     }
   }, [asset, copy.exportFailed, copy.exported, entryPath, onNotify, title]);
+
+  const handleOpenLocal = useCallback(async () => {
+    await triggerArtifactLocalOpen({
+      artifactId,
+      version,
+      path: entryPath,
+      mode: "open",
+      hostId,
+      onFallbackDownload: handleDownloadOriginal,
+      onNotify,
+      labels: {
+        openedLocal: copy.openedLocal,
+        revealedLocal: copy.revealedLocal,
+        openLocalFailed: copy.openLocalFailed,
+      },
+    });
+  }, [
+    artifactId,
+    copy.openLocalFailed,
+    copy.openedLocal,
+    copy.revealedLocal,
+    entryPath,
+    handleDownloadOriginal,
+    hostId,
+    onNotify,
+    version,
+  ]);
 
   const handleOverlayClick = useCallback(
     (event: MouseEvent<HTMLDivElement>) => {
@@ -1170,15 +1210,29 @@ export function ArtifactImageView({
         </div>
 
         <span className={css.dockDivider} aria-hidden="true" />
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={asset === null}
-          icon={<UiIcon icon={Download01Icon} size={14} />}
-          onClick={() => void handleDownloadOriginal()}
-        >
-          {copy.download}
-        </Button>
+        {canOpenLocal ? (
+          <Tooltip label={copy.openLocalTooltip}>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={asset === null}
+              icon={<UiIcon icon={LinkSquare02Icon} size={14} />}
+              onClick={() => void handleOpenLocal()}
+            >
+              {copy.openLocal}
+            </Button>
+          </Tooltip>
+        ) : (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={asset === null}
+            icon={<UiIcon icon={Download01Icon} size={14} />}
+            onClick={() => void handleDownloadOriginal()}
+          >
+            {copy.download}
+          </Button>
+        )}
 
         {!isDeleted && onCreateComment !== undefined && t !== undefined ? (
           <>

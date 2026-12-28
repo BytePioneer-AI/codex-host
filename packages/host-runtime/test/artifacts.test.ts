@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -12,6 +12,7 @@ import {
   ARTIFACTS_GET_METHOD,
   ARTIFACTS_LIST_BY_SOURCE_UI_CARDS_METHOD,
   ARTIFACTS_LIST_METHOD,
+  ARTIFACTS_OPEN_LOCAL_METHOD,
   ARTIFACTS_PROMOTE_FROM_UI_CARD_METHOD,
   ARTIFACTS_RENAME_METHOD,
   ARTIFACTS_SHARES_LIST_METHOD,
@@ -1527,6 +1528,191 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
       );
     } finally {
       await server.close();
+    }
+  });
+});
+
+describe("ArtifactsService.openLocal & codexhost/artifacts/openLocal RPC", () => {
+  it("opens workspace-bound latest entry directly, blocks symlink escapes, materializes unbound/historical binary files losslessly, and formats darwin/win32 reveal args", async () => {
+    const root = await makeTempDir("codexhost-artifacts-open-local-");
+    const workspaceDir = await makeTempDir("codexhost-artifacts-open-ws-");
+    const outsideDir = await makeTempDir("codexhost-artifacts-open-out-");
+    const artifactsDir = path.join(root, "artifacts");
+
+    const calls: Array<{
+      command: string;
+      args: readonly string[];
+      detached?: boolean;
+      platform: NodeJS.Platform;
+    }> = [];
+    const service = new ArtifactsService({
+      directory: artifactsDir,
+      resolveThreadCwd: () => workspaceDir,
+      localFileOpener: async (spec) => {
+        calls.push(spec);
+      },
+      platform: "darwin",
+      sweepIntervalMs: 0,
+    });
+
+    try {
+      // 1. Bound workspace file: latest headVersion + entryPath opens the real workspace file
+      await mkdir(path.join(workspaceDir, "docs"), { recursive: true });
+      const boundFile = path.join(workspaceDir, "docs", "review.docx");
+      const docxV1 = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0xff, 0x01, 0x02]);
+      const docxV2 = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0xfe, 0x99, 0xaa]);
+      await writeFile(boundFile, docxV1);
+
+      const boundCreated = await service.createFromCli({
+        threadId: "thread-open-1",
+        kind: "document",
+        title: "Review Doc",
+        entryPath: "review.docx",
+        diskFiles: [{ path: "review.docx", diskPath: boundFile }],
+        workspaceSyncPath: "docs/review.docx",
+      });
+      await writeFile(boundFile, docxV2);
+      await service.updateFromCli({
+        threadId: "thread-open-1",
+        artifactId: boundCreated.artifact.id,
+        baseVersion: 1,
+        diskFiles: [{ path: "review.docx", diskPath: boundFile }],
+      });
+
+      const realBoundFile = await realpath(boundFile);
+      const openBoundResp = await handleArtifactsRequest(
+        {
+          id: 100,
+          method: ARTIFACTS_OPEN_LOCAL_METHOD,
+          params: { artifactId: boundCreated.artifact.id },
+        },
+        service,
+      );
+      expect("result" in openBoundResp).toBe(true);
+      expect((openBoundResp as { result: unknown }).result).toEqual({
+        opened: true,
+        mode: "open",
+        source: "workspace",
+        path: realBoundFile,
+      });
+      expect(calls.at(-1)).toEqual({
+        command: "/usr/bin/open",
+        args: [realBoundFile],
+        platform: "darwin",
+      });
+
+      // 2. Historical version of a bound artifact materializes v1 losslessly under opened/
+      const historicalResult = await service.openLocal({
+        artifactId: boundCreated.artifact.id,
+        version: 1,
+        mode: "reveal",
+      });
+      expect(historicalResult.opened).toBe(true);
+      expect(historicalResult.mode).toBe("reveal");
+      expect(historicalResult.source).toBe("materialized");
+      expect(path.basename(historicalResult.path)).toBe("review.docx");
+      expect(historicalResult.path).toContain(
+        path.join("opened", boundCreated.artifact.id, "v1", "review.docx"),
+      );
+      expect((await readFile(historicalResult.path)).equals(docxV1)).toBe(true);
+      if (process.platform !== "win32") {
+        expect((await stat(historicalResult.path)).mode & 0o777).toBe(0o600);
+        expect((await stat(path.dirname(historicalResult.path))).mode & 0o777).toBe(0o700);
+      }
+      expect(calls.at(-1)).toEqual({
+        command: "/usr/bin/open",
+        args: ["-R", historicalResult.path],
+        platform: "darwin",
+      });
+
+      // 3. Symlink escape on bound workspaceSyncPath is rejected and NEVER opens outside file
+      const outsideSecret = path.join(outsideDir, "secret.docx");
+      await writeFile(outsideSecret, Buffer.from("secret", "utf8"));
+      await rm(boundFile);
+      await symlink(outsideSecret, boundFile);
+      const callCountBeforeEscape = calls.length;
+      const escapeResp = await handleArtifactsRequest(
+        {
+          id: 101,
+          method: ARTIFACTS_OPEN_LOCAL_METHOD,
+          params: { artifactId: boundCreated.artifact.id },
+        },
+        service,
+      );
+      expect("error" in escapeResp && escapeResp.error?.data).toMatchObject({
+        code: ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
+      });
+      expect(calls.length).toBe(callCountBeforeEscape);
+
+      // 4. Unbound multi-file artifact with binary subfile materializes losslessly with extension
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff]);
+      const unbound = await service.createFromCli({
+        threadId: "thread-open-1",
+        kind: "web",
+        title: "Bundle",
+        entryPath: "index.html",
+        inlineFiles: [
+          { path: "index.html", content: "<h1>Hi</h1>" },
+          { path: "assets/hero.png", content: pngBytes.toString("base64"), encoding: "base64" },
+        ],
+      });
+      const subfileRes = await service.openLocal({
+        artifactId: unbound.artifact.id,
+        path: "assets/hero.png",
+      });
+      expect(subfileRes.source).toBe("materialized");
+      expect(path.basename(subfileRes.path)).toBe("hero.png");
+      expect((await readFile(subfileRes.path)).equals(pngBytes)).toBe(true);
+
+      // 5. Deleted artifact rejects with ARTIFACT_NOT_FOUND
+      await service.delete(unbound.artifact.id);
+      const deletedResp = await handleArtifactsRequest(
+        {
+          id: 102,
+          method: ARTIFACTS_OPEN_LOCAL_METHOD,
+          params: { artifactId: unbound.artifact.id },
+        },
+        service,
+      );
+      expect("error" in deletedResp && deletedResp.error?.data).toMatchObject({
+        code: ARTIFACT_ERROR_CODES.NOT_FOUND,
+      });
+
+      // 6. win32 reveal mode generates explorer.exe ["/select,", path]
+      const winCalls: Array<{
+        command: string;
+        args: readonly string[];
+        detached?: boolean;
+        platform: NodeJS.Platform;
+      }> = [];
+      const winService = new ArtifactsService({
+        store: service.store,
+        localFileOpener: async (spec) => {
+          winCalls.push(spec);
+        },
+        platform: "win32",
+        sweepIntervalMs: 0,
+      });
+      try {
+        const winRes = await winService.openLocal({
+          artifactId: boundCreated.artifact.id,
+          version: 1,
+          mode: "reveal",
+        });
+        expect(winRes.source).toBe("materialized");
+        expect(winCalls).toEqual([
+          {
+            command: "explorer.exe",
+            args: ["/select,", winRes.path],
+            detached: true,
+            platform: "win32",
+          },
+        ]);
+      } finally {
+        winService.close();
+      }
+    } finally {
+      service.close();
     }
   });
 });

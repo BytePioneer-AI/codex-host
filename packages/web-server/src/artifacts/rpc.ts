@@ -8,15 +8,17 @@ import {
   ARTIFACTS_LIST_EVENTS_FOR_SCOPE_METHOD,
   ARTIFACTS_LIST_METHOD,
   ARTIFACTS_LIST_VERSIONS_METHOD,
+  ARTIFACTS_OPEN_LOCAL_METHOD,
   ARTIFACTS_READ_FILE_METHOD,
   ARTIFACTS_RPC_METHODS,
   ARTIFACTS_SHARES_LIST_METHOD,
+  ARTIFACT_ERROR_CODES,
   remotePeerHostIdSchema,
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "../ch-host-client.ts";
 import { remoteGroupRoomIdentity } from "../groups.ts";
 import { remoteSessionIdentity } from "../remote-sessions.ts";
-import { RpcError, type EventHub, type RpcRegistry } from "../transport.ts";
+import { RpcError, type EventHub, type RpcContext, type RpcRegistry } from "../transport.ts";
 
 export { ARTIFACTS_CHANGED_WEB_EVENT };
 
@@ -88,23 +90,33 @@ function rewriteRemoteRoomField(
   return remoteRoom.hostId;
 }
 
-function resolveTarget(
-  rawArgs: unknown,
-  localHost: ArtifactsHostClient,
-  peers?: ArtifactsPeerSource,
-): { readonly host: ArtifactsHostClient; readonly params: Record<string, unknown> } {
+function isRemoteHostCaller(
+  context: Pick<RpcContext, "relay" | "auth" | "loopback"> | undefined,
+): boolean {
+  if (!context) return false;
+  return (
+    context.relay || (context.auth !== undefined ? !context.auth.local : context.loopback === false)
+  );
+}
+
+function parseTargetParams(rawArgs: unknown): {
+  readonly params: Record<string, unknown>;
+  readonly targetHostId: string | undefined;
+  readonly rawHostId: string | undefined;
+} {
   const params = asRecord(rawArgs);
   let targetHostId: string | undefined;
+  let rawHostId: string | undefined;
 
   if (typeof params.hostId === "string") {
     const trimmed = params.hostId.trim();
     delete params.hostId;
     if (trimmed.length > 0 && trimmed !== "local") {
+      rawHostId = trimmed;
       const parsed = remotePeerHostIdSchema.safeParse(trimmed);
-      if (!parsed.success) {
-        throw new RpcError("remote/host-invalid", "Invalid remote hostId");
+      if (parsed.success) {
+        targetHostId = parsed.data;
       }
-      targetHostId = parsed.data;
     }
   } else if (params.hostId === undefined) {
     delete params.hostId;
@@ -115,14 +127,30 @@ function resolveTarget(
   targetHostId = rewriteRemoteRoomField(params, "roomId", targetHostId);
   targetHostId = rewriteRemoteRoomField(params, "originRoomId", targetHostId);
 
+  return { params, targetHostId, rawHostId };
+}
+
+function resolveTarget(
+  rawArgs: unknown,
+  localHost: ArtifactsHostClient,
+  peers?: ArtifactsPeerSource,
+): {
+  readonly host: ArtifactsHostClient;
+  readonly params: Record<string, unknown>;
+  readonly targetHostId: string | undefined;
+} {
+  const { params, targetHostId, rawHostId } = parseTargetParams(rawArgs);
+  if (rawHostId !== undefined && targetHostId === undefined) {
+    throw new RpcError("remote/host-invalid", "Invalid remote hostId");
+  }
   if (targetHostId === undefined) {
-    return { host: localHost, params };
+    return { host: localHost, params, targetHostId: undefined };
   }
   const peerHost = peers?.peerHost(targetHostId);
   if (!peerHost) {
     throw new RpcError("remote/host-unavailable", `Remote Host ${targetHostId} is unavailable`);
   }
-  return { host: peerHost, params };
+  return { host: peerHost, params, targetHostId };
 }
 
 /**
@@ -164,7 +192,22 @@ export class WebArtifacts {
 
   register(rpc: RpcRegistry): void {
     for (const method of ARTIFACTS_RPC_METHODS) {
-      rpc.register(method, async (args) => {
+      rpc.register(method, async (args, context) => {
+        if (method === ARTIFACTS_OPEN_LOCAL_METHOD) {
+          if (isRemoteHostCaller(context)) {
+            throw new RpcError(
+              ARTIFACT_ERROR_CODES.LOCAL_OPEN_UNAVAILABLE,
+              "Opening local files is only available on the local host.",
+            );
+          }
+          const parsedTarget = parseTargetParams(args);
+          if (parsedTarget.targetHostId !== undefined || parsedTarget.rawHostId !== undefined) {
+            throw new RpcError(
+              ARTIFACT_ERROR_CODES.LOCAL_OPEN_UNAVAILABLE,
+              "Opening local files is only available on the local host.",
+            );
+          }
+        }
         const { host, params } = resolveTarget(args, this.host, this.peers);
         try {
           return await host.request(method, params);

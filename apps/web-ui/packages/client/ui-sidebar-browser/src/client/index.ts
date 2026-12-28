@@ -25,6 +25,18 @@ import {
   type SidebarBrowserCollabTabSummary,
 } from "@codexhost/shared-contracts/sidebar-browser";
 import {
+  CHROME_EXTENSION_CHANGED_EVENT,
+  CHROME_EXTENSION_PING_METHOD,
+  CHROME_EXTENSION_REVEAL_METHOD,
+  CHROME_EXTENSION_SET_IDLE_DETACH_METHOD,
+  CHROME_EXTENSION_SETUP_METHOD,
+  CHROME_EXTENSION_STATUS_METHOD,
+  isChromeExtensionTabKey,
+  type ChromeExtensionIdleDetachMode,
+  type ChromeExtensionSetupResult,
+  type ChromeExtensionStatusSnapshot,
+} from "@codexhost/shared-contracts/chrome-extension-browser";
+import {
   BROWSER_SETTINGS_NAMESPACE,
   DEFAULT_BROWSER_ADDRESS_OPENING,
   DEFAULT_BROWSER_SEARCH_ENGINE,
@@ -32,12 +44,17 @@ import {
   type BrowserSearchEngine,
   type BrowserSettings,
 } from "../browser-settings.ts";
-import { BrowserBody, type BrowserBodyProps } from "./view/BrowserBody.tsx";
+import {
+  BrowserBody,
+  type BrowserBodyProps,
+  type BrowserChromeExtensionBridge,
+} from "./view/BrowserBody.tsx";
 import { BrowserTitle } from "./view/BrowserTitle.tsx";
 import { SidebarBrowserControlDock } from "./view/SidebarBrowserControlDock.tsx";
 import { createBrowserControllers } from "./browser/BrowserController.ts";
 import type { BrowserInjected, BrowserPreferences } from "./browser/BrowserController.ts";
 import {
+  callSidebarBrowserRpc,
   decodeSessionIdentity,
   isCollabTabKey,
   isPopupTabKey,
@@ -53,6 +70,7 @@ import {
 } from "./collab/collab-reconcile.ts";
 import { observeCollabBrowserFocus } from "./collab/collab-focus.ts";
 import { BrowserChoiceRow, type BrowserChoiceRowInjected } from "./settings/BrowserChoiceRow.tsx";
+import { ChromeExtensionRow } from "./settings/ChromeExtensionRow.tsx";
 import { DirectSession } from "./remote/DirectSession.ts";
 import { createRemotePage } from "./remote/pages.ts";
 import { createElectronPage } from "./electron/pages.ts";
@@ -315,6 +333,95 @@ export function apply(ctx: Context): void {
       });
     },
   }));
+  const chromeExtensionStatus = createSnapshotStore<ChromeExtensionStatusSnapshot | null>(null);
+  const refreshChromeExtensionStatus = async (): Promise<void> => {
+    const next = await callSidebarBrowserRpc<ChromeExtensionStatusSnapshot>(
+      CHROME_EXTENSION_STATUS_METHOD,
+      {},
+    ).catch(() => undefined);
+    if (next !== undefined) chromeExtensionStatus.set(next);
+  };
+  const runChromeGuidedSetup = async (): Promise<ChromeExtensionSetupResult | undefined> => {
+    const res = await callSidebarBrowserRpc<ChromeExtensionSetupResult>(
+      CHROME_EXTENSION_SETUP_METHOD,
+      {},
+    );
+    await refreshChromeExtensionStatus();
+    return res;
+  };
+  const draftUseLocalChromeInSession = (
+    sessionId: BrowserBodyProps["sessionId"],
+    url?: string,
+  ): boolean => {
+    const conversation = ctx.get("conversation");
+    const sessions = ctx.get("sessions");
+    if (conversation === undefined || sessions === undefined) return false;
+    const binding = sessions.binding(sessionId);
+    if (binding === undefined || binding.session.getSnapshot().removed) return false;
+    let sessionInput;
+    try {
+      sessionInput = conversation.input.for(binding.ctx);
+    } catch {
+      return false;
+    }
+    const cleanUrl =
+      typeof url === "string" && /^https?:\/\//iu.test(url.trim()) ? url.trim() : undefined;
+    const prompt = cleanUrl
+      ? t("chromeBridge.draftWithUrl", { url: cleanUrl })
+      : t("chromeBridge.draftPrompt");
+    const existing = sessionInput.state.getSnapshot().draft;
+    if (!existing.includes(prompt)) {
+      const nextDraft = existing.trim().length > 0 ? `${existing.trimEnd()}\n${prompt}` : prompt;
+      sessionInput.setDraft(nextDraft);
+    }
+    if (shouldAutoFocusTextInput()) {
+      sessionInput.focus();
+    }
+    return true;
+  };
+  const chromeExtensionBridge: BrowserChromeExtensionBridge = {
+    status: chromeExtensionStatus,
+    runGuidedSetup: runChromeGuidedSetup,
+    draftUseInSession: draftUseLocalChromeInSession,
+  };
+  ctx.effect(
+    () =>
+      ctx.slots.inject("settings.general.item", () =>
+        ctx.slots.register(
+          {
+            name: "settings.general.item",
+            id: "browser-chrome-extension",
+            order: 17.75,
+            locale: namespace,
+            inject: () => ({
+              hooks: { status: chromeExtensionStatus },
+              refresh: refreshChromeExtensionStatus,
+              runGuidedSetup: runChromeGuidedSetup,
+              revealFolder: async () => {
+                await callSidebarBrowserRpc(CHROME_EXTENSION_REVEAL_METHOD, {});
+              },
+              setIdleDetachMode: async (mode: ChromeExtensionIdleDetachMode) => {
+                const next = await callSidebarBrowserRpc<ChromeExtensionStatusSnapshot>(
+                  CHROME_EXTENSION_SET_IDLE_DETACH_METHOD,
+                  { mode },
+                );
+                if (next !== undefined) chromeExtensionStatus.set(next);
+              },
+              ping: async (instanceId?: string) => {
+                const res = await callSidebarBrowserRpc<{
+                  ok: boolean;
+                  latencyMs?: number;
+                  error?: string;
+                }>(CHROME_EXTENSION_PING_METHOD, instanceId ? { instanceId } : {});
+                return res ?? { ok: false, error: "Request failed." };
+              },
+            }),
+          },
+          ChromeExtensionRow,
+        ),
+      ),
+    "ui-sidebar-browser.browser-chrome-extension",
+  );
   const carrier = (
     globalThis as typeof globalThis & {
       dshDesktop?: { readonly protocolVersion: number; readonly browser?: DesktopBrowserBridge };
@@ -384,6 +491,7 @@ export function apply(ctx: Context): void {
     targetSessionId: string,
     summary: SidebarBrowserCollabTabSummary,
   ): void => {
+    if (isChromeExtensionTabKey(summary.tabKey)) return;
     const sessionId = targetSessionId as SessionId;
     const inspected = inspectSessionBrowserTabs(sessionId);
     const mounted = ctx.sidebarRight.mounted.getSnapshot();
@@ -497,6 +605,7 @@ export function apply(ctx: Context): void {
 
   ctx.inject(["remote"], (scope) => {
     void collabStore.refreshFromServer();
+    void refreshChromeExtensionStatus();
     scope.effect(
       () =>
         scope.remote.$on(SIDEBAR_BROWSER_COLLAB_CHANGED_EVENT, (raw: unknown) => {
@@ -507,8 +616,18 @@ export function apply(ctx: Context): void {
     );
     scope.effect(
       () =>
+        scope.remote.$on(CHROME_EXTENSION_CHANGED_EVENT, (raw: unknown) => {
+          if (raw && typeof raw === "object" && "ipcListening" in raw) {
+            chromeExtensionStatus.set(raw as ChromeExtensionStatusSnapshot);
+          }
+        }),
+      "ui-sidebar-browser.chrome-extension-events",
+    );
+    scope.effect(
+      () =>
         scope.on("connection/reset", () => {
           void collabStore.refreshFromServer();
+          void refreshChromeExtensionStatus();
         }),
       "ui-sidebar-browser.collab-reconnect",
     );
@@ -625,6 +744,7 @@ export function apply(ctx: Context): void {
       BrowserInjected & {
         readonly collabStore: SidebarBrowserCollabStore;
         readonly toggleFullscreen: (element?: Element | null) => void;
+        readonly chromeExtension: BrowserChromeExtensionBridge;
       }
     >();
     scope.effect(
@@ -665,6 +785,7 @@ export function apply(ctx: Context): void {
                   ),
                   collabStore,
                   toggleFullscreen,
+                  chromeExtension: chromeExtensionBridge,
                 };
                 controllers.set(sessionId, controller);
                 return controller;

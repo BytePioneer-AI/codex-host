@@ -28,6 +28,11 @@ import type {
   PropsRuntime,
   PropsStore,
 } from "@deepseek-ai/dsh-client-ui-slots";
+import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+import type {
+  ChromeExtensionSetupResult,
+  ChromeExtensionStatusSnapshot,
+} from "@codexhost/shared-contracts/chrome-extension-browser";
 import type { BrowserInjected } from "../browser/BrowserController.ts";
 import { emptyBrowserFrame } from "../browser/BrowserFrame.ts";
 import { currentBrowserTarget } from "../browser/BrowserPersistence.ts";
@@ -73,6 +78,13 @@ function SandboxPolicyIcon({ sandboxed }: { readonly sandboxed: boolean }): Reac
   );
 }
 
+/** Bridge controls passed from the sidebar-browser plugin to the toolbar button. */
+export interface BrowserChromeExtensionBridge {
+  readonly status: ObservableSnapshot<ChromeExtensionStatusSnapshot | null>;
+  readonly runGuidedSetup: () => Promise<ChromeExtensionSetupResult | undefined>;
+  readonly draftUseInSession: (sessionId: BrowserBodyProps["sessionId"], url?: string) => boolean;
+}
+
 /** Browser body props assembled by the tab seat. */
 export type BrowserBodyProps = PropsRuntime<"sidebar.right.pane.tab"> &
   PropsStore<BrowserStore> &
@@ -81,6 +93,7 @@ export type BrowserBodyProps = PropsRuntime<"sidebar.right.pane.tab"> &
     BrowserInjected & {
       readonly collabStore?: SidebarBrowserCollabStore;
       readonly toggleFullscreen?: (element?: Element | null) => void;
+      readonly chromeExtension?: BrowserChromeExtensionBridge;
     }
   >;
 
@@ -104,6 +117,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     dismissSelectPopup,
     collabStore,
     toggleFullscreen,
+    chromeExtension,
     useBrowserState,
     useStore,
     useTabInfo,
@@ -155,6 +169,19 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const [cookieModalOffer, setCookieModalOffer] = useState<SidebarBrowserCookieOffer | null>(null);
   const [cookieModalView, setCookieModalView] = useState<"wizard" | "imported">("wizard");
   const [cookieRefreshVersion, setCookieRefreshVersion] = useState(0);
+  const [chromeStatus, setChromeStatus] = useState<ChromeExtensionStatusSnapshot | null>(
+    () => chromeExtension?.status.getSnapshot() ?? null,
+  );
+  const [chromeActionBusy, setChromeActionBusy] = useState(false);
+  const [chromeNotified, setChromeNotified] = useState(false);
+  useEffect(() => {
+    if (chromeExtension === undefined) return;
+    setChromeStatus(chromeExtension.status.getSnapshot());
+    return chromeExtension.status.subscribe(() => {
+      setChromeStatus(chromeExtension.status.getSnapshot());
+    });
+  }, [chromeExtension]);
+  const chromeConnected = (chromeStatus?.instances.length ?? 0) > 0;
   const cookieImportBridge = getSidebarCookieImportBridge();
   const state = useBrowserState(tab.id);
   const frame = state?.frame ?? EMPTY_FRAME;
@@ -297,6 +324,30 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const handleCookieChanged = (): void => {
     setCookieRefreshVersion((value) => value + 1);
   };
+  const handleChromeToolbarAction = (): void => {
+    if (chromeExtension === undefined || chromeActionBusy) return;
+    if (chromeConnected) {
+      const inserted = chromeExtension.draftUseInSession(sessionId, externalUrl);
+      if (inserted) {
+        setChromeNotified(true);
+        window.setTimeout(() => setChromeNotified(false), 2000);
+      }
+      return;
+    }
+    setChromeActionBusy(true);
+    void (async () => {
+      try {
+        await chromeExtension.runGuidedSetup();
+      } finally {
+        setChromeActionBusy(false);
+      }
+    })();
+  };
+  const chromeTooltip = !chromeConnected
+    ? t("chromeBridge.connectTooltip")
+    : chromeNotified
+      ? t("chromeBridge.sentToAgent")
+      : t("chromeBridge.useLocalTooltip");
 
   return (
     <div className={css.root} onKeyDownCapture={handleKeyDownCapture}>
@@ -424,6 +475,20 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
         >
           <IconRightUpOutlineRegular size={14} />
         </button>
+        {chromeExtension !== undefined && (
+          <Tooltip label={chromeTooltip} side="bottom" delayMs={350}>
+            <button
+              type="button"
+              className={[css.tool, chromeConnected ? css.toolActive : ""].join(" ")}
+              aria-label={chromeTooltip}
+              aria-pressed={chromeConnected}
+              disabled={chromeActionBusy}
+              onClick={handleChromeToolbarAction}
+            >
+              <UiIcon icon={Globe02Icon} size={14} strokeWidth={1.65} aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
         {canOpenInCollabStream && (
           <Tooltip label={t("collab.openCollabStream")} side="bottom" delayMs={500}>
             <button

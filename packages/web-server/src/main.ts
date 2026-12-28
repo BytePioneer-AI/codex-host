@@ -1077,7 +1077,7 @@ const server = createWebServer((request, response) => {
   const pathname = url.split("?")[0] ?? "/";
   void (async () => {
     response.setHeader("X-Content-Type-Options", "nosniff");
-    response.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
+    response.setHeader("Content-Security-Policy", trust.frameAncestorsCsp(request));
     if (!trust.admitsPeer(request)) {
       response
         .writeHead(403, {
@@ -1802,6 +1802,7 @@ const local = wildcard || isLoopbackHost(host);
 const query = accessTokens !== undefined && local ? `?token=${accessTokens.localToken}` : "";
 const urlHost = wildcard ? "127.0.0.1" : host.includes(":") ? `[${host}]` : host;
 const localUrl = `http://${urlHost}:${String(port)}/${query}`;
+sidebarBrowserStack.chromeExtension?.setWebAppUrl(localUrl);
 if (background) {
   const readyFile = values["ready-file"];
   if (readyFile !== undefined) {

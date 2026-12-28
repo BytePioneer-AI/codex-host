@@ -1252,10 +1252,9 @@ function SessionTree({
     rowState.sectionedSessionIds,
   ]);
   const recentGroup = groups.find((group) => group.workspaceId === undefined);
-  const recentSessionLimit =
-    recentGroup === undefined
-      ? GROUP_INITIAL_ROWS
-      : (sessionLimits[recentGroup.key] ?? GROUP_INITIAL_ROWS);
+  const recentSessionLimit = recentGroup
+    ? (sessionLimits[recentGroup.key] ?? GROUP_INITIAL_ROWS)
+    : GROUP_INITIAL_ROWS;
   const { canContinue: canContinueRecent, continueRecent } = useRecentPagination({
     list,
     catalogList,
@@ -4013,12 +4012,14 @@ function WorkspaceBrowserContent({
           ))}
       </div>
 
-      <SessionListError
-        list={list}
-        refreshSessions={refreshSessions}
-        loadMoreSessions={loadMoreSessions}
-        t={t}
-      />
+      {wide && (
+        <SessionListError
+          list={list}
+          refreshSessions={refreshSessions}
+          loadMoreSessions={loadMoreSessions}
+          t={t}
+        />
+      )}
 
       <Modal
         open={deleteTarget !== null}

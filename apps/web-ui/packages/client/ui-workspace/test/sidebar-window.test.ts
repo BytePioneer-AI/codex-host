@@ -16,6 +16,12 @@ import {
   WORKSPACE_INITIAL_ROWS,
   workspaceWindow,
 } from "../src/client/rows/sidebar-window.ts";
+import {
+  catalogPaginationKey,
+  RECENT_AUTO_PREFETCH_PAGE_LIMIT,
+  recentCanContinue,
+  type CatalogPaginationSnapshot,
+} from "../src/client/rows/recent-pagination.ts";
 
 const rows = () =>
   Array.from({ length: 40 }, (_, i) => ({
@@ -100,6 +106,24 @@ it("prefetches one catalog page when an expanded Recent window has no hidden row
   assert.equal(recentShouldPrefetchPage(0, true, true, false), false);
   assert.equal(recentShouldPrefetchPage(2, true, true, true), false);
   assert.equal(recentShouldPrefetchPage(0, true, false, true), false);
+});
+
+it("keys Recent prefetches with unfiltered catalog progress", () => {
+  const snapshot = (ids: string[]): CatalogPaginationSnapshot => ({
+    ids,
+    hasMore: true,
+    headRefreshRevision: 1,
+  });
+  assert.notEqual(
+    catalogPaginationKey(snapshot(["local-1"])),
+    catalogPaginationKey(snapshot(["local-1", "remote-1"])),
+  );
+});
+
+it("keeps a manual Recent continuation after the automatic page budget", () => {
+  assert.equal(recentCanContinue(RECENT_AUTO_PREFETCH_PAGE_LIMIT - 1, null), false);
+  assert.equal(recentCanContinue(RECENT_AUTO_PREFETCH_PAGE_LIMIT, null), true);
+  assert.equal(recentCanContinue(0, "more"), true);
 });
 
 it("does not request workspace auto-fill when active conversations keep 5 loaded rows full", () => {

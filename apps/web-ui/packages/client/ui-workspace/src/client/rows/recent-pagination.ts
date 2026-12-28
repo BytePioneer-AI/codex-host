@@ -10,11 +10,16 @@ import {
   type RecentSidebarGroupRoom,
 } from "./sidebar-window.ts";
 
-const RECENT_AUTO_PREFETCH_PAGE_LIMIT = 3;
+export const RECENT_AUTO_PREFETCH_PAGE_LIMIT = 3;
+
+export type CatalogPaginationSnapshot = Pick<
+  SessionListState,
+  "ids" | "workspaceOnlyIds" | "summaryOnlyIds" | "headRefreshRevision" | "hasMore"
+>;
 
 type RecentPaginationProps = {
   list: SessionListState;
-  catalogList: SessionListState;
+  catalogList: CatalogPaginationSnapshot;
   recentGroup: GroupNode | undefined;
   recentGroupRooms: readonly RecentSidebarGroupRoom[];
   recentSessionLimit: number;
@@ -31,7 +36,7 @@ type RecentPaginationState = {
   readonly continueRecent: () => void;
 };
 
-function catalogPaginationKey(list: SessionListState): string {
+export function catalogPaginationKey(list: CatalogPaginationSnapshot): string {
   return [
     list.headRefreshRevision ?? "",
     list.hasMore === true ? "more" : "done",
@@ -39,6 +44,13 @@ function catalogPaginationKey(list: SessionListState): string {
     list.workspaceOnlyIds?.join("\u0000") ?? "",
     list.summaryOnlyIds?.join("\u0000") ?? "",
   ].join("|");
+}
+
+export function recentCanContinue(
+  pagesRequested: number,
+  listErrorPage: SessionListState["listErrorPage"],
+): boolean {
+  return pagesRequested >= RECENT_AUTO_PREFETCH_PAGE_LIMIT || listErrorPage === "more";
 }
 
 export function useRecentPagination({
@@ -131,8 +143,7 @@ export function useRecentPagination({
     recentHasMore &&
     recentCrossesWatermark &&
     (recentAutoDisabledRef.current ||
-      recentAutoPageCountRef.current >= RECENT_AUTO_PREFETCH_PAGE_LIMIT ||
-      list.listErrorPage === "more");
+      recentCanContinue(recentAutoPageCountRef.current, list.listErrorPage));
 
   return { canContinue, continueRecent };
 }

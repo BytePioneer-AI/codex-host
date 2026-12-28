@@ -42,10 +42,7 @@ import {
 import { mountAccountResetCountdowns } from "./accounts-reset-time.js";
 import { preserveAccountListScroll } from "./accounts-scroll-anchor.js";
 import type { AccountUsageDisplay, AccountUsageViewState } from "./accounts-usage.js";
-import type {
-  RendererConnectionAgentSnapshot,
-  RendererConnectionDiagnostics,
-} from "./connections-page.js";
+import type { RendererConnectionDiagnostics } from "./connections-page.js";
 import type { RendererSettingsPageDefinition, RendererSettingsPageMountContext } from "./core.js";
 import {
   mountCredentialImports,
@@ -53,7 +50,11 @@ import {
 } from "./credential-imports.js";
 import { accountDisplayText } from "./account-privacy.js";
 import {
-  isAccountsPageEligibleHarness,
+  CODEX_HARNESS_ID,
+  accountDiagnostics,
+  accountPickerCandidates,
+  installedAccountCandidates,
+  isExcludedAvailability,
   isAccountsPageEligibleRow,
 } from "./accounts-eligibility.js";
 import {
@@ -90,8 +91,6 @@ export interface AccountsSettingsPageOptions {
   readonly onCodexLiveAccountMutated?: () => void;
 }
 
-const CODEX_HARNESS_ID = "codex" as HarnessId;
-
 function formatCodexSlotPlan(plan: string | undefined): string | null {
   if (!plan) return null;
   const parsed = codexAccountPlanTypeSchema.safeParse(plan.toLowerCase());
@@ -101,12 +100,6 @@ function formatCodexSlotPlan(plan: string | undefined): string | null {
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
-}
-
-function isExcludedAvailability(
-  availability: RendererConnectionAgentSnapshot["availability"],
-): boolean {
-  return availability === "notInstalled" || (availability as string) === "disabled";
 }
 
 function createResetCreditIdempotencyKey(): string {
@@ -423,17 +416,7 @@ export function createAccountsSettingsPage(
         openPopover = null;
       };
 
-      const diagnosticsAgents = (): Map<HarnessId, RendererConnectionAgentSnapshot> => {
-        const snapshot = getDiagnostics()?.snapshot?.();
-        const localHost =
-          snapshot?.hosts.find((host) => host.hostId === "local") ?? snapshot?.hosts[0] ?? null;
-        const map = new Map<HarnessId, RendererConnectionAgentSnapshot>();
-        for (const agent of localHost?.agents ?? []) {
-          const parsed = harnessIdSchema.safeParse(agent.agent);
-          if (parsed.success) map.set(parsed.data, agent);
-        }
-        return map;
-      };
+      const diagnosticsAgents = () => accountDiagnostics(getDiagnostics()?.snapshot?.()).agents;
 
       const isHarnessDisabled = (harnessId: HarnessId): boolean => {
         const snap = diagnosticsAgents().get(harnessId);
@@ -544,90 +527,20 @@ export function createAccountsSettingsPage(
         return rendererAgentLabel(harnessId, plugin);
       };
 
-      const installedCandidates = (): {
-        id: HarnessId;
-        name: string;
-        plugin?: HarnessPluginDescriptor;
-      }[] => {
-        const snapshot = getDiagnostics()?.snapshot?.();
-        const localHost =
-          snapshot?.hosts.find((host) => host.hostId === "local") ?? snapshot?.hosts[0] ?? null;
-        const diagMap = diagnosticsAgents();
-        const hasDiagnostics = diagMap.size > 0;
-        const byId = new Map<
-          HarnessId,
-          { id: HarnessId; name: string; plugin?: HarnessPluginDescriptor }
-        >();
+      const installedCandidates = () =>
+        installedAccountCandidates(
+          getDiagnostics()?.snapshot?.(),
+          plugins,
+          harnessAccounts.accounts,
+        );
 
-        if (!localHost?.codex || !isExcludedAvailability(localHost.codex.availability)) {
-          byId.set(CODEX_HARNESS_ID, {
-            id: CODEX_HARNESS_ID,
-            name: rendererAgentLabel(CODEX_HARNESS_ID),
-          });
-        }
-
-        if (hasDiagnostics) {
-          for (const [id, snap] of diagMap) {
-            if (isExcludedAvailability(snap.availability)) continue;
-            const plugin = pluginFor(id) ?? snap.plugin;
-            if (plugin?.kind === "usage") continue;
-            byId.set(id, {
-              id,
-              name: rendererAgentLabel(id, plugin),
-              ...(plugin ? { plugin } : {}),
-            });
-          }
-        }
-
-        for (const account of harnessAccounts.accounts) {
-          const parsed = harnessIdSchema.safeParse(account.harnessId);
-          if (!parsed.success || byId.has(parsed.data)) continue;
-          const snap = diagMap.get(parsed.data);
-          if (hasDiagnostics && snap && isExcludedAvailability(snap.availability)) continue;
-          const plugin = pluginFor(parsed.data) ?? snap?.plugin;
-          byId.set(parsed.data, {
-            id: parsed.data,
-            name: account.harnessName || rendererAgentLabel(parsed.data, plugin),
-            ...(plugin ? { plugin } : {}),
-          });
-        }
-
-        if (!hasDiagnostics) {
-          for (const plugin of plugins) {
-            if (plugin.kind === "usage" || byId.has(plugin.id)) continue;
-            byId.set(plugin.id, {
-              id: plugin.id,
-              name: rendererAgentLabel(plugin.id, plugin),
-              plugin,
-            });
-          }
-        }
-
-        return [...byId.values()].sort((a, b) => {
-          if (a.id === CODEX_HARNESS_ID && b.id !== CODEX_HARNESS_ID) return -1;
-          if (b.id === CODEX_HARNESS_ID && a.id !== CODEX_HARNESS_ID) return 1;
-          return a.name.localeCompare(b.name);
-        });
-      };
-
-      const pickerCandidates = (): AccountsAuthPickerCandidate[] => {
-        const result: AccountsAuthPickerCandidate[] = [];
-        for (const candidate of installedCandidates()) {
-          const authStatus = authByHarness.get(candidate.id);
-          if (!authStatus?.methods.length) continue;
-          const hasSource =
-            harnessAccounts.sourceHarnessIds.has(candidate.id) ||
-            harnessAccounts.accounts.some((row) => row.harnessId === candidate.id);
-          if (!isAccountsPageEligibleHarness(authStatus, hasSource)) continue;
-          result.push({
-            id: candidate.id,
-            name: candidate.name,
-            ...(candidate.plugin ? { plugin: candidate.plugin } : {}),
-            status: authStatus,
-          });
-        }
-        return result;
-      };
+      const pickerCandidates = () =>
+        accountPickerCandidates(
+          installedCandidates(),
+          authByHarness,
+          harnessAccounts.accounts,
+          harnessAccounts.sourceHarnessIds,
+        );
 
       const probeAuthCandidates = async (
         mode: "initial" | "resync" | "refresh" = "initial",
@@ -658,6 +571,7 @@ export function createAccountsSettingsPage(
             targets,
             accountsCache.ACCOUNTS_PROBE_CONCURRENCY,
             async (candidate) => {
+              if (context.signal.aborted) return;
               const generation = bumpAuthGeneration(candidate.id);
               try {
                 const cached = readHarnessAuthCachedStatus(document, "local", candidate.id);
@@ -710,6 +624,7 @@ export function createAccountsSettingsPage(
                 }
               }
             },
+            () => context.signal.aborted,
           );
         } finally {
           authInFlightCount = Math.max(0, authInFlightCount - 1);
@@ -2024,6 +1939,7 @@ export function createAccountsSettingsPage(
           requests,
           accountsCache.ACCOUNTS_PROBE_CONCURRENCY,
           async ({ account, token, hadReady }) => {
+            if (context.signal.aborted) return;
             try {
               const result = await inspect(
                 force
@@ -2065,6 +1981,7 @@ export function createAccountsSettingsPage(
             }
             if (!context.signal.aborted) render();
           },
+          () => context.signal.aborted,
         );
       };
 

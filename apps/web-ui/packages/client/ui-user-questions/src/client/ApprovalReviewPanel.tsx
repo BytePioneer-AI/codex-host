@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   ApprovalCard,
   triggerMobileHapticNotification,
@@ -20,6 +20,13 @@ export type ApprovalReviewPanelProps = {
 export function ApprovalReviewPanel({ pending, review, t }: ApprovalReviewPanelProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const submitting = useSyncExternalStore(pending.subscribe, pending.getSnapshot).submitting;
+  const locked = busy || submitting;
+  // A waterfall answer that flips to continued clears the request-level flag;
+  // release the local lock so the same card can answer through the Remote path.
+  useEffect(() => {
+    if (!submitting) setBusy(false);
+  }, [submitting]);
 
   const actions = useMemo<ApprovalCardAction[]>(
     () =>
@@ -33,7 +40,7 @@ export function ApprovalReviewPanel({ pending, review, t }: ApprovalReviewPanelP
   );
 
   const decide = (action: ApprovalCardAction): void => {
-    if (busy) return;
+    if (locked) return;
     setBusy(true);
     setError(null);
     const remote = pending.snapshot().channel === "rpc";
@@ -63,7 +70,7 @@ export function ApprovalReviewPanel({ pending, review, t }: ApprovalReviewPanelP
         files={review.files}
         detail={review.detail}
         actions={actions}
-        busy={busy}
+        busy={locked}
         error={error}
         onAction={decide}
         labels={{

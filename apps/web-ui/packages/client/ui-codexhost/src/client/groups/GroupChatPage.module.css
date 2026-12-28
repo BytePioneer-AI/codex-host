@@ -344,6 +344,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  corner-shape: round;
   flex: none;
   background: var(--ch-peer-dot-color);
 }
@@ -750,6 +751,7 @@
   height: 26px;
   padding: 0;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   border: 1px dashed var(--dsw-alias-border-l2);
   background: transparent;
   color: var(--dsw-alias-label-secondary);
@@ -930,6 +932,7 @@
   width: 7px;
   height: 7px;
   border-radius: 999px;
+  corner-shape: round;
   box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-layer-2);
   pointer-events: none;
 }
@@ -998,6 +1001,7 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
+  corner-shape: round;
   flex: none;
 }
 
@@ -1084,6 +1088,7 @@
   padding: 0;
   border: 0;
   border-radius: 999px;
+  corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
@@ -2764,6 +2769,7 @@
   width: 20px;
   height: 20px;
   border-radius: 999px;
+  corner-shape: round;
   background: color-mix(in srgb, var(--dsw-alias-button-info-fill, #4d6bfe) 12%, transparent);
   color: var(--dsw-alias-button-info-fill, #4d6bfe);
 }
@@ -2980,6 +2986,7 @@
   padding: 0;
   border: 0;
   border-radius: 999px;
+  corner-shape: round;
   background: rgba(15, 23, 42, 0.72);
   color: #ffffff;
   cursor: pointer;
@@ -3025,6 +3032,7 @@
   padding: 0;
   border: 0;
   border-radius: 999px;
+  corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
@@ -3070,6 +3078,7 @@
   width: 15px;
   height: 15px;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--dsw-alias-state-error-primary);
   color: var(--dsw-alias-label-on-primary, var(--dsw-alias-bg-base));
   font-size: 10px;
@@ -3496,6 +3505,7 @@
   height: 34px;
   border: 0;
   border-radius: 999px;
+  corner-shape: round;
   background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
   cursor: pointer;
@@ -4100,6 +4110,7 @@
   height: 7px;
   box-sizing: border-box;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   border: 1.5px solid var(--dsw-alias-bg-base);
   background: var(--dsw-alias-state-warn-primary);
   pointer-events: none;
@@ -4358,6 +4369,7 @@
     height: 30px;
     padding: 0;
     border-radius: 999px;
+    corner-shape: round;
   }
 
   .workspaceCornerBtn {

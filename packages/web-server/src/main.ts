@@ -124,6 +124,7 @@ import {
 } from "@codexhost/shared-contracts/desktop-screenshot";
 import { DesktopScreenshots } from "./desktop-screenshot.ts";
 import {
+  SIDEBAR_BROWSER_COOKIES_PATH,
   SIDEBAR_BROWSER_FORWARD_PATH,
   SIDEBAR_BROWSER_PATH,
 } from "@codexhost/shared-contracts/sidebar-browser";
@@ -833,6 +834,9 @@ peerManager.register(rpc, {
     const catalog = await sessions.catalog.models().catch(() => undefined);
     return (catalog?.groups ?? []).map((group) => ({ id: group.id, name: group.name }));
   },
+  onPeerReconnect: ({ nodeId }) => {
+    accountServices?.devicePairing?.notifyPeerReconnectRequested(nodeId);
+  },
 });
 const peerDelegationBridge = await startPeerDelegationBridge({
   forwardBrowser: (request, signal) => peerBrowser.forward(request, signal),
@@ -896,8 +900,13 @@ const previousPeerOnConnection = peerManager.onConnection;
 peerManager.onConnection = (hostId, online) => {
   if (!online) {
     peerPortForwardClient.closePeer(hostId);
-    if (peerManager.client(hostId)?.state !== "connected") {
+    const client = peerManager.client(hostId);
+    if (client?.state !== "connected") {
       remoteTerminals.dropPeer(hostId);
+    }
+    const nodeId = client?.manifest?.nodeId ?? client?.record.nodeId;
+    if (nodeId && client?.record.enabled) {
+      accountServices?.devicePairing?.notifyPeerDisconnected(nodeId);
     }
   }
   previousPeerOnConnection?.(hostId, online);
@@ -936,6 +945,7 @@ const roles = new WebRoles(
 roles.register(rpc);
 const webGit = new WebGit(
   {
+    fileWorkspaceRoots: (id) => sessions.fileWorkspaceRoots(id),
     fileWorkspaceRoot: (id) => sessions.fileWorkspaceRoot(id),
     ensureLocalWorkspaceRoot: (id, signal) => sessions.ensureLocalWorkspaceRoot(id, signal),
   },
@@ -1146,6 +1156,16 @@ const server = createWebServer((request, response) => {
       return;
     }
     if (await sidebarBrowserStack.serveDownload?.(request, response, pathname, trust)) return;
+    if (pathname === SIDEBAR_BROWSER_COOKIES_PATH) {
+      await sidebarBrowserStack.serveCookies?.(
+        request,
+        response,
+        trust,
+        requestAuth,
+        auth !== undefined,
+      );
+      return;
+    }
     if (
       pathname === "/api/workspace-file/download" &&
       (request.method === "GET" || request.method === "HEAD")

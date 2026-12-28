@@ -7,6 +7,23 @@
   padding: 6px calc(var(--dsh-composer-side-clearance) + 16px) 10px;
 }
 
+.switcher {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px 16px 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: 18px;
+}
+
+.switcherProgress {
+  min-width: 40px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Shared question surface: fixed top chrome and footer frame the scrolling content. */
 .card {
   display: flex;

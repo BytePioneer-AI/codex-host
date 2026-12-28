@@ -71,6 +71,7 @@ import {
   threadMetadataOf,
   withThreadMetadata,
   withoutThreadMetadata,
+  provisionalWorkspaceMetadata,
 } from "./thread-metadata-helpers.js";
 import { canOverwriteTitleSource } from "./title-source.js";
 import {
@@ -816,10 +817,7 @@ export class MappingStore {
           transportModelId: input.transportModelId,
           ephemeral: input.ephemeral,
           historyMode: input.historyMode,
-          ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
-          ...(input.projectlessWorkspace
-            ? { projectlessWorkspace: input.projectlessWorkspace }
-            : {}),
+          ...provisionalWorkspaceMetadata(input),
           ...(input.forkSource ? { forkSource: input.forkSource } : {}),
           ...(input.attachedToThreadId ? { attachedToThreadId: input.attachedToThreadId } : {}),
           ...(input.inheritedTurnCount !== undefined

@@ -547,6 +547,7 @@ export function useReadOnlyFind({
     error: false,
     inputRef,
     setQuery,
+    setComposing: () => {},
     step,
     close,
   };
@@ -916,6 +917,10 @@ function BoundTranscript({
   const previewScrollHandlersRef = useRef<{
     readonly pauseFollowing: () => void;
     readonly endProgrammaticScroll: () => void;
+    readonly recordProgrammaticScroll: (
+      target: number,
+      cause?: "follow" | "navigate" | "reflow",
+    ) => void;
   } | null>(null);
 
   const handleProgrammaticScrollStart = useCallback(() => {
@@ -935,6 +940,14 @@ function BoundTranscript({
     }
   }, [live]);
 
+  const handleVirtualizerScrollWrite = useCallback(
+    (target: number, cause: "follow" | "navigate" | "reflow") => {
+      if (!live) return;
+      previewScrollHandlersRef.current?.recordProgrammaticScroll(target, cause);
+    },
+    [live],
+  );
+
   const scrollController = useReadOnlyVirtualizer({
     readOnlyId,
     rows,
@@ -945,6 +958,7 @@ function BoundTranscript({
     isFollowingTailRef: live ? isFollowingTailRef : undefined,
     onProgrammaticScrollStart: live ? handleProgrammaticScrollStart : undefined,
     onProgrammaticScrollEnd: live ? handleProgrammaticScrollEnd : undefined,
+    onScrollWrite: live ? handleVirtualizerScrollWrite : undefined,
   });
   scrollControllerRef.current = scrollController;
 
@@ -1161,7 +1175,7 @@ function BoundTranscript({
   useLayoutEffect(() => {
     if (!live) return;
     previewScroll.notifyLayout();
-  }, [live, previewScroll, rows.length, scrollController.totalSize, scrollController.virtualized]);
+  }, [live, previewScroll, rows, scrollController.totalSize, scrollController.virtualized]);
 
   const navigation = showTurnNavigation ? chatSnapshot.navigation.items() : undefined;
   const runningStartTime = useMemo(() => {

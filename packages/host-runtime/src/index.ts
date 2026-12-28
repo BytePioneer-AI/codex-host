@@ -6,11 +6,14 @@ import { packageMetadata as protocolCore } from "@codexhost/protocol-core";
 import { packageMetadata as sharedContracts } from "@codexhost/shared-contracts";
 import { packageMetadata as updateManager } from "@codexhost/update-manager";
 
-export { loadHarnessPlugins } from "./harness-plugin-loader.js";
+export { createImportGate, loadHarnessPlugins } from "./harness-plugin-loader.js";
 export type {
+  ImportGate,
+  ImportGateSlot,
   LoadHarnessPluginsOptions,
   HarnessPluginDiagnostic,
 } from "./harness-plugin-loader.js";
+export { isLoadTimeoutPlaceholder } from "./harness-plugin-loader.js";
 export { HarnessPluginRegistry } from "./harness-plugin-registry.js";
 export { installedHarnessPluginOptions } from "./installed-harness-plugins.js";
 export { ClientChannelEvents } from "./client-channel-events.js";
@@ -203,6 +206,24 @@ export type {
 } from "./remote-host-lifecycle.js";
 export { createHostUpdateCoordinator } from "./update-coordinator.js";
 export {
+  UPDATE_RECOVERY_MANIFEST_FILENAME,
+  UPDATE_RECOVERY_MANIFEST_VERSION,
+  UPDATE_SHUTDOWN_CANCEL_BUDGET_MS,
+  cancelActiveExternalTurnsBounded,
+  consumeUpdateRecoveryManifest,
+  mergeUpdateRecoveryThreads,
+  mergeUpdateRunningTasks,
+  readUpdateRecoveryManifest,
+  updateRecoveryManifestPath,
+  updateRecoveryManifestSchema,
+  updateRecoveryThreadSnapshotSchema,
+  writeUpdateRecoveryManifest,
+} from "./update-recovery-manifest.js";
+export type {
+  UpdateRecoveryManifest,
+  UpdateRecoveryThreadSnapshot,
+} from "./update-recovery-manifest.js";
+export {
   DEFAULT_DESKTOP_CATALOG_EXTENSIONS,
   HostExtensionManager,
   type DefaultDesktopCatalogExtension,
@@ -210,6 +231,7 @@ export {
 export type {
   CreateHostUpdateCoordinatorOptions,
   HostUpdateCoordinator,
+  HostUpdatePendingIntent,
 } from "./update-coordinator.js";
 export { classifyThreadPurpose, RequestRouteObservationTracker } from "./route-observation.js";
 export type {

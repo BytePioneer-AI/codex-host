@@ -20,6 +20,7 @@ type MigrateModels = (values: HarnessPreferenceValues, migrated: Set<string>) =>
 // Older stores already carry unowned scopes through writes verbatim.
 const MODEL_REF_MIGRATION = "model-ref-migration-v1";
 const GROUP_CHATS_SIDEBAR_PREFERENCE = "group-chats-sidebar-v1";
+const UPDATE_BACKGROUND_STAGING_PREFERENCE = "update-background-staging-v1";
 export class HarnessPreferenceConflict extends Error {}
 
 function readRetainedGroupChatsSidebar(retained: Record<string, unknown>): boolean | undefined {
@@ -28,6 +29,18 @@ function readRetainedGroupChatsSidebar(retained: Record<string, unknown>): boole
   if (typeof entry === "object" && entry !== null && "visible" in entry) {
     const visible = (entry as { visible?: unknown }).visible;
     if (typeof visible === "boolean") return visible;
+  }
+  return undefined;
+}
+
+function readRetainedUpdateBackgroundStaging(
+  retained: Record<string, unknown>,
+): boolean | undefined {
+  const entry = retained[UPDATE_BACKGROUND_STAGING_PREFERENCE];
+  if (typeof entry === "boolean") return entry;
+  if (typeof entry === "object" && entry !== null && "enabled" in entry) {
+    const enabled = (entry as { enabled?: unknown }).enabled;
+    if (typeof enabled === "boolean") return enabled;
   }
   return undefined;
 }
@@ -41,12 +54,17 @@ function hydrateScopeValues(
   if (retainedVisible !== undefined) {
     hydrated.showGroupChatsInSidebar = retainedVisible;
   }
+  const retainedUpdateStaging = readRetainedUpdateBackgroundStaging(retained);
+  if (retainedUpdateStaging !== undefined) {
+    hydrated.updateBackgroundStaging = retainedUpdateStaging;
+  }
   return hydrated;
 }
 
 function stripLegacyOnlyFields(values: HarnessPreferenceValues): HarnessPreferenceValues {
   const copy = structuredClone(values);
   delete copy.showGroupChatsInSidebar;
+  delete copy.updateBackgroundStaging;
   return copy;
 }
 
@@ -54,6 +72,7 @@ function documentFingerprint(document: Document, retained: Record<string, unknow
   return JSON.stringify({
     document,
     groupChatsSidebar: readRetainedGroupChatsSidebar(retained),
+    updateBackgroundStaging: readRetainedUpdateBackgroundStaging(retained),
   });
 }
 
@@ -157,6 +176,10 @@ export class HarnessPreferencesStore {
             if (!request.initializeOnly || values.showGroupChatsInSidebar === undefined) {
               values.showGroupChatsInSidebar = operation.visible;
             }
+          } else if (operation.kind === "updateBackgroundStaging") {
+            if (!request.initializeOnly || values.updateBackgroundStaging === undefined) {
+              values.updateBackgroundStaging = operation.enabled;
+            }
           } else {
             const defaults = values.newThread ?? { byHarness: {} };
             if (
@@ -195,6 +218,7 @@ export class HarnessPreferencesStore {
       const values = hydrateScopeValues(rawScopeValues, retained);
       const before = structuredClone(values);
       const hadInlineSidebarField = rawScopeValues.showGroupChatsInSidebar !== undefined;
+      const hadInlineUpdateStagingField = rawScopeValues.updateBackgroundStaging !== undefined;
       const marker = retained[MODEL_REF_MIGRATION];
       const previous = new Set<string>(
         Array.isArray(marker) ? marker.filter((id): id is string => typeof id === "string") : [],
@@ -206,10 +230,14 @@ export class HarnessPreferencesStore {
       const nextSidebarVisible = values.showGroupChatsInSidebar;
       const retainedSidebarChanged =
         nextSidebarVisible !== readRetainedGroupChatsSidebar(retained) || hadInlineSidebarField;
+      const nextUpdateStaging = values.updateBackgroundStaging;
+      const retainedUpdateStagingChanged =
+        nextUpdateStaging !== readRetainedUpdateBackgroundStaging(retained) ||
+        hadInlineUpdateStagingField;
       if (changed) {
         document.revision++;
       }
-      if (changed || hadInlineSidebarField) {
+      if (changed || hadInlineSidebarField || hadInlineUpdateStagingField) {
         document.scopes[scope] = stripLegacyOnlyFields(values);
         harnessPreferencesDocumentSchema.parse(document);
       }
@@ -218,8 +246,13 @@ export class HarnessPreferencesStore {
       } else {
         delete retained[GROUP_CHATS_SIDEBAR_PREFERENCE];
       }
+      if (nextUpdateStaging !== undefined) {
+        retained[UPDATE_BACKGROUND_STAGING_PREFERENCE] = { enabled: nextUpdateStaging };
+      } else {
+        delete retained[UPDATE_BACKGROUND_STAGING_PREFERENCE];
+      }
       if (markerChanged) retained[MODEL_REF_MIGRATION] = [...migrated];
-      if (changed || markerChanged || retainedSidebarChanged) {
+      if (changed || markerChanged || retainedSidebarChanged || retainedUpdateStagingChanged) {
         await mkdir(this.directory, { recursive: true, mode: 0o700 });
         const temporary = `${this.file}.${randomUUID()}.tmp`;
         try {

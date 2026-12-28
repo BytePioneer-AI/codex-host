@@ -86,6 +86,7 @@
   height: 18px;
   margin-top: -6px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   border: 1px solid var(--dsw-alias-border-l4);
   background: var(--dsw-static-neutral-00);
   box-shadow: var(--dsw-control-shadow);
@@ -107,6 +108,7 @@
   width: 18px;
   height: 18px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   border: 1px solid var(--dsw-alias-border-l4);
   background: var(--dsw-static-neutral-00);
   box-shadow: var(--dsw-control-shadow);

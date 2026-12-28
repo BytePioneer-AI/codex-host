@@ -23,6 +23,7 @@ import {
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
   HARNESS_INSTALLATION_METHOD,
+  HARNESS_PREFERENCES_PATCH_METHOD,
   CODEX_INSTALLATION_METHOD,
   PROJECTLESS_WORKSPACE_GET_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
@@ -38,6 +39,7 @@ import {
   WATCH_SETS_HOST_LIST_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
+  UPDATE_PREFERENCES_SET_METHOD,
   remotePeerHostIdSchema,
 } from "@codexhost/shared-contracts";
 import { LOCAL_CREDENTIAL, type RequestAuth } from "./auth.ts";
@@ -462,6 +464,27 @@ export async function serveChClientGateway(
           error: {
             code: -32000,
             message: "Authentication must be enabled to change telemetry settings.",
+          },
+        });
+        return;
+      }
+      const mutatesUpdateBackgroundStaging =
+        input.method === UPDATE_PREFERENCES_SET_METHOD ||
+        (input.method === HARNESS_PREFERENCES_PATCH_METHOD &&
+          Array.isArray(rpcParams.operations) &&
+          rpcParams.operations.some(
+            (operation) =>
+              typeof operation === "object" &&
+              operation !== null &&
+              (operation as { kind?: unknown }).kind === "updateBackgroundStaging",
+          ));
+      if (mutatesUpdateBackgroundStaging && (!authenticated || safeMode)) {
+        await reply(403, {
+          error: {
+            code: -32000,
+            message: safeMode
+              ? "Update preferences are read-only in safe mode."
+              : "Authentication must be enabled to change update preferences.",
           },
         });
         return;

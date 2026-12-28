@@ -3,7 +3,15 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 import {
   HOST_EXTENSION_ZIP_MAX_BYTES,
+  UPDATE_CANCEL_RESTART_WHEN_IDLE_METHOD,
+  UPDATE_PREFERENCES_GET_METHOD,
+  UPDATE_PREFERENCES_SET_METHOD,
+  UPDATE_RESTART_WHEN_IDLE_METHOD,
   isConsoleHostMethod,
+  updateCancelRestartWhenIdleParamsSchema,
+  updatePreferencesSetParamsSchema,
+  updateRestartWhenIdleParamsSchema,
+  updateStartParamsSchema,
   type ConsoleAnnouncement,
 } from "@codexhost/shared-contracts";
 import { formatUpdateError } from "@codexhost/update-manager";
@@ -124,6 +132,20 @@ async function readJsonBody(
     // Reported below.
   }
   throw new RequestBodyError("Request body must be a JSON object");
+}
+
+function sanitizeUpdateResult(method: string, result: unknown): unknown {
+  if (
+    !method.startsWith("codexhost/update/") ||
+    typeof result !== "object" ||
+    result === null ||
+    Array.isArray(result) ||
+    !("runningTasks" in result)
+  ) {
+    return result;
+  }
+  const { runningTasks: _omitted, ...sanitized } = result as Record<string, unknown>;
+  return sanitized;
 }
 
 function defaultLaunch(command: string, args: string[]): void {
@@ -453,8 +475,44 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
       route === "POST /api/update/releases" ||
       route === "GET /api/update/releases" ||
       route === "GET /api/update/status" ||
-      route === "POST /api/update/start"
+      route === "POST /api/update/start" ||
+      route === "POST /api/update/restart-when-idle" ||
+      route === "POST /api/update/cancel-restart-when-idle" ||
+      route === "GET /api/update/preferences" ||
+      route === "POST /api/update/preferences"
     ) {
+      let validatedStartParams: { autoResume?: boolean | undefined } | undefined;
+      let validatedRestartWhenIdleParams: { autoResume?: boolean | undefined } | undefined;
+      if (route === "POST /api/update/start") {
+        const parsed = updateStartParamsSchema.safeParse(body);
+        if (!parsed.success) {
+          sendJson(response, 400, { error: "Invalid update start payload" });
+          return;
+        }
+        validatedStartParams = parsed.data;
+      }
+      if (route === "POST /api/update/restart-when-idle") {
+        const parsed = updateRestartWhenIdleParamsSchema.safeParse(body);
+        if (!parsed.success) {
+          sendJson(response, 400, { error: "Invalid restartWhenIdle payload" });
+          return;
+        }
+        validatedRestartWhenIdleParams = parsed.data;
+      }
+      if (route === "POST /api/update/cancel-restart-when-idle") {
+        const parsed = updateCancelRestartWhenIdleParamsSchema.safeParse(body);
+        if (!parsed.success) {
+          sendJson(response, 400, { error: "Invalid cancelRestartWhenIdle payload" });
+          return;
+        }
+      }
+      if (route === "POST /api/update/preferences") {
+        const parsed = updatePreferencesSetParamsSchema.safeParse(body);
+        if (!parsed.success) {
+          sendJson(response, 400, { error: "Invalid update preferences payload" });
+          return;
+        }
+      }
       // The independent Host owns one update operation for all connected clients.
       if (await options.host.available()) {
         const method =
@@ -464,7 +522,15 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
               ? "codexhost/update/releases"
               : route === "POST /api/update/start"
                 ? "codexhost/update/start"
-                : "codexhost/update/status";
+                : route === "POST /api/update/restart-when-idle"
+                  ? UPDATE_RESTART_WHEN_IDLE_METHOD
+                  : route === "POST /api/update/cancel-restart-when-idle"
+                    ? UPDATE_CANCEL_RESTART_WHEN_IDLE_METHOD
+                    : route === "GET /api/update/preferences"
+                      ? UPDATE_PREFERENCES_GET_METHOD
+                      : route === "POST /api/update/preferences"
+                        ? UPDATE_PREFERENCES_SET_METHOD
+                        : "codexhost/update/status";
         const hostParams =
           method === "codexhost/update/check"
             ? body.force === true
@@ -475,7 +541,17 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
                   ...(body.force === true ? { force: true } : {}),
                   ...(typeof body.limit === "number" ? { limit: body.limit } : {}),
                 }
-              : {};
+              : method === "codexhost/update/start"
+                ? validatedStartParams?.autoResume !== undefined
+                  ? { autoResume: validatedStartParams.autoResume }
+                  : {}
+                : method === UPDATE_RESTART_WHEN_IDLE_METHOD
+                  ? validatedRestartWhenIdleParams?.autoResume !== undefined
+                    ? { autoResume: validatedRestartWhenIdleParams.autoResume }
+                    : {}
+                  : method === UPDATE_PREFERENCES_SET_METHOD
+                    ? { backgroundStagingEnabled: body.backgroundStagingEnabled }
+                    : {};
         const reply = await options.host.request(method, hostParams).catch((error: unknown) => ({
           error: {
             code: -32603,
@@ -483,9 +559,18 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
           },
         }));
         if ("error" in reply) sendJson(response, 500, { error: reply.error.message });
-        else sendJson(response, 200, reply.result);
+        else sendJson(response, 200, sanitizeUpdateResult(method, reply.result));
         return;
       }
+    }
+    if (
+      route === "GET /api/update/preferences" ||
+      route === "POST /api/update/preferences" ||
+      route === "POST /api/update/restart-when-idle" ||
+      route === "POST /api/update/cancel-restart-when-idle"
+    ) {
+      sendJson(response, 503, { error: "Codex Desktop with codexhost is not running" });
+      return;
     }
     if (route === "POST /api/update/check") {
       sendJson(
@@ -528,7 +613,14 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
         return;
       }
       try {
-        sendJson(response, 200, await options.host.request(method, body.params ?? {}));
+        const reply = await options.host.request(method, body.params ?? {});
+        sendJson(
+          response,
+          200,
+          typeof reply === "object" && reply !== null && "result" in reply
+            ? { ...reply, result: sanitizeUpdateResult(method, reply.result) }
+            : reply,
+        );
       } catch (error) {
         sendJson(response, error instanceof HostUnavailableError ? 503 : 502, {
           error: {

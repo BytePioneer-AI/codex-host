@@ -357,6 +357,7 @@ export function ChatView({
         dialog: t("image.dialog"),
         close: t("image.close"),
         annotator: {
+          annotate: t("image.annotator.annotate"),
           toolbarAria: t("image.annotator.toolbarAria"),
           toolsGroupAria: t("image.annotator.toolsGroupAria"),
           historyGroupAria: t("image.annotator.historyGroupAria"),
@@ -603,6 +604,7 @@ export function ChatView({
   );
   const messageRewind = useMessageRewind({
     sessionId,
+    t,
     rewindMessage,
     restoreRewoundPrompt,
     targets: rewindProjection?.targets,
@@ -680,6 +682,11 @@ export function ChatView({
   const showSyncing = openState === "loading" && order.length > 0;
 
   const realtimeTranscript = useProjection("codexhostRealtimeTranscript");
+  const searchRevealedTurn = useSyncExternalStore(
+    useCallback((listener) => virtualUiState.subscribeSearchReveal(listener), [virtualUiState]),
+    useCallback(() => virtualUiState.getSearchReveal()?.turn ?? null, [virtualUiState]),
+    () => null,
+  );
   const rows = useMemo(
     () =>
       buildVirtualRows({
@@ -698,7 +705,8 @@ export function ChatView({
         showRunningStatus,
         showSyncing,
         hasTopChrome,
-        isGroupOpen: (groupKey) => virtualUiState.isGroupOpen(groupKey),
+        isGroupOpen: (groupKey) => virtualUiState.isGroupEffectivelyOpen(groupKey),
+        searchRevealedTurn,
       }),
     [
       sessionId,
@@ -717,6 +725,7 @@ export function ChatView({
       showSyncing,
       hasTopChrome,
       virtualUiState,
+      searchRevealedTurn,
     ],
   );
 
@@ -1126,7 +1135,7 @@ export function ChatView({
     [actions, entries, groupedView, nodeStore, scroll, virtualUiState],
   );
 
-  const virtualWindowKey = `${String(firstItem?.key ?? "")}:${String(lastItem?.key ?? "")}:${virtualItems.length}`;
+  const virtualWindowKey = `${String(firstItem?.key ?? "")}:${String(lastItem?.key ?? "")}:${virtualItems.length}:${rows.length}:${String(searchRevealedTurn ?? "")}`;
   const hasUnmountedRows = virtualItems.length < rows.length;
   const find = useChatFind({
     sessionId,
@@ -1136,12 +1145,21 @@ export function ChatView({
     firstSeq,
     renderedCount: virtualItems.length,
     renderedKey: virtualWindowKey,
+    headerInset: scroll.headerInset,
+    entries,
+    groupedView,
+    nodeStore,
+    pendingInputs,
+    virtualUiState,
+    revealRowByKey: scroll.revealRowByKey,
     scopeRef: frameRef,
     columnRef: scroll.columnRef,
     loadThrough,
     flushTailHydration: NOOP_FLUSH_TAIL_HYDRATION,
     revealTarget: revealFindTarget,
   });
+
+  const findPortalHost = frameRef.current?.closest("[data-conversation-content]") ?? null;
 
   return (
     <ImageLightboxGalleryProvider
@@ -1168,7 +1186,12 @@ export function ChatView({
                 data-chat-virtualized=""
                 data-chat-find-scope=""
               >
-                <ChatFindBar find={find} t={t} topOffset={scroll.headerInset} />
+                <ChatFindBar
+                  find={find}
+                  topOffset={scroll.headerInset}
+                  portalTarget={findPortalHost}
+                  t={t}
+                />
                 {scroll.initialized && (
                   <TurnNavigator
                     variant="primary"
@@ -1296,6 +1319,7 @@ export function ChatView({
                               )}
                               <div
                                 data-index={vItem.index}
+                                data-chat-row-key={row.key}
                                 ref={scroll.virtualizer.measureElement}
                                 className={css.virtualRow}
                                 style={

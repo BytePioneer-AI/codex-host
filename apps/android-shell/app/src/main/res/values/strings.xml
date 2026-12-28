@@ -9,6 +9,15 @@
     <string name="add_host">Scan to add</string>
     <string name="check_update">Check for updates</string>
     <string name="more_actions">More options</string>
+    <string name="launcher_icon_title">Home screen icon</string>
+    <string name="launcher_icon_hint">Applies to this device across all computers. Your launcher may move the icon or take a moment to refresh.</string>
+    <string name="launcher_icon_obsidian">Classic</string>
+    <string name="launcher_icon_white">White Otter</string>
+    <string name="launcher_icon_wave">Ocean Otter</string>
+    <string name="launcher_icon_midnight">Midnight Otter</string>
+    <string name="launcher_icon_apply">Apply</string>
+    <string name="launcher_icon_failed">Could not change the home screen icon. Please try again.</string>
+    <string name="launcher_icon_changed">Home screen icon updated</string>
     <string name="back">Back</string>
     <string name="update_checking">Checking for updates…</string>
     <string name="update_current">No newer release found.</string>
@@ -175,4 +184,7 @@
     <string name="download_unsupported_url">Direct download is not supported for this link. Please use the in-app download action.</string>
     <string name="download_untrusted_origin">Blocked download from an untrusted origin.</string>
     <string name="download_too_many">Too many downloads in progress. Wait for one to finish and try again.</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_keep_alive">Keep session alive in background</string>
+    <string name="settings_keep_alive_detail">Keeps your current page active when switching apps, which may use more memory and battery. If Android clears it, the session reconnects automatically when you return.</string>
 </resources>

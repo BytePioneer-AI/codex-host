@@ -42,6 +42,7 @@ export interface RemoteRelayV2Options {
   accessTokens?: AccessTokenStore | undefined;
   getPskCandidates?: (() => readonly string[]) | undefined;
   getRelayToken?: (() => string | undefined) | undefined;
+  ensureRelayToken?: (() => Promise<string | undefined>) | undefined;
   accountPresence?: RelayV2AccountPresenceHooks | undefined;
   handleAccountPairHello?: AccountConnectPairHandler | undefined;
   connectV2?: typeof connectRelayV2 | undefined;

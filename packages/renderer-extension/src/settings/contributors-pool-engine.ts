@@ -1,5 +1,6 @@
 import {
   ContributorsAvatarLoader,
+  reconcilePoolBodiesByLogin,
   type ContributorAvatarEntry,
 } from "./contributors-avatar-loader.js";
 import type {
@@ -407,7 +408,7 @@ export class ContributorsPoolEngine {
 
   readonly bodies: PhysicsBody[] = [];
   readonly bodyById = new Map<number, PhysicsBody>();
-  readonly avatarCache: Map<number, AvatarCacheEntry>;
+  readonly avatarCache: Map<string, AvatarCacheEntry>;
   readonly sparks: SparkParticle[] = [];
   readonly shockwaves: ShockwaveRing[] = [];
   readonly coreRipples: CoreRipple[] = [];
@@ -574,6 +575,10 @@ export class ContributorsPoolEngine {
     this.avatarLoader.prepare(contributors);
   }
 
+  getAvatar(contributor: Pick<ContributorEntry, "login">): AvatarCacheEntry | undefined {
+    return this.avatarLoader.get(contributor);
+  }
+
   prioritizeAvatar(contributor: ContributorEntry): void {
     this.avatarLoader.prioritize(contributor);
   }
@@ -589,9 +594,31 @@ export class ContributorsPoolEngine {
   updateDataset(nextDataset: ContributorsDataset): void {
     const wasAtEnd = this.currentTagIndex >= Math.max(0, this.dataset.tags.length - 1);
     this.prepareDataset(nextDataset);
+    const reconciledMaxR = reconcilePoolBodiesByLogin(
+      this.bodies,
+      this.bodyById,
+      nextDataset.contributors,
+      (c) => this.computeRadius(c, this.width, this.height),
+      (stale) => {
+        if (this.pointer.dragBody === stale) this.pointer.dragBody = null;
+        if (this.pointer.hoverBody === stale) this.pointer.hoverBody = null;
+        if (this.selectedBody === stale) this.selectedBody = null;
+      },
+    );
+    if (reconciledMaxR > this.maxRadius) this.maxRadius = reconciledMaxR;
     const maxIdx = Math.max(0, nextDataset.tags.length - 1);
     const nextIdx = wasAtEnd ? maxIdx : Math.min(this.currentTagIndex, maxIdx);
     this.syncPoolToTag(nextIdx, false);
+    const activeFocus = this.pointer.hoverBody ?? this.selectedBody;
+    if (activeFocus && activeFocus.state === "active") {
+      this.activeCohortTargetId = null;
+      this.updateCohortPeers(activeFocus);
+      this.callbacks.onCardSync(
+        activeFocus,
+        this.activeCohortPeers.length,
+        this.selectedBody === activeFocus && this.pointer.hoverBody !== activeFocus,
+      );
+    }
   }
 
   computeRadius(c: ContributorEntry, w: number, h: number): number {
@@ -1325,7 +1352,7 @@ export class ContributorsPoolEngine {
         b.y += b.vy * dt;
         b.vy -= 180 * dt;
         if (b.alpha <= 0.02) {
-          this.bodyById.delete(b.id);
+          if (this.bodyById.get(b.id) === b) this.bodyById.delete(b.id);
           this.bodies.splice(i, 1);
         }
         continue;
@@ -2020,7 +2047,7 @@ export class ContributorsPoolEngine {
     if (!this.prefersReducedMotion) {
       for (const b of this.bodies) {
         if (b.state !== "active" || b.trailCount < 2 || b.alpha <= 0.1) continue;
-        const av = this.avatarCache.get(b.data.id);
+        const av = this.getAvatar(b.data);
         const trailColor =
           b.data.tier === "core"
             ? theme.rimCoreLight
@@ -2301,7 +2328,7 @@ export class ContributorsPoolEngine {
     if (r < 2 || b.alpha <= 0.01) return;
 
     const c = b.data;
-    const av = this.avatarCache.get(c.id);
+    const av = this.getAvatar(c);
     const isHero = c.id === 1;
     const isCore = c.tier === "core";
     const isActive = c.tier === "active";

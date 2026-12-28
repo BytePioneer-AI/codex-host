@@ -51,6 +51,7 @@
   width: 16px;
   height: 16px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   /* ui-style-allow: compact optical step digit size inside 16px indicator */
   font-size: 10px;
   line-height: 1;
@@ -365,6 +366,7 @@
   height: 3.5px;
   background: var(--dsw-alias-label-secondary);
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
 }
 
 .keychainButtonRow {
@@ -497,6 +499,7 @@
   width: 48px;
   height: 48px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   animation: resultBadgePop var(--dsw-duration-slow) var(--dsw-ease-spring) both;
 }
 

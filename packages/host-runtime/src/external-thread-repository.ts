@@ -350,11 +350,35 @@ export function createProductionExternalThreadStore(
 }
 
 export class ExternalThreadRepository {
+  readonly #delegationParents = new Map<string, string>();
+  readonly #delegationChildren = new Map<string, string>();
+
   constructor(
     private readonly store: ExternalThreadStore,
     private readonly diagnose?: (error: unknown) => void,
     private readonly onSubagentChanged?: (record: StoredThreadRecordV1) => void,
   ) {}
+
+  #recordDelegation(record: StoredDelegationRecordV1): void {
+    this.#delegationChildren.set(record.delegationId, record.childHostThreadId);
+    if (record.detached) this.#delegationParents.delete(record.childHostThreadId);
+    else this.#delegationParents.set(record.childHostThreadId, record.parentHostThreadId);
+  }
+
+  #forgetDelegation(delegationId: HostThreadId): void {
+    const childId = this.#delegationChildren.get(delegationId);
+    if (childId === undefined) {
+      this.#delegationParents.clear();
+      this.#delegationChildren.clear();
+      return;
+    }
+    this.#delegationChildren.delete(delegationId);
+    this.#delegationParents.delete(childId);
+  }
+
+  delegationParentMap(): ReadonlyMap<string, string> {
+    return this.#delegationParents;
+  }
 
   initialize(): Promise<void> {
     return this.store.initialize();
@@ -478,6 +502,13 @@ export class ExternalThreadRepository {
     return parsed.success ? this.store.getThread(parsed.data) : null;
   }
 
+  /** Fast O(1) synchronous summary lookup when Turn mappings are not needed. */
+  findSummarySync(threadId: string): StoredThreadSummaryV1 | null {
+    const parsed = hostThreadIdSchema.safeParse(threadId);
+    if (!parsed.success || !this.store.getThreadSummary) return null;
+    return this.store.getThreadSummary(parsed.data, { readonly: true });
+  }
+
   /** Fast O(1) in-memory summary lookup when Turn mappings are not needed. */
   async findSummary(threadId: string): Promise<StoredThreadSummaryV1 | null> {
     const parsed = hostThreadIdSchema.safeParse(threadId);
@@ -595,11 +626,14 @@ export class ExternalThreadRepository {
     return this.store.getDelegation(delegationId);
   }
 
-  getDelegationByChild(
+  async getDelegationByChild(
     childHostThreadId: HostThreadId,
     options?: { includeDetached?: boolean },
   ): Promise<StoredDelegationRecordV1 | null> {
-    return this.store.getDelegationByChild(childHostThreadId, options);
+    const record = await this.store.getDelegationByChild(childHostThreadId, options);
+    if (record) this.#recordDelegation(record);
+    else this.#delegationParents.delete(childHostThreadId);
+    return record;
   }
 
   findDelegationByRequest(requestId: string): Promise<StoredDelegationRecordV1 | null> {
@@ -610,12 +644,20 @@ export class ExternalThreadRepository {
     return this.store.findRecentDelegation(input);
   }
 
-  listDelegations(parentHostThreadId?: HostThreadId): Promise<StoredDelegationRecordV1[]> {
-    return this.store.listDelegations(parentHostThreadId, { readonly: true });
+  async listDelegations(parentHostThreadId?: HostThreadId): Promise<StoredDelegationRecordV1[]> {
+    const records = await this.store.listDelegations(parentHostThreadId, { readonly: true });
+    if (!parentHostThreadId) {
+      this.#delegationParents.clear();
+      this.#delegationChildren.clear();
+    }
+    for (const record of records) this.#recordDelegation(record);
+    return records;
   }
 
-  createDelegation(input: CreateDelegationInput): Promise<StoredDelegationRecordV1> {
-    return this.store.createDelegation(input);
+  async createDelegation(input: CreateDelegationInput): Promise<StoredDelegationRecordV1> {
+    const record = await this.store.createDelegation(input);
+    this.#recordDelegation(record);
+    return record;
   }
 
   setDelegationStatus(
@@ -625,22 +667,30 @@ export class ExternalThreadRepository {
     return this.store.setDelegationStatus(delegationId, status);
   }
 
-  reparentDelegations(
+  async reparentDelegations(
     fromParentHostThreadId: HostThreadId,
     toParentHostThreadId: HostThreadId,
     options?: { onError?: (error: unknown, delegationId: HostThreadId) => void },
   ): Promise<StoredDelegationRecordV1[]> {
-    return this.store.reparentDelegations
-      ? this.store.reparentDelegations(fromParentHostThreadId, toParentHostThreadId, options)
-      : Promise.resolve([]);
+    if (!this.store.reparentDelegations) return [];
+    const records = await this.store.reparentDelegations(
+      fromParentHostThreadId,
+      toParentHostThreadId,
+      options,
+    );
+    for (const record of records) this.#recordDelegation(record);
+    return records;
   }
 
-  detachDelegation(delegationId: HostThreadId): Promise<boolean> {
-    return this.store.detachDelegation(delegationId);
+  async detachDelegation(delegationId: HostThreadId): Promise<boolean> {
+    const detached = await this.store.detachDelegation(delegationId);
+    if (detached) this.#forgetDelegation(delegationId);
+    return detached;
   }
 
-  removeDelegation(delegationId: HostThreadId): Promise<void> {
-    return this.store.removeDelegation(delegationId);
+  async removeDelegation(delegationId: HostThreadId): Promise<void> {
+    await this.store.removeDelegation(delegationId);
+    this.#forgetDelegation(delegationId);
   }
 
   createProvisional(input: CreateProvisionalThreadInput): Promise<StoredThreadRecordV1> {
@@ -1360,6 +1410,7 @@ export function createExternalThreadRecordInput(input: {
   ephemeral: boolean;
   historyMode: "legacy" | "paginated";
   projectId?: CreateProvisionalThreadInput["projectId"];
+  runtimeWorkspaceRoots?: CreateProvisionalThreadInput["runtimeWorkspaceRoots"];
   projectlessWorkspace?: CreateProvisionalThreadInput["projectlessWorkspace"];
   forkSource?: CreateProvisionalThreadInput["forkSource"];
   attachedToThreadId?: CreateProvisionalThreadInput["attachedToThreadId"];
@@ -1381,6 +1432,9 @@ export function createExternalThreadRecordInput(input: {
     ephemeral: input.ephemeral,
     historyMode: input.historyMode,
     ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+    ...(input.runtimeWorkspaceRoots?.length
+      ? { runtimeWorkspaceRoots: input.runtimeWorkspaceRoots }
+      : {}),
     ...(input.projectlessWorkspace ? { projectlessWorkspace: input.projectlessWorkspace } : {}),
     ...(input.forkSource ? { forkSource: input.forkSource } : {}),
     ...(input.attachedToThreadId ? { attachedToThreadId: input.attachedToThreadId } : {}),

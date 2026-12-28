@@ -111,6 +111,7 @@ export const ANNOTATION_SIZE_PRESETS: readonly AnnotationSizePreset[] = [
 
 /** Localized labels for the inline image annotator toolbar and status feedback. */
 export interface ImageAnnotatorLabels {
+  readonly annotate?: string;
   readonly toolbarAria: string;
   readonly toolsGroupAria: string;
   readonly historyGroupAria: string;
@@ -165,6 +166,7 @@ export interface ImageAnnotatorLabels {
 
 /** Default English labels used when an opener supplies only partial or omitted annotator labels. */
 export const DEFAULT_IMAGE_ANNOTATOR_LABELS: ImageAnnotatorLabels = {
+  annotate: "Annotate",
   toolbarAria: "Image annotation tools",
   toolsGroupAria: "Drawing tools",
   historyGroupAria: "Edit history",

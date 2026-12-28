@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "vitest";
-import { withHistoryDatabase } from "../src/history-storage.js";
+import { historyLedger, withHistoryDatabase } from "../src/history-storage.js";
 import { dataRoot, resolveMiniMaxCode } from "../src/installation.js";
 
 test.skipIf(process.platform === "win32")(
@@ -138,6 +138,91 @@ test("resolves official Windows install.json with UTF-8 BOM and npmExecutable", 
     expect(() => resolveMiniMaxCode({ PATH: "" }, mcodeCmd, "win32")).toThrow(
       "Cannot launch the configured MiniMax Code executable",
     );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("accepts manifest paths written through a symlinked data root while blocking path escapes", async () => {
+  const root = realpathSync(await mkdtemp(join(tmpdir(), "minimax-manifest-symlink-")));
+  const sessionId = `mvs_${"a".repeat(32)}`;
+  const rel = `2026/01/01/12-00-00-000-session_${Buffer.from(sessionId).toString("base64url")}`;
+  try {
+    const actual = join(root, "actual");
+    const alias = join(root, "alias");
+    const outside = join(root, "outside");
+    const actualSessionDir = join(actual, "v2", "sessions", rel);
+    const aliasSessionDir = join(alias, "v2", "sessions", rel);
+    const actualLedger = join(actualSessionDir, "messages.jsonl");
+    const aliasLedger = join(aliasSessionDir, "messages.jsonl");
+    const manifestPath = join(actualSessionDir, "manifest.json");
+    const outsideFile = join(outside, "messages.jsonl");
+    await Promise.all([
+      mkdir(actualSessionDir, { recursive: true }),
+      mkdir(outside, { recursive: true }),
+    ]);
+    await symlink(actual, alias, process.platform === "win32" ? "junction" : "dir");
+    await writeFile(outsideFile, "");
+
+    const canonicalRoot = dataRoot({ MINIMAX_DATA_DIR: alias }, root);
+    expect(canonicalRoot).toBe(actual);
+
+    const writeManifest = (paths: Record<string, unknown>) =>
+      writeFile(
+        manifestPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          layout: "v2-final-dated-session",
+          sessionId,
+          paths,
+        }),
+      );
+
+    // Manifest written through the symlinked root before messages.jsonl exists.
+    await writeManifest({ sessionDir: aliasSessionDir, messages: aliasLedger });
+    expect(historyLedger(canonicalRoot, sessionId, rel)).toBe(actualLedger);
+
+    // Manifest written through the symlinked root after messages.jsonl exists.
+    await writeFile(actualLedger, "");
+    expect(historyLedger(canonicalRoot, sessionId, rel)).toBe(actualLedger);
+
+    // Escaping paths outside root/directory must still fail with invalidRequest.
+    await writeManifest({ sessionDir: outside, messages: aliasLedger });
+    expect(() => historyLedger(canonicalRoot, sessionId, rel)).toThrowError(
+      expect.objectContaining({ code: "invalidRequest" }),
+    );
+    await writeManifest({ sessionDir: aliasSessionDir, messages: outsideFile });
+    expect(() => historyLedger(canonicalRoot, sessionId, rel)).toThrowError(
+      expect.objectContaining({ code: "invalidRequest" }),
+    );
+
+    // Nonexistent, relative, or wrong in-directory paths must fail with protocolError.
+    for (const badPaths of [
+      { sessionDir: join(root, "missing"), messages: aliasLedger },
+      { sessionDir: aliasSessionDir, messages: join(aliasSessionDir, "other.jsonl") },
+      { sessionDir: ".", messages: "messages.jsonl" },
+      { sessionDir: aliasSessionDir, messages: `${aliasLedger}/` },
+    ]) {
+      await writeManifest(badPaths);
+      expect(() => historyLedger(canonicalRoot, sessionId, rel)).toThrowError(
+        expect.objectContaining({ code: "protocolError" }),
+      );
+    }
+
+    if (process.platform !== "win32") {
+      // A symlinked messages.jsonl escaping the session directory or dangling must be rejected.
+      await writeManifest({ sessionDir: aliasSessionDir, messages: aliasLedger });
+      await rm(actualLedger);
+      await symlink(outsideFile, actualLedger);
+      expect(() => historyLedger(canonicalRoot, sessionId, rel)).toThrowError(
+        expect.objectContaining({ code: "invalidRequest" }),
+      );
+      await rm(actualLedger);
+      await symlink(join(outside, "dangling.jsonl"), actualLedger);
+      expect(() => historyLedger(canonicalRoot, sessionId, rel)).toThrowError(
+        expect.objectContaining({ code: "protocolError" }),
+      );
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

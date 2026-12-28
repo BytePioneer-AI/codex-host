@@ -9,6 +9,15 @@
     <string name="add_host">扫码添加电脑</string>
     <string name="check_update">检查更新</string>
     <string name="more_actions">更多操作</string>
+    <string name="launcher_icon_title">手机桌面图标</string>
+    <string name="launcher_icon_hint">只影响本机，切换电脑时沿用。部分桌面可能会移动图标或稍后刷新。</string>
+    <string name="launcher_icon_obsidian">经典墨黑</string>
+    <string name="launcher_icon_white">霜白水獭</string>
+    <string name="launcher_icon_wave">深海水獭</string>
+    <string name="launcher_icon_midnight">暗夜水獭</string>
+    <string name="launcher_icon_apply">应用</string>
+    <string name="launcher_icon_failed">桌面图标更换失败，请重试。</string>
+    <string name="launcher_icon_changed">已更换桌面图标</string>
     <string name="back">返回</string>
     <string name="update_checking">正在检查更新…</string>
     <string name="update_current">未发现新版本。</string>
@@ -175,4 +184,7 @@
     <string name="download_unsupported_url">暂不支持直接下载此链接，请使用页面内的下载按钮。</string>
     <string name="download_untrusted_origin">已拦截来自非受信任来源的下载请求。</string>
     <string name="download_too_many">同时下载的文件过多，请等待当前任务完成后重试。</string>
+    <string name="settings_title">设置</string>
+    <string name="settings_keep_alive">后台保持会话</string>
+    <string name="settings_keep_alive_detail">切换应用时尽量保留当前页面状态，可能会增加内存和电量消耗；若被系统清理，返回时仍会自动重连。</string>
 </resources>

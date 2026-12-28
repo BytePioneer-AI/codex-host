@@ -1,5 +1,8 @@
 import { clientWorkspaceSnapshotSchema, type ClientWorkspaceSnapshot } from "./client-channel.js";
 
+/** Maximum number of source folders in one workspace (matches Broker `additionalDirectories` bound). */
+export const MAX_WORKSPACE_ROOT_PATHS = 128 as const;
+
 /** Desktop sidebar identity for a local root path, independent of the Web server's platform. */
 export function desktopProjectPathKey(path: string): string {
   const normalized = path
@@ -15,6 +18,20 @@ export function desktopProjectPathKey(path: string): string {
       ? "/mnt/" + drive[1] + (drive[2] ? "/" + drive[2] : "")
       : normalized;
   return key.length > 1 ? key.replace(/\/+$/, "") || "/" : key;
+}
+
+/**
+ * Host-aware lexical path identity for local workspace root folders.
+ * Preserves case on POSIX paths so case-sensitive volumes keep distinct folders
+ * (e.g. `/work/API` vs `/work/api`), while normalizing Windows drive/UNC paths case-insensitively.
+ */
+export function workspaceRootPathKey(raw: string): string {
+  const trimmed = raw.trim();
+  const isWindowsPath =
+    /^\\\\/u.test(trimmed) || /^[A-Za-z]:(?:$|[\\/])/u.test(trimmed) || trimmed.includes("\\");
+  if (isWindowsPath) return desktopProjectPathKey(trimmed);
+  const clean = trimmed.replace(/\/+$/u, "");
+  return clean === "" ? "/" : clean;
 }
 
 /** Read only registered Desktop projects. Migrated local projects remain visible

@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-import { loadClaudeSdk } from "./claude-sdk.js";
+import { withClaudeSdkConfigEnvironment } from "./claude-sdk.js";
 import {
   HarnessOutputChannel,
   parseHostUsage,
@@ -50,7 +50,6 @@ import {
   type HostQuestionInteraction,
   type HostReasoningItem,
   type HostUsage,
-  type HostUsageRequest,
   type InspectHarnessInput,
   type InteractionRespondAccepted,
   type InteractionRespondCommand,
@@ -97,6 +96,11 @@ import {
 
 import { ClaudeBackgroundOccupancy } from "./background-occupancy.js";
 import { ClaudeAuthController, type ClaudeAuthDependencies } from "./claude-auth.js";
+import {
+  bindSessionTransport,
+  extractAdditionalDirectories,
+  type ClaudeHarnessSessionOptions,
+} from "./claude-sdk.js";
 import {
   probeClaudeCustomProviderAccounts,
   type ClaudeCustomProviderAccountsProbeResult,
@@ -669,32 +673,7 @@ class ClaudeHarnessSession implements HarnessSession {
     onPlanLimitObserved: (
       planLimit: ClaudePlanLimitEvent,
     ) => { planLimit: ClaudePlanLimitEvent; replace: boolean } | null,
-    options: {
-      environment?: NodeJS.ProcessEnv;
-      bypassPermissionsAvailable: boolean;
-      openMode: "create" | "resume";
-      sessionId: string;
-      nativeRef?: NativeSessionRef;
-      pendingSessions: ClaudePendingSessions;
-      knownConfiguration?: boolean;
-      requestedModel?: HarnessModelRef;
-      requestedPermissionModeId: HarnessPermissionModeId;
-      requestedThinkingOptionId: HarnessThinkingOptionId;
-      modelCatalog: () => HarnessModelCatalog | undefined;
-      toolOutputLimit: number;
-      cancelTimeoutMs: number;
-      /** Shutdown budget: wider than the wait for transcript writes on Windows. */
-      closeBudgetMs: number;
-      continuationQuiescenceMs: number;
-      /** Native requests already in the transcript, replayed for Host usage metering. */
-      usageHistory: {
-        requests: HostUsageRequest[];
-        complete: boolean;
-        lastResponseAtUnix?: number;
-        promptCacheTtlSeconds?: ClaudePromptCacheTtlSeconds;
-      };
-      accountCreditsSupported: boolean;
-    },
+    options: ClaudeHarnessSessionOptions,
   ) {
     this.#cwd = cwd;
     this.#lastAssistantResponseAtUnix = options.usageHistory.lastResponseAtUnix;
@@ -708,10 +687,11 @@ class ClaudeHarnessSession implements HarnessSession {
     this.initialUsage = composerIndicators.length ? { composerIndicators } : null;
     this.#latestUsage = this.initialUsage;
     this.#pendingSessions = options.pendingSessions;
-    const environment = options.environment;
-    this.#createTransport = environment
-      ? (input) => dependencies.createTransport({ ...input, environment })
-      : dependencies.createTransport;
+    this.#createTransport = bindSessionTransport(
+      dependencies.createTransport,
+      options.environment,
+      options.additionalDirectories,
+    );
     this.#bypassPermissionsAvailable = options.bypassPermissionsAvailable;
     this.#randomUUID = dependencies.randomUUID;
     this.#nativeTitle = new ClaudeNativeTitlePublisher({
@@ -3382,6 +3362,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredClaudeModelRef;
   readonly commandCatalog = claudeCommandCatalog;
   readonly liveCommandCatalog = true;
+  readonly supportsAdditionalDirectories = true;
   readonly harnessId: HarnessId = claudeCodeHarnessId;
   readonly auth: HarnessAuthCapability;
   readonly #authController: ClaudeAuthController;
@@ -3629,41 +3610,39 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
           closeTimeoutMs: this.#closeBudgetMs,
           abortTimeoutMs: this.#cancelTimeoutMs,
         }),
-      deleteSession: async ({ cwd, sessionId }) =>
-        (await loadClaudeSdk()).deleteSession(sessionId, { dir: cwd }),
+      deleteSession: ({ cwd, sessionId }) =>
+        withClaudeSdkConfigEnvironment(this.#effectiveEnvironment(), (sdk) =>
+          sdk.deleteSession(sessionId, { dir: cwd }),
+        ),
       forkSession: async ({ checkpointId, cwd, sourceSessionId }) => {
-        const forked = await (
-          await loadClaudeSdk()
-        ).forkSession(sourceSessionId, {
-          dir: cwd,
-          upToMessageId: checkpointId,
-        });
+        const effectiveEnvironment = this.#effectiveEnvironment();
+        const forked = await withClaudeSdkConfigEnvironment(effectiveEnvironment, (sdk) =>
+          sdk.forkSession(sourceSessionId, { dir: cwd, upToMessageId: checkpointId }),
+        );
         // An unresolved reference costs only prompt cache, never history, so a failure here
         // must not fail the Fork.
         await remapForkedSessionReferences({
           cwd,
-          environment: options.environment ?? process.env,
+          environment: effectiveEnvironment,
           sessionId: forked.sessionId,
         }).catch(() => undefined);
         return forked;
       },
       getSessionInfo: async ({ sessionId }) => {
-        const info = await (await loadClaudeSdk()).getSessionInfo(sessionId);
+        const info = await withClaudeSdkConfigEnvironment(this.#effectiveEnvironment(), (sdk) =>
+          sdk.getSessionInfo(sessionId),
+        );
         if (!info) return undefined;
         return info.cwd ? { cwd: info.cwd } : {};
       },
-      readNativeTitle: async ({ cwd, sessionId }) =>
-        readClaudeNativeTitle({ cwd, environment: options.environment ?? process.env, sessionId }),
-      readSessionMessages: async ({ cwd, sessionId }) => {
-        const transcript = await readClaudeTranscript({
-          cwd,
-          environment: options.environment ?? process.env,
-          sessionId,
-        });
-        return transcript;
-      },
-      readSubagentMessages: async ({ cwd, sessionId, nativeSubagentId }) =>
-        (await loadClaudeSdk()).getSubagentMessages(sessionId, nativeSubagentId, { dir: cwd }),
+      readNativeTitle: ({ cwd, sessionId }) =>
+        readClaudeNativeTitle({ cwd, environment: this.#effectiveEnvironment(), sessionId }),
+      readSessionMessages: ({ cwd, sessionId }) =>
+        readClaudeTranscript({ cwd, environment: this.#effectiveEnvironment(), sessionId }),
+      readSubagentMessages: ({ cwd, sessionId, nativeSubagentId }) =>
+        withClaudeSdkConfigEnvironment(this.#effectiveEnvironment(), (sdk) =>
+          sdk.getSubagentMessages(sessionId, nativeSubagentId, { dir: cwd }),
+        ),
     };
   }
 
@@ -4260,6 +4239,7 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       (planLimit) => this.#recordPlanLimit(session, planLimit),
       {
         ...(environment ? { environment } : {}),
+        additionalDirectories: extractAdditionalDirectories(input),
         bypassPermissionsAvailable,
         openMode,
         pendingSessions: this.#pendingSessions,

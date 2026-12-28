@@ -2,6 +2,8 @@ import type {
   UpdateCheckParams,
   UpdateCheckResult,
   UpdateInstallation,
+  UpdatePreferences,
+  UpdatePreferencesSetParams,
   UpdateReleaseHistoryEntry,
   UpdateReleaseHistoryParams,
   UpdateReleaseHistoryResult,
@@ -35,6 +37,7 @@ import {
   runBoundedRendererUpdateRequest,
 } from "./update-request.js";
 import { createRendererUpdateStatusPoll } from "./update-status-poll.js";
+import { mountUpdatePreferencesControl } from "./update-preferences-control.js";
 
 const RELEASE_HISTORY_LIMIT = 8;
 
@@ -43,6 +46,8 @@ export interface UpdatesPageClient extends GitHubStarClient {
   listReleaseHistory?(params?: UpdateReleaseHistoryParams): Promise<UpdateReleaseHistoryResult>;
   startUpdate(): Promise<UpdateStartResult>;
   readUpdateStatus(): Promise<UpdateStatusResult>;
+  readUpdatePreferences?(): Promise<UpdatePreferences>;
+  setUpdatePreferences?(params: UpdatePreferencesSetParams): Promise<UpdatePreferences>;
 }
 
 export interface UpdatesPageUrls {
@@ -522,12 +527,25 @@ export function createUpdatesSettingsPage(
       };
       syncControlsVisibility();
 
+      const preferencesGroup = mountUpdatePreferencesControl(context, messages, getClient, {
+        onChanged(enabled) {
+          if (pending || isPendingStatus(checkedStatus)) return;
+          if (
+            latestCheckResult &&
+            (latestCheckResult.backgroundPhase === "downloading" ||
+              latestCheckResult.backgroundPhase === "failed" ||
+              (enabled && latestCheckResult.updateAvailable))
+          ) {
+            void load({ silent: true });
+          }
+        },
+      });
       // Multi-version changelog timeline section (with lightweight GitHub Releases link in header).
       const notes = document.createElement("section");
       notes.className = "settings-update-notes-section";
       const starBanner = updateStarBanner(context, messages, getClient());
 
-      page.append(header, heroCard, controls, notes, starBanner);
+      page.append(header, heroCard, preferencesGroup, controls, notes, starBanner);
       context.content.append(page);
 
       let latestCheckResult: UpdateCheckResult | null = cache.getCheck();
@@ -796,6 +814,9 @@ export function createUpdatesSettingsPage(
           if (message) renderPendingStatus(status, message);
           if (status?.phase === "failed") void load({ recheck: status, force: true });
           if (status?.phase === "succeeded") {
+            latestCheckResult = null;
+            cache.setCheck(null);
+            checkedStatus = status;
             setMetadataLoading(false);
             currentVersionValue.textContent = `v${status.version}`;
             currentVersionValue.hidden = false;
@@ -844,15 +865,44 @@ export function createUpdatesSettingsPage(
         notes.replaceChildren();
       };
 
-      const renderRequestFailure = (error: unknown): void => {
+      const createRetryCheckButton = (): HTMLButtonElement => {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "settings-command-button settings-command-button--secondary";
+        retry.append(createRendererSettingsIcon("refresh", 16), messages.updateRetry);
+        retry.addEventListener("click", () => void load({ force: true }));
+        return retry;
+      };
+
+      const renderRequestFailure = (
+        error: unknown,
+        client: UpdatesPageClient | null = null,
+        allowRetry = false,
+      ): void => {
         console.error("codexhost update request failed", error);
+        const isTimeout = error instanceof RendererUpdateRequestTimeoutError;
+        if (
+          allowRetry &&
+          client &&
+          latestCheckResult &&
+          !latestCheckResult.error &&
+          !isPendingStatus(latestCheckResult.status)
+        ) {
+          renderCheck(latestCheckResult, client, {
+            message: isTimeout
+              ? messages.updateCheckTimeoutRetained
+              : messages.updateServiceUnavailable,
+          });
+          return;
+        }
         renderPendingStatus(
           null,
-          error instanceof RendererUpdateRequestTimeoutError
-            ? messages.updateRequestTimeout
-            : messages.updateServiceUnavailable,
+          isTimeout ? messages.updateRequestTimeout : messages.updateServiceUnavailable,
           "failed",
         );
+        if (isTimeout) {
+          panel.append(createPanelActions(document, createRetryCheckButton()));
+        }
       };
 
       const appendServiceStopOutput = (status: UpdateStatus | null): void => {
@@ -1019,7 +1069,11 @@ export function createUpdatesSettingsPage(
         );
       };
 
-      const renderCheck = (result: UpdateCheckResult | null, client: UpdatesPageClient): void => {
+      const renderCheck = (
+        result: UpdateCheckResult | null,
+        client: UpdatesPageClient,
+        refreshFailure?: { readonly message: string },
+      ): void => {
         if (result === null) {
           renderUnavailable(messages.runtimeCapabilityNotInstalled);
           return;
@@ -1118,6 +1172,7 @@ export function createUpdatesSettingsPage(
         setManualFallback(view === "error" || view === "failed");
 
         const inlineUpdate =
+          !refreshFailure &&
           !result.error &&
           !warningStatus &&
           !actionableStatus &&
@@ -1220,6 +1275,8 @@ export function createUpdatesSettingsPage(
           error.className = "settings-update-error";
           error.textContent = result.error;
           panel.append(error);
+        } else if (refreshFailure) {
+          appendUpdateText(refreshFailure.message, "settings-update-error");
         }
         const manualDownload = warningStatus ? null : rollbackDownload(actionableStatus);
         const buttons: HTMLElement[] = manualDownload ? [manualDownload] : [];
@@ -1250,13 +1307,8 @@ export function createUpdatesSettingsPage(
           update.addEventListener("click", () => requestStart(client, runningTaskCount));
           buttons.push(update);
         }
-        if (result.error) {
-          const retry = document.createElement("button");
-          retry.type = "button";
-          retry.className = "settings-command-button settings-command-button--secondary";
-          retry.append(createRendererSettingsIcon("refresh", 16), messages.updateRetry);
-          retry.addEventListener("click", () => void load({ force: true }));
-          buttons.push(retry);
+        if (result.error || (refreshFailure && !backgroundFailed)) {
+          buttons.push(createRetryCheckButton());
         }
         if (buttons.length > 0) panel.append(createPanelActions(document, ...buttons));
         renderReleaseTimeline();
@@ -1364,7 +1416,7 @@ export function createUpdatesSettingsPage(
                 }
                 setMetadataLoading(false);
                 restoreMetadata();
-                if (!recheck) renderRequestFailure(error);
+                if (!recheck) renderRequestFailure(error, client, true);
               },
             },
           )

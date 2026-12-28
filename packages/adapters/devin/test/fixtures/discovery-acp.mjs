@@ -33,11 +33,21 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (scenario === "stalled-initialize") continue;
       result = {
         protocolVersion: 1,
-        authMethods: scenario === "api-key" ? [{ id: "devin-browser", name: "Browser" }] : [],
+        authMethods:
+          scenario === "api-key" || scenario === "unauth-permissive" || scenario === "auth-reject"
+            ? [{ id: "devin-browser", name: "Browser" }]
+            : [],
         agentCapabilities: { loadSession: true },
       };
       break;
     case "authenticate":
+      if (scenario === "auth-reject") {
+        send({
+          id: request.id,
+          error: { code: -32602, message: "invalid_argument: bad key" },
+        });
+        continue;
+      }
       if (
         scenario !== "api-key" ||
         request.params.methodId !== "devin-browser" ||
@@ -51,6 +61,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (scenario === "stalled-list") continue;
       if (scenario === "api-key" && !authenticated)
         throw new Error("Missing synthetic authentication");
+      if (scenario === "unauth-permissive") {
+        result = { sessions: [] };
+        break;
+      }
       if (scenario === "auth-error" || (scenario === "page-error" && request.params.cursor)) {
         send({
           id: request.id,
@@ -69,6 +83,23 @@ for await (const line of createInterface({ input: process.stdin })) {
         };
       break;
     case "session/new":
+      if (scenario === "unauth-permissive") {
+        result = {
+          sessionId: "unauth-session",
+          modes: info.modes,
+          configOptions: [
+            {
+              id: "model",
+              category: "model",
+              name: "Model",
+              type: "select",
+              currentValue: "swe-2-high",
+              options: [],
+            },
+          ],
+        };
+        break;
+      }
       result = { sessionId: "selected-session", ...info };
       break;
     case "session/load":

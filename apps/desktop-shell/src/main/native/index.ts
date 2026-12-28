@@ -14,10 +14,12 @@ import {
   type ShellCoreHostContext,
 } from "../../shared/contracts.js";
 import { resolveIconsDir } from "../core/shell-paths.js";
+import { createCollabCookieSyncClient } from "./cookie-import/collab-sync.js";
 import {
   createSidebarCookieImportController,
   type SidebarCookieImportController,
 } from "./cookie-import/index.js";
+import { createLiveCookieMirror } from "./cookie-import/live-cookie-mirror.js";
 import {
   createDownloadController,
   defaultDownloadsDirResolver,
@@ -52,6 +54,7 @@ import {
   type ShellMenuActions,
   type TrayAndMenuController,
 } from "./tray-menu.js";
+import { createWindowsForegroundHandoff } from "./windows-foreground.js";
 
 export * from "./cookie-import/index.js";
 export * from "./downloads.js";
@@ -96,6 +99,7 @@ export interface NativeCapabilities {
   readonly trayMenu: TrayAndMenuController;
   readonly occlusion: NativeOcclusionBridge;
   readonly macosBridge: MacosBridge;
+  allowSetForegroundAny(): boolean;
   listSystemFonts(): Promise<string[]>;
   dispose(): void;
 }
@@ -306,9 +310,27 @@ export function createNativeCapabilities(
     openExternal: (url) => electron.shell.openExternal(url),
   });
 
+  const collabCookieSync = ctx.getHomeLogin
+    ? createCollabCookieSyncClient({ getHomeLogin: () => ctx.getHomeLogin!() })
+    : undefined;
+  const liveCookieMirror = collabCookieSync
+    ? createLiveCookieMirror({
+        getSidebarSession: () => electron.session.fromPartition(SIDEBAR_BROWSER_PARTITION),
+        collabSync: collabCookieSync,
+        getHomeOrigin: () => ctx.getHomeOrigin(),
+      })
+    : undefined;
   const cookieImport = createSidebarCookieImportController(ctx, {
     getSidebarSession: () => electron.session.fromPartition(SIDEBAR_BROWSER_PARTITION),
+    ...(collabCookieSync ? { collabCookieSync } : {}),
+    ...(liveCookieMirror
+      ? {
+          suppressMirrorSites: (sites) => liveCookieMirror.suppressSites(sites),
+          onCleanupSync: () => liveCookieMirror.dispose(),
+        }
+      : {}),
   });
+  liveCookieMirror?.start();
 
   const downloads = createDownloadController(ctx, {
     getDownloadsDir: defaultDownloadsDirResolver((name) => electron.app.getPath(name)),
@@ -380,8 +402,10 @@ export function createNativeCapabilities(
     trayMenu,
     occlusion: createOcclusionBridge(macosBridge),
     macosBridge,
+    allowSetForegroundAny: createWindowsForegroundHandoff(ctx, deps.getMainWindow),
     listSystemFonts,
     dispose() {
+      liveCookieMirror?.dispose();
       sidebar.closeAll();
       cookieImport.cleanupSync?.();
       void cookieImport.cancel();

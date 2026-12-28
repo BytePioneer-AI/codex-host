@@ -17,6 +17,8 @@ import type {
   ReleaseAnnouncementGetResult,
   UpdateCheckParams,
   UpdateCheckResult,
+  UpdatePreferences,
+  UpdatePreferencesSetParams,
   UpdateReleaseHistoryParams,
   UpdateReleaseHistoryResult,
   UpdateStartResult,
@@ -100,6 +102,8 @@ export interface RendererUpdateClient extends GitHubStarClient {
   listReleaseHistory?(params?: UpdateReleaseHistoryParams): Promise<UpdateReleaseHistoryResult>;
   startUpdate(): Promise<UpdateStartResult>;
   readUpdateStatus(): Promise<UpdateStatusResult>;
+  readUpdatePreferences?(): Promise<UpdatePreferences>;
+  setUpdatePreferences?(params: UpdatePreferencesSetParams): Promise<UpdatePreferences>;
   getReleaseAnnouncement?(
     params?: ReleaseAnnouncementGetParams,
   ): Promise<ReleaseAnnouncementGetResult | null>;

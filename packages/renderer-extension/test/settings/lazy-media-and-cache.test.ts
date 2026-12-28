@@ -250,11 +250,11 @@ describe("ContributorsAvatarLoader", () => {
 
     // Out-of-budget contributor #120 is not loaded eagerly, but loads immediately on prioritize().
     const tailContributor = contributors[120]!;
-    expect(loader.cache.get(tailContributor.id)?.loaded).toBe(false);
+    expect(loader.get(tailContributor)?.loaded).toBe(false);
     loader.prioritize(tailContributor);
     expect(pendingImages).toHaveLength(1);
     completeOne(pendingImages.shift()!);
-    expect(loader.cache.get(tailContributor.id)?.loaded).toBe(true);
+    expect(loader.get(tailContributor)?.loaded).toBe(true);
 
     // A fresh loader reuses sharedLoadedAvatars for already-loaded contributors with 0 network requests.
     const remounted = new ContributorsAvatarLoader({
@@ -265,7 +265,84 @@ describe("ContributorsAvatarLoader", () => {
     });
     remounted.prepare(contributors.slice(0, INITIAL_CONTRIBUTOR_AVATAR_BUDGET));
     expect(pendingImages).toHaveLength(0);
-    expect(remounted.cache.get(contributors[0]!.id)?.loaded).toBe(true);
+    expect(remounted.get(contributors[0]!)?.loaded).toBe(true);
+  });
+
+  it("preserves exact login-to-avatar mapping when rank-derived numeric IDs swap across dataset refreshes", () => {
+    const pendingImages: Array<{
+      src: string;
+      naturalWidth: number;
+      decoding: string;
+      referrerPolicy: string;
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+    }> = [];
+
+    class FakeImage {
+      naturalWidth = 96;
+      decoding = "";
+      referrerPolicy = "";
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = "";
+      get src(): string {
+        return this._src;
+      }
+      set src(value: string) {
+        this._src = value;
+        pendingImages.push(this);
+      }
+    }
+
+    const aliceV1: ContributorEntry = {
+      ...makeContributor(0),
+      id: 1,
+      login: "alice",
+      avatar: "https://avatars.githubusercontent.com/u/101?v=4&s=96",
+      contributions: 50,
+    };
+    const bobV1: ContributorEntry = {
+      ...makeContributor(1),
+      id: 2,
+      login: "bob",
+      avatar: "https://avatars.githubusercontent.com/u/202?v=4&s=96",
+      contributions: 40,
+    };
+
+    const loader = new ContributorsAvatarLoader({
+      imageCtor: FakeImage as unknown as typeof Image,
+      getColor: () => "#64748b",
+      getInitials: (login) => login.slice(0, 2).toUpperCase(),
+      useSharedCache: false,
+    });
+
+    loader.prepare([aliceV1, bobV1]);
+    while (pendingImages.length > 0) {
+      pendingImages.shift()!.onload?.();
+    }
+    expect(loader.get(aliceV1)?.img?.src).toBe(aliceV1.avatar);
+    expect(loader.get(bobV1)?.img?.src).toBe(bobV1.avatar);
+
+    // Remote dataset renumbers rank IDs: bob overtakes alice (bob becomes id=1, alice becomes id=2),
+    // and charlie takes id=3.
+    const bobV2: ContributorEntry = { ...bobV1, id: 1, contributions: 80 };
+    const aliceV2: ContributorEntry = { ...aliceV1, id: 2, contributions: 50 };
+    const charlieV2: ContributorEntry = {
+      ...makeContributor(2),
+      id: 3,
+      login: "charlie",
+      avatar: "https://avatars.githubusercontent.com/u/303?v=4&s=96",
+      contributions: 10,
+    };
+
+    loader.prepare([bobV2, aliceV2, charlieV2]);
+    while (pendingImages.length > 0) {
+      pendingImages.shift()!.onload?.();
+    }
+
+    expect(loader.get(bobV2)?.img?.src).toBe(bobV1.avatar);
+    expect(loader.get(aliceV2)?.img?.src).toBe(aliceV1.avatar);
+    expect(loader.get(charlieV2)?.img?.src).toBe(charlieV2.avatar);
   });
 });
 

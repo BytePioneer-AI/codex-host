@@ -83,6 +83,7 @@ import { downloadExtensionBytes, ExtensionHttpError } from "../src/desktop-exten
 import {
   downloadProxyUrlFor,
   resolveDownloadProxySlots,
+  resolveUndiciNamespace,
   type ProxyEnvLookup,
 } from "../src/download-proxy.js";
 import { readExtensionZip } from "../src/extension-zip.js";
@@ -1778,4 +1779,21 @@ it("resolves proxy slots with undici precedence and bypasses NO_PROXY and loopba
   ).toBe(true);
   expect(resolveDownloadProxySlots(env({ HTTP_PROXY: "http://p:1" })).envProxyActive).toBe(false);
   expect(resolveDownloadProxySlots(env({ NODE_USE_ENV_PROXY: "true" })).envProxyActive).toBe(false);
+});
+
+it("unwraps default-only undici namespaces emitted by code-split ESM bundles", () => {
+  const fakeRuntime = {
+    Agent: class FakeAgent {},
+    ProxyAgent: class FakeProxyAgent {},
+    fetch: () => undefined,
+  };
+
+  expect(resolveUndiciNamespace(fakeRuntime)).toEqual(fakeRuntime);
+  expect(resolveUndiciNamespace({ default: fakeRuntime })).toEqual(fakeRuntime);
+  expect(() => resolveUndiciNamespace({ default: {} })).toThrow(
+    "Loaded undici module is missing required exports",
+  );
+  expect(() => resolveUndiciNamespace(undefined)).toThrow(
+    "Loaded undici module is missing required exports",
+  );
 });

@@ -150,7 +150,13 @@ export type {
   UseControlledImagePreviewOptions,
 } from "./image-downsample/index.ts";
 export { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";
+export type { ImageAnnotatorOverlayProps } from "./ImageAnnotatorOverlay.tsx";
 export type { ImageAnnotatorProps } from "./ImageAnnotator.tsx";
+export {
+  enterOptionalChunkPreload,
+  isOptionalChunkPreloadActive,
+  withOptionalChunkPreload,
+} from "./optional-chunk-preload.ts";
 export {
   ANNOTATED_IMAGE_INSERT_EVENT,
   ANNOTATION_COLORS,

@@ -18,7 +18,6 @@ import { formatStagedRelayV2PairingUrl } from "./migration.ts";
 import {
   OFFICIAL_RELAY_V2_URL,
   OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
-  mergeRelaySetSettings,
   projectRelayAccess,
   relayHost,
   relayKind,
@@ -80,6 +79,8 @@ import {
   classifyOfficialV2Fallbacks,
   isOfficialV2DirectoryAllowedForConfig,
   isOfficialV2SavedConfig,
+  prepareOfficialRelayToken,
+  prepareRelaySetOptions,
   recordOfficialV2ProbeResults,
   shouldEmitOfficialV2StateChange,
   syncOfficialV2ChannelAuth,
@@ -667,7 +668,10 @@ export class RemoteRelay {
     readonly allQuotaDraining: boolean;
   }> {
     const session = this.v2Session;
-    const catalog = await this.refreshV2Nodes(options.forceRefresh === true);
+    const [catalog] = await Promise.all([
+      this.refreshV2Nodes(options.forceRefresh === true),
+      prepareOfficialRelayToken(this.v2Options?.ensureRelayToken),
+    ]);
     const candidates = filterRelayV2CandidateNodes(catalog);
     if (candidates.length === 0) {
       return { ranked: [], fallbackCandidates: [], allQuotaDraining: false };
@@ -1866,6 +1870,12 @@ export class RemoteRelay {
     };
     if (pending.kind === "official") {
       this.setOfficialV2State(pending.state);
+      const relayToken = this.v2Options?.getRelayToken?.();
+      if (relayToken) {
+        handle.refreshAuth?.(relayToken);
+        this.v2PinnedChannel.refreshAuth(relayToken);
+        this.v2AuxiliaryPool.refreshAuth(relayToken);
+      }
       this.scheduleOfficialV2Optimize(promotedSession);
       void this.v2PinnedChannel.syncCatalog(promotedSession, this.v2CatalogCache.pinnedNodes);
       this.v2AuxiliaryPool.sync(promotedSession, pending.relayUrl, this.v2CatalogCache.nodes);
@@ -2093,34 +2103,16 @@ export class RemoteRelay {
         {},
       );
     }
-    const saved = readServiceOptions(this.data);
-    const { next, nextProtocol, configChanged } = mergeRelaySetSettings(
-      saved,
+    const { next, nextProtocol } = prepareRelaySetOptions(
+      readServiceOptions(this.data),
       enabled,
+      registration,
       configuration,
     );
-    if (saved.relayEnabled && configChanged)
-      throw new RpcError(
-        "relay/enabled",
-        "Turn off the active relay before switching or changing its address",
-        {},
-      );
-    if (enabled && nextProtocol === "v2") {
-      if (!relayV2Url(next))
-        throw new RpcError("relay/not-configured", "Enter a self-hosted Relay v2 URL first", {});
-    } else if (enabled && !relayHost(next)) {
-      throw new RpcError("relay/not-configured", "Enter a self-hosted relay hostname first", {});
-    }
-    if (enabled && nextProtocol === "v1" && registration !== undefined) {
-      const host = relayHost(next) as string;
-      next.relayRegistrations[host] = {
-        ...next.relayRegistrations[host],
-        name: registration.name ?? "",
-        ...(next.relayKind === "official" ? { invite: registration.invite ?? "" } : {}),
-      };
-    }
+    const wasOfficialV2 = this.isOfficialV2Active();
     writeServiceOptions(this.data, next);
     this.close();
+    if (wasOfficialV2 !== this.isOfficialV2Active()) this.v2Options?.onStateChanged?.();
     if (enabled) {
       if (nextProtocol === "v1") this.certificates.enable();
       this.start();

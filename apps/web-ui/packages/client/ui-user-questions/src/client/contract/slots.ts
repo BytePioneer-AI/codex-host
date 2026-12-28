@@ -328,6 +328,15 @@ export class PendingQuestion {
    */
   readonly review: readonly AskUserQuestionAnswerItem[] | undefined;
   /**
+   * Whether this pending request renders inline on its `ask_user_question` tool
+   * call row instead of taking over the bottom composer seat.
+   *
+   * Generic questions anchored to a tool call render inline; plan reviews,
+   * approvals, and unanchored blocking requests (`callId === undefined`) keep
+   * the bottom composer seat.
+   */
+  readonly inline: boolean;
+  /**
    * What closing the panel does. A card keyed by tool call stays reachable
    * from its tool call row, so closing only withdraws the panel (`hide`) and
    * persists nothing. A card the Host never named has no way back, so closing
@@ -377,6 +386,7 @@ export class PendingQuestion {
           : "question";
     this.callId = callId;
     this.review = review;
+    this.inline = this.kind === "question" && callId !== undefined && review === undefined;
     this.dismissal = callId === undefined ? "cancel" : "hide";
     this.#siblings = siblings;
     if (callId === undefined) nextQuestionKey += 1;
@@ -689,6 +699,19 @@ export class PendingQuestion {
   }
 
   /**
+   * Explicitly cancel a live foreground waterfall request (`ASK_CANCELLED`),
+   * used when dismissing an inline question card directly in the message stream.
+   */
+  cancel(): Promise<void> {
+    const waterfall = this.#waterfall;
+    if (waterfall === undefined)
+      return Promise.reject(new Error("no channel accepts a cancellation yet"));
+    return settlePendingComposer(() => {
+      waterfall.reject("ASK_CANCELLED");
+    }, "pending question cancellation failed");
+  }
+
+  /**
    * Close the panel. A tool-call-keyed card only leaves the composer seat: the
    * request stands, the countdown keeps running here, and the tool call row
    * reopens it. A card the Host never named ends its request instead, because
@@ -700,12 +723,7 @@ export class PendingQuestion {
         this.#seat?.hide();
       }, "pending question hide failed");
     }
-    const waterfall = this.#waterfall;
-    if (waterfall === undefined)
-      return Promise.reject(new Error("no channel accepts a cancellation yet"));
-    return settlePendingComposer(() => {
-      waterfall.reject("ASK_CANCELLED");
-    }, "pending question cancellation failed");
+    return this.cancel();
   }
 }
 
@@ -729,3 +747,14 @@ export type QuestionComposerProps = PropsRuntime<"conversation.composer"> &
   }> & {
     matched: QuestionWait;
   } & PropsLocale<"question">;
+
+/** Props of the inline question renderer mounted inside an `ask_user_question` row. */
+export type InlineQuestionSlotProps = PropsRuntime<"tool.call.ask-question"> &
+  PropsStore<ReturnType<typeof createQuestionDraftStore>> &
+  InjectFace<{
+    keyedHooks: {
+      inlineQuestion: (callId: string) => HostObservable<PendingQuestion | undefined>;
+      questionCard: (key: string) => PendingQuestion | undefined;
+    };
+  }> &
+  PropsLocale<"question">;

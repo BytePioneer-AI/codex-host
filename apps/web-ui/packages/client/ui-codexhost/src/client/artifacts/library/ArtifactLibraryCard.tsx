@@ -38,8 +38,6 @@ export interface ArtifactLibraryCardProps {
   readonly multiSelectMode?: boolean | undefined;
   readonly selected?: boolean | undefined;
   readonly onToggleSelect?: ((item: ArtifactSummary) => void) | undefined;
-  readonly originSessionLabel?: string | undefined;
-  readonly originSessionMuted?: boolean | undefined;
   readonly onOpen: (item: ArtifactSummary) => void;
   readonly onOpenOriginSession?: ((item: ArtifactSummary) => void) | undefined;
   readonly onRename: (item: ArtifactSummary, nextTitle: string) => Promise<void>;
@@ -81,8 +79,6 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
   multiSelectMode = false,
   selected = false,
   onToggleSelect,
-  originSessionLabel,
-  originSessionMuted = false,
   onOpen,
   onOpenOriginSession,
   onRename,
@@ -222,19 +218,6 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
               ·
             </span>
             <span className={css.time}>{relativeTime}</span>
-          </>
-        )}
-        {originSessionLabel !== undefined && originSessionLabel.length > 0 && (
-          <>
-            <span className={css.metaSep} aria-hidden="true">
-              ·
-            </span>
-            <span
-              className={clsx(css.metaOrigin, originSessionMuted && css.metaOriginMuted)}
-              title={originSessionLabel}
-            >
-              {originSessionLabel}
-            </span>
           </>
         )}
         {activeShareCount > 0 && (

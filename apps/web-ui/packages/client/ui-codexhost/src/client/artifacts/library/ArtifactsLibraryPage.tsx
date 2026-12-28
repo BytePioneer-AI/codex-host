@@ -495,18 +495,6 @@ export function ArtifactsLibraryPage({
       const resolvedOrigin = !isTrash
         ? resolveOriginSession(item.originThreadId, sessionsState.byId)
         : null;
-      const showFooterOrigin = !isTrash && (groupBy === "flat" || groupBy === "project");
-      let originSessionLabel: string | undefined;
-      let originSessionMuted = false;
-
-      if (showFooterOrigin && resolvedOrigin !== null) {
-        if (resolvedOrigin.status === "alive") {
-          originSessionLabel = resolvedOrigin.title || t("library.untitledSession");
-        } else if (resolvedOrigin.status === "deleted") {
-          originSessionLabel = t("library.deletedSession");
-          originSessionMuted = true;
-        }
-      }
 
       const cardOpenOrigin =
         resolvedOrigin !== null && resolvedOrigin.status === "alive" && onOpenSession !== undefined
@@ -525,8 +513,6 @@ export function ArtifactsLibraryPage({
           multiSelectMode={multiSelectMode}
           selected={selectedIds.has(item.id)}
           onToggleSelect={handleToggleSelectCard}
-          originSessionLabel={originSessionLabel}
-          originSessionMuted={originSessionMuted}
           onOpenOriginSession={cardOpenOrigin}
           onOpen={handleOpenCard}
           onRename={lib.handleRenameCard}
@@ -542,7 +528,6 @@ export function ArtifactsLibraryPage({
     },
     [
       changedIds,
-      groupBy,
       handleOpenCard,
       handleOpenOriginSession,
       handleRequestDeleteCard,

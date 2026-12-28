@@ -33,6 +33,7 @@ import {
   type SidebarBrowserPendingDialog,
 } from "@codexhost/shared-contracts";
 import { isSidebarBrowserTabKey } from "@codexhost/shared-contracts/sidebar-browser";
+import { isChromeExtensionTabKey } from "@codexhost/shared-contracts/chrome-extension-browser";
 
 import type { PeerPortForwardClient, PeerPortForwardEndpoint } from "./peer-port-forward-client.ts";
 import {
@@ -70,16 +71,14 @@ const DEFAULT_ACTION_TIMEOUT_MS = 10_000;
 const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000;
 const DEFAULT_RUN_CODE_TIMEOUT_MS = 15_000;
 
-export class SidebarBrowserCollabError extends Error {
-  constructor(
-    readonly code: SidebarBrowserErrorCode,
-    message: string,
-    readonly details?: JsonObject,
-  ) {
-    super(message);
-    this.name = "SidebarBrowserCollabError";
-  }
-}
+import {
+  SidebarBrowserCollabError,
+  emptySettled,
+  errorResponse,
+  mapCollabRunError,
+  okResponse,
+} from "./sidebar-browser-collab-errors.ts";
+export { SidebarBrowserCollabError };
 
 interface ThreadTabBinding {
   readonly tabKey: string;
@@ -98,6 +97,23 @@ export interface SidebarBrowserCollabControllerOptions {
   >;
   readonly getPeerClient?: (hostId: string) => PeerPortForwardEndpoint | undefined;
   readonly forwardClient?: PeerPortForwardClient;
+  readonly openExternalTab?: (options: {
+    readonly tabKey?: string | undefined;
+    readonly url?: string | undefined;
+    readonly newTab?: boolean | undefined;
+    readonly tabInit?: {
+      readonly collabTab?: boolean;
+      readonly createdByAgent?: boolean;
+      readonly boundThreadId?: string;
+      readonly boundAgentLabel?: string;
+      readonly originHostId?: string;
+    };
+  }) => Promise<SidebarBrowserTab | undefined>;
+  readonly reattachExternalTab?: (tabKey: string) => Promise<SidebarBrowserTab | undefined>;
+  readonly getChromeExtensionSummary?: () => {
+    readonly connected: boolean;
+    readonly sharedTabs: readonly unknown[];
+  };
 }
 
 export class SidebarBrowserCollabController {
@@ -121,11 +137,25 @@ export class SidebarBrowserCollabController {
     const params = req.params ?? {};
 
     try {
+      if (req.command !== "tabs" && req.command !== "open" && req.command !== "close") {
+        await this.reattachExternalTabIfNeeded(
+          req.callerThreadId,
+          typeof params.tabKey === "string" ? params.tabKey : undefined,
+        );
+      }
       switch (req.command) {
-        case "tabs":
+        case "tabs": {
+          const ext = this.options.getChromeExtensionSummary?.();
           return okResponse({
             tabs: this.options.browser.listAllTabSummaries() as unknown as JsonValue,
+            ...(ext?.connected
+              ? {
+                  chromeExtensionConnected: true,
+                  sharedChromeTabs: ext.sharedTabs as JsonValue,
+                }
+              : {}),
           });
+        }
         case "open":
           return await this.handleOpen(req, params, externalSignal);
         case "snapshot":
@@ -161,6 +191,20 @@ export class SidebarBrowserCollabController {
         return errorResponse("ACTION_TIMEOUT", message);
       }
       return errorResponse("ACTION_FAILED", message);
+    }
+  }
+
+  private async reattachExternalTabIfNeeded(
+    threadId: string,
+    requestedTabKey: string | undefined,
+  ): Promise<void> {
+    if (!this.options.reattachExternalTab) return;
+    const targetKey = requestedTabKey ?? this.latestBindingByThread.get(threadId)?.tabKey;
+    if (!targetKey || !isChromeExtensionTabKey(targetKey)) return;
+    if (this.options.browser.getTab(targetKey)?.hasPage) return;
+    const restored = await this.options.reattachExternalTab(targetKey);
+    if (restored?.pageInstanceId) {
+      this.rememberBinding(threadId, targetKey, restored.pageInstanceId);
     }
   }
 
@@ -343,17 +387,38 @@ export class SidebarBrowserCollabController {
     const resolvedUrl = await this.resolveTargetUrl(params.url, req.originHostId);
     externalSignal?.throwIfAborted();
     const agentLabel = req.agentLabel ?? "Agent";
-
+    const tabInit = {
+      collabTab: true,
+      createdByAgent: true,
+      boundThreadId: req.callerThreadId,
+      boundAgentLabel: agentLabel,
+      ...(req.originHostId === undefined ? {} : { originHostId: req.originHostId }),
+    };
     const create = (key = `collab:${randomUUID()}`) =>
-      this.options.browser.createOrGetTab(key, {
-        collabTab: true,
-        createdByAgent: true,
-        boundThreadId: req.callerThreadId,
-        boundAgentLabel: agentLabel,
+      this.options.browser.createOrGetTab(key, tabInit);
+    const wantsChrome =
+      params.target === "chrome" ||
+      (params.tabKey !== undefined && isChromeExtensionTabKey(params.tabKey));
+    let tab: SidebarBrowserTab | undefined;
+    if (wantsChrome) {
+      tab = await this.options.openExternalTab?.({
+        tabKey: params.tabKey,
+        url: resolvedUrl.actualUrl,
+        newTab: params.newTab,
+        tabInit,
+      });
+      if (tab === undefined) {
+        return errorResponse(
+          "SIDEBAR_BROWSER_UNAVAILABLE",
+          "No connected Chrome extension was found. Install and connect the CodexHost Chrome Extension first.",
+        );
+      }
+      tab.bindCollab({
+        threadId: req.callerThreadId,
+        agentLabel,
         ...(req.originHostId === undefined ? {} : { originHostId: req.originHostId }),
       });
-    let tab: SidebarBrowserTab | undefined;
-    if (params.newTab === true) {
+    } else if (params.newTab === true) {
       tab = create();
     } else if (params.tabKey !== undefined) {
       const existing = this.options.browser.getTab(params.tabKey);
@@ -1423,77 +1488,8 @@ export class SidebarBrowserCollabController {
     completedSteps: number,
     totalSteps: number,
   ): SidebarBrowserBridgeResponse {
-    if (error instanceof SidebarBrowserCollabError) {
-      return errorResponse(error.code, error.message, {
-        ...(error.details ?? {}),
-        tabKey: tab.key,
-        completedSteps,
-        totalSteps,
-      });
-    }
-    if (
-      error instanceof UserTakeoverError ||
-      tab.controlMode === "user_control" ||
-      tab.controlEpoch !== runEpoch
-    ) {
-      return errorResponse("USER_TOOK_OVER", "User took over control of the browser tab.", {
-        tabKey: tab.key,
-        completedSteps,
-        totalSteps,
-      });
-    }
-    if (tab.currentPage === undefined || tab.currentPage.isClosed()) {
-      return errorResponse("TAB_CLOSED", `Browser tab "${tab.key}" was closed during execution.`, {
-        tabKey: tab.key,
-        completedSteps,
-        totalSteps,
-        aliveTabs: this.options.browser.listAllTabSummaries() as unknown as JsonValue,
-      });
-    }
-    const message = error instanceof Error ? error.message : String(error);
-    if (
-      error instanceof Error &&
-      (error.name === "TimeoutError" || /timed?\s*out/iu.test(message))
-    ) {
-      return errorResponse("ACTION_TIMEOUT", message, {
-        tabKey: tab.key,
-        completedSteps,
-        totalSteps,
-      });
-    }
-    return errorResponse("ACTION_FAILED", message, {
-      tabKey: tab.key,
-      completedSteps,
-      totalSteps,
-    });
+    return mapCollabRunError(error, tab, runEpoch, completedSteps, totalSteps, () =>
+      this.options.browser.listAllTabSummaries(),
+    );
   }
-}
-
-function okResponse(value: JsonValue): SidebarBrowserBridgeResponse {
-  return { ok: true, value };
-}
-
-function errorResponse(
-  code: SidebarBrowserErrorCode,
-  message: string,
-  details?: JsonObject,
-): SidebarBrowserBridgeResponse {
-  return {
-    ok: false,
-    error: {
-      code,
-      message,
-      ...(details === undefined ? {} : { details }),
-    },
-  };
-}
-
-function emptySettled(): SettledActionDiagnostics {
-  return {
-    settled: true,
-    failedRequests: [],
-    pendingRequests: [],
-    pageErrors: [],
-    consoleErrors: [],
-  };
 }

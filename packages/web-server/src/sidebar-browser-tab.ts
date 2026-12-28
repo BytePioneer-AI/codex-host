@@ -79,8 +79,11 @@ import {
   releaseAllViewersHeldInput,
   releaseDisconnectedViewerInput,
   releaseMatchingViewerInput,
+  type SidebarBrowserTabOptions,
   waitForStableBrowserFrame,
 } from "./sidebar-browser-lifecycle.ts";
+
+export type { SidebarBrowserTabOptions } from "./sidebar-browser-lifecycle.ts";
 
 export {
   DEFAULT_SIDEBAR_BROWSER_QUALITY,
@@ -100,28 +103,6 @@ const MAX_IN_FLIGHT_BYTES = 512 * 1024;
 const NAVIGATION_TIMEOUT_MS = 30_000;
 const TITLE_POLL_MS = 1000;
 const DESKTOP_VIEWPORT_MIN_WIDTH = 768;
-
-export interface SidebarBrowserTabOptions {
-  readonly artifactsDirectory?: string;
-  readonly downloads?: SidebarBrowserDownloads;
-  readonly collabTab?: boolean;
-  readonly createdByAgent?: boolean;
-  readonly boundThreadId?: string;
-  readonly boundAgentLabel?: string;
-  readonly originHostId?: string;
-  readonly initialViewport?: Viewport;
-  readonly initialDevicePreset?: SidebarBrowserDevicePreset;
-  readonly initialViewportMode?: SidebarBrowserViewportMode;
-  readonly initialForwardMapping?: UrlForwardMapping;
-  readonly onCollabChange?: () => void;
-  readonly onHandbackResume?: (payload: BrowserHandbackResumePayload) => Promise<void> | void;
-  readonly onPageClosed?: () => void;
-  readonly getDefaultUserAgent?: () => string | undefined;
-  readonly thinkingHoldMs?: number;
-  /** Grace delay before freezing a hidden idle page via CDP WebLifecycleState. */
-  readonly hiddenFreezeDelayMs?: number;
-  readonly now?: () => number;
-}
 
 interface Viewer {
   readonly socket: WebSocket;
@@ -259,6 +240,7 @@ export class SidebarBrowserTab {
       now: this.nowFn,
       onBroadcast: (state) => {
         this.broadcast(state);
+        this.tabOptions.onControlStateChange?.(state);
         if (state.mode === "idle") this.idleLifecycle.schedule();
         else void this.idleLifecycle.resume();
       },
@@ -428,7 +410,7 @@ export class SidebarBrowserTab {
     return { page, pageInstanceId: this.pageInstanceIdValue };
   }
 
-  /** Adopt an already-created Playwright popup page into this tab without closing it. */
+  /** Adopt an already-created Playwright popup or external page into this tab without closing it. */
   async adoptPage(
     page: Page,
     onAttached?: () => void,
@@ -441,6 +423,7 @@ export class SidebarBrowserTab {
         this.editables.refresh();
         this.tabOptions.onCollabChange?.();
       },
+      ...(this.tabOptions.externalPage ? { skipSettle: true } : {}),
       ...(onAttached === undefined ? {} : { onAttached }),
     }).finally(() => {
       this.opening = undefined;
@@ -691,7 +674,9 @@ export class SidebarBrowserTab {
     this.page = undefined;
     this.pageInstanceIdValue = undefined;
     this.lastSnapshotValue = undefined;
-    await page?.close().catch(() => undefined);
+    if (!this.tabOptions.externalPage || this.tabOptions.closeExternalPageOnClose) {
+      await page?.close().catch(() => undefined);
+    }
   }
 
   private receive(viewer: Viewer, message: SidebarBrowserClientMessage): void {
@@ -916,6 +901,7 @@ export class SidebarBrowserTab {
   }
 
   private open(): Promise<Page> {
+    if (this.opening !== undefined) return this.opening;
     if (this.page !== undefined) return Promise.resolve(this.page);
     this.opening ??= (async () => {
       const page = await (await this.context()).newPage();
@@ -1037,9 +1023,11 @@ export class SidebarBrowserTab {
       });
       await activeCdp.send("Page.enable");
       this.mainFrame = (await activeCdp.send("Page.getFrameTree")).frameTree.frame.id;
-      this.annotate.attachPage(page, activeCdp, this.mainFrame);
-      await this.emulate();
-      await this.updateCasting(true);
+      if (!this.tabOptions.externalPage) {
+        this.annotate.attachPage(page, activeCdp, this.mainFrame);
+        await this.emulate();
+        await this.updateCasting(true);
+      }
       return page;
     } catch (error) {
       for (const off of detach) off();
@@ -1135,6 +1123,12 @@ export class SidebarBrowserTab {
   private async emulate(): Promise<void> {
     const cdp = this.cdp;
     if (cdp === undefined) return;
+    if (
+      this.tabOptions.externalPage &&
+      this.viewportModeValue === "auto" &&
+      this.devicePresetValue === "desktop"
+    )
+      return;
     this.touchEmulationActive = await applyTabDeviceEmulation({
       cdp,
       viewport: this.viewport,
@@ -1195,7 +1189,7 @@ export class SidebarBrowserTab {
     const { cdp, page, casting, viewport, freshPicture } = this;
     const { mode } = this.pictureQuality;
     this.freshPicture = false;
-    if (cdp === undefined || this.closed) return;
+    if (cdp === undefined || this.closed || this.tabOptions.externalPage) return;
     if (!this.hasVisibleViewer()) {
       clearInterval(this.titlePoll);
       this.titlePoll = undefined;
@@ -1479,7 +1473,6 @@ export class SidebarBrowserTab {
     this.sentState = serialized;
     this.broadcast(state);
   }
-
   private broadcast(message: SidebarBrowserServerMessage): void {
     for (const viewer of this.viewers) this.send(viewer, message);
   }
@@ -1490,7 +1483,6 @@ export class SidebarBrowserTab {
       });
   }
 }
-
 function hasSpareSlot(viewer: Viewer, bytes: number): boolean {
   return hasViewerSpareSlot(viewer, bytes, MAX_IN_FLIGHT_BYTES);
 }

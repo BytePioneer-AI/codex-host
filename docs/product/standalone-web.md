@@ -954,6 +954,15 @@ Web 侧栏在服务器浏览器中打开页面，因此 `localhost` 指向运行
 - **直连观测**：Web 日志 `[direct] attempt` 记录每次尝试的结果、原因、就绪耗时、候选对类型，以及失败或关闭时双方按 IPv4 / IPv6 分开的候选类型计数；`[direct] session` 记录会话时长、经直连与 WebSocket 的画面字节和回退原因；`[direct] frames` 每 30 秒汇总整个 Web 进程两条路径的画面字节。日志不含 IP、候选地址或内容。
 - **生命周期与限制**：最多 12 个标签页，已存在的标签允许重新连接；断线后最多保留 5 分钟，全部标签回收后浏览器空闲约 60 秒退出。弹窗的 HTTP(S) 地址作为新的侧栏标签打开。音频、文件上传下载、查看者剪贴板复制及开发者工具尚不提供；「在系统浏览器中打开」使用查看者设备访问原地址，不能代替服务器本机地址访问。
 
+### 本机 Chrome 扩展桥接与原生侧边栏
+
+当需要复用用户真实 Chromium 浏览器（Chrome / Edge / Brave / Arc / Dia / Vivaldi 等）里的已登录会话或现有标签页时，可加载仓库内 `apps/chrome-extension` MV3 扩展，通过原生消息宿主 `codexhost-chrome-host`（`dev.codexhost.browser`）与本地 Web 服务建立 IPC 连接，并经本地 CDP WebSocket 中继接入既有 Playwright 控制栈：
+
+- **统一 CLI 与能力复用**：`codexhost browser` 全部二级命令（`snapshot`、`run`、`dialog`、`console`、`network`、`screenshot`、`run-code`、`handoff`）直接复用同一套实现；默认仍操作内置侧边栏浏览器，指定 `codexhost browser open <url> --target chrome` 或对 `chrome:<instanceId>:<tabId>` 标签操作时透明路由到本机 Chrome。
+- **空闲自动断开调试（Idle Detach）**：支持 `immediate`、`60s`（默认）、`5m` 和 `manual` 四档策略；Agent 释放控制进入空闲并到达阈值后自动 `chrome.debugger.detach` 收起浏览器顶部调试横幅，下一条命令到来时毫秒级重新 attach，无需人工干预。
+- **动态上下文感知与一键引导**：扩展未连接时不向对话注入额外提示；连接后在数据目录写入 `chrome-extension-host/live-status.json` 供首轮技能说明轻提示，并在设置页与侧边栏浏览器工具栏提供一键引导配置（自动注册 Native Messaging Host、打开 `chrome://extensions` 并定位扩展目录）；已连接时点击侧边栏工具栏按钮仅将自然语言切换提示填入当前会话输入框并聚焦，不自动发送。
+- **Chrome 原生 Side Panel**：点击扩展工具栏图标直接拉出 Chrome 右侧原生 `sidePanel`，顶部提供极简共享控制栏，下方通过 `<iframe>` 嵌入当前本机 CodexHost Web 对话界面；Web 服务端仅向固定扩展 ID 放行 `frame-ancestors`，并对本机 `sec-fetch-dest: iframe` 请求签发 `SameSite=None; Secure; Partitioned` 分区 Cookie 完成无感认证。
+
 自动化测试使用假 Harness 与模拟 CH Host，不替代真实 Office 文档、所有平台引擎或真机终端验收。
 
 ## 对话轮次导航

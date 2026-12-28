@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CodexHost</title>
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <div class="layout">
+      <header class="topbar">
+        <div class="tab-meta">
+          <span class="dot" id="statusDot"></span>
+          <span class="tab-label" id="activeTabLabel">CodexHost</span>
+        </div>
+        <div class="actions">
+          <button class="share-btn" id="shareToggleBtn" type="button">Share tab</button>
+          <button class="icon-btn" id="sharedDrawerBtn" type="button" hidden>0</button>
+          <button class="icon-btn" id="reloadBtn" type="button" title="Reload">↻</button>
+        </div>
+      </header>
+
+      <div class="drawer" id="sharedDrawer" hidden>
+        <ul class="drawer-list" id="sharedList"></ul>
+      </div>
+
+      <main class="stage">
+        <iframe
+          id="appFrame"
+          class="app-frame"
+          allow="clipboard-read; clipboard-write; microphone"
+          hidden
+        ></iframe>
+
+        <div class="offline" id="offlineState">
+          <div class="offline-title" id="offlineTitle">CodexHost is not connected</div>
+          <div class="offline-desc" id="offlineDesc">
+            Start CodexHost Web or Desktop on this computer to chat here and share your tabs.
+          </div>
+          <button class="retry-btn" id="retryBtn" type="button">Reconnect</button>
+        </div>
+      </main>
+    </div>
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>

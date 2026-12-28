@@ -1,6 +1,43 @@
 import type { CDPSession, Page } from "playwright-core";
-import type { JsonValue } from "@codexhost/shared-contracts";
-import type { SidebarBrowserClientMessage } from "@codexhost/shared-contracts/sidebar-browser";
+import type {
+  JsonValue,
+  SidebarBrowserDevicePreset,
+  SidebarBrowserViewportMode,
+} from "@codexhost/shared-contracts";
+import type {
+  SidebarBrowserClientMessage,
+  SidebarBrowserControlState,
+} from "@codexhost/shared-contracts/sidebar-browser";
+import type { SidebarBrowserViewport as Viewport } from "./sidebar-browser-cast.ts";
+import type {
+  BrowserHandbackResumePayload,
+  UrlForwardMapping,
+} from "./sidebar-browser-control-state.ts";
+import type { SidebarBrowserDownloads } from "./sidebar-browser-downloads.ts";
+
+export interface SidebarBrowserTabOptions {
+  readonly artifactsDirectory?: string;
+  readonly downloads?: SidebarBrowserDownloads;
+  readonly collabTab?: boolean;
+  readonly createdByAgent?: boolean;
+  readonly boundThreadId?: string;
+  readonly boundAgentLabel?: string;
+  readonly originHostId?: string;
+  readonly initialViewport?: Viewport;
+  readonly initialDevicePreset?: SidebarBrowserDevicePreset;
+  readonly initialViewportMode?: SidebarBrowserViewportMode;
+  readonly initialForwardMapping?: UrlForwardMapping;
+  readonly onCollabChange?: () => void;
+  readonly onHandbackResume?: (payload: BrowserHandbackResumePayload) => Promise<void> | void;
+  readonly onPageClosed?: () => void;
+  readonly getDefaultUserAgent?: () => string | undefined;
+  readonly thinkingHoldMs?: number;
+  readonly hiddenFreezeDelayMs?: number;
+  readonly externalPage?: boolean;
+  readonly closeExternalPageOnClose?: boolean;
+  readonly onControlStateChange?: (state: SidebarBrowserControlState) => void;
+  readonly now?: () => number;
+}
 
 export const DEFAULT_HIDDEN_FREEZE_DELAY_MS = 5_000;
 

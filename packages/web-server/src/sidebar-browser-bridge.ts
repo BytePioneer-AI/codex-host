@@ -38,6 +38,7 @@ import {
 } from "./peer-port-forward-client.ts";
 import type { RequestAuth } from "./auth.ts";
 import type { RequestTrust } from "./request-trust.ts";
+import { ChromeExtensionBridge } from "./chrome-extension-bridge.ts";
 import { SidebarBrowserCollabController } from "./sidebar-browser-collab.ts";
 import { serveSidebarBrowserCookies } from "./sidebar-browser-cookies.ts";
 import { SidebarBrowserDirect, sidebarDirectStunUrls } from "./sidebar-browser-direct.ts";
@@ -524,12 +525,19 @@ export interface SidebarBrowserStackOptions {
   /** Optional wake-up callback invoked once when a handback consumes a resume token. */
   readonly onHandbackResume?:
     ((payload: BrowserHandbackResumePayload) => Promise<void> | void) | undefined;
+  /** Optional helper queuing a user-initiated message into a session (e.g. "Use local Chrome"). */
+  readonly onQueueSessionMessage?:
+    | ((payload: { readonly sessionId: string; readonly text: string }) => Promise<boolean>)
+    | undefined;
   /** Optional thinking hold duration override for deterministic tests. */
   readonly thinkingHoldMs?: number | undefined;
+  /** Disable starting the local Chrome Extension Native Messaging bridge (e.g. unit tests). */
+  readonly disableChromeExtension?: boolean | undefined;
 }
 
 export interface SidebarBrowserStack {
   readonly browser: SidebarBrowser;
+  readonly chromeExtension: ChromeExtensionBridge | undefined;
   readonly peerController: ReturnType<typeof peerBrowserCommands>;
   readonly controller: SidebarBrowserCollabController;
   readonly bridge: SidebarBrowserBridge | undefined;
@@ -594,6 +602,24 @@ export function createSidebarBrowserMainStack(
           localHost: extra.chHost,
           peerHost: (hostId) => peerManager.peerHost?.(hostId),
         }));
+  const onQueueSessionMessage =
+    extra?.chHost === undefined
+      ? undefined
+      : async (payload: {
+          readonly sessionId: string;
+          readonly text: string;
+        }): Promise<boolean> => {
+          const identity = remoteSessionIdentity(payload.sessionId);
+          const host = identity ? peerManager.peerHost?.(identity.hostId) : extra.chHost;
+          if (!host) return false;
+          await host.request("turn/start", {
+            threadId: identity?.threadId ?? payload.sessionId,
+            input: [{ type: "text", text: payload.text, text_elements: [] }],
+            delivery: "queue",
+            clientUserMessageId: randomUUID(),
+          });
+          return true;
+        };
   return createSidebarBrowserStack({
     profileDirectory: join(dataRoot, "sidebar-browser"),
     dataDirectory,
@@ -607,6 +633,7 @@ export function createSidebarBrowserMainStack(
     ...(extra?.deferBridgeStart === undefined ? {} : { deferBridgeStart: extra.deferBridgeStart }),
     ...(extra?.realtime === undefined ? {} : { realtime: extra.realtime }),
     ...(onHandbackResume === undefined ? {} : { onHandbackResume }),
+    ...(onQueueSessionMessage === undefined ? {} : { onQueueSessionMessage }),
   });
 }
 
@@ -625,10 +652,50 @@ export async function createSidebarBrowserStack(
       : { onHandbackResume: options.onHandbackResume }),
     ...(options.thinkingHoldMs === undefined ? {} : { thinkingHoldMs: options.thinkingHoldMs }),
   });
+  let chromeExtension: ChromeExtensionBridge | undefined;
+  if (options.disableChromeExtension !== true) {
+    const isTestProcess =
+      Boolean(process.env.NODE_TEST_CONTEXT) ||
+      Boolean(process.env.VITEST) ||
+      process.env.NODE_ENV === "test";
+    const ext = new ChromeExtensionBridge({
+      dataDirectory: options.dataDirectory,
+      browser,
+      rpc: options.rpc,
+      events: options.events,
+      autoRegisterNativeHost: !isTestProcess,
+      ...(options.onQueueSessionMessage
+        ? { onQueueSessionMessage: options.onQueueSessionMessage }
+        : {}),
+    });
+    try {
+      await ext.start();
+      chromeExtension = ext;
+    } catch (error) {
+      console.warn(
+        "[chrome-extension] bridge unavailable:",
+        error instanceof Error ? error.message : String(error),
+      );
+      await ext.close().catch(() => undefined);
+    }
+  }
   const controller = new SidebarBrowserCollabController({
     browser,
     forwardClient: options.forwardClient,
     getPeerClient: options.getPeerClient,
+    ...(chromeExtension
+      ? {
+          openExternalTab: (opts) => chromeExtension.openExternalTab(opts),
+          reattachExternalTab: (tabKey) => chromeExtension.reattachExternalTab(tabKey),
+          getChromeExtensionSummary: () => {
+            const snap = chromeExtension.status();
+            return {
+              connected: snap.instances.length > 0,
+              sharedTabs: snap.sharedTabs,
+            };
+          },
+        }
+      : {}),
   });
   const stopEvents = registerSidebarBrowserCollabRpc(
     options.rpc,
@@ -647,7 +714,8 @@ export async function createSidebarBrowserStack(
     if (bridge !== undefined) return Promise.resolve(bridge.port);
     return (bridgeStart ??= startSidebarBrowserBridge({
       controller,
-      localAvailable: () => browser.available(),
+      localAvailable: async () =>
+        (chromeExtension?.hasConnectedExtension() ?? false) || (await browser.available()),
       dataDirectory: options.dataDirectory,
     })
       .then(async (started) => {
@@ -674,6 +742,7 @@ export async function createSidebarBrowserStack(
 
   return {
     browser,
+    chromeExtension,
     peerController: peerBrowserCommands(browser, {
       forwardClient: options.forwardClient,
       getPeerClient: options.getPeerClient,
@@ -703,6 +772,7 @@ export async function createSidebarBrowserStack(
       stopEvents();
       await bridgeStart?.catch(() => undefined);
       await bridge?.close();
+      await chromeExtension?.close();
       await browser.close();
     },
   };

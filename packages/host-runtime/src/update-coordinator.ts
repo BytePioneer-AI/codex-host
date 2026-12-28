@@ -502,26 +502,26 @@ export function createHostUpdateCoordinator(
     }
     try {
       const selected = selectInstallerReleaseArtifact(release, context.metadata.target);
+      const cached = cachedVerifiedStaged;
+      const metaBefore = await lstat(staged.artifactPath);
+      if (!metaBefore.isFile() || metaBefore.isSymbolicLink()) {
+        cachedVerifiedStaged = null;
+        return false;
+      }
       if (
-        cachedVerifiedStaged &&
-        cachedVerifiedStaged.version === staged.version &&
-        cachedVerifiedStaged.target === staged.target &&
-        cachedVerifiedStaged.artifactPath === staged.artifactPath &&
-        cachedVerifiedStaged.sha256 === selected.source.sha256 &&
+        cached &&
+        cached.version === staged.version &&
+        cached.target === staged.target &&
+        cached.artifactPath === staged.artifactPath &&
+        cached.sha256 === selected.source.sha256 &&
         staged.sha256 === selected.source.sha256 &&
-        (selected.source.size === undefined || staged.size === selected.source.size)
+        (selected.source.size === undefined || staged.size === selected.source.size) &&
+        metaBefore.size === cached.size &&
+        metaBefore.mtimeMs === cached.mtimeMs &&
+        metaBefore.ctimeMs === cached.ctimeMs &&
+        metaBefore.ino === cached.ino
       ) {
-        const meta = await lstat(staged.artifactPath);
-        if (
-          meta.isFile() &&
-          !meta.isSymbolicLink() &&
-          meta.size === cachedVerifiedStaged.size &&
-          meta.mtimeMs === cachedVerifiedStaged.mtimeMs &&
-          meta.ctimeMs === cachedVerifiedStaged.ctimeMs &&
-          meta.ino === cachedVerifiedStaged.ino
-        ) {
-          return true;
-        }
+        return true;
       }
       const verified = await verifyStagedArtifact(
         context.common.stateDirectory,
@@ -532,20 +532,30 @@ export function createHostUpdateCoordinator(
         cachedVerifiedStaged = null;
         return false;
       }
-      const meta = await lstat(staged.artifactPath);
-      if (meta.isFile() && !meta.isSymbolicLink()) {
+      const metaAfter = await lstat(staged.artifactPath);
+      if (
+        metaAfter.isFile() &&
+        !metaAfter.isSymbolicLink() &&
+        metaAfter.size === verified.size &&
+        metaAfter.size === metaBefore.size &&
+        metaAfter.mtimeMs === metaBefore.mtimeMs &&
+        metaAfter.ctimeMs === metaBefore.ctimeMs &&
+        metaAfter.ino === metaBefore.ino
+      ) {
         cachedVerifiedStaged = {
           version: staged.version,
           target: staged.target,
           artifactPath: staged.artifactPath,
           sha256: selected.source.sha256,
-          size: meta.size,
-          mtimeMs: meta.mtimeMs,
-          ctimeMs: meta.ctimeMs,
-          ino: meta.ino,
+          size: metaAfter.size,
+          mtimeMs: metaAfter.mtimeMs,
+          ctimeMs: metaAfter.ctimeMs,
+          ino: metaAfter.ino,
         };
+        return true;
       }
-      return true;
+      cachedVerifiedStaged = null;
+      return false;
     } catch {
       cachedVerifiedStaged = null;
       return false;

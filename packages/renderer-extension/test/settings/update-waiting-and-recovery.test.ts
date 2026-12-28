@@ -18,6 +18,8 @@ import {
   createDefaultRendererSettingsPages,
   type RendererUpdateClient,
 } from "../../src/settings/pages.js";
+import { UPDATE_RECOVERY_POLL_INTERVAL_MS } from "../../src/settings/update-recovery-banner.js";
+import { RENDERER_UPDATE_REQUEST_TIMEOUT_MS } from "../../src/settings/update-request.js";
 import {
   UPDATE_WAITING_CHANGED_EVENT,
   UPDATE_WAITING_POLL_INTERVAL_MS,
@@ -438,5 +440,125 @@ describe("Updates page safe restart waiting state & recovery banner", () => {
 
     poll.dispose();
     scope.dispose();
+  });
+
+  it("reconciles host status and keeps waiting panel when restartWhenIdle times out after registering", async () => {
+    const waitingState: UpdateRestartWhenIdleState = {
+      waitingCount: 2,
+      autoResume: true,
+      requestedAt: "2026-12-28T09:00:00.000Z",
+    };
+    const readUpdateStatus = vi.fn<() => Promise<UpdateStatusResult>>().mockResolvedValue({
+      status: null,
+      runningTaskCount: 2,
+      runningTasks,
+      restartWhenIdle: waitingState,
+    });
+    const client: RendererUpdateClient = {
+      checkUpdate: vi.fn(async () => baseCheck()),
+      startUpdate: vi.fn(async () => ({ status: makeStatus("prepared") })),
+      readUpdateStatus,
+      restartWhenIdle: vi.fn(() => new Promise<never>(() => {})),
+      cancelRestartWhenIdle: vi.fn(async () => ({ cancelled: true, restartWhenIdle: null })),
+    };
+
+    const view = await mountUpdates(client);
+    view.panel.querySelector<HTMLButtonElement>("button")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    const dialog = view.content.querySelector<HTMLDialogElement>(
+      "dialog.settings-update-confirm-dialog",
+    )!;
+    dialog.querySelector<HTMLButtonElement>('[data-confirm-action="when-idle"]')!.click();
+
+    await vi.advanceTimersByTimeAsync(RENDERER_UPDATE_REQUEST_TIMEOUT_MS);
+    expect(readUpdateStatus).toHaveBeenCalledTimes(1);
+    expect(view.panel.dataset.updateState).toBe("waiting-for-idle");
+    expect(view.panel.querySelector('[data-waiting-action="cancel"]')).not.toBeNull();
+
+    await vi.advanceTimersByTimeAsync(UPDATE_WAITING_POLL_INTERVAL_MS);
+    expect(readUpdateStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps waiting panel without force-reloading when stale failed status coexists with restartWhenIdle", async () => {
+    const waitingState: UpdateRestartWhenIdleState = {
+      waitingCount: 2,
+      autoResume: true,
+      requestedAt: "2026-12-28T09:00:00.000Z",
+    };
+    const failedStatus = makeStatus("failed");
+    const checkUpdate = vi.fn(async () =>
+      baseCheck({ status: failedStatus, restartWhenIdle: waitingState }),
+    );
+    const readUpdateStatus = vi.fn<() => Promise<UpdateStatusResult>>().mockResolvedValue({
+      status: failedStatus,
+      runningTaskCount: 1,
+      runningTasks: [runningTasks[0]!],
+      restartWhenIdle: { ...waitingState, waitingCount: 1 },
+    });
+    const client: RendererUpdateClient = {
+      checkUpdate,
+      startUpdate: vi.fn(async () => ({ status: makeStatus("prepared") })),
+      readUpdateStatus,
+      cancelRestartWhenIdle: vi.fn(async () => ({ cancelled: true, restartWhenIdle: null })),
+    };
+
+    const view = await mountUpdates(client);
+    expect(view.panel.dataset.updateState).toBe("waiting-for-idle");
+    const initialChecks = checkUpdate.mock.calls.length;
+
+    await vi.advanceTimersByTimeAsync(UPDATE_WAITING_POLL_INTERVAL_MS);
+    expect(readUpdateStatus).toHaveBeenCalledTimes(1);
+    expect(checkUpdate).toHaveBeenCalledTimes(initialChecks);
+    expect(view.panel.dataset.updateState).toBe("waiting-for-idle");
+    expect(view.panel.textContent).toContain("等待 1 个会话完成后自动重启");
+  });
+
+  it("polls recovery banner while tasks are pending/resuming and stops once converged or disposed", async () => {
+    const resumingSnapshot: UpdateRecoverySnapshot = {
+      fromVersion: "0.65.1",
+      toVersion: "0.66.0",
+      createdAtMs: Date.now() - 5_000,
+      autoResume: true,
+      dismissed: false,
+      threads: [
+        {
+          threadId: "thread-c",
+          harnessId: "codex",
+          title: "收敛测试",
+          turnId: "turn-3",
+          parentThreadId: null,
+          wasWaitingForInteraction: false,
+          status: "resuming",
+        },
+      ],
+    };
+    const resumedSnapshot: UpdateRecoverySnapshot = {
+      ...resumingSnapshot,
+      threads: [{ ...resumingSnapshot.threads[0]!, status: "resumed" }],
+    };
+    const readUpdateRecovery = vi
+      .fn<() => Promise<UpdateRecoverySnapshot | null>>()
+      .mockResolvedValueOnce(resumingSnapshot)
+      .mockResolvedValueOnce(resumedSnapshot);
+    const client: RendererUpdateClient = {
+      checkUpdate: vi.fn(async () =>
+        baseCheck({ updateAvailable: false, runningTaskCount: 0, runningTasks: [] }),
+      ),
+      startUpdate: vi.fn(async () => ({ status: makeStatus("prepared") })),
+      readUpdateStatus: vi.fn(async () => ({ status: null })),
+      readUpdateRecovery,
+    };
+
+    const view = await mountUpdates(client);
+    const banner = view.content.querySelector<HTMLElement>(".settings-update-recovery")!;
+    expect(banner.dataset.tone).toBe("resuming");
+    expect(readUpdateRecovery).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(UPDATE_RECOVERY_POLL_INTERVAL_MS);
+    expect(readUpdateRecovery).toHaveBeenCalledTimes(2);
+    expect(banner.dataset.tone).toBe("resumed");
+
+    await vi.advanceTimersByTimeAsync(UPDATE_RECOVERY_POLL_INTERVAL_MS * 2);
+    expect(readUpdateRecovery).toHaveBeenCalledTimes(2);
   });
 });

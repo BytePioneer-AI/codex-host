@@ -822,6 +822,7 @@ export class SessionWindowManager {
   }
 
   saveState(dataDir: string, homeLogin: string | null): PersistedSessionWindowEntry[] {
+    if (!homeLogin) return [];
     const entries = this.capturePersistedEntries(homeLogin);
     try {
       writePersistedSessionWindowsState(dataDir, entries);
@@ -833,6 +834,8 @@ export class SessionWindowManager {
 
   saveStateOnceBeforeExit(dataDir: string, homeLogin: string | null): void {
     if (this.persistedOnExit) return;
+    // Skip overwriting the persisted snapshot when initial restore never ran (e.g. quitting before web login connects).
+    if (!this.restoredOnce || !homeLogin) return;
     this.persistedOnExit = true;
     this.saveState(dataDir, homeLogin);
   }
@@ -842,6 +845,7 @@ export class SessionWindowManager {
     homeLogin: string,
     workAreas?: readonly RectBounds[],
   ): string[] {
+    this.restoredOnce = true;
     const saved = readPersistedSessionWindowsState(dataDir);
     if (saved.length === 0) return [];
     let resolvedAreas: readonly RectBounds[] = workAreas ?? [];

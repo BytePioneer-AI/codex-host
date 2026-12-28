@@ -7,9 +7,19 @@ import { createRendererSettingsIcon } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
 import { formatUpdateTaskHarnessLabel } from "./update-confirmation.js";
 
+export const UPDATE_RECOVERY_POLL_INTERVAL_MS = 3_000;
+
 export interface UpdateRecoveryBannerClient {
   readUpdateRecovery?(): Promise<UpdateRecoverySnapshot | null>;
   dismissUpdateRecovery?(): Promise<UpdateRecoveryDismissResult>;
+}
+
+function hasActiveRecovery(snapshot: UpdateRecoverySnapshot | null): boolean {
+  return Boolean(
+    snapshot &&
+    !snapshot.dismissed &&
+    snapshot.threads.some((thread) => thread.status === "pending" || thread.status === "resuming"),
+  );
 }
 
 function recoveryStatusLabel(
@@ -84,6 +94,32 @@ export function createUpdateRecoveryBanner(options: {
 
   let expanded = false;
   let currentSnapshot: UpdateRecoverySnapshot | null = null;
+  let pollTimer: number | undefined;
+  let refreshToken = 0;
+
+  const view = document.defaultView;
+
+  const clearPoll = (): void => {
+    if (pollTimer !== undefined) {
+      view?.clearTimeout(pollTimer);
+      pollTimer = undefined;
+    }
+  };
+
+  if (signal.aborted) {
+    clearPoll();
+  } else {
+    signal.addEventListener("abort", clearPoll, { once: true });
+  }
+
+  const schedulePollIfActive = (): void => {
+    clearPoll();
+    if (signal.aborted || !view || !hasActiveRecovery(currentSnapshot)) return;
+    pollTimer = view.setTimeout(() => {
+      pollTimer = undefined;
+      refresh();
+    }, UPDATE_RECOVERY_POLL_INTERVAL_MS);
+  };
 
   const render = (): void => {
     section.replaceChildren();
@@ -138,6 +174,8 @@ export function createUpdateRecoveryBanner(options: {
     dismissButton.append(createRendererSettingsIcon("close", 14));
     dismissButton.addEventListener("click", () => {
       const previousSnapshot = currentSnapshot;
+      refreshToken += 1;
+      clearPoll();
       currentSnapshot = null;
       section.hidden = true;
       section.replaceChildren();
@@ -149,11 +187,13 @@ export function createUpdateRecoveryBanner(options: {
             if (signal.aborted || result.dismissed) return;
             currentSnapshot = previousSnapshot;
             render();
+            schedulePollIfActive();
           })
           .catch(() => {
             if (signal.aborted) return;
             currentSnapshot = previousSnapshot;
             render();
+            schedulePollIfActive();
           });
       }
     });
@@ -224,19 +264,23 @@ export function createUpdateRecoveryBanner(options: {
   };
 
   const refresh = (): void => {
+    clearPoll();
     const client = getClient();
     if (!client?.readUpdateRecovery || signal.aborted) return;
+    const token = ++refreshToken;
     void client
       .readUpdateRecovery()
       .then((snapshot) => {
-        if (signal.aborted) return;
+        if (signal.aborted || token !== refreshToken) return;
         currentSnapshot = snapshot;
         render();
+        schedulePollIfActive();
       })
       .catch(() => {
-        if (signal.aborted) return;
+        if (signal.aborted || token !== refreshToken) return;
         currentSnapshot = null;
         render();
+        clearPoll();
       });
   };
 

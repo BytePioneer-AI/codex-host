@@ -240,4 +240,28 @@ describe("SessionWindowManager persistence and display-clamped restoration", () 
       },
     ]);
   });
+
+  it("does not overwrite persisted snapshot on exit before initial restore runs, and clears it after restore when all windows are closed", () => {
+    const seed = makeManager();
+    seed.open(HOME_LOGIN, "/?session=sess-keep", "Keep Me");
+    mockState.windows[0]!.bounds = { x: 120, y: 90, width: 960, height: 720 };
+    mockState.windows[0]!.emit("move");
+    seed.saveState(tmpDir, HOME_LOGIN);
+    seed.closeAll();
+    mockState.reset();
+
+    // Quitting before web login connects (restoreOnce never called) must preserve the disk snapshot.
+    const earlyExitManager = makeManager();
+    earlyExitManager.saveStateOnceBeforeExit(tmpDir, null);
+    earlyExitManager.saveStateOnceBeforeExit(tmpDir, HOME_LOGIN);
+    expect(readPersistedSessionWindowsState(tmpDir)).toHaveLength(1);
+
+    // After restoreOnce runs and the user closes all session windows, exit persists [].
+    const restoredManager = makeManager();
+    restoredManager.restoreOnce(tmpDir, HOME_LOGIN);
+    expect(mockState.windows).toHaveLength(1);
+    mockState.windows[0]!.destroy();
+    restoredManager.saveStateOnceBeforeExit(tmpDir, HOME_LOGIN);
+    expect(readPersistedSessionWindowsState(tmpDir)).toEqual([]);
+  });
 });

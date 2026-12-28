@@ -602,20 +602,20 @@ export function createUpdatesSettingsPage(
           if (activeClient) statusPoll.start(() => activeClient.readUpdateStatus());
           return;
         }
-        if (result.status?.phase === "succeeded" || result.status?.phase === "failed") {
-          waitingState = null;
-          waitingTasks = [];
-          waitingPoll.stop();
-          syncWaitingBroadcast(null);
-          void load({ force: true });
-          return;
-        }
         if (result.restartWhenIdle) {
           waitingState = result.restartWhenIdle;
           waitingTasks = result.runningTasks ?? waitingTasks;
           syncWaitingBroadcast(waitingState);
           const activeClient = getClient();
           if (activeClient) showWaitingPanel(activeClient, waitingState, waitingTasks);
+          return;
+        }
+        if (result.status?.phase === "succeeded" || result.status?.phase === "failed") {
+          waitingState = null;
+          waitingTasks = [];
+          waitingPoll.stop();
+          syncWaitingBroadcast(null);
+          void load({ force: true });
           return;
         }
         waitingState = null;
@@ -906,6 +906,7 @@ export function createUpdatesSettingsPage(
       const startWaitingWhenIdle = (client: UpdatesPageClient, autoResume: boolean): void => {
         if (pending || !client.restartWhenIdle) return;
         pending = true;
+        const requestLoadToken = loadToken;
         const restartWhenIdleFn = client.restartWhenIdle.bind(client);
         void context.runLatest(
           (signal) =>
@@ -918,6 +919,29 @@ export function createUpdatesSettingsPage(
             },
             failure(error) {
               pending = false;
+              if (
+                error instanceof RendererUpdateRequestTimeoutError ||
+                error instanceof RendererRequestTransportError
+              ) {
+                void runBoundedRendererUpdateRequest(
+                  () => client.readUpdateStatus(),
+                  context.signal,
+                )
+                  .then((statusResult) => {
+                    if (context.signal.aborted || pending || loadToken !== requestLoadToken) return;
+                    if (statusResult.restartWhenIdle || isPendingStatus(statusResult.status)) {
+                      handleWaitingStatusResult(statusResult);
+                      if (waitingState) waitingPoll.start(() => client.readUpdateStatus());
+                      return;
+                    }
+                    renderRequestFailure(error, client, true);
+                  })
+                  .catch(() => {
+                    if (context.signal.aborted || pending || loadToken !== requestLoadToken) return;
+                    renderRequestFailure(error, client, true);
+                  });
+                return;
+              }
               renderRequestFailure(error, client, true);
             },
           },

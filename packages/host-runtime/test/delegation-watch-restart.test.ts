@@ -1222,4 +1222,101 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
       restarted.close();
     }
   });
+
+  it("reads the resumedTurnId from history when a later turn already completed on a single watch", async () => {
+    const store = memoryStore();
+    const fake = runtime({
+      child: { status: "running", turnId: "turn-old" },
+      parent: { status: "idle" },
+    });
+    const first = service(fake, store);
+    await first.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 });
+    first.close();
+
+    fake.read.mockImplementation(async (input: { threadId: string; view?: string }) => {
+      if (input.threadId === "parent") {
+        return {
+          threadId: "parent",
+          harnessId: "codex",
+          status: "idle",
+          progress: [],
+          result: { availability: "pending" },
+        } as DelegationThreadSnapshot;
+      }
+      if (input.view === "messages") {
+        return {
+          threadId: "child",
+          harnessId: "pi",
+          status: "completed",
+          from: 1,
+          to: 3,
+          turns: [
+            { turnNumber: 1, turnId: "turn-old", status: "completed" },
+            { turnNumber: 2, turnId: "turn-R", status: "failed" },
+            { turnNumber: 3, turnId: "turn-Q", status: "completed" },
+          ],
+          progress: [],
+          result: { availability: "ready" },
+        } as DelegationThreadSnapshot;
+      }
+      return {
+        threadId: "child",
+        harnessId: "pi",
+        status: "completed",
+        turn: { turnId: "turn-Q", status: "completed" },
+        progress: [],
+        result: { availability: "ready" },
+      } as DelegationThreadSnapshot;
+    });
+
+    const restarted = new DelegationWatchService(fake, {
+      pollIntervalMs: POLL_MS,
+      restoreGraceMs: GRACE_MS,
+      store,
+      updateRecoveryProbe: (threadId) =>
+        threadId === "child" ? { status: "resumed", resumedTurnId: "turn-R" } : null,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+      expect(fake.sent).toHaveLength(1);
+      expect(parseThreadWatchNotice(fake.sent[0]!.message)).toMatchObject([
+        { threadId: "child", outcome: "failed" },
+      ]);
+      expect(store.records.size).toBe(0);
+    } finally {
+      restarted.close();
+    }
+  });
+
+  it("times out a single watch at its deadline when resumedTurnId never appears", async () => {
+    const store = memoryStore();
+    const fake = runtime({
+      child: { status: "running", turnId: "turn-old" },
+      parent: { status: "idle" },
+    });
+    const first = service(fake, store);
+    await first.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 5_000 });
+    first.close();
+
+    fake.update("child", { status: "completed", turnId: "turn-Q" });
+    const restarted = new DelegationWatchService(fake, {
+      pollIntervalMs: POLL_MS,
+      restoreGraceMs: GRACE_MS,
+      store,
+      updateRecoveryProbe: (threadId) =>
+        threadId === "child" ? { status: "resumed", resumedTurnId: "turn-missing" } : null,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+      expect(fake.sent).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fake.sent).toHaveLength(1);
+      expect(parseThreadWatchNotice(fake.sent[0]!.message)).toMatchObject([
+        { threadId: "child", outcome: "timedOut" },
+      ]);
+    } finally {
+      restarted.close();
+    }
+  });
 });

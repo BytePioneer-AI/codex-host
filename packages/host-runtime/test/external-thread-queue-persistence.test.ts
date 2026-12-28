@@ -127,8 +127,14 @@ describe("ExternalThreadQueue persistence and restart recovery", () => {
     expect(loaded.map((entry) => entry.threadId)).toEqual(["normal-thread"]);
 
     seedQueue.add("symlink-thread", [{ type: "text", text: "overwrite attempt" }], "m2");
-    await seedQueue.flush();
+    await expect(seedQueue.flush()).rejects.toThrow(/unsafe thread queue file/i);
+    // Repeated flush() calls retain the unresolved failure until a later write succeeds.
+    await expect(seedQueue.flush()).rejects.toThrow(/unsafe thread queue file/i);
     expect(errors.length).toBeGreaterThan(0);
+
+    await rm(symlinkQueueFile, { force: true });
+    seedQueue.add("symlink-thread", [{ type: "text", text: "recovered write" }], "m3");
+    await seedQueue.flush();
 
     // 2. Symlink queue directory is refused altogether.
     const dataDirWithSymlinkRoot = await makeTempDir();
@@ -139,5 +145,26 @@ describe("ExternalThreadQueue persistence and restart recovery", () => {
     );
     expect(await rootStore.loadAll()).toEqual([]);
     expect(rootErrors.length).toBeGreaterThan(0);
+  });
+
+  it("rejects oversized queue snapshots in add() and update() before mutating memory", async () => {
+    const dataDir = await makeTempDir();
+    const store = new FileExternalThreadQueueStore(dataDir);
+    const queue = new ExternalThreadQueue({ persistence: store });
+    const huge = "a".repeat(EXTERNAL_THREAD_QUEUE_MAX_BYTES + 100);
+
+    expect(() => queue.add("big-thread", [{ type: "text", text: huge }], "m-huge")).toThrow(
+      /exceeds maximum size/i,
+    );
+    expect(queue.has("big-thread")).toBe(false);
+    expect(queue.snapshot("big-thread").items).toEqual([]);
+    await queue.flush();
+
+    const item = queue.add("big-thread", [{ type: "text", text: "small" }], "m-small");
+    expect(() => queue.update("big-thread", item.id, [{ type: "text", text: huge }])).toThrow(
+      /exceeds maximum size/i,
+    );
+    expect(queue.find("big-thread", item.id)?.input).toEqual([{ type: "text", text: "small" }]);
+    await queue.flush();
   });
 });

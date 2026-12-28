@@ -3257,6 +3257,27 @@ export class AppServerHost {
         startNextQueuedExternalTurn: (thread) => this.#startNextQueuedExternalTurn(thread),
         publishExternalQueue: (id) => this.#publishExternalQueue(id),
         handleClientRequest: (method, params) => this.handleClientRequest(method, params),
+        ...(!this.#options.externalOnly
+          ? {
+              handleOfficialRequest: async (method, params) => {
+                const message = await this.#requestOfficial(
+                  method,
+                  isRecord(params) ? (params as JsonObject) : {},
+                );
+                if ("result" in message) return { result: (message.result ?? null) as JsonValue };
+                const error = isRecord(message.error) ? message.error : undefined;
+                return {
+                  error: {
+                    code: typeof error?.code === "number" ? error.code : -32603,
+                    message:
+                      typeof error?.message === "string"
+                        ? error.message
+                        : "Official request failed",
+                  },
+                };
+              },
+            }
+          : {}),
         registerWatchProbe: (probe) =>
           this.#options.watchRebindRegistry?.setUpdateRecoveryProbe?.(probe),
         diagnose: (error, context) => this.#diagnose(error, context),
@@ -13093,6 +13114,7 @@ export class AppServerHost {
       );
       return;
     }
+    this.#updateRecovery?.noteExternalTurnStart(thread.id);
     try {
       const sourceHostId = threadReferenceSourceHost(params);
       const started =

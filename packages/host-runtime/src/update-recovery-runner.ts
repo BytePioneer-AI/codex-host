@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   AUTO_RESUME_AFTER_UPDATE_EXTERNAL_TEXT,
   AUTO_RESUME_AFTER_UPDATE_NATIVE_INPUT,
@@ -354,6 +355,7 @@ export interface HostUpdateRecoveryAdapters {
   startNextQueuedExternalTurn(thread: ExternalThread): Promise<void>;
   publishExternalQueue(threadId: string): Promise<void>;
   handleClientRequest(method: string, params: unknown): Promise<HostClientRequestReply>;
+  handleOfficialRequest?(method: string, params: unknown): Promise<HostClientRequestReply>;
   registerWatchProbe(probe: UpdateRecoveryStatusProbe | undefined): void;
   diagnose(error: unknown, context?: string): void;
 }
@@ -430,7 +432,15 @@ export function createHostUpdateRecoveryRunner(adapters: HostUpdateRecoveryAdapt
   close(): void;
 } {
   let closed = false;
-  const selfStarting = new Set<string>();
+  const selfStarting = new AsyncLocalStorage<string>();
+  const requestForHarness = (
+    harnessId: string,
+    method: string,
+    params: unknown,
+  ): Promise<HostClientRequestReply> =>
+    harnessId === "codex" && adapters.handleOfficialRequest
+      ? adapters.handleOfficialRequest(method, params)
+      : adapters.handleClientRequest(method, params);
   const startRecoveryTurn = async (
     threadId: string,
     harnessId: string,
@@ -439,20 +449,17 @@ export function createHostUpdateRecoveryRunner(adapters: HostUpdateRecoveryAdapt
     if (closed || context?.isCancelled()) {
       return { status: "skipped", reason: "Cancelled before auto-resume Turn started" };
     }
-    selfStarting.add(threadId);
-    try {
-      const startReply = await adapters.handleClientRequest("turn/start", {
+    const startReply = await selfStarting.run(threadId, () =>
+      requestForHarness(harnessId, "turn/start", {
         threadId,
         turnTrigger: "resume_interrupted_task",
         input: buildAutoResumeTurnInput(harnessId),
-      });
-      const startErr = replyErrorMessage(startReply);
-      if (startErr) return { status: "failed", error: startErr };
-      const resumedTurnId = replyTurnId(startReply);
-      return resumedTurnId ? { status: "resumed", resumedTurnId } : { status: "resumed" };
-    } finally {
-      selfStarting.delete(threadId);
-    }
+      }),
+    );
+    const startErr = replyErrorMessage(startReply);
+    if (startErr) return { status: "failed", error: startErr };
+    const resumedTurnId = replyTurnId(startReply);
+    return resumedTurnId ? { status: "resumed", resumedTurnId } : { status: "resumed" };
   };
   const runner = new UpdateRecoveryRunner({
     dataDirectory: adapters.dataDirectory,
@@ -462,7 +469,7 @@ export function createHostUpdateRecoveryRunner(adapters: HostUpdateRecoveryAdapt
         return { status: "skipped", reason: "Host is closing or manually resumed" };
       }
       if (snapshot.harnessId === "codex") {
-        const readReply = await adapters.handleClientRequest("thread/read", {
+        const readReply = await requestForHarness("codex", "thread/read", {
           threadId: snapshot.threadId,
           includeTurns: false,
         });
@@ -474,7 +481,7 @@ export function createHostUpdateRecoveryRunner(adapters: HostUpdateRecoveryAdapt
         if (closed || context?.isCancelled()) {
           return { status: "skipped", reason: "Cancelled before thread/resume" };
         }
-        const resumeReply = await adapters.handleClientRequest("thread/resume", {
+        const resumeReply = await requestForHarness("codex", "thread/resume", {
           threadId: snapshot.threadId,
         });
         const resumeErr = replyErrorMessage(resumeReply);
@@ -547,7 +554,7 @@ export function createHostUpdateRecoveryRunner(adapters: HostUpdateRecoveryAdapt
       }
     },
     noteExternalTurnStart(threadId: string): boolean {
-      if (selfStarting.has(threadId)) return false;
+      if (selfStarting.getStore() === threadId) return false;
       return runner.cancelPendingThread(threadId);
     },
     close(): void {

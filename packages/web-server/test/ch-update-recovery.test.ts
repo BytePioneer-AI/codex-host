@@ -384,3 +384,79 @@ it("hides manual resume for interrupted native turns while auto-recovery is pend
   assert.equal(await cache.isAutoResuming("thread-failed"), false);
   assert.equal(await cache.isAutoResuming("thread-manual"), false);
 });
+
+it("keeps pending threads hidden on dismiss and continues refreshing active recovery state after dismiss", async () => {
+  let status: "pending" | "failed" = "pending";
+  let dismissed = false;
+  let getCalls = 0;
+  const cache = new ChUpdateRecoveryCache({
+    request: async <T>(method: string): Promise<T> => {
+      if (method === UPDATE_RECOVERY_GET_METHOD) {
+        getCalls += 1;
+        return {
+          recovery: {
+            fromVersion: "1.0.0",
+            toVersion: "1.1.0",
+            createdAtMs: 2_000_000,
+            autoResume: true,
+            dismissed,
+            threads: [
+              {
+                threadId: "thread-pending",
+                harnessId: "codex",
+                title: "Pending auto-resume",
+                turnId: "turn-1",
+                parentThreadId: null,
+                wasWaitingForInteraction: false,
+                status,
+                ...(status === "failed" ? { error: "boom" } : {}),
+              },
+            ],
+          },
+        } as T;
+      }
+      if (method === UPDATE_RECOVERY_DISMISS_METHOD) {
+        dismissed = true;
+        return { dismissed: true } as T;
+      }
+      throw new Error(`Unexpected method ${method}`);
+    },
+  });
+
+  const rpc = new RpcRegistry();
+  const projections = new Map<string, unknown>();
+  const fakeView = {
+    thread: {
+      id: "thread-pending",
+      archived: false,
+      status: { type: "idle" as const },
+      turns: [{ id: "turn-1", status: "interrupted" as const, items: [] }],
+    },
+    log: {
+      setProjection: (key: string, value: unknown) => projections.set(key, value),
+    },
+  };
+  cache.register(rpc, () => [["thread-pending", fakeView]]);
+
+  await cache.projectResumableTurn(fakeView);
+  assert.equal(projections.get("codexhostResumableTurnId"), null);
+  assert.equal(getCalls, 1);
+
+  const dismissResult = await rpc.dispatch(UPDATE_RECOVERY_DISMISS_METHOD, {});
+  assert.deepEqual(dismissResult, { ok: true, value: { dismissed: true } });
+  // Must stay hidden while the thread is still pending.
+  assert.equal(projections.get("codexhostResumableTurnId"), null);
+
+  // Advance beyond ACTIVE_RECOVERY_REFRESH_TTL_MS (2_000 ms) while dismissed; cache must still refresh.
+  const originalNow = Date.now;
+  status = "failed";
+  Date.now = () => originalNow() + 2_500;
+  try {
+    assert.equal(await cache.isAutoResuming("thread-pending"), false);
+    assert.equal(getCalls, 2);
+    await cache.projectResumableTurn(fakeView);
+    assert.equal(projections.get("codexhostResumableTurnId"), "turn-1");
+  } finally {
+    Date.now = originalNow;
+  }
+});

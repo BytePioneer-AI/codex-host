@@ -326,4 +326,90 @@ describe("UpdateRecoveryRunner", () => {
     expect(registeredProbe?.("t-cancel-pending")).toBeNull();
     expect(registeredProbe?.("t-cancel-resuming")).toBeNull();
   });
+
+  it("dispatches official Codex recovery requests to handleOfficialRequest and external requests to handleClientRequest", async () => {
+    const dataDir = await makeTempDir();
+    const now = Date.now();
+    await writeUpdateRecoveryManifest(
+      dataDir,
+      makeManifest({
+        createdAtMs: now,
+        threads: [
+          makeThread("t-codex", { harnessId: "codex", interruptedAtMs: now }),
+          makeThread("t-ext", { harnessId: "antigravity", interruptedAtMs: now }),
+        ],
+      }),
+    );
+
+    const officialCalls: string[] = [];
+    const clientCalls: string[] = [];
+    const hostRecovery = createHostUpdateRecoveryRunner({
+      dataDirectory: dataDir,
+      queue: new ExternalThreadQueue(),
+      waitForPlugins: async () => undefined,
+      locateExternalThread: async (id) =>
+        id === "t-ext"
+          ? {
+              kind: "external",
+              record: { archived: false } as never,
+            }
+          : { kind: "official" },
+      resolveExternalThread: async () => ({ kind: "not-found" }),
+      startNextQueuedExternalTurn: async () => undefined,
+      publishExternalQueue: async () => undefined,
+      registerWatchProbe: () => undefined,
+      diagnose: () => undefined,
+      handleOfficialRequest: async (method, params) => {
+        const threadId = (params as { threadId?: string }).threadId ?? "";
+        officialCalls.push(`${method}:${threadId}`);
+        if (method === "thread/read") {
+          return { result: { thread: { id: threadId, archived: false } } };
+        }
+        if (method === "thread/resume") {
+          return { result: { thread: { id: threadId } } };
+        }
+        if (method === "turn/start") {
+          expect(hostRecovery.noteExternalTurnStart(threadId)).toBe(false);
+          return { result: { turn: { id: `official-resumed-${threadId}` } } };
+        }
+        return { result: {} };
+      },
+      handleClientRequest: async (method, params) => {
+        const threadId = (params as { threadId?: string }).threadId ?? "";
+        if (threadId === "t-codex") {
+          return {
+            error: {
+              code: -32078,
+              message: "Only external Harness Threads are available to this client",
+            },
+          };
+        }
+        clientCalls.push(`${method}:${threadId}`);
+        if (method === "thread/resume") {
+          return { result: { thread: { id: threadId } } };
+        }
+        if (method === "turn/start") {
+          expect(hostRecovery.noteExternalTurnStart(threadId)).toBe(false);
+          return { result: { turn: { id: `ext-resumed-${threadId}` } } };
+        }
+        return { result: {} };
+      },
+    });
+
+    await hostRecovery.start();
+    await hostRecovery.runner.whenIdle();
+
+    expect(officialCalls).toEqual([
+      "thread/read:t-codex",
+      "thread/resume:t-codex",
+      "turn/start:t-codex",
+    ]);
+    expect(clientCalls).toEqual(["thread/resume:t-ext", "turn/start:t-ext"]);
+    expect(
+      hostRecovery.runner.getState().recovery?.threads.map((t) => [t.threadId, t.status]),
+    ).toEqual([
+      ["t-codex", "resumed"],
+      ["t-ext", "resumed"],
+    ]);
+  });
 });

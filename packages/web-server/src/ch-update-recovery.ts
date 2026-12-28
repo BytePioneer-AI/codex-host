@@ -243,7 +243,10 @@ export class ChUpdateRecoveryCache {
       const result = await this.dismiss();
       if (result.dismissed && views) {
         for (const [, view] of views()) {
-          view.log.setProjection("codexhostResumableTurnId", resolveResumableTurnId(view, null));
+          view.log.setProjection(
+            "codexhostResumableTurnId",
+            resolveResumableTurnId(view, this.#recovery, this.#manuallyResumed),
+          );
         }
       }
       return result;
@@ -251,7 +254,7 @@ export class ChUpdateRecoveryCache {
   }
 
   #needsRefresh(): boolean {
-    if (!this.#recovery || this.#recovery.dismissed) return false;
+    if (!this.#recovery) return false;
     const hasPending = this.#recovery.threads.some(
       (thread) => thread.status === "pending" || thread.status === "resuming",
     );

@@ -90,11 +90,14 @@ async function assertSafeQueueDirectory(
   }
 }
 
-async function writeQueueRecordAtomic(
-  dataDirectory: string,
-  record: PersistedExternalThreadQueue,
-): Promise<void> {
-  const validated = persistedExternalThreadQueueSchema.parse(record);
+export function serializeExternalThreadQueueRecord(record: PersistedExternalThreadQueue): {
+  validated: PersistedExternalThreadQueue;
+  serialized: string;
+  byteLength: number;
+} {
+  const validated = persistedExternalThreadQueueSchema.parse(
+    record,
+  ) as PersistedExternalThreadQueue;
   const serialized = `${JSON.stringify(validated, null, 2)}\n`;
   const byteLength = Buffer.byteLength(serialized, "utf8");
   if (byteLength > EXTERNAL_THREAD_QUEUE_MAX_BYTES) {
@@ -102,6 +105,14 @@ async function writeQueueRecordAtomic(
       `External thread queue (${byteLength} bytes) exceeds maximum size (${EXTERNAL_THREAD_QUEUE_MAX_BYTES} bytes)`,
     );
   }
+  return { validated, serialized, byteLength };
+}
+
+async function writeQueueRecordAtomic(
+  dataDirectory: string,
+  record: PersistedExternalThreadQueue,
+): Promise<void> {
+  const { validated, serialized } = serializeExternalThreadQueueRecord(record);
   const directory = externalThreadQueueDirectory(dataDirectory);
   await assertSafeQueueDirectory(directory, true);
   const target = externalThreadQueuePath(dataDirectory, validated.threadId);
@@ -172,6 +183,7 @@ export class FileExternalThreadQueueStore implements ExternalThreadQueuePersiste
   readonly #dataDirectory: string;
   readonly #diagnose: (error: unknown) => void;
   readonly #writes = new Map<string, PendingThreadWrite>();
+  readonly #lastErrors = new Map<string, unknown>();
 
   constructor(dataDirectory: string, diagnose?: (error: unknown) => void) {
     this.#dataDirectory = dataDirectory;
@@ -230,6 +242,12 @@ export class FileExternalThreadQueueStore implements ExternalThreadQueuePersiste
       if (running.length === 0) break;
       await Promise.allSettled(running);
     }
+    if (this.#lastErrors.size > 0) {
+      const errors = [...this.#lastErrors.values()];
+      throw errors.length === 1
+        ? errors[0]
+        : new AggregateError(errors, "Failed to persist one or more external thread queues");
+    }
   }
 
   async #drainThread(threadId: string, entry: PendingThreadWrite): Promise<void> {
@@ -244,7 +262,9 @@ export class FileExternalThreadQueueStore implements ExternalThreadQueuePersiste
           } else {
             await writeQueueRecordAtomic(this.#dataDirectory, next);
           }
+          this.#lastErrors.delete(threadId);
         } catch (error) {
+          this.#lastErrors.set(threadId, error);
           this.#diagnose(error);
         }
       }

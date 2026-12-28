@@ -44,6 +44,7 @@ export async function reconcileCrossedRestartMemberTurn<
     threadId: string;
     hostId?: string | undefined;
     crossedRestart?: boolean | undefined;
+    deadline?: number | undefined;
     cursor?: { turnNumber?: number | undefined; scannedTo?: number | undefined } | undefined;
   },
   member: { requestedTurnId?: string | undefined } | undefined,
@@ -54,6 +55,22 @@ export async function reconcileCrossedRestartMemberTurn<
   isCurrent: () => boolean,
 ): Promise<{ defer: true } | { defer: false; redirected: boolean; page: TPage }> {
   let redirected = false;
+  if (watch.crossedRestart && !watch.hostId && !member?.requestedTurnId) {
+    const recovery = readUpdateRecoveryProbe(probe, watch.threadId);
+    if (isUpdateRecoveryDeferring(recovery?.status)) return { defer: true };
+    if (
+      recovery?.status === "resumed" &&
+      recovery.resumedTurnId &&
+      page.turn?.turnId !== recovery.resumedTurnId
+    ) {
+      page = await readMember(page, recovery.resumedTurnId);
+      if (!isCurrent()) return { defer: true };
+      if (!page.turn && (watch.deadline === undefined || Date.now() < watch.deadline)) {
+        return { defer: true };
+      }
+    }
+    return { defer: false, redirected, page };
+  }
   if (watch.crossedRestart && !watch.hostId && member?.requestedTurnId) {
     const recovery = readUpdateRecoveryProbe(probe, watch.threadId);
     if (isUpdateRecoveryDeferring(recovery?.status)) return { defer: true };
@@ -93,7 +110,7 @@ export async function reconcileCrossedRestartMemberTurn<
 }
 
 export function resolveCrossedRestartTerminalOutcome(
-  watch: { threadId: string; hostId?: string; crossedRestart?: boolean },
+  watch: { threadId: string; hostId?: string; crossedRestart?: boolean; deadline?: number },
   status: ThreadWatchOutcome,
   turnId: string | undefined,
   probe: UpdateRecoveryStatusProbe | undefined,
@@ -106,7 +123,13 @@ export function resolveCrossedRestartTerminalOutcome(
   if (isUpdateRecoveryDeferring(recovery?.status)) return { defer: true };
   if (crossedRestart && recovery?.status === "resumed") {
     if (recovery.resumedTurnId) {
-      if (turnId && turnId !== recovery.resumedTurnId) return { defer: true };
+      if (turnId && turnId !== recovery.resumedTurnId) {
+        if (watch.deadline !== undefined && Date.now() >= watch.deadline) {
+          delete watch.crossedRestart;
+          return { defer: false, outcome: "timedOut" };
+        }
+        return { defer: true };
+      }
       delete watch.crossedRestart;
       return { defer: false, outcome: status, ...(turnId ? { turnId } : {}) };
     }

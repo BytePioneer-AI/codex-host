@@ -220,6 +220,8 @@ export function v2Usage(session: SessionInfo) {
     reasoningOutputTokens: tokens.reasoning,
     cachedInputTokens: tokens.cache.read,
     cacheWriteInputTokens: tokens.cache.write,
+    totalTokens:
+      tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write,
     totalCostUsd: session.cost,
   });
 }

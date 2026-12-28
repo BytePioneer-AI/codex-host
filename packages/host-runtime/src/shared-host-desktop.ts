@@ -94,6 +94,7 @@ export function sharedHostDesktop(
     register(api: DelegationControlRegistration): (() => void) | undefined;
     connected: Set<AppServerHost>;
     running: Set<Promise<number>>;
+    onActiveWorkChanged?(): void;
   },
   streams: RemoteAppServerSessionStreams,
   request?: IncomingMessage,
@@ -167,6 +168,7 @@ export function sharedHostDesktop(
   return {
     run: async () => {
       let running: Promise<number> | undefined;
+      let unsubscribeActivity: (() => void) | undefined;
       try {
         if (nativeArguments) {
           await options.official.configureStartup(
@@ -178,14 +180,20 @@ export function sharedHostDesktop(
         options.productTelemetry?.recordSurface("codex-desktop");
         host = createHost();
         options.connected.add(host);
+        if (options.onActiveWorkChanged) {
+          unsubscribeActivity = host.subscribeActiveWorkChanged(options.onActiveWorkChanged);
+          options.onActiveWorkChanged();
+        }
         void options.hostExtensions?.seedDefaultDesktopExtensions(undefined, environment);
         running = host.run();
         options.running.add(running);
         return await running;
       } finally {
         attachment.abort();
+        unsubscribeActivity?.();
         if (host) options.connected.delete(host);
         if (running) options.running.delete(running);
+        options.onActiveWorkChanged?.();
       }
     },
     disconnect: () => {

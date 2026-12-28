@@ -837,6 +837,8 @@ export class DesktopControlRequests {
       request.method === "codexhost/update/releases" ||
       request.method === "codexhost/update/start" ||
       request.method === "codexhost/update/status" ||
+      request.method === "codexhost/update/restartWhenIdle" ||
+      request.method === "codexhost/update/cancelRestartWhenIdle" ||
       request.method === "codexhost/update/preferences/get" ||
       request.method === "codexhost/update/preferences/set"
     ) {

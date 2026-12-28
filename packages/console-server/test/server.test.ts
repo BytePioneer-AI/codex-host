@@ -776,3 +776,168 @@ it("proxies update background staging preferences to the running Host", async ()
     backgroundStagingEnabled: false,
   });
 });
+
+it("validates and proxies restart-when-idle and cancel-restart-when-idle routes", async () => {
+  const offline = await start();
+  const invalidRestart = await fetch(`${offline.base}/api/update/restart-when-idle`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({ url: "https://x" }),
+  });
+  expect(invalidRestart.status).toBe(400);
+
+  const invalidCancel = await fetch(`${offline.base}/api/update/cancel-restart-when-idle`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({ extra: true }),
+  });
+  expect(invalidCancel.status).toBe(400);
+
+  const invalidStart = await fetch(`${offline.base}/api/update/start`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({ url: "https://x" }),
+  });
+  expect(invalidStart.status).toBe(400);
+
+  const offlineRestart = await fetch(`${offline.base}/api/update/restart-when-idle`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({ autoResume: false }),
+  });
+  expect(offlineRestart.status).toBe(503);
+
+  const offlineCancel = await fetch(`${offline.base}/api/update/cancel-restart-when-idle`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({}),
+  });
+  expect(offlineCancel.status).toBe(503);
+
+  await running?.close();
+  running = undefined;
+
+  const request = vi.fn(async (method: string) => {
+    if (method === "codexhost/update/restartWhenIdle") {
+      return {
+        result: {
+          restartWhenIdle: {
+            waitingCount: 2,
+            autoResume: false,
+            requestedAt: "2026-12-28T08:00:00.000Z",
+          },
+        },
+      };
+    }
+    if (method === "codexhost/update/status") {
+      return {
+        result: {
+          status: null,
+          runningTaskCount: 1,
+          runningTasks: [
+            {
+              threadId: "thread-secret",
+              title: "Private prompt preview",
+              harnessId: "codex",
+              startedAtMs: 1,
+              waitable: true,
+              kind: "turn",
+            },
+          ],
+          restartWhenIdle: null,
+        },
+      };
+    }
+    return { result: { cancelled: true, restartWhenIdle: null } };
+  });
+  const online = await start({ host: { available: async () => true, request } });
+
+  const statusRes = await fetch(`${online.base}/api/update/status`);
+  expect(statusRes.status).toBe(200);
+  await expect(statusRes.json()).resolves.toEqual({
+    status: null,
+    runningTaskCount: 1,
+    restartWhenIdle: null,
+  });
+
+  const rpcStatusRes = await fetch(`${online.base}/api/host/request`, {
+    method: "POST",
+    headers: { origin: online.base, ...CHANGE },
+    body: JSON.stringify({ method: "codexhost/update/status", params: {} }),
+  });
+  expect(rpcStatusRes.status).toBe(200);
+  await expect(rpcStatusRes.json()).resolves.toEqual({
+    result: {
+      status: null,
+      runningTaskCount: 1,
+      restartWhenIdle: null,
+    },
+  });
+
+  const rpcCheckRequest = vi.fn(async (method: string) => {
+    if (method === "codexhost/update/check") {
+      return {
+        result: {
+          updateAvailable: true,
+          runningTaskCount: 1,
+          runningTasks: [
+            {
+              threadId: "thread-secret-check",
+              title: "Private check preview",
+              harnessId: "codex",
+              startedAtMs: 2,
+              waitable: true,
+              kind: "turn",
+            },
+          ],
+        },
+      };
+    }
+    return { error: { code: -32090, message: "unavailable" } };
+  });
+  await running?.close();
+  running = undefined;
+  const onlineCheck = await start({
+    host: { available: async () => true, request: rpcCheckRequest },
+  });
+  const rpcCheckRes = await fetch(`${onlineCheck.base}/api/host/request`, {
+    method: "POST",
+    headers: { origin: onlineCheck.base, ...CHANGE },
+    body: JSON.stringify({ method: "codexhost/update/check", params: {} }),
+  });
+  expect(rpcCheckRes.status).toBe(200);
+  await expect(rpcCheckRes.json()).resolves.toEqual({
+    result: {
+      updateAvailable: true,
+      runningTaskCount: 1,
+    },
+  });
+  const rpcErrRes = await fetch(`${onlineCheck.base}/api/host/request`, {
+    method: "POST",
+    headers: { origin: onlineCheck.base, ...CHANGE },
+    body: JSON.stringify({ method: "codexhost/update/status", params: {} }),
+  });
+  expect(rpcErrRes.status).toBe(200);
+  await expect(rpcErrRes.json()).resolves.toEqual({
+    error: { code: -32090, message: "unavailable" },
+  });
+
+  await running?.close();
+  running = undefined;
+  const onlineActions = await start({ host: { available: async () => true, request } });
+  const restartActionRes = await fetch(`${onlineActions.base}/api/update/restart-when-idle`, {
+    method: "POST",
+    headers: { origin: onlineActions.base, ...CHANGE },
+    body: JSON.stringify({ autoResume: false }),
+  });
+  expect(restartActionRes.status).toBe(200);
+  expect(request).toHaveBeenCalledWith("codexhost/update/restartWhenIdle", { autoResume: false });
+
+  const cancelRes = await fetch(`${onlineActions.base}/api/update/cancel-restart-when-idle`, {
+    method: "POST",
+    headers: { origin: onlineActions.base, ...CHANGE },
+    body: JSON.stringify({}),
+  });
+  expect(cancelRes.status).toBe(200);
+  expect(request).toHaveBeenCalledWith("codexhost/update/cancelRestartWhenIdle", {});
+});

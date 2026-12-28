@@ -32,6 +32,7 @@
   height: 7px;
   margin-top: 6px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-state-success-primary, #65af91);
 }
 

@@ -268,6 +268,7 @@
   width: 6px;
   height: 6px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-label-tertiary);
 }
 .statusDot[data-active="true"] {
@@ -625,6 +626,7 @@
   width: 18px;
   height: 18px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-settings-subpanel-fill);
   color: var(--dsw-alias-label-secondary);
   font: var(--dsw-font-xxxs-11);
@@ -799,6 +801,7 @@
   width: 7px;
   height: 7px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   border: 1.5px solid var(--dsw-alias-border-l4);
 }
 

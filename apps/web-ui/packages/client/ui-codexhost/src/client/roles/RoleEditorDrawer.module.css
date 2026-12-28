@@ -168,6 +168,7 @@
   width: 9px;
   height: 9px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--stage-accent, #8e8a84);
   box-shadow: 0 0 10px color-mix(in srgb, var(--stage-accent, #8e8a84) 80%, transparent);
 }
@@ -582,6 +583,7 @@
   padding: 0;
   border: 1px solid color-mix(in srgb, var(--swatch, #8e8a84) 70%, black);
   border-radius: 50%;
+  corner-shape: round;
   background:
     radial-gradient(
       circle at 32% 28%,

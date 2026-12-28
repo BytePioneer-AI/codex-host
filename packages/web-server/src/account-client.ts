@@ -18,7 +18,7 @@ import type { DataDir } from "./store.ts";
 import { RpcError, type EventHub } from "./transport.ts";
 
 const DEFAULT_REFRESH_LEAD_MS = 5 * 60_000;
-const DEFAULT_REFRESH_TIMEOUT_MS = 8_000;
+const DEFAULT_CLOSE_DRAIN_TIMEOUT_MS = 8_000;
 const MIN_REFRESH_DELAY_MS = 30_000;
 const REFRESH_RETRY_ON_TRANSIENT_ERROR_MS = 30_000;
 const MAX_REFRESH_RETRY_BACKOFF_MS = 30 * 60_000;
@@ -62,7 +62,7 @@ export interface AccountClientOptions {
   clientName?: string | undefined;
   fetchImpl?: typeof fetch | undefined;
   refreshLeadMs?: number | undefined;
-  refreshTimeoutMs?: number | undefined;
+  closeDrainTimeoutMs?: number | undefined;
   minPollIntervalMs?: number | undefined;
   now?: (() => number) | undefined;
   onRelayTokenChanged?: ((relayToken: string) => void) | undefined;
@@ -131,7 +131,7 @@ export class AccountClient {
   private readonly fetchImpl: typeof fetch;
   private readonly clientName: string;
   private readonly refreshLeadMs: number;
-  private readonly refreshTimeoutMs: number;
+  private readonly closeDrainTimeoutMs: number;
   private readonly minPollIntervalMs: number;
   private readonly now: () => number;
   private readonly relayTokenListeners = new Set<(relayToken: string) => void>();
@@ -175,7 +175,10 @@ export class AccountClient {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.clientName = options.clientName ?? defaultClientName();
     this.refreshLeadMs = Math.max(0, options.refreshLeadMs ?? DEFAULT_REFRESH_LEAD_MS);
-    this.refreshTimeoutMs = Math.max(10, options.refreshTimeoutMs ?? DEFAULT_REFRESH_TIMEOUT_MS);
+    this.closeDrainTimeoutMs = Math.max(
+      10,
+      options.closeDrainTimeoutMs ?? DEFAULT_CLOSE_DRAIN_TIMEOUT_MS,
+    );
     this.minPollIntervalMs = Math.max(10, options.minPollIntervalMs ?? 50);
     this.now = options.now ?? (() => Date.now());
     if (options.onRelayTokenChanged) {
@@ -252,7 +255,7 @@ export class AccountClient {
               this.closed = true;
               inflightRefreshAbort?.abort();
               resolve();
-            }, this.refreshTimeoutMs);
+            }, this.closeDrainTimeoutMs);
           });
           await Promise.race([inflightRefresh.catch(() => undefined), timeout]);
         }
@@ -749,7 +752,7 @@ export class AccountClient {
     if (!currentRefreshToken) return false;
 
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(this.refreshTimeoutMs)]);
+    const { signal } = controller;
     const execute = async (): Promise<boolean> => {
       try {
         const response = await this.fetchImpl(`${this.serviceUrl}/v1/auth/refresh`, {

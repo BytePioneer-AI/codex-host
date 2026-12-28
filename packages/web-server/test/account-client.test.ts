@@ -446,7 +446,7 @@ describe("AccountClient & Official Relay v2 relayToken integration", () => {
       data: tmp.data,
       serviceUrl: "http://127.0.0.1:1",
       isOfficialRelayActive: () => true,
-      refreshTimeoutMs: 60,
+      closeDrainTimeoutMs: 60,
       fetchImpl: async (_url, init) => {
         refreshStartedResolve?.();
         init?.signal?.addEventListener(
@@ -477,10 +477,84 @@ describe("AccountClient & Official Relay v2 relayToken integration", () => {
 
       assert.equal(signalAborted, true);
       assert.ok(elapsedMs < 2_000, `expected bounded close(), took ${elapsedMs}ms`);
+      await new Promise((resolve) => setImmediate(resolve));
       const saved = JSON.parse(
         readFileSync(tmp.data.path(ACCOUNT_SESSION_FILENAME), "utf8"),
       ) as Record<string, unknown>;
       assert.equal(saved.refreshToken, "rt-before-hang");
+    } finally {
+      releaseRefresh?.();
+      await client.close();
+      tmp.cleanup();
+    }
+  });
+
+  it("does not abort a slow in-flight refresh outside shutdown and persists its rotated token", async () => {
+    const tmp = makeTempDir();
+    let refreshStartedResolve: (() => void) | undefined;
+    const refreshStarted = new Promise<void>((resolve) => {
+      refreshStartedResolve = resolve;
+    });
+    let signalAborted = false;
+    let releaseRefresh: (() => void) | undefined;
+    const refreshRelease = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+
+    writeFileSync(
+      tmp.data.path(ACCOUNT_SESSION_FILENAME),
+      JSON.stringify({
+        version: 1,
+        refreshToken: "rt-before-slow",
+        user: { id: "u-slow", displayName: "Slow", tier: "free" },
+        syncConfig: {
+          enabled: true,
+          backend: "official",
+          domains: { roles: true, preferences: true, skills: false },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const client = new AccountClient({
+      data: tmp.data,
+      serviceUrl: "http://127.0.0.1:1",
+      closeDrainTimeoutMs: 40,
+      fetchImpl: async (_url, init) => {
+        refreshStartedResolve?.();
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            signalAborted = true;
+          },
+          { once: true },
+        );
+        await refreshRelease;
+        const nowSec = Math.floor(Date.now() / 1000);
+        return new Response(
+          JSON.stringify({
+            accessToken: makeFakeJwt({ sub: "u-slow", iat: nowSec, exp: nowSec + 3600 }),
+            refreshToken: "rt-slow-rotated",
+            user: { id: "u-slow", displayName: "Slow", tier: "free" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+    try {
+      const refreshing = client.refreshSession();
+      await refreshStarted;
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      assert.equal(signalAborted, false);
+
+      releaseRefresh?.();
+      const ok = await refreshing;
+      assert.equal(ok, true);
+      assert.equal(signalAborted, false);
+      const saved = JSON.parse(
+        readFileSync(tmp.data.path(ACCOUNT_SESSION_FILENAME), "utf8"),
+      ) as Record<string, unknown>;
+      assert.equal(saved.refreshToken, "rt-slow-rotated");
     } finally {
       releaseRefresh?.();
       await client.close();

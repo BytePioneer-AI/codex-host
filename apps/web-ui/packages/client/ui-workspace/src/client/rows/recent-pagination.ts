@@ -1,6 +1,5 @@
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceBrowserProps } from "../contract/slots.ts";
 import { delegatedChildrenByParent, type ArchivedFilter, type GroupNode } from "../tree.ts";
 import {

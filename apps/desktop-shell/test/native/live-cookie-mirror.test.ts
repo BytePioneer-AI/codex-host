@@ -61,7 +61,7 @@ function createFakeMirrorSession(initialCookies: Cookie[] = []) {
       async set(details: CookiesSetDetails) {
         const domain = details.domain ?? new URL(details.url).hostname;
         const entry: Cookie = {
-          name: details.name,
+          name: details.name ?? "",
           value: details.value ?? "",
           domain,
           hostOnly: details.domain === undefined,
@@ -364,6 +364,7 @@ describe("createLiveCookieMirror", () => {
         getSidebarSession: () => fake.session,
         collabCookieSync,
         suppressMirrorSites: (sites) => mirror.suppressSites(sites),
+        onCleanupSync: () => mirror.dispose(),
         runWorkerTask,
         now: () => 1_800_000_000_000,
       },
@@ -392,7 +393,8 @@ describe("createLiveCookieMirror", () => {
       { replace: true },
     );
 
-    mirror.dispose();
+    controller.cleanupSync?.();
+    expect(fake.listeners.size).toBe(0);
   });
 
   it("removes the listener and cancels pending debounce timers on dispose", async () => {

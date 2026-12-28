@@ -324,7 +324,10 @@ export function createNativeCapabilities(
     getSidebarSession: () => electron.session.fromPartition(SIDEBAR_BROWSER_PARTITION),
     ...(collabCookieSync ? { collabCookieSync } : {}),
     ...(liveCookieMirror
-      ? { suppressMirrorSites: (sites) => liveCookieMirror.suppressSites(sites) }
+      ? {
+          suppressMirrorSites: (sites) => liveCookieMirror.suppressSites(sites),
+          onCleanupSync: () => liveCookieMirror.dispose(),
+        }
       : {}),
   });
   liveCookieMirror?.start();

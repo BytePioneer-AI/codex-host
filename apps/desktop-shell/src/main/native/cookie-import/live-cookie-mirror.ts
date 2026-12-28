@@ -13,7 +13,14 @@ export const LIVE_COOKIE_MIRROR_DEBOUNCE_MS = 1_000;
 export const LIVE_COOKIE_MIRROR_MAX_DIRTY_SITES = 64;
 
 export type ElectronCookieChangeCause =
-  "explicit" | "overwrite" | "expired" | "evicted" | "expired-overwrite";
+  | "inserted"
+  | "inserted-no-change-overwrite"
+  | "inserted-no-value-change-overwrite"
+  | "explicit"
+  | "overwrite"
+  | "expired"
+  | "evicted"
+  | "expired-overwrite";
 
 export type ElectronCookieChangedListener = (
   event: Event,

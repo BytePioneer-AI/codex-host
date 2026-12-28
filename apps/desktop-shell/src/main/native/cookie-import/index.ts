@@ -47,6 +47,7 @@ export interface SidebarCookieImportControllerDeps {
   getHomeLogin?: () => string | null;
   collabCookieSync?: CollabCookieSyncClient;
   suppressMirrorSites?: (sites: readonly string[]) => () => void;
+  onCleanupSync?: () => void;
 }
 
 export type SidebarCookieImportController = NativeSidebarCookieImportController;
@@ -313,6 +314,7 @@ export function createSidebarCookieImportController(
   };
 
   const cleanupSync = (): void => {
+    deps.onCleanupSync?.();
     for (const controller of activeTaskControllers) {
       controller.abort();
     }

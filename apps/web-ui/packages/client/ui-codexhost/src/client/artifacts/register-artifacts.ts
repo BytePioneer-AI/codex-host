@@ -155,8 +155,8 @@ async function handleAskAgentDispatch(
   ctx: ClientContext,
   request: AskAgentDispatchRequest,
 ): Promise<AskAgentDispatchOutcome> {
-  const prompt = request.prompt.trim();
-  if (prompt.length === 0) return "unavailable";
+  if (request.prompt.trim().length === 0) return "unavailable";
+  const prompt = request.target === "new" ? request.prompt : request.prompt.trim();
 
   if (request.target === "current") {
     const binding = resolveActiveThreadBinding(ctx);
@@ -209,13 +209,12 @@ async function handleAskAgentDispatch(
   if (uiWorkspace === undefined) return "unavailable";
   if (isArtifactsLibraryOpen(ctx)) {
     artifactsStore.selectLibraryArtifact(null);
-    ctx.layout.selectPanel(null);
   }
   const projectPath = request.projectPath?.trim();
   if (projectPath && projectPath.length > 0) {
-    await uiWorkspace.startSessionInFolder(projectPath, { prompt });
+    await uiWorkspace.startSessionInFolder(projectPath, { prompt, clearPreviousDraft: true });
   } else {
-    uiWorkspace.startSession(undefined, { prompt });
+    uiWorkspace.startSession(undefined, { prompt, clearPreviousDraft: true });
   }
   return "started_new";
 }

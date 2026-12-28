@@ -392,8 +392,12 @@ export function ArtifactsLibraryPage({
 
   const handleQuickCreate = useCallback(
     (prompt: string) => {
-      onClose?.();
-      artifactsStore.insertTextIntoActiveComposer(prompt);
+      void artifactsStore.dispatchAskAgent({ target: "new", prompt }).then((outcome) => {
+        if (outcome === "unavailable") {
+          onClose?.();
+          artifactsStore.insertTextIntoActiveComposer(prompt);
+        }
+      });
     },
     [onClose],
   );

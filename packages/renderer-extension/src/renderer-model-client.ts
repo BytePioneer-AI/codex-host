@@ -1,4 +1,9 @@
-import { sendRendererThreadUsageInspect } from "./renderer-usage-control.js";
+import {
+  sendRendererAnnualReview,
+  sendRendererThreadUsageInspect,
+  type AnnualReviewParams,
+  type AnnualReviewResult,
+} from "./renderer-usage-control.js";
 import {
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
@@ -492,6 +497,7 @@ export interface RendererModelClient
   executeThreadCommand(input: ThreadCommandExecuteParams): Promise<ThreadCommandExecuteResult>;
   listThreadOwnership(input: ThreadOwnershipListParams): Promise<ThreadOwnershipListResult>;
   inspectThreadUsage(input: ThreadUsageInspectionParams): Promise<ThreadUsageInspection>;
+  getAnnualReview?(input?: AnnualReviewParams): Promise<AnnualReviewResult>;
   /** A Composer subscription can restrict reads to mounted Threads and defer them while its window is hidden. */
   subscribeThreadUsage?(
     listener: (update: ThreadUsageInspection) => void,
@@ -779,6 +785,7 @@ export function createRendererModelClient(
   };
 
   return Object.freeze({
+    getAnnualReview: (input?: AnnualReviewParams) => sendRendererAnnualReview(manager, input),
     async usesIndependentNativeInference(input?: NativeInferenceTarget): Promise<boolean> {
       if (!input) return false;
       if ("threadId" in input) {

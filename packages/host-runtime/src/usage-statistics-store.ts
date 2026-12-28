@@ -1238,3 +1238,78 @@ export function listCachedSessionIds(
   }
   return { sessionIds, complete };
 }
+
+export interface HarnessEntryTimeBounds {
+  readonly minMs: number | null;
+  readonly maxMs: number | null;
+  readonly years: readonly number[];
+  readonly complete: boolean;
+}
+
+/**
+ * Reads the earliest/latest entry timestamps and distinct civil years present in one Harness's
+ * local usage cache. Uses indexed probes against `canonical_entries` when no staged changes exist.
+ */
+export function readHarnessEntryTimeBounds(
+  filePath: string,
+  cache: HarnessUsageCache,
+  yearOfMs: (ms: number) => number,
+  yearBoundsMs: (year: number) => { readonly startMs: number; readonly endMs: number },
+): HarnessEntryTimeBounds {
+  if (cache.persistedOnDisk && cache.stagedUpserts.size === 0 && cache.stagedDeletes.size === 0) {
+    let db: DatabaseSync | null = null;
+    try {
+      db = openUsageDatabase(filePath, true);
+      const row = db
+        .prepare(
+          "SELECT MIN(occurred_at_ms) AS min_ms, MAX(occurred_at_ms) AS max_ms FROM canonical_entries WHERE occurred_at_ms > 0",
+        )
+        .get() as { min_ms?: unknown; max_ms?: unknown } | undefined;
+      const minMs = isNonNegativeSafeInt(row?.min_ms) && row.min_ms > 0 ? row.min_ms : null;
+      const maxMs = isNonNegativeSafeInt(row?.max_ms) && row.max_ms > 0 ? row.max_ms : null;
+      if (minMs === null || maxMs === null) {
+        return { minMs: null, maxMs: null, years: [], complete: true };
+      }
+      const minYear = yearOfMs(minMs);
+      const maxYear = yearOfMs(maxMs);
+      if (minYear === maxYear) {
+        return { minMs, maxMs, years: [minYear], complete: true };
+      }
+      if (maxYear >= minYear && maxYear - minYear <= 50) {
+        const existsStmt = db.prepare(
+          "SELECT EXISTS(SELECT 1 FROM canonical_entries WHERE occurred_at_ms >= ? AND occurred_at_ms < ?) AS found",
+        );
+        const years: number[] = [];
+        for (let y = minYear; y <= maxYear; y += 1) {
+          const { startMs, endMs } = yearBoundsMs(y);
+          const found = existsStmt.get(startMs, endMs) as { found?: unknown } | undefined;
+          if (found?.found) years.push(y);
+        }
+        return { minMs, maxMs, years, complete: true };
+      }
+    } catch {
+      return { minMs: null, maxMs: null, years: [], complete: false };
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // Ignore close failures.
+      }
+    }
+  }
+
+  let minMs: number | null = null;
+  let maxMs: number | null = null;
+  const years = new Set<number>();
+  const status = forEachDeduplicatedHarnessEntry(filePath, cache, null, (entry) => {
+    if (minMs === null || entry.occurredAtMs < minMs) minMs = entry.occurredAtMs;
+    if (maxMs === null || entry.occurredAtMs > maxMs) maxMs = entry.occurredAtMs;
+    years.add(yearOfMs(entry.occurredAtMs));
+  });
+  return {
+    minMs,
+    maxMs,
+    years: [...years].sort((a, b) => a - b),
+    complete: status === "complete",
+  };
+}

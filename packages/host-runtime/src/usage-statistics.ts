@@ -46,12 +46,11 @@ import {
   type SubagentRelationEdge,
 } from "./usage-subagent-rollup.js";
 
-import {
-  cacheWrite1hPrice,
-  type ModelPrice,
-  type ModelPriceCatalog,
-  type ModelPriceLookup,
-} from "./model-prices.js";
+import { type ModelPrice, type ModelPriceCatalog, type ModelPriceLookup } from "./model-prices.js";
+import type { AnnualReviewUsageSnapshot } from "./annual-review.js";
+import { usageEntryCostUsd } from "./usage-entry-pricing.js";
+
+export { usageEntryCostUsd };
 
 const STALE_AFTER_MS = 10_000;
 const DEFAULT_WARMUP_DELAY_MS = 5_000;
@@ -60,7 +59,6 @@ const REFRESH_WAIT_MS = 2_000;
 const IDLE_RELEASE_MS = 10 * 60_000;
 /** At most one checkpoint flush of a Harness's cache per interval while its sessions keep growing. */
 const PERSIST_INTERVAL_MS = 60_000;
-const TOKENS_PER_PRICE_UNIT = 1_000_000;
 const HOUR_MS = 3_600_000;
 
 export interface UsageStatisticsSource {
@@ -275,36 +273,6 @@ const RANGE_DAYS: Record<UsageStatisticsRange, number | null> = {
   "90d": 90,
   all: null,
 };
-
-/**
- * One request's API-equivalent cost at `price`; null when it cannot be priced.
- * Requires `cachedInputTokens` to be known; missing `cacheWriteInputTokens` is treated as 0
- * (no cache write surcharge).
- */
-export function usageEntryCostUsd(
-  price: ModelPrice | null,
-  entry: HarnessUsageEntry | UsageEntryView,
-): number | null {
-  const cacheRead = entry.cachedInputTokens;
-  if (!price || cacheRead === undefined) return null;
-  const cacheWrite = entry.cacheWriteInputTokens ?? 0;
-  const cacheWrite1h = cacheWrite > 0 ? (entry.cacheWrite1hInputTokens ?? 0) : 0;
-  const cacheWrite5m = Math.max(0, cacheWrite - cacheWrite1h);
-  if (
-    (cacheRead > 0 && price.cacheRead === undefined) ||
-    (cacheWrite5m > 0 && price.cacheWrite === undefined)
-  ) {
-    return null;
-  }
-  return (
-    ((entry.inputTokens - cacheRead - cacheWrite) * price.input +
-      cacheRead * (price.cacheRead ?? 0) +
-      cacheWrite5m * (price.cacheWrite ?? 0) +
-      cacheWrite1h * cacheWrite1hPrice(price) +
-      entry.outputTokens * price.output) /
-    TOKENS_PER_PRICE_UNIT
-  );
-}
 
 /**
  * Machine-wide usage from the Harnesses' local storage. Each source is parsed once per
@@ -522,6 +490,40 @@ export class UsageStatistics {
       if (this.#warming) await this.#warming;
       if (this.#refreshing) await this.#refreshing;
     }
+  }
+
+  /** Read-only snapshot of cached usage stores, labels, and pricing for annual review aggregation. */
+  async annualReviewSnapshot(refresh = false): Promise<AnnualReviewUsageSnapshot> {
+    this.#requestedAtMs = this.#now();
+    if (!this.#releaseTimer) this.#scheduleRelease(IDLE_RELEASE_MS);
+    await this.#load();
+    this.#pruneDisabledCaches();
+    if (await this.#verifyPersistedCaches()) this.#invalidateCacheEpoch();
+    const now = this.#now();
+    if (refresh || (this.#refreshedAtMs === 0 && this.#caches.size === 0 && this.#sources)) {
+      if (!this.#refreshing) this.#startRefresh();
+      await this.settled();
+    } else if (
+      !this.#refreshing &&
+      (this.#refreshedAtMs === 0 || now - this.#refreshedAtMs > this.#staleAfterMs)
+    ) {
+      this.#startRefresh();
+    }
+    return {
+      nowMs: this.#now(),
+      prices: await this.#options.prices.lookup(),
+      sources: (this.#sources?.() ?? []).map((source) => source.harness),
+      caches: new Map(
+        [...this.#caches].map(([harness, cache]) => [
+          harness,
+          { filePath: this.#file(harness), cache },
+        ]),
+      ),
+      failures: new Map(this.#failures),
+      modelLabels: new Map(this.#modelLabels),
+      subagentEdges: new Map(this.#subagentEdges),
+      onUnlistedModel: () => this.#options.prices.missing(),
+    };
   }
 
   #pruneDisabledCaches(): void {

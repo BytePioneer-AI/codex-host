@@ -2569,6 +2569,7 @@ export class AppServerHost {
       launchSettings: this.#launchSettings,
       modelPrices: this.#modelPrices,
       usageStatistics: this.#options.usageStatistics,
+      repository: this.#repository,
       externalAdapters: this.#externalAdapters,
       probeCache: this.#probeCache,
       invalidateAvailability: (harnessId) => {

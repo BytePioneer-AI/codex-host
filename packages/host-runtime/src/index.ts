@@ -57,6 +57,16 @@ export {
 } from "./group-remote-members.js";
 export { GroupRoomHost } from "./group-room-host.js";
 export { ScheduleEngine } from "./schedule-engine.js";
+export {
+  buildAnnualReview,
+  classifyRhythmArchetype,
+  collectAnnualReview,
+  extractProjectBasename,
+  handleAnnualReviewRequest,
+  type AnnualReviewBuildInput,
+  type AnnualReviewHostDependencies,
+  type AnnualReviewUsageSnapshot,
+} from "./annual-review.js";
 export type { ScheduleEngineOptions, ScheduleEngineStore } from "./schedule-engine.js";
 export { handleScheduleRequest, isScheduleMethod } from "./schedule-requests.js";
 export type { ScheduleRpc } from "./schedule-requests.js";

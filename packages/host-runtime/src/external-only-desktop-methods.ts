@@ -16,6 +16,7 @@ import {
   RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD,
   RELEASE_ANNOUNCEMENT_GET_METHOD,
   SESSIONS_RECYCLE_METHOD,
+  ANNUAL_REVIEW_METHOD,
   USAGE_STATISTICS_METHOD,
   WORKTREE_CREATE_METHOD,
   WORKTREE_INSPECT_METHOD,
@@ -47,6 +48,7 @@ export function isExternalOnlyDesktopMethod(method: string): boolean {
     method === SESSIONS_RECYCLE_METHOD ||
     method === IDLE_RELEASE_SETTINGS_METHOD ||
     method === USAGE_STATISTICS_METHOD ||
+    method === ANNUAL_REVIEW_METHOD ||
     // Settings requests from Web clients; the shared service owns these handlers too.
     method.startsWith("codexhost/codex/") ||
     method.startsWith("codexhost/account/") ||

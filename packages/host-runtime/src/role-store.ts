@@ -495,6 +495,10 @@ You facilitate this group discussion: surface blind spots and trade-offs across 
   },
 ];
 
+export const DEFAULT_ROLE_SLUGS: ReadonlySet<string> = new Set(
+  DEFAULT_ROLES.map((role) => role.slug),
+);
+
 function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
 }

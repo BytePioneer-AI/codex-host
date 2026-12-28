@@ -98,6 +98,7 @@ import {
   worktreeStorageSettingsGetParamsSchema,
   WORKTREE_STORAGE_SETTINGS_SET_METHOD,
   worktreeStorageSettingsSetParamsSchema,
+  ANNUAL_REVIEW_METHOD,
   USAGE_STATISTICS_METHOD,
   usageStatisticsParamsSchema,
   type HarnessAuthParams,
@@ -152,6 +153,7 @@ import {
   type HostReleaseAnnouncement,
 } from "./release-announcement.js";
 import { handleProductTelemetryRequest, type HostProductTelemetry } from "./product-telemetry.js";
+import { handleAnnualReviewRequest, type AnnualReviewHostDependencies } from "./annual-review.js";
 import type { UsageStatistics } from "./usage-statistics.js";
 import { handleWebConnectDevicesRequest } from "./web-connect-devices.js";
 import { readFile } from "node:fs/promises";
@@ -205,6 +207,7 @@ export interface DesktopControlRequestHost {
   readonly enablement: HarnessEnablement;
   readonly modelPrices: ModelPriceCatalog;
   readonly usageStatistics: UsageStatistics | undefined;
+  readonly repository?: AnnualReviewHostDependencies["repository"];
   readonly externalAdapters: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
   readonly probeCache?: HarnessProbeCache;
   readonly invalidateAvailability?: (harnessId: string) => void;
@@ -642,6 +645,10 @@ export class DesktopControlRequests {
       } catch (error) {
         await this.#host.writeJson(rpcError(request, -32000, errorMessage(error)));
       }
+      return true;
+    }
+    if (request.method === ANNUAL_REVIEW_METHOD) {
+      await handleAnnualReviewRequest(this.#host, request);
       return true;
     }
     if (request.method === USAGE_STATISTICS_METHOD) {

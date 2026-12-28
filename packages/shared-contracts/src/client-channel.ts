@@ -388,6 +388,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/usage/model-prices/set",
   "codexhost/usage/model-prices/default",
   "codexhost/usage/statistics/get",
+  "codexhost/annualReview/get",
   "codexhost/update/check",
   "codexhost/update/releases",
   "codexhost/update/start",

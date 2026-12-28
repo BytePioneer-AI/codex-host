@@ -16,6 +16,7 @@ import {
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  ANNUAL_REVIEW_METHOD,
   CLIENT_THREAD_SECTION_MUTATIONS,
   HARNESS_NORMALIZE_SELECTION_METHOD,
   THREAD_TREE_DETACH_METHOD,
@@ -235,6 +236,7 @@ const METHODS = new Set([
   WORKTREE_STORAGE_SETTINGS_GET_METHOD,
   WORKTREE_STORAGE_LIST_METHOD,
   WORKTREE_STORAGE_CLEAN_METHOD,
+  ANNUAL_REVIEW_METHOD,
 ]);
 
 async function requestPins(

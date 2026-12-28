@@ -1,6 +1,11 @@
 import {
+  ANNUAL_REVIEW_METHOD,
+  annualReviewParamsSchema,
+  annualReviewResultSchema,
   threadUsageInspectionParamsSchema,
   threadUsageInspectionSchema,
+  type AnnualReviewParams,
+  type AnnualReviewResult,
   type ThreadSubagentUsageEntry,
   type ThreadUsageInspection,
   type ThreadUsageInspectionParams,
@@ -1106,3 +1111,13 @@ export async function sendRendererThreadUsageInspect(
     throw error;
   }
 }
+
+export async function sendRendererAnnualReview(
+  manager: { sendRequest(method: string, params: unknown): Promise<unknown> },
+  input: AnnualReviewParams = {},
+): Promise<AnnualReviewResult> {
+  const params = annualReviewParamsSchema.parse(input);
+  return annualReviewResultSchema.parse(await manager.sendRequest(ANNUAL_REVIEW_METHOD, params));
+}
+
+export type { AnnualReviewParams, AnnualReviewResult };

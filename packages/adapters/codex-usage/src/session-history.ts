@@ -1,4 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { parseHostUsage, type HostUsage, type HarnessUsageEntry } from "@codexhost/harness-adapter";
+import { HarnessUsageSourceChangedError } from "@codexhost/harness-adapter/usage-statistics";
 import {
   captureCodexSourceDirectories,
   codexSourceDirectoriesChangedForSession,
@@ -41,7 +43,20 @@ export function createCodexSessionHistoryReader(environment: NodeJS.ProcessEnv) 
     );
     return !dirsChanged;
   };
+  /** An active Turn can append while its rollout is read; retry a bounded number of times. */
   const read = async (
+    ...args: Parameters<typeof readOnce>
+  ): Promise<CodexSessionHistory | null> => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await readOnce(...args);
+      } catch (error) {
+        if (attempt >= 2 || !HarnessUsageSourceChangedError.is(error)) throw error;
+      }
+      await delay(50 * (attempt + 1), undefined, { signal: args[1] });
+    }
+  };
+  const readOnce = async (
     sessionId: string,
     signal: AbortSignal,
     limit?: number,
@@ -145,7 +160,7 @@ export function createCodexSessionHistoryReader(environment: NodeJS.ProcessEnv) 
     }
     // An inherited read may overlap a live append or new shard for the child; never cache a mixed generation.
     if (!(await dependencyMatches(selfDependency, signal)))
-      throw new Error("Codex rollout changed while restoring history");
+      throw new HarnessUsageSourceChangedError("Codex rollout changed while restoring history");
     const inputTokens = entries.reduce((sum, r) => sum + r.inputTokens, 0);
     const outputTokens = entries.reduce((sum, r) => sum + r.outputTokens, 0);
     const cachedInputTokens = entries.every((r) => r.cachedInputTokens !== undefined)

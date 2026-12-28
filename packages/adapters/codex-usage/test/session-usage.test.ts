@@ -1,10 +1,16 @@
+import { appendFileSync, createReadStream } from "node:fs";
 import { appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createUsageStatisticsAdapter } from "../src/plugin.js";
 import { createCodexUsageStatistics } from "../src/usage-statistics.js";
 import { observeSessionUsage } from "../src/session-observation.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, createReadStream: vi.fn(actual.createReadStream) };
+});
 
 const thread = "00000000-0000-4000-8000-000000000001";
 let home: string, file: string;
@@ -181,6 +187,37 @@ describe("Codex session usage capability", () => {
     }
   });
 
+  it("retries a rollout appended while it is read, within a bound", async () => {
+    const { createReadStream: open } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const opened = vi.mocked(createReadStream);
+    let appends = 0;
+    const appendOnOpen = (times: number) => {
+      appends = 0;
+      opened.mockImplementation((...args) => {
+        if (appends < times)
+          appendFileSync(file, request(`live-${String(times)}-${String(appends++)}`));
+        return open(...args);
+      });
+    };
+    const plugin = adapter();
+    try {
+      appendOnOpen(1);
+      const history = await plugin.sessionUsage.read(thread, signal());
+      expect(history).toMatchObject({ complete: true, usage: { totalTokens: 240 } });
+      expect(history?.requests).toHaveLength(2);
+
+      await appendFile(file, request("r2"));
+      appendOnOpen(Number.POSITIVE_INFINITY);
+      await expect(plugin.sessionUsage.read(thread, signal())).rejects.toThrow(
+        "changed while reading",
+      );
+      expect(appends).toBe(3);
+    } finally {
+      opened.mockImplementation(open);
+      await plugin.close();
+    }
+  });
+
   it("restores context from legacy checkpoints and fails closed on incomplete or inherited history", async () => {
     const plugin = adapter();
     try {
@@ -302,9 +339,20 @@ describe("Codex session usage capability", () => {
           time_to_first_token_ms: 1234,
         }),
     );
+    const { createReadStream: open } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const opened = vi.mocked(createReadStream);
+    let parentGrew = false;
+    opened.mockImplementation((...args) => {
+      if (args[0] === parentFile && !parentGrew) {
+        parentGrew = true;
+        appendFileSync(parentFile, row(5, "event_msg", { type: "task_started" }));
+      }
+      return open(...args);
+    });
     const plugin = adapter();
     try {
       const restored = await plugin.sessionUsage.read(thread, signal());
+      expect(parentGrew).toBe(true);
       expect(restored).toMatchObject({
         complete: true,
         usage: { inputTokens: 200, outputTokens: 30 },
@@ -331,6 +379,7 @@ describe("Codex session usage capability", () => {
       await writeFile(parentFile, parentRows());
       expect((await plugin.sessionUsage.read(thread, signal()))?.complete).toBe(true);
     } finally {
+      opened.mockImplementation(open);
       await plugin.close();
     }
   });

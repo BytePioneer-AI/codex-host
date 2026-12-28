@@ -3,7 +3,9 @@
  */
 import {
   ARTIFACT_ERROR_CODES,
+  artifactShareOfficialProfileSchema,
   type ArtifactShareAccessMode,
+  type ArtifactShareOfficialProfile,
   type ArtifactShareTtlDays,
 } from "@codexhost/shared-contracts";
 import { z } from "zod";
@@ -17,19 +19,38 @@ const officialShareMutationResponseSchema = z.object({
   ok: z.literal(true).optional(),
   slug: z.string().min(1),
   shareUrl: z.string().min(1),
+  customSubdomain: z.string().nullable().optional(),
+  customPath: z.string().nullable().optional(),
   revision: z.number().int().positive(),
   accessMode: z.enum(["public", "code"]),
   expiresAt: z.iso.datetime().nullable().optional(),
   accessCode: z.string().min(1).optional(),
 });
 
+const officialProfileResponseSchema = artifactShareOfficialProfileSchema.extend({
+  ok: z.literal(true).optional(),
+});
+
+const officialSubdomainMutationResponseSchema = z.object({
+  ok: z.literal(true).optional(),
+  subdomain: z.string().min(1),
+  subdomains: z.array(z.string()),
+});
+
 export interface OfficialShareMutationResult {
   readonly remoteRef: string;
   readonly shareUrl: string;
+  readonly customSubdomain?: string | null | undefined;
+  readonly customPath?: string | null | undefined;
   readonly revision: number;
   readonly accessMode: ArtifactShareAccessMode;
   readonly expiresAt: string | null;
   readonly accessCode?: string | undefined;
+}
+
+export interface OfficialShareSubdomainMutationResult {
+  readonly subdomain: string;
+  readonly subdomains: readonly string[];
 }
 
 export interface OfficialShareCallContext {
@@ -108,21 +129,162 @@ function throwMappedHttpError(status: number, detail: string): never {
     throw new RpcError(
       ARTIFACT_ERROR_CODES.SHARE_AUTH_REQUIRED,
       `Official share authorization failed: ${detail}`,
-      { status },
+      { status, reason: detail },
     );
   }
   if (status === 413) {
     throw new RpcError(
       ARTIFACT_ERROR_CODES.TOO_LARGE,
       `Official share rejected payload size or quota: ${detail}`,
-      { status },
+      { status, reason: detail },
+    );
+  }
+  if (status === 409) {
+    const conflictMessages: Record<string, string> = {
+      subdomain_taken: "This subdomain is already claimed by another account.",
+      custom_path_taken: "This custom path is already in use by another active share.",
+      subdomain_in_use: "Cannot release a subdomain that still has active published shares.",
+    };
+    throw new RpcError(
+      ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR,
+      conflictMessages[detail] ?? `Official share conflict: ${detail}`,
+      { status, reason: detail },
+    );
+  }
+  if (status === 429) {
+    const limitMessages: Record<string, string> = {
+      too_many_subdomains: "You have reached the maximum number of claimed subdomains.",
+      too_many_shares: "You have reached the maximum number of active official shares.",
+    };
+    throw new RpcError(
+      ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR,
+      limitMessages[detail] ?? `Official share limit reached: ${detail}`,
+      { status, reason: detail },
+    );
+  }
+  if (status === 404 && detail === "subdomain_not_found") {
+    throw new RpcError(
+      ARTIFACT_ERROR_CODES.NOT_FOUND,
+      "The specified subdomain was not found on your account.",
+      { status, reason: detail },
     );
   }
   throw new RpcError(
     ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR,
     `Official share API error (${String(status)}): ${detail}`,
-    { status },
+    { status, reason: detail },
   );
+}
+
+export async function getOfficialShareProfile(
+  ctx: OfficialShareCallContext,
+): Promise<ArtifactShareOfficialProfile> {
+  const shareToken = await acquireShareToken(ctx);
+  const baseUrl = resolveOfficialShareApiUrl(ctx.apiUrl, ctx.env);
+  const fetchImpl = ctx.fetchImpl ?? globalThis.fetch;
+
+  const response = await fetchImpl(`${baseUrl}/v1/profile`, {
+    method: "GET",
+    headers: {
+      authorization: `Bearer ${shareToken}`,
+    },
+    ...(ctx.signal ? { signal: ctx.signal } : {}),
+  });
+
+  if (!response.ok) {
+    throwMappedHttpError(response.status, await parseErrorDetail(response));
+  }
+
+  const parsed = officialProfileResponseSchema.safeParse(await response.json());
+  if (!parsed.success) {
+    throw new RpcError(
+      ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR,
+      "Official share API returned an invalid profile response.",
+    );
+  }
+
+  return {
+    subdomains: parsed.data.subdomains,
+    maxSubdomains: parsed.data.maxSubdomains,
+    activeShares: parsed.data.activeShares,
+    maxShares: parsed.data.maxShares,
+    usedBytes: parsed.data.usedBytes,
+    quotaBytes: parsed.data.quotaBytes,
+    baseDomain: parsed.data.baseDomain,
+  };
+}
+
+export async function claimOfficialSubdomain(
+  ctx: OfficialShareCallContext,
+  params: { readonly subdomain: string },
+): Promise<OfficialShareSubdomainMutationResult> {
+  const shareToken = await acquireShareToken(ctx);
+  const baseUrl = resolveOfficialShareApiUrl(ctx.apiUrl, ctx.env);
+  const fetchImpl = ctx.fetchImpl ?? globalThis.fetch;
+
+  const response = await fetchImpl(`${baseUrl}/v1/subdomains`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${shareToken}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ subdomain: params.subdomain }),
+    ...(ctx.signal ? { signal: ctx.signal } : {}),
+  });
+
+  if (!response.ok) {
+    throwMappedHttpError(response.status, await parseErrorDetail(response));
+  }
+
+  const parsed = officialSubdomainMutationResponseSchema.safeParse(await response.json());
+  if (!parsed.success) {
+    throw new RpcError(
+      ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR,
+      "Official share API returned an invalid subdomain claim response.",
+    );
+  }
+
+  return {
+    subdomain: parsed.data.subdomain,
+    subdomains: parsed.data.subdomains,
+  };
+}
+
+export async function releaseOfficialSubdomain(
+  ctx: OfficialShareCallContext,
+  params: { readonly subdomain: string },
+): Promise<OfficialShareSubdomainMutationResult> {
+  const shareToken = await acquireShareToken(ctx);
+  const baseUrl = resolveOfficialShareApiUrl(ctx.apiUrl, ctx.env);
+  const fetchImpl = ctx.fetchImpl ?? globalThis.fetch;
+
+  const response = await fetchImpl(
+    `${baseUrl}/v1/subdomains/${encodeURIComponent(params.subdomain)}`,
+    {
+      method: "DELETE",
+      headers: {
+        authorization: `Bearer ${shareToken}`,
+      },
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
+    },
+  );
+
+  if (!response.ok) {
+    throwMappedHttpError(response.status, await parseErrorDetail(response));
+  }
+
+  const parsed = officialSubdomainMutationResponseSchema.safeParse(await response.json());
+  if (!parsed.success) {
+    throw new RpcError(
+      ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR,
+      "Official share API returned an invalid subdomain release response.",
+    );
+  }
+
+  return {
+    subdomain: parsed.data.subdomain,
+    subdomains: parsed.data.subdomains,
+  };
 }
 
 export async function publishOfficialShare(
@@ -131,6 +293,8 @@ export async function publishOfficialShare(
     readonly bundle: PackedArtifactBundle;
     readonly accessMode: ArtifactShareAccessMode;
     readonly ttlDays?: ArtifactShareTtlDays | undefined;
+    readonly customSubdomain?: string | null | undefined;
+    readonly customPath?: string | null | undefined;
   },
 ): Promise<OfficialShareMutationResult> {
   const shareToken = await acquireShareToken(ctx);
@@ -147,6 +311,8 @@ export async function publishOfficialShare(
       title: params.bundle.title,
       accessMode: params.accessMode,
       ...(params.ttlDays !== undefined ? { ttlDays: params.ttlDays } : {}),
+      ...(params.customSubdomain !== undefined ? { customSubdomain: params.customSubdomain } : {}),
+      ...(params.customPath !== undefined ? { customPath: params.customPath } : {}),
       files: serializeBundleFiles(params.bundle),
     }),
     ...(ctx.signal ? { signal: ctx.signal } : {}),
@@ -167,6 +333,10 @@ export async function publishOfficialShare(
   return {
     remoteRef: parsed.data.slug,
     shareUrl: parsed.data.shareUrl,
+    ...(parsed.data.customSubdomain !== undefined
+      ? { customSubdomain: parsed.data.customSubdomain }
+      : {}),
+    ...(parsed.data.customPath !== undefined ? { customPath: parsed.data.customPath } : {}),
     revision: parsed.data.revision,
     accessMode: parsed.data.accessMode,
     expiresAt: parsed.data.expiresAt ?? null,
@@ -182,6 +352,8 @@ export async function updateOfficialShare(
     readonly accessMode?: ArtifactShareAccessMode | undefined;
     readonly resetAccessCode?: boolean | undefined;
     readonly ttlDays?: ArtifactShareTtlDays | undefined;
+    readonly customSubdomain?: string | null | undefined;
+    readonly customPath?: string | null | undefined;
   },
 ): Promise<OfficialShareMutationResult> {
   const shareToken = await acquireShareToken(ctx);
@@ -199,6 +371,8 @@ export async function updateOfficialShare(
       ...(params.accessMode !== undefined ? { accessMode: params.accessMode } : {}),
       ...(params.resetAccessCode !== undefined ? { resetAccessCode: params.resetAccessCode } : {}),
       ...(params.ttlDays !== undefined ? { ttlDays: params.ttlDays } : {}),
+      ...(params.customSubdomain !== undefined ? { customSubdomain: params.customSubdomain } : {}),
+      ...(params.customPath !== undefined ? { customPath: params.customPath } : {}),
       files: serializeBundleFiles(params.bundle),
     }),
     ...(ctx.signal ? { signal: ctx.signal } : {}),
@@ -219,6 +393,10 @@ export async function updateOfficialShare(
   return {
     remoteRef: parsed.data.slug,
     shareUrl: parsed.data.shareUrl,
+    ...(parsed.data.customSubdomain !== undefined
+      ? { customSubdomain: parsed.data.customSubdomain }
+      : {}),
+    ...(parsed.data.customPath !== undefined ? { customPath: parsed.data.customPath } : {}),
     revision: parsed.data.revision,
     accessMode: parsed.data.accessMode,
     expiresAt: parsed.data.expiresAt ?? null,

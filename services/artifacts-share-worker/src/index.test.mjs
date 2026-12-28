@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
   SHARE_COOKIE_NAME,
+  SHARE_SCOPED_COOKIE_NAME,
   SHARE_TOKEN_AUDIENCE,
   base64UrlEncodeBytes,
   base64UrlEncodeString,
@@ -12,14 +13,19 @@ import {
 import { runCleanupCron } from "./cleanup-cron.mjs";
 import { createArtifactsShareWorkerHandler } from "./index.mjs";
 
-const MIGRATION_SQL = readFileSync(
+const MIGRATION_0001_SQL = readFileSync(
   resolve(import.meta.dirname, "../migrations/0001_init.sql"),
+  "utf8",
+);
+const MIGRATION_0002_SQL = readFileSync(
+  resolve(import.meta.dirname, "../migrations/0002_custom_subdomains.sql"),
   "utf8",
 );
 
 function createMockD1() {
   const sqlite = new DatabaseSync(":memory:");
-  sqlite.exec(MIGRATION_SQL);
+  sqlite.exec(MIGRATION_0001_SQL);
+  sqlite.exec(MIGRATION_0002_SQL);
 
   function wrapStatement(sql, params = []) {
     return {
@@ -541,4 +547,468 @@ test("enforces cross-account ownership isolation, JWT audience checks, and Cron 
   assert.equal(h.bucket.store.has(`shares/${share1.slug}/r1/index.html`), false);
   assert.equal(h.bucket.store.has(`shares/${share1.slug}/r2/index.html`), true);
   assert.equal(h.bucket.store.has(`shares/${share2.slug}/r1/index.html`), false);
+});
+
+test("manages custom subdomains with reserved words, 3-subdomain quota, cross-user isolation, and release guards", async () => {
+  const h = await createTestHarness();
+  const aliceToken = await h.issueToken("user_alice");
+  const bobToken = await h.issueToken("user_bob");
+
+  // Initial profile
+  const profile0Res = await h.apiReq("/v1/profile", { method: "GET", token: aliceToken });
+  assert.equal(profile0Res.status, 200);
+  const profile0 = await profile0Res.json();
+  assert.deepEqual(profile0.subdomains, []);
+  assert.equal(profile0.maxSubdomains, 3);
+  assert.equal(profile0.activeShares, 0);
+  assert.equal(profile0.baseDomain, "chost.page");
+
+  // Reserved words and invalid labels are rejected
+  for (const invalid of ["www", "admin", "codexhost", "xn--abc", "ab", "-bad", "bad-", "a_b"]) {
+    const res = await h.apiReq("/v1/subdomains", {
+      method: "POST",
+      token: aliceToken,
+      body: { subdomain: invalid },
+    });
+    assert.equal(res.status, 400, `expected 400 for ${invalid}`);
+    assert.equal((await res.json()).error, "invalid_subdomain");
+  }
+
+  // Claim succeeds (201) and re-claim by same user is idempotent (200)
+  const claim1 = await h.apiReq("/v1/subdomains", {
+    method: "POST",
+    token: aliceToken,
+    body: { subdomain: "ChongWen" },
+  });
+  assert.equal(claim1.status, 201);
+  assert.deepEqual((await claim1.json()).subdomains, ["chongwen"]);
+
+  const reclaim1 = await h.apiReq("/v1/subdomains", {
+    method: "POST",
+    token: aliceToken,
+    body: { subdomain: "chongwen" },
+  });
+  assert.equal(reclaim1.status, 200);
+  assert.deepEqual((await reclaim1.json()).subdomains, ["chongwen"]);
+
+  // Bob cannot squat Alice's claimed subdomain
+  const bobSquat = await h.apiReq("/v1/subdomains", {
+    method: "POST",
+    token: bobToken,
+    body: { subdomain: "chongwen" },
+  });
+  assert.equal(bobSquat.status, 409);
+  assert.equal((await bobSquat.json()).error, "subdomain_taken");
+
+  // Bob publishes a random share; Alice cannot claim Bob's active random slug as subdomain
+  const bobRandRes = await h.apiReq("/v1/shares", {
+    method: "POST",
+    token: bobToken,
+    body: {
+      title: "Bob Random",
+      files: [
+        { path: "index.html", mediaType: "text/html", encoding: "utf8", content: "<p>b</p>" },
+      ],
+    },
+  });
+  assert.equal(bobRandRes.status, 201);
+  const bobRand = await bobRandRes.json();
+
+  const aliceSquatSlug = await h.apiReq("/v1/subdomains", {
+    method: "POST",
+    token: aliceToken,
+    body: { subdomain: bobRand.slug },
+  });
+  assert.equal(aliceSquatSlug.status, 409);
+  assert.equal((await aliceSquatSlug.json()).error, "subdomain_taken");
+
+  // Alice hits the 3-subdomain limit
+  assert.equal(
+    (
+      await h.apiReq("/v1/subdomains", {
+        method: "POST",
+        token: aliceToken,
+        body: { subdomain: "lab-two" },
+      })
+    ).status,
+    201,
+  );
+  assert.equal(
+    (
+      await h.apiReq("/v1/subdomains", {
+        method: "POST",
+        token: aliceToken,
+        body: { subdomain: "lab-three" },
+      })
+    ).status,
+    201,
+  );
+  const fourth = await h.apiReq("/v1/subdomains", {
+    method: "POST",
+    token: aliceToken,
+    body: { subdomain: "lab-four" },
+  });
+  assert.equal(fourth.status, 429);
+  assert.equal((await fourth.json()).error, "too_many_subdomains");
+
+  // Publish on chongwen blocks release until revoked
+  const pubRes = await h.apiReq("/v1/shares", {
+    method: "POST",
+    token: aliceToken,
+    body: {
+      title: "Active On Subdomain",
+      customSubdomain: "chongwen",
+      customPath: "demo",
+      files: [
+        { path: "index.html", mediaType: "text/html", encoding: "utf8", content: "<p>hi</p>" },
+      ],
+    },
+  });
+  assert.equal(pubRes.status, 201);
+  const pub = await pubRes.json();
+
+  // Bob cannot release Alice's subdomain
+  const bobDel = await h.apiReq("/v1/subdomains/chongwen", { method: "DELETE", token: bobToken });
+  assert.equal(bobDel.status, 404);
+
+  // Alice cannot release while active share uses it
+  const inUseDel = await h.apiReq("/v1/subdomains/chongwen", {
+    method: "DELETE",
+    token: aliceToken,
+  });
+  assert.equal(inUseDel.status, 409);
+  assert.equal((await inUseDel.json()).error, "subdomain_in_use");
+
+  // Revoke share, then release succeeds and frees subdomain for Bob
+  assert.equal(
+    (await h.apiReq(`/v1/shares/${pub.slug}`, { method: "DELETE", token: aliceToken })).status,
+    200,
+  );
+  const releaseRes = await h.apiReq("/v1/subdomains/chongwen", {
+    method: "DELETE",
+    token: aliceToken,
+  });
+  assert.equal(releaseRes.status, 200);
+  assert.deepEqual((await releaseRes.json()).subdomains, ["lab-two", "lab-three"]);
+
+  const bobClaimFreed = await h.apiReq("/v1/subdomains", {
+    method: "POST",
+    token: bobToken,
+    body: { subdomain: "chongwen" },
+  });
+  assert.equal(bobClaimFreed.status, 201);
+});
+
+test("auto-claims subdomain on first publish, handles 301 trailing slash, relative assets, path conflicts, expiry reuse, and revoke release", async () => {
+  const h = await createTestHarness();
+  const aliceToken = await h.issueToken("user_alice");
+
+  // Seamless first publish auto-claims subdomain 'studio-alpha'
+  const pub1Res = await h.apiReq("/v1/shares", {
+    method: "POST",
+    token: aliceToken,
+    body: {
+      title: "Quota Calc",
+      customSubdomain: "studio-alpha",
+      customPath: "/quota-calc/",
+      ttlDays: 7,
+      files: [
+        {
+          path: "index.html",
+          mediaType: "text/html; charset=utf-8",
+          encoding: "utf8",
+          content: "<script src='./app.js'></script><h1>Quota</h1>",
+        },
+        {
+          path: "app.js",
+          mediaType: "application/javascript; charset=utf-8",
+          encoding: "utf8",
+          content: "console.log('quota');",
+        },
+      ],
+    },
+  });
+  assert.equal(pub1Res.status, 201);
+  const pub1 = await pub1Res.json();
+  assert.equal(pub1.customSubdomain, "studio-alpha");
+  assert.equal(pub1.customPath, "quota-calc");
+  assert.equal(pub1.shareUrl, "https://studio-alpha.chost.page/quota-calc/");
+
+  // Subdomain was auto-claimed in profile
+  const profile = await (
+    await h.apiReq("/v1/profile", { method: "GET", token: aliceToken })
+  ).json();
+  assert.deepEqual(profile.subdomains, ["studio-alpha"]);
+  assert.equal(profile.activeShares, 1);
+
+  // Accessing without trailing slash returns 301 preserving query string
+  const redirectRes = await h.publicReq("studio-alpha", "/quota-calc?tab=2");
+  assert.equal(redirectRes.status, 301);
+  assert.equal(redirectRes.headers.get("location"), "/quota-calc/?tab=2");
+
+  // Accessing with trailing slash & relative asset resolves correctly
+  const indexRes = await h.publicReq("studio-alpha", "/quota-calc/");
+  assert.equal(indexRes.status, 200);
+  assert.equal(await indexRes.text(), "<script src='./app.js'></script><h1>Quota</h1>");
+
+  const assetRes = await h.publicReq("studio-alpha", "/quota-calc/app.js");
+  assert.equal(assetRes.status, 200);
+  assert.equal(await assetRes.text(), "console.log('quota');");
+
+  // Internal random slug origin must NOT serve a custom-subdomain share
+  const rawSlugRes = await h.publicReq(pub1.slug, "/");
+  assert.equal(rawSlugRes.status, 404);
+
+  // Claimed subdomain root with no root share returns clean 404 HTML
+  const missingRootRes = await h.publicReq("studio-alpha", "/");
+  assert.equal(missingRootRes.status, 404);
+  assert.ok((await missingRootRes.text()).includes("Share not found"));
+
+  // Duplicate custom path on same subdomain returns 409 custom_path_taken
+  const dupRes = await h.apiReq("/v1/shares", {
+    method: "POST",
+    token: aliceToken,
+    body: {
+      title: "Duplicate",
+      customSubdomain: "studio-alpha",
+      customPath: "quota-calc",
+      files: [
+        { path: "index.html", mediaType: "text/html", encoding: "utf8", content: "<p>dup</p>" },
+      ],
+    },
+  });
+  assert.equal(dupRes.status, 409);
+  assert.equal((await dupRes.json()).error, "custom_path_taken");
+
+  // PUT without customSubdomain/customPath preserves existing route
+  const updRes = await h.apiReq(`/v1/shares/${pub1.slug}`, {
+    method: "PUT",
+    token: aliceToken,
+    body: {
+      files: [
+        {
+          path: "index.html",
+          mediaType: "text/html",
+          encoding: "utf8",
+          content: "<h1>Quota v2</h1>",
+        },
+      ],
+    },
+  });
+  assert.equal(updRes.status, 200);
+  const upd = await updRes.json();
+  assert.equal(upd.shareUrl, "https://studio-alpha.chost.page/quota-calc/");
+  assert.equal(
+    await (await h.publicReq("studio-alpha", "/quota-calc/")).text(),
+    "<h1>Quota v2</h1>",
+  );
+
+  // Revoking frees the custom path for immediate reuse
+  assert.equal(
+    (await h.apiReq(`/v1/shares/${pub1.slug}`, { method: "DELETE", token: aliceToken })).status,
+    200,
+  );
+  const reuseRes = await h.apiReq("/v1/shares", {
+    method: "POST",
+    token: aliceToken,
+    body: {
+      title: "Quota Calc Reborn",
+      customSubdomain: "studio-alpha",
+      customPath: "quota-calc",
+      ttlDays: 7,
+      files: [
+        {
+          path: "index.html",
+          mediaType: "text/html",
+          encoding: "utf8",
+          content: "<h1>Reborn</h1>",
+        },
+      ],
+    },
+  });
+  assert.equal(reuseRes.status, 201);
+  assert.equal(await (await h.publicReq("studio-alpha", "/quota-calc/")).text(), "<h1>Reborn</h1>");
+
+  // After TTL expires, publishing on same path clears the expired row and succeeds
+  h.advanceTime(8 * 86_400_000);
+  const afterExpiryToken = await h.issueToken("user_alice");
+  const reuseExpiredRes = await h.apiReq("/v1/shares", {
+    method: "POST",
+    token: afterExpiryToken,
+    body: {
+      title: "Quota Calc Fresh",
+      customSubdomain: "studio-alpha",
+      customPath: "quota-calc",
+      ttlDays: 30,
+      files: [
+        { path: "index.html", mediaType: "text/html", encoding: "utf8", content: "<h1>Fresh</h1>" },
+      ],
+    },
+  });
+  assert.equal(reuseExpiredRes.status, 201);
+  assert.equal(await (await h.publicReq("studio-alpha", "/quota-calc/")).text(), "<h1>Fresh</h1>");
+});
+
+test("isolates access-code cookies across sibling paths and root on the same custom subdomain", async () => {
+  const h = await createTestHarness();
+  const aliceToken = await h.issueToken("user_alice");
+
+  const rootShare = await (
+    await h.apiReq("/v1/shares", {
+      method: "POST",
+      token: aliceToken,
+      body: {
+        title: "Root Secret",
+        accessMode: "code",
+        customSubdomain: "acme-docs",
+        customPath: "",
+        files: [
+          {
+            path: "index.html",
+            mediaType: "text/html",
+            encoding: "utf8",
+            content: "<h1>Root</h1>",
+          },
+        ],
+      },
+    })
+  ).json();
+
+  const alphaShare = await (
+    await h.apiReq("/v1/shares", {
+      method: "POST",
+      token: aliceToken,
+      body: {
+        title: "Alpha Secret",
+        accessMode: "code",
+        customSubdomain: "acme-docs",
+        customPath: "alpha",
+        files: [
+          {
+            path: "index.html",
+            mediaType: "text/html",
+            encoding: "utf8",
+            content: "<h1>Alpha</h1>",
+          },
+          {
+            path: "data.json",
+            mediaType: "application/json",
+            encoding: "utf8",
+            content: '{"ok":"alpha"}',
+          },
+        ],
+      },
+    })
+  ).json();
+
+  const betaShare = await (
+    await h.apiReq("/v1/shares", {
+      method: "POST",
+      token: aliceToken,
+      body: {
+        title: "Beta Secret",
+        accessMode: "code",
+        customSubdomain: "acme-docs",
+        customPath: "beta",
+        files: [
+          {
+            path: "index.html",
+            mediaType: "text/html",
+            encoding: "utf8",
+            content: "<h1>Beta</h1>",
+          },
+        ],
+      },
+    })
+  ).json();
+
+  // Gate pages point to path-scoped unlock endpoints
+  const alphaGate = await h.publicReq("acme-docs", "/alpha/");
+  assert.equal(alphaGate.status, 401);
+  assert.ok((await alphaGate.text()).includes('action="/alpha/__chost_unlock"'));
+
+  const rootGate = await h.publicReq("acme-docs", "/");
+  assert.equal(rootGate.status, 401);
+  assert.ok((await rootGate.text()).includes('action="/__chost_unlock"'));
+
+  // Unlock /alpha/ -> __Secure-chost_share scoped to Path=/alpha/
+  const alphaUnlock = await h.publicReq("acme-docs", "/alpha/__chost_unlock", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ code: alphaShare.accessCode, next: "/alpha/" }).toString(),
+  });
+  assert.equal(alphaUnlock.status, 303);
+  assert.equal(alphaUnlock.headers.get("location"), "/alpha/");
+  const alphaSetCookie = alphaUnlock.headers.get("set-cookie") || "";
+  assert.ok(alphaSetCookie.startsWith(`${SHARE_SCOPED_COOKIE_NAME}=`));
+  assert.ok(alphaSetCookie.includes("Path=/alpha/;"));
+  assert.ok(alphaSetCookie.includes("HttpOnly"));
+  assert.ok(alphaSetCookie.includes("Secure"));
+  assert.ok(alphaSetCookie.includes("SameSite=Lax"));
+  const alphaCookiePair = alphaSetCookie.split(";")[0];
+
+  // Unlock root / -> __Host-chost_share scoped to Path=/
+  const rootUnlock = await h.publicReq("acme-docs", "/__chost_unlock", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ code: rootShare.accessCode, next: "/" }).toString(),
+  });
+  assert.equal(rootUnlock.status, 303);
+  const rootSetCookie = rootUnlock.headers.get("set-cookie") || "";
+  assert.ok(rootSetCookie.startsWith(`${SHARE_COOKIE_NAME}=`));
+  assert.ok(rootSetCookie.includes("Path=/;"));
+  const rootCookiePair = rootSetCookie.split(";")[0];
+
+  // Alpha cookie unlocks /alpha/ and /alpha/data.json
+  assert.equal(
+    (await h.publicReq("acme-docs", "/alpha/", { headers: { cookie: alphaCookiePair } })).status,
+    200,
+  );
+  assert.equal(
+    await (
+      await h.publicReq("acme-docs", "/alpha/data.json", { headers: { cookie: alphaCookiePair } })
+    ).text(),
+    '{"ok":"alpha"}',
+  );
+
+  // Alpha cookie NEVER unlocks /beta/ or / even if manually replayed in Cookie header
+  assert.equal(
+    (await h.publicReq("acme-docs", "/beta/", { headers: { cookie: alphaCookiePair } })).status,
+    401,
+  );
+  assert.equal(
+    (await h.publicReq("acme-docs", "/", { headers: { cookie: alphaCookiePair } })).status,
+    401,
+  );
+
+  // Root __Host- cookie unlocks / but NEVER unlocks /alpha/ or /beta/
+  assert.equal(
+    (await h.publicReq("acme-docs", "/", { headers: { cookie: rootCookiePair } })).status,
+    200,
+  );
+  assert.equal(
+    (await h.publicReq("acme-docs", "/alpha/", { headers: { cookie: rootCookiePair } })).status,
+    401,
+  );
+  assert.equal(
+    (await h.publicReq("acme-docs", "/beta/", { headers: { cookie: rootCookiePair } })).status,
+    401,
+  );
+
+  // Beta unlocks independently with its own access code
+  const betaUnlock = await h.publicReq("acme-docs", "/beta/__chost_unlock", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ code: betaShare.accessCode, next: "/beta/" }).toString(),
+  });
+  assert.equal(betaUnlock.status, 303);
+  const betaCookiePair = (betaUnlock.headers.get("set-cookie") || "").split(";")[0];
+  assert.equal(
+    await (
+      await h.publicReq("acme-docs", "/beta/", {
+        headers: { cookie: `${alphaCookiePair}; ${betaCookiePair}` },
+      })
+    ).text(),
+    "<h1>Beta</h1>",
+  );
 });

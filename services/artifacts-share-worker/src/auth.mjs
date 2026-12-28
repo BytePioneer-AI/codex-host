@@ -2,7 +2,9 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
 
 export const SHARE_TOKEN_AUDIENCE = "codexhost-artifacts-share";
-export const SHARE_COOKIE_NAME = "__Host-chost_share";
+export const SHARE_ROOT_COOKIE_NAME = "__Host-chost_share";
+export const SHARE_SCOPED_COOKIE_NAME = "__Secure-chost_share";
+export const SHARE_COOKIE_NAME = SHARE_ROOT_COOKIE_NAME;
 export const SHARE_COOKIE_TTL_SEC = 24 * 60 * 60;
 
 const SLUG_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
@@ -194,9 +196,44 @@ export async function verifyShareCookie(cookieValue, { slug, authEpoch, secret, 
   }
 }
 
-export function serializeShareCookie(value, maxAgeSec) {
+export function getShareCookieConfig(customPath) {
+  const normalizedPath =
+    typeof customPath === "string" ? customPath.trim().replace(/^\/+|\/+$/g, "") : "";
+  if (!normalizedPath) {
+    return {
+      name: SHARE_ROOT_COOKIE_NAME,
+      path: "/",
+    };
+  }
+  return {
+    name: SHARE_SCOPED_COOKIE_NAME,
+    path: `/${normalizedPath}/`,
+  };
+}
+
+export function serializeShareCookie(value, maxAgeSec, options = {}) {
   const maxAge = Math.max(0, Math.floor(maxAgeSec));
-  return `${SHARE_COOKIE_NAME}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
+  const name = options.name || SHARE_ROOT_COOKIE_NAME;
+  const path = options.path || "/";
+  return `${name}=${encodeURIComponent(value)}; Path=${path}; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
+}
+
+export function parseCookieValues(request, targetName) {
+  const header = request.headers.get("cookie") || "";
+  const values = [];
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    if (name !== targetName) continue;
+    const val = part.slice(idx + 1).trim();
+    try {
+      values.push(decodeURIComponent(val));
+    } catch {
+      values.push(val);
+    }
+  }
+  return values;
 }
 
 export function parseCookies(request) {

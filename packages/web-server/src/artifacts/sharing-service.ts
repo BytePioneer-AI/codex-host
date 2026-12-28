@@ -1,7 +1,7 @@
 /**
  * Web-server exclusive public sharing RPC service for Artifacts V1.
  *
- * Registers all 8 `ARTIFACTS_WEB_SHARE_RPC_METHODS`, enforces Web Server authentication
+ * Registers all 11 `ARTIFACTS_WEB_SHARE_RPC_METHODS`, enforces Web Server authentication
  * (`context.auth !== undefined`) on every call, executes official (`*.chost.page`) or
  * BYO Cloudflare Workers Static Assets deployments, and persists share records to the
  * owning Host's `artifact_shares` ledger.
@@ -12,22 +12,30 @@ import {
   ARTIFACTS_SHARES_REMOVE_METHOD,
   ARTIFACTS_SHARES_UPSERT_METHOD,
   ARTIFACTS_SHARE_LIST_METHOD,
+  ARTIFACTS_SHARE_OFFICIAL_PROFILE_METHOD,
   ARTIFACTS_SHARE_PROVIDER_CONFIG_CLEAR_METHOD,
   ARTIFACTS_SHARE_PROVIDER_CONFIG_GET_METHOD,
   ARTIFACTS_SHARE_PROVIDER_CONFIG_SET_METHOD,
   ARTIFACTS_SHARE_PUBLISH_METHOD,
   ARTIFACTS_SHARE_REVOKE_METHOD,
   ARTIFACTS_SHARE_STATUS_METHOD,
+  ARTIFACTS_SHARE_SUBDOMAIN_CLAIM_METHOD,
+  ARTIFACTS_SHARE_SUBDOMAIN_RELEASE_METHOD,
   ARTIFACTS_SHARE_UPDATE_METHOD,
   ARTIFACT_ERROR_CODES,
+  ARTIFACT_SHARE_CUSTOM_SUBDOMAIN_PATTERN,
   artifactShareProviderConfigSetParamsSchema,
   artifactShareProviderSchema,
   artifactSharePublishParamsSchema,
   artifactShareRecordSchema,
   artifactShareRevokeParamsSchema,
   artifactShareStatusParamsSchema,
+  artifactShareSubdomainParamsSchema,
   artifactShareUpdateParamsSchema,
+  normalizeArtifactShareCustomPath,
+  normalizeArtifactShareSubdomain,
   remotePeerHostIdSchema,
+  type ArtifactShareOfficialProfile,
   type ArtifactSharePublishResult,
   type ArtifactShareRecord,
   type ArtifactShareStatusResult,
@@ -43,9 +51,13 @@ import {
   revokeCloudflareShare,
 } from "./provider-cloudflare.ts";
 import {
+  claimOfficialSubdomain,
+  getOfficialShareProfile,
   publishOfficialShare,
+  releaseOfficialSubdomain,
   revokeOfficialShare,
   updateOfficialShare,
+  type OfficialShareSubdomainMutationResult,
 } from "./provider-official.ts";
 import type { ArtifactsHostClient, ArtifactsPeerSource } from "./rpc.ts";
 import { SharingCredentialsStore } from "./sharing-credentials.ts";
@@ -79,6 +91,69 @@ function assertAuthenticated(context: RpcContext): void {
       "Public artifact sharing requires Web Server authentication.",
     );
   }
+}
+
+function normalizeOfficialCustomRoute(
+  params: {
+    readonly customSubdomain?: string | null | undefined;
+    readonly customPath?: string | null | undefined;
+  },
+  options: { readonly allowPathWithoutSubdomain: boolean },
+): {
+  readonly customSubdomain?: string | null | undefined;
+  readonly customPath?: string | null | undefined;
+} {
+  let customSubdomain: string | null | undefined;
+  if (params.customSubdomain !== undefined) {
+    if (params.customSubdomain === null || params.customSubdomain.trim().length === 0) {
+      customSubdomain = null;
+    } else {
+      const normalized = normalizeArtifactShareSubdomain(params.customSubdomain);
+      if (!normalized) {
+        throw new RpcError(
+          ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR,
+          "Invalid custom subdomain format or reserved name.",
+          { reason: "invalid_subdomain" },
+        );
+      }
+      customSubdomain = normalized;
+    }
+  }
+
+  let customPath: string | null | undefined;
+  if (params.customPath !== undefined) {
+    if (params.customPath === null) {
+      customPath = "";
+    } else {
+      const normalized = normalizeArtifactShareCustomPath(params.customPath);
+      if (normalized === null) {
+        throw new RpcError(
+          ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR,
+          "Invalid custom path format.",
+          { reason: "invalid_custom_path" },
+        );
+      }
+      customPath = normalized;
+    }
+  }
+
+  const hasNonEmptyPath = typeof customPath === "string" && customPath.length > 0;
+  if (
+    hasNonEmptyPath &&
+    (customSubdomain === null ||
+      (!options.allowPathWithoutSubdomain && customSubdomain === undefined))
+  ) {
+    throw new RpcError(
+      ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR,
+      "A custom path requires a custom subdomain.",
+      { reason: "custom_subdomain_required" },
+    );
+  }
+
+  return {
+    ...(customSubdomain !== undefined ? { customSubdomain } : {}),
+    ...(customPath !== undefined ? { customPath } : {}),
+  };
 }
 
 export class WebArtifactsSharing {
@@ -169,16 +244,95 @@ export class WebArtifactsSharing {
     const accountStatus = this.options.accountClient?.status();
     const officialLoggedIn = accountStatus?.state === "signed-in";
     const officialAccountEmail = officialLoggedIn ? (accountStatus.user?.email ?? null) : null;
+    let officialProfile: ArtifactShareOfficialProfile | null = null;
+    if (officialLoggedIn && this.options.accountClient) {
+      try {
+        officialProfile = await getOfficialShareProfile({
+          accountClient: this.options.accountClient,
+          apiUrl: this.options.officialApiUrl,
+          env: this.options.env,
+          fetchImpl: this.options.fetchImpl,
+          signal: context.signal,
+        });
+      } catch {
+        officialProfile = null;
+      }
+    }
     const cloudflareConfig = this.credentials.getCloudflareSummary();
 
     return {
       authAvailable: true,
       officialLoggedIn,
       officialAccountEmail,
+      officialProfile,
       cloudflareConfigured: cloudflareConfig.configured,
       cloudflareConfig,
       shares,
     };
+  }
+
+  private async handleOfficialProfile(context: RpcContext): Promise<ArtifactShareOfficialProfile> {
+    assertAuthenticated(context);
+    const accountClient = this.requireAccountClient();
+    return getOfficialShareProfile({
+      accountClient,
+      apiUrl: this.options.officialApiUrl,
+      env: this.options.env,
+      fetchImpl: this.options.fetchImpl,
+      signal: context.signal,
+    });
+  }
+
+  private async handleSubdomainClaim(
+    args: Record<string, unknown>,
+    context: RpcContext,
+  ): Promise<OfficialShareSubdomainMutationResult> {
+    assertAuthenticated(context);
+    const params = artifactShareSubdomainParamsSchema.parse(args ?? {});
+    const normalized = normalizeArtifactShareSubdomain(params.subdomain);
+    if (!normalized) {
+      throw new RpcError(
+        ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR,
+        "Invalid subdomain format or reserved name.",
+        { reason: "invalid_subdomain" },
+      );
+    }
+    const accountClient = this.requireAccountClient();
+    return claimOfficialSubdomain(
+      {
+        accountClient,
+        apiUrl: this.options.officialApiUrl,
+        env: this.options.env,
+        fetchImpl: this.options.fetchImpl,
+        signal: context.signal,
+      },
+      { subdomain: normalized },
+    );
+  }
+
+  private async handleSubdomainRelease(
+    args: Record<string, unknown>,
+    context: RpcContext,
+  ): Promise<OfficialShareSubdomainMutationResult> {
+    assertAuthenticated(context);
+    const params = artifactShareSubdomainParamsSchema.parse(args ?? {});
+    const normalized = params.subdomain.trim().toLowerCase();
+    if (!ARTIFACT_SHARE_CUSTOM_SUBDOMAIN_PATTERN.test(normalized)) {
+      throw new RpcError(ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR, "Invalid subdomain format.", {
+        reason: "invalid_subdomain",
+      });
+    }
+    const accountClient = this.requireAccountClient();
+    return releaseOfficialSubdomain(
+      {
+        accountClient,
+        apiUrl: this.options.officialApiUrl,
+        env: this.options.env,
+        fetchImpl: this.options.fetchImpl,
+        signal: context.signal,
+      },
+      { subdomain: normalized },
+    );
   }
 
   private async handleList(
@@ -202,7 +356,12 @@ export class WebArtifactsSharing {
     assertAuthenticated(context);
     const params = artifactSharePublishParamsSchema.parse(args ?? {});
     if (params.provider === "cloudflare_byo") {
-      assertCloudflareV1Options({ accessMode: params.accessMode, ttlDays: params.ttlDays });
+      assertCloudflareV1Options({
+        accessMode: params.accessMode,
+        ttlDays: params.ttlDays,
+        customSubdomain: params.customSubdomain,
+        customPath: params.customPath,
+      });
     }
 
     const { host, targetHostId } = this.resolveTargetHost(params.hostId);
@@ -211,6 +370,13 @@ export class WebArtifactsSharing {
       provider: params.provider,
     });
     const existing = existingList[0];
+    const officialRoute =
+      params.provider === "official"
+        ? normalizeOfficialCustomRoute(
+            { customSubdomain: params.customSubdomain, customPath: params.customPath },
+            { allowPathWithoutSubdomain: Boolean(existing) },
+          )
+        : {};
     const bundle = await packArtifactForShare(host, {
       artifactId: params.artifactId,
       version: params.version,
@@ -235,11 +401,13 @@ export class WebArtifactsSharing {
             bundle,
             accessMode: params.accessMode ?? existing.accessMode,
             ttlDays: params.ttlDays,
+            ...officialRoute,
           })
         : await publishOfficialShare(officialCtx, {
             bundle,
             accessMode: params.accessMode ?? "public",
             ttlDays: params.ttlDays,
+            ...officialRoute,
           });
       accessCode = result.accessCode;
       shareRecord = artifactShareRecordSchema.parse({
@@ -311,8 +479,18 @@ export class WebArtifactsSharing {
         accessMode: params.accessMode,
         resetAccessCode: params.resetAccessCode,
         ttlDays: params.ttlDays,
+        customSubdomain: params.customSubdomain,
+        customPath: params.customPath,
       });
     }
+
+    const officialRoute =
+      params.provider === "official"
+        ? normalizeOfficialCustomRoute(
+            { customSubdomain: params.customSubdomain, customPath: params.customPath },
+            { allowPathWithoutSubdomain: true },
+          )
+        : {};
 
     const { host, targetHostId } = this.resolveTargetHost(params.hostId);
     const existingList = await this.listHostShares(host, {
@@ -351,6 +529,7 @@ export class WebArtifactsSharing {
           accessMode: params.accessMode,
           resetAccessCode: params.resetAccessCode,
           ttlDays: params.ttlDays,
+          ...officialRoute,
         },
       );
       accessCode = result.accessCode;
@@ -479,6 +658,15 @@ export class WebArtifactsSharing {
     );
     rpc.register(ARTIFACTS_SHARE_REVOKE_METHOD, (args, context) =>
       this.handleRevoke(args, context),
+    );
+    rpc.register(ARTIFACTS_SHARE_OFFICIAL_PROFILE_METHOD, (_args, context) =>
+      this.handleOfficialProfile(context),
+    );
+    rpc.register(ARTIFACTS_SHARE_SUBDOMAIN_CLAIM_METHOD, (args, context) =>
+      this.handleSubdomainClaim(args, context),
+    );
+    rpc.register(ARTIFACTS_SHARE_SUBDOMAIN_RELEASE_METHOD, (args, context) =>
+      this.handleSubdomainRelease(args, context),
     );
     rpc.register(ARTIFACTS_SHARE_PROVIDER_CONFIG_GET_METHOD, (_args, context) => {
       assertAuthenticated(context);

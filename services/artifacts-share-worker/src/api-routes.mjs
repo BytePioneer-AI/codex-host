@@ -4,6 +4,28 @@ import {
   hashAccessCode,
   parseBearerToken,
 } from "./auth.mjs";
+import {
+  checkCustomRouteConflict,
+  checkSubdomainClaimEligibility,
+  handleClaimSubdomain,
+  handleReleaseSubdomain,
+  isUniqueConstraintError,
+  listUserSubdomains,
+  parseCreateCustomRoute,
+  parseUpdateCustomRoute,
+  resolveAccountMaxSubdomains,
+} from "./custom-domains.mjs";
+
+export {
+  CUSTOM_PATH_MAX_CHARS,
+  CUSTOM_PATH_MAX_SEGMENTS,
+  CUSTOM_PATH_SEGMENT_PATTERN,
+  CUSTOM_SUBDOMAIN_PATTERN,
+  DEFAULT_ACCOUNT_MAX_SUBDOMAINS,
+  RESERVED_SUBDOMAINS,
+  normalizeCustomPath,
+  normalizeCustomSubdomain,
+} from "./custom-domains.mjs";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
@@ -17,6 +39,7 @@ export const DEFAULT_TTL_DAYS = 30;
 export const ALLOWED_TTL_DAYS = new Set([7, 30, 90]);
 const MAX_TITLE_CHARS = 120;
 const MAX_PATH_CHARS = 256;
+const MAX_SMALL_JSON_BYTES = 16 * 1024;
 const MS_PER_DAY = 86_400_000;
 
 export function jsonResponse(status, payload, extraHeaders = undefined) {
@@ -188,8 +211,19 @@ function getBaseDomain(env) {
   );
 }
 
-function buildShareUrl(slug, env) {
-  return `https://${slug}.${getBaseDomain(env)}/`;
+function buildShareUrl(target, env) {
+  const baseDomain = getBaseDomain(env);
+  if (typeof target === "string") {
+    return `https://${target}.${baseDomain}/`;
+  }
+  const customSubdomain = target?.customSubdomain ?? target?.custom_subdomain ?? null;
+  const customPath = target?.customPath ?? target?.custom_path ?? "";
+  if (customSubdomain) {
+    return customPath
+      ? `https://${customSubdomain}.${baseDomain}/${customPath}/`
+      : `https://${customSubdomain}.${baseDomain}/`;
+  }
+  return `https://${target.slug}.${baseDomain}/`;
 }
 
 function resolveAccountQuotaBytes(env) {
@@ -242,15 +276,24 @@ async function allocateUniqueSlug(db) {
       .prepare("SELECT slug FROM published_shares WHERE slug = ?")
       .bind(slug)
       .first();
-    if (!existing) return slug;
+    if (existing) continue;
+    const existingSub = await db
+      .prepare("SELECT subdomain FROM account_subdomains WHERE subdomain = ?")
+      .bind(slug)
+      .first();
+    if (!existingSub) return slug;
   }
   throw new Error("Failed to allocate unique share slug");
 }
 
 function formatShareSummary(row, env) {
+  const customSubdomain = row.custom_subdomain ?? null;
+  const customPath = customSubdomain ? (row.custom_path ?? "") : null;
   return {
     slug: row.slug,
-    shareUrl: buildShareUrl(row.slug, env),
+    shareUrl: buildShareUrl(row, env),
+    customSubdomain,
+    customPath,
     title: row.title,
     revision: Number(row.current_rev),
     accessMode: row.access_mode,
@@ -281,13 +324,60 @@ export async function handleApiRequest({
   }
   const userId = auth.userId;
 
+  // Profile route: GET /v1/profile
+  if (pathname === "/v1/profile") {
+    if (request.method !== "GET") {
+      return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "GET" });
+    }
+    const [subdomains, usage] = await Promise.all([
+      listUserSubdomains(db, userId),
+      getUserActiveUsage(db, userId, nowMs),
+    ]);
+    return jsonResponse(200, {
+      ok: true,
+      subdomains,
+      maxSubdomains: resolveAccountMaxSubdomains(env),
+      activeShares: usage.shareCount,
+      maxShares: resolveAccountMaxShares(env),
+      usedBytes: usage.totalBytes,
+      quotaBytes: resolveAccountQuotaBytes(env),
+      baseDomain: getBaseDomain(env),
+    });
+  }
+
+  // Subdomain collection route: POST /v1/subdomains
+  if (pathname === "/v1/subdomains") {
+    return handleClaimSubdomain({
+      request,
+      env,
+      db,
+      userId,
+      nowMs,
+      readSmallJson: (req) => readBoundedJson(req, MAX_SMALL_JSON_BYTES),
+      jsonResponse,
+    });
+  }
+
+  // Subdomain item route: DELETE /v1/subdomains/:subdomain
+  const subdomainMatch = /^\/v1\/subdomains\/([^/]+)$/.exec(pathname);
+  if (subdomainMatch) {
+    return handleReleaseSubdomain({
+      request,
+      rawParam: subdomainMatch[1],
+      db,
+      userId,
+      nowMs,
+      jsonResponse,
+    });
+  }
+
   // Collection routes: GET /v1/shares, POST /v1/shares
   if (pathname === "/v1/shares") {
     if (request.method === "GET") {
       const result = await db
         .prepare(
           `SELECT slug, title, current_rev, access_mode, total_bytes, file_count,
-                  expires_at, created_at, updated_at
+                  expires_at, created_at, updated_at, custom_subdomain, custom_path
            FROM published_shares
            WHERE user_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
            ORDER BY updated_at DESC`,
@@ -315,6 +405,10 @@ export async function handleApiRequest({
       if (parsedTtl.errorStatus) {
         return jsonResponse(parsedTtl.errorStatus, { ok: false, error: parsedTtl.error });
       }
+      const parsedRoute = parseCreateCustomRoute(body.data);
+      if (parsedRoute.errorStatus) {
+        return jsonResponse(parsedRoute.errorStatus, { ok: false, error: parsedRoute.error });
+      }
       const parsedBundle = parseBundleFiles(body.data.files);
       if (parsedBundle.errorStatus) {
         return jsonResponse(parsedBundle.errorStatus, { ok: false, error: parsedBundle.error });
@@ -326,6 +420,34 @@ export async function handleApiRequest({
       }
       if (usage.totalBytes + parsedBundle.totalBytes > resolveAccountQuotaBytes(env)) {
         return jsonResponse(413, { ok: false, error: "quota_exceeded" });
+      }
+
+      let needsSubdomainClaim = false;
+      let expiredConflictSlug = null;
+      if (parsedRoute.customSubdomain) {
+        const subCheck = await checkSubdomainClaimEligibility({
+          db,
+          env,
+          userId,
+          subdomain: parsedRoute.customSubdomain,
+          nowMs,
+        });
+        if (subCheck.errorStatus) {
+          return jsonResponse(subCheck.errorStatus, { ok: false, error: subCheck.error });
+        }
+        needsSubdomainClaim = subCheck.needsClaim;
+
+        const routeCheck = await checkCustomRouteConflict({
+          db,
+          customSubdomain: parsedRoute.customSubdomain,
+          customPath: parsedRoute.customPath,
+          excludeSlug: null,
+          nowMs,
+        });
+        if (routeCheck.errorStatus) {
+          return jsonResponse(routeCheck.errorStatus, { ok: false, error: routeCheck.error });
+        }
+        expiredConflictSlug = routeCheck.expiredConflictSlug;
       }
 
       const slug = await allocateUniqueSlug(db);
@@ -352,12 +474,33 @@ export async function handleApiRequest({
         }
 
         const statements = [
+          ...(needsSubdomainClaim
+            ? [
+                db
+                  .prepare(
+                    "INSERT INTO account_subdomains (subdomain, user_id, created_at) VALUES (?, ?, ?)",
+                  )
+                  .bind(parsedRoute.customSubdomain, userId, nowMs),
+              ]
+            : []),
+          ...(expiredConflictSlug
+            ? [
+                db
+                  .prepare(
+                    `UPDATE published_shares
+                     SET custom_subdomain = NULL, custom_path = NULL
+                     WHERE slug = ? AND revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`,
+                  )
+                  .bind(expiredConflictSlug, nowMs),
+              ]
+            : []),
           db
             .prepare(
               `INSERT INTO published_shares
                (slug, user_id, title, current_rev, access_mode, code_salt, code_hash,
-                auth_epoch, total_bytes, file_count, expires_at, revoked_at, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, ?, ?)`,
+                auth_epoch, total_bytes, file_count, expires_at, revoked_at, created_at, updated_at,
+                custom_subdomain, custom_path)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?, ?)`,
             )
             .bind(
               slug,
@@ -372,6 +515,8 @@ export async function handleApiRequest({
               expiresAtMs,
               nowMs,
               nowMs,
+              parsedRoute.customSubdomain,
+              parsedRoute.customPath,
             ),
           ...parsedBundle.files.map((file) =>
             db
@@ -394,13 +539,32 @@ export async function handleApiRequest({
         if (uploadedKeys.length > 0) {
           await bucket.delete(uploadedKeys).catch(() => {});
         }
+        if (parsedRoute.customSubdomain && isUniqueConstraintError(err)) {
+          const owner = await db
+            .prepare("SELECT user_id FROM account_subdomains WHERE subdomain = ?")
+            .bind(parsedRoute.customSubdomain)
+            .first();
+          if (owner && owner.user_id !== userId) {
+            return jsonResponse(409, { ok: false, error: "subdomain_taken" });
+          }
+          return jsonResponse(409, { ok: false, error: "custom_path_taken" });
+        }
         throw err;
       }
 
       return jsonResponse(201, {
         ok: true,
         slug,
-        shareUrl: buildShareUrl(slug, env),
+        shareUrl: buildShareUrl(
+          {
+            slug,
+            customSubdomain: parsedRoute.customSubdomain,
+            customPath: parsedRoute.customPath,
+          },
+          env,
+        ),
+        customSubdomain: parsedRoute.customSubdomain,
+        customPath: parsedRoute.customPath,
         revision: rev,
         accessMode: parsedMode.accessMode,
         expiresAt: new Date(expiresAtMs).toISOString(),
@@ -422,7 +586,8 @@ export async function handleApiRequest({
     const existing = await db
       .prepare(
         `SELECT slug, user_id, title, current_rev, access_mode, code_salt, code_hash,
-                auth_epoch, total_bytes, file_count, expires_at, revoked_at
+                auth_epoch, total_bytes, file_count, expires_at, revoked_at,
+                custom_subdomain, custom_path
          FROM published_shares
          WHERE slug = ? AND user_id = ?`,
       )
@@ -450,6 +615,10 @@ export async function handleApiRequest({
     if (parsedTtl.errorStatus) {
       return jsonResponse(parsedTtl.errorStatus, { ok: false, error: parsedTtl.error });
     }
+    const parsedRoute = parseUpdateCustomRoute(body.data, existing);
+    if (parsedRoute.errorStatus) {
+      return jsonResponse(parsedRoute.errorStatus, { ok: false, error: parsedRoute.error });
+    }
 
     const hasFiles = body.data.files !== undefined;
     let parsedBundle = null;
@@ -465,6 +634,36 @@ export async function handleApiRequest({
       if (effectiveUsed + parsedBundle.totalBytes > resolveAccountQuotaBytes(env)) {
         return jsonResponse(413, { ok: false, error: "quota_exceeded" });
       }
+    }
+
+    let needsSubdomainClaim = false;
+    let expiredConflictSlug = null;
+    if (parsedRoute.customSubdomain && parsedRoute.routeChanged) {
+      if (parsedRoute.customSubdomain !== existing.custom_subdomain) {
+        const subCheck = await checkSubdomainClaimEligibility({
+          db,
+          env,
+          userId,
+          subdomain: parsedRoute.customSubdomain,
+          nowMs,
+        });
+        if (subCheck.errorStatus) {
+          return jsonResponse(subCheck.errorStatus, { ok: false, error: subCheck.error });
+        }
+        needsSubdomainClaim = subCheck.needsClaim;
+      }
+
+      const routeCheck = await checkCustomRouteConflict({
+        db,
+        customSubdomain: parsedRoute.customSubdomain,
+        customPath: parsedRoute.customPath,
+        excludeSlug: slug,
+        nowMs,
+      });
+      if (routeCheck.errorStatus) {
+        return jsonResponse(routeCheck.errorStatus, { ok: false, error: routeCheck.error });
+      }
+      expiredConflictSlug = routeCheck.expiredConflictSlug;
     }
 
     const nextRev = hasFiles ? Number(existing.current_rev) + 1 : Number(existing.current_rev);
@@ -511,11 +710,32 @@ export async function handleApiRequest({
       }
 
       const statements = [
+        ...(needsSubdomainClaim
+          ? [
+              db
+                .prepare(
+                  "INSERT INTO account_subdomains (subdomain, user_id, created_at) VALUES (?, ?, ?)",
+                )
+                .bind(parsedRoute.customSubdomain, userId, nowMs),
+            ]
+          : []),
+        ...(expiredConflictSlug
+          ? [
+              db
+                .prepare(
+                  `UPDATE published_shares
+                   SET custom_subdomain = NULL, custom_path = NULL
+                   WHERE slug = ? AND revoked_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?`,
+                )
+                .bind(expiredConflictSlug, nowMs),
+            ]
+          : []),
         db
           .prepare(
             `UPDATE published_shares
              SET title = ?, current_rev = ?, access_mode = ?, code_salt = ?, code_hash = ?,
-                 auth_epoch = ?, total_bytes = ?, file_count = ?, expires_at = ?, updated_at = ?
+                 auth_epoch = ?, total_bytes = ?, file_count = ?, expires_at = ?, updated_at = ?,
+                 custom_subdomain = ?, custom_path = ?
              WHERE slug = ? AND user_id = ? AND revoked_at IS NULL`,
           )
           .bind(
@@ -529,6 +749,8 @@ export async function handleApiRequest({
             nextFileCount,
             nextExpiresAtMs,
             nowMs,
+            parsedRoute.customSubdomain,
+            parsedRoute.customPath,
             slug,
             userId,
           ),
@@ -555,13 +777,32 @@ export async function handleApiRequest({
       if (uploadedKeys.length > 0) {
         await bucket.delete(uploadedKeys).catch(() => {});
       }
+      if (parsedRoute.customSubdomain && isUniqueConstraintError(err)) {
+        const owner = await db
+          .prepare("SELECT user_id FROM account_subdomains WHERE subdomain = ?")
+          .bind(parsedRoute.customSubdomain)
+          .first();
+        if (owner && owner.user_id !== userId) {
+          return jsonResponse(409, { ok: false, error: "subdomain_taken" });
+        }
+        return jsonResponse(409, { ok: false, error: "custom_path_taken" });
+      }
       throw err;
     }
 
     return jsonResponse(200, {
       ok: true,
       slug,
-      shareUrl: buildShareUrl(slug, env),
+      shareUrl: buildShareUrl(
+        {
+          slug,
+          customSubdomain: parsedRoute.customSubdomain,
+          customPath: parsedRoute.customPath,
+        },
+        env,
+      ),
+      customSubdomain: parsedRoute.customSubdomain,
+      customPath: parsedRoute.customPath,
       revision: nextRev,
       accessMode: nextAccessMode,
       expiresAt: nextExpiresAtMs !== null ? new Date(nextExpiresAtMs).toISOString() : null,

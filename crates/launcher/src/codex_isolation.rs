@@ -236,8 +236,21 @@ fn has_non_empty_env(env: &[(OsString, OsString)], key: &str) -> bool {
     env_var_value(env, key).is_some_and(|value| !value.to_string_lossy().trim().is_empty())
 }
 
-/// Resolves the managed Codex/Electron isolation environment variables to inject into a managed
-/// Codex Desktop launch when the caller did not explicitly specify `CODEX_HOME`.
+/// Inherited managed homes still need the matching Electron profile when a Host starts Desktop.
+fn isolated_desktop_profile(
+    data_dir: &Path,
+    current_env: &[(OsString, OsString)],
+) -> Option<(OsString, OsString)> {
+    let key = "CODEX_ELECTRON_USER_DATA_PATH";
+    (!has_non_empty_env(current_env, key)).then(|| {
+        (
+            OsString::from(key),
+            node_entrypoint_path(&data_dir.join(ISOLATED_DESKTOP_USER_DATA_DIR)).into_os_string(),
+        )
+    })
+}
+
+/// Resolve managed Codex and Electron overrides without replacing explicit user settings.
 pub(crate) fn resolve_managed_desktop_codex_overrides(
     data_dir: Option<&Path>,
     home_dir: Option<&Path>,
@@ -262,14 +275,19 @@ pub(crate) fn resolve_managed_desktop_codex_overrides(
                 .into());
             }
         }
-        // Explicit user CODEX_HOME (or already-injected managed CODEX_HOME) is forwarded directly
-        // by desktop_path_overrides::forwarded().
+        // desktop_path_overrides::forwarded() already includes the home and its source.
+        if env_var_value(current_env, MANAGED_CODEX_HOME_SOURCE_ENV) == Some(OsStr::new("isolated"))
+            && let Some(data_dir) = data_dir.filter(|path| path.is_absolute())
+        {
+            return Ok(isolated_desktop_profile(data_dir, current_env)
+                .into_iter()
+                .collect());
+        }
         return Ok(Vec::new());
     }
     let Some(data_dir) = data_dir.filter(|path| path.is_absolute()) else {
         return Ok(Vec::new());
     };
-    let has_explicit_user_data = has_non_empty_env(current_env, "CODEX_ELECTRON_USER_DATA_PATH");
 
     if let Some(live) = live_shared_host {
         let source = live.native_codex_home_source.as_deref();
@@ -284,13 +302,7 @@ pub(crate) fn resolve_managed_desktop_codex_overrides(
                     OsString::from("isolated"),
                 ),
             ];
-            if !has_explicit_user_data {
-                overrides.push((
-                    OsString::from("CODEX_ELECTRON_USER_DATA_PATH"),
-                    node_entrypoint_path(&data_dir.join(ISOLATED_DESKTOP_USER_DATA_DIR))
-                        .into_os_string(),
-                ));
-            }
+            overrides.extend(isolated_desktop_profile(data_dir, current_env));
             return Ok(overrides);
         }
         if source == Some("shared") {
@@ -338,21 +350,13 @@ pub(crate) fn resolve_managed_desktop_codex_overrides(
     }
 
     let mut overrides = vec![
-        (
-            OsString::from("CODEX_HOME"),
-            isolated_home.into_os_string(),
-        ),
+        (OsString::from("CODEX_HOME"), isolated_home.into_os_string()),
         (
             OsString::from(MANAGED_CODEX_HOME_SOURCE_ENV),
             OsString::from("isolated"),
         ),
     ];
-    if !has_explicit_user_data {
-        overrides.push((
-            OsString::from("CODEX_ELECTRON_USER_DATA_PATH"),
-            node_entrypoint_path(&data_dir.join(ISOLATED_DESKTOP_USER_DATA_DIR)).into_os_string(),
-        ));
-    }
+    overrides.extend(isolated_desktop_profile(data_dir, current_env));
     Ok(overrides)
 }
 
@@ -417,7 +421,11 @@ mod tests {
         fs::write(root.join(SETTINGS_FILE), "{not json").unwrap();
         assert!(read_isolation_enabled(&root).is_err());
 
-        fs::write(root.join(SETTINGS_FILE), r#"{"version": 2, "enabled": true}"#).unwrap();
+        fs::write(
+            root.join(SETTINGS_FILE),
+            r#"{"version": 2, "enabled": true}"#,
+        )
+        .unwrap();
         assert!(read_isolation_enabled(&root).is_err());
 
         fs::write(
@@ -437,7 +445,11 @@ mod tests {
         let home = root.join("home");
         fs::create_dir_all(&data).unwrap();
         fs::create_dir_all(&home).unwrap();
-        fs::write(data.join(SETTINGS_FILE), r#"{"version": 1, "enabled": true}"#).unwrap();
+        fs::write(
+            data.join(SETTINGS_FILE),
+            r#"{"version": 1, "enabled": true}"#,
+        )
+        .unwrap();
 
         let overrides =
             resolve_managed_desktop_codex_overrides(Some(&data), Some(&home), &[], None).unwrap();
@@ -446,7 +458,10 @@ mod tests {
         assert_eq!(
             overrides,
             vec![
-                (OsString::from("CODEX_HOME"), expected_codex.into_os_string()),
+                (
+                    OsString::from("CODEX_HOME"),
+                    expected_codex.into_os_string()
+                ),
                 (
                     OsString::from(MANAGED_CODEX_HOME_SOURCE_ENV),
                     OsString::from("isolated")
@@ -493,7 +508,11 @@ mod tests {
 
         // Saved toggle is enabled (pending restart), but live Shared Host is still shared.
         // Even with a different Launcher HOME, Desktop explicitly binds to live Shared Host's dir.
-        fs::write(data.join(SETTINGS_FILE), r#"{"version": 1, "enabled": true}"#).unwrap();
+        fs::write(
+            data.join(SETTINGS_FILE),
+            r#"{"version": 1, "enabled": true}"#,
+        )
+        .unwrap();
         let other_home = root.join("other-home");
         fs::create_dir_all(&other_home).unwrap();
         let live_shared = LiveSharedHostCodexHome {
@@ -550,7 +569,11 @@ mod tests {
         );
 
         // Saved toggle is disabled (pending restart), but live Shared Host is still isolated.
-        fs::write(data.join(SETTINGS_FILE), r#"{"version": 1, "enabled": false}"#).unwrap();
+        fs::write(
+            data.join(SETTINGS_FILE),
+            r#"{"version": 1, "enabled": false}"#,
+        )
+        .unwrap();
         let live_isolated = LiveSharedHostCodexHome {
             native_codex_home: data.join(ISOLATED_CODEX_DIR),
             native_codex_home_source: Some("isolated".into()),
@@ -574,6 +597,27 @@ mod tests {
         assert_eq!(
             overrides[2].0,
             OsString::from("CODEX_ELECTRON_USER_DATA_PATH")
+        );
+
+        // A Host-managed CODEX_HOME is already forwarded, but Electron still needs its profile.
+        let inherited = &overrides[..2];
+        let additional = resolve_managed_desktop_codex_overrides(
+            Some(&data),
+            Some(&home),
+            inherited,
+            Some(&live_isolated),
+        )
+        .unwrap();
+        assert_eq!(additional, overrides[2..]);
+        assert!(
+            resolve_managed_desktop_codex_overrides(
+                Some(&data),
+                Some(&home),
+                &overrides,
+                Some(&live_isolated),
+            )
+            .unwrap()
+            .is_empty()
         );
 
         fs::remove_dir_all(root).unwrap();

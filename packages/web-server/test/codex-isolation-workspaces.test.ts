@@ -11,7 +11,13 @@ import {
   resolveDescriptorCodexHomeScope,
 } from "../src/ch-host-client.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcError, type StreamSink } from "../src/transport.ts";
+import {
+  EventHub,
+  RpcError,
+  RpcRegistry,
+  StreamRegistry,
+  type StreamSink,
+} from "../src/transport.ts";
 import { Workspaces, workspaceStateFile } from "../src/workspaces.ts";
 import { FakeChChannel, startFakeChChannel } from "./support/ch-channel.ts";
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
@@ -34,7 +40,7 @@ describe("codex isolation scoped Web workspaces", () => {
     assert.equal(workspaceStateFile("shared"), "workspaces.json");
     assert.equal(workspaceStateFile(undefined), "workspaces.json");
     assert.equal(workspaceStateFile(ISO_SCOPE), `workspace-profiles/${ISO_SCOPE}/workspaces.json`);
-    // Reject unknown or non-hex traversal scopes so they stay in-memory and never touch workspaces.json.
+    // An unconfirmed scope must never touch workspaces.json.
     assert.equal(workspaceStateFile("unknown"), null);
     assert.equal(workspaceStateFile("../escape"), null);
 
@@ -45,11 +51,14 @@ describe("codex isolation scoped Web workspaces", () => {
     assert.equal(existsSync(data.path(`workspace-profiles/${ISO_SCOPE}/workspaces.json`)), false);
     const sharedSnapshot = readFileSync(data.path("workspaces.json"), "utf8");
 
-    // 1b. Unknown scope stays purely in-memory: neither reads nor mutates shared workspaces.json.
+    // An unconfirmed profile may mirror Host data, but cannot acknowledge local changes.
     const wsUnknown = new Workspaces(data, root, true, "unknown");
     assert.equal(wsUnknown.byPath(sharedDir), undefined);
-    wsUnknown.create(unknownDir, false, { title: "Unknown Scope Repo" });
-    assert.equal(wsUnknown.byPath(unknownDir)?.title, "Unknown Scope Repo");
+    assert.throws(() => wsUnknown.create(unknownDir, false, { title: "Unknown Scope Repo" }), {
+      code: "workspace/profile-unavailable",
+    });
+    assert.equal(wsUnknown.byPath(unknownDir), undefined);
+    assert.equal(wsUnknown.attachReferencedSession("thread", unknownDir)?.path, unknownDir);
     assert.equal(readFileSync(data.path("workspaces.json"), "utf8"), sharedSnapshot);
 
     // 2. Isolated mode starts clean without seeing shared workspace, writes to profile file.
@@ -67,6 +76,39 @@ describe("codex isolation scoped Web workspaces", () => {
     const wsIsolatedAgain = new Workspaces(data, root, true, ISO_SCOPE);
     assert.equal(wsIsolatedAgain.byPath(isoDir)?.title, "Isolated Repo");
     assert.equal(wsIsolatedAgain.byPath(sharedDir), undefined);
+  });
+
+  it("rejects Web-only edits before notifying workspace followers on an unconfirmed profile", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "codexhost-unknown-profile-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const folder = join(root, "new");
+    const workspaces = new Workspaces(new DataDir(root), folder, false, "unknown");
+    const rpc = new RpcRegistry();
+    const streams = new StreamRegistry();
+    t.after(() => streams.close());
+    workspaces.register(rpc, streams);
+    await rpc.dispatch("workspace/initializeDefault", {});
+    assert.equal(existsSync(folder), false);
+    const reference = workspaces.attachReferencedSession("thread", root)!;
+    const { workspaceId, title } = reference;
+    const updates: unknown[] = [];
+    workspaces.onMembershipChange(() => updates.push(workspaces.list()));
+    for (const [method, request] of [
+      ["create", { path: folder }],
+      ["rename", { workspaceId, title: "Changed" }],
+      ["setWorkspacePinned", { workspaceId, pinned: true }],
+      ["insertSessionBefore", { workspaceId, sessionId: "other" }],
+      ["pinSession", { sessionId: "thread" }],
+      ["delete", { workspaceId }],
+    ] as const) {
+      const reply = await rpc.dispatch(`workspace/${method}`, { args: { request } });
+      assert.equal(reply.ok, false, method);
+      assert.equal(reply.error.code, "workspace/profile-unavailable");
+    }
+    assert.deepEqual(updates, []);
+    assert.equal(workspaces.get(workspaceId)?.title, title);
+    assert.deepEqual(workspaces.pinnedSessionIds(), []);
+    assert.equal(existsSync(join(root, "workspaces.json")), false);
   });
 
   it("triggers SETTINGS_CHANGED_EXIT_CODE shutdown in background mode only", async () => {
@@ -130,6 +172,19 @@ describe("codex isolation scoped Web workspaces", () => {
     assert.equal(followed.nativeCodexHome, activeHome);
     assert.equal(followed.nativeCodexHomeScope, ISO_SCOPE);
 
+    // Reopening Web with a managed value inherited from an older Host must follow the live one.
+    const reopened = await createChHostClient({
+      directory: controlDir,
+      launch: {
+        launcher: join(root, "codexhost"),
+        runtime: join(root, "host-runtime.mjs"),
+        dataDirectory: root,
+        environment: { CODEX_HOME: conflictingHome, CODEXHOST_MANAGED_CODEX_HOME_SOURCE: "shared" },
+      },
+    });
+    t.after(() => reopened.close());
+    assert.equal(reopened.nativeCodexHome, activeHome);
+
     // With an explicit conflicting codexHome, Web fails fast with host/codex-home-mismatch.
     await assert.rejects(
       createChHostClient({
@@ -147,6 +202,41 @@ describe("codex isolation scoped Web workspaces", () => {
         error.code === "host/codex-home-mismatch" &&
         /does not match requested/u.test(error.message),
     );
+  });
+
+  it("notifies Web when the service preflight rejects a replacement Host before hello", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "codexhost-scope-reconnect-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const directory = join(root, "client-hosts");
+    const codexHome = join(root, "first");
+    const host = new FakeChChannel();
+    const first = await startFakeChChannel(host, directory, "service", {
+      nativeCodexHome: codexHome,
+      nativeCodexHomeScope: "shared",
+    });
+    t.after(() => first.close());
+    const changed: string[] = [];
+    const client = await createChHostClient({
+      directory,
+      launch: {
+        launcher: join(root, "codexhost"),
+        runtime: join(root, "host-runtime.mjs"),
+        dataDirectory: root,
+        codexHome,
+      },
+      onScopeChanged: (scope) => changed.push(scope),
+    });
+    t.after(() => client.close());
+    const replacement = await startFakeChChannel(new FakeChChannel(), directory, "service", {
+      nativeCodexHome: join(root, "second"),
+      nativeCodexHomeScope: ISO_SCOPE,
+    });
+    t.after(() => replacement.close());
+    host.connection(false);
+    await t.waitFor(() => assert.deepEqual(changed, ["unknown"]), { timeout: 5000 });
+    await assert.rejects(client.request("codexhost/thread/pins/list", {}), {
+      code: "host/disconnected",
+    });
   });
 
   it("sends codexHomeScope in $events ready only to clients opting in with codexScopeV1=1", () => {

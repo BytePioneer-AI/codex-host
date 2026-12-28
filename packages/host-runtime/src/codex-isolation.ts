@@ -47,6 +47,20 @@ export interface CodexHomeResolution {
   readonly overridden: boolean;
 }
 
+/** Keep the Host's resolved home and its provenance together when starting other clients. */
+export function codexHomeEnvironment(
+  environment: NodeJS.ProcessEnv,
+  resolution: CodexHomeResolution,
+): NodeJS.ProcessEnv & { CODEX_HOME: string } {
+  const env: NodeJS.ProcessEnv & { CODEX_HOME: string } = {
+    ...environment,
+    CODEX_HOME: resolution.effectiveHome,
+  };
+  if (resolution.overridden) delete env[CODEX_MANAGED_HOME_SOURCE_ENV];
+  else env[CODEX_MANAGED_HOME_SOURCE_ENV] = resolution.source;
+  return env;
+}
+
 /** Resolve aliases even when the last directories have not been created yet. */
 export async function canonicalCodexHome(home: string): Promise<string> {
   const absolute = path.resolve(home);

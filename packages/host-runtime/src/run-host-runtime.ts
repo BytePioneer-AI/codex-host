@@ -16,8 +16,8 @@ import {
 } from "./delegation-watch-set-store.js";
 import { AppServerHost, officialEnvironment } from "./app-server-host.js";
 import {
-  CODEX_MANAGED_HOME_SOURCE_ENV,
   codexAuthSlotsDirectory,
+  codexHomeEnvironment,
   resolveCodexHome,
   type CodexHomeResolution,
 } from "./codex-isolation.js";
@@ -413,15 +413,8 @@ export async function runFullHostRuntime(
         dataDirectory: codexhostDataDirectory(input.environment),
         environment: input.environment,
       });
-  const baseEnvironment: NodeJS.ProcessEnv = codexResolution
-    ? (() => {
-        const next: NodeJS.ProcessEnv = {
-          ...input.environment,
-          CODEX_HOME: codexResolution.effectiveHome,
-        };
-        delete next[CODEX_MANAGED_HOME_SOURCE_ENV];
-        return next;
-      })()
+  const baseEnvironment = codexResolution
+    ? codexHomeEnvironment(input.environment, codexResolution)
     : input.environment;
   const runtimeMaintenance = maintenanceRuntimePath
     ? new RuntimeMaintenance({

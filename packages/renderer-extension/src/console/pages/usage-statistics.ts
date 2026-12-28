@@ -29,13 +29,11 @@ import {
   AUTO_REFRESH_CHOICES,
   readCachedHostPlugins,
   readUsageSwrSnapshot,
-  readUsageView,
+  withScopedUsageView,
   writeCachedHostPlugins,
   writeUsageSwrSnapshot,
-  writeUsageView,
   type Granularity,
   type UsageStatisticsSwrKey,
-  type UsageViewState,
 } from "../usage/swr-cache.js";
 import { costWithCredits, indexUsageCredits, type UsageCreditsIndex } from "../usage/credits.js";
 import {
@@ -50,10 +48,7 @@ import type { ConsoleMessages } from "../messages.js";
 import { createModelPricesDialog } from "../model-prices.js";
 import { createUsageReceiptDialog } from "../receipt.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
-import type {
-  RendererSettingsPageDefinition,
-  RendererSettingsPageMountContext,
-} from "../../settings/core.js";
+import type { RendererSettingsPageDefinition } from "../../settings/core.js";
 import {
   OTHERS_COLOR,
   SERIES_COLORS,
@@ -231,7 +226,7 @@ export function createUsageStatisticsPage(
     id: "usage-statistics",
     label: messages.label,
     icon: "dashboard" as const,
-    mount(context: RendererSettingsPageMountContext) {
+    mount: withScopedUsageView((context, view, save) => {
       const mountController = new AbortController();
       const onContextAbort = (): void => mountController.abort();
       if (context.signal.aborted) {
@@ -245,18 +240,6 @@ export function createUsageStatisticsPage(
       const count = (value: number): string => formatCount(value, locale);
       const tokenCount = (totals: Totals, value: number): string =>
         formatTokenCount(totals, value, locale);
-      const saved = readUsageView();
-      const view: UsageViewState = {
-        hostId: saved.hostId ?? LOCAL_USAGE_HOST_ID,
-        range: saved.range ?? "30d",
-        measure: saved.measure ?? "cost",
-        granularity: saved.granularity ?? null,
-        harness: saved.harness ?? "",
-        model: saved.model ?? "",
-        project: saved.project ?? "",
-        autoRefreshMs: saved.autoRefreshMs ?? 0,
-        includeSubagents: saved.includeSubagents ?? false,
-      };
       let date: string | null = null;
       let unpricedOnly = false;
       let breakdownTab: "model" | "harness" | "project" = "model";
@@ -303,7 +286,6 @@ export function createUsageStatisticsPage(
       >();
       let copiedSession: string | null = null;
 
-      const save = (): void => writeUsageView(view);
       const currentSwrKey = (): UsageStatisticsSwrKey => ({
         hostId: view.hostId,
         range: view.range,
@@ -1818,7 +1800,7 @@ export function createUsageStatisticsPage(
         const pending = request(HARNESS_PLUGIN_LIST_METHOD, {}, hostId, mountController.signal)
           .then((value) => {
             const plugins = harnessPluginListResultSchema.parse(value).plugins;
-            if (inflightPluginReads.get(hostId) === pending) {
+            if (!mountController.signal.aborted && inflightPluginReads.get(hostId) === pending) {
               hostPluginNames.set(hostId, plugins);
               writeCachedHostPlugins(document, hostId, plugins);
             }
@@ -2273,6 +2255,6 @@ export function createUsageStatisticsPage(
         window.clearInterval(clock);
         abortChartControllers();
       };
-    },
+    }),
   });
 }

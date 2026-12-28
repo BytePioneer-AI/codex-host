@@ -739,12 +739,13 @@ function dropUnstagedFingerprints(cache: HarnessUsageCache): void {
 /**
  * Ensure the persisted SQLite file still exists before skipping unchanged sources.
  * If the file was removed or corrupted, drop non-staged fingerprints so native storage is
- * reparsed and rewritten cleanly. If the file was replaced externally (different inode),
- * reload persisted source metadata while preserving unpersisted staged changes.
+ * reparsed and rewritten cleanly. External replacements and in-place edits must pass the
+ * same scope and source checks as a cold load before their rows can be used.
  */
 export async function verifyPersistedHarnessCache(
   filePath: string,
   cache: HarnessUsageCache,
+  expectedScope?: UsageCacheScopeExpectation,
 ): Promise<boolean> {
   if (!cache.persistedOnDisk) return true;
   // Fast path: a single stat() detects deletions, truncation, in-place edits, and inode
@@ -770,8 +771,8 @@ export async function verifyPersistedHarnessCache(
     dropUnstagedFingerprints(cache);
     return false;
   }
-  if (cache.diskFileIno !== null && identity.ino !== cache.diskFileIno) {
-    const rows = readPersistedSourceRows(filePath);
+  if (identity.signature !== cache.diskFileSignature) {
+    const rows = readPersistedSourceRows(filePath, expectedScope);
     if (rows === null) {
       dropUnstagedFingerprints(cache);
       return false;
@@ -793,10 +794,7 @@ export async function verifyPersistedHarnessCache(
       }
     }
     cache.nextSourceOrd = maxOrd;
-    cache.diskFileIno = identity.ino;
-    cache.diskFileSignature = identity.signature;
     cache.dataRevision += 1;
-    return true;
   }
   cache.diskFileIno = identity.ino;
   cache.diskFileSignature = identity.signature;

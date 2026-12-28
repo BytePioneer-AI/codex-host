@@ -305,6 +305,7 @@ export function startConsoleApp(document: Document): void {
   void mountConsoleAnnouncement(announcement);
   state.subscribe(() => {
     offlineBanner.hidden = !state.offline;
+    if (!state.offline && !state.stopped) syncCodexHomeScopeFromClient(modelClient);
     if (state.stopped) {
       stopGroupSync();
       scope?.dispose();

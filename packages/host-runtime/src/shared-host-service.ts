@@ -6,10 +6,10 @@ import { parseArgs } from "node:util";
 import { discoverHostClientChannel, isHostClientChannelOnline } from "@codexhost/desktop-control";
 import { AppServerHost } from "./app-server-host.js";
 import {
-  CODEX_MANAGED_HOME_SOURCE_ENV,
   CodexIsolationConfigError,
   canonicalCodexHome,
   codexAuthSlotsDirectory,
+  codexHomeEnvironment,
   resolveCodexHome,
   sameCanonicalCodexHome,
   type CodexHomeResolution,
@@ -143,12 +143,10 @@ export async function runSharedHostService(
     }
     throw error;
   }
-  const env: NodeJS.ProcessEnv & { CODEXHOST_DATA_DIR: string; CODEX_HOME: string } = {
-    ...environment,
+  const env = {
+    ...codexHomeEnvironment(environment, codexResolution),
     CODEXHOST_DATA_DIR: values.data,
-    CODEX_HOME: codexResolution.effectiveHome,
   };
-  delete env[CODEX_MANAGED_HOME_SOURCE_ENV];
   const store = createProductionExternalThreadStore(env, {
     projectScopeKey: codexResolution.scopeKey,
   });

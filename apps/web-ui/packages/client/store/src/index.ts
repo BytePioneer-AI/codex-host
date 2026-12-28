@@ -220,11 +220,23 @@ function isPersistedShapeCompatible(init: unknown, parsed: unknown): boolean {
  * because the corruption happens before serialization. Storage failures
  * (quota, private mode) only disable persistence, never break the store.
  */
-function attachPersistence<T>(api: StoreApi<T>, name: string): void {
+function attachPersistence<T>(api: StoreApi<T>, name: string, saveCurrent = false): void {
   // Non-browser runs (node e2e booting the client tree) have no localStorage:
   // persistence silently disables — same contract as a storage failure, minus
   // the per-store console noise a ReferenceError would produce.
   if (typeof localStorage === "undefined") return;
+  const persist = (state: T): void => {
+    try {
+      localStorage.setItem(name, JSON.stringify(state));
+    } catch (error) {
+      console.error(`snapshot store '${name}' persistence failed:`, error);
+    }
+  };
+  if (saveCurrent) {
+    persist(api.getState());
+    api.subscribe(persist);
+    return;
+  }
   try {
     const raw = localStorage.getItem(name);
     if (raw !== null) {
@@ -240,13 +252,7 @@ function attachPersistence<T>(api: StoreApi<T>, name: string): void {
   } catch (error) {
     console.error(`snapshot store '${name}' rehydration failed:`, error);
   }
-  api.subscribe((state) => {
-    try {
-      localStorage.setItem(name, JSON.stringify(state));
-    } catch (error) {
-      console.error(`snapshot store '${name}' persistence failed:`, error);
-    }
-  });
+  api.subscribe(persist);
 }
 
 function attachCodexProfilePersistence<T>(api: StoreApi<T>, baseName: string): void {
@@ -262,19 +268,8 @@ function attachCodexProfilePersistence<T>(api: StoreApi<T>, baseName: string): v
   const unsubscribe = onCodexHomeScopeConfirmed(() => {
     unsubscribe();
     stopMutationWatch();
-    if (isCodexHomeScopeUnconfirmed() || typeof localStorage === "undefined") return;
-    const scopedName = scopeCodexProfileStorageKey(baseName);
-    if (!mutatedBeforeConfirm) {
-      attachPersistence(api, scopedName);
-      return;
-    }
-    api.subscribe((state) => {
-      try {
-        localStorage.setItem(scopedName, JSON.stringify(state));
-      } catch (error) {
-        console.error(`snapshot store '${scopedName}' persistence failed:`, error);
-      }
-    });
+    if (isCodexHomeScopeUnconfirmed()) return;
+    attachPersistence(api, scopeCodexProfileStorageKey(baseName), mutatedBeforeConfirm);
   });
 }
 

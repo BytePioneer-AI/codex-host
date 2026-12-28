@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -19,6 +28,7 @@ import {
   CODEX_MANAGED_HOME_SOURCE_ENV,
   CodexIsolationConfigError,
   codexAuthSlotsDirectory,
+  codexHomeEnvironment,
   codexHomeScopeKey,
   readCodexIsolationState,
   resolveCodexHome,
@@ -84,12 +94,11 @@ describe("codex-isolation core resolution & config", () => {
     expect(isolated.scopeKey).toMatch(/^[0-9a-f]{32}$/u);
 
     // Launcher-managed CODEX_HOME + marker is classified as "isolated", NOT overridden.
+    const clientEnvironment = codexHomeEnvironment({}, isolated);
+    expect(clientEnvironment[CODEX_MANAGED_HOME_SOURCE_ENV]).toBe("isolated");
     const managed = await resolveCodexHome({
       dataDirectory: data,
-      environment: {
-        CODEX_HOME: shared.isolatedHome,
-        [CODEX_MANAGED_HOME_SOURCE_ENV]: "isolated",
-      },
+      environment: clientEnvironment,
       homeDirectory: home,
     });
     expect(managed.source).toBe("isolated");
@@ -116,6 +125,9 @@ describe("codex-isolation core resolution & config", () => {
     });
     expect(fromCli.source).toBe("cli");
     expect(fromCli.overridden).toBe(true);
+    expect(codexHomeEnvironment(clientEnvironment, fromCli)).toEqual({
+      CODEX_HOME: fromCli.effectiveHome,
+    });
     expect(fromCli.effectiveIsolated).toBe(true);
 
     // Remote SSH ignores persisted local toggle.
@@ -275,11 +287,20 @@ describe("codex-isolation usage statistics cache separation", () => {
     await isolatedStats.settled();
     const isolatedSettled = await isolatedStats.get("all");
     expect(isolatedSettled.totals.inputTokens).toBe(1_000);
-    isolatedStats.close();
-
-    expect(usageCacheFilePath(path.join(usageDir, "v9"), "codex-usage", isolatedScope)).toContain(
+    const cacheRoot = path.join(usageDir, "v9");
+    const isolatedFile = usageCacheFilePath(cacheRoot, "codex-usage", isolatedScope);
+    expect(isolatedFile).toContain(
       path.join("codex-profiles", isolatedScope, "codex-usage.sqlite"),
     );
+
+    // Replacing the database while the Host is running must trigger the same scope check.
+    await copyFile(usageCacheFilePath(cacheRoot, "codex-usage", "shared"), isolatedFile + ".tmp");
+    await rename(isolatedFile + ".tmp", isolatedFile);
+    const replaced = await isolatedStats.get("7d");
+    expect(replaced.totals.inputTokens).not.toBe(100_000);
+    await isolatedStats.settled();
+    expect((await isolatedStats.get("7d")).totals.inputTokens).toBe(1_000);
+    isolatedStats.close();
 
     // 3. Switch back to shared mode -> shared 100k cache is intact and unpolluted.
     const sharedAgain = new UsageStatistics({
@@ -293,8 +314,9 @@ describe("codex-isolation usage statistics cache separation", () => {
     sharedAgain.attach(() => [
       { harness: "codex-usage", capability: fakeUsageCapability(sharedHome, 100_000) },
     ]);
-    const sharedReopened = await settledGet(sharedAgain);
+    const sharedReopened = await sharedAgain.get("all");
     expect(sharedReopened.totals.inputTokens).toBe(100_000);
+    await sharedAgain.settled();
     sharedAgain.close();
   });
 

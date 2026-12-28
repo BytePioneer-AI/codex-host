@@ -6,18 +6,55 @@ import {
   type CodexIsolationSetParams,
   type CodexIsolationState,
 } from "@codexhost/shared-contracts";
+import { isUnsupportedMethod } from "./renderer-request-sender.js";
 
 export interface RendererCodexIsolationClient {
   getCodexIsolationSettings(): Promise<CodexIsolationState>;
   setCodexIsolationSettings(input: CodexIsolationSetParams): Promise<CodexIsolationState>;
 }
 
+// The Web gateway and the Desktop/Console renderer can confirm a scope after first paint.
+const scopeListeners = Symbol.for("codexhost.codex-home-scope.listeners.v1");
+const scopeHost = globalThis as typeof globalThis & {
+  __CODEXHOST_CODEX_HOME_SCOPE__?: string;
+  [scopeListeners]?: Set<(scope: string) => void>;
+};
+let scopeGeneration = 0;
+
+export function onCodexHomeScopeConfirmed(listener: (scope: string) => void): () => void {
+  const listeners = (scopeHost[scopeListeners] ??= new Set());
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 /** Publish the confirmed active Codex home scope (`"shared"` or 32-hex) for browser caches. */
 export function publishCodexHomeScope(scopeKey: string): void {
   const trimmed = scopeKey.trim();
   if (trimmed !== "shared" && !/^[0-9a-f]{32}$/u.test(trimmed)) return;
-  (globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: string }).__CODEXHOST_CODEX_HOME_SCOPE__ =
-    trimmed;
+  scopeGeneration++;
+  if (scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__ === trimmed) return;
+  scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__ = trimmed;
+  for (const listener of [...(scopeHost[scopeListeners] ?? [])]) {
+    try {
+      listener(trimmed);
+    } catch {
+      // A failed cache consumer must not make a successful Host read look unavailable.
+    }
+  }
+}
+
+export function codexIsolationErrorCode(error: unknown): unknown {
+  if (!error || typeof error !== "object") return undefined;
+  const record = error as { code?: unknown; jsonRpcCode?: unknown };
+  return record.jsonRpcCode ?? record.code;
+}
+
+export function isCodexIsolationUnavailable(error: unknown): boolean {
+  return (
+    isUnsupportedMethod(error, CODEX_ISOLATION_GET_METHOD) ||
+    isUnsupportedMethod(error, CODEX_ISOLATION_SET_METHOD) ||
+    codexIsolationErrorCode(error) === -32078
+  );
 }
 
 const syncedClients = new WeakSet<object>();
@@ -29,13 +66,16 @@ export function syncCodexHomeScopeFromClient(
   if (!client || typeof client.getCodexIsolationSettings !== "function") return;
   if (syncedClients.has(client)) return;
   syncedClients.add(client);
+  const generation = ++scopeGeneration;
   void client
     .getCodexIsolationSettings()
     .then((state) => {
-      publishCodexHomeScope(state.scopeKey);
+      if (generation === scopeGeneration) publishCodexHomeScope(state.scopeKey);
+      else syncedClients.delete(client);
     })
-    .catch(() => {
-      /* Older Hosts or remote SSH Hosts leave the scope unconfirmed so shared cache is never polluted. */
+    .catch((error: unknown) => {
+      // Only explicit method absence or a remote Host is permanent for this connection.
+      if (!isCodexIsolationUnavailable(error)) syncedClients.delete(client);
     });
 }
 

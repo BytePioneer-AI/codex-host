@@ -32,6 +32,8 @@ export interface CodexIsolationMessages {
   readonly unavailableNote: string;
   readonly loadErrorFallback: string;
   readonly saveErrorFallback: string;
+  readonly invalidConfig: string;
+  readonly invalidDirectory: string;
   readonly retry: string;
 }
 
@@ -81,6 +83,8 @@ export const codexIsolationEnglish: CodexIsolationMessages = Object.freeze({
     "Codex data isolation settings are only available when connected to an updated local Host.",
   loadErrorFallback: "Could not load Codex data isolation settings.",
   saveErrorFallback: "Could not save Codex data isolation settings.",
+  invalidConfig: "The isolation settings file is invalid. Check the file before retrying.",
+  invalidDirectory: "The isolated directory must be separate from the shared Codex directory.",
   retry: "Retry",
 });
 
@@ -129,5 +133,7 @@ export const codexIsolationChinese: CodexIsolationMessages = Object.freeze({
   unavailableNote: "此设置仅在连接至最新版本的本地 Host 时可用。",
   loadErrorFallback: "无法读取 Codex 数据隔离配置。",
   saveErrorFallback: "无法保存 Codex 数据隔离配置。",
+  invalidConfig: "隔离配置文件格式有误，请检查文件后重试。",
+  invalidDirectory: "隔离目录不能与共享的 Codex 目录相同。",
   retry: "重试",
 });

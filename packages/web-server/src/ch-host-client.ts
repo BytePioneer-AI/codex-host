@@ -567,12 +567,12 @@ export async function createChHostClient(
   const launch = endpoint.owner === "service" ? options.launch : undefined;
   let boundScope: string | undefined;
   let boundScopeKey: string | undefined;
-  let scopeChangeNotified = false;
   const channel = new HostClientChannel(
     directory,
     endpoint,
     launch ? () => ensureHostService(launch) : undefined,
     {
+      onCodexHomeMismatch: () => options.onScopeChanged?.("unknown"),
       validateDescriptor: (descriptor) => {
         const nextKey =
           descriptor.nativeCodexHomeScope ??
@@ -585,10 +585,7 @@ export async function createChHostClient(
           return true;
         }
         if (nextKey !== boundScopeKey) {
-          if (!scopeChangeNotified) {
-            scopeChangeNotified = true;
-            options.onScopeChanged?.(nextKey);
-          }
+          options.onScopeChanged?.(descriptor.nativeCodexHomeScope ?? "unknown");
           return false;
         }
         return true;

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CodexIsolationState, UsageStatisticsResult } from "@codexhost/shared-contracts";
 import { RendererSettingsPageScope } from "../src/settings/core.js";
 import { rendererSettingsMessages } from "../src/settings/localization.js";
+import { syncCodexHomeScopeFromClient } from "../src/renderer-codex-isolation-client.js";
 import {
   mountCodexIsolationControls,
   type CodexIsolationClient,
@@ -75,6 +76,62 @@ afterEach(() => {
 });
 
 describe("mountCodexIsolationControls", () => {
+  it("retries transient scope reads but leaves unsupported Hosts unconfirmed", async () => {
+    const global = globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: string };
+    let failure: Error | undefined = new Error("offline");
+    const client = {
+      async getCodexIsolationSettings() {
+        if (failure) throw failure;
+        return makeState();
+      },
+    };
+    syncCodexHomeScopeFromClient(client);
+    await flushMicrotasks();
+    expect(global.__CODEXHOST_CODEX_HOME_SCOPE__).toBeUndefined();
+    failure = undefined;
+    syncCodexHomeScopeFromClient(client);
+    await flushMicrotasks();
+    expect(global.__CODEXHOST_CODEX_HOME_SCOPE__).toBe("shared");
+
+    delete global.__CODEXHOST_CODEX_HOME_SCOPE__;
+    const legacy = { ...client };
+    failure = Object.assign(new Error("unsupported"), { code: -32601 });
+    syncCodexHomeScopeFromClient(legacy);
+    await flushMicrotasks();
+    failure = undefined;
+    syncCodexHomeScopeFromClient(legacy);
+    await flushMicrotasks();
+    expect(global.__CODEXHOST_CODEX_HOME_SCOPE__).toBeUndefined();
+  });
+
+  it("keeps backend details out of localized settings and folder errors", async () => {
+    const content = document.createElement("div");
+    document.body.append(content);
+    const scope = new RendererSettingsPageScope();
+    const messages = rendererSettingsMessages("zh-CN");
+    const reason = "access denied at /private/home";
+    const dispose = mountCodexIsolationControls(
+      { content, signal: scope.signal },
+      messages,
+      () => ({
+        getCodexIsolationSettings: async () => makeState(),
+        setCodexIsolationSettings: async () => {
+          throw new Error(reason);
+        },
+        openStorageFolder: async () => ({ opened: false, path: "/private/home", reason }),
+      }),
+    );
+    await flushMicrotasks();
+    content.querySelector<HTMLInputElement>("[data-codex-isolation-toggle]")!.click();
+    await flushMicrotasks();
+    expect(content.textContent).toContain(messages.codexIsolation.saveErrorFallback);
+    content.querySelector<HTMLButtonElement>("[data-codex-isolation-open-folder]")!.click();
+    await flushMicrotasks();
+    expect(content.textContent).toContain(messages.codexIsolation.openFolderFailed);
+    expect(content.textContent).not.toContain(reason);
+    dispose();
+  });
+
   it("renders Shared -> Pending Restart -> Shared toggle flow and copies paths", async () => {
     const content = document.createElement("div");
     document.body.append(content);

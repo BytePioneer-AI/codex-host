@@ -77,18 +77,35 @@ export interface RequestedCodexHome {
   readonly explicitFlag: boolean;
 }
 
+/** A Web supervisor can outlive the Host which provided its managed home. */
+export function hostServiceEnvironment(launch: {
+  readonly codexHome?: string | undefined;
+  readonly environment?: NodeJS.ProcessEnv | undefined;
+}): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  // A replacement home only inherits provenance supplied alongside it.
+  if (launch.environment && Object.hasOwn(launch.environment, "CODEX_HOME")) {
+    delete env.CODEXHOST_MANAGED_CODEX_HOME_SOURCE;
+  }
+  Object.assign(env, launch.environment);
+  const source = env.CODEXHOST_MANAGED_CODEX_HOME_SOURCE;
+  if (!launch.codexHome && (source === "shared" || source === "isolated")) {
+    delete env.CODEX_HOME;
+    delete env.CODEXHOST_MANAGED_CODEX_HOME_SOURCE;
+  }
+  return env;
+}
+
 /** Extract an explicit caller-requested `CODEX_HOME` from launch options / inherited env. */
 export function requestedCodexHomeFromLaunch(launch?: {
   readonly codexHome?: string | undefined;
+  readonly codexHomeSource?: string | undefined;
   readonly environment?: NodeJS.ProcessEnv | undefined;
 }): RequestedCodexHome | undefined {
   const direct = launch?.codexHome?.trim();
-  if (direct) return { path: direct, explicitFlag: true };
-  if (launch?.environment && Object.hasOwn(launch.environment, "CODEX_HOME")) {
-    const envValue = launch.environment.CODEX_HOME?.trim();
-    return envValue ? { path: envValue, explicitFlag: false } : undefined;
-  }
-  const inherited = process.env.CODEX_HOME?.trim();
+  // Desktop forwards its inherited CODEX_HOME as a launch argument with its original source.
+  if (direct) return { path: direct, explicitFlag: launch?.codexHomeSource !== "environment" };
+  const inherited = hostServiceEnvironment(launch ?? {}).CODEX_HOME?.trim();
   return inherited ? { path: inherited, explicitFlag: false } : undefined;
 }
 

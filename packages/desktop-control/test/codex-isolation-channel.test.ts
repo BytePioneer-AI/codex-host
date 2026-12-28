@@ -24,6 +24,7 @@ import { createServer, type AddressInfo } from "node:net";
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.useRealTimers();
   execFileMock.mockReset();
@@ -216,6 +217,41 @@ it("forwards --codex-home-source and allowlists only valid CODEXHOST_MANAGED_COD
   expect(capturedArgs?.[capturedArgs.indexOf("--codex-home-source") + 1]).toBe("isolated");
   expect(capturedEnv?.CODEXHOST_MANAGED_CODEX_HOME_SOURCE).toBe("isolated");
   expect(capturedEnv?.CODEXHOST_UNRELATED_SECRET).toBeUndefined();
+
+  // A long-lived Web process must let a replacement service re-read the saved toggle.
+  await rm(path.join(hostsDir, `host-${process.pid}.json`));
+  await ensureHostService({
+    launcher: path.join(root, "codexhost"),
+    runtime: path.join(root, "host-runtime.mjs"),
+    dataDirectory: root,
+    environment: {
+      CODEX_HOME: path.join(root, "codex-isolated"),
+      CODEXHOST_MANAGED_CODEX_HOME_SOURCE: "isolated",
+    },
+  });
+  expect(capturedArgs).not.toContain("--codex-home");
+  expect(capturedEnv?.CODEX_HOME).toBeUndefined();
+  expect(capturedEnv?.CODEXHOST_MANAGED_CODEX_HOME_SOURCE).toBeUndefined();
+
+  // A caller supplying its own home must not inherit the parent's managed marker.
+  vi.stubEnv("CODEX_HOME", path.join(root, "codex-isolated"));
+  vi.stubEnv("CODEXHOST_MANAGED_CODEX_HOME_SOURCE", "isolated");
+  const externalHome = path.join(root, "external");
+  const externalLaunch = {
+    launcher: path.join(root, "codexhost"),
+    runtime: path.join(root, "host-runtime.mjs"),
+    dataDirectory: root,
+    environment: { CODEX_HOME: externalHome },
+  };
+  await expect(ensureHostService(externalLaunch)).rejects.toBeInstanceOf(CodexHomeMismatchError);
+  await rm(path.join(hostsDir, `host-${process.pid}.json`));
+  Object.assign(descriptor, {
+    nativeCodexHome: externalHome,
+    nativeCodexHomeSource: "environment",
+  });
+  await ensureHostService(externalLaunch);
+  expect(capturedEnv?.CODEX_HOME).toBe(externalHome);
+  expect(capturedEnv?.CODEXHOST_MANAGED_CODEX_HOME_SOURCE).toBeUndefined();
 });
 
 it("rejects ensureHostService when an online service Host runs a different explicit CODEX_HOME", async () => {

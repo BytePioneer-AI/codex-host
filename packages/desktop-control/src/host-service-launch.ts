@@ -5,6 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { discoverHostClientChannel } from "./host-client-channel.js";
 import {
   assertHostMatchesRequestedCodexHome,
+  hostServiceEnvironment,
   requestedCodexHomeFromLaunch,
 } from "./codex-home-match.js";
 import type { ClientChannelDescriptor } from "@codexhost/shared-contracts";
@@ -161,7 +162,7 @@ async function runHostService(options: HostServiceLaunch, action: "ensure" | "re
   }
   if (!isAbsolute(options.launcher))
     throw new Error("Shared Host Launcher must be an absolute path");
-  const source = { ...process.env, ...options.environment };
+  const source = hostServiceEnvironment(options);
   const env = Object.fromEntries(
     Object.entries(source).filter(([key, value]) => {
       // Let the service launcher rediscover system settings instead of inheriting

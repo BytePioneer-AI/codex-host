@@ -240,15 +240,18 @@ describe("Relay v2 runtime helpers and fixed-origin storage isolation", () => {
     expect(untouchedSelection.getSnapshot()).toEqual({ sessionId: savedIsolatedSession });
     // Store B preserved the user's pre-confirmation choice rather than overwriting it.
     expect(mutatedSelection.getSnapshot()).toEqual({ sessionId: userPickedSession });
+    expect(localStorage.getItem(isoSelectionKey)).toBe(
+      JSON.stringify({ sessionId: userPickedSession }),
+    );
 
     unconfirmedCache.update([
       { sessionId: userPickedSession, target: userPickedSession, lastVisitedAt: Date.now() },
     ]);
-    mutatedSelection.set({ sessionId: userPickedSession });
+    mutatedSelection.set({ sessionId: savedIsolatedSession });
 
     expect(localStorage.getItem(isoTabsKey)).toContain("s-user-picked");
     expect(localStorage.getItem(isoSelectionKey)).toBe(
-      JSON.stringify({ sessionId: userPickedSession }),
+      JSON.stringify({ sessionId: savedIsolatedSession }),
     );
     expect(localStorage.getItem(sharedTabsKey)).toBe(sharedTabsBefore);
     expect(localStorage.getItem(sharedSelectionKey)).toBe(sharedSelectionBefore);

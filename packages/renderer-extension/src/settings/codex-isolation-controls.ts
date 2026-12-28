@@ -4,8 +4,11 @@ import type {
   StorageOpenFolderParams,
   StorageOpenFolderResult,
 } from "@codexhost/shared-contracts";
-import { RendererMethodUnavailableError } from "../renderer-request-sender.js";
-import { publishCodexHomeScope } from "../renderer-codex-isolation-client.js";
+import {
+  codexIsolationErrorCode,
+  isCodexIsolationUnavailable,
+  publishCodexHomeScope,
+} from "../renderer-codex-isolation-client.js";
 import type { RendererSettingsPageMountContext } from "./core.js";
 import { createRendererSettingsIcon, type RendererSettingsIconName } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
@@ -24,7 +27,7 @@ export interface CodexIsolationClient {
 }
 
 const BTN_SECONDARY =
-  "inline-flex min-h-7 pointer-coarse:min-h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-settings-border bg-settings-panel px-2.5 text-xs leading-4 font-medium text-settings-text transition-colors hover:bg-settings-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus disabled:cursor-not-allowed disabled:opacity-50";
+  "inline-flex min-h-7 pointer-coarse:min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-settings-border bg-settings-panel px-2.5 text-xs leading-4 font-medium text-settings-text transition-colors hover:bg-settings-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus disabled:cursor-not-allowed disabled:opacity-50";
 
 const BADGE_CLASSES = {
   neutral:
@@ -38,16 +41,6 @@ const BADGE_CLASSES = {
 } as const;
 
 type BadgeTone = keyof typeof BADGE_CLASSES;
-
-function isMethodUnavailableError(error: unknown): boolean {
-  if (error instanceof RendererMethodUnavailableError) return true;
-  if (error && typeof error === "object") {
-    const record = error as { code?: unknown; jsonRpcCode?: unknown };
-    if (record.code === -32601 || record.jsonRpcCode === -32601) return true;
-    if (record.code === -32078 || record.jsonRpcCode === -32078) return true;
-  }
-  return false;
-}
 
 function createActionButton(
   document: Document,
@@ -112,6 +105,21 @@ export function mountCodexIsolationControls(
   if (!owner) return () => undefined;
 
   const copy = messages.codexIsolation;
+  const settingsError = (error: unknown, fallback: string): string => {
+    console.debug("[codexhost] Codex isolation settings request failed", error);
+    const code = codexIsolationErrorCode(error);
+    if (code === -32009) return copy.invalidConfig;
+    if (code === -32602) return copy.invalidDirectory;
+    return fallback;
+  };
+  const folderError = (error: unknown): string => {
+    console.debug("[codexhost] Could not open Codex directory", error);
+    const reason = error instanceof Error ? error.message : error;
+    return codexIsolationErrorCode(error) === "ENOENT" ||
+      (typeof reason === "string" && /not exist|enoent|missing/iu.test(reason))
+      ? copy.openFolderMissing
+      : copy.openFolderFailed;
+  };
   const { group, header, card } = createPreferenceGroup(document, copy.sectionTitle);
   group.dataset.codexIsolationSection = "true";
 
@@ -406,11 +414,10 @@ export function mountCodexIsolationControls(
       currentState = next;
     } catch (error) {
       if (disposed) return;
-      if (isMethodUnavailableError(error)) {
+      if (isCodexIsolationUnavailable(error)) {
         unavailable = true;
       } else {
-        errorMessage =
-          error instanceof Error && error.message ? error.message : copy.loadErrorFallback;
+        errorMessage = settingsError(error, copy.loadErrorFallback);
       }
     } finally {
       if (!disposed) {
@@ -439,11 +446,10 @@ export function mountCodexIsolationControls(
       })
       .catch((error: unknown) => {
         if (disposed) return;
-        if (isMethodUnavailableError(error)) {
+        if (isCodexIsolationUnavailable(error)) {
           unavailable = true;
         } else {
-          errorMessage =
-            error instanceof Error && error.message ? error.message : copy.saveErrorFallback;
+          errorMessage = settingsError(error, copy.saveErrorFallback);
         }
       })
       .finally(() => {
@@ -469,23 +475,11 @@ export function mountCodexIsolationControls(
       .openStorageFolder({ path: currentState.effectiveHome })
       .then((result) => {
         if (disposed) return;
-        if (!result.opened) {
-          const reason = result.reason?.toLowerCase() ?? "";
-          setFeedback(
-            reason.includes("not exist") || reason.includes("enoent") || reason.includes("missing")
-              ? copy.openFolderMissing
-              : (result.reason ?? copy.openFolderFailed),
-          );
-        }
+        if (!result.opened) setFeedback(folderError(result.reason));
       })
       .catch((error: unknown) => {
         if (disposed) return;
-        const msg = error instanceof Error ? error.message : "";
-        setFeedback(
-          msg.toLowerCase().includes("not exist") || msg.toLowerCase().includes("enoent")
-            ? copy.openFolderMissing
-            : msg || copy.openFolderFailed,
-        );
+        setFeedback(folderError(error));
       })
       .finally(() => {
         if (!disposed) openFolderButton.disabled = false;

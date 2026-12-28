@@ -7,6 +7,7 @@ import {
   readdir,
   rename,
   rm,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import os from "node:os";
@@ -1133,6 +1134,8 @@ describe("UsageStatistics", () => {
       const rawBytes = await readFile(cacheFile);
       rawBytes.fill(0xff, 32, Math.min(rawBytes.length, 512));
       await writeFile(cacheFile, rawBytes);
+      // Make this same-size external edit observable even on coarse filesystem clocks.
+      await utimes(cacheFile, new Date(now), new Date(now));
       now += 2_000;
       const duringPageCorrupt = await stats.get("all");
       expect(duringPageCorrupt.reading.complete).toBe(false);

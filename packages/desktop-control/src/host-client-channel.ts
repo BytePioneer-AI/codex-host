@@ -26,6 +26,7 @@ import {
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
 } from "@codexhost/shared-contracts";
+import { CodexHomeMismatchError } from "./codex-home-match.js";
 
 export type HostClientUpdate = ClientChannelEvent | { type: "connection"; online: boolean };
 export async function discoverHostClientChannel(
@@ -88,6 +89,7 @@ export class HostClientChannel {
     private readonly ensureOwner?: () => Promise<void>,
     private readonly options?: {
       readonly validateDescriptor?: (descriptor: ClientChannelDescriptor) => boolean;
+      readonly onCodexHomeMismatch?: () => void;
     },
   ) {
     this.descriptor = descriptor;
@@ -225,12 +227,8 @@ export class HostClientChannel {
             if (event.cursor.epoch !== descriptor.epoch)
               throw new Error("Host descriptor generation changed");
             if (this.options?.validateDescriptor?.(descriptor) === false) {
-              this.stopped = true;
-              this.online = false;
-              clearTimeout(this.retry);
               this.ready.reject(new Error("Host Codex home scope changed"));
-              this.publish({ type: "connection", online: false });
-              controller.abort();
+              this.close();
               return;
             }
             this.verifiedDescriptor = descriptor;
@@ -270,7 +268,13 @@ export class HostClientChannel {
           }
         }
       }
-    } catch {
+    } catch (error) {
+      // A replacement owner can fail the home check before it sends a hello.
+      if (!signal.aborted && error instanceof CodexHomeMismatchError) {
+        this.ready.reject(error);
+        this.close();
+        this.options?.onCodexHomeMismatch?.();
+      }
       // Transport errors and timeouts share the abort cleanup above.
     } finally {
       controller.abort();

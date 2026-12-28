@@ -591,7 +591,11 @@ export class UsageStatistics {
     const run = (async () => {
       const checks = await Promise.all(
         [...this.#caches].map(([harness, cache]) =>
-          verifyPersistedHarnessCache(this.#file(harness), cache),
+          verifyPersistedHarnessCache(
+            this.#file(harness),
+            cache,
+            this.#options.cacheScopes?.[harness],
+          ),
         ),
       );
       return checks.some((valid) => !valid);
@@ -797,7 +801,11 @@ export class UsageStatistics {
       // the deletion pass when their last source disappears.
       if (!ids.length && !this.#caches.has(harness)) continue;
       const cache = this.#cache(harness);
-      await verifyPersistedHarnessCache(this.#file(harness), cache);
+      await verifyPersistedHarnessCache(
+        this.#file(harness),
+        cache,
+        this.#options.cacheScopes?.[harness],
+      );
       if (signal.aborted) return;
       const present = new Set(ids.map(({ id }) => id));
       let failed: string | null = null;
@@ -893,7 +901,7 @@ export class UsageStatistics {
   async #readCaches(): Promise<void> {
     const loaded = await loadPersistedHarnessCaches(
       this.#directory,
-      this.#now,
+      () => this.#now(),
       this.#options.cacheScopes,
     );
     for (const [harness, cache] of loaded) {

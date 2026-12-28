@@ -577,7 +577,11 @@ describe("current Codex Renderer Agent adapter", () => {
             fakeWindow.__codexhostDraftPrewarmPolicyV1 = policy;
             expect(adapter.modelControl?.clientForHost?.("local")).toBe(localClient);
           }
-          expect(requestTarget.sendRequest).toHaveBeenCalledTimes(2);
+          expect(requestTarget.sendRequest).toHaveBeenCalledTimes(3);
+          expect(requestTarget.sendRequest).toHaveBeenCalledWith(
+            "codexhost/storage/codex-isolation/get",
+            {},
+          );
           expect(requestTarget.sendRequest).toHaveBeenCalledWith(
             "codexhost/harness/display-settings/get",
             {},

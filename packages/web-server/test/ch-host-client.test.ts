@@ -68,7 +68,12 @@ it("uses only the running Host's projects even when Web has a different CODEX_HO
   t.after(() => control.close());
   const client = await createChHostClient({
     directory,
-    launch: { launcher: "/unused", runtime: "/unused", dataDirectory, codexHome: root },
+    launch: {
+      launcher: "/unused",
+      runtime: "/unused",
+      dataDirectory,
+      environment: { CODEX_HOME: root },
+    },
   });
   t.after(() => client.close());
   assert.deepEqual(await client.projects(["imported"]), { ...host.projectSnapshot, pinned: [] });

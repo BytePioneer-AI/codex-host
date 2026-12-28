@@ -1,4 +1,27 @@
 import { basename } from "node:path";
+import {
+  harnessIdSchema,
+  projectHarnessSelectionSchema,
+  type ProjectHarnessSelection,
+} from "@codexhost/shared-contracts";
+
+export interface WorkspaceHarnessPreference {
+  selection: ProjectHarnessSelection;
+  lastHarnessId?: string;
+}
+
+export function readHarnessPreference(raw: unknown): WorkspaceHarnessPreference {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { selection: { mode: "global" } };
+  }
+  const record = raw as Record<string, unknown>;
+  const selection = projectHarnessSelectionSchema.safeParse(record.selection);
+  if (!selection.success) return { selection: { mode: "global" } };
+  const lastHarnessId = harnessIdSchema.safeParse(record.lastHarnessId);
+  return lastHarnessId.success
+    ? { selection: selection.data, lastHarnessId: String(lastHarnessId.data) }
+    : { selection: selection.data };
+}
 
 export interface PinnedWorkspaceOverride {
   official: boolean;

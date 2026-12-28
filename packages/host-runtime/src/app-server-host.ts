@@ -477,9 +477,6 @@ import {
 } from "./live-command-catalog-cache.js";
 import {
   AUTOMATIC_THREAD_DELIVERY,
-  DELEGATION_CLI_PATH_ENV,
-  DELEGATION_RUNTIME_ENDPOINT_ENV,
-  DELEGATION_RUNTIME_TOKEN_ENV,
   DelegationControlError,
   type HarnessAccountCliListInput,
   type HarnessAccountCliListResult,
@@ -630,7 +627,8 @@ import {
   createExternalClientCommand,
   createExternalCommandProjection,
 } from "./external-client-command.js";
-import { DesktopControlRequests, type CodexHomeResolution } from "./desktop-control-requests.js";
+import { CODEX_MANAGED_HOME_SOURCE_ENV, type CodexHomeResolution } from "./codex-isolation.js";
+import { DesktopControlRequests } from "./desktop-control-requests.js";
 import { DesktopThreadRouting } from "./desktop-thread-routing.js";
 import type { HarnessAvailabilityCache } from "./availability-cache.js";
 import { errorMessage, rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
@@ -1014,11 +1012,7 @@ function codexAccountRpcError(error: unknown): { code: number; message: string }
 }
 
 export function officialEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const allowed = new Set([
-    DELEGATION_CLI_PATH_ENV,
-    DELEGATION_RUNTIME_ENDPOINT_ENV,
-    DELEGATION_RUNTIME_TOKEN_ENV,
-  ]);
+  // Forward CODEX_HOME and the delegation connection. Keep home provenance inside CodexHost.
   const internal = new Set([
     "CODEX_CLI_PATH",
     "CODEXHOST_HOST_NODE_PATH",
@@ -1042,14 +1036,15 @@ export function officialEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEn
     "CODEXHOST_NPM_CLI_PATH",
     "CODEXHOST_NPM_LAUNCHER_PATH",
     "CODEXHOST_NPM_PACKAGE_ROOT",
-    "CODEXHOST_MANAGED_CODEX_HOME_SOURCE",
+    CODEX_MANAGED_HOME_SOURCE_ENV,
   ]);
   // Windows launcher fallbacks are for Host's Node requests. Codex reads the
   // system proxy itself; passing these ports to its offline sandbox triggers UAC.
   return Object.fromEntries(
-    Object.entries(source).filter(
-      ([key]) => (!internal.has(key) || allowed.has(key)) && !isSystemProxyVariable(source, key),
-    ),
+    Object.entries(source).filter(([key]) => {
+      const name = process.platform === "win32" ? key.toUpperCase() : key;
+      return !internal.has(name) && !isSystemProxyVariable(source, key);
+    }),
   );
 }
 

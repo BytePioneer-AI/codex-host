@@ -158,7 +158,6 @@ import { handleWebConnectDevicesRequest } from "./web-connect-devices.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { CodexHomeResolution } from "./codex-isolation.js";
-export type { CodexHomeResolution } from "./codex-isolation.js";
 import { codexIsolationAllowedOpenDirs, handleCodexIsolationRpc } from "./codex-isolation-rpc.js";
 import {
   cleanManagedWorktrees,

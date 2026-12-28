@@ -7,7 +7,8 @@ import type {
   HarnessSessionSubagentHistory,
   HarnessSessionUsageCapability,
 } from "@codexhost/harness-adapter/plugin";
-import { createCodexSessionHistoryReader } from "./session-history.js";
+import { HarnessUsageSourceChangedError } from "@codexhost/harness-adapter/usage-statistics";
+import { createCodexSessionHistoryReader, type CodexSessionHistory } from "./session-history.js";
 import { observeSessionUsage } from "./session-observation.js";
 import { CodexResponseTiming } from "./response-timing.js";
 import { object } from "./counters.js";
@@ -27,6 +28,32 @@ export function createCodexSessionUsage(
   const live = new Map<string, HostUsage>();
   const reader = createCodexSessionHistoryReader(environment);
   const subagentEdges = createCodexSubagentEdgeReader(environment);
+  /**
+   * Bounded retries, not a background poller: an active Turn can append while its rollout is
+   * read, and native notifications can precede disk flush. Never delays native frame forwarding.
+   */
+  const readCurrent = async (
+    load: (sessionId: string, signal: AbortSignal) => Promise<CodexSessionHistory | null>,
+    sessionId: string,
+    signal: AbortSignal,
+  ): Promise<{ history: CodexSessionHistory; caughtUp: boolean } | null> => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const history = await load(sessionId, signal);
+        if (!history) return null;
+        const latest = live.get(sessionId);
+        // Never present a stale partial cost as total.
+        const caughtUp =
+          !latest ||
+          ((latest.inputTokens ?? 0) <= (history.usage?.inputTokens ?? 0) &&
+            (latest.outputTokens ?? 0) <= (history.usage?.outputTokens ?? 0));
+        if (caughtUp || attempt >= 2) return { history, caughtUp };
+      } catch (error) {
+        if (attempt >= 2 || !HarnessUsageSourceChangedError.is(error)) throw error;
+      }
+      await delay(50 * (attempt + 1), undefined, { signal });
+    }
+  };
   const home = resolve(
     environment.CODEX_HOME ||
       join(environment.HOME || environment.USERPROFILE || homedir(), ".codex"),
@@ -84,54 +111,41 @@ export function createCodexSessionUsage(
     async read(sessionId, signal) {
       signal = AbortSignal.any([signal, closed]);
       signal.throwIfAborted();
-      for (let attempt = 0; ; attempt++) {
-        const history = await reader.read(sessionId, signal);
-        if (!history) return null;
-        const requests = history.entries.map((entry) =>
-          parseHostUsageRequest({
-            requestId: entry.id,
-            historical: true,
-            ...(entry.model ? { model: entry.model } : {}),
-            inputTokens: entry.inputTokens,
-            outputTokens: entry.outputTokens,
-            ...(entry.cachedInputTokens !== undefined
-              ? { cachedInputTokens: entry.cachedInputTokens }
-              : {}),
-            cacheWriteInputTokens: entry.cacheWriteInputTokens ?? 0,
-            ...(entry.reasoningOutputTokens !== undefined
-              ? { reasoningOutputTokens: entry.reasoningOutputTokens }
-              : {}),
-          }),
-        );
-        const result = {
-          usage:
-            history.usage && requests.length > 0
-              ? {
-                  ...history.usage,
-                  cacheWriteInputTokens: requests.reduce(
-                    (sum, request) => sum + (request.cacheWriteInputTokens ?? 0),
-                    0,
-                  ),
-                }
-              : history.usage,
-          requests,
-          complete: history.complete && requests.length > 0,
-          retainedTurnIds: history.retainedTurnIds,
-          ...(history.lastTurnTiming ? { lastTurnTiming: history.lastTurnTiming } : {}),
-        };
-        const latest = live.get(sessionId);
-        // Native notifications can precede disk flush. Never present a stale partial cost as total.
-        const caughtUp =
-          !latest ||
-          ((latest.inputTokens ?? 0) <= (result.usage?.inputTokens ?? 0) &&
-            (latest.outputTokens ?? 0) <= (result.usage?.outputTokens ?? 0));
-        if (!caughtUp && attempt < 2) {
-          // A bounded flush retry, not a background poller. Never delays native frame forwarding.
-          await delay(50 * (attempt + 1), undefined, { signal });
-          continue;
-        }
-        return { ...result, complete: result.complete && caughtUp };
-      }
+      const current = await readCurrent(reader.read, sessionId, signal);
+      if (!current) return null;
+      const { history, caughtUp } = current;
+      const requests = history.entries.map((entry) =>
+        parseHostUsageRequest({
+          requestId: entry.id,
+          historical: true,
+          ...(entry.model ? { model: entry.model } : {}),
+          inputTokens: entry.inputTokens,
+          outputTokens: entry.outputTokens,
+          ...(entry.cachedInputTokens !== undefined
+            ? { cachedInputTokens: entry.cachedInputTokens }
+            : {}),
+          cacheWriteInputTokens: entry.cacheWriteInputTokens ?? 0,
+          ...(entry.reasoningOutputTokens !== undefined
+            ? { reasoningOutputTokens: entry.reasoningOutputTokens }
+            : {}),
+        }),
+      );
+      return {
+        usage:
+          history.usage && requests.length > 0
+            ? {
+                ...history.usage,
+                cacheWriteInputTokens: requests.reduce(
+                  (sum, request) => sum + (request.cacheWriteInputTokens ?? 0),
+                  0,
+                ),
+              }
+            : history.usage,
+        requests,
+        complete: history.complete && requests.length > 0 && caughtUp,
+        retainedTurnIds: history.retainedTurnIds,
+        ...(history.lastTurnTiming ? { lastTurnTiming: history.lastTurnTiming } : {}),
+      };
     },
     ancestorSessionIds(sessionId) {
       return subagentEdges.cachedAncestors(sessionId);
@@ -145,30 +159,13 @@ export function createCodexSessionUsage(
       const results: HarnessSessionSubagentHistory[] = [];
       for (const descendant of descendants) {
         signal.throwIfAborted();
-        let history: Awaited<ReturnType<typeof reader.readOwn>> | null = null;
-        let readFailed = false;
-        let caughtUp = true;
-        for (let attempt = 0; ; attempt++) {
-          try {
-            history = await reader.readOwn(descendant.sessionId, signal);
-          } catch (error) {
-            if (signal.aborted) throw error;
-            readFailed = true;
-            break;
-          }
-          if (!history) break;
-          const latest = live.get(descendant.sessionId);
-          caughtUp =
-            !latest ||
-            ((latest.inputTokens ?? 0) <= (history.usage?.inputTokens ?? 0) &&
-              (latest.outputTokens ?? 0) <= (history.usage?.outputTokens ?? 0));
-          if (!caughtUp && attempt < 2) {
-            await delay(50 * (attempt + 1), undefined, { signal });
-            continue;
-          }
-          break;
+        let current: Awaited<ReturnType<typeof readCurrent>> = null;
+        try {
+          current = await readCurrent(reader.readOwn, descendant.sessionId, signal);
+        } catch (error) {
+          if (signal.aborted) throw error;
         }
-        if (!history || readFailed) {
+        if (!current) {
           results.push({
             sessionId: descendant.sessionId,
             parentSessionId: descendant.parentSessionId,
@@ -179,6 +176,7 @@ export function createCodexSessionUsage(
           });
           continue;
         }
+        const { history, caughtUp } = current;
         const requests = history.entries.map((entry) =>
           parseHostUsageRequest({
             requestId: entry.id,

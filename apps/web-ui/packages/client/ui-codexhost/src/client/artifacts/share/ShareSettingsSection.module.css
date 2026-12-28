@@ -1,9 +1,120 @@
-/* Settings page for BYO Cloudflare Artifact sharing credentials. */
+/* Settings page for Official Hosted (*.chost.page) subdomains and BYO Cloudflare credentials. */
 
 .stack {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 24px;
+}
+
+.quotaText {
+  font-variant-numeric: tabular-nums;
+}
+
+.countTag {
+  font-variant-numeric: tabular-nums;
+}
+
+.subdomainBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.subdomainList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.subdomainItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 0;
+}
+
+.subdomainItem + .subdomainItem {
+  border-top: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+}
+
+.subdomainHost {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subdomainActions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.emptyHint,
+.helperHint {
+  margin: 0;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.previewHint {
+  margin: 0;
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.claimForm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.claimRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.domainInputGroup {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.domainInput {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.domainSuffix {
+  flex: none;
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  user-select: none;
 }
 
 .formGrid {

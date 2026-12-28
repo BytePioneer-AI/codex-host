@@ -6,18 +6,35 @@ import {
   ARTIFACTS_COMMENTS_MARK_SENT_METHOD,
   ARTIFACTS_LIST_BY_SOURCE_UI_CARDS_METHOD,
   ARTIFACTS_PROMOTE_FROM_UI_CARD_METHOD,
+  ARTIFACTS_SHARE_OFFICIAL_PROFILE_METHOD,
   ARTIFACTS_SHARE_PROVIDER_CONFIG_SET_METHOD,
   ARTIFACTS_SHARE_PUBLISH_METHOD,
+  ARTIFACTS_SHARE_SUBDOMAIN_CLAIM_METHOD,
+  ARTIFACTS_SHARE_SUBDOMAIN_RELEASE_METHOD,
+  ARTIFACTS_SHARE_UPDATE_METHOD,
   ARTIFACTS_WORKSPACE_SYNC_METHOD,
   type ArtifactCommentRecord,
+  type ArtifactShareOfficialProfile,
   type ArtifactSummary,
 } from "@codexhost/shared-contracts/artifacts";
 import { buildArtifactExportUrl } from "../src/client/artifacts/artifacts-api.ts";
 import {
+  claimOfficialShareSubdomain,
+  getOfficialShareProfile,
   publishArtifactShare,
+  releaseOfficialShareSubdomain,
   setShareProviderConfig,
   syncArtifactWorkspace,
+  updateArtifactShare,
 } from "../src/client/artifacts/artifacts-api-extra.ts";
+import {
+  NEW_SUBDOMAIN_OPTION_VALUE,
+  buildOfficialCustomShareUrl,
+  resolveOfficialCustomAddressDraft,
+  suggestCustomPathFromTitle,
+  validateOfficialShareCustomPathInput,
+  validateOfficialShareSubdomainInput,
+} from "../src/client/artifacts/share/share-custom-address.ts";
 import { ArtifactCommentsStore } from "../src/client/artifacts/annotations/artifact-comments-store.ts";
 import { stripDuplicateTitlePrefix } from "../src/client/artifacts/library/ArtifactMiniPaper.tsx";
 import { promotedUiCardsStore } from "../src/client/artifacts/promote-store.ts";
@@ -380,5 +397,213 @@ describe("Wave 4 online sharing & Cloudflare BYO settings", () => {
       `api/${ARTIFACTS_SHARE_PROVIDER_CONFIG_SET_METHOD}`,
       expect.objectContaining({ method: "POST" }),
     );
+  });
+
+  it("calls official profile, subdomain claim/release, and custom publish/update RPCs", async () => {
+    const profile: ArtifactShareOfficialProfile = {
+      subdomains: ["alice"],
+      maxSubdomains: 3,
+      activeShares: 2,
+      maxShares: 50,
+      usedBytes: 4096,
+      quotaBytes: 100 * 1024 * 1024,
+      baseDomain: "chost.page",
+    };
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(okRpcResponse(profile))
+      .mockResolvedValueOnce(
+        okRpcResponse({ profile: { ...profile, subdomains: ["alice", "studio"] } }),
+      )
+      .mockResolvedValueOnce(okRpcResponse({ released: true }))
+      .mockResolvedValueOnce(
+        okRpcResponse({
+          share: {
+            artifactId: ARTIFACT_ID,
+            provider: "official",
+            remoteRef: "shr_custom",
+            shareUrl: "https://alice.chost.page/pricing-calc/",
+            accountId: "acc_1",
+            titleSnapshot: "Pricing Calculator",
+            publishedVersion: 1,
+            revision: 1,
+            accessMode: "public",
+            expiresAt: "2027-01-26T00:00:00.000Z",
+            publishedAt: "2026-12-27T00:00:00.000Z",
+            updatedAt: "2026-12-27T00:00:00.000Z",
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        okRpcResponse({
+          share: {
+            artifactId: ARTIFACT_ID,
+            provider: "official",
+            remoteRef: "shr_custom",
+            shareUrl: "https://alice.chost.page/",
+            accountId: "acc_1",
+            titleSnapshot: "Pricing Calculator",
+            publishedVersion: 2,
+            revision: 2,
+            accessMode: "public",
+            expiresAt: "2027-01-26T00:00:00.000Z",
+            publishedAt: "2026-12-27T00:00:00.000Z",
+            updatedAt: "2026-12-27T01:00:00.000Z",
+          },
+        }),
+      );
+
+    const loaded = await getOfficialShareProfile();
+    expect(loaded.subdomains).toEqual(["alice"]);
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      1,
+      `api/${ARTIFACTS_SHARE_OFFICIAL_PROFILE_METHOD}`,
+      expect.objectContaining({ method: "POST" }),
+    );
+
+    const claimed = await claimOfficialShareSubdomain("  Studio ");
+    expect(claimed?.subdomains).toEqual(["alice", "studio"]);
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      2,
+      `api/${ARTIFACTS_SHARE_SUBDOMAIN_CLAIM_METHOD}`,
+      expect.objectContaining({
+        method: "POST",
+        body: expect.stringContaining('"subdomain":"studio"'),
+      }),
+    );
+
+    const released = await releaseOfficialShareSubdomain("Studio");
+    expect(released).toBeNull();
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      3,
+      `api/${ARTIFACTS_SHARE_SUBDOMAIN_RELEASE_METHOD}`,
+      expect.objectContaining({
+        method: "POST",
+        body: expect.stringContaining('"subdomain":"studio"'),
+      }),
+    );
+
+    const published = await publishArtifactShare({
+      artifactId: ARTIFACT_ID,
+      version: 1,
+      provider: "official",
+      accessMode: "public",
+      ttlDays: 30,
+      customSubdomain: "alice",
+      customPath: "pricing-calc",
+    });
+    expect(published.share.shareUrl).toBe("https://alice.chost.page/pricing-calc/");
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      4,
+      `api/${ARTIFACTS_SHARE_PUBLISH_METHOD}`,
+      expect.objectContaining({
+        method: "POST",
+        body: expect.stringContaining('"customSubdomain":"alice"'),
+      }),
+    );
+
+    const updated = await updateArtifactShare({
+      artifactId: ARTIFACT_ID,
+      version: 2,
+      provider: "official",
+      remoteRef: "shr_custom",
+      customSubdomain: "alice",
+      customPath: "",
+    });
+    expect(updated.share.publishedVersion).toBe(2);
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      5,
+      `api/${ARTIFACTS_SHARE_UPDATE_METHOD}`,
+      expect.objectContaining({
+        method: "POST",
+        body: expect.stringContaining('"customPath":""'),
+      }),
+    );
+  });
+
+  it("validates custom subdomains, paths, title slugs, and URL previews", () => {
+    expect(validateOfficialShareSubdomainInput("")).toEqual({ normalized: null, issue: "empty" });
+    expect(validateOfficialShareSubdomainInput("API")).toEqual({
+      normalized: null,
+      issue: "reserved",
+    });
+    expect(validateOfficialShareSubdomainInput("-bad")).toEqual({
+      normalized: null,
+      issue: "invalid",
+    });
+    expect(validateOfficialShareSubdomainInput("Alice", ["alice"])).toEqual({
+      normalized: "alice",
+      issue: "already_claimed",
+    });
+    expect(validateOfficialShareSubdomainInput("  My-Site  ", ["alice"])).toEqual({
+      normalized: "my-site",
+      issue: null,
+    });
+
+    expect(validateOfficialShareCustomPathInput("")).toEqual({ normalized: "", issue: null });
+    expect(validateOfficialShareCustomPathInput("/Docs/Q4/")).toEqual({
+      normalized: "docs/q4",
+      issue: null,
+    });
+    expect(validateOfficialShareCustomPathInput("a/b/c/d")).toEqual({
+      normalized: null,
+      issue: "invalid",
+    });
+    expect(validateOfficialShareCustomPathInput("../secret")).toEqual({
+      normalized: null,
+      issue: "invalid",
+    });
+
+    expect(suggestCustomPathFromTitle("Q4 Pricing Calculator!")).toBe("q4-pricing-calculator");
+    expect(suggestCustomPathFromTitle("纯中文标题")).toBe("");
+    expect(buildOfficialCustomShareUrl("alice", "", "chost.page")).toBe(
+      "https://alice.chost.page/",
+    );
+    expect(buildOfficialCustomShareUrl("alice", "team/demo", "chost.page")).toBe(
+      "https://alice.chost.page/team/demo/",
+    );
+
+    // Random mode always allows publishing without custom params.
+    const randomDraft = resolveOfficialCustomAddressDraft({
+      addressMode: "random",
+      claimedSubdomains: [],
+      maxSubdomains: 3,
+      selectedSubdomain: NEW_SUBDOMAIN_OPTION_VALUE,
+      newSubdomainInput: "",
+      customPathInput: "bad/a/b/c",
+    });
+    expect(randomDraft.canPublish).toBe(true);
+    expect(randomDraft.publishParams).toEqual({});
+
+    // First-time custom publish auto-claims a valid new subdomain with root path.
+    const firstClaimDraft = resolveOfficialCustomAddressDraft({
+      addressMode: "custom",
+      claimedSubdomains: [],
+      maxSubdomains: 3,
+      selectedSubdomain: NEW_SUBDOMAIN_OPTION_VALUE,
+      newSubdomainInput: "Team-Alpha",
+      customPathInput: "",
+    });
+    expect(firstClaimDraft.usingNewSubdomain).toBe(true);
+    expect(firstClaimDraft.canPublish).toBe(true);
+    expect(firstClaimDraft.previewUrl).toBe("https://team-alpha.chost.page/");
+    expect(firstClaimDraft.publishParams).toEqual({
+      customSubdomain: "team-alpha",
+      customPath: "",
+    });
+
+    // Existing subdomain selected with invalid path blocks publish.
+    const invalidPathDraft = resolveOfficialCustomAddressDraft({
+      addressMode: "custom",
+      claimedSubdomains: ["alice", "bob"],
+      maxSubdomains: 3,
+      selectedSubdomain: "bob",
+      newSubdomainInput: "",
+      customPathInput: "__chost_unlock",
+    });
+    expect(invalidPathDraft.usingNewSubdomain).toBe(false);
+    expect(invalidPathDraft.pathIssue).toBe("invalid");
+    expect(invalidPathDraft.canPublish).toBe(false);
   });
 });

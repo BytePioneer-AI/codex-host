@@ -10,6 +10,8 @@
   z-index: 80;
   width: 320px;
   max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
   padding: 14px;
   display: flex;
   flex-direction: column;
@@ -35,6 +37,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
 }
 
 .headerRow {
@@ -57,15 +60,101 @@
   line-height: 1.45;
 }
 
+.helperText {
+  margin: 0;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .fieldRow {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 
 .fieldLabel {
   font: var(--dsw-font-xxs-strong-12);
   color: var(--dsw-alias-label-secondary);
+}
+
+.customAddressBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.staticHostBox {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-specific-sidebar-fill);
+}
+
+.staticHostText {
+  min-width: 0;
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.affixRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.affixInput {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.affixPrefix,
+.affixText {
+  flex: none;
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.previewBox {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 6px 9px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-base);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+}
+
+.previewUrl,
+.previewPlaceholder {
+  min-width: 0;
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.previewUrl {
+  color: var(--dsw-alias-link);
+}
+
+.previewPlaceholder {
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .summaryStrip {
@@ -141,6 +230,12 @@
 .fullButton {
   width: 100%;
   justify-content: center;
+}
+
+.manageLink {
+  width: 100%;
+  justify-content: center;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .errorText {

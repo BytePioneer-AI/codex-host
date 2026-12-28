@@ -14,10 +14,17 @@ import {
 } from "../artifacts-api-extra.ts";
 import { artifactsStore } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
+import {
+  NEW_SUBDOMAIN_OPTION_VALUE,
+  resolveOfficialCustomAddressDraft,
+  suggestCustomPathFromTitle,
+  type OfficialShareAddressMode,
+} from "./share-custom-address.ts";
 
 export interface UseArtifactShareOptions {
   readonly open: boolean;
   readonly artifactId: string;
+  readonly artifactTitle?: string | undefined;
   readonly headVersion: number;
   readonly hostId?: string | undefined;
   readonly onNotify: (text: string, tone?: "success") => void;
@@ -27,6 +34,7 @@ export interface UseArtifactShareOptions {
 export function useArtifactShare({
   open,
   artifactId,
+  artifactTitle,
   headVersion,
   hostId,
   onNotify,
@@ -41,6 +49,12 @@ export function useArtifactShare({
   const [ttlDays, setTtlDays] = useState<ArtifactShareTtlDays>(30);
   const [oneTimeCode, setOneTimeCode] = useState<string | null>(null);
 
+  const [addressMode, setAddressMode] = useState<OfficialShareAddressMode>("random");
+  const [selectedSubdomain, setSelectedSubdomain] = useState("");
+  const [newSubdomainInput, setNewSubdomainInput] = useState("");
+  const [customPathInput, setCustomPathInput] = useState("");
+
+  const customPathPrefilledRef = useRef(false);
   const loadGenRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const activeKeyRef = useRef(`${hostId ?? ""}:${artifactId}`);
@@ -50,11 +64,16 @@ export function useArtifactShare({
     loadGenRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
+    customPathPrefilledRef.current = false;
     setStatus(null);
     setError(null);
     setOneTimeCode(null);
     setLoading(false);
     setBusy(false);
+    setAddressMode("random");
+    setSelectedSubdomain("");
+    setNewSubdomainInput("");
+    setCustomPathInput("");
   }, [artifactId, hostId]);
 
   const loadStatus = useCallback(async () => {
@@ -66,11 +85,7 @@ export function useArtifactShare({
     setLoading(true);
     setError(null);
     try {
-      const next = await getArtifactShareStatus({
-        artifactId,
-        hostId,
-        signal: controller.signal,
-      });
+      const next = await getArtifactShareStatus({ artifactId, hostId }, controller.signal);
       if (controller.signal.aborted || loadGenRef.current !== gen) return;
       setStatus(next);
     } catch (err: unknown) {
@@ -98,6 +113,48 @@ export function useArtifactShare({
     };
   }, [open, loadStatus]);
 
+  const officialProfile = status?.officialProfile ?? null;
+  const claimedSubdomains = officialProfile?.subdomains ?? [];
+  const maxSubdomains = officialProfile?.maxSubdomains ?? 1;
+
+  useEffect(() => {
+    if (claimedSubdomains.length > 0) {
+      setSelectedSubdomain((current) => {
+        if (current === NEW_SUBDOMAIN_OPTION_VALUE && claimedSubdomains.length < maxSubdomains) {
+          return current;
+        }
+        if (claimedSubdomains.includes(current)) {
+          return current;
+        }
+        return claimedSubdomains[0]!;
+      });
+    } else {
+      setSelectedSubdomain(NEW_SUBDOMAIN_OPTION_VALUE);
+    }
+  }, [claimedSubdomains, maxSubdomains]);
+
+  const customAddress = useMemo(
+    () =>
+      resolveOfficialCustomAddressDraft({
+        addressMode,
+        claimedSubdomains,
+        maxSubdomains,
+        selectedSubdomain,
+        newSubdomainInput,
+        customPathInput,
+        baseDomain: officialProfile?.baseDomain,
+      }),
+    [
+      addressMode,
+      claimedSubdomains,
+      customPathInput,
+      maxSubdomains,
+      newSubdomainInput,
+      officialProfile?.baseDomain,
+      selectedSubdomain,
+    ],
+  );
+
   const activeShare = useMemo(
     () => status?.shares.find((s) => s.provider === provider) ?? null,
     [provider, status?.shares],
@@ -109,8 +166,26 @@ export function useArtifactShare({
     setOneTimeCode(null);
   }, []);
 
+  const selectAddressMode = useCallback(
+    (next: OfficialShareAddressMode) => {
+      setAddressMode(next);
+      setError(null);
+      if (next === "custom" && !customPathPrefilledRef.current) {
+        customPathPrefilledRef.current = true;
+        if (customPathInput.length === 0) {
+          const suggested = suggestCustomPathFromTitle(artifactTitle);
+          if (suggested.length > 0) {
+            setCustomPathInput(suggested);
+          }
+        }
+      }
+    },
+    [artifactTitle, customPathInput.length],
+  );
+
   const handlePublish = useCallback(async () => {
     if (busy) return;
+    if (provider === "official" && !customAddress.canPublish) return;
     const key = activeKeyRef.current;
     setBusy(true);
     setError(null);
@@ -120,7 +195,13 @@ export function useArtifactShare({
         artifactId,
         version: headVersion,
         provider,
-        ...(provider === "official" ? { accessMode, ttlDays } : { accessMode: "public" }),
+        ...(provider === "official"
+          ? {
+              accessMode,
+              ttlDays,
+              ...customAddress.publishParams,
+            }
+          : { accessMode: "public" }),
         hostId,
       });
       if (activeKeyRef.current !== key) return;
@@ -138,6 +219,8 @@ export function useArtifactShare({
     accessMode,
     artifactId,
     busy,
+    customAddress.canPublish,
+    customAddress.publishParams,
     headVersion,
     hostId,
     loadStatus,
@@ -217,6 +300,8 @@ export function useArtifactShare({
     provider,
     selectProvider,
     status,
+    officialProfile,
+    claimedSubdomains,
     activeShare,
     loading,
     busy,
@@ -225,6 +310,15 @@ export function useArtifactShare({
     setAccessMode,
     ttlDays,
     setTtlDays,
+    addressMode,
+    selectAddressMode,
+    selectedSubdomain,
+    setSelectedSubdomain,
+    newSubdomainInput,
+    setNewSubdomainInput,
+    customPathInput,
+    setCustomPathInput,
+    customAddress,
     oneTimeCode,
     handlePublish,
     handleUpdate,

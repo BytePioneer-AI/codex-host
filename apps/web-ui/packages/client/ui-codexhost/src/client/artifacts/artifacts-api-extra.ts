@@ -10,12 +10,15 @@ import {
   ARTIFACTS_LIST_BY_SOURCE_UI_CARDS_METHOD,
   ARTIFACTS_PROMOTE_FROM_UI_CARD_METHOD,
   ARTIFACTS_SHARE_LIST_METHOD,
+  ARTIFACTS_SHARE_OFFICIAL_PROFILE_METHOD,
   ARTIFACTS_SHARE_PROVIDER_CONFIG_CLEAR_METHOD,
   ARTIFACTS_SHARE_PROVIDER_CONFIG_GET_METHOD,
   ARTIFACTS_SHARE_PROVIDER_CONFIG_SET_METHOD,
   ARTIFACTS_SHARE_PUBLISH_METHOD,
   ARTIFACTS_SHARE_REVOKE_METHOD,
   ARTIFACTS_SHARE_STATUS_METHOD,
+  ARTIFACTS_SHARE_SUBDOMAIN_CLAIM_METHOD,
+  ARTIFACTS_SHARE_SUBDOMAIN_RELEASE_METHOD,
   ARTIFACTS_SHARE_UPDATE_METHOD,
   ARTIFACTS_WORKSPACE_SYNC_METHOD,
   type ArtifactCommentAnchor,
@@ -26,6 +29,7 @@ import {
   type ArtifactListBySourceUiCardsResult,
   type ArtifactPromoteFromUiCardResult,
   type ArtifactShareAccessMode,
+  type ArtifactShareOfficialProfile,
   type ArtifactShareProvider,
   type ArtifactShareProviderConfigSummary,
   type ArtifactSharePublishResult,
@@ -311,6 +315,8 @@ export async function publishArtifactShare(
     readonly provider: ArtifactShareProvider;
     readonly accessMode?: ArtifactShareAccessMode | undefined;
     readonly ttlDays?: ArtifactShareTtlDays | undefined;
+    readonly customSubdomain?: string | null | undefined;
+    readonly customPath?: string | null | undefined;
     readonly hostId?: string | undefined;
   },
   signal?: AbortSignal,
@@ -324,6 +330,8 @@ export async function publishArtifactShare(
       provider: params.provider,
       ...(params.accessMode !== undefined ? { accessMode: params.accessMode } : {}),
       ...(params.ttlDays !== undefined ? { ttlDays: params.ttlDays } : {}),
+      ...(params.customSubdomain !== undefined ? { customSubdomain: params.customSubdomain } : {}),
+      ...(params.customPath !== undefined ? { customPath: params.customPath } : {}),
       ...(hostId !== undefined ? { hostId } : {}),
     },
     signal,
@@ -339,6 +347,8 @@ export async function updateArtifactShare(
     readonly accessMode?: ArtifactShareAccessMode | undefined;
     readonly ttlDays?: ArtifactShareTtlDays | undefined;
     readonly resetAccessCode?: boolean | undefined;
+    readonly customSubdomain?: string | null | undefined;
+    readonly customPath?: string | null | undefined;
     readonly hostId?: string | undefined;
   },
   signal?: AbortSignal,
@@ -354,10 +364,68 @@ export async function updateArtifactShare(
       ...(params.accessMode !== undefined ? { accessMode: params.accessMode } : {}),
       ...(params.ttlDays !== undefined ? { ttlDays: params.ttlDays } : {}),
       ...(params.resetAccessCode !== undefined ? { resetAccessCode: params.resetAccessCode } : {}),
+      ...(params.customSubdomain !== undefined ? { customSubdomain: params.customSubdomain } : {}),
+      ...(params.customPath !== undefined ? { customPath: params.customPath } : {}),
       ...(hostId !== undefined ? { hostId } : {}),
     },
     signal,
   );
+}
+
+function unwrapOfficialProfile(raw: unknown): ArtifactShareOfficialProfile | null {
+  const candidate =
+    typeof raw === "object" && raw !== null && "profile" in raw
+      ? (raw as { profile?: unknown }).profile
+      : raw;
+  if (typeof candidate !== "object" || candidate === null) return null;
+  const record = candidate as Record<string, unknown>;
+  if (
+    !Array.isArray(record.subdomains) ||
+    typeof record.maxSubdomains !== "number" ||
+    typeof record.activeShares !== "number" ||
+    typeof record.maxShares !== "number" ||
+    typeof record.usedBytes !== "number" ||
+    typeof record.quotaBytes !== "number" ||
+    typeof record.baseDomain !== "string"
+  ) {
+    return null;
+  }
+  return candidate as ArtifactShareOfficialProfile;
+}
+
+export async function getOfficialShareProfile(
+  signal?: AbortSignal,
+): Promise<ArtifactShareOfficialProfile> {
+  const raw = await callArtifactsRpc<unknown>(ARTIFACTS_SHARE_OFFICIAL_PROFILE_METHOD, {}, signal);
+  const profile = unwrapOfficialProfile(raw);
+  if (profile === null) {
+    throw new Error("Invalid official share profile response.");
+  }
+  return profile;
+}
+
+export async function claimOfficialShareSubdomain(
+  subdomain: string,
+  signal?: AbortSignal,
+): Promise<ArtifactShareOfficialProfile | null> {
+  const raw = await callArtifactsRpc<unknown>(
+    ARTIFACTS_SHARE_SUBDOMAIN_CLAIM_METHOD,
+    { subdomain: subdomain.trim().toLowerCase() },
+    signal,
+  );
+  return unwrapOfficialProfile(raw);
+}
+
+export async function releaseOfficialShareSubdomain(
+  subdomain: string,
+  signal?: AbortSignal,
+): Promise<ArtifactShareOfficialProfile | null> {
+  const raw = await callArtifactsRpc<unknown>(
+    ARTIFACTS_SHARE_SUBDOMAIN_RELEASE_METHOD,
+    { subdomain: subdomain.trim().toLowerCase() },
+    signal,
+  );
+  return unwrapOfficialProfile(raw);
 }
 
 export async function revokeArtifactShare(

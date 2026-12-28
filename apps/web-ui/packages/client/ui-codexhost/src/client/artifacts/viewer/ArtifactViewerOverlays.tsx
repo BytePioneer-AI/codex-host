@@ -150,6 +150,7 @@ export function ArtifactViewerOverlays({
           anchorEl={shareAnchorEl}
           layoutTier={layoutTier}
           artifactId={artifactId}
+          artifactTitle={detail.artifact.title}
           headVersion={headVersion}
           fileCount={detail.artifact.fileCount}
           totalBytes={detail.artifact.totalBytes}

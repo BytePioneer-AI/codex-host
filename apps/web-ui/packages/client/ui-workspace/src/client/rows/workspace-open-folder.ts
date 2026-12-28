@@ -112,6 +112,31 @@ export function buildWorkspaceOpenDirectoryHandler<W extends string>(
   return (folderPath) => openWorkspaceDirectory!(workspaceId, folderPath);
 }
 
+export type OpenLocalFolderFailureReason = "missing" | "unavailable" | "failed";
+
+/** Map a directory-open failure to a localized reason key without exposing raw server text. */
+export function resolveOpenLocalFolderFailureReason(error: unknown): OpenLocalFolderFailureReason {
+  const code =
+    typeof error === "object" && error !== null
+      ? "rpcError" in error &&
+        typeof error.rpcError === "object" &&
+        error.rpcError !== null &&
+        "code" in error.rpcError
+        ? error.rpcError.code
+        : "code" in error
+          ? error.code
+          : undefined
+      : undefined;
+  if (code === "workspace/invalid-path") return "missing";
+  if (code === "workspace/open-unavailable" || code === "session/open-unavailable") {
+    return "unavailable";
+  }
+  if (error instanceof Error && /does not exist or is not a directory/iu.test(error.message)) {
+    return "missing";
+  }
+  return "failed";
+}
+
 /** Extract the root index from an `open-root:<index>` menu item id. */
 export function parseOpenRootMenuIndex(id: string): number | undefined {
   if (!id.startsWith("open-root:")) return undefined;

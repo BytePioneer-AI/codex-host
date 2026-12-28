@@ -41,6 +41,19 @@ export class WorkspaceArchiveError extends Error {
   }
 }
 
+/**
+ * Open a registered local Workspace root directory failed on the Host.
+ * `rpcError.code` distinguishes missing/invalid directories from unavailable environments.
+ */
+export class WorkspaceOpenDirectoryError extends Error {
+  override readonly name = "WorkspaceOpenDirectoryError";
+
+  /** @param rpcError - Host business or folded carrier failure. */
+  constructor(readonly rpcError: RemoteFailure) {
+    super(`workspace open directory failed: ${rpcError.code}: ${rpcError.message}`);
+  }
+}
+
 /** Bare observable source for the Workspace Controller snapshot. */
 export interface WorkspaceSource {
   /** Read the identity-stable current snapshot. */
@@ -323,7 +336,7 @@ export class WorkspaceController extends Service implements IWorkspaces {
       workspaceId,
       ...(path === undefined ? {} : { path }),
     });
-    if (!result.ok) throw new Error(result.error.message);
+    if (!result.ok) throw new WorkspaceOpenDirectoryError(result.error);
   }
 
   async insertSessionBefore(

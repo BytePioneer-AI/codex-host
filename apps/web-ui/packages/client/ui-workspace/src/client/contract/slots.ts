@@ -551,7 +551,7 @@ export type RowToast =
   | { kind: "sessionLinkCopyFailed" }
   | { kind: "workingDirectoryCopied" }
   | { kind: "workingDirectoryCopyFailed" }
-  | { kind: "openWorkspaceDirectoryFailed"; message: string }
+  | { kind: "openWorkspaceDirectoryFailed"; reason: "missing" | "unavailable" | "failed" }
   | { kind: "sectionSyncPending" }
   | { kind: "sectionCreatedHidden"; name: string; reason: EmptySectionHiddenReason }
   /**

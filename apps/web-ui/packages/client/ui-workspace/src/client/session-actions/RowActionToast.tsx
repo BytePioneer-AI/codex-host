@@ -200,7 +200,15 @@ function plainNoticeText(
     case "workingDirectoryCopyFailed":
       return t("toast.workingDirectoryCopyFailed");
     case "openWorkspaceDirectoryFailed":
-      return t("toast.openFolderFailed", { message: toast.message });
+      return t("toast.openFolderFailed", {
+        message: t(
+          toast.reason === "missing"
+            ? "toast.openFolderReasonMissing"
+            : toast.reason === "unavailable"
+              ? "toast.openFolderReasonUnavailable"
+              : "toast.openFolderReasonFailed",
+        ),
+      });
     case "sectionSyncPending":
       return t("toast.sectionSyncPending");
     case "sectionMoveUnknown":

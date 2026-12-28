@@ -9,6 +9,7 @@ import type { WorkspaceBrowserProps } from "../src/client/contract/slots.ts";
 import type { GroupNode } from "../src/client/tree.ts";
 import {
   canOpenWorkspaceLocalFolder,
+  resolveOpenLocalFolderFailureReason,
   resolveOpenLocalFolderLabelKey,
 } from "../src/client/rows/workspace-open-folder.ts";
 
@@ -87,6 +88,24 @@ describe("workspace open-local-folder helpers", () => {
     expect(canOpenWorkspaceLocalFolder({ ...base, folderPaths: [] })).toBe(false);
     expect(canOpenWorkspaceLocalFolder({ ...base, hasWorkspaceId: false })).toBe(false);
     expect(canOpenWorkspaceLocalFolder({ ...base, hasHandler: false })).toBe(false);
+  });
+  it("maps directory-open errors to localized failure reasons", () => {
+    expect(
+      resolveOpenLocalFolderFailureReason({ rpcError: { code: "workspace/invalid-path" } }),
+    ).toBe("missing");
+    expect(
+      resolveOpenLocalFolderFailureReason({ rpcError: { code: "workspace/open-unavailable" } }),
+    ).toBe("unavailable");
+    expect(resolveOpenLocalFolderFailureReason({ code: "session/open-unavailable" })).toBe(
+      "unavailable",
+    );
+    expect(
+      resolveOpenLocalFolderFailureReason(
+        new Error("The workspace folder does not exist or is not a directory."),
+      ),
+    ).toBe("missing");
+    expect(resolveOpenLocalFolderFailureReason(new Error("spawn ENOENT"))).toBe("failed");
+    expect(resolveOpenLocalFolderFailureReason("unexpected")).toBe("failed");
   });
 });
 

@@ -5,7 +5,10 @@
  * no relay sockets, no forwarded headers, and never exposed to remote devices or peers).
  */
 
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { dirname } from "node:path";
 import {
   parseSidebarBrowserCookieSyncRequest,
   type SidebarBrowserCookieInput,
@@ -18,6 +21,8 @@ import type { SidebarBrowser } from "./sidebar-browser.ts";
 const MAX_COOKIE_SYNC_BODY_BYTES = 2 * 1024 * 1024;
 /** Playwright's upper bound for cookie `expires` (Unix seconds, 9999-12-31T23:59:59Z). */
 const MAX_COOKIE_EXPIRES_SECONDS = 253_402_300_799;
+export const PENDING_COOKIE_CLEARS_FILE = ".codexhost-pending-cookie-clears.json";
+export const MAX_PENDING_CLEAR_SITES = 256;
 
 export type PlaywrightCookieInput = {
   name: string;
@@ -63,6 +68,56 @@ export function hostMatchesSite(rawHost: string, site: string): boolean {
 export function domainRegExpForSite(site: string): RegExp {
   const target = normalizeCookieSite(site);
   return new RegExp(`^\\.?(.+\\.)?${escapeRegExp(target)}$`, "iu");
+}
+
+function isSafeSiteEntry(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const normalized = normalizeCookieSite(value);
+  return (
+    normalized.length > 0 &&
+    normalized.length <= 255 &&
+    normalized.includes(".") &&
+    /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/u.test(normalized) &&
+    !normalized.includes("..")
+  );
+}
+
+/** Reads domain-only pending site revocations so idle exits and restarts still clear old cookies. */
+export function readPendingCookieClears(filePath: string): Set<string> {
+  const sites = new Set<string>();
+  try {
+    if (!existsSync(filePath)) return sites;
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as { sites?: unknown };
+    if (!Array.isArray(parsed?.sites)) return sites;
+    for (const raw of parsed.sites) {
+      if (!isSafeSiteEntry(raw)) continue;
+      sites.add(normalizeCookieSite(raw));
+      if (sites.size >= MAX_PENDING_CLEAR_SITES) break;
+    }
+  } catch {
+    // Ignore missing or unreadable revocation file.
+  }
+  return sites;
+}
+
+/** Atomically persists domain-only pending site revocations (never stores cookie values). */
+export function writePendingCookieClears(filePath: string, sites: ReadonlySet<string>): void {
+  try {
+    if (sites.size === 0) {
+      rmSync(filePath, { force: true });
+      return;
+    }
+    mkdirSync(dirname(filePath), { recursive: true });
+    const tmpPath = `${filePath}.${randomBytes(6).toString("hex")}.tmp`;
+    const payload = JSON.stringify({
+      version: 1,
+      sites: [...sites].slice(0, MAX_PENDING_CLEAR_SITES),
+    });
+    writeFileSync(tmpPath, payload, { encoding: "utf8", mode: 0o600 });
+    renameSync(tmpPath, filePath);
+  } catch {
+    // Keep in-memory state authoritative if disk persistence fails.
+  }
 }
 
 /**

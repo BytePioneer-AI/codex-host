@@ -375,6 +375,105 @@ test("SidebarBrowser stages cookies when stopped, consumes them on launch, and d
   }
 });
 
+test("SidebarBrowser clears persisted cookies on next launch after idle exit and supports clear-then-resync", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "codexhost-cookie-pending-clear-"));
+  const events: string[] = [];
+  let launchCount = 0;
+  const makeTrackedContext = () =>
+    fakeContext({
+      onAdd: (cookies) => {
+        for (const c of cookies) events.push(`add:${c.name}=${c.value}`);
+      },
+      onClear: (filter) => {
+        events.push(
+          `clear:${filter?.domain instanceof RegExp ? filter.domain.source : String(filter?.domain)}`,
+        );
+      },
+    });
+  const ctx1 = makeTrackedContext();
+  const ctx2 = makeTrackedContext();
+  const ctx3 = makeTrackedContext();
+
+  const browser = new SidebarBrowser({
+    profileDirectory: dir,
+    now: () => 1_800_000_000_000,
+    launchContext: async () => {
+      launchCount += 1;
+      if (launchCount === 1) return ctx1.context;
+      if (launchCount === 2) return ctx2.context;
+      return ctx3.context;
+    },
+  });
+  let restarted: SidebarBrowser | undefined;
+  try {
+    const githubV1: SidebarBrowserCookieInput = {
+      site: "github.com",
+      name: "user_session",
+      value: "v1",
+      domain: ".github.com",
+      path: "/",
+      secure: true,
+      httpOnly: true,
+      sameSite: "Lax",
+    };
+
+    // 1. Inject while running, then simulate idle exit.
+    assert.equal(await browser.available(), true);
+    assert.deepEqual(await browser.syncCookies(["github.com"], [githubV1]), {
+      mode: "applied",
+      appliedCount: 1,
+      stagedCount: 0,
+      skippedCount: 0,
+    });
+    ctx1.emitClose();
+
+    // 2. Remove site while Chrome is stopped: must NOT cold-start Chrome.
+    assert.deepEqual(await browser.clearSiteCookies("github.com"), {
+      clearedLive: false,
+      removedStaged: false,
+    });
+    assert.equal(launchCount, 1);
+
+    // 3. Re-launch: old persisted cookies for github.com are cleared automatically.
+    events.length = 0;
+    assert.equal(await browser.available(), true);
+    assert.equal(launchCount, 2);
+    assert.equal(ctx2.cleared.length, 1);
+    assert.ok(ctx2.cleared[0]?.domain instanceof RegExp);
+    assert.equal(ctx2.cleared[0]!.domain.test("github.com"), true);
+    assert.equal(ctx2.cleared[0]!.domain.test("example.com"), false);
+    assert.equal(ctx2.added.length, 0);
+
+    // 4. Close again, clear github.com, then re-sync github.com before launch.
+    // On restart (simulated with a new SidebarBrowser instance reading persisted pending clears),
+    // the old persisted cookie is cleared FIRST and the new cookie is injected right AFTER.
+    ctx2.emitClose();
+    await browser.clearSiteCookies("github.com");
+    await browser.close();
+
+    events.length = 0;
+    restarted = new SidebarBrowser({
+      profileDirectory: dir,
+      now: () => 1_800_000_000_000,
+      launchContext: async () => ctx3.context,
+    });
+    assert.deepEqual(await restarted.syncCookies(["github.com"], [{ ...githubV1, value: "v2" }]), {
+      mode: "staged",
+      appliedCount: 0,
+      stagedCount: 1,
+      skippedCount: 0,
+    });
+    assert.equal(await restarted.available(), true);
+    assert.equal(events.length, 2);
+    assert.ok(events[0]!.startsWith("clear:"));
+    assert.equal(events[1], "add:user_session=v2");
+  } finally {
+    await restarted?.close();
+    await browser.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("SidebarBrowser falls back to per-cookie addCookies when a batch fails", async () => {
   const dir = await mkdtemp(join(tmpdir(), "codexhost-cookie-fallback-"));
   const ctx = fakeContext({

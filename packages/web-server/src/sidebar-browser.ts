@@ -34,12 +34,16 @@ import {
 import type { AccessAuth } from "./auth.ts";
 import type { RequestTrust } from "./request-trust.ts";
 import {
+  MAX_PENDING_CLEAR_SITES,
+  PENDING_COOKIE_CLEARS_FILE,
   domainRegExpForSite,
   normalizeCookieSite,
+  readPendingCookieClears,
   toPlaywrightCookie,
+  writePendingCookieClears,
   type PlaywrightCookieInput,
 } from "./sidebar-browser-cookies.ts";
-import { SidebarBrowserDirect } from "./sidebar-browser-direct.ts";
+import type { SidebarBrowserDirect } from "./sidebar-browser-direct.ts";
 import { SidebarBrowserDownloads } from "./sidebar-browser-downloads.ts";
 import { SidebarBrowserFrameTotals } from "./sidebar-browser-frame-totals.ts";
 import { createPeerContext } from "./peer-browser-context.ts";
@@ -103,6 +107,8 @@ export class SidebarBrowser {
   private readonly peerContexts = new Map<string, Promise<BrowserContext>>();
   private readonly peerOwners = new WeakMap<SidebarBrowserTab, string>();
   private readonly pendingCookies = new Map<string, SidebarBrowserCookieInput[]>();
+  private readonly pendingClears: Set<string>;
+  private readonly pendingClearsPath: string;
   private pendingCookieBytes = 0;
   private retryLaunchAt = 0;
   /** Ordinary Chrome user agent learned by the last launch, so the next one starts with it. */
@@ -175,7 +181,15 @@ export class SidebarBrowser {
     const nowSec = Math.floor(this.nowFn() / 1000);
     let appliedCount = 0;
     let skippedCount = 0;
-    for (const siteCookies of bySite.values()) {
+    for (const [site, siteCookies] of bySite) {
+      if (this.pendingClears.has(site)) {
+        try {
+          await context.clearCookies({ domain: domainRegExpForSite(site) });
+          this.deletePendingClear(site);
+        } catch {
+          // Leave pending clear in place to retry on next launch.
+        }
+      }
       const result = await this.injectSiteCookies(context, siteCookies, nowSec);
       appliedCount += result.applied;
       skippedCount += result.skipped;
@@ -185,7 +199,8 @@ export class SidebarBrowser {
 
   /**
    * Remove staged and live collaborative-browser cookies for a registrable site.
-   * Does not start Chrome if it is not currently running.
+   * When Chrome is not running (e.g. after idle exit), records a domain-only pending clear so
+   * already-persisted cookies in the profile are wiped on the next launch without cold-starting.
    */
   async clearSiteCookies(
     rawSite: string,
@@ -195,15 +210,35 @@ export class SidebarBrowser {
     const removedStaged = this.deletePendingSite(site);
     const activeContext = this.context;
     if (activeContext === undefined) {
+      this.addPendingClear(site);
       return { clearedLive: false, removedStaged };
     }
     try {
       const context = await activeContext;
       await context.clearCookies({ domain: domainRegExpForSite(site) });
+      this.deletePendingClear(site);
       return { clearedLive: true, removedStaged };
     } catch {
+      this.addPendingClear(site);
       return { clearedLive: false, removedStaged };
     }
+  }
+
+  private addPendingClear(site: string): void {
+    if (this.pendingClears.has(site)) return;
+    while (this.pendingClears.size >= MAX_PENDING_CLEAR_SITES) {
+      const oldest = this.pendingClears.values().next().value;
+      if (oldest === undefined) break;
+      this.pendingClears.delete(oldest);
+    }
+    this.pendingClears.add(site);
+    writePendingCookieClears(this.pendingClearsPath, this.pendingClears);
+  }
+
+  private deletePendingClear(site: string): boolean {
+    if (!this.pendingClears.delete(site)) return false;
+    writePendingCookieClears(this.pendingClearsPath, this.pendingClears);
+    return true;
   }
 
   private stagePendingCookies(bySite: Map<string, SidebarBrowserCookieInput[]>): number {
@@ -238,6 +273,24 @@ export class SidebarBrowser {
   }
 
   private async flushPendingCookies(context: BrowserContext): Promise<void> {
+    // Always run pending clears BEFORE staged injections so a site cleared and re-synced while
+    // Chrome was stopped wipes old persisted cookies first and then applies the fresh import.
+    if (this.pendingClears.size > 0) {
+      const clears = [...this.pendingClears];
+      this.pendingClears.clear();
+      const failedClears: string[] = [];
+      for (const site of clears) {
+        try {
+          await context.clearCookies({ domain: domainRegExpForSite(site) });
+        } catch {
+          failedClears.push(site);
+        }
+      }
+      for (const site of failedClears) {
+        this.pendingClears.add(site);
+      }
+      writePendingCookieClears(this.pendingClearsPath, this.pendingClears);
+    }
     if (this.pendingCookies.size === 0) return;
     const batches = [...this.pendingCookies.values()];
     this.pendingCookies.clear();
@@ -301,6 +354,8 @@ export class SidebarBrowser {
   constructor(private readonly options: SidebarBrowserOptions) {
     this.nowFn = options.now ?? (() => Date.now());
     this.idleSince = this.nowFn();
+    this.pendingClearsPath = join(options.profileDirectory, PENDING_COOKIE_CLEARS_FILE);
+    this.pendingClears = readPendingCookieClears(this.pendingClearsPath);
     this.artifactsRoot =
       options.artifactsDirectory ?? join(dirname(options.profileDirectory), "browser-artifacts");
     this.downloads = new SidebarBrowserDownloads({

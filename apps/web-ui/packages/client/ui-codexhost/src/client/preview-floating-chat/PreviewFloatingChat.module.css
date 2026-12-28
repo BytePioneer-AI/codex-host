@@ -73,6 +73,7 @@
   width: 7.5px;
   height: 7.5px;
   border-radius: 999px;
+  corner-shape: round;
 }
 
 .statusDot[data-status="running"] {
@@ -233,6 +234,7 @@
   padding: 0;
   border: 0;
   border-radius: 999px;
+  corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
@@ -271,6 +273,7 @@
   height: 38px;
   padding: 0;
   border-radius: 999px;
+  corner-shape: round;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
   transition:
@@ -687,6 +690,7 @@
   padding: 0;
   border: 0;
   border-radius: 999px;
+  corner-shape: round;
   cursor: pointer;
   transition:
     background-color 120ms ease,

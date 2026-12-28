@@ -100,6 +100,7 @@
   width: 38px;
   height: 38px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -316,6 +317,7 @@
   width: 38px;
   height: 38px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   overflow: hidden;
   display: inline-flex;
   align-items: center;

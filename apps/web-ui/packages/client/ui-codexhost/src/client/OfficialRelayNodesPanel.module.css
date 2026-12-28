@@ -173,6 +173,7 @@
   width: 6px;
   height: 6px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-label-tertiary);
 }
 
@@ -190,6 +191,7 @@
   position: absolute;
   inset: 0;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-state-success-primary);
   opacity: 0.55;
   animation: relayNodePulse 2s var(--dsw-ease-out) infinite;

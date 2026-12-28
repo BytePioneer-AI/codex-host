@@ -154,6 +154,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-state-warn-primary);
   box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base);
   pointer-events: none;

@@ -191,6 +191,7 @@
   width: 7px;
   height: 7px;
   border-radius: 999px;
+  corner-shape: round;
   flex: none;
 }
 

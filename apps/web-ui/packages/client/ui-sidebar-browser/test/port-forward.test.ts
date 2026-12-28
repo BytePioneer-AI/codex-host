@@ -570,6 +570,15 @@ describe("RemoteFrame local port-forward lifecycle", () => {
     ws6.emit("message", {
       data: JSON.stringify({
         type: "state",
+        title: "",
+        loading: false,
+        canGoBack: false,
+        canGoForward: false,
+      }),
+    });
+    ws6.emit("message", {
+      data: JSON.stringify({
+        type: "state",
         url: "http://10.20.30.40:8080/recovered",
         title: "Recovered",
         loading: false,
@@ -660,6 +669,15 @@ describe("RemoteFrame local port-forward lifecycle", () => {
     frame.loadUrl({ kind: "http", url: "https://example.com/docs", title: "example.com" });
     const firstWs = FakeWebSocket.instances[0]!;
     firstWs.emit("open");
+    firstWs.emit("message", {
+      data: JSON.stringify({
+        type: "state",
+        title: "",
+        loading: false,
+        canGoBack: false,
+        canGoForward: false,
+      }),
+    });
     firstWs.emit("message", {
       data: JSON.stringify({
         type: "state",

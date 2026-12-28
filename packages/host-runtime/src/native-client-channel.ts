@@ -4,8 +4,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { JsonObject, JsonValue } from "@codexhost/protocol-core";
 import {
   clientThreadSnapshotSchema,
+  isArchivedOfficialThread,
   jsonValueSchema,
   NATIVE_CODEX_GOAL_METHOD,
+  type ClientChannelCursor,
   type ClientInteraction,
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
@@ -82,7 +84,8 @@ export interface NativeClientChannelDependencies {
   readonly events: ClientChannelEvents;
   readonly asyncQuestions?: NativeAsyncQuestions;
   refreshBeforeRequest?(): Promise<void> | undefined;
-  request(method: string, params: JsonObject): Promise<NativeClientReply>;
+  hasActiveOrPendingTurn?(threadId: string): boolean;
+  request(method: string, params: JsonObject, beforeSend?: () => void): Promise<NativeClientReply>;
   /** Also reports the JSON-RPC id this connection sends, so `thread/sample` can be cancelled. */
   requestWithId?(
     method: string,
@@ -778,6 +781,9 @@ export class NativeClientChannel {
     }
     if (method === "codexhost/thread/rewind") {
       const beforeTurnId = stringValue(params.beforeTurnId);
+      const expectedLastTurnId = stringValue(params.expectedLastTurnId);
+      if (params.expectedLastTurnId !== undefined && !expectedLastTurnId)
+        return { error: { code: -32602, message: "Invalid expectedLastTurnId" } };
       if (!threadId || !beforeTurnId) {
         return { error: { code: -32602, message: "threadId and beforeTurnId are required" } };
       }
@@ -796,7 +802,12 @@ export class NativeClientChannel {
       }
       this.#reverts.add(threadId);
       try {
-        return await this.#rewindThread(threadId, beforeTurnId, this.#generationToken);
+        return await this.#rewindThread(
+          threadId,
+          beforeTurnId,
+          expectedLastTurnId,
+          this.#generationToken,
+        );
       } finally {
         this.#reverts.delete(threadId);
       }
@@ -1183,6 +1194,7 @@ export class NativeClientChannel {
   async #rewindThread(
     threadId: string,
     beforeTurnId: string,
+    expectedLastTurnId: string | undefined,
     generation: number,
   ): Promise<NativeClientReply> {
     const stale = (): NativeClientReply => ({
@@ -1197,16 +1209,26 @@ export class NativeClientChannel {
       this.observeResponse("thread/resume", { threadId }, resumed);
       if ("error" in resumed) return resumed;
     }
+    const cursorBeforeRead = this.#host.events.cursor;
     const read = await this.#host.request("thread/read", { threadId, includeTurns: false });
     if (generation !== this.#generationToken) return stale();
     if ("error" in read) return read;
     const thread = resultThread(read);
+    const status = isRecord(thread?.status) ? thread.status.type : undefined;
+    // Codex can retain systemError even after a revert. Only a persisted failed tail
+    // can authorize explicit rewind, never an edit/resend or a count-based rollback.
+    const requiresFailedTail = status === "systemError";
     if (
       thread?.id !== threadId ||
       thread.parentThreadId ||
+      isArchivedOfficialThread(thread) ||
       thread.canAcceptDirectInput === false ||
-      !isRecord(thread.status) ||
-      thread.status.type !== "idle"
+      (status !== "idle" && !requiresFailedTail) ||
+      (requiresFailedTail &&
+        (thread.historyMode !== "paginated" ||
+          thread.canAcceptDirectInput !== true ||
+          thread.ephemeral !== false ||
+          relatedRelationFromNativeThread(thread)))
     ) {
       return {
         error: { code: -32081, message: "Cannot rewind a non-idle or read-only Codex Thread" },
@@ -1215,8 +1237,8 @@ export class NativeClientChannel {
     const queue = await this.#host.request("thread/queue/list", { threadId, limit: 1 });
     if (generation !== this.#generationToken) return stale();
     if ("error" in queue) return queue;
-    const queued = resultObject(queue)?.data;
-    if (!Array.isArray(queued) || queued.length > 0) {
+    const queued = resultObject(queue);
+    if (!Array.isArray(queued?.data) || queued.data.length > 0 || queued.nextCursor) {
       return {
         error: { code: -32081, message: "Clear pending queued messages before rewinding history" },
       };
@@ -1236,7 +1258,11 @@ export class NativeClientChannel {
       });
       if (generation !== this.#generationToken) return stale();
       if ("error" in listed) {
-        if (listed.error.code === -32601 && listed.error.message === LIST_TURNS_UNSUPPORTED_ERROR) {
+        if (
+          !requiresFailedTail &&
+          listed.error.code === -32601 &&
+          listed.error.message === LIST_TURNS_UNSUPPORTED_ERROR
+        ) {
           const full = await this.#host.request("thread/read", { threadId, includeTurns: true });
           if (generation !== this.#generationToken) return stale();
           if ("error" in full) return full;
@@ -1260,7 +1286,27 @@ export class NativeClientChannel {
       }
       const listedObj = resultObject(listed);
       const data = Array.isArray(listedObj?.data) ? listedObj.data : [];
+      if (requiresFailedTail && !cursor) {
+        const latest = data[0];
+        if (
+          !isRecord(latest) ||
+          latest.status !== "failed" ||
+          latest.id !== (expectedLastTurnId ?? beforeTurnId)
+        )
+          return {
+            error: { code: -32081, message: "Cannot confirm the latest failed Codex Turn" },
+          };
+      }
       for (const turn of data) {
+        if (
+          requiresFailedTail &&
+          (!isRecord(turn) ||
+            !stringValue(turn.id) ||
+            (turn.status !== "completed" &&
+              turn.status !== "interrupted" &&
+              turn.status !== "failed"))
+        )
+          return { error: { code: -32081, message: "Cannot confirm a finished Codex Turn" } };
         if (!isRecord(turn) || typeof turn.id !== "string") continue;
         if (turn.status === "inProgress") {
           return { error: { code: -32081, message: "Cannot rewind an in-progress Turn" } };
@@ -1278,20 +1324,27 @@ export class NativeClientChannel {
       cursor = nextCursor;
     }
 
-    if (!found || removedTurnIds.length === 0) {
+    if (!found || (expectedLastTurnId && removedTurnIds[0] !== expectedLastTurnId)) {
       return {
         error: {
           code: -32081,
-          message: "Rewind boundary changed; target Turn was not found",
+          message: "Rewind boundary changed; refresh conversation history",
         },
       };
     }
 
-    const numTurns = removedTurnIds.length;
-    let reply = await this.#host.request("thread/revert", { threadId, beforeTurnId });
-    if ("error" in reply && reply.error.code === -32601 && generation === this.#generationToken) {
-      // Fall back to thread/rollback only for legacy Codex runtimes lacking thread/revert.
-      reply = await this.#host.request("thread/rollback", { threadId, numTurns });
+    let reply: NativeClientReply;
+    if (requiresFailedTail) {
+      reply = await this.#revertFailedTail(threadId, beforeTurnId, generation, cursorBeforeRead);
+    } else {
+      reply = await this.#host.request("thread/revert", { threadId, beforeTurnId });
+      if ("error" in reply && reply.error.code === -32601 && generation === this.#generationToken) {
+        // Only idle legacy Codex runtimes can fall back to a count-based rollback.
+        reply = await this.#host.request("thread/rollback", {
+          threadId,
+          numTurns: removedTurnIds.length,
+        });
+      }
     }
     if (generation !== this.#generationToken) return stale();
     if ("error" in reply) return reply;
@@ -1317,6 +1370,46 @@ export class NativeClientChannel {
     }
     this.#host.events.changed(threadId, "thread/reverted");
     return reply;
+  }
+
+  async #revertFailedTail(
+    threadId: string,
+    beforeTurnId: string,
+    generation: number,
+    cursor: ClientChannelCursor,
+  ): Promise<NativeClientReply> {
+    // Replay changes since thread/read, then watch through the runtime's final send gate.
+    let changed = false;
+    const unsubscribe = this.#host.events.subscribe((event) => {
+      if (
+        event.type === "hello"
+          ? event.reset
+          : event.type === "changed" && event.threadId === threadId
+      )
+        changed = true;
+    }, cursor);
+    const check = () => {
+      if (
+        changed ||
+        generation !== this.#generationToken ||
+        !this.#resumedThreads.has(threadId) ||
+        this.#host.hasActiveOrPendingTurn?.(threadId)
+      )
+        throw new ClientChannelRequestError(
+          -32081,
+          "Codex Thread changed while checking the failed Turn",
+        );
+    };
+    try {
+      check();
+      return await this.#host.request("thread/revert", { threadId, beforeTurnId }, check);
+    } catch (error) {
+      if (error instanceof ClientChannelRequestError)
+        return { error: { code: error.code, message: error.message } };
+      throw error;
+    } finally {
+      unsubscribe();
+    }
   }
 
   async #selectCollaborationMode(

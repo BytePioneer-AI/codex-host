@@ -185,6 +185,30 @@ it("interrupts an active turn and returns rewound immediately when the interrupt
   assert.equal(source.turns.length, 2);
 });
 
+it("pins a native rewind to the failed tail shown in the conversation without resending", async (t) => {
+  const { host, source, page, userSeqs, rewind } = fixture(t, 2);
+  source.status.type = "systemError";
+  defined(source.turns[1]).status = "failed";
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/inspect")
+      return { owner: "codex", locked: false, history: host.inspection.capabilities.history } as T;
+    return request<T>(method, params);
+  };
+  const result = await rewind(defined(userSeqs(await page())[0]));
+  assert.ok(result.ok);
+  assert.deepEqual(host.requests.find((r) => r.method === "codexhost/thread/rewind")?.params, {
+    threadId: "source",
+    beforeTurnId: "native-0",
+    expectedLastTurnId: "native-1",
+  });
+  assert.equal(source.turns.length, 0);
+  assert.equal(
+    host.requests.some((r) => r.method === "turn/start" || r.method === "turn/interrupt"),
+    false,
+  );
+});
+
 it("interrupts an active turn and rolls back via codexhost/thread/rewind when the turn commits as interrupted", async (t) => {
   const { host, source, page, userSeqs, rewind } = fixture(t, 3);
   source.status.type = "active";

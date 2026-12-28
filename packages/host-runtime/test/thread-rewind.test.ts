@@ -773,6 +773,78 @@ describe("codexhost/thread/rewind — Official Codex NativeClientChannel", () =>
     expect(changed).toHaveBeenCalledWith("official", "thread/reverted");
   });
 
+  it("rewinds systemError only across a confirmed failed tail using an exact native boundary", async () => {
+    const events = new ClientChannelEvents();
+    const writes: JsonObject[] = [];
+    const tail = { id: "last", status: "failed" };
+    const target = { id: "first", status: "completed" };
+    let rolloutPath = "C:\\codex\\archived_sessions\\rollout.jsonl";
+    let changed: "reading" | "sending" | undefined;
+    let legacy = false;
+    const channel = new NativeClientChannel({
+      events,
+      respond: async () => {},
+      async request(method, params, beforeSend): Promise<NativeClientReply> {
+        if (method === "thread/resume") return { result: { thread: { id: "official" } } };
+        if (method === "thread/read")
+          return {
+            result: {
+              thread: {
+                id: "official",
+                path: rolloutPath,
+                status: { type: "systemError" },
+                historyMode: "paginated",
+                canAcceptDirectInput: true,
+                ephemeral: false,
+              },
+            },
+          };
+        if (method === "thread/queue/list") return { result: { data: [], nextCursor: null } };
+        if (method === "thread/turns/list") {
+          if (changed === "reading") events.changed("official", "turn/started");
+          return { result: { data: [tail, target], nextCursor: null } };
+        }
+        if (method !== "thread/revert") throw new Error(`Unexpected request: ${method}`);
+        if (changed === "sending") events.changed("official", "thread/queue/changed");
+        beforeSend?.();
+        writes.push(params);
+        if (legacy) return { error: { code: -32601, message: "unknown variant thread/revert" } };
+        return { result: { thread: { id: "official" } } };
+      },
+    });
+    const rewind = () =>
+      channel.request("codexhost/thread/rewind", {
+        threadId: "official",
+        beforeTurnId: "first",
+        expectedLastTurnId: "last",
+      });
+
+    // Native reads can report an archived rollout without an archived flag.
+    expect(await rewind()).toMatchObject({ error: { code: -32081 } });
+    rolloutPath = "C:\\codex\\sessions\\rollout.jsonl";
+    tail.status = "completed";
+    expect(await rewind()).toMatchObject({ error: { code: -32081 } });
+    tail.status = "failed";
+    tail.id = "new-failure";
+    expect(await rewind()).toMatchObject({ error: { code: -32081 } });
+    tail.id = "last";
+    target.status = "running";
+    expect(await rewind()).toMatchObject({ error: { code: -32081 } });
+    target.status = "completed";
+    changed = "reading";
+    expect(await rewind()).toMatchObject({ error: { code: -32081 } });
+    changed = "sending";
+    expect(await rewind()).toMatchObject({ error: { code: -32081 } });
+    expect(writes).toEqual([]);
+
+    changed = undefined;
+    legacy = true;
+    expect(await rewind()).toMatchObject({ error: { code: -32601 } });
+    legacy = false;
+    expect(await rewind()).toMatchObject({ result: { thread: { id: "official" } } });
+    expect(writes).toEqual(Array(2).fill({ threadId: "official", beforeTurnId: "first" }));
+  });
+
   it("rejects active, queued, and unknown-boundary rewinds on official Codex", async () => {
     let statusType: "idle" | "active" = "active";
     let queuedCount = 0;

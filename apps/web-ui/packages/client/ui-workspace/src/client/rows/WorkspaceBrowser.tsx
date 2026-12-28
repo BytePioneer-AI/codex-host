@@ -169,6 +169,7 @@ import {
   recentPaginatedCatalogWatermark,
   recentSidebarWindow,
   SIDEBAR_PAGE_ROWS,
+  sessionGroupCanExpand,
   sidebarWindow,
   WORKSPACE_INITIAL_ROWS,
   workspaceWindow,
@@ -1388,7 +1389,7 @@ function SessionTree({
         (list.canSearchWorkspaceHistory ? "search" : "done"))
       : undefined;
     const hasMore = history === undefined ? !group.remote && list.hasMore : history !== "done";
-    const canExpand = group.expanded && (hiddenCount > 0 || hasMore);
+    const canExpand = group.expanded && sessionGroupCanExpand(hiddenCount, hasMore, isRecentGroup);
     if (canExpand) keys.push(`overflow:${group.key}`);
     const workspaceMarker =
       workspaceId !== undefined && workspaceDrag?.over?.id === workspaceId

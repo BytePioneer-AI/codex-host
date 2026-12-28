@@ -10,6 +10,7 @@ import {
   recentExpandCrossesWatermark,
   recentPaginatedCatalogWatermark,
   recentSidebarWindow,
+  sessionGroupCanExpand,
   sidebarWindow,
   WORKSPACE_INITIAL_ROWS,
   workspaceWindow,
@@ -84,6 +85,13 @@ it("extends a presentation window by ten without mutating the catalog order", ()
   assert.deepEqual(source, before);
   assert.equal(sidebarWindow(source, 50).hiddenCount, 0);
   assert.deepEqual(sidebarWindow([], 5), { rows: [], hiddenCount: 0, ordinaryCount: 0 });
+});
+
+it("does not keep a Recent expand button for catalog pages with no hidden Recent rows", () => {
+  assert.equal(sessionGroupCanExpand(0, true, true), false);
+  assert.equal(sessionGroupCanExpand(2, true, true), true);
+  assert.equal(sessionGroupCanExpand(0, true, false), true);
+  assert.equal(sessionGroupCanExpand(0, false, false), false);
 });
 
 it("does not request workspace auto-fill when active conversations keep 5 loaded rows full", () => {

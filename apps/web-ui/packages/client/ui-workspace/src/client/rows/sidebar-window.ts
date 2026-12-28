@@ -231,6 +231,22 @@ export function sidebarWindow<T extends SidebarRow>(
 }
 
 /**
+ * Whether a group still has a useful inline expansion action.
+ *
+ * Recents shares a catalog-wide pagination cursor with Workspace groups. Once
+ * every loaded Recent row is visible, that cursor alone does not prove that
+ * another Recent row exists, so it must not keep a no-op Recent "expand" button
+ * on screen.
+ */
+export function sessionGroupCanExpand(
+  hiddenCount: number,
+  hasMore: boolean | undefined,
+  isRecentGroup: boolean,
+): boolean {
+  return hiddenCount > 0 || (!isRecentGroup && hasMore === true);
+}
+
+/**
  * Auto-fetch one history page only when the loaded conversations cannot fill
  * the initial workspace window, regardless of their activity.
  */

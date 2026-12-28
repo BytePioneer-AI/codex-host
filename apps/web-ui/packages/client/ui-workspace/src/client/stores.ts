@@ -37,7 +37,7 @@ type WorkspaceViewState = {
   sectionExpansion?: Record<string, boolean>;
   /** Saved manual root order per Workspace group. */
   sessionOrderByAccount: Record<string, string[]>;
-  /** Archived-row visibility for the current page; page startup resets it to 'default'. */
+  /** Page-local archive visibility; a new page starts with archived rows hidden. */
   archivedFilter?: ArchivedFilter;
   /** Browser-local top-level sidebar block order; unknown/deleted keys are pruned on read. */
   sectionOrder?: string[];
@@ -156,13 +156,8 @@ export function createWorkspaceViewStore(): EngineStoreHandle<
     }),
     persist: "dsh.workspace.view.v5",
     codexProfile: {
-      sharedKeys: [
-        "projectOrderBy",
-        "unassignedRecentsOnly",
-        "sectionExpansion",
-        "sectionOrder",
-        "archivedFilter",
-      ],
+      sharedKeys: ["projectOrderBy", "unassignedRecentsOnly", "sectionExpansion", "sectionOrder"],
+      pageKeys: ["archivedFilter"],
     },
     actions: {
       setOrderBy: (d, mode: SessionOrderBy, initialOrders, source) => {

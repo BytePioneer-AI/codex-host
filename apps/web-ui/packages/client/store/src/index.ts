@@ -14,6 +14,7 @@ import { freeze, produce } from "immer";
 import type {
   ActionsDecl,
   BakedActions,
+  CodexProfilePersistence,
   ObservableSnapshot,
   StoreHandle,
   StoreInstance,
@@ -48,6 +49,7 @@ export type {
   ActionsDecl,
   BakedActions,
   BoundActions,
+  CodexProfilePersistence,
   DefineStore,
   HandleOf,
   MaybeSnapshotSelectorHook,
@@ -148,7 +150,7 @@ export function createSnapshotStore<T>(
   init: T,
   opts?: {
     flush?: "raf" | "sync";
-    persist?: { name: string; codexProfile?: boolean | { sharedKeys: readonly (keyof T)[] } };
+    persist?: { name: string; codexProfile?: boolean | CodexProfilePersistence<T> };
   },
 ): SnapshotStore<T> & { clearPersisted(): void } {
   // Immer enters through produce() in update() below (identical semantics to
@@ -165,7 +167,7 @@ export function createSnapshotStore<T>(
         (!isCodexHomeScopeUnconfirmed() && key === scopeCodexProfileStorageKey(name));
       const shared =
         typeof codexProfile === "object"
-          ? { name: scopeRelayV2StorageKey(`${name}:preferences`), keys: codexProfile.sharedKeys }
+          ? { ...codexProfile, name: scopeRelayV2StorageKey(`${name}:preferences`) }
           : undefined;
       attachPersistence(api, key, edited, current, shared);
       clearPersisted = () => {
@@ -248,23 +250,34 @@ function attachPersistence<T>(
   name: string,
   edited: ReadonlySet<string> | undefined,
   current: () => boolean,
-  shared?: { name: string; keys: readonly (keyof T)[] },
+  shared?: CodexProfilePersistence<T> & { name: string },
 ): void {
   // Non-browser runs (node e2e booting the client tree) have no localStorage:
   // persistence silently disables — same contract as a storage failure, minus
   // the per-store console noise a ReferenceError would produce.
   if (typeof localStorage === "undefined") return;
+  // Keep page fields from the live instance on restore; omit them entirely on write.
+  const profileSnapshot = (value: T, page?: T): T => {
+    if (!shared?.pageKeys?.length) return value;
+    const result = { ...value };
+    for (const key of shared.pageKeys) {
+      if (page != null && Object.hasOwn(page, key)) result[key] = page[key];
+      else delete result[key];
+    }
+    return result;
+  };
   const preferences = (value: T) =>
     Object.fromEntries(
-      (shared?.keys ?? [])
+      (shared?.sharedKeys ?? [])
         .filter((key) => Object.hasOwn(value as object, key))
         .map((key) => [key, value[key]]),
     );
   const persist = (state: T): void => {
     if (!current()) return;
     try {
-      localStorage.setItem(name, JSON.stringify(state));
-      if (shared) localStorage.setItem(shared.name, JSON.stringify(preferences(state)));
+      const snapshot = profileSnapshot(state);
+      localStorage.setItem(name, JSON.stringify(snapshot));
+      if (shared) localStorage.setItem(shared.name, JSON.stringify(preferences(snapshot)));
     } catch (error) {
       console.error(`snapshot store '${name}' persistence failed:`, error);
     }
@@ -307,6 +320,7 @@ function attachPersistence<T>(
     }
     restored = merged as T;
   }
+  if (restored !== pending) restored = profileSnapshot(restored, pending);
   api.setState(devFreeze(restored), true);
   if (edited) persist(api.getState());
   api.subscribe(persist);

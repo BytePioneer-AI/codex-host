@@ -84,7 +84,7 @@ import {
   type ClientChannelCursor,
   type ClientSnapshotOptions,
 } from "@codexhost/shared-contracts";
-import { RpcError } from "./transport.ts";
+import { isMethodUnavailableError, RpcError } from "./transport.ts";
 
 export interface ChHostClient {
   request<T = unknown>(
@@ -301,23 +301,37 @@ export class DesktopChHostClient implements ChHostClient {
   private closed = false;
   private scopeGuard: DesktopCodexScopeGuard | undefined;
   private onScopeRecovered: ((scope: string) => void) | undefined;
+  private scopeRetryTimer: NodeJS.Timeout | undefined;
   constructor(private readonly endpoint?: string) {}
 
   /** Only retry the read-only identity probe. Never replay a user operation. */
   async probeCodexScope(onRecovered?: (scope: string) => void) {
-    const read = () => this.request(CODEX_ISOLATION_GET_METHOD, {});
-    const value = await read().catch((error: unknown) => {
-      if (
-        error instanceof RpcError &&
-        (("hostCode" in error.details && error.details.hostCode === -32601) ||
-          /method not found/iu.test(error.message))
-      )
+    let unsupported = false;
+    const read = () =>
+      this.request(CODEX_ISOLATION_GET_METHOD, {}).catch((error: unknown) => {
+        unsupported =
+          isMethodUnavailableError(error) ||
+          (error instanceof RpcError && /method not found/iu.test(error.message));
         return null;
-      return read().catch(() => null);
-    });
-    const probed = codexIsolationStateSchema.safeParse(value);
-    if (!probed.success) this.onScopeRecovered = onRecovered;
-    return probed;
+      });
+    const first = await read();
+    const probed = codexIsolationStateSchema.safeParse(
+      first === null && !unsupported ? await read() : first,
+    );
+    const startRecovery = () => {
+      if (probed.success || !onRecovered || this.closed || this.onScopeRecovered) return;
+      this.onScopeRecovered = onRecovered;
+      // Arm the next probe only after its predecessor settles. A verified read closes this client.
+      const retry = (delay: number): void => {
+        if (this.closed || unsupported) return;
+        this.scopeRetryTimer = setTimeout(async () => {
+          await read();
+          retry(Math.min(delay * 2, 30_000));
+        }, delay).unref();
+      };
+      retry(1_000);
+    };
+    return { probed, startRecovery };
   }
 
   /** Bind a verified Codex home identity so any subsequent CDP (re)discovery refuses a different profile. */
@@ -435,8 +449,9 @@ export class DesktopChHostClient implements ChHostClient {
         if (recovered.success) {
           // Workspaces and search were initialized as unconfirmed. Only a new
           // Web service can bind them all to the newly verified profile.
+          const onRecovered = this.onScopeRecovered;
           this.close();
-          this.onScopeRecovered(recovered.data.scopeKey);
+          onRecovered(recovered.data.scopeKey);
         }
       }
       return reply.value as T;
@@ -489,6 +504,9 @@ export class DesktopChHostClient implements ChHostClient {
 
   close(): void {
     this.closed = true;
+    clearTimeout(this.scopeRetryTimer);
+    this.scopeRetryTimer = undefined;
+    this.onScopeRecovered = undefined;
     this.client?.close();
     this.client = undefined;
   }
@@ -552,7 +570,7 @@ export async function createChHostClient(
     );
   if (!endpoint) {
     // Best-effort probe of active Codex home scope when attaching via legacy CDP.
-    const probed = await desktop.probeCodexScope(options.onScopeChanged);
+    const { probed, startRecovery } = await desktop.probeCodexScope(options.onScopeChanged);
     try {
       await assertHostMatchesRequestedCodexHome(
         probed.success
@@ -586,6 +604,7 @@ export async function createChHostClient(
         nativeCodexHomeScope: probed.data.scopeKey,
       };
     }
+    startRecovery();
     return desktop;
   }
   const launch = endpoint.owner === "service" ? options.launch : undefined;

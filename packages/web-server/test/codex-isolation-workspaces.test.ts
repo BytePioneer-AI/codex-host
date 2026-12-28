@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 
 import {
   bindCodexHomeToRemoteCall,
+  connectWebChHost,
   createChHostClient,
   createHostScopeChangeController,
   resolveDescriptorCodexHomeScope,
@@ -24,6 +25,22 @@ import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { CODEX_ISOLATION_GET_METHOD } from "@codexhost/shared-contracts";
 
 const ISO_SCOPE = "abcdef0123456789abcdef0123456789";
+
+function desktopIdentity(sharedHome: string, isolatedHome: string, isolated: boolean) {
+  const home = isolated ? isolatedHome : sharedHome;
+  return {
+    enabled: isolated,
+    source: isolated ? "isolated" : "shared",
+    effectiveHome: home,
+    targetHome: home,
+    isolatedHome,
+    defaultHome: sharedHome,
+    scopeKey: isolated ? ISO_SCOPE : "shared",
+    restartRequired: false,
+    overridden: false,
+    effectiveIsolated: isolated,
+  };
+}
 
 describe("codex isolation scoped Web workspaces", () => {
   it("keeps shared and isolated workspaces.json completely separated across A -> B -> A -> B", (t) => {
@@ -317,6 +334,64 @@ describe("codex isolation scoped Web workspaces", () => {
     );
   });
 
+  it("recovers the legacy CDP profile without replaying edits rejected while Desktop is unavailable", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "codexhost-cdp-recovery-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const desktop = new FakeChHost();
+    const methods: string[] = [];
+    let ready = false;
+    t.mock.method(desktop, "request", async (method: string) => {
+      methods.push(method);
+      if (!ready) throw new Error("Desktop warming up");
+      return desktopIdentity(root, join(root, "isolated"), true);
+    });
+    const dbg = await startFakeChDebugger(desktop);
+    t.after(() => dbg.close());
+    const connect = () =>
+      connectWebChHost({
+        launcher: "unused",
+        defaultRuntime: "unused",
+        bundledPlugins: "unused",
+        dataDirectory: root,
+        values: { "ch-cdp": dbg.endpoint },
+        environment: { CODEX_HOME: "" },
+        background: true,
+        restartExitCode: 42,
+        setEventCodexHomeScope() {},
+      });
+    const web = await connect();
+    t.after(() => web.chHost.close());
+    const exits: Array<number | undefined> = [];
+    web.bindShutdown(async (code) => {
+      exits.push(code);
+    });
+    const data = new DataDir(root);
+    const folder = join(root, "workspace");
+    mkdirSync(folder);
+    const workspaces = new Workspaces(data, root, true, web.codexScope);
+    const rejectedEdit = () =>
+      assert.throws(() => workspaces.create(folder), {
+        code: "workspace/profile-unavailable",
+      });
+    assert.equal(web.codexScope, "unknown");
+    rejectedEdit();
+    const startupReads = methods.length;
+    await t.waitFor(() => assert.ok(methods.length > startupReads), { timeout: 5000 });
+    rejectedEdit();
+    assert.deepEqual(exits, []);
+
+    ready = true;
+    await t.waitFor(() => assert.deepEqual(exits, [42]), { timeout: 6000 });
+    assert.deepEqual([...new Set(methods)], [CODEX_ISOLATION_GET_METHOD]);
+    await assert.rejects(web.chHost.pins(), { code: "host/offline" });
+    const restarted = await connect();
+    t.after(() => restarted.chHost.close());
+    assert.equal(restarted.codexScope, ISO_SCOPE);
+    const confirmed = new Workspaces(data, root, true, restarted.codexScope);
+    assert.equal(confirmed.byPath(folder), undefined);
+    assert.equal(confirmed.create(folder).created, true);
+  });
+
   it("re-verifies Codex home identity on legacy CDP reconnect and rejects cross-profile Desktop B", async (t) => {
     const root = mkdtempSync(join(tmpdir(), "codexhost-cdp-reconnect-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -336,19 +411,7 @@ describe("codex isolation scoped Web workspaces", () => {
           warmingUp = false;
           return Promise.reject(new Error("Desktop warming up"));
         }
-        const isIso = activeProfile === "isolated";
-        return Promise.resolve({
-          enabled: isIso,
-          source: isIso ? "isolated" : "shared",
-          effectiveHome: isIso ? isoHome : sharedHome,
-          targetHome: isIso ? isoHome : sharedHome,
-          isolatedHome: isoHome,
-          defaultHome: sharedHome,
-          scopeKey: isIso ? ISO_SCOPE : "shared",
-          restartRequired: false,
-          overridden: false,
-          effectiveIsolated: isIso,
-        });
+        return Promise.resolve(desktopIdentity(sharedHome, isoHome, activeProfile === "isolated"));
       }
       if (method === "codexhost/thread/pins/list" && activeProfile === "isolated") {
         pinsCallsOnIsolated += 1;

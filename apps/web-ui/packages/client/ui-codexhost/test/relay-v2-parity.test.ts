@@ -213,8 +213,19 @@ describe("Relay v2 runtime helpers and fixed-origin storage isolation", () => {
     b.actions.retainAccountKeys(["B"]);
     b.actions.setGroupExpanded("B", true);
     a.clearPersisted();
+    const keys = ["dsh.workspace.view.v5", "dsh.workspace.view.v5:preferences"].map(
+      scopeRelayV2StorageKey,
+    );
+    for (const key of keys) {
+      const legacy = JSON.parse(localStorage.getItem(key) ?? "{}");
+      localStorage.setItem(key, JSON.stringify({ ...legacy, archivedFilter: "only" }));
+    }
     setCodexHomeScope(undefined);
+    const untouched = handle.create();
     const pending = handle.create();
+    pending.actions.setArchivedFilter("show");
+    const observedFilters = new Set<string>();
+    pending.subscribe(() => observedFilters.add(pending.getSnapshot().archivedFilter ?? "default"));
     pending.actions.setGroupExpanded("new", true);
     pending.actions.setUnassignedRecentsOnly(true);
     expect(pending.getSnapshot().groupExpansion).toEqual({ new: true });
@@ -224,7 +235,13 @@ describe("Relay v2 runtime helpers and fixed-origin storage isolation", () => {
     ] as Set<(scope: string) => void>;
     for (const listener of listeners) listener("shared");
     const restored = handle.create().getSnapshot();
-    expect(pending.getSnapshot()).toEqual(restored);
+    expect(untouched.getSnapshot().archivedFilter).toBe("default");
+    expect(restored.archivedFilter).toBe("default");
+    expect(pending.getSnapshot()).toEqual({ ...restored, archivedFilter: "show" });
+    expect(observedFilters).toEqual(new Set(["show"]));
+    for (const key of keys) {
+      expect(JSON.parse(localStorage.getItem(key) ?? "null")).not.toHaveProperty("archivedFilter");
+    }
     expect(restored.groupExpansion).toEqual({ A: true, new: true });
     expect(restored.threadExpansion).toEqual({ a1: true });
     expect(restored.projectOrderBy).toBe("activity");

@@ -128,7 +128,7 @@ import { nativeSectionOrderKey, RECENTS_SECTION_KEY } from "./section-order.ts";
 import { useSidebarSectionOrder } from "./use-sidebar-section-order.ts";
 import { MoveSectionForm } from "./MoveSectionForm.tsx";
 import { HostScopeTabBar } from "./HostScopeFilter.tsx";
-import { useRecentPagination } from "./recent-pagination.ts";
+import { type CatalogPaginationSnapshot, useRecentPagination } from "./recent-pagination.ts";
 import {
   localReorderGapTarget,
   isInsideSectionDropExclusion,
@@ -500,7 +500,7 @@ type SessionTreeProps = Pick<
     /** Always-mounted Session list snapshot. */
     list: SessionListState;
     /** Unfiltered catalog snapshot used to track pagination through host-scope filtering. */
-    catalogList: SessionListState;
+    catalogList: CatalogPaginationSnapshot;
     /** Host account home for POSIX hover-path abbreviation. */
     home?: string | undefined;
     /** Workspaces in Host group order with browser-projected Session order (may be host-scoped). */
@@ -4012,14 +4012,12 @@ function WorkspaceBrowserContent({
           ))}
       </div>
 
-      {wide && (
-        <SessionListError
-          list={list}
-          refreshSessions={refreshSessions}
-          loadMoreSessions={loadMoreSessions}
-          t={t}
-        />
-      )}
+      <SessionListError
+        list={list}
+        refreshSessions={refreshSessions}
+        loadMoreSessions={loadMoreSessions}
+        t={t}
+      />
 
       <Modal
         open={deleteTarget !== null}

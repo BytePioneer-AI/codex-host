@@ -727,6 +727,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
   );
   const [webNotRunning, setWebNotRunning] = useState(false);
   const [access, setAccess] = useState<"local" | "remote" | null>(null);
+  const [accessRevision, setAccessRevision] = useState(0);
   const [reloadKey, setReloadKey] = useState(0);
   const [startingWeb, setStartingWeb] = useState(false);
   const [openingBrowser, setOpeningBrowser] = useState(false);
@@ -737,8 +738,12 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
   }, []);
 
   useEffect(() => {
+    if (!webNotRunning) prefetchRemotePeers(adapter.remotePeers);
+  }, [adapter, webNotRunning, reloadKey]);
+
+  useEffect(() => {
+    setAccess(null);
     if (webNotRunning) return;
-    prefetchRemotePeers(adapter.remotePeers);
     const controller = new AbortController();
     void adapter
       .readAuthStatus(controller.signal)
@@ -749,7 +754,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
       })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [adapter, webNotRunning, reloadKey]);
+  }, [adapter, webNotRunning, reloadKey, activeTab, accessRevision]);
 
   const handleStartWeb = useCallback(async () => {
     if (!adapter.startWebService || startingWeb || openingBrowser) return;
@@ -913,6 +918,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
                 <RemotePeersPanel
                   key={reloadKey}
                   localWeb={adapter.host === "web" && access === "local"}
+                  onRefreshAccess={() => setAccessRevision((current) => current + 1)}
                   t={t}
                   onOpenShareTab={() => setConnectDevicesTab("share")}
                   onWebNotRunning={handleWebNotRunning}

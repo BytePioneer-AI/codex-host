@@ -94,9 +94,7 @@ interface CachedPeerList {
 }
 
 type ListView =
-  | { kind: "loading" }
-  | ({ kind: "ready" } & CachedPeerList)
-  | { kind: "failed"; message: string };
+  { kind: "loading" } | ({ kind: "ready" } & CachedPeerList) | { kind: "failed"; message: string };
 
 type LoadMode = "initial" | "background" | "silent";
 
@@ -266,11 +264,13 @@ export function resolveRemotePeerUpgradeDisplay(
 export function RemotePeersPanel({
   t,
   localWeb,
+  onRefreshAccess,
   onOpenShareTab,
   onWebNotRunning,
 }: {
   t: Translate;
   localWeb: boolean;
+  onRefreshAccess: () => void;
   onOpenShareTab?: () => void;
   onWebNotRunning?: () => void;
 }): ReactNode {
@@ -772,7 +772,10 @@ export function RemotePeersPanel({
               className={settingsControlStyles.iconButton}
               aria-label={t("remotePeers.refresh")}
               disabled={refreshing}
-              onClick={() => void loadPeers("background", true, true)}
+              onClick={() => {
+                onRefreshAccess();
+                void loadPeers("background", true, true);
+              }}
             >
               {refreshing ? (
                 <StateDot state="ongoing" size={15} inheritColor />

@@ -213,9 +213,23 @@ describe("Relay v2 runtime helpers and fixed-origin storage isolation", () => {
     b.actions.retainAccountKeys(["B"]);
     b.actions.setGroupExpanded("B", true);
     a.clearPersisted();
+    setCodexHomeScope(undefined);
+    const pending = handle.create();
+    pending.actions.setGroupExpanded("new", true);
+    pending.actions.setUnassignedRecentsOnly(true);
+    expect(pending.getSnapshot().groupExpansion).toEqual({ new: true });
     setCodexHomeScope("shared");
+    const listeners = (globalThis as Record<PropertyKey, unknown>)[
+      Symbol.for("codexhost.codex-home-scope.listeners.v1")
+    ] as Set<(scope: string) => void>;
+    for (const listener of listeners) listener("shared");
     const restored = handle.create().getSnapshot();
-    expect(restored.groupExpansion).toEqual({ A: true });
+    expect(pending.getSnapshot()).toEqual(restored);
+    expect(restored.groupExpansion).toEqual({ A: true, new: true });
+    expect(restored.threadExpansion).toEqual({ a1: true });
+    expect(restored.projectOrderBy).toBe("activity");
+    expect(restored.unassignedRecentsOnly).toBe(true);
+    expect(restored.orderBy).toBe("manual");
     expect(restored.sessionOrderByAccount).toEqual({ A: ["a2", "a1"] });
   });
 

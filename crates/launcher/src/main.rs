@@ -2413,6 +2413,9 @@ fn is_delegation_host_command(arguments: &[String]) -> bool {
 
 fn main() -> ExitCode {
     let raw_arguments = env::args_os().skip(1).collect::<Vec<_>>();
+    if let Some(status) = codex_isolation::local_launch_from_ssh(&raw_arguments) {
+        return status;
+    }
     // Handle `internal exec-disclaimed` before UTF-8 arg conversion so non-UTF-8
     // target paths and arguments pass through intact.
     if raw_arguments.first().map(OsString::as_os_str) == Some(OsStr::new("internal"))

@@ -97,6 +97,38 @@ fn production_launcher_uses_the_three_state_running_desktop_flow() {
 }
 
 #[test]
+fn ssh_desktop_launch_records_startup_in_the_local_host_directory() {
+    let root = std::env::temp_dir().join(format!("codexhost-ssh-launch-{}", std::process::id()));
+    let remote = root.join("remote");
+    let custom = root.join("local host");
+    for (index, shared) in [custom.clone(), PathBuf::from("relative")]
+        .iter()
+        .enumerate()
+    {
+        let home = root.join(index.to_string());
+        let local = if index == 0 {
+            custom.clone()
+        } else {
+            home.join(".codexhost")
+        };
+        // Stop at argument parsing, before starting Desktop or any services.
+        let output = Command::new(launcher_path())
+            .args(["launch", "--invalid-launch-option"])
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("CODEXHOST_DATA_DIR", &remote)
+            .env("CODEXHOST_SHARED_DATA_DIR", shared)
+            .env("CODEXHOST_REMOTE_SSH_MANAGED", "1")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(local.join("diagnostics/launcher-startup-v1.json").is_file());
+        assert!(!remote.exists());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn production_launcher_rejects_the_gate_probe_command() {
     let output = Command::new(launcher_path())
         .arg("probe")

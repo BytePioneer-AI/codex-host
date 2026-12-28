@@ -158,7 +158,7 @@ export function createSnapshotStore<T>(
   let clearPersisted: (() => void) | undefined;
   if (opts?.persist) {
     const { name, codexProfile } = opts.persist;
-    const bind = (saveCurrent: boolean) => {
+    const bind = (edited?: ReadonlySet<string>) => {
       const key = codexProfile ? scopeCodexProfileStorageKey(name) : name;
       const current = () =>
         !codexProfile ||
@@ -167,7 +167,7 @@ export function createSnapshotStore<T>(
         typeof codexProfile === "object"
           ? { name: scopeRelayV2StorageKey(`${name}:preferences`), keys: codexProfile.sharedKeys }
           : undefined;
-      attachPersistence(api, key, saveCurrent, current, shared);
+      attachPersistence(api, key, edited, current, shared);
       clearPersisted = () => {
         if (!current() || typeof localStorage === "undefined") return;
         try {
@@ -179,7 +179,7 @@ export function createSnapshotStore<T>(
       };
     };
     if (codexProfile && isCodexHomeScopeUnconfirmed()) bindOnConfirmation(api, bind);
-    else bind(false);
+    else bind();
   }
 
   let subscribe = (fn: () => void) =>
@@ -246,7 +246,7 @@ function isPersistedShapeCompatible(init: unknown, parsed: unknown): boolean {
 function attachPersistence<T>(
   api: StoreApi<T>,
   name: string,
-  saveCurrent: boolean,
+  edited: ReadonlySet<string> | undefined,
   current: () => boolean,
   shared?: { name: string; keys: readonly (keyof T)[] },
 ): void {
@@ -269,11 +269,13 @@ function attachPersistence<T>(
       console.error(`snapshot store '${name}' persistence failed:`, error);
     }
   };
-  if (saveCurrent) {
+  if (edited && !shared) {
     persist(api.getState());
     api.subscribe(persist);
     return;
   }
+  const pending = api.getState();
+  let restored = pending;
   try {
     const raw = localStorage.getItem(name);
     if (raw !== null) {
@@ -283,31 +285,51 @@ function attachPersistence<T>(
           `snapshot store '${name}' rehydration rejected: persisted value has incompatible shape`,
         );
       } else {
-        api.setState(devFreeze(parsed as T), true);
+        restored = parsed as T;
       }
     }
     if (shared) {
       const saved: unknown = JSON.parse(localStorage.getItem(shared.name) ?? "null");
-      if (isPlainObject(saved))
-        api.setState(devFreeze({ ...api.getState(), ...preferences(saved as T) }), true);
+      if (isPlainObject(saved)) restored = { ...restored, ...preferences(saved as T) };
     }
   } catch (error) {
     console.error(`snapshot store '${name}' rehydration failed:`, error);
   }
+  // A Relay shell may already have edited a few workspace preferences. Apply
+  // only those fields over the confirmed snapshot, preserving other groups'
+  // entries in the initially empty expansion and manual-order dictionaries.
+  if (edited && isPlainObject(pending) && isPlainObject(restored)) {
+    const merged: Record<string, unknown> = { ...restored };
+    for (const key of edited) {
+      const before = restored[key];
+      const after = pending[key];
+      merged[key] = isPlainObject(before) && isPlainObject(after) ? { ...before, ...after } : after;
+    }
+    restored = merged as T;
+  }
+  api.setState(devFreeze(restored), true);
+  if (edited) persist(api.getState());
   api.subscribe(persist);
 }
 
-function bindOnConfirmation<T>(api: StoreApi<T>, bind: (saveCurrent: boolean) => void): void {
-  let mutatedBeforeConfirm = false;
-  const stopMutationWatch = api.subscribe(() => {
-    mutatedBeforeConfirm = true;
-    stopMutationWatch();
+function bindOnConfirmation<T>(
+  api: StoreApi<T>,
+  bind: (edited?: ReadonlySet<string>) => void,
+): void {
+  let edited: Set<string> | undefined;
+  const stopMutationWatch = api.subscribe((next, previous) => {
+    edited ??= new Set();
+    if (isPlainObject(next) && isPlainObject(previous)) {
+      for (const key of Object.keys(next)) {
+        if (!Object.is(next[key], previous[key])) edited.add(key);
+      }
+    }
   });
   const unsubscribe = onCodexHomeScopeConfirmed(() => {
     if (isCodexHomeScopeUnconfirmed()) return;
     unsubscribe();
     stopMutationWatch();
-    bind(mutatedBeforeConfirm);
+    bind(edited);
   });
 }
 

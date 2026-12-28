@@ -4,6 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
 
 use codexhost_platform::node_entrypoint_path;
 use serde::Deserialize;
@@ -396,6 +397,60 @@ pub(crate) fn resolve_managed_desktop_codex_overrides(
     ];
     overrides.extend(isolated_desktop_profile(data_dir, current_env));
     Ok(overrides)
+}
+
+/// Only an explicit Desktop launch leaves the managed SSH profile. Re-enter
+/// before diagnostics, Web and Controller read the process environment, without
+/// mutating the listener's environment or changing headless command routing.
+pub(crate) fn local_launch_from_ssh(arguments: &[OsString]) -> Option<ExitCode> {
+    if arguments.first()?.as_os_str() != "launch"
+        || std::env::var_os(crate::REMOTE_SSH_MANAGED_ENV).as_deref() != Some(OsStr::new("1"))
+    {
+        return None;
+    }
+    Some(run_local_launch(arguments).unwrap_or_else(|error| {
+        eprintln!("codexhost launcher: {error}");
+        ExitCode::FAILURE
+    }))
+}
+
+fn run_local_launch(arguments: &[OsString]) -> Result<ExitCode, Box<dyn Error>> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command.args(arguments);
+    // Match inherited managed paths against the old root before replacing it.
+    // Independent shell overrides for Codex and Electron retain their priority.
+    for key in inherited_path_removals(
+        crate::startup_record::data_directory().as_deref(),
+        crate::startup_record::home_directory().as_deref(),
+        &std::env::vars_os().collect::<Vec<_>>(),
+    )? {
+        command.env_remove(key);
+    }
+    for key in [
+        crate::REMOTE_SSH_MANAGED_ENV,
+        crate::DATA_DIRECTORY_ENV,
+        "CODEXHOST_SHARED_DATA_DIR",
+        "CODEXHOST_SSH_NATIVE_HOST",
+        "CODEXHOST_REMOTE_EXECUTION_SESSION",
+        "CODEX_INSTALL_DIR",
+    ] {
+        command.env_remove(key);
+    }
+    if let Some(shared) = std::env::var_os("CODEXHOST_SHARED_DATA_DIR")
+        && Path::new(&shared).is_absolute()
+    {
+        command.env(crate::DATA_DIRECTORY_ENV, shared);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(command.exec().into())
+    }
+    #[cfg(not(unix))]
+    {
+        let status = command.status()?;
+        Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
+    }
 }
 
 /// Resolves the managed Desktop data directory from process env (ignoring remote SSH profiles).

@@ -39,6 +39,7 @@ export interface SessionSidebarMetadataLike {
         readonly sessionListMetadata?:
           | {
               readonly showInSidebar?: boolean | undefined;
+              readonly scheduleRef?: unknown;
             }
           | undefined;
       }
@@ -58,10 +59,9 @@ export function collectHiddenMetadataSessionIds(
   return hidden;
 }
 
-/** Collect member thread IDs hidden from sidebar lists, preserving threads visible in any room. */
-export function collectHiddenGroupMemberIds(
+function collectGroupMemberVisibilitySets(
   rooms: readonly Pick<RecentSidebarGroupRoom, "memberThreadIds" | "hiddenMemberThreadIds">[],
-): ReadonlySet<string> {
+): { readonly hidden: ReadonlySet<string>; readonly visible: ReadonlySet<string> } {
   const hidden = new Set<string>();
   const visible = new Set<string>();
   for (const room of rooms) {
@@ -72,7 +72,35 @@ export function collectHiddenGroupMemberIds(
     }
   }
   for (const id of visible) hidden.delete(id);
-  return hidden;
+  return { hidden, visible };
+}
+
+/** Collect member thread IDs hidden from sidebar lists, preserving threads visible in any room. */
+export function collectHiddenGroupMemberIds(
+  rooms: readonly Pick<RecentSidebarGroupRoom, "memberThreadIds" | "hiddenMemberThreadIds">[],
+): ReadonlySet<string> {
+  return collectGroupMemberVisibilitySets(rooms).hidden;
+}
+
+function effectiveHiddenMetadataIds(
+  byId: Readonly<Record<string, SessionSidebarMetadataLike | undefined>>,
+  visibleGroupMemberIds: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const raw = collectHiddenMetadataSessionIds(byId);
+  if (raw.size === 0 || visibleGroupMemberIds.size === 0) return raw;
+  const filtered = new Set<string>();
+  for (const id of raw) {
+    // An active visible group seat overrides stale group-derived `showInSidebar: false`
+    // metadata while keeping schedule-owned hidden Threads hidden.
+    if (
+      visibleGroupMemberIds.has(id) &&
+      byId[id]?.projectionValues?.sessionListMetadata?.scheduleRef === undefined
+    ) {
+      continue;
+    }
+    filtered.add(id);
+  }
+  return filtered;
 }
 
 /** Merge hidden group member IDs with sessions flagged `showInSidebar: false`. */
@@ -80,8 +108,9 @@ export function collectHiddenSidebarSessionIds(
   rooms: readonly Pick<RecentSidebarGroupRoom, "memberThreadIds" | "hiddenMemberThreadIds">[],
   byId: Readonly<Record<string, SessionSidebarMetadataLike | undefined>>,
 ): ReadonlySet<string> {
-  const hiddenGroupIds = collectHiddenGroupMemberIds(rooms);
-  const hiddenMetaIds = collectHiddenMetadataSessionIds(byId);
+  const { hidden: hiddenGroupIds, visible: visibleGroupIds } =
+    collectGroupMemberVisibilitySets(rooms);
+  const hiddenMetaIds = effectiveHiddenMetadataIds(byId, visibleGroupIds);
   if (hiddenMetaIds.size === 0) return hiddenGroupIds;
   if (hiddenGroupIds.size === 0) return hiddenMetaIds;
   const merged = new Set<string>(hiddenGroupIds);
@@ -101,8 +130,8 @@ export function collectSidebarHiddenSets(
   readonly metadata: ReadonlySet<string>;
 } {
   if (archivedOnly) return { all: EMPTY_HIDDEN_IDS, metadata: EMPTY_HIDDEN_IDS };
-  const metadata = collectHiddenMetadataSessionIds(byId);
-  const groupHidden = collectHiddenGroupMemberIds(rooms);
+  const { hidden: groupHidden, visible: groupVisible } = collectGroupMemberVisibilitySets(rooms);
+  const metadata = effectiveHiddenMetadataIds(byId, groupVisible);
   if (metadata.size === 0) return { all: groupHidden, metadata };
   if (groupHidden.size === 0) return { all: metadata, metadata };
   const all = new Set<string>(groupHidden);

@@ -1273,3 +1273,29 @@ describe("Group Chat contracts", () => {
     });
   });
 });
+
+it("validates explicit default recipient indices at room creation", () => {
+  const members = [{ kind: "harness", harnessId: "codex" }];
+  for (const index of [0, null]) {
+    expect(
+      contracts.groupsCreateParamsSchema.safeParse({
+        members,
+        leaderMemberIndex: 0,
+        unmentionedMemberIndex: index,
+      }).success,
+    ).toBe(true);
+  }
+  for (const index of [-1, 1]) {
+    expect(
+      contracts.groupsCreateParamsSchema.safeParse({ members, unmentionedMemberIndex: index })
+        .success,
+    ).toBe(false);
+  }
+  expect(
+    contracts.groupsCreateParamsSchema.safeParse({
+      members,
+      unmentionedPolicy: "all",
+      unmentionedMemberIndex: 0,
+    }).success,
+  ).toBe(false);
+});

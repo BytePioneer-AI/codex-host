@@ -38,7 +38,8 @@ import type {
   HarnessId,
   ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
-import { resolveGroupMaxAgentHops } from "@codexhost/shared-contracts";
+import { copyGroupConfiguration, type GroupCreateSeed } from "./group-create-seed.ts";
+import { clearPersistedRoomComposerDraft } from "./group-store-storage.ts";
 import { GroupRequestError, groupsApi } from "./api.ts";
 import type { GroupComposerDraftStore, GroupDraftAnnotationInput } from "./composer-drafts.ts";
 import { mergeSteerReceiptsForSeq, type GroupSteerReceiptRecord } from "./group-system-notice.ts";
@@ -53,39 +54,6 @@ export type { SessionGroupPrefixInfo } from "./derive.ts";
 import type { GroupMessageQueueStore } from "./message-queue.ts";
 import type { LatestLeaderQueue, RoomLeaderQueueState } from "./reply-target.ts";
 
-export interface GroupCreateSeed {
-  readonly title: string;
-  readonly defaultCwd: string;
-  readonly leaderIndex: number;
-  readonly lightweightMode: boolean;
-  readonly unmentionedPolicy: GroupRoom["unmentionedPolicy"];
-  readonly allowAgentMentions: boolean;
-  readonly maxAgentHops: number;
-  readonly members: readonly Pick<
-    GroupRoom["members"][number],
-    "displayName" | "harnessId" | "roleSlug" | "roleSnapshot"
-  >[];
-}
-
-function copyGroupConfiguration(room: GroupRoom): GroupCreateSeed {
-  const members = room.members.filter((member) => member.status !== "removed");
-  return {
-    title: room.title,
-    defaultCwd: room.projectlessWorkspace ? "" : room.defaultCwd,
-    leaderIndex: members.findIndex((member) => member.memberId === room.leaderMemberId),
-    lightweightMode: room.lightweightMode === true,
-    unmentionedPolicy: room.unmentionedPolicy,
-    allowAgentMentions: room.allowAgentMentions,
-    maxAgentHops: resolveGroupMaxAgentHops(room),
-    members: members.map(({ displayName, harnessId, roleSlug, roleSnapshot }) => ({
-      displayName,
-      harnessId,
-      ...(roleSlug ? { roleSlug } : {}),
-      ...(roleSnapshot ? { roleSnapshot } : {}),
-    })),
-  };
-}
-
 const MESSAGE_PAGE_LIMIT = 80;
 const MAX_RETAINED_TAIL_MESSAGES = 200;
 const TRIM_TAIL_TRIGGER_MESSAGES = 240;
@@ -93,30 +61,8 @@ const MAX_CACHED_INACTIVE_MESSAGE_ROOMS = 6;
 const GROUPS_CHANGED_COALESCE_MS = 50;
 const LAST_READ_STORAGE_KEY = "codexhost.groups.lastReadSeq.v1";
 const SHOW_IN_SIDEBAR_STORAGE_KEY = "codexhost.groups.showInSidebar.v1";
-const COMPOSER_DRAFTS_STORAGE_KEY = "codexhost.groups.composerDrafts.v1";
 const WAKE_SUPPRESS_TTL_MS = 30 * 60_000;
 const REPLY_SUPPRESS_GRACE_MS = 15_000;
-
-function clearPersistedRoomComposerDraft(roomId: string): void {
-  try {
-    if (typeof localStorage === "undefined") return;
-    const key = scopeRelayV2StorageKey(COMPOSER_DRAFTS_STORAGE_KEY);
-    const raw = localStorage.getItem(key);
-    if (!raw) return;
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return;
-    const record = parsed as Record<string, unknown>;
-    if (!Object.hasOwn(record, roomId)) return;
-    delete record[roomId];
-    if (Object.keys(record).length === 0) {
-      localStorage.removeItem(key);
-    } else {
-      localStorage.setItem(key, JSON.stringify(record));
-    }
-  } catch {
-    /* ignore storage quota or private mode errors */
-  }
-}
 
 function readPersistedShowInSidebar(): boolean {
   try {

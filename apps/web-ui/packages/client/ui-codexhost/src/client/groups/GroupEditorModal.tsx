@@ -17,17 +17,13 @@ import { localizeHarnessPresentation } from "@codexhost/shared-contracts/constan
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import {
   harnessThinkingOptionIdSchema,
-  isKnownHarnessDefaultModel,
-  roleModelToSelectionKey,
   selectionKeyToRoleModel,
   type AgentRole,
   type GroupCreateMemberInput,
+  type GroupsCreateParams,
   type GroupMember,
   type GroupRoom,
-  type GroupUnmentionedPolicy,
   type HarnessPermissionModeId,
-  type RoleAccentColor,
-  type RoleAvatar as RoleAvatarRef,
 } from "@codexhost/shared-contracts";
 import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
@@ -56,7 +52,6 @@ import {
 import { SelectField } from "../SelectField.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
-import { roleModelDisplayLabel } from "../roles/role-model-speed.ts";
 import { groupsApi } from "./api.ts";
 import {
   isRemoteGroupPeerOffline,
@@ -72,7 +67,15 @@ import {
   reconcileDefaultHighestPermissionModes,
 } from "./group-editor-permissions.ts";
 import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
-import type { GroupCreateSeed } from "./store-core.ts";
+import { resolveCopiedDefaultMemberIndex, type GroupCreateSeed } from "./group-create-seed.ts";
+import {
+  harnessDisplayName,
+  roleModelDisplayName,
+  resolveThinkingEfforts,
+  resolveHarnessDefaultModelLabel,
+  type DraftMember,
+} from "./group-editor-draft.ts";
+export { resolveThinkingEfforts, resolveHarnessDefaultModelLabel } from "./group-editor-draft.ts";
 import { GroupMemberManagement } from "./GroupMemberManagement.tsx";
 import type { MemberOrder } from "./group-members.ts";
 import { GroupEditorLeaderBar } from "./GroupEditorLeaderBar.tsx";
@@ -96,30 +99,6 @@ import css from "./GroupEditorModal.module.css";
 
 type PickerTab = "roles" | "harnesses" | "existing";
 type HostScope = "local" | "all" | string;
-
-interface DraftMember {
-  readonly key: string;
-  readonly kind: "role" | "harness" | "existing";
-  readonly hostId?: string | undefined;
-  readonly hostDisplayName?: string | undefined;
-  readonly hostColor?: string | undefined;
-  readonly cwd?: string | undefined;
-  readonly roleSlug?: string | undefined;
-  readonly roleAvatar?: RoleAvatarRef | undefined;
-  readonly roleAccent?: RoleAccentColor | undefined;
-  readonly roleModelLabel?: string | undefined;
-  readonly harnessId?: string | undefined;
-  readonly harnessLabel?: string | undefined;
-  readonly threadId?: string | undefined;
-  readonly workspaceLabel?: string | undefined;
-  readonly defaultName: string;
-  readonly displayName: string;
-  readonly model?: string | undefined;
-  readonly thinkingOptionId?: string | undefined;
-  readonly permissionModeId?: HarnessPermissionModeId | undefined;
-  readonly permissionTouched?: boolean | undefined;
-  readonly worktree: boolean;
-}
 
 interface RemoteCatalogCacheEntry {
   readonly status: "idle" | "loading" | "ready" | "error";
@@ -192,17 +171,7 @@ export interface GroupEditorModalProps {
     | undefined;
   readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
   readonly loadMoreSessions?: (() => Promise<void>) | undefined;
-  readonly onCreateRoom?:
-    | ((input: {
-        title?: string;
-        defaultCwd?: string;
-        unmentionedPolicy: GroupUnmentionedPolicy;
-        allowAgentMentions: boolean;
-        maxAgentHops: number;
-        leaderMemberIndex?: number;
-        members: GroupCreateMemberInput[];
-      }) => Promise<unknown>)
-    | undefined;
+  readonly onCreateRoom?: ((input: GroupsCreateParams) => Promise<unknown>) | undefined;
   readonly onAddMembers?:
     | ((
         entries: ReadonlyArray<{ readonly key: string; readonly input: GroupCreateMemberInput }>,
@@ -225,45 +194,6 @@ function defaultLocalCwd(workspaces: WorkspaceSnapshot, sessions: SessionListSta
       ? undefined
       : localWorkspaces.find((item) => item.sessionIds.includes(activeSessionId));
   return activeWorkspace?.path ?? localWorkspaces[0]?.path ?? "";
-}
-
-function harnessDisplayName(catalog: ModelCatalog | null, harnessId: string): string {
-  return (
-    catalog?.groups.find((g) => g.id === harnessId)?.name ??
-    catalog?.failures?.find((f) => f.id === harnessId)?.name ??
-    catalog?.notInstalled?.find((n) => n.id === harnessId)?.name ??
-    harnessId
-  );
-}
-
-function roleModelDisplayName(
-  catalog: ModelCatalog | null,
-  harnessId: string,
-  model: string | undefined,
-): string | undefined {
-  if (!model?.trim()) return undefined;
-  const group = catalog?.groups.find((g) => g.id === harnessId);
-  let key = model;
-  try {
-    key = roleModelToSelectionKey(model);
-  } catch {
-    /* display the raw Role model when unparseable */
-  }
-  return roleModelDisplayLabel(group?.models ?? [], key) ?? model;
-}
-
-export function resolveThinkingEfforts(group: ModelProviderGroup, chosenModel: string) {
-  const target =
-    chosenModel.length > 0 ? group.models.find((m) => m.id === chosenModel) : group.models[0];
-  return target?.reasoning?.efforts ?? [];
-}
-
-export function resolveHarnessDefaultModelLabel(group: ModelProviderGroup): string | undefined {
-  if (!isKnownHarnessDefaultModel(group.id, group.defaultModelId)) return undefined;
-  const explicitLabel = group.defaultModelLabel?.trim();
-  if (explicitLabel) return explicitLabel;
-  const matched = group.models.find((m) => m.id === group.defaultModelId);
-  return matched?.name.trim() || group.defaultModelId || undefined;
 }
 
 function nextUniqueDisplayName(
@@ -537,8 +467,9 @@ function GroupEditorModalContent({
     setTab(isRemoteRoom ? "roles" : roleState.roles.length > 0 ? "roles" : "harnesses");
     setSearch("");
     const members: DraftMember[] =
-      createSeed?.members.map(({ roleSlug, roleSnapshot, displayName, harnessId }) => ({
+      createSeed?.members.map(({ roleSlug, roleSnapshot, displayName, harnessId }, copyIndex) => ({
         key: `draft-${String(++draftSeq)}`,
+        copyIndex,
         kind: roleSlug ? "role" : "harness",
         roleSlug,
         roleAvatar: roleSnapshot?.avatar,
@@ -565,6 +496,26 @@ function GroupEditorModalContent({
     userTouchedWorkspaceRef.current = createSeed !== null && createSeed !== undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally reset only on open/target/seed transition
   }, [open, modalResetKey, createSeed]);
+
+  useEffect(() => {
+    if (createSeed == null || roleState.status !== "ready") return;
+    setSelected((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        if (item.copyIndex === undefined || item.kind !== "role") return item;
+        const role = roleState.roles.find((candidate) => candidate.slug === item.roleSlug);
+        if (!role || role.harnessId === item.harnessId) return item;
+        changed = true;
+        return {
+          ...item,
+          harnessId: role.harnessId,
+          permissionModeId: undefined,
+          permissionTouched: true,
+        };
+      });
+      return changed ? next : prev;
+    });
+  }, [createSeed, roleState.status, roleState.roles]);
 
   const activeRemoteReloadSeq =
     activeRemoteHostId !== undefined ? (remoteCatalogReloadByHost[activeRemoteHostId] ?? 0) : 0;
@@ -1434,8 +1385,15 @@ function GroupEditorModalContent({
   const confirmingRemoteTargets =
     remoteTargetReview !== null && reviewedRemoteTargets === remoteTargetReview;
 
+  const copiedRoleMissing = (item: DraftMember): boolean =>
+    item.copyIndex !== undefined &&
+    item.kind === "role" &&
+    roleState.status === "ready" &&
+    !roleState.roles.some((role) => role.slug === item.roleSlug);
+  const hasMissingRole = selected.some(copiedRoleMissing);
+
   const handleSubmit = async (): Promise<void> => {
-    if (submitting || remotePeerOffline) return;
+    if (submitting || remotePeerOffline || hasMissingRole) return;
     if (selected.length === 0) {
       setError(t("editor.membersRequired"));
       return;
@@ -1506,10 +1464,14 @@ function GroupEditorModalContent({
           effectiveLeaderKey !== null
             ? selected.findIndex((item) => item.key === effectiveLeaderKey)
             : -1;
+        const defaultIndex = resolveCopiedDefaultMemberIndex(createSeed, selected);
         await onCreateRoom({
           ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
           ...(trimmedCwd.length > 0 ? { defaultCwd: trimmedCwd } : {}),
           unmentionedPolicy: createSeed?.unmentionedPolicy ?? "none",
+          ...(defaultIndex === undefined || (defaultIndex === null && leaderIndex < 0)
+            ? {}
+            : { unmentionedMemberIndex: defaultIndex }),
           allowAgentMentions: createSeed?.allowAgentMentions ?? true,
           maxAgentHops: createSeed?.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS,
           ...(leaderIndex >= 0 ? { leaderMemberIndex: leaderIndex } : {}),
@@ -1545,7 +1507,7 @@ function GroupEditorModalContent({
     : mode === "create"
       ? t("editor.createTitle")
       : t("editor.addTitle");
-  const canSubmit = !submitting && selected.length > 0 && !remotePeerOffline;
+  const canSubmit = !submitting && selected.length > 0 && !remotePeerOffline && !hasMissingRole;
   const worktreeNotice = useMemo(() => {
     switch (worktreeState.noticeKind) {
       case "projectless":
@@ -2510,6 +2472,20 @@ function GroupEditorModalContent({
                   Boolean(item.workspaceLabel) &&
                   (!showDraftHostPill ||
                     item.workspaceLabel!.trim().toLowerCase() !== normalizedHostName);
+                const currentCopiedRole =
+                  item.copyIndex !== undefined && item.kind === "role"
+                    ? roleState.roles.find((role) => role.slug === item.roleSlug)
+                    : undefined;
+                const harnessLabel =
+                  item.harnessLabel ??
+                  harnessDisplayName(catalogForHost(itemHostId), item.harnessId ?? "codex");
+                const modelLabel = currentCopiedRole
+                  ? roleModelDisplayName(
+                      catalogForHost(itemHostId),
+                      currentCopiedRole.harnessId,
+                      currentCopiedRole.model,
+                    )
+                  : item.roleModelLabel;
                 const showDraftMetaRow =
                   showDraftHostPill || item.kind !== "harness" || showDraftWorkspaceTag;
                 const hasSecondaryRow = paramEntries.length > 0;
@@ -2648,19 +2624,19 @@ function GroupEditorModalContent({
                           </span>
                         )}
                         {item.kind !== "harness" && (
-                          <span className={css.headMetaHarness} title={item.harnessLabel}>
+                          <span className={css.headMetaHarness} title={harnessLabel}>
                             <RoleHarnessIcon
                               harnessId={item.harnessId ?? "codex"}
                               hostId={itemHostId}
                               size={11}
                               className={css.metaHarnessIcon}
                             />
-                            <span className={css.metaText}>{item.harnessLabel}</span>
+                            <span className={css.metaText}>{harnessLabel}</span>
                           </span>
                         )}
-                        {item.kind === "role" && item.roleModelLabel && (
-                          <span className={css.metaSubtleTag} title={item.roleModelLabel}>
-                            {item.roleModelLabel}
+                        {item.kind === "role" && modelLabel && (
+                          <span className={css.metaSubtleTag} title={modelLabel}>
+                            {modelLabel}
                           </span>
                         )}
                         {showDraftWorkspaceTag && item.workspaceLabel && (
@@ -2668,6 +2644,12 @@ function GroupEditorModalContent({
                             {item.workspaceLabel}
                           </span>
                         )}
+                      </div>
+                    )}
+
+                    {copiedRoleMissing(item) && (
+                      <div className={css.draftDirectory}>
+                        {t("editor.copiedRoleMissing", { role: item.roleSlug ?? "" })}
                       </div>
                     )}
 

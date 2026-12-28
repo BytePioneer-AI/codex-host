@@ -1761,10 +1761,6 @@ export class GroupRoomHost {
         throw invalid("Leader member index must reference a member in the room");
       }
       room.leaderMemberId = leader.memberId;
-      if (room.unmentionedPolicy === "none") {
-        room.unmentionedMemberId = leader.memberId;
-        room.leaderSyncedDefaultMember = true;
-      }
     } else if (options?.leaderHandle !== undefined) {
       const leader = room.members.find((m) => m.handle === options.leaderHandle);
       if (!leader) {
@@ -1773,10 +1769,19 @@ export class GroupRoomHost {
         );
       }
       room.leaderMemberId = leader.memberId;
-      if (room.unmentionedPolicy === "none") {
-        room.unmentionedMemberId = leader.memberId;
-        room.leaderSyncedDefaultMember = true;
+    }
+    if (input.unmentionedMemberIndex !== undefined) {
+      if (room.unmentionedPolicy !== "none") {
+        throw invalid('An explicit default member requires unmentionedPolicy "none"');
       }
+      if (input.unmentionedMemberIndex !== null) {
+        const recipient = room.members[input.unmentionedMemberIndex];
+        if (!recipient) throw invalid("Default member index must reference a member in the room");
+        room.unmentionedMemberId = recipient.memberId;
+      }
+    } else if (room.leaderMemberId !== undefined && room.unmentionedPolicy === "none") {
+      room.unmentionedMemberId = room.leaderMemberId;
+      room.leaderSyncedDefaultMember = true;
     }
     validateGroupRoster(room);
     if (input.defaultCwd === undefined) {

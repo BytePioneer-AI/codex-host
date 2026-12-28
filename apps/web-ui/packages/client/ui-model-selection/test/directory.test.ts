@@ -122,6 +122,30 @@ describe("ModelDirectory non-blank projection handling", () => {
     directory.dispose();
   });
 
+  it("uses a normalized effort acknowledgement only until a newer projection is available", async () => {
+    const old = catalogValue.default!;
+    const requested = { ...old, reasoningEffort: "xhigh" };
+    const confirmed = { ...old, reasoningEffort: "high" };
+    const newer = { ...old, model: "changed-model", reasoningEffort: "low" };
+    const projected = createSnapshotStore({ lastUsed: old, next: old });
+    const directory = new ModelDirectory(
+      { selectModel: async () => ({ ok: true, value: { selected: confirmed } }) },
+      SessionId("thread-ack"),
+      () => true,
+      makeCatalog(),
+      projected,
+      () => false,
+    );
+
+    await directory.select(requested);
+    expect(directory.store.getSnapshot()).toMatchObject({ current: confirmed, pending: null });
+    const later = directory.select(requested);
+    projected.set({ lastUsed: newer, next: newer });
+    await later;
+    expect(directory.store.getSnapshot()).toMatchObject({ current: newer, pending: null });
+    directory.dispose();
+  });
+
   it("still uses the catalog default for a blank draft with empty modelSelection", () => {
     const projected = createSnapshotStore<ModelSelectionProjection | undefined>({
       lastUsed: null,

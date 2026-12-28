@@ -34,6 +34,10 @@ import {
   startGroupListRecovery,
 } from "../src/client/groups/recovery.ts";
 import { resolveSessionGroupPrefixRoom } from "../src/client/groups/SessionGroupPrefix.tsx";
+import {
+  copyGroupConfiguration,
+  resolveCopiedDefaultMemberIndex,
+} from "../src/client/groups/group-create-seed.ts";
 import { GroupStore, GroupStoreCore, mergeRoomSnapshot } from "../src/client/groups/store.ts";
 
 function makeRoom(
@@ -135,6 +139,7 @@ describe("copy group configuration", () => {
       leaderIndex: 0,
       lightweightMode: true,
       unmentionedPolicy: "none",
+      unmentionedMemberIndex: null,
       allowAgentMentions: false,
       maxAgentHops: 0,
       members: [
@@ -145,6 +150,33 @@ describe("copy group configuration", () => {
     store.closeCreateModal();
     store.openCreateModal();
     expect(store.store.getSnapshot().createSeed).toBeNull();
+  });
+
+  it("maps an explicit fixed recipient through draft removal or reordering without copying IDs", () => {
+    const source = makeRoom(
+      "source",
+      "Review",
+      [
+        { memberId: "gone", threadId: "old-gone", status: "removed" },
+        { memberId: "lead", threadId: "old-lead" },
+        { memberId: "peer", threadId: "old-peer" },
+      ],
+      { leaderMemberId: "lead", unmentionedMemberId: "peer" },
+    );
+    const seed = copyGroupConfiguration(source);
+    expect(seed.unmentionedMemberIndex).toBe(1);
+    expect(resolveCopiedDefaultMemberIndex(seed, [{ copyIndex: 1 }, { copyIndex: 0 }])).toBe(0);
+    expect(resolveCopiedDefaultMemberIndex(seed, [{ copyIndex: 0 }, {}])).toBeNull();
+    expect(
+      copyGroupConfiguration({ ...source, unmentionedMemberId: "lead" }).unmentionedMemberIndex,
+    ).toBe(0);
+    expect(
+      copyGroupConfiguration({
+        ...source,
+        unmentionedMemberId: "lead",
+        leaderSyncedDefaultMember: true,
+      }).unmentionedMemberIndex,
+    ).toBeUndefined();
   });
 
   it("does not reuse a projectless room's generated workspace or copy remote participants locally", () => {

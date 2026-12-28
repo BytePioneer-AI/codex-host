@@ -106,6 +106,7 @@
   "editor.addTitle": "添加群成员",
   "editor.addedCount": "×{count}",
   "editor.addingButton": "正在添加…",
+  "editor.copiedRoleMissing": "角色 {role} 已不可用，请移除此成员或添加替代角色。",
   "editor.createButton": "创建群聊",
   "editor.createButtonWithCount": "创建群聊 ({count})",
   "editor.createTitle": "新建群聊",

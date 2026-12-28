@@ -4,6 +4,7 @@ import { open } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, isAbsolute, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
+import type { ProjectAccess } from "./project-access.ts";
 
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
 const UNC_OR_DEVICE_PATH_PATTERN = /^[\\/]{2}|^\\[?]{2}[\\/]/u;
@@ -61,12 +62,21 @@ export async function serveWorkspaceMedia(
   response: ServerResponse,
   url: URL,
   workspace: (sessionId: string) => string | undefined | Promise<string | undefined>,
+  project?: ProjectAccess,
 ): Promise<void> {
   response.setHeader("Cache-Control", "private, no-store");
-  const root = await workspace(url.searchParams.get("sessionId") ?? "");
+  const sessionId = url.searchParams.get("sessionId") ?? "";
+  const root = await workspace(sessionId);
   if (response.destroyed || response.writableEnded) return;
   const path = url.searchParams.get("path");
-  const target = resolveLocalMediaPath(root, path);
+  let target = resolveLocalMediaPath(root, path);
+  if (project && target) {
+    target = await project.resolveFile(sessionId, root, target);
+    if (!target) {
+      response.writeHead(403).end();
+      return;
+    }
+  }
   if (!target) {
     response.writeHead(404).end();
     return;

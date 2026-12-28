@@ -1228,46 +1228,47 @@ export class ChSessions {
   }
   private async syncWorkspace(
     timing = new SessionListTiming(),
-    snapshot?: ChProjectSnapshot,
+    provided?: ChProjectSnapshot,
   ): Promise<void> {
-    const projects =
-      snapshot ??
+    const snapshot =
+      provided ??
       (await timing.measure("projects", () => this.host.projects([...this.rows.keys()])));
-    timing.count("projects", projects.projects.length);
+    const { projects, assignments, pinnedProjects } = snapshot;
+    timing.count("projects", projects.length);
     if (this.closed) return;
     timing.measureSync("workspace_sync", () => {
       const groups = new Map<string, string | undefined>();
-      if (projects.nativeProjects) {
-        const roots = nativeProjectRootOwners(projects.projects);
-        const projectFor = this.nativeProjectResolver(projects, roots);
+      if (snapshot.nativeProjects) {
+        const roots = nativeProjectRootOwners(projects);
+        const projectFor = this.nativeProjectResolver(snapshot, roots);
         for (const row of this.rows.values()) groups.set(row.id, projectFor(row));
         for (const draft of this.drafts.values())
           if (!draft.canonicalId) groups.set(draft.id, draft.projectId);
-        this.workspaces.syncNativeProjects(projects.projects, groups, projects.assignments, roots);
-        this.workspaces.setReferencePinnedProjects(projects.projects, projects.pinnedProjects);
+        this.workspaces.syncNativeProjects(projects, groups, assignments, roots);
+        this.workspaces.setReferencePinnedProjects(projects, pinnedProjects);
         return;
       }
       if (this.workspaces.usesNativeProjects) {
         // A confirmed empty catalog retires the old rows while keeping native mode active.
-        if (projects.nativeProjectsEmpty) {
+        if (snapshot.nativeProjectsEmpty) {
           this.workspaces.syncNativeProjects([], groups, {}, new Map());
           this.workspaces.setReferencePinnedProjects();
         }
         return;
       }
-      const references: Array<{ sessionId: string; cwd: string; title?: string }> = [];
-      const rootTitles = projectRootTitles(projects.projects);
+      const sessions: Array<{ sessionId: string; cwd: string; title?: string }> = [];
+      const rootTitles = projectRootTitles(projects);
       const knownProjectRoots = new Set<string>();
-      for (const project of projects.projects) {
+      for (const project of projects) {
         for (const rootPath of project.rootPaths) knownProjectRoots.add(rootPath);
       }
-      const projectless = new Set(projects.projectless.filter((id) => !projects.assignments[id]));
+      const projectless = new Set(snapshot.projectless.filter((id) => !assignments[id]));
       for (const row of this.rows.values()) {
-        if (row.workspaceKind === "projectless" && !row.projectId && !projects.assignments[row.id])
+        if (row.workspaceKind === "projectless" && !row.projectId && !assignments[row.id])
           projectless.add(row.id);
         const root =
           row.cwd && !projectless.has(row.id)
-            ? projectGroupRoot(projects, row.id, row.cwd)
+            ? projectGroupRoot(snapshot, row.id, row.cwd)
             : undefined;
         groups.set(row.id, root);
         if (root) {
@@ -1275,7 +1276,7 @@ export class ChSessions {
           // roots fall back to their folder name so titles never duplicate.
           // Conflicting titles fall back to the full path, matching Workspaces.
           const title = knownProjectRoots.has(root) ? rootTitles.get(resolve(root)) : undefined;
-          references.push({
+          sessions.push({
             sessionId: row.id,
             cwd: root,
             ...(title !== undefined ? { title } : {}),
@@ -1287,9 +1288,9 @@ export class ChSessions {
         groups.set(draft.id, draft.cwd);
         if (!draft.cwd) projectless.add(draft.id);
       }
-      timing.count("workspaceReferences", references.length);
-      this.workspaces.syncReferencedSessions(references, groups, projectless, projects.projects);
-      this.workspaces.setReferencePinnedProjects(projects.projects, projects.pinnedProjects);
+      timing.count("workspaceReferences", sessions.length);
+      this.workspaces.syncReferencedSessions(sessions, groups, projectless, projects, assignments);
+      this.workspaces.setReferencePinnedProjects(projects, pinnedProjects);
     });
   }
   private nativeProjectResolver(
@@ -2596,7 +2597,6 @@ export class ChSessions {
   /** A browser-supplied Session ID alone must not grant a project-link exception. */
   markdownImageCwd(sessionId: string, path: string): string | undefined {
     const id = this.id(sessionId);
-    if (this.threads.harnessId(id) !== "codex") return undefined;
     const view = this.threads.view(id);
     return view?.isLoaded ? view.markdownImageCwd(path) : undefined;
   }
@@ -4420,9 +4420,10 @@ export class ChSessions {
       this.messageSearch.updateSessionMetadata(id, { sessionTitle: request.title });
       return { title: request.title, seq: 0 };
     });
-    rpc.register("session/search", (args) =>
+    rpc.register("session/search", (args, { auth }) =>
       searchLocalSessions(
         {
+          projectSessions: auth?.project?.sessionIds(),
           isClosed: () => this.closed,
           messageSearch: this.messageSearch,
           fullyIndexedSessions: this.fullyIndexedSessions,

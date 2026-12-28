@@ -1047,7 +1047,7 @@ export function HeroLocationWorkspacePicker({
               )}
             </SlidingListHighlight>
 
-            {canCreateProjectOnActiveHost && (
+            {workspaceSnapshot.projectAccess !== "guest" && canCreateProjectOnActiveHost && (
               <>
                 <div className={css.footerDivider} role="separator" />
                 <button

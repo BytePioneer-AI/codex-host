@@ -82,6 +82,7 @@ export interface SessionMessageSearchResult {
 
 export interface SessionMessageSearchOptions {
   readonly limit?: number;
+  readonly sessionIds?: ReadonlySet<string> | undefined;
   readonly allowSession?: (sessionId: string) => boolean;
   readonly onRejectedSession?: (sessionId: string) => void;
 }
@@ -1212,7 +1213,7 @@ export class SessionMessageSearchIndex {
    * 1–2 code point tokens fall back to exact `instr(folded, ?)` matching.
    */
   search(query: string, options: SessionMessageSearchOptions = {}): SessionMessageSearchResult {
-    if (this.closed) return { items: [], hasMore: false };
+    if (this.closed || options.sessionIds?.size === 0) return { items: [], hasMore: false };
     if (this.db === undefined && !this.isMemory && !existsSync(this.dbPath)) {
       return { items: [], hasMore: false };
     }
@@ -1221,11 +1222,16 @@ export class SessionMessageSearchIndex {
 
     const limit = Math.max(1, Math.min(options.limit ?? DEFAULT_SEARCH_LIMIT, 100));
     const batchSize = Math.max(limit * 4, 64);
+    // One bound value keeps large projects below SQLite's host parameter limit.
+    const scope = options.sessionIds ? "AND m.session_id IN (SELECT value FROM json_each(?))" : "";
+    const ids = options.sessionIds ? [JSON.stringify([...options.sessionIds])] : [];
 
     const ftsTokens = tokens.filter((token) => Array.from(token).length >= 3);
     const shortTokens = tokens.filter((token) => Array.from(token).length < 3);
 
     const runQueryBatch = (db: DatabaseSync, offset: number): QueryCandidateRow[] => {
+      const run = (sql: string, ...params: string[]) =>
+        db.prepare(sql).all(...params, ...ids, batchSize, offset) as unknown as QueryCandidateRow[];
       const runInstrFallback = (): QueryCandidateRow[] => {
         const clauses = tokens.map(() => "instr(m.folded, ?) > 0").join(" AND ");
         const sql = `
@@ -1246,7 +1252,7 @@ export class SessionMessageSearchIndex {
               ) AS rn
             FROM message m
             JOIN source s ON s.session_id = m.session_id
-            WHERE ${clauses}
+            WHERE ${clauses} ${scope}
           )
           SELECT session_id, message_id, seq, role, body, created_at, session_title, archived, updated_at
           FROM ranked
@@ -1254,7 +1260,7 @@ export class SessionMessageSearchIndex {
           ORDER BY created_at DESC, seq DESC
           LIMIT ? OFFSET ?
         `;
-        return db.prepare(sql).all(...tokens, batchSize, offset) as unknown as QueryCandidateRow[];
+        return run(sql, ...tokens);
       };
 
       if (ftsTokens.length === 0) {
@@ -1283,7 +1289,7 @@ export class SessionMessageSearchIndex {
           FROM message_fts
           JOIN message m ON m.id = message_fts.rowid
           JOIN source s ON s.session_id = m.session_id
-          WHERE message_fts MATCH ? ${shortClauses}
+          WHERE message_fts MATCH ? ${shortClauses} ${scope}
         )
         SELECT session_id, message_id, seq, role, body, created_at, session_title, archived, updated_at
         FROM ranked
@@ -1292,9 +1298,7 @@ export class SessionMessageSearchIndex {
         LIMIT ? OFFSET ?
       `;
       try {
-        return db
-          .prepare(sql)
-          .all(ftsMatch, ...shortTokens, batchSize, offset) as unknown as QueryCandidateRow[];
+        return run(sql, ftsMatch, ...shortTokens);
       } catch (error) {
         if (isCorruptionError(error)) throw error;
         // Defensive fallback if an unusual token sequence triggers an FTS syntax error.

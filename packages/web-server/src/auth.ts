@@ -11,7 +11,9 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
-import type { AccessTokenStore } from "./access-tokens.ts";
+import { sharedWorkspace, type AccessTokenStore } from "./access-tokens.ts";
+import { ProjectAccess } from "./project-access.ts";
+import type { Workspaces } from "./workspaces.ts";
 import { remotePairingHint, signInDocument, type SignInNotice } from "./auth-page.ts";
 import { isLocalConnection, type RequestTrust } from "./request-trust.ts";
 
@@ -32,6 +34,7 @@ export const LOCAL_CREDENTIAL = "local";
 
 /** What one authenticated request established. */
 export interface RequestAuth {
+  readonly project?: ProjectAccess | undefined;
   /** Owner of this request's connections and push subscriptions. */
   readonly credential: string;
   readonly local: boolean;
@@ -154,6 +157,7 @@ export class AccessAuth {
     private readonly tokens: AccessTokenStore,
     private readonly trust: RequestTrust,
     private readonly connections: CredentialConnections,
+    private readonly workspaces?: Workspaces,
   ) {
     this.instanceScope = createHash("sha256")
       .update(COOKIE_SCOPE_DOMAIN)
@@ -202,7 +206,20 @@ export class AccessAuth {
   private credentialFor(token: string, request: IncomingMessage): string | undefined {
     if (this.tokens.isLocalToken(token))
       return isLocalConnection(request) ? LOCAL_CREDENTIAL : undefined;
-    return this.tokens.resolve(token);
+    const credential = this.tokens.resolve(token);
+    return this.workspaces || sharedWorkspace(credential) === undefined ? credential : undefined;
+  }
+
+  project(credential?: string): ProjectAccess | undefined {
+    const id = sharedWorkspace(credential);
+    return id !== undefined && this.workspaces ? new ProjectAccess(this.workspaces, id) : undefined;
+  }
+
+  private connected(request: IncomingMessage, credential: string): void {
+    const workspace = sharedWorkspace(credential);
+    // A v2 tunnel was recorded at authentication. Its inner streams share a loopback peer.
+    if (workspace !== undefined && !this.trust.isRelayV2Bridge(request))
+      this.tokens.recordProjectConnection(workspace, this.trust.connectionIp(request));
   }
 
   private cookie(
@@ -254,6 +271,10 @@ export class AccessAuth {
       presented === undefined ? undefined : this.credentialFor(presented.token, request);
     if (presented !== undefined && credential !== undefined) {
       const auth = this.admit(request, response, credential, presented);
+      if (auth.project && !auth.project.allowsHttp(request, pathname)) {
+        response.writeHead(403, { "cache-control": "no-store" }).end("Project access only");
+        return { handled: true };
+      }
       if (pathname !== "/api/auth/status") return { handled: false, auth };
       response
         .writeHead(200, { "content-type": "application/json", "cache-control": "no-store" })
@@ -296,7 +317,15 @@ export class AccessAuth {
     const allowedSource = presented !== undefined && (!bearerOnly || presented.source === "bearer");
     const credential = allowedSource ? this.credentialFor(presented.token, request) : undefined;
     if (credential !== undefined) {
+      if (
+        sharedWorkspace(credential) !== undefined &&
+        request.url?.split("?")[0] !== "/api/remote.mux"
+      ) {
+        socket.destroy();
+        return undefined;
+      }
       if (trackSocket) this.connections.track(credential, socket);
+      this.connected(request, credential);
       this.trust.authenticated(request);
       return credential;
     }
@@ -324,6 +353,7 @@ export class AccessAuth {
     }
     return {
       credential,
+      project: this.project(credential),
       local: credential === LOCAL_CREDENTIAL && isLocalConnection(request),
       release: this.connections.track(credential, response),
       ...(presented.source === "cookie" && credential !== LOCAL_CREDENTIAL
@@ -359,6 +389,7 @@ export class AccessAuth {
       return true;
     }
     this.trust.authenticated(request);
+    this.connected(request, credential);
     url.searchParams.delete("token");
     response
       .writeHead(302, {
@@ -453,6 +484,7 @@ export class AccessAuth {
     const presented = this.presentedToken(request);
     const unchanged =
       presented?.source === "cookie" && this.credentialFor(presented.token, request) === credential;
+    this.connected(request, credential);
     this.trust.authenticated(request);
     reply(
       200,

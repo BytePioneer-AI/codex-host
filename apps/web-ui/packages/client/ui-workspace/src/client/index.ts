@@ -782,6 +782,17 @@ export function apply(ctx: Context): void {
       uiWorkspace.cancelPrewarmSession();
     },
     copyWorkingDirectory,
+    copyProjectLink: (workspaceId) => {
+      const connection = ctx.get("connection") as ConnectionHandle;
+      void connection.rpc
+        .call("/api", "codexhost/projectLink", { args: { workspaceId } })
+        .then((reply) => {
+          const url = reply.ok ? (reply.value as { url?: unknown })?.url : undefined;
+          return typeof url === "string" && writeClipboard(url);
+        })
+        .catch(() => false)
+        .then((copied) => notify({ kind: copied ? "projectLinkCopied" : "projectLinkCopyFailed" }));
+    },
     openWorkspaceDirectory,
     markCompletionsRead: (sessionIds) => {
       ctx.get("uiSession")?.markCompletionsRead(sessionIds);

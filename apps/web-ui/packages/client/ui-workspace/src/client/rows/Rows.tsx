@@ -12,6 +12,7 @@
  */
 import { type CSSProperties, memo, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
+import { LinkSquare02Icon } from "@hugeicons/core-free-icons";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -34,6 +35,7 @@ import {
   relativeTime,
   StateDot,
   Tooltip,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -310,6 +312,7 @@ export function ProjectRowItem({
   actions?:
     | {
         settings?: (returnFocusTo: HTMLElement | null) => void;
+        copyProjectLink?: () => void;
         moveToSection?: () => void;
         delete: () => void;
       }
@@ -419,6 +422,15 @@ export function ProjectRowItem({
                 label: openLocalFolderLabel,
                 icon: <IconFolderOpenOutlineRegular />,
               },
+        ]
+      : []),
+    ...(actions?.copyProjectLink
+      ? [
+          {
+            id: "copy-project-link",
+            label: t("menu.copyProjectLink"),
+            icon: <UiIcon icon={LinkSquare02Icon} size={16} />,
+          },
         ]
       : []),
     ...(actions?.moveToSection
@@ -567,6 +579,7 @@ export function ProjectRowItem({
                 const targetPath = Number.isInteger(idx) ? folderPaths[idx] : undefined;
                 if (targetPath !== undefined) copyWorkingDirectory(targetPath);
               }
+              if (id === "copy-project-link") actions?.copyProjectLink?.();
               if (id === "open-local-folder" && folderPaths[0] !== undefined)
                 openWorkingDirectory?.(folderPaths[0]);
               const openRootIdx = parseOpenRootMenuIndex(id);

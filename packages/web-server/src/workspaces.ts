@@ -180,6 +180,7 @@ function mergeDisplayOrder(
 }
 
 interface NativeProject {
+  id?: string;
   name: string;
   rootPaths: string[];
 }
@@ -293,31 +294,6 @@ function sectionRootPaths(
   return result;
 }
 
-/** Title the pre-deduplication logic assigned to a project root. */
-function legacyProjectRootTitle(project: { name: string }, index: number, path: string): string {
-  return index === 0 ? project.name : basename(path);
-}
-
-/**
- * Whether a Web workspace title is a default an older build gave this folder, not a custom one.
- * Older builds used the project name for every root, then folder names, then the full path for
- * a folder shared by several projects; a shared folder could get its default from any project
- * listing it.
- */
-function isLegacyDefaultTitle(
-  title: string,
-  path: string,
-  listings: ProjectRoot["listings"],
-): boolean {
-  return (
-    title === path ||
-    listings.some(
-      ({ project, index }) =>
-        title === project.name || title === legacyProjectRootTitle(project, index, path),
-    )
-  );
-}
-
 export class Workspaces {
   private state: WorkspaceState;
   private nativeWorkspaces: WorkspaceView[] | undefined;
@@ -325,6 +301,7 @@ export class Workspaces {
   private nativeRootOwners: ReadonlyMap<string, { path: string; projectId: string }> = new Map();
   private legacyAssignments: Readonly<Record<string, string>> = {};
   private readonly followers = new Map<StreamSink, boolean>();
+  private readonly membershipListeners = new Set<() => void>();
   private referenceGroups: Map<string, string | undefined> | undefined;
   private referenceProjectless: ReadonlySet<string> = new Set();
   private referencePins: string[] | undefined;
@@ -411,6 +388,12 @@ export class Workspaces {
 
   private save(): void {
     this.data.writeJson(FILE, this.state);
+    for (const listener of this.membershipListeners) listener();
+  }
+
+  onMembershipChange(listener: () => void): () => void {
+    this.membershipListeners.add(listener);
+    return () => this.membershipListeners.delete(listener);
   }
 
   /** Resolve a derived data file path under the Web server data directory. */
@@ -430,7 +413,15 @@ export class Workspaces {
     return projectId === "" ? null : projectId;
   }
 
+  private projectSharing = false;
+  setProjectSharing(enabled: boolean): void {
+    this.projectSharing = enabled;
+    for (const sink of this.followers.keys())
+      if (sink.local) sink.push({ type: "projectSharing", enabled });
+  }
+
   private broadcast(frame: unknown, sectionCapability?: boolean): void {
+    for (const listener of this.membershipListeners) listener();
     for (const [sink, capable] of this.followers)
       if (sectionCapability === undefined || capable === sectionCapability) sink.push(frame);
   }
@@ -548,6 +539,16 @@ export class Workspaces {
 
   get usesNativeProjects(): boolean {
     return this.nativeWorkspaces !== undefined;
+  }
+
+  projectRootPaths(workspace: WorkspaceView, sessionId: string): readonly string[] {
+    // Legacy folder views lack a project ID, but the Host may know the session's project.
+    const legacyId = this.legacyAssignments[sessionId];
+    if (!workspace.projectId && !workspace.rootPaths?.length && legacyId) {
+      const roots = this.nativeRoots.get(legacyId);
+      if (roots?.length) return roots;
+    }
+    return orderedWorkspaceRootPaths(workspace, this.nativeRoots);
   }
 
   syncNativeProjects(
@@ -1677,6 +1678,7 @@ export class Workspaces {
     groups: Map<string, string | undefined>,
     projectless: ReadonlySet<string> = new Set(),
     projects: readonly NativeProject[] = [],
+    assignments: Readonly<Record<string, string>> = {},
   ): void {
     const before = new Map(
       this.list().map((workspace) => [workspace.workspaceId, JSON.stringify(workspace)]),
@@ -1712,7 +1714,7 @@ export class Workspaces {
           workspace,
           customTitles,
           title,
-          isLegacyDefaultTitle(workspace.title, path, listings),
+          workspaceOverrides.isLegacyDefaultTitle(workspace.title, path, listings),
         );
       }
     }
@@ -1810,6 +1812,8 @@ export class Workspaces {
       this.data.writeJson(FILE, state);
       this.state = state;
     }
+    this.legacyAssignments = assignments;
+    this.nativeRoots = new Map(projects.map((p) => [p.id ?? "", p.rootPaths]));
     this.referenceProjectRoots = rootPaths;
     this.referenceGroups = groups;
     this.referenceProjectless = projectless;
@@ -2070,6 +2074,7 @@ export class Workspaces {
         type: "baseline",
         value: {
           items: this.list(),
+          ...(sink.local && this.projectSharing ? { projectAccess: "owner" } : {}),
           pinnedSessionIds: this.pinnedSessionIds(),
           pinnedWorkspaceIds: this.pinnedWorkspaceIds(),
           threadSections: capable ? this.referenceThreadSections : this.legacyThreadSections,

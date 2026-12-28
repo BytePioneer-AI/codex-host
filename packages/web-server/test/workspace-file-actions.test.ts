@@ -7,6 +7,7 @@ import { getActiveResourcesInfo } from "node:process";
 import { test } from "node:test";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { DshWebServices } from "../src/dsh-web-services.ts";
+import { ProjectAccess } from "../src/project-access.ts";
 import { DataDir } from "../src/store.ts";
 import { EventHub, RpcRegistry, StreamRegistry, type StreamSink } from "../src/transport.ts";
 import {
@@ -95,6 +96,37 @@ test("downloads original binary, HTML and empty files with attachment headers; r
     );
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("project links follow source folders added and removed in Web workspace settings", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "ch-shared-roots-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const primary = join(root, "primary");
+  const extra = join(root, "extra");
+  await mkdir(primary);
+  await mkdir(extra);
+  const file = join(extra, "notes.txt");
+  await writeFile(file, "notes");
+  const workspaces = new Workspaces(new DataDir(root), primary);
+  const { workspaceId } = workspaces.create(primary).workspace;
+  workspaces.attachSession("member", workspaceId, primary);
+  const project = new ProjectAccess(workspaces, workspaceId);
+  await workspaces.updateWorkspace(workspaceId, { rootPaths: [primary, extra] });
+  assert.equal(await project.resolveFile("member", primary, file), await realpath(file));
+  await workspaces.updateWorkspace(workspaceId, { rootPaths: [primary] });
+  assert.equal(await project.resolveFile("member", primary, file), undefined);
+});
+
+test("project ticket churn only evicts downloads from that link", () => {
+  const tickets = new WorkspaceDownloadTickets();
+  const issue = (owner: string) => tickets.issue({ owner, sessionId: "s", path: "file.txt" });
+  const full = issue("full");
+  const sibling = issue("project:b");
+  const oldest = issue("project:a");
+  for (let i = 0; i < 256; i++) issue("project:a");
+  assert.ok(tickets.resolve(full));
+  assert.ok(tickets.resolve(sibling));
+  assert.equal(tickets.resolve(oldest), undefined);
 });
 
 test("download tickets stay scoped to one file, expire, and drop when their owner is revoked", async () => {

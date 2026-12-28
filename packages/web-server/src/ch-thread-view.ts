@@ -2,6 +2,7 @@
 import { commandItem } from "./ch-command-actions.ts";
 import { hasBrowserSurface, mcpResultText } from "./ch-mcp-result.ts";
 import { createHash } from "node:crypto";
+import { markdownImagePaths, markdownImages } from "./markdown-images.ts";
 import {
   REASONING_TRANSCRIPT_COMMAND,
   WEB_ACTIVE_TURN_PROJECTION,
@@ -1134,20 +1135,16 @@ export class ChThreadView {
     }
   }
 
-  /** Match explicit local Markdown destinations in the loaded native assistant history. */
+  /** Match explicit local Markdown destinations in the loaded assistant history. */
   markdownImageCwd(path: string): string | undefined {
-    const forward = path.replaceAll("\\", "/");
-    const spellings = new Set([
-      forward,
-      forward.replaceAll("/", "\\"),
-      markdownImageDestination(forward),
-    ]);
-    const destinations = Array.from(spellings).flatMap((file) => [`](<${file}>)`, `](${file})`]);
+    const paths = markdownImagePaths(path, this.thread.cwd);
     const referenced = this.thread.turns.findLast((turn) =>
       turn.items.some((item) => {
         if (item.type !== "agentMessage") return false;
         const text = agentItemText(item);
-        return destinations.some((destination) => text.includes(destination));
+        if (!text.includes("![")) return false;
+        const images = markdownImages(item, text);
+        return paths.some((path) => images.has(path));
       }),
     );
     return referenced ? this.thread.cwd : undefined;

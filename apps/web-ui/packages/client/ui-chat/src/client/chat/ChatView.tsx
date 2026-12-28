@@ -345,10 +345,8 @@ export function ChatView({
           }
         }
         const url = fileMediaUrl(document.baseURI, local);
-        // Let the Host verify Windows project links against the loaded Thread.
-        return url && /^\/?[a-z]:[/\\]/i.test(local)
-          ? url + "&sessionId=" + encodeURIComponent(sessionId)
-          : url;
+        // Project links authorize local Markdown images against their conversation.
+        return url && url + "&sessionId=" + encodeURIComponent(sessionId);
       },
       labels: {
         open: t("image.open"),

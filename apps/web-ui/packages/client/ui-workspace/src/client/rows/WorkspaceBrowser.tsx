@@ -128,6 +128,7 @@ import { nativeSectionOrderKey, RECENTS_SECTION_KEY } from "./section-order.ts";
 import { useSidebarSectionOrder } from "./use-sidebar-section-order.ts";
 import { MoveSectionForm } from "./MoveSectionForm.tsx";
 import { HostScopeTabBar } from "./HostScopeFilter.tsx";
+import { useRecentPagination } from "./recent-pagination.ts";
 import {
   localReorderGapTarget,
   isInsideSectionDropExclusion,
@@ -167,7 +168,6 @@ import {
   needsWorkspaceHistoryFill,
   recentExpandCrossesWatermark,
   recentPaginatedCatalogWatermark,
-  recentShouldPrefetchPage,
   recentSidebarWindow,
   SIDEBAR_PAGE_ROWS,
   sessionGroupCanExpand,
@@ -499,6 +499,8 @@ type SessionTreeProps = Pick<
     shortcuts: readonly ShortcutCatalogEntry[];
     /** Always-mounted Session list snapshot. */
     list: SessionListState;
+    /** Unfiltered catalog snapshot used to track pagination through host-scope filtering. */
+    catalogList: SessionListState;
     /** Host account home for POSIX hover-path abbreviation. */
     home?: string | undefined;
     /** Workspaces in Host group order with browser-projected Session order (may be host-scoped). */
@@ -635,6 +637,7 @@ function statusesWithoutPendingUnread(
 /** The wide-only scrolling session tree. */
 function SessionTree({
   list,
+  catalogList,
   groupRooms,
   showGroupsSection = true,
   scopedRemoteHostIds,
@@ -1248,69 +1251,24 @@ function SessionTree({
     rowState.pinnedSessionIds,
     rowState.sectionedSessionIds,
   ]);
-  const recentGroup = useMemo(
-    () => groups.find((group) => group.workspaceId === undefined),
-    [groups],
-  );
+  const recentGroup = groups.find((group) => group.workspaceId === undefined);
   const recentSessionLimit =
     recentGroup === undefined
       ? GROUP_INITIAL_ROWS
       : (sessionLimits[recentGroup.key] ?? GROUP_INITIAL_ROWS);
-  const recentWindow = useMemo(
-    () =>
-      recentGroup?.expanded === true
-        ? recentSidebarWindow(
-            recentGroup.sessions,
-            rowState.archivedFilter === "only" ? [] : recentGroupRooms,
-            recentSessionLimit,
-            current,
-            revealSessionId,
-            hiddenMetadataSessionIds,
-          )
-        : null,
-    [
-      current,
-      hiddenMetadataSessionIds,
-      recentGroup,
-      recentGroupRooms,
-      recentSessionLimit,
-      revealSessionId,
-      rowState.archivedFilter,
-    ],
-  );
-  const recentHasMore =
-    recentGroup?.expanded === true && recentGroup.remote !== true && list.hasMore === true;
-  const recentCrossesWatermark =
-    recentGroup !== undefined &&
-    recentGroup.expanded &&
-    recentExpandCrossesWatermark(
-      recentGroup.sessions,
-      rowState.archivedFilter === "only" ? [] : recentGroupRooms,
-      recentSessionLimit + SIDEBAR_PAGE_ROWS,
-      recentCatalogWatermark,
-      hiddenMetadataSessionIds,
-    );
-  const shouldPrefetchRecent = recentShouldPrefetchPage(
-    recentWindow?.hiddenCount ?? 0,
-    recentHasMore,
-    recentGroup !== undefined,
-    recentCrossesWatermark,
-  );
-  const recentPrefetchKey = shouldPrefetchRecent
-    ? [
-        recentGroup?.key,
-        recentSessionLimit,
-        list.ids.join("\u0000"),
-        list.workspaceOnlyIds?.join("\u0000") ?? "",
-        list.summaryOnlyIds?.join("\u0000") ?? "",
-      ].join("|")
-    : null;
-  const recentPrefetchRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (recentPrefetchKey === null || recentPrefetchRef.current === recentPrefetchKey) return;
-    recentPrefetchRef.current = recentPrefetchKey;
-    loadMoreSessions();
-  }, [loadMoreSessions, recentPrefetchKey]);
+  const { canContinue: canContinueRecent, continueRecent } = useRecentPagination({
+    list,
+    catalogList,
+    recentGroup,
+    recentGroupRooms,
+    recentSessionLimit,
+    current,
+    revealSessionId,
+    hiddenMetadataSessionIds,
+    archivedOnly: rowState.archivedFilter === "only",
+    recentCatalogWatermark,
+    loadMoreSessions,
+  });
   const workspaceById = useMemo(
     () => new Map(allWorkspaces.map((item) => [item.workspaceId, item])),
     [allWorkspaces],
@@ -1454,7 +1412,9 @@ function SessionTree({
       : undefined;
     const hasMore = history === undefined ? !group.remote && list.hasMore : history !== "done";
     const canExpand = group.expanded && sessionGroupCanExpand(hiddenCount, hasMore, isRecentGroup);
-    if (canExpand) keys.push(`overflow:${group.key}`);
+    const canContinue = isRecentGroup && group.key === recentGroup?.key && canContinueRecent;
+    const showExpansion = canExpand || canContinue;
+    if (showExpansion) keys.push(`overflow:${group.key}`);
     const workspaceMarker =
       workspaceId !== undefined && workspaceDrag?.over?.id === workspaceId
         ? (workspaceDrag?.over?.half ?? null)
@@ -1822,7 +1782,7 @@ function SessionTree({
                 {renderSessionNode}
               </ThreadTreeRows>
             )}
-            {canExpand && (
+            {showExpansion && (
               <SessionListExpansion
                 rowKey={`overflow:${group.key}`}
                 hiddenCount={hiddenCount}
@@ -1840,6 +1800,7 @@ function SessionTree({
                   needsWorkspaceHistoryFill(group.sessions)
                 }
                 expand={() => {
+                  if (canContinue) continueRecent();
                   const nextLimit =
                     (sessionLimits[group.key] ?? GROUP_INITIAL_ROWS) + SIDEBAR_PAGE_ROWS;
                   setSessionLimits((limits) => ({
@@ -3959,6 +3920,7 @@ function WorkspaceBrowserContent({
               loadMoreSessions={loadMoreSessions}
               usePanelInfo={usePanelInfo}
               list={scopedList}
+              catalogList={list}
               groupRooms={scopedGroupRooms}
               showGroupsSection={showGroupsSection}
               scopedRemoteHostIds={scopedRemoteHostIds}
@@ -4051,14 +4013,12 @@ function WorkspaceBrowserContent({
           ))}
       </div>
 
-      {wide && (
-        <SessionListError
-          list={list}
-          refreshSessions={refreshSessions}
-          loadMoreSessions={loadMoreSessions}
-          t={t}
-        />
-      )}
+      <SessionListError
+        list={list}
+        refreshSessions={refreshSessions}
+        loadMoreSessions={loadMoreSessions}
+        t={t}
+      />
 
       <Modal
         open={deleteTarget !== null}

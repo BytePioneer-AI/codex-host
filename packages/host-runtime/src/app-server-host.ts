@@ -1599,8 +1599,10 @@ export class AppServerHost {
               events: this.clientEvents,
               asyncQuestions: this.#asyncQuestions,
               refreshBeforeRequest: () => this.#officialRuntimeScope.refreshBeforeRequest(),
-              request: (method: string, params: JsonObject) =>
-                this.#requestClientNative(method, params),
+              hasActiveOrPendingTurn: (threadId: string) =>
+                this.#hasActiveOrPendingOfficialTurn(threadId),
+              request: (method: string, params: JsonObject, beforeSend?: () => void) =>
+                this.#requestClientNative(method, params, undefined, beforeSend),
               requestWithId: (
                 method: string,
                 params: JsonObject,
@@ -5181,6 +5183,7 @@ export class AppServerHost {
     method: string,
     params: JsonObject,
     onRequestId?: (id: string | number) => void,
+    beforeSend?: () => void,
   ): Promise<ConsoleHostReply> {
     try {
       if (method === "turn/interrupt" && typeof params.threadId === "string") {
@@ -5210,7 +5213,7 @@ export class AppServerHost {
         method,
         rewritten ?? params,
         false,
-        undefined,
+        beforeSend,
         onRequestId,
       );
       if (isRecord(response.error)) {

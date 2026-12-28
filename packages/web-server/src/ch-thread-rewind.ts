@@ -156,6 +156,7 @@ export class ChThreadRewind {
     let interrupted = false;
     try {
       if (!displayed) throw new Error("Conversation history expired. Reopen the conversation.");
+      const lastTurnId = displayed.thread.turns.at(-1)?.id;
       const owner = await inspectThreadHistory(host, threadId);
       const capabilities = {
         fork: owner.history?.fork === true,
@@ -184,7 +185,11 @@ export class ChThreadRewind {
         throw new Error("Clear pending queued messages before rewinding history.");
       // Re-resolve after asynchronous checks so a retired or advanced view fails closed.
       const confirmed = view.rewindTargetBySeq(input.seq, capabilities);
-      if (!confirmed || confirmed.turnId !== target.turnId)
+      if (
+        !confirmed ||
+        confirmed.turnId !== target.turnId ||
+        (owner.owner === "codex" && view.thread.turns.at(-1)?.id !== lastTurnId)
+      )
         throw new Error("The rewind boundary changed. Reopen the conversation.");
 
       const targetTurnIndex = view.thread.turns.findIndex((turn) => turn.id === confirmed.turnId);
@@ -336,6 +341,9 @@ export class ChThreadRewind {
           response = await host.request<{ thread?: { id?: string } }>("codexhost/thread/rewind", {
             threadId,
             beforeTurnId: confirmed.turnId,
+            ...(owner.owner === "codex" && expectedSuffix
+              ? { expectedLastTurnId: expectedSuffix.at(-1) }
+              : {}),
           });
           break;
         } catch (error) {

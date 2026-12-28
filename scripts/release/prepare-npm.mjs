@@ -449,7 +449,7 @@ function printStarPrompt() {
 }
 if (
   userArguments.length === 1 &&
-  (userArguments[0] === "--version" || userArguments[0] === "-v")
+  (userArguments[0] === "--version" || userArguments[0] === "-v" || userArguments[0] === "-V")
 ) {
   console.log(version);
   process.exit(0);
@@ -654,8 +654,8 @@ if (userArguments.length === 0) {
 } else if (userArguments[0] === "web" || userArguments[0] === "stop") {
   launchArguments = [userArguments[0], "--node", process.execPath, "--host-runtime", hostRuntime,
     "--web-runtime", path.join(packageRoot, "app", "web-server.mjs"), ...userArguments.slice(1)];
-} else if (userArguments[0] === "host" && !["info", "--help", "-h", "help"].includes(userArguments[1])) {
-  if (userArguments[1] !== "ensure" && userArguments[1] !== "stop") fail("host expects info, ensure or stop");
+} else if (userArguments[0] === "host" && !["info", "list", "--help", "-h", "help"].includes(userArguments[1])) {
+  if (userArguments[1] !== "ensure" && userArguments[1] !== "stop") fail("host expects info, list, ensure or stop");
   launchArguments = ["host", userArguments[1], "--node", process.execPath, "--host-runtime", hostRuntime,
     "--data", updateEnvironment.CODEXHOST_DATA_DIR || path.join(homedir(), ".codexhost"), ...userArguments.slice(2)];
 } else if (userArguments[0] === "console" || userArguments[0] === "update") {
@@ -677,42 +677,50 @@ if (userArguments.length === 0) {
   userArguments[0] === "thread" ||
   userArguments[0] === "group" ||
   userArguments[0] === "schedule" ||
+  userArguments[0] === "browser" ||
+  userArguments[0] === "ui" ||
   userArguments[0] === "role" ||
   userArguments[0] === "client" ||
   userArguments[0] === "events"
 ) {
   launchArguments = null;
   delegationArguments = userArguments;
-} else if (userArguments[0] === "--help" || userArguments[0] === "-h") {
+} else if (userArguments[0] === "--help" || userArguments[0] === "-h" || userArguments[0] === "help") {
   console.log(
     [
       "usage:",
       "  codexhost",
-      "  codexhost --version",
-      "  codexhost app [--onboarding]",
-      "  codexhost launch-prefs get [--json] | set <native-shell|codex-desktop>",
-      "  codexhost inspect",
-      "  codexhost web [--host address] [--port port] [--public-url url] [--trusted-proxy addresses]",
+      "  codexhost --help|-h|help",
+      "  codexhost --version|-V|-v",
+      "  codexhost app [--onboarding | --install-runtime [--force]]",
+      "  codexhost launch-prefs get --json | set --surface <native-shell|codex-desktop> [--onboarding-completed true|false]",
+      "  codexhost inspect [--json] [--custom-install <dir>]",
+      "  codexhost web [--background] [--connect-devices] [--host <address>] [--port <port>] [--public-url <url>] [--trusted-proxy <addresses>] [--relay <control-host>]",
+      "  codexhost web pair [--lang <zh|en>] [--relay <control-host> | --lan | --public-url <url> [--trusted-proxy <addresses>]] [--json] [--yes] [--non-interactive]",
+      "  codexhost web ssh-handshake [--data <dir>] [--json]",
       "  codexhost stop",
       "  codexhost status",
       "  codexhost autostart on|off|status",
-      "  codexhost shortcut install|remove|status [--json]",
+      "  codexhost shortcut install|remove|status [--json] | install|remove --windows-taskbar",
       "  codexhost console",
       "  codexhost update",
       "  codexhost launch [launcher options]",
       "  codexhost remote install|start|stop|restart|status|uninstall",
-      "  codexhost broker install|status|stop|uninstall",
+      "  codexhost broker install|status|stop|uninstall [--harness <id>]",
       "  codexhost host ensure|stop [--data directory]",
+      "  codexhost host list",
       "  codexhost host info [--refresh true|false]",
       "  codexhost project list [--query text] [--refresh true|false]",
       "  codexhost delegate --help",
-      "  codexhost harness inspect ...",
+      "  codexhost harness list|inspect|recycle|account ...",
       "  codexhost delegate start ...",
-      "  codexhost thread send|cancel|read|wait|watch|watches|list|file ...",
-      "  codexhost group list|read|post|member|reset|memory ...",
+      "  codexhost thread send|cancel|rename|read|export|wait|answer|watch|unwatch|watch-all|unwatch-all|watches|list|file ...",
+      "  codexhost group list|create|delete|read|post|member|reset|memory ...",
       "  codexhost schedule list|get|runs|create|update|pause|resume|delete|run|reset-binding ...",
+      "  codexhost browser tabs|open|snapshot|run|dialog|console|network|screenshot|run-code|handoff|close|status ...",
+      "  codexhost ui decide|render ...",
       "  codexhost role list|check ...",
-      "  codexhost client add|list|remove ...",
+      "  codexhost client add|list|set|remove ...",
       "  codexhost events [--after <id>] [--limit <n>] [--follow true|false]",
       "",
       "This npm package uses the current Node.js runtime and the packaged",
@@ -755,6 +763,13 @@ if (launchArguments?.[0] === "launch") {
 }
 
 if (consoleArguments !== null) {
+  if (
+    consoleArguments.length > 0 &&
+    (consoleArguments[0] === "--help" || consoleArguments[0] === "-h")
+  ) {
+    console.log(\`usage: codexhost \${userArguments[0]}\`);
+    process.exit(0);
+  }
   if (consoleArguments.length > 0) fail(userArguments[0] + " accepts no arguments");
   if (!existsSync(consoleServer)) fail(\`missing console: \${consoleServer}\`);
   const child = spawn(process.execPath, [consoleServer, userArguments[0] === "update" ? "update" : "open"], {

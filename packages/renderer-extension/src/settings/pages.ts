@@ -15,18 +15,26 @@ import type {
   ReleaseAnnouncementAcknowledgeParams,
   ReleaseAnnouncementGetParams,
   ReleaseAnnouncementGetResult,
+  UpdateCancelRestartWhenIdleResult,
   UpdateCheckParams,
   UpdateCheckResult,
   UpdatePreferences,
   UpdatePreferencesSetParams,
   UpdateReleaseHistoryParams,
   UpdateReleaseHistoryResult,
+  UpdateRestartWhenIdleParams,
+  UpdateRestartWhenIdleResult,
+  UpdateStartParams,
   UpdateStartResult,
   UpdateStatusResult,
   WebConnectDevicesRequestParams,
   WebConnectDevicesRequestResult,
   WebOpenParams,
 } from "@codexhost/shared-contracts";
+import type {
+  UpdateRecoveryDismissResult,
+  UpdateRecoverySnapshot,
+} from "../renderer-update-client.js";
 
 import {
   createRendererSettingsPageRegistry,
@@ -100,8 +108,12 @@ export type DefaultRendererSettingsPageId = (typeof DEFAULT_RENDERER_SETTINGS_PA
 export interface RendererUpdateClient extends GitHubStarClient {
   checkUpdate(params?: UpdateCheckParams): Promise<UpdateCheckResult | null>;
   listReleaseHistory?(params?: UpdateReleaseHistoryParams): Promise<UpdateReleaseHistoryResult>;
-  startUpdate(): Promise<UpdateStartResult>;
+  startUpdate(params?: UpdateStartParams): Promise<UpdateStartResult>;
   readUpdateStatus(): Promise<UpdateStatusResult>;
+  restartWhenIdle?(params?: UpdateRestartWhenIdleParams): Promise<UpdateRestartWhenIdleResult>;
+  cancelRestartWhenIdle?(): Promise<UpdateCancelRestartWhenIdleResult>;
+  readUpdateRecovery?(): Promise<UpdateRecoverySnapshot | null>;
+  dismissUpdateRecovery?(): Promise<UpdateRecoveryDismissResult>;
   readUpdatePreferences?(): Promise<UpdatePreferences>;
   setUpdatePreferences?(params: UpdatePreferencesSetParams): Promise<UpdatePreferences>;
   getReleaseAnnouncement?(

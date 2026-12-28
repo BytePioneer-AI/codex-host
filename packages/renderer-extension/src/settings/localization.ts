@@ -540,8 +540,38 @@ export interface RendererSettingsMessages {
   readonly updateRestartToUpdate: string;
   readonly updateConfirmRunningTitle: string;
   readonly updateConfirmRunningDetail: string;
+  readonly updateConfirmAllFinishedTitle: string;
+  readonly updateConfirmAllFinishedDetail: string;
+  readonly updateConfirmUntitledSession: string;
+  readonly updateConfirmSubagentBadge: string;
+  readonly updateConfirmNotWaitableBadge: string;
+  readonly updateConfirmFallbackCountRow: string;
+  readonly updateConfirmBackgroundNote: string;
+  readonly updateConfirmAutoResumeLabel: string;
+  readonly updateConfirmAutoResumeHint: string;
   readonly updateConfirmCancel: string;
+  readonly updateConfirmRestartWhenIdle: string;
+  readonly updateConfirmRestartNow: string;
   readonly updateConfirmProceed: string;
+  readonly updateWaitingForIdleTitle: string;
+  readonly updateWaitingForIdleZeroTitle: string;
+  readonly updateWaitingForIdleDetail: string;
+  readonly updateWaitingForIdleDetailWithVersion: string;
+  readonly updateWaitingCancel: string;
+  readonly updateWaitingRestartNow: string;
+  readonly updateWaitingAutoResumeOn: string;
+  readonly updateRecoveryResumingTitle: string;
+  readonly updateRecoveryResumedTitle: string;
+  readonly updateRecoveryInterruptedTitle: string;
+  readonly updateRecoveryShowDetails: string;
+  readonly updateRecoveryHideDetails: string;
+  readonly updateRecoveryDismiss: string;
+  readonly updateRecoveryOpenSession: string;
+  readonly updateRecoveryStatusPending: string;
+  readonly updateRecoveryStatusResuming: string;
+  readonly updateRecoveryStatusResumed: string;
+  readonly updateRecoveryStatusFailed: string;
+  readonly updateRecoveryStatusManual: string;
   readonly updateChecking: string;
   readonly updatesDescription: string;
   readonly updateCheckAction: string;
@@ -958,11 +988,47 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateNpmDownloadProgress: "Downloading npm packages ({completed}/{total} · {percent}%)",
   updateAndRestart: "Update",
   updateRestartToUpdate: "Restart to update",
-  updateConfirmRunningTitle: "Restart with running sessions?",
+  updateConfirmRunningTitle: "Sessions are still running",
   updateConfirmRunningDetail:
-    "{count} session(s) are currently running. Restarting to update will interrupt them. Chat history is preserved, and interrupted tasks will not resume automatically.",
+    "{count} session(s) are currently running. Wait for them to finish or restart now.",
+  updateConfirmAllFinishedTitle: "Ready to restart",
+  updateConfirmAllFinishedDetail:
+    "All running sessions have finished. You can restart to update now.",
+  updateConfirmUntitledSession: "Untitled session",
+  updateConfirmSubagentBadge: "Subagent",
+  updateConfirmNotWaitableBadge: "Won’t wait",
+  updateConfirmFallbackCountRow: "{count} active session(s) running",
+  updateConfirmBackgroundNote:
+    "Background terminals and long-running commands are not waited for and will stop on restart.",
+  updateConfirmAutoResumeLabel:
+    "Auto-resume these sessions and keep queued messages after immediate restart",
+  updateConfirmAutoResumeHint: "If unchecked, queued follow-ups are kept and paused by default.",
   updateConfirmCancel: "Cancel",
-  updateConfirmProceed: "Restart and update",
+  updateConfirmRestartWhenIdle: "Restart when done",
+  updateConfirmRestartNow: "Restart now",
+  updateConfirmProceed: "Restart now",
+  updateWaitingForIdleTitle: "Waiting for {count} session(s) to finish before restarting…",
+  updateWaitingForIdleZeroTitle: "All sessions finished, preparing to restart…",
+  updateWaitingForIdleDetail:
+    "CodexHost will install the update and restart automatically once active sessions finish.",
+  updateWaitingForIdleDetailWithVersion:
+    "Target v{version} · Will install and restart automatically once active sessions finish.",
+  updateWaitingCancel: "Cancel waiting",
+  updateWaitingRestartNow: "Restart now",
+  updateWaitingAutoResumeOn: "Auto-resume enabled if restarted early",
+  updateRecoveryResumingTitle: "Updated to v{version} · Auto-resuming {count} session(s)",
+  updateRecoveryResumedTitle: "Updated to v{version} · Auto-resumed {count} session(s)",
+  updateRecoveryInterruptedTitle:
+    "Updated to v{version} · {count} session(s) interrupted on restart",
+  updateRecoveryShowDetails: "Details",
+  updateRecoveryHideDetails: "Hide",
+  updateRecoveryDismiss: "Dismiss",
+  updateRecoveryOpenSession: "Open",
+  updateRecoveryStatusPending: "Queued",
+  updateRecoveryStatusResuming: "Resuming",
+  updateRecoveryStatusResumed: "Resumed",
+  updateRecoveryStatusFailed: "Failed",
+  updateRecoveryStatusManual: "Needs action",
   updateChecking: "Checking for updates...",
   updatesDescription: "Check for new releases, review changelogs, and manage installation.",
   updateCheckAction: "Check for updates",
@@ -1441,11 +1507,40 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateNpmDownloadProgress: "正在下载 npm 安装包（{completed}/{total} · {percent}%）",
   updateAndRestart: "更新",
   updateRestartToUpdate: "重启以更新",
-  updateConfirmRunningTitle: "确认中断运行中的会话并重启？",
-  updateConfirmRunningDetail:
-    "当前有 {count} 个会话正在运行。重启以应用更新将中断这些任务；聊天记录会保留，中断的任务不会自动续跑。",
+  updateConfirmRunningTitle: "有会话正在运行",
+  updateConfirmRunningDetail: "当前有 {count} 个会话正在运行，可等待完成后重启，或立即更新。",
+  updateConfirmAllFinishedTitle: "可以立即重启更新",
+  updateConfirmAllFinishedDetail: "所有运行中会话已完成，现在可以直接重启以应用更新。",
+  updateConfirmUntitledSession: "未命名会话",
+  updateConfirmSubagentBadge: "子会话",
+  updateConfirmNotWaitableBadge: "不可等待",
+  updateConfirmFallbackCountRow: "当前有 {count} 个会话正在运行",
+  updateConfirmBackgroundNote: "后台终端与常驻命令不会等待，重启时会停止。",
+  updateConfirmAutoResumeLabel: "立即重启后自动续跑上述会话，并保留排队消息",
+  updateConfirmAutoResumeHint: "取消勾选时，排队中的追问将保留并默认暂停。",
   updateConfirmCancel: "取消",
-  updateConfirmProceed: "确认重启并更新",
+  updateConfirmRestartWhenIdle: "完成后重启",
+  updateConfirmRestartNow: "立即重启",
+  updateConfirmProceed: "立即重启",
+  updateWaitingForIdleTitle: "等待 {count} 个会话完成后自动重启…",
+  updateWaitingForIdleZeroTitle: "会话已完成，正在准备重启更新…",
+  updateWaitingForIdleDetail: "活跃会话全部结束后，将自动安装更新并重启。",
+  updateWaitingForIdleDetailWithVersion: "目标版本 v{version} · 活跃会话结束后自动安装并重启。",
+  updateWaitingCancel: "取消等待",
+  updateWaitingRestartNow: "立即重启",
+  updateWaitingAutoResumeOn: "若提前立即重启，将自动续跑上述会话",
+  updateRecoveryResumingTitle: "已更新至 v{version}，正在后台自动续跑 {count} 个会话",
+  updateRecoveryResumedTitle: "已更新至 v{version}，已自动续跑 {count} 个会话",
+  updateRecoveryInterruptedTitle: "已更新至 v{version}，有 {count} 个会话在重启时中断",
+  updateRecoveryShowDetails: "查看会话",
+  updateRecoveryHideDetails: "收起",
+  updateRecoveryDismiss: "关闭",
+  updateRecoveryOpenSession: "打开",
+  updateRecoveryStatusPending: "等待续跑",
+  updateRecoveryStatusResuming: "续跑中",
+  updateRecoveryStatusResumed: "已续跑",
+  updateRecoveryStatusFailed: "续跑失败",
+  updateRecoveryStatusManual: "待继续",
   updateChecking: "正在检查更新...",
   updatesDescription: "检查版本更新、查看更新日志并管理安装方式。",
   updateCheckAction: "检查更新",

@@ -16,6 +16,7 @@ export const SHELL_ZOOM_FILE = "desktop-shell-zoom-v1.json";
 export const SHELL_MENU_BAR_FILE = "desktop-shell-menu-bar-v1.json";
 export const SHELL_APP_ICON_FILE = "desktop-shell-app-icon-v1.json";
 export const SHELL_WINDOW_STATE_FILE = "main-window-state.json";
+export const SHELL_SESSION_WINDOWS_STATE_FILE = "session-windows-state.json";
 export const WEB_READY_FILE = "web-service-ready.json";
 export const RUNTIME_MANIFEST_RELATIVE = "app/desktop-shell-runtime.json";
 export const RUNTIME_READY_FILE = ".runtime-ready.json";

@@ -32,6 +32,8 @@ export interface SettingsLauncherFace {
 }
 
 const UPDATE_REFRESH_INTERVAL_MS = 15 * 60_000;
+const UPDATE_WAITING_REFRESH_INTERVAL_MS = 3_000;
+const UPDATE_WAITING_CHANGED_EVENT = "codexhost:update-waiting-changed";
 const UPDATE_RECONNECT_COOLDOWN_MS = 60_000;
 const CLI_INITIAL_FETCH_DELAY_MS = 4_000;
 const CLI_REFRESH_INTERVAL_MS = CLI_INSTALLATION_CACHE_TTL_MS;
@@ -106,6 +108,7 @@ export function SettingsLauncher({
   );
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [readyVersion, setReadyVersion] = useState<string | null>(null);
+  const [waitingForIdle, setWaitingForIdle] = useState(false);
   const [cliPopoverOpen, setCliPopoverOpen] = useState(false);
   const [cliRefreshing, setCliRefreshing] = useState(false);
   const [pillFading, setPillFading] = useState(false);
@@ -169,6 +172,16 @@ export function SettingsLauncher({
             setUpdateAvailable(available);
             setHostUpdateAvailable(available);
             setReadyVersion(staged);
+            const nextWaiting = result.restartWhenIdle ?? null;
+            setWaitingForIdle(nextWaiting !== null);
+            window.dispatchEvent(
+              new CustomEvent(UPDATE_WAITING_CHANGED_EVENT, {
+                detail: {
+                  restartWhenIdle: nextWaiting,
+                  version: result.latestVersion ?? null,
+                },
+              }),
+            );
           }
         })
         .catch(() => undefined)
@@ -180,20 +193,24 @@ export function SettingsLauncher({
     };
     if (
       wasSettingsOpen ||
+      waitingForIdle ||
       updateLastCheckedAtRef.current === 0 ||
       Date.now() - updateLastCheckedAtRef.current >= UPDATE_RECONNECT_COOLDOWN_MS
     ) {
       refresh();
     }
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "hidden") return;
-      refresh();
-    }, UPDATE_REFRESH_INTERVAL_MS);
+    const timer = window.setInterval(
+      () => {
+        if (document.visibilityState === "hidden") return;
+        refresh();
+      },
+      waitingForIdle ? UPDATE_WAITING_REFRESH_INTERVAL_MS : UPDATE_REFRESH_INTERVAL_MS,
+    );
     return () => {
       window.clearInterval(timer);
       activeController?.abort();
     };
-  }, [connected, settingsOpen]);
+  }, [connected, settingsOpen, waitingForIdle]);
 
   const refreshCliUpdates = useCallback((force = false, showSpinner = false) => {
     if (opsPreferencesStore.getSnapshot().cliUpdatesMuted) return;

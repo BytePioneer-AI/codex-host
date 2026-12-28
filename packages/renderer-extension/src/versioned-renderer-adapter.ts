@@ -925,8 +925,33 @@ export function installCurrentRendererAdapter(): {
     selectThreadPermissionMode: (input: ThreadPermissionModeSelectParams) =>
       currentModelClient().selectThreadPermissionMode(input),
     checkUpdate: () => settingsModelClient().checkUpdate(),
-    startUpdate: () => settingsModelClient().startUpdate(),
+    startUpdate: (params?: Parameters<RendererModelClient["startUpdate"]>[0]) =>
+      settingsModelClient().startUpdate(params),
     readUpdateStatus: () => settingsModelClient().readUpdateStatus(),
+    restartWhenIdle: async (
+      params?: Parameters<NonNullable<RendererModelClient["restartWhenIdle"]>>[0],
+    ) => {
+      const client = settingsModelClient();
+      if (!client.restartWhenIdle) {
+        throw new Error("Restart when idle is unavailable");
+      }
+      return client.restartWhenIdle(params);
+    },
+    cancelRestartWhenIdle: async () => {
+      const client = settingsModelClient();
+      if (!client.cancelRestartWhenIdle) {
+        throw new Error("Cancel restart when idle is unavailable");
+      }
+      return client.cancelRestartWhenIdle();
+    },
+    readUpdateRecovery: async () => {
+      const client = settingsModelClient();
+      return (await client.readUpdateRecovery?.()) ?? null;
+    },
+    dismissUpdateRecovery: async () => {
+      const client = settingsModelClient();
+      return (await client.dismissUpdateRecovery?.()) ?? { dismissed: false };
+    },
     readUpdatePreferences: async () => {
       const client = settingsModelClient();
       if (!client.readUpdatePreferences) {

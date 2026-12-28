@@ -232,12 +232,15 @@ textarea {
      `var(--dsh-backdrop-override, blur(...))`.
    - unfocused (visible but inactive): pauses decorative infinite animations
      via `--dsh-anim-play-state: paused` while preserving static backdrop blur.
+     Rotation that means work is running reads `--dsh-status-anim-play-state`
+     and keeps turning: frozen in a visible window, it looks like a stuck task.
    - hidden (minimized / occluded / background tab): pauses animations and sets
      `--dsh-backdrop-override: none` to release GPU backdrop surfaces.
    Note: because animations pause globally while hidden, animated components
    must not rely on `animationend` for cleanup. */
 :root {
   --dsh-anim-play-state: running;
+  --dsh-status-anim-play-state: running;
 }
 
 html[data-codexhost-window-unfocused],
@@ -249,6 +252,7 @@ html[data-codexhost-window-hidden] {
    animation & backdrop-filter pausing is managed dynamically by
    `window-visibility.ts` without universal `*` selectors or built-in CSSOM scans. */
 html[data-codexhost-window-hidden] {
+  --dsh-status-anim-play-state: paused;
   --dsh-backdrop-override: none;
   animation-play-state: paused !important;
   -webkit-backdrop-filter: none !important;

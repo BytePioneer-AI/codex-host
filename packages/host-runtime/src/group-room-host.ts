@@ -266,6 +266,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads, ThreadSummaryReader {
    * seat is rebound to that Thread, and rejects when it cannot. */
   verifyThreadSession?(threadId: HostThreadId): Promise<void>;
   changed(roomId: string): void;
+  onSidebarVisibilityChanged?(): void;
   onTurnNotification?(event: {
     readonly threadId: string;
     readonly turnId: string;
@@ -782,6 +783,7 @@ export class GroupRoomHost {
   }
 
   #rebuildSidebarVisibilityIndex(): void {
+    const previous = new Set(this.#hiddenSidebarThreadIds);
     this.#hiddenSidebarThreadIds.clear();
     const visible = new Set<string>();
     for (const entry of this.#roomSidebarVisibility.values()) {
@@ -789,6 +791,10 @@ export class GroupRoomHost {
       for (const id of entry.hidden) this.#hiddenSidebarThreadIds.add(id);
     }
     for (const id of visible) this.#hiddenSidebarThreadIds.delete(id);
+    const changed =
+      previous.size !== this.#hiddenSidebarThreadIds.size ||
+      [...this.#hiddenSidebarThreadIds].some((id) => !previous.has(id));
+    if (changed) this.options.onSidebarVisibilityChanged?.();
   }
 
   #syncRoomMembershipIndex(room: GroupRoom): void {
@@ -907,10 +913,19 @@ export class GroupRoomHost {
   }
 
   #syncRoomsFromListSnapshot(rooms: readonly GroupRoom[], snapshotRevision: number): void {
+    const present = new Set<string>();
     for (const room of rooms) {
+      present.add(room.roomId);
       if ((this.#roomIndexRevisions.get(room.roomId) ?? 0) > snapshotRevision) continue;
       this.#syncRoomMembershipIndex(room);
     }
+    let prunedVisibility = false;
+    for (const roomId of [...this.#roomSidebarVisibility.keys()]) {
+      if (present.has(roomId)) continue;
+      if ((this.#roomIndexRevisions.get(roomId) ?? 0) > snapshotRevision) continue;
+      if (this.#roomSidebarVisibility.delete(roomId)) prunedVisibility = true;
+    }
+    if (prunedVisibility) this.#rebuildSidebarVisibilityIndex();
   }
 
   #ensureCompactionIndex(): Promise<void> {

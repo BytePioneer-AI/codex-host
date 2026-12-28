@@ -3052,6 +3052,26 @@ it("marks newly created official and external group members showInSidebar: false
     expect(initial.get(piExisting!.threadId)?.showInSidebar).toBeUndefined();
     expect(initial.get(codexExisting!.threadId)?.showInSidebar).toBeUndefined();
 
+    // Populate OfficialThreadListRemainderCache via a limit: 1 page before toggling visibility,
+    // then confirm following nextCursor after reveal never returns stale showInSidebar: false.
+    const firstPage = await fixture.host.handleClientRequest("thread/list", {
+      archived: false,
+      limit: 1,
+      sortKey: "updated_at",
+      sortDirection: "desc",
+    });
+    if ("error" in firstPage) throw new Error(firstPage.error.message);
+    const pagedRows = new Map<string, { id: string; showInSidebar?: boolean }>();
+    const addPage = (result: unknown) => {
+      const page = result as {
+        data: Array<{ id: string; showInSidebar?: boolean }>;
+        nextCursor: string | null;
+      };
+      for (const row of page.data) pagedRows.set(row.id, row);
+      return page.nextCursor;
+    };
+    let cursor = addPage(firstPage.result);
+
     // Toggling showInSidebar back to true clears showInSidebar: false from thread/list immediately.
     for (const member of [codex1!, piNew!]) {
       const updated = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMBER_METHOD, {
@@ -3061,6 +3081,21 @@ it("marks newly created official and external group members showInSidebar: false
       });
       if ("error" in updated) throw new Error(updated.error.message);
     }
+    while (cursor) {
+      const next = await fixture.host.handleClientRequest("thread/list", {
+        archived: false,
+        limit: 1,
+        cursor,
+        sortKey: "updated_at",
+        sortDirection: "desc",
+      });
+      if ("error" in next) throw new Error(next.error.message);
+      cursor = addPage(next.result);
+    }
+    expect(pagedRows.get(codex1!.threadId)?.showInSidebar).toBeUndefined();
+    expect(pagedRows.get(piNew!.threadId)?.showInSidebar).toBeUndefined();
+    expect(pagedRows.get(codex2!.threadId)?.showInSidebar).toBe(false);
+
     const afterReveal = await listRows(fixture);
     expect(afterReveal.get(codex1!.threadId)?.showInSidebar).toBeUndefined();
     expect(afterReveal.get(piNew!.threadId)?.showInSidebar).toBeUndefined();
@@ -3083,6 +3118,19 @@ it("marks newly created official and external group members showInSidebar: false
     expect(coldRows.get(codex1!.threadId)?.showInSidebar).toBeUndefined();
     expect(coldRows.get(piNew!.threadId)?.showInSidebar).toBeUndefined();
     expect(coldRows.get(codexExisting!.threadId)?.showInSidebar).toBeUndefined();
+
+    // Deleting the room directly in the persisted store and syncing via groups/list must prune
+    // its stale #roomSidebarVisibility entry.
+    await coldFixture.mappingStore.deleteGroupRoom(room.roomId);
+    const listedAfterExternalDelete = await coldFixture.host.handleClientRequest(
+      "codexhost/groups/list",
+      {},
+    );
+    if ("error" in listedAfterExternalDelete) {
+      throw new Error(listedAfterExternalDelete.error.message);
+    }
+    const rowsAfterExternalDelete = await listRows(coldFixture);
+    expect(rowsAfterExternalDelete.get(codex2!.threadId)?.showInSidebar).toBeUndefined();
   } finally {
     if (coldFixture) await stopFixture(coldFixture);
     await local?.close();

@@ -140,7 +140,6 @@ import {
   parseRoleModelRef,
   type AgentRole,
   type HostThreadId,
-  type ThreadRoleSnapshot,
   restoreHarnessCommandMentions,
 } from "@codexhost/shared-contracts";
 import {
@@ -2187,6 +2186,7 @@ export class AppServerHost {
       memberUsage: this.#groupMemberUsageAccess(),
       memberInteractions: this.#groupMemberInteractionsAccess(),
       changed: groupsChanged,
+      onSidebarVisibilityChanged: () => this.#officialThreadListRemainderCache.invalidate(),
       onTurnNotification: (event) => {
         if (event.threadId.includes("\0")) return;
         this.clientEvents.groupTurnNotification(event);
@@ -8405,14 +8405,16 @@ export class AppServerHost {
   ): Promise<{
     placements: StoredSectionPlacementV1[];
     externalRows: Map<string, JsonObject>;
+    attachOfficialRows?: (rows: readonly JsonObject[]) => JsonObject[];
     complete?: false;
   }> {
     const sharedStoreOwner = this.#activeSharedExternalStoreOwner();
     const shared = this.#options.sharedThreads;
-    let [local, sidebar] = await Promise.all([
+    const [initialLocal, sidebar] = await Promise.all([
       this.#readLocalThreadCatalog(true),
       this.#readListSidebarContext(),
     ]);
+    let local = initialLocal;
     let sharedPlacements: StoredSectionPlacementV1[] = [];
     let sharedThreads: readonly JsonObject[] = [];
     if (shared && !sharedStoreOwner) {
@@ -8461,7 +8463,7 @@ export class AppServerHost {
     if (sharedStoreOwner && shared) {
       shared.rememberKnown(externalRows.keys());
     }
-    return { placements, externalRows };
+    return { placements, externalRows, attachOfficialRows: sidebar.attachOfficial };
   }
 
   /** `section_position` lists merge External section placements into the official order. */
@@ -8471,11 +8473,10 @@ export class AppServerHost {
     query: DecodedThreadListRequest,
   ): Promise<void> {
     try {
-      const { placements, externalRows } = await this.#sectionThreadCatalog(query, "best-effort");
+      const catalog = await this.#sectionThreadCatalog(query, "best-effort");
       const page = await listSectionThreads({
         query,
-        placements,
-        externalRows,
+        ...catalog,
         requestOfficial: (method, params) => this.#requestOfficial(method, params),
       });
       if (!page) {

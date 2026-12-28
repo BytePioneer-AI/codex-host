@@ -682,6 +682,7 @@
   "remotePeers.bind.pending": "请打开账号页面，核对授权码并使用本机当前账号确认授权。中转连接前请保持此窗口打开。",
   "remotePeers.bind.relayConflict": "远程主机使用自建中转或已启用旧版官方中转 v1。请先在远端切换到官方中转 v2，再重试。",
   "remotePeers.bind.relayFailed": "远程主机已登录，但官方中转连接失败。请重试开启中转。",
+  "remotePeers.bind.relayUnconfirmed": "官方中转可能已开启，但暂时无法确认连接状态。请先在远程主机上查看中转设置，再决定是否重试。",
   "remotePeers.bind.signedOut": "请先在本机登录 CodexHost 账号。",
   "remotePeers.bind.starting": "绑定中…",
   "remotePeers.bind.title": "将“{name}”绑定到当前账号",

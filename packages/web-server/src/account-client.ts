@@ -351,7 +351,10 @@ export class AccountClient {
       serviceUrl: this.serviceUrl,
       state,
       ...(state === "signed-in" && this.session.user ? { user: this.session.user } : {}),
-      ...(this.pendingLogin ? { pendingDeviceCode: this.pendingLogin.info } : {}),
+      // Only the SSH binding flow explains that approval also enables Relay.
+      ...(this.pendingLogin && !this.pendingLogin.constraint
+        ? { pendingDeviceCode: this.pendingLogin.info }
+        : {}),
       ...(this.lastError ? { lastError: this.lastError } : {}),
     };
   }
@@ -523,6 +526,10 @@ export class AccountClient {
 
   get loginInProgress(): boolean {
     return !!(this.startingLogin || this.pendingLogin);
+  }
+
+  ownsBindingLogin(login: PendingDeviceLogin | undefined): boolean {
+    return !!this.pendingLogin?.constraint && this.pendingLogin.info === login;
   }
 
   /** Only the owning SSH binding can confirm a staged device login. */

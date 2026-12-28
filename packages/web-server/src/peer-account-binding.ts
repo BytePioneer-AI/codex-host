@@ -16,6 +16,7 @@ import { isSshPeerRecord } from "./peer-host-store.ts";
 import { RpcError, type RpcContext } from "./transport.ts";
 
 type Failure = Extract<RemotePeerBindAccountResult, { state: "error" }>;
+const relayUnconfirmed: Failure = { state: "error", code: "relay-unconfirmed" };
 type EnableRelay = (
   peerId: string,
   signal: AbortSignal,
@@ -25,6 +26,7 @@ interface Binding {
   readonly connection: AbortSignal;
   readonly ssh: AbortSignal;
   readonly requestId: string;
+  readonly remoteRequestId: string;
   readonly nodeId: string;
   readonly userId: string;
   readonly serviceUrl: string;
@@ -97,6 +99,7 @@ export function createPeerAccountBinding(
         connection: client.closeSignal,
         ssh,
         requestId: randomUUID(),
+        remoteRequestId: randomUUID(),
         nodeId,
         userId: status.user.id,
         serviceUrl: status.serviceUrl,
@@ -142,6 +145,7 @@ export function createPeerAccountBinding(
       ...(ctx.signal ? [ctx.signal] : []),
     ]);
     const signal = AbortSignal.any([connection, binding.controller.signal]);
+    let activationRequested = false;
     const call = async (
       step: BindingRequest["action"],
       abort: AbortSignal,
@@ -152,10 +156,12 @@ export function createPeerAccountBinding(
       const body: BindingRequest = {
         action: step,
         nodeId,
-        requestId: request.requestId,
+        requestId: request.remoteRequestId,
         userId: request.userId,
         serviceUrl: request.serviceUrl,
       };
+      // The peer can persist Relay settings before the enable response reaches us.
+      if (step === "enable") activationRequested = true;
       const response = await peerFetch(client.record, "/api/peer/v1/account/bind", {
         method: "POST",
         body,
@@ -231,25 +237,22 @@ export function createPeerAccountBinding(
         const response = await call("enable", operation);
         if (response.state !== "authorized") {
           failure =
-            response.state === "error" ? response : { state: "error", code: "relay-failed" };
+            response.state === "error" && response.code !== "failed" ? response : relayUnconfirmed;
           throw new Error("Peer Relay activation failed");
         }
         activated = true;
       });
       if (ctx.signal?.aborted) return { state: "cancelled" };
-      const changed = check() ?? failure;
-      if (changed) return changed;
-      if (!enabled.ok) return { state: "error", code: "relay-failed" };
+      if (failure) return failure;
+      if (!activationRequested) return check() ?? { state: "error", code: "unavailable" };
+      if (!enabled.ok || check()) return relayUnconfirmed;
       const ready = await call("ready", signal);
-      if (ready.state !== "authorized")
-        return ready.state === "error" ? ready : { state: "error", code: "relay-failed" };
-      const interrupted = check();
-      if (interrupted) return interrupted;
+      if (ready.state !== "authorized" || check()) return relayUnconfirmed;
       void local.devicePairing?.listDevices().catch(() => undefined);
       return { state: "connected" };
     } catch {
       if (ctx.signal?.aborted) return { state: "cancelled" };
-      return { state: "error", code: activated ? "relay-failed" : "unavailable" };
+      return activationRequested ? relayUnconfirmed : { state: "error", code: "unavailable" };
     } finally {
       binding.running = false;
       if (!retain && requests.get(peerId) === binding) {

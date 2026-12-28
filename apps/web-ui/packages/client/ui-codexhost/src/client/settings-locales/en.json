@@ -682,6 +682,7 @@
   "remotePeers.bind.pending": "Open the account page, check the code and approve with the same account you use here. Keep this dialog open until relay connects.",
   "remotePeers.bind.relayConflict": "This host uses a self-hosted relay or has official relay v1 enabled. Switch to official relay v2 on the host and retry.",
   "remotePeers.bind.relayFailed": "The host is signed in, but official relay couldn’t connect. Retry to enable relay.",
+  "remotePeers.bind.relayUnconfirmed": "Official relay may already be enabled. We couldn’t confirm the connection. Check relay settings on the remote host before retrying.",
   "remotePeers.bind.signedOut": "Sign in to CodexHost on this computer first.",
   "remotePeers.bind.starting": "Linking…",
   "remotePeers.bind.title": "Link {name} to your account",

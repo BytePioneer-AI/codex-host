@@ -20,6 +20,7 @@ const errors: Record<Failure["code"], Parameters<RemotePeersTranslate>[0]> = {
   busy: "remotePeers.bind.busy",
   expired: "remotePeers.bind.expired",
   "relay-failed": "remotePeers.bind.relayFailed",
+  "relay-unconfirmed": "remotePeers.bind.relayUnconfirmed",
   failed: "remotePeers.bind.failed",
 };
 
@@ -118,6 +119,7 @@ export function RemotePeerBindAccountModal({
 
   const starting = attempt !== null && result === null;
   const connected = result?.state === "connected";
+  const unconfirmed = result?.state === "error" && result.code === "relay-unconfirmed";
   const pending = result?.state === "pending" ? result : null;
   let description = "";
   if (result === null) {
@@ -144,7 +146,13 @@ export function RemotePeerBindAccountModal({
             className={css.inlineAction}
             onClick={close}
           >
-            {t(connected ? "remotePeers.bind.done" : "connectDevices.cancel")}
+            {t(
+              connected
+                ? "remotePeers.bind.done"
+                : unconfirmed
+                  ? "connectDevices.close"
+                  : "connectDevices.cancel",
+            )}
           </Button>
           {pending ? (
             <Button
@@ -194,7 +202,7 @@ export function RemotePeerBindAccountModal({
         </div>
       )}
       {result?.state === "error" && (
-        <p className={css.error} role="alert">
+        <p className={unconfirmed ? css.description : css.error} role="alert">
           {t(errors[result.code])}
         </p>
       )}

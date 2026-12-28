@@ -2601,17 +2601,21 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
     refreshToken: "remote-only",
   }));
   const refresh = Promise.withResolvers<Response>();
+  const accountEvents: unknown[] = [];
+  let deviceStart: Promise<void> | undefined;
   let approveAs: string | undefined;
   let expiresIn = 300;
   let elapsed = 0;
   const remote = new AccountClient({
     data: remoteData,
+    events: { emit: (_event, status) => accountEvents.push(status) },
     serviceUrl,
     now: () => Date.now() + elapsed,
     minPollIntervalMs: 5,
     fetchImpl: async (url) => {
       if (String(url).endsWith("/auth/refresh")) return refresh.promise;
-      if (String(url).endsWith("/device/start"))
+      if (String(url).endsWith("/device/start")) {
+        await deviceStart;
         return Response.json({
           deviceCode: "remote-secret",
           userCode: "ABCD-EFGH",
@@ -2620,6 +2624,7 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
           verificationUri: "https://untrusted.invalid",
           verificationUriComplete: "https://untrusted.invalid/code",
         });
+      }
       if (String(url).endsWith("/device/poll")) {
         if (!approveAs) return Response.json({ status: "pending" });
         const id = approveAs;
@@ -2635,6 +2640,7 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
       return Response.json({}, { status: 404 });
     },
   });
+  let failAfterSave = false;
   const relay = new RemoteRelay(
     remoteData,
     true,
@@ -2645,6 +2651,9 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
       localPort: () => 4400,
       getPskCandidates: () => ["local-test"],
       getRelayToken: () => remote.currentRelayToken(),
+      onStateChanged: () => {
+        if (failAfterSave) throw new Error("Relay notification failed");
+      },
       connectV2: (opts) => {
         opts.registered({ hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa", heartbeatIntervalMs: 25000 });
         return {
@@ -2792,6 +2801,10 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
   const pending = await bind("start");
   assert.equal(pending.state, "pending");
   assert.equal(pending.verificationUriComplete, serviceUrl + "/device?user_code=ABCD-EFGH");
+  await t.test("keeps SSH device codes out of ordinary account status and events", () => {
+    assert.equal(remote.status().pendingDeviceCode, undefined);
+    assert.doesNotMatch(JSON.stringify(accountEvents), /ABCD-EFGH|untrusted\.invalid/u);
+  });
   assert.deepEqual(await bind("start"), { state: "error", code: "busy" });
   assert.deepEqual(await bind("cancel", randomUUID()), { state: "error", code: "expired" });
   assert.deepEqual(await bind("status", pending.requestId), pending);
@@ -2804,6 +2817,29 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
   assert.deepEqual(await bind("status", pending.requestId), { state: "error", code: "expired" });
   assert.deepEqual(await bind("cancel", pending.requestId), { state: "cancelled" });
   assert.equal(remote.status().state, "signed-out");
+
+  const original = readServiceOptions(remoteData);
+  const gate = Promise.withResolvers<void>();
+  deviceStart = gate.promise;
+  const conflicted = bind("start");
+  await t.waitFor(() => assert.ok(remote.loginInProgress));
+  writeServiceOptions(remoteData, {
+    ...original,
+    relayKind: "official",
+    relayEnabled: true,
+    relayProtocol: "v1",
+  });
+  gate.resolve();
+  assert.deepEqual(await conflicted, { state: "error", code: "relay-conflict" });
+  assert.equal(remote.status().state, "signed-out");
+  writeServiceOptions(remoteData, original);
+
+  const retry = await bind("start");
+  assert.equal(retry.state, "pending");
+  const ordinary = await remote.loginStart();
+  assert.deepEqual(await bind("cancel", retry.requestId), { state: "cancelled" });
+  assert.deepEqual(remote.status().pendingDeviceCode, ordinary);
+  remote.loginCancel();
 
   const approve = async (id = user.id) => {
     approveAs = id;
@@ -2867,9 +2903,19 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
   const valid = await bind("start");
   assert.equal(valid.state, "pending");
   await approve();
+  // The UI request ID can poll the hub, but cannot commit a login at the peer.
+  assert.deepEqual(
+    await (await requestStart({ action: "enable", requestId: valid.requestId })).json(),
+    { state: "error", code: "expired" },
+  );
   assert.equal(remote.status().state, "signing-in");
+  assert.equal(relay.access.enabled, false);
   assert.equal(new AccountSessionStore(remoteData).load().refreshToken, undefined);
-  assert.deepEqual(await bind("status", valid.requestId), { state: "error", code: "relay-failed" });
+  assert.deepEqual(await bind("status", valid.requestId), {
+    state: "error",
+    code: "relay-unconfirmed",
+  });
+  assert.equal(relay.access.enabled, true);
   assert.equal(remote.status().state, "signed-in");
   assert.equal(new AccountSessionStore(remoteData).load().refreshToken, "remote-only");
   assert.equal(remote.status().user?.id, user.id);
@@ -2883,6 +2929,11 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
     code: "account-conflict",
   });
   assert.equal(remote.status().user?.id, user.id);
+  relay.setEnabled(false);
+  failAfterSave = true;
+  assert.deepEqual(await bind("start"), { state: "error", code: "relay-unconfirmed" });
+  assert.equal(relay.access.enabled, true);
+  failAfterSave = false;
   relay.setEnabled(false);
   relay.setEnabled(false, undefined, {
     kind: "self-hosted",

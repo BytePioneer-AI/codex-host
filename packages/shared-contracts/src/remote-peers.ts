@@ -519,6 +519,7 @@ export const remotePeerBindAccountErrorSchema = z.object({
     "busy",
     "expired",
     "relay-failed",
+    "relay-unconfirmed",
     "failed",
   ]),
 });

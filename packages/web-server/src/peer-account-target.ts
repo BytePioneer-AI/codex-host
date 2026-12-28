@@ -53,6 +53,11 @@ export function createPeerAccountTarget(
   refreshDevice: () => void,
 ) {
   let active: Attempt | undefined;
+  function discard(attempt: Attempt) {
+    if (active === attempt) active = undefined;
+    if (account.ownsBindingLogin(attempt.login)) account.loginCancel();
+  }
+
   return async (
     request: BindingRequest,
     credential: string,
@@ -80,7 +85,7 @@ export function createPeerAccountTarget(
             signal,
           });
           if (active !== next) {
-            if (account.status().pendingDeviceCode === next.login) account.loginCancel();
+            discard(next);
             return { state: "cancelled" };
           }
           next.expiresAt = Date.parse(next.login.expiresAt);
@@ -99,18 +104,22 @@ export function createPeerAccountTarget(
     )
       return { state: "error", code: "expired" };
     let current = account.status();
-    const ownsLogin = attempt.login !== undefined && current.pendingDeviceCode === attempt.login;
     const cancelled = action === "cancel" || signal.aborted;
     if (cancelled || attempt.expiresAt <= Date.now()) {
-      if (ownsLogin) account.loginCancel();
-      active = undefined;
+      discard(attempt);
       return cancelled ? { state: "cancelled" } : { state: "error", code: "expired" };
     }
-    if (account.loginInProgress && !ownsLogin) return { state: "error", code: "busy" };
-    if (attempt.conflict || (current.user && current.user.id !== userId))
+    if (account.loginInProgress && !account.ownsBindingLogin(attempt.login))
+      return { state: "error", code: "busy" };
+    if (attempt.conflict || (current.user && current.user.id !== userId)) {
+      discard(attempt);
       return { state: "error", code: "account-conflict" };
+    }
     const access = relay.access;
-    if (relayConflict(access)) return { state: "error", code: "relay-conflict" };
+    if (relayConflict(access)) {
+      discard(attempt);
+      return { state: "error", code: "relay-conflict" };
+    }
     if (attempt.login) {
       if (action === "ready") return { state: "error", code: "expired" };
       // The hub rechecks its connection and account after status, before sending enable.
@@ -140,7 +149,11 @@ export function createPeerAccountTarget(
         try {
           relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
         } catch {
-          return { state: "error", code: "relay-failed" };
+          // Relay settings may have been saved before startup or notification failed.
+          return {
+            state: "error",
+            code: relay.access.enabled ? "relay-unconfirmed" : "relay-failed",
+          };
         }
       }
     }

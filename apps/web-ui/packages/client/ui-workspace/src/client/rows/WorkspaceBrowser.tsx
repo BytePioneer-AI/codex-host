@@ -1682,7 +1682,7 @@ function SessionTree({
         )}
         {(hasSessions ||
           (recentWindow !== null && recentWindow.entries.length > 0) ||
-          canExpand) && (
+          showExpansion) && (
           <div
             role="group"
             className={css.groupSessions}

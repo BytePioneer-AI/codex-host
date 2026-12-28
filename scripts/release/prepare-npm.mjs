@@ -771,6 +771,10 @@ if (consoleArguments !== null) {
     {
       env: {
         ...updateEnvironment,
+        // The CLI reads cli-credentials.json from the caller's data root, even over managed SSH.
+        ...(process.env.CODEXHOST_DATA_DIR
+          ? { CODEXHOST_DATA_DIR: process.env.CODEXHOST_DATA_DIR }
+          : {}),
         CODEXHOST_CLI_PATH: fileURLToPath(import.meta.url),
       },
       stdio: "inherit",

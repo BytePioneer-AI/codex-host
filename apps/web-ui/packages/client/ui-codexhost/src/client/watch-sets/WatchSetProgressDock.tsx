@@ -270,8 +270,8 @@ function memberElapsedMs(
   member: WatchSetProgressMember,
   nowMs: number,
 ): number | null {
-  const startMs = member.startedAt ?? watchSet.startedAt;
-  if (!Number.isFinite(startMs)) return null;
+  const startMs = member.startedAt;
+  if (startMs === undefined) return null;
   if (watchSet.deliveryState === "watching" && isMemberActive(member.state)) {
     return Math.max(0, nowMs - startMs);
   }
@@ -482,7 +482,7 @@ function WatchSetWaveRow({
               const hostOnline = sessionRow?.projectionValues?.remoteHost?.state !== "disconnected";
 
               const elapsed = memberElapsedMs(watchSet, member, nowMs);
-              const elapsedText = elapsed === null ? null : formatElapsedDuration(elapsed, t);
+              const elapsedText = elapsed === null ? "—" : formatElapsedDuration(elapsed, t);
               const stateText = t(memberStateLocaleKey(member.state));
               const memberKey = `${member.hostId ?? "local"}:${member.threadId}`;
 
@@ -523,9 +523,7 @@ function WatchSetWaveRow({
                     <span className={css.memberState} data-tone={memberStateTone(member.state)}>
                       {stateText}
                     </span>
-                    {elapsedText !== null ? (
-                      <span className={css.elapsed}>{elapsedText}</span>
-                    ) : null}
+                    <span className={css.elapsed}>{elapsedText}</span>
                   </button>
                 </li>
               );

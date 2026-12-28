@@ -127,7 +127,6 @@ function observationRange(rows: Watch[]): ReadRange {
 interface Barrier {
   startedAt: number;
   updatedAt: number;
-  memberStartedAt: Map<WatchSetMember, number>;
   record: PersistedWatchSet;
   initial?: PromiseWithResolvers<void>;
   registration?: Promise<WatchSetSnapshot>;
@@ -136,7 +135,7 @@ interface Barrier {
 
 function createBarrier(record: PersistedWatchSet): Barrier {
   const now = Date.now();
-  return { record, startedAt: now, updatedAt: now, memberStartedAt: new Map() };
+  return { record, startedAt: now, updatedAt: now };
 }
 
 interface Watch extends PersistedWatch {
@@ -416,7 +415,7 @@ export class DelegationWatchService {
     if (isSyntheticOrigin(threadId)) return [];
     const sets: WatchSetProgress[] = [];
     for (const barrier of this.#sets.values()) {
-      const { record, startedAt, updatedAt, memberStartedAt } = barrier;
+      const { record, startedAt, updatedAt } = barrier;
       if (barrier.initial || record.notifyThreadId !== threadId) continue;
       sets.push({
         watchSetId: record.watchSetId,
@@ -432,7 +431,7 @@ export class DelegationWatchService {
           label: member.label,
           state: member.state,
           lastObservedAt: member.lastObservedAt,
-          ...(memberStartedAt.has(member) ? { startedAt: memberStartedAt.get(member) } : {}),
+          ...(member.startedAt !== undefined ? { startedAt: member.startedAt } : {}),
           ...(member.note !== undefined ? { note: member.note } : {}),
         })),
       });
@@ -1397,12 +1396,11 @@ export class DelegationWatchService {
       adopt(this.#store, (r) => resume({ ...r })),
       adopt(this.#setStore, (record) => {
         const barrier = createBarrier(record);
-        // Start times are memory-only. Reconstruct them from the observations we still have.
+        // Approximate only the set's ordering timestamp when adopting old records.
         for (const member of record.members) {
           const observed = member.lastObservedAt ? Date.parse(member.lastObservedAt) : NaN;
-          const start = Number.isFinite(observed) ? observed : barrier.updatedAt;
-          barrier.startedAt = Math.min(barrier.startedAt, start);
-          if (member.state !== "pending") barrier.memberStartedAt.set(member, start);
+          const start = member.startedAt ?? observed;
+          if (Number.isFinite(start)) barrier.startedAt = Math.min(barrier.startedAt, start);
         }
         if (record.deliveryState === "watching") {
           const rows = record.members
@@ -1649,12 +1647,12 @@ export class DelegationWatchService {
           redirectedMemberTurn ||
           member.state !== state ||
           member.label !== (watch.title ?? member.label);
-        if (state === "running" && !barrier.memberStartedAt.has(member))
-          barrier.memberStartedAt.set(member, Date.now());
+        const now = Date.now();
+        if (member.state === "pending" && state === "running") member.startedAt ??= now;
         Object.assign(member, {
           state,
           label: watch.title ?? member.label,
-          lastObservedAt: new Date().toISOString(),
+          lastObservedAt: new Date(now).toISOString(),
           turnId: observed?.turnId ?? page?.turn?.turnId ?? member.requestedTurnId,
           note: observed?.restartNote,
           interactionId: observed?.interactionId,

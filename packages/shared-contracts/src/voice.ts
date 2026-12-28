@@ -3,6 +3,8 @@ import { z } from "zod";
 export const VOICE_AUDIO_MAX_BYTES = 10 * 1024 * 1024;
 export const VOICE_CONFIG_GET_METHOD = "codexhost/voice/config/get";
 export const VOICE_CONFIG_SET_METHOD = "codexhost/voice/config/set";
+/** Sent when recording starts, so the transcription connection is ready when it ends. */
+export const VOICE_PREPARE_METHOD = "codexhost/voice/prepare";
 
 export const voiceProviderModeSchema = z.enum([
   "codex",

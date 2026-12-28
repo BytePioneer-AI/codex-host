@@ -22,6 +22,7 @@ import {
   THREAD_TREE_DETACH_METHOD,
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
+  VOICE_PREPARE_METHOD,
   WORKTREE_CREATE_METHOD,
   WORKTREE_INSPECT_METHOD,
   voiceConfigUpdateParamsSchema,
@@ -54,6 +55,7 @@ import {
   VoiceConfigValidationError,
   getVoiceConfig,
   setVoiceConfig,
+  prepareVoice,
   transcribeVoice,
   voiceStatus,
 } from "./voice-transcription.js";
@@ -493,6 +495,11 @@ export class ClientChannelHost {
         }
         throw error;
       }
+    }
+    if (method === VOICE_PREPARE_METHOD) {
+      // The recording never waits for this.
+      void prepareVoice(this.#host.environment()).catch(() => undefined);
+      return { result: {} };
     }
     if (method === "codexhost/voice/transcribe")
       return {

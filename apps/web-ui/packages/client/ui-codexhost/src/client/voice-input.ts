@@ -140,6 +140,8 @@ export const VOICE_LEVEL_BARS = 24;
 /** Seconds of recording after which a cancel can be undone instead of discarding at once. */
 export const VOICE_UNDO_AFTER_SECONDS = 15;
 const UNDO_WINDOW_MS = 5000;
+/** Browsers default to 128 kbps, four times the upload with no better transcript for speech. */
+const SPEECH_OPUS_BITS_PER_SECOND = 32_000;
 const SILENCE_MS = 3000;
 const SLOW_TRANSCRIPTION_MS = 10_000;
 
@@ -169,6 +171,8 @@ export interface VoiceInputSessionRetention {
 }
 
 export interface VoiceInputOptions {
+  /** The user is about to speak; a transcription follows when they finish. */
+  onRecordingStart?: () => void;
   /** Another voice mode can reserve the microphone before asking for permission. */
   isMicrophoneReserved?: () => boolean;
   onMicrophoneCaptureChange?: (capturing: boolean) => void;
@@ -495,6 +499,7 @@ export class VoiceInput {
     const generation = ++entry.generation;
     this.setActiveMicrophone(sessionId);
     this.updateEntry(sessionId, entry, { phase: "permission", seconds: 0 });
+    this.options.onRecordingStart?.();
 
     const nativeBridge = getMobileVoiceRecorderBridge();
     if (nativeBridge !== undefined) {
@@ -537,7 +542,12 @@ export class VoiceInput {
       let recorder: MediaRecorder;
       if (selectedMimeType) {
         try {
-          recorder = new MediaRecorder(stream, { mimeType: selectedMimeType });
+          recorder = new MediaRecorder(stream, {
+            mimeType: selectedMimeType,
+            ...(selectedMimeType.includes("opus")
+              ? { audioBitsPerSecond: SPEECH_OPUS_BITS_PER_SECOND }
+              : {}),
+          });
         } catch (error) {
           if ((error as { name?: string })?.name !== "NotSupportedError") throw error;
           selectedMimeType = undefined;

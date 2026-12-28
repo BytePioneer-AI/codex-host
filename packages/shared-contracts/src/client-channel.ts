@@ -78,7 +78,7 @@ import {
 
 import { NATIVE_CODEX_GOAL_METHOD } from "./native-codex-goal.js";
 import { COMPOSER_SUGGESTION_METHOD, composerSuggestionSchema } from "./composer-suggestion.js";
-import { VOICE_CONFIG_GET_METHOD, VOICE_CONFIG_SET_METHOD } from "./voice.js";
+import { VOICE_CONFIG_GET_METHOD, VOICE_CONFIG_SET_METHOD, VOICE_PREPARE_METHOD } from "./voice.js";
 import {
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
@@ -269,6 +269,7 @@ export const CLIENT_CHANNEL_METHODS = [
   ...SCHEDULES_RPC_METHODS,
   ...UI_CARDS_RPC_METHODS,
   "codexhost/voice/status",
+  VOICE_PREPARE_METHOD,
   "codexhost/voice/transcribe",
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,

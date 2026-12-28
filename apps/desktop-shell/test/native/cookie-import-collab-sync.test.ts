@@ -37,7 +37,7 @@ function createFakeCookieSession() {
       async set(details) {
         setCalls.push(details);
         stored.push({
-          name: details.name,
+          name: details.name ?? "",
           value: details.value ?? "",
           domain: details.domain ?? new URL(details.url).hostname,
           hostOnly: details.domain === undefined,
@@ -293,7 +293,7 @@ describe("createSidebarCookieImportController collab sync wiring", () => {
       throw new Error("clear down");
     });
 
-    const runWorkerTask: CookieImportTaskRunner = async (task) => {
+    const runWorkerTask = (async (task: Parameters<CookieImportTaskRunner>[0]) => {
       if (task.kind === "extractCookies") {
         return {
           ok: true,
@@ -303,10 +303,10 @@ describe("createSidebarCookieImportController collab sync wiring", () => {
             cookies: extracted,
             skippedCookieCount: 0,
           },
-        } as Awaited<ReturnType<CookieImportTaskRunner>>;
+        };
       }
       return { ok: false, code: "failed", message: "unexpected" };
-    };
+    }) as CookieImportTaskRunner;
 
     const controller = createSidebarCookieImportController(
       { dataDir },

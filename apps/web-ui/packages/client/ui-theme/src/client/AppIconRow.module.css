@@ -1,4 +1,4 @@
-/* Application icon & menu bar icon selector rows using the SlidingTabs tray primitive. */
+/* Appearance icon controls for the Web UI and Android shell. */
 
 .group {
   display: flex;
@@ -24,6 +24,55 @@
 .icon {
   border-radius: var(--dsw-radius-xs);
   box-shadow: var(--dsw-elevation-stroke);
+}
+
+.androidIcons {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.androidOption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 0 2px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.androidOption .icon {
+  width: 44px;
+  max-width: calc(100% - 8px);
+  aspect-ratio: 1;
+  height: auto;
+  border-radius: var(--dsw-radius-md);
+}
+
+.androidOption[aria-pressed="true"] {
+  color: var(--dsw-alias-state-business-primary);
+  font-weight: 500;
+}
+
+.androidOption[aria-pressed="true"] .icon {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+}
+
+.androidOption:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);
+  outline-offset: 2px;
 }
 
 .menuBarObsidian {

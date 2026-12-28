@@ -1,7 +1,8 @@
 import type { RuntimeMaintenance } from "../src/runtime-maintenance.js";
 import type { ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough, type Readable } from "node:stream";
@@ -509,7 +510,7 @@ export async function closeFixture(fixture: ReturnType<typeof createFixture>): P
 
 export async function stopFixture(fixture: ReturnType<typeof createFixture>): Promise<void> {
   await closeFixture(fixture);
-  rmSync(fixture.mappingStoreDirectory, {
+  await rm(fixture.mappingStoreDirectory, {
     recursive: true,
     force: true,
     maxRetries: 10,

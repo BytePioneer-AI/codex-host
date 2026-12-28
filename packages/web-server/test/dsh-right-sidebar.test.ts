@@ -151,7 +151,7 @@ it("serves the right Sidebar file tree from a local Thread's Host directory", as
   assert.equal(outside.envelope?.result.ok, true, JSON.stringify(outside.envelope));
   const expectedOutsidePath =
     process.platform === "win32"
-      ? realpathSync(outsideRoot).replaceAll("\\", "/")
+      ? realpathSync.native(outsideRoot).replaceAll("\\", "/")
       : realpathSync(outsideRoot);
   assert.equal(outside.envelope?.result.value?.path, expectedOutsidePath);
   assert.deepEqual(outside.envelope?.result.value?.entries, [

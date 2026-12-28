@@ -21,6 +21,8 @@ import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   THREAD_LINK_PATTERN,
   resolveThreadLinkSessionId,
+  resolveThreadLinkTargets,
+  type ThreadLinkTargets,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import {
   Button,
@@ -101,6 +103,24 @@ export function resolveMemoryThreadLink(href: string, defaultHostId = "local"): 
   );
 }
 
+/** Resolve a Group Shared Memory Thread link into primary and optional local-fallback targets. */
+export function resolveMemoryThreadLinkTargets(
+  href: string,
+  defaultHostId = "local",
+): ThreadLinkTargets | undefined {
+  const trimmed = href.trim();
+  const explicit = resolveThreadLinkTargets(trimmed, defaultHostId);
+  if (explicit !== undefined) return explicit;
+  if (/[?&]hostId=/u.test(trimmed)) return undefined;
+  const fallbackId = parseThreadIdFromMemoryLink(trimmed);
+  if (fallbackId === undefined) return undefined;
+  if (defaultHostId === "local") return { sessionId: fallbackId };
+  return resolveThreadLinkTargets(
+    `codex://threads/${encodeURIComponent(fallbackId)}`,
+    defaultHostId,
+  );
+}
+
 function formatKbValue(kb: number): string {
   return Number.isInteger(kb) ? String(kb) : kb.toFixed(1).replace(/\.0$/u, "");
 }
@@ -152,7 +172,7 @@ export interface GroupSharedMemoryViewProps {
   readonly canConfigureMaxBytes?: boolean | undefined;
   readonly groupStore: GroupStore;
   readonly onNotify: (message: string) => void;
-  readonly onJumpThread?: ((threadId: string) => void) | undefined;
+  readonly onJumpThread?: ((threadId: string, fallbackThreadId?: string) => void) | undefined;
   readonly surface: "tab" | "panel" | "modal";
   readonly wide?: boolean | undefined;
   readonly expanded?: boolean | undefined;
@@ -481,8 +501,9 @@ export function GroupSharedMemoryView({
       const roomHostId =
         groupStore.store.getSnapshot().rooms.find((room) => room.roomId === roomId)?.remote
           ?.hostId ?? "local";
-      const threadId = resolveMemoryThreadLink(href, roomHostId);
-      if (threadId === undefined) return undefined;
+      const targets = resolveMemoryThreadLinkTargets(href, roomHostId);
+      if (targets === undefined) return undefined;
+      const threadId = targets.sessionId;
       const safeUrl =
         typeof window !== "undefined"
           ? (() => {
@@ -495,9 +516,9 @@ export function GroupSharedMemoryView({
         href: safeUrl,
         open: () => {
           if (onJumpThread !== undefined) {
-            onJumpThread(threadId);
+            onJumpThread(threadId, targets.fallbackSessionId);
           } else {
-            groupStore.jumpToMemberThread(roomId, threadId);
+            groupStore.jumpToMemberThread(roomId, threadId, targets.fallbackSessionId);
           }
         },
       };

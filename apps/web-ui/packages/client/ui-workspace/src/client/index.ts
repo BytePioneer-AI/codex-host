@@ -145,6 +145,7 @@ import { runArchiveSession } from "./archive-run.ts";
 
 export { ReferenceSessionMenuItem } from "./session-actions/ReferenceSession.tsx";
 export type {
+  OpenSessionOptions,
   SessionCreationFailureReason,
   SessionCreationState,
   StartSessionOptions,

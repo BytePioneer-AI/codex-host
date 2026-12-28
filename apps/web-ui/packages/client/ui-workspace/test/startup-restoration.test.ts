@@ -1275,3 +1275,95 @@ it("continues a confirmed handoff in-place in the current tab via continueSessio
     [before, coldTarget, after],
   );
 });
+
+it("openSession with fallbackSessionId prefers the primary remote target, falls back to local when missing/offline, and preserves primary errors on double failure", async () => {
+  const current = SessionId("current");
+  const cachedLocal = SessionId("cached-local");
+  const cachedRemoteMissing = SessionId("web-remote:cached-local-on-peer");
+  const coldRemoteOk = SessionId("web-remote:cold-remote-ok");
+  const coldLocalUnused = SessionId("cold-remote-ok");
+  const coldRemoteMissing = SessionId("web-remote:cold-unpaired-local");
+  const coldLocalPresent = SessionId("cold-unpaired-local");
+  const coldRemoteOffline = SessionId("web-remote:cold-offline-both-missing");
+  const coldLocalMissing = SessionId("cold-offline-both-missing");
+  const summary = (id: SessionId) => ({
+    id,
+    displayTitle: id,
+    running: false,
+    blank: false,
+    updatedAt: 1,
+    retainedBy: {},
+  });
+  const loaded: SessionId[] = [];
+  let offlineResolved = false;
+
+  const h = createHarness({
+    savedSessionId: current,
+    initialSessions: {
+      [current]: summary(current),
+      [cachedLocal]: summary(cachedLocal),
+    },
+    loadSummary: async (id, listStore) => {
+      loaded.push(id);
+      if (
+        id === coldRemoteOk ||
+        id === coldLocalPresent ||
+        (offlineResolved && id === coldRemoteOffline)
+      ) {
+        listStore.update((draft) => {
+          draft.byId[id] = summary(id);
+          if (!draft.ids.includes(id)) draft.ids.push(id);
+        });
+        return;
+      }
+      if (id === coldRemoteMissing) {
+        throw remoteError("host/rejected", `thread not loaded: ${id}`);
+      }
+      if (id === coldRemoteOffline) {
+        throw remoteError("remote/offline", "Peer offline");
+      }
+      throw remoteError("host/rejected", `thread not loaded: ${id}`);
+    },
+  });
+  await flushMicrotasks();
+
+  // 1. Cached local fallback opens immediately without hitting remote loadSummary.
+  loaded.length = 0;
+  h.service.openSession(cachedRemoteMissing, undefined, { fallbackSessionId: cachedLocal });
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), cachedLocal);
+  assert.deepEqual(loaded, []);
+
+  // 2. Off-page remote primary succeeds in one load without querying local fallback.
+  h.service.openSession(coldRemoteOk, undefined, { fallbackSessionId: coldLocalUnused });
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), coldRemoteOk);
+  assert.deepEqual(loaded, [coldRemoteOk]);
+
+  // 3. Off-page remote primary missing falls back to local (one-way unpaired link).
+  loaded.length = 0;
+  h.service.openSession(coldRemoteMissing, undefined, { fallbackSessionId: coldLocalPresent });
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), coldLocalPresent);
+  assert.deepEqual(loaded, [coldRemoteMissing, coldLocalPresent]);
+  assert.deepEqual(h.service.opening.getSnapshot(), { state: "idle" });
+
+  // 4. When both fail, surface the primary error (remote/offline) and let retry re-attempt.
+  loaded.length = 0;
+  h.service.openSession(coldRemoteOffline, undefined, { fallbackSessionId: coldLocalMissing });
+  await flushMicrotasks();
+  assert.deepEqual(loaded, [coldRemoteOffline, coldLocalMissing]);
+  assert.deepEqual(h.service.opening.getSnapshot(), {
+    state: "error",
+    sessionId: coldRemoteOffline,
+    message: "Peer offline",
+  });
+
+  offlineResolved = true;
+  loaded.length = 0;
+  h.service.retryOpening();
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), coldRemoteOffline);
+  assert.deepEqual(loaded, [coldRemoteOffline]);
+  assert.deepEqual(h.service.opening.getSnapshot(), { state: "idle" });
+});

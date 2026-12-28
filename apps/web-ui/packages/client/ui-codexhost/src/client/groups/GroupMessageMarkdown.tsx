@@ -9,7 +9,7 @@ import {
 } from "@deepseek-ai/dsh-util-workspace-path";
 import {
   THREAD_LINK_PATTERN,
-  resolveThreadLinkSessionId,
+  resolveThreadLinkTargets,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import {
   classifyLinkPath,
@@ -188,7 +188,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
     },
   ) => void;
   readonly onOpenContextMenu: (state: GroupLinkMenuState) => void;
-  readonly onJumpThread?: ((threadId: string) => void) | undefined;
+  readonly onJumpThread?: ((threadId: string, fallbackThreadId?: string) => void) | undefined;
 }): ReactNode {
   const useRpcLocalImages = hasCustomGroupRpcTransport() && !isRemoteRoom && roomId !== undefined;
   const resolveRpcLocalImage = useGroupMarkdownRpcImages(roomId, useRpcLocalImages);
@@ -334,8 +334,9 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   const resolveThreadLink = useMemo<MarkdownLinkResolver | undefined>(() => {
     if (onJumpThread === undefined) return undefined;
     const resolver = (href: string) => {
-      const targetSessionId = resolveThreadLinkSessionId(href, senderHostId);
-      if (targetSessionId === undefined) return undefined;
+      const targets = resolveThreadLinkTargets(href, senderHostId);
+      if (targets === undefined) return undefined;
+      const targetSessionId = targets.sessionId;
       const safeUrl =
         typeof window !== "undefined"
           ? (() => {
@@ -347,7 +348,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
       return {
         href: safeUrl,
         open: () => {
-          onJumpThread(targetSessionId);
+          onJumpThread(targetSessionId, targets.fallbackSessionId);
         },
       };
     };

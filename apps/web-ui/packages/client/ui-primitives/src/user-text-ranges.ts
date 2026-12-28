@@ -226,7 +226,7 @@ function scanHarnessMentions(text: string): RankedRange[] {
  * `[@Label](thread://<id>?hostId=<hostId>)`. Scanning backward from `](thread://`
  * to the previous `]` keeps worst-case time O(n) even on repeated `\[@` prefixes.
  */
-function scanThreadMentions(text: string): RankedRange[] {
+function scanThreadMentions(text: string, includeHref: boolean): RankedRange[] {
   if (!text.includes(THREAD_ANCHOR)) return [];
   const results: RankedRange[] = [];
   let searchFrom = 0;
@@ -275,11 +275,13 @@ function scanThreadMentions(text: string): RankedRange[] {
     if (start !== -1 && start + 2 < closeBracket) {
       const label = text.slice(start, end);
       const rawDisplay = text.slice(start + 2, closeBracket);
+      const href = text.slice(closeBracket + 2, cursor);
       results.push({
         start,
         end,
         label,
         kind: "session",
+        ...(includeHref ? { href } : {}),
         display: rawDisplay.replace(/\\([\\`*{}[\]()#+.!_<>|~-])/gu, "$1"),
         priority: 0,
       });
@@ -511,7 +513,7 @@ export function planUserTextRanges(
     ...scanHarnessMentions(text),
     ...scanRemoteMentions(text),
     ...scanRoleMentions(text),
-    ...scanThreadMentions(text),
+    ...scanThreadMentions(text, webLinks),
     ...scanDshSessionMentions(text),
     ...(webLinks ? webLinkRanges(text, resolveLink) : []),
   );

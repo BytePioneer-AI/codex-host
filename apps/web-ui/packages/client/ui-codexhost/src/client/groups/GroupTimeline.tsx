@@ -148,7 +148,7 @@ export interface GroupTimelineProps {
   readonly groupStore: GroupStore;
   readonly revealAnnotationRequest?: GroupRevealAnnotationRequest | null | undefined;
   readonly onLoadEarlier: () => void | boolean | Promise<void | boolean>;
-  readonly onJumpThread: (threadId: string) => void;
+  readonly onJumpThread: (threadId: string, fallbackThreadId?: string) => void;
   readonly onStopMember?: ((memberId: string, threadId: string) => void) | undefined;
   readonly stoppingMemberIds?: ReadonlySet<string> | undefined;
   readonly onReply: (message: GroupMessage) => void;

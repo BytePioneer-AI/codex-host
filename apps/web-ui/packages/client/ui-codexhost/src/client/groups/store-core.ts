@@ -297,7 +297,7 @@ export interface GroupScrollState {
 export interface GroupStoreCallbacks {
   readonly selectGroupPanel: () => void;
   readonly closeGroupPanelIfActive: () => void;
-  readonly openNativeThread: (threadId: string) => void;
+  readonly openNativeThread: (threadId: string, fallbackThreadId?: string) => void;
   readonly isGroupPanelActive: () => boolean;
   readonly markMemberSessionsRead: (threadIds: readonly string[]) => void;
   readonly onShowInSidebarChange?: (visible: boolean) => void;
@@ -1344,7 +1344,7 @@ export class GroupStoreCore {
   }
 
   /** Jump from a Group Chat straight to a member's native Thread, remembering return context. */
-  jumpToMemberThread(roomId: string, threadId: string): void {
+  jumpToMemberThread(roomId: string, threadId: string, fallbackThreadId?: string): void {
     const key = `${roomId}:${threadId}`;
     this.store.update((draft) => {
       draft.returnToGroupRoomId = roomId;
@@ -1353,7 +1353,7 @@ export class GroupStoreCore {
         draft.dismissedReturnKeys = draft.dismissedReturnKeys.filter((item) => item !== key);
       }
     });
-    this.callbacks.openNativeThread(threadId);
+    this.callbacks.openNativeThread(threadId, fallbackThreadId);
   }
 
   /** Return to the originating Group Chat from the top return banner. */

@@ -606,7 +606,7 @@ export interface GroupTimelineRowProps {
   readonly onInsertAnnotatedImage?: ((file: File) => boolean | void) | undefined;
   readonly expandCodeLabel: (count: number) => string;
   readonly collapseCodeLabel: string;
-  readonly onJumpThread: (threadId: string) => void;
+  readonly onJumpThread: (threadId: string, fallbackThreadId?: string) => void;
   readonly onReply: (message: GroupMessage) => void;
   readonly onCopyMessage?: ((text: string) => boolean | Promise<boolean> | void) | undefined;
   readonly onOpenExternalLink: (href: string) => void;

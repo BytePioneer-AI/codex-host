@@ -80,7 +80,7 @@ export interface GroupLiveStackProps {
   readonly harnessLabelOf: (harnessId: string) => string;
   readonly cwdOfThread?: ((threadId: string) => string | undefined) | undefined;
   readonly stoppingMemberIds?: ReadonlySet<string> | undefined;
-  readonly onJumpThread: (threadId: string) => void;
+  readonly onJumpThread: (threadId: string, fallbackThreadId?: string) => void;
   readonly onStopMember?: ((memberId: string, threadId: string) => void) | undefined;
   readonly mdLabels: MarkdownLabels;
   readonly imageLabels: GroupMarkdownImageLabels;

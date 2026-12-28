@@ -44,7 +44,7 @@ export interface GroupMemoryModalProps {
   readonly groupStore: GroupStore;
   readonly onClose: () => void;
   readonly onNotify: (message: string) => void;
-  readonly onJumpThread?: ((threadId: string) => void) | undefined;
+  readonly onJumpThread?: ((threadId: string, fallbackThreadId?: string) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 

@@ -177,13 +177,7 @@ import type {
   ConversationController,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-input-trigger/client";
-import {
-  THREAD_LINK_PATTERN,
-  localThreadId,
-  resolveThreadLinkSessionId,
-  threadReferenceOf,
-  threadReferenceUri,
-} from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
+import { createChatLinks } from "./chat-links.ts";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import { setConnectDevicesTab } from "./connect-devices-tab.ts";
@@ -1049,8 +1043,14 @@ export function apply(ctx: ClientContext): void {
       closeGroupPanelIfActive: () => {
         scope.layout.selectPanel(null);
       },
-      openNativeThread: (threadId) => {
-        scope.uiWorkspace.openSession(threadId as SessionId);
+      openNativeThread: (threadId, fallbackThreadId) => {
+        scope.uiWorkspace.openSession(
+          threadId as SessionId,
+          undefined,
+          fallbackThreadId === undefined
+            ? undefined
+            : { fallbackSessionId: fallbackThreadId as SessionId },
+        );
       },
       isGroupPanelActive: () =>
         scope.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID,
@@ -1679,90 +1679,19 @@ export function apply(ctx: ClientContext): void {
     );
     pendingOpenRoom?.();
   });
-  const hostIdOfSession = (sessionId: SessionId): string => {
-    const row = ctx.sessions.list.getSnapshot().byId[sessionId];
-    const fromRow =
-      row?.projectionValues?.threadReference?.hostId ?? row?.projectionValues?.remoteHost?.hostId;
-    if (fromRow) return fromRow;
-    const raw = String(sessionId);
-    if (raw.startsWith("web-remote:")) {
-      try {
-        const base64 = raw.slice("web-remote:".length).replaceAll("-", "+").replaceAll("_", "/");
-        const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
-        const bytes = Uint8Array.from(atob(padded), (char) => char.charCodeAt(0));
-        const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-        if (Array.isArray(parsed) && typeof parsed[0] === "string" && parsed[0]) {
-          return parsed[0];
-        }
-      } catch {
-        // Malformed remote SessionId falls back to local.
-      }
-    }
-    return "local";
-  };
-  const localTarget = (href: string) => {
-    const threadId = localThreadId(href);
-    if (threadId === undefined) return;
-    const sessionId = threadId as SessionId;
-    const row = ctx.sessions.list.getSnapshot().byId[sessionId];
-    const reference = row === undefined ? undefined : threadReferenceOf(row);
-    if (reference === undefined) return;
-    return { sessionId, title: reference.title };
-  };
-  const makeChatLinkResolver = (defaultHostId: () => string) =>
-    Object.assign(
-      (href: string) => {
-        const threadId = resolveThreadLinkSessionId(href, defaultHostId());
-        if (threadId === undefined) return;
-        const sessionId = threadId as SessionId;
-        const destination = new URL(window.location.href);
-        destination.searchParams.set("session", sessionId);
-        return {
-          href: destination.href,
-          open: () => ctx.uiWorkspace.openSession(sessionId),
-        };
+  ctx.provide(
+    "chatLinks",
+    createChatLinks({
+      sessions: ctx.sessions,
+      workspaces: ctx.workspaces,
+      openSession: (sessionId, continuation, options) =>
+        ctx.uiWorkspace.openSession(sessionId, continuation, options),
+      saveAs: async (sessionId, filePath) => {
+        const manager = downloads.peek() ?? (await downloads.load());
+        manager?.start({ sessionId, filePath, saveAs: true });
       },
-      {
-        autoLinkPattern: THREAD_LINK_PATTERN,
-        subscribe: (listener: () => void) => ctx.sessions.list.subscribe(listener),
-      },
-    );
-  const defaultChatLinkResolver = makeChatLinkResolver(() => "local");
-  ctx.provide("chatLinks", {
-    saveAs: async (sessionId, filePath) => {
-      const manager = downloads.peek() ?? (await downloads.load());
-      manager?.start({ sessionId, filePath, saveAs: true });
-    },
-    describe: (href) => {
-      const target = localTarget(href);
-      if (target === undefined) return;
-      return {
-        title: target.title,
-        icon: createElement(SessionHarnessIcon, {
-          sessionId: target.sessionId,
-          list: ctx.sessions.list,
-        }),
-      };
-    },
-    watchTarget: (sessionId, threadId, explicitHostId) => {
-      const hostId = explicitHostId || hostIdOfSession(sessionId);
-      const href = threadReferenceUri({ threadId, hostId, title: "" });
-      const resolved = localThreadId(href);
-      if (resolved === undefined) return;
-      const targetSessionId = resolved as SessionId;
-      const destination = new URL(window.location.href);
-      destination.searchParams.set("session", targetSessionId);
-      return {
-        href,
-        sessionUrl: destination.href,
-        open: () => {
-          ctx.uiWorkspace.openSession(targetSessionId);
-        },
-      };
-    },
-    resolve: defaultChatLinkResolver,
-    resolveForSession: (sessionId) => makeChatLinkResolver(() => hostIdOfSession(sessionId)),
-  });
+    }),
+  );
   registerThreadReferenceDiscovery(ctx);
   registerDroppedFolders(ctx);
   const face = {

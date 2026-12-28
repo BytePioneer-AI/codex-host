@@ -981,10 +981,10 @@ export function GroupChatPage({
   }, [groupStore]);
 
   const handleJumpThread = useCallback(
-    (threadId: string) => {
+    (threadId: string, fallbackThreadId?: string) => {
       const currentRoomId = roomRef.current?.roomId;
       if (currentRoomId !== undefined) {
-        groupStore.jumpToMemberThread(currentRoomId, threadId);
+        groupStore.jumpToMemberThread(currentRoomId, threadId, fallbackThreadId);
       }
     },
     [groupStore],

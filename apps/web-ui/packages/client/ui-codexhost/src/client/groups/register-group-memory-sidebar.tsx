@@ -72,9 +72,9 @@ function GroupMemoryTabBody({ useTabInfo, groupStore, t }: GroupMemoryTabBodyPro
   );
 
   const handleJumpThread = useCallback(
-    (threadId: string) => {
+    (threadId: string, fallbackThreadId?: string) => {
       if (room === undefined) return;
-      groupStore.jumpToMemberThread(room.roomId, threadId);
+      groupStore.jumpToMemberThread(room.roomId, threadId, fallbackThreadId);
     },
     [groupStore, room],
   );

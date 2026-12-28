@@ -28,7 +28,7 @@ Artifacts 为 CodexHost 提供独立于会话生命周期的持久化交付物�
 
 ## Agent 接口与用户手动创作
 
-- **CLI**：Agent 通过 `codexhost artifact create|update|read|list|delete|comments|reply|resolve` 操作产物，自动按扩展名推断介质类型并复用当前会话上下文绑定来源会话、群聊与项目作用域。
+- **CLI**：Agent 通过 `codexhost artifact create|update|read|list|delete|comments|reply|resolve` 操作产物，自动按扩展名推断介质类型并复用当前会话上下文绑定来源会话、群聊与项目作用域；其中 `delete` 按归属自动分流：绑定了工作区本地文件的产物直接取消注册（不进回收站、绝不触碰磁盘原文件），CodexHost 自托管产物移入 30 天回收站。
 - **渐进披露私有 Skill**：Host 在独立 ClientChannel 启用且未禁用时，向 `<codexhost_skills>` 注入紧凑轻提示，并托管精简的 `SKILL.md` 及按需读取的 `references/{diagrams,web-offline,comments-and-revisions}.md`。
 - **用户手动新建与页内协同**：产物库提供统一创作输入条与 6 类直达入口，支持用户直接通过 `codexhost/artifacts/createUser` 秒建空白 Markdown 文档或空白 Excalidraw 白板并进入编辑/绘制态，同时在空白页内提供素雅起草条，可随时手写/手画或一句话委派智能体直接写回当前产物并实时热刷新。
 

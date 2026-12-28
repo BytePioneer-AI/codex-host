@@ -180,6 +180,13 @@ export interface RestoreArtifactFromCliInput {
   readonly note?: string | undefined;
 }
 
+export type DeleteArtifactFromCliDisposition = "unregistered" | "trashed";
+
+export interface DeleteArtifactFromCliResult {
+  readonly disposition: DeleteArtifactFromCliDisposition;
+  readonly artifact: ArtifactSummary;
+}
+
 export interface ListArtifactCommentsFromCliInput {
   readonly threadId: string;
   readonly roomId?: string | undefined;
@@ -1340,6 +1347,25 @@ export class ArtifactsService {
       ...(scope.roomId ? { roomId: scope.roomId } : {}),
     });
     return restored;
+  }
+
+  async deleteFromCli(artifactId: string): Promise<DeleteArtifactFromCliResult> {
+    const existing = this.#store.get({ artifactId, includeDeleted: true });
+    if (existing.artifact.workspaceSyncPath !== null) {
+      const deleted = this.#store.delete(artifactId);
+      this.#store.purgeDeleted(artifactId);
+      void this.#store.sweepTrash().catch((error) => this.#options.diagnose?.(error));
+      this.#emitChanged(this.#summaryChangedEvent(deleted));
+      return {
+        disposition: "unregistered",
+        artifact: existing.artifact,
+      };
+    }
+    const summary = await this.delete(artifactId);
+    return {
+      disposition: "trashed",
+      artifact: summary,
+    };
   }
 
   sweepTrash(nowMs?: number): Promise<SweepArtifactsTrashResult> {

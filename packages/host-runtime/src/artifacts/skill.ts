@@ -10,7 +10,7 @@ import {
 
 export { CODEXHOST_ARTIFACTS_SKILL_REFERENCES } from "./skill-references.js";
 
-export const ARTIFACTS_SKILL_VERSION = 7;
+export const ARTIFACTS_SKILL_VERSION = 8;
 export const ARTIFACTS_SKILL_NAME = "codexhost-artifacts";
 const ARTIFACTS_SKILL_RELATIVE_PATH = path.join("skills", ARTIFACTS_SKILL_NAME, "SKILL.md");
 
@@ -21,6 +21,7 @@ export const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "bd2c56452126c8d960f5290c60af721fa6caff58359af79e8f6657b64c9d0a8a",
   "c88830fa223fa032e5a1a431542aa49dc023ae1057de08d8402298b20e382652",
   "cf4052aa5221362cc50c7a9df2dd722d70d11860ca169ce9c853a6bb027ebaba",
+  "e9f16acda103fe6492395512c338aad8f5bcd49cc3935a11fb52a1a197627aab",
 ];
 
 export const CODEXHOST_ARTIFACTS_SKILL = `---
@@ -70,9 +71,11 @@ edits to unbound files, short chat answers, or ephemeral interactive cards (use 
 - **Update** (always pass current \`--base-version <N>\`):
   \`"$CODEXHOST_CLI_PATH" artifact update <id> --base-version <N> --patch-file <relPath> --old "<exact>" --new "<replacement>" [--json]\`
   Use \`--patches-stdin\` for atomic multi-patch JSON, or \`--file <path|relPath=localPath>\` / \`--files-dir <dir>\` to replace or add files.
-- **Inspect & manage**: \`read\`, \`list\`, \`versions\`, \`restore\`, \`comments\` — call \`create\` /
-  \`update\` directly with the flags above (no need to probe \`--help\` or \`list\` first unless you
-  need extra options or must locate an existing artifact).
+- **Inspect & manage**: \`read\`, \`list\`, \`versions\`, \`restore\`, \`delete\` (unregisters
+  workspace-bound artifacts immediately without deleting local files, or moves self-hosted
+  artifacts to Trash), \`comments\` — call \`create\` / \`update\` directly with the flags above (no
+  need to probe \`--help\` or \`list\` first unless you need extra options or must locate an existing
+  artifact).
 - **Delivery**: revise existing artifacts in place via \`artifact update\` instead of spawning
   duplicates; reply with a 2–3 line summary and \`[Title](codexhost://artifact/<id>)\` (or
   \`?v=N\`) rather than pasting the full content back into chat.

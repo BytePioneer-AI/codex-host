@@ -25,6 +25,7 @@ export const ARTIFACTS_CLI_READ = "/v1/artifacts/read";
 export const ARTIFACTS_CLI_LIST = "/v1/artifacts/list";
 export const ARTIFACTS_CLI_VERSIONS = "/v1/artifacts/versions";
 export const ARTIFACTS_CLI_RESTORE = "/v1/artifacts/restore";
+export const ARTIFACTS_CLI_DELETE = "/v1/artifacts/delete";
 export const ARTIFACTS_CLI_COMMENTS_LIST = "/v1/artifacts/comments/list";
 export const ARTIFACTS_CLI_COMMENTS_REPLY = "/v1/artifacts/comments/reply";
 export const ARTIFACTS_CLI_COMMENTS_RESOLVE = "/v1/artifacts/comments/resolve";
@@ -36,6 +37,7 @@ const ARTIFACTS_POST_ROUTES = new Set<string>([
   ARTIFACTS_CLI_LIST,
   ARTIFACTS_CLI_VERSIONS,
   ARTIFACTS_CLI_RESTORE,
+  ARTIFACTS_CLI_DELETE,
   ARTIFACTS_CLI_COMMENTS_LIST,
   ARTIFACTS_CLI_COMMENTS_REPLY,
   ARTIFACTS_CLI_COMMENTS_RESOLVE,
@@ -50,6 +52,7 @@ export type ArtifactsCliApi = Pick<
   | "list"
   | "listVersions"
   | "restoreFromCli"
+  | "deleteFromCli"
   | "listCommentsFromCli"
   | "replyCommentFromCli"
   | "resolveCommentFromCli"
@@ -389,6 +392,12 @@ export async function routeArtifactsPostRequest(
           ? { anchorAfterItemId: body.anchorAfterItemId }
           : {}),
       });
+    }
+
+    if (route === ARTIFACTS_CLI_DELETE) {
+      const parsedId = artifactIdSchema.safeParse(body.artifactId);
+      if (!parsedId.success) throw invalid("artifactId is invalid");
+      return await artifacts.deleteFromCli(parsedId.data);
     }
 
     if (route === ARTIFACTS_CLI_COMMENTS_LIST) {

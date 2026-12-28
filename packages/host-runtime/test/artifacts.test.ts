@@ -1249,15 +1249,282 @@ describe("ArtifactsService, RPC, CLI, and Control Routes", () => {
       service.close();
     }
   });
+
+  it("routes CLI & control-route delete by ownership: unregisters workspace-bound artifacts immediately without touching local files and trashes self-hosted artifacts", async () => {
+    const root = await makeTempDir("codexhost-artifacts-delete-host-");
+    const workspaceDir = await makeTempDir("codexhost-artifacts-delete-ws-");
+    const dataDir = path.join(root, "data");
+    const changedEvents: Array<{ artifactId?: string; threadId?: string; roomId?: string }> = [];
+
+    const service = new ArtifactsService({
+      directory: path.join(dataDir, "artifacts"),
+      resolveThreadCwd: () => workspaceDir,
+      resolveActiveTurnId: () => "turn-del-1",
+      changed: (event) => changedEvents.push(event),
+      sweepIntervalMs: 0,
+    });
+    const registry = new DelegationControlRegistry();
+    const unregister = registry.register(
+      {
+        artifacts: service,
+        listHarnesses: async () => ({ harnesses: [] }),
+        inspect: async () => {
+          throw new Error("unused");
+        },
+        start: async () => {
+          throw new Error("unused");
+        },
+        send: async () => {
+          throw new Error("unused");
+        },
+        cancel: async () => {
+          throw new Error("unused");
+        },
+        read: async () => {
+          throw new Error("unused");
+        },
+        wait: async () => {
+          throw new Error("unused");
+        },
+        answer: async () => {
+          throw new Error("unused");
+        },
+        list: async () => ({ threads: [], nextCursor: null }),
+      },
+      { harnessCatalog: true },
+    );
+    const controlServer = await startDelegationControlServer({
+      token: "test-delete-token",
+      api: registry,
+      environment: { CODEXHOST_DATA_DIR: dataDir },
+    });
+
+    try {
+      const cliEnv: NodeJS.ProcessEnv = {
+        CODEXHOST_RUNTIME_ENDPOINT: controlServer.endpoint,
+        CODEXHOST_RUNTIME_TOKEN: "test-delete-token",
+        CODEXHOST_THREAD_ID: "thread-del-1",
+      };
+
+      // Help output documents delete command and dual-path behavior
+      const topHelp = await runArtifactCli({
+        command: "--help",
+        arguments: [],
+        environment: cliEnv,
+        cwd: workspaceDir,
+      });
+      expect(topHelp).toContain("delete");
+      const deleteHelp = await runArtifactCli({
+        command: "delete",
+        arguments: ["--help"],
+        environment: cliEnv,
+        cwd: workspaceDir,
+      });
+      expect(deleteHelp).toContain("codexhost artifact delete <artifactId> [--json]");
+      expect(deleteHelp).toContain("never deletes local project files");
+      expect(deleteHelp).toContain("Trash");
+
+      // 1. Self-hosted artifact -> soft-deleted to Trash (disposition: "trashed") and restorable
+      const hostedCreated = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "Standalone Notes",
+            "--content",
+            "# Standalone\n\nTemporary deliverable.\n",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as { artifact: { id: string; workspaceSyncPath: string | null } };
+      const hostedId = hostedCreated.artifact.id;
+      expect(hostedCreated.artifact.workspaceSyncPath).toBeNull();
+
+      const eventsBeforeHostedDelete = changedEvents.length;
+      const hostedDeleteJson = JSON.parse(
+        await runArtifactCli({
+          command: "delete",
+          arguments: [hostedId, "--json"],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as {
+        disposition: string;
+        artifact: { id: string; title: string; deletedAt: string | null };
+      };
+      expect(hostedDeleteJson.disposition).toBe("trashed");
+      expect(hostedDeleteJson.artifact.id).toBe(hostedId);
+      expect(hostedDeleteJson.artifact.title).toBe("Standalone Notes");
+      expect(hostedDeleteJson.artifact.deletedAt).not.toBeNull();
+      expect(changedEvents.length).toBeGreaterThan(eventsBeforeHostedDelete);
+      expect(changedEvents.at(-1)?.artifactId).toBe(hostedId);
+
+      // Hidden from default list, visible with includeDeleted, and restorable from Trash
+      expect((await service.list()).items.map((item) => item.id)).not.toContain(hostedId);
+      const deletedList = await service.list({ includeDeleted: true });
+      expect(deletedList.items.find((item) => item.id === hostedId)?.deletedAt).not.toBeNull();
+      const restoredHosted = await service.restoreDeleted(hostedId);
+      expect(restoredHosted.deletedAt).toBeNull();
+      expect((await service.list()).items.map((item) => item.id)).toContain(hostedId);
+
+      // Default text output for self-hosted artifact
+      const hostedDeleteText = await runArtifactCli({
+        command: "delete",
+        arguments: [hostedId],
+        environment: cliEnv,
+        cwd: workspaceDir,
+      });
+      expect(hostedDeleteText).toBe(
+        `Moved self-hosted artifact ${hostedId} ("Standalone Notes") to Trash (30-day retention).\n`,
+      );
+
+      // 2. Workspace-bound artifact -> immediately unregistered (disposition: "unregistered"), NOT in Trash, local file untouched
+      await mkdir(path.join(workspaceDir, "docs"), { recursive: true });
+      const localFile = path.join(workspaceDir, "docs", "spec.md");
+      const originalContent = "# Local Spec\n\nMust never be removed from disk.\n";
+      await writeFile(localFile, originalContent, "utf8");
+
+      const boundCreated = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "Bound Spec",
+            "--file",
+            "docs/spec.md",
+            "--bind-workspace",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as { artifact: { id: string; workspaceSyncPath: string } };
+      const boundId = boundCreated.artifact.id;
+      expect(boundCreated.artifact.workspaceSyncPath).toBe("docs/spec.md");
+
+      const eventsBeforeBoundDelete = changedEvents.length;
+      const boundDeleteText = await runArtifactCli({
+        command: "delete",
+        arguments: [boundId],
+        environment: cliEnv,
+        cwd: workspaceDir,
+      });
+      expect(boundDeleteText).toBe(
+        `Unregistered artifact ${boundId} ("Bound Spec") from library (local project file untouched).\n`,
+      );
+      expect(changedEvents.length).toBeGreaterThan(eventsBeforeBoundDelete);
+      expect(changedEvents.at(-1)?.artifactId).toBe(boundId);
+
+      // Local file on disk is completely intact
+      expect(await readFile(localFile, "utf8")).toBe(originalContent);
+
+      // Completely removed from library (not even present in Trash / includeDeleted)
+      expect((await service.list()).items.map((item) => item.id)).not.toContain(boundId);
+      expect(
+        (await service.list({ includeDeleted: true })).items.map((item) => item.id),
+      ).not.toContain(boundId);
+      await expect(
+        service.get({ artifactId: boundId, includeDeleted: true }),
+      ).rejects.toMatchObject({ code: ARTIFACT_ERROR_CODES.NOT_FOUND });
+
+      // JSON output for workspace-bound unregister
+      const boundCreated2 = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "Bound Spec JSON",
+            "--file",
+            "docs/spec.md",
+            "--bind-workspace",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as { artifact: { id: string } };
+      const boundDeleteJson = JSON.parse(
+        await runArtifactCli({
+          command: "delete",
+          arguments: [boundCreated2.artifact.id, "--json"],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as { disposition: string; artifact: { id: string; workspaceSyncPath: string | null } };
+      expect(boundDeleteJson.disposition).toBe("unregistered");
+      expect(boundDeleteJson.artifact.id).toBe(boundCreated2.artifact.id);
+      expect(boundDeleteJson.artifact.workspaceSyncPath).toBe("docs/spec.md");
+      expect(await readFile(localFile, "utf8")).toBe(originalContent);
+      expect(
+        (await service.list({ includeDeleted: true })).items.map((item) => item.id),
+      ).not.toContain(boundCreated2.artifact.id);
+
+      // 3. Invalid arguments, missing artifact, and unauthorized callers fail cleanly
+      await expect(
+        runArtifactCli({
+          command: "delete",
+          arguments: ["not-a-valid-id"],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+      await expect(
+        runArtifactCli({
+          command: "delete",
+          arguments: ["art_01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ).rejects.toMatchObject({
+        code: "THREAD_NOT_FOUND",
+        details: { code: ARTIFACT_ERROR_CODES.NOT_FOUND },
+      });
+
+      await expect(
+        runArtifactCli({
+          command: "delete",
+          arguments: [hostedId, "extra-arg"],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+      await expect(
+        runArtifactCli({
+          command: "delete",
+          arguments: [hostedId, "--unknown-flag"],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+      await expect(
+        routeArtifactsPostRequest(
+          service,
+          "/v1/artifacts/delete",
+          { threadId: "thread-del-1", artifactId: hostedId },
+          undefined,
+        ),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    } finally {
+      await controlServer.close();
+      unregister();
+      registry.close();
+      service.close();
+    }
+  });
 });
 
 describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel Compat", () => {
-  it("installs concise v7 SKILL.md plus references idempotently, upgrades cleanly, and protects user edits", async () => {
+  it("installs concise v8 SKILL.md plus references idempotently, upgrades cleanly from v7, and protects user edits", async () => {
     const dataDir = await makeTempDir("codexhost-artifacts-skill-");
     const first = await ensureArtifactsSkill({ dataDirectory: dataDir });
     expect(first.status).toBe("installed");
     expect(first.version).toBe(ARTIFACTS_SKILL_VERSION);
-    expect(ARTIFACTS_SKILL_VERSION).toBe(7);
+    expect(ARTIFACTS_SKILL_VERSION).toBe(8);
     expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toEqual([
       "d0197d667ce107c07a5668e9ac57e5a3ecb2f7708a33945165f20eb8b15943c4",
       "d1d341459d4af4b547e1cfa8537d9ebd2e7802927d9901bad736fcf2e8746aaf",
@@ -1265,6 +1532,7 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
       "bd2c56452126c8d960f5290c60af721fa6caff58359af79e8f6657b64c9d0a8a",
       "c88830fa223fa032e5a1a431542aa49dc023ae1057de08d8402298b20e382652",
       "cf4052aa5221362cc50c7a9df2dd722d70d11860ca169ce9c853a6bb027ebaba",
+      "e9f16acda103fe6492395512c338aad8f5bcd49cc3935a11fb52a1a197627aab",
     ]);
     const skillDir = path.join(dataDir, "skills", "codexhost-artifacts");
     expect(first.path).toBe(path.join(skillDir, "SKILL.md"));
@@ -1272,8 +1540,9 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     // Main SKILL.md stays concise (progressive disclosure) and links all 3 reference docs
     const content = await readFile(first.path, "utf8");
     expect(content.trimEnd().split("\n").length).toBeLessThanOrEqual(80);
-    expect(content).toContain("version: 7");
+    expect(content).toContain("version: 8");
     expect(content).toContain("codexhost artifact");
+    expect(content).toContain("`delete`");
     expect(content).toContain("codexhost://artifact/<id>");
     expect(content).toContain(".pdf");
     expect(content).toContain(".docx");
@@ -1337,6 +1606,19 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     );
     expect(await readFile(webRefPath, "utf8")).toBe("# custom web reference\n");
 
+    // Exact v7 managed SKILL.md upgrades cleanly to v8 via PREVIOUS_MANAGED_DIGESTS (no conflict)
+    const v7Content = content
+      .replace("version: 8\n", "version: 7\n")
+      .replace(
+        "- **Inspect & manage**: `read`, `list`, `versions`, `restore`, `delete` (unregisters\n  workspace-bound artifacts immediately without deleting local files, or moves self-hosted\n  artifacts to Trash), `comments` — call `create` / `update` directly with the flags above (no\n  need to probe `--help` or `list` first unless you need extra options or must locate an existing\n  artifact).",
+        "- **Inspect & manage**: `read`, `list`, `versions`, `restore`, `comments` — call `create` /\n  `update` directly with the flags above (no need to probe `--help` or `list` first unless you\n  need extra options or must locate an existing artifact).",
+      );
+    await writeFile(first.path, v7Content, "utf8");
+    const upgradedFromV7 = await ensureArtifactsSkill({ dataDirectory: dataDir });
+    expect(upgradedFromV7.status).toBe("updated");
+    expect(upgradedFromV7.version).toBe(8);
+    expect(await readFile(first.path, "utf8")).toBe(content);
+
     // User-customized SKILL.md returns conflict without overwriting SKILL.md or references
     await writeFile(first.path, "# custom user skill\n", "utf8");
     await rm(diagramsRefPath);
@@ -1345,13 +1627,13 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     expect(await readFile(first.path, "utf8")).toBe("# custom user skill\n");
     await expect(stat(diagramsRefPath)).rejects.toMatchObject({ code: "ENOENT" });
 
-    // Known prior managed digest upgrades cleanly to v7 and restores references
+    // Known prior managed digest upgrades cleanly to v8 and restores references
     const upgraded = await ensureArtifactsSkill({
       dataDirectory: dataDir,
       previousManagedDigests: [conflict.digest],
     });
     expect(upgraded.status).toBe("updated");
-    expect(upgraded.version).toBe(7);
+    expect(upgraded.version).toBe(8);
     expect(await readFile(diagramsRefPath, "utf8")).toBe(
       CODEXHOST_ARTIFACTS_SKILL_REFERENCES["references/diagrams.md"],
     );

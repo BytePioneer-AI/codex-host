@@ -30,17 +30,22 @@ import {
   ARTIFACTS_CLI_COMMENTS_REPLY,
   ARTIFACTS_CLI_COMMENTS_RESOLVE,
   ARTIFACTS_CLI_CREATE,
+  ARTIFACTS_CLI_DELETE,
   ARTIFACTS_CLI_LIST,
   ARTIFACTS_CLI_READ,
   ARTIFACTS_CLI_RESTORE,
   ARTIFACTS_CLI_UPDATE,
   ARTIFACTS_CLI_VERSIONS,
 } from "./control-routes.js";
-import type { CliArtifactDiskFileInput, CliArtifactInlineFileInput } from "./service.js";
+import type {
+  CliArtifactDiskFileInput,
+  CliArtifactInlineFileInput,
+  DeleteArtifactFromCliResult,
+} from "./service.js";
 
-export const ARTIFACT_CLI_HELP = `usage: codexhost artifact <create|update|read|list|versions|restore|comments> [options]
+export const ARTIFACT_CLI_HELP = `usage: codexhost artifact <create|update|read|list|versions|restore|delete|comments> [options]
 
-Create, read, patch, version, restore, and respond to comments on CodexHost Artifacts inside a managed session.
+Create, read, patch, version, restore, remove, and respond to comments on CodexHost Artifacts inside a managed session.
 Requires CODEXHOST_THREAD_ID, CODEXHOST_RUNTIME_TOKEN, and CODEXHOST_RUNTIME_ENDPOINT.
 
 Commands:
@@ -50,6 +55,7 @@ Commands:
   list      List Artifacts with optional filters
   versions  List version history for an Artifact
   restore   Append a new version restored from a prior version
+  delete    Unregister a workspace-bound Artifact or move a self-hosted Artifact to Trash
   comments  List, reply to, or resolve sent user comments on an Artifact
 
 Run \`codexhost artifact <command> --help\` for detailed usage.
@@ -67,6 +73,11 @@ const ARTIFACT_SUBCOMMAND_HELP: Readonly<Record<string, string>> = {
   versions: `usage: codexhost artifact versions <artifactId> [--json]
 `,
   restore: `usage: codexhost artifact restore <artifactId> --version <targetN> --base-version <headN> [--note <text>] [--room <roomId>] [--json]
+`,
+  delete: `usage: codexhost artifact delete <artifactId> [--json]
+
+Unregister a workspace-bound Artifact immediately (never deletes local project files),
+or move a self-hosted Artifact to Trash (30-day retention).
 `,
   comments: `usage:
   codexhost artifact comments <artifactId> list [--all] [--room <roomId>] [--json]
@@ -631,6 +642,7 @@ export async function runArtifactCli(input: {
     command !== "list" &&
     command !== "versions" &&
     command !== "restore" &&
+    command !== "delete" &&
     command !== "comments"
   ) {
     throw invalid(
@@ -1008,6 +1020,28 @@ export async function runArtifactCli(input: {
       fetchImpl: input.fetchImpl,
     });
     return asJson ? `${JSON.stringify(detail, null, 2)}\n` : formatDetailText(detail);
+  }
+
+  if (command === "delete") {
+    rejectUnknownOptions(parsed, []);
+    const artifactId = parsed.positionals[0];
+    if (parsed.positionals.length !== 1 || !artifactId) {
+      throw invalid("artifact delete requires exactly one <artifactId>");
+    }
+    const result = await postControlRequest<DeleteArtifactFromCliResult>({
+      endpoint: session.endpoint,
+      token: session.token,
+      route: ARTIFACTS_CLI_DELETE,
+      body: {
+        threadId: session.threadId,
+        artifactId,
+      },
+      fetchImpl: input.fetchImpl,
+    });
+    if (asJson) return `${JSON.stringify(result, null, 2)}\n`;
+    return result.disposition === "unregistered"
+      ? `Unregistered artifact ${result.artifact.id} ("${result.artifact.title}") from library (local project file untouched).\n`
+      : `Moved self-hosted artifact ${result.artifact.id} ("${result.artifact.title}") to Trash (30-day retention).\n`;
   }
 
   if (command === "comments") {

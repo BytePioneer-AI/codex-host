@@ -163,6 +163,12 @@ Launcher 启动的本地 Host Runtime 在 `127.0.0.1` 的随机端口开放控�
 
 共享 Host 为 Web、Desktop 和 Console 提供同一份更新协调器。对于打包安装，共享 Host 还会按周期静默检查更新并在独立的 `staged/` 目录与 `staging-v1.lock` 中预下载安装包或预热 npm 缓存，不触碰 `active-update-v1.lock`、`request-v1.json` 和 `status-v1.json`，也不会自动停止服务。静默预下载完成后，设置入口与更新页提示「重启以更新」，点击后直接复用已校验的安装包或已验证配置摘要与 `_cacache` 内容的 npm 缓存；若暂存包缺失、损坏、npm 缓存被清理或全局 npm 配置已变化，则自动回退到在线下载。静默下载失败时不隐藏有新版本提示，自动重试达到上限后在更新页展示失败原因、重试入口及手动更新命令 / Release 链接，且不污染 `status-v1.json`。点击更新或重试前会重新读取当前活跃任务数（涵盖原生 Codex 与外部 Harness），存在运行中任务时先弹出二次确认再交接。原生 Host 监管进程接管同一份已准备请求，在受监管的 Node 子进程树外启动 Updater。Updater 校验所有者身份并确认全局更新锁已转移给自身后，通过当前安装的旧 Launcher `stop-for-update` 依次停止受管理 GUI、Web 和 Host，再安装。安装阶段其他客户端不能重新拉起服务；Updater 的恢复进程可以启动目标服务。请求使用明确的数据目录，停止和恢复都拒绝接管另一安装的运行服务。
 
+安全重启与恢复清单：
+
+- `codexhost/update/restartWhenIdle`（Console 代理 `POST /api/update/restart-when-idle`）与 `codexhost/update/cancelRestartWhenIdle`（`POST /api/update/cancel-restart-when-idle`）提供“空闲时开始更新”的武装与取消能力。空闲判定监听活动变更并每 3 秒兜底轮询，连续两次空闲（间隔至少一个轮询周期）且当前无暂存或更新操作时触发 `start()`。可等待工作包含活跃外部 Turn、已注册或未加载的活跃子代理、活跃原生 Codex Turn 以及待确认的原生 `turn/start` 请求。当前空闲门控仅覆盖“开始更新”，不保证下载完成后实际重启瞬间仍为空闲。
+- `codexhost/update/status` 与 `codexhost/update/check` 可附带 `runningTasks`（线程级快照）与 `restartWhenIdle` 状态；未登录的 Console HTTP 代理会保留 `status`、`runningTaskCount` 与 `restartWhenIdle`，但移除包含线程标识/标题或首条输入预览的 `runningTasks` 以守住原有数据边界。
+- 触发更新停服时（`--reason update` 或存在仍有效的更新意图），共享 Host 会先将活跃任务快照以原子写入方式持久化到 `<数据目录>/update-recovery-v1.json`（POSIX 上为 `0600` 仅所有者可读；Windows 上继承数据目录的 ACL，使用自定义 `CODEXHOST_DATA_DIR` 时应确保该目录 ACL 限制其他本地用户访问；上限 512 KiB，超出时拒绝写入），并在 4 秒总预算内并行向捕获到的固定 `turnId` 发送 `turn.cancel`（即使清单写入失败也会尝试取消）；Launcher 停止共享 Host 时在 8 秒优雅等待后再强制终止并预留进程树清理时间。`autoResume` 参数当前仅记录恢复意图，启动时的自动恢复消费尚未接入。
+
 macOS 和 Linux 上，`stop` 和更新停服由仍在运行的 Launcher 停止其托管进程，兼容有 Launcher 的 v1 实例。新版生成的孤儿只有在原 Launcher 和 Desktop 均已退出，并确认安装、数据目录和端点身份后，才通过本地鉴权通道自行退出；不向孤儿 PID 发送信号。
 
 如果升级前已留下没有归属记录的 v1 Controller，需要一次性手动恢复：先完全退出 Codex Desktop，再用 `lsof -nP -iTCP:<提示中的端口> -sTCP:LISTEN` 找到监听 PID，用 `ps -ww -p <PID> -o command=` 检查命令。仅当命令是旧安装的 Node `desktop-controller.mjs` 且 `--attachment-port` 与提示一致时，才在进程管理器中退出该进程或执行 `kill -TERM <PID>`，然后重试。不要终止无法辨认的监听进程。

@@ -78,6 +78,8 @@ export const CONSOLE_HOST_METHODS = Object.freeze([
   "codexhost/update/releases",
   "codexhost/update/start",
   "codexhost/update/status",
+  "codexhost/update/restartWhenIdle",
+  "codexhost/update/cancelRestartWhenIdle",
   "codexhost/update/preferences/get",
   "codexhost/update/preferences/set",
 ] as const);

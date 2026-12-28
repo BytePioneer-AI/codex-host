@@ -425,8 +425,9 @@ fn stop_for_update(options: &Options) -> Result<(), Box<dyn Error>> {
     web_service::stop(options, Some(&options.runtime))
         .map_err(|error| format!("stopping Web failed: {error}"))?;
     if host_service::current_runtime(&options.data).is_some() {
-        host_service::run(&options.host_arguments("stop"))
-            .map_err(|error| format!("stopping Host failed: {error}"))?;
+        let mut stop_args = options.host_arguments("stop");
+        stop_args.extend(["--reason".to_owned(), "update".to_owned()]);
+        host_service::run(&stop_args).map_err(|error| format!("stopping Host failed: {error}"))?;
     }
     Ok(())
 }

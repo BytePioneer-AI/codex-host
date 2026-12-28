@@ -1,5 +1,5 @@
 import { registerRealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
-import type { WorkspaceFileApplication } from "./workspace-file-actions.ts";
+import { isRemoteHostCaller, type WorkspaceFileApplication } from "./workspace-file-actions.ts";
 import {
   extractStartedTurnId,
   matchesLocalWorkspaceCatalogMember,
@@ -99,7 +99,7 @@ import { ChNativeGoals, goalCommand, goalReceipt, parseGoalArguments } from "./c
 import { WebSkills } from "./skills.ts";
 import { hostThreadIdSchema } from "@codexhost/shared-contracts";
 import { ChThreadEditing, composerSuggestionsParam, suggestionSwitch } from "./ch-thread-edit.ts";
-import { ChThreadRewind } from "./ch-thread-rewind.ts";
+import { ChThreadRewind, type RewindMessageRequest } from "./ch-thread-rewind.ts";
 import { canEditQueuedInput, takeQueuedItemForEdit } from "./ch-queue-edit.ts";
 import { editedNativeInput } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
@@ -165,6 +165,7 @@ import {
   buildLocalThreadCountNodes,
   catalogOwnership,
   globalProjectionValues,
+  ownerModelSelection,
   type Draft,
   type OwnerConfigurationSnapshot,
   type WorkspaceCatalog,
@@ -308,8 +309,7 @@ export class ChSessions {
             id = this.id(id);
             if (this.closed) throw new RpcError("host/offline", "The Web connection is closed.");
             if (this.drafts.has(id)) return id;
-            await this.readOwnership(id);
-            if (!this.rows.has(id)) await this.refresh();
+            await this.ensureAttachmentThread(id);
             const error = this.attachmentThreadError(id);
             if (error) throw error;
             return id;
@@ -606,6 +606,27 @@ export class ChSessions {
 
   private id(id: string): string {
     return this.drafts.get(id)?.canonicalId ?? id;
+  }
+  private async ensureAttachmentThread(id: string): Promise<void> {
+    if (this.rows.has(id) && this.threads.hasHarness(id)) {
+      await this.readOwnership(id);
+      return;
+    }
+    const { thread, harnessId } = await this.readThread(id).catch((error: unknown) => {
+      if (this.closed) throw new RpcError("host/offline", "The Web connection is closed.");
+      if (
+        error instanceof RpcError
+          ? error.code === "host/rejected"
+          : error instanceof Error && /missing|not found|no rollout/iu.test(error.message)
+      )
+        throw new RpcError("session/not-found", "CH Thread not found.");
+      throw error;
+    });
+    if (this.closed) throw new RpcError("host/offline", "The Web connection is closed.");
+    if (thread.parentThreadId)
+      throw new RpcError("subagent/attachment-invalid", "Subagent file uploads are unavailable.");
+    this.setRow(thread.id, thread);
+    this.threads.setHarness(thread.id, harnessId);
   }
   private attachmentThreadError(id: string): RpcError | undefined {
     if (!this.threads.hasHarness(id))
@@ -1876,13 +1897,7 @@ export class ChSessions {
     view.log.setProjection("permissions", {
       currentValue: owner.effectivePermissionModeId ?? "",
     });
-    const selection = {
-      provider: harnessId,
-      model: owner.effectiveModel ? harnessModelRefKey(owner.effectiveModel) : "harness",
-      ...(owner.effectiveThinkingOptionId
-        ? { reasoningEffort: owner.effectiveThinkingOptionId }
-        : {}),
-    };
+    const selection = ownerModelSelection(harnessId, owner);
     view.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
   }
   private loadControls(
@@ -3252,7 +3267,7 @@ export class ChSessions {
       });
     });
     rpc.register("codexhost/rewindMessage", async (args) => {
-      const request = requestOf<{ sessionId: string; atSeq: number } | null>(args);
+      const request = requestOf<RewindMessageRequest | null>(args);
       if (
         typeof request !== "object" ||
         request === null ||
@@ -3269,6 +3284,7 @@ export class ChSessions {
         host: this.host,
         threadId: id,
         seq: request.atSeq,
+        rangeId: request.rangeId,
         displayed: this.threads.view(id),
         read: () => this.view(id),
         reconcile: async (confirmedRewind, historyMayHaveChanged = confirmedRewind) => {
@@ -4001,6 +4017,7 @@ export class ChSessions {
         );
       const id = this.id(request.sessionId);
       const hostEpoch = this.hostEpoch;
+      let confirmedSelection: ModelSelection | undefined;
       const publish = (value: unknown) => {
         const configuration = harnessModelSelectionStateSchema.parse(value);
         if (!configuration.effectiveModel)
@@ -4009,19 +4026,14 @@ export class ChSessions {
         const state = this.threads.ensure(id);
         // Reads started before this acknowledgement cannot replace its confirmed state.
         state.configurationRevision = (state.configurationRevision ?? 0) + 1;
-        const selection = {
-          provider: owner.harnessId,
-          model: harnessModelRefKey(configuration.effectiveModel),
-          ...(configuration.effectiveThinkingOptionId
-            ? { reasoningEffort: configuration.effectiveThinkingOptionId }
-            : {}),
-        };
+        const selection = ownerModelSelection(owner.harnessId, configuration);
         const previousConfig = this.ownerConfigurations.get(id);
         this.ownerConfigurations.set(id, {
           effectiveModel: configuration.effectiveModel,
           effectiveThinkingOptionId: configuration.effectiveThinkingOptionId,
           effectivePermissionModeId: previousConfig?.effectivePermissionModeId,
         });
+        confirmedSelection = selection;
         state.view?.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
         return configuration;
       };
@@ -4050,7 +4062,9 @@ export class ChSessions {
             }),
           ),
         });
-      return {};
+      return !this.closed && this.hostEpoch === hostEpoch && confirmedSelection
+        ? { selected: confirmedSelection }
+        : {};
     });
     rpc.register("session/prompt", async (args, context) => {
       const request = requestOf<{
@@ -4471,14 +4485,6 @@ export class ChSessions {
         ),
       };
     });
-    const isRemoteHostCaller = (context: {
-      relay: boolean;
-      auth?: { local: boolean } | undefined;
-      loopback?: boolean | undefined;
-    }): boolean =>
-      context.relay ||
-      (context.auth !== undefined ? !context.auth.local : context.loopback === false);
-
     rpc.register("session/workspacePathApplications", async (args, context) => {
       // Like opening, the list describes the Host desktop; relayed and remote callers do not see it.
       if (isRemoteHostCaller(context) || !this.fileApplications) return [];

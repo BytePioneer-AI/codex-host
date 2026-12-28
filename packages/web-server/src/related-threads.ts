@@ -1418,13 +1418,7 @@ export class RelatedThreadsService {
     });
     this.assertEpochUnchanged(requestEpoch, "reading related Thread history");
 
-    const observedModel = kind === "subagent" ? history.observedSubagentModel : undefined;
-    const summary = await this.buildSummary(
-      parentId,
-      kind,
-      observedModel ? { ...thread, model: observedModel, reasoningEffort: null } : thread,
-      harnessId,
-    );
+    const summary = await this.buildSummary(parentId, kind, history.displayThread, harnessId);
     this.assertEpochUnchanged(requestEpoch, "finalizing related Thread read");
 
     const nextCursor = history.nextRawCursor

@@ -204,6 +204,7 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
   box-shadow: 0 0 0 2.5px
     color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
@@ -424,6 +425,7 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
+  corner-shape: round;
   flex: none;
 }
 
@@ -442,7 +444,7 @@
 }
 
 .waitDotReady {
-  background: var(--dsw-alias-state-success-primary, #22c55e);
+  background: var(--dsw-alias-state-success-dot);
 }
 
 .waitDotPaused {
@@ -597,6 +599,7 @@
   padding: 0;
   border: none;
   border-radius: 999px;
+  corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
@@ -637,6 +640,7 @@
   padding: 0;
   border: none;
   border-radius: 999px;
+  corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;

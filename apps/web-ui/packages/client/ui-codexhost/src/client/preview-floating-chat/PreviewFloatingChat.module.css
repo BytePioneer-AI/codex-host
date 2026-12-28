@@ -73,6 +73,7 @@
   width: 7.5px;
   height: 7.5px;
   border-radius: 999px;
+  corner-shape: round;
 }
 
 .statusDot[data-status="running"] {
@@ -101,8 +102,8 @@
 }
 
 .statusDot[data-status="unread"] {
-  background: var(--dsw-alias-state-success-primary);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-success-primary) 24%, transparent);
+  background: var(--dsw-alias-state-success-dot);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-success-dot) 24%, transparent);
 }
 
 @keyframes pfc-pulse {
@@ -233,6 +234,7 @@
   padding: 0;
   border: 0;
   border-radius: 999px;
+  corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
@@ -271,6 +273,7 @@
   height: 38px;
   padding: 0;
   border-radius: 999px;
+  corner-shape: round;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
   transition:
@@ -687,6 +690,7 @@
   padding: 0;
   border: 0;
   border-radius: 999px;
+  corner-shape: round;
   cursor: pointer;
   transition:
     background-color 120ms ease,

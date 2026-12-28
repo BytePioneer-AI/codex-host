@@ -210,6 +210,7 @@
   height: 24px;
   margin-top: 8px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-settings-subpanel-fill);
   color: var(--dsw-alias-label-secondary);

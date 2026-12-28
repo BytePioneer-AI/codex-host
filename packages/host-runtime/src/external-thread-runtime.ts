@@ -219,7 +219,7 @@ export type ExternalThreadColdRead =
       turns: JsonObject[];
       historicalPlans: ReadonlyMap<string, TodoPlan>;
       persistentPlan: boolean;
-      observedSubagentModel?: string;
+      observedSubagentModel?: string | undefined;
       configuration: {
         effectiveModel?: HarnessModelRef;
         effectiveThinkingOptionId?: HarnessThinkingOptionId;
@@ -1480,9 +1480,7 @@ export class ExternalThreadRuntime {
                 persistentPlan:
                   snapshot.value.persistentPlan === true ||
                   this.#persistentPlanHarnesses.has(harnessId),
-                ...(snapshot.value.observedSubagentModel
-                  ? { observedSubagentModel: snapshot.value.observedSubagentModel }
-                  : {}),
+                observedSubagentModel: snapshot.value.observedSubagentModel,
                 configuration: {
                   ...(effectiveModel ? { effectiveModel } : {}),
                   ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),

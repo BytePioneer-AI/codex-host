@@ -149,6 +149,7 @@
   width: 6px;
   height: 6px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
 }
 
@@ -269,6 +270,7 @@
   width: 5px;
   height: 5px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: currentColor;
 }
 
@@ -657,6 +659,7 @@
   width: 6px;
   height: 6px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   box-sizing: border-box;
   border: 1.5px solid currentColor;
   opacity: 0.85;
@@ -674,6 +677,7 @@
   width: 6px;
   height: 6px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-label-tertiary);
 }
 

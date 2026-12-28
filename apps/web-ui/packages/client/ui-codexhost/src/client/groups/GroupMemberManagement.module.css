@@ -124,6 +124,7 @@
   width: 8px;
   height: 8px;
   border-radius: 999px;
+  corner-shape: round;
   border: 1.5px solid var(--dsw-alias-bg-layer-1);
   box-sizing: border-box;
 }
@@ -337,6 +338,7 @@
   width: 5.5px;
   height: 5.5px;
   border-radius: 50%;
+  corner-shape: round;
   flex: none;
   background: var(--ch-peer-dot-color);
 }
@@ -570,6 +572,7 @@
   width: 2.5px;
   height: 2.5px;
   border-radius: 999px;
+  corner-shape: round;
   transform: translateY(-50%);
   background: color-mix(in srgb, var(--dsw-alias-label-tertiary) 38%, transparent);
   pointer-events: none;

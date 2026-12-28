@@ -73,6 +73,7 @@ import {
   issueWorkspaceDownloadTicket,
   listWorkspaceFileApplications,
   openWorkspaceFile,
+  registerWorkspaceDirectoryOpen,
   WorkspaceDownloadTickets,
 } from "./workspace-file-actions.ts";
 import { UI_EXTENSION_PAGE } from "./ui-extension-page.ts";
@@ -124,6 +125,7 @@ import {
 } from "@codexhost/shared-contracts/desktop-screenshot";
 import { DesktopScreenshots } from "./desktop-screenshot.ts";
 import {
+  SIDEBAR_BROWSER_COOKIES_PATH,
   SIDEBAR_BROWSER_FORWARD_PATH,
   SIDEBAR_BROWSER_PATH,
 } from "@codexhost/shared-contracts/sidebar-browser";
@@ -481,6 +483,8 @@ const preferences: WebHarnessPreferences = new WebHarnessPreferences(chHost, eve
 const images = new WebImages(data);
 const files = new WebFiles(data, images);
 const sharedWorkspaceSearchCache = new WorkspaceFileSearchCache();
+const openLocalWorkspacePath = (path: unknown, action?: "reveal", application?: unknown) =>
+  openWorkspaceFile(launcher, path, action, application);
 const sessions = new ChSessions(
   chHost,
   workspaces,
@@ -490,7 +494,7 @@ const sessions = new ChSessions(
   displayEntries,
   preferences,
   enabledHarnesses,
-  (path, action, application) => openWorkspaceFile(launcher, path, action, application),
+  openLocalWorkspacePath,
   sharedWorkspaceSearchCache,
   (path) => listWorkspaceFileApplications(launcher, path),
   data.path("cache", SEARCH_INDEX_FILENAME),
@@ -665,6 +669,7 @@ workspaces.register(
     (sessionId, projectId) => sessions.assignNativeProject(sessionId, projectId),
   ),
 );
+registerWorkspaceDirectoryOpen(rpc, workspaces, openLocalWorkspacePath);
 sessions.register(rpc, streams);
 const relatedThreads = new RelatedThreadsService({
   host: chHost,
@@ -1155,6 +1160,16 @@ const server = createWebServer((request, response) => {
       return;
     }
     if (await sidebarBrowserStack.serveDownload?.(request, response, pathname, trust)) return;
+    if (pathname === SIDEBAR_BROWSER_COOKIES_PATH) {
+      await sidebarBrowserStack.serveCookies?.(
+        request,
+        response,
+        trust,
+        requestAuth,
+        auth !== undefined,
+      );
+      return;
+    }
     if (
       pathname === "/api/workspace-file/download" &&
       (request.method === "GET" || request.method === "HEAD")

@@ -7,6 +7,7 @@ import {
   findReadOnlyAnchorRowIndex,
   type ReadOnlyScrollController,
 } from "./use-read-only-virtualizer.ts";
+import { ProgrammaticScrollMarks, type ScrollCause } from "./follow-policy.ts";
 
 function turnCount(window: SessionEventWindow): number {
   return window.entries.reduce((n, { event }) => n + Number(event.type === "turn/start"), 0);
@@ -190,6 +191,8 @@ export interface PreviewScrollAttachment {
   pauseFollowing(): void;
   /** End the programmatic-scroll guard after post-mount alignment settles. */
   endProgrammaticScroll(): void;
+  /** Record a programmatic scroll write (e.g. from the virtualizer) so async scroll echoes never revoke follow. */
+  recordProgrammaticScroll(target: number, cause?: Exclude<ScrollCause, "reader">): void;
   /** Reconcile after React commits virtual row or size changes. */
   notifyLayout(): void;
   dispose(): void;
@@ -213,6 +216,9 @@ export function attachPreviewScroll(params: {
   let programmaticScroll = false;
   let internalAligning = false;
   let previousTop = 0;
+  let previousFloor = Math.max(0, list.scrollHeight - list.clientHeight);
+  let pendingReaderUpward = 0;
+  const marks = new ProgrammaticScrollMarks();
   let pendingPrepend: PendingPrependAnchor | undefined;
   let restore: PreviewScrollAnchor | undefined;
   let frame = 0;
@@ -255,13 +261,29 @@ export function attachPreviewScroll(params: {
     return pending;
   };
 
+  const writeScrollTop = (target: number, cause: Exclude<ScrollCause, "reader">): void => {
+    const safeTarget = Math.max(0, target);
+    marks.record(safeTarget, cause, 0);
+    list.scrollTop = safeTarget;
+    const landedTop = Math.max(0, list.scrollTop);
+    if (Math.abs(landedTop - safeTarget) > 0.5) {
+      marks.record(landedTop, cause, 0);
+    }
+    previousTop = landedTop;
+    previousFloor = Math.max(0, list.scrollHeight - list.clientHeight);
+    pendingReaderUpward = 0;
+  };
+
   const align = () => {
     const ctrl = currentController();
     internalAligning = true;
     try {
       if (restore) {
+        const beforeTop = Math.max(0, list.scrollTop);
         if (!alignToPreviewScrollAnchor(list, column, restore, ctrl)) {
-          list.scrollTop = restore.top;
+          writeScrollTop(restore.top, "restore");
+        } else if (Math.abs(Math.max(0, list.scrollTop) - beforeTop) > 0.5) {
+          marks.record(list.scrollTop, "restore", 0);
         }
       } else if (pendingPrepend !== undefined) {
         if (ctrl?.virtualized) {
@@ -275,28 +297,46 @@ export function attachPreviewScroll(params: {
             currentRowCount !== pendingPrepend.previousRowCount ||
             (nextAnchorIdx >= 0 && nextAnchorIdx !== pendingPrepend.previousAnchorIndex);
           if (!rowsCommitted) {
-            previousTop = list.scrollTop;
+            pendingReaderUpward = 0;
+            previousTop = Math.max(0, list.scrollTop);
+            previousFloor = Math.max(0, list.scrollHeight - list.clientHeight);
             return;
           }
+          const beforeTop = Math.max(0, list.scrollTop);
           const aligned = alignToPreviewScrollAnchor(list, column, pendingPrepend.anchor, ctrl);
           if (!aligned) {
-            list.scrollTop = Math.max(0, list.scrollHeight - pendingPrepend.distanceFromBottom);
+            writeScrollTop(
+              Math.max(0, list.scrollHeight - pendingPrepend.distanceFromBottom),
+              "prepend",
+            );
+          } else if (Math.abs(Math.max(0, list.scrollTop) - beforeTop) > 0.5) {
+            marks.record(list.scrollTop, "prepend", 0);
           }
           pendingPrepend = undefined;
           setFollowing(list.scrollHeight - list.clientHeight - list.scrollTop <= 4);
         } else {
-          list.scrollTop = list.scrollHeight - pendingPrepend.distanceFromBottom;
+          writeScrollTop(
+            Math.max(0, list.scrollHeight - pendingPrepend.distanceFromBottom),
+            "prepend",
+          );
           pendingPrepend = undefined;
           setFollowing(list.scrollHeight - list.clientHeight - list.scrollTop <= 4);
         }
       } else if (following) {
         if (ctrl?.virtualized) {
+          const beforeTop = Math.max(0, list.scrollTop);
           ctrl.scrollToBottom();
+          const afterTop = Math.max(0, list.scrollTop);
+          if (Math.abs(afterTop - beforeTop) > 0.5) {
+            marks.record(afterTop, "follow", 0);
+          }
         } else {
-          list.scrollTop = list.scrollHeight;
+          writeScrollTop(Math.max(0, list.scrollHeight - list.clientHeight), "follow");
         }
       }
-      previousTop = list.scrollTop;
+      pendingReaderUpward = 0;
+      previousTop = Math.max(0, list.scrollTop);
+      previousFloor = Math.max(0, list.scrollHeight - list.clientHeight);
     } finally {
       internalAligning = false;
     }
@@ -304,19 +344,52 @@ export function attachPreviewScroll(params: {
 
   const onScroll = () => {
     const top = Math.max(0, list.scrollTop);
-    if (top === previousTop) return;
-    if (restore || programmaticScroll) {
+    const floor = Math.max(0, list.scrollHeight - list.clientHeight);
+    const prevTop = previousTop;
+    const prevFloor = previousFloor;
+
+    // Consume a completed write before the equal-position fast path. The browser can
+    // echo a write after align() has already refreshed previousTop, and leaving that
+    // mark alive can swallow a later reader scroll near the same position.
+    if (marks.consume(top, floor) !== null) {
+      pendingReaderUpward = 0;
       previousTop = top;
+      previousFloor = floor;
       return;
     }
-    const floor = Math.max(0, list.scrollHeight - list.clientHeight);
-    if (top < previousTop - 0.5) {
-      setFollowing(false);
-    } else {
-      setFollowing(floor - top <= 4);
+    if (top === prevTop) {
+      previousFloor = floor;
+      return;
     }
-    if (!following && top < previousTop && top <= 16 && autoLoad) void runLoadEarlier();
+    if (restore || programmaticScroll) {
+      pendingReaderUpward = 0;
+      previousTop = top;
+      previousFloor = floor;
+      return;
+    }
+    if (top < prevTop) {
+      // A shrinking scrollHeight clamps scrollTop downward while staying at the floor;
+      // never mistake that passive clamp for an upward reader scroll.
+      const passiveShrinkClamp = floor < prevFloor - 0.5 && Math.abs(floor - top) <= 0.5;
+      if (passiveShrinkClamp) {
+        pendingReaderUpward = 0;
+      } else {
+        pendingReaderUpward += prevTop - top;
+        if (pendingReaderUpward > 0.5) {
+          marks.clearFollowMarks();
+          setFollowing(false);
+          pendingReaderUpward = 0;
+        }
+      }
+    } else {
+      pendingReaderUpward = 0;
+      if (!following && floor - top <= 4) {
+        setFollowing(true);
+      }
+    }
+    if (!following && top < prevTop && top <= 16 && autoLoad) void runLoadEarlier();
     previousTop = top;
+    previousFloor = floor;
   };
 
   const cancelRestore = () => {
@@ -330,6 +403,10 @@ export function attachPreviewScroll(params: {
     cancelRestore();
     pendingPrepend = undefined;
     currentController()?.cancelPendingAlign();
+    marks.clear();
+    pendingReaderUpward = 0;
+    previousTop = Math.max(0, list.scrollTop);
+    previousFloor = Math.max(0, list.scrollHeight - list.clientHeight);
     if (event && "deltaY" in event && typeof (event as WheelEvent).deltaY === "number") {
       if ((event as WheelEvent).deltaY < 0) {
         setFollowing(false);
@@ -443,18 +520,27 @@ export function attachPreviewScroll(params: {
       cancelRestore();
       pendingPrepend = undefined;
       programmaticScroll = true;
+      marks.clearFollowMarks();
+      pendingReaderUpward = 0;
       setFollowing(false);
       previousTop = Math.max(0, list.scrollTop);
+      previousFloor = Math.max(0, list.scrollHeight - list.clientHeight);
     },
     endProgrammaticScroll() {
       programmaticScroll = false;
+      pendingReaderUpward = 0;
       previousTop = Math.max(0, list.scrollTop);
+      previousFloor = Math.max(0, list.scrollHeight - list.clientHeight);
+    },
+    recordProgrammaticScroll(target: number, cause: Exclude<ScrollCause, "reader"> = "reflow") {
+      marks.record(target, cause, 0);
     },
     notifyLayout() {
       align();
     },
     dispose() {
       programmaticScroll = false;
+      marks.clear();
       cancelRestore();
       pendingPrepend = undefined;
       currentController()?.cancelPendingAlign();
@@ -483,6 +569,10 @@ export function usePreviewScroll(
   readonly notifyLayout: () => void;
   readonly pauseFollowing: () => void;
   readonly endProgrammaticScroll: () => void;
+  readonly recordProgrammaticScroll: (
+    target: number,
+    cause?: Exclude<ScrollCause, "reader">,
+  ) => void;
 } {
   const attachmentRef = useRef<PreviewScrollAttachment | null>(null);
   const latestRef = useRef({ autoLoad, loadingOlder });
@@ -526,5 +616,12 @@ export function usePreviewScroll(
     attachmentRef.current?.endProgrammaticScroll();
   }, []);
 
-  return { notifyLayout, pauseFollowing, endProgrammaticScroll };
+  const recordProgrammaticScroll = useCallback(
+    (target: number, cause?: Exclude<ScrollCause, "reader">) => {
+      attachmentRef.current?.recordProgrammaticScroll(target, cause);
+    },
+    [],
+  );
+
+  return { notifyLayout, pauseFollowing, endProgrammaticScroll, recordProgrammaticScroll };
 }

@@ -282,9 +282,11 @@ export function createFixture(
     delegatedThreadActivity?: AppServerHostOptions["delegatedThreadActivity"];
     externalOnly?: boolean;
     sharedHarnessEnablement?: AppServerHostOptions["sharedHarnessEnablement"];
+    availabilityCache?: AppServerHostOptions["availabilityCache"];
     desktopConnected?: AppServerHostOptions["desktopConnected"];
     environment?: NodeJS.ProcessEnv;
     pluginDirectory?: string;
+    pluginLoadTimeoutMs?: number;
     sharedPluginRoots?: readonly string[];
     codexUsage?: boolean;
     externalAdapters?: ReadonlyMap<ExternalHarnessId, FakeHarnessAdapter>;
@@ -365,6 +367,7 @@ export function createFixture(
     ...(options.sharedHarnessEnablement
       ? { sharedHarnessEnablement: options.sharedHarnessEnablement }
       : {}),
+    ...(options.availabilityCache ? { availabilityCache: options.availabilityCache } : {}),
     ...(options.desktopConnected ? { desktopConnected: options.desktopConnected } : {}),
     desktopInput,
     desktopOutput,
@@ -380,6 +383,9 @@ export function createFixture(
       ...(options.environment ?? {}),
     },
     ...(pluginDirectory ? { pluginRoots: [pluginDirectory] } : {}),
+    ...(options.pluginLoadTimeoutMs !== undefined
+      ? { pluginLoadTimeoutMs: options.pluginLoadTimeoutMs }
+      : {}),
     ...(sharedPluginRoots ? { sharedPluginRoots } : {}),
     externalAdapters: new Map<ExternalHarnessId, HarnessAdapter>([
       ...(options.externalAdapters ??

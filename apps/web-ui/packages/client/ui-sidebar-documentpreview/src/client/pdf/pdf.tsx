@@ -13,10 +13,10 @@ import type { PropsLocale, PropsStore } from "@deepseek-ai/dsh-client-ui-slots";
 import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import type { DocumentPreviewProps } from "../document/contract.ts";
 import type { PdfStore, PdfView } from "./store.ts";
-import { renderPdfPage, type PdfDocument, type PdfPageSize } from "./document.ts";
+import { renderPdfPage, type PdfDocument, type PdfPageSize, type PdfTextTask } from "./document.ts";
 import { openPdf } from "./runtime.ts";
 import { PdfWorkerFailure } from "./errors.ts";
-import { pdfTextRenderer } from "./text.ts";
+import { pdfTextRenderer, scheduleOffscreenTextReclaim } from "./text.ts";
 import type { ZoomViewportProps } from "../zoom/ZoomViewport.tsx";
 import type { ZoomLabels, ZoomPreference } from "../zoom/types.ts";
 import type {} from "./locales.ts";
@@ -230,7 +230,7 @@ function PdfPage({
   const [visible, setVisible] = useState(initiallyRequested);
   const renderedZoom = useRef<number | undefined>(undefined);
   const pendingRender = useRef(Promise.resolve());
-  const textTask = useRef<ReturnType<ReturnType<typeof pdfTextRenderer>> | undefined>(undefined);
+  const textTask = useRef<PdfTextTask | undefined>(undefined);
   const [state, setState] = useState<"loading" | "ready">("loading");
   const [failure, setFailure] = useState<{ readonly error: unknown }>();
   const [attempt, setAttempt] = useState(0);
@@ -278,7 +278,11 @@ function PdfPage({
     if (!visible) {
       reclaimCanvas(canvas.current);
       renderedZoom.current = undefined;
-      return;
+      if (textTask.current === undefined) return;
+      return scheduleOffscreenTextReclaim(text.current, () => {
+        textTask.current?.cancel();
+        textTask.current = undefined;
+      });
     }
     if (!requested) return;
     setFailure(undefined);
@@ -286,7 +290,7 @@ function PdfPage({
     const node = canvas.current as HTMLCanvasElement;
     const lifetime = new AbortController();
     const renderSignal = AbortSignal.any([lifetime.signal, signal]);
-    let newText: typeof textTask.current;
+    let newText: PdfTextTask | undefined;
     // PDF.js shares a page proxy across renders; its cancelled task must finish
     // cleanup before another render starts. Visible pages keep their bitmap
     // intact during re-render; offscreen pages reclaim their backing store.
@@ -303,7 +307,10 @@ function PdfPage({
             window.devicePixelRatio * zoom,
             textTask.current === undefined
               ? (pdfPage, viewport) => {
-                  newText = pdfTextRenderer(text.current as HTMLDivElement)(pdfPage, viewport);
+                  newText = pdfTextRenderer(text.current as HTMLDivElement, (mountedTask) => {
+                    textTask.current = mountedTask;
+                    if (newText === mountedTask) newText = undefined;
+                  })(pdfPage, viewport);
                   return newText;
                 }
               : undefined,
@@ -331,7 +338,7 @@ function PdfPage({
           renderedZoom.current = zoom;
         } finally {
           buffer.width = buffer.height = 0;
-          newText?.cancel();
+          if (newText?.mounted?.() !== true) newText?.cancel();
         }
       })
       .catch((error: unknown) => {
@@ -339,7 +346,7 @@ function PdfPage({
       });
     return () => {
       lifetime.abort();
-      newText?.cancel();
+      if (newText?.mounted?.() !== true) newText?.cancel();
     };
   }, [document, page, requested, visible, zoom, signal, attempt, onWidth]);
   const pageStyle =

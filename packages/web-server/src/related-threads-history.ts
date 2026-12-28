@@ -108,7 +108,6 @@ export interface SafeHistoryPageResult {
   readonly turns: RelatedThreadTurn[];
   readonly nextRawCursor: string | null;
   readonly cursorMode: "native" | "legacy";
-  readonly observedSubagentModel?: string;
   readonly bodyUnavailableReason?: RelatedThreadBodyUnavailableReason;
 }
 
@@ -1007,18 +1006,24 @@ export async function readSafeRelatedHistoryPage(input: {
   cursor: DecodedBoundCursor | null;
   limit: number;
   resolveImage?: RelatedThreadImageResolver;
-}): Promise<SafeHistoryPageResult> {
+}): Promise<SafeHistoryPageResult & { readonly displayThread: ChThread }> {
   const projectionContext = { thread: input.thread, harnessId: input.harnessId ?? "codex" };
   const raw = await readSafeRelatedHistoryRawPage(input);
   if (raw.bodyUnavailableReason) {
     return {
+      displayThread: input.thread,
       turns: [],
       nextRawCursor: null,
       cursorMode: raw.cursorMode,
       bodyUnavailableReason: raw.bodyUnavailableReason,
     };
   }
+  const observedModel = input.kind === "subagent" ? raw.observedSubagentModel : undefined;
   return {
+    // Child transcript observations are display metadata, not routing configuration.
+    displayThread: observedModel
+      ? { ...input.thread, model: observedModel, reasoningEffort: null }
+      : input.thread,
     turns: await projectTurnsSequentially(
       raw.turns,
       input.resolveImage ?? defaultResolveImage,
@@ -1026,7 +1031,6 @@ export async function readSafeRelatedHistoryPage(input: {
     ),
     nextRawCursor: raw.nextRawCursor,
     cursorMode: raw.cursorMode,
-    ...(raw.observedSubagentModel ? { observedSubagentModel: raw.observedSubagentModel } : {}),
   };
 }
 

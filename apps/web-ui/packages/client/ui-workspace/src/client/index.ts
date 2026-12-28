@@ -31,7 +31,8 @@ import type {
   WorkspaceId,
   WorkspaceSnapshot,
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
-import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { allowNativeForegroundHandoff, createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { resolveOpenLocalFolderFailureReason } from "./rows/workspace-open-folder.ts";
 import type { HostObservable, SnapshotSelectorHook } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 // Type-only: pulls the Controller service merges.
@@ -714,6 +715,19 @@ export function apply(ctx: Context): void {
       notify({ kind: copied ? "workingDirectoryCopied" : "workingDirectoryCopyFailed" });
     });
   };
+  const openWorkspaceDirectory =
+    workspaces.openDirectory === undefined
+      ? undefined
+      : (workspaceId: WorkspaceId, path?: string): void => {
+          void allowNativeForegroundHandoff()
+            .then(() => workspaces.openDirectory!(workspaceId, path))
+            .catch((error: unknown) => {
+              notify({
+                kind: "openWorkspaceDirectoryFailed",
+                reason: resolveOpenLocalFolderFailureReason(error),
+              });
+            });
+        };
   const copyWorkingDirectoryInjected = (): CopyWorkingDirectoryInjected => ({
     copyWorkingDirectory,
   });
@@ -768,6 +782,7 @@ export function apply(ctx: Context): void {
       uiWorkspace.cancelPrewarmSession();
     },
     copyWorkingDirectory,
+    openWorkspaceDirectory,
     markCompletionsRead: (sessionIds) => {
       ctx.get("uiSession")?.markCompletionsRead(sessionIds);
     },

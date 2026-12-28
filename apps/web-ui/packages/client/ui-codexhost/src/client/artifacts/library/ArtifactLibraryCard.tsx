@@ -3,6 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import clsx from "clsx";
 import {
   ArrowRight01Icon,
+  ArrowUpRight01Icon,
   Delete02Icon,
   MoreHorizontalIcon,
   PencilEdit01Icon,
@@ -25,6 +26,9 @@ export interface ArtifactLibraryCardProps {
   readonly item: ArtifactSummary;
   readonly isTrash: boolean;
   readonly isBusy: boolean;
+  readonly originSessionLabel?: string | undefined;
+  readonly originSessionMuted?: boolean | undefined;
+  readonly onOpenOriginSession?: (() => void) | undefined;
   readonly onOpen: (item: ArtifactSummary) => void;
   readonly onRename: (item: ArtifactSummary, nextTitle: string) => Promise<void>;
   readonly onDelete: (item: ArtifactSummary) => Promise<void>;
@@ -49,6 +53,9 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
   item,
   isTrash,
   isBusy,
+  originSessionLabel,
+  originSessionMuted = false,
+  onOpenOriginSession,
   onOpen,
   onRename,
   onDelete,
@@ -90,9 +97,18 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
     await onRename(item, trimmed);
   };
 
-  const menuItems = useMemo<readonly MenuEntry[]>(
-    () => [
+  const menuItems = useMemo<readonly MenuEntry[]>(() => {
+    const entries: MenuEntry[] = [
       { id: "open", label: t("action.open"), icon: <UiIcon icon={ArrowRight01Icon} size={14} /> },
+    ];
+    if (onOpenOriginSession !== undefined) {
+      entries.push({
+        id: "open-session",
+        label: t("action.goToOriginSession"),
+        icon: <UiIcon icon={ArrowUpRight01Icon} size={14} />,
+      });
+    }
+    entries.push(
       {
         id: "rename",
         label: t("action.rename"),
@@ -105,9 +121,9 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
         icon: <UiIcon icon={Delete02Icon} size={14} />,
         danger: true,
       },
-    ],
-    [t],
-  );
+    );
+    return entries;
+  }, [onOpenOriginSession, t]);
 
   const relativeTime = formatArtifactRelativeTime(item.updatedAt, t);
   const kindLabel = t(kindLabelKey(item.kind));
@@ -168,6 +184,17 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
             <span className={css.time}>{relativeTime}</span>
           </>
         )}
+        {originSessionLabel !== undefined && originSessionLabel.length > 0 && (
+          <>
+            <span className={css.metaSep} aria-hidden="true" />
+            <span
+              className={clsx(css.metaOrigin, originSessionMuted && css.metaOriginMuted)}
+              title={originSessionLabel}
+            >
+              {originSessionLabel}
+            </span>
+          </>
+        )}
       </div>
     </div>
   );
@@ -206,6 +233,7 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
             compact
             onSelect={(id) => {
               if (id === "open") onOpen(item);
+              else if (id === "open-session") onOpenOriginSession?.();
               else if (id === "rename") setRenaming(true);
               else if (id === "delete") void onDelete(item);
             }}

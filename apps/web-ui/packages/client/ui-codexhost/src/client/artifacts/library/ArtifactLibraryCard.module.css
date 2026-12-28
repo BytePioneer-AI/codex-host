@@ -149,10 +149,21 @@
 }
 
 .time {
+  flex: none;
+  white-space: nowrap;
+}
+
+.metaOrigin {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.metaOriginMuted {
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .moreWrap {

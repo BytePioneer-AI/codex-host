@@ -36,6 +36,7 @@ import { artifactNodeDefinition } from "./artifact-node.ts";
 import { artifactsStore, type OpenArtifactRequest } from "./artifacts-store.ts";
 import { ArtifactChatNode } from "./entry/ArtifactChatNode.tsx";
 import { bindArtifactsLocale } from "./entry/GroupArtifactEvents.tsx";
+import { SessionArtifactsButton } from "./entry/SessionArtifactsButton.tsx";
 import {
   ARTIFACTS_PANEL_ID,
   ArtifactsAction,
@@ -44,14 +45,19 @@ import {
 import type { ArtifactsLibraryPageFace } from "./library/ArtifactsLibraryPage.tsx";
 import { LazyArtifactsLibraryPage } from "./library/LazyArtifactsLibraryPage.tsx";
 import { ARTIFACTS_NS, loaders as artifactLocaleLoaders } from "./locales.ts";
+import { matchesSessionId, shouldAutoOpenNewArtifact } from "./session-binding.ts";
 import { LazyShareSettingsSection } from "./share/LazyShareSettingsSection.tsx";
 import { ARTIFACT_SHARE_SETTINGS_SECTION_ID } from "./share/ShareArtifactPopover.tsx";
-import { ArtifactMobileSheet } from "./viewer/ArtifactMobileSheet.tsx";
+import {
+  ArtifactMobileSheet,
+  type ArtifactMobileSheetInjected,
+} from "./viewer/ArtifactMobileSheet.tsx";
 import {
   ARTIFACTS_TAB_ID,
   ARTIFACTS_TAB_KIND,
   ArtifactTabBody,
   ArtifactTabTitle,
+  type ArtifactTabBodyInjected,
 } from "./viewer/ArtifactSidebarTab.tsx";
 
 export { ARTIFACTS_NS, ARTIFACTS_PANEL_ID, ARTIFACTS_TAB_ID, ARTIFACTS_TAB_KIND };
@@ -68,10 +74,6 @@ const AUTO_OPEN_MIN_DESKTOP_PX = 1024;
 
 function isNarrowViewport(): boolean {
   return typeof window !== "undefined" && window.innerWidth < NARROW_VIEWPORT_MAX_PX;
-}
-
-function matchesMountedThreadId(mountedSessionId: string, threadId: string): boolean {
-  return mountedSessionId === threadId || mountedSessionId.endsWith(`:${threadId}`);
 }
 
 export function registerArtifacts(ctx: ClientContext): void {
@@ -110,6 +112,21 @@ export function registerArtifacts(ctx: ClientContext): void {
       ArtifactChatNode,
     ),
   );
+
+  // Conversation header quick-entry button for session artifacts (hidden when count === 0).
+  ctx.inject(["conversation"], (scope) => {
+    scope.slots.inject("conversation.session.header.utilities", () =>
+      scope.slots.register(
+        {
+          name: "conversation.session.header.utilities",
+          id: "codexhost.session-artifacts",
+          order: 75,
+          locale: ARTIFACTS_NS,
+        },
+        SessionArtifactsButton,
+      ),
+    );
+  });
 
   // Wave 3: 1:1 Composer annotation capsule dock + external submission block provider.
   ctx.slots.inject("conversation.input.dock", () =>
@@ -225,6 +242,11 @@ export function registerArtifacts(ctx: ClientContext): void {
     "ui-codexhost: artifacts library handler",
   );
 
+  const openOriginSession = (targetSessionId: string): void => {
+    ctx.layout.selectPanel(null);
+    ctx.uiWorkspace.openSession(targetSessionId as SessionId);
+  };
+
   ctx.slots.inject("main", () =>
     ctx.slots.register(
       {
@@ -232,6 +254,8 @@ export function registerArtifacts(ctx: ClientContext): void {
         key: ARTIFACTS_PANEL_ID,
         locale: ARTIFACTS_NS,
         inject: (): ArtifactsLibraryPageFace => ({
+          sessionsList: ctx.sessions.list,
+          onOpenSession: openOriginSession,
           onClose: () => ctx.layout.selectPanel(null),
         }),
       },
@@ -262,6 +286,10 @@ export function registerArtifacts(ctx: ClientContext): void {
         name: "shell.overlay",
         id: "codexhost.artifact-mobile-sheet",
         locale: ARTIFACTS_NS,
+        inject: (): ArtifactMobileSheetInjected => ({
+          sessionsList: ctx.sessions.list,
+          onOpenOriginSession: openOriginSession,
+        }),
       },
       ArtifactMobileSheet,
     ),
@@ -282,19 +310,22 @@ export function registerArtifacts(ctx: ClientContext): void {
       return;
     }
     const mountedSession = getMountedSidebarSession?.();
-    if (mountedSession === undefined || !matchesMountedThreadId(mountedSession, payload.threadId)) {
+    if (
+      mountedSession === undefined ||
+      !matchesSessionId(mountedSession, payload.threadId, payload.hostId)
+    ) {
       return;
     }
     const artifactId = payload.artifactId;
     const hostId = payload.hostId;
     autoOpenedArtifactIds.add(artifactId);
     void getArtifact(artifactId, { hostId })
-      .then((summary) => {
-        if (summary.headVersion !== 1 || summary.deletedAt !== null) return;
+      .then((detail) => {
+        if (!shouldAutoOpenNewArtifact(detail)) return;
         const currentMounted = getMountedSidebarSession?.();
         if (
           currentMounted === undefined ||
-          !matchesMountedThreadId(currentMounted, payload.threadId!)
+          !matchesSessionId(currentMounted, payload.threadId, hostId)
         ) {
           return;
         }
@@ -343,6 +374,10 @@ export function registerArtifacts(ctx: ClientContext): void {
               name: "sidebar.right.pane.tab",
               key: ARTIFACTS_TAB_ID,
               locale: ARTIFACTS_NS,
+              inject: (): ArtifactTabBodyInjected => ({
+                sessionsList: ctx.sessions.list,
+                onOpenOriginSession: openOriginSession,
+              }),
             },
             ArtifactTabBody,
           ),
@@ -367,7 +402,7 @@ export function registerArtifacts(ctx: ClientContext): void {
 
     scope.effect(
       () =>
-        artifactsStore.setPresenter((request: OpenArtifactRequest): boolean => {
+        artifactsStore.setPresenter((request: OpenArtifactRequest, requestSeq: number): boolean => {
           if (isNarrowViewport()) return false;
           const params = {
             artifactId: request.artifactId,
@@ -378,6 +413,7 @@ export function registerArtifacts(ctx: ClientContext): void {
             ...(request.compareFromVersion !== undefined
               ? { compareFromVersion: request.compareFromVersion }
               : {}),
+            requestSeq,
           };
           try {
             if (request.sessionId !== undefined && request.sessionId.length > 0) {

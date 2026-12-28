@@ -76,7 +76,7 @@ export function ArtifactBarTitle({
   };
 
   const canSwitch =
-    surface === "main" &&
+    (surface === "main" || surface === "sidebar") &&
     onSwitchArtifact !== undefined &&
     switcherItems !== undefined &&
     switcherItems.length > 1;

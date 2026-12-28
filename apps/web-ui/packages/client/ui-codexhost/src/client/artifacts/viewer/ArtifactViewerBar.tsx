@@ -5,6 +5,7 @@ import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight02Icon,
+  ArrowUpRight01Icon,
   Clock02Icon,
   Comment01Icon,
   Download01Icon,
@@ -62,6 +63,8 @@ export interface ArtifactViewerBarProps {
   readonly exporting: boolean;
   readonly showBack?: boolean | undefined;
   readonly onBack?: (() => void) | undefined;
+  readonly originSessionTitle?: string | undefined;
+  readonly onOpenOriginSession?: (() => void) | undefined;
   readonly onSwitchArtifact?: ((artifactId: string) => void) | undefined;
   readonly onModeChange: (mode: ArtifactViewerMode) => void;
   readonly onSelectVersion: (version: number) => void;
@@ -107,6 +110,8 @@ export function ArtifactViewerBar({
   exporting,
   showBack,
   onBack,
+  originSessionTitle,
+  onOpenOriginSession,
   onSwitchArtifact,
   onModeChange,
   onSelectVersion,
@@ -165,11 +170,12 @@ export function ArtifactViewerBar({
         isNarrow,
         isDeleted,
         showOutlineToggle,
+        canOpenOriginSession: onOpenOriginSession !== undefined,
         commentsCount,
         exportItems,
         t,
       }),
-    [commentsCount, exportItems, isDeleted, isNarrow, showOutlineToggle, t],
+    [commentsCount, exportItems, isDeleted, isNarrow, onOpenOriginSession, showOutlineToggle, t],
   );
 
   const handleExportSelect = (id: string): void => {
@@ -184,6 +190,11 @@ export function ArtifactViewerBar({
 
   const isCompact = surface === "sidebar";
   const showWordButtons = surface === "main" && layoutTier === "wide";
+  const backLabel = surface === "sidebar" ? t("session.backToList") : t("library.backToGallery");
+  const originSessionTooltip =
+    originSessionTitle && originSessionTitle.length > 0
+      ? t("action.goToOriginSessionTooltip", { title: originSessionTitle })
+      : t("action.goToOriginSession");
 
   return (
     <>
@@ -198,12 +209,12 @@ export function ArtifactViewerBar({
       >
         <div className={css.left}>
           {showBack && onBack !== undefined && (
-            <Tooltip label={t("library.backToGallery")} side="bottom">
+            <Tooltip label={backLabel} side="bottom">
               <Button
                 variant="ghost"
                 size="sm"
                 className={css.barButton}
-                aria-label={t("library.backToGallery")}
+                aria-label={backLabel}
                 icon={<UiIcon icon={ArrowLeft01Icon} size={15} />}
                 onClick={onBack}
               >
@@ -343,6 +354,22 @@ export function ArtifactViewerBar({
         )}
 
         <div className={css.right}>
+          {!isNarrow && onOpenOriginSession !== undefined && (
+            <Tooltip label={originSessionTooltip} side="bottom">
+              <Button
+                variant="ghost"
+                size="sm"
+                className={css.barButton}
+                aria-label={originSessionTooltip}
+                data-artifact-open-origin-session=""
+                icon={<UiIcon icon={ArrowUpRight01Icon} size={14} />}
+                onClick={onOpenOriginSession}
+              >
+                {showWordButtons ? t("action.goToOriginSession") : undefined}
+              </Button>
+            </Tooltip>
+          )}
+
           {!isNarrow && showOutlineToggle && (
             <Tooltip label={t("action.outline")} side="bottom">
               <Button
@@ -454,7 +481,8 @@ export function ArtifactViewerBar({
               portal
               compact
               onSelect={(id) => {
-                if (id === "rename") setRenaming(true);
+                if (id === "open-origin-session") onOpenOriginSession?.();
+                else if (id === "rename") setRenaming(true);
                 else if (id === "delete") onDelete();
                 else if (id === "outline") onToggleOutline();
                 else if (id === "history") onToggleHistory();

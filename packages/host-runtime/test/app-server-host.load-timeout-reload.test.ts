@@ -7,6 +7,7 @@ import type { ExternalHarnessId } from "@codexhost/protocol-core";
 import { HARNESS_ENABLEMENT_SET_METHOD, harnessIdSchema } from "@codexhost/shared-contracts";
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import { expect, it, vi } from "vitest";
+import type { DelegationControlRegistration } from "../src/delegation-control-registry.js";
 import { HarnessAvailabilityCache } from "../src/availability-cache.js";
 import { HostPluginRuntime } from "../src/host-plugin-runtime.js";
 import { createFixture, requestId, stopFixture, writeRequest } from "./app-server-host-fixture.js";
@@ -558,6 +559,53 @@ it("retains the loadTimeout placeholder when a reload fails and recovers on a la
     await stopFixture(fixtureB);
     await rm(dataA, { recursive: true, force: true });
     await rm(dataB, { recursive: true, force: true });
+  }
+});
+
+it("reloads a loadTimeout placeholder through the delegation CLI inspect path on refresh", async () => {
+  const data = await mkdtemp(path.join(tmpdir(), "codexhost-load-timeout-cli-"));
+  const root = path.join(data, "plugins");
+  const evidence = path.join(data, "events");
+  await mkdir(root);
+  await writeFile(
+    path.join(root, "enabled.json"),
+    JSON.stringify({ version: 1, enabled: ["cli-agent"] }),
+  );
+  await writePlugin(root, "cli-agent", slowPluginCode(evidence, "cli-agent"));
+  let delegation: DelegationControlRegistration | undefined;
+  const fixture = createFixture({
+    mappingStoreDirectory: data,
+    pluginDirectory: root,
+    pluginLoadTimeoutMs: 50,
+    externalOnly: true,
+    onDelegationApi: (api) => {
+      delegation = api;
+      return undefined;
+    },
+  });
+  try {
+    await vi.waitFor(() => expect(delegation).toBeDefined());
+    const api = delegation;
+    if (!api) throw new Error("Missing delegation API");
+    const initial = await api.inspect({ harnessId: "cli-agent" });
+    expect(initial.inspection).toMatchObject({
+      status: "unavailable",
+      error: { retryable: true },
+    });
+    expect(await readFile(evidence, "utf8")).not.toContain("factory-2 ");
+    const refreshed = await api.inspect({ harnessId: "cli-agent", refresh: true });
+    expect(refreshed.inspection).toMatchObject({ status: "ready" });
+    await vi.waitFor(
+      async () => {
+        const text = await readFile(evidence, "utf8");
+        expect(countOccurrences(text, "factory-2 ")).toBe(1);
+        expect(text).toContain("close-1 ");
+      },
+      { timeout: 3_000 },
+    );
+  } finally {
+    await stopFixture(fixture);
+    await rm(data, { recursive: true, force: true });
   }
 });
 

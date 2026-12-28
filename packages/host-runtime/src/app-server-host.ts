@@ -2258,6 +2258,17 @@ export class AppServerHost {
           this.#waitForPlugins().then(() => this.#delegationCoordinator.listHarnesses()),
         inspect: async (input) => {
           await this.#waitForPlugins();
+          if (
+            input.refresh === true &&
+            input.harnessId !== "codex" &&
+            isLoadTimeoutPlaceholder(
+              this.#externalAdapters.get(input.harnessId as ExternalHarnessId),
+            )
+          ) {
+            await this.#harnessPluginReload.reloadLoadTimeoutPlugin(
+              input.harnessId as ExternalHarnessId,
+            );
+          }
           try {
             return await this.#delegationCoordinator.inspect(input);
           } finally {

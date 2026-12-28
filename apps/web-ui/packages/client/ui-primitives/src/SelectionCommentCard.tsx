@@ -7,7 +7,7 @@
  * valid, and how the note joins the draft belong to {@link SelectionActions}.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { CSSProperties, ReactNode, RefObject } from "react";
+import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
 import { observeComposition } from "./keyboard-composition.ts";
 import { useBackDismiss } from "./useModalLayer.ts";
 import css from "./SelectionCommentCard.module.css";
@@ -15,6 +15,38 @@ import css from "./SelectionCommentCard.module.css";
 /** Approximate drawn height in px (excerpt + single-row input), used before measurement. */
 export const COMMENT_CARD_HEIGHT = 104;
 const FIELD_MAX_HEIGHT = 116;
+const VIEWPORT_MARGIN = 8;
+
+interface DragPosition {
+  readonly left: number;
+  readonly top: number;
+}
+
+interface ActiveDrag {
+  readonly pointerId: number;
+  readonly startX: number;
+  readonly startY: number;
+  readonly originLeft: number;
+  readonly originTop: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+function clampCardPosition(left: number, top: number, width: number, height: number): DragPosition {
+  const viewport = window.visualViewport;
+  const offsetLeft = viewport?.offsetLeft ?? 0;
+  const offsetTop = viewport?.offsetTop ?? 0;
+  const viewportWidth = viewport?.width ?? window.innerWidth;
+  const viewportHeight = viewport?.height ?? window.innerHeight;
+  const minLeft = offsetLeft + VIEWPORT_MARGIN;
+  const maxLeft = Math.max(minLeft, offsetLeft + viewportWidth - VIEWPORT_MARGIN - width);
+  const minTop = offsetTop + VIEWPORT_MARGIN;
+  const maxTop = Math.max(minTop, offsetTop + viewportHeight - VIEWPORT_MARGIN - height);
+  return {
+    left: Math.min(Math.max(left, minLeft), maxLeft),
+    top: Math.min(Math.max(top, minTop), maxTop),
+  };
+}
 
 function supportsFieldSizingContent(): boolean {
   return (
@@ -66,6 +98,10 @@ export function SelectionCommentCard({
 }): ReactNode {
   const [value, setValue] = useState("");
   const [unavailable, setUnavailable] = useState(false);
+  const [dragPosition, setDragPosition] = useState<DragPosition | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<ActiveDrag | null>(null);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
   const comment = value.trim();
   useBackDismiss(fieldRef, true, onCancel);
@@ -89,6 +125,91 @@ export function SelectionCommentCard({
     field.style.height = `${String(Math.min(field.scrollHeight, FIELD_MAX_HEIGHT))}px`;
   }, [fieldRef, value]);
 
+  const hasDragPosition = dragPosition !== null;
+  useEffect(() => {
+    if (!hasDragPosition) return;
+    const card = cardRef.current;
+    const viewport = window.visualViewport;
+    const reclamp = (): void => {
+      const currentCard = cardRef.current;
+      if (currentCard === null) return;
+      const rect = currentCard.getBoundingClientRect();
+      setDragPosition((current) => {
+        if (current === null) return null;
+        const clamped = clampCardPosition(current.left, current.top, rect.width, rect.height);
+        return clamped.left === current.left && clamped.top === current.top ? current : clamped;
+      });
+    };
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reclamp);
+    if (card !== null) resize?.observe(card);
+    window.addEventListener("resize", reclamp);
+    viewport?.addEventListener("resize", reclamp);
+    viewport?.addEventListener("scroll", reclamp, { passive: true });
+    return () => {
+      resize?.disconnect();
+      window.removeEventListener("resize", reclamp);
+      viewport?.removeEventListener("resize", reclamp);
+      viewport?.removeEventListener("scroll", reclamp);
+    };
+  }, [hasDragPosition]);
+
+  const endDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (dragRef.current?.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    setDragging(false);
+    try {
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // Synthetic pointer events in tests may not have an active capture.
+    }
+  };
+
+  const onHeaderPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (event.target instanceof Element && event.target.closest("button") !== null) return;
+    const card = cardRef.current;
+    if (card === null) return;
+    const rect = card.getBoundingClientRect();
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      originLeft: rect.left,
+      originTop: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+    setDragging(true);
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Ignore capture failures for synthetic events.
+    }
+  };
+
+  const onHeaderPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const active = dragRef.current;
+    if (active === null || active.pointerId !== event.pointerId) return;
+    const dx = event.clientX - active.startX;
+    const dy = event.clientY - active.startY;
+    if (dx === 0 && dy === 0) return;
+    setDragPosition(
+      clampCardPosition(active.originLeft + dx, active.originTop + dy, active.width, active.height),
+    );
+  };
+
+  const resolvedStyle: CSSProperties =
+    dragPosition === null
+      ? style
+      : {
+          ...style,
+          left: dragPosition.left,
+          top: dragPosition.top,
+          transform: "translateZ(0)",
+        };
+
   const submit = (): void => {
     if (comment === "") return;
     setUnavailable(false);
@@ -97,11 +218,13 @@ export function SelectionCommentCard({
 
   return (
     <div
+      ref={cardRef}
       className={css.card}
       role="dialog"
       aria-label={labels.placeholder}
       data-placement={below ? "below" : "above"}
-      style={style}
+      data-dragging={dragging ? "true" : undefined}
+      style={resolvedStyle}
       data-selection-actions
       onKeyDown={(event) => {
         // Escape closes from any control in the card, but while an IME is
@@ -118,7 +241,15 @@ export function SelectionCommentCard({
         if (event.target !== fieldRef.current) event.preventDefault();
       }}
     >
-      <div className={css.header}>
+      <div
+        className={css.header}
+        data-comment-drag-handle
+        onPointerDown={onHeaderPointerDown}
+        onPointerMove={onHeaderPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onLostPointerCapture={endDrag}
+      >
         <blockquote className={css.excerpt}>{excerpt.replace(/\s+/gu, " ")}</blockquote>
         <button
           type="button"

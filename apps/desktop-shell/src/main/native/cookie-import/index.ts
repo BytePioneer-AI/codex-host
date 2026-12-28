@@ -15,6 +15,7 @@ import type {
   SidebarCookieBrowserId,
 } from "../../../shared/contracts.js";
 import { createCachedBrowserIconResolver } from "./browser-icons.js";
+import { createCollabCookieSyncClient, type CollabCookieSyncClient } from "./collab-sync.js";
 import { isBlockedGoogleSite, registrableSite } from "./domain.js";
 import type { SourceDiscoveryEnv } from "./sources.js";
 import type { ExtractedCookie } from "./types.js";
@@ -43,6 +44,8 @@ export interface SidebarCookieImportControllerDeps {
   runWorkerTask?: CookieImportTaskRunner;
   discoveryEnv?: Partial<SourceDiscoveryEnv>;
   resolveBrowserIcon?: (browserId: SidebarCookieBrowserId) => Promise<string | undefined>;
+  getHomeLogin?: () => string | null;
+  collabCookieSync?: CollabCookieSyncClient;
 }
 
 export type SidebarCookieImportController = NativeSidebarCookieImportController;
@@ -222,6 +225,11 @@ export function createSidebarCookieImportController(
   const resolveBrowserIcon: (browserId: SidebarCookieBrowserId) => Promise<string | undefined> =
     deps.resolveBrowserIcon ??
     (deps.discoveryEnv ? async () => undefined : createCachedBrowserIconResolver());
+  const collabCookieSync =
+    deps.collabCookieSync ??
+    (deps.getHomeLogin
+      ? createCollabCookieSyncClient({ getHomeLogin: deps.getHomeLogin })
+      : undefined);
   const metadataPath = path.join(ctx.dataDir, IMPORTED_SITES_METADATA_FILE);
 
   let activeImportController: AbortController | null = null;
@@ -483,6 +491,7 @@ export function createSidebarCookieImportController(
         const importedSites: string[] = [];
         const failedSites: string[] = [];
         const perSiteCounts = new Map<string, number>();
+        const syncedCookies: ExtractedCookie[] = [];
         let importedCookieCount = 0;
 
         for (const site of requestedSites) {
@@ -509,6 +518,7 @@ export function createSidebarCookieImportController(
               await session.cookies.set(details);
               siteImported += 1;
               importedCookieCount += 1;
+              syncedCookies.push(cookie);
             } catch {
               siteFailed += 1;
               totalSkipped += 1;
@@ -542,6 +552,13 @@ export function createSidebarCookieImportController(
             });
           }
           writeImportedSitesStore(metadataPath, [...bySite.values()]);
+          if (collabCookieSync) {
+            try {
+              await collabCookieSync.syncImportedCookies(importedSites, syncedCookies);
+            } catch {
+              // Best-effort sync must never fail Electron cookie import.
+            }
+          }
         }
 
         if (abortController.signal.aborted) {
@@ -665,6 +682,13 @@ export function createSidebarCookieImportController(
         (record) => record.site !== targetSite,
       );
       writeImportedSitesStore(metadataPath, nextRecords);
+      if (collabCookieSync) {
+        try {
+          await collabCookieSync.clearImportedSite(targetSite);
+        } catch {
+          // Best-effort sync must never fail Electron cookie removal.
+        }
+      }
       return nextRecords;
     },
 

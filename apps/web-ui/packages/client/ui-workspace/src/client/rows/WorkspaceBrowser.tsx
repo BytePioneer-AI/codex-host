@@ -128,7 +128,7 @@ import { nativeSectionOrderKey, RECENTS_SECTION_KEY } from "./section-order.ts";
 import { useSidebarSectionOrder } from "./use-sidebar-section-order.ts";
 import { MoveSectionForm } from "./MoveSectionForm.tsx";
 import { HostScopeTabBar } from "./HostScopeFilter.tsx";
-import { useRecentPagination } from "./recent-pagination.ts";
+import { useRecentTreePagination } from "./recent-pagination.ts";
 import {
   localReorderGapTarget,
   isInsideSectionDropExclusion,
@@ -1251,16 +1251,16 @@ function SessionTree({
     rowState.pinnedSessionIds,
     rowState.sectionedSessionIds,
   ]);
-  const recentGroup = groups.find((group) => group.workspaceId === undefined);
-  const recentSessionLimit = recentGroup
-    ? (sessionLimits[recentGroup.key] ?? GROUP_INITIAL_ROWS)
-    : GROUP_INITIAL_ROWS;
-  const { canContinue: canContinueRecent, continueRecent } = useRecentPagination({
+  const {
+    recentGroup,
+    canContinue: canContinueRecent,
+    continueRecent,
+  } = useRecentTreePagination({
     list,
     catalogList,
-    recentGroup,
+    groups,
+    sessionLimits,
     recentGroupRooms,
-    recentSessionLimit,
     current,
     revealSessionId,
     hiddenMetadataSessionIds,

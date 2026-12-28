@@ -7,6 +7,7 @@ import {
   recentShouldPrefetchPage,
   recentSidebarWindow,
   SIDEBAR_PAGE_ROWS,
+  GROUP_INITIAL_ROWS,
   type RecentSidebarGroupRoom,
 } from "./sidebar-window.ts";
 
@@ -35,6 +36,34 @@ type RecentPaginationState = {
   readonly canContinue: boolean;
   readonly continueRecent: () => void;
 };
+
+type RecentTreePaginationProps = Omit<
+  RecentPaginationProps,
+  "recentGroup" | "recentSessionLimit"
+> & {
+  groups: readonly GroupNode[];
+  sessionLimits: Readonly<Record<string, number>>;
+};
+
+export function useRecentTreePagination({
+  groups,
+  sessionLimits,
+  ...props
+}: RecentTreePaginationProps): RecentPaginationState & {
+  readonly recentGroup: GroupNode | undefined;
+} {
+  const recentGroup = groups.find((group) => group.workspaceId === undefined);
+  return {
+    ...useRecentPagination({
+      ...props,
+      recentGroup,
+      recentSessionLimit: recentGroup
+        ? (sessionLimits[recentGroup.key] ?? GROUP_INITIAL_ROWS)
+        : GROUP_INITIAL_ROWS,
+    }),
+    recentGroup,
+  };
+}
 
 export function catalogPaginationKey(list: CatalogPaginationSnapshot): string {
   return [

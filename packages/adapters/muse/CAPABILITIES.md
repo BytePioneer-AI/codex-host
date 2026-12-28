@@ -71,6 +71,8 @@
 
 - `tsconfig.json`：添加 `./packages/adapters/muse/tsconfig.json` project reference。
 - `scripts/release/harness-plugins.json`：将 `packages/adapters/muse` 加入预装插件清单。
+- `packages/host-runtime/test/installed-harness-plugins.test.ts`：在预装插件清单测试中加入 `muse`。
+- `docs/operations/environment-variables.md`：补充 `CODEXHOST_MUSE_COMMAND` 与 `CODEXHOST_MUSE_PROVIDER` 说明。
 
 ## 验证记录
 

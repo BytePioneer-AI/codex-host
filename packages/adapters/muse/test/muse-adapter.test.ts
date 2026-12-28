@@ -50,6 +50,24 @@ describe("muse plugin manifest and factory", () => {
     expect(inspection.status).toBe("notInstalled");
     await adapter.close();
   });
+
+  it("rejects conflicting unattended-full-access and explicit permissionModeId before spawning", async () => {
+    const adapter = new MuseAdapter({
+      command: path.resolve(import.meta.dirname, "definitely-missing-muse-binary"),
+      provider: "echo",
+    });
+    const result = await adapter.open({
+      kind: "create",
+      cwd: process.cwd(),
+      executionPolicy: "unattended-full-access",
+      permissionModeId: "denyUnmatched" as never,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe("invalidRequest");
+    }
+    await adapter.close();
+  });
 });
 
 describe.skipIf(!REAL_MUSE_PATH)("muse live echo integration", () => {

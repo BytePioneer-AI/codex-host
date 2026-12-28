@@ -254,7 +254,6 @@ interface ActiveTurnState {
     { item: HostItem; itemId: HostItemId; text: string; started: boolean; completed: boolean }
   >;
   itemSnapshots: HostItemSnapshot[];
-  cancellationRequested: boolean;
   startedEmitted: boolean;
   settled: boolean;
   done: Promise<void>;
@@ -608,6 +607,23 @@ class MuseHarnessSession implements HarnessSession {
   }
 
   async open(input: OpenSessionInput): Promise<HarnessResult<void>> {
+    if (
+      input.kind === "create" &&
+      input.executionPolicy === "unattended-full-access" &&
+      input.permissionModeId &&
+      input.permissionModeId !== "allowAll"
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: "invalidRequest",
+          message: `Conflicting session options: executionPolicy "unattended-full-access" cannot be combined with permissionModeId "${input.permissionModeId}"`,
+          retryable: false,
+          stage: "open",
+        },
+      };
+    }
+
     try {
       await this.#client.start();
       await this.#client.initialize(MUSE_CLIENT_INFO);
@@ -1292,7 +1308,6 @@ class MuseHarnessSession implements HarnessSession {
           input: command.input,
           items: new Map(),
           itemSnapshots: [],
-          cancellationRequested: false,
           startedEmitted: false,
           settled: false,
           done,
@@ -1363,7 +1378,6 @@ class MuseHarnessSession implements HarnessSession {
             },
           };
         }
-        turn.cancellationRequested = true;
         try {
           await this.#client.request("turn/cancel", {
             commandId: generateUuidV7(),

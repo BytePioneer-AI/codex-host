@@ -15,6 +15,7 @@ vi.mock("node:child_process", async (original) => ({
 import {
   CodexHomeMismatchError,
   assertHostMatchesRequestedCodexHome,
+  normalizeCodexHomeKey,
 } from "../src/codex-home-match.js";
 import { HostClientChannel, type HostClientUpdate } from "../src/host-client-channel.js";
 import { ensureHostService } from "../src/host-service-launch.js";
@@ -322,6 +323,17 @@ it("rejects ensureHostService when an online service Host runs a different expli
   ).resolves.toBeUndefined();
   expect(execFileMock).not.toHaveBeenCalled();
 
+  if (process.platform === "win32") {
+    await expect(
+      ensureHostService({
+        launcher: path.join(root, "codexhost"),
+        runtime: path.join(root, "host-runtime.mjs"),
+        dataDirectory: root,
+        environment: { Codex_Home: requestedHome },
+      }),
+    ).rejects.toThrow(/does not match requested/u);
+  }
+
   // Conflicting explicit codexHome rejects instead of silently attaching to the running Host.
   await expect(
     ensureHostService({
@@ -334,6 +346,10 @@ it("rejects ensureHostService when an online service Host runs a different expli
     }),
   ).rejects.toThrow(/does not match requested/u);
   expect(execFileMock).not.toHaveBeenCalled();
+});
+
+it("preserves a literal trailing backslash in POSIX home names", () => {
+  expect(normalizeCodexHomeKey("/home/demo\\", "linux")).toBe("/home/demo\\");
 });
 
 it("rejects isolated requestedSource even without an explicit requestedCodexHome path", async () => {

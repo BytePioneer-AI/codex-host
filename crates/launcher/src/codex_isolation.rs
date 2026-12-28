@@ -67,7 +67,7 @@ fn comparison_key(path: &Path) -> String {
     } else {
         raw.into_owned()
     };
-    while text.len() > 1 && (text.ends_with('/') || text.ends_with('\\')) {
+    while text.len() > 1 && text.ends_with(std::path::MAIN_SEPARATOR) {
         if cfg!(target_os = "windows") && text.len() == 3 && text.as_bytes().get(1) == Some(&b':') {
             break;
         }
@@ -413,7 +413,19 @@ fn apply_desktop_paths(
     mut inherited: crate::DesktopEnvironment,
     live: Option<&LiveSharedHostCodexHome>,
 ) -> Result<Vec<&'static str>, Box<dyn Error>> {
-    let removed = inherited_path_removals(data, home, &inherited)?;
+    // A local GUI opened over SSH must resolve the local Host, just as if it
+    // had been started outside the remote login profile. Do not change the listener.
+    let removed =
+        if env_var_value(&inherited, crate::REMOTE_SSH_MANAGED_ENV) == Some(OsStr::new("1")) {
+            vec![
+                crate::REMOTE_SSH_MANAGED_ENV,
+                "CODEX_HOME",
+                "CODEX_ELECTRON_USER_DATA_PATH",
+                MANAGED_CODEX_HOME_SOURCE_ENV,
+            ]
+        } else {
+            inherited_path_removals(data, home, &inherited)?
+        };
     // Direct launches inherit the process environment; AppX and LaunchServices
     // receive a forwarded list. Both must start from the same explicit overrides.
     let keep =
@@ -430,10 +442,13 @@ pub(crate) fn apply_desktop_overrides(
     managed_data_directory: Option<&OsStr>,
     variables: &mut crate::DesktopEnvironment,
 ) -> Result<Vec<&'static str>, Box<dyn Error>> {
+    // The managed directory has already excluded the SSH profile. Reading
+    // CODEXHOST_DATA_DIR again here would select the remote listener's directory.
+    let home = crate::startup_record::home_directory();
     let effective_data_directory = managed_data_directory
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
-        .or_else(crate::startup_record::data_directory);
+        .or_else(|| home.as_ref().map(|path| path.join(".codexhost")));
     let current_env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let live_shared_host = effective_data_directory
         .as_deref()
@@ -441,7 +456,7 @@ pub(crate) fn apply_desktop_overrides(
     apply_desktop_paths(
         variables,
         effective_data_directory.as_deref(),
-        crate::startup_record::home_directory().as_deref(),
+        home.as_deref(),
         current_env,
         live_shared_host.as_ref(),
     )
@@ -554,6 +569,14 @@ mod tests {
                 .is_empty()
         );
 
+        // A GUI opened from this shell still belongs to the target machine's local Desktop.
+        let mut desktop = Vec::new();
+        let mut shell = ssh_env;
+        shell.push(("CODEX_HOME".into(), root.join("remote").into_os_string()));
+        let removed =
+            apply_desktop_paths(&mut desktop, Some(&data), Some(&home), shell, None).unwrap();
+        assert!(removed.contains(&"CODEX_HOME"));
+        assert_eq!(desktop, overrides);
         fs::remove_dir_all(root).unwrap();
     }
 

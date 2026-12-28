@@ -32,10 +32,7 @@ export function normalizeCodexHomeKey(
   const raw = platform === "win32" ? stripWindowsVerbatim(canonicalHome) : canonicalHome;
   let normalized = paths.normalize(raw);
   const root = paths.parse(normalized).root;
-  while (
-    normalized.length > root.length &&
-    (normalized.endsWith("/") || normalized.endsWith("\\"))
-  ) {
+  while (normalized.length > root.length && normalized.endsWith(paths.sep)) {
     normalized = normalized.slice(0, -1);
   }
   return platform === "win32" ? normalized.toLowerCase() : normalized;
@@ -66,6 +63,14 @@ export async function codexHomeScopeFromPath(
     canonicalCodexHomePath(codexHome),
     canonicalCodexHomePath(defaultHome),
   ]);
+  return codexHomeScopeKey(canonicalActive, canonicalDefault, platform);
+}
+
+export function codexHomeScopeKey(
+  canonicalActive: string,
+  canonicalDefault: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
   const activeKey = normalizeCodexHomeKey(canonicalActive, platform);
   const defaultKey = normalizeCodexHomeKey(canonicalDefault, platform);
   if (activeKey === defaultKey) return "shared";
@@ -78,18 +83,41 @@ export interface RequestedCodexHome {
   readonly explicitFlag: boolean;
 }
 
+/** Object spread loses Windows process.env's case-insensitive lookup. Normalize each
+ * input before overlaying launch overrides so a differently cased key still wins. */
+export function normalizeCodexEnvironment(
+  source: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  if (platform !== "win32") return source;
+  return Object.fromEntries(
+    Object.entries(source).map(([key, value]) => {
+      const upper = key.toUpperCase();
+      return [
+        upper === "CODEX_HOME" ||
+        upper === "CODEX_ELECTRON_USER_DATA_PATH" ||
+        upper === "CODEXHOST_DATA_DIR" ||
+        upper === "CODEXHOST_MANAGED_CODEX_HOME_SOURCE"
+          ? upper
+          : key,
+        value,
+      ];
+    }),
+  );
+}
+
 /** A Web supervisor can outlive the Host which provided its managed home. */
 export async function hostServiceEnvironment(
   launch?: HostServiceLaunch,
 ): Promise<NodeJS.ProcessEnv> {
-  const env = { ...process.env, ...launch?.environment };
+  const overrides = normalizeCodexEnvironment(launch?.environment ?? {});
+  const env = { ...normalizeCodexEnvironment(process.env), ...overrides };
   const source = env.CODEXHOST_MANAGED_CODEX_HOME_SOURCE;
   if (!launch?.codexHome && (source === "shared" || source === "isolated")) {
     // An explicit replacement of one path does not change the provenance of the other.
     const explicit = (key: string) =>
-      launch?.environment &&
-      Object.hasOwn(launch.environment, key) &&
-      !Object.hasOwn(launch.environment, "CODEXHOST_MANAGED_CODEX_HOME_SOURCE");
+      Object.hasOwn(overrides, key) &&
+      !Object.hasOwn(overrides, "CODEXHOST_MANAGED_CODEX_HOME_SOURCE");
     const data =
       launch?.dataDirectory ?? env.CODEXHOST_DATA_DIR ?? path.join(homedir(), ".codexhost");
     const managed =

@@ -1,9 +1,14 @@
-import { createHash, randomBytes } from "node:crypto";
-import { mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
-  codexHomeScopeSchema,
+  canonicalCodexHomePath as canonicalCodexHome,
+  codexHomeScopeKey,
+  normalizeCodexEnvironment,
+  normalizeCodexHomeKey,
+} from "@codexhost/desktop-control";
+import {
   codexIsolationStateSchema,
   type CodexHomeScope,
   type CodexHomeSource,
@@ -53,7 +58,7 @@ export function codexHomeEnvironment(
   resolution: CodexHomeResolution,
 ): NodeJS.ProcessEnv & { CODEX_HOME: string } {
   const env: NodeJS.ProcessEnv & { CODEX_HOME: string } = {
-    ...environment,
+    ...normalizeCodexEnvironment(environment),
     CODEX_HOME: resolution.effectiveHome,
   };
   if (resolution.overridden) delete env[CODEX_MANAGED_HOME_SOURCE_ENV];
@@ -61,65 +66,14 @@ export function codexHomeEnvironment(
   return env;
 }
 
-/** Resolve aliases even when the last directories have not been created yet. */
-export async function canonicalCodexHome(home: string): Promise<string> {
-  const absolute = path.resolve(home);
-  try {
-    return await realpath(absolute);
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-    const parent = path.dirname(absolute);
-    if (parent === absolute) throw error;
-    return path.join(await canonicalCodexHome(parent), path.basename(absolute));
-  }
-}
-
-function stripExtendedWindowsPrefix(value: string): string {
-  if (value.startsWith("\\\\?\\UNC\\")) return `\\\\${value.slice(8)}`;
-  if (value.startsWith("\\\\?\\")) return value.slice(4);
-  return value;
-}
-
-/** Platform-normalized comparison key for an already-canonicalized Codex home path. */
-export function normalizeCodexHomeComparisonKey(
-  canonicalHome: string,
-  platform: NodeJS.Platform = process.platform,
-): string {
-  const paths = platform === "win32" ? path.win32 : path.posix;
-  const raw = platform === "win32" ? stripExtendedWindowsPrefix(canonicalHome) : canonicalHome;
-  let normalized = paths.normalize(raw);
-  const root = paths.parse(normalized).root;
-  while (
-    normalized.length > root.length &&
-    (normalized.endsWith("/") || normalized.endsWith("\\"))
-  ) {
-    normalized = normalized.slice(0, -1);
-  }
-  return platform === "win32" ? normalized.toLowerCase() : normalized;
-}
+export { canonicalCodexHome, codexHomeScopeKey };
 
 export function sameCanonicalCodexHome(
   left: string,
   right: string,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  return (
-    normalizeCodexHomeComparisonKey(left, platform) ===
-    normalizeCodexHomeComparisonKey(right, platform)
-  );
-}
-
-/** Single-point non-sensitive scope identifier derived from the canonical active Codex home. */
-export function codexHomeScopeKey(
-  canonicalEffectiveHome: string,
-  canonicalDefaultHome: string,
-  platform: NodeJS.Platform = process.platform,
-): CodexHomeScope {
-  if (sameCanonicalCodexHome(canonicalEffectiveHome, canonicalDefaultHome, platform)) {
-    return CODEX_SHARED_SCOPE_KEY;
-  }
-  const key = normalizeCodexHomeComparisonKey(canonicalEffectiveHome, platform);
-  return codexHomeScopeSchema.parse(createHash("sha256").update(key).digest("hex").slice(0, 32));
+  return normalizeCodexHomeKey(left, platform) === normalizeCodexHomeKey(right, platform);
 }
 
 export function codexIsolationSettingsPath(dataDirectory: string): string {
@@ -287,8 +241,9 @@ export async function resolveCodexHome(
   );
 
   const cliHome = options.cliCodexHome?.trim();
-  const envHome = options.environment.CODEX_HOME?.trim();
-  const managedEnvSource = parseManagedSource(options.environment[CODEX_MANAGED_HOME_SOURCE_ENV]);
+  const env = normalizeCodexEnvironment(options.environment, platform);
+  const envHome = env.CODEX_HOME?.trim();
+  const managedEnvSource = parseManagedSource(env[CODEX_MANAGED_HOME_SOURCE_ENV]);
   const explicitCliSource = parseCliSource(options.cliCodexHomeSource);
 
   let source: CodexHomeSource;

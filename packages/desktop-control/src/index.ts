@@ -6,6 +6,8 @@ export {
   assertHostMatchesRequestedCodexHome,
   canonicalCodexHomePath,
   codexHomeScopeFromPath,
+  codexHomeScopeKey,
+  normalizeCodexEnvironment,
   normalizeCodexHomeKey,
   requestedCodexHomeFromLaunch,
   sameCanonicalCodexHomePath,

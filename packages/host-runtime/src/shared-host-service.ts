@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { discoverHostClientChannel, isHostClientChannelOnline } from "@codexhost/desktop-control";
+import {
+  discoverHostClientChannel,
+  isHostClientChannelOnline,
+  normalizeCodexEnvironment,
+} from "@codexhost/desktop-control";
 import { AppServerHost } from "./app-server-host.js";
 import {
   CodexIsolationConfigError,
@@ -104,7 +108,8 @@ export async function runSharedHostService(
       await ready("A Desktop-owned Host is running; update and restart it first\n");
       return 1;
     }
-    const requestedCodexHome = values["codex-home"]?.trim() || environment.CODEX_HOME?.trim();
+    const requestedCodexHome =
+      values["codex-home"]?.trim() || normalizeCodexEnvironment(environment).CODEX_HOME?.trim();
     if (requestedCodexHome) {
       if (existing.nativeCodexHome) {
         const [requestedCanonical, runningCanonical] = await Promise.all([

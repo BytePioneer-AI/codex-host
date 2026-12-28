@@ -1870,3 +1870,170 @@ it("ignores the hint without acknowledged history", async () => {
   await channel.snapshot("native-thread", { nativeFirstHistory: "turnSeen" });
   expect(lists()).toBe(1);
 });
+
+it("suppresses client events for ephemeral native threads and clears tracking on unload", () => {
+  const { channel, events } = snapshotChannel();
+  const observed: Array<{ threadId: string; method: string }> = [];
+  events.subscribe((event) => {
+    if (event.type === "changed") observed.push({ threadId: event.threadId, method: event.method });
+  });
+
+  channel.observeMessage({
+    method: "thread/started",
+    params: { thread: { ...thread, id: "eph-1", ephemeral: true } },
+  });
+  channel.observeMessage({
+    method: "turn/started",
+    params: { threadId: "eph-1", turn: { id: "turn-eph" } },
+  });
+  channel.observeMessage({
+    method: "thread/status/changed",
+    params: { threadId: "eph-1", status: { type: "active" } },
+  });
+  channel.observeMessage({
+    method: "turn/completed",
+    params: { threadId: "eph-1", turn: { id: "turn-eph", status: "completed" } },
+  });
+  channel.observeMessage({ method: "thread/closed", params: { threadId: "eph-1" } });
+
+  channel.observeMessage({
+    method: "thread/started",
+    params: { thread: { ...thread, id: "eph-2", ephemeral: true } },
+  });
+  channel.observeMessage({
+    method: "thread/status/changed",
+    params: { threadId: "eph-2", status: { type: "notLoaded" } },
+  });
+
+  channel.observeMessage({
+    method: "thread/started",
+    params: { thread: { ...thread, id: "regular-1", ephemeral: false } },
+  });
+  expect(observed).toEqual([{ threadId: "regular-1", method: "thread/started" }]);
+
+  observed.length = 0;
+  channel.resetGeneration();
+  expect(observed).toEqual([{ threadId: "regular-1", method: "thread/status/changed" }]);
+});
+
+it("handles ephemeral threads in snapshot without failing on unsupported turns/queue RPCs, while preserving genuine errors", async () => {
+  const ephemeralThread: JsonObject = { ...thread, id: "eph-cold", ephemeral: true };
+  const ephemeralTurnsError = {
+    code: -32600,
+    message: "ephemeral threads do not support thread/turns/list",
+  };
+  const ephemeralQueueError = (id: string) => ({
+    code: -32600,
+    message: `ephemeral thread does not support queued submissions: ${id}`,
+  });
+
+  // Cold readOnly snapshot where thread/read and thread/turns/list race in parallel.
+  const coldCalls: string[] = [];
+  const coldChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => undefined,
+    async request(method): Promise<NativeClientReply> {
+      coldCalls.push(method);
+      if (method === "thread/read") {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        return { result: { thread: ephemeralThread } };
+      }
+      if (method === "thread/turns/list") return { error: ephemeralTurnsError };
+      throw new Error(`Unexpected native method ${method}`);
+    },
+  });
+  const firstCold = await coldChannel.snapshot(
+    "eph-cold",
+    { truncateToolOutput: true },
+    { readOnly: true },
+  );
+  expect(firstCold.thread.ephemeral).toBe(true);
+  expect(firstCold.turnsPage).toEqual({ data: [], nextCursor: null });
+
+  // Once learned as ephemeral, subsequent snapshots skip thread/turns/list altogether.
+  coldCalls.length = 0;
+  const secondCold = await coldChannel.snapshot(
+    "eph-cold",
+    { truncateToolOutput: true },
+    { readOnly: true },
+  );
+  expect(secondCold.turnsPage).toEqual({ data: [], nextCursor: null });
+  expect(coldCalls).toEqual(["thread/read"]);
+
+  // Non-readOnly snapshot with includeQueue learns ephemeral from thread/resume and skips turns + queue.
+  const liveCalls: string[] = [];
+  const liveThread: JsonObject = { ...thread, id: "eph-live", ephemeral: true };
+  const liveChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => undefined,
+    async request(method): Promise<NativeClientReply> {
+      liveCalls.push(method);
+      if (method === "thread/resume") return { result: { thread: liveThread, model: "gpt-5.4" } };
+      if (method === "thread/read") return { result: { thread: liveThread } };
+      throw new Error(`Unexpected native method ${method}`);
+    },
+  });
+  const liveSnapshot = await liveChannel.snapshot("eph-live", {}, { includeQueue: true });
+  expect(liveSnapshot.turnsPage).toEqual({ data: [], nextCursor: null });
+  expect(liveSnapshot.queue).toEqual({ items: [], pausedReason: null });
+  expect(liveCalls).toEqual(["thread/resume", "thread/read"]);
+
+  // Parallel race on an already-resumed ephemeral thread tolerates exact ephemeral turns & queue errors.
+  const raceThread: JsonObject = { ...thread, id: "eph-race", ephemeral: true };
+  const raceChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => undefined,
+    async request(method): Promise<NativeClientReply> {
+      if (method === "thread/resume") {
+        // Simulate resume without ephemeral flag so thread/read discovers it in parallel.
+        return { result: { thread: { ...thread, id: "eph-race" }, model: "gpt-5.4" } };
+      }
+      if (method === "thread/read") {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        return { result: { thread: raceThread } };
+      }
+      if (method === "thread/turns/list") return { error: ephemeralTurnsError };
+      if (method === "thread/queue/list") return { error: ephemeralQueueError("eph-race") };
+      throw new Error(`Unexpected native method ${method}`);
+    },
+  });
+  const raceSnapshot = await raceChannel.snapshot("eph-race", {}, { includeQueue: true });
+  expect(raceSnapshot.turnsPage).toEqual({ data: [], nextCursor: null });
+  expect(raceSnapshot.queue).toEqual({ items: [], pausedReason: null });
+
+  // Genuine errors on ephemeral threads and unexpected ephemeral errors on persistent threads must still reject.
+  const persistentErrChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => undefined,
+    async request(method): Promise<NativeClientReply> {
+      if (method === "thread/resume") return { result: { thread, model: "gpt-5.4" } };
+      if (method === "thread/read") return { result: { thread: { ...thread, ephemeral: false } } };
+      if (method === "thread/turns/list") return { error: ephemeralTurnsError };
+      throw new Error(`Unexpected native method ${method}`);
+    },
+  });
+  await expect(
+    persistentErrChannel.snapshot("native-thread", {
+      acknowledgeHistory: true,
+      nativeFirstHistory: "turnSeen",
+    }),
+  ).rejects.toMatchObject(ephemeralTurnsError);
+
+  const ephemeralInternalErrChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => undefined,
+    async request(method): Promise<NativeClientReply> {
+      if (method === "thread/read") {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        return { result: { thread: ephemeralThread } };
+      }
+      if (method === "thread/turns/list") {
+        return { error: { code: -32603, message: "internal storage error" } };
+      }
+      throw new Error(`Unexpected native method ${method}`);
+    },
+  });
+  await expect(
+    ephemeralInternalErrChannel.snapshot("eph-cold", {}, { readOnly: true }),
+  ).rejects.toMatchObject({ code: -32603, message: "internal storage error" });
+});

@@ -32,6 +32,7 @@ export interface UiCardShellLabels {
   readonly expandView: string;
   readonly collapse: string;
   readonly retry: string;
+  readonly cancel: string;
 }
 
 export interface UiCardShellProps {
@@ -48,6 +49,7 @@ export interface UiCardShellProps {
   readonly recipientLabel?: string | undefined;
   readonly error?: string | undefined;
   readonly onRetry?: (() => void) | undefined;
+  readonly onCancel?: (() => void) | undefined;
   readonly headerCenter?: ReactNode | undefined;
   readonly headerActions?: ReactNode | undefined;
   readonly labels: UiCardShellLabels;
@@ -69,6 +71,7 @@ export function UiCardShell({
   recipientLabel,
   error,
   onRetry,
+  onCancel,
   headerCenter,
   headerActions,
   labels,
@@ -256,24 +259,38 @@ export function UiCardShell({
           className={css.externalStatusRow}
           data-ui-card-external-status={submitting ? "submitting" : "pending"}
         >
-          {submitting ? (
-            <>
-              <StateDot state="ongoing" size={10} />
-              <span>{labels.submitting}</span>
-            </>
-          ) : (
-            <>
-              <span className={css.externalPendingDot} aria-hidden="true" />
-              <span>{labels.waitingForConfirm}</span>
-              {recipientLabel && (
-                <>
-                  <span className={css.externalStatusSep} aria-hidden="true">
-                    ·
-                  </span>
-                  <span className={css.externalStatusRecipient}>{recipientLabel}</span>
-                </>
-              )}
-            </>
+          <div className={css.externalStatusMeta}>
+            {submitting ? (
+              <>
+                <StateDot state="ongoing" size={10} />
+                <span>{labels.submitting}</span>
+              </>
+            ) : (
+              <>
+                <span className={css.externalPendingDot} aria-hidden="true" />
+                <span>{labels.waitingForConfirm}</span>
+                {recipientLabel && (
+                  <>
+                    <span className={css.externalStatusSep} aria-hidden="true">
+                      ·
+                    </span>
+                    <span className={css.externalStatusRecipient}>{recipientLabel}</span>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+          {onCancel !== undefined && isPending && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className={css.externalCancelButton}
+              disabled={submitting}
+              data-ui-card-cancel=""
+              onClick={submitting ? undefined : onCancel}
+            >
+              {labels.cancel}
+            </Button>
           )}
         </div>
       )}

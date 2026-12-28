@@ -365,6 +365,7 @@
   "summaryIsland.toggleClose": "Masquer le panneau d'aperçu",
   "summaryIsland.toggleOpen": "Afficher le panneau d'aperçu",
   "title": "Importer des sessions",
+  "uiCards.action.cancel": "Annuler",
   "untitled": "Session sans titre",
   "usage.cache.average": "Taux moyen de cache",
   "usage.cache.latest": "Dernier taux de cache (CH)",

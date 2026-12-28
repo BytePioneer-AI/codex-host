@@ -1,7 +1,20 @@
 /** Image references from an assistant message, independent of presentation details like titles. */
+import { relative } from "node:path";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 const cached = new WeakMap<object, { text: string; urls: ReadonlySet<string> }>();
+
+/** Path spellings a local image can have in an assistant's Markdown. */
+export function markdownImagePaths(path: string, cwd?: string): readonly string[] {
+  const forward = path.replaceAll("\\", "/");
+  const paths = [forward];
+  if (/^[a-z]:\//iu.test(forward)) paths.push("/" + forward);
+  if (cwd) {
+    const local = relative(cwd, path).replaceAll("\\", "/");
+    paths.push(local, "./" + local);
+  }
+  return paths;
+}
 
 export function markdownImages(item: object, text: string): ReadonlySet<string> {
   const previous = cached.get(item);

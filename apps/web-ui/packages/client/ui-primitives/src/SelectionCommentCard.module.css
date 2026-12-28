@@ -16,10 +16,26 @@
   animation: selection-comment-in 170ms var(--dsw-ease-spring);
 }
 
+.card[data-dragging="true"],
+.card[data-dragged="true"] {
+  animation: none;
+}
+
+.card[data-dragging="true"] {
+  user-select: none;
+}
+
 .header {
   display: flex;
   align-items: flex-start;
   gap: 8px;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.card[data-dragging="true"] .header {
+  cursor: grabbing;
 }
 
 .excerpt {

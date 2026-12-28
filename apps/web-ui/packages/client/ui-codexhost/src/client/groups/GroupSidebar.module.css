@@ -322,6 +322,7 @@
   align-items: center;
   justify-content: center;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsh-group-avatar-ring, var(--dsh-row-surface));
   color: var(--ch-peer-dot-color);
   pointer-events: none;

@@ -64,6 +64,7 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-static-blue-500);
 }
 
@@ -178,6 +179,7 @@
   height: 5px;
   flex: none;
   border-radius: 50%;
+  corner-shape: round;
   background: color-mix(in srgb, var(--dsw-static-blue-500) 78%, transparent);
 }
 

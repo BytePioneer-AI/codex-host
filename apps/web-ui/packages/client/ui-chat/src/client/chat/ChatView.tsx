@@ -602,6 +602,7 @@ export function ChatView({
   );
   const messageRewind = useMessageRewind({
     sessionId,
+    t,
     rewindMessage,
     restoreRewoundPrompt,
     targets: rewindProjection?.targets,

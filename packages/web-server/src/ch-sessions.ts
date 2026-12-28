@@ -1,5 +1,5 @@
 import { registerRealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
-import type { WorkspaceFileApplication } from "./workspace-file-actions.ts";
+import { isRemoteHostCaller, type WorkspaceFileApplication } from "./workspace-file-actions.ts";
 import {
   extractStartedTurnId,
   matchesLocalWorkspaceCatalogMember,
@@ -76,6 +76,7 @@ import type { ChHostClient, ChProjectSnapshot } from "./ch-host-client.ts";
 import { ChHarnessCatalog, type ModelSelection } from "./ch-harness-catalog.ts";
 import type { ChItemDeltaEvent, ChThread } from "./ch-thread-view.ts";
 import { EXTERNAL_RESUME_TEXT, NATIVE_RESUME_INPUT } from "./ch-resume.ts";
+import { ChUpdateRecoveryCache } from "./ch-update-recovery.ts";
 import type { Inspection } from "./harnesses.ts";
 import { nativePermissionView } from "./session-presentation.ts";
 import {
@@ -99,7 +100,7 @@ import { ChNativeGoals, goalCommand, goalReceipt, parseGoalArguments } from "./c
 import { WebSkills } from "./skills.ts";
 import { hostThreadIdSchema } from "@codexhost/shared-contracts";
 import { ChThreadEditing, composerSuggestionsParam, suggestionSwitch } from "./ch-thread-edit.ts";
-import { ChThreadRewind } from "./ch-thread-rewind.ts";
+import { ChThreadRewind, type RewindMessageRequest } from "./ch-thread-rewind.ts";
 import { canEditQueuedInput, takeQueuedItemForEdit } from "./ch-queue-edit.ts";
 import { editedNativeInput } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
@@ -165,6 +166,7 @@ import {
   buildLocalThreadCountNodes,
   catalogOwnership,
   globalProjectionValues,
+  ownerModelSelection,
   type Draft,
   type OwnerConfigurationSnapshot,
   type WorkspaceCatalog,
@@ -217,6 +219,7 @@ export class ChSessions {
   private readonly ownerConfigurations = new Map<string, OwnerConfigurationSnapshot>();
   /** Loaded rows accumulate across partial official pages; drafts are not Host Threads. */
   private readonly threads: WebThreadStates;
+  private readonly updateRecovery: ChUpdateRecoveryCache;
   private readonly nativeGoals: ChNativeGoals;
   private drafts = new Map<string, Draft>();
   private readonly draftCalibrations = new WeakMap<Draft, DraftCwdCalibrationHandle>();
@@ -282,6 +285,7 @@ export class ChSessions {
     viewBudget?: ViewMemoryBudgetOptions,
   ) {
     this.threads = new WebThreadStates(viewBudget);
+    this.updateRecovery = new ChUpdateRecoveryCache(host);
     this.fileReferences = new WebFileReferences(
       (id) => this.fileWorkspaceRoots(id),
       undefined,
@@ -411,6 +415,7 @@ export class ChSessions {
             if (full) this.syncedRunningInteractions.clear();
             if (full && this.hostEpoch === epoch) this.threads.forgetKnownTurns();
             if (this.hostEpoch && this.hostEpoch !== epoch) {
+              this.updateRecovery.reset();
               this.headCatalog = undefined;
               this.codexPlanModeSupport = undefined;
               this.publishedRunning.clear();
@@ -1712,18 +1717,7 @@ export class ChSessions {
       "nativeDiscovery",
       !view.thread.parentThreadId && view.thread.canAcceptDirectInput !== false,
     );
-    const lastTurn = view.thread.turns.at(-1);
-    view.log.setProjection(
-      "codexhostResumableTurnId",
-      !view.thread.parentThreadId &&
-        view.thread.canAcceptDirectInput !== false &&
-        !view.thread.archived &&
-        !view.ownerSnapshot?.activeTurnId &&
-        view.thread.status.type === "idle" &&
-        lastTurn?.status === "interrupted"
-        ? lastTurn.id
-        : null,
-    );
+    await this.updateRecovery.projectResumableTurn(view);
     view.log.setProjection("roleSnapshot", this.roleSnapshotOf(view.thread));
     if (view.ownerSnapshot) {
       this.handoffs.set(id, view.ownerSnapshot.handoff ?? null);
@@ -1897,13 +1891,7 @@ export class ChSessions {
     view.log.setProjection("permissions", {
       currentValue: owner.effectivePermissionModeId ?? "",
     });
-    const selection = {
-      provider: harnessId,
-      model: owner.effectiveModel ? harnessModelRefKey(owner.effectiveModel) : "harness",
-      ...(owner.effectiveThinkingOptionId
-        ? { reasoningEffort: owner.effectiveThinkingOptionId }
-        : {}),
-    };
+    const selection = ownerModelSelection(harnessId, owner);
     view.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
   }
   private loadControls(
@@ -3110,6 +3098,7 @@ export class ChSessions {
         this.fileWorkspaceRoot(id) ?? (await this.ensureLocalWorkspaceRoot(id, signal)),
     );
     this.fileInputs?.register(rpc);
+    this.updateRecovery.register(rpc, () => this.threads.views());
     registerRealtimeVoice(rpc, this.host, this.drafts, (draft) => this.commit(draft, ""));
     rpc.register("codexhost/turnDiffs", async (args) => {
       const parsed = webTurnDiffsRequestSchema.safeParse(requestOf(args));
@@ -3219,6 +3208,13 @@ export class ChSessions {
       if (view.log.projections.codexhostResumableTurnId !== turnId)
         throw new RpcError("session/turn-changed", "This Turn is no longer available to resume.");
       const threadId = view.thread.id;
+      if (await this.updateRecovery.isAutoResuming(threadId, true)) {
+        view.log.setProjection("codexhostResumableTurnId", null);
+        throw new RpcError(
+          "session/turn-changed",
+          "Auto-resume is already in progress for this Thread.",
+        );
+      }
       await this.host.request("turn/start", {
         threadId,
         turnTrigger: "resume_interrupted_task",
@@ -3228,6 +3224,7 @@ export class ChSessions {
             : { type: "text", text: EXTERNAL_RESUME_TEXT, text_elements: [] },
         ],
       });
+      this.updateRecovery.markManuallyResumed(threadId);
       if (view.log.projections.codexhostResumableTurnId === turnId)
         view.log.setProjection("codexhostResumableTurnId", null);
       if (!this.realtime) await this.view(threadId).catch(() => undefined);
@@ -3272,7 +3269,7 @@ export class ChSessions {
       });
     });
     rpc.register("codexhost/rewindMessage", async (args) => {
-      const request = requestOf<{ sessionId: string; atSeq: number } | null>(args);
+      const request = requestOf<RewindMessageRequest | null>(args);
       if (
         typeof request !== "object" ||
         request === null ||
@@ -3289,6 +3286,7 @@ export class ChSessions {
         host: this.host,
         threadId: id,
         seq: request.atSeq,
+        rangeId: request.rangeId,
         displayed: this.threads.view(id),
         read: () => this.view(id),
         reconcile: async (confirmedRewind, historyMayHaveChanged = confirmedRewind) => {
@@ -4021,6 +4019,7 @@ export class ChSessions {
         );
       const id = this.id(request.sessionId);
       const hostEpoch = this.hostEpoch;
+      let confirmedSelection: ModelSelection | undefined;
       const publish = (value: unknown) => {
         const configuration = harnessModelSelectionStateSchema.parse(value);
         if (!configuration.effectiveModel)
@@ -4029,19 +4028,14 @@ export class ChSessions {
         const state = this.threads.ensure(id);
         // Reads started before this acknowledgement cannot replace its confirmed state.
         state.configurationRevision = (state.configurationRevision ?? 0) + 1;
-        const selection = {
-          provider: owner.harnessId,
-          model: harnessModelRefKey(configuration.effectiveModel),
-          ...(configuration.effectiveThinkingOptionId
-            ? { reasoningEffort: configuration.effectiveThinkingOptionId }
-            : {}),
-        };
+        const selection = ownerModelSelection(owner.harnessId, configuration);
         const previousConfig = this.ownerConfigurations.get(id);
         this.ownerConfigurations.set(id, {
           effectiveModel: configuration.effectiveModel,
           effectiveThinkingOptionId: configuration.effectiveThinkingOptionId,
           effectivePermissionModeId: previousConfig?.effectivePermissionModeId,
         });
+        confirmedSelection = selection;
         state.view?.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
         return configuration;
       };
@@ -4070,7 +4064,9 @@ export class ChSessions {
             }),
           ),
         });
-      return {};
+      return !this.closed && this.hostEpoch === hostEpoch && confirmedSelection
+        ? { selected: confirmedSelection }
+        : {};
     });
     rpc.register("session/prompt", async (args, context) => {
       const request = requestOf<{
@@ -4492,14 +4488,6 @@ export class ChSessions {
         ),
       };
     });
-    const isRemoteHostCaller = (context: {
-      relay: boolean;
-      auth?: { local: boolean } | undefined;
-      loopback?: boolean | undefined;
-    }): boolean =>
-      context.relay ||
-      (context.auth !== undefined ? !context.auth.local : context.loopback === false);
-
     rpc.register("session/workspacePathApplications", async (args, context) => {
       // Like opening, the list describes the Host desktop; relayed and remote callers do not see it.
       if (isRemoteHostCaller(context) || !this.fileApplications) return [];

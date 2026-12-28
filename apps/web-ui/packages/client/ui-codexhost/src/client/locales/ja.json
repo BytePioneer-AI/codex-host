@@ -365,6 +365,7 @@
   "summaryIsland.toggleClose": "サマリーパネルを隠す",
   "summaryIsland.toggleOpen": "サマリーパネルを表示",
   "title": "セッションをインポート",
+  "uiCards.action.cancel": "キャンセル",
   "untitled": "無題の Session",
   "usage.cache.average": "平均キャッシュヒット",
   "usage.cache.latest": "直近キャッシュヒット（CH）",

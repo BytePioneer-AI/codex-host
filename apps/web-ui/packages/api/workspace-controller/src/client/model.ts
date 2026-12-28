@@ -39,6 +39,8 @@ import type {
   WorkspaceMoveSessionToSectionRequest,
   WorkspaceMoveSessionToSectionValue,
   WorkspaceMoveWorkspaceToSectionRequest,
+  WorkspaceOpenDirectoryRequest,
+  WorkspaceOpenDirectoryValue,
   WorkspaceSetDraftSectionRequest,
   WorkspaceSetDraftSectionValue,
   WorkspaceMoveToSectionValue,
@@ -434,6 +436,12 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     request: WorkspaceMoveWorkspaceToSectionRequest,
   ): Promise<RemoteResult<WorkspaceMoveToSectionValue>> {
     return this.remote.moveWorkspaceToSection(request);
+  }
+
+  openDirectory(
+    request: WorkspaceOpenDirectoryRequest,
+  ): Promise<RemoteResult<WorkspaceOpenDirectoryValue>> {
+    return this.remote.openDirectory(request);
   }
 
   setDraftSection(

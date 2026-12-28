@@ -21,14 +21,16 @@ export interface PdfPageSize {
   readonly height: number;
 }
 
-/** Optional DOM text rendering that shares the canvas page's cleanup barrier. */
-export type RenderPdfText = (
-  page: PDFPageProxy,
-  viewport: PageViewport,
-) => {
+/** Handle returned by a PDF text-layer renderer. */
+export interface PdfTextTask {
   readonly promise: Promise<void>;
   cancel(): void;
-};
+  /** True once the rendered text layer has mounted into its DOM host and transferred ownership. */
+  readonly mounted?: () => boolean;
+}
+
+/** Optional DOM text rendering that shares the canvas page's cleanup barrier. */
+export type RenderPdfText = (page: PDFPageProxy, viewport: PageViewport) => PdfTextTask;
 
 /** Maximum rasterized pixel count per PDF page (~32 MiB RGBA backing store). */
 export const MAX_PDF_PAGE_RASTER_PIXELS = 8_388_608;
@@ -80,7 +82,9 @@ export async function renderPdfPage(
       if (cancelled) return;
       cancelled = true;
       task.cancel();
-      text?.cancel();
+      if (text?.mounted?.() !== true) {
+        text?.cancel();
+      }
     };
     signal.addEventListener("abort", cancel, { once: true });
     try {

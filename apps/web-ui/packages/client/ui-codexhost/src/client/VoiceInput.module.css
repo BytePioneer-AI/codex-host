@@ -115,6 +115,7 @@
   padding: 0;
   border: none;
   border-radius: 50%;
+  corner-shape: round;
   outline: none;
   background: transparent;
   color: var(--dsw-alias-label-primary);
@@ -183,6 +184,7 @@
   width: 24px;
   height: 24px;
   border-radius: 50%;
+  corner-shape: round;
 }
 
 .sendFace {

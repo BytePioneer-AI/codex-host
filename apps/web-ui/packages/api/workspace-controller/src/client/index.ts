@@ -18,7 +18,12 @@ export type {
   WorkspaceRemote,
   WorkspaceSnapshot,
 } from "./model.ts";
-export { WorkspaceArchiveError, WorkspaceController, WorkspaceCreateError } from "./service.ts";
+export {
+  WorkspaceArchiveError,
+  WorkspaceController,
+  WorkspaceCreateError,
+  WorkspaceOpenDirectoryError,
+} from "./service.ts";
 export type { IWorkspaces, WorkspaceSource } from "./service.ts";
 export type {
   SessionActivity,

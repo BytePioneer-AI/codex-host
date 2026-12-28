@@ -311,6 +311,10 @@ it("issues a local project's own link only after enabling sharing on a configure
   assert.equal((await scoped("session/projections", { sessionId: "private" })).ok, false);
   assert.equal((await scoped("codexhost/accessTokenGet")).ok, false);
   assert.equal((await scoped("workspace/create", { path: tmpdir() })).ok, false);
+  assert.equal(
+    (await scoped("workspace/openDirectory", { workspaceId })).error?.code,
+    "project-share/forbidden",
+  );
   assert.deepEqual(await scoped("session/modelCatalog"), await call("session/modelCatalog"));
   const unrelated = await call("session/create", { request: { workspaceId: other.workspaceId } });
   assert.ok(unrelated.ok && unrelated.value?.sessionId);

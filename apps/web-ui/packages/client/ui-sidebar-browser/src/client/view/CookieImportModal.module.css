@@ -352,6 +352,7 @@
   box-sizing: border-box;
   border: 1.5px solid var(--dsw-alias-border-l4);
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   transition:
     border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
     background-color var(--dsw-duration-fast) var(--dsw-ease-snappy);
@@ -371,6 +372,7 @@
   height: 6px;
   background: var(--dsw-alias-bg-layer-1);
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
 }
 
 /* ==================== Step 2: Site Picker ==================== */
@@ -898,6 +900,7 @@
     width: 44px;
     height: 44px;
     border-radius: var(--dsw-radius-pill);
+    corner-shape: round;
   }
 
   .siteRow,

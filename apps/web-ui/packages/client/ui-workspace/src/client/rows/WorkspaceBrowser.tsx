@@ -1,4 +1,6 @@
+import { isRelayV2Active } from "@deepseek-ai/dsh-client-store";
 import { canReorderWorkspaces, resolveWorkspaceDropAnchor } from "./workspace-reorder.ts";
+import { buildWorkspaceOpenDirectoryHandler } from "./workspace-open-folder.ts";
 import {
   partitionRootWorkspaceGroups,
   resolveWorkspaceSectionOwners,
@@ -135,7 +137,7 @@ import {
   type SectionMovePayload,
 } from "./section-dnd.ts";
 import { useFinePointer, useSectionDrag } from "./use-section-drag.ts";
-import { touchWorkspaceDropHalf } from "./use-touch-workspace-drag.ts";
+import { touchWorkspaceDropTarget } from "./use-touch-workspace-drag.ts";
 import { projectMoveTargets } from "../session-actions/project-move.ts";
 import {
   APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT,
@@ -433,25 +435,6 @@ function workspaceGroupHalf(e: {
   return e.clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
 
-/** Resolve the Workspace row under a touch drag pointer, including its session area. */
-function touchWorkspaceDropTarget(input: {
-  readonly tree: HTMLElement | null;
-  readonly clientX: number;
-  readonly clientY: number;
-}): { id: WorkspaceId; half: "before" | "after" } | null {
-  const tree = input.tree;
-  const hit = document.elementFromPoint(input.clientX, input.clientY);
-  const group = hit instanceof Element ? hit.closest<HTMLElement>("[data-sidebar-group]") : null;
-  if (tree === null || group === null || !tree.contains(group)) return null;
-  const id = group.dataset.sidebarGroup as WorkspaceId | undefined;
-  const row = group.querySelector<HTMLElement>("[data-workspace-drag-row]");
-  if (id === undefined || row === null) return null;
-  return {
-    id,
-    half: touchWorkspaceDropHalf(row.getBoundingClientRect(), input.clientY),
-  };
-}
-
 type ScrollBinding = Required<Pick<ComponentProps<typeof AnimatedRows>, "scrollRef" | "onScroll">>;
 
 type SessionTreeProps = Pick<
@@ -461,6 +444,7 @@ type SessionTreeProps = Pick<
   | "startSession"
   | "copyWorkingDirectory"
   | "copyProjectLink"
+  | "openWorkspaceDirectory"
   | "open"
   | "insertWorkspaceBefore"
   | "moveWorkspaceToSection"
@@ -482,6 +466,8 @@ type SessionTreeProps = Pick<
     | "sidebar.session.row.hover"
   > &
   ScrollBinding & {
+    /** Whether the current page connects directly to the local Host. */
+    canOpenLocalFolder?: boolean;
     /** Active Group Chat rooms projected into Pinned, Group Chats, and Recent. */
     groupRooms: readonly SidebarGroupRoomItem[];
     /** Open a Group Chat member Thread (preserving source-group return context). */
@@ -638,6 +624,8 @@ function SessionTree({
   copyWorkingDirectory,
   copyProjectLink,
   projectAccess,
+  openWorkspaceDirectory,
+  canOpenLocalFolder = false,
   open,
   onOpenMemberThread,
   workspaces,
@@ -1601,6 +1589,11 @@ function SessionTree({
         ) : (
           <ProjectRowItem
             copyWorkingDirectory={copyWorkingDirectory}
+            openWorkingDirectory={buildWorkspaceOpenDirectoryHandler(
+              group,
+              canOpenLocalFolder,
+              openWorkspaceDirectory,
+            )}
             newShortcut={shortcuts.find((row) => row.id === "session.new")}
             group={group}
             currentLocation={group.key === currentGroup}
@@ -2480,6 +2473,7 @@ function WorkspaceBrowserContent({
   copyProjectLink,
   startSession,
   copyWorkingDirectory,
+  openWorkspaceDirectory,
   open,
   openGroupMemberThread,
   markCompletionsRead,
@@ -2519,6 +2513,9 @@ function WorkspaceBrowserContent({
   t,
 }: WorkspaceBrowserProps) {
   const home = useHostInfo((info) => info.home);
+  const isLoopbackHost = useHostInfo((info) => info.isLoopback);
+  const canOpenLocalFolder =
+    openWorkspaceDirectory !== undefined && isLoopbackHost && !isRelayV2Active();
   const phoneSidebar = usePhoneSidebar();
   const shortcuts = useShortcuts((rows) => rows);
   const globalSearchShortcut = shortcuts.find((row) => row.id === "commandPalette.open");
@@ -3933,6 +3930,8 @@ function WorkspaceBrowserContent({
               onLeaveArchivedOnly={leaveArchivedOnly}
               startSession={guardedStartSession}
               copyWorkingDirectory={copyWorkingDirectory}
+              openWorkspaceDirectory={openWorkspaceDirectory}
+              canOpenLocalFolder={canOpenLocalFolder && !guest}
               open={guardedOpen}
               onOpenMemberThread={guardedOpenMemberThread}
               pendingSelectedId={pendingSelectedId}

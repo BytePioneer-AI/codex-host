@@ -10,6 +10,8 @@ import {
   THREAD_QUESTIONS_UPDATED_METHOD,
   THREAD_TREE_SNAPSHOT_METHOD,
   THREAD_TREE_WATCH_METHOD,
+  UPDATE_RECOVERY_DISMISS_METHOD,
+  UPDATE_RECOVERY_GET_METHOD,
 } from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
 import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
@@ -219,6 +221,12 @@ describe("shared Thread owner lifetime", () => {
     const serve = async () => {
       for await (const frame of readLfFrames(owner.input)) {
         const request = jsonRpcRequestSchema.parse(parseJsonFrame(frame));
+        if (request.method === UPDATE_RECOVERY_GET_METHOD) {
+          owner.output.write(encodeJsonFrame({ id: request.id, result: { recovery: null } }));
+        }
+        if (request.method === UPDATE_RECOVERY_DISMISS_METHOD) {
+          owner.output.write(encodeJsonFrame({ id: request.id, result: { dismissed: true } }));
+        }
         if (request.method === THREAD_QUESTIONS_PENDING_METHOD) {
           const response =
             replyMode === "unsupported"
@@ -242,6 +250,22 @@ describe("shared Thread owner lifetime", () => {
     try {
       expect(delegated.handlesControl(THREAD_QUESTIONS_PENDING_METHOD)).toBe(true);
       expect(direct.handlesControl(THREAD_QUESTIONS_PENDING_METHOD)).toBe(false);
+      expect(delegated.handlesControl(UPDATE_RECOVERY_GET_METHOD)).toBe(true);
+      expect(delegated.handlesControl(UPDATE_RECOVERY_DISMISS_METHOD)).toBe(true);
+      expect(direct.handlesControl(UPDATE_RECOVERY_GET_METHOD)).toBe(false);
+      expect(direct.handlesControl(UPDATE_RECOVERY_DISMISS_METHOD)).toBe(false);
+      expect(
+        await delegated.route({ id: 44, method: UPDATE_RECOVERY_GET_METHOD, params: {} }),
+      ).toEqual({ id: 44, result: { recovery: null } });
+      expect(
+        await delegated.route({ id: 45, method: UPDATE_RECOVERY_DISMISS_METHOD, params: {} }),
+      ).toEqual({ id: 45, result: { dismissed: true } });
+      expect(
+        await direct.route({ id: 46, method: UPDATE_RECOVERY_GET_METHOD, params: {} }),
+      ).toBeNull();
+      expect(
+        await direct.route({ id: 47, method: UPDATE_RECOVERY_DISMISS_METHOD, params: {} }),
+      ).toBeNull();
 
       // Delegating bridge routes pending requests directly to the SharedThreadOwner.
       const routed = await delegated.route({

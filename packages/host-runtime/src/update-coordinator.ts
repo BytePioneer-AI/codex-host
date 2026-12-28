@@ -1,13 +1,20 @@
 import type {
   UpdateBackgroundDownload,
   UpdateBackgroundPhase,
+  UpdateCancelRestartWhenIdleResult,
   UpdateCheckResult,
   UpdateReleaseHistoryEntry,
   UpdateReleaseHistoryResult,
+  UpdateRestartWhenIdleParams,
+  UpdateRestartWhenIdleResult,
+  UpdateRestartWhenIdleState,
+  UpdateRunningTask,
+  UpdateStartParams,
   UpdateStartResult,
   UpdateStatus,
   UpdateStatusResult,
 } from "@codexhost/shared-contracts";
+import { RestartWhenIdleController } from "./update-restart-when-idle.js";
 import {
   acquireUpdateOperationLock,
   cleanupStagedUpdates,
@@ -70,11 +77,23 @@ export interface HostUpdateReleaseHistoryOptions {
   limit?: number;
 }
 
+export interface HostUpdatePendingIntent {
+  fromVersion: string;
+  toVersion: string;
+  autoResume: boolean;
+  startedAtMs: number;
+}
+
 export interface HostUpdateCoordinator {
   check(signalOrOptions?: AbortSignal | HostUpdateCheckOptions): Promise<UpdateCheckResult>;
   releases?(options?: HostUpdateReleaseHistoryOptions): Promise<UpdateReleaseHistoryResult>;
-  start(): Promise<UpdateStartResult>;
+  start(options?: UpdateStartParams): Promise<UpdateStartResult>;
   status(): Promise<UpdateStatusResult>;
+  restartWhenIdle?(options?: UpdateRestartWhenIdleParams): Promise<UpdateRestartWhenIdleResult>;
+  cancelRestartWhenIdle?(): Promise<UpdateCancelRestartWhenIdleResult>;
+  pendingUpdateIntent?(): HostUpdatePendingIntent | null;
+  resolvePendingUpdateIntent?(): Promise<HostUpdatePendingIntent | null>;
+  notifyActiveWorkChanged?(): void;
   setBackgroundStagingEnabled?(enabled: boolean): void;
   dispose?(): void;
 }
@@ -95,6 +114,12 @@ export interface CreateHostUpdateCoordinatorOptions {
   }): Promise<readonly CodexhostReleaseHistoryEntry[]>;
   npmRelease?: NpmReleaseAvailability;
   runningTaskCount?(): number;
+  runningTasks?(): readonly UpdateRunningTask[];
+  refreshRunningTasks?(): void | Promise<void>;
+  onActiveWorkChanged?(listener: () => void): () => void;
+  onUpdateStarting?(intent: HostUpdatePendingIntent): void;
+  diagnose?(error: unknown): void;
+  restartWhenIdlePollMs?: number;
   background?: HostUpdateBackgroundOptions;
   /** Reads whether background pre-download (staging) is enabled; defaults to true. */
   readBackgroundStagingEnabled?(): Promise<boolean> | boolean;
@@ -262,6 +287,7 @@ export function createHostUpdateCoordinator(
     activeStaging;
 
   let disposed = false;
+  let pendingIntent: HostUpdatePendingIntent | null = null;
   let backgroundStagingEnabled = true;
   let backgroundStagingEpoch = 0;
   let backgroundStagingRevision = 0;
@@ -274,6 +300,77 @@ export function createHostUpdateCoordinator(
     if (!options.runningTaskCount) return undefined;
     const raw = options.runningTaskCount();
     return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0;
+  }
+
+  function currentRunningTasks(): UpdateRunningTask[] | undefined {
+    if (!options.runningTasks) return undefined;
+    return [...options.runningTasks()];
+  }
+
+  function currentWaitableTaskCount(): number {
+    const tasks = currentRunningTasks();
+    if (tasks !== undefined) {
+      return tasks.filter((task) => task.waitable).length;
+    }
+    return currentRunningTaskCount() ?? 0;
+  }
+
+  function buildActiveTasksFields(): {
+    runningTaskCount?: number;
+    runningTasks?: UpdateRunningTask[];
+  } {
+    const tasks = currentRunningTasks();
+    const countFromCallback = currentRunningTaskCount();
+    const count =
+      tasks !== undefined ? Math.max(tasks.length, countFromCallback ?? 0) : countFromCallback;
+    return {
+      ...(count !== undefined && count > 0 ? { runningTaskCount: count } : {}),
+      ...(tasks && tasks.length > 0 ? { runningTasks: tasks } : {}),
+    };
+  }
+
+  async function isUpdateOperationBusy(): Promise<boolean> {
+    if (activeStaging !== null) return true;
+    try {
+      const context = await installedContext();
+      await recoverUpdateOperationLock(context.common.stateDirectory);
+      if (await isUpdateOperationActive(context.common.stateDirectory)) return true;
+      const status = await latestStatus(context);
+      return (
+        status !== null &&
+        (status.phase === "downloading" ||
+          status.phase === "installing" ||
+          status.phase === "waiting-for-exit" ||
+          status.phase === "restarting")
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  const restartWhenIdleController = new RestartWhenIdleController({
+    readWaitableCount: currentWaitableTaskCount,
+    isBusySync: () => activeStaging !== null,
+    isBusyAsync: isUpdateOperationBusy,
+    onTrigger: async ({ autoResume }) => {
+      await coordinator.start({ autoResume });
+    },
+    ...(options.diagnose ? { onTriggerError: options.diagnose } : {}),
+    ...(options.onActiveWorkChanged
+      ? { subscribeActiveWorkChanged: options.onActiveWorkChanged }
+      : {}),
+    ...(options.refreshRunningTasks ? { refreshWaitableState: options.refreshRunningTasks } : {}),
+    now,
+    ...(options.restartWhenIdlePollMs !== undefined
+      ? { pollIntervalMs: options.restartWhenIdlePollMs }
+      : {}),
+  });
+
+  function buildRestartWhenIdleField(): {
+    restartWhenIdle?: UpdateRestartWhenIdleState;
+  } {
+    const snapshot = restartWhenIdleController.snapshot();
+    return snapshot ? { restartWhenIdle: snapshot } : {};
   }
 
   function clearRetryTimer(): void {
@@ -310,6 +407,10 @@ export function createHostUpdateCoordinator(
     backgroundDownload = null;
     backgroundError = null;
     backgroundTargetVersion = null;
+  }
+
+  function clearPendingIntentIfTerminal(status: UpdateStatus | null): void {
+    if (status?.phase === "failed" || status?.phase === "succeeded") pendingIntent = null;
   }
 
   async function latestStatus(context: InstalledUpdateContext): Promise<UpdateStatus | null> {
@@ -533,6 +634,7 @@ export function createHostUpdateCoordinator(
         if (stagingEntry !== null && activeStaging === stagingEntry) {
           activeStaging = null;
         }
+        restartWhenIdleController.notifyActivityChanged();
       }
     })();
 
@@ -715,7 +817,11 @@ export function createHostUpdateCoordinator(
     release: CodexhostLatestRelease,
     installableResult: { available: boolean; error: string | null },
     status: UpdateStatus | null,
-    activeTasksField: { runningTaskCount?: number },
+    activeTasksField: {
+      runningTaskCount?: number;
+      runningTasks?: UpdateRunningTask[];
+      restartWhenIdle?: UpdateRestartWhenIdleState;
+    },
     checkedAt: number,
     stale = false,
   ): Promise<UpdateCheckResult> {
@@ -749,9 +855,10 @@ export function createHostUpdateCoordinator(
   }
 
   async function runLiveCheck(signal?: AbortSignal): Promise<UpdateCheckResult> {
-    const taskCount = currentRunningTaskCount();
-    const activeTasksField =
-      taskCount !== undefined && taskCount > 0 ? { runningTaskCount: taskCount } : {};
+    const activeTasksField = {
+      ...buildActiveTasksFields(),
+      ...buildRestartWhenIdleField(),
+    };
     let context: InstalledUpdateContext;
     try {
       context = await installedContext();
@@ -1003,9 +1110,10 @@ export function createHostUpdateCoordinator(
     ): Promise<UpdateCheckResult> {
       const { signal, force } = normalizeCheckOptions(signalOrOptions);
       if (!force && !signal?.aborted && cachedDiscovery !== null) {
-        const taskCount = currentRunningTaskCount();
-        const activeTasksField =
-          taskCount !== undefined && taskCount > 0 ? { runningTaskCount: taskCount } : {};
+        const activeTasksField = {
+          ...buildActiveTasksFields(),
+          ...buildRestartWhenIdleField(),
+        };
         try {
           const context = await installedContext();
           await recoverUpdateOperationLock(context.common.stateDirectory);
@@ -1075,7 +1183,9 @@ export function createHostUpdateCoordinator(
       return awaitReleaseHistoryFlight(flight, limit, releaseOptions.signal);
     },
 
-    async start(): Promise<UpdateStartResult> {
+    async start(startOptions?: UpdateStartParams): Promise<UpdateStartResult> {
+      restartWhenIdleController.cancel();
+      const autoResume = startOptions?.autoResume ?? true;
       const context = await installedContext();
       await recoverUpdateOperationLock(context.common.stateDirectory);
       const lock = await acquireUpdateOperationLock(context.common.stateDirectory);
@@ -1117,6 +1227,14 @@ export function createHostUpdateCoordinator(
         ) {
           throw new Error("The selected update is no longer the current GitHub Release");
         }
+        const intent: HostUpdatePendingIntent = {
+          fromVersion: context.metadata.version,
+          toVersion: release.version,
+          autoResume,
+          startedAtMs: now(),
+        };
+        pendingIntent = intent;
+        options.onUpdateStarting?.(intent);
         const inFlightStaging =
           activeStaging && activeStaging.version === release.version ? activeStaging.promise : null;
         const waitForStaged = inFlightStaging
@@ -1177,6 +1295,7 @@ export function createHostUpdateCoordinator(
             if (!context.common.serviceManaged && platform !== "darwin" && platform !== "win32")
               await manager.start(prepared, (pid) => lock.transferTo(pid));
           } catch (error) {
+            if (pendingIntent === intent) pendingIntent = null;
             await lock.release();
             rejectPrepared(error);
           }
@@ -1187,19 +1306,67 @@ export function createHostUpdateCoordinator(
         if (!status) throw new Error("Background update did not create status");
         return { status: publicStatus(status) };
       } catch (error) {
+        pendingIntent = null;
         await lock.release();
         throw error;
       }
     },
 
     async status(): Promise<UpdateStatusResult> {
+      const extraFields = {
+        ...buildActiveTasksFields(),
+        ...buildRestartWhenIdleField(),
+      };
       try {
         const context = await installedContext();
         await recoverUpdateOperationLock(context.common.stateDirectory);
-        return { status: await latestStatus(context) };
+        const current = await latestStatus(context);
+        clearPendingIntentIfTerminal(current);
+        return {
+          status: current,
+          ...extraFields,
+        };
       } catch {
-        return { status: null };
+        return {
+          status: null,
+          ...extraFields,
+        };
       }
+    },
+
+    async restartWhenIdle(
+      restartOptions?: UpdateRestartWhenIdleParams,
+    ): Promise<UpdateRestartWhenIdleResult> {
+      return {
+        restartWhenIdle: restartWhenIdleController.arm(restartOptions),
+      };
+    },
+
+    async cancelRestartWhenIdle(): Promise<UpdateCancelRestartWhenIdleResult> {
+      return {
+        cancelled: restartWhenIdleController.cancel(),
+        restartWhenIdle: null,
+      };
+    },
+
+    pendingUpdateIntent(): HostUpdatePendingIntent | null {
+      return pendingIntent;
+    },
+
+    async resolvePendingUpdateIntent(): Promise<HostUpdatePendingIntent | null> {
+      if (!pendingIntent) return null;
+      try {
+        const context = await installedContext();
+        await recoverUpdateOperationLock(context.common.stateDirectory);
+        clearPendingIntentIfTerminal(await latestStatus(context));
+      } catch {
+        // Keep the in-memory intent when update state cannot be read.
+      }
+      return pendingIntent;
+    },
+
+    notifyActiveWorkChanged(): void {
+      restartWhenIdleController.notifyActivityChanged();
     },
 
     setBackgroundStagingEnabled(enabled: boolean): void {
@@ -1234,6 +1401,7 @@ export function createHostUpdateCoordinator(
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      restartWhenIdleController.dispose();
       clearTimers();
       backgroundAbort.abort();
     },

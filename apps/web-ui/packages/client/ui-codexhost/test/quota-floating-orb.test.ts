@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -507,5 +509,21 @@ describe("QuotaFloatingOrb right-sidebar edge avoidance", () => {
     const dock = container.querySelector<HTMLDivElement>('[data-quota-orb="dock"]');
     expect(dock?.dataset.edge).toBe("left");
     expect(dock?.dataset.sidebarAvoid).toBeUndefined();
+  });
+
+  it("leaves only the 4px edge handle visible when recessing away from the right sidebar", () => {
+    const cssText = readFileSync(
+      resolve(__dirname, "../src/client/QuotaFloatingOrb.module.css"),
+      "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//gu, "");
+    // The dock keeps a 12px right gutter, so the capsule must travel 100% + 8px to leave
+    // only its 4px left padding (the edge handle) inside the viewport.
+    const avoidRule = cssText.match(
+      /\.dock\[data-edge="right"\]\[data-sidebar-avoid="true"\]\[data-mode="tucked"\]\s+\.dockSurface\s*\{([^}]*)\}/u,
+    );
+    expect(avoidRule?.[1]).toMatch(/transform:\s*translateX\(calc\(100% \+ 8px\)\)/u);
+    expect(cssText).toMatch(
+      /\.dock\[data-edge="right"\]\[data-mode="tucked"\]\s*\{\s*padding:\s*0 12px 0 6px;/u,
+    );
   });
 });

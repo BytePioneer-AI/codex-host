@@ -2084,7 +2084,12 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
                 return Err("native file opener requires a regular file or directory".into());
             }
             let path = path.to_str().ok_or("file path must be valid UTF-8")?;
-            codexhost_platform::open_external_url(path).map_err(Into::into)
+            let target = if cfg!(target_os = "windows") {
+                codexhost_platform::strip_windows_verbatim_prefix_str(path)
+            } else {
+                path.to_owned()
+            };
+            codexhost_platform::open_external_url(&target).map_err(Into::into)
         }
         Some("open-file") => Err("open-file requires one file path".into()),
         Some("file-applications") if arguments.len() == 2 => {

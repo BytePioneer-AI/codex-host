@@ -81,6 +81,7 @@
   width: 5px;
   height: 5px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
 }
 

@@ -113,6 +113,18 @@ export interface WorkspaceDeleteValue {
   readonly deleted: true;
 }
 
+/** Local Workspace directory requested to open in the Host file manager. */
+export interface WorkspaceOpenDirectoryRequest {
+  readonly workspaceId: WorkspaceId;
+  /** Registered root folder path; omitted opens the primary root. */
+  readonly path?: string;
+}
+
+/** Receipt after opening a registered local Workspace folder. */
+export interface WorkspaceOpenDirectoryValue {
+  readonly opened: true;
+}
+
 /** DOM-insertBefore-like Workspace order mutation. */
 export interface WorkspaceInsertBeforeRequest {
   readonly workspaceId: WorkspaceId;

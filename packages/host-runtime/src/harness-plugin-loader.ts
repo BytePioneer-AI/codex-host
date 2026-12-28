@@ -30,7 +30,9 @@ import {
 } from "@codexhost/harness-plugin-files";
 
 import { HarnessPluginRegistry } from "./harness-plugin-registry.js";
+import { markLoadTimeoutPlaceholder } from "./harness-plugin-placeholder.js";
 
+export { isLoadTimeoutPlaceholder } from "./harness-plugin-placeholder.js";
 export type HarnessPluginDiagnosticCode =
   | "invalidRoot"
   | "invalidConfiguration"
@@ -79,10 +81,17 @@ export interface LoadHarnessPluginsOptions {
    */
   onUsageAdaptersLoaded?: (adapters: ReadonlyMap<string, HarnessUsageStatisticsAdapter>) => void;
   diagnose?: (diagnostic: HarnessPluginDiagnostic) => void;
+  /** Share one serial module-evaluation gate across startup batches. */
+  importGate?: ImportGate;
 }
 
 type Candidate = InstalledHarnessPlugin;
 type PluginAdapter = HarnessAdapter | HarnessUsageStatisticsAdapter;
+
+interface LoadedAdapter {
+  adapter: PluginAdapter;
+  warmup?: () => void;
+}
 
 function hasValidSessionUsage(value: object): boolean {
   const capability: unknown = Reflect.get(value, "sessionUsage");
@@ -141,45 +150,94 @@ function unavailableAdapter(
   const error: HarnessError = {
     code: "unavailable",
     message: `Harness plugin is unavailable (${code})`,
-    retryable: false,
+    retryable: code === "loadTimeout",
     stage: "pluginLoad",
   };
-  if (descriptor.kind === "usage")
-    return {
-      harnessId: descriptor.id,
-      usageStatistics: {
-        listSources: async () => {
-          throw new Error(error.message);
-        },
-        readSource: async () => {
-          throw new Error(error.message);
-        },
-      },
-      close: async () => undefined,
-    };
-  return {
-    harnessId: descriptor.id,
-    inspect: async () => ({ status: "unavailable", error }),
-    open: async () => ({ ok: false, error }),
-    close: async () => undefined,
-  };
+  const adapter: PluginAdapter =
+    descriptor.kind === "usage"
+      ? {
+          harnessId: descriptor.id,
+          usageStatistics: {
+            listSources: async () => {
+              throw new Error(error.message);
+            },
+            readSource: async () => {
+              throw new Error(error.message);
+            },
+          },
+          close: async () => undefined,
+        }
+      : {
+          harnessId: descriptor.id,
+          inspect: async () => ({ status: "unavailable", error }),
+          open: async () => ({ ok: false, error }),
+          close: async () => undefined,
+        };
+  return code === "loadTimeout" ? markLoadTimeoutPlaceholder(adapter) : adapter;
 }
 
-type ImportGate = <T>(task: () => Promise<T>) => Promise<T>;
+export interface ImportGateSlot {
+  /** Idempotently let the next queued import begin. */
+  release(): void;
+}
+
+export type ImportGate = <T>(
+  task: (slot: ImportGateSlot) => Promise<T>,
+  signal?: AbortSignal,
+) => Promise<T | undefined>;
 
 /** Bundled plugin modules evaluate synchronously on import. Running one at a time, each after
  * a macrotask turn, bounds the longest event-loop stall to one plugin instead of a worker wave,
  * so the Host's endpoints keep answering while plugins load in the background.
+ *
+ * A task holds the slot only until it settles or explicitly releases it on timeout, so a hung
+ * top-level await cannot block later imports. Queued tasks cancelled by `signal` never run.
  */
-function createImportGate(): ImportGate {
-  let previous: Promise<unknown> = Promise.resolve();
-  return (task) => {
-    const next = previous.then(async () => {
-      await setImmediate();
-      return task();
+export function createImportGate(): ImportGate {
+  let tail: Promise<void> = Promise.resolve();
+  return <T>(task: (slot: ImportGateSlot) => Promise<T>, signal?: AbortSignal) => {
+    if (signal?.aborted) return Promise.resolve(undefined);
+    const result = Promise.withResolvers<T | undefined>();
+    const released = Promise.withResolvers<void>();
+    let isReleased = false;
+    let started = false;
+    const release = () => {
+      if (isReleased) return;
+      isReleased = true;
+      released.resolve();
+    };
+    const slot: ImportGateSlot = { release };
+    const wait = tail;
+    tail = released.promise;
+    const onAbort = () => {
+      if (!started) result.resolve(undefined);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const drive = wait.then(async () => {
+      try {
+        if (signal?.aborted) {
+          result.resolve(undefined);
+          return;
+        }
+        await setImmediate();
+        if (signal?.aborted) {
+          result.resolve(undefined);
+          return;
+        }
+        started = true;
+        result.resolve(await task(slot));
+      } catch (error) {
+        result.reject(error);
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
+        release();
+      }
     });
-    previous = next.catch(() => undefined);
-    return next;
+    void drive.catch((error: unknown) => {
+      result.reject(error);
+      release();
+    });
+    return result.promise;
   };
 }
 
@@ -193,21 +251,44 @@ async function loadAdapter(
   importGate: ImportGate,
   allowedSharedRoots?: ReadonlySet<string>,
   signal?: AbortSignal,
-): Promise<PluginAdapter> {
+): Promise<LoadedAdapter> {
   const { manifest } = candidate;
   let expired = false;
+  let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let slot: ImportGateSlot | undefined;
   let onAbort: (() => void) | undefined;
+  const timeout = Promise.withResolvers<never>();
+  const aborted = Promise.withResolvers<never>();
+
+  const expire = (asCancelled: boolean) => {
+    if (expired) return;
+    expired = true;
+    cancelled = asCancelled;
+    // Releasing the slot is idempotent and lets queued imports continue even if this import hangs.
+    slot?.release();
+    if (asCancelled) aborted.reject(new PluginLoadCancelled());
+    else timeout.reject(new PluginLoadTimeout());
+  };
+
+  if (signal?.aborted) throw new PluginLoadCancelled();
+  if (signal) {
+    onAbort = () => expire(true);
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+
   const operation = (async () => {
-    const entry = await pluginResourcePath(candidate.root, manifest.entry);
-    if (!/\.(?:mjs|js)$/u.test(entry))
-      throw new Error("Plugin entry must be an ESM JavaScript module");
-    const parentRoot = candidate.sourceRoot ?? path.dirname(candidate.root);
-    const isSharedRoot = allowedSharedRoots !== undefined && allowedSharedRoots.has(parentRoot);
-    // A timed-out or cancelled plugin never starts executing its module after waiting its turn.
-    // Re-verify `_shared/` inside the gate immediately before `import()` to minimize the TOCTOU window.
-    const module: unknown = await importGate(async () => {
-      if (expired) return undefined;
+    const module: unknown = await importGate(async (gateSlot) => {
+      slot = gateSlot;
+      if (expired || signal?.aborted) return undefined;
+      // The gate waits for a macrotask turn after acquiring the slot, so the timeout only covers
+      // this plugin's own import and factory work, never its time waiting in the queue.
+      timer = setTimeout(() => expire(false), timeoutMs);
+      const entry = await pluginResourcePath(candidate.root, manifest.entry);
+      if (!/\.(?:mjs|js)$/u.test(entry))
+        throw new Error("Plugin entry must be an ESM JavaScript module");
+      const parentRoot = candidate.sourceRoot ?? path.dirname(candidate.root);
+      const isSharedRoot = allowedSharedRoots !== undefined && allowedSharedRoots.has(parentRoot);
       if (isSharedRoot) {
         const sharedStatus = await inspectSharedChunkDirectory(parentRoot, { allowEmpty: true });
         if (expired) return undefined;
@@ -215,9 +296,10 @@ async function loadAdapter(
           throw new Error("Plugin shared chunk directory is invalid");
         }
       }
+      if (expired) return undefined;
       return import(pathToFileURL(entry).href);
-    });
-    if (expired) return undefined;
+    }, signal);
+    if (expired || signal?.aborted) return undefined;
     const factory =
       manifest.kind === "usage" ? "createUsageStatisticsAdapter" : "createHarnessAdapter";
     if (
@@ -232,45 +314,54 @@ async function loadAdapter(
       manifest.kind === "usage"
         ? await (module as HarnessUsageStatisticsPluginModule).createUsageStatisticsAdapter(input)
         : await (module as HarnessPluginModule).createHarnessAdapter(input);
+    if (expired || signal?.aborted) {
+      await closeCandidate(value).catch(() => diagnose({ id: manifest.id, code: "cleanupFailed" }));
+      return undefined;
+    }
     const valid = manifest.kind === "usage" ? isUsageAdapter(value) : isAdapter(value);
-    if (expired || !valid || value.harnessId !== manifest.id) {
+    if (!valid || value.harnessId !== manifest.id) {
       await closeCandidate(value).catch(() => diagnose({ id: manifest.id, code: "cleanupFailed" }));
       throw new Error("Plugin Adapter is invalid or expired");
     }
-    if (warmup && isAdapter(value)) {
-      void Promise.resolve()
-        .then(async () => {
-          await (module as HarnessPluginModule).warmup?.(value);
-        })
-        .catch(() => diagnose({ id: manifest.id, code: "warmupFailed" }));
-    }
-    return value;
+    const warmupTask =
+      warmup && isAdapter(value)
+        ? () => {
+            try {
+              const result = (module as HarnessPluginModule).warmup?.(value);
+              void Promise.resolve(result).catch(() =>
+                diagnose({ id: manifest.id, code: "warmupFailed" }),
+              );
+            } catch {
+              diagnose({ id: manifest.id, code: "warmupFailed" });
+            }
+          }
+        : undefined;
+    return { adapter: value, ...(warmupTask ? { warmup: warmupTask } : {}) };
   })();
+
   try {
-    const races: Array<Promise<PluginAdapter | undefined>> = [
+    const races: Array<Promise<LoadedAdapter | undefined>> = [
       operation,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => {
-          expired = true;
-          reject(new PluginLoadTimeout());
-        }, timeoutMs);
-      }),
+      timeout.promise,
+      aborted.promise,
     ];
-    if (signal) {
-      races.push(
-        new Promise((_, reject) => {
-          onAbort = () => {
-            expired = true;
-            reject(new PluginLoadCancelled());
-          };
-          if (signal.aborted) onAbort();
-          else signal.addEventListener("abort", onAbort, { once: true });
-        }),
-      );
+    const loaded = await Promise.race(races);
+    if (cancelled || signal?.aborted) {
+      if (loaded)
+        await closeCandidate(loaded.adapter).catch(() =>
+          diagnose({ id: manifest.id, code: "cleanupFailed" }),
+        );
+      throw new PluginLoadCancelled();
     }
-    const adapter = await Promise.race(races);
-    if (!adapter) throw new PluginLoadTimeout();
-    return adapter;
+    if (expired) {
+      if (loaded)
+        await closeCandidate(loaded.adapter).catch(() =>
+          diagnose({ id: manifest.id, code: "cleanupFailed" }),
+        );
+      throw new PluginLoadTimeout();
+    }
+    if (!loaded) throw new PluginLoadTimeout();
+    return loaded;
   } finally {
     if (timer) clearTimeout(timer);
     if (signal && onAbort) signal.removeEventListener("abort", onAbort);
@@ -379,7 +470,7 @@ export async function loadHarnessPlugins(
   // neighbor without shrinking later plugins to whatever time remains.
   // Filesystem discovery and synchronous plugin execution are not preemptible.
   if (options.signal?.aborted) return registry;
-  const importGate = createImportGate();
+  const importGate = options.importGate ?? createImportGate();
   let next = 0;
   let batch = pending;
   const loaded = new Map<
@@ -387,6 +478,7 @@ export async function loadHarnessPlugins(
     {
       descriptor: HarnessPluginDescriptor;
       adapter: PluginAdapter;
+      warmup?: () => void;
     }
   >();
   const worker = async (): Promise<void> => {
@@ -410,6 +502,7 @@ export async function loadHarnessPlugins(
         ...(manifest.notice ? { notice: manifest.notice } : {}),
       });
       let adapter: PluginAdapter;
+      let warmupTask: (() => void) | undefined;
       let failure: HarnessPluginDiagnosticCode | undefined;
       if (manifest.adapterApiVersion !== HARNESS_PLUGIN_API_VERSION) {
         failure = "incompatibleVersion";
@@ -423,7 +516,7 @@ export async function loadHarnessPlugins(
                 throw new PluginLaunchSettingsUnreadable(undefined, { cause: error });
               })
             : undefined;
-          adapter = await loadAdapter(
+          const loadedAdapter = await loadAdapter(
             candidate,
             { ...options.context, ...(launchCommand ? { launchCommand } : {}) },
             timeoutMs,
@@ -433,6 +526,8 @@ export async function loadHarnessPlugins(
             allowedSharedRoots,
             options.signal,
           );
+          adapter = loadedAdapter.adapter;
+          warmupTask = loadedAdapter.warmup;
           if (options.signal?.aborted) {
             await adapter.close().catch(() => diagnose({ id: manifest.id, code: "cleanupFailed" }));
             return;
@@ -452,6 +547,7 @@ export async function loadHarnessPlugins(
       loaded.set(candidate, {
         descriptor,
         adapter,
+        ...(warmupTask ? { warmup: warmupTask } : {}),
       });
     }
   };
@@ -461,13 +557,44 @@ export async function loadHarnessPlugins(
         pending.filter((c) => c.manifest.kind !== "usage"),
       ]
     : [pending];
+  const discardUnregistered = async (): Promise<void> => {
+    const entries = [...loaded.values()];
+    loaded.clear();
+    for (const entry of entries) {
+      await closeCandidate(entry.adapter).catch(() =>
+        diagnose({ id: entry.descriptor.id, code: "cleanupFailed" }),
+      );
+    }
+  };
   for (const [index, candidates] of batches.entries()) {
     batch = candidates;
     next = 0;
     await Promise.all(Array.from({ length: Math.min(4, batch.length) }, () => worker()));
-    for (const candidate of batch) {
-      const entry = loaded.get(candidate);
-      if (entry) await registry.register(entry.descriptor, entry.adapter);
+    try {
+      for (const candidate of batch) {
+        if (options.signal?.aborted) {
+          await discardUnregistered();
+          return registry;
+        }
+        const entry = loaded.get(candidate);
+        if (!entry) continue;
+        const registering = registry.register(entry.descriptor, entry.adapter);
+        // Transfer ownership once register() passes synchronous validation and begins mounting.
+        loaded.delete(candidate);
+        await registering;
+        if (options.signal?.aborted) {
+          await discardUnregistered();
+          return registry;
+        }
+        entry.warmup?.();
+      }
+    } catch (error) {
+      await discardUnregistered();
+      throw error;
+    }
+    if (options.signal?.aborted) {
+      await discardUnregistered();
+      return registry;
     }
     if (index === 0) options.onUsageAdaptersLoaded?.(registry.usageAdapters);
   }

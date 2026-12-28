@@ -59,6 +59,7 @@
   overflow: hidden;
   border: 2px solid var(--dsw-alias-border-l2);
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-bg-base);
   box-shadow: var(--dsw-elevation-soft);
   color: var(--dsw-alias-label-primary);
@@ -112,6 +113,7 @@
   padding: 0;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;

@@ -36,8 +36,10 @@ import {
   type PeerPortForwardClient,
   type PeerPortForwardEndpoint,
 } from "./peer-port-forward-client.ts";
+import type { RequestAuth } from "./auth.ts";
 import type { RequestTrust } from "./request-trust.ts";
 import { SidebarBrowserCollabController } from "./sidebar-browser-collab.ts";
+import { serveSidebarBrowserCookies } from "./sidebar-browser-cookies.ts";
 import { SidebarBrowserDirect, sidebarDirectStunUrls } from "./sidebar-browser-direct.ts";
 import { serveSidebarBrowserDownload } from "./sidebar-browser-downloads.ts";
 import { SidebarBrowser } from "./sidebar-browser.ts";
@@ -544,6 +546,13 @@ export interface SidebarBrowserStack {
     pathname: string,
     trust?: Pick<RequestTrust, "sameOrigin">,
   ): Promise<boolean>;
+  serveCookies?(
+    request: IncomingMessage,
+    response: ServerResponse,
+    trust: Pick<RequestTrust, "isRelay">,
+    requestAuth: RequestAuth | undefined,
+    hasAuth: boolean,
+  ): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -686,6 +695,8 @@ export async function createSidebarBrowserStack(
       }),
     serveDownload: (request, response, pathname, trust) =>
       serveSidebarBrowserDownload(browser.downloads, request, response, pathname, trust),
+    serveCookies: (request, response, trust, requestAuth, hasAuth) =>
+      serveSidebarBrowserCookies(browser, request, response, trust, requestAuth, hasAuth),
     async close(): Promise<void> {
       closed = true;
       stopTurnSettlement();

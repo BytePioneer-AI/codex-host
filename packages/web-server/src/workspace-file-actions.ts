@@ -6,10 +6,13 @@ import { open, realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, isAbsolute, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { RpcError } from "./transport.ts";
+import { workspaceRootPathKey } from "@codexhost/shared-contracts";
+import { requestOf } from "./store.ts";
+import { RpcError, type RpcContext, type RpcRegistry } from "./transport.ts";
 import type { ProjectAccess } from "./project-access.ts";
 import type { AccessTokenStore } from "./access-tokens.ts";
 import type { CredentialConnections } from "./auth.ts";
+import type { ChSessions } from "./ch-sessions.ts";
 
 const DOWNLOAD_TICKET_TTL_MS = 60_000;
 const MAX_DOWNLOAD_TICKETS_PER_OWNER = 256;
@@ -182,6 +185,124 @@ function runLauncher(
   }).finally(() => clearTimeout(timeout));
 }
 
+export type WorkspaceFileOpener = (
+  path: unknown,
+  action?: "reveal",
+  application?: unknown,
+) => Promise<{ opened: true }>;
+
+export function isRemoteHostCaller(
+  context: Pick<RpcContext, "relay" | "auth" | "loopback">,
+): boolean {
+  return (
+    context.relay || (context.auth !== undefined ? !context.auth.local : context.loopback === false)
+  );
+}
+
+export interface LocalWorkspaceRootLookup {
+  get(workspaceId: string): { readonly remote?: unknown } | undefined;
+  rootPathsOf(workspaceId: string): readonly string[];
+}
+
+/**
+ * Open a registered local workspace root directory in the Host OS file manager.
+ * Rejects remote/relayed callers, remote or unknown workspaces, and any path
+ * that does not exactly match one of the workspace's registered root folders.
+ */
+export async function openRegisteredWorkspaceDirectory(
+  workspaces: LocalWorkspaceRootLookup,
+  args: Record<string, unknown>,
+  context: Pick<RpcContext, "relay" | "auth" | "loopback">,
+  openFile?: WorkspaceFileOpener,
+): Promise<{ opened: true }> {
+  if (isRemoteHostCaller(context)) {
+    throw new RpcError(
+      "workspace/open-unavailable",
+      "Remote connections cannot open Host folders.",
+    );
+  }
+  const request = requestOf<{ workspaceId?: unknown; path?: unknown }>(args);
+  if (typeof request.workspaceId !== "string" || request.workspaceId.trim().length === 0) {
+    throw new RpcError("gateway/bad-request", "A workspaceId is required.");
+  }
+  const workspaceId = request.workspaceId;
+  if (workspaceId.startsWith("remote-workspace:")) {
+    throw new RpcError(
+      "workspace/open-unavailable",
+      "Remote workspaces cannot be opened on the local Host.",
+    );
+  }
+  const workspace = workspaces.get(workspaceId);
+  if (!workspace) {
+    throw new RpcError("workspace/not-found", `Unknown local workspace ${workspaceId}`, {
+      workspaceId,
+    });
+  }
+  if (workspace.remote) {
+    throw new RpcError(
+      "workspace/open-unavailable",
+      "Remote workspaces cannot be opened on the local Host.",
+    );
+  }
+  const roots = workspaces.rootPathsOf(workspaceId);
+  if (roots.length === 0) {
+    throw new RpcError("workspace/open-unavailable", "Workspace has no registered local folder.");
+  }
+  let targetRoot: string;
+  if (request.path === undefined) {
+    targetRoot = roots[0]!;
+  } else {
+    if (typeof request.path !== "string") {
+      throw new RpcError("gateway/bad-request", "Invalid workspace folder path.");
+    }
+    const trimmed = request.path.trim();
+    if (
+      trimmed.length === 0 ||
+      CONTROL_CHAR_PATTERN.test(trimmed) ||
+      UNC_OR_DEVICE_PATH_PATTERN.test(trimmed)
+    ) {
+      throw new RpcError("gateway/bad-request", "Invalid workspace folder path.");
+    }
+    const normalizedInput =
+      process.platform === "win32" ? trimmed.replace(/^\/(?=[a-z]:[/\\])/iu, "") : trimmed;
+    if (UNC_OR_DEVICE_PATH_PATTERN.test(normalizedInput) || !isAbsolute(normalizedInput)) {
+      throw new RpcError("gateway/bad-request", "Invalid workspace folder path.");
+    }
+    const requestedKey = workspaceRootPathKey(resolve(normalizedInput));
+    const matched = roots.find((root) => workspaceRootPathKey(resolve(root)) === requestedKey);
+    if (matched === undefined) {
+      throw new RpcError(
+        "workspace/open-unavailable",
+        "Path is not a registered folder of this workspace.",
+      );
+    }
+    targetRoot = matched;
+  }
+  if (!openFile) {
+    throw new RpcError("workspace/open-unavailable", "The native launcher is unavailable.");
+  }
+  const resolvedRoot = resolve(targetRoot);
+  const info = await stat(resolvedRoot).catch(() => undefined);
+  if (!info?.isDirectory()) {
+    throw new RpcError(
+      "workspace/invalid-path",
+      "The workspace folder does not exist or is not a directory.",
+      { path: resolvedRoot },
+    );
+  }
+  return openFile(resolvedRoot, undefined, undefined);
+}
+
+export function registerWorkspaceDirectoryOpen(
+  rpc: Pick<RpcRegistry, "register">,
+  workspaces: LocalWorkspaceRootLookup,
+  openFile?: WorkspaceFileOpener,
+): void {
+  rpc.register("workspace/openDirectory", (args, context) =>
+    openRegisteredWorkspaceDirectory(workspaces, args, context, openFile),
+  );
+}
+
 export async function openWorkspaceFile(
   launcher: string,
   path: unknown,
@@ -220,7 +341,9 @@ export async function openWorkspaceFile(
   // DETACHED_PROCESS skips the console without passing SW_HIDE to Explorer.
   const opened =
     (await runLauncher(launcher, args, {
-      detached: process.platform === "win32" && action === "reveal",
+      detached:
+        process.platform === "win32" &&
+        (action === "reveal" || (application === undefined && info.isDirectory())),
     })) !== undefined;
   if (!opened)
     throw new RpcError(
@@ -274,6 +397,27 @@ export function parseFileApplications(value: unknown): WorkspaceFileApplication[
       throw new Error("Invalid native application entry");
     return { id: app.id, name: app.name, default: app.default, icon: app.icon };
   });
+}
+
+export async function resolveLocalWorkspaceRoot(
+  sessions: Pick<ChSessions, "fileWorkspaceRoot" | "ensureLocalWorkspaceRoot">,
+  response: ServerResponse,
+  sessionId: string,
+): Promise<string | undefined> {
+  if (!sessionId) return undefined;
+  const cached = sessions.fileWorkspaceRoot(sessionId);
+  if (cached !== undefined) return cached;
+  const abort = new AbortController();
+  const abortOnClose = () => {
+    if (!response.writableEnded) abort.abort();
+  };
+  response.once("close", abortOnClose);
+  try {
+    await sessions.ensureLocalWorkspaceRoot(sessionId, abort.signal).catch(() => {});
+  } finally {
+    response.off("close", abortOnClose);
+  }
+  return sessions.fileWorkspaceRoot(sessionId);
 }
 
 export interface RemoteWorkspaceDownloadDelegate {

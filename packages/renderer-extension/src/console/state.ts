@@ -111,8 +111,8 @@ export class ConsoleState {
     const generation = this.#generation;
     this.#clearTimer();
     const operation = (async () => {
+      const previousScope = activeCodexHomeScope();
       try {
-        const previousScope = activeCodexHomeScope();
         const overview = await consoleGet<ConsoleOverview>(
           "/api/overview",
           AbortSignal.timeout(8_000),
@@ -122,12 +122,13 @@ export class ConsoleState {
         this.offline = false;
         // A profile mismatch reported by a concurrent Host request is newer
         // than this poll. The next poll will confirm the replacement.
-        if (overview.hostAvailable && activeCodexHomeScope() === previousScope) {
-          publishCodexHomeScope(overview.codexHomeScope ?? null);
+        if (activeCodexHomeScope() === previousScope) {
+          publishCodexHomeScope(overview.hostAvailable ? (overview.codexHomeScope ?? null) : null);
         }
       } catch {
         if (generation !== this.#generation) return;
         this.offline = true;
+        if (activeCodexHomeScope() === previousScope) publishCodexHomeScope(null);
       }
       this.#emit();
     })().finally(() => {

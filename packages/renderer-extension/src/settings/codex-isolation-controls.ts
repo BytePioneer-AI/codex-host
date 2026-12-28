@@ -7,7 +7,6 @@ import type {
 import {
   codexIsolationErrorCode,
   isCodexIsolationUnavailable,
-  publishCodexHomeScope,
 } from "../renderer-codex-isolation-client.js";
 import type { RendererSettingsPageMountContext } from "./core.js";
 import { createRendererSettingsIcon, type RendererSettingsIconName } from "./icons.js";
@@ -218,6 +217,8 @@ export function mountCodexIsolationControls(
 
   let disposed = false;
   let busy = false;
+  let readGeneration = 0;
+  let refreshAfterSave = false;
   let currentState: CodexIsolationState | null = null;
   let unavailable = false;
   let errorMessage: string | null = null;
@@ -397,35 +398,55 @@ export function mountCodexIsolationControls(
   };
 
   const load = async (): Promise<void> => {
+    if (disposed) return;
+    if (busy) {
+      refreshAfterSave = true;
+      return;
+    }
+    const generation = ++readGeneration;
     const client = getClient();
     if (!client?.getCodexIsolationSettings) {
       unavailable = true;
       render();
       return;
     }
-    busy = true;
-    errorMessage = null;
-    unavailable = false;
-    render();
+    // Keep the last confirmed card interactive during a background read.
+    if (!currentState) {
+      errorMessage = null;
+      unavailable = false;
+      render();
+    }
     try {
       const next = await client.getCodexIsolationSettings();
-      if (disposed) return;
-      publishCodexHomeScope(next.scopeKey);
+      if (disposed || generation !== readGeneration) return;
+      errorMessage = null;
+      unavailable = false;
       currentState = next;
     } catch (error) {
-      if (disposed) return;
+      if (disposed || generation !== readGeneration) return;
       if (isCodexIsolationUnavailable(error)) {
         unavailable = true;
       } else {
         errorMessage = settingsError(error, copy.loadErrorFallback);
       }
-    } finally {
-      if (!disposed) {
-        busy = false;
-        render();
-      }
     }
+    render();
   };
+
+  // Some embedded tabs stay visible without receiving focus events. A same-origin
+  // notification carries no paths or settings. Each window re-reads its own Host.
+  const refreshOnFocus = (): void => {
+    if (!document.hidden) void load();
+  };
+  let changes: BroadcastChannel | undefined;
+  try {
+    if (owner.BroadcastChannel) {
+      changes = new owner.BroadcastChannel("codexhost.codex-isolation-changed");
+      changes.onmessage = refreshOnFocus;
+    }
+  } catch {
+    // Sandboxed contexts still refresh when brought to the foreground.
+  }
 
   toggle.addEventListener("change", () => {
     const client = getClient();
@@ -434,6 +455,7 @@ export function mountCodexIsolationControls(
       return;
     }
     const desired = toggle.checked;
+    readGeneration++;
     busy = true;
     errorMessage = null;
     setFeedback(null);
@@ -443,6 +465,7 @@ export function mountCodexIsolationControls(
       .then((next) => {
         if (disposed) return;
         currentState = next;
+        changes?.postMessage(null);
       })
       .catch((error: unknown) => {
         if (disposed) return;
@@ -456,6 +479,10 @@ export function mountCodexIsolationControls(
         if (!disposed) {
           busy = false;
           render();
+          if (refreshAfterSave) {
+            refreshAfterSave = false;
+            void load();
+          }
         }
       });
   });
@@ -489,11 +516,16 @@ export function mountCodexIsolationControls(
     void load();
   });
 
+  owner.addEventListener("focus", refreshOnFocus);
+  document.addEventListener("visibilitychange", refreshOnFocus);
   render();
   void load();
 
   return () => {
     disposed = true;
+    changes?.close();
+    owner.removeEventListener("focus", refreshOnFocus);
+    document.removeEventListener("visibilitychange", refreshOnFocus);
     for (const btn of [copyActiveButton, copyTargetButton]) {
       const timer = copyTimers.get(btn);
       if (timer !== undefined) owner.clearTimeout(timer);

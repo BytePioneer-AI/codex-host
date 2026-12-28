@@ -1,5 +1,7 @@
 import {
   clientChannelEventSchema,
+  CODEX_RESET_CREDITS_CONSUME_METHOD,
+  HARNESS_AUTH_METHOD,
   USAGE_STATISTICS_METHOD,
   type UpdateCancelRestartWhenIdleResult,
   type UpdateCheckParams,
@@ -115,7 +117,16 @@ export function hostRequestManager(): {
       }
       const signal = options instanceof AbortSignal ? options : undefined;
       const codexHomeScope =
-        method === USAGE_STATISTICS_METHOD ? activeCodexHomeScope() : undefined;
+        method === USAGE_STATISTICS_METHOD ||
+        method === CODEX_RESET_CREDITS_CONSUME_METHOD ||
+        method.startsWith("codexhost/account/") ||
+        (method === HARNESS_AUTH_METHOD &&
+          typeof params === "object" &&
+          params !== null &&
+          "harnessId" in params &&
+          params.harnessId === "codex")
+          ? activeCodexHomeScope()
+          : undefined;
       const reply = await consolePost<{
         result?: unknown;
         error?: { code: number; message: string };

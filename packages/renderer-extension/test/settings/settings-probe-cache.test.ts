@@ -56,6 +56,7 @@ describe("Settings cross-tab caching and bounded probe concurrency", () => {
   afterEach(() => {
     clearAccountsPageSnapshot(document);
     clearPausedAccountProbes(document);
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
@@ -165,6 +166,7 @@ describe("Settings cross-tab caching and bounded probe concurrency", () => {
   });
 
   it("tracks per-section freshness timestamps, fetches missing codexUsage when codex is cached, and avoids settling failed probes", async () => {
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "shared");
     const doc = document.implementation.createHTMLDocument("accounts-per-section");
     const t0 = 1_700_000_000_000;
 

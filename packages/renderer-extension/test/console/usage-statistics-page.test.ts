@@ -19,7 +19,10 @@ import {
   clearUsageStatisticsSwrCache,
   usageViewStorageKey,
 } from "../../src/console/usage/swr-cache.js";
-import { publishCodexHomeScope } from "../../src/renderer-codex-isolation-client.js";
+import {
+  publishCodexHomeScope,
+  syncCodexHomeScopeFromClient,
+} from "../../src/renderer-codex-isolation-client.js";
 import { ALL_USAGE_HOSTS } from "../../src/console/usage/usage-hosts.js";
 import { RendererSettingsPageScope } from "../../src/settings/core.js";
 
@@ -168,6 +171,23 @@ describe("usage statistics page performance & lifecycle", () => {
     document.body.innerHTML = "";
     window.localStorage.clear();
     clearUsageStatisticsSwrCache(document);
+  });
+
+  it("suspends writes across Desktop replacements and ignores late replies", async () => {
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "unknown");
+    const shared = { getCodexIsolationSettings: async () => ({ scopeKey: "shared" }) };
+    const pending = Promise.withResolvers<{ scopeKey: string }>();
+    syncCodexHomeScopeFromClient(shared);
+    await flushMicrotasks();
+    expect(usageViewStorageKey()).toBe(usageViewStorageKey("shared"));
+    syncCodexHomeScopeFromClient({ getCodexIsolationSettings: () => pending.promise });
+    expect(usageViewStorageKey()).toBeNull();
+    syncCodexHomeScopeFromClient(shared);
+    pending.resolve({ scopeKey: "b".repeat(32) });
+    await flushMicrotasks();
+    expect(usageViewStorageKey()).toBe(usageViewStorageKey("shared"));
+    syncCodexHomeScopeFromClient(null);
+    expect(usageViewStorageKey()).toBeNull();
   });
 
   it.each([false, true])(

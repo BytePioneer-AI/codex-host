@@ -10,6 +10,8 @@ import { LOCAL_USAGE_HOST_ID } from "./usage-hosts.js";
 import {
   activeCodexHomeScope,
   onCodexHomeScopeChanged,
+  relayScope,
+  scopedStorageKey,
 } from "../../renderer-codex-isolation-client.js";
 import type { RendererSettingsPageMountContext } from "../../settings/core.js";
 
@@ -66,32 +68,6 @@ interface DocumentSwrStore {
 }
 
 const documentSwrStores = new WeakMap<Document, DocumentSwrStore>();
-
-function relayScope(): string {
-  const g = (
-    globalThis as {
-      __CODEXHOST_RELAY_V2__?: { hostId?: unknown; getState?: () => { hostId?: unknown } };
-    }
-  ).__CODEXHOST_RELAY_V2__;
-  if (typeof g !== "object" || g === null) return "";
-  let hostId = typeof g.hostId === "string" ? g.hostId.trim() : "";
-  if (!hostId) {
-    try {
-      const fromState = g.getState?.()?.hostId;
-      hostId = typeof fromState === "string" ? fromState.trim() : "";
-    } catch {
-      hostId = "";
-    }
-  }
-  return hostId ? encodeURIComponent(hostId) : "";
-}
-
-function scopedStorageKey(baseKey: string, codexScope: string): string {
-  const relay = relayScope();
-  const withRelay = relay ? `${baseKey}:${relay}` : baseKey;
-  if (codexScope === "shared") return withRelay;
-  return `${withRelay}:codex-profile:${codexScope}`;
-}
 
 export function usageViewStorageKey(codexHomeScope?: string | null): string | null {
   const scope = activeCodexHomeScope(codexHomeScope);

@@ -798,7 +798,7 @@ export function installCurrentRendererAdapter(): {
     // client keeps updating a page that stays open.
     harnessAccountsSubscription.connect(client ?? localClient);
     idleReleaseSync.connect(localClient);
-    syncCodexHomeScopeFromClient(localClient);
+    syncCodexHomeScopeFromClient(localClient, client ?? localClient);
     if (!disposed) {
       // Existing syncs reconnect too, so a Host that left discovery drops its stale client and
       // its store stops reporting "ready".
@@ -1233,6 +1233,7 @@ export function installCurrentRendererAdapter(): {
         () => handoffControl.dispose(),
         ...[...groupSyncs.values()].map((stop) => () => stop()),
         () => clients.dispose(),
+        () => syncCodexHomeScopeFromClient(null),
         () => usageSubscription.dispose(),
         () => harnessAccountsSubscription.dispose(),
         () => idleReleaseSync.dispose(),

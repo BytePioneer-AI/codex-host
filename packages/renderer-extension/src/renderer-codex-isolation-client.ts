@@ -1,3 +1,4 @@
+import { ZodError } from "zod";
 import {
   CODEX_ISOLATION_GET_METHOD,
   CODEX_ISOLATION_SET_METHOD,
@@ -34,6 +35,32 @@ export function activeCodexHomeScope(explicit?: string | null): string | null {
   return trimmed === "shared" || /^[0-9a-f]{32}$/u.test(trimmed) ? trimmed : null;
 }
 
+export function relayScope(): string {
+  const g = (
+    globalThis as {
+      __CODEXHOST_RELAY_V2__?: { hostId?: unknown; getState?: () => { hostId?: unknown } };
+    }
+  ).__CODEXHOST_RELAY_V2__;
+  if (typeof g !== "object" || g === null) return "";
+  let hostId = typeof g.hostId === "string" ? g.hostId.trim() : "";
+  if (!hostId) {
+    try {
+      const fromState = g.getState?.()?.hostId;
+      hostId = typeof fromState === "string" ? fromState.trim() : "";
+    } catch {
+      hostId = "";
+    }
+  }
+  return hostId ? encodeURIComponent(hostId) : "";
+}
+
+export function scopedStorageKey(baseKey: string, codexScope: string): string {
+  const relay = relayScope();
+  const withRelay = relay ? `${baseKey}:${relay}` : baseKey;
+  if (codexScope === "shared") return withRelay;
+  return `${withRelay}:codex-profile:${codexScope}`;
+}
+
 /** A legacy Console Host without a scope must retire any previous binding. */
 export function publishCodexHomeScope(scopeKey: string | null): void {
   const scope = activeCodexHomeScope(scopeKey);
@@ -42,6 +69,10 @@ export function publishCodexHomeScope(scopeKey: string | null): void {
   if (activeCodexHomeScope() === scope) return;
   if (scope === null) delete scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__;
   else scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__ = scope;
+  notifyScopeListeners(scope);
+}
+
+function notifyScopeListeners(scope: string | null): void {
   for (const listener of [...(scopeHost[scopeListeners] ?? [])]) {
     try {
       listener(scope ?? "unknown");
@@ -65,25 +96,51 @@ export function isCodexIsolationUnavailable(error: unknown): boolean {
   );
 }
 
-const syncedClients = new WeakSet<object>();
+type ScopeClient = { getCodexIsolationSettings?(): Promise<Pick<CodexIsolationState, "scopeKey">> };
+let desktopClient: ScopeClient | null = null;
+let accountClient: object | null = null;
+let nextScopeProbeAt = 0;
+
+/** A remote Composer's account requests do not belong to the local Desktop profile. */
+export function activeCodexAccountScope(): string | null {
+  return accountClient === desktopClient ? activeCodexHomeScope() : null;
+}
 
 /** Best-effort confirmation from the local Desktop client. */
 export function syncCodexHomeScopeFromClient(
-  client: Partial<RendererCodexIsolationClient> | null | undefined,
+  client: ScopeClient | null | undefined,
+  settingsClient: object | null = client ?? null,
 ): void {
-  if (!client || typeof client.getCodexIsolationSettings !== "function") return;
-  if (syncedClients.has(client)) return;
-  syncedClients.add(client);
+  const accountChanged = accountClient !== settingsClient;
+  accountClient = settingsClient;
+  const previousScope = activeCodexHomeScope();
+  if ((client ?? null) !== desktopClient) {
+    desktopClient = client ?? null;
+    nextScopeProbeAt = 0;
+    // A replacement may be offline or legacy. Retire the old binding before any
+    // subscriber can issue a request or persist a filter for the new connection.
+    publishCodexHomeScope(null);
+  }
+  if (accountChanged && activeCodexHomeScope() === previousScope)
+    notifyScopeListeners(previousScope);
+  if (
+    !client?.getCodexIsolationSettings ||
+    client !== desktopClient ||
+    Date.now() < nextScopeProbeAt
+  )
+    return;
+  nextScopeProbeAt = Infinity;
   const generation = ++scopeGeneration;
   void client
     .getCodexIsolationSettings()
     .then((state) => {
       if (generation === scopeGeneration) publishCodexHomeScope(state.scopeKey);
-      else syncedClients.delete(client);
     })
     .catch((error: unknown) => {
-      // Only explicit method absence or a remote Host is permanent for this connection.
-      if (!isCodexIsolationUnavailable(error)) syncedClients.delete(client);
+      if (generation !== scopeGeneration || isCodexIsolationUnavailable(error)) return;
+      // An incompatible reply would otherwise trigger a new RPC on every
+      // Composer scan. A transport failure can retry on the very next scan.
+      nextScopeProbeAt = error instanceof ZodError ? Date.now() + 5_000 : 0;
     });
 }
 

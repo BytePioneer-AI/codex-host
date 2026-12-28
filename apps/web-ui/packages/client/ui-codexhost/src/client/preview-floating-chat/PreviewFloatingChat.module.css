@@ -102,8 +102,8 @@
 }
 
 .statusDot[data-status="unread"] {
-  background: var(--dsw-alias-state-success-primary);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-success-primary) 24%, transparent);
+  background: var(--dsw-alias-state-success-dot);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-success-dot) 24%, transparent);
 }
 
 @keyframes pfc-pulse {

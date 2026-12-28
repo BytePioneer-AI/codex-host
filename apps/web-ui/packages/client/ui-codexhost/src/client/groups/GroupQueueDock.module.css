@@ -444,7 +444,7 @@
 }
 
 .waitDotReady {
-  background: var(--dsw-alias-state-success-primary, #22c55e);
+  background: var(--dsw-alias-state-success-dot);
 }
 
 .waitDotPaused {

@@ -33,7 +33,7 @@
   margin-top: 6px;
   border-radius: 50%;
   corner-shape: round;
-  background: var(--dsw-alias-state-success-primary, #65af91);
+  background: var(--dsw-alias-state-success-dot);
 }
 
 .copy {

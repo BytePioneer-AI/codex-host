@@ -1,4 +1,5 @@
 import { link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import type * as FsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -13,6 +14,11 @@ import {
   recoverUpdateOperationLock,
   type BackgroundUpdateInstallation,
 } from "@codexhost/update-manager";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof FsPromises>();
+  return { ...actual, link: vi.fn(actual.link) };
+});
 
 const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true }))));
@@ -77,6 +83,44 @@ describe("update operation state", () => {
       expect(await isUpdateOperationActive(root)).toBe(false);
     },
   );
+
+  it.each(["ENOTSUP", "EPERM"])(
+    "keeps the update busy when hard links fail with %s",
+    async (code) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-no-hardlink-"));
+      roots.push(root);
+      const lock = path.join(root, "active-update-v1.lock");
+      const record = JSON.stringify({ ownerPid: 999_999_999, statusPath: null });
+      await writeFile(lock, record);
+      vi.mocked(link).mockRejectedValueOnce(
+        Object.assign(new Error("cannot create hard link"), { code }),
+      );
+
+      await recoverUpdateOperationLock(root);
+
+      expect(await readFile(lock, "utf8")).toBe(record);
+      expect(await isUpdateOperationActive(root)).toBe(true);
+      expect(await acquireUpdateOperationLock(root)).toBeNull();
+    },
+  );
+
+  it("leaves a replacement lock with identical contents untouched", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-lock-replaced-"));
+    roots.push(root);
+    const lock = path.join(root, "active-update-v1.lock");
+    const record = JSON.stringify({ ownerPid: 999_999_999, statusPath: null });
+    await writeFile(lock, record);
+    const fs = await vi.importActual<typeof FsPromises>("node:fs/promises");
+    vi.mocked(link).mockImplementationOnce(async (source, claim) => {
+      await writeFile(`${lock}.new`, record);
+      await fs.rename(`${lock}.new`, lock);
+      await fs.link(source, claim);
+    });
+
+    await recoverUpdateOperationLock(root);
+
+    expect(await readFile(lock, "utf8")).toBe(record);
+  });
 
   it("preserves a concurrent local recovery claim but removes one left by an exited contender", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-contended-"));

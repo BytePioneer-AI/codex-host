@@ -13,6 +13,7 @@ import {
   type FileHandle,
 } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import type { BigIntStats } from "node:fs";
 import path from "node:path";
 
 import {
@@ -241,7 +242,11 @@ function processIsAlive(processId: number): boolean {
 
 // Host and standalone Console can both recover the same pre-preparation lock. Pin the
 // inspected inode so a late contender cannot unlink the next update's live lock.
-async function removeUnpreparedLock(file: string, inspected: string): Promise<void> {
+async function removeUnpreparedLock(
+  file: string,
+  inspected: string,
+  original: BigIntStats,
+): Promise<void> {
   const directory = path.dirname(file);
   const prefix = `${path.basename(file)}.recover-`;
   for (const entry of await readdir(directory)) {
@@ -254,8 +259,20 @@ async function removeUnpreparedLock(file: string, inspected: string): Promise<vo
   const claim = `${file}.recover-${process.pid}-${randomUUID()}`;
   try {
     await link(file, claim);
+  } catch {
+    // If we cannot own a claim (e.g. hard links are unsupported), leave the lock busy.
+    return;
+  }
+  try {
     const pinned = await lstat(claim, { bigint: true });
-    if (!pinned.isFile() || pinned.nlink !== 2n || (await readFile(claim, "utf8")) !== inspected) {
+    if (
+      !pinned.isFile() ||
+      pinned.ino === 0n ||
+      pinned.ino !== original.ino ||
+      pinned.dev !== original.dev ||
+      pinned.nlink !== 2n ||
+      (await readFile(claim, "utf8")) !== inspected
+    ) {
       return;
     }
     const current = await lstat(file, { bigint: true });
@@ -364,8 +381,15 @@ export async function recoverUpdateOperationLock(stateDirectory: string): Promis
     let statusPath: unknown;
     let remoteUpdate = false;
     let inspected: string;
+    let original: BigIntStats;
     try {
-      inspected = await readFile(lockPath, "utf8");
+      const handle = await open(lockPath, "r");
+      try {
+        original = await handle.stat({ bigint: true });
+        inspected = await handle.readFile("utf8");
+      } finally {
+        await handle.close();
+      }
       const value = JSON.parse(inspected) as Record<string, unknown>;
       ownerPid = value.ownerPid;
       statusPath = value.statusPath;
@@ -381,7 +405,7 @@ export async function recoverUpdateOperationLock(stateDirectory: string): Promis
       !processIsAlive(ownerPid)
     ) {
       if (remoteUpdate) await rm(lockPath, { force: true });
-      else await removeUnpreparedLock(lockPath, inspected);
+      else await removeUnpreparedLock(lockPath, inspected, original);
     } else {
       if (typeof statusPath !== "string" || !path.isAbsolute(statusPath)) return;
       try {

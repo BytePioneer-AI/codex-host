@@ -255,6 +255,11 @@
   left: 10px;
   right: 10px;
   border-radius: var(--dsw-radius-sm);
+  /* ui-style-allow: align settings nav highlight glide duration with sidebar glidePill (110ms) */
+  transition:
+    transform 110ms var(--dsw-ease-out),
+    height 110ms var(--dsw-ease-out),
+    opacity var(--dsw-duration-instant) ease;
 }
 
 .navGroup {
@@ -888,6 +893,7 @@
   }
 
   .panel,
+  .navList .navHighlight,
   .navCell,
   .close {
     transition: none;

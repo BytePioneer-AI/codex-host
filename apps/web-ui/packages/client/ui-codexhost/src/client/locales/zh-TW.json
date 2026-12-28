@@ -365,6 +365,7 @@
   "summaryIsland.toggleClose": "隱藏速覽浮島",
   "summaryIsland.toggleOpen": "顯示速覽浮島",
   "title": "匯入對話",
+  "uiCards.action.cancel": "取消",
   "untitled": "未命名對話",
   "usage.cache.average": "平均快取命中",
   "usage.cache.latest": "最近快取命中（CH）",

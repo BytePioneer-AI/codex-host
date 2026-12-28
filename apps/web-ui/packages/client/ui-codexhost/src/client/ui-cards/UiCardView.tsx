@@ -23,6 +23,7 @@ import {
   IconCloseOutlineRegular,
   IconWarningOutlineRegular,
   Modal,
+  StateDot,
   Tag,
   UiIcon,
   useRegisterLoadingSurface,
@@ -315,6 +316,11 @@ export const UiCardView = memo(function UiCardView({
     [cardId, hostId, store],
   );
 
+  const handleCancelCard = useCallback(() => {
+    if (entry.submitting) return;
+    handleDismiss();
+  }, [entry.submitting, handleDismiss]);
+
   const handleRetry = useCallback(() => {
     store.clearCardError(cardId);
     store.refreshCard(cardId, hostId);
@@ -405,6 +411,10 @@ export const UiCardView = memo(function UiCardView({
     !entry.submitting &&
     (card.payload.kind === "html" ||
       (card.payload.kind === "spec" && card.payload.interactionMode === "passive"));
+  const canHostCancel =
+    card.payload.kind === "html" &&
+    card.interactionMode === "blocking" &&
+    card.status === "pending";
   const resetLabel = card.payload.kind === "html" ? htmlLabels.reset : specLabels.reset;
   const expandLabel = t("uiCards.actions.expandStage");
   const emphasizeExpand = card.payload.kind === "html" && htmlOverflowing;
@@ -518,6 +528,45 @@ export const UiCardView = memo(function UiCardView({
     </div>
   ) : null;
 
+  const stageFooter = canHostCancel ? (
+    <div
+      className={clsx(css.stageFooter, isNarrow && css.stageFooterSheet)}
+      data-ui-card-stage-footer={entry.submitting ? "submitting" : "pending"}
+    >
+      <div className={css.stageStatusMeta}>
+        {entry.submitting ? (
+          <>
+            <StateDot state="ongoing" size={10} />
+            <span>{shellLabels.submitting}</span>
+          </>
+        ) : (
+          <>
+            <span className={css.stagePendingDot} aria-hidden="true" />
+            <span>{shellLabels.waitingForConfirm}</span>
+            {recipientLabel && (
+              <>
+                <span className={css.stageStatusSep} aria-hidden="true">
+                  ·
+                </span>
+                <span className={css.stageStatusRecipient}>{recipientLabel}</span>
+              </>
+            )}
+          </>
+        )}
+      </div>
+      <Button
+        variant="ghost"
+        size="sm"
+        className={css.stageCancelBtn}
+        disabled={entry.submitting}
+        data-ui-card-stage-cancel=""
+        onClick={entry.submitting ? undefined : handleCancelCard}
+      >
+        {shellLabels.cancel}
+      </Button>
+    </div>
+  ) : null;
+
   return (
     <div ref={rootRef} className={clsx(css.wrapper, className)} data-ui-card-wrapper={card.cardId}>
       <UiCardShell
@@ -536,6 +585,7 @@ export const UiCardView = memo(function UiCardView({
         recipientLabel={recipientLabel}
         error={entry.error}
         onRetry={entry.error ? handleRetry : undefined}
+        onCancel={canHostCancel ? handleCancelCard : undefined}
         headerActions={headerActions}
         labels={shellLabels}
       >
@@ -600,6 +650,7 @@ export const UiCardView = memo(function UiCardView({
             >
               {renderCardBody(true)}
             </div>
+            {stageFooter}
           </BottomSheet>
         ) : (
           <Modal
@@ -652,6 +703,7 @@ export const UiCardView = memo(function UiCardView({
             >
               {renderCardBody(true)}
             </div>
+            {stageFooter}
           </Modal>
         ))}
     </div>

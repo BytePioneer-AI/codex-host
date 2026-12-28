@@ -756,4 +756,122 @@ describe("attachPreviewScroll (virtualized controller)", () => {
 
     attachment.dispose();
   });
+
+  it("keeps following through async scroll echoes after growth, passive floor shrinks, and virtualizer reflow writes", async () => {
+    const initialTurns = Array.from({ length: 20 }, (_, i) => i + 1);
+    const harness = createVirtualPreviewHarness(initialTurns, 200);
+    const source = createSnapshotStore(makeWindow(initialTurns, 1, "replace", true));
+    const loadEarlier = vi.fn();
+
+    const attachment = attachPreviewScroll({
+      list: harness.viewport.list,
+      column: harness.viewport.column,
+      source,
+      loadEarlier,
+      autoLoad: true,
+      loadingOlder: false,
+      controllerRef: harness.controllerRef,
+      followingRef: harness.followingRef,
+    });
+
+    // 1. Initial open lands at bottom (20 * 200 - 300 = 3700).
+    expect(harness.followingRef.current).toBe(true);
+    expect(harness.viewport.list.scrollTop).toBe(3700);
+
+    // 2. Bottom row expands (e.g., thinking process opened or measured taller) before the
+    //    async scroll echo from a virtualizer reconciliation write arrives.
+    const expandedHeights = new Map<number, number>([[20, 600]]);
+    harness.setRows(initialTurns, expandedHeights); // floor is now 4100
+    attachment.recordProgrammaticScroll(3850, "follow");
+    harness.viewport.setScrollTop(3850); // async scroll echo with floor - top = 250 > 4
+    expect(harness.followingRef.current).toBe(true);
+
+    attachment.notifyLayout();
+    expect(harness.viewport.list.scrollTop).toBe(4100);
+    expect(harness.followingRef.current).toBe(true);
+
+    // 3. Content shrinks while pinned at bottom (e.g., measured row shorter or RunningStatus
+    //    unmounts): browser clamps scrollTop down to the new floor and fires `scroll`.
+    const shrunkHeights = new Map<number, number>([[20, 120]]);
+    harness.setRows(initialTurns, shrunkHeights); // floor drops from 4100 to 3620
+    harness.viewport.setScrollTop(3620); // passive downward clamp to exact new floor
+    expect(harness.followingRef.current).toBe(true);
+
+    // 4. Subsequent Host `replace` with fewer turns must NOT trigger restoreDepth or snap up.
+    source.set(makeWindow([18, 19, 20], 2, "replace", true));
+    harness.setRows([18, 19, 20]);
+    attachment.notifyLayout();
+    harness.viewport.flushFrames();
+    await Promise.resolve();
+    expect(loadEarlier).not.toHaveBeenCalled();
+    expect(harness.followingRef.current).toBe(true);
+    expect(harness.viewport.list.scrollTop).toBe(3 * 200 - 300);
+
+    // 5. Virtualizer reflow write (e.g. anchorTo/threshold transition) while following must not
+    //    revoke follow; the subsequent notifyLayout lands cleanly back at the bottom.
+    const expandedAgain = Array.from({ length: 22 }, (_, i) => i + 1);
+    harness.setRows(expandedAgain); // floor = 4100
+    attachment.recordProgrammaticScroll(0, "reflow");
+    harness.viewport.setScrollTop(0);
+    expect(harness.followingRef.current).toBe(true);
+    attachment.notifyLayout();
+    expect(harness.viewport.list.scrollTop).toBe(4100);
+
+    // 6. Genuine user upward scroll still detaches immediately, preserves reading position across
+    //    updates, and re-attaches when the user scrolls back down to the bottom.
+    harness.viewport.setScrollTop(1200);
+    expect(harness.followingRef.current).toBe(false);
+    harness.scrollToBottomSpy.mockClear();
+
+    harness.setRows([...expandedAgain, 23]);
+    attachment.notifyLayout();
+    expect(harness.viewport.list.scrollTop).toBe(1200);
+    expect(harness.scrollToBottomSpy).not.toHaveBeenCalled();
+
+    const finalFloor = 23 * 200 - 300;
+    harness.viewport.setScrollTop(finalFloor);
+    expect(harness.followingRef.current).toBe(true);
+
+    attachment.dispose();
+  });
+
+  it("preserves follow or reading position when clicking to expand a collapsible process block", () => {
+    const initialTurns = Array.from({ length: 20 }, (_, i) => i + 1);
+    const harness = createVirtualPreviewHarness(initialTurns, 200);
+    const source = createSnapshotStore(makeWindow(initialTurns, 1, "replace", true));
+
+    const attachment = attachPreviewScroll({
+      list: harness.viewport.list,
+      column: harness.viewport.column,
+      source,
+      loadEarlier: vi.fn(),
+      autoLoad: true,
+      loadingOlder: false,
+      controllerRef: harness.controllerRef,
+      followingRef: harness.followingRef,
+    });
+
+    // Clicking a collapsible thinking block while pinned at bottom must not revoke follow.
+    expect(harness.followingRef.current).toBe(true);
+    harness.viewport.list.dispatchEvent(new harness.viewport.dom.window.Event("pointerdown"));
+    expect(harness.followingRef.current).toBe(true);
+    harness.setRows(initialTurns, new Map([[20, 680]]));
+    attachment.notifyLayout();
+    expect(harness.followingRef.current).toBe(true);
+    expect(harness.viewport.list.scrollTop).toBe(19 * 200 + 680 - 300);
+
+    // Clicking an older collapsible block after scrolling up must stay anchored in place.
+    harness.viewport.setScrollTop(1000);
+    expect(harness.followingRef.current).toBe(false);
+    harness.scrollToBottomSpy.mockClear();
+
+    harness.viewport.list.dispatchEvent(new harness.viewport.dom.window.Event("pointerdown"));
+    harness.setRows(initialTurns, new Map([[6, 540]]));
+    attachment.notifyLayout();
+    expect(harness.followingRef.current).toBe(false);
+    expect(harness.viewport.list.scrollTop).toBe(1000);
+    expect(harness.scrollToBottomSpy).not.toHaveBeenCalled();
+
+    attachment.dispose();
+  });
 });

@@ -111,6 +111,10 @@ export const ARTIFACTS_SHARE_LIST_METHOD = "codexhost/artifacts/share/list";
 export const ARTIFACTS_SHARE_PUBLISH_METHOD = "codexhost/artifacts/share/publish";
 export const ARTIFACTS_SHARE_UPDATE_METHOD = "codexhost/artifacts/share/update";
 export const ARTIFACTS_SHARE_REVOKE_METHOD = "codexhost/artifacts/share/revoke";
+export const ARTIFACTS_SHARE_OFFICIAL_PROFILE_METHOD = "codexhost/artifacts/share/officialProfile";
+export const ARTIFACTS_SHARE_SUBDOMAIN_CLAIM_METHOD = "codexhost/artifacts/share/subdomainClaim";
+export const ARTIFACTS_SHARE_SUBDOMAIN_RELEASE_METHOD =
+  "codexhost/artifacts/share/subdomainRelease";
 export const ARTIFACTS_SHARE_PROVIDER_CONFIG_GET_METHOD =
   "codexhost/artifacts/share/providerConfigGet";
 export const ARTIFACTS_SHARE_PROVIDER_CONFIG_SET_METHOD =
@@ -153,6 +157,9 @@ export const ARTIFACTS_WEB_SHARE_RPC_METHODS = [
   ARTIFACTS_SHARE_PUBLISH_METHOD,
   ARTIFACTS_SHARE_UPDATE_METHOD,
   ARTIFACTS_SHARE_REVOKE_METHOD,
+  ARTIFACTS_SHARE_OFFICIAL_PROFILE_METHOD,
+  ARTIFACTS_SHARE_SUBDOMAIN_CLAIM_METHOD,
+  ARTIFACTS_SHARE_SUBDOMAIN_RELEASE_METHOD,
   ARTIFACTS_SHARE_PROVIDER_CONFIG_GET_METHOD,
   ARTIFACTS_SHARE_PROVIDER_CONFIG_SET_METHOD,
   ARTIFACTS_SHARE_PROVIDER_CONFIG_CLEAR_METHOD,
@@ -519,6 +526,115 @@ export interface ArtifactWorkspaceSyncResult {
   readonly detail?: ArtifactDetail | undefined;
 }
 
+export const ARTIFACT_SHARE_CUSTOM_SUBDOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/u;
+export const ARTIFACT_SHARE_CUSTOM_PATH_SEGMENT_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/u;
+export const ARTIFACT_SHARE_CUSTOM_PATH_MAX_CHARS = 64;
+export const ARTIFACT_SHARE_CUSTOM_PATH_MAX_SEGMENTS = 3;
+export const ARTIFACT_SHARE_RESERVED_SUBDOMAINS: readonly string[] = [
+  "www",
+  "api",
+  "app",
+  "admin",
+  "account",
+  "accounts",
+  "auth",
+  "login",
+  "oauth",
+  "share",
+  "shares",
+  "share-api",
+  "static",
+  "assets",
+  "cdn",
+  "docs",
+  "help",
+  "support",
+  "status",
+  "mail",
+  "smtp",
+  "imap",
+  "ftp",
+  "ns1",
+  "ns2",
+  "chost",
+  "codexhost",
+  "bytepioneer",
+  "system",
+  "root",
+  "localhost",
+  "test",
+  "staging",
+  "dev",
+  "preview",
+  "blog",
+  "home",
+  "portal",
+  "dashboard",
+  "billing",
+  "relay",
+  "sync",
+  "ws",
+  "wss",
+];
+
+const RESERVED_SUBDOMAIN_SET = new Set<string>(ARTIFACT_SHARE_RESERVED_SUBDOMAINS);
+
+/** Validate and normalize a custom official-share subdomain (3-32 lowercase DNS label, excluding reserved names). */
+export function normalizeArtifactShareSubdomain(raw: string): string | null {
+  const normalized = raw.trim().toLowerCase();
+  if (!ARTIFACT_SHARE_CUSTOM_SUBDOMAIN_PATTERN.test(normalized)) return null;
+  if (normalized.startsWith("xn--")) return null;
+  if (RESERVED_SUBDOMAIN_SET.has(normalized)) return null;
+  return normalized;
+}
+
+/** Validate and normalize an optional custom path under a custom subdomain ("" = subdomain root). */
+export function normalizeArtifactShareCustomPath(raw: string): string | null {
+  const trimmed = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^\/+|\/+$/gu, "");
+  if (trimmed.length === 0) return "";
+  if (trimmed.length > ARTIFACT_SHARE_CUSTOM_PATH_MAX_CHARS) return null;
+  if (trimmed.includes("\\") || trimmed.includes(":") || trimmed.includes("\0")) return null;
+  const segments = trimmed.split("/");
+  if (segments.length > ARTIFACT_SHARE_CUSTOM_PATH_MAX_SEGMENTS) return null;
+  for (const segment of segments) {
+    if (
+      segment.length === 0 ||
+      segment === "." ||
+      segment === ".." ||
+      segment.startsWith(".") ||
+      segment === "__chost_unlock" ||
+      !ARTIFACT_SHARE_CUSTOM_PATH_SEGMENT_PATTERN.test(segment)
+    ) {
+      return null;
+    }
+  }
+  return segments.join("/");
+}
+
+/** Derive a clean default URL path slug from an Artifact title (empty string if title has no ASCII letters/digits). */
+export function slugifyArtifactSharePath(title: string): string {
+  const slug = title
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, 32);
+  return normalizeArtifactShareCustomPath(slug) ?? "";
+}
+
+export interface ArtifactShareOfficialProfile {
+  readonly subdomains: readonly string[];
+  readonly maxSubdomains: number;
+  readonly activeShares: number;
+  readonly maxShares: number;
+  readonly usedBytes: number;
+  readonly quotaBytes: number;
+  readonly baseDomain: string;
+}
+
 export interface ArtifactShareProviderConfigSummary {
   readonly configured: boolean;
   readonly accountIdMasked: string | null;
@@ -531,6 +647,7 @@ export interface ArtifactShareStatusResult {
   readonly authAvailable: boolean;
   readonly officialLoggedIn: boolean;
   readonly officialAccountEmail: string | null;
+  readonly officialProfile?: ArtifactShareOfficialProfile | null | undefined;
   readonly cloudflareConfigured: boolean;
   readonly cloudflareConfig: ArtifactShareProviderConfigSummary;
   readonly shares: readonly ArtifactShareRecord[];

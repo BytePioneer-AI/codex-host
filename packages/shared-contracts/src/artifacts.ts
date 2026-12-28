@@ -504,6 +504,8 @@ export const artifactSharePublishParamsSchema = z.object({
   provider: artifactShareProviderSchema,
   accessMode: artifactShareAccessModeSchema.optional(),
   ttlDays: artifactShareTtlDaysSchema.optional(),
+  customSubdomain: z.string().max(64).nullable().optional(),
+  customPath: z.string().max(128).nullable().optional(),
   hostId: z.string().optional(),
 });
 export type ArtifactSharePublishParams = z.infer<typeof artifactSharePublishParamsSchema>;
@@ -515,9 +517,26 @@ export const artifactShareUpdateParamsSchema = z.object({
   accessMode: artifactShareAccessModeSchema.optional(),
   resetAccessCode: z.boolean().optional(),
   ttlDays: artifactShareTtlDaysSchema.optional(),
+  customSubdomain: z.string().max(64).nullable().optional(),
+  customPath: z.string().max(128).nullable().optional(),
   hostId: z.string().optional(),
 });
 export type ArtifactShareUpdateParams = z.infer<typeof artifactShareUpdateParamsSchema>;
+
+export const artifactShareSubdomainParamsSchema = z.object({
+  subdomain: nonblankString.max(64),
+});
+export type ArtifactShareSubdomainParams = z.infer<typeof artifactShareSubdomainParamsSchema>;
+
+export const artifactShareOfficialProfileSchema = z.object({
+  subdomains: z.array(z.string()),
+  maxSubdomains: z.number().int().nonnegative(),
+  activeShares: z.number().int().nonnegative(),
+  maxShares: z.number().int().nonnegative(),
+  usedBytes: z.number().int().nonnegative(),
+  quotaBytes: z.number().int().nonnegative(),
+  baseDomain: z.string().min(1),
+});
 
 export const artifactShareRevokeParamsSchema = z.object({
   artifactId: artifactIdSchema,

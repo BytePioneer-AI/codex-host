@@ -744,4 +744,48 @@ describe("usePhoneDrawerMotion (push / reveal)", () => {
       Object.defineProperty(globalThis, "CSS", { configurable: true, value: origCss });
     }
   });
+
+  it("keeps a closed drawer hidden without ghost closing animation when phone drawer width grows (360 -> 466)", () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    const origResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class CapturingResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      let drawerWidth = 292;
+      const h = renderHarness(false);
+      Object.defineProperty(h.drawer, "offsetWidth", {
+        configurable: true,
+        get: () => drawerWidth,
+      });
+      const drawerAnim = createAnimationSpy();
+      const stageAnim = createAnimationSpy();
+      const maskAnim = createAnimationSpy();
+      h.drawer.animate = drawerAnim.fn as unknown as HTMLElement["animate"];
+      h.stage.animate = stageAnim.fn as unknown as HTMLElement["animate"];
+      h.backdrop.animate = maskAnim.fn as unknown as HTMLElement["animate"];
+
+      expect(h.drawer.style.visibility).toBe("hidden");
+      expect(h.drawer.inert).toBe(true);
+      expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+
+      // Simulate phone viewport growing from 360px (drawer 292px) to 466px (drawer 316px).
+      drawerWidth = 316;
+      act(() => {
+        for (const cb of callbacks) cb([], {} as ResizeObserver);
+      });
+
+      expect(drawerAnim.fn).not.toHaveBeenCalled();
+      expect(stageAnim.fn).not.toHaveBeenCalled();
+      expect(h.drawer.style.visibility).toBe("hidden");
+      expect(h.drawer.inert).toBe(true);
+      expect(h.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+    } finally {
+      globalThis.ResizeObserver = origResizeObserver;
+    }
+  });
 });

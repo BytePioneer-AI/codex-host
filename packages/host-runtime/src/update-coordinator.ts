@@ -1,3 +1,4 @@
+import { lstat } from "node:fs/promises";
 import type {
   UpdateBackgroundDownload,
   UpdateBackgroundPhase,
@@ -255,6 +256,16 @@ export function createHostUpdateCoordinator(
     checkedAt: number;
     installable: { available: boolean; error: string | null };
   } | null = null;
+  let cachedVerifiedStaged: {
+    version: string;
+    target: string;
+    artifactPath: string;
+    sha256: string;
+    size: number;
+    mtimeMs: number;
+    ctimeMs: number;
+    ino: number;
+  } | null = null;
   let cachedReleaseHistory: {
     entries: readonly UpdateReleaseHistoryEntry[];
     fetchedAt: number;
@@ -482,19 +493,71 @@ export function createHostUpdateCoordinator(
       !staged ||
       staged.version !== release.version ||
       staged.target !== context.metadata.target ||
-      staged.distribution !== "installer"
+      staged.distribution !== "installer" ||
+      !staged.artifactPath ||
+      !staged.sha256
     ) {
+      cachedVerifiedStaged = null;
       return false;
     }
     try {
       const selected = selectInstallerReleaseArtifact(release, context.metadata.target);
+      const cached = cachedVerifiedStaged;
+      const metaBefore = await lstat(staged.artifactPath);
+      if (!metaBefore.isFile() || metaBefore.isSymbolicLink()) {
+        cachedVerifiedStaged = null;
+        return false;
+      }
+      if (
+        cached &&
+        cached.version === staged.version &&
+        cached.target === staged.target &&
+        cached.artifactPath === staged.artifactPath &&
+        cached.sha256 === selected.source.sha256 &&
+        staged.sha256 === selected.source.sha256 &&
+        (selected.source.size === undefined || staged.size === selected.source.size) &&
+        metaBefore.size === cached.size &&
+        metaBefore.mtimeMs === cached.mtimeMs &&
+        metaBefore.ctimeMs === cached.ctimeMs &&
+        metaBefore.ino === cached.ino
+      ) {
+        return true;
+      }
       const verified = await verifyStagedArtifact(
         context.common.stateDirectory,
         staged,
         selected.source,
       );
-      return verified !== null;
+      if (!verified) {
+        cachedVerifiedStaged = null;
+        return false;
+      }
+      const metaAfter = await lstat(staged.artifactPath);
+      if (
+        metaAfter.isFile() &&
+        !metaAfter.isSymbolicLink() &&
+        metaAfter.size === verified.size &&
+        metaAfter.size === metaBefore.size &&
+        metaAfter.mtimeMs === metaBefore.mtimeMs &&
+        metaAfter.ctimeMs === metaBefore.ctimeMs &&
+        metaAfter.ino === metaBefore.ino
+      ) {
+        cachedVerifiedStaged = {
+          version: staged.version,
+          target: staged.target,
+          artifactPath: staged.artifactPath,
+          sha256: selected.source.sha256,
+          size: metaAfter.size,
+          mtimeMs: metaAfter.mtimeMs,
+          ctimeMs: metaAfter.ctimeMs,
+          ino: metaAfter.ino,
+        };
+        return true;
+      }
+      cachedVerifiedStaged = null;
+      return false;
     } catch {
+      cachedVerifiedStaged = null;
       return false;
     }
   }

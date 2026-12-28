@@ -227,6 +227,9 @@ export function apply(ctx: ClientContext): void {
   ctx.slots.inject("sidebar.settings", () => {
     const shellHandle = createSettingsShellStore();
     const shellInstance = shellHandle.create();
+    desktopUpdate.setOpenUpdatesSection(() =>
+      shellInstance.actions.openSection("codexhost-updates"),
+    );
     const shellStore: typeof shellHandle = { ...shellHandle, create: () => shellInstance };
     const sectionRedirects = new Map<string, () => void>();
     const disposeNavigation = ctx.reflect.provide("settingsNavigation", {

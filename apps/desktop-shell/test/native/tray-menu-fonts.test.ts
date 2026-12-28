@@ -13,6 +13,7 @@ import {
   createTrayAndMenuController,
   type ShellMenuActions,
 } from "../../src/main/native/tray-menu.js";
+import { createDefaultMenuActions } from "../../src/main/native/index.js";
 import {
   createSystemFontLister,
   listSystemFonts,
@@ -406,6 +407,38 @@ describe("tray and menu controller", () => {
     controller.showPageMenu("main", 10, 20);
     expect(popups).toEqual([{ window, x: 15, y: 30 }]);
     expect(() => controller.showPageMenu("missing")).toThrow(/not available/);
+  });
+
+  it("routes tray checkForUpdates to the main window Settings -> Updates view instead of bypassing confirmation", async () => {
+    const activateMainWindow = vi.fn();
+    const showMessageBox = vi.fn();
+    const actions = createDefaultMenuActions(
+      {
+        dataDir: "/tmp/codexhost-test",
+        version: "0.65.1",
+        platform: "darwin",
+        getHomeOrigin: () => "http://127.0.0.1:4100",
+        getLauncherExecutable: () => "/bin/codexhost",
+        emitToMainRenderer: vi.fn(),
+        dispatchMenuCommand: vi.fn(),
+        activateMainWindow,
+        quitApp: vi.fn(),
+      },
+      {
+        BrowserWindow: { getFocusedWindow: () => null },
+        dialog: { showMessageBox },
+        shell: { openExternal: vi.fn() },
+        app: { showAboutPanel: vi.fn() },
+        Menu: {},
+      } as never,
+      () => null,
+      "zh-CN",
+    );
+
+    await actions.checkForUpdates();
+
+    expect(activateMainWindow).toHaveBeenCalledWith({ route: "/#updates" });
+    expect(showMessageBox).not.toHaveBeenCalled();
   });
 });
 

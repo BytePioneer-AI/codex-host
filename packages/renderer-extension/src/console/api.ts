@@ -1,15 +1,24 @@
 import {
   clientChannelEventSchema,
+  type UpdateCancelRestartWhenIdleResult,
   type UpdateCheckParams,
   type UpdateCheckResult,
   type UpdatePreferences,
   type UpdatePreferencesSetParams,
   type UpdateReleaseHistoryParams,
   type UpdateReleaseHistoryResult,
+  type UpdateRestartWhenIdleParams,
+  type UpdateRestartWhenIdleResult,
+  type UpdateStartParams,
   type UpdateStartResult,
   type UpdateStatusResult,
 } from "@codexhost/shared-contracts";
 
+import {
+  parseUpdateRecoverySnapshot,
+  type UpdateRecoveryDismissResult,
+  type UpdateRecoverySnapshot,
+} from "../renderer-update-client.js";
 import type { RendererUpdateClient } from "../settings/pages.js";
 
 /** Sent with every change; browsers cannot add it from other sites. */
@@ -145,8 +154,37 @@ export function consoleUpdateClient(): RendererUpdateClient {
       consolePost<UpdateCheckResult | null>("/api/update/check", params ?? {}),
     listReleaseHistory: (params?: UpdateReleaseHistoryParams) =>
       consolePost<UpdateReleaseHistoryResult>("/api/update/releases", params ?? {}),
-    startUpdate: () => consolePost<UpdateStartResult>("/api/update/start"),
+    startUpdate: (params?: UpdateStartParams) =>
+      consolePost<UpdateStartResult>("/api/update/start", params ?? {}),
     readUpdateStatus: () => consoleGet<UpdateStatusResult>("/api/update/status"),
+    restartWhenIdle: (params?: UpdateRestartWhenIdleParams) =>
+      consolePost<UpdateRestartWhenIdleResult>("/api/update/restart-when-idle", params ?? {}),
+    cancelRestartWhenIdle: () =>
+      consolePost<UpdateCancelRestartWhenIdleResult>("/api/update/cancel-restart-when-idle", {}),
+    readUpdateRecovery: async (): Promise<UpdateRecoverySnapshot | null> => {
+      try {
+        const result = await consoleGet<unknown>("/api/update/recovery");
+        return parseUpdateRecoverySnapshot(result);
+      } catch {
+        return null;
+      }
+    },
+    dismissUpdateRecovery: async (): Promise<UpdateRecoveryDismissResult> => {
+      try {
+        const result = await consolePost<unknown>("/api/update/recovery/dismiss", {});
+        if (
+          typeof result === "object" &&
+          result !== null &&
+          "dismissed" in result &&
+          typeof (result as { dismissed: unknown }).dismissed === "boolean"
+        ) {
+          return { dismissed: (result as { dismissed: boolean }).dismissed };
+        }
+        return { dismissed: false };
+      } catch {
+        return { dismissed: false };
+      }
+    },
     readUpdatePreferences: () => consoleGet<UpdatePreferences>("/api/update/preferences"),
     setUpdatePreferences: (params: UpdatePreferencesSetParams) =>
       consolePost<UpdatePreferences>("/api/update/preferences", params),

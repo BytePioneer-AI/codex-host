@@ -29,6 +29,8 @@
   "desktop.update.tasksUnavailable": "无法确认任务状态，请在工作区就绪后重试更新。",
   "desktop.update.verifying": "正在校验更新文件…",
   "desktop.update.versionDetail": "{label}：{version}",
+  "desktop.update.waitingForIdle": "等待 {count} 个会话…",
+  "desktop.update.waitingForIdleDetail": "等待 {count} 个会话完成后自动重启，点击查看或取消。",
   "developerTools.description": "在对话中显示代码 diff 和工具调用详情",
   "developerTools.error": "保存失败，请重试",
   "developerTools.title": "显示代码工作视图",

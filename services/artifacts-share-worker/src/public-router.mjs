@@ -1,7 +1,7 @@
 import {
-  SHARE_COOKIE_NAME,
   SHARE_COOKIE_TTL_SEC,
-  parseCookies,
+  getShareCookieConfig,
+  parseCookieValues,
   serializeShareCookie,
   signShareCookie,
   verifyAccessCode,
@@ -39,15 +39,18 @@ function escapeHtml(text) {
     .replaceAll("'", "&#39;");
 }
 
-function sanitizeNextPath(raw) {
-  if (typeof raw !== "string") return "/";
+function sanitizeNextPath(raw, fallbackPath = "/") {
+  if (typeof raw !== "string") return fallbackPath;
   const trimmed = raw.trim();
   if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) {
-    return "/";
+    return fallbackPath;
   }
   for (let i = 0; i < trimmed.length; i += 1) {
     const code = trimmed.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return "/";
+    if (code < 0x20 || code === 0x7f) return fallbackPath;
+  }
+  if (fallbackPath !== "/" && !trimmed.startsWith(fallbackPath)) {
+    return fallbackPath;
   }
   return trimmed;
 }
@@ -85,9 +88,16 @@ function renderStatusHtml({ title, heading, message }) {
 </html>`;
 }
 
-function renderUnlockHtml({ title, nextPath, errorMessage = null }) {
+function renderUnlockHtml({
+  title,
+  nextPath,
+  unlockPath = UNLOCK_PATH,
+  defaultNextPath = "/",
+  errorMessage = null,
+}) {
   const safeTitle = escapeHtml(title || "Protected Artifact");
-  const safeNext = escapeHtml(sanitizeNextPath(nextPath));
+  const safeNext = escapeHtml(sanitizeNextPath(nextPath, defaultNextPath));
+  const safeUnlockAction = escapeHtml(unlockPath);
   const errorBlock = errorMessage
     ? `<p class="err" role="alert">${escapeHtml(errorMessage)}</p>`
     : "";
@@ -128,7 +138,7 @@ function renderUnlockHtml({ title, nextPath, errorMessage = null }) {
 <main>
   <h1>${safeTitle}</h1>
   <p class="sub">Enter the access code to view this shared artifact.</p>
-  <form method="POST" action="${UNLOCK_PATH}">
+  <form method="POST" action="${safeUnlockAction}">
     <input type="hidden" name="next" value="${safeNext}">
     <label for="code">Access code</label>
     <input id="code" name="code" type="password" autocomplete="one-time-code" required autofocus>
@@ -213,7 +223,7 @@ function resolveCandidateRelPaths(rawPathname) {
   return [exact];
 }
 
-export function extractPublicSlug(hostname, env) {
+export function extractPublicHostLabel(hostname, env) {
   const baseDomain = (
     (typeof env?.SHARE_BASE_DOMAIN === "string" && env.SHARE_BASE_DOMAIN.trim().toLowerCase()) ||
     "chost.page"
@@ -222,13 +232,69 @@ export function extractPublicSlug(hostname, env) {
   const suffix = `.${baseDomain}`;
   if (!host.endsWith(suffix)) return null;
   const label = host.slice(0, -suffix.length);
-  if (!/^[a-z0-9]{6,32}$/.test(label)) return null;
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(label)) return null;
   return label;
+}
+
+export const extractPublicSlug = extractPublicHostLabel;
+
+function matchCustomSubdomainRow(rows, pathname) {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+
+  const activeRows = [];
+  const revokedRows = [];
+  for (const row of rows) {
+    if (row.revoked_at === null || row.revoked_at === undefined) {
+      activeRows.push(row);
+    } else {
+      revokedRows.push(row);
+    }
+  }
+
+  const findMatch = (candidates) => {
+    let rootFallback = null;
+    for (const row of candidates) {
+      const customPath = typeof row.custom_path === "string" ? row.custom_path : "";
+      if (!customPath) {
+        if (!rootFallback) rootFallback = row;
+        continue;
+      }
+      const prefix = `/${customPath}`;
+      if (pathname === prefix) {
+        return {
+          row,
+          customPath,
+          needsTrailingSlashRedirect: true,
+          strippedPathname: "/",
+        };
+      }
+      if (pathname.startsWith(`${prefix}/`)) {
+        return {
+          row,
+          customPath,
+          needsTrailingSlashRedirect: false,
+          strippedPathname: pathname.slice(prefix.length),
+        };
+      }
+    }
+    if (rootFallback) {
+      return {
+        row: rootFallback,
+        customPath: "",
+        needsTrailingSlashRedirect: false,
+        strippedPathname: pathname,
+      };
+    }
+    return null;
+  };
+
+  return findMatch(activeRows) ?? findMatch(revokedRows);
 }
 
 export async function handlePublicRequest({
   request,
   url,
+  hostLabel,
   slug,
   env,
   db,
@@ -236,15 +302,46 @@ export async function handlePublicRequest({
   unlockLimiter,
   nowMs,
 }) {
-  const row = await db
+  const label = hostLabel ?? slug;
+
+  // 1. Direct random slug lookup (only shares without a custom subdomain)
+  let row = await db
     .prepare(
       `SELECT slug, title, current_rev, access_mode, code_salt, code_hash,
-              auth_epoch, expires_at, revoked_at
+              auth_epoch, expires_at, revoked_at, custom_subdomain, custom_path
        FROM published_shares
-       WHERE slug = ?`,
+       WHERE slug = ? AND custom_subdomain IS NULL`,
     )
-    .bind(slug)
+    .bind(label)
     .first();
+
+  let customPath = "";
+  let needsTrailingSlashRedirect = false;
+  let strippedPathname = url.pathname;
+
+  // 2. Fallback to custom subdomain routing with longest-path prefix match
+  if (!row) {
+    const customRes = await db
+      .prepare(
+        `SELECT slug, title, current_rev, access_mode, code_salt, code_hash,
+                auth_epoch, expires_at, revoked_at, custom_subdomain, custom_path
+         FROM published_shares
+         WHERE custom_subdomain = ?
+         ORDER BY length(COALESCE(custom_path, '')) DESC,
+                  CASE WHEN revoked_at IS NULL THEN 0 ELSE 1 END ASC,
+                  updated_at DESC`,
+      )
+      .bind(label)
+      .all();
+
+    const matched = matchCustomSubdomainRow(customRes.results || [], url.pathname);
+    if (matched) {
+      row = matched.row;
+      customPath = matched.customPath;
+      needsTrailingSlashRedirect = matched.needsTrailingSlashRedirect;
+      strippedPathname = matched.strippedPathname;
+    }
+  }
 
   if (!row) {
     return gateHtmlResponse(
@@ -273,10 +370,25 @@ export async function handlePublicRequest({
     );
   }
 
+  if (needsTrailingSlashRedirect) {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      const headers = baseSecurityHeaders(GATE_CSP);
+      headers.set("allow", "GET, HEAD");
+      return new Response(null, { status: 405, headers });
+    }
+    const headers = baseSecurityHeaders(GATE_CSP);
+    headers.set("location", `/${customPath}/${url.search}`);
+    return new Response(null, { status: 301, headers });
+  }
+
   const cookieSecret = typeof env?.SHARE_COOKIE_SECRET === "string" ? env.SHARE_COOKIE_SECRET : "";
+  const mountPrefix = customPath ? `/${customPath}` : "";
+  const unlockPath = `${mountPrefix}${UNLOCK_PATH}`;
+  const defaultNextPath = customPath ? `/${customPath}/` : "/";
+  const cookieConfig = getShareCookieConfig(customPath);
 
   if (row.access_mode === "code") {
-    if (url.pathname === UNLOCK_PATH) {
+    if (url.pathname === unlockPath) {
       if (request.method !== "POST") {
         return gateHtmlResponse(
           405,
@@ -292,12 +404,14 @@ export async function handlePublicRequest({
         request.headers.get("cf-connecting-ip") ||
         request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
         "unknown";
-      if (unlockLimiter && !unlockLimiter.allow(`${slug}:${clientIp}`, nowMs)) {
+      if (unlockLimiter && !unlockLimiter.allow(`${row.slug}:${clientIp}`, nowMs)) {
         return gateHtmlResponse(
           429,
           renderUnlockHtml({
             title: row.title,
-            nextPath: "/",
+            nextPath: defaultNextPath,
+            unlockPath,
+            defaultNextPath,
             errorMessage: "Too many attempts. Please wait a moment and try again.",
           }),
         );
@@ -309,13 +423,15 @@ export async function handlePublicRequest({
           400,
           renderUnlockHtml({
             title: row.title,
-            nextPath: "/",
+            nextPath: defaultNextPath,
+            unlockPath,
+            defaultNextPath,
             errorMessage: "Invalid request.",
           }),
         );
       }
       const code = form.get("code") || "";
-      const nextPath = sanitizeNextPath(form.get("next") || "/");
+      const nextPath = sanitizeNextPath(form.get("next") || defaultNextPath, defaultNextPath);
       const valid = await verifyAccessCode(code, row.code_salt, row.code_hash);
       if (!valid) {
         return gateHtmlResponse(
@@ -323,6 +439,8 @@ export async function handlePublicRequest({
           renderUnlockHtml({
             title: row.title,
             nextPath,
+            unlockPath,
+            defaultNextPath,
             errorMessage: "Incorrect access code. Please try again.",
           }),
         );
@@ -343,18 +461,25 @@ export async function handlePublicRequest({
 
       const headers = baseSecurityHeaders(GATE_CSP);
       headers.set("location", nextPath);
-      headers.set("set-cookie", serializeShareCookie(token, maxAgeSec));
+      headers.set("set-cookie", serializeShareCookie(token, maxAgeSec, cookieConfig));
       return new Response(null, { status: 303, headers });
     }
 
-    const cookies = parseCookies(request);
-    const cookieVal = cookies.get(SHARE_COOKIE_NAME);
-    const unlocked = await verifyShareCookie(cookieVal, {
-      slug: row.slug,
-      authEpoch: Number(row.auth_epoch),
-      secret: cookieSecret,
-      nowMs,
-    });
+    const candidateCookieValues = parseCookieValues(request, cookieConfig.name);
+    let unlocked = false;
+    for (const cookieVal of candidateCookieValues) {
+      if (
+        await verifyShareCookie(cookieVal, {
+          slug: row.slug,
+          authEpoch: Number(row.auth_epoch),
+          secret: cookieSecret,
+          nowMs,
+        })
+      ) {
+        unlocked = true;
+        break;
+      }
+    }
     if (!unlocked) {
       if (request.method === "HEAD") {
         const headers = baseSecurityHeaders(GATE_CSP);
@@ -366,6 +491,8 @@ export async function handlePublicRequest({
         renderUnlockHtml({
           title: row.title,
           nextPath: `${url.pathname}${url.search}`,
+          unlockPath,
+          defaultNextPath,
         }),
       );
     }
@@ -377,7 +504,7 @@ export async function handlePublicRequest({
     return new Response(null, { status: 405, headers });
   }
 
-  const candidates = resolveCandidateRelPaths(url.pathname);
+  const candidates = resolveCandidateRelPaths(strippedPathname);
   let fileRow = null;
   for (const relPath of candidates) {
     const found = await db

@@ -15,17 +15,21 @@ import {
   ARTIFACTS_SHARES_REMOVE_METHOD,
   ARTIFACTS_SHARES_UPSERT_METHOD,
   ARTIFACTS_SHARE_LIST_METHOD,
+  ARTIFACTS_SHARE_OFFICIAL_PROFILE_METHOD,
   ARTIFACTS_SHARE_PROVIDER_CONFIG_CLEAR_METHOD,
   ARTIFACTS_SHARE_PROVIDER_CONFIG_GET_METHOD,
   ARTIFACTS_SHARE_PROVIDER_CONFIG_SET_METHOD,
   ARTIFACTS_SHARE_PUBLISH_METHOD,
   ARTIFACTS_SHARE_REVOKE_METHOD,
   ARTIFACTS_SHARE_STATUS_METHOD,
+  ARTIFACTS_SHARE_SUBDOMAIN_CLAIM_METHOD,
+  ARTIFACTS_SHARE_SUBDOMAIN_RELEASE_METHOD,
   ARTIFACTS_SHARE_UPDATE_METHOD,
   ARTIFACTS_WEB_SHARE_RPC_METHODS,
   ARTIFACT_ERROR_CODES,
   type ArtifactDetail,
   type ArtifactManifest,
+  type ArtifactShareOfficialProfile,
   type ArtifactSharePublishResult,
   type ArtifactShareRecord,
   type ArtifactShareStatusResult,
@@ -213,7 +217,7 @@ function createMockHost(artifacts: Record<string, MockArtifactEntry>) {
 }
 
 describe("WebArtifactsSharing dual-channel public sharing", () => {
-  it("rejects all 8 share RPC methods with SHARE_DISABLED when unauthenticated (--no-auth)", async () => {
+  it("rejects all 11 share RPC methods with SHARE_DISABLED when unauthenticated (--no-auth)", async () => {
     const tmp = makeTempDataDir();
     try {
       const { host } = createMockHost({});
@@ -792,6 +796,333 @@ describe("WebArtifactsSharing dual-channel public sharing", () => {
       assert.equal(revRes.ok, true);
       assert.deepEqual(deletedScripts, [published.share.remoteRef]);
       assert.equal(shares.size, 0);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      tmp.cleanup();
+    }
+  });
+
+  it("wires officialProfile, subdomainClaim, subdomainRelease, customSubdomain/customPath publish forwarding, and 409/429 error details", async () => {
+    const tmp = makeTempDataDir();
+    let failProfile = false;
+    const claimedSubdomains: string[] = [];
+    const publishBodies: Array<Record<string, unknown>> = [];
+
+    const server = createServer(async (req, res) => {
+      const url = req.url ?? "/";
+      const rawBody = await readBodyBuffer(req);
+      const parsedBody =
+        rawBody.length > 0 ? (JSON.parse(rawBody.toString("utf8")) as Record<string, unknown>) : {};
+
+      if (req.method === "POST" && url === "/v1/auth/refresh") {
+        const nowSec = Math.floor(Date.now() / 1000);
+        sendJson(res, 200, {
+          accessToken: makeFakeJwt({ sub: "usr_alice", iat: nowSec, exp: nowSec + 900 }),
+          refreshToken: "rt-refreshed-2",
+          user: {
+            id: "usr_alice",
+            displayName: "Alice",
+            email: "alice@example.test",
+            avatarUrl: null,
+            tier: "free",
+            providers: ["github"],
+          },
+        });
+        return;
+      }
+
+      if (req.method === "POST" && url === "/v1/share-token") {
+        const nowSec = Math.floor(Date.now() / 1000);
+        sendJson(res, 200, {
+          ok: true,
+          shareToken: makeFakeJwt({
+            iss: "https://account.chost.dev",
+            aud: "codexhost-artifacts-share",
+            sub: "usr_alice",
+            iat: nowSec,
+            exp: nowSec + 900,
+          }),
+          expiresAt: (nowSec + 900) * 1000,
+        });
+        return;
+      }
+
+      if (req.method === "GET" && url === "/v1/profile") {
+        if (failProfile) {
+          sendJson(res, 500, { ok: false, error: "internal_error" });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          subdomains: [...claimedSubdomains],
+          maxSubdomains: 3,
+          activeShares: 1,
+          maxShares: 50,
+          usedBytes: 4096,
+          quotaBytes: 104_857_600,
+          baseDomain: "chost.page",
+        });
+        return;
+      }
+
+      if (req.method === "POST" && url === "/v1/subdomains") {
+        const sub = String(parsedBody.subdomain ?? "");
+        if (sub === "taken-name") {
+          sendJson(res, 409, { ok: false, error: "subdomain_taken" });
+          return;
+        }
+        if (sub === "quota-hit") {
+          sendJson(res, 429, { ok: false, error: "too_many_subdomains" });
+          return;
+        }
+        if (!claimedSubdomains.includes(sub)) claimedSubdomains.push(sub);
+        sendJson(res, 201, { ok: true, subdomain: sub, subdomains: [...claimedSubdomains] });
+        return;
+      }
+
+      if (req.method === "DELETE" && url.startsWith("/v1/subdomains/")) {
+        const sub = decodeURIComponent(url.slice("/v1/subdomains/".length));
+        if (sub === "busy-sub") {
+          sendJson(res, 409, { ok: false, error: "subdomain_in_use" });
+          return;
+        }
+        const idx = claimedSubdomains.indexOf(sub);
+        if (idx >= 0) claimedSubdomains.splice(idx, 1);
+        sendJson(res, 200, { ok: true, subdomain: sub, subdomains: [...claimedSubdomains] });
+        return;
+      }
+
+      if (req.method === "POST" && url === "/v1/shares") {
+        publishBodies.push(parsedBody);
+        if (parsedBody.customPath === "conflict-path") {
+          sendJson(res, 409, { ok: false, error: "custom_path_taken" });
+          return;
+        }
+        const customSubdomain =
+          typeof parsedBody.customSubdomain === "string" ? parsedBody.customSubdomain : null;
+        const customPath = typeof parsedBody.customPath === "string" ? parsedBody.customPath : "";
+        const shareUrl = customSubdomain
+          ? customPath
+            ? `https://${customSubdomain}.chost.page/${customPath}/`
+            : `https://${customSubdomain}.chost.page/`
+          : "https://xyz234def5.chost.page/";
+        sendJson(res, 201, {
+          ok: true,
+          slug: "xyz234def5",
+          shareUrl,
+          customSubdomain,
+          customPath: customSubdomain ? customPath : null,
+          revision: 1,
+          accessMode: parsedBody.accessMode ?? "public",
+          expiresAt: "2027-01-26T10:00:00.000Z",
+        });
+        return;
+      }
+
+      sendJson(res, 404, { ok: false, error: "not_found" });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${String(port)}`;
+
+    try {
+      const sessionStore = new AccountSessionStore(tmp.data);
+      sessionStore.save({
+        version: 1,
+        serviceUrl: baseUrl,
+        refreshToken: "rt-initial-2",
+        user: {
+          id: "usr_alice",
+          displayName: "Alice",
+          email: "alice@example.test",
+          avatarUrl: null,
+          tier: "free",
+          providers: ["github"],
+        },
+        syncConfig: {
+          enabled: false,
+          backend: "official",
+          domains: { preferences: true, roles: true, skills: false },
+        },
+      });
+      const accountClient = new AccountClient({ data: tmp.data, serviceUrl: baseUrl });
+
+      const artifacts: Record<string, MockArtifactEntry> = {
+        [ARTIFACT_DOC_ID]: {
+          kind: "document",
+          title: "Quota Calculator",
+          version: 1,
+          entryPath: "doc.md",
+          files: { "doc.md": { mediaType: "text/markdown", content: "# Calc" } },
+        },
+      };
+      const { host } = createMockHost(artifacts);
+      const rpc = new RpcRegistry();
+      const sharing = createWebArtifactsSharing({
+        host,
+        events: { emit: () => undefined },
+        data: tmp.data,
+        accountClient,
+        officialApiUrl: baseUrl,
+      });
+      sharing.register(rpc);
+      const auth = makeFakeAuth();
+
+      // 1. Claim subdomain
+      const claimRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_SUBDOMAIN_CLAIM_METHOD,
+        { args: { subdomain: "ChongWen" } },
+        auth,
+      );
+      assert.equal(claimRes.ok, true);
+      if (claimRes.ok) {
+        assert.deepEqual(claimRes.value, { subdomain: "chongwen", subdomains: ["chongwen"] });
+      }
+
+      // 2. Official profile RPC & status RPC include officialProfile
+      const profileRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_OFFICIAL_PROFILE_METHOD,
+        { args: {} },
+        auth,
+      );
+      assert.equal(profileRes.ok, true);
+      if (profileRes.ok) {
+        const profile = profileRes.value as ArtifactShareOfficialProfile;
+        assert.deepEqual(profile.subdomains, ["chongwen"]);
+        assert.equal(profile.maxSubdomains, 3);
+        assert.equal(profile.baseDomain, "chost.page");
+      }
+
+      const statusRes = await rpc.dispatch(ARTIFACTS_SHARE_STATUS_METHOD, { args: {} }, auth);
+      assert.equal(statusRes.ok, true);
+      if (statusRes.ok) {
+        const status = statusRes.value as ArtifactShareStatusResult;
+        assert.equal(status.officialLoggedIn, true);
+        assert.deepEqual(status.officialProfile?.subdomains, ["chongwen"]);
+      }
+
+      // 3. Status gracefully degrades officialProfile to null on worker failure
+      failProfile = true;
+      const degradedStatusRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_STATUS_METHOD,
+        { args: {} },
+        auth,
+      );
+      assert.equal(degradedStatusRes.ok, true);
+      if (degradedStatusRes.ok) {
+        const status = degradedStatusRes.value as ArtifactShareStatusResult;
+        assert.equal(status.officialLoggedIn, true);
+        assert.equal(status.officialProfile, null);
+      }
+      failProfile = false;
+
+      // 4. 409 subdomain_taken, 429 too_many_subdomains, 409 subdomain_in_use map details.reason
+      const takenRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_SUBDOMAIN_CLAIM_METHOD,
+        { args: { subdomain: "taken-name" } },
+        auth,
+      );
+      assert.equal(takenRes.ok, false);
+      if (!takenRes.ok) {
+        assert.equal(takenRes.error.code, ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR);
+        assert.equal(takenRes.error.details?.reason, "subdomain_taken");
+        assert.equal(takenRes.error.details?.status, 409);
+      }
+
+      const limitRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_SUBDOMAIN_CLAIM_METHOD,
+        { args: { subdomain: "quota-hit" } },
+        auth,
+      );
+      assert.equal(limitRes.ok, false);
+      if (!limitRes.ok) {
+        assert.equal(limitRes.error.code, ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR);
+        assert.equal(limitRes.error.details?.reason, "too_many_subdomains");
+        assert.equal(limitRes.error.details?.status, 429);
+      }
+
+      const inUseRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_SUBDOMAIN_RELEASE_METHOD,
+        { args: { subdomain: "busy-sub" } },
+        auth,
+      );
+      assert.equal(inUseRes.ok, false);
+      if (!inUseRes.ok) {
+        assert.equal(inUseRes.error.code, ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR);
+        assert.equal(inUseRes.error.details?.reason, "subdomain_in_use");
+        assert.equal(inUseRes.error.details?.status, 409);
+      }
+
+      // 5. Publish forwards customSubdomain/customPath and maps 409 custom_path_taken
+      const conflictPub = await rpc.dispatch(
+        ARTIFACTS_SHARE_PUBLISH_METHOD,
+        {
+          args: {
+            artifactId: ARTIFACT_DOC_ID,
+            provider: "official",
+            customSubdomain: "chongwen",
+            customPath: "/conflict-path/",
+          },
+        },
+        auth,
+      );
+      assert.equal(conflictPub.ok, false);
+      if (!conflictPub.ok) {
+        assert.equal(conflictPub.error.code, ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR);
+        assert.equal(conflictPub.error.details?.reason, "custom_path_taken");
+        assert.equal(conflictPub.error.details?.status, 409);
+      }
+
+      const okPub = await rpc.dispatch(
+        ARTIFACTS_SHARE_PUBLISH_METHOD,
+        {
+          args: {
+            artifactId: ARTIFACT_DOC_ID,
+            provider: "official",
+            customSubdomain: "ChongWen",
+            customPath: "/Quota-Calc/",
+          },
+        },
+        auth,
+      );
+      assert.equal(okPub.ok, true);
+      if (okPub.ok) {
+        const result = okPub.value as ArtifactSharePublishResult;
+        assert.equal(result.share.shareUrl, "https://chongwen.chost.page/quota-calc/");
+      }
+      assert.equal(publishBodies.at(-1)?.customSubdomain, "chongwen");
+      assert.equal(publishBodies.at(-1)?.customPath, "quota-calc");
+
+      // 6. Cloudflare BYO rejects customSubdomain / customPath
+      const cfCustomRejected = await rpc.dispatch(
+        ARTIFACTS_SHARE_PUBLISH_METHOD,
+        {
+          args: {
+            artifactId: ARTIFACT_DOC_ID,
+            provider: "cloudflare_byo",
+            customSubdomain: "chongwen",
+          },
+        },
+        auth,
+      );
+      assert.equal(cfCustomRejected.ok, false);
+      if (!cfCustomRejected.ok) {
+        assert.equal(cfCustomRejected.error.code, ARTIFACT_ERROR_CODES.SHARE_UNSUPPORTED_OPTION);
+      }
+
+      // 7. Release subdomain succeeds
+      const releaseRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_SUBDOMAIN_RELEASE_METHOD,
+        { args: { subdomain: "chongwen" } },
+        auth,
+      );
+      assert.equal(releaseRes.ok, true);
+      if (releaseRes.ok) {
+        assert.deepEqual(releaseRes.value, { subdomain: "chongwen", subdomains: [] });
+      }
+
+      accountClient.close();
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       tmp.cleanup();

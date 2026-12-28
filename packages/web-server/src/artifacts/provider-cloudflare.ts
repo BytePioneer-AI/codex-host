@@ -124,6 +124,8 @@ export function assertCloudflareV1Options(params: {
   readonly accessMode?: ArtifactShareAccessMode | undefined;
   readonly resetAccessCode?: boolean | undefined;
   readonly ttlDays?: ArtifactShareTtlDays | undefined;
+  readonly customSubdomain?: string | null | undefined;
+  readonly customPath?: string | null | undefined;
 }): void {
   if (params.accessMode === "code" || params.resetAccessCode === true) {
     throw new RpcError(
@@ -135,6 +137,15 @@ export function assertCloudflareV1Options(params: {
     throw new RpcError(
       ARTIFACT_ERROR_CODES.SHARE_UNSUPPORTED_OPTION,
       "Cloudflare BYO sharing does not support automatic expiration in V1.",
+    );
+  }
+  if (
+    (typeof params.customSubdomain === "string" && params.customSubdomain.trim().length > 0) ||
+    (typeof params.customPath === "string" && params.customPath.trim().length > 0)
+  ) {
+    throw new RpcError(
+      ARTIFACT_ERROR_CODES.SHARE_UNSUPPORTED_OPTION,
+      "Cloudflare BYO sharing does not support custom subdomains or custom paths.",
     );
   }
 }

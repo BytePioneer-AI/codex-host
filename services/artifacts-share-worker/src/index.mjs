@@ -1,7 +1,7 @@
 import { handleApiRequest, jsonResponse } from "./api-routes.mjs";
 import { createShareJwtVerifier } from "./auth.mjs";
 import { runCleanupCron } from "./cleanup-cron.mjs";
-import { extractPublicSlug, handlePublicRequest } from "./public-router.mjs";
+import { extractPublicHostLabel, handlePublicRequest } from "./public-router.mjs";
 
 const SERVICE_NAME = "codexhost-artifacts-share";
 const SERVICE_VERSION = "0.1.0";
@@ -61,15 +61,16 @@ export function createArtifactsShareWorkerHandler(options = {}) {
     const bucket = env.SHARE_BUCKET;
 
     // Public visitor domain (*.chost.page) — strictly isolated from management API
-    const publicSlug = extractPublicSlug(url.hostname, env);
-    if (publicSlug) {
+    const publicHostLabel = extractPublicHostLabel(url.hostname, env);
+    if (publicHostLabel) {
       if (!db || !bucket) {
         return jsonResponse(503, { ok: false, error: "storage_not_configured" });
       }
       return handlePublicRequest({
         request,
         url,
-        slug: publicSlug,
+        hostLabel: publicHostLabel,
+        slug: publicHostLabel,
         env,
         db,
         bucket,
@@ -89,7 +90,14 @@ export function createArtifactsShareWorkerHandler(options = {}) {
       return jsonResponse(200, { ok: true, service: SERVICE_NAME, version: SERVICE_VERSION });
     }
 
-    if (pathname === "/v1/shares" || pathname.startsWith("/v1/shares/")) {
+    const isManagementApiPath =
+      pathname === "/v1/profile" ||
+      pathname === "/v1/subdomains" ||
+      pathname.startsWith("/v1/subdomains/") ||
+      pathname === "/v1/shares" ||
+      pathname.startsWith("/v1/shares/");
+
+    if (isManagementApiPath) {
       const configuredApiHost =
         typeof env?.SHARE_API_HOST === "string" ? env.SHARE_API_HOST.trim().toLowerCase() : "";
       const requestHost = url.hostname.toLowerCase();

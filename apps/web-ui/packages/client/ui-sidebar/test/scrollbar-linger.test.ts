@@ -44,6 +44,15 @@ function makeSidebarProps(overrides?: {
   const emptyPanels: readonly SidebarPanelMetadata[] = [];
   const emptyActions: readonly SidebarNavigationEntry[] = [];
   const hidden = new Set<string>();
+  const useWorkspaces: Parameters<typeof SidebarRoot>[0]["useWorkspaces"] = (select) =>
+    select({
+      items: [],
+      archivedSessionIds: [],
+      pinnedSessionIds: [],
+      state: "idle",
+      phase: "ready",
+      error: null,
+    });
   return {
     collapsed: false,
     width: overrides?.width ?? 260,
@@ -54,6 +63,7 @@ function makeSidebarProps(overrides?: {
     usePanels: <T>(sel: (rows: readonly SidebarPanelMetadata[]) => T) => sel(emptyPanels),
     usePrimaryActions: <T>(sel: (rows: readonly SidebarNavigationEntry[]) => T) =>
       sel(emptyActions),
+    useWorkspaces,
     useEntryOrder: <T>(sel: (order: readonly string[]) => T) => sel([]),
     useHiddenEntries: <T>(sel: (entries: ReadonlySet<string>) => T) => sel(hidden),
     useShortcuts: <T>(sel: (rows: readonly never[]) => T) => sel([]),

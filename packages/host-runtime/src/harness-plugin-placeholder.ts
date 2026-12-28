@@ -2,7 +2,17 @@
  * Identifies loadTimeout placeholders without relying on user-visible messages.
  * Legacy 0.65.0 inspections on disk are also recognized by their pluginLoad stage + message.
  */
+const unavailableAdapters = new WeakSet<object>();
 const loadTimeoutAdapters = new WeakSet<object>();
+
+export function markUnavailablePlaceholder<T extends object>(adapter: T): T {
+  unavailableAdapters.add(adapter);
+  return adapter;
+}
+
+export function isUnavailablePlaceholder(adapter: unknown): boolean {
+  return typeof adapter === "object" && adapter !== null && unavailableAdapters.has(adapter);
+}
 
 export function markLoadTimeoutPlaceholder<T extends object>(adapter: T): T {
   loadTimeoutAdapters.add(adapter);

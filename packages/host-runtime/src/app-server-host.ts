@@ -2964,7 +2964,7 @@ export class AppServerHost {
       return;
     }
     this.#plugins = plugins;
-    if (!onlyId || reload) this.#pluginDescriptors = plugins.list();
+    if (!onlyId) this.#pluginDescriptors = plugins.list();
     this.#usageOnlyAdapters = [...plugins.usageAdapters.values()];
     if (!reload) {
       for (const [id, adapter] of plugins.adapters) {

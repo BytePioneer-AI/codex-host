@@ -65,6 +65,24 @@ function alwaysSlowPluginCode(evidence: string, id: string): string {
   `;
 }
 
+function recoverablePluginCode(evidence: string, id: string): string {
+  return `
+    import { appendFileSync } from "node:fs";
+    import { FakeHarnessAdapter } from ${JSON.stringify(adapterModule)};
+    let calls = 0;
+    export async function createHarnessAdapter() {
+      calls += 1;
+      const n = calls;
+      appendFileSync(${JSON.stringify(evidence)}, "factory-" + n + " ");
+      if (n === 1) await new Promise((resolve) => setTimeout(resolve, 250));
+      if (n === 2) throw new Error("temporary failure");
+      const adapter = new FakeHarnessAdapter(${JSON.stringify(id)});
+      adapter.close = async () => appendFileSync(${JSON.stringify(evidence)}, "close-" + n + " ");
+      return adapter;
+    }
+  `;
+}
+
 function request(
   fixture: ReturnType<typeof createFixture>,
   method: string,
@@ -185,6 +203,53 @@ it("reloads a loadTimeout placeholder after disable then enable", async () => {
       expect(countOccurrences(text, "factory-2 ")).toBe(1);
       expect(text).toContain("close-1 ");
     });
+  } finally {
+    await stopFixture(fixture);
+    await rm(data, { recursive: true, force: true });
+  }
+});
+
+it("does not restore a disabled plugin into the catalog after a failed reload", async () => {
+  const data = await mkdtemp(path.join(tmpdir(), "codexhost-load-timeout-catalog-"));
+  const root = path.join(data, "plugins");
+  const evidence = path.join(data, "events");
+  await mkdir(root);
+  await writeFile(
+    path.join(root, "enabled.json"),
+    JSON.stringify({ version: 1, enabled: ["a-agent", "b-agent"] }),
+  );
+  await writePlugin(
+    root,
+    "a-agent",
+    `
+    import { FakeHarnessAdapter } from ${JSON.stringify(adapterModule)};
+    export function createHarnessAdapter() { return new FakeHarnessAdapter("a-agent"); }
+  `,
+  );
+  await writePlugin(root, "b-agent", alwaysSlowPluginCode(evidence, "b-agent"));
+  const fixture = createFixture({
+    mappingStoreDirectory: data,
+    pluginDirectory: root,
+    pluginLoadTimeoutMs: 50,
+    externalOnly: true,
+  });
+  try {
+    const first = await request(fixture, INSPECT, { harnessId: "b-agent" }, 1);
+    expect(first.result).toMatchObject({ status: "unavailable", error: { retryable: true } });
+    const disabled = await request(
+      fixture,
+      HARNESS_ENABLEMENT_SET_METHOD,
+      { harnessId: "a-agent", enabled: false },
+      2,
+    );
+    expect(disabled.result).toEqual({ enabled: false });
+    const afterDisable = await request(fixture, "codexhost/harness/plugins/list", {}, 3);
+    expect(JSON.stringify(afterDisable.result)).not.toContain("a-agent");
+    const refreshed = await request(fixture, INSPECT, { harnessId: "b-agent", refresh: true }, 4);
+    expect(refreshed.result).toMatchObject({ status: "unavailable", error: { retryable: true } });
+    const afterReload = await request(fixture, "codexhost/harness/plugins/list", {}, 5);
+    expect(JSON.stringify(afterReload.result)).not.toContain("a-agent");
+    expect(JSON.stringify(afterReload.result)).toContain("b-agent");
   } finally {
     await stopFixture(fixture);
     await rm(data, { recursive: true, force: true });
@@ -409,6 +474,84 @@ it("keeps the old placeholder and shared availability cache when a reload times 
       const text = await readFile(evidence, "utf8");
       expect(countOccurrences(text, "factory-2 ")).toBe(1);
       expect(text).toContain("close-2 ");
+    });
+  } finally {
+    await stopFixture(fixtureA);
+    await stopFixture(fixtureB);
+    await rm(dataA, { recursive: true, force: true });
+    await rm(dataB, { recursive: true, force: true });
+  }
+});
+
+it("retains the loadTimeout placeholder when a reload fails and recovers on a later refresh", async () => {
+  const dataA = await mkdtemp(path.join(tmpdir(), "codexhost-load-timeout-recover-a-"));
+  const dataB = await mkdtemp(path.join(tmpdir(), "codexhost-load-timeout-recover-b-"));
+  const root = path.join(dataA, "plugins");
+  const evidence = path.join(dataA, "events");
+  await mkdir(root);
+  await writeFile(
+    path.join(root, "enabled.json"),
+    JSON.stringify({ version: 1, enabled: ["recover-agent"] }),
+  );
+  await writePlugin(root, "recover-agent", recoverablePluginCode(evidence, "recover-agent"));
+  const cache = new HarnessAvailabilityCache(path.join(dataA, "availability.json"));
+  const recoverId = harnessIdSchema.parse("recover-agent");
+  const fixtureA = createFixture({
+    mappingStoreDirectory: dataA,
+    pluginDirectory: root,
+    pluginLoadTimeoutMs: 50,
+    availabilityCache: cache,
+    externalOnly: true,
+  });
+  const fixtureB = createFixture({
+    mappingStoreDirectory: dataB,
+    externalAdapters: new Map<ExternalHarnessId, FakeHarnessAdapter>([
+      [recoverId as ExternalHarnessId, new FakeHarnessAdapter(recoverId)],
+    ]),
+    availabilityCache: cache,
+    externalOnly: true,
+  });
+  try {
+    const initial = await request(fixtureA, INSPECT, { harnessId: "recover-agent" }, 1);
+    expect(initial.result).toMatchObject({ status: "unavailable", error: { retryable: true } });
+    const healthy = await request(
+      fixtureB,
+      INSPECT,
+      { harnessId: "recover-agent", purpose: "availability" },
+      1,
+    );
+    expect(healthy.result).toMatchObject({ status: "ready" });
+    const invalidateSpy = vi.spyOn(cache, "invalidate");
+    const failed = await request(
+      fixtureA,
+      INSPECT,
+      { harnessId: "recover-agent", refresh: true, purpose: "availability" },
+      2,
+    );
+    expect(failed.result).toMatchObject({ status: "unavailable", error: { retryable: true } });
+    expect(invalidateSpy.mock.calls.some(([id]) => String(id) === "recover-agent")).toBe(false);
+    const healthyAgain = await request(
+      fixtureB,
+      INSPECT,
+      { harnessId: "recover-agent", purpose: "availability" },
+      2,
+    );
+    expect(healthyAgain.result).toMatchObject({ status: "ready" });
+    await vi.waitFor(async () => {
+      expect(await readFile(evidence, "utf8")).toContain("factory-2 ");
+    });
+    const recovered = await request(
+      fixtureA,
+      INSPECT,
+      { harnessId: "recover-agent", refresh: true, purpose: "availability" },
+      3,
+    );
+    expect(recovered.result).toMatchObject({ status: "ready" });
+    expect(invalidateSpy.mock.calls.some(([id]) => String(id) === "recover-agent")).toBe(true);
+    const ready = await request(fixtureA, INSPECT, { harnessId: "recover-agent" }, 4);
+    expect(ready.result).toMatchObject({ status: "ready" });
+    await vi.waitFor(async () => expect(await readFile(evidence, "utf8")).toContain("close-1 "), {
+      timeout: 3_000,
     });
   } finally {
     await stopFixture(fixtureA);

@@ -7,7 +7,10 @@ import {
   type HarnessPluginScope,
 } from "@codexhost/shared-contracts";
 
-import { isLoadTimeoutPlaceholder as isLoadTimeoutAdapter } from "./harness-plugin-placeholder.js";
+import {
+  isLoadTimeoutPlaceholder as isLoadTimeoutAdapter,
+  isUnavailablePlaceholder,
+} from "./harness-plugin-placeholder.js";
 import { HostPluginRuntime, type HostPluginHandle } from "./host-plugin-runtime.js";
 
 type PluginAdapter = HarnessAdapter | HarnessUsageStatisticsAdapter;
@@ -23,6 +26,7 @@ export class HarnessPluginRegistry {
   readonly #entries = new Map<HarnessId, RegistryEntry>();
   readonly #runtime = new HostPluginRuntime();
   readonly #cleanupErrors: unknown[] = [];
+  readonly #closedAdapters = new WeakSet<PluginAdapter>();
   #mutation: Promise<void> = Promise.resolve();
   #closed = false;
   #closing: Promise<void> | undefined;
@@ -49,11 +53,20 @@ export class HarnessPluginRegistry {
   }
 
   async #closeAdapter(adapter: PluginAdapter): Promise<void> {
+    if (this.#closedAdapters.has(adapter)) return;
+    this.#closedAdapters.add(adapter);
     try {
       await adapter.close();
     } catch (error) {
       this.#cleanupErrors.push(error);
     }
+  }
+
+  #isAdapterOwned(adapter: PluginAdapter): boolean {
+    for (const entry of this.#entries.values()) {
+      if (entry.adapter === adapter) return true;
+    }
+    return false;
   }
 
   async #mountEntry(entry: RegistryEntry): Promise<HostPluginHandle> {
@@ -74,23 +87,23 @@ export class HarnessPluginRegistry {
   }
 
   async #register(descriptor: HarnessPluginDescriptor, adapter: PluginAdapter): Promise<void> {
-    this.#validate(descriptor, adapter);
-    if (this.#entries.has(descriptor.id)) throw new Error("Duplicate Harness plugin identity");
-    const entry: RegistryEntry = { descriptor: structuredClone(descriptor), adapter };
-    let fiber: HostPluginHandle;
+    let committed = false;
     try {
-      fiber = await this.#mountEntry(entry);
+      this.#validate(descriptor, adapter);
+      if (this.#entries.has(descriptor.id)) throw new Error("Duplicate Harness plugin identity");
+      const entry: RegistryEntry = { descriptor: structuredClone(descriptor), adapter };
+      const fiber = await this.#mountEntry(entry);
+      if (this.#closed) {
+        await fiber.dispose().catch((error: unknown) => this.#cleanupErrors.push(error));
+        throw new Error("Plugin registry is closed");
+      }
+      entry.fiber = fiber;
+      this.#entries.set(descriptor.id, entry);
+      committed = true;
     } catch (error) {
-      await this.#closeAdapter(adapter);
+      if (!committed && !this.#isAdapterOwned(adapter)) await this.#closeAdapter(adapter);
       throw error;
     }
-    if (this.#closed) {
-      await fiber.dispose().catch((error: unknown) => this.#cleanupErrors.push(error));
-      await this.#closeAdapter(adapter);
-      throw new Error("Plugin registry is closed");
-    }
-    entry.fiber = fiber;
-    this.#entries.set(descriptor.id, entry);
   }
 
   register(descriptor: HarnessPluginDescriptor, adapter: PluginAdapter): Promise<void> {
@@ -117,6 +130,9 @@ export class HarnessPluginRegistry {
       };
       try {
         this.#validate(descriptor, adapter);
+        if (isUnavailablePlaceholder(adapter)) {
+          throw new Error("Unavailable placeholders cannot replace a loadTimeout placeholder");
+        }
         const previous = this.#entries.get(descriptor.id);
         if (!previous) throw new Error("Harness plugin identity is not registered");
         if (!isLoadTimeoutAdapter(previous.adapter)) {
@@ -205,10 +221,16 @@ export class HarnessPluginRegistry {
   close(): Promise<void> {
     if (this.#closing) return this.#closing;
     this.#closed = true;
-    this.#closing = this.#runtime.close().then(() => {
-      if (this.#cleanupErrors.length)
-        throw new AggregateError(this.#cleanupErrors, "Harness plugin cleanup failed");
-    });
+    const pending = this.#mutation;
+    this.#closing = pending
+      .then(
+        () => this.#runtime.close(),
+        () => this.#runtime.close(),
+      )
+      .then(() => {
+        if (this.#cleanupErrors.length)
+          throw new AggregateError(this.#cleanupErrors, "Harness plugin cleanup failed");
+      });
     return this.#closing;
   }
 }

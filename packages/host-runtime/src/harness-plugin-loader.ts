@@ -33,9 +33,13 @@ import { HarnessPluginRegistry } from "./harness-plugin-registry.js";
 import {
   isLoadTimeoutPlaceholder,
   markLoadTimeoutPlaceholder,
+  markUnavailablePlaceholder,
 } from "./harness-plugin-placeholder.js";
 
-export { isLoadTimeoutPlaceholder } from "./harness-plugin-placeholder.js";
+export {
+  isLoadTimeoutPlaceholder,
+  isUnavailablePlaceholder,
+} from "./harness-plugin-placeholder.js";
 
 export type HarnessPluginDiagnosticCode =
   | "invalidRoot"
@@ -196,7 +200,9 @@ function unavailableAdapter(
           open: async () => ({ ok: false, error }),
           close: async () => undefined,
         };
-  return code === "loadTimeout" ? markLoadTimeoutPlaceholder(adapter) : adapter;
+  return markUnavailablePlaceholder(
+    code === "loadTimeout" ? markLoadTimeoutPlaceholder(adapter) : adapter,
+  );
 }
 
 export interface ImportGateSlot {
@@ -602,54 +608,65 @@ export async function loadHarnessPlugins(
     batch = candidates;
     next = 0;
     await Promise.all(Array.from({ length: Math.min(4, batch.length) }, () => worker()));
-    for (const candidate of batch) {
-      if (options.signal?.aborted) {
-        await discardUnregistered();
-        return registry;
-      }
-      const entry = loaded.get(candidate);
-      if (!entry) continue;
-      if (replaceable.has(entry.descriptor.id)) {
-        const approved = options.beforeReplaceLoadTimeout
-          ? await options.beforeReplaceLoadTimeout(entry.descriptor, entry.adapter)
-          : true;
+    try {
+      for (const candidate of batch) {
         if (options.signal?.aborted) {
           await discardUnregistered();
           return registry;
         }
-        if (!approved) {
+        const entry = loaded.get(candidate);
+        if (!entry) continue;
+        if (replaceable.has(entry.descriptor.id)) {
+          const approved = options.beforeReplaceLoadTimeout
+            ? await options.beforeReplaceLoadTimeout(entry.descriptor, entry.adapter)
+            : true;
+          if (options.signal?.aborted) {
+            await discardUnregistered();
+            return registry;
+          }
+          if (!approved) {
+            loaded.delete(candidate);
+            await entry.adapter
+              .close()
+              .catch(() => diagnose({ id: entry.descriptor.id, code: "cleanupFailed" }));
+            continue;
+          }
+          // Transfer ownership to the Registry before awaiting; Registry closes it on rejection.
+          const replacing = registry.replaceLoadTimeout(
+            entry.descriptor,
+            entry.adapter,
+            options.onLoadTimeoutReplaced
+              ? (adapter, previous) =>
+                  options.onLoadTimeoutReplaced!(entry.descriptor, adapter, previous)
+              : undefined,
+            options.beforeReplaceCommit
+              ? (descriptor, adapter) => options.beforeReplaceCommit!(descriptor, adapter)
+              : undefined,
+          );
+          // Only transfer ownership after the Registry accepted the call into its queue.
           loaded.delete(candidate);
-          await entry.adapter
-            .close()
-            .catch(() => diagnose({ id: entry.descriptor.id, code: "cleanupFailed" }));
-          continue;
+          const replaced = await replacing;
+          if (options.signal?.aborted) {
+            await discardUnregistered();
+            return registry;
+          }
+          if (!replaced) continue;
+        } else {
+          // Transfer ownership to the Registry before awaiting; Registry closes it on failure.
+          const registering = registry.register(entry.descriptor, entry.adapter);
+          // Only transfer ownership after the Registry accepted the call into its queue.
+          loaded.delete(candidate);
+          await registering;
+          if (options.signal?.aborted) {
+            await discardUnregistered();
+            return registry;
+          }
         }
-        const replaced = await registry.replaceLoadTimeout(
-          entry.descriptor,
-          entry.adapter,
-          options.onLoadTimeoutReplaced
-            ? (adapter, previous) =>
-                options.onLoadTimeoutReplaced!(entry.descriptor, adapter, previous)
-            : undefined,
-          options.beforeReplaceCommit
-            ? (descriptor, adapter) => options.beforeReplaceCommit!(descriptor, adapter)
-            : undefined,
-        );
-        loaded.delete(candidate);
-        if (options.signal?.aborted) {
-          await discardUnregistered();
-          return registry;
-        }
-        if (!replaced) continue;
-      } else {
-        await registry.register(entry.descriptor, entry.adapter);
-        loaded.delete(candidate);
-        if (options.signal?.aborted) {
-          await discardUnregistered();
-          return registry;
-        }
+        entry.warmup?.();
       }
-      entry.warmup?.();
+    } catch (error) {
+      await discardUnregistered();
+      throw error;
     }
     if (options.signal?.aborted) {
       await discardUnregistered();

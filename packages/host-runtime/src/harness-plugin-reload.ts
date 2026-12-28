@@ -3,7 +3,10 @@ import type { ExternalHarnessId } from "@codexhost/protocol-core";
 import type { HarnessPluginDescriptor } from "@codexhost/shared-contracts";
 
 import type { HarnessPluginAdapter, LoadHarnessPluginsOptions } from "./harness-plugin-loader.js";
-import { isLoadTimeoutPlaceholder } from "./harness-plugin-placeholder.js";
+import {
+  isLoadTimeoutPlaceholder,
+  isUnavailablePlaceholder,
+} from "./harness-plugin-placeholder.js";
 
 export interface LoadTimeoutReloadTarget {
   id: ExternalHarnessId;
@@ -94,13 +97,16 @@ export class HarnessPluginReloadCoordinator {
     const { onlyId } = input;
     return {
       replaceLoadTimeout: true,
-      beforeReplaceLoadTimeout: async (descriptor: HarnessPluginDescriptor) => {
-        if (!onlyId || descriptor.id !== onlyId) return false;
+      beforeReplaceLoadTimeout: async (
+        descriptor: HarnessPluginDescriptor,
+        adapter: HarnessPluginAdapter,
+      ) => {
+        if (!onlyId || descriptor.id !== onlyId || isUnavailablePlaceholder(adapter)) return false;
         return this.canReplaceLoadTimeoutPlaceholder(id, placeholder, revision);
       },
       beforeReplaceCommit: (descriptor: HarnessPluginDescriptor, adapter: HarnessPluginAdapter) => {
         if (!onlyId || descriptor.id !== onlyId) return false;
-        if (isLoadTimeoutPlaceholder(adapter)) return false;
+        if (isUnavailablePlaceholder(adapter)) return false;
         return this.canCommitLoadTimeoutReplacement(id, placeholder, revision);
       },
       onLoadTimeoutReplaced: (
@@ -111,7 +117,7 @@ export class HarnessPluginReloadCoordinator {
           !onlyId ||
           descriptor.kind === "usage" ||
           descriptor.id !== onlyId ||
-          isLoadTimeoutPlaceholder(adapter) ||
+          isUnavailablePlaceholder(adapter) ||
           !this.canPublishLoadTimeoutReplacement(id, placeholder, revision)
         ) {
           return;
@@ -143,7 +149,7 @@ export class HarnessPluginReloadCoordinator {
       await this.#deps.loadInstalledPlugins(id, placeholder, revision);
       const current = this.#deps.getCurrentAdapter(id);
       // A retry that timed out again produces another placeholder; keep the old entry and caches intact.
-      if (!current || current === placeholder || isLoadTimeoutPlaceholder(current)) return false;
+      if (!current || current === placeholder || isUnavailablePlaceholder(current)) return false;
       if (this.#deps.getPublishedAdapter(id) !== current) return false;
       await this.#deps.publishChange(id);
       return true;

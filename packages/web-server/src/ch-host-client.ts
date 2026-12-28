@@ -290,7 +290,6 @@ interface DesktopCodexScopeGuard {
   readonly expectedScope?: string | undefined;
   readonly expectedHome?: string | undefined;
   readonly onScopeChanged?: ((nextScope: string) => void) | undefined;
-  notified: boolean;
 }
 
 /** Connection loss does not retry a write: its outcome may already have applied. */
@@ -300,6 +299,7 @@ export class DesktopChHostClient implements ChHostClient {
   private connecting: Promise<CdpClient> | undefined;
   private closed = false;
   private scopeGuard: DesktopCodexScopeGuard | undefined;
+  private scopeRetry: { at: number; delay: number; error: RpcError } | undefined;
   private onScopeRecovered: ((scope: string) => void) | undefined;
   private scopeRetryTimer: NodeJS.Timeout | undefined;
   constructor(private readonly endpoint?: string) {}
@@ -341,7 +341,7 @@ export class DesktopChHostClient implements ChHostClient {
     onScopeChanged?: (nextScope: string) => void,
   ): void {
     if (!expectedScope && !expectedHome) return;
-    this.scopeGuard = { expectedScope, expectedHome, onScopeChanged, notified: false };
+    this.scopeGuard = { expectedScope, expectedHome, onScopeChanged };
   }
 
   private async verifyConnectedClientScope(client: CdpClient): Promise<void> {
@@ -349,44 +349,48 @@ export class DesktopChHostClient implements ChHostClient {
     if (!guard) return;
     const expression = `(async () => { const route = window.__codexhostHostRoutingV1?.forHost('local'); if (!route) return {ok:false}; try { return {ok:true,value:await route.manager.sendRequest(${JSON.stringify(CODEX_ISOLATION_GET_METHOD)},{})}; } catch { return {ok:false}; } })()`;
     const reply = await client
-      .evaluate<{ ok: boolean; value?: unknown }>(expression)
+      .evaluate<{ ok: boolean; value?: unknown }>(expression, 2_000)
       .catch(() => null);
     const probed = reply?.ok ? codexIsolationStateSchema.safeParse(reply.value) : null;
-    if (!probed?.success) {
-      this.rejectScopeChange(
-        "unknown",
-        "Reconnected Desktop Host did not report its active Codex home; restart Web to reconnect safely.",
-      );
+    if (!probed?.success) this.deferScopeCheck();
+
+    if (
+      (guard.expectedScope === undefined || probed.data.scopeKey === guard.expectedScope) &&
+      (guard.expectedHome === undefined ||
+        (await sameCanonicalCodexHomePath(probed.data.effectiveHome, guard.expectedHome).catch(() =>
+          this.deferScopeCheck(),
+        )))
+    ) {
+      this.scopeRetry = undefined;
+      return;
     }
-    const matchesScope =
-      guard.expectedScope === undefined || probed.data.scopeKey === guard.expectedScope;
-    const matchesHome =
-      guard.expectedHome === undefined ||
-      (await sameCanonicalCodexHomePath(probed.data.effectiveHome, guard.expectedHome).catch(
-        () => false,
-      ));
-    if (!matchesScope || !matchesHome) {
-      this.rejectScopeChange(
-        probed.data.scopeKey,
-        `Reconnected Desktop Host uses a different Codex home (${probed.data.effectiveHome}); restart Web to apply the new profile.`,
-      );
+    if (!this.closed) {
+      this.close();
+      guard.onScopeChanged?.(probed.data.scopeKey);
     }
+    throw new RpcError(
+      "host/codex-home-mismatch",
+      `Reconnected Desktop Host uses a different Codex home (${probed.data.effectiveHome}); restart Web to apply the new profile.`,
+    );
   }
 
-  private rejectScopeChange(nextScope: string, message: string): never {
-    const guard = this.scopeGuard;
-    this.close();
-    if (guard && !guard.notified) {
-      guard.notified = true;
-      guard.onScopeChanged?.(nextScope);
-    }
-    throw new RpcError("host/codex-home-mismatch", message);
+  /** Reject this candidate; only a later request can start another identity check. */
+  private deferScopeCheck(): never {
+    const delay = this.scopeRetry ? Math.min(this.scopeRetry.delay * 2, 30_000) : 1_000;
+    const error = new RpcError(
+      "host/unavailable",
+      "The active Codex home of the Desktop Host could not be verified. Try again shortly.",
+    );
+    this.scopeRetry = { at: performance.now() + delay, delay, error };
+    throw error;
   }
 
   private connect(): Promise<CdpClient> {
     if (this.closed)
       return Promise.reject(new RpcError("host/offline", "The CH connection is closed."));
-    if (this.client) return Promise.resolve(this.client);
+    if (this.client && !this.client.isClosed) return Promise.resolve(this.client);
+    if (this.scopeRetry && performance.now() < this.scopeRetry.at)
+      return Promise.reject(this.scopeRetry.error);
     this.connecting ??= this.discover().finally(() => {
       this.connecting = undefined;
     });
@@ -405,8 +409,9 @@ export class DesktopChHostClient implements ChHostClient {
           const ready = await client.evaluate<boolean>(
             "!!window.__codexhostRendererBindingProbeV1 && (window.__codexhostHostRoutingV1?.knownHostIds?.() ?? []).includes('local')",
           );
+          if (ready && !this.closed && this.scopeGuard)
+            await this.verifyConnectedClientScope(client);
           if (ready && !this.closed) {
-            if (this.scopeGuard) await this.verifyConnectedClientScope(client);
             this.client = client;
             return client;
           }
@@ -456,10 +461,7 @@ export class DesktopChHostClient implements ChHostClient {
       }
       return reply.value as T;
     } catch (error) {
-      if (!(error instanceof RpcError)) {
-        this.client = undefined;
-        client.close();
-      }
+      if (!(error instanceof RpcError)) client.close();
       throw error instanceof RpcError
         ? error
         : new RpcError(

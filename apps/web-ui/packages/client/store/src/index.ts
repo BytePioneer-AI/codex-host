@@ -167,14 +167,17 @@ export function createSnapshotStore<T>(
         (!isCodexHomeScopeUnconfirmed() && key === scopeCodexProfileStorageKey(name));
       const shared =
         typeof codexProfile === "object"
-          ? { ...codexProfile, name: scopeRelayV2StorageKey(`${name}:preferences`) }
+          ? {
+              ...codexProfile,
+              name: scopeRelayV2StorageKey(`${name}:preferences`),
+              legacyName: scopeRelayV2StorageKey(name),
+            }
           : undefined;
       attachPersistence(api, key, edited, current, shared);
       clearPersisted = () => {
         if (!current() || typeof localStorage === "undefined") return;
         try {
           localStorage.removeItem(key);
-          if (shared) localStorage.removeItem(shared.name);
         } catch {
           // Storage failures only skip cleanup.
         }
@@ -250,7 +253,7 @@ function attachPersistence<T>(
   name: string,
   edited: ReadonlySet<string> | undefined,
   current: () => boolean,
-  shared?: CodexProfilePersistence<T> & { name: string },
+  shared?: CodexProfilePersistence<T> & { name: string; legacyName: string },
 ): void {
   // Non-browser runs (node e2e booting the client tree) have no localStorage:
   // persistence silently disables — same contract as a storage failure, minus
@@ -291,8 +294,8 @@ function attachPersistence<T>(
   let restored = pending;
   try {
     const raw = localStorage.getItem(name);
+    const parsed: unknown = raw === null ? undefined : JSON.parse(raw);
     if (raw !== null) {
-      const parsed: unknown = JSON.parse(raw);
       if (!isPersistedShapeCompatible(api.getState(), parsed)) {
         console.error(
           `snapshot store '${name}' rehydration rejected: persisted value has incompatible shape`,
@@ -302,8 +305,19 @@ function attachPersistence<T>(
       }
     }
     if (shared) {
-      const saved: unknown = JSON.parse(localStorage.getItem(shared.name) ?? "null");
-      if (isPlainObject(saved)) restored = { ...restored, ...preferences(saved as T) };
+      const rawPreferences = localStorage.getItem(shared.name);
+      // Before preferences were split out, this Host's shared profile was their only owner.
+      const saved: unknown =
+        rawPreferences === null && shared.legacyName === name
+          ? parsed
+          : JSON.parse(rawPreferences ?? localStorage.getItem(shared.legacyName) ?? "null");
+      if (isPlainObject(saved)) {
+        const fields = preferences(saved as T);
+        restored = { ...restored, ...fields };
+        if (rawPreferences === null && !edited && Object.keys(fields).length > 0) {
+          localStorage.setItem(shared.name, JSON.stringify(fields));
+        }
+      }
     }
   } catch (error) {
     console.error(`snapshot store '${name}' rehydration failed:`, error);

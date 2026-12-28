@@ -392,7 +392,7 @@ describe("codex isolation scoped Web workspaces", () => {
     assert.equal(confirmed.create(folder).created, true);
   });
 
-  it("re-verifies Codex home identity on legacy CDP reconnect and rejects cross-profile Desktop B", async (t) => {
+  it("retries unconfirmed legacy CDP reconnects without replaying writes and rejects a confirmed profile change", async (t) => {
     const root = mkdtempSync(join(tmpdir(), "codexhost-cdp-reconnect-"));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const sharedHome = join(root, "shared-codex");
@@ -435,6 +435,21 @@ describe("codex isolation scoped Web workspaces", () => {
     t.after(() => client.close());
     assert.equal(client.nativeCodexHomeScope, "shared");
     assert.equal(client.nativeCodexHome, sharedHome);
+
+    // Losing A's socket and then its identity RPC must not close Web or forward a write.
+    let now = performance.now();
+    t.mock.method(performance, "now", () => now);
+    warmingUp = true;
+    dbg.dropConnections();
+    await assert.rejects(client.pins()); // The first read may still encounter the old socket.
+    const unavailable = { code: "host/unavailable" };
+    await assert.rejects(client.pins({ threadId: "not-replayed", pinned: true }), unavailable);
+    await assert.rejects(client.projects([]), unavailable);
+    assert.deepEqual(changedScopes, []);
+
+    now += 30_000;
+    assert.deepEqual(await client.projects([]), fakeDesktop.projectSnapshot);
+    assert.deepEqual(fakeDesktop.pinWrites, []);
 
     // Desktop A drops and Desktop B starts under the isolated profile on the same CDP endpoint.
     activeProfile = "isolated";

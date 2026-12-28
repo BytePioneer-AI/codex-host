@@ -204,6 +204,9 @@ describe("Relay v2 runtime helpers and fixed-origin storage isolation", () => {
       },
     );
     a.actions.setProjectOrderBy("activity");
+    // Older clients stored even the Host-wide preferences in the shared profile snapshot.
+    const preferencesKey = scopeRelayV2StorageKey("dsh.workspace.view.v5:preferences");
+    localStorage.removeItem(preferencesKey);
     setCodexHomeScope("b".repeat(32));
     const b = handle.create();
     expect(b.getSnapshot().groupExpansion).toEqual({});
@@ -212,10 +215,16 @@ describe("Relay v2 runtime helpers and fixed-origin storage isolation", () => {
     expect(b.getSnapshot().projectOrderBy).toBe("activity");
     b.actions.retainAccountKeys(["B"]);
     b.actions.setGroupExpanded("B", true);
+    b.clearPersisted();
+    expect(handle.create().getSnapshot().groupExpansion).toEqual({});
+    expect(JSON.parse(localStorage.getItem(preferencesKey) ?? "null")).toEqual({
+      projectOrderBy: "activity",
+      unassignedRecentsOnly: false,
+      sectionExpansion: {},
+      sectionOrder: [],
+    });
     a.clearPersisted();
-    const keys = ["dsh.workspace.view.v5", "dsh.workspace.view.v5:preferences"].map(
-      scopeRelayV2StorageKey,
-    );
+    const keys = [scopeRelayV2StorageKey("dsh.workspace.view.v5"), preferencesKey];
     for (const key of keys) {
       const legacy = JSON.parse(localStorage.getItem(key) ?? "{}");
       localStorage.setItem(key, JSON.stringify({ ...legacy, archivedFilter: "only" }));

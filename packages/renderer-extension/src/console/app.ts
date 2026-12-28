@@ -20,7 +20,6 @@ import { createOverviewPage } from "./pages/overview.js";
 import { ConsoleState } from "./state.js";
 import { createConsoleRemoteConnections } from "./remote-connections.js";
 import { createRendererModelClient } from "../renderer-model-client.js";
-import { syncCodexHomeScopeFromClient } from "../renderer-codex-isolation-client.js";
 import { createConnectDevicesPage } from "./pages/connect-devices.js";
 import { createExtensionsPage } from "./pages/extensions.js";
 import accountsCss from "../settings/accounts.css";
@@ -134,7 +133,6 @@ export function startConsoleApp(document: Document): void {
   const manager = hostRequestManager();
   const modelClient = createRendererModelClient([manager]);
   if (!modelClient) throw new Error("Console Host client is unavailable");
-  syncCodexHomeScopeFromClient(modelClient);
   const stopGroupSync = startAgentGroupSync(
     getAgentGroupPreferenceStore("local"),
     () => modelClient,
@@ -305,7 +303,6 @@ export function startConsoleApp(document: Document): void {
   void mountConsoleAnnouncement(announcement);
   state.subscribe(() => {
     offlineBanner.hidden = !state.offline;
-    if (!state.offline && !state.stopped) syncCodexHomeScopeFromClient(modelClient);
     if (state.stopped) {
       stopGroupSync();
       scope?.dispose();

@@ -1,5 +1,6 @@
 import {
   clientChannelEventSchema,
+  USAGE_STATISTICS_METHOD,
   type UpdateCancelRestartWhenIdleResult,
   type UpdateCheckParams,
   type UpdateCheckResult,
@@ -14,6 +15,7 @@ import {
   type UpdateStatusResult,
 } from "@codexhost/shared-contracts";
 
+import { activeCodexHomeScope, publishCodexHomeScope } from "../renderer-codex-isolation-client.js";
 import {
   parseUpdateRecoverySnapshot,
   type UpdateRecoveryDismissResult,
@@ -112,11 +114,21 @@ export function hostRequestManager(): {
         }
       }
       const signal = options instanceof AbortSignal ? options : undefined;
+      const codexHomeScope =
+        method === USAGE_STATISTICS_METHOD ? activeCodexHomeScope() : undefined;
       const reply = await consolePost<{
         result?: unknown;
         error?: { code: number; message: string };
-      }>("/api/host/request", { method, params }, signal);
+        codexHomeScope?: string | null;
+      }>("/api/host/request", { method, params, codexHomeScope }, signal);
       if (reply.error) {
+        if (
+          !signal?.aborted &&
+          reply.codexHomeScope !== undefined &&
+          codexHomeScope === activeCodexHomeScope()
+        ) {
+          publishCodexHomeScope(reply.codexHomeScope);
+        }
         throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
       }
       return reply.result;

@@ -492,7 +492,7 @@ export async function createChHostClient(
     options.directory ??
     join(options.launch?.dataDirectory ?? join(homedir(), ".codexhost"), "client-hosts");
   const legacy = options.cdp && !options.directory;
-  const requestedCodexHome = requestedCodexHomeFromLaunch(options.launch);
+  const requestedCodexHome = await requestedCodexHomeFromLaunch(options.launch);
   let endpoint = legacy ? null : await discoverHostClientChannel(directory);
   const endpointOnline = endpoint !== null && (await isHostClientChannelOnline(endpoint));
   if (!legacy && endpoint && endpointOnline) {

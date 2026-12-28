@@ -110,7 +110,7 @@ async function start(
     harnesses: fakeHarnesses(),
     pageScript: "window.consoleLoaded = true;\n",
     host: options.host ?? {
-      available: vi.fn(async () => false),
+      status: vi.fn(async () => ({ hostAvailable: false })),
       request: vi.fn(async () => {
         throw new HostUnavailableError();
       }),
@@ -180,7 +180,9 @@ it("proxies catalog.v2 and bounded ZIP uploads to the shared Host, with the Cons
           ? { id: "sample", removed: true }
           : installed,
   }));
-  const { base } = await start({ host: { available: async () => true, request } });
+  const { base } = await start({
+    host: { status: async () => ({ hostAvailable: true }), request },
+  });
   const endpoint = `${base}/api/extensions`;
   expect(await (await fetch(`${endpoint}/catalog?forceRefresh=true`)).json()).toMatchObject({
     schemaVersion: 2,
@@ -225,7 +227,9 @@ it("routes recovery through the owner and refuses to write extension state while
     if (method === EXT.enable) return { result: { state: "revision-conflict", revision: 3 } };
     throw new HostUnavailableError();
   });
-  const { base } = await start({ host: { available: async () => true, request } });
+  const { base } = await start({
+    host: { status: async () => ({ hostAvailable: true }), request },
+  });
   const send = (action: string, body: unknown) =>
     fetch(`${base}/api/extensions/${action}`, {
       method: "POST",
@@ -627,7 +631,9 @@ describe("console server", () => {
 
   it("forwards only console Host methods and reports a missing Host", async () => {
     const request = vi.fn(async () => ({ result: { accounts: [] } }));
-    const { base } = await start({ host: { available: vi.fn(async () => true), request } });
+    const { base } = await start({
+      host: { status: vi.fn(async () => ({ hostAvailable: true })), request },
+    });
     const post = (value: unknown) =>
       fetch(`${base}/api/host/request`, {
         method: "POST",
@@ -643,7 +649,9 @@ describe("console server", () => {
 
   it("exposes remote settings only through guarded console requests", async () => {
     const request = vi.fn(async () => ({ result: null }));
-    const { base } = await start({ host: { available: async () => true, request } });
+    const { base } = await start({
+      host: { status: async () => ({ hostAvailable: true }), request },
+    });
     for (const method of [
       "codexhost/console/remote-connections",
       "codexhost/remote/ssh-setup",
@@ -670,7 +678,7 @@ describe("console server", () => {
   it("returns 503 when no Host channel is running", async () => {
     const { base } = await start({
       host: {
-        available: vi.fn(async () => false),
+        status: vi.fn(async () => ({ hostAvailable: false })),
         request: vi.fn(async () => {
           throw new HostUnavailableError();
         }),
@@ -690,7 +698,7 @@ describe("console server", () => {
       const request = vi.fn(async () => ({ result: { status: { phase: "prepared" } } }));
       const { base, updates } = await start({
         codexRunning,
-        host: { available: vi.fn(async () => true), request },
+        host: { status: vi.fn(async () => ({ hostAvailable: true })), request },
       });
       const response = await fetch(`${base}/api/update/start`, {
         method: "POST",
@@ -705,11 +713,13 @@ describe("console server", () => {
 
 it("proxies Host display notifications and aborts upstream on browser disconnect", async () => {
   let upstreamSignal: AbortSignal | undefined;
+  let hostOnline = false;
   const { base } = await start({
     host: {
-      available: async () => true,
+      status: async () => ({ hostAvailable: hostOnline }),
       request: async () => ({ result: {} }),
       displayEvents: async (signal) => {
+        if (!hostOnline) throw new HostUnavailableError();
         upstreamSignal = signal;
         return new Response(
           new ReadableStream({
@@ -727,6 +737,11 @@ it("proxies Host display notifications and aborts upstream on browser disconnect
   expect(await (await fetch(`${base}/api/host/display-capabilities`)).json()).toEqual({
     events: true,
   });
+  // EventSource will permanently stop retrying if a restart gap returns an untyped 200.
+  const gap = await fetch(`${base}/api/host/display-events`);
+  expect(gap.headers.get("content-type")).toBe("text/event-stream");
+  expect(await gap.text()).toBe("");
+  hostOnline = true;
   const controller = new AbortController();
   const response = await fetch(`${base}/api/host/display-events`, { signal: controller.signal });
   expect(response.headers.get("content-type")).toBe("text/event-stream");
@@ -765,7 +780,7 @@ it("rejects update preferences mutations with 400 on invalid payloads and 503 wh
 
 it("proxies update background staging preferences to the running Host", async () => {
   const request = vi.fn(async () => ({ result: { backgroundStagingEnabled: false } }));
-  const online = await start({ host: { available: async () => true, request } });
+  const online = await start({ host: { status: async () => ({ hostAvailable: true }), request } });
   const proxied = await fetch(`${online.base}/api/update/preferences`, {
     method: "POST",
     headers: { origin: online.base, ...CHANGE },
@@ -850,7 +865,7 @@ it("validates and proxies restart-when-idle and cancel-restart-when-idle routes"
     }
     return { result: { cancelled: true, restartWhenIdle: null } };
   });
-  const online = await start({ host: { available: async () => true, request } });
+  const online = await start({ host: { status: async () => ({ hostAvailable: true }), request } });
 
   const statusRes = await fetch(`${online.base}/api/update/status`);
   expect(statusRes.status).toBe(200);
@@ -898,7 +913,7 @@ it("validates and proxies restart-when-idle and cancel-restart-when-idle routes"
   await running?.close();
   running = undefined;
   const onlineCheck = await start({
-    host: { available: async () => true, request: rpcCheckRequest },
+    host: { status: async () => ({ hostAvailable: true }), request: rpcCheckRequest },
   });
   const rpcCheckRes = await fetch(`${onlineCheck.base}/api/host/request`, {
     method: "POST",
@@ -924,7 +939,9 @@ it("validates and proxies restart-when-idle and cancel-restart-when-idle routes"
 
   await running?.close();
   running = undefined;
-  const onlineActions = await start({ host: { available: async () => true, request } });
+  const onlineActions = await start({
+    host: { status: async () => ({ hostAvailable: true }), request },
+  });
   const restartActionRes = await fetch(`${onlineActions.base}/api/update/restart-when-idle`, {
     method: "POST",
     headers: { origin: onlineActions.base, ...CHANGE },
@@ -989,7 +1006,7 @@ it("validates and proxies update recovery get and dismiss routes", async () => {
     if (method === "codexhost/update/recovery/dismiss") return { result: { dismissed: true } };
     return { result: {} };
   });
-  const online = await start({ host: { available: async () => true, request } });
+  const online = await start({ host: { status: async () => ({ hostAvailable: true }), request } });
 
   const getRes = await fetch(`${online.base}/api/update/recovery`);
   expect(getRes.status).toBe(200);

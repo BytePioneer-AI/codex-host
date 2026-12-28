@@ -7,7 +7,10 @@ import {
 
 import { MEASURES, type Measure } from "./format.js";
 import { LOCAL_USAGE_HOST_ID } from "./usage-hosts.js";
-import { onCodexHomeScopeConfirmed } from "../../renderer-codex-isolation-client.js";
+import {
+  activeCodexHomeScope,
+  onCodexHomeScopeChanged,
+} from "../../renderer-codex-isolation-client.js";
 import type { RendererSettingsPageMountContext } from "../../settings/core.js";
 
 export type Granularity = "day" | "week" | "month";
@@ -81,17 +84,6 @@ function relayScope(): string {
     }
   }
   return hostId ? encodeURIComponent(hostId) : "";
-}
-
-function activeCodexHomeScope(explicitScope?: string | null): string | null {
-  const candidate =
-    explicitScope !== undefined
-      ? explicitScope
-      : (globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown }).__CODEXHOST_CODEX_HOME_SCOPE__;
-  if (typeof candidate !== "string") return null;
-  const trimmed = candidate.trim();
-  if (trimmed === "shared" || /^[0-9a-f]{32}$/u.test(trimmed)) return trimmed;
-  return null;
 }
 
 function scopedStorageKey(baseKey: string, codexScope: string): string {
@@ -186,7 +178,8 @@ export function withScopedUsageView(
       writeUsageView(view);
     };
     let dispose = mount(context, view, save);
-    const unsubscribe = onCodexHomeScopeConfirmed((next) => {
+    const unsubscribe = onCodexHomeScopeChanged(() => {
+      const next = activeCodexHomeScope();
       if (context.signal.aborted || next === scope) return;
       dispose();
       if (scope === null && edited) writeUsageView(view);

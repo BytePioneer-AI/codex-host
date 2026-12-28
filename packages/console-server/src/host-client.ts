@@ -2,6 +2,7 @@ import { readdir, readFile, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  codexHomeScopeSchema,
   harnessInstallationRequestTimeoutMs,
   HOST_EXTENSIONS_RPC,
   updateCheckResultSchema,
@@ -16,7 +17,9 @@ import { processIsAlive } from "./diagnostics.js";
 const DESCRIPTOR_PATTERN = /^host-\d{1,10}\.json$/u;
 const DESCRIPTOR_MAX_BYTES = 4 * 1024;
 
-export type HostReply = { result: unknown } | { error: { code: number; message: string } };
+export type HostReply =
+  | { result: unknown }
+  | { error: { code: number; message: string }; codexHomeScope?: string | null };
 
 export interface HostEndpoint {
   pid: number;
@@ -24,6 +27,7 @@ export interface HostEndpoint {
   token: string;
   startedAt: number;
   runtimePath?: string;
+  nativeCodexHomeScope?: string;
 }
 
 export class HostUnavailableError extends Error {
@@ -46,7 +50,9 @@ function parseDescriptor(value: unknown): HostEndpoint | null {
   ) {
     return null;
   }
+  const scope = codexHomeScopeSchema.safeParse(record.nativeCodexHomeScope);
   return {
+    ...(scope.success ? { nativeCodexHomeScope: scope.data } : {}),
     pid: record.pid,
     port: record.port,
     token: record.token,
@@ -90,8 +96,8 @@ export async function findHost(
 
 export interface ConsoleHostClient {
   displayEvents?(signal: AbortSignal): Promise<Response>;
-  available(): Promise<boolean>;
-  request(method: string, params: unknown): Promise<HostReply>;
+  status(): Promise<{ hostAvailable: boolean; codexHomeScope?: string }>;
+  request(method: string, params: unknown, expectedScope?: string | null): Promise<HostReply>;
 }
 
 export function createConsoleHostClient(
@@ -112,12 +118,25 @@ export function createConsoleHostClient(
         signal,
       });
     },
-    async available() {
-      return (await findHost(descriptorDirectory, options.isAlive)) !== null;
+    async status() {
+      const host = await findHost(descriptorDirectory, options.isAlive);
+      return {
+        hostAvailable: host !== null,
+        ...(host?.nativeCodexHomeScope ? { codexHomeScope: host.nativeCodexHomeScope } : {}),
+      };
     },
-    async request(method, params) {
+    async request(method, params, expectedScope) {
       const host = await findHost(descriptorDirectory, options.isAlive);
       if (!host) throw new HostUnavailableError();
+      // A restart can happen between overview polls. Never forward filters from
+      // the old profile to a replacement Host, even if it uses the same port.
+      const scope = host.nativeCodexHomeScope ?? null;
+      if (expectedScope !== undefined && expectedScope !== scope) {
+        return {
+          error: { code: -32090, message: "Host Codex profile changed" },
+          codexHomeScope: scope,
+        };
+      }
       if (method.startsWith("codexhost/update/") && options.updateAppDirectory) {
         if (!host.runtimePath)
           throw new Error(

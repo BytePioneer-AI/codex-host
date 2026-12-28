@@ -294,15 +294,18 @@ export async function resolveCodexHome(
   let source: CodexHomeSource;
   let effectiveHome: string;
 
-  if (cliHome) {
-    effectiveHome = await canonicalCodexHome(cliHome);
-    source = explicitCliSource ?? "cli";
-    if (source === "isolated") {
-      assertValidIsolatedTarget(effectiveHome, defaultHome, platform);
+  const requested = cliHome || envHome;
+  if (requested) {
+    effectiveHome = await canonicalCodexHome(requested);
+    source = cliHome ? (explicitCliSource ?? "cli") : (managedEnvSource ?? "environment");
+    // Desktop also forwards its inherited home via --codex-home. A child shell can
+    // replace the path while the parent's provenance marker is still present.
+    if (
+      (source === "isolated" && !sameCanonicalCodexHome(effectiveHome, isolatedHome, platform)) ||
+      (source === "shared" && !sameCanonicalCodexHome(effectiveHome, defaultHome, platform))
+    ) {
+      source = "environment";
     }
-  } else if (envHome) {
-    effectiveHome = await canonicalCodexHome(envHome);
-    source = managedEnvSource ?? "environment";
     if (source === "isolated") {
       assertValidIsolatedTarget(effectiveHome, defaultHome, platform);
     }

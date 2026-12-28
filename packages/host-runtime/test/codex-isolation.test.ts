@@ -105,6 +105,22 @@ describe("codex-isolation core resolution & config", () => {
     expect(managed.overridden).toBe(false);
     expect(managed.scopeKey).toBe(isolated.scopeKey);
 
+    // A shell can replace CODEX_HOME while retaining the parent's source marker.
+    for (const [parent, replacement] of [
+      [isolated, shared.defaultHome],
+      [shared, envCustom],
+    ] as const) {
+      const overridden = await resolveCodexHome({
+        dataDirectory: data,
+        homeDirectory: home,
+        environment: { ...codexHomeEnvironment({}, parent), CODEX_HOME: replacement },
+      });
+      expect(overridden).toMatchObject({ source: "environment", overridden: true });
+      expect(codexHomeEnvironment(clientEnvironment, overridden)).toEqual({
+        CODEX_HOME: overridden.effectiveHome,
+      });
+    }
+
     // External CODEX_HOME env overrides persisted toggle.
     const fromEnv = await resolveCodexHome({
       dataDirectory: data,

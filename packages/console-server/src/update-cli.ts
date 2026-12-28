@@ -91,7 +91,7 @@ export async function updateFromCommand(appDirectory: string, arguments_: string
   const inspected = await inspectInstallation(installation.launcherExecutable);
   const local = createConsoleUpdates({ waitForHandoff: true, onHandedOff() {} });
   // The local status file remains readable while the Host is being restarted.
-  const updates = (await host.available())
+  const updates = (await host.status()).hostAvailable
     ? { ...createHostUpdates(host), status: local.status }
     : local;
   const output = process.stdout;

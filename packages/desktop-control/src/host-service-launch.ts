@@ -114,7 +114,7 @@ export async function ensureHostService(
   if (existing?.owner === "service" && online) {
     await assertHostMatchesRequestedCodexHome(
       existing,
-      requestedCodexHomeFromLaunch(options),
+      await requestedCodexHomeFromLaunch(options),
       options.codexHomeSource,
     );
     return;
@@ -162,7 +162,7 @@ async function runHostService(options: HostServiceLaunch, action: "ensure" | "re
   }
   if (!isAbsolute(options.launcher))
     throw new Error("Shared Host Launcher must be an absolute path");
-  const source = hostServiceEnvironment(options);
+  const source = await hostServiceEnvironment(options);
   const env = Object.fromEntries(
     Object.entries(source).filter(([key, value]) => {
       // Let the service launcher rediscover system settings instead of inheriting

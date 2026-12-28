@@ -49,6 +49,17 @@ afterEach(() => {
 });
 
 describe("Console availability refresh", () => {
+  it("refreshes the usage profile even if a Host restarts between successful polls", async () => {
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", undefined);
+    const b = setup();
+    const isolated = "0123456789abcdef0123456789abcdef";
+    for (const codexHomeScope of ["shared", isolated, undefined]) {
+      vi.mocked(consoleGet).mockResolvedValueOnce({ ...overview(), codexHomeScope });
+      await b.state.refresh();
+      expect(Reflect.get(globalThis, "__CODEXHOST_CODEX_HOME_SCOPE__")).toBe(codexHomeScope);
+    }
+  });
+
   it("uses slow stable queries, pauses while hidden and refreshes immediately on return", async () => {
     const b = setup();
     b.state.start();

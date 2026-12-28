@@ -1,3 +1,4 @@
+import { activeCodexHomeScope, publishCodexHomeScope } from "../renderer-codex-isolation-client.js";
 import { consoleGet, consolePost } from "./api.js";
 
 export interface StartupStage {
@@ -64,6 +65,7 @@ export interface ConsoleOverview {
   };
   issueUrl: string;
   hostAvailable: boolean;
+  codexHomeScope?: string;
 }
 
 export interface UpdateSummary {
@@ -110,6 +112,7 @@ export class ConsoleState {
     this.#clearTimer();
     const operation = (async () => {
       try {
+        const previousScope = activeCodexHomeScope();
         const overview = await consoleGet<ConsoleOverview>(
           "/api/overview",
           AbortSignal.timeout(8_000),
@@ -117,6 +120,11 @@ export class ConsoleState {
         if (generation !== this.#generation) return;
         this.overview = overview;
         this.offline = false;
+        // A profile mismatch reported by a concurrent Host request is newer
+        // than this poll. The next poll will confirm the replacement.
+        if (overview.hostAvailable && activeCodexHomeScope() === previousScope) {
+          publishCodexHomeScope(overview.codexHomeScope ?? null);
+        }
       } catch {
         if (generation !== this.#generation) return;
         this.offline = true;

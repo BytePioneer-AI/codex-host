@@ -193,13 +193,20 @@ fn discover_descriptor_for_pid(data_dir: &Path, pid: u32) -> Option<LiveSharedHo
     best.map(|(_, info)| info)
 }
 
-/// Ensures an explicit or managed `--codex-home` request matches an already-running Shared Host.
+/// An inherited managed path follows a replacement Host, but an isolated
+/// client still needs a Host that can confirm which directory it uses.
 pub(crate) fn verify_running_host_codex_home(
     data_dir: &Path,
-    requested_codex_home: &Path,
-    requested_source: Option<&str>,
+    requested_codex_home: Option<&Path>,
+    requires_isolation_support: bool,
 ) -> Result<(), Box<dyn Error>> {
+    if requested_codex_home.is_none() && !requires_isolation_support {
+        return Ok(());
+    }
     if let Some(live) = discover_live_shared_host_codex_home(data_dir) {
+        let Some(requested_codex_home) = requested_codex_home else {
+            return Ok(());
+        };
         let requested = canonical_codex_home(requested_codex_home)?;
         let running = canonical_codex_home(&live.native_codex_home)?;
         if !same_canonical_codex_home(&requested, &running) {
@@ -210,7 +217,7 @@ pub(crate) fn verify_running_host_codex_home(
             )
             .into());
         }
-    } else if requested_source == Some("isolated") {
+    } else if requires_isolation_support {
         return Err(
             "An older Shared Host is running without Codex data isolation support; restart CodexHost services first."
                 .into(),
@@ -219,21 +226,59 @@ pub(crate) fn verify_running_host_codex_home(
     Ok(())
 }
 
+pub(crate) fn env_key_matches(name: &OsStr, key: &str) -> bool {
+    if cfg!(windows) {
+        name.eq_ignore_ascii_case(key)
+    } else {
+        name == key
+    }
+}
+
 fn env_var_value<'a>(env: &'a [(OsString, OsString)], key: &str) -> Option<&'a OsStr> {
     env.iter()
         .rev()
-        .find(|(name, _)| {
-            if cfg!(target_os = "windows") {
-                name.to_string_lossy().eq_ignore_ascii_case(key)
-            } else {
-                name == key
-            }
-        })
+        .find(|(name, _)| env_key_matches(name, key))
         .map(|(_, value)| value.as_os_str())
 }
 
 fn has_non_empty_env(env: &[(OsString, OsString)], key: &str) -> bool {
     env_var_value(env, key).is_some_and(|value| !value.to_string_lossy().trim().is_empty())
+}
+
+/// A Console, Web supervisor or Updater may outlive its original Host. Discard
+/// only its managed paths; a shell may have replaced either path independently.
+pub(crate) fn inherited_path_removals(
+    data_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+    env: &[(OsString, OsString)],
+) -> Result<Vec<&'static str>, Box<dyn Error>> {
+    let Some(source) = env_var_value(env, MANAGED_CODEX_HOME_SOURCE_ENV) else {
+        return Ok(Vec::new());
+    };
+    let mut removed = vec![MANAGED_CODEX_HOME_SOURCE_ENV];
+    let expected = match source.to_str() {
+        Some("shared") => home_dir.map(|dir| dir.join(".codex")),
+        Some("isolated") => data_dir.map(|dir| dir.join(ISOLATED_CODEX_DIR)),
+        _ => return Ok(removed),
+    };
+    let profile = data_dir
+        .filter(|_| source == "isolated")
+        .map(|dir| dir.join(ISOLATED_DESKTOP_USER_DATA_DIR));
+    for (key, expected) in [
+        ("CODEX_HOME", expected),
+        ("CODEX_ELECTRON_USER_DATA_PATH", profile),
+    ] {
+        if let (Some(value), Some(expected)) = (env_var_value(env, key), expected)
+            && Path::new(value).is_absolute()
+            && same_canonical_codex_home(
+                &canonical_codex_home(Path::new(value))?,
+                &canonical_codex_home(&expected)?,
+            )
+        {
+            removed.push(key);
+        }
+    }
+    Ok(removed)
 }
 
 /// Inherited managed homes still need the matching Electron profile when a Host starts Desktop.
@@ -275,14 +320,7 @@ pub(crate) fn resolve_managed_desktop_codex_overrides(
                 .into());
             }
         }
-        // desktop_path_overrides::forwarded() already includes the home and its source.
-        if env_var_value(current_env, MANAGED_CODEX_HOME_SOURCE_ENV) == Some(OsStr::new("isolated"))
-            && let Some(data_dir) = data_dir.filter(|path| path.is_absolute())
-        {
-            return Ok(isolated_desktop_profile(data_dir, current_env)
-                .into_iter()
-                .collect());
-        }
+        // desktop_path_overrides::forwarded() already includes this explicit path.
         return Ok(Vec::new());
     }
     let Some(data_dir) = data_dir.filter(|path| path.is_absolute()) else {
@@ -368,10 +406,30 @@ pub(crate) fn process_managed_desktop_data_directory() -> Option<OsString> {
     )
 }
 
-/// Resolves managed Desktop Codex isolation overrides using the current Launcher process environment.
-pub(crate) fn desktop_overrides(
+fn apply_desktop_paths(
+    variables: &mut crate::DesktopEnvironment,
+    data: Option<&Path>,
+    home: Option<&Path>,
+    mut inherited: crate::DesktopEnvironment,
+    live: Option<&LiveSharedHostCodexHome>,
+) -> Result<Vec<&'static str>, Box<dyn Error>> {
+    let removed = inherited_path_removals(data, home, &inherited)?;
+    // Direct launches inherit the process environment; AppX and LaunchServices
+    // receive a forwarded list. Both must start from the same explicit overrides.
+    let keep =
+        |(key, _): &(OsString, OsString)| !removed.iter().any(|name| env_key_matches(key, name));
+    inherited.retain(keep);
+    variables.retain(keep);
+    variables.extend(resolve_managed_desktop_codex_overrides(
+        data, home, &inherited, live,
+    )?);
+    Ok(removed)
+}
+
+pub(crate) fn apply_desktop_overrides(
     managed_data_directory: Option<&OsStr>,
-) -> Result<Vec<(OsString, OsString)>, Box<dyn Error>> {
+    variables: &mut crate::DesktopEnvironment,
+) -> Result<Vec<&'static str>, Box<dyn Error>> {
     let effective_data_directory = managed_data_directory
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -380,10 +438,11 @@ pub(crate) fn desktop_overrides(
     let live_shared_host = effective_data_directory
         .as_deref()
         .and_then(discover_live_shared_host_codex_home);
-    resolve_managed_desktop_codex_overrides(
+    apply_desktop_paths(
+        variables,
         effective_data_directory.as_deref(),
         crate::startup_record::home_directory().as_deref(),
-        &current_env,
+        current_env,
         live_shared_host.as_ref(),
     )
 }
@@ -391,7 +450,7 @@ pub(crate) fn desktop_overrides(
 /// Validates isolation config and live-Host directory compatibility before stopping any existing Desktop.
 pub(crate) fn validate_managed_desktop_for_process() -> Result<(), Box<dyn Error>> {
     let data_dir = process_managed_desktop_data_directory();
-    let _ = desktop_overrides(data_dir.as_deref())?;
+    apply_desktop_overrides(data_dir.as_deref(), &mut Vec::new())?;
     Ok(())
 }
 
@@ -599,27 +658,80 @@ mod tests {
             OsString::from("CODEX_ELECTRON_USER_DATA_PATH")
         );
 
-        // A Host-managed CODEX_HOME is already forwarded, but Electron still needs its profile.
-        let inherited = &overrides[..2];
-        let additional = resolve_managed_desktop_codex_overrides(
-            Some(&data),
-            Some(&home),
-            inherited,
-            Some(&live_isolated),
-        )
-        .unwrap();
-        assert_eq!(additional, overrides[2..]);
-        assert!(
-            resolve_managed_desktop_codex_overrides(
+        // An inherited managed home still requires exactly one matching Electron profile.
+        for inherited in [&overrides[..2], &overrides[..]] {
+            let mut forwarded = crate::desktop_path_overrides::forwarded(inherited.iter().cloned());
+            apply_desktop_paths(
+                &mut forwarded,
                 Some(&data),
                 Some(&home),
-                &overrides,
+                inherited.to_vec(),
                 Some(&live_isolated),
             )
-            .unwrap()
-            .is_empty()
-        );
+            .unwrap();
+            assert_eq!(forwarded, overrides);
+        }
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refreshes_inherited_desktop_paths_after_restart_without_losing_user_overrides() {
+        let root = unique_temp_dir("relaunch");
+        let data = root.join("data");
+        let home = root.join("home");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let inherited = |source: &str, path: PathBuf| {
+            vec![
+                (OsString::from("CODEX_HOME"), path.into_os_string()),
+                (
+                    OsString::from(MANAGED_CODEX_HOME_SOURCE_ENV),
+                    OsString::from(source),
+                ),
+            ]
+        };
+        let launch = |env: &[(OsString, OsString)], live: Option<&LiveSharedHostCodexHome>| {
+            let mut paths = crate::desktop_path_overrides::forwarded(env.iter().cloned());
+            let removed =
+                apply_desktop_paths(&mut paths, Some(&data), Some(&home), env.to_vec(), live)
+                    .unwrap();
+            for (key, value) in env {
+                assert!(
+                    removed.iter().any(|name| key == *name)
+                        || paths.contains(&(key.clone(), value.clone()))
+                );
+            }
+            paths
+        };
+        let shared = inherited("shared", home.join(".codex"));
+        fs::write(data.join(SETTINGS_FILE), r#"{"version":1,"enabled":true}"#).unwrap();
+        let isolated = launch(&[], None);
+        assert_eq!(launch(&shared, None), isolated);
+        #[cfg(windows)]
+        {
+            let mut inherited = shared.clone();
+            inherited[0].0 = OsString::from("Codex_Home");
+            let mut paths = crate::desktop_path_overrides::forwarded(inherited.iter().cloned());
+            apply_desktop_paths(&mut paths, Some(&data), Some(&home), inherited, None).unwrap();
+            assert_eq!(paths, isolated);
+        }
+        fs::write(data.join(SETTINGS_FILE), r#"{"version":1,"enabled":false}"#).unwrap();
+        assert!(launch(&isolated, None).is_empty());
+        let live = LiveSharedHostCodexHome {
+            native_codex_home: home.join(".codex"),
+            native_codex_home_source: Some("shared".into()),
+        };
+        assert_eq!(launch(&isolated, Some(&live)), shared);
+        let mut external = inherited("isolated", root.join("custom"));
+        external.push((
+            OsString::from("CODEX_ELECTRON_USER_DATA_PATH"),
+            root.join("electron").into_os_string(),
+        ));
+        assert_eq!(
+            launch(&external, None),
+            [external[0].clone(), external[2].clone()]
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

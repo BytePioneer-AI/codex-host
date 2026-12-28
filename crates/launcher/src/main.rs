@@ -1056,7 +1056,7 @@ fn supervise_desktop(
         &desktop_arguments,
         &environment.variables,
         Duration::from_secs(30),
-        environment.removed,
+        &environment.removed,
     )?;
     startup_trace("Codex Desktop launched");
     startup_trace("spawning Desktop Controller");
@@ -1216,7 +1216,7 @@ fn supervise_desktop(
         mode,
         &desktop_arguments,
         &environment.variables,
-        environment.removed,
+        &environment.removed,
     )?;
     startup_trace("Codex Desktop launched");
     let desktop_pid = desktop.id();
@@ -1639,7 +1639,7 @@ type DesktopEnvironment = Vec<(OsString, OsString)>;
 
 struct ManagedDesktopEnvironment {
     variables: DesktopEnvironment,
-    removed: &'static [&'static str],
+    removed: Vec<&'static str>,
 }
 
 fn desktop_removed_environment(launcher_executable: &Path) -> &'static [&'static str] {
@@ -1664,19 +1664,17 @@ fn gui_controls(
         descriptor_path,
         data_dir.clone(),
     );
-    variables.extend(codex_isolation::desktop_overrides(data_dir.as_deref())?);
+    let mut removed = desktop_removed_environment(&launcher_executable).to_vec();
+    removed.extend(codex_isolation::apply_desktop_overrides(
+        data_dir.as_deref(),
+        &mut variables,
+    )?);
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let variables = {
         variables.extend(codexhost_platform::proxy_environment());
         variables
     };
-    Ok((
-        control,
-        ManagedDesktopEnvironment {
-            variables,
-            removed: desktop_removed_environment(&launcher_executable),
-        },
-    ))
+    Ok((control, ManagedDesktopEnvironment { variables, removed }))
 }
 
 #[cfg(target_os = "windows")]

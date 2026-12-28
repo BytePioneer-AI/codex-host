@@ -226,17 +226,33 @@ it("forwards --codex-home-source and allowlists only valid CODEXHOST_MANAGED_COD
     dataDirectory: root,
     environment: {
       CODEX_HOME: path.join(root, "codex-isolated"),
+      CODEX_ELECTRON_USER_DATA_PATH: path.join(root, "codex-isolated-desktop"),
       CODEXHOST_MANAGED_CODEX_HOME_SOURCE: "isolated",
     },
   });
   expect(capturedArgs).not.toContain("--codex-home");
   expect(capturedEnv?.CODEX_HOME).toBeUndefined();
+  expect(capturedEnv?.CODEX_ELECTRON_USER_DATA_PATH).toBeUndefined();
+  expect(capturedEnv?.CODEXHOST_MANAGED_CODEX_HOME_SOURCE).toBeUndefined();
+
+  // A shell can change the path without clearing the marker left by its parent.
+  const externalHome = path.join(root, "external");
+  const inheritedOverride = {
+    launcher: path.join(root, "codexhost"),
+    runtime: path.join(root, "host-runtime.mjs"),
+    dataDirectory: root,
+    environment: { CODEX_HOME: externalHome, CODEXHOST_MANAGED_CODEX_HOME_SOURCE: "isolated" },
+  };
+  await expect(ensureHostService(inheritedOverride)).rejects.toBeInstanceOf(CodexHomeMismatchError);
+  await rm(path.join(hostsDir, `host-${process.pid}.json`));
+  await ensureHostService(inheritedOverride);
+  expect(capturedEnv?.CODEX_HOME).toBe(externalHome);
   expect(capturedEnv?.CODEXHOST_MANAGED_CODEX_HOME_SOURCE).toBeUndefined();
 
   // A caller supplying its own home must not inherit the parent's managed marker.
   vi.stubEnv("CODEX_HOME", path.join(root, "codex-isolated"));
   vi.stubEnv("CODEXHOST_MANAGED_CODEX_HOME_SOURCE", "isolated");
-  const externalHome = path.join(root, "external");
+  vi.stubEnv("CODEX_ELECTRON_USER_DATA_PATH", path.join(root, "codex-isolated-desktop"));
   const externalLaunch = {
     launcher: path.join(root, "codexhost"),
     runtime: path.join(root, "host-runtime.mjs"),
@@ -252,6 +268,7 @@ it("forwards --codex-home-source and allowlists only valid CODEXHOST_MANAGED_COD
   await ensureHostService(externalLaunch);
   expect(capturedEnv?.CODEX_HOME).toBe(externalHome);
   expect(capturedEnv?.CODEXHOST_MANAGED_CODEX_HOME_SOURCE).toBeUndefined();
+  expect(capturedEnv?.CODEX_ELECTRON_USER_DATA_PATH).toBeUndefined();
 });
 
 it("rejects ensureHostService when an online service Host runs a different explicit CODEX_HOME", async () => {

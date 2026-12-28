@@ -356,7 +356,11 @@ async function runWithConsoleControl(
   codexResolution?: CodexHomeResolution,
 ): Promise<number> {
   const control = enabled
-    ? await startConsoleControlServer({ target: host, environment }).catch((error: unknown) => {
+    ? await startConsoleControlServer({
+        target: host,
+        environment,
+        nativeCodexHomeScope: codexResolution?.scopeKey,
+      }).catch((error: unknown) => {
         process.stderr.write(
           `codexhost Host Runtime: console channel unavailable: ${error instanceof Error ? error.message : String(error)}\n`,
         );

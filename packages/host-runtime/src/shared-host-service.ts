@@ -432,6 +432,7 @@ export async function runSharedHostService(
           });
           console = await startConsoleControlServer({
             environment: env,
+            nativeCodexHomeScope: codexResolution.scopeKey,
             target: {
               clientEvents: host.clientEvents,
               handleConsoleRequest: (method, params) =>

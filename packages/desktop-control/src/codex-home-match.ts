@@ -3,6 +3,7 @@ import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { ClientChannelDescriptor } from "@codexhost/shared-contracts";
+import type { HostServiceLaunch } from "./host-service-launch.js";
 
 /** Resolve symlinks/junctions even when the final directories have not been created yet. */
 export async function canonicalCodexHomePath(home: string): Promise<string> {
@@ -78,34 +79,52 @@ export interface RequestedCodexHome {
 }
 
 /** A Web supervisor can outlive the Host which provided its managed home. */
-export function hostServiceEnvironment(launch: {
-  readonly codexHome?: string | undefined;
-  readonly environment?: NodeJS.ProcessEnv | undefined;
-}): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  // A replacement home only inherits provenance supplied alongside it.
-  if (launch.environment && Object.hasOwn(launch.environment, "CODEX_HOME")) {
-    delete env.CODEXHOST_MANAGED_CODEX_HOME_SOURCE;
-  }
-  Object.assign(env, launch.environment);
+export async function hostServiceEnvironment(
+  launch?: HostServiceLaunch,
+): Promise<NodeJS.ProcessEnv> {
+  const env = { ...process.env, ...launch?.environment };
   const source = env.CODEXHOST_MANAGED_CODEX_HOME_SOURCE;
-  if (!launch.codexHome && (source === "shared" || source === "isolated")) {
-    delete env.CODEX_HOME;
+  if (!launch?.codexHome && (source === "shared" || source === "isolated")) {
+    // An explicit replacement of one path does not change the provenance of the other.
+    const explicit = (key: string) =>
+      launch?.environment &&
+      Object.hasOwn(launch.environment, key) &&
+      !Object.hasOwn(launch.environment, "CODEXHOST_MANAGED_CODEX_HOME_SOURCE");
+    const data =
+      launch?.dataDirectory ?? env.CODEXHOST_DATA_DIR ?? path.join(homedir(), ".codexhost");
+    const managed =
+      source === "shared" ? path.join(homedir(), ".codex") : path.join(data, "codex-isolated");
+    if (
+      !explicit("CODEX_HOME") &&
+      env.CODEX_HOME &&
+      (await sameCanonicalCodexHomePath(env.CODEX_HOME, managed))
+    ) {
+      delete env.CODEX_HOME;
+    }
+    if (
+      source === "isolated" &&
+      !explicit("CODEX_ELECTRON_USER_DATA_PATH") &&
+      env.CODEX_ELECTRON_USER_DATA_PATH &&
+      (await sameCanonicalCodexHomePath(
+        env.CODEX_ELECTRON_USER_DATA_PATH,
+        path.join(data, "codex-isolated-desktop"),
+      ))
+    ) {
+      delete env.CODEX_ELECTRON_USER_DATA_PATH;
+    }
     delete env.CODEXHOST_MANAGED_CODEX_HOME_SOURCE;
   }
   return env;
 }
 
 /** Extract an explicit caller-requested `CODEX_HOME` from launch options / inherited env. */
-export function requestedCodexHomeFromLaunch(launch?: {
-  readonly codexHome?: string | undefined;
-  readonly codexHomeSource?: string | undefined;
-  readonly environment?: NodeJS.ProcessEnv | undefined;
-}): RequestedCodexHome | undefined {
+export async function requestedCodexHomeFromLaunch(
+  launch?: HostServiceLaunch,
+): Promise<RequestedCodexHome | undefined> {
   const direct = launch?.codexHome?.trim();
   // Desktop forwards its inherited CODEX_HOME as a launch argument with its original source.
   if (direct) return { path: direct, explicitFlag: launch?.codexHomeSource !== "environment" };
-  const inherited = hostServiceEnvironment(launch ?? {}).CODEX_HOME?.trim();
+  const inherited = (await hostServiceEnvironment(launch)).CODEX_HOME?.trim();
   return inherited ? { path: inherited, explicitFlag: false } : undefined;
 }
 

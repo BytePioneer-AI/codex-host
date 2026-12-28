@@ -30,7 +30,12 @@ describe("Host console channel", () => {
       CODEXHOST_DATA_DIR: dataDirectory,
       CODEXHOST_HOST_RUNTIME_PATH: path.join(dataDirectory, "app", "host-runtime.mjs"),
     };
-    const server = await startConsoleControlServer({ target, environment, pid: 4242 });
+    const server = await startConsoleControlServer({
+      target,
+      environment,
+      pid: 4242,
+      nativeCodexHomeScope: "shared",
+    });
     try {
       expect(server.descriptorPath).toBe(
         path.join(consoleHostDescriptorDirectory(environment), "host-4242.json"),
@@ -41,6 +46,7 @@ describe("Host console channel", () => {
       expect(descriptor).toMatchObject({
         schemaVersion: 1,
         pid: 4242,
+        nativeCodexHomeScope: "shared",
         runtimePath: environment.CODEXHOST_HOST_RUNTIME_PATH,
       });
       if (process.platform !== "win32") {

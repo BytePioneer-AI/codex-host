@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
@@ -158,15 +158,15 @@ describe("codex isolation scoped Web workspaces", () => {
     });
     t.after(() => channelServer.close());
 
+    const launch = {
+      launcher: join(root, "codexhost"),
+      runtime: join(root, "host-runtime.mjs"),
+      dataDirectory: root,
+    };
     // Without explicit codexHome override, Web follows the online Host cleanly.
     const followed = await createChHostClient({
       directory: controlDir,
-      launch: {
-        launcher: join(root, "codexhost"),
-        runtime: join(root, "host-runtime.mjs"),
-        dataDirectory: root,
-        environment: { CODEX_HOME: "" },
-      },
+      launch: { ...launch, environment: { CODEX_HOME: "" } },
     });
     t.after(() => followed.close());
     assert.equal(followed.nativeCodexHome, activeHome);
@@ -176,32 +176,31 @@ describe("codex isolation scoped Web workspaces", () => {
     const reopened = await createChHostClient({
       directory: controlDir,
       launch: {
-        launcher: join(root, "codexhost"),
-        runtime: join(root, "host-runtime.mjs"),
-        dataDirectory: root,
-        environment: { CODEX_HOME: conflictingHome, CODEXHOST_MANAGED_CODEX_HOME_SOURCE: "shared" },
+        ...launch,
+        environment: {
+          CODEX_HOME: join(homedir(), ".codex"),
+          CODEXHOST_MANAGED_CODEX_HOME_SOURCE: "shared",
+        },
       },
     });
     t.after(() => reopened.close());
     assert.equal(reopened.nativeCodexHome, activeHome);
 
-    // With an explicit conflicting codexHome, Web fails fast with host/codex-home-mismatch.
-    await assert.rejects(
-      createChHostClient({
-        directory: controlDir,
-        launch: {
-          launcher: join(root, "codexhost"),
-          runtime: join(root, "host-runtime.mjs"),
-          dataDirectory: root,
-          codexHome: conflictingHome,
-          codexHomeSource: "cli",
-        },
-      }),
-      (error: unknown) =>
-        error instanceof RpcError &&
-        error.code === "host/codex-home-mismatch" &&
-        /does not match requested/u.test(error.message),
-    );
+    // CLI flags and a shell override with a stale marker both require the requested path.
+    for (const override of [
+      { codexHome: conflictingHome, codexHomeSource: "cli" as const },
+      {
+        environment: { CODEX_HOME: conflictingHome, CODEXHOST_MANAGED_CODEX_HOME_SOURCE: "shared" },
+      },
+    ]) {
+      await assert.rejects(
+        createChHostClient({ directory: controlDir, launch: { ...launch, ...override } }),
+        (error: unknown) =>
+          error instanceof RpcError &&
+          error.code === "host/codex-home-mismatch" &&
+          /does not match requested/u.test(error.message),
+      );
+    }
   });
 
   it("notifies Web when the service preflight rejects a replacement Host before hello", async (t) => {

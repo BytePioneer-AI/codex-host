@@ -21,22 +21,30 @@ const scopeHost = globalThis as typeof globalThis & {
 };
 let scopeGeneration = 0;
 
-export function onCodexHomeScopeConfirmed(listener: (scope: string) => void): () => void {
+export function onCodexHomeScopeChanged(listener: () => void): () => void {
   const listeners = (scopeHost[scopeListeners] ??= new Set());
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-/** Publish the confirmed active Codex home scope (`"shared"` or 32-hex) for browser caches. */
-export function publishCodexHomeScope(scopeKey: string): void {
-  const trimmed = scopeKey.trim();
-  if (trimmed !== "shared" && !/^[0-9a-f]{32}$/u.test(trimmed)) return;
+export function activeCodexHomeScope(explicit?: string | null): string | null {
+  const candidate = explicit === undefined ? scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__ : explicit;
+  if (typeof candidate !== "string") return null;
+  const trimmed = candidate.trim();
+  return trimmed === "shared" || /^[0-9a-f]{32}$/u.test(trimmed) ? trimmed : null;
+}
+
+/** A legacy Console Host without a scope must retire any previous binding. */
+export function publishCodexHomeScope(scopeKey: string | null): void {
+  const scope = activeCodexHomeScope(scopeKey);
+  if (scopeKey !== null && scope === null) return;
   scopeGeneration++;
-  if (scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__ === trimmed) return;
-  scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__ = trimmed;
+  if (activeCodexHomeScope() === scope) return;
+  if (scope === null) delete scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__;
+  else scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__ = scope;
   for (const listener of [...(scopeHost[scopeListeners] ?? [])]) {
     try {
-      listener(trimmed);
+      listener(scope ?? "unknown");
     } catch {
       // A failed cache consumer must not make a successful Host read look unavailable.
     }
@@ -59,7 +67,7 @@ export function isCodexIsolationUnavailable(error: unknown): boolean {
 
 const syncedClients = new WeakSet<object>();
 
-/** Best-effort confirm active Codex home scope from the local Host on Desktop and Standalone Console. */
+/** Best-effort confirmation from the local Desktop client. */
 export function syncCodexHomeScopeFromClient(
   client: Partial<RendererCodexIsolationClient> | null | undefined,
 ): void {

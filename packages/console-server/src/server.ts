@@ -267,7 +267,7 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
       launchAvailable: launchCommand(options.installation, environment) !== null,
       summary,
       issueUrl: reportIssueUrl,
-      hostAvailable: await options.host.available(),
+      ...(await options.host.status()),
     };
   }
 
@@ -320,16 +320,16 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
     if (route === "GET /api/host/display-events" && options.host.displayEvents) {
       const controller = new AbortController();
       response.on("close", () => controller.abort());
+      // A reconnect may land between Hosts. An empty SSE response retries,
+      // while a 200 with a missing MIME type permanently closes EventSource.
+      response.setHeader("content-type", "text/event-stream");
+      response.setHeader("cache-control", "no-store");
       try {
         const upstream = await options.host.displayEvents(controller.signal);
         if (!upstream.ok || !upstream.body) {
           sendJson(response, upstream.status, {});
           return;
         }
-        response.writeHead(200, {
-          "content-type": "text/event-stream",
-          "cache-control": "no-store",
-        });
         for await (const chunk of upstream.body) {
           if (!response.write(chunk)) {
             controller.abort();
@@ -526,7 +526,7 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
         }
       }
       // The independent Host owns one update operation for all connected clients.
-      if (await options.host.available()) {
+      if ((await options.host.status()).hostAvailable) {
         const method =
           route === "POST /api/update/check"
             ? "codexhost/update/check"
@@ -631,7 +631,11 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
         return;
       }
       try {
-        const reply = await options.host.request(method, body.params ?? {});
+        const scope = body.codexHomeScope;
+        const reply =
+          typeof scope === "string" || scope === null
+            ? await options.host.request(method, body.params ?? {}, scope)
+            : await options.host.request(method, body.params ?? {});
         sendJson(
           response,
           200,

@@ -415,6 +415,79 @@ describe("AccountClient & Official Relay v2 relayToken integration", () => {
     }
   });
 
+  it("aborts and bounds close() when an in-flight refresh hangs past timeout", async () => {
+    const tmp = makeTempDir();
+    let refreshStartedResolve: (() => void) | undefined;
+    const refreshStarted = new Promise<void>((resolve) => {
+      refreshStartedResolve = resolve;
+    });
+    let signalAborted = false;
+    let releaseRefresh: (() => void) | undefined;
+    const refreshRelease = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+
+    writeFileSync(
+      tmp.data.path(ACCOUNT_SESSION_FILENAME),
+      JSON.stringify({
+        version: 1,
+        refreshToken: "rt-before-hang",
+        user: { id: "u-hang", displayName: "Hang", tier: "free" },
+        syncConfig: {
+          enabled: true,
+          backend: "official",
+          domains: { roles: true, preferences: true, skills: false },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const client = new AccountClient({
+      data: tmp.data,
+      serviceUrl: "http://127.0.0.1:1",
+      isOfficialRelayActive: () => true,
+      refreshTimeoutMs: 60,
+      fetchImpl: async (_url, init) => {
+        refreshStartedResolve?.();
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            signalAborted = true;
+            releaseRefresh?.();
+          },
+          { once: true },
+        );
+        await refreshRelease;
+        return new Response(
+          JSON.stringify({
+            accessToken: "late-access",
+            refreshToken: "rt-late",
+            user: { id: "u-hang", displayName: "Hang", tier: "free" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+    try {
+      client.start();
+      await refreshStarted;
+      const startedAt = Date.now();
+      await client.close();
+      const elapsedMs = Date.now() - startedAt;
+
+      assert.equal(signalAborted, true);
+      assert.ok(elapsedMs < 2_000, `expected bounded close(), took ${elapsedMs}ms`);
+      const saved = JSON.parse(
+        readFileSync(tmp.data.path(ACCOUNT_SESSION_FILENAME), "utf8"),
+      ) as Record<string, unknown>;
+      assert.equal(saved.refreshToken, "rt-before-hang");
+    } finally {
+      releaseRefresh?.();
+      await client.close();
+      tmp.cleanup();
+    }
+  });
+
   it("injects relayToken and sends refresh_auth ONLY to official Relay v2 nodes, never self-hosted", async () => {
     const receivedMessages: Array<Record<string, unknown>> = [];
     const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });

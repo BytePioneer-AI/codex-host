@@ -18,6 +18,7 @@ import type { DataDir } from "./store.ts";
 import { RpcError, type EventHub } from "./transport.ts";
 
 const DEFAULT_REFRESH_LEAD_MS = 5 * 60_000;
+const DEFAULT_REFRESH_TIMEOUT_MS = 8_000;
 const MIN_REFRESH_DELAY_MS = 30_000;
 const REFRESH_RETRY_ON_TRANSIENT_ERROR_MS = 30_000;
 const MAX_REFRESH_RETRY_BACKOFF_MS = 30 * 60_000;
@@ -61,6 +62,7 @@ export interface AccountClientOptions {
   clientName?: string | undefined;
   fetchImpl?: typeof fetch | undefined;
   refreshLeadMs?: number | undefined;
+  refreshTimeoutMs?: number | undefined;
   minPollIntervalMs?: number | undefined;
   now?: (() => number) | undefined;
   onRelayTokenChanged?: ((relayToken: string) => void) | undefined;
@@ -129,6 +131,7 @@ export class AccountClient {
   private readonly fetchImpl: typeof fetch;
   private readonly clientName: string;
   private readonly refreshLeadMs: number;
+  private readonly refreshTimeoutMs: number;
   private readonly minPollIntervalMs: number;
   private readonly now: () => number;
   private readonly relayTokenListeners = new Set<(relayToken: string) => void>();
@@ -161,6 +164,7 @@ export class AccountClient {
 
   private refreshTimer: NodeJS.Timeout | undefined;
   private inflightRefresh: Promise<boolean> | undefined;
+  private inflightRefreshAbort: AbortController | undefined;
   private transientRefreshFailures = 0;
   private closed = false;
   private closePromise: Promise<void> | undefined;
@@ -171,6 +175,7 @@ export class AccountClient {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.clientName = options.clientName ?? defaultClientName();
     this.refreshLeadMs = Math.max(0, options.refreshLeadMs ?? DEFAULT_REFRESH_LEAD_MS);
+    this.refreshTimeoutMs = Math.max(10, options.refreshTimeoutMs ?? DEFAULT_REFRESH_TIMEOUT_MS);
     this.minPollIntervalMs = Math.max(10, options.minPollIntervalMs ?? 50);
     this.now = options.now ?? (() => Date.now());
     if (options.onRelayTokenChanged) {
@@ -237,10 +242,22 @@ export class AccountClient {
     this.clearRefreshTimer();
 
     const inflightRefresh = this.inflightRefresh;
+    const inflightRefreshAbort = this.inflightRefreshAbort;
     this.closePromise = (async () => {
+      let timer: NodeJS.Timeout | undefined;
       try {
-        await inflightRefresh?.catch(() => undefined);
+        if (inflightRefresh) {
+          const timeout = new Promise<void>((resolve) => {
+            timer = setTimeout(() => {
+              this.closed = true;
+              inflightRefreshAbort?.abort();
+              resolve();
+            }, this.refreshTimeoutMs);
+          });
+          await Promise.race([inflightRefresh.catch(() => undefined), timeout]);
+        }
       } finally {
+        if (timer !== undefined) clearTimeout(timer);
         this.closed = true;
       }
     })();
@@ -731,15 +748,18 @@ export class AccountClient {
     const currentRefreshToken = this.session.refreshToken;
     if (!currentRefreshToken) return false;
 
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(this.refreshTimeoutMs)]);
     const execute = async (): Promise<boolean> => {
       try {
         const response = await this.fetchImpl(`${this.serviceUrl}/v1/auth/refresh`, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ refreshToken: currentRefreshToken }),
+          signal,
         });
 
-        if (this.closed) return false;
+        if (this.closed || signal.aborted) return false;
         // If user logged out or re-logged in while refresh was in flight, do not clobber newer state.
         if (this.session.refreshToken !== currentRefreshToken) {
           return Boolean(this.accessToken);
@@ -759,6 +779,7 @@ export class AccountClient {
         }
 
         const parsed = authRefreshResponseSchema.safeParse(await response.json());
+        if (this.closed || signal.aborted) return false;
         if (!parsed.success) {
           this.scheduleTransientRetry();
           return false;
@@ -777,7 +798,7 @@ export class AccountClient {
         }
         return true;
       } catch (error) {
-        if (!this.closed) {
+        if (!this.isClosedOrClosing()) {
           console.warn(
             "[account-client] token refresh failed:",
             error instanceof Error ? error.message : String(error),
@@ -788,6 +809,7 @@ export class AccountClient {
       } finally {
         if (this.inflightRefresh === run) {
           this.inflightRefresh = undefined;
+          this.inflightRefreshAbort = undefined;
         }
       }
     };
@@ -795,6 +817,7 @@ export class AccountClient {
     const run = execute();
 
     this.inflightRefresh = run;
+    this.inflightRefreshAbort = controller;
     return run;
   }
 

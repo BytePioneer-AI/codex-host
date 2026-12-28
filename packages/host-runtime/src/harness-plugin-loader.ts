@@ -30,17 +30,9 @@ import {
 } from "@codexhost/harness-plugin-files";
 
 import { HarnessPluginRegistry } from "./harness-plugin-registry.js";
-import {
-  isLoadTimeoutPlaceholder,
-  markLoadTimeoutPlaceholder,
-  markUnavailablePlaceholder,
-} from "./harness-plugin-placeholder.js";
+import { markLoadTimeoutPlaceholder } from "./harness-plugin-placeholder.js";
 
-export {
-  isLoadTimeoutPlaceholder,
-  isUnavailablePlaceholder,
-} from "./harness-plugin-placeholder.js";
-
+export { isLoadTimeoutPlaceholder } from "./harness-plugin-placeholder.js";
 export type HarnessPluginDiagnosticCode =
   | "invalidRoot"
   | "invalidConfiguration"
@@ -89,31 +81,12 @@ export interface LoadHarnessPluginsOptions {
    */
   onUsageAdaptersLoaded?: (adapters: ReadonlyMap<string, HarnessUsageStatisticsAdapter>) => void;
   diagnose?: (diagnostic: HarnessPluginDiagnostic) => void;
-  /** Share one serial module-evaluation gate across startup batches and on-demand reloads. */
+  /** Share one serial module-evaluation gate across startup batches. */
   importGate?: ImportGate;
-  /** Allow only loadTimeout placeholders in `registry` to be re-imported and replaced. */
-  replaceLoadTimeout?: boolean;
-  /** Final check immediately before a loadTimeout replacement is published; false discards it. */
-  beforeReplaceLoadTimeout?: (
-    descriptor: HarnessPluginDescriptor,
-    adapter: HarnessPluginAdapter,
-  ) => boolean | Promise<boolean>;
-  /** Synchronous commit-point check; false preserves the old placeholder and closes the candidate. */
-  beforeReplaceCommit?: (
-    descriptor: HarnessPluginDescriptor,
-    adapter: HarnessPluginAdapter,
-  ) => boolean;
-  /** Runs synchronously after the registry swap and before the old placeholder fiber is disposed. */
-  onLoadTimeoutReplaced?: (
-    descriptor: HarnessPluginDescriptor,
-    adapter: HarnessPluginAdapter,
-    previous: HarnessPluginAdapter,
-  ) => void;
 }
 
 type Candidate = InstalledHarnessPlugin;
-export type HarnessPluginAdapter = HarnessAdapter | HarnessUsageStatisticsAdapter;
-type PluginAdapter = HarnessPluginAdapter;
+type PluginAdapter = HarnessAdapter | HarnessUsageStatisticsAdapter;
 
 interface LoadedAdapter {
   adapter: PluginAdapter;
@@ -200,9 +173,7 @@ function unavailableAdapter(
           open: async () => ({ ok: false, error }),
           close: async () => undefined,
         };
-  return markUnavailablePlaceholder(
-    code === "loadTimeout" ? markLoadTimeoutPlaceholder(adapter) : adapter,
-  );
+  return code === "loadTimeout" ? markLoadTimeoutPlaceholder(adapter) : adapter;
 }
 
 export interface ImportGateSlot {
@@ -487,21 +458,12 @@ export async function loadHarnessPlugins(
   }
   const candidates = await discoverLoadableHarnessPlugins({ ...options, scope }, diagnose);
   const existing = new Set(registry.list().map(({ id }) => id));
-  const replaceable = new Set<string>();
-  if (options.replaceLoadTimeout) {
-    for (const [id, adapter] of registry.adapters) {
-      if (isLoadTimeoutPlaceholder(adapter)) replaceable.add(id);
-    }
-    for (const [id, adapter] of registry.usageAdapters) {
-      if (isLoadTimeoutPlaceholder(adapter)) replaceable.add(id);
-    }
-  }
   const store = new HarnessEnablementStore(options.context.environment);
   const preferences = await store.read().catch(() => null);
   const disabled = new Set(preferences?.disabledIds);
   const pending = candidates.filter(
     ({ manifest }) =>
-      (!existing.has(manifest.id) || replaceable.has(manifest.id)) &&
+      !existing.has(manifest.id) &&
       (manifest.kind === "usage" || (preferences !== null && !disabled.has(manifest.id))),
   );
   // Each plugin gets a full import/factory budget. Four workers overlap a slow
@@ -616,51 +578,13 @@ export async function loadHarnessPlugins(
         }
         const entry = loaded.get(candidate);
         if (!entry) continue;
-        if (replaceable.has(entry.descriptor.id)) {
-          const approved = options.beforeReplaceLoadTimeout
-            ? await options.beforeReplaceLoadTimeout(entry.descriptor, entry.adapter)
-            : true;
-          if (options.signal?.aborted) {
-            await discardUnregistered();
-            return registry;
-          }
-          if (!approved) {
-            loaded.delete(candidate);
-            await entry.adapter
-              .close()
-              .catch(() => diagnose({ id: entry.descriptor.id, code: "cleanupFailed" }));
-            continue;
-          }
-          // Transfer ownership to the Registry before awaiting; Registry closes it on rejection.
-          const replacing = registry.replaceLoadTimeout(
-            entry.descriptor,
-            entry.adapter,
-            options.onLoadTimeoutReplaced
-              ? (adapter, previous) =>
-                  options.onLoadTimeoutReplaced!(entry.descriptor, adapter, previous)
-              : undefined,
-            options.beforeReplaceCommit
-              ? (descriptor, adapter) => options.beforeReplaceCommit!(descriptor, adapter)
-              : undefined,
-          );
-          // Only transfer ownership after the Registry accepted the call into its queue.
-          loaded.delete(candidate);
-          const replaced = await replacing;
-          if (options.signal?.aborted) {
-            await discardUnregistered();
-            return registry;
-          }
-          if (!replaced) continue;
-        } else {
-          // Transfer ownership to the Registry before awaiting; Registry closes it on failure.
-          const registering = registry.register(entry.descriptor, entry.adapter);
-          // Only transfer ownership after the Registry accepted the call into its queue.
-          loaded.delete(candidate);
-          await registering;
-          if (options.signal?.aborted) {
-            await discardUnregistered();
-            return registry;
-          }
+        const registering = registry.register(entry.descriptor, entry.adapter);
+        // Transfer ownership once register() passes synchronous validation and begins mounting.
+        loaded.delete(candidate);
+        await registering;
+        if (options.signal?.aborted) {
+          await discardUnregistered();
+          return registry;
         }
         entry.warmup?.();
       }

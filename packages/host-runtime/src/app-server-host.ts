@@ -495,10 +495,6 @@ import {
   loadHarnessPlugins,
   type ImportGate,
 } from "./harness-plugin-loader.js";
-import {
-  HarnessPluginReloadCoordinator,
-  type LoadTimeoutReloadTarget,
-} from "./harness-plugin-reload.js";
 import type { HarnessPluginRegistry } from "./harness-plugin-registry.js";
 import {
   DesktopRequestQueue,
@@ -1461,19 +1457,6 @@ export class AppServerHost {
   #closeRequested = false;
   readonly #pluginLoadAbort = new AbortController();
   readonly #pluginImportGate: ImportGate = createImportGate();
-  readonly #harnessPluginReload = new HarnessPluginReloadCoordinator({
-    isAborted: () => this.#pluginLoadAbort.signal.aborted,
-    hasPluginRoots: () => this.#options.pluginRoots !== undefined,
-    waitForPlugins: () => this.#waitForPlugins(),
-    getPlaceholder: (id) => this.#plugins?.adapters.get(id as HarnessId),
-    isEnabled: (id) => this.#isHarnessPluginEnabled(id),
-    loadInstalledPlugins: (id, placeholder, revision) =>
-      this.#loadInstalledPlugins(() => undefined, id, { id, placeholder, revision }),
-    getCurrentAdapter: (id) => this.#plugins?.adapters.get(id as HarnessId),
-    getPublishedAdapter: (id) => this.#externalAdapters.get(id),
-    publishChange: (id) => this.#publishHarnessPluginChange(id as HarnessId, true),
-    diagnose: (error, message) => this.#diagnose(error, message),
-  });
   #pluginLoading: Promise<void> | undefined;
   #usagePluginsReady: Promise<void> | undefined;
   #sharedUsageGeneration: number | undefined;
@@ -2258,17 +2241,6 @@ export class AppServerHost {
           this.#waitForPlugins().then(() => this.#delegationCoordinator.listHarnesses()),
         inspect: async (input) => {
           await this.#waitForPlugins();
-          if (
-            input.refresh === true &&
-            input.harnessId !== "codex" &&
-            isLoadTimeoutPlaceholder(
-              this.#externalAdapters.get(input.harnessId as ExternalHarnessId),
-            )
-          ) {
-            await this.#harnessPluginReload.reloadLoadTimeoutPlugin(
-              input.harnessId as ExternalHarnessId,
-            );
-          }
           try {
             return await this.#delegationCoordinator.inspect(input);
           } finally {
@@ -2864,44 +2836,31 @@ export class AppServerHost {
     };
   }
 
-  async #publishHarnessPluginChange(id: HarnessId, directoryChanged = true): Promise<void> {
-    this.#pluginDescriptors =
-      this.#plugins
-        ?.list()
-        .filter(
-          ({ id: pluginId, kind }) => kind === "usage" || this.#externalAdapters.has(pluginId),
-        ) ?? [];
-    this.#memberHarnessInspector?.invalidate(id);
-    this.#accountInspections.invalidate(id);
-    this.#probeCache.invalidate(id);
-    invalidateHarnessInstallationCache(id, this.#plugins?.adapters.get(id));
-    await this.#options.availabilityCache?.invalidate(id);
-    this.clientEvents.harnessInspectionChanged(id, directoryChanged);
-    this.clientEvents.harnessAccountsChanged(id);
-    await this.#writer
-      .json({
-        method: HARNESS_INSPECTION_CHANGED_METHOD,
-        params: { harnessId: id, ...(directoryChanged ? { directoryChanged: true } : {}) },
-      })
-      .catch((error: unknown) => this.#diagnose(error));
-  }
-
   async #applyHarnessEnablement(id: HarnessId, enabled: boolean): Promise<void> {
-    const key = id as ExternalHarnessId;
-    this.#harnessPluginReload.advanceEnablementRevision(key);
     if (enabled) {
-      const existing = this.#plugins?.adapters.get(id);
-      if (this.#plugins && isLoadTimeoutPlaceholder(existing)) {
-        const changed = await this.#harnessPluginReload.reloadLoadTimeoutPlugin(key);
-        if (changed) return;
-      }
       if (!this.#plugins?.adapters.has(id)) await this.#loadInstalledPlugins(() => undefined, id);
       const adapter = this.#plugins?.adapters.get(id);
       if (adapter) this.#externalAdapters.set(id, adapter);
     } else {
       this.#externalAdapters.delete(id);
     }
-    await this.#publishHarnessPluginChange(id, true);
+    this.#pluginDescriptors =
+      this.#plugins
+        ?.list()
+        .filter(({ id, kind }) => kind === "usage" || this.#externalAdapters.has(id)) ?? [];
+    this.#memberHarnessInspector?.invalidate(id);
+    this.#accountInspections.invalidate(id);
+    this.#probeCache.invalidate(id);
+    invalidateHarnessInstallationCache(id, this.#plugins?.adapters.get(id));
+    await this.#options.availabilityCache?.invalidate(id);
+    this.clientEvents.harnessInspectionChanged(id, true);
+    this.clientEvents.harnessAccountsChanged(id);
+    await this.#writer
+      .json({
+        method: HARNESS_INSPECTION_CHANGED_METHOD,
+        params: { harnessId: id, directoryChanged: true },
+      })
+      .catch((error: unknown) => this.#diagnose(error));
   }
 
   async #sharedHarnessDisabled(id: ExternalHarnessId): Promise<boolean> {
@@ -2915,33 +2874,11 @@ export class AppServerHost {
     }
   }
 
-  async #isHarnessPluginEnabled(id: ExternalHarnessId): Promise<boolean> {
-    if (await this.#sharedHarnessDisabled(id)) return false;
-    const state = await this.#enablement.get();
-    return state.harnesses.some(({ plugin, enabled }) => plugin.id === id && enabled);
-  }
-
-  async #loadInstalledPlugins(
-    usageReady: () => void,
-    onlyId?: string,
-    reload?: LoadTimeoutReloadTarget,
-  ): Promise<void> {
+  async #loadInstalledPlugins(usageReady: () => void, onlyId?: string): Promise<void> {
     if (!this.#options.pluginRoots || this.#pluginLoadAbort.signal.aborted) return;
     const plugins = await loadHarnessPlugins({
       ...(onlyId ? { onlyIds: new Set([onlyId]) } : {}),
       ...(this.#plugins ? { registry: this.#plugins } : {}),
-      ...this.#harnessPluginReload.loadTimeoutLoaderOptions({
-        ...(onlyId ? { onlyId } : {}),
-        ...(reload ? { reload } : {}),
-        onPublished: (descriptor, adapter) => {
-          if (descriptor.kind !== "usage" && "open" in adapter) {
-            this.#externalAdapters.set(
-              descriptor.id as ExternalHarnessId,
-              adapter as HarnessAdapter,
-            );
-          }
-        },
-      }),
       roots: this.#options.pluginRoots,
       ...(this.#options.sharedPluginRoots !== undefined
         ? { sharedChunkRoots: this.#options.sharedPluginRoots }
@@ -2977,10 +2914,8 @@ export class AppServerHost {
     this.#plugins = plugins;
     if (!onlyId) this.#pluginDescriptors = plugins.list();
     this.#usageOnlyAdapters = [...plugins.usageAdapters.values()];
-    if (!reload) {
-      for (const [id, adapter] of plugins.adapters) {
-        if (!onlyId || onlyId === id) this.#externalAdapters.set(id, adapter);
-      }
+    for (const [id, adapter] of plugins.adapters) {
+      if (!onlyId || onlyId === id) this.#externalAdapters.set(id, adapter);
     }
     if (onlyId) this.#probeCache.invalidate(onlyId);
     else this.#probeCache.invalidateAll();
@@ -9631,22 +9566,12 @@ export class AppServerHost {
     try {
       await this.#waitForPlugins();
       const harnessId = params.data.harnessId as ExternalHarnessId;
-      let adapter = this.#externalAdapters.get(harnessId);
+      const adapter = this.#externalAdapters.get(harnessId);
       if (!adapter) {
         await this.#writer.json(
           rpcError(request, -32077, `Harness '${params.data.harnessId}' is unavailable`),
         );
         return;
-      }
-      if (params.data.refresh === true && isLoadTimeoutPlaceholder(adapter)) {
-        await this.#harnessPluginReload.reloadLoadTimeoutPlugin(harnessId);
-        adapter = this.#externalAdapters.get(harnessId);
-        if (!adapter) {
-          await this.#writer.json(
-            rpcError(request, -32077, `Harness '${params.data.harnessId}' is unavailable`),
-          );
-          return;
-        }
       }
       isCurrent = () => this.#externalAdapters.get(harnessId) === adapter;
       const availabilityCache = this.#options.availabilityCache;

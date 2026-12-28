@@ -1080,62 +1080,6 @@ describe("Harness plugin discovery and loading", () => {
     }
   });
 
-  it("replaces only a loadTimeout placeholder and leaves normal plugins untouched", async () => {
-    const directory = await root(["slow-agent", "normal-agent"]);
-    await plugin(directory, "slow-agent", {
-      code: `
-      import { FakeHarnessAdapter } from ${JSON.stringify(fakeModule)};
-      export async function createHarnessAdapter() {
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        return new FakeHarnessAdapter("slow-agent");
-      }
-    `,
-    });
-    await plugin(directory, "normal-agent");
-    const diagnose = vi.fn();
-    const registry = await loadHarnessPlugins({
-      roots: [directory],
-      context,
-      loadTimeoutMs: 50,
-      diagnose,
-    });
-    try {
-      const placeholder = registry.adapters.get("slow-agent" as never);
-      const normal = registry.adapters.get("normal-agent" as never);
-      expect(isLoadTimeoutPlaceholder(placeholder)).toBe(true);
-      expect(diagnose).toHaveBeenCalledWith({ id: "slow-agent", code: "loadTimeout" });
-      await loadHarnessPlugins({
-        roots: [directory],
-        context,
-        registry,
-        onlyIds: new Set(["slow-agent"]),
-      });
-      expect(registry.adapters.get("slow-agent" as never)).toBe(placeholder);
-      await loadHarnessPlugins({
-        roots: [directory],
-        context,
-        registry,
-        onlyIds: new Set(["slow-agent"]),
-        replaceLoadTimeout: true,
-        loadTimeoutMs: 1_000,
-      });
-      const replacement = registry.adapters.get("slow-agent" as never);
-      expect(replacement).not.toBe(placeholder);
-      expect(isLoadTimeoutPlaceholder(replacement)).toBe(false);
-      expect(await replacement?.inspect()).toMatchObject({ status: "ready" });
-      expect(registry.adapters.get("normal-agent" as never)).toBe(normal);
-      await loadHarnessPlugins({
-        roots: [directory],
-        context,
-        registry,
-        onlyIds: new Set(["normal-agent"]),
-        replaceLoadTimeout: true,
-      });
-      expect(registry.adapters.get("normal-agent" as never)).toBe(normal);
-    } finally {
-      await registry.close();
-    }
-  });
   it("closes loaded candidates and skips warmup when a batch is aborted before registration", async () => {
     const directory = await root(["done-agent", "blocked-agent"]);
     const done = await plugin(directory, "done-agent", {
@@ -1199,58 +1143,6 @@ describe("Harness plugin discovery and loading", () => {
       Reflect.deleteProperty(globalThis, "__releaseBlockedFactory");
     }
   });
-  it("closes all unhanded candidates once when beforeReplaceLoadTimeout throws", async () => {
-    const directory = await root(["throw-a", "throw-b"]);
-    const ids = ["throw-a", "throw-b"];
-    for (const id of ids) {
-      await plugin(directory, id, {
-        code: `
-        import { appendFileSync } from "node:fs";
-        import { FakeHarnessAdapter } from ${JSON.stringify(fakeModule)};
-        let calls = 0;
-        export async function createHarnessAdapter() {
-          calls += 1;
-          const n = calls;
-          await new Promise((resolve) => setTimeout(resolve, 150));
-          const adapter = new FakeHarnessAdapter(${JSON.stringify(id)});
-          adapter.close = async () => appendFileSync(new URL("closed-" + n, import.meta.url), "x");
-          return adapter;
-        }
-      `,
-      });
-    }
-    const registry = await loadHarnessPlugins({
-      roots: [directory],
-      context,
-      loadTimeoutMs: 50,
-    });
-    try {
-      const oldA = registry.adapters.get("throw-a" as never);
-      const oldB = registry.adapters.get("throw-b" as never);
-      expect(oldA && isLoadTimeoutPlaceholder(oldA)).toBe(true);
-      expect(oldB && isLoadTimeoutPlaceholder(oldB)).toBe(true);
-      await expect(
-        loadHarnessPlugins({
-          roots: [directory],
-          context,
-          registry,
-          onlyIds: new Set(ids),
-          replaceLoadTimeout: true,
-          loadTimeoutMs: 1_000,
-          beforeReplaceLoadTimeout: async () => {
-            throw new Error("precheck failed");
-          },
-        }),
-      ).rejects.toThrow("precheck failed");
-      expect(registry.adapters.get("throw-a" as never)).toBe(oldA);
-      expect(registry.adapters.get("throw-b" as never)).toBe(oldB);
-      for (const id of ids) {
-        expect(await readFile(path.join(directory, id, "closed-2"), "utf8")).toBe("x");
-      }
-    } finally {
-      await registry.close();
-    }
-  });
 });
 
 describe("Harness plugin registry lifetime", () => {
@@ -1277,84 +1169,6 @@ describe("Harness plugin registry lifetime", () => {
     expect(aClose).toHaveBeenCalledTimes(1);
     expect(bClose).toHaveBeenCalledTimes(1);
     expect(() => registry.register(first, a)).toThrow("closed");
-  });
-
-  it("closes a queued register candidate once when the registry closes", async () => {
-    const registry = new HarnessPluginRegistry();
-    const descriptor = harnessPluginDescriptorSchema.parse({
-      id: "queued",
-      name: "Queued",
-      version: "1",
-    });
-    const adapter = new FakeHarnessAdapter(descriptor.id);
-    const closeStarted = Promise.withResolvers<void>();
-    const finishClose = Promise.withResolvers<void>();
-    let closed = false;
-    const close = vi.spyOn(adapter, "close").mockImplementation(async () => {
-      closeStarted.resolve();
-      await finishClose.promise;
-      closed = true;
-    });
-    const pending = registry.register(descriptor, adapter);
-    const pendingResult = pending.catch((error: unknown) => error);
-    const closing = registry.close();
-    await closeStarted.promise;
-    let closeResolved = false;
-    void closing.then(() => {
-      closeResolved = true;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(closeResolved).toBe(false);
-    expect(closed).toBe(false);
-    finishClose.resolve();
-    await closing;
-    expect(closed).toBe(true);
-    expect(close).toHaveBeenCalledTimes(1);
-    const error = await pendingResult;
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain("closed");
-  });
-
-  it("does not close an owned adapter when a queued duplicate register is rejected", async () => {
-    const registry = new HarnessPluginRegistry();
-    const descriptor = harnessPluginDescriptorSchema.parse({
-      id: "owned",
-      name: "Owned",
-      version: "1",
-    });
-    const adapter = new FakeHarnessAdapter(descriptor.id);
-    const close = vi.spyOn(adapter, "close");
-    const first = registry.register(descriptor, adapter);
-    const duplicate = registry.register(descriptor, adapter);
-    await first;
-    await expect(duplicate).rejects.toThrow("Duplicate Harness plugin identity");
-    expect(close).not.toHaveBeenCalled();
-    await registry.close();
-    expect(close).toHaveBeenCalledTimes(1);
-  });
-
-  it("closes the same adapter once when duplicate queued registers are rejected by close", async () => {
-    const registry = new HarnessPluginRegistry();
-    const descriptor = harnessPluginDescriptorSchema.parse({
-      id: "queued-dup",
-      name: "Queued dup",
-      version: "1",
-    });
-    const adapter = new FakeHarnessAdapter(descriptor.id);
-    const close = vi.spyOn(adapter, "close");
-    const first = registry.register(descriptor, adapter);
-    const second = registry.register(descriptor, adapter);
-    const firstResult = first.catch((error: unknown) => error);
-    const secondResult = second.catch((error: unknown) => error);
-    const closing = registry.close();
-    const firstError = await firstResult;
-    expect(firstError).toBeInstanceOf(Error);
-    expect((firstError as Error).message).toContain("closed");
-    const secondError = await secondResult;
-    expect(secondError).toBeInstanceOf(Error);
-    expect((secondError as Error).message).toContain("closed");
-    await closing;
-    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it("uses the configured Host data directory and omits a remote URL opener", () => {

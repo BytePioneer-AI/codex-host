@@ -846,7 +846,11 @@ export function createNotificationController(
         }
       }
       if (!value) {
-        await deps.liveActivity?.endAll(true).catch(() => {});
+        try {
+          await deps.liveActivity?.endAll(true);
+        } catch (error) {
+          console.warn("CodexHost: could not end Live Activities after disabling them", error);
+        }
       }
       return value;
     },

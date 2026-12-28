@@ -232,6 +232,53 @@ describe("macOS Live Activity controller", () => {
     expect(endCalls).toEqual([true, true]);
   });
 
+  it("retries idle cleanup after both the first sync and the first cleanup time out", async () => {
+    const endAll = vi
+      .fn<LiveActivityBackend["endAll"]>()
+      .mockRejectedValueOnce(new Error("cleanup timeout"))
+      .mockResolvedValue(undefined);
+    const controller = createLiveActivityController({
+      backend: {
+        supported: true,
+        areSystemActivitiesEnabled: () => true,
+        sync: async () => {
+          throw new Error("sync timeout");
+        },
+        endAll,
+      },
+    });
+    const idle = { phase: "idle", runningCount: 0, pendingCount: 0 } as const;
+    await expect(
+      controller.sync({ phase: "running", runningCount: 1, pendingCount: 0 }, true),
+    ).rejects.toThrow("sync timeout");
+    await expect(controller.sync(idle, true)).rejects.toThrow("cleanup timeout");
+    await controller.sync(idle, true);
+    await controller.sync(idle, true);
+    expect(endAll.mock.calls).toEqual([[true], [true]]);
+  });
+
+  it("ends an unconfirmed first sync on dispose", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const endAll = vi.fn(async () => {});
+    const controller = createLiveActivityController({
+      backend: {
+        supported: true,
+        areSystemActivitiesEnabled: () => true,
+        sync: () => pending,
+        endAll,
+      },
+    });
+    const sync = controller.sync({ phase: "needs_you", runningCount: 0, pendingCount: 1 }, true);
+    await Promise.resolve();
+    controller.dispose();
+    expect(endAll).toHaveBeenCalledWith(true);
+    finish();
+    await sync;
+  });
+
   it("does not commit dedupe state when native sync rejects, allowing identical retry", async () => {
     let failNext = true;
     const synced: MacosLiveActivityPayload[] = [];
@@ -344,7 +391,15 @@ describe("notification controller Live Activity persistence", () => {
     });
     expect(sync).toHaveBeenCalledTimes(1);
 
-    expect(await controller.setLiveActivityEnabled?.(false)).toBe(false);
+    const failure = new Error("cleanup timeout");
+    endAll.mockRejectedValueOnce(failure);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await controller.setLiveActivityEnabled?.(false)).toBe(false);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("Live Activit"), failure);
+    } finally {
+      warn.mockRestore();
+    }
     // Persisted before setLiveActivityEnabled resolves (no separate whenPersisted wait needed).
     expect(endAll).toHaveBeenCalledWith(true);
     expect(loadNotificationRecord(dir).liveActivityEnabled).toBe(false);

@@ -41,7 +41,7 @@ export class ShellLiveActivityTracker {
   #disposed = false;
   #active: boolean | undefined;
   #systemEnabled: boolean | undefined;
-  #wasTaskActive = false;
+  #pendingCompletion: ShellLiveActivityState | undefined;
   #lastActiveTask: LastActiveTaskMeta | undefined;
   #lastEmittedAt = 0;
   #lastSerialized: string | undefined;
@@ -83,7 +83,7 @@ export class ShellLiveActivityTracker {
       this.#lastSerialized = undefined;
       this.#inFlightSerialized = undefined;
       if (!nextActive) {
-        this.#wasTaskActive = false;
+        this.#pendingCompletion = undefined;
         this.#lastActiveTask = undefined;
       }
     }
@@ -115,11 +115,11 @@ export class ShellLiveActivityTracker {
     }
     const { state, active } = computeMobileForegroundState(
       this.#source,
-      this.#wasTaskActive,
+      this.#lastActiveTask !== undefined,
       this.#getCopy?.(),
     );
-    this.#wasTaskActive = active;
     if (active) {
+      this.#pendingCompletion = undefined;
       this.#lastActiveTask = {
         ...(state.title !== undefined ? { title: state.title } : {}),
         ...(state.sessionId !== undefined ? { sessionId: state.sessionId } : {}),
@@ -131,11 +131,8 @@ export class ShellLiveActivityTracker {
     const title = state.title ?? fallback?.title;
     const sessionId = state.sessionId ?? fallback?.sessionId;
     const roomId = state.roomId ?? fallback?.roomId;
-    if (state.phase === "idle") {
-      this.#lastActiveTask = undefined;
-    }
 
-    const payload: ShellLiveActivityState = {
+    const payload: ShellLiveActivityState = this.#pendingCompletion ?? {
       phase: state.phase,
       runningCount: state.runningCount,
       pendingCount: state.pendingCount,
@@ -144,19 +141,25 @@ export class ShellLiveActivityTracker {
       ...(sessionId !== undefined ? { sessionId } : {}),
       ...(roomId !== undefined ? { roomId } : {}),
     };
+    if (payload.phase === "completed") this.#pendingCompletion = payload;
     const serialized = JSON.stringify(payload);
-    if (serialized === this.#lastSerialized || serialized === this.#inFlightSerialized) return;
+    if (serialized === (this.#inFlightSerialized ?? this.#lastSerialized)) return;
     const seq = ++this.#emitSeq;
     this.#inFlightSerialized = serialized;
     this.#lastEmittedAt = Date.now();
     void this.#bridge.updateLiveActivity(payload).then(
       () => {
         if (this.#disposed || this.#emitSeq !== seq) return;
+        if (payload === this.#pendingCompletion) {
+          this.#pendingCompletion = undefined;
+          this.#lastActiveTask = undefined;
+        }
         this.#lastSerialized = serialized;
         this.#inFlightSerialized = undefined;
       },
       () => {
         if (this.#disposed || this.#emitSeq !== seq) return;
+        this.#lastSerialized = undefined;
         this.#inFlightSerialized = undefined;
       },
     );
@@ -164,6 +167,8 @@ export class ShellLiveActivityTracker {
 
   dispose(): void {
     this.#disposed = true;
+    this.#pendingCompletion = undefined;
+    this.#lastActiveTask = undefined;
     this.clearTimer();
   }
 

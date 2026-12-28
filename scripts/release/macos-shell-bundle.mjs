@@ -257,15 +257,31 @@ export async function syncMacosLiveActivityExtensionVersion(appPath, version) {
   );
   if (!existsSync(plistPath)) return false;
   const { shortVersion, bundleVersion } = normalizeMacosBundleVersion(version);
-  let plist = await readFile(plistPath, "utf8");
-  plist = plist.replace(
-    /(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]*(<\/string>)/u,
-    `$1${escapeXml(shortVersion)}$2`,
-  );
-  plist = plist.replace(
-    /(<key>CFBundleVersion<\/key>\s*<string>)[^<]*(<\/string>)/u,
-    `$1${escapeXml(bundleVersion)}$2`,
-  );
+  const buffer = await readFile(plistPath);
+  if (process.platform === "darwin") {
+    for (const [key, value] of [
+      ["CFBundleShortVersionString", shortVersion],
+      ["CFBundleVersion", bundleVersion],
+    ]) {
+      execFileSync("/usr/bin/plutil", ["-replace", key, "-string", value, plistPath], {
+        stdio: "pipe",
+      });
+    }
+    return true;
+  }
+  if (buffer.subarray(0, 8).toString("ascii") === "bplist00") {
+    throw new Error(`Updating a binary plist requires macOS plutil: ${plistPath}`);
+  }
+  let plist = buffer.toString("utf8");
+  const shortKey = /(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]*(<\/string>)/u;
+  const buildKey = /(<key>CFBundleVersion<\/key>\s*<string>)[^<]*(<\/string>)/u;
+  if (!shortKey.test(plist) || !buildKey.test(plist)) {
+    throw new Error(
+      `Expected CFBundleShortVersionString and CFBundleVersion strings in ${plistPath}`,
+    );
+  }
+  plist = plist.replace(shortKey, `$1${escapeXml(shortVersion)}$2`);
+  plist = plist.replace(buildKey, `$1${escapeXml(bundleVersion)}$2`);
   await writeFile(plistPath, plist, "utf8");
   return true;
 }

@@ -9,6 +9,7 @@ import {
   MACOS_ELECTRON_ENTITLEMENTS_PATH,
   MACOS_ELECTRON_HELPER_ENTITLEMENTS_PATH,
   MACOS_LIVE_ACTIVITY_ENTITLEMENTS_PATH,
+  MACOS_LIVE_ACTIVITY_APPEX_RELATIVE,
   MACOS_SHELL_APP_RELATIVE,
   MACOS_SHELL_SIGNATURE_PATH,
   createMacosShellInfoPlist,
@@ -132,6 +133,38 @@ describe("platform packagers", () => {
       ]) {
         execFileSync("/usr/bin/plutil", ["-lint", path.join(root, plist)], { stdio: "pipe" });
       }
+    }
+  });
+
+  it("preserves binary Live Activity plists when syncing bundle versions", async () => {
+    const app = await mkdtemp(path.join(os.tmpdir(), "codexhost-binary-plist-"));
+    try {
+      const plist = path.join(app, MACOS_LIVE_ACTIVITY_APPEX_RELATIVE, "Contents", "Info.plist");
+      await mkdir(path.dirname(plist), { recursive: true });
+      if (process.platform !== "darwin") {
+        const binary = Buffer.from("bplist00");
+        await writeFile(plist, binary);
+        await expect(syncMacosLiveActivityExtensionVersion(app, "1.2.3")).rejects.toThrow(
+          /binary plist/iu,
+        );
+        expect(await readFile(plist)).toEqual(binary);
+        await writeFile(plist, "<plist><dict></dict></plist>");
+        await expect(syncMacosLiveActivityExtensionVersion(app, "1.2.3")).rejects.toThrow(
+          /CFBundle/u,
+        );
+        return;
+      }
+      const plutil = (...args) =>
+        execFileSync("/usr/bin/plutil", [...args, plist], { encoding: "utf8" }).trim();
+      await writeFile(plist, createLiveActivityExtensionInfoPlist("1.0.0"));
+      plutil("-convert", "binary1");
+      expect(await syncMacosLiveActivityExtensionVersion(app, "1.2.3-4")).toBe(true);
+      plutil("-lint");
+      expect((await readFile(plist)).subarray(0, 8).toString("ascii")).toBe("bplist00");
+      expect(plutil("-extract", "CFBundleShortVersionString", "raw")).toBe("1.2.3");
+      expect(plutil("-extract", "CFBundleVersion", "raw")).toBe("1.2.3.4");
+    } finally {
+      await rm(app, { recursive: true, force: true });
     }
   });
 

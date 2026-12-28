@@ -148,6 +148,8 @@ export function createLiveActivityController(
 
   let lastSyncedKey: string | null = null;
   let hasActiveActivity = false;
+  let mayHaveNativeActivity = false;
+  let preserveTerminalCard = false;
   let runningContext: RunningContext | null = null;
   let disposed = false;
   let opChain: Promise<void> = Promise.resolve();
@@ -155,6 +157,8 @@ export function createLiveActivityController(
   const resetTracking = () => {
     lastSyncedKey = null;
     hasActiveActivity = false;
+    mayHaveNativeActivity = false;
+    preserveTerminalCard = false;
     runningContext = null;
   };
 
@@ -182,7 +186,7 @@ export function createLiveActivityController(
         if (disposed || !deps.backend.supported) return;
 
         if (!enabled || !deps.backend.areSystemActivitiesEnabled()) {
-          if (hasActiveActivity || lastSyncedKey !== null) {
+          if (hasActiveActivity || mayHaveNativeActivity) {
             await deps.backend.endAll(true);
             resetTracking();
           }
@@ -201,8 +205,8 @@ export function createLiveActivityController(
         const updatedAt = Math.max(1, Math.floor(nowSeconds()));
 
         if (phase === "idle") {
-          const shouldEnd = hasActiveActivity;
-          if (shouldEnd) {
+          if (preserveTerminalCard) return;
+          if (hasActiveActivity || mayHaveNativeActivity) {
             await deps.backend.endAll(true);
           }
           resetTracking();
@@ -243,6 +247,7 @@ export function createLiveActivityController(
           runningContext = null;
           lastSyncedKey = terminalKey;
           hasActiveActivity = false;
+          preserveTerminalCard = true;
           return;
         }
 
@@ -276,6 +281,9 @@ export function createLiveActivityController(
           return;
         }
 
+        // A bridge timeout does not cancel the submitted ActivityKit task.
+        mayHaveNativeActivity = true;
+        preserveTerminalCard = false;
         await deps.backend.sync({
           hostId,
           hostName,
@@ -290,6 +298,7 @@ export function createLiveActivityController(
           runningStartedAt,
         });
 
+        if (disposed) return;
         runningContext = {
           hostId,
           phase,
@@ -316,10 +325,8 @@ export function createLiveActivityController(
     dispose() {
       if (disposed) return;
       disposed = true;
-      const shouldEnd = hasActiveActivity && deps.backend.supported;
-      resetTracking();
-      if (shouldEnd) {
-        void deps.backend.endAll(true).catch(() => {});
+      if ((hasActiveActivity || mayHaveNativeActivity) && deps.backend.supported) {
+        void deps.backend.endAll(true).then(resetTracking, () => {});
       }
     },
   };

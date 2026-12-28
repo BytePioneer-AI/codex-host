@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as foreground from "../src/client/mobile-notifications-bridge.ts";
 import type {
   MobileForegroundSource,
   MobileSessionStatusEntry,
@@ -41,6 +42,30 @@ function createTestSource(initial: {
       for (const listener of listeners) listener();
     },
   };
+}
+
+function createRunningTracker(
+  updateLiveActivity: (state: ShellLiveActivityState) => Promise<void>,
+) {
+  const running = { running: true, pendingInteraction: undefined, completionUnread: false };
+  const { source, setStatuses } = createTestSource({
+    statuses: [["s1", running]],
+    sessions: { s1: { id: "s1", displayTitle: "Build", retainedBy: {} } },
+  });
+  const tracker = new ShellLiveActivityTracker({
+    source,
+    throttleMs: 0,
+    bridge: {
+      getState: async () => ({
+        enabled: true,
+        permission: "granted",
+        liveActivitySupported: true,
+        liveActivitySystemEnabled: true,
+      }),
+      updateLiveActivity,
+    },
+  });
+  return { tracker, setStatuses, running };
 }
 
 afterEach(() => {
@@ -225,6 +250,59 @@ describe("ShellLiveActivityTracker", () => {
     expect(updates[1]).toMatchObject({ phase: "needs_you", pendingCount: 1, sessionId: "s2" });
 
     tracker.dispose();
+  });
+
+  it("sends running again when needs_you is still in flight", async () => {
+    const pending = Promise.withResolvers<void>();
+    const phases: ShellLiveActivityState["phase"][] = [];
+    const { tracker, setStatuses, running } = createRunningTracker((payload) => {
+      phases.push(payload.phase);
+      return payload.phase === "needs_you" ? pending.promise : Promise.resolve();
+    });
+    await tracker.refreshSettings();
+    setStatuses([["s1", { ...running, pendingInteraction: { id: "p1" } }]]);
+    tracker.scheduleSync();
+    setStatuses([["s1", running]]);
+    tracker.scheduleSync();
+    pending.resolve();
+    await pending.promise;
+    expect(phases).toEqual(["running", "needs_you", "running"]);
+    tracker.dispose();
+  });
+
+  it("retries the original completion target until the bridge confirms it", async () => {
+    const compute = foreground.computeMobileForegroundState;
+    const snapshot = vi
+      .spyOn(foreground, "computeMobileForegroundState")
+      .mockImplementationOnce((...args) => {
+        const result = compute(...args);
+        return { ...result, state: { ...result.state, roomId: "r1" } };
+      });
+    const updates: ShellLiveActivityState[] = [];
+    const { tracker, setStatuses } = createRunningTracker(async (payload) => {
+      updates.push(payload);
+      if (updates.length === 2) throw new Error("bridge timeout");
+    });
+    try {
+      await tracker.refreshSettings();
+      setStatuses([]);
+      tracker.scheduleSync();
+      await Promise.resolve();
+      tracker.scheduleSync();
+      await Promise.resolve();
+      tracker.scheduleSync();
+      expect(updates[1]).toMatchObject({
+        phase: "completed",
+        title: "Build",
+        sessionId: "s1",
+        roomId: "r1",
+      });
+      expect(updates[2]).toEqual(updates[1]);
+      expect(updates[3]?.phase).toBe("idle");
+    } finally {
+      snapshot.mockRestore();
+      tracker.dispose();
+    }
   });
 
   it("stays idle when Live Activities are unsupported", async () => {

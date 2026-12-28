@@ -26,7 +26,9 @@
   flex-direction: column;
   width: 100%;
   height: 100%;
-  padding: 6px var(--dsh-sidebar-inline-padding);
+  padding: calc(6px + env(safe-area-inset-top, 0px)) var(--dsh-sidebar-inline-padding)
+    calc(6px + env(safe-area-inset-bottom, 0px))
+    calc(var(--dsh-sidebar-inline-padding) + env(safe-area-inset-left, 0px));
   box-sizing: border-box;
   background: var(--dsw-specific-sidebar-fill);
   color: var(--dsw-alias-label-primary);
@@ -62,8 +64,10 @@
   background: transparent;
 }
 
-/* Phone material belongs to the drawer, not an opaque child shell. */
+/* Phone material belongs to the drawer, not an opaque child shell.
+   The drawer container owns safe-area padding on phone viewports. */
 :global([data-phone-drawer]) .root {
+  padding: 6px var(--dsh-sidebar-inline-padding);
   background: transparent;
   max-width: 100%;
 }
@@ -90,7 +94,8 @@
    rail (10px side padding), 12px vertical rhythm, 18px from the rail top to
    the whale's box (24px to the 24-wide whale glyph itself). */
 .root.collapsed {
-  padding: 18px 10px 6px;
+  padding: calc(18px + env(safe-area-inset-top, 0px)) 10px
+    calc(6px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));
 }
 
 /* The brand stays in the sidebar; fixed caption controls survive zero-width collapse. */

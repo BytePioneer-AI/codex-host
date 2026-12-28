@@ -4,7 +4,29 @@ export const UPDATE_PREFERENCES_GET_METHOD = "codexhost/update/preferences/get";
 export const UPDATE_PREFERENCES_SET_METHOD = "codexhost/update/preferences/set";
 export const UPDATE_RESTART_WHEN_IDLE_METHOD = "codexhost/update/restartWhenIdle";
 export const UPDATE_CANCEL_RESTART_WHEN_IDLE_METHOD = "codexhost/update/cancelRestartWhenIdle";
+export const UPDATE_RECOVERY_GET_METHOD = "codexhost/update/recovery/get";
+export const UPDATE_RECOVERY_DISMISS_METHOD = "codexhost/update/recovery/dismiss";
 export const UPDATE_ERROR_MAX_LENGTH = 500;
+
+export const AUTO_RESUME_AFTER_UPDATE_INSTRUCTION =
+  "CodexHost restarted to finish an update while this task was running. Continue the unfinished request from its last confirmed progress. Inspect current files, git status, or command outputs before retrying any side-effecting tool so you never duplicate destructive or external actions.";
+
+export const AUTO_RESUME_AFTER_UPDATE_NATIVE_MARKER = "codexhost:auto-resume-after-update";
+
+export const AUTO_RESUME_AFTER_UPDATE_EXTERNAL_PREFIX = "[CodexHost Auto-Resume] ";
+
+export const AUTO_RESUME_AFTER_UPDATE_EXTERNAL_TEXT = `${AUTO_RESUME_AFTER_UPDATE_EXTERNAL_PREFIX}${AUTO_RESUME_AFTER_UPDATE_INSTRUCTION}`;
+
+export const AUTO_RESUME_AFTER_UPDATE_NATIVE_INPUT = {
+  type: "text",
+  text: AUTO_RESUME_AFTER_UPDATE_INSTRUCTION,
+  text_elements: [
+    {
+      byteRange: { start: 0, end: AUTO_RESUME_AFTER_UPDATE_INSTRUCTION.length },
+      placeholder: AUTO_RESUME_AFTER_UPDATE_NATIVE_MARKER,
+    },
+  ],
+} as const;
 export const UPDATE_SEMVER_PATTERN =
   /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 
@@ -187,6 +209,42 @@ export const updatePreferencesSetParamsSchema = z.strictObject({
   backgroundStagingEnabled: z.boolean(),
 });
 
+export const updateRecoveryThreadStatusSchema = z.enum([
+  "pending",
+  "resuming",
+  "resumed",
+  "failed",
+  "manual",
+]);
+
+export const updateRecoveryThreadStateSchema = z.strictObject({
+  threadId: z.string().min(1).max(1_024),
+  harnessId: z.string().min(1).max(128),
+  title: z.string().max(500),
+  turnId: z.string().min(1).max(1_024).nullable(),
+  parentThreadId: z.string().min(1).max(1_024).nullable(),
+  wasWaitingForInteraction: z.boolean(),
+  status: updateRecoveryThreadStatusSchema,
+  error: z.string().min(1).max(UPDATE_ERROR_MAX_LENGTH).optional(),
+});
+
+export const updateRecoveryRecordSchema = z.strictObject({
+  fromVersion: z.string().min(1).max(64),
+  toVersion: z.string().min(1).max(64),
+  createdAtMs: z.number().int().nonnegative(),
+  autoResume: z.boolean(),
+  dismissed: z.boolean(),
+  threads: z.array(updateRecoveryThreadStateSchema),
+});
+
+export const updateRecoveryStateSchema = z.strictObject({
+  recovery: updateRecoveryRecordSchema.nullable(),
+});
+
+export const updateRecoveryDismissResultSchema = z.strictObject({
+  dismissed: z.boolean(),
+});
+
 export type UpdateInstallation = z.infer<typeof updateInstallationSchema>;
 export type UpdatePhase = z.infer<typeof updatePhaseSchema>;
 export type UpdateStatus = z.infer<typeof updateStatusSchema>;
@@ -213,3 +271,8 @@ export type UpdateCancelRestartWhenIdleResult = z.infer<
 >;
 export type UpdatePreferences = z.infer<typeof updatePreferencesSchema>;
 export type UpdatePreferencesSetParams = z.infer<typeof updatePreferencesSetParamsSchema>;
+export type UpdateRecoveryThreadStatus = z.infer<typeof updateRecoveryThreadStatusSchema>;
+export type UpdateRecoveryThreadState = z.infer<typeof updateRecoveryThreadStateSchema>;
+export type UpdateRecoveryRecord = z.infer<typeof updateRecoveryRecordSchema>;
+export type UpdateRecoveryState = z.infer<typeof updateRecoveryStateSchema>;
+export type UpdateRecoveryDismissResult = z.infer<typeof updateRecoveryDismissResultSchema>;

@@ -17,7 +17,7 @@ import {
   type HostEvent,
 } from "@codexhost/harness-adapter";
 import { CodexTurnProjector } from "@codexhost/protocol-core";
-import { projectTokenUsage } from "../../../session-runtime/src/usage-projection.js";
+import { projectTokenUsage } from "@codexhost/session-runtime/usage-projection";
 import {
   harnessThinkingOptionIdSchema,
   hostTurnIdSchema,

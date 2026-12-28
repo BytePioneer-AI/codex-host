@@ -126,6 +126,9 @@ final class SessionWebViewController: UIViewController {
     private let headerChromeModel = NativeHeaderChromeModel()
     private let headerChromeOverlayContainer = PassThroughHeaderChromeContainerView()
     private var headerChromeHostingController: UIHostingController<NativeHeaderChromeOverlayView>?
+    private var headerChromeTransitionCount = 0
+    private var lastHeaderChromeState: NativeHeaderChromeState = .hidden
+    private var headerChromeTransitionRestoreTask: Task<Void, Never>?
     private let fallbackPillButton = UIButton(type: .system)
     private let pillDotView = UIView()
     private let pillTitleLabel = UILabel()
@@ -177,6 +180,17 @@ final class SessionWebViewController: UIViewController {
         observeAppLifecycle()
         observePushRegistration()
         connect()
+    }
+
+    override func viewWillTransition(
+        to size: CGSize,
+        with coordinator: UIViewControllerTransitionCoordinator
+    ) {
+        super.viewWillTransition(to: size, with: coordinator)
+        beginHeaderChromeTransitionSuspension()
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            self?.endHeaderChromeTransitionSuspension()
+        }
     }
 
     func setStagedPairing(_ pairing: AppState.StagedRelayV2Pairing?) {
@@ -1046,15 +1060,79 @@ final class SessionWebViewController: UIViewController {
     }
 
     private func applyHeaderChromeState(_ state: NativeHeaderChromeState) {
+        lastHeaderChromeState = state
+        headerChromeTransitionRestoreTask?.cancel()
+        headerChromeTransitionRestoreTask = nil
+        if headerChromeTransitionCount > 0 {
+            return
+        }
+        renderHeaderChromeState(state)
+    }
+
+    private func renderHeaderChromeState(_ state: NativeHeaderChromeState) {
         headerChromeOverlayContainer.hitRects = state.hitRects()
         headerChromeOverlayContainer.isHidden = !state.visible
         headerChromeModel.update(state)
     }
 
     private func hideHeaderChromeImmediately() {
+        headerChromeTransitionRestoreTask?.cancel()
+        headerChromeTransitionRestoreTask = nil
+        lastHeaderChromeState = .hidden
         headerChromeOverlayContainer.hitRects = []
         headerChromeOverlayContainer.isHidden = true
         headerChromeModel.hideImmediately()
+    }
+
+    private func beginHeaderChromeTransitionSuspension() {
+        headerChromeTransitionRestoreTask?.cancel()
+        headerChromeTransitionRestoreTask = nil
+        headerChromeTransitionCount += 1
+        headerChromeOverlayContainer.hitRects = []
+        headerChromeOverlayContainer.isHidden = true
+        headerChromeModel.hideImmediately()
+    }
+
+    private func endHeaderChromeTransitionSuspension() {
+        guard headerChromeTransitionCount > 0 else { return }
+        headerChromeTransitionCount -= 1
+        guard headerChromeTransitionCount == 0 else { return }
+        guard !failed, !revoked, !coverActive else {
+            hideHeaderChromeImmediately()
+            return
+        }
+
+        guard opened, let webView else {
+            renderHeaderChromeState(lastHeaderChromeState)
+            return
+        }
+
+        // Re-sync native chrome coordinates once bounds and safe areas settle.
+        webView.evaluateJavaScript(
+            "window.dispatchEvent(new Event('resize'));",
+            completionHandler: nil
+        )
+
+        guard lastHeaderChromeState.visible else {
+            renderHeaderChromeState(.hidden)
+            return
+        }
+
+        // Wait briefly for a post-transition WebKit measurement before restoring
+        // unchanged geometry (e.g., 180° flips where rects stay identical).
+        headerChromeTransitionRestoreTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(60))
+            guard let self,
+                  !Task.isCancelled,
+                  self.headerChromeTransitionCount == 0,
+                  !self.failed,
+                  !self.revoked,
+                  !self.coverActive else {
+                return
+            }
+            self.headerChromeTransitionRestoreTask = nil
+            self.renderHeaderChromeState(self.lastHeaderChromeState)
+        }
     }
 
     private func handleHeaderChromeAction(_ action: NativeHeaderChromeAction) {

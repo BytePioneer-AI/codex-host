@@ -1,3 +1,7 @@
+import {
+  AUTO_RESUME_AFTER_UPDATE_EXTERNAL_PREFIX,
+  AUTO_RESUME_AFTER_UPDATE_NATIVE_MARKER,
+} from "@codexhost/shared-contracts";
 import type { ChItem } from "./ch-thread-view.ts";
 
 const RESUME_INSTRUCTION =
@@ -28,5 +32,29 @@ export function isNativeResumeMessage(item: ChItem): boolean {
     Array.isArray(part.text_elements) &&
     part.text_elements.length === 1 &&
     part.text_elements[0]?.placeholder === NATIVE_RESUME_MARKER
+  );
+}
+
+/** Recognizes invisible post-update auto-resume prompts for both official Codex and external Harnesses. */
+export function isAutoResumeMessage(item: ChItem): boolean {
+  if (item.type !== "userMessage") return false;
+  if (Array.isArray(item.content)) {
+    if (item.content.length !== 1) return false;
+    const part = item.content[0];
+    if (part?.type !== "text") return false;
+    if (
+      Array.isArray(part.text_elements) &&
+      part.text_elements.length === 1 &&
+      part.text_elements[0]?.placeholder === AUTO_RESUME_AFTER_UPDATE_NATIVE_MARKER
+    ) {
+      return true;
+    }
+    return (
+      typeof part.text === "string" &&
+      part.text.startsWith(AUTO_RESUME_AFTER_UPDATE_EXTERNAL_PREFIX)
+    );
+  }
+  return (
+    typeof item.text === "string" && item.text.startsWith(AUTO_RESUME_AFTER_UPDATE_EXTERNAL_PREFIX)
   );
 }

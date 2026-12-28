@@ -941,3 +941,67 @@ it("validates and proxies restart-when-idle and cancel-restart-when-idle routes"
   expect(cancelRes.status).toBe(200);
   expect(request).toHaveBeenCalledWith("codexhost/update/cancelRestartWhenIdle", {});
 });
+
+it("validates and proxies update recovery get and dismiss routes", async () => {
+  const offline = await start();
+  const invalidDismiss = await fetch(`${offline.base}/api/update/recovery/dismiss`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({ extra: true }),
+  });
+  expect(invalidDismiss.status).toBe(400);
+
+  const offlineGet = await fetch(`${offline.base}/api/update/recovery`);
+  expect(offlineGet.status).toBe(503);
+
+  const offlineDismiss = await fetch(`${offline.base}/api/update/recovery/dismiss`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({}),
+  });
+  expect(offlineDismiss.status).toBe(503);
+
+  await running?.close();
+  running = undefined;
+
+  const recoveryPayload = {
+    recovery: {
+      fromVersion: "1.0.0",
+      toVersion: "1.1.0",
+      createdAtMs: 1_700_000_000_000,
+      autoResume: true,
+      dismissed: false,
+      threads: [
+        {
+          threadId: "t-1",
+          harnessId: "codex",
+          title: "Build",
+          turnId: "turn-1",
+          parentThreadId: null,
+          wasWaitingForInteraction: false,
+          status: "resumed",
+        },
+      ],
+    },
+  };
+  const request = vi.fn(async (method: string) => {
+    if (method === "codexhost/update/recovery/get") return { result: recoveryPayload };
+    if (method === "codexhost/update/recovery/dismiss") return { result: { dismissed: true } };
+    return { result: {} };
+  });
+  const online = await start({ host: { available: async () => true, request } });
+
+  const getRes = await fetch(`${online.base}/api/update/recovery`);
+  expect(getRes.status).toBe(200);
+  await expect(getRes.json()).resolves.toEqual(recoveryPayload);
+  expect(request).toHaveBeenCalledWith("codexhost/update/recovery/get", {});
+
+  const dismissRes = await fetch(`${online.base}/api/update/recovery/dismiss`, {
+    method: "POST",
+    headers: { origin: online.base, ...CHANGE },
+    body: JSON.stringify({}),
+  });
+  expect(dismissRes.status).toBe(200);
+  await expect(dismissRes.json()).resolves.toEqual({ dismissed: true });
+  expect(request).toHaveBeenCalledWith("codexhost/update/recovery/dismiss", {});
+});

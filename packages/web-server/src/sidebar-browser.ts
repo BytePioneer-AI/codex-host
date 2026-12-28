@@ -108,6 +108,7 @@ export class SidebarBrowser {
   private readonly peerOwners = new WeakMap<SidebarBrowserTab, string>();
   private readonly pendingCookies = new Map<string, SidebarBrowserCookieInput[]>();
   private readonly pendingClears: Set<string>;
+  private readonly pendingReplaceClears = new Set<string>();
   private readonly pendingClearsPath: string;
   private pendingCookieBytes = 0;
   private retryLaunchAt = 0;
@@ -133,12 +134,14 @@ export class SidebarBrowser {
   async syncCookies(
     sites: readonly string[],
     cookies: readonly SidebarBrowserCookieInput[],
+    options?: { readonly replace?: boolean },
   ): Promise<{
     mode: "applied" | "staged";
     appliedCount: number;
     stagedCount: number;
     skippedCount: number;
   }> {
+    const replace = options?.replace === true;
     const bySite = new Map<string, SidebarBrowserCookieInput[]>();
     for (const rawSite of sites) {
       const normalized = normalizeCookieSite(rawSite);
@@ -154,47 +157,60 @@ export class SidebarBrowser {
       list.push(cookie);
     }
 
+    const stageAll = () => {
+      const staged = this.stageReplacement(bySite, replace);
+      return {
+        mode: "staged" as const,
+        appliedCount: 0,
+        stagedCount: staged.stagedCount,
+        skippedCount: Math.max(0, cookies.length - staged.stagedCount),
+      };
+    };
+
     const activeContext = this.context;
     if (activeContext === undefined) {
-      const stagedCount = this.stagePendingCookies(bySite);
-      return {
-        mode: "staged",
-        appliedCount: 0,
-        stagedCount,
-        skippedCount: Math.max(0, cookies.length - stagedCount),
-      };
+      return stageAll();
     }
 
     let context: BrowserContext;
     try {
       context = await activeContext;
     } catch {
-      const stagedCount = this.stagePendingCookies(bySite);
-      return {
-        mode: "staged",
-        appliedCount: 0,
-        stagedCount,
-        skippedCount: Math.max(0, cookies.length - stagedCount),
-      };
+      return stageAll();
     }
 
     const nowSec = Math.floor(this.nowFn() / 1000);
     let appliedCount = 0;
+    let stagedCount = 0;
     let skippedCount = 0;
+    let hasDeferred = false;
     for (const [site, siteCookies] of bySite) {
-      if (this.pendingClears.has(site)) {
+      if (replace || this.pendingClears.has(site) || this.pendingReplaceClears.has(site)) {
         try {
           await context.clearCookies({ domain: domainRegExpForSite(site) });
           this.deletePendingClear(site);
+          this.pendingReplaceClears.delete(site);
+          this.deletePendingSite(site);
         } catch {
-          // Leave pending clear in place to retry on next launch.
+          // Keep the full replacement staged in memory (without persisting replace:true clears to
+          // disk) so we never mix old auth cookies with newly injected cookies or drop them later.
+          const deferred = this.stageReplacement(new Map([[site, siteCookies]]), replace);
+          stagedCount += deferred.stagedCount;
+          skippedCount += deferred.skippedCount;
+          hasDeferred = true;
+          continue;
         }
       }
       const result = await this.injectSiteCookies(context, siteCookies, nowSec);
       appliedCount += result.applied;
       skippedCount += result.skipped;
     }
-    return { mode: "applied", appliedCount, stagedCount: 0, skippedCount };
+    return {
+      mode: hasDeferred ? "staged" : "applied",
+      appliedCount,
+      stagedCount,
+      skippedCount,
+    };
   }
 
   /**
@@ -207,7 +223,9 @@ export class SidebarBrowser {
   ): Promise<{ clearedLive: boolean; removedStaged: boolean }> {
     const site = normalizeCookieSite(rawSite);
     if (!site) return { clearedLive: false, removedStaged: false };
-    const removedStaged = this.deletePendingSite(site);
+    const removedCookies = this.deletePendingSite(site);
+    const removedReplaceClear = this.pendingReplaceClears.delete(site);
+    const removedStaged = removedCookies || removedReplaceClear;
     const activeContext = this.context;
     if (activeContext === undefined) {
       this.addPendingClear(site);
@@ -241,13 +259,34 @@ export class SidebarBrowser {
     return true;
   }
 
-  private stagePendingCookies(bySite: Map<string, SidebarBrowserCookieInput[]>): number {
+  private addPendingReplaceClear(site: string): void {
+    if (this.pendingReplaceClears.has(site)) return;
+    while (this.pendingReplaceClears.size >= MAX_PENDING_CLEAR_SITES) {
+      const oldest = this.pendingReplaceClears.values().next().value;
+      if (oldest === undefined) break;
+      this.pendingReplaceClears.delete(oldest);
+    }
+    this.pendingReplaceClears.add(site);
+  }
+
+  private stageReplacement(
+    bySite: Map<string, SidebarBrowserCookieInput[]>,
+    replace: boolean,
+  ): { stagedCount: number; skippedCount: number } {
     let stagedCount = 0;
+    let skippedCount = 0;
     for (const [site, incoming] of bySite) {
-      this.deletePendingSite(site);
-      if (incoming.length === 0) continue;
+      if (incoming.length === 0) {
+        this.deletePendingSite(site);
+        if (replace) this.addPendingReplaceClear(site);
+        continue;
+      }
       const estimatedBytes = estimateCookiesBytes(incoming);
-      if (estimatedBytes > MAX_PENDING_COOKIE_BYTES) continue;
+      if (estimatedBytes > MAX_PENDING_COOKIE_BYTES) {
+        skippedCount += incoming.length;
+        continue;
+      }
+      this.deletePendingSite(site);
       while (
         (this.pendingCookies.size >= MAX_PENDING_COOKIE_SITES ||
           this.pendingCookieBytes + estimatedBytes > MAX_PENDING_COOKIE_BYTES) &&
@@ -256,12 +295,14 @@ export class SidebarBrowser {
         const oldestKey = this.pendingCookies.keys().next().value;
         if (oldestKey === undefined) break;
         this.deletePendingSite(oldestKey);
+        this.pendingReplaceClears.delete(oldestKey);
       }
       this.pendingCookies.set(site, [...incoming]);
       this.pendingCookieBytes += estimatedBytes;
+      if (replace) this.addPendingReplaceClear(site);
       stagedCount += incoming.length;
     }
-    return stagedCount;
+    return { stagedCount, skippedCount };
   }
 
   private deletePendingSite(site: string): boolean {
@@ -273,28 +314,35 @@ export class SidebarBrowser {
   }
 
   private async flushPendingCookies(context: BrowserContext): Promise<void> {
-    // Always run pending clears BEFORE staged injections so a site cleared and re-synced while
+    // Always run pending clears BEFORE staged injections so a site cleared or replaced while
     // Chrome was stopped wipes old persisted cookies first and then applies the fresh import.
-    if (this.pendingClears.size > 0) {
-      const clears = [...this.pendingClears];
-      this.pendingClears.clear();
-      const failedClears: string[] = [];
-      for (const site of clears) {
+    const failedClearSites = new Set<string>();
+    const pendingClearSites = new Set<string>([
+      ...this.pendingClears,
+      ...this.pendingReplaceClears,
+    ]);
+    if (pendingClearSites.size > 0) {
+      let persistedDirty = false;
+      for (const site of pendingClearSites) {
         try {
           await context.clearCookies({ domain: domainRegExpForSite(site) });
+          if (this.pendingClears.delete(site)) persistedDirty = true;
+          this.pendingReplaceClears.delete(site);
         } catch {
-          failedClears.push(site);
+          failedClearSites.add(site);
         }
       }
-      for (const site of failedClears) {
-        this.pendingClears.add(site);
+      if (persistedDirty) {
+        writePendingCookieClears(this.pendingClearsPath, this.pendingClears);
       }
-      writePendingCookieClears(this.pendingClearsPath, this.pendingClears);
     }
     if (this.pendingCookies.size === 0) return;
-    const batches = [...this.pendingCookies.values()];
-    this.pendingCookies.clear();
-    this.pendingCookieBytes = 0;
+    const batches: SidebarBrowserCookieInput[][] = [];
+    for (const [site, batch] of [...this.pendingCookies.entries()]) {
+      if (failedClearSites.has(site)) continue;
+      this.deletePendingSite(site);
+      batches.push(batch);
+    }
     const nowSec = Math.floor(this.nowFn() / 1000);
     for (const batch of batches) {
       await this.injectSiteCookies(context, batch, nowSec);

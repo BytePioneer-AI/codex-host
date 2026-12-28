@@ -281,6 +281,10 @@ export async function serveSidebarBrowserCookies(
     sendJson(response, 200, { ok: true, ...result });
     return;
   }
-  const result = await browser.syncCookies(parsed.sites, parsed.cookies);
+  const result = await browser.syncCookies(
+    parsed.sites,
+    parsed.cookies,
+    parsed.replace === true ? { replace: true } : undefined,
+  );
   sendJson(response, 200, { ok: true, ...result });
 }

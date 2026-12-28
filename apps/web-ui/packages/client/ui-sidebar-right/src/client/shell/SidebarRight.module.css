@@ -72,11 +72,13 @@
    right margin to form an exact 8px floating gutter centered on the drag handle.
    Padding does not create a containing block for fixed floating panes. */
 .panel[data-sidebar-right-panel="push"] {
-  padding: 8px 8px 8px 4px;
+  padding: max(8px, env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px))
+    max(8px, env(safe-area-inset-bottom, 0px)) 4px;
 }
 
 .panel[data-sidebar-right-panel="push"][data-sidebar-right-overlay="true"] {
-  padding: 8px;
+  padding: max(8px, env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px))
+    max(8px, env(safe-area-inset-bottom, 0px)) 8px;
 }
 
 /* Keep an already-open push panel's width moving in lockstep with the frame's
@@ -390,23 +392,62 @@
   padding: 0;
 }
 
+/* Edge-to-edge docked surfaces (fullscreen, flush push, and phone) own
+   safe-area clearance inside the opaque cells so controls stay clear of
+   notches and home indicators without exposing a gap around the panel. */
+.panel[data-sidebar-right-panel="fullscreen"] :global([data-dockkit-pane-header]),
 :global([data-phone]) .panel :global([data-dockkit-pane-header]) {
-  padding-top: env(safe-area-inset-top);
-  padding-left: env(safe-area-inset-left);
-  padding-right: env(safe-area-inset-right);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }
 
+.panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-host="dock"])
+  > :global([data-dockkit-pane]),
 :global([data-phone]) .panel :global([data-dockkit-host="dock"]) > :global([data-dockkit-pane]) {
-  padding-bottom: env(safe-area-inset-bottom);
-  padding-left: env(safe-area-inset-left);
-  padding-right: env(safe-area-inset-right);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }
 
+.panel[data-sidebar-right-panel="fullscreen"] :global([data-dockkit-empty]),
 :global([data-phone]) .panel :global([data-dockkit-empty]) {
-  padding-top: env(safe-area-inset-top);
-  padding-bottom: env(safe-area-inset-bottom);
-  padding-left: env(safe-area-inset-left);
-  padding-right: env(safe-area-inset-right);
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-pane-header]) {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+:global([data-sidebar-zero])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-host="dock"])
+  > :global([data-dockkit-pane]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-host="dock"])
+  > :global([data-dockkit-pane]) {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+:global([data-sidebar-zero]) .panel[data-sidebar-right-panel="push"] :global([data-dockkit-empty]),
+:global(body[data-codexhost-wallpaper])
+  .panel[data-sidebar-right-panel="push"]
+  :global([data-dockkit-empty]) {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }
 
 :global([data-phone]) .panel :global([data-dockkit-pane-header]),

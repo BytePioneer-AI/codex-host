@@ -336,6 +336,7 @@ export function createNativeCapabilities(
     actions: menuActions,
     getMainWindow: deps.getMainWindow,
     getWindowById: deps.getWindowById,
+    openSession: (sessionId) => notifications.openSession(sessionId),
     showError: (message) => electron.dialog.showErrorBox("CodexHost", message),
   });
 
@@ -368,7 +369,7 @@ export function createNativeCapabilities(
 
   const notifications = createNotificationController(ctx, {
     platform: createNotificationPlatform(ctx, electron, macosBridge, iconsDir),
-    applyBadge: (count) => trayMenu.setBadgeCount(count),
+    applyBadge: (count, sessions) => trayMenu.setBadgeCount(count, sessions),
     openExternal: (url) => electron.shell.openExternal(url),
     soundPlayer,
     pickSoundFile,

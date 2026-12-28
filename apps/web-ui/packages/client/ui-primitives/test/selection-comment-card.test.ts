@@ -119,6 +119,45 @@ describe("SelectionCommentCard dragging", () => {
     expect(card!.style.left).toBe("848px");
     expect(card!.style.top).toBe("8px");
 
+    // Moving back to the original pointerdown coordinates restores the origin position.
+    await act(async () => {
+      handle!.dispatchEvent(
+        new PointerEventCtor("pointermove", {
+          pointerId: 1,
+          pointerType: "mouse",
+          clientX: 200,
+          clientY: 210,
+          bubbles: true,
+        } as PointerEventInit),
+      );
+    });
+    expect(card!.style.left).toBe("156px");
+    expect(card!.style.top).toBe("196px");
+
+    // A second simultaneous pointer must not hijack the active drag.
+    await act(async () => {
+      handle!.dispatchEvent(
+        new PointerEventCtor("pointerdown", {
+          pointerId: 2,
+          pointerType: "touch",
+          clientX: 250,
+          clientY: 250,
+          bubbles: true,
+        } as PointerEventInit),
+      );
+      handle!.dispatchEvent(
+        new PointerEventCtor("pointermove", {
+          pointerId: 2,
+          pointerType: "touch",
+          clientX: 350,
+          clientY: 350,
+          bubbles: true,
+        } as PointerEventInit),
+      );
+    });
+    expect(card!.style.left).toBe("156px");
+    expect(card!.style.top).toBe("196px");
+
     await act(async () => {
       handle!.dispatchEvent(
         new PointerEventCtor("pointerup", {

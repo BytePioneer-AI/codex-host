@@ -28,8 +28,20 @@ interface ActiveDrag {
   readonly startY: number;
   readonly originLeft: number;
   readonly originTop: number;
-  readonly width: number;
-  readonly height: number;
+  width: number;
+  height: number;
+  moved: boolean;
+}
+
+function measureCardLayoutSize(
+  card: HTMLElement,
+  rect?: DOMRect,
+): { readonly width: number; readonly height: number } {
+  const width =
+    card.offsetWidth > 0 ? card.offsetWidth : (rect ?? card.getBoundingClientRect()).width;
+  const height =
+    card.offsetHeight > 0 ? card.offsetHeight : (rect ?? card.getBoundingClientRect()).height;
+  return { width, height };
 }
 
 function clampCardPosition(left: number, top: number, width: number, height: number): DragPosition {
@@ -133,10 +145,14 @@ export function SelectionCommentCard({
     const reclamp = (): void => {
       const currentCard = cardRef.current;
       if (currentCard === null) return;
-      const rect = currentCard.getBoundingClientRect();
+      const { width, height } = measureCardLayoutSize(currentCard);
+      if (dragRef.current !== null) {
+        dragRef.current.width = width;
+        dragRef.current.height = height;
+      }
       setDragPosition((current) => {
         if (current === null) return null;
-        const clamped = clampCardPosition(current.left, current.top, rect.width, rect.height);
+        const clamped = clampCardPosition(current.left, current.top, width, height);
         return clamped.left === current.left && clamped.top === current.top ? current : clamped;
       });
     };
@@ -167,19 +183,26 @@ export function SelectionCommentCard({
   };
 
   const onHeaderPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (dragRef.current !== null) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
     if (event.target instanceof Element && event.target.closest("button") !== null) return;
     const card = cardRef.current;
     if (card === null) return;
     const rect = card.getBoundingClientRect();
+    const { width, height } = measureCardLayoutSize(card, rect);
+    // Compensate for the centered enter animation `scale` so grabbing the
+    // header during the 170ms mount transition keeps the unscaled origin.
+    const originLeft = rect.left + (rect.width - width) / 2;
+    const originTop = rect.top + (rect.height - height) / 2;
     dragRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
-      originLeft: rect.left,
-      originTop: rect.top,
-      width: rect.width,
-      height: rect.height,
+      originLeft,
+      originTop,
+      width,
+      height,
+      moved: false,
     };
     setDragging(true);
     try {
@@ -194,7 +217,8 @@ export function SelectionCommentCard({
     if (active === null || active.pointerId !== event.pointerId) return;
     const dx = event.clientX - active.startX;
     const dy = event.clientY - active.startY;
-    if (dx === 0 && dy === 0) return;
+    if (!active.moved && dx === 0 && dy === 0) return;
+    active.moved = true;
     setDragPosition(
       clampCardPosition(active.originLeft + dx, active.originTop + dy, active.width, active.height),
     );
@@ -224,6 +248,7 @@ export function SelectionCommentCard({
       aria-label={labels.placeholder}
       data-placement={below ? "below" : "above"}
       data-dragging={dragging ? "true" : undefined}
+      data-dragged={hasDragPosition ? "true" : undefined}
       style={resolvedStyle}
       data-selection-actions
       onKeyDown={(event) => {

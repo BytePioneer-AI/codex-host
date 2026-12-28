@@ -16,6 +16,11 @@
   animation: selection-comment-in 170ms var(--dsw-ease-spring);
 }
 
+.card[data-dragging="true"],
+.card[data-dragged="true"] {
+  animation: none;
+}
+
 .card[data-dragging="true"] {
   user-select: none;
 }

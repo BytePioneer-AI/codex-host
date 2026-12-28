@@ -226,8 +226,8 @@ export function ArtifactCreateDeck({
                 disabled={disabled}
                 onClick={() => handleEntryClick(entry)}
               >
-                <span className={css.entryIcon} aria-hidden="true">
-                  <UiIcon icon={entry.icon} size={14} />
+                <span className={css.entryIcon} data-kind={entry.kind} aria-hidden="true">
+                  <UiIcon icon={entry.icon} size={15} />
                 </span>
                 <span className={css.entryLabel}>{entry.label}</span>
               </button>

@@ -1,7 +1,12 @@
-/** Restrained monochrome in-page AI drafting bar for blank Markdown documents and Excalidraw whiteboards. */
+/**
+ * Restrained monochrome in-page AI drafting composer for blank Markdown documents and Excalidraw whiteboards.
+ * Visual & interaction structure referenced from PickUI curated MIT composers:
+ * - kibo-ai-input-group (https://github.com/shadcnblocks/kibo/blob/main/packages/patterns/input-group/ai/input-group-ai-1.tsx, MIT)
+ * - kansho-compose-box (MIT)
+ */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { ArrowUp02Icon, Cancel01Icon, SparklesIcon } from "@hugeicons/core-free-icons";
+import { ArrowUp02Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { UiIcon, observeComposition } from "@deepseek-ai/dsh-client-ui-primitives";
 import { artifactsStore } from "../artifacts-store.ts";
 import css from "./ArtifactBlankAiBar.module.css";
@@ -281,13 +286,10 @@ export function ArtifactBlankAiBar({
   const bar = (
     <div
       className={clsx(css.bar, kind === "whiteboard" ? css.barWhiteboard : css.barDocument)}
+      role="group"
       data-artifact-blank-ai-bar={kind}
     >
-      <div className={css.mainRow}>
-        <span className={css.leadIcon} aria-hidden="true">
-          <UiIcon icon={SparklesIcon} size={14} />
-        </span>
-
+      <div className={css.inputWrap}>
         <input
           ref={inputRef}
           type="text"
@@ -310,19 +312,24 @@ export function ArtifactBlankAiBar({
             }
           }}
         />
+      </div>
+
+      <div className={css.toolbar}>
+        <div className={css.chipRow}>
+          {copy.chips.map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              className={css.chip}
+              disabled={submitting}
+              onClick={() => handlePickChip(chip)}
+            >
+              {chip}
+            </button>
+          ))}
+        </div>
 
         <div className={css.actions}>
-          <button
-            type="button"
-            className={css.submitBtn}
-            disabled={!canSubmit}
-            aria-busy={submitting || undefined}
-            aria-label={copy.submitAria}
-            title={copy.submitAria}
-            onClick={() => void handleSubmit()}
-          >
-            <UiIcon icon={ArrowUp02Icon} size={14} />
-          </button>
           <button
             type="button"
             className={css.dismissBtn}
@@ -333,21 +340,19 @@ export function ArtifactBlankAiBar({
           >
             <UiIcon icon={Cancel01Icon} size={13} />
           </button>
-        </div>
-      </div>
-
-      <div className={css.chipRow}>
-        {copy.chips.map((chip) => (
+          <span className={css.divider} aria-hidden="true" />
           <button
-            key={chip}
             type="button"
-            className={css.chip}
-            disabled={submitting}
-            onClick={() => handlePickChip(chip)}
+            className={css.submitBtn}
+            disabled={!canSubmit}
+            aria-busy={submitting || undefined}
+            aria-label={copy.submitAria}
+            title={copy.submitAria}
+            onClick={() => void handleSubmit()}
           >
-            {chip}
+            <UiIcon icon={ArrowUp02Icon} size={15} />
           </button>
-        ))}
+        </div>
       </div>
     </div>
   );

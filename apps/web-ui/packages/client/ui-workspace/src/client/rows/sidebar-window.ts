@@ -203,7 +203,14 @@ function isTargetSession(session: SidebarRow, currentId?: string, revealId?: str
   );
 }
 
-/** Important rows remain reachable without expanding every older conversation. */
+function countsTowardWorkspaceLimit(
+  session: Pick<SidebarRow, "blank" | "pinned">,
+  keepPinned: boolean,
+): boolean {
+  return !session.blank && !(keepPinned && session.pinned);
+}
+
+/** Activity can reveal a row beyond the window, but never frees a slot inside it. */
 export function sidebarWindow<T extends SidebarRow>(
   sessions: readonly T[],
   limit: number,
@@ -212,20 +219,20 @@ export function sidebarWindow<T extends SidebarRow>(
   options?: { readonly keepPinned?: boolean },
 ): { rows: readonly T[]; hiddenCount: number; ordinaryCount: number } {
   const keepPinned = options?.keepPinned ?? true;
+  let position = 0;
   let ordinary = 0;
   const rows = sessions.filter((session) => {
+    if (countsTowardWorkspaceLimit(session, keepPinned)) position += 1;
     if (isAlwaysVisibleSession(session, keepPinned)) return true;
-    return ordinary++ < limit || isTargetSession(session, currentId, revealId);
+    ordinary += 1;
+    return position <= limit || isTargetSession(session, currentId, revealId);
   });
   return { rows, hiddenCount: sessions.length - rows.length, ordinaryCount: ordinary };
 }
 
 /**
- * Whether an expanded local Workspace still has fewer than `limit` loaded
- * non-draft conversations and should auto-fetch one history page. Active
- * states (running, subagents, pending interactions) keep rows visible outside
- * the ordinary display quota, yet still represent loaded conversations here so
- * sending a message does not trigger an unexpected workspace history fetch.
+ * Auto-fetch one history page only when the loaded conversations cannot fill
+ * the initial workspace window, regardless of their activity.
  */
 export function needsWorkspaceHistoryFill(
   sessions: readonly Pick<SidebarRow, "blank" | "pinned">[],
@@ -236,7 +243,7 @@ export function needsWorkspaceHistoryFill(
   const keepPinned = options?.keepPinned ?? true;
   let loaded = 0;
   for (const session of sessions) {
-    if (session.blank || (keepPinned && session.pinned)) continue;
+    if (!countsTowardWorkspaceLimit(session, keepPinned)) continue;
     loaded += 1;
     if (loaded >= limit) return false;
   }

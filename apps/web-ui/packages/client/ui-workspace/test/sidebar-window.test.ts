@@ -35,7 +35,20 @@ it("keeps the current and search target visible without expanding all intervenin
 it("selecting within the initial window does not reveal another row or duplicate the selection", () => {
   assert.equal(sidebarWindow(rows(), 5, "2", "2").rows.length, 5);
 });
-it("retains pinned, provisional and active conversations outside the ordinary quota", () => {
+it("keeps the workspace window stable when visible conversations become active", () => {
+  const source = rows();
+  const visibleIds = () => sidebarWindow(source, GROUP_INITIAL_ROWS, "0").rows.map((row) => row.id);
+  const initial = visibleIds();
+  source[0]!.running = true;
+  assert.deepEqual(visibleIds(), initial);
+
+  source[1]!.runningSubagentCount = 1;
+  source[7]!.running = true;
+  assert.deepEqual(visibleIds(), [...initial, "7"]);
+  source[7]!.running = false;
+  assert.deepEqual(visibleIds(), initial);
+});
+it("retains pinned, provisional and active conversations beyond the workspace window", () => {
   const source = rows();
   const pinned = source[10],
     blank = source[11],

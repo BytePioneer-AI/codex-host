@@ -919,9 +919,11 @@ class MuseHarnessSession implements HarnessSession {
     }
     this.#closePendingInteractionsForTurn(turn.hostTurnId, "cancelled");
     this.#activeTurn = null;
-    if (nativeTurnRef) {
+    const resolvedNativeTurnRef =
+      nativeTurnRef ?? (turn.nativeTurnId ? this.#toNativeTurnRef(turn.nativeTurnId) : undefined);
+    if (resolvedNativeTurnRef) {
       this.#turns.push({
-        nativeTurnRef,
+        nativeTurnRef: resolvedNativeTurnRef,
         input: turn.input,
         items: turn.itemSnapshots,
         outcome,
@@ -930,7 +932,7 @@ class MuseHarnessSession implements HarnessSession {
     this.#emitEvent({
       type: "turn.completed",
       turnId: turn.hostTurnId,
-      ...(nativeTurnRef ? { nativeTurnRef } : {}),
+      ...(resolvedNativeTurnRef ? { nativeTurnRef: resolvedNativeTurnRef } : {}),
       outcome,
     });
     turn.resolveDone();
@@ -1097,7 +1099,15 @@ class MuseHarnessSession implements HarnessSession {
           });
           return { ok: true, value: { accepted: true } };
         } catch (error) {
-          return { ok: false, error: toHarnessError(error, this.#client.stderrTail, "turn.steer") };
+          if (error instanceof MspRpcError) {
+            return {
+              ok: false,
+              error: toHarnessError(error, this.#client.stderrTail, "turn.steer"),
+            };
+          }
+          // After writing a steer frame, timeouts or disconnects have unknown outcome;
+          // rethrow so the Host does not treat the input as rejected and replay it.
+          throw error;
         }
       }
 

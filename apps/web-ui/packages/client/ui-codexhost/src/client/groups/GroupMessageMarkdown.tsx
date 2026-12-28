@@ -12,8 +12,7 @@ import {
   orderThreadLinkTargets,
   resolveThreadLinkTargets,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
-import type { SessionCatalogLookup } from "../chat-links.ts";
-import { sessionDeepLinkUrl } from "../related-threads/related-threads-deeplink.ts";
+import { sessionUrlFor, type SessionCatalogLookup } from "../chat-links.ts";
 import {
   classifyLinkPath,
   MarkdownDelegateProvider,
@@ -347,7 +346,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
           : orderThreadLinkTargets(rawTargets, sessionCatalog.isKnown);
       const targetSessionId = targets.sessionId;
       return {
-        href: sessionDeepLinkUrl(targetSessionId, targets.fallbackSessionId),
+        href: sessionUrlFor(targetSessionId),
         open: () => {
           onJumpThread(targetSessionId, targets.fallbackSessionId);
         },

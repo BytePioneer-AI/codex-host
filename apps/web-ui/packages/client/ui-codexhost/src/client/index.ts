@@ -733,17 +733,12 @@ export function apply(ctx: ClientContext): void {
     onUnavailable?: (offline?: { message: string }) => void,
     receipt?: (result: MobileNotificationReceipt) => void,
     retryOffline = true,
-    fallbackSessionId?: string,
   ): void => {
     const signal = AbortSignal.any([navigation, relatedLifetime.signal]);
-    const openOptions =
-      fallbackSessionId === undefined
-        ? undefined
-        : { fallbackSessionId: fallbackSessionId as SessionId };
     let retrying = false;
     let openedOffline = false;
     void navigateRelatedLink(input, signal, {
-      openSession: (id) => ctx.uiWorkspace.openSession(id as SessionId, signal, openOptions),
+      openSession: (id) => ctx.uiWorkspace.openSession(id as SessionId, signal),
       openRelated,
       showUnavailable: (offline) => {
         if (offline && typeof input === "string") {
@@ -774,7 +769,7 @@ export function apply(ctx: ClientContext): void {
             signal.removeEventListener("abort", finish);
             if (relatedLifetime.signal.aborted) return;
             if (signal.aborted) receipt("cancelled");
-            else navigateRelated(input, navigation, undefined, receipt, false, fallbackSessionId);
+            else navigateRelated(input, navigation, undefined, receipt, false);
           };
           const retry = () => {
             if (state.getSnapshot() === "connected") finish();
@@ -2465,16 +2460,7 @@ export function apply(ctx: ClientContext): void {
     if (parsed.kind === "invalid-related") return void showRelatedUnavailable(false);
     if (deliveryId && androidNotifications) {
       androidNotifications.openTarget(`session:${parsed.sessionId}`, deliveryId);
-    } else {
-      navigateRelated(
-        parsed.sessionId,
-        undefined,
-        undefined,
-        undefined,
-        true,
-        parsed.fallbackSessionId,
-      );
-    }
+    } else navigateRelated(parsed.sessionId);
   };
   openFromUrl();
   const shellHostNavigation = getShellHostNavigationBridge();
@@ -2488,8 +2474,7 @@ export function apply(ctx: ClientContext): void {
             openRoom: openGroupRoom,
             openRelated: (target) => navigateRelated(target),
             showRelatedUnavailable: () => showRelatedUnavailable(false),
-            openSession: (sessionId, fallbackSessionId) =>
-              navigateRelated(sessionId, undefined, undefined, undefined, true, fallbackSessionId),
+            openSession: (sessionId) => navigateRelated(sessionId),
           },
         }),
       "ui-codexhost: shell host navigation",

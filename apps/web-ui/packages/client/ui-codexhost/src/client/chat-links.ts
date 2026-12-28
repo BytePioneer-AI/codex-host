@@ -15,7 +15,6 @@ import {
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import type { OpenSessionOptions } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import { sessionDeepLinkUrl } from "./related-threads/related-threads-deeplink.ts";
 import { SessionHarnessIcon } from "./SessionHarnessIcon.tsx";
 
 type ChatLinks = NonNullable<Context["chatLinks"]>;
@@ -83,6 +82,16 @@ export function hostIdOfSession(sessions: Pick<ISessions, "list">, sessionId: Se
   return "local";
 }
 
+/** Build a browser URL pointing to a single Web SessionId without altering deep-link contracts. */
+export function sessionUrlFor(sessionId: string): string {
+  if (typeof window === "undefined") {
+    return `https://codexhost.local/threads/${encodeURIComponent(sessionId)}`;
+  }
+  const destination = new URL(window.location.href);
+  destination.searchParams.set("session", sessionId);
+  return destination.href;
+}
+
 /** Build the `chatLinks` service with remote/local disambiguation for `?hostId=local` links. */
 export function createChatLinks(deps: ChatLinksDeps): ChatLinks {
   const { sessions, workspaces, openSession, saveAs } = deps;
@@ -112,7 +121,7 @@ export function createChatLinks(deps: ChatLinksDeps): ChatLinks {
         const sessionId = targets.sessionId as SessionId;
         const fallbackSessionId = targets.fallbackSessionId as SessionId | undefined;
         return {
-          href: sessionDeepLinkUrl(sessionId, fallbackSessionId),
+          href: sessionUrlFor(sessionId),
           open: () => openTargets(sessionId, fallbackSessionId),
         };
       },
@@ -142,7 +151,7 @@ export function createChatLinks(deps: ChatLinksDeps): ChatLinks {
       if (targetSessionId === undefined) return;
       return {
         href,
-        sessionUrl: sessionDeepLinkUrl(targetSessionId),
+        sessionUrl: sessionUrlFor(targetSessionId),
         open: () => openSession(targetSessionId),
       };
     },

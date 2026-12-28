@@ -25,8 +25,7 @@ import {
   resolveThreadLinkTargets,
   type ThreadLinkTargets,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
-import type { SessionCatalogLookup } from "../chat-links.ts";
-import { sessionDeepLinkUrl } from "../related-threads/related-threads-deeplink.ts";
+import { sessionUrlFor, type SessionCatalogLookup } from "../chat-links.ts";
 import {
   Button,
   IconCloseOutlineRegular,
@@ -514,7 +513,7 @@ export function GroupSharedMemoryView({
           : orderThreadLinkTargets(rawTargets, sessionCatalog.isKnown);
       const threadId = targets.sessionId;
       return {
-        href: sessionDeepLinkUrl(threadId, targets.fallbackSessionId),
+        href: sessionUrlFor(threadId),
         open: () => {
           if (onJumpThread !== undefined) {
             onJumpThread(threadId, targets.fallbackSessionId);

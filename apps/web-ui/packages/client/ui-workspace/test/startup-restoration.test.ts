@@ -1380,6 +1380,8 @@ it("openSession keeps primary errors on unavailable hidden fallbacks, isolates a
   const liveLocalFallback = SessionId("archived-remote-live-local");
   const remoteOffline = SessionId("web-remote:offline-with-hidden-fallback");
   const hiddenUnavailableFallback = SessionId("offline-with-hidden-fallback");
+  const remoteOfflineRedirectFail = SessionId("web-remote:offline-with-redirect-fail-fallback");
+  const hiddenRedirectFailFallback = SessionId("offline-with-redirect-fail-fallback");
   const slowRemote = SessionId("web-remote:superseded-remote");
   const slowFallback = SessionId("superseded-remote");
   const summary = (id: SessionId) => ({
@@ -1391,6 +1393,7 @@ it("openSession keeps primary errors on unavailable hidden fallbacks, isolates a
     retainedBy: {},
   });
   let releaseSlow: (() => void) | undefined;
+  let failNextRedirect = false;
   const redirects: unknown[] = [];
 
   const h = createHarness({
@@ -1413,17 +1416,36 @@ it("openSession keeps primary errors on unavailable hidden fallbacks, isolates a
         });
         return;
       }
-      if (id === remoteOffline) {
+      if (id === remoteOffline || id === remoteOfflineRedirectFail) {
         throw remoteError("remote/offline", "Peer offline");
       }
       if (id === hiddenUnavailableFallback) {
         throw remoteError("session/related-thread-hidden", "Hidden child without parent");
       }
+      if (id === hiddenRedirectFailFallback) {
+        throw Object.assign(new Error("Hidden child"), {
+          name: "RemoteError",
+          isDSHRemoteError: true as const,
+          code: "session/related-thread-hidden",
+          details: {
+            relatedThread: {
+              hostId: "local",
+              parentId: "archived-parent",
+              childId: hiddenRedirectFailFallback,
+              kind: "subagent",
+            },
+          },
+        });
+      }
       throw remoteError("host/rejected", `thread not loaded: ${id}`);
     },
   });
-  h.service.setRelatedThreadRedirect((target) => {
+  h.service.setRelatedThreadRedirect((target, _signal, onUnavailable) => {
     redirects.push(target);
+    if (failNextRedirect) {
+      failNextRedirect = false;
+      onUnavailable?.();
+    }
   });
   h.workspacesStore.update((draft) => {
     draft.archivedSessionIds = [archivedLocalCached, archivedLocalOnly, archivedRemotePrimary];
@@ -1469,6 +1491,22 @@ it("openSession keeps primary errors on unavailable hidden fallbacks, isolates a
     sessionId: remoteOffline,
     message: "Peer offline",
   });
+
+  // 4b. Redirectable hidden fallback whose verification fails restores primary error & retry.
+  failNextRedirect = true;
+  h.service.openSession(remoteOfflineRedirectFail, undefined, {
+    fallbackSessionId: hiddenRedirectFailFallback,
+  });
+  await flushMicrotasks();
+  assert.equal(redirects.length, 1);
+  assert.deepEqual(h.service.opening.getSnapshot(), {
+    state: "error",
+    sessionId: remoteOfflineRedirectFail,
+    message: "Peer offline",
+  });
+  h.service.retryOpening();
+  await flushMicrotasks();
+  assert.equal(redirects.length, 2);
 
   // 5. Superseded open never invokes stale onOpened.
   opened.length = 0;

@@ -18,7 +18,7 @@ export interface ShellHostNavigationTarget {
   openRoom(roomId: string): void;
   openRelated(target: RelatedThreadTarget): void;
   showRelatedUnavailable(): void;
-  openSession(sessionId: string, fallbackSessionId?: string): void;
+  openSession(sessionId: string): void;
 }
 
 type NativeShellWindow = Window & {
@@ -44,10 +44,7 @@ export function openShellHostRoute(route: string, target: ShellHostNavigationTar
   if (parsed.kind === "room") target.openRoom(parsed.roomId);
   else if (parsed.kind === "explicit-related") target.openRelated(parsed.target);
   else if (parsed.kind === "invalid-related") target.showRelatedUnavailable();
-  else if (parsed.kind === "session") {
-    if (parsed.fallbackSessionId === undefined) target.openSession(parsed.sessionId);
-    else target.openSession(parsed.sessionId, parsed.fallbackSessionId);
-  }
+  else if (parsed.kind === "session") target.openSession(parsed.sessionId);
 }
 
 export interface ShellHostNavigationStorage {

@@ -12,40 +12,12 @@ export const NEW_SESSION_QUERY = {
   prompt: "newSessionPrompt",
 } as const;
 
-export const FALLBACK_SESSION_QUERY = "fallbackSession";
-
-/** Build a browser deep-link URL for a Session, preserving an optional local fallback target. */
-export function sessionDeepLinkUrl(sessionId: string, fallbackSessionId?: string): string {
-  const validFallback =
-    fallbackSessionId !== undefined && fallbackSessionId !== sessionId
-      ? fallbackSessionId
-      : undefined;
-  if (typeof window === "undefined") {
-    const base = `https://codexhost.local/threads/${encodeURIComponent(sessionId)}`;
-    return validFallback === undefined
-      ? base
-      : `${base}?${FALLBACK_SESSION_QUERY}=${encodeURIComponent(validFallback)}`;
-  }
-  const destination = new URL(window.location.href);
-  destination.searchParams.set("session", sessionId);
-  if (validFallback === undefined) {
-    destination.searchParams.delete(FALLBACK_SESSION_QUERY);
-  } else {
-    destination.searchParams.set(FALLBACK_SESSION_QUERY, validFallback);
-  }
-  return destination.href;
-}
-
 export type ParsedDeepLink =
   | { readonly kind: "none" }
   | { readonly kind: "room"; readonly roomId: string }
   | { readonly kind: "explicit-related"; readonly target: RelatedThreadTarget }
   | { readonly kind: "invalid-related" }
-  | {
-      readonly kind: "session";
-      readonly sessionId: string;
-      readonly fallbackSessionId?: string;
-    }
+  | { readonly kind: "session"; readonly sessionId: string }
   | {
       readonly kind: "new-session";
       readonly path: string;
@@ -160,18 +132,7 @@ export function parseRelatedDeepLink(url: URL, allowNewSession = false): ParsedD
   }
 
   if (sessionId !== null && sessionId.length > 0) {
-    const rawFallback = url.searchParams.get(FALLBACK_SESSION_QUERY);
-    const fallbackSessionId =
-      sessionId.startsWith("web-remote:") &&
-      isValidLocalDeepLinkId(rawFallback) &&
-      rawFallback !== sessionId
-        ? rawFallback
-        : undefined;
-    return {
-      kind: "session",
-      sessionId,
-      ...(fallbackSessionId === undefined ? {} : { fallbackSessionId }),
-    };
+    return { kind: "session", sessionId };
   }
   return { kind: "none" };
 }
@@ -185,7 +146,6 @@ export function consumeRelatedDeepLinkUrl(
   if (deliveryId) url.searchParams.delete("notificationClick");
   url.searchParams.delete("room");
   url.searchParams.delete("session");
-  url.searchParams.delete(FALLBACK_SESSION_QUERY);
   url.searchParams.delete("relatedKind");
   url.searchParams.delete("relatedChild");
   if (url.hash.startsWith("#")) {

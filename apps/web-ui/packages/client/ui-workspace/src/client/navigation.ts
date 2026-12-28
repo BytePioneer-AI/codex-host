@@ -1037,8 +1037,25 @@ class UiWorkspaceService extends Service implements UiWorkspace {
             fallbackHidden.kind !== "unavailable" &&
             this.relatedThreadRedirect !== undefined
           ) {
+            const primaryMessage = creationFailureMessage(error);
             clear();
-            this.relatedThreadRedirect(fallbackHidden, signal);
+            this.relatedThreadRedirect(fallbackHidden, signal, () => {
+              if (signal.aborted || this.openingLoad !== undefined) return;
+              const clearRestored = (): void => {
+                restored.stop();
+                if (this.openingLoad !== restored) return;
+                this.openingLoad = undefined;
+                this.opening.set({ state: "idle" });
+                this.retryOpen = undefined;
+              };
+              const restored = {
+                stop: (): void => signal.removeEventListener("abort", clearRestored),
+              };
+              signal.addEventListener("abort", clearRestored, { once: true });
+              this.openingLoad = restored;
+              this.retryOpen = retry;
+              this.opening.set({ state: "error", sessionId, message: primaryMessage });
+            });
             return;
           }
         }

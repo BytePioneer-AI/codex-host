@@ -1388,10 +1388,10 @@ describe("openGroupWorkspaceFile", () => {
     });
     const resolveForRemote = chatLinks.resolveForSession!(viewingRemote);
 
-    // 1. Neither cached: defaults to remote primary with local fallback (and preserves it in href).
+    // 1. Neither cached: defaults to remote primary with local fallback (keeping plain single-session href).
     const uncached = resolveForRemote(href);
     expect(uncached?.href).toContain(encodeURIComponent(targetRemote));
-    expect(uncached?.href).toContain(`fallbackSession=${encodeURIComponent(targetLocal)}`);
+    expect(uncached?.href).not.toContain("fallbackSession=");
     uncached?.open();
     expect(openSession).toHaveBeenLastCalledWith(targetRemote, undefined, {
       fallbackSessionId: targetLocal,
@@ -1416,7 +1416,6 @@ describe("openGroupWorkspaceFile", () => {
     });
     const archivedLocal = resolveForRemote(href);
     expect(archivedLocal?.href).toContain(encodeURIComponent(targetRemote));
-    expect(archivedLocal?.href).toContain(`fallbackSession=${encodeURIComponent(targetLocal)}`);
     archivedLocal?.open();
     expect(openSession).toHaveBeenLastCalledWith(targetRemote, undefined, {
       fallbackSessionId: targetLocal,

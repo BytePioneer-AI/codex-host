@@ -776,3 +776,73 @@ it("proxies update background staging preferences to the running Host", async ()
     backgroundStagingEnabled: false,
   });
 });
+
+it("validates and proxies restart-when-idle and cancel-restart-when-idle routes", async () => {
+  const offline = await start();
+  const invalidRestart = await fetch(`${offline.base}/api/update/restart-when-idle`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({ url: "https://x" }),
+  });
+  expect(invalidRestart.status).toBe(400);
+
+  const invalidCancel = await fetch(`${offline.base}/api/update/cancel-restart-when-idle`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({ extra: true }),
+  });
+  expect(invalidCancel.status).toBe(400);
+
+  const invalidStart = await fetch(`${offline.base}/api/update/start`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({ url: "https://x" }),
+  });
+  expect(invalidStart.status).toBe(400);
+
+  const offlineRestart = await fetch(`${offline.base}/api/update/restart-when-idle`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({ autoResume: false }),
+  });
+  expect(offlineRestart.status).toBe(503);
+
+  const offlineCancel = await fetch(`${offline.base}/api/update/cancel-restart-when-idle`, {
+    method: "POST",
+    headers: { origin: offline.base, ...CHANGE },
+    body: JSON.stringify({}),
+  });
+  expect(offlineCancel.status).toBe(503);
+
+  const request = vi.fn(async (method: string) => {
+    if (method === "codexhost/update/restartWhenIdle") {
+      return {
+        result: {
+          restartWhenIdle: {
+            waitingCount: 2,
+            autoResume: false,
+            requestedAt: "2026-12-28T08:00:00.000Z",
+          },
+        },
+      };
+    }
+    return { result: { cancelled: true, restartWhenIdle: null } };
+  });
+  const online = await start({ host: { available: async () => true, request } });
+
+  const restartRes = await fetch(`${online.base}/api/update/restart-when-idle`, {
+    method: "POST",
+    headers: { origin: online.base, ...CHANGE },
+    body: JSON.stringify({ autoResume: false }),
+  });
+  expect(restartRes.status).toBe(200);
+  expect(request).toHaveBeenCalledWith("codexhost/update/restartWhenIdle", { autoResume: false });
+
+  const cancelRes = await fetch(`${online.base}/api/update/cancel-restart-when-idle`, {
+    method: "POST",
+    headers: { origin: online.base, ...CHANGE },
+    body: JSON.stringify({}),
+  });
+  expect(cancelRes.status).toBe(200);
+  expect(request).toHaveBeenCalledWith("codexhost/update/cancelRestartWhenIdle", {});
+});

@@ -69,7 +69,11 @@ export async function startClientChannelServer(options: {
   environment: NodeJS.ProcessEnv;
   directory?: string;
   owner?: "service";
-  shutdown?: { runningTasks(): number; stop(): void; isStopping?(): boolean };
+  shutdown?: {
+    runningTasks(): number;
+    stop(options?: { reason?: string }): void | Promise<void>;
+    isStopping?(): boolean;
+  };
   /** When provided, advertises `capabilities.peerDelegation=1` and routes internal peer delegation exclusively here. */
   peerDelegation?: (params: unknown) => Promise<{ result: JsonValue }>;
   /** When provided, routes internal remote-peer watch nudges from A-side Web server exclusively here. */
@@ -207,7 +211,14 @@ export async function startClientChannelServer(options: {
         const shutdown = options.shutdown;
         if (url.pathname === "/v1/shutdown" && shutdown) {
           const runningTasks = shutdown.runningTasks();
-          response.once("finish", () => setImmediate(() => shutdown.stop()));
+          const reason = typeof input.reason === "string" ? input.reason : undefined;
+          response.once("finish", () =>
+            setImmediate(() => {
+              void Promise.resolve(shutdown.stop(reason ? { reason } : undefined)).catch(
+                () => undefined,
+              );
+            }),
+          );
           reply(200, { result: { stopping: true, runningTasks } });
           return;
         }

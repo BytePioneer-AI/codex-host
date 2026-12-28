@@ -82,6 +82,7 @@ struct Options {
     runtime: PathBuf,
     data: PathBuf,
     ready: Option<PathBuf>,
+    reason: Option<String>,
     extras: Vec<String>,
 }
 
@@ -90,10 +91,18 @@ fn options(arguments: &[String]) -> Result<Options, Box<dyn Error>> {
     let mut runtime = None;
     let mut data = None;
     let mut ready = None;
+    let mut reason = None;
     let mut extras = Vec::new();
     for pair in arguments.chunks(2) {
         if pair.len() != 2 {
             return Err("Host option requires a value".into());
+        }
+        if pair[0] == "--reason" {
+            if pair[1].is_empty() {
+                return Err("--reason requires a non-empty value".into());
+            }
+            reason = Some(pair[1].clone());
+            continue;
         }
         let value = PathBuf::from(&pair[1]);
         if !value.is_absolute() {
@@ -113,6 +122,7 @@ fn options(arguments: &[String]) -> Result<Options, Box<dyn Error>> {
         runtime: runtime.ok_or("--host-runtime is required")?,
         data: data.ok_or("--data is required")?,
         ready,
+        reason,
         extras,
     };
     if !options.node.is_file() || !options.runtime.is_file() {
@@ -372,6 +382,8 @@ fn serve(mut options: Options) -> Result<(), Box<dyn Error>> {
     result
 }
 
+pub(super) const SHUTDOWN_ESCALATION_DELAY: Duration = Duration::from_secs(8);
+
 // The supervisor exits after cleaning its managed children. This wait is only
 // for normal shutdown; it is not a startup lock or a crash-recovery proof.
 pub(super) fn wait_for_shutdown(
@@ -395,7 +407,7 @@ pub(super) fn wait_for_shutdown(
         }
         // A stalled Node may retain native children. Let its supervisor finish
         // cleanup after terminating the owner captured before the stop request.
-        if !escalated && started.elapsed() >= Duration::from_secs(2) {
+        if !escalated && started.elapsed() >= SHUTDOWN_ESCALATION_DELAY {
             if let Some(owner) = owner {
                 match terminate_process_identity(owner, true) {
                     Ok(()) => {}
@@ -419,20 +431,29 @@ pub(super) fn wait_for_shutdown(
     }
 }
 
+fn stop_command(options: &Options) -> Command {
+    let mut command = Command::new(&options.node);
+    clean(&mut command);
+    command
+        .arg(node_entrypoint_path(&options.runtime))
+        .arg("--codexhost-shared-host")
+        .arg("--data")
+        .arg(&options.data)
+        .arg("--stop");
+    if let Some(reason) = &options.reason {
+        command.arg("--reason").arg(reason);
+    }
+    command
+}
+
 fn stop(options: &Options) -> Result<(), Box<dyn Error>> {
     let owner = owner_snapshot(&options.data);
     let supervisor = owner
         .as_ref()
         .filter(|owner| owner.parent_id > 1)
         .and_then(|owner| codexhost_platform::process_identity(owner.parent_id).ok());
-    let mut command = Command::new(&options.node);
-    clean(&mut command);
+    let mut command = stop_command(options);
     let status = command
-        .arg(node_entrypoint_path(&options.runtime))
-        .arg("--codexhost-shared-host")
-        .arg("--data")
-        .arg(&options.data)
-        .arg("--stop")
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .status()?;
@@ -482,6 +503,9 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         );
     }
     let options = options(&arguments[1..])?;
+    if action != "stop" && options.reason.is_some() {
+        return Err("--reason is only valid for host stop".into());
+    }
     // The detached supervisor must not inherit or reacquire the caller's lock:
     // ensure/restart retain it until that supervisor has published readiness.
     let _guard = match action {

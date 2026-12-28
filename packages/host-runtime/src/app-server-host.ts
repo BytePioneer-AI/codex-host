@@ -1,6 +1,15 @@
 import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import { handleHostUpdateRequest } from "./update-rpc.js";
+import {
+  collectHostRecoveryThreads,
+  collectHostRunningTasks,
+  readDelegationParentMap,
+  runHostUpdateShutdown,
+  type HostUpdateShutdownOptions,
+  type UpdateRecoveryManifest,
+  type UpdateRecoveryThreadSnapshot,
+} from "./update-recovery-manifest.js";
 import { HarnessEnablement } from "./harness-enablement.js";
 import {
   SHARED_DELEGATION_METHOD,
@@ -95,6 +104,7 @@ import {
   HARNESS_PREFERENCES_CHANGED_METHOD,
   DEFAULT_IDLE_RELEASE_SETTINGS,
   type HarnessPreferenceSnapshot,
+  type UpdateRunningTask,
 } from "@codexhost/shared-contracts";
 import type { SharedThreadBridge } from "./shared-thread-bridge.js";
 import { claimDirectDesktopInput, getDirectDesktopOutput } from "./shared-thread-owner.js";
@@ -1369,6 +1379,11 @@ export class AppServerHost {
     }
   >();
   #activeWorkDrainWaiters = new Set<() => void>();
+  readonly #activeTurnStartedAtMs = new Map<string, number>();
+  readonly #activeWorkListeners = new Set<() => void>();
+  #shutdownReason: string | undefined;
+  #updateShutdownPrepared = false;
+  #capturedUpdateShutdownThreads: UpdateRecoveryThreadSnapshot[] | undefined;
   #pendingOfficialDelegationThreads = new Set<string>();
   /** Desktop `thread/delete` requests forwarded to the official runtime, by request ID. */
   #pendingOfficialDeletes = new Map<string | number, string>();
@@ -2701,8 +2716,16 @@ export class AppServerHost {
     });
   }
 
-  close(): void {
+  close(options?: { reason?: string }): void {
+    if (options?.reason) this.#shutdownReason = options.reason;
     if (this.#closeRequested) return;
+    if (
+      !this.#updateShutdownPrepared &&
+      (this.#shutdownReason === "update" ||
+        Boolean(this.#options.updateCoordinator?.pendingUpdateIntent?.()))
+    ) {
+      this.#capturedUpdateShutdownThreads = collectHostRecoveryThreads(this.#activeTaskSource());
+    }
     this.#closeRequested = true;
     this.#closeDelegatedActivity();
     this.#releaseExtensionActivity();
@@ -3234,6 +3257,15 @@ export class AppServerHost {
       this.#nativeIdleRelease?.stop();
       await this.#nativeIdleRelease?.drain();
       await this.#pluginLoading;
+      if (
+        !this.#updateShutdownPrepared &&
+        (this.#shutdownReason === "update" ||
+          Boolean(this.#options.updateCoordinator?.pendingUpdateIntent?.()))
+      ) {
+        await this.prepareForUpdateShutdown({
+          additionalThreads: this.#capturedUpdateShutdownThreads ?? [],
+        }).catch((error: unknown) => this.#diagnose(error));
+      }
       const threads = this.#externalRuntime.values();
       await Promise.allSettled(
         threads.map((thread) => this.#externalRuntime.idleRelease.closeForShutdown(thread)),
@@ -3284,6 +3316,65 @@ export class AppServerHost {
     ];
   }
 
+  #activeTaskSource(delegationParents?: ReadonlyMap<string, string>, nowMs?: number) {
+    return {
+      externalThreads: this.#externalRuntime.values(),
+      officialActiveTurns: this.#activeOfficialTurns,
+      officialOwnerActiveThreadIds: this.#officialRuntimeScope.owner.activeThreadIds,
+      officialOwnerActiveTurnId: (id: string) => this.#officialRuntimeScope.owner.activeTurnId(id),
+      isDelegatedChild: (id: string) => this.#delegatedActivityOwned.has(id),
+      isWaitingForInteraction: (id: string) =>
+        this.#isLocalThreadBlocked(id) ||
+        this.#officialRuntimeScope.owner.hasPendingServerRequest(id),
+      startedAtMsMap: this.#activeTurnStartedAtMs,
+      ...(delegationParents ? { delegationParents } : {}),
+      ...(nowMs !== undefined ? { nowMs } : {}),
+    };
+  }
+
+  runningTasks(): UpdateRunningTask[] {
+    return collectHostRunningTasks(this.#activeTaskSource());
+  }
+
+  subscribeActiveWorkChanged(listener: () => void): () => void {
+    this.#activeWorkListeners.add(listener);
+    return () => this.#activeWorkListeners.delete(listener);
+  }
+
+  async captureInterruptedThreadsSnapshot(
+    interruptedAtMs = Date.now(),
+  ): Promise<UpdateRecoveryThreadSnapshot[]> {
+    const parents = await readDelegationParentMap(() => this.#repository.listDelegations());
+    return collectHostRecoveryThreads(this.#activeTaskSource(parents, interruptedAtMs));
+  }
+
+  claimExternalThreadsForUpdateShutdown() {
+    this.#updateShutdownPrepared = true;
+    return this.#externalRuntime.values();
+  }
+
+  async prepareForUpdateShutdown(
+    options?: HostUpdateShutdownOptions,
+  ): Promise<UpdateRecoveryManifest> {
+    this.#updateShutdownPrepared = true;
+    const intent = this.#options.updateCoordinator?.pendingUpdateIntent?.() ?? null;
+    const parents = await readDelegationParentMap(() => this.#repository.listDelegations());
+    return runHostUpdateShutdown({
+      source: this.#activeTaskSource(parents),
+      externalThreads: [
+        ...this.#externalRuntime.values(),
+        ...(options?.additionalExternalThreads ?? []),
+      ],
+      fromVersion: options?.fromVersion ?? intent?.fromVersion ?? "0.0.0",
+      toVersion: options?.toVersion ?? intent?.toVersion ?? "0.0.0",
+      autoResume: options?.autoResume ?? intent?.autoResume ?? true,
+      dataDirectory:
+        options?.dataDirectory ?? codexhostDataDirectory(this.#options.environment ?? process.env),
+      ...(options?.cancelBudgetMs !== undefined ? { cancelBudgetMs: options.cancelBudgetMs } : {}),
+      ...(options?.additionalThreads ? { additionalThreads: options.additionalThreads } : {}),
+    });
+  }
+
   sharedExternalStoreOwner(): NonNullable<AppServerHostOptions["sharedExternalStoreOwner"]> {
     return {
       isClosed: () =>
@@ -3319,6 +3410,14 @@ export class AppServerHost {
   }
 
   #signalActiveWorkChanged(): void {
+    this.#options.updateCoordinator?.notifyActiveWorkChanged?.();
+    for (const listener of [...this.#activeWorkListeners]) {
+      try {
+        listener();
+      } catch {
+        /* ignore */
+      }
+    }
     if (!this.#closeRequested && this.#hasActiveWork()) return;
     const waiters = [...this.#activeWorkDrainWaiters];
     this.#activeWorkDrainWaiters.clear();
@@ -9454,6 +9553,7 @@ export class AppServerHost {
         () => this.runningThreadIds().length,
         this.#preferences,
         (snapshot) => this.#applyHarnessPreferences(snapshot),
+        () => this.runningTasks(),
       ),
     );
   }

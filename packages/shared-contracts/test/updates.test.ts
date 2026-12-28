@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  updateCancelRestartWhenIdleParamsSchema,
+  updateCancelRestartWhenIdleResultSchema,
   updateCheckResultSchema,
   updateEmptyParamsSchema,
+  updateRestartWhenIdleParamsSchema,
+  updateRestartWhenIdleResultSchema,
+  updateRestartWhenIdleStateSchema,
+  updateRunningTaskSchema,
+  updateStartParamsSchema,
   updateStartResultSchema,
   updateStatusResultSchema,
   updateStatusSchema,
@@ -219,5 +226,74 @@ describe("update runtime contracts", () => {
         error: null,
       }).success,
     ).toBe(false);
+  });
+
+  it("validates runningTasks, restartWhenIdle state, and strict start/restartWhenIdle params", () => {
+    const task = updateRunningTaskSchema.parse({
+      threadId: "thread-1",
+      title: "Fix build",
+      harnessId: "claude-code",
+      startedAtMs: 1_753_000_000_000,
+      waitable: true,
+      kind: "turn",
+    });
+    const restartWhenIdle = updateRestartWhenIdleStateSchema.parse({
+      waitingCount: 1,
+      autoResume: true,
+      requestedAt: "2026-12-28T07:50:00.000Z",
+    });
+
+    expect(
+      updateCheckResultSchema.parse({
+        currentVersion: "1.2.2",
+        installation: "macos-dmg",
+        latestVersion: "1.2.3",
+        updateAvailable: true,
+        installationAvailable: true,
+        releaseNotes: null,
+        releaseNotesUrl: null,
+        status: null,
+        error: null,
+        runningTaskCount: 1,
+        runningTasks: [task],
+        restartWhenIdle,
+      }),
+    ).toMatchObject({
+      runningTaskCount: 1,
+      runningTasks: [task],
+      restartWhenIdle,
+    });
+    expect(
+      updateStatusResultSchema.parse({
+        status: null,
+        runningTaskCount: 1,
+        runningTasks: [task],
+        restartWhenIdle,
+      }),
+    ).toMatchObject({
+      status: null,
+      runningTasks: [task],
+      restartWhenIdle,
+    });
+
+    expect(updateStartParamsSchema.parse({})).toEqual({});
+    expect(updateStartParamsSchema.parse({ autoResume: false })).toEqual({ autoResume: false });
+    expect(updateStartParamsSchema.safeParse({ url: "https://x" }).success).toBe(false);
+    expect(updateStartParamsSchema.safeParse({ autoResume: "yes" }).success).toBe(false);
+
+    expect(updateRestartWhenIdleParamsSchema.parse({})).toEqual({});
+    expect(updateRestartWhenIdleParamsSchema.parse({ autoResume: false })).toEqual({
+      autoResume: false,
+    });
+    expect(updateRestartWhenIdleParamsSchema.safeParse({ url: "https://x" }).success).toBe(false);
+    expect(updateRestartWhenIdleResultSchema.parse({ restartWhenIdle })).toEqual({
+      restartWhenIdle,
+    });
+
+    expect(updateCancelRestartWhenIdleParamsSchema.parse({})).toEqual({});
+    expect(updateCancelRestartWhenIdleParamsSchema.safeParse({ force: true }).success).toBe(false);
+    expect(
+      updateCancelRestartWhenIdleResultSchema.parse({ cancelled: true, restartWhenIdle: null }),
+    ).toEqual({ cancelled: true, restartWhenIdle: null });
   });
 });

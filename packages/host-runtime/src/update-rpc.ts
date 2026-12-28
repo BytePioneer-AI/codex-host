@@ -4,9 +4,13 @@ import path from "node:path";
 import { HarnessPreferencesStore } from "@codexhost/harness-plugin-files";
 import type { JsonRpcRequest, JsonValue } from "@codexhost/protocol-core";
 import {
+  UPDATE_CANCEL_RESTART_WHEN_IDLE_METHOD,
   UPDATE_PREFERENCES_GET_METHOD,
   UPDATE_PREFERENCES_SET_METHOD,
+  UPDATE_RESTART_WHEN_IDLE_METHOD,
   jsonValueSchema,
+  updateCancelRestartWhenIdleParamsSchema,
+  updateCancelRestartWhenIdleResultSchema,
   updateCheckParamsSchema,
   updateCheckResultSchema,
   updateEmptyParamsSchema,
@@ -14,9 +18,13 @@ import {
   updatePreferencesSetParamsSchema,
   updateReleaseHistoryParamsSchema,
   updateReleaseHistoryResultSchema,
+  updateRestartWhenIdleParamsSchema,
+  updateRestartWhenIdleResultSchema,
+  updateStartParamsSchema,
   updateStartResultSchema,
   updateStatusResultSchema,
   type HarnessPreferenceSnapshot,
+  type UpdateRunningTask,
 } from "@codexhost/shared-contracts";
 import { formatUpdateError } from "@codexhost/update-manager";
 
@@ -42,6 +50,7 @@ export async function handleHostUpdateRequest(
   runningThreadCount: () => number,
   preferences?: HarnessPreferencesStore,
   onPreferencesSaved?: (snapshot: HarnessPreferenceSnapshot) => void,
+  runningTasks?: () => readonly UpdateRunningTask[],
 ): Promise<JsonValue> {
   const rawParams = request.params === undefined ? {} : request.params;
   if (request.method === UPDATE_PREFERENCES_GET_METHOD) {
@@ -94,11 +103,14 @@ export async function handleHostUpdateRequest(
     if (!coordinator) return rpcEnvelope(request, { result: null });
     try {
       const checked = await coordinator.check({ force: params.data.force === true });
-      const runningTaskCount = checked.runningTaskCount ?? runningThreadCount();
+      const tasks = checked.runningTasks ?? runningTasks?.();
+      const runningTaskCount =
+        checked.runningTaskCount ?? Math.max(runningThreadCount(), tasks?.length ?? 0);
       const result = updateCheckResultSchema.parse({
         ...checked,
         releaseNotesUrl: checked.releaseNotesUrl || null,
         ...(runningTaskCount > 0 ? { runningTaskCount } : {}),
+        ...(tasks && tasks.length > 0 ? { runningTasks: [...tasks] } : {}),
       });
       return rpcEnvelope(request, { result: jsonValueSchema.parse(result) });
     } catch (error) {
@@ -135,15 +147,74 @@ export async function handleHostUpdateRequest(
       );
     }
   }
+  if (request.method === "codexhost/update/start") {
+    const params = updateStartParamsSchema.safeParse(rawParams);
+    if (!params.success) return rpcError(request, -32602, "Invalid update start params");
+    if (!coordinator) return rpcError(request, -32090, "Application updates are unavailable");
+    try {
+      const startArgs =
+        params.data.autoResume === undefined ? undefined : { autoResume: params.data.autoResume };
+      const result = updateStartResultSchema.parse(await coordinator.start(startArgs));
+      return rpcEnvelope(request, { result: jsonValueSchema.parse(result) });
+    } catch (error) {
+      return rpcError(
+        request,
+        -32091,
+        formatUpdateError(error, { fallback: "Update operation failed" }),
+      );
+    }
+  }
+  if (request.method === UPDATE_RESTART_WHEN_IDLE_METHOD) {
+    const params = updateRestartWhenIdleParamsSchema.safeParse(rawParams);
+    if (!params.success) return rpcError(request, -32602, "Invalid restartWhenIdle params");
+    if (!coordinator?.restartWhenIdle) {
+      return rpcError(request, -32090, "Application updates are unavailable");
+    }
+    try {
+      const result = updateRestartWhenIdleResultSchema.parse(
+        await coordinator.restartWhenIdle(params.data),
+      );
+      return rpcEnvelope(request, { result: jsonValueSchema.parse(result) });
+    } catch (error) {
+      return rpcError(
+        request,
+        -32091,
+        formatUpdateError(error, { fallback: "Update operation failed" }),
+      );
+    }
+  }
+  if (request.method === UPDATE_CANCEL_RESTART_WHEN_IDLE_METHOD) {
+    const params = updateCancelRestartWhenIdleParamsSchema.safeParse(rawParams);
+    if (!params.success) return rpcError(request, -32602, "Update params must be empty");
+    if (!coordinator?.cancelRestartWhenIdle) {
+      return rpcError(request, -32090, "Application updates are unavailable");
+    }
+    try {
+      const result = updateCancelRestartWhenIdleResultSchema.parse(
+        await coordinator.cancelRestartWhenIdle(),
+      );
+      return rpcEnvelope(request, { result: jsonValueSchema.parse(result) });
+    } catch (error) {
+      return rpcError(
+        request,
+        -32091,
+        formatUpdateError(error, { fallback: "Update operation failed" }),
+      );
+    }
+  }
   const params = updateEmptyParamsSchema.safeParse(rawParams);
   if (!params.success) return rpcError(request, -32602, "Update params must be empty");
   if (!coordinator) return rpcError(request, -32090, "Application updates are unavailable");
   try {
-    if (request.method === "codexhost/update/status") {
-      const result = updateStatusResultSchema.parse(await coordinator.status());
-      return rpcEnvelope(request, { result: jsonValueSchema.parse(result) });
-    }
-    const result = updateStartResultSchema.parse(await coordinator.start());
+    const statusResult = await coordinator.status();
+    const tasks = statusResult.runningTasks ?? runningTasks?.();
+    const runningTaskCount =
+      statusResult.runningTaskCount ?? (tasks && tasks.length > 0 ? tasks.length : undefined);
+    const result = updateStatusResultSchema.parse({
+      ...statusResult,
+      ...(runningTaskCount !== undefined && runningTaskCount > 0 ? { runningTaskCount } : {}),
+      ...(tasks && tasks.length > 0 ? { runningTasks: [...tasks] } : {}),
+    });
     return rpcEnvelope(request, { result: jsonValueSchema.parse(result) });
   } catch (error) {
     return rpcError(

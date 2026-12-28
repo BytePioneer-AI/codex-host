@@ -1,0 +1,366 @@
+import { mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
+import { hostTurnIdSchema, type HostTurnId } from "@codexhost/shared-contracts";
+import {
+  UPDATE_RECOVERY_MANIFEST_FILENAME,
+  cancelActiveExternalTurnsBounded,
+  consumeUpdateRecoveryManifest,
+  readUpdateRecoveryManifest,
+  updateRecoveryManifestPath,
+  writeUpdateRecoveryManifest,
+  type UpdateRecoveryManifest,
+} from "../src/update-recovery-manifest.js";
+import { startClientChannelServer } from "../src/client-channel-server.js";
+import { ClientChannelEvents } from "../src/client-channel-events.js";
+import {
+  createFixture,
+  startPiThread,
+  startPiTurn,
+  stopFixture,
+} from "./app-server-host-fixture.js";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+describe("update-recovery-v1 manifest", () => {
+  it("atomically writes, validates, reads, and single-consumes update-recovery-v1.json", async () => {
+    const dataDir = await makeTempDir("codexhost-recovery-manifest-");
+    const manifest: UpdateRecoveryManifest = {
+      version: 1,
+      fromVersion: "1.2.2",
+      toVersion: "1.2.3",
+      createdAtMs: 1_753_000_000_000,
+      autoResume: true,
+      threads: [
+        {
+          threadId: "thread-ext-1",
+          harnessId: "claude-code",
+          title: "Implement core state machine",
+          turnId: "turn-1",
+          parentThreadId: null,
+          wasWaitingForInteraction: false,
+          interruptedAtMs: 1_753_000_000_000,
+        },
+        {
+          threadId: "thread-sub-1",
+          harnessId: "codex",
+          title: "Child task",
+          turnId: "turn-2",
+          parentThreadId: "thread-ext-1",
+          wasWaitingForInteraction: true,
+          interruptedAtMs: 1_753_000_000_000,
+        },
+      ],
+    };
+
+    const writtenPath = await writeUpdateRecoveryManifest(dataDir, manifest);
+    expect(writtenPath).toBe(path.join(dataDir, UPDATE_RECOVERY_MANIFEST_FILENAME));
+    if (process.platform !== "win32") {
+      const fileStat = await stat(writtenPath);
+      expect(fileStat.mode & 0o777).toBe(0o600);
+    }
+
+    await expect(readUpdateRecoveryManifest(dataDir)).resolves.toEqual(manifest);
+    await expect(consumeUpdateRecoveryManifest(dataDir)).resolves.toEqual(manifest);
+    // Second consume returns null after atomic claim + delete.
+    await expect(readUpdateRecoveryManifest(dataDir)).resolves.toBeNull();
+    await expect(consumeUpdateRecoveryManifest(dataDir)).resolves.toBeNull();
+  });
+
+  it("returns null for corrupt JSON, invalid schema, or symlinks", async () => {
+    const dataDir = await makeTempDir("codexhost-recovery-invalid-");
+    const target = updateRecoveryManifestPath(dataDir);
+
+    await writeFile(target, "{not json", "utf8");
+    await expect(readUpdateRecoveryManifest(dataDir)).resolves.toBeNull();
+
+    await writeFile(target, JSON.stringify({ version: 2, threads: [] }), "utf8");
+    await expect(readUpdateRecoveryManifest(dataDir)).resolves.toBeNull();
+
+    await rm(target, { force: true });
+    const other = path.join(dataDir, "other.json");
+    await writeFile(
+      other,
+      JSON.stringify({
+        version: 1,
+        fromVersion: "1.0.0",
+        toVersion: "1.0.1",
+        createdAtMs: 1,
+        autoResume: true,
+        threads: [],
+      }),
+      "utf8",
+    );
+    await symlink(other, target);
+    await expect(readUpdateRecoveryManifest(dataDir)).resolves.toBeNull();
+  });
+});
+
+describe("bounded update shutdown cancellation and AppServerHost snapshot", () => {
+  it("cancels active external turns in parallel, isolates failures, and enforces the total time budget", async () => {
+    vi.useFakeTimers();
+    const fastExecute = vi.fn(async () => ({ ok: true as const, value: undefined }));
+    const failingExecute = vi.fn(async () => {
+      throw new Error("adapter crashed");
+    });
+    const hungExecute = vi.fn(() => new Promise<{ ok: true; value: undefined }>(() => undefined));
+    const unavailableExecute = vi.fn(async () => ({ ok: true as const, value: undefined }));
+
+    const pending = cancelActiveExternalTurnsBounded(
+      [
+        {
+          session: { execute: fastExecute } as never,
+          activeTurnId: hostTurnIdSchema.parse("turn-fast"),
+          admittingTurnId: null,
+          sessionUnavailable: false,
+        },
+        {
+          session: { execute: failingExecute } as never,
+          activeTurnId: null,
+          admittingTurnId: hostTurnIdSchema.parse("turn-failing"),
+          sessionUnavailable: false,
+        },
+        {
+          session: { execute: hungExecute } as never,
+          activeTurnId: hostTurnIdSchema.parse("turn-hung"),
+          admittingTurnId: null,
+          sessionUnavailable: false,
+        },
+        {
+          session: { execute: unavailableExecute } as never,
+          activeTurnId: hostTurnIdSchema.parse("turn-skip"),
+          admittingTurnId: null,
+          sessionUnavailable: true,
+        },
+      ],
+      4_000,
+    );
+
+    expect(fastExecute).toHaveBeenCalledWith({ type: "turn.cancel", turnId: "turn-fast" });
+    expect(failingExecute).toHaveBeenCalledWith({ type: "turn.cancel", turnId: "turn-failing" });
+    expect(hungExecute).toHaveBeenCalledWith({ type: "turn.cancel", turnId: "turn-hung" });
+    expect(unavailableExecute).not.toHaveBeenCalled();
+
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(settled).toBe(true);
+  });
+
+  it("writes update-recovery-v1.json and sends turn.cancel before session.close on update shutdown", async () => {
+    const dataDir = await makeTempDir("codexhost-host-update-shutdown-");
+    const adapter = new FakeHarnessAdapter();
+    const callOrder: string[] = [];
+
+    const updateCoordinator = {
+      check: vi.fn(),
+      start: vi.fn(),
+      status: vi.fn(async () => ({ status: null })),
+      pendingUpdateIntent: () => ({
+        fromVersion: "1.2.2",
+        toVersion: "1.2.3",
+        autoResume: true,
+        startedAtMs: 1_753_000_000_000,
+      }),
+    };
+
+    const fixture = createFixture({
+      adapter,
+      updateCoordinator,
+      environment: { CODEXHOST_DATA_DIR: dataDir },
+    });
+
+    const threadId = await startPiThread(fixture);
+    const session = fixture.adapter.sessions[0]!;
+    const origExecute = session.execute.bind(session);
+    const origClose = session.close.bind(session);
+    session.execute = async (command) => {
+      if (command.type === "turn.cancel") callOrder.push(`cancel:${command.turnId}`);
+      return origExecute(command);
+    };
+    session.close = async () => {
+      callOrder.push("close");
+      return origClose();
+    };
+    const turnId = await startPiTurn(fixture, threadId, 2);
+
+    const tasks = fixture.host.runningTasks();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({
+      threadId,
+      harnessId: "pi",
+      waitable: true,
+      kind: "turn",
+    });
+
+    fixture.host.close({ reason: "update" });
+    await stopFixture(fixture);
+
+    const manifest = await readUpdateRecoveryManifest(dataDir);
+    expect(manifest).not.toBeNull();
+    expect(manifest).toMatchObject({
+      version: 1,
+      fromVersion: "1.2.2",
+      toVersion: "1.2.3",
+      autoResume: true,
+    });
+    expect(manifest!.threads).toEqual([
+      expect.objectContaining({
+        threadId,
+        harnessId: "pi",
+        turnId: turnId as HostTurnId,
+        parentThreadId: null,
+        wasWaitingForInteraction: false,
+      }),
+    ]);
+
+    const cancelIndex = callOrder.indexOf(`cancel:${turnId}`);
+    const closeIndex = callOrder.indexOf("close");
+    expect(cancelIndex).toBeGreaterThanOrEqual(0);
+    expect(closeIndex).toBeGreaterThan(cancelIndex);
+  });
+
+  it("cancels claimed desktop external threads alongside main host threads without overwriting manifest on desktop close", async () => {
+    const dataDir = await makeTempDir("codexhost-shared-desktop-shutdown-");
+    const intent = {
+      fromVersion: "1.2.2",
+      toVersion: "1.2.3",
+      autoResume: true,
+      startedAtMs: 1_753_000_000_000,
+    };
+    const updateCoordinator = {
+      check: vi.fn(),
+      start: vi.fn(),
+      status: vi.fn(async () => ({ status: null })),
+      pendingUpdateIntent: () => intent,
+    };
+    const mainFixture = createFixture({
+      updateCoordinator,
+      environment: { CODEXHOST_DATA_DIR: dataDir },
+    });
+    const desktopFixture = createFixture({
+      updateCoordinator,
+      environment: { CODEXHOST_DATA_DIR: dataDir },
+    });
+
+    const mainThreadId = await startPiThread(mainFixture);
+    const mainTurnId = await startPiTurn(mainFixture, mainThreadId, 2);
+
+    const desktopThreadId = await startPiThread(desktopFixture);
+    const desktopSession = desktopFixture.adapter.sessions[0]!;
+    const desktopCallOrder: string[] = [];
+    const origExecute = desktopSession.execute.bind(desktopSession);
+    const origClose = desktopSession.close.bind(desktopSession);
+    desktopSession.execute = async (command) => {
+      if (command.type === "turn.cancel") desktopCallOrder.push(`cancel:${command.turnId}`);
+      return origExecute(command);
+    };
+    desktopSession.close = async () => {
+      desktopCallOrder.push("close");
+      return origClose();
+    };
+    const desktopTurnId = await startPiTurn(desktopFixture, desktopThreadId, 2);
+
+    const desktopSnapshots = await desktopFixture.host.captureInterruptedThreadsSnapshot();
+    const desktopExternalThreads = desktopFixture.host.claimExternalThreadsForUpdateShutdown();
+    await mainFixture.host.prepareForUpdateShutdown({
+      fromVersion: intent.fromVersion,
+      toVersion: intent.toVersion,
+      autoResume: intent.autoResume,
+      dataDirectory: dataDir,
+      additionalThreads: desktopSnapshots,
+      additionalExternalThreads: desktopExternalThreads,
+    });
+    desktopFixture.host.close();
+    mainFixture.host.close();
+    await Promise.all([stopFixture(desktopFixture), stopFixture(mainFixture)]);
+
+    const cancelIndex = desktopCallOrder.indexOf(`cancel:${desktopTurnId}`);
+    const closeIndex = desktopCallOrder.indexOf("close");
+    expect(cancelIndex).toBeGreaterThanOrEqual(0);
+    expect(closeIndex).toBeGreaterThan(cancelIndex);
+
+    const manifest = await readUpdateRecoveryManifest(dataDir);
+    expect(manifest?.threads.map((t) => ({ threadId: t.threadId, turnId: t.turnId }))).toEqual(
+      expect.arrayContaining([
+        { threadId: mainThreadId, turnId: mainTurnId },
+        { threadId: desktopThreadId, turnId: desktopTurnId },
+      ]),
+    );
+    expect(manifest?.threads).toHaveLength(2);
+  });
+
+  it("does not write update-recovery-v1.json on ordinary non-update shutdown", async () => {
+    const dataDir = await makeTempDir("codexhost-host-normal-shutdown-");
+    const fixture = createFixture({
+      environment: { CODEXHOST_DATA_DIR: dataDir },
+    });
+    const threadId = await startPiThread(fixture);
+    await startPiTurn(fixture, threadId, 2);
+
+    fixture.host.close();
+    await stopFixture(fixture);
+
+    await expect(readUpdateRecoveryManifest(dataDir)).resolves.toBeNull();
+  });
+
+  it("passes shutdown reason through POST /v1/shutdown without blocking HTTP 200", async () => {
+    const dataDir = await makeTempDir("codexhost-client-channel-shutdown-");
+    const receivedReasons: Array<string | undefined> = [];
+    const stopped = Promise.withResolvers<void>();
+    const server = await startClientChannelServer({
+      environment: { CODEXHOST_DATA_DIR: dataDir },
+      owner: "service",
+      target: {
+        clientEvents: new ClientChannelEvents(),
+        handleClientRequest: async () => ({ result: {} }),
+        clientSnapshot: async () => ({ turns: [] }) as never,
+        respondClient: async () => ({ resolved: false }),
+      },
+      shutdown: {
+        runningTasks: () => 2,
+        stop: (options) => {
+          receivedReasons.push(options?.reason);
+          stopped.resolve();
+        },
+      },
+    });
+
+    try {
+      const response = await fetch(`http://127.0.0.1:${server.descriptor.port}/v1/shutdown`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${server.descriptor.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ reason: "update" }),
+      });
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({
+        result: { stopping: true, runningTasks: 2 },
+      });
+      await stopped.promise;
+      expect(receivedReasons).toEqual(["update"]);
+    } finally {
+      await server.close();
+    }
+  });
+});

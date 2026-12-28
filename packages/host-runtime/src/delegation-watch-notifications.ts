@@ -1,6 +1,78 @@
-import type { DelegationTurnNotifier } from "./delegation-types.js";
+import type { UpdateRecoveryThreadStatus } from "@codexhost/shared-contracts";
+import type { DelegationTurnNotifier, ThreadWatchOutcome } from "./delegation-types.js";
 import type { PersistedWatchSet } from "./delegation-watch-set-store.js";
 import type { PersistedWatch } from "./delegation-watch-store.js";
+
+export type UpdateRecoveryStatusProbe = (threadId: string) => UpdateRecoveryThreadStatus | null;
+
+export function isUpdateRecoveryDeferring(
+  status: UpdateRecoveryThreadStatus | null | undefined,
+): boolean {
+  return status === "pending" || status === "resuming";
+}
+
+export function resolveCrossedRestartTerminalOutcome(
+  watch: { threadId: string; hostId?: string; crossedRestart?: boolean },
+  status: ThreadWatchOutcome,
+  turnId: string | undefined,
+  probe: UpdateRecoveryStatusProbe | undefined,
+):
+  | { defer: true }
+  | { defer: false; outcome: ThreadWatchOutcome; turnId?: string; restartNote?: string } {
+  const crossedRestart = watch.crossedRestart === true && !watch.hostId;
+  const recoveryStatus = crossedRestart ? probe?.(watch.threadId) : null;
+  if (isUpdateRecoveryDeferring(recoveryStatus)) return { defer: true };
+  delete watch.crossedRestart;
+  if (crossedRestart && recoveryStatus !== "resumed") {
+    return {
+      defer: false,
+      outcome: "interrupted",
+      ...(turnId ? { turnId } : {}),
+      restartNote: `The Host Runtime restarted while this Thread was running; afterwards it read as ${status}, so the work most likely did not finish. Read it, then continue it or start it again.`,
+    };
+  }
+  return { defer: false, outcome: status, ...(turnId ? { turnId } : {}) };
+}
+
+export function evaluateWatchReadFailure(
+  watch: {
+    threadId: string;
+    hostId?: string;
+    crossedRestart?: boolean;
+    observeGraceUntil?: number;
+    unreadableSince?: number;
+    lastReadError?: string;
+    deadline: number;
+  },
+  error: unknown,
+  errorCodeValue: string | undefined,
+  allowTimeout: boolean,
+  graceMs: number,
+  probe: UpdateRecoveryStatusProbe | undefined,
+):
+  | { outcome: ThreadWatchOutcome; turnId?: string; restartNote?: string; interactionId?: string }
+  | undefined {
+  if (watch.observeGraceUntil !== undefined) {
+    if (Date.now() < watch.observeGraceUntil) return undefined;
+    delete watch.observeGraceUntil;
+  }
+  if (watch.crossedRestart && !watch.hostId && isUpdateRecoveryDeferring(probe?.(watch.threadId))) {
+    return undefined;
+  }
+  if (errorCodeValue === "THREAD_NOT_FOUND") {
+    if (watch.crossedRestart && !watch.hostId) {
+      return {
+        outcome: "interrupted",
+        restartNote: `The Host Runtime restarted while this Thread was running, and the Thread could not be opened again (${error instanceof Error ? error.message : String(error)}).`,
+      };
+    }
+    return { outcome: "notFound" };
+  }
+  watch.unreadableSince ??= Date.now();
+  watch.lastReadError = error instanceof Error ? error.message : String(error);
+  if (Date.now() - watch.unreadableSince >= graceMs) return { outcome: "unreadable" };
+  return allowTimeout && Date.now() >= watch.deadline ? { outcome: "timedOut" } : undefined;
+}
 
 export interface ReceiverDelivery {
   threadId: string;

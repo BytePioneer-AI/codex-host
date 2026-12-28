@@ -76,6 +76,7 @@ import type { ChHostClient, ChProjectSnapshot } from "./ch-host-client.ts";
 import { ChHarnessCatalog, type ModelSelection } from "./ch-harness-catalog.ts";
 import type { ChItemDeltaEvent, ChThread } from "./ch-thread-view.ts";
 import { EXTERNAL_RESUME_TEXT, NATIVE_RESUME_INPUT } from "./ch-resume.ts";
+import { ChUpdateRecoveryCache } from "./ch-update-recovery.ts";
 import type { Inspection } from "./harnesses.ts";
 import { nativePermissionView } from "./session-presentation.ts";
 import {
@@ -217,6 +218,7 @@ export class ChSessions {
   private readonly ownerConfigurations = new Map<string, OwnerConfigurationSnapshot>();
   /** Loaded rows accumulate across partial official pages; drafts are not Host Threads. */
   private readonly threads: WebThreadStates;
+  private readonly updateRecovery: ChUpdateRecoveryCache;
   private readonly nativeGoals: ChNativeGoals;
   private drafts = new Map<string, Draft>();
   private readonly draftCalibrations = new WeakMap<Draft, DraftCwdCalibrationHandle>();
@@ -282,6 +284,7 @@ export class ChSessions {
     viewBudget?: ViewMemoryBudgetOptions,
   ) {
     this.threads = new WebThreadStates(viewBudget);
+    this.updateRecovery = new ChUpdateRecoveryCache(host);
     this.fileReferences = new WebFileReferences(
       (id) => this.fileWorkspaceRoots(id),
       undefined,
@@ -411,6 +414,7 @@ export class ChSessions {
             if (full) this.syncedRunningInteractions.clear();
             if (full && this.hostEpoch === epoch) this.threads.forgetKnownTurns();
             if (this.hostEpoch && this.hostEpoch !== epoch) {
+              this.updateRecovery.reset();
               this.headCatalog = undefined;
               this.codexPlanModeSupport = undefined;
               this.publishedRunning.clear();
@@ -1711,18 +1715,7 @@ export class ChSessions {
       "nativeDiscovery",
       !view.thread.parentThreadId && view.thread.canAcceptDirectInput !== false,
     );
-    const lastTurn = view.thread.turns.at(-1);
-    view.log.setProjection(
-      "codexhostResumableTurnId",
-      !view.thread.parentThreadId &&
-        view.thread.canAcceptDirectInput !== false &&
-        !view.thread.archived &&
-        !view.ownerSnapshot?.activeTurnId &&
-        view.thread.status.type === "idle" &&
-        lastTurn?.status === "interrupted"
-        ? lastTurn.id
-        : null,
-    );
+    await this.updateRecovery.projectResumableTurn(view);
     view.log.setProjection("roleSnapshot", this.roleSnapshotOf(view.thread));
     if (view.ownerSnapshot) {
       this.handoffs.set(id, view.ownerSnapshot.handoff ?? null);
@@ -3110,6 +3103,7 @@ export class ChSessions {
         this.fileWorkspaceRoot(id) ?? (await this.ensureLocalWorkspaceRoot(id, signal)),
     );
     this.fileInputs?.register(rpc);
+    this.updateRecovery.register(rpc, () => this.threads.views());
     registerRealtimeVoice(rpc, this.host, this.drafts, (draft) => this.commit(draft, ""));
     rpc.register("codexhost/turnDiffs", async (args) => {
       const parsed = webTurnDiffsRequestSchema.safeParse(requestOf(args));
@@ -3228,6 +3222,7 @@ export class ChSessions {
             : { type: "text", text: EXTERNAL_RESUME_TEXT, text_elements: [] },
         ],
       });
+      this.updateRecovery.markManuallyResumed(threadId);
       if (view.log.projections.codexhostResumableTurnId === turnId)
         view.log.setProjection("codexhostResumableTurnId", null);
       if (!this.realtime) await this.view(threadId).catch(() => undefined);

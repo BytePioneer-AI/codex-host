@@ -6,9 +6,12 @@ import {
   UPDATE_CANCEL_RESTART_WHEN_IDLE_METHOD,
   UPDATE_PREFERENCES_GET_METHOD,
   UPDATE_PREFERENCES_SET_METHOD,
+  UPDATE_RECOVERY_DISMISS_METHOD,
+  UPDATE_RECOVERY_GET_METHOD,
   UPDATE_RESTART_WHEN_IDLE_METHOD,
   isConsoleHostMethod,
   updateCancelRestartWhenIdleParamsSchema,
+  updateEmptyParamsSchema,
   updatePreferencesSetParamsSchema,
   updateRestartWhenIdleParamsSchema,
   updateStartParamsSchema,
@@ -465,7 +468,9 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
       route === "POST /api/update/restart-when-idle" ||
       route === "POST /api/update/cancel-restart-when-idle" ||
       route === "GET /api/update/preferences" ||
-      route === "POST /api/update/preferences"
+      route === "POST /api/update/preferences" ||
+      route === "GET /api/update/recovery" ||
+      route === "POST /api/update/recovery/dismiss"
     ) {
       let validatedStartParams: { autoResume?: boolean | undefined } | undefined;
       let validatedRestartWhenIdleParams: { autoResume?: boolean | undefined } | undefined;
@@ -499,6 +504,13 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
           return;
         }
       }
+      if (route === "POST /api/update/recovery/dismiss") {
+        const parsed = updateEmptyParamsSchema.safeParse(body);
+        if (!parsed.success) {
+          sendJson(response, 400, { error: "Invalid update recovery dismiss payload" });
+          return;
+        }
+      }
       // The independent Host owns one update operation for all connected clients.
       if (await options.host.available()) {
         const method =
@@ -516,7 +528,11 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
                       ? UPDATE_PREFERENCES_GET_METHOD
                       : route === "POST /api/update/preferences"
                         ? UPDATE_PREFERENCES_SET_METHOD
-                        : "codexhost/update/status";
+                        : route === "GET /api/update/recovery"
+                          ? UPDATE_RECOVERY_GET_METHOD
+                          : route === "POST /api/update/recovery/dismiss"
+                            ? UPDATE_RECOVERY_DISMISS_METHOD
+                            : "codexhost/update/status";
         const hostParams =
           method === "codexhost/update/check"
             ? body.force === true
@@ -562,7 +578,9 @@ export function startConsoleServer(options: ConsoleServerOptions): Promise<Runni
       route === "GET /api/update/preferences" ||
       route === "POST /api/update/preferences" ||
       route === "POST /api/update/restart-when-idle" ||
-      route === "POST /api/update/cancel-restart-when-idle"
+      route === "POST /api/update/cancel-restart-when-idle" ||
+      route === "GET /api/update/recovery" ||
+      route === "POST /api/update/recovery/dismiss"
     ) {
       sendJson(response, 503, { error: "Codex Desktop with codexhost is not running" });
       return;

@@ -76,6 +76,42 @@ describe("phone drawer state and gesture hit-testing", () => {
     expect(store.getSnapshot().layoutInfo.sidebar).toBe(before.sidebar);
   });
 
+  it.each([
+    ["fold closed (890 -> 466)", 890, 466],
+    ["unfolded landscape to portrait (890 -> 626)", 890, 626],
+  ] as const)(
+    "resets narrowExpanded when crossing down into phone width (%s)",
+    (_label, from, to) => {
+      const store = createLayoutStore().create();
+      store.actions.setViewportWidth(from);
+      store.actions.toggleSidebar();
+      expect(store.getSnapshot().layoutInfo.narrowExpanded).toBe(true);
+
+      store.actions.setViewportWidth(to);
+      expect(store.getSnapshot().layoutInfo.narrowExpanded).toBe(false);
+    },
+  );
+
+  it("keeps narrowExpanded when unfolding from phone drawer to mid-width and preserves 1280 <-> 890 semantics", () => {
+    const store = createLayoutStore().create();
+    store.actions.setViewportWidth(466);
+    store.actions.setNarrowExpanded(true);
+
+    // Unfolding from phone drawer into mid-width (640..1023) keeps the sidebar open inline.
+    store.actions.setViewportWidth(890);
+    expect(store.getSnapshot().layoutInfo.narrowExpanded).toBe(true);
+
+    // Widening across SIDEBAR_AUTO_COLLAPSE (1024) still drops narrowExpanded and keeps desktop preference.
+    store.actions.setViewportWidth(1280);
+    expect(store.getSnapshot().layoutInfo.narrowExpanded).toBe(false);
+    expect(store.getSnapshot().layoutInfo.sidebarCollapsed).toBe(false);
+
+    // Shrinking back to 890 stays auto-collapsed without mutating desktop sidebarCollapsed.
+    store.actions.setViewportWidth(890);
+    expect(store.getSnapshot().layoutInfo.narrowExpanded).toBe(false);
+    expect(store.getSnapshot().layoutInfo.sidebarCollapsed).toBe(false);
+  });
+
   it("respects protected elements inside inert subtrees via elementsFromPoint", () => {
     const frame = document.createElement("div");
     const surface = document.createElement("div");

@@ -164,6 +164,7 @@
 
 .filterTabs {
   width: 100%;
+  --dsh-st-radius: var(--dsw-radius-md);
 }
 
 .filterTabs :global([role="tab"]) {

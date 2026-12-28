@@ -7,7 +7,7 @@
   height: 32px;
   padding: 0 11px;
   border: none;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-base);
   box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l2);
   font: var(--dsw-font-xs-13);

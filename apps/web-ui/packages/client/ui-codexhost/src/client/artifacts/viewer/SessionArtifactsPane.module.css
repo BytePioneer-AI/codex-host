@@ -26,6 +26,7 @@
 .scopeTabs {
   flex: 0 1 auto;
   min-width: 0;
+  --dsh-st-radius: var(--dsw-radius-md);
 }
 
 .countBadge {

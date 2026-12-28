@@ -191,6 +191,7 @@
 
 .modeControl {
   flex: none;
+  --dsh-st-radius: var(--dsw-radius-md);
 }
 
 .narrowModeRow {

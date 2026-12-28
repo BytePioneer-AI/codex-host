@@ -159,6 +159,7 @@
   --dsh-st-h: 32px;
   --dsh-st-px: 13px;
   --dsh-st-gap: 4px;
+  --dsh-st-radius: var(--dsw-radius-md);
   --dsh-st-text: var(--dsw-alias-label-secondary);
   --dsh-st-fill: color-mix(in srgb, var(--dsw-alias-label-primary) 8%, transparent);
 }
@@ -174,6 +175,7 @@
   --dsh-st-h: 28px;
   --dsh-st-px: 10px;
   --dsh-st-pad: 2px;
+  --dsh-st-radius: var(--dsw-radius-md);
   --dsh-st-fs: var(--dsw-font-xxs-12-font-size);
   --dsh-st-text: var(--dsw-alias-label-secondary);
   --dsh-st-ink: var(--dsw-alias-label-primary);
@@ -201,7 +203,7 @@
   height: 32px;
   padding: 0 11px;
   border: none;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-base);
   box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l2);
   font: var(--dsw-font-xs-13);
@@ -259,7 +261,7 @@
   padding: 0 10px;
   border: none;
   border-block-end: none;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-base);
   box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l2);
   transition:

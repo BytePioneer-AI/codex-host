@@ -17,7 +17,7 @@ import {
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof FsPromises>();
-  return { ...actual, link: vi.fn(actual.link) };
+  return { ...actual, link: vi.fn(actual.link), rm: vi.fn(actual.rm) };
 });
 
 const roots: string[] = [];
@@ -101,6 +101,31 @@ describe("update operation state", () => {
       expect(await readFile(lock, "utf8")).toBe(record);
       expect(await isUpdateOperationActive(root)).toBe(true);
       expect(await acquireUpdateOperationLock(root)).toBeNull();
+    },
+  );
+
+  it.each(["EACCES", "EBUSY"])(
+    "keeps the update busy until an abandoned recovery claim can be removed after %s",
+    async (code) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-busy-claim-"));
+      roots.push(root);
+      const lock = path.join(root, "active-update-v1.lock");
+      const claim = `${lock}.recover-999999999-interrupted`;
+      const record = JSON.stringify({ ownerPid: 999_999_999, statusPath: null });
+      await writeFile(lock, record);
+      await link(lock, claim);
+      vi.mocked(rm).mockRejectedValueOnce(
+        Object.assign(new Error("cannot remove claim"), { code }),
+      );
+
+      await recoverUpdateOperationLock(root);
+      expect(await readFile(lock, "utf8")).toBe(record);
+      expect(await readFile(claim, "utf8")).toBe(record);
+      expect(await acquireUpdateOperationLock(root)).toBeNull();
+
+      await recoverUpdateOperationLock(root);
+      expect(await isUpdateOperationActive(root)).toBe(false);
+      await expect(readFile(claim)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
 

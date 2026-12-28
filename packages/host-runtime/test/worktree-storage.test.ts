@@ -4,6 +4,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  readFile,
   readdir,
   realpath,
   rm,
@@ -50,7 +51,7 @@ import {
   setWorktreeStorageSettings,
   type WorktreeStorageOptions,
 } from "../src/worktree-storage.js";
-import { WORKTREE_SIZE_CACHE_FILE } from "../src/worktree-storage-sizing.js";
+import { measureDirectoryBytes, WORKTREE_SIZE_CACHE_FILE } from "../src/worktree-storage-sizing.js";
 
 const execFileAsync = promisify(execFile);
 const TWO_DAYS_MS = 48 * 60 * 60 * 1000;
@@ -774,5 +775,172 @@ describe("storage summary, safe cache cleanup, and controlled folder open", () =
     expect(summary.sizesIncluded).toBe(true);
     expect(summary.sizesEstimated).toBe(true);
     expect(summary.dataDirBytes).toBe(4096);
+  });
+
+  it("stops deletion when aborted without skipping the live pre-delete active check", async () => {
+    const wtTarget = await delegationWorktreeTarget(repoDir, "abort-active", env);
+    const wtPath = await createWorktreeAt(repoDir, wtTarget.path, "abort-active", {
+      ageMs: TWO_DAYS_MS,
+    });
+    const controller = new AbortController();
+    const calls: boolean[] = [];
+    const opts: WorktreeStorageOptions = {
+      environment: env,
+      knownRepoPaths: [repoDir],
+      signal: controller.signal,
+      findProcessCwds: async () => {
+        calls.push(controller.signal.aborted);
+        if (calls.length === 1) {
+          // Abort right after initial scan completes, before pre-delete loop runs.
+          controller.abort();
+          return [];
+        }
+        return [wtPath];
+      },
+    };
+
+    const cleaned = await cleanManagedWorktrees({ mode: "safe" }, opts);
+    expect(cleaned.removedCount).toBe(0);
+    expect((await lstat(wtPath)).isDirectory()).toBe(true);
+  });
+
+  it("preserves unrelated disk cache entries on forceRefresh and expires disk cache after 5 minutes", async () => {
+    const targetA = await delegationWorktreeTarget(repoDir, "cache-keep-a", env);
+    const targetB = await delegationWorktreeTarget(repoDir, "cache-keep-b", env);
+    const wtA = await createWorktreeAt(repoDir, targetA.path, "cache-keep-a", {
+      ageMs: TWO_DAYS_MS,
+    });
+    await createWorktreeAt(repoDir, targetB.path, "cache-keep-b", { ageMs: TWO_DAYS_MS });
+    await mkdir(path.join(wtA, "node_modules", "lib"), { recursive: true });
+    await writeFile(path.join(wtA, "node_modules", "lib", "data.bin"), "x".repeat(100));
+    await mkdir(path.join(dataDir, "sample-dir"), { recursive: true });
+    await writeFile(path.join(dataDir, "sample-dir", "item.bin"), "y".repeat(200));
+
+    const cacheFile = path.join(dataDir, WORKTREE_SIZE_CACHE_FILE);
+    const t0 = 1_700_000_000_000;
+    const baseOpts: WorktreeStorageOptions = {
+      environment: env,
+      platform: "darwin",
+      findProcessCwds: async () => [],
+      now: () => t0,
+      runDu: async () => ({ status: "unavailable" }),
+    };
+
+    const first = await listManagedWorktrees({ includeSizes: true }, baseOpts);
+    expect(first.sizesIncluded).toBe(true);
+    const beforeKeys = Object.keys(
+      (JSON.parse(await readFile(cacheFile, "utf8")) as { entries: Record<string, unknown> })
+        .entries,
+    );
+    expect(beforeKeys.some((key) => key.includes("cache-keep-a"))).toBe(true);
+
+    // Refreshing dataDir summary with forceRefresh must keep existing worktree cache entries.
+    await getStorageSummary({ includeSizes: true, forceRefresh: true }, baseOpts);
+    const afterKeys = Object.keys(
+      (JSON.parse(await readFile(cacheFile, "utf8")) as { entries: Record<string, unknown> })
+        .entries,
+    );
+    expect(afterKeys.some((key) => key.includes("cache-keep-a"))).toBe(true);
+
+    // Overwriting an existing nested file without changing directory mtime must be picked up after 6 minutes.
+    await writeFile(path.join(wtA, "node_modules", "lib", "data.bin"), "z".repeat(10_000));
+    clearWorktreeStorageSizeCache();
+    const afterTtl = await listManagedWorktrees(
+      { includeSizes: true },
+      { ...baseOpts, now: () => t0 + 6 * 60 * 1000 },
+    );
+    expect(afterTtl.entries.find((e) => e.path === wtA)?.sizeBytes).toBeGreaterThanOrEqual(10_000);
+  });
+
+  it("skips estimated cache entries when allowEstimated is false and isolates aborted callers from in-flight measurements", async () => {
+    const wtTarget = await delegationWorktreeTarget(repoDir, "inflight-iso", env);
+    const wtPath = await createWorktreeAt(repoDir, wtTarget.path, "inflight-iso", {
+      ageMs: TWO_DAYS_MS,
+    });
+    const otherTarget = await delegationWorktreeTarget(repoDir, "inflight-other", env);
+    const otherPath = await createWorktreeAt(repoDir, otherTarget.path, "inflight-other", {
+      ageMs: TWO_DAYS_MS,
+    });
+    await mkdir(path.join(wtPath, "node_modules"), { recursive: true });
+    await writeFile(path.join(wtPath, "node_modules", "a.bin"), "a".repeat(200));
+    await mkdir(path.join(otherPath, "node_modules"), { recursive: true });
+    await writeFile(path.join(otherPath, "node_modules", "b.bin"), "b".repeat(8000));
+
+    // Populate an estimated cache entry via repo sampling.
+    clearWorktreeStorageSizeCache();
+    await listManagedWorktrees(
+      { includeSizes: true, forceRefresh: true },
+      {
+        environment: env,
+        platform: "darwin",
+        findProcessCwds: async () => [],
+        runDu: async (targets) => ({
+          status: "ok",
+          bytes: targets.some((t) => t.endsWith("node_modules")) ? 999_000 : 1_000,
+        }),
+      },
+    );
+    const exactBytes = await measureDirectoryBytes(wtPath, {
+      platform: "darwin",
+      allowEstimated: false,
+      runDu: async () => ({ status: "ok", bytes: 12_345 }),
+    });
+    expect(exactBytes).toBe(12_345);
+
+    // Caller A aborts its signal while caller B (no signal) measures the same path.
+    clearWorktreeStorageSizeCache();
+    const controller = new AbortController();
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    const runDu: WorktreeStorageOptions["runDu"] = async (_targets, duOpts) => {
+      if (duOpts?.signal) {
+        await gateA;
+        return duOpts.signal.aborted ? { status: "aborted" } : { status: "ok", bytes: 1 };
+      }
+      return { status: "ok", bytes: 54_321 };
+    };
+    const promiseA = measureDirectoryBytes(wtPath, {
+      platform: "darwin",
+      signal: controller.signal,
+      runDu,
+    });
+    const promiseB = measureDirectoryBytes(wtPath, { platform: "darwin", runDu });
+    controller.abort();
+    releaseA();
+    expect(await promiseA).toBeNull();
+    expect(await promiseB).toBe(54_321);
+  });
+
+  it("includes deep nested node_modules beyond heavy-dir discovery depth during multi-worktree scans", async () => {
+    const targetA = await delegationWorktreeTarget(repoDir, "deep-nm-a", env);
+    const targetB = await delegationWorktreeTarget(repoDir, "deep-nm-b", env);
+    const wtA = await createWorktreeAt(repoDir, targetA.path, "deep-nm-a", { ageMs: TWO_DAYS_MS });
+    const wtB = await createWorktreeAt(repoDir, targetB.path, "deep-nm-b", { ageMs: TWO_DAYS_MS });
+    for (const wt of [wtA, wtB]) {
+      await mkdir(path.join(wt, "node_modules"), { recursive: true });
+      await writeFile(path.join(wt, "node_modules", "root.bin"), "r".repeat(100));
+      await mkdir(path.join(wt, "packages", "client", "ui", "node_modules"), { recursive: true });
+      await writeFile(
+        path.join(wt, "packages", "client", "ui", "node_modules", "deep.bin"),
+        "d".repeat(10_000),
+      );
+    }
+
+    clearWorktreeStorageSizeCache();
+    const res = await listManagedWorktrees(
+      { includeSizes: true, forceRefresh: true },
+      {
+        environment: env,
+        platform: "darwin",
+        findProcessCwds: async () => [],
+        runDu: async () => ({ status: "unavailable" }),
+      },
+    );
+    expect(res.sizesIncluded).toBe(true);
+    for (const entry of res.entries) {
+      expect(entry.sizeBytes).toBeGreaterThanOrEqual(10_100);
+    }
   });
 });

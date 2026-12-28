@@ -1001,15 +1001,17 @@ export async function cleanManagedWorktrees(
       (await measureDirectoryBytes(entry.path, {
         platform,
         now,
+        allowEstimated: false,
         ...(options.runDu ? { runDu: options.runDu } : {}),
       }).catch(() => null)) ?? 0,
   );
 
   for (let i = 0; i < targetsToRemove.length; i += 1) {
+    if (options.signal?.aborted) break;
     const { entry, forceDirty } = targetsToRemove[i]!;
     const bytesBefore = bytesBeforeList[i] ?? 0;
     const entryKey = await resolvePathComparisonKey(entry.path);
-    const liveActivePaths = await resolveActivePathKeys(options);
+    const liveActivePaths = await resolveActivePathKeys({ ...options, signal: undefined });
     if (liveActivePaths.some((active) => isSameOrWithinKey(active.key, entryKey))) {
       items.push({ path: entry.path, status: "skipped", reason: "active" });
       continue;

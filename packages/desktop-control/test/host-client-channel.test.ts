@@ -389,7 +389,9 @@ it("distinguishes per-request timeout from connection loss while keeping the cha
     channel.request("codexhost/storage/worktrees/list", { includeSizes: true }, 40),
   ).rejects.toMatchObject({
     code: -32093,
-    message: expect.stringMatching(/CH request timed out/i),
+    message: expect.stringMatching(
+      /CH request timed out.*still connected.*outcome may be unknown/i,
+    ),
   });
   expect(slowRequestAborted).toBe(true);
 

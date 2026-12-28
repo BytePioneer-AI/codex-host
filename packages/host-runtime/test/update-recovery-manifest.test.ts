@@ -604,7 +604,11 @@ describe("bounded update shutdown cancellation and AppServerHost snapshot", () =
         body: JSON.stringify({ method: "thread/read", params: { threadId } }),
       });
       expect(rpcRead.status).toBe(200);
-      expect(handleClientRequest).toHaveBeenCalledWith("thread/read", { threadId });
+      expect(handleClientRequest).toHaveBeenCalledWith(
+        "thread/read",
+        { threadId },
+        { signal: expect.any(AbortSignal) },
+      );
 
       await expect(peer.request("turn/start", { threadId })).resolves.toMatchObject({
         error: { code: -32090 },

@@ -213,6 +213,41 @@ export interface ClientInteractionSource {
   respondQuestion(response: JsonValue): Promise<boolean>;
 }
 
+export function toConsoleHostReply(message: JsonValue): ConsoleHostReply {
+  if (isRecord(message) && "result" in message) {
+    return { result: (message.result ?? null) as JsonValue };
+  }
+  const error = isRecord(message) && isRecord(message.error) ? message.error : undefined;
+  return {
+    error: {
+      code: typeof error?.code === "number" ? error.code : -32603,
+      message: typeof error?.message === "string" ? error.message : "Host request failed",
+    },
+  };
+}
+
+export function createControlRequestAbort(
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  onTimeout: () => void,
+): { readonly signal: AbortSignal; dispose(): void } {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => {
+    controller.abort();
+    onTimeout();
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    },
+  };
+}
+
 export interface ClientChannelHostDependencies {
   readonly events: ClientChannelEvents;
   readonly interactions: ClientInteractionSource;
@@ -609,15 +644,14 @@ export class ClientChannelHost {
           }
         : reply;
     };
-    const submit = async (): Promise<ConsoleHostReply> =>
-      normalize(
-        await this.#host.submit(
-          method,
-          params,
-          harnessInstallationRequestTimeoutMs(method, params),
-          options?.signal,
-        ),
+    const submit = async (): Promise<ConsoleHostReply> => {
+      const timeoutMs = harnessInstallationRequestTimeoutMs(method, params);
+      return normalize(
+        await (options?.signal
+          ? this.#host.submit(method, params, timeoutMs, options.signal)
+          : this.#host.submit(method, params, timeoutMs)),
       );
+    };
     const nativeChannel = this.#native;
     const nativeSubmit = async (): Promise<ConsoleHostReply> => {
       if (!nativeChannel)

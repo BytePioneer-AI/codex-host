@@ -610,7 +610,12 @@ type LocalThreadCatalog = {
 };
 
 import { ClientChannelEvents } from "./client-channel-events.js";
-import { ClientChannelHost, prepareClientNativeThreadStart } from "./client-channel-host.js";
+import {
+  ClientChannelHost,
+  createControlRequestAbort,
+  prepareClientNativeThreadStart,
+  toConsoleHostReply,
+} from "./client-channel-host.js";
 import {
   ExternalTurnProjection,
   activePreviewFields,
@@ -1678,13 +1683,7 @@ export class AppServerHost {
           }
         : {}),
       submit: (method, params, timeoutMs, signal) =>
-        this.#handleControlRequest(
-          method,
-          params,
-          timeoutMs ?? CONSOLE_REQUEST_TIMEOUT_MS,
-          "client",
-          signal,
-        ),
+        this.#handleControlRequest(method, params, timeoutMs, "client", signal),
     });
     this.#writer = new OrderedWriter(this.#options.desktopOutput, (value) => {
       this.#noteDesktopReply(value);
@@ -3580,17 +3579,12 @@ export class AppServerHost {
     if (!parsed.success) return { error: { code: -32602, message: "Invalid console request" } };
     const request = parsed.data;
     const id = String(request.id);
-    const requestAbort = new AbortController();
-    const onAbort = () => requestAbort.abort();
-    if (signal?.aborted) requestAbort.abort();
-    else signal?.addEventListener("abort", onAbort, { once: true });
-    let timer: NodeJS.Timeout | undefined;
+    let abort!: ReturnType<typeof createControlRequestAbort>;
     const reply = new Promise<JsonValue>((resolve) => {
       this.#consoleReplies.set(id, resolve);
-      timer = setTimeout(() => {
-        requestAbort.abort();
-        resolve({ id, error: { code: -32093, message: "The Host did not answer in time" } });
-      }, timeoutMs);
+      abort = createControlRequestAbort(timeoutMs, signal, () =>
+        resolve({ id, error: { code: -32093, message: "The Host did not answer in time" } }),
+      );
     });
     const requestThreadId =
       isRecord(request.params) && typeof request.params.threadId === "string"
@@ -3609,7 +3603,7 @@ export class AppServerHost {
           request,
           Buffer.from(JSON.stringify(request)),
           origin,
-          requestAbort.signal,
+          abort.signal,
         ),
       );
     // Serialize deletion with Turn admission and configuration writes from either client.
@@ -3625,20 +3619,9 @@ export class AppServerHost {
           : handle(),
     );
     try {
-      const message = await reply;
-      if (isRecord(message) && "result" in message) {
-        return { result: (message.result ?? null) as JsonValue };
-      }
-      const error = isRecord(message) && isRecord(message.error) ? message.error : undefined;
-      return {
-        error: {
-          code: typeof error?.code === "number" ? error.code : -32603,
-          message: typeof error?.message === "string" ? error.message : "Host request failed",
-        },
-      };
+      return toConsoleHostReply(await reply);
     } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
+      abort.dispose();
       this.#consoleReplies.delete(id);
     }
   }

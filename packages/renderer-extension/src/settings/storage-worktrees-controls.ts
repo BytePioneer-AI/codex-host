@@ -625,6 +625,8 @@ export function mountStorageWorktreesControls(
       wtSummaryEl.textContent = copy.worktreesUnavailable;
       dataSummaryEl.textContent = copy.worktreesUnavailable;
       return;
+    } else {
+      showFeedback(formatErr(settingsRes.reason), "error");
     }
     if (wtRes.status === "rejected") {
       worktreesLoadFailed = true;

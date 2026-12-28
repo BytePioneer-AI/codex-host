@@ -701,4 +701,36 @@ describe("storage-worktrees-controls", () => {
     scope.dispose();
     host.remove();
   });
+
+  it("shows error feedback when getWorktreeStorageSettings fails unexpectedly", async () => {
+    const fixture = makeFixtureData();
+    const client: StorageWorktreesClient = {
+      getWorktreeStorageSettings: vi.fn(async () => {
+        throw new Error("settings boom");
+      }),
+      listManagedWorktrees: vi.fn(async () => fixture.listFast),
+      getStorageSummary: vi.fn(async () => fixture.summaryFast),
+    };
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const scope = new RendererSettingsPageScope();
+    const dispose = mountStorageWorktreesControls(
+      {
+        content: host,
+        signal: scope.signal,
+        runLatest: (op, handlers) => scope.runLatest(op, handlers),
+      },
+      rendererSettingsMessages("zh-CN"),
+      () => client,
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    expect(host.textContent).toContain("settings boom");
+
+    dispose();
+    scope.dispose();
+    host.remove();
+  });
 });

@@ -315,7 +315,9 @@ export class HostClientChannel {
           generation === this.generation
         ) {
           throw Object.assign(
-            new Error("CH request timed out; the Host is still connected. Try again later."),
+            new Error(
+              "CH request timed out; the Host is still connected. Operation outcome may be unknown; verify before retrying.",
+            ),
             { code: -32093 },
           );
         }

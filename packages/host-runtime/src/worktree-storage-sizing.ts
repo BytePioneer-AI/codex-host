@@ -12,7 +12,7 @@ export const HEAVY_IGNORED_DIR_NAMES = new Set(["node_modules", "target"]);
 export const WORKTREE_SIZE_CACHE_FILE = "worktree-size-cache-v1.json";
 
 const MEMORY_SIZE_CACHE_TTL_MS = 5 * 60 * 1000;
-const DISK_SIZE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const DISK_SIZE_CACHE_TTL_MS = MEMORY_SIZE_CACHE_TTL_MS;
 const DISK_SIZE_CACHE_MAX_ENTRIES = 500;
 const DU_SINGLE_TIMEOUT_MS = 20_000;
 const DU_LIGHTWEIGHT_TIMEOUT_MS = 15_000;
@@ -312,7 +312,7 @@ async function calculateDirectoryBytes(
   dir: string,
   options?: {
     readonly skipTopLevelNames?: ReadonlySet<string>;
-    readonly skipDirNames?: ReadonlySet<string>;
+    readonly skipRelativePaths?: ReadonlySet<string>;
     readonly signal?: AbortSignal;
     readonly deadlineMs?: number;
   },
@@ -349,8 +349,10 @@ async function calculateDirectoryBytes(
       }
       if (depth === 0 && options?.skipTopLevelNames?.has(entry.name)) continue;
       if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory() && options?.skipDirNames?.has(entry.name)) continue;
       const fullPath = path.join(current, entry.name);
+      if (entry.isDirectory() && options?.skipRelativePaths?.has(path.relative(dir, fullPath))) {
+        continue;
+      }
       if (entry.isDirectory()) {
         await walk(fullPath, depth + 1);
       } else if (entry.isFile()) {
@@ -363,11 +365,46 @@ async function calculateDirectoryBytes(
   return abortedOrTimedOut ? null : total;
 }
 
+async function collectTargetsExcludingRelativePaths(
+  dir: string,
+  excludeRelativePaths: ReadonlySet<string>,
+): Promise<string[] | null> {
+  const ancestorRels = new Set<string>([""]);
+  for (const rel of excludeRelativePaths) {
+    let parent = path.dirname(rel);
+    while (parent && parent !== ".") {
+      ancestorRels.add(parent);
+      const next = path.dirname(parent);
+      if (next === parent) break;
+      parent = next;
+    }
+  }
+  const targets: string[] = [];
+  const walk = async (current: string, currentRel: string): Promise<boolean> => {
+    const entries = await readdir(current, { withFileTypes: true }).catch(() => null);
+    if (!entries) return false;
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const rel = currentRel ? path.join(currentRel, entry.name) : entry.name;
+      if (excludeRelativePaths.has(rel)) continue;
+      const fullPath = path.join(current, entry.name);
+      if (entry.isDirectory() && ancestorRels.has(rel)) {
+        const ok = await walk(fullPath, rel);
+        if (!ok) return false;
+      } else {
+        targets.push(fullPath);
+      }
+    }
+    return true;
+  };
+  return (await walk(dir, "")) ? targets : null;
+}
+
 export async function measureDirectoryBytesUncached(
   dir: string,
   options?: {
     readonly skipTopLevelNames?: ReadonlySet<string>;
-    readonly excludeDirNames?: readonly string[];
+    readonly excludeRelativePaths?: readonly string[];
     readonly signal?: AbortSignal;
     readonly platform?: NodeJS.Platform;
     readonly timeoutMs?: number;
@@ -378,12 +415,24 @@ export async function measureDirectoryBytesUncached(
   const platform = options?.platform ?? process.platform;
   const timeoutMs = options?.timeoutMs ?? DU_SINGLE_TIMEOUT_MS;
   const duRunner = options?.runDu ?? runDuSkBytes;
+  const skipRelSet =
+    options?.excludeRelativePaths && options.excludeRelativePaths.length > 0
+      ? new Set(options.excludeRelativePaths.map((rel) => path.normalize(rel)))
+      : undefined;
 
   if (platform !== "win32") {
     let outcome: DuOutcome;
-    if (!options?.skipTopLevelNames || options.skipTopLevelNames.size === 0) {
+    if (skipRelSet) {
+      const targets = await collectTargetsExcludingRelativePaths(dir, skipRelSet);
+      if (!targets) return null;
+      if (targets.length === 0) return 0;
+      outcome = await duRunner(targets, {
+        timeoutMs,
+        platform,
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+    } else if (!options?.skipTopLevelNames || options.skipTopLevelNames.size === 0) {
       outcome = await duRunner([dir], {
-        ...(options?.excludeDirNames ? { excludeNames: options.excludeDirNames } : {}),
         timeoutMs,
         platform,
         ...(options?.signal ? { signal: options.signal } : {}),
@@ -399,7 +448,6 @@ export async function measureDirectoryBytesUncached(
       }
       if (targets.length === 0) return 0;
       outcome = await duRunner(targets, {
-        ...(options?.excludeDirNames ? { excludeNames: options.excludeDirNames } : {}),
         timeoutMs,
         platform,
         ...(options?.signal ? { signal: options.signal } : {}),
@@ -412,7 +460,7 @@ export async function measureDirectoryBytesUncached(
 
   return calculateDirectoryBytes(dir, {
     ...(options?.skipTopLevelNames ? { skipTopLevelNames: options.skipTopLevelNames } : {}),
-    ...(options?.excludeDirNames ? { skipDirNames: new Set(options.excludeDirNames) } : {}),
+    ...(skipRelSet ? { skipRelativePaths: skipRelSet } : {}),
     ...(options?.signal ? { signal: options.signal } : {}),
     deadlineMs: Date.now() + timeoutMs,
   });
@@ -426,6 +474,7 @@ export async function measureDirectoryBytes(
     readonly platform?: NodeJS.Platform;
     readonly now?: number;
     readonly forceRefresh?: boolean;
+    readonly allowEstimated?: boolean;
     readonly timeoutMs?: number;
     readonly runDu?: DuRunner;
   },
@@ -433,13 +482,17 @@ export async function measureDirectoryBytes(
   const now = options?.now ?? Date.now();
   const key = sizeCacheKey(dir, options?.skipTopLevelNames);
   const startGeneration = directorySizeGeneration;
+  const allowEstimated = options?.allowEstimated !== false;
+  const shareInFlight = !options?.signal;
   if (!options?.forceRefresh) {
     const cached = directorySizeCache.get(key);
-    if (cached && cached.expiresAt > now) {
+    if (cached && cached.expiresAt > now && (allowEstimated || !cached.estimated)) {
       return cached.bytes;
     }
-    const pending = directorySizeInFlight.get(key);
-    if (pending && pending.generation === startGeneration) return pending.promise;
+    if (shareInFlight) {
+      const pending = directorySizeInFlight.get(key);
+      if (pending && pending.generation === startGeneration) return pending.promise;
+    }
   }
 
   const promise = measureDirectoryBytesUncached(dir, options)
@@ -459,12 +512,14 @@ export async function measureDirectoryBytes(
       return bytes;
     })
     .finally(() => {
-      if (directorySizeInFlight.get(key)?.promise === promise) {
+      if (shareInFlight && directorySizeInFlight.get(key)?.promise === promise) {
         directorySizeInFlight.delete(key);
       }
     });
 
-  directorySizeInFlight.set(key, { promise, generation: startGeneration });
+  if (shareInFlight) {
+    directorySizeInFlight.set(key, { promise, generation: startGeneration });
+  }
   return promise;
 }
 
@@ -511,7 +566,7 @@ export async function populateWorktreeListSizes(
     return { sizesIncluded: options.includeSizes, sizesEstimated: false };
   }
   const cachePath = path.join(options.dataDir, WORKTREE_SIZE_CACHE_FILE);
-  const diskCache = !options.forceRefresh ? await readDiskSizeCache(cachePath) : null;
+  const diskCache = await readDiskSizeCache(cachePath);
   const diskEntries: Record<string, DiskSizeCacheEntry> = { ...(diskCache?.entries ?? {}) };
 
   const fingerprints = await mapWithConcurrency(entries, 12, (entry) =>
@@ -718,14 +773,15 @@ export async function populateWorktreeListSizes(
       });
     }
 
-    // Measure non-heavy remainder of every worktree in the group concurrently.
-    const excludeNames = [...HEAVY_IGNORED_DIR_NAMES];
+    // Measure non-heavy remainder of every worktree in the group concurrently, excluding only the
+    // discovered heavy paths that will be added back from `groupSamples`.
     for (const idx of group) {
       tasks.push(async () => {
         if (options.signal?.aborted) return;
         const entry = entries[idx]!;
+        const discoveredHeavy = heavyDirsByIndex.get(idx) ?? [];
         const lightBytes = await measureDirectoryBytesUncached(entry.path, {
-          excludeDirNames: excludeNames,
+          ...(discoveredHeavy.length > 0 ? { excludeRelativePaths: discoveredHeavy } : {}),
           platform: options.platform,
           timeoutMs: DU_LIGHTWEIGHT_TIMEOUT_MS,
           ...(options.signal ? { signal: options.signal } : {}),
@@ -827,7 +883,7 @@ export async function measureDataDirectorySummaryBytes(
   }
 
   const cachePath = path.join(dataDir, WORKTREE_SIZE_CACHE_FILE);
-  const diskCache = !options.forceRefresh ? await readDiskSizeCache(cachePath) : null;
+  const diskCache = await readDiskSizeCache(cachePath);
   const diskEntries: Record<string, DiskSizeCacheEntry> = { ...(diskCache?.entries ?? {}) };
   let diskCacheDirty = false;
   let totalBytes = 0;

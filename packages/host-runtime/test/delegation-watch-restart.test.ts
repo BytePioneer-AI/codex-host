@@ -9,6 +9,11 @@ import {
   type ThreadSendInput,
 } from "../src/delegation-types.js";
 import { DelegationWatchService } from "../src/delegation-watch.js";
+import type {
+  DelegationWatchSetStore,
+  PersistedWatchSet,
+} from "../src/delegation-watch-set-store.js";
+import type { UpdateRecoveryStatusProbe } from "../src/delegation-watch-notifications.js";
 import type { DelegationWatchStore, PersistedWatch } from "../src/delegation-watch-store.js";
 
 const POLL_MS = 1_000;
@@ -1038,6 +1043,181 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
       expect(fake.sent).toHaveLength(1);
       const parsed = parseThreadWatchNotice(fake.sent[0]!.message);
       expect(parsed).toMatchObject([{ threadId: "child", outcome: "interrupted" }]);
+    } finally {
+      restarted.close();
+    }
+  });
+
+  it("redirects a pinned watch-set member to resumedTurnId instead of trusting the old pre-restart turn", async () => {
+    const setRecords = new Map<string, PersistedWatchSet>();
+    const setStore: DelegationWatchSetStore = {
+      adopt: async () => [...setRecords.values()].map((record) => structuredClone(record)),
+      save: async (record) => {
+        setRecords.set(record.watchSetId, structuredClone(record));
+      },
+      remove: async (id) => {
+        setRecords.delete(id);
+      },
+    };
+    const watchSetId = "ws-redirect-1";
+    await setStore.save({
+      watchSetId,
+      notifyThreadId: "parent",
+      revision: 1,
+      deliveryState: "watching",
+      deadline: Date.now() + 60_000,
+      members: [
+        {
+          threadId: "child",
+          requestedTurnId: "turn-old",
+          label: "child",
+          state: "running",
+          lastObservedAt: new Date().toISOString(),
+        },
+      ],
+    });
+
+    const turnStates: Record<string, DelegationThreadStatus> = {
+      "turn-old": "completed",
+      "turn-new": "running",
+    };
+    const fake = runtime({
+      child: { status: "running", turnId: "turn-new" },
+      parent: { status: "idle" },
+    });
+    fake.read.mockImplementation(async (input: { threadId: string; watchTurnIds?: string[] }) => {
+      if (input.threadId === "parent") {
+        return {
+          threadId: "parent",
+          harnessId: "codex",
+          status: "idle",
+          progress: [],
+          result: { availability: "pending" },
+        } as DelegationThreadSnapshot;
+      }
+      const matchedTurns = (input.watchTurnIds ?? []).flatMap((id) =>
+        turnStates[id] ? [{ turnId: id, status: turnStates[id] }] : [],
+      );
+      return {
+        threadId: "child",
+        harnessId: "pi",
+        status: turnStates["turn-new"] === "completed" ? "completed" : "running",
+        turn: { turnId: "turn-old", status: turnStates["turn-old"]! },
+        matchedTurns,
+        progress: [],
+        result: { availability: "pending" },
+      } as DelegationThreadSnapshot;
+    });
+
+    let probeValue: ReturnType<UpdateRecoveryStatusProbe> = { status: "pending" };
+    const restarted = new DelegationWatchService(fake, {
+      pollIntervalMs: POLL_MS,
+      restoreGraceMs: GRACE_MS,
+      setStore,
+      updateRecoveryProbe: (threadId) => (threadId === "child" ? probeValue : null),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+      expect(fake.sent).toEqual([]);
+
+      probeValue = { status: "resuming" };
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+      expect(fake.sent).toEqual([]);
+
+      // Auto-resume started turn-new; old turn-old is terminal and must NOT complete the watch set.
+      probeValue = { status: "resumed", resumedTurnId: "turn-new" };
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+      expect(fake.sent).toEqual([]);
+      expect(setRecords.get(watchSetId)?.members[0]?.requestedTurnId).toBe("turn-new");
+
+      // Only when turn-new finishes should the watch set report completion with turnId turn-new.
+      turnStates["turn-new"] = "completed";
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+      expect(fake.sent).toHaveLength(1);
+      expect(fake.sent[0]!.message).toContain("allCompleted");
+      expect(fake.sent[0]!.message).toContain("child");
+      expect(fake.sent[0]!.message).toContain("completed");
+      expect(setRecords.size).toBe(0);
+    } finally {
+      restarted.close();
+    }
+  });
+
+  it("reports interrupted instead of false completion when a pinned watch-set member resumes without resumedTurnId", async () => {
+    const setRecords = new Map<string, PersistedWatchSet>();
+    const setStore: DelegationWatchSetStore = {
+      adopt: async () => [...setRecords.values()].map((record) => structuredClone(record)),
+      save: async (record) => {
+        setRecords.set(record.watchSetId, structuredClone(record));
+      },
+      remove: async (id) => {
+        setRecords.delete(id);
+      },
+    };
+    await setStore.save({
+      watchSetId: "ws-no-turn-id",
+      notifyThreadId: "parent",
+      revision: 1,
+      deliveryState: "watching",
+      deadline: Date.now() + 60_000,
+      members: [
+        {
+          threadId: "child",
+          requestedTurnId: "turn-old",
+          label: "child",
+          state: "running",
+          lastObservedAt: new Date().toISOString(),
+        },
+      ],
+    });
+    const fake = runtime({
+      child: { status: "completed", turnId: "turn-old" },
+      parent: { status: "idle" },
+    });
+    const restarted = new DelegationWatchService(fake, {
+      pollIntervalMs: POLL_MS,
+      restoreGraceMs: GRACE_MS,
+      setStore,
+      updateRecoveryProbe: (threadId) => (threadId === "child" ? { status: "resumed" } : null),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+      expect(fake.sent).toHaveLength(1);
+      expect(fake.sent[0]!.message).toContain("memberInterrupted");
+      expect(fake.sent[0]!.message).toContain("without returning its ID");
+    } finally {
+      restarted.close();
+    }
+  });
+
+  it("defers a stale pre-restart terminal read for a single watch until resumedTurnId is observed", async () => {
+    const store = memoryStore();
+    const fake = runtime({
+      child: { status: "running", turnId: "turn-old" },
+      parent: { status: "idle" },
+    });
+    const first = service(fake, store);
+    await first.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 });
+    first.close();
+
+    fake.update("child", { status: "completed", turnId: "turn-old" });
+    const restarted = new DelegationWatchService(fake, {
+      pollIntervalMs: POLL_MS,
+      restoreGraceMs: GRACE_MS,
+      store,
+      updateRecoveryProbe: (threadId) =>
+        threadId === "child" ? { status: "resumed", resumedTurnId: "turn-new" } : null,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+      expect(fake.sent).toEqual([]);
+
+      fake.update("child", { status: "completed", turnId: "turn-new" });
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2);
+      expect(fake.sent).toHaveLength(1);
+      expect(parseThreadWatchNotice(fake.sent[0]!.message)).toMatchObject([
+        { threadId: "child", outcome: "completed" },
+      ]);
     } finally {
       restarted.close();
     }

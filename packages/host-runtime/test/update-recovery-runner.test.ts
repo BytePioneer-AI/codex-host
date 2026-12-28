@@ -15,8 +15,10 @@ import {
 import {
   UPDATE_RECOVERY_STALE_MANIFEST_MS,
   UpdateRecoveryRunner,
+  createHostUpdateRecoveryRunner,
   type UpdateRecoveryThreadResumeOutcome,
 } from "../src/update-recovery-runner.js";
+import { ExternalThreadQueue } from "../src/external-thread-queue.js";
 import { handleHostUpdateRequest } from "../src/update-rpc.js";
 
 const tempDirs: string[] = [];
@@ -245,5 +247,83 @@ describe("UpdateRecoveryRunner", () => {
     expect(dismiss1.result).toEqual({ dismissed: true });
     expect(dismiss2.result).toEqual({ dismissed: true });
     expect(runner.getState().recovery?.dismissed).toBe(true);
+  });
+
+  it("captures resumedTurnId and cancels/skips duplicate auto-resume when a manual turn starts first", async () => {
+    const dataDir = await makeTempDir();
+    const now = Date.now();
+    await writeUpdateRecoveryManifest(
+      dataDir,
+      makeManifest({
+        createdAtMs: now,
+        threads: [
+          makeThread("t-cancel-pending", { harnessId: "codex", interruptedAtMs: now }),
+          makeThread("t-cancel-resuming", { harnessId: "codex", interruptedAtMs: now }),
+          makeThread("t-normal-codex", { harnessId: "codex", interruptedAtMs: now }),
+        ],
+      }),
+    );
+
+    const readStarted = Promise.withResolvers<void>();
+    const releaseRead = Promise.withResolvers<void>();
+    const startedTurns: string[] = [];
+    let registeredProbe:
+      | ((
+          threadId: string,
+        ) => { status: string; resumedTurnId?: string } | string | null | undefined)
+      | undefined;
+
+    const hostRecovery = createHostUpdateRecoveryRunner({
+      dataDirectory: dataDir,
+      queue: new ExternalThreadQueue(),
+      waitForPlugins: async () => undefined,
+      locateExternalThread: async () => ({ kind: "not-found" }),
+      resolveExternalThread: async () => ({ kind: "not-found" }),
+      startNextQueuedExternalTurn: async () => undefined,
+      publishExternalQueue: async () => undefined,
+      registerWatchProbe: (probe) => {
+        registeredProbe = probe;
+        if (probe) {
+          // Cancel pending thread after prepare() and before begin() runs it.
+          expect(hostRecovery.noteExternalTurnStart("t-cancel-pending")).toBe(true);
+        }
+      },
+      diagnose: () => undefined,
+      handleClientRequest: async (method, params) => {
+        const threadId = (params as { threadId?: string }).threadId ?? "";
+        if (method === "thread/read") {
+          if (threadId === "t-cancel-resuming") {
+            readStarted.resolve();
+            await releaseRead.promise;
+          }
+          return { result: { thread: { id: threadId, archived: false } } };
+        }
+        if (method === "thread/resume") {
+          return { result: { thread: { id: threadId } } };
+        }
+        if (method === "turn/start") {
+          startedTurns.push(threadId);
+          // Runner must ignore its own turn/start calls.
+          expect(hostRecovery.noteExternalTurnStart(threadId)).toBe(false);
+          return { result: { turn: { id: `resumed-${threadId}` } } };
+        }
+        return { result: {} };
+      },
+    });
+
+    await hostRecovery.start();
+    await readStarted.promise;
+    // Cancel in-flight resuming thread while thread/read is still awaiting.
+    expect(hostRecovery.noteExternalTurnStart("t-cancel-resuming")).toBe(true);
+    releaseRead.resolve();
+    await hostRecovery.runner.whenIdle();
+
+    expect(startedTurns).toEqual(["t-normal-codex"]);
+    expect(registeredProbe?.("t-normal-codex")).toEqual({
+      status: "resumed",
+      resumedTurnId: "resumed-t-normal-codex",
+    });
+    expect(registeredProbe?.("t-cancel-pending")).toBeNull();
+    expect(registeredProbe?.("t-cancel-resuming")).toBeNull();
   });
 });

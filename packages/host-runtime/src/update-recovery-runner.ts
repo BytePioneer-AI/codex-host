@@ -20,15 +20,20 @@ import {
   type UpdateRecoveryManifest,
   type UpdateRecoveryThreadSnapshot,
 } from "./update-recovery-manifest.js";
+import type { UpdateRecoveryStatusProbe } from "./delegation-watch-notifications.js";
 import type { HostUpdateRecoveryStateSource } from "./update-rpc.js";
 
 export const UPDATE_RECOVERY_STALE_MANIFEST_MS = 10 * 60 * 1000;
 export const UPDATE_RECOVERY_MAX_CONCURRENCY = 2;
 
 export type UpdateRecoveryThreadResumeOutcome =
-  | { status: "resumed" }
+  | { status: "resumed"; resumedTurnId?: string }
   | { status: "skipped"; reason?: string }
   | { status: "failed"; error: string };
+
+export interface UpdateRecoveryResumeContext {
+  isCancelled(): boolean;
+}
 
 export interface UpdateRecoveryRunnerOptions {
   dataDirectory: string;
@@ -38,6 +43,7 @@ export interface UpdateRecoveryRunnerOptions {
   consumeManifest?: (dataDirectory: string) => Promise<UpdateRecoveryManifest | null>;
   resumeThread: (
     thread: UpdateRecoveryThreadSnapshot,
+    context?: UpdateRecoveryResumeContext,
   ) => Promise<UpdateRecoveryThreadResumeOutcome>;
   onStateChanged?: (state: UpdateRecoveryState) => void;
   diagnose?: (error: unknown, context?: string) => void;
@@ -82,6 +88,8 @@ export class UpdateRecoveryRunner implements HostUpdateRecoveryStateSource {
   #closed = false;
   #record: UpdateRecoveryRecord | null = null;
   #pendingSnapshots: UpdateRecoveryThreadSnapshot[] = [];
+  readonly #resumedTurnIds = new Map<string, string>();
+  readonly #cancelledThreadIds = new Set<string>();
   #activeRun: Promise<void> | null = null;
   #extraTasks: Promise<void>[] = [];
 
@@ -211,6 +219,36 @@ export class UpdateRecoveryRunner implements HostUpdateRecoveryStateSource {
     return entry?.status ?? null;
   }
 
+  threadProbe(threadId: string): ReturnType<UpdateRecoveryStatusProbe> {
+    const status = this.threadStatus(threadId);
+    if (!status) return null;
+    const resumedTurnId = status === "resumed" ? this.#resumedTurnIds.get(threadId) : undefined;
+    return resumedTurnId ? { status, resumedTurnId } : { status };
+  }
+
+  /**
+   * Cancels or skips auto-resume for a thread when a manual Turn starts first.
+   * Removes pending entries immediately and marks resuming entries cancelled so
+   * the worker skips issuing a duplicate `turn/start`.
+   */
+  cancelPendingThread(threadId: string): boolean {
+    if (!this.#record) return false;
+    const index = this.#record.threads.findIndex((thread) => thread.threadId === threadId);
+    if (index < 0) return false;
+    const entry = this.#record.threads[index]!;
+    if (entry.status === "pending") {
+      this.#cancelledThreadIds.add(threadId);
+      this.#record.threads.splice(index, 1);
+      this.#notifyChanged();
+      return true;
+    }
+    if (entry.status === "resuming") {
+      this.#cancelledThreadIds.add(threadId);
+      return true;
+    }
+    return false;
+  }
+
   isAutoResumingThread(threadId: string): boolean {
     if (this.#closed) return false;
     const status = this.threadStatus(threadId);
@@ -247,15 +285,31 @@ export class UpdateRecoveryRunner implements HostUpdateRecoveryStateSource {
   async #runOne(snapshot: UpdateRecoveryThreadSnapshot): Promise<void> {
     const entry = this.#record?.threads.find((thread) => thread.threadId === snapshot.threadId);
     if (!entry || entry.status !== "pending") return;
+    if (this.#cancelledThreadIds.has(snapshot.threadId)) {
+      if (this.#record) {
+        const index = this.#record.threads.indexOf(entry);
+        if (index >= 0) this.#record.threads.splice(index, 1);
+      }
+      this.#notifyChanged();
+      return;
+    }
     entry.status = "resuming";
     delete entry.error;
     this.#notifyChanged();
+    const context: UpdateRecoveryResumeContext = {
+      isCancelled: () => this.#closed || this.#cancelledThreadIds.has(snapshot.threadId),
+    };
     try {
-      const outcome = await this.#options.resumeThread(snapshot);
+      const outcome = await this.#options.resumeThread(snapshot, context);
       if (outcome.status === "resumed") {
         entry.status = "resumed";
+        if (outcome.resumedTurnId) {
+          this.#resumedTurnIds.set(snapshot.threadId, outcome.resumedTurnId);
+        } else {
+          this.#resumedTurnIds.delete(snapshot.threadId);
+        }
         delete entry.error;
-      } else if (outcome.status === "skipped") {
+      } else if (outcome.status === "skipped" || this.#cancelledThreadIds.has(snapshot.threadId)) {
         if (this.#record) {
           const index = this.#record.threads.indexOf(entry);
           if (index >= 0) this.#record.threads.splice(index, 1);
@@ -265,9 +319,16 @@ export class UpdateRecoveryRunner implements HostUpdateRecoveryStateSource {
         entry.error = boundedRecoveryError(outcome.error);
       }
     } catch (error) {
-      this.#options.diagnose?.(error, `Auto-resume failed for thread ${snapshot.threadId}`);
-      entry.status = "failed";
-      entry.error = boundedRecoveryError(error);
+      if (this.#cancelledThreadIds.has(snapshot.threadId)) {
+        if (this.#record) {
+          const index = this.#record.threads.indexOf(entry);
+          if (index >= 0) this.#record.threads.splice(index, 1);
+        }
+      } else {
+        this.#options.diagnose?.(error, `Auto-resume failed for thread ${snapshot.threadId}`);
+        entry.status = "failed";
+        entry.error = boundedRecoveryError(error);
+      }
     }
     this.#notifyChanged();
   }
@@ -293,15 +354,27 @@ export interface HostUpdateRecoveryAdapters {
   startNextQueuedExternalTurn(thread: ExternalThread): Promise<void>;
   publishExternalQueue(threadId: string): Promise<void>;
   handleClientRequest(method: string, params: unknown): Promise<HostClientRequestReply>;
-  registerWatchProbe(
-    probe: ((threadId: string) => UpdateRecoveryThreadStatus | null) | undefined,
-  ): void;
+  registerWatchProbe(probe: UpdateRecoveryStatusProbe | undefined): void;
   diagnose(error: unknown, context?: string): void;
 }
 
 function replyErrorMessage(reply: HostClientRequestReply): string | null {
   if ("error" in reply) return reply.error.message || "Host request failed";
   return null;
+}
+
+function replyTurnId(reply: HostClientRequestReply): string | undefined {
+  if ("error" in reply) return undefined;
+  const result = reply.result;
+  if (typeof result !== "object" || result === null || Array.isArray(result)) return undefined;
+  const turn = (result as { turn?: unknown }).turn;
+  if (typeof turn === "object" && turn !== null && !Array.isArray(turn)) {
+    const id = (turn as { id?: unknown }).id;
+    if (typeof id === "string" && id.trim().length > 0) return id;
+  }
+  const turnId = (result as { turnId?: unknown }).turnId;
+  if (typeof turnId === "string" && turnId.trim().length > 0) return turnId;
+  return undefined;
 }
 
 function isThreadArchivedOrMissingReply(reply: HostClientRequestReply): boolean {
@@ -353,14 +426,41 @@ async function runBoundedConcurrency<T>(
 export function createHostUpdateRecoveryRunner(adapters: HostUpdateRecoveryAdapters): {
   runner: UpdateRecoveryRunner;
   start(): Promise<void>;
+  noteExternalTurnStart(threadId: string): boolean;
   close(): void;
 } {
   let closed = false;
+  const selfStarting = new Set<string>();
+  const startRecoveryTurn = async (
+    threadId: string,
+    harnessId: string,
+    context?: UpdateRecoveryResumeContext,
+  ): Promise<UpdateRecoveryThreadResumeOutcome> => {
+    if (closed || context?.isCancelled()) {
+      return { status: "skipped", reason: "Cancelled before auto-resume Turn started" };
+    }
+    selfStarting.add(threadId);
+    try {
+      const startReply = await adapters.handleClientRequest("turn/start", {
+        threadId,
+        turnTrigger: "resume_interrupted_task",
+        input: buildAutoResumeTurnInput(harnessId),
+      });
+      const startErr = replyErrorMessage(startReply);
+      if (startErr) return { status: "failed", error: startErr };
+      const resumedTurnId = replyTurnId(startReply);
+      return resumedTurnId ? { status: "resumed", resumedTurnId } : { status: "resumed" };
+    } finally {
+      selfStarting.delete(threadId);
+    }
+  };
   const runner = new UpdateRecoveryRunner({
     dataDirectory: adapters.dataDirectory,
     diagnose: adapters.diagnose,
-    resumeThread: async (snapshot) => {
-      if (closed) return { status: "failed", error: "Host is closing" };
+    resumeThread: async (snapshot, context) => {
+      if (closed || context?.isCancelled()) {
+        return { status: "skipped", reason: "Host is closing or manually resumed" };
+      }
       if (snapshot.harnessId === "codex") {
         const readReply = await adapters.handleClientRequest("thread/read", {
           threadId: snapshot.threadId,
@@ -371,38 +471,34 @@ export function createHostUpdateRecoveryRunner(adapters: HostUpdateRecoveryAdapt
         }
         const readErr = replyErrorMessage(readReply);
         if (readErr) return { status: "failed", error: readErr };
+        if (closed || context?.isCancelled()) {
+          return { status: "skipped", reason: "Cancelled before thread/resume" };
+        }
         const resumeReply = await adapters.handleClientRequest("thread/resume", {
           threadId: snapshot.threadId,
         });
         const resumeErr = replyErrorMessage(resumeReply);
         if (resumeErr) return { status: "failed", error: resumeErr };
-        const startReply = await adapters.handleClientRequest("turn/start", {
-          threadId: snapshot.threadId,
-          turnTrigger: "resume_interrupted_task",
-          input: buildAutoResumeTurnInput("codex"),
-        });
-        const startErr = replyErrorMessage(startReply);
-        return startErr ? { status: "failed", error: startErr } : { status: "resumed" };
+        return startRecoveryTurn(snapshot.threadId, "codex", context);
       }
 
       await adapters.waitForPlugins();
-      if (closed) return { status: "failed", error: "Host is closing" };
+      if (closed || context?.isCancelled()) {
+        return { status: "skipped", reason: "Host is closing or manually resumed" };
+      }
       const location = await adapters.locateExternalThread(snapshot.threadId);
       if (location.kind !== "external" || location.record.archived) {
         return { status: "skipped", reason: "External Thread is archived or missing" };
+      }
+      if (closed || context?.isCancelled()) {
+        return { status: "skipped", reason: "Cancelled before thread/resume" };
       }
       const resumeReply = await adapters.handleClientRequest("thread/resume", {
         threadId: snapshot.threadId,
       });
       const resumeErr = replyErrorMessage(resumeReply);
       if (resumeErr) return { status: "failed", error: resumeErr };
-      const startReply = await adapters.handleClientRequest("turn/start", {
-        threadId: snapshot.threadId,
-        turnTrigger: "resume_interrupted_task",
-        input: buildAutoResumeTurnInput(snapshot.harnessId),
-      });
-      const startErr = replyErrorMessage(startReply);
-      return startErr ? { status: "failed", error: startErr } : { status: "resumed" };
+      return startRecoveryTurn(snapshot.threadId, snapshot.harnessId, context);
     },
   });
 
@@ -435,7 +531,7 @@ export function createHostUpdateRecoveryRunner(adapters: HostUpdateRecoveryAdapt
     runner,
     async start(): Promise<void> {
       const prepared = await runner.prepare();
-      adapters.registerWatchProbe((threadId) => runner.threadStatus(threadId));
+      adapters.registerWatchProbe((threadId) => runner.threadProbe(threadId));
       const queueLoaded = await adapters.queue.loadFromPersistence({
         autoResume: prepared.autoResumeActive,
         interruptedThreadIds: prepared.autoResumingThreadIds,
@@ -449,6 +545,10 @@ export function createHostUpdateRecoveryRunner(adapters: HostUpdateRecoveryAdapt
       if (prepared.autoResumeActive && queueLoaded.autoStartThreadIds.length > 0) {
         runner.trackAuxiliary(startIdleQueuedThreads(queueLoaded.autoStartThreadIds));
       }
+    },
+    noteExternalTurnStart(threadId: string): boolean {
+      if (selfStarting.has(threadId)) return false;
+      return runner.cancelPendingThread(threadId);
     },
     close(): void {
       closed = true;

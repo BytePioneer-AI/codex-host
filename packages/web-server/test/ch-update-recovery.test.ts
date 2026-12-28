@@ -263,3 +263,124 @@ it("lights up codexhostResumableTurnId for manual/failed update recovery threads
     UPDATE_RECOVERY_DISMISS_METHOD,
   ]);
 });
+
+it("hides manual resume for interrupted native turns while auto-recovery is pending or resuming", async () => {
+  const baseRecovery: UpdateRecoveryRecord = {
+    fromVersion: "1.0.0",
+    toVersion: "1.1.0",
+    createdAtMs: 2_000_000,
+    autoResume: true,
+    dismissed: false,
+    threads: [
+      {
+        threadId: "thread-pending",
+        harnessId: "codex",
+        title: "Pending auto-resume",
+        turnId: "turn-1",
+        parentThreadId: null,
+        wasWaitingForInteraction: false,
+        status: "pending",
+      },
+      {
+        threadId: "thread-resuming",
+        harnessId: "codex",
+        title: "Resuming auto-resume",
+        turnId: "turn-2",
+        parentThreadId: null,
+        wasWaitingForInteraction: false,
+        status: "resuming",
+      },
+      {
+        threadId: "thread-failed",
+        harnessId: "codex",
+        title: "Failed auto-resume",
+        turnId: "turn-3",
+        parentThreadId: null,
+        wasWaitingForInteraction: false,
+        status: "failed",
+        error: "boom",
+      },
+      {
+        threadId: "thread-manual",
+        harnessId: "codex",
+        title: "Manual recovery",
+        turnId: "turn-4",
+        parentThreadId: null,
+        wasWaitingForInteraction: true,
+        status: "manual",
+      },
+    ],
+  };
+
+  for (const [threadId, turnId] of [
+    ["thread-pending", "turn-1"],
+    ["thread-resuming", "turn-2"],
+  ] as const) {
+    assert.equal(
+      resolveResumableTurnId(
+        {
+          thread: {
+            id: threadId,
+            archived: false,
+            status: { type: "idle" },
+            turns: [{ id: turnId, status: "interrupted", items: [] }],
+          },
+        },
+        baseRecovery,
+      ),
+      null,
+    );
+    // Even if the banner was dismissed, do not expose manual resume while runner is still active.
+    assert.equal(
+      resolveResumableTurnId(
+        {
+          thread: {
+            id: threadId,
+            archived: false,
+            status: { type: "idle" },
+            turns: [{ id: turnId, status: "interrupted", items: [] }],
+          },
+        },
+        { ...baseRecovery, dismissed: true },
+      ),
+      null,
+    );
+  }
+
+  assert.equal(
+    resolveResumableTurnId(
+      {
+        thread: {
+          id: "thread-failed",
+          archived: false,
+          status: { type: "idle" },
+          turns: [{ id: "turn-3", status: "interrupted", items: [] }],
+        },
+      },
+      baseRecovery,
+    ),
+    "turn-3",
+  );
+  assert.equal(
+    resolveResumableTurnId(
+      {
+        thread: {
+          id: "thread-manual",
+          archived: false,
+          status: { type: "idle" },
+          turns: [{ id: "turn-4", status: "interrupted", items: [] }],
+        },
+      },
+      baseRecovery,
+    ),
+    "turn-4",
+  );
+
+  const cache = new ChUpdateRecoveryCache({
+    request: async <T>(): Promise<T> => ({ recovery: baseRecovery }) as T,
+  });
+  assert.equal(await cache.isAutoResuming("thread-pending", true), true);
+  assert.equal(await cache.isAutoResuming("thread-resuming"), true);
+  assert.equal(await cache.isAutoResuming("thread-failed"), false);
+  assert.equal(await cache.isAutoResuming("thread-manual"), false);
+});

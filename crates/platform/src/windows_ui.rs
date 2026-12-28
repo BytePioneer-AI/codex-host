@@ -54,6 +54,7 @@ fn shell_execute_result(code: usize) -> io::Result<()> {
 }
 
 pub fn open_external_url(url: &str) -> io::Result<()> {
+    let _ = allow_set_foreground_any();
     let operation = wide_null("open");
     let url = wide_null(url);
     let result = unsafe {

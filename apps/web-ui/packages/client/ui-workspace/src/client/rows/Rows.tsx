@@ -20,6 +20,7 @@ import {
   IconCopyOutlineRegular,
   IconEllipsisOutlineRegular,
   IconFolderCloseRegular,
+  IconFolderOpenOutlineRegular,
   IconFolderOpenRegular,
   IconNewChatOutlineRegular,
   IconSettingsOutlineRegular,
@@ -68,6 +69,7 @@ import {
 } from "./thread-tree-presentation.ts";
 import { isSectionRowMoving } from "./section-dnd.ts";
 import { useTouchWorkspaceDrag } from "./use-touch-workspace-drag.ts";
+import { parseOpenRootMenuIndex, resolveOpenLocalFolderLabelKey } from "./workspace-open-folder.ts";
 
 /**
  * Whether a pointer event landed on an interactive in-row control (collapse
@@ -285,6 +287,7 @@ export function ProjectRowItem({
   onToggle,
   onCreate,
   copyWorkingDirectory,
+  openWorkingDirectory,
   pin,
   actions: suppliedActions,
   drag: suppliedDrag,
@@ -301,6 +304,7 @@ export function ProjectRowItem({
   onToggle: () => void;
   onCreate: () => void;
   copyWorkingDirectory: (cwd: string) => void;
+  openWorkingDirectory?: ((folderPath: string) => void) | undefined;
   pin?: { pinned: boolean; toggle: () => void } | undefined;
   /** Local Workspace actions; absent for the ungrouped bucket and remote Workspaces. */
   actions?:
@@ -354,6 +358,12 @@ export function ProjectRowItem({
         ? [row.cwd]
         : [];
   const multiRoot = folderPaths.length > 1;
+  const canOpenLocalFolder =
+    !row.remote &&
+    row.workspaceId !== undefined &&
+    folderPaths.length > 0 &&
+    openWorkingDirectory !== undefined;
+  const openLocalFolderLabel = canOpenLocalFolder ? t(resolveOpenLocalFolderLabelKey()) : "";
   const workspaceMenuItems: MenuEntry[] = [
     ...(pin ? [{ id: "pin", label: pinLabel, icon: <PinIcon /> }] : []),
     ...(actions?.settings
@@ -385,6 +395,29 @@ export function ProjectRowItem({
                 id: "copy-working-directory",
                 label: t("menu.copyWorkingDirectory"),
                 icon: <IconCopyOutlineRegular />,
+              },
+        ]
+      : []),
+    ...(canOpenLocalFolder
+      ? [
+          multiRoot
+            ? {
+                id: "open-local-folder",
+                label: openLocalFolderLabel,
+                icon: <IconFolderOpenOutlineRegular />,
+                submenu: folderPaths.map((folderPath, index) => ({
+                  id: `open-root:${index}`,
+                  label:
+                    index === 0
+                      ? `${workspaceTitleOf(folderPath) || folderPath} (${t("workspaceSettings.primary")})`
+                      : workspaceTitleOf(folderPath) || folderPath,
+                  icon: <IconFolderCloseRegular />,
+                })),
+              }
+            : {
+                id: "open-local-folder",
+                label: openLocalFolderLabel,
+                icon: <IconFolderOpenOutlineRegular />,
               },
         ]
       : []),
@@ -534,6 +567,11 @@ export function ProjectRowItem({
                 const targetPath = Number.isInteger(idx) ? folderPaths[idx] : undefined;
                 if (targetPath !== undefined) copyWorkingDirectory(targetPath);
               }
+              if (id === "open-local-folder" && folderPaths[0] !== undefined)
+                openWorkingDirectory?.(folderPaths[0]);
+              const openRootIdx = parseOpenRootMenuIndex(id);
+              if (openRootIdx !== undefined && folderPaths[openRootIdx] !== undefined)
+                openWorkingDirectory?.(folderPaths[openRootIdx]!);
               if (id === "move") actions?.moveToSection?.();
               if (id === "delete") actions?.delete();
             }}

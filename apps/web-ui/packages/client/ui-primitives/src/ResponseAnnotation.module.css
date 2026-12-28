@@ -69,6 +69,7 @@
   padding: 0;
   border: none;
   border-radius: 999px;
+  corner-shape: round;
   background: none;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;

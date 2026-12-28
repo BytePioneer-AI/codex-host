@@ -13,6 +13,8 @@ export const SIDEBAR_BROWSER_PATH = "/api/sidebar-browser";
 export const SIDEBAR_BROWSER_FORWARD_PATH = "/api/sidebar-browser/forward";
 /** Authenticated HTTP prefix serving controlled files downloaded inside the sidebar browser. */
 export const SIDEBAR_BROWSER_DOWNLOADS_PATH = "/api/sidebar-browser/downloads";
+/** Local-only HTTP endpoint syncing/clearing imported site cookies in the collaborative browser. */
+export const SIDEBAR_BROWSER_COOKIES_PATH = "/api/sidebar-browser/cookies";
 /** Remote event pushing updated Agent-collaborative sidebar browser tab summaries to Web clients. */
 export const SIDEBAR_BROWSER_COLLAB_CHANGED_EVENT = "codexhost/sidebar-browser/collab-changed";
 /** Remote RPC method listing active Agent-collaborative sidebar browser tabs on connect/reconnect. */
@@ -420,6 +422,169 @@ export type SidebarBrowserForwardFallbackReason =
   | "peer-offline"
   | "peer-unsupported"
   | "forward-failed";
+
+export type SidebarBrowserCookieSameSite = "Strict" | "Lax" | "None";
+
+/** One cookie payload synchronized from desktop-shell into the collaborative browser context. */
+export interface SidebarBrowserCookieInput {
+  readonly site: string;
+  readonly name: string;
+  readonly value: string;
+  readonly domain?: string;
+  readonly hostOnly?: boolean;
+  readonly path?: string;
+  readonly url?: string;
+  readonly secure?: boolean;
+  readonly httpOnly?: boolean;
+  readonly sameSite?: SidebarBrowserCookieSameSite;
+  /** Unix timestamp in seconds; omit for session cookies. */
+  readonly expires?: number;
+}
+
+export type SidebarBrowserCookieSyncRequest =
+  | {
+      readonly action: "sync";
+      readonly sites: readonly string[];
+      readonly cookies: readonly SidebarBrowserCookieInput[];
+      readonly replace?: boolean;
+    }
+  | {
+      readonly action: "clear";
+      readonly site: string;
+    };
+
+export const SIDEBAR_BROWSER_COOKIE_MAX_SITES = 256;
+export const SIDEBAR_BROWSER_COOKIE_MAX_COUNT = 4096;
+const MAX_COOKIE_SITE_LENGTH = 255;
+const MAX_COOKIE_NAME_LENGTH = 256;
+const MAX_COOKIE_VALUE_LENGTH = 16 * 1024;
+const MAX_COOKIE_PATH_LENGTH = 2048;
+
+function isCookieSiteHostname(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const normalized = value
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+|\.+$/g, "");
+  if (normalized.length === 0 || normalized.length > MAX_COOKIE_SITE_LENGTH) return false;
+  if (!normalized.includes(".")) return false;
+  return /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/u.test(normalized) && !normalized.includes("..");
+}
+
+function normalizeCookieSite(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+|\.+$/g, "");
+}
+
+function isCookieSameSite(value: unknown): value is SidebarBrowserCookieSameSite {
+  return value === "Strict" || value === "Lax" || value === "None";
+}
+
+function parseSidebarBrowserCookieInput(value: unknown): SidebarBrowserCookieInput | undefined {
+  const item = record(value);
+  if (!item) return undefined;
+  const {
+    site,
+    name,
+    value: cookieValue,
+    domain,
+    hostOnly,
+    path,
+    url,
+    secure,
+    httpOnly,
+    sameSite,
+    expires,
+  } = item;
+  if (!isCookieSiteHostname(site)) return undefined;
+  if (!text(name, MAX_COOKIE_NAME_LENGTH) || name.length === 0) return undefined;
+  if (!text(cookieValue, MAX_COOKIE_VALUE_LENGTH)) return undefined;
+  const hasDomain = domain !== undefined;
+  const hasUrl = url !== undefined;
+  if (!hasDomain && !hasUrl) return undefined;
+  if (hasDomain && (!text(domain, MAX_COOKIE_SITE_LENGTH) || domain.trim().length === 0)) {
+    return undefined;
+  }
+  if (hasUrl) {
+    if (!text(url, SIDEBAR_BROWSER_MAX_URL_LENGTH) || url.trim().length === 0) return undefined;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (hostOnly !== undefined && typeof hostOnly !== "boolean") return undefined;
+  if (path !== undefined && (!text(path, MAX_COOKIE_PATH_LENGTH) || !path.startsWith("/"))) {
+    return undefined;
+  }
+  if (secure !== undefined && typeof secure !== "boolean") return undefined;
+  if (httpOnly !== undefined && typeof httpOnly !== "boolean") return undefined;
+  if (sameSite !== undefined && !isCookieSameSite(sameSite)) return undefined;
+  if (expires !== undefined && (typeof expires !== "number" || !Number.isFinite(expires))) {
+    return undefined;
+  }
+  return {
+    site: normalizeCookieSite(site),
+    name,
+    value: cookieValue,
+    ...(hasDomain ? { domain: domain.trim() } : {}),
+    ...(hostOnly === undefined ? {} : { hostOnly }),
+    ...(path === undefined ? {} : { path }),
+    ...(hasUrl ? { url: url.trim() } : {}),
+    ...(secure === undefined ? {} : { secure }),
+    ...(httpOnly === undefined ? {} : { httpOnly }),
+    ...(sameSite === undefined ? {} : { sameSite }),
+    ...(expires !== undefined && expires > 0 ? { expires } : {}),
+  };
+}
+
+export function parseSidebarBrowserCookieSyncRequest(
+  value: unknown,
+): SidebarBrowserCookieSyncRequest | undefined {
+  const body = record(value);
+  if (!body) return undefined;
+  if (body.action === "clear") {
+    if (!isCookieSiteHostname(body.site)) return undefined;
+    return { action: "clear", site: normalizeCookieSite(body.site) };
+  }
+  if (body.action !== "sync") return undefined;
+  if (
+    !Array.isArray(body.sites) ||
+    body.sites.length === 0 ||
+    body.sites.length > SIDEBAR_BROWSER_COOKIE_MAX_SITES
+  ) {
+    return undefined;
+  }
+  if (!Array.isArray(body.cookies) || body.cookies.length > SIDEBAR_BROWSER_COOKIE_MAX_COUNT) {
+    return undefined;
+  }
+  const sites: string[] = [];
+  const siteSet = new Set<string>();
+  for (const rawSite of body.sites) {
+    if (!isCookieSiteHostname(rawSite)) return undefined;
+    const normalized = normalizeCookieSite(rawSite);
+    if (!siteSet.has(normalized)) {
+      siteSet.add(normalized);
+      sites.push(normalized);
+    }
+  }
+  if (body.replace !== undefined && typeof body.replace !== "boolean") return undefined;
+  const cookies: SidebarBrowserCookieInput[] = [];
+  for (const rawCookie of body.cookies) {
+    const parsed = parseSidebarBrowserCookieInput(rawCookie);
+    if (!parsed || !siteSet.has(parsed.site)) return undefined;
+    cookies.push(parsed);
+  }
+  return {
+    action: "sync",
+    sites,
+    cookies,
+    ...(body.replace === undefined ? {} : { replace: body.replace }),
+  };
+}
 
 export type SidebarBrowserForwardScope = "local" | "remote";
 

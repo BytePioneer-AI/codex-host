@@ -365,6 +365,7 @@
   "summaryIsland.toggleClose": "Übersichtsleiste ausblenden",
   "summaryIsland.toggleOpen": "Übersichtsleiste einblenden",
   "title": "Sessions importieren",
+  "uiCards.action.cancel": "Abbrechen",
   "untitled": "Unbenannte Session",
   "usage.cache.average": "Ø-Cache-Treffer",
   "usage.cache.latest": "Letzter Cache-Treffer (CH)",

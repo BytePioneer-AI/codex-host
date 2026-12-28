@@ -153,6 +153,7 @@ export async function runSharedHostService(
         const runtimePath = hostEnvironment.CODEXHOST_HOST_RUNTIME_PATH;
         let runningTasksCount = (): number => 0;
         let runningTasksList = (): readonly UpdateRunningTask[] => [];
+        let refreshRunningTasks = (): Promise<void> => Promise.resolve();
         const activeWorkListeners = new Set<() => void>();
         const updateCoordinator =
           runtimePath && hasLauncherManagedUpdateRuntime(hostEnvironment, runtimePath)
@@ -161,6 +162,7 @@ export async function runSharedHostService(
                 environment: hostEnvironment,
                 runningTaskCount: () => runningTasksCount(),
                 runningTasks: () => runningTasksList(),
+                refreshRunningTasks: () => refreshRunningTasks(),
                 onActiveWorkChanged: (listener) => {
                   activeWorkListeners.add(listener);
                   return () => {
@@ -242,6 +244,11 @@ export async function runSharedHostService(
         });
         runningTasksList = () =>
           mergeUpdateRunningTasks([host, ...desktops].map((instance) => instance.runningTasks()));
+        refreshRunningTasks = async () => {
+          await Promise.allSettled(
+            [host, ...desktops].map((instance) => instance.refreshUnobservedActiveSubagents()),
+          );
+        };
         runningTasksCount = () =>
           new Set([
             ...official.officialRuntimeScope.owner.activeThreadIds,
@@ -253,6 +260,13 @@ export async function runSharedHostService(
         const unsubscribeHostActivity = host.subscribeActiveWorkChanged(notifyActiveWorkChanged);
         const running = host.run();
         let stopping = false;
+        let admissionClosed = false;
+        const beginShutdown = () => {
+          admissionClosed = true;
+          owner.beginShutdown();
+          host.beginShutdown();
+          for (const desktop of desktops) desktop.beginShutdown();
+        };
         const closeAll = () => {
           for (const desktop of desktops) desktop.close();
           host.close();
@@ -261,6 +275,7 @@ export async function runSharedHostService(
         const stop = async (stopOptions?: { reason?: string }) => {
           if (stopping) return;
           stopping = true;
+          beginShutdown();
           const intent = updateCoordinator?.resolvePendingUpdateIntent
             ? await updateCoordinator.resolvePendingUpdateIntent()
             : (updateCoordinator?.pendingUpdateIntent?.() ?? null);
@@ -336,7 +351,8 @@ export async function runSharedHostService(
             nativeSession: (streams) => nativeRelaySession(official.officialRuntimeScope, streams),
             externalSession: (streams) => owner.createSession(streams),
             shutdown: {
-              isStopping: () => stopping,
+              isStopping: () => stopping || admissionClosed,
+              beginStop: beginShutdown,
               runningTasks: () => runningTasksCount(),
               stop,
             },

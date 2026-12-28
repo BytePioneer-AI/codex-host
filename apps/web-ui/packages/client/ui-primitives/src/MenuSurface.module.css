@@ -23,12 +23,21 @@
   anchor-name: var(--dsh-menu-anchor);
 }
 
-/* Optional directional enter animation: grows from the edge attached to its trigger. */
+/* Optional directional enter animation: grows from the edge attached to its trigger.
+ * Keep opacity off `.surface` so it never forms a Backdrop Root that suppresses
+ * `.material`'s `backdrop-filter` during enter/exit transitions. */
 .surface[data-animate-side] {
   --dsh-surface-enter-x: 0px;
   --dsh-surface-enter-y: calc(-1 * var(--dsw-enter-offset));
   transform-origin: top left;
+}
+
+.surface[data-animate-side]:not([data-leaving="true"]) {
   animation: menuSurfaceEnter var(--dsw-duration-normal) var(--dsw-ease-out) backwards;
+}
+
+.surface[data-animate-side]:not([data-leaving="true"]) > * {
+  animation: menuSurfaceFadeIn var(--dsw-duration-normal) var(--dsw-ease-out) backwards;
 }
 
 .surface[data-animate-side="bottom"][data-animate-align="center"] {
@@ -85,22 +94,37 @@
   animation: menuSurfaceExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
 }
 
+.surface[data-leaving="true"] > * {
+  animation: menuSurfaceFadeOut var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
 @keyframes menuSurfaceEnter {
   from {
-    opacity: 0;
     transform: translate3d(var(--dsh-surface-enter-x, 0px), var(--dsh-surface-enter-y, -4px), 0)
       scale(var(--dsw-enter-scale));
+    box-shadow: none;
   }
   to {
-    opacity: 1;
     transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes menuSurfaceFadeIn {
+  from {
+    opacity: 0;
   }
 }
 
 @keyframes menuSurfaceExit {
   to {
-    opacity: 0;
     transform: scale(0.98);
+    box-shadow: none;
+  }
+}
+
+@keyframes menuSurfaceFadeOut {
+  to {
+    opacity: 0;
   }
 }
 
@@ -146,8 +170,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .surface[data-animate-side],
-  .surface[data-leaving="true"] {
+  .surface[data-animate-side]:not([data-leaving="true"]),
+  .surface[data-animate-side]:not([data-leaving="true"]) > *,
+  .surface[data-leaving="true"],
+  .surface[data-leaving="true"] > * {
     animation: none;
   }
 }

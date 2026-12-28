@@ -1,5 +1,5 @@
 import { registerRealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
-import type { WorkspaceFileApplication } from "./workspace-file-actions.ts";
+import { isRemoteHostCaller, type WorkspaceFileApplication } from "./workspace-file-actions.ts";
 import {
   extractStartedTurnId,
   matchesLocalWorkspaceCatalogMember,
@@ -100,7 +100,7 @@ import { ChNativeGoals, goalCommand, goalReceipt, parseGoalArguments } from "./c
 import { WebSkills } from "./skills.ts";
 import { hostThreadIdSchema } from "@codexhost/shared-contracts";
 import { ChThreadEditing, composerSuggestionsParam, suggestionSwitch } from "./ch-thread-edit.ts";
-import { ChThreadRewind } from "./ch-thread-rewind.ts";
+import { ChThreadRewind, type RewindMessageRequest } from "./ch-thread-rewind.ts";
 import { canEditQueuedInput, takeQueuedItemForEdit } from "./ch-queue-edit.ts";
 import { editedNativeInput } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
@@ -3213,6 +3213,13 @@ export class ChSessions {
       if (view.log.projections.codexhostResumableTurnId !== turnId)
         throw new RpcError("session/turn-changed", "This Turn is no longer available to resume.");
       const threadId = view.thread.id;
+      if (await this.updateRecovery.isAutoResuming(threadId, true)) {
+        view.log.setProjection("codexhostResumableTurnId", null);
+        throw new RpcError(
+          "session/turn-changed",
+          "Auto-resume is already in progress for this Thread.",
+        );
+      }
       await this.host.request("turn/start", {
         threadId,
         turnTrigger: "resume_interrupted_task",
@@ -3267,7 +3274,7 @@ export class ChSessions {
       });
     });
     rpc.register("codexhost/rewindMessage", async (args) => {
-      const request = requestOf<{ sessionId: string; atSeq: number } | null>(args);
+      const request = requestOf<RewindMessageRequest | null>(args);
       if (
         typeof request !== "object" ||
         request === null ||
@@ -3284,6 +3291,7 @@ export class ChSessions {
         host: this.host,
         threadId: id,
         seq: request.atSeq,
+        rangeId: request.rangeId,
         displayed: this.threads.view(id),
         read: () => this.view(id),
         reconcile: async (confirmedRewind, historyMayHaveChanged = confirmedRewind) => {
@@ -4486,14 +4494,6 @@ export class ChSessions {
         ),
       };
     });
-    const isRemoteHostCaller = (context: {
-      relay: boolean;
-      auth?: { local: boolean } | undefined;
-      loopback?: boolean | undefined;
-    }): boolean =>
-      context.relay ||
-      (context.auth !== undefined ? !context.auth.local : context.loopback === false);
-
     rpc.register("session/workspacePathApplications", async (args, context) => {
       // Like opening, the list describes the Host desktop; relayed and remote callers do not see it.
       if (isRemoteHostCaller(context) || !this.fileApplications) return [];

@@ -678,8 +678,9 @@ export function startNativeHeaderChromeBridge(
     }
   };
 
-  const computeState = (): NativeHeaderChromeState => {
-    const phone = doc.querySelector<HTMLElement>("[data-phone]");
+  const computeState = (
+    phone: HTMLElement | null = doc.querySelector<HTMLElement>("[data-phone]"),
+  ): NativeHeaderChromeState => {
     const covered = isCovered(options.panelInfo.getSnapshot().activePanelId);
 
     if (phone === null || covered) return HIDDEN_STATE;
@@ -722,16 +723,31 @@ export function startNativeHeaderChromeBridge(
         })
       : null;
 
-  const refreshResizeTargets = (): void => {
+  const unobserveAllResizeTargets = (): void => {
+    if (resizeObserver === null || observedResizeTargets.size === 0) return;
+    for (const prev of observedResizeTargets) {
+      resizeObserver.unobserve(prev);
+    }
+    observedResizeTargets.clear();
+  };
+
+  const refreshResizeTargets = (phone: HTMLElement | null, visible: boolean): void => {
     if (resizeObserver === null) return;
+    if (phone === null) {
+      unobserveAllResizeTargets();
+      return;
+    }
+    // Keep swipe/modal hidden passes layout-read free once phone targets are already tracked.
+    if (!visible && observedResizeTargets.size > 0) return;
     const nextTargets = new Set<Element>();
-    const phone = doc.querySelector("[data-phone]");
-    if (phone !== null) nextTargets.add(phone);
+    nextTargets.add(phone);
     const leading = doc.querySelector("[data-shell-leading]");
     if (leading !== null) nextTargets.add(leading);
     const header = doc.querySelector("[data-conversation-header]");
     if (header !== null) nextTargets.add(header);
-    const corner = findHeaderCorner(doc, win);
+    const corner = visible
+      ? findHeaderCorner(doc, win)
+      : doc.querySelector("[data-conversation-header-corner]");
     if (corner !== null) nextTargets.add(corner);
 
     for (const prev of observedResizeTargets) {
@@ -750,10 +766,9 @@ export function startNativeHeaderChromeBridge(
 
   const sync = (): void => {
     if (disposed) return;
-    const next = computeState();
-    if (next.visible) {
-      refreshResizeTargets();
-    }
+    const phone = doc.querySelector<HTMLElement>("[data-phone]");
+    const next = computeState(phone);
+    refreshResizeTargets(phone, next.visible);
     syncHtmlActiveAttribute(next.visible);
     emitState(next);
   };

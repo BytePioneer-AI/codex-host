@@ -3,7 +3,23 @@ import type { DelegationTurnNotifier, ThreadWatchOutcome } from "./delegation-ty
 import type { PersistedWatchSet } from "./delegation-watch-set-store.js";
 import type { PersistedWatch } from "./delegation-watch-store.js";
 
-export type UpdateRecoveryStatusProbe = (threadId: string) => UpdateRecoveryThreadStatus | null;
+export interface UpdateRecoveryThreadProbeInfo {
+  status: UpdateRecoveryThreadStatus;
+  resumedTurnId?: string;
+}
+
+export type UpdateRecoveryStatusProbe = (
+  threadId: string,
+) => UpdateRecoveryThreadStatus | UpdateRecoveryThreadProbeInfo | null;
+
+export function readUpdateRecoveryProbe(
+  probe: UpdateRecoveryStatusProbe | undefined,
+  threadId: string,
+): UpdateRecoveryThreadProbeInfo | null {
+  const raw = probe?.(threadId);
+  if (!raw) return null;
+  return typeof raw === "string" ? { status: raw } : raw;
+}
 
 export function isUpdateRecoveryDeferring(
   status: UpdateRecoveryThreadStatus | null | undefined,
@@ -11,19 +27,101 @@ export function isUpdateRecoveryDeferring(
   return status === "pending" || status === "resuming";
 }
 
+/**
+ * Checks update-recovery status for a crossed-restart watch-set member with a pinned turn ID.
+ * Returns `{ defer: true }` while auto-resume is pending/resuming, or redirects
+ * `member.requestedTurnId` to `resumedTurnId` when a new recovery Turn was started.
+ */
+export async function reconcileCrossedRestartMemberTurn<
+  TPage extends {
+    status: string;
+    turn?: { turnId: string } | null | undefined;
+    matchedTurns?: { turnId: string }[] | undefined;
+    pendingQuestions?: readonly unknown[] | undefined;
+  },
+>(
+  watch: {
+    threadId: string;
+    hostId?: string | undefined;
+    crossedRestart?: boolean | undefined;
+    cursor?: { turnNumber?: number | undefined; scannedTo?: number | undefined } | undefined;
+  },
+  member: { requestedTurnId?: string | undefined } | undefined,
+  page: TPage,
+  probe: UpdateRecoveryStatusProbe | undefined,
+  reread: () => Promise<TPage>,
+  readMember: (page: TPage, turnId: string) => Promise<TPage>,
+  isCurrent: () => boolean,
+): Promise<{ defer: true } | { defer: false; redirected: boolean; page: TPage }> {
+  let redirected = false;
+  if (watch.crossedRestart && !watch.hostId && member?.requestedTurnId) {
+    const recovery = readUpdateRecoveryProbe(probe, watch.threadId);
+    if (isUpdateRecoveryDeferring(recovery?.status)) return { defer: true };
+    if (
+      recovery?.status === "resumed" &&
+      recovery.resumedTurnId &&
+      recovery.resumedTurnId !== member.requestedTurnId
+    ) {
+      member.requestedTurnId = recovery.resumedTurnId;
+      delete watch.cursor;
+      delete watch.crossedRestart;
+      redirected = true;
+      if (
+        page.turn?.turnId !== member.requestedTurnId &&
+        !page.matchedTurns?.some((t) => t.turnId === member.requestedTurnId)
+      ) {
+        page = await reread();
+        if (!isCurrent()) return { defer: true };
+      }
+    }
+  }
+  if (member?.requestedTurnId) {
+    page = await readMember(page, member.requestedTurnId);
+    if (!isCurrent()) return { defer: true };
+  }
+  if (
+    watch.crossedRestart &&
+    member?.requestedTurnId &&
+    !page.turn &&
+    !page.pendingQuestions?.length
+  ) {
+    const recovery = !watch.hostId ? readUpdateRecoveryProbe(probe, watch.threadId) : null;
+    if (isUpdateRecoveryDeferring(recovery?.status)) return { defer: true };
+    page = { ...page, status: "interrupted" };
+  }
+  return { defer: false, redirected, page };
+}
+
 export function resolveCrossedRestartTerminalOutcome(
   watch: { threadId: string; hostId?: string; crossedRestart?: boolean },
   status: ThreadWatchOutcome,
   turnId: string | undefined,
   probe: UpdateRecoveryStatusProbe | undefined,
+  requestedTurnId?: string,
 ):
   | { defer: true }
   | { defer: false; outcome: ThreadWatchOutcome; turnId?: string; restartNote?: string } {
   const crossedRestart = watch.crossedRestart === true && !watch.hostId;
-  const recoveryStatus = crossedRestart ? probe?.(watch.threadId) : null;
-  if (isUpdateRecoveryDeferring(recoveryStatus)) return { defer: true };
+  const recovery = crossedRestart ? readUpdateRecoveryProbe(probe, watch.threadId) : null;
+  if (isUpdateRecoveryDeferring(recovery?.status)) return { defer: true };
+  if (crossedRestart && recovery?.status === "resumed") {
+    if (recovery.resumedTurnId) {
+      if (turnId && turnId !== recovery.resumedTurnId) return { defer: true };
+      delete watch.crossedRestart;
+      return { defer: false, outcome: status, ...(turnId ? { turnId } : {}) };
+    }
+    if (requestedTurnId) {
+      delete watch.crossedRestart;
+      return {
+        defer: false,
+        outcome: "interrupted",
+        ...(turnId ? { turnId } : {}),
+        restartNote: `The Host Runtime restarted while this Thread was running and started a recovery Turn without returning its ID; the earlier Turn ${requestedTurnId} read as ${status}, so completion of the recovered work cannot be verified. Read it to check its progress.`,
+      };
+    }
+  }
   delete watch.crossedRestart;
-  if (crossedRestart && recoveryStatus !== "resumed") {
+  if (crossedRestart && recovery?.status !== "resumed") {
     return {
       defer: false,
       outcome: "interrupted",
@@ -56,7 +154,11 @@ export function evaluateWatchReadFailure(
     if (Date.now() < watch.observeGraceUntil) return undefined;
     delete watch.observeGraceUntil;
   }
-  if (watch.crossedRestart && !watch.hostId && isUpdateRecoveryDeferring(probe?.(watch.threadId))) {
+  if (
+    watch.crossedRestart &&
+    !watch.hostId &&
+    isUpdateRecoveryDeferring(readUpdateRecoveryProbe(probe, watch.threadId)?.status)
+  ) {
     return undefined;
   }
   if (errorCodeValue === "THREAD_NOT_FOUND") {

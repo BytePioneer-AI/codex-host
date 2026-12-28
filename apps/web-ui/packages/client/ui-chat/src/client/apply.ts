@@ -422,7 +422,9 @@ export function apply(ctx: Context): void {
             editMessage: messageEditing
               ? (seq, text) => messageEditing.send(sessionId, seq, text)
               : undefined,
-            rewindMessage: canRewind ? (seq) => messageRewind.rewind(sessionId, seq) : undefined,
+            rewindMessage: canRewind
+              ? (seq, rangeId) => messageRewind.rewind(sessionId, seq, rangeId)
+              : undefined,
             restoreRewoundPrompt:
               canRewind && composerRestore !== undefined
                 ? (input) => composerRestore.restoreRewoundPrompt(sessionId, input)

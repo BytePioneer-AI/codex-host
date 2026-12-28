@@ -49,6 +49,7 @@
   padding: 0;
   border: 0;
   border-radius: 999px;
+  corner-shape: round;
   background: transparent;
   color: inherit;
   cursor: pointer;
@@ -196,6 +197,7 @@
   padding: 0;
   border: 0;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--dsw-alias-button-contrast-fill);
   color: var(--dsw-alias-label-primary-inverted);
   cursor: pointer;
@@ -505,6 +507,7 @@
   padding: 0;
   border: 0;
   border-radius: 999px;
+  corner-shape: round;
   cursor: pointer;
   flex: none;
   transition:

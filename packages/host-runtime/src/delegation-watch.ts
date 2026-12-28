@@ -15,7 +15,7 @@ import type { DelegationWatchSetStore, PersistedWatchSet } from "./delegation-wa
 import {
   SuppressedWatchTurns,
   evaluateWatchReadFailure,
-  isUpdateRecoveryDeferring,
+  reconcileCrossedRestartMemberTurn,
   resolveCrossedRestartTerminalOutcome,
   type ReceiverDelivery,
   type SuppressionOwners,
@@ -1611,24 +1611,25 @@ export class DelegationWatchService {
       !watch.hostId || (readStartedAt >= watch.deadline && epoch === (watch.nudgeEpoch ?? 0));
     let observed;
     let page: DelegationThreadSnapshot | undefined;
+    let redirectedMemberTurn = false;
     try {
       page = await read;
       if (!current()) return false;
-      if (member?.requestedTurnId)
-        page = await readMemberTurn(page, member.requestedTurnId, (watch.cursor ??= {}), (range) =>
-          this.#readTarget(watch.hostId, watch.threadId, range, signal),
-        );
-      if (!current()) return false;
-      if (
-        watch.crossedRestart &&
-        member?.requestedTurnId &&
-        !page.turn &&
-        !page.pendingQuestions?.length
-      ) {
-        if (!watch.hostId && isUpdateRecoveryDeferring(this.#updateRecoveryProbe?.(watch.threadId)))
-          return false;
-        page = { ...page, status: "interrupted" };
-      }
+      const reconciled = await reconcileCrossedRestartMemberTurn(
+        watch,
+        member,
+        page,
+        this.#updateRecoveryProbe,
+        () => this.#readTarget(watch.hostId, watch.threadId, observationRange([watch]), signal),
+        (nextPage, turnId) =>
+          readMemberTurn(nextPage, turnId, (watch.cursor ??= {}), (range) =>
+            this.#readTarget(watch.hostId, watch.threadId, range, signal),
+          ),
+        current,
+      );
+      if (reconciled.defer) return false;
+      redirectedMemberTurn = reconciled.redirected;
+      page = reconciled.page;
       observed = this.#evaluateSnapshot(watch, page, allowTimeout(), fullHistoryRead);
     } catch (error) {
       if (!current()) return false;
@@ -1644,7 +1645,10 @@ export class DelegationWatchService {
         const state =
           observed?.outcome ??
           (page ? (page.status === "running" ? "running" : "pending") : member.state);
-        const changed = member.state !== state || member.label !== (watch.title ?? member.label);
+        const changed =
+          redirectedMemberTurn ||
+          member.state !== state ||
+          member.label !== (watch.title ?? member.label);
         if (state === "running" && !barrier.memberStartedAt.has(member))
           barrier.memberStartedAt.set(member, Date.now());
         Object.assign(member, {
@@ -1693,6 +1697,7 @@ export class DelegationWatchService {
         snapshot.status as ThreadWatchOutcome,
         turnId,
         this.#updateRecoveryProbe,
+        watch.member?.requestedTurnId,
       );
       if (resolved.defer) return undefined;
       return {

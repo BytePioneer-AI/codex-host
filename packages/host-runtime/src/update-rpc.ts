@@ -4,6 +4,9 @@ import path from "node:path";
 import { HarnessPreferencesStore } from "@codexhost/harness-plugin-files";
 import type { JsonRpcRequest, JsonValue } from "@codexhost/protocol-core";
 import {
+  REMOTE_SSH_SETUP_METHOD,
+  REMOTE_UPDATE_METHOD,
+  RUNTIME_STATUS_METHOD,
   UPDATE_CANCEL_RESTART_WHEN_IDLE_METHOD,
   UPDATE_PREFERENCES_GET_METHOD,
   UPDATE_PREFERENCES_SET_METHOD,
@@ -11,6 +14,8 @@ import {
   UPDATE_RECOVERY_GET_METHOD,
   UPDATE_RESTART_WHEN_IDLE_METHOD,
   jsonValueSchema,
+  remoteSshSetupParamsSchema,
+  remoteUpdateParamsSchema,
   updateCancelRestartWhenIdleParamsSchema,
   updateCancelRestartWhenIdleResultSchema,
   updateCheckParamsSchema,
@@ -34,8 +39,37 @@ import {
 } from "@codexhost/shared-contracts";
 import { formatUpdateError } from "@codexhost/update-manager";
 
-import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
+import { errorMessage, rpcEnvelope, rpcError } from "./desktop-rpc.js";
+import type { RuntimeMaintenance } from "./runtime-maintenance.js";
 import type { HostUpdateCoordinator } from "./update-coordinator.js";
+
+/** Returns true for remote runtime version management and SSH setup RPC methods. */
+export function isRuntimeMaintenanceMethod(method: string): boolean {
+  return (
+    method === RUNTIME_STATUS_METHOD ||
+    method === REMOTE_UPDATE_METHOD ||
+    method === REMOTE_SSH_SETUP_METHOD
+  );
+}
+
+/** Dispatches remote runtime status, update, and SSH setup RPC requests. */
+export async function handleRuntimeMaintenanceRequest(
+  maintenance: RuntimeMaintenance | undefined,
+  request: JsonRpcRequest,
+): Promise<JsonValue> {
+  try {
+    if (!maintenance) throw new Error("Runtime version management is unavailable in this build");
+    const result =
+      request.method === RUNTIME_STATUS_METHOD
+        ? await maintenance.status()
+        : request.method === REMOTE_SSH_SETUP_METHOD
+          ? await maintenance.setupSsh(remoteSshSetupParamsSchema.parse(request.params))
+          : await maintenance.start(remoteUpdateParamsSchema.parse(request.params).version);
+    return rpcEnvelope(request, { result: jsonValueSchema.parse(result) });
+  } catch (error) {
+    return rpcError(request, -32090, errorMessage(error));
+  }
+}
 
 /** Resolves the persisted background staging preference from the shared Host preferences store. */
 export async function readUpdateBackgroundStagingPreference(

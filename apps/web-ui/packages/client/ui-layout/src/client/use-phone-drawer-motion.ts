@@ -890,8 +890,16 @@ export function usePhoneDrawerMotion(
       const nextWidth = element.offsetWidth;
       if (nextWidth === width) return;
       width = nextWidth;
-      cancel();
-      animate(requested.current);
+      if (gesture !== null) {
+        cancel();
+        return;
+      }
+      stopMotion(false);
+      velocity = 0;
+      target = requested.current ? 0 : -width;
+      x = target;
+      setPresent(requested.current);
+      paint(false);
     });
     resize.observe(element);
     controls.current = {

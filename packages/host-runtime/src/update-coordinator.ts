@@ -115,6 +115,7 @@ export interface CreateHostUpdateCoordinatorOptions {
   npmRelease?: NpmReleaseAvailability;
   runningTaskCount?(): number;
   runningTasks?(): readonly UpdateRunningTask[];
+  refreshRunningTasks?(): void | Promise<void>;
   onActiveWorkChanged?(listener: () => void): () => void;
   onUpdateStarting?(intent: HostUpdatePendingIntent): void;
   diagnose?(error: unknown): void;
@@ -358,6 +359,7 @@ export function createHostUpdateCoordinator(
     ...(options.onActiveWorkChanged
       ? { subscribeActiveWorkChanged: options.onActiveWorkChanged }
       : {}),
+    ...(options.refreshRunningTasks ? { refreshWaitableState: options.refreshRunningTasks } : {}),
     now,
     ...(options.restartWhenIdlePollMs !== undefined
       ? { pollIntervalMs: options.restartWhenIdlePollMs }

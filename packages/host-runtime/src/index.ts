@@ -6,11 +6,14 @@ import { packageMetadata as protocolCore } from "@codexhost/protocol-core";
 import { packageMetadata as sharedContracts } from "@codexhost/shared-contracts";
 import { packageMetadata as updateManager } from "@codexhost/update-manager";
 
-export { loadHarnessPlugins } from "./harness-plugin-loader.js";
+export { createImportGate, loadHarnessPlugins } from "./harness-plugin-loader.js";
 export type {
+  ImportGate,
+  ImportGateSlot,
   LoadHarnessPluginsOptions,
   HarnessPluginDiagnostic,
 } from "./harness-plugin-loader.js";
+export { isLoadTimeoutPlaceholder } from "./harness-plugin-loader.js";
 export { HarnessPluginRegistry } from "./harness-plugin-registry.js";
 export { installedHarnessPluginOptions } from "./installed-harness-plugins.js";
 export { ClientChannelEvents } from "./client-channel-events.js";

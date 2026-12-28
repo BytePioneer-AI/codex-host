@@ -107,11 +107,12 @@ export function resolveResumableTurnId(
   ) {
     return null;
   }
+  const entry = recovery?.threads.find((candidate) => candidate.threadId === view.thread.id);
+  if (entry?.status === "pending" || entry?.status === "resuming") return null;
   const lastTurn = view.thread.turns.at(-1);
   if (lastTurn?.status === "interrupted") return lastTurn.id;
   if (!recovery || recovery.dismissed) return null;
   if (manuallyResumedThreadIds?.has(view.thread.id)) return null;
-  const entry = recovery.threads.find((candidate) => candidate.threadId === view.thread.id);
   if (!entry || (entry.status !== "manual" && entry.status !== "failed")) return null;
   if (lastTurn) {
     if (entry.turnId !== null) {
@@ -176,6 +177,12 @@ export class ChUpdateRecoveryCache {
   async peek(): Promise<UpdateRecoveryRecord | null> {
     const state = await this.get(false);
     return state.recovery;
+  }
+
+  async isAutoResuming(threadId: string, force = false): Promise<boolean> {
+    const state = await this.get(force);
+    const entry = state.recovery?.threads.find((candidate) => candidate.threadId === threadId);
+    return entry?.status === "pending" || entry?.status === "resuming";
   }
 
   async dismiss(): Promise<UpdateRecoveryDismissResult> {

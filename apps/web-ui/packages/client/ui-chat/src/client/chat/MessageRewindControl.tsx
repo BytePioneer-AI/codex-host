@@ -20,6 +20,7 @@ const ANCHOR_GAP_PX = 6;
 
 export interface UseMessageRewindOptions {
   readonly sessionId: string;
+  readonly t: ChatViewSlotProps["t"];
   readonly rewindMessage: ChatViewInjected["rewindMessage"];
   readonly restoreRewoundPrompt: ChatViewInjected["restoreRewoundPrompt"];
   readonly targets: readonly MessageRewindTarget[] | undefined;
@@ -32,6 +33,7 @@ export interface UseMessageRewindOptions {
 /** Own rewind confirmation state above transcript nodes so Host history refreshes stay coherent. */
 export function useMessageRewind({
   sessionId,
+  t,
   rewindMessage,
   restoreRewoundPrompt,
   targets,
@@ -40,7 +42,11 @@ export function useMessageRewind({
   hasActiveEdit,
   onPendingSeqChange,
 }: UseMessageRewindOptions): MessageRewindController {
-  const [openSeq, setOpenSeq] = useState<number | null>(null);
+  const [confirmation, setConfirmation] = useState<{
+    sessionId: string;
+    target: MessageRewindTarget;
+  } | null>(null);
+  const opened = confirmation?.sessionId === sessionId ? confirmation.target : null;
   const [pendingSeq, setPendingSeq] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
@@ -63,25 +69,34 @@ export function useMessageRewind({
     prevResetKeyRef.current = resetKey;
     epochRef.current += 1;
     pendingRef.current = false;
-    setOpenSeq(null);
+    setConfirmation(null);
     updatePendingSeq(null);
     setError(null);
     setSessionError(null);
   }, [resetKey, updatePendingSeq]);
 
+  const pending = opened?.seq === pendingSeq ? opened : null;
   const targetMap = useMemo<ReadonlyMap<number, MessageRewindTarget>>(() => {
     if (!rewindMessage || unavailable || !targets?.length) return new Map();
-    return new Map(targets.map((target) => [target.seq, target]));
-  }, [rewindMessage, unavailable, targets]);
+    // Older servers cannot verify the range the browser confirmed.
+    const map = new Map(
+      targets.filter((target) => target.rangeId).map((target) => [target.seq, target]),
+    );
+    // Stopping the reply changes the live range before the rewind request settles.
+    if (pending && map.has(pending.seq)) map.set(pending.seq, pending);
+    return map;
+  }, [rewindMessage, unavailable, targets, pending]);
 
-  // Close an idle confirmation popover if its target vanished from history,
-  // while keeping any session-level failure notice visible until dismissed.
+  // Never retarget a visible confirmation, even if the message still has the same seq.
+  const openSeq =
+    opened && targetMap.get(opened.seq)?.rangeId === opened.rangeId ? opened.seq : null;
   useEffect(() => {
-    if (openSeq !== null && pendingSeq === null && !targetMap.has(openSeq)) {
-      setOpenSeq(null);
+    if (opened && openSeq === null && pendingSeq === null) {
+      setConfirmation(null);
       setError(null);
+      setSessionError((current) => current ?? t("message.rewind.rangeChanged"));
     }
-  }, [openSeq, pendingSeq, targetMap]);
+  }, [opened, openSeq, pendingSeq, t]);
 
   const blockedReason: MessageRewindController["blockedReason"] = hasQueuedMessages
     ? "queue"
@@ -98,33 +113,40 @@ export function useMessageRewind({
       error,
       sessionError,
       open(seq) {
-        if (pendingRef.current || blockedReason !== null || !targetMap.has(seq)) return;
+        const target = targetMap.get(seq);
+        if (pendingRef.current || blockedReason !== null || !target) return;
         setError(null);
         setSessionError(null);
-        setOpenSeq((current) => (current === seq ? null : seq));
+        setConfirmation(openSeq === seq ? null : { sessionId, target });
       },
       close() {
         if (pendingRef.current) return;
-        setOpenSeq(null);
+        setConfirmation(null);
         setError(null);
       },
       dismissError() {
         setSessionError(null);
       },
       confirm(seq, fallbackText) {
-        if (!rewindMessage || pendingRef.current || blockedReason !== null || !targetMap.has(seq))
+        if (
+          !rewindMessage ||
+          pendingRef.current ||
+          blockedReason !== null ||
+          !opened ||
+          openSeq !== seq
+        )
           return;
         const epoch = epochRef.current;
         pendingRef.current = true;
         updatePendingSeq(seq);
         setError(null);
         setSessionError(null);
-        void rewindMessage(seq)
+        void rewindMessage(seq, opened.rangeId)
           .then(
             (receipt) => {
               if (epoch !== epochRef.current) return;
               if (receipt.status === "rewound") {
-                setOpenSeq(null);
+                setConfirmation(null);
                 setError(null);
                 setSessionError(null);
                 const text = receipt.text ?? fallbackText;
@@ -132,9 +154,11 @@ export function useMessageRewind({
                   text,
                   ...(receipt.rpcId === undefined ? {} : { rpcId: receipt.rpcId }),
                 });
+              } else if (receipt.reason === "rangeChanged") {
+                setConfirmation(null);
+                setSessionError(t("message.rewind.rangeChanged"));
               } else {
                 const failureMessage = receipt.message ?? "";
-                setOpenSeq(seq);
                 setError(failureMessage);
                 setSessionError(failureMessage);
               }
@@ -142,7 +166,6 @@ export function useMessageRewind({
             (err: unknown) => {
               if (epoch !== epochRef.current) return;
               const failureMessage = err instanceof Error ? err.message : String(err);
-              setOpenSeq(seq);
               setError(failureMessage);
               setSessionError(failureMessage);
             },
@@ -156,7 +179,10 @@ export function useMessageRewind({
     }),
     [
       targetMap,
+      sessionId,
+      opened,
       openSeq,
+      t,
       pendingSeq,
       blockedReason,
       error,

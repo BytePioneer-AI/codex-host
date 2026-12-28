@@ -10,6 +10,7 @@ export interface RestartWhenIdleControllerOptions {
   onTrigger(options: { autoResume: boolean }): Promise<void>;
   onTriggerError?(error: unknown): void;
   subscribeActiveWorkChanged?(listener: () => void): () => void;
+  refreshWaitableState?(): void | Promise<void>;
   now(): number;
   pollIntervalMs?: number;
 }
@@ -74,6 +75,7 @@ export class RestartWhenIdleController {
       });
     }
     this.#schedulePoll(state, this.#pollIntervalMs);
+    if (waitingCount > 0) this.#refreshWaitableState();
     return {
       waitingCount: state.waitingCount,
       autoResume: state.autoResume,
@@ -173,6 +175,15 @@ export class RestartWhenIdleController {
     unrefTimer(state.timer);
   }
 
+  #refreshWaitableState(): void {
+    if (!this.#options.refreshWaitableState) return;
+    try {
+      void Promise.resolve(this.#options.refreshWaitableState()).catch(() => undefined);
+    } catch {
+      // Ignore refresh failures; cached active state remains guarded until verified idle.
+    }
+  }
+
   #onPollTimer(state: ArmedState): void {
     if (this.#disposed || this.#state !== state || state.triggering) return;
     const waitingCount = this.#safeWaitableCount();
@@ -180,6 +191,7 @@ export class RestartWhenIdleController {
     if (waitingCount > 0 || this.#options.isBusySync()) {
       state.consecutiveIdleChecks = 0;
       state.lastIdleCheckAtMs = null;
+      if (waitingCount > 0) this.#refreshWaitableState();
       this.#schedulePoll(state, this.#pollIntervalMs);
       return;
     }

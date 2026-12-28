@@ -22,6 +22,7 @@ import {
   resolveReadOnlyFindTarget,
   resolveReadOnlySelectionRowRange,
   resolveReadOnlyVisibleTurn,
+  resolveReadOnlyScrollWriteCause,
   searchReadOnlyRows,
   selectReadOnlyActiveDomMatch,
   shouldHandleReadOnlyFindKeyEvent,
@@ -138,6 +139,13 @@ afterEach(() => {
 });
 
 describe("use-read-only-virtualizer data index and bounded host gating", () => {
+  it("does not classify an unspecified virtualizer behavior as reflow", () => {
+    expect(resolveReadOnlyScrollWriteCause({}, null, true)).toBe("follow");
+    expect(resolveReadOnlyScrollWriteCause({}, null, false)).toBe("navigate");
+    expect(resolveReadOnlyScrollWriteCause({ behavior: "auto" }, "follow", false)).toBe("follow");
+    expect(resolveReadOnlyScrollWriteCause({ adjustments: 1 }, "follow", true)).toBe("reflow");
+  });
+
   it("maps canonical DOM anchor keys, row keys, and multi-row turn ranges in O(1)", () => {
     const rows: ChatVirtualRow[] = [
       makeNodeRow("u1", 1),

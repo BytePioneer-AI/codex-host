@@ -1,5 +1,5 @@
 import { registerRealtimeVoice } from "./codex-realtime-voice/realtime-voice.ts";
-import type { WorkspaceFileApplication } from "./workspace-file-actions.ts";
+import { isRemoteHostCaller, type WorkspaceFileApplication } from "./workspace-file-actions.ts";
 import {
   extractStartedTurnId,
   matchesLocalWorkspaceCatalogMember,
@@ -4491,14 +4491,6 @@ export class ChSessions {
         ),
       };
     });
-    const isRemoteHostCaller = (context: {
-      relay: boolean;
-      auth?: { local: boolean } | undefined;
-      loopback?: boolean | undefined;
-    }): boolean =>
-      context.relay ||
-      (context.auth !== undefined ? !context.auth.local : context.loopback === false);
-
     rpc.register("session/workspacePathApplications", async (args, context) => {
       // Like opening, the list describes the Host desktop; relayed and remote callers do not see it.
       if (isRemoteHostCaller(context) || !this.fileApplications) return [];

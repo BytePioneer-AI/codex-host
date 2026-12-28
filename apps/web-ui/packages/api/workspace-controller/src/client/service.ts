@@ -121,6 +121,8 @@ export interface IWorkspaces {
   unpinSession(sessionId: SessionId): Promise<void>;
   /** Pin or unpin a Workspace in the shared sidebar projection. */
   setWorkspacePinned?(workspaceId: WorkspaceId, pinned: boolean): Promise<void>;
+  /** Open a registered local Workspace root directory in the Host file manager. */
+  openDirectory?(workspaceId: WorkspaceId, path?: string): Promise<void>;
   /** Place a local project in a sidebar section, or return it to Workspaces. */
   moveWorkspaceToSection?(
     workspaceId: WorkspaceId,
@@ -314,6 +316,14 @@ export class WorkspaceController extends Service implements IWorkspaces {
   async setWorkspacePinned(workspaceId: WorkspaceId, pinned: boolean): Promise<void> {
     const result = await this.model.setWorkspacePinned({ workspaceId, pinned });
     if (!result.ok) throw commandError(pinned ? "pin" : "unpin", result.error);
+  }
+
+  async openDirectory(workspaceId: WorkspaceId, path?: string): Promise<void> {
+    const result = await this.model.openDirectory({
+      workspaceId,
+      ...(path === undefined ? {} : { path }),
+    });
+    if (!result.ok) throw new Error(result.error.message);
   }
 
   async insertSessionBefore(

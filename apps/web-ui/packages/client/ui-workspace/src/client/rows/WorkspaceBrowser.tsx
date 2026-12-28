@@ -1,4 +1,6 @@
+import { isRelayV2Active } from "@deepseek-ai/dsh-client-store";
 import { canReorderWorkspaces, resolveWorkspaceDropAnchor } from "./workspace-reorder.ts";
+import { buildWorkspaceOpenDirectoryHandler } from "./workspace-open-folder.ts";
 import {
   partitionRootWorkspaceGroups,
   resolveWorkspaceSectionOwners,
@@ -460,6 +462,7 @@ type SessionTreeProps = Pick<
   | "useMovingSectionSessions"
   | "startSession"
   | "copyWorkingDirectory"
+  | "openWorkspaceDirectory"
   | "open"
   | "insertWorkspaceBefore"
   | "moveWorkspaceToSection"
@@ -481,6 +484,8 @@ type SessionTreeProps = Pick<
     | "sidebar.session.row.hover"
   > &
   ScrollBinding & {
+    /** Whether the current page connects directly to the local Host. */
+    canOpenLocalFolder?: boolean;
     /** Active Group Chat rooms projected into Pinned, Group Chats, and Recent. */
     groupRooms: readonly SidebarGroupRoomItem[];
     /** Open a Group Chat member Thread (preserving source-group return context). */
@@ -634,6 +639,8 @@ function SessionTree({
   useSessionStatus,
   startSession,
   copyWorkingDirectory,
+  openWorkspaceDirectory,
+  canOpenLocalFolder = false,
   open,
   onOpenMemberThread,
   workspaces,
@@ -1597,6 +1604,11 @@ function SessionTree({
         ) : (
           <ProjectRowItem
             copyWorkingDirectory={copyWorkingDirectory}
+            openWorkingDirectory={buildWorkspaceOpenDirectoryHandler(
+              group,
+              canOpenLocalFolder,
+              openWorkspaceDirectory,
+            )}
             newShortcut={shortcuts.find((row) => row.id === "session.new")}
             group={group}
             currentLocation={group.key === currentGroup}
@@ -2472,6 +2484,7 @@ function WorkspaceBrowserContent({
   actions,
   startSession,
   copyWorkingDirectory,
+  openWorkspaceDirectory,
   open,
   openGroupMemberThread,
   markCompletionsRead,
@@ -2511,6 +2524,9 @@ function WorkspaceBrowserContent({
   t,
 }: WorkspaceBrowserProps) {
   const home = useHostInfo((info) => info.home);
+  const isLoopbackHost = useHostInfo((info) => info.isLoopback);
+  const canOpenLocalFolder =
+    openWorkspaceDirectory !== undefined && isLoopbackHost && !isRelayV2Active();
   const phoneSidebar = usePhoneSidebar();
   const shortcuts = useShortcuts((rows) => rows);
   const globalSearchShortcut = shortcuts.find((row) => row.id === "commandPalette.open");
@@ -3921,6 +3937,8 @@ function WorkspaceBrowserContent({
               onLeaveArchivedOnly={leaveArchivedOnly}
               startSession={guardedStartSession}
               copyWorkingDirectory={copyWorkingDirectory}
+              openWorkspaceDirectory={openWorkspaceDirectory}
+              canOpenLocalFolder={canOpenLocalFolder}
               open={guardedOpen}
               onOpenMemberThread={guardedOpenMemberThread}
               pendingSelectedId={pendingSelectedId}

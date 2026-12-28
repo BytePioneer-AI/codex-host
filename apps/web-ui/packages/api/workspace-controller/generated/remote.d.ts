@@ -3,69 +3,190 @@ import type {
   RemoteResult,
   RemoteStreamHandle,
   TypertRemoteContribution,
-} from '@deepseek-ai/dsh-typert-protocol'
-import type { WorkspaceArchiveSessionRequest, WorkspaceArchiveValue, WorkspaceCreateRequest, WorkspaceCreateThreadSectionRequest, WorkspaceCreateThreadSectionValue, WorkspaceCreateValue, WorkspaceDeleteRequest, WorkspaceDeleteSessionRequest, WorkspaceDeleteSessionValue, WorkspaceDeleteThreadSectionRequest, WorkspaceDeleteThreadSectionValue, WorkspaceDeleteValue, WorkspaceFollowFrame, WorkspaceInsertBeforeRequest, WorkspaceInsertSessionBeforeRequest, WorkspaceMoveSessionToSectionRequest, WorkspaceMoveSessionToSectionValue, WorkspaceMoveToSectionValue, WorkspaceMoveWorkspaceToSectionRequest, WorkspaceOrderValue, WorkspacePinnedWorkspacesValue, WorkspacePinSessionRequest, WorkspaceReorderPinnedSessionRequest, WorkspacePinValue, WorkspaceRenameRequest, WorkspaceSetDraftSectionRequest, WorkspaceSetDraftSectionValue, WorkspaceSetPinnedRequest, WorkspaceUnarchiveSessionRequest, WorkspaceUnpinSessionRequest, WorkspaceUpdateThreadSectionRequest, WorkspaceUpdateThreadSectionValue, WorkspaceValue } from '@deepseek-ai/dsh-api-workspace-controller/types'
-import type { DirectoryListing } from '@deepseek-ai/dsh-host-directory-picker/types'
+} from "@deepseek-ai/dsh-typert-protocol";
+import type {
+  WorkspaceArchiveSessionRequest,
+  WorkspaceArchiveValue,
+  WorkspaceCreateRequest,
+  WorkspaceCreateThreadSectionRequest,
+  WorkspaceCreateThreadSectionValue,
+  WorkspaceCreateValue,
+  WorkspaceDeleteRequest,
+  WorkspaceDeleteSessionRequest,
+  WorkspaceDeleteSessionValue,
+  WorkspaceDeleteThreadSectionRequest,
+  WorkspaceDeleteThreadSectionValue,
+  WorkspaceDeleteValue,
+  WorkspaceFollowFrame,
+  WorkspaceInsertBeforeRequest,
+  WorkspaceInsertSessionBeforeRequest,
+  WorkspaceMoveSessionToSectionRequest,
+  WorkspaceMoveSessionToSectionValue,
+  WorkspaceMoveToSectionValue,
+  WorkspaceMoveWorkspaceToSectionRequest,
+  WorkspaceOpenDirectoryRequest,
+  WorkspaceOpenDirectoryValue,
+  WorkspaceOrderValue,
+  WorkspacePinnedWorkspacesValue,
+  WorkspacePinSessionRequest,
+  WorkspaceReorderPinnedSessionRequest,
+  WorkspacePinValue,
+  WorkspaceRenameRequest,
+  WorkspaceSetDraftSectionRequest,
+  WorkspaceSetDraftSectionValue,
+  WorkspaceSetPinnedRequest,
+  WorkspaceUnarchiveSessionRequest,
+  WorkspaceUnpinSessionRequest,
+  WorkspaceUpdateThreadSectionRequest,
+  WorkspaceUpdateThreadSectionValue,
+  WorkspaceValue,
+} from "@deepseek-ai/dsh-api-workspace-controller/types";
+import type { DirectoryListing } from "@deepseek-ai/dsh-host-directory-picker/types";
 
-declare module '@deepseek-ai/dsh-typert-protocol' {
+declare module "@deepseek-ai/dsh-typert-protocol" {
   interface TypertRemoteNamespace$6469726563746f72795069636b6572 {
-    createDirectory: (path: string, name: string) => Promise<RemoteResult<string>>
-    list: (path: string | undefined, signal?: AbortSignal) => Promise<RemoteResult<DirectoryListing>>
-    pick: (signal?: AbortSignal) => Promise<RemoteResult<string | null>>
+    createDirectory: (path: string, name: string) => Promise<RemoteResult<string>>;
+    list: (
+      path: string | undefined,
+      signal?: AbortSignal,
+    ) => Promise<RemoteResult<DirectoryListing>>;
+    pick: (signal?: AbortSignal) => Promise<RemoteResult<string | null>>;
   }
   interface TypertRemoteNamespace$776f726b7370616365 {
-    archiveSession: (request: WorkspaceArchiveSessionRequest) => Promise<RemoteResult<WorkspaceArchiveValue>>
-    create: (request: WorkspaceCreateRequest) => Promise<RemoteResult<WorkspaceCreateValue>>
-    createThreadSection: (request: WorkspaceCreateThreadSectionRequest) => Promise<RemoteResult<WorkspaceCreateThreadSectionValue>>
-    delete: (request: WorkspaceDeleteRequest) => Promise<RemoteResult<WorkspaceDeleteValue>>
-    deleteSession: (request: WorkspaceDeleteSessionRequest) => Promise<RemoteResult<WorkspaceDeleteSessionValue>>
-    deleteThreadSection: (request: WorkspaceDeleteThreadSectionRequest) => Promise<RemoteResult<WorkspaceDeleteThreadSectionValue>>
-    follow: (threadSectionsV1: boolean | undefined, signal?: AbortSignal) => RemoteStreamHandle<WorkspaceFollowFrame, never>
-    initializeDefault: (signal?: AbortSignal) => Promise<RemoteResult<WorkspaceValue | undefined>>
-    insertBefore: (request: WorkspaceInsertBeforeRequest) => Promise<RemoteResult<WorkspaceOrderValue>>
-    insertSessionBefore: (request: WorkspaceInsertSessionBeforeRequest) => Promise<RemoteResult<WorkspaceValue>>
-    moveSessionToSection: (request: WorkspaceMoveSessionToSectionRequest) => Promise<RemoteResult<WorkspaceMoveSessionToSectionValue>>
-    moveWorkspaceToSection: (request: WorkspaceMoveWorkspaceToSectionRequest) => Promise<RemoteResult<WorkspaceMoveToSectionValue>>
-    pinSession: (request: WorkspacePinSessionRequest) => Promise<RemoteResult<WorkspacePinValue>>
-    reorderPinnedSession: (request: WorkspaceReorderPinnedSessionRequest) => Promise<RemoteResult<WorkspacePinValue>>
-    rename: (request: WorkspaceRenameRequest) => Promise<RemoteResult<WorkspaceValue>>
-    setDraftSection: (request: WorkspaceSetDraftSectionRequest) => Promise<RemoteResult<WorkspaceSetDraftSectionValue>>
-    setWorkspacePinned: (request: WorkspaceSetPinnedRequest) => Promise<RemoteResult<WorkspacePinnedWorkspacesValue>>
-    unarchiveSession: (request: WorkspaceUnarchiveSessionRequest) => Promise<RemoteResult<WorkspaceArchiveValue>>
-    unpinSession: (request: WorkspaceUnpinSessionRequest) => Promise<RemoteResult<WorkspacePinValue>>
-    updateThreadSection: (request: WorkspaceUpdateThreadSectionRequest) => Promise<RemoteResult<WorkspaceUpdateThreadSectionValue>>
+    archiveSession: (
+      request: WorkspaceArchiveSessionRequest,
+    ) => Promise<RemoteResult<WorkspaceArchiveValue>>;
+    create: (request: WorkspaceCreateRequest) => Promise<RemoteResult<WorkspaceCreateValue>>;
+    createThreadSection: (
+      request: WorkspaceCreateThreadSectionRequest,
+    ) => Promise<RemoteResult<WorkspaceCreateThreadSectionValue>>;
+    delete: (request: WorkspaceDeleteRequest) => Promise<RemoteResult<WorkspaceDeleteValue>>;
+    deleteSession: (
+      request: WorkspaceDeleteSessionRequest,
+    ) => Promise<RemoteResult<WorkspaceDeleteSessionValue>>;
+    deleteThreadSection: (
+      request: WorkspaceDeleteThreadSectionRequest,
+    ) => Promise<RemoteResult<WorkspaceDeleteThreadSectionValue>>;
+    follow: (
+      threadSectionsV1: boolean | undefined,
+      signal?: AbortSignal,
+    ) => RemoteStreamHandle<WorkspaceFollowFrame, never>;
+    initializeDefault: (signal?: AbortSignal) => Promise<RemoteResult<WorkspaceValue | undefined>>;
+    insertBefore: (
+      request: WorkspaceInsertBeforeRequest,
+    ) => Promise<RemoteResult<WorkspaceOrderValue>>;
+    insertSessionBefore: (
+      request: WorkspaceInsertSessionBeforeRequest,
+    ) => Promise<RemoteResult<WorkspaceValue>>;
+    moveSessionToSection: (
+      request: WorkspaceMoveSessionToSectionRequest,
+    ) => Promise<RemoteResult<WorkspaceMoveSessionToSectionValue>>;
+    moveWorkspaceToSection: (
+      request: WorkspaceMoveWorkspaceToSectionRequest,
+    ) => Promise<RemoteResult<WorkspaceMoveToSectionValue>>;
+    openDirectory: (
+      request: WorkspaceOpenDirectoryRequest,
+    ) => Promise<RemoteResult<WorkspaceOpenDirectoryValue>>;
+    pinSession: (request: WorkspacePinSessionRequest) => Promise<RemoteResult<WorkspacePinValue>>;
+    reorderPinnedSession: (
+      request: WorkspaceReorderPinnedSessionRequest,
+    ) => Promise<RemoteResult<WorkspacePinValue>>;
+    rename: (request: WorkspaceRenameRequest) => Promise<RemoteResult<WorkspaceValue>>;
+    setDraftSection: (
+      request: WorkspaceSetDraftSectionRequest,
+    ) => Promise<RemoteResult<WorkspaceSetDraftSectionValue>>;
+    setWorkspacePinned: (
+      request: WorkspaceSetPinnedRequest,
+    ) => Promise<RemoteResult<WorkspacePinnedWorkspacesValue>>;
+    unarchiveSession: (
+      request: WorkspaceUnarchiveSessionRequest,
+    ) => Promise<RemoteResult<WorkspaceArchiveValue>>;
+    unpinSession: (
+      request: WorkspaceUnpinSessionRequest,
+    ) => Promise<RemoteResult<WorkspacePinValue>>;
+    updateThreadSection: (
+      request: WorkspaceUpdateThreadSectionRequest,
+    ) => Promise<RemoteResult<WorkspaceUpdateThreadSectionValue>>;
   }
   interface TypertRemoteMap {
-    'directoryPicker/createDirectory': (path: string, name: string) => Promise<RemoteResult<string>>
-    'directoryPicker/list': (path: string | undefined, signal?: AbortSignal) => Promise<RemoteResult<DirectoryListing>>
-    'directoryPicker/pick': (signal?: AbortSignal) => Promise<RemoteResult<string | null>>
-    'workspace/archiveSession': (request: WorkspaceArchiveSessionRequest) => Promise<RemoteResult<WorkspaceArchiveValue>>
-    'workspace/create': (request: WorkspaceCreateRequest) => Promise<RemoteResult<WorkspaceCreateValue>>
-    'workspace/createThreadSection': (request: WorkspaceCreateThreadSectionRequest) => Promise<RemoteResult<WorkspaceCreateThreadSectionValue>>
-    'workspace/delete': (request: WorkspaceDeleteRequest) => Promise<RemoteResult<WorkspaceDeleteValue>>
-    'workspace/deleteSession': (request: WorkspaceDeleteSessionRequest) => Promise<RemoteResult<WorkspaceDeleteSessionValue>>
-    'workspace/deleteThreadSection': (request: WorkspaceDeleteThreadSectionRequest) => Promise<RemoteResult<WorkspaceDeleteThreadSectionValue>>
-    'workspace/follow': (threadSectionsV1: boolean | undefined, signal?: AbortSignal) => RemoteStreamHandle<WorkspaceFollowFrame, never>
-    'workspace/initializeDefault': (signal?: AbortSignal) => Promise<RemoteResult<WorkspaceValue | undefined>>
-    'workspace/insertBefore': (request: WorkspaceInsertBeforeRequest) => Promise<RemoteResult<WorkspaceOrderValue>>
-    'workspace/insertSessionBefore': (request: WorkspaceInsertSessionBeforeRequest) => Promise<RemoteResult<WorkspaceValue>>
-    'workspace/moveSessionToSection': (request: WorkspaceMoveSessionToSectionRequest) => Promise<RemoteResult<WorkspaceMoveSessionToSectionValue>>
-    'workspace/moveWorkspaceToSection': (request: WorkspaceMoveWorkspaceToSectionRequest) => Promise<RemoteResult<WorkspaceMoveToSectionValue>>
-    'workspace/pinSession': (request: WorkspacePinSessionRequest) => Promise<RemoteResult<WorkspacePinValue>>
-    'workspace/reorderPinnedSession': (request: WorkspaceReorderPinnedSessionRequest) => Promise<RemoteResult<WorkspacePinValue>>
-    'workspace/rename': (request: WorkspaceRenameRequest) => Promise<RemoteResult<WorkspaceValue>>
-    'workspace/setDraftSection': (request: WorkspaceSetDraftSectionRequest) => Promise<RemoteResult<WorkspaceSetDraftSectionValue>>
-    'workspace/setWorkspacePinned': (request: WorkspaceSetPinnedRequest) => Promise<RemoteResult<WorkspacePinnedWorkspacesValue>>
-    'workspace/unarchiveSession': (request: WorkspaceUnarchiveSessionRequest) => Promise<RemoteResult<WorkspaceArchiveValue>>
-    'workspace/unpinSession': (request: WorkspaceUnpinSessionRequest) => Promise<RemoteResult<WorkspacePinValue>>
-    'workspace/updateThreadSection': (request: WorkspaceUpdateThreadSectionRequest) => Promise<RemoteResult<WorkspaceUpdateThreadSectionValue>>
+    "directoryPicker/createDirectory": (
+      path: string,
+      name: string,
+    ) => Promise<RemoteResult<string>>;
+    "directoryPicker/list": (
+      path: string | undefined,
+      signal?: AbortSignal,
+    ) => Promise<RemoteResult<DirectoryListing>>;
+    "directoryPicker/pick": (signal?: AbortSignal) => Promise<RemoteResult<string | null>>;
+    "workspace/archiveSession": (
+      request: WorkspaceArchiveSessionRequest,
+    ) => Promise<RemoteResult<WorkspaceArchiveValue>>;
+    "workspace/create": (
+      request: WorkspaceCreateRequest,
+    ) => Promise<RemoteResult<WorkspaceCreateValue>>;
+    "workspace/createThreadSection": (
+      request: WorkspaceCreateThreadSectionRequest,
+    ) => Promise<RemoteResult<WorkspaceCreateThreadSectionValue>>;
+    "workspace/delete": (
+      request: WorkspaceDeleteRequest,
+    ) => Promise<RemoteResult<WorkspaceDeleteValue>>;
+    "workspace/deleteSession": (
+      request: WorkspaceDeleteSessionRequest,
+    ) => Promise<RemoteResult<WorkspaceDeleteSessionValue>>;
+    "workspace/deleteThreadSection": (
+      request: WorkspaceDeleteThreadSectionRequest,
+    ) => Promise<RemoteResult<WorkspaceDeleteThreadSectionValue>>;
+    "workspace/follow": (
+      threadSectionsV1: boolean | undefined,
+      signal?: AbortSignal,
+    ) => RemoteStreamHandle<WorkspaceFollowFrame, never>;
+    "workspace/initializeDefault": (
+      signal?: AbortSignal,
+    ) => Promise<RemoteResult<WorkspaceValue | undefined>>;
+    "workspace/insertBefore": (
+      request: WorkspaceInsertBeforeRequest,
+    ) => Promise<RemoteResult<WorkspaceOrderValue>>;
+    "workspace/insertSessionBefore": (
+      request: WorkspaceInsertSessionBeforeRequest,
+    ) => Promise<RemoteResult<WorkspaceValue>>;
+    "workspace/moveSessionToSection": (
+      request: WorkspaceMoveSessionToSectionRequest,
+    ) => Promise<RemoteResult<WorkspaceMoveSessionToSectionValue>>;
+    "workspace/moveWorkspaceToSection": (
+      request: WorkspaceMoveWorkspaceToSectionRequest,
+    ) => Promise<RemoteResult<WorkspaceMoveToSectionValue>>;
+    "workspace/openDirectory": (
+      request: WorkspaceOpenDirectoryRequest,
+    ) => Promise<RemoteResult<WorkspaceOpenDirectoryValue>>;
+    "workspace/pinSession": (
+      request: WorkspacePinSessionRequest,
+    ) => Promise<RemoteResult<WorkspacePinValue>>;
+    "workspace/reorderPinnedSession": (
+      request: WorkspaceReorderPinnedSessionRequest,
+    ) => Promise<RemoteResult<WorkspacePinValue>>;
+    "workspace/rename": (request: WorkspaceRenameRequest) => Promise<RemoteResult<WorkspaceValue>>;
+    "workspace/setDraftSection": (
+      request: WorkspaceSetDraftSectionRequest,
+    ) => Promise<RemoteResult<WorkspaceSetDraftSectionValue>>;
+    "workspace/setWorkspacePinned": (
+      request: WorkspaceSetPinnedRequest,
+    ) => Promise<RemoteResult<WorkspacePinnedWorkspacesValue>>;
+    "workspace/unarchiveSession": (
+      request: WorkspaceUnarchiveSessionRequest,
+    ) => Promise<RemoteResult<WorkspaceArchiveValue>>;
+    "workspace/unpinSession": (
+      request: WorkspaceUnpinSessionRequest,
+    ) => Promise<RemoteResult<WorkspacePinValue>>;
+    "workspace/updateThreadSection": (
+      request: WorkspaceUpdateThreadSectionRequest,
+    ) => Promise<RemoteResult<WorkspaceUpdateThreadSectionValue>>;
   }
   interface TypertRemoteNamespaceMap {
-    'directoryPicker': TypertRemoteNamespace$6469726563746f72795069636b6572
-    'workspace': TypertRemoteNamespace$776f726b7370616365
+    directoryPicker: TypertRemoteNamespace$6469726563746f72795069636b6572;
+    workspace: TypertRemoteNamespace$776f726b7370616365;
   }
 }
 
-export declare const TYPERT_REMOTE: TypertRemoteContribution
-export default TYPERT_REMOTE
+export declare const TYPERT_REMOTE: TypertRemoteContribution;
+export default TYPERT_REMOTE;
 //# sourceMappingURL=typert.remote-client.d.ts.map

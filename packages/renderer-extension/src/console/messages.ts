@@ -1,4 +1,5 @@
 import type { RendererSettingsLocale } from "../settings/localization.js";
+import { annualReviewMessages, type AnnualReviewMessages } from "./annual-review-messages.js";
 
 const ENGLISH = {
   title: "Console",
@@ -230,6 +231,7 @@ const ENGLISH = {
       close: "Close",
       empty: "No items in this receipt.",
     },
+    annualReview: annualReviewMessages("en"),
   },
   modelPrices: {
     label: "Model prices",
@@ -497,6 +499,7 @@ const CHINESE: ConsoleMessages = {
       close: "关闭",
       empty: "当前无可用明细。",
     },
+    annualReview: annualReviewMessages("zh-CN"),
   },
   modelPrices: {
     label: "模型价格",
@@ -535,7 +538,7 @@ const CHINESE: ConsoleMessages = {
   },
 };
 
-export type { ConsoleMessages };
+export type { AnnualReviewMessages, ConsoleMessages };
 
 export function consoleMessages(locale: RendererSettingsLocale): ConsoleMessages {
   return locale === "zh-CN" ? CHINESE : ENGLISH;

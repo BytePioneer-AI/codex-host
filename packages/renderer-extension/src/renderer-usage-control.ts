@@ -1120,4 +1120,19 @@ export async function sendRendererAnnualReview(
   return annualReviewResultSchema.parse(await manager.sendRequest(ANNUAL_REVIEW_METHOD, params));
 }
 
+export interface RendererUsageClient {
+  inspectThreadUsage(input: ThreadUsageInspectionParams): Promise<ThreadUsageInspection>;
+  getAnnualReview?(input?: AnnualReviewParams): Promise<AnnualReviewResult>;
+}
+
+export function createRendererUsageClient(
+  manager: { sendRequest(method: string, params: unknown): Promise<unknown> },
+  inspectMethod: string,
+): Required<RendererUsageClient> {
+  return {
+    inspectThreadUsage: (input) => sendRendererThreadUsageInspect(manager, inspectMethod, input),
+    getAnnualReview: (input) => sendRendererAnnualReview(manager, input),
+  };
+}
+
 export type { AnnualReviewParams, AnnualReviewResult };

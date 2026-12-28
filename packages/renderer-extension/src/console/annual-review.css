@@ -1,0 +1,2143 @@
+/*
+ * Machine-wide Agent Annual Review styles (Expressive Stage + Light/Dark parity).
+ *
+ * Visual tokens align with `--settings-*` and `--usage-*` (DESIGN.md Expressive stage).
+ * Layout references inspired by MIT-licensed open-source primitives:
+ * - Kanshō KPI Metric Card, Token Budget Meter, Step Indicator (MIT License)
+ * - affectUI Clean Card & Progress Tracker (MIT License)
+ * - SmoothUI Contribution Graph & Cult UI Analytics Chart (MIT License)
+ */
+
+/* Toolbar trigger button on Usage Statistics header — tinted accent, quiet & restrained */
+.console-usage-annual-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 11px;
+  color: var(--settings-tinted-label);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--settings-tinted-fill);
+  border: 0;
+  border-radius: 7px;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--settings-focus) 22%, transparent);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease,
+    color 140ms ease;
+}
+
+.console-usage-annual-trigger:hover {
+  background: var(--settings-tinted-hover);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--settings-focus) 36%, transparent);
+}
+
+.console-usage-annual-trigger:focus-visible {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: 2px;
+}
+
+/* Modal dialog shell */
+.console-annual-dialog {
+  --annual-surface: light-dark(#fcfbf8, #14161c);
+  --annual-card: light-dark(#ffffff, #1b1e27);
+  --annual-card-soft: light-dark(rgb(15 23 42 / 3%), rgb(255 255 255 / 4%));
+  --annual-border: light-dark(rgb(15 23 42 / 9%), rgb(255 255 255 / 10%));
+  --annual-border-strong: light-dark(rgb(15 23 42 / 16%), rgb(255 255 255 / 18%));
+  --annual-aura-1: color-mix(in srgb, var(--settings-focus) 16%, transparent);
+  --annual-aura-2: color-mix(in srgb, var(--settings-success) 10%, transparent);
+  --annual-ink: light-dark(#111318, #f3f5f9);
+  --annual-muted: light-dark(#565e6d, #a0a7b6);
+  --annual-subtle: light-dark(#7e8694, #707887);
+  --annual-track: light-dark(rgb(15 23 42 / 7%), rgb(255 255 255 / 8%));
+  --annual-heat-0: light-dark(rgb(15 23 42 / 5%), rgb(255 255 255 / 5%));
+  --annual-heat-1: color-mix(in srgb, var(--settings-focus) 22%, var(--annual-card));
+  --annual-heat-2: color-mix(in srgb, var(--settings-focus) 42%, var(--annual-card));
+  --annual-heat-3: color-mix(in srgb, var(--settings-focus) 64%, var(--annual-card));
+  --annual-heat-4: color-mix(in srgb, var(--settings-focus) 84%, var(--annual-card));
+  --annual-heat-5: var(--settings-focus);
+
+  box-sizing: border-box;
+  width: min(860px, calc(100vw - 28px));
+  max-width: calc(100vw - 28px);
+  max-height: calc(100dvh - 28px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  color: var(--annual-ink);
+  background: var(--annual-surface);
+  border: 1px solid var(--annual-border);
+  border-radius: 16px;
+  box-shadow:
+    0 24px 64px -16px light-dark(rgb(15 23 42 / 24%), rgb(0 0 0 / 72%)),
+    0 4px 16px -4px light-dark(rgb(15 23 42 / 10%), rgb(0 0 0 / 48%));
+}
+
+.console-annual-dialog::backdrop {
+  background: light-dark(rgb(15 23 42 / 36%), rgb(0 0 0 / 68%));
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+.console-annual-dialog[open] {
+  animation: console-annual-enter 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes console-annual-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.console-annual-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: min(740px, calc(100dvh - 28px));
+  max-height: calc(100dvh - 28px);
+  overflow: hidden;
+  background:
+    radial-gradient(460px 260px at 94% 0%, var(--annual-aura-1), transparent 72%),
+    radial-gradient(360px 220px at 6% 100%, var(--annual-aura-2), transparent 74%),
+    var(--annual-surface);
+}
+
+/* Top bar */
+.console-annual-topbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px 10px;
+}
+
+.console-annual-topbar__left,
+.console-annual-topbar__right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.console-annual-topbar__brand {
+  color: var(--annual-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.console-annual-topbar__scope {
+  max-width: 180px;
+  overflow: hidden;
+  padding: 2px 8px;
+  color: var(--annual-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--annual-card-soft);
+  border: 1px solid var(--annual-border);
+  border-radius: 999px;
+}
+
+.console-annual-year-static {
+  padding: 4px 10px;
+  color: var(--annual-ink);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--annual-card-soft);
+  border: 1px solid var(--annual-border);
+  border-radius: 999px;
+}
+
+.console-annual-year-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--annual-card-soft);
+  border: 1px solid var(--annual-border);
+  border-radius: 999px;
+}
+
+.console-annual-year-pill {
+  min-height: 26px;
+  padding: 0 10px;
+  color: var(--annual-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.console-annual-year-pill:hover {
+  color: var(--annual-ink);
+}
+
+.console-annual-year-pill[aria-pressed="true"] {
+  color: var(--annual-ink);
+  font-weight: 600;
+  background: var(--annual-card);
+  box-shadow: 0 1px 2px light-dark(rgb(0 0 0 / 10%), rgb(0 0 0 / 40%));
+}
+
+.console-annual-year-dropdown {
+  position: relative;
+}
+
+.console-annual-year-menu-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 10px;
+  color: var(--annual-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--annual-card);
+  border: 1px solid var(--annual-border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.console-annual-year-popup {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  display: grid;
+  gap: 2px;
+  min-width: 112px;
+  padding: 4px;
+  background: var(--annual-card);
+  border: 1px solid var(--annual-border-strong);
+  border-radius: 10px;
+  box-shadow: 0 12px 28px -8px light-dark(rgb(15 23 42 / 18%), rgb(0 0 0 / 64%));
+}
+
+.console-annual-year-popup__item {
+  min-height: 30px;
+  padding: 0 10px;
+  color: var(--annual-muted);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.console-annual-year-popup__item:hover,
+.console-annual-year-popup__item.is-active {
+  color: var(--annual-ink);
+  font-weight: 600;
+  background: var(--annual-card-soft);
+}
+
+.console-annual-close {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: var(--annual-muted);
+  background: var(--annual-card-soft);
+  border: 1px solid var(--annual-border);
+  border-radius: 999px;
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    background-color 140ms ease;
+}
+
+.console-annual-close:hover {
+  color: var(--annual-ink);
+  background: var(--annual-card);
+}
+
+/* 6-segment story progress bar */
+.console-annual-progress {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  padding: 0 20px 12px;
+}
+
+.console-annual-progress__step {
+  display: grid;
+  gap: 5px;
+  padding: 4px 0;
+  color: var(--annual-subtle);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+.console-annual-progress__step:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.console-annual-progress__bar {
+  display: block;
+  width: 100%;
+  height: 3px;
+  background: var(--annual-track);
+  border-radius: 999px;
+  transition: background-color 180ms ease;
+}
+
+.console-annual-progress__step.is-passed .console-annual-progress__bar {
+  background: color-mix(in srgb, var(--settings-focus) 52%, transparent);
+}
+
+.console-annual-progress__step.is-current {
+  color: var(--annual-ink);
+  font-weight: 600;
+}
+
+.console-annual-progress__step.is-current .console-annual-progress__bar {
+  background: var(--settings-focus);
+}
+
+.console-annual-progress__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Scrollable stage */
+.console-annual-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 24px 20px;
+}
+
+.console-annual-warning {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  color: var(--settings-warning);
+  font-size: 12px;
+  background: var(--settings-warning-bg);
+  border: 1px solid var(--settings-warning-border);
+  border-radius: 10px;
+}
+
+.console-annual-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 420px;
+  padding: 28px 16px;
+  text-align: center;
+}
+
+.console-annual-state__title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.console-annual-state__desc {
+  max-width: 420px;
+  margin: 0;
+  color: var(--annual-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* Slide common layout */
+.console-annual-slide {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  animation: console-annual-slide-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes console-annual-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.console-annual-chapter-head {
+  display: grid;
+  gap: 3px;
+}
+
+.console-annual-chapter-tag {
+  color: var(--settings-focus);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.console-annual-chapter-title {
+  margin: 0;
+  color: var(--annual-ink);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+
+.console-annual-chapter-sub {
+  margin: 0;
+  color: var(--annual-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.console-annual-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px 18px;
+  background: var(--annual-card);
+  border: 1px solid var(--annual-border);
+  border-radius: 14px;
+}
+
+.console-annual-card__head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.console-annual-card__head {
+  color: var(--annual-muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.console-annual-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  color: var(--annual-muted);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  background: var(--annual-card-soft);
+  border: 1px solid var(--annual-border);
+  border-radius: 999px;
+}
+
+.console-annual-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 999px;
+}
+
+.console-annual-badge.is-accent {
+  color: var(--settings-focus);
+  background: color-mix(in srgb, var(--settings-focus) 12%, transparent);
+}
+
+.console-annual-badge.is-savings {
+  color: var(--settings-success);
+  background: color-mix(in srgb, var(--settings-success) 14%, transparent);
+}
+
+.console-annual-chip-mini {
+  padding: 2px 7px;
+  color: var(--annual-muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--annual-card-soft);
+  border: 1px solid var(--annual-border);
+  border-radius: 999px;
+}
+
+.console-annual-dot {
+  flex: none;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  background: var(--annual-subtle);
+  border-radius: 999px;
+}
+
+.console-annual-muted {
+  margin: 0;
+  color: var(--annual-muted);
+  font-size: 13px;
+}
+
+.console-annual-footnote {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 14px;
+  color: var(--annual-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  background: var(--annual-card-soft);
+  border: 1px solid var(--annual-border);
+  border-radius: 10px;
+}
+
+.console-annual-footnote svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+/* Chapter 0: Cover */
+.console-annual-cover {
+  gap: 18px;
+  padding-top: 8px;
+}
+
+.console-annual-cover__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.console-annual-cover__hero {
+  display: grid;
+  gap: 8px;
+}
+
+.console-annual-cover__year {
+  color: var(--annual-ink);
+  font-size: 64px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-annual-cover__headline {
+  margin: 0;
+  color: var(--annual-ink);
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+.console-annual-cover__lead {
+  margin: 0;
+  max-width: 560px;
+  color: var(--annual-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.console-annual-cover__dates {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 4px;
+  color: var(--annual-subtle);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-annual-cover__stats,
+.console-annual-stat-quad {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.console-annual-kpi {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 13px 14px;
+  background: var(--annual-card);
+  border: 1px solid var(--annual-border);
+  border-radius: 12px;
+}
+
+.console-annual-kpi__label {
+  color: var(--annual-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.console-annual-kpi__value {
+  overflow: hidden;
+  color: var(--annual-ink);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-kpi__value.is-compact {
+  font-size: 20px;
+}
+
+.console-annual-kpi__sub {
+  overflow: hidden;
+  color: var(--annual-subtle);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-cover__agents {
+  display: grid;
+  gap: 8px;
+}
+
+.console-annual-cover__agents-label {
+  color: var(--annual-subtle);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.console-annual-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.console-annual-agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--annual-card);
+  border: 1px solid var(--annual-border);
+  border-radius: 999px;
+}
+
+.console-annual-agent-chip.is-idle {
+  color: var(--annual-subtle);
+  opacity: 0.72;
+}
+
+.console-annual-cover__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.console-annual-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 20px;
+  color: var(--settings-primary-text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  background: var(--settings-primary);
+  border: 0;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.console-annual-cta:hover {
+  background: var(--settings-primary-hover);
+}
+
+.console-annual-cover__hint {
+  color: var(--annual-subtle);
+  font-size: 12px;
+}
+
+/* Chapter 1: Agent Arsenal */
+.console-annual-spotlight {
+  display: grid;
+  gap: 14px;
+  padding: 18px 20px;
+  background:
+    radial-gradient(
+      280px 140px at 96% 0%,
+      color-mix(in srgb, var(--settings-focus) 14%, transparent),
+      transparent 72%
+    ),
+    var(--annual-card);
+  border: 1px solid color-mix(in srgb, var(--settings-focus) 28%, var(--annual-border));
+  border-radius: 14px;
+}
+
+.console-annual-spotlight__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.console-annual-spotlight__title-wrap {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.console-annual-spotlight__name {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.console-annual-spotlight__desc {
+  margin: 0;
+  color: var(--annual-muted);
+  font-size: 13px;
+}
+
+.console-annual-spotlight__share {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+}
+
+.console-annual-spotlight__pct {
+  color: var(--settings-focus);
+  font-size: 36px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-annual-spotlight__pct-sub {
+  color: var(--annual-subtle);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-annual-spotlight__facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 10px 14px;
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--annual-border);
+}
+
+.console-annual-spotlight__facts > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.console-annual-spotlight__facts dt {
+  color: var(--annual-subtle);
+  font-size: 11px;
+}
+
+.console-annual-spotlight__facts dd {
+  margin: 0;
+  overflow: hidden;
+  color: var(--annual-ink);
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-segbar {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  overflow: hidden;
+  background: var(--annual-track);
+  border-radius: 999px;
+}
+
+.console-annual-segbar__seg {
+  height: 100%;
+  border-radius: 2px;
+}
+
+.console-annual-agent-rows,
+.console-annual-models,
+.console-annual-flows,
+.console-annual-projects {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.console-annual-agent-row,
+.console-annual-flow-row,
+.console-annual-project-row {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.console-annual-agent-row__main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.console-annual-agent-row__id {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.console-annual-agent-row__name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.console-annual-agent-row__model {
+  max-width: 240px;
+  overflow: hidden;
+  color: var(--annual-subtle);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-agent-row__nums {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  flex: none;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-annual-agent-row__nums span {
+  color: var(--annual-muted);
+  font-size: 12px;
+}
+
+.console-annual-agent-row__foot,
+.console-annual-project-row__foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.console-annual-rowbar {
+  flex: 1 1 auto;
+  height: 5px;
+  overflow: hidden;
+  background: var(--annual-track);
+  border-radius: 999px;
+}
+
+.console-annual-rowbar__fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+
+.console-annual-agent-row__meta {
+  flex: none;
+  color: var(--annual-subtle);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Chapter 2: Compute Ledger */
+.console-annual-kpi-trio {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.console-annual-kpi-card {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 15px 16px;
+  background: var(--annual-card);
+  border: 1px solid var(--annual-border);
+  border-radius: 14px;
+}
+
+.console-annual-kpi-card__label {
+  color: var(--annual-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.console-annual-kpi-card__hero {
+  overflow: hidden;
+  color: var(--annual-ink);
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-kpi-card__hero.is-accent {
+  color: var(--settings-focus);
+}
+
+.console-annual-kpi-card__hero.is-muted {
+  color: var(--annual-subtle);
+}
+
+.console-annual-kpi-card__sub {
+  color: var(--annual-subtle);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-annual-mini-split {
+  display: flex;
+  gap: 2px;
+  height: 5px;
+  overflow: hidden;
+  background: var(--annual-track);
+  border-radius: 999px;
+}
+
+.console-annual-mini-split .is-input {
+  background: var(--usage-series-1);
+}
+
+.console-annual-mini-split .is-cache {
+  background: var(--usage-series-3);
+}
+
+.console-annual-mini-split .is-output {
+  background: var(--usage-series-2);
+}
+
+.console-annual-kpi-card__splits {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-annual-kpi-card__splits span {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  color: var(--annual-ink);
+  font-weight: 600;
+}
+
+.console-annual-kpi-card__splits em {
+  color: var(--annual-subtle);
+  font-style: normal;
+  font-weight: 400;
+}
+
+/* 12-month SVG curve */
+.console-annual-curve-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.console-annual-curve-grid {
+  stroke: var(--annual-border);
+  stroke-width: 1;
+}
+
+.console-annual-curve-line {
+  fill: none;
+  stroke: var(--usage-series-1);
+  stroke-width: 2.2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.console-annual-curve-dot {
+  fill: var(--annual-card);
+  stroke: var(--usage-series-1);
+  stroke-width: 2;
+  transition: r 120ms ease;
+}
+
+.console-annual-curve-dot.is-active,
+.console-annual-curve-dot.is-peak {
+  fill: var(--usage-series-1);
+}
+
+.console-annual-curve-hit {
+  fill: transparent;
+  cursor: pointer;
+}
+
+.console-annual-curve-hit:focus-visible {
+  outline: 2px solid var(--settings-focus);
+}
+
+.console-annual-curve-label {
+  fill: var(--annual-subtle);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-annual-curve-readout {
+  padding: 7px 10px;
+  color: var(--annual-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  background: var(--annual-card-soft);
+  border-radius: 8px;
+}
+
+.console-annual-model-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.console-annual-rank {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: var(--annual-muted);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: var(--annual-card-soft);
+  border-radius: 6px;
+}
+
+.console-annual-model-row__body {
+  display: grid;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.console-annual-model-row__top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.console-annual-model-row__name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-model-row__val {
+  margin-left: auto;
+  flex: none;
+  color: var(--annual-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Chapter 3: Coding Circadian Clock */
+.console-annual-archetype {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 18px;
+  background: var(--annual-card);
+  border: 1px solid var(--annual-border);
+  border-radius: 14px;
+}
+
+.console-annual-archetype__icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  color: var(--settings-focus);
+  background: color-mix(in srgb, var(--settings-focus) 12%, transparent);
+  border-radius: 12px;
+}
+
+.console-annual-archetype__copy {
+  display: grid;
+  gap: 3px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.console-annual-archetype__title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.console-annual-archetype__desc {
+  margin: 0;
+  color: var(--annual-muted);
+  font-size: 13px;
+}
+
+.console-annual-archetype__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.console-annual-heatmap {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.console-annual-heatmap__grid {
+  display: grid;
+  grid-template-columns: 38px repeat(24, minmax(0, 1fr));
+  gap: 3px;
+  align-items: center;
+}
+
+.console-annual-heatmap__hour {
+  color: var(--annual-subtle);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.console-annual-heatmap__hour.is-late {
+  color: var(--settings-focus);
+}
+
+.console-annual-heatmap__hour.is-last {
+  justify-self: end;
+  text-align: right;
+}
+
+.console-annual-heatmap__day {
+  overflow: hidden;
+  color: var(--annual-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-heatmap__cell {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  min-height: 16px;
+  padding: 0;
+  background: var(--annual-heat-0);
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: transform 90ms ease;
+}
+
+.console-annual-heatmap__cell.is-late {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--settings-focus) 14%, transparent);
+}
+
+.console-annual-heatmap__cell.is-level-1,
+.console-annual-heatmap__swatch.is-level-1 {
+  background: var(--annual-heat-1);
+}
+
+.console-annual-heatmap__cell.is-level-2,
+.console-annual-heatmap__swatch.is-level-2 {
+  background: var(--annual-heat-2);
+}
+
+.console-annual-heatmap__cell.is-level-3,
+.console-annual-heatmap__swatch.is-level-3 {
+  background: var(--annual-heat-3);
+}
+
+.console-annual-heatmap__cell.is-level-4,
+.console-annual-heatmap__swatch.is-level-4 {
+  background: var(--annual-heat-4);
+}
+
+.console-annual-heatmap__cell.is-level-5,
+.console-annual-heatmap__swatch.is-level-5 {
+  background: var(--annual-heat-5);
+}
+
+.console-annual-heatmap__cell:hover,
+.console-annual-heatmap__cell:focus-visible {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: 1px;
+}
+
+.console-annual-heatmap__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.console-annual-heatmap__readout {
+  color: var(--annual-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-annual-heatmap__legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--annual-subtle);
+  font-size: 11px;
+}
+
+.console-annual-heatmap__swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  background: var(--annual-heat-0);
+  border-radius: 3px;
+}
+
+/* Chapter 4: Multi-Agent Collaboration */
+.console-annual-collab-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.console-annual-collab-col {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.console-annual-flow-row__top,
+.console-annual-project-row__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.console-annual-flow-row__pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.console-annual-flow-row__count {
+  color: var(--annual-ink);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-annual-roles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+
+.console-annual-role {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px;
+  background: var(--annual-card-soft);
+  border: 1px solid var(--annual-border);
+  border-radius: 10px;
+}
+
+.console-annual-role__icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  color: var(--role-accent, var(--settings-focus));
+  background: color-mix(in srgb, var(--role-accent, var(--settings-focus)) 14%, transparent);
+  border-radius: 8px;
+}
+
+.console-annual-role__copy {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.console-annual-role__name {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-role__meta {
+  color: var(--annual-subtle);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-annual-project-row__name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--annual-muted);
+  font-size: 13px;
+}
+
+.console-annual-project-row__name strong {
+  overflow: hidden;
+  color: var(--annual-ink);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-project-row__val {
+  flex: none;
+  color: var(--annual-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.console-annual-marathon {
+  display: grid;
+  gap: 6px;
+  padding: 14px 16px;
+  background: var(--annual-card);
+  border: 1px solid var(--annual-border);
+  border-radius: 14px;
+}
+
+.console-annual-marathon__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--annual-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.console-annual-marathon__title {
+  overflow: hidden;
+  color: var(--annual-ink);
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-marathon__meta {
+  color: var(--annual-subtle);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Chapter 5: Poster Studio & Offline Export */
+.console-annual-poster-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(240px, 0.9fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.console-annual-poster-stage {
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+}
+
+.console-annual-poster {
+  --p-bg: #13161e;
+  --p-border: rgb(255 255 255 / 11%);
+  --p-tile-bg: rgb(255 255 255 / 4%);
+  --p-tile-border: rgb(255 255 255 / 8%);
+  --p-ink: #f4f6fa;
+  --p-muted: #a0a8b8;
+  --p-subtle: #6d7586;
+  --p-accent: #66aaf9;
+  --p-accent-soft: rgb(102 170 249 / 15%);
+  --p-savings-ink: #4ade80;
+  --p-savings-bg: rgb(74 222 128 / 14%);
+  --p-divider: rgb(255 255 255 / 9%);
+  --p-track: rgb(255 255 255 / 8%);
+  --p-bar-idle: rgb(102 170 249 / 34%);
+  --p-bar-peak: #66aaf9;
+  --p-aura-1: rgb(76 154 255 / 22%);
+  --p-aura-2: rgb(38 189 135 / 11%);
+
+  display: grid;
+  gap: 14px;
+  width: 100%;
+  max-width: 440px;
+  padding: 20px;
+  color: var(--p-ink);
+  font-variant-numeric: tabular-nums;
+  background:
+    radial-gradient(240px 180px at 90% 4%, var(--p-aura-1), transparent 72%),
+    radial-gradient(200px 160px at 10% 96%, var(--p-aura-2), transparent 74%), var(--p-bg);
+  border: 1px solid var(--p-border);
+  border-radius: 18px;
+  box-shadow: 0 18px 36px -14px rgb(0 0 0 / 34%);
+}
+
+.console-annual-poster[data-poster-theme="light"] {
+  --p-bg: #fdfcf9;
+  --p-border: rgb(15 23 42 / 10%);
+  --p-tile-bg: rgb(15 23 42 / 3%);
+  --p-tile-border: rgb(15 23 42 / 8%);
+  --p-ink: #12141a;
+  --p-muted: #575f6e;
+  --p-subtle: #7e8694;
+  --p-accent: #0b75d1;
+  --p-accent-soft: rgb(11 117 209 / 10%);
+  --p-savings-ink: #137a4c;
+  --p-savings-bg: rgb(22 120 74 / 10%);
+  --p-divider: rgb(15 23 42 / 9%);
+  --p-track: rgb(15 23 42 / 8%);
+  --p-bar-idle: rgb(11 117 209 / 28%);
+  --p-bar-peak: #0b75d1;
+  --p-aura-1: rgb(30 110 208 / 13%);
+  --p-aura-2: rgb(21 148 103 / 9%);
+
+  box-shadow: 0 18px 36px -14px rgb(15 23 42 / 16%);
+}
+
+.console-annual-poster__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.console-annual-poster__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--p-ink);
+}
+
+.console-annual-poster__eyebrow {
+  overflow: hidden;
+  color: var(--p-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-poster__tag {
+  flex: none;
+  padding: 3px 8px;
+  color: var(--p-accent);
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--p-accent-soft);
+  border-radius: 999px;
+}
+
+.console-annual-poster__hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.console-annual-poster__year {
+  color: var(--p-ink);
+  font-size: 48px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.04em;
+}
+
+.console-annual-poster__identity {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.console-annual-poster__archetype {
+  overflow: hidden;
+  color: var(--p-ink);
+  font-size: 16px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-poster__headline {
+  overflow: hidden;
+  color: var(--p-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-poster__meta {
+  color: var(--p-subtle);
+  font-size: 11px;
+}
+
+.console-annual-poster__savings {
+  width: fit-content;
+  padding: 3px 10px;
+  color: var(--p-savings-ink);
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--p-savings-bg);
+  border-radius: 999px;
+}
+
+.console-annual-poster__metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.console-annual-poster__tile {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px 12px;
+  background: var(--p-tile-bg);
+  border: 1px solid var(--p-tile-border);
+  border-radius: 10px;
+}
+
+.console-annual-poster__tile-label {
+  color: var(--p-muted);
+  font-size: 11px;
+}
+
+.console-annual-poster__tile-value {
+  overflow: hidden;
+  color: var(--p-ink);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-poster__tile-sub {
+  overflow: hidden;
+  color: var(--p-subtle);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-poster__section {
+  display: grid;
+  gap: 8px;
+}
+
+.console-annual-poster__section-title {
+  color: var(--p-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.console-annual-poster__bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  overflow: hidden;
+  background: var(--p-track);
+  border-radius: 999px;
+}
+
+.console-annual-poster__bar-seg {
+  height: 100%;
+  border-radius: 2px;
+}
+
+.console-annual-poster__agent-list {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.console-annual-poster__agent-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+}
+
+.console-annual-poster__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+}
+
+.console-annual-poster__agent-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--p-ink);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-poster__agent-tokens {
+  color: var(--p-muted);
+}
+
+.console-annual-poster__agent-share {
+  min-width: 34px;
+  color: var(--p-ink);
+  font-weight: 600;
+  text-align: right;
+}
+
+.console-annual-poster__sparkline {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 5px;
+  align-items: end;
+}
+
+.console-annual-poster__spark-col {
+  display: grid;
+  gap: 3px;
+  justify-items: center;
+}
+
+.console-annual-poster__spark-track {
+  display: flex;
+  align-items: flex-end;
+  width: 100%;
+  height: 44px;
+}
+
+.console-annual-poster__spark-bar {
+  width: 100%;
+  background: var(--p-bar-idle);
+  border-radius: 3px;
+}
+
+.console-annual-poster__spark-bar.is-peak {
+  background: var(--p-bar-peak);
+}
+
+.console-annual-poster__spark-bar.is-empty {
+  background: var(--p-track);
+}
+
+.console-annual-poster__spark-label {
+  min-height: 12px;
+  color: var(--p-subtle);
+  font-size: 11px;
+}
+
+.console-annual-poster__highlights {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--p-divider);
+}
+
+.console-annual-poster__highlight-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.console-annual-poster__highlight-label {
+  flex: none;
+  color: var(--p-subtle);
+  font-size: 11px;
+}
+
+.console-annual-poster__highlight-val {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+}
+
+.console-annual-poster__highlight-val strong {
+  overflow: hidden;
+  color: var(--p-ink);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-annual-poster__highlight-val span {
+  flex: none;
+  color: var(--p-muted);
+  font-size: 11px;
+}
+
+.console-annual-poster__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 10px;
+  color: var(--p-subtle);
+  font-size: 11px;
+  border-top: 1px solid var(--p-divider);
+}
+
+.console-annual-poster__github {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Poster control dock */
+.console-annual-poster-dock {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  background: var(--annual-card);
+  border: 1px solid var(--annual-border);
+  border-radius: 14px;
+}
+
+.console-annual-control-block {
+  display: grid;
+  gap: 8px;
+}
+
+.console-annual-control-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--annual-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.console-annual-theme-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  background: var(--annual-card-soft);
+  border: 1px solid var(--annual-border);
+  border-radius: 10px;
+}
+
+.console-annual-theme-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 10px;
+  color: var(--annual-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.console-annual-theme-btn[aria-pressed="true"] {
+  color: var(--annual-ink);
+  font-weight: 600;
+  background: var(--annual-card);
+  box-shadow: 0 1px 2px light-dark(rgb(0 0 0 / 10%), rgb(0 0 0 / 40%));
+}
+
+.console-annual-switches {
+  display: grid;
+  gap: 6px;
+}
+
+.console-annual-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 36px;
+  padding: 6px 10px;
+  color: var(--annual-ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  background: var(--annual-card-soft);
+  border: 1px solid var(--annual-border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.console-annual-switch-row__label {
+  min-width: 0;
+}
+
+.console-annual-switch {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  background: var(--annual-track);
+  border-radius: 999px;
+  transition: background-color 140ms ease;
+}
+
+.console-annual-switch__thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  background: #ffffff;
+  border-radius: 999px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 22%);
+  transition: transform 140ms ease;
+}
+
+.console-annual-switch-row[aria-checked="true"] .console-annual-switch {
+  background: var(--settings-focus);
+}
+
+.console-annual-switch-row[aria-checked="true"] .console-annual-switch__thumb {
+  transform: translateX(14px);
+}
+
+.console-annual-export-actions {
+  display: grid;
+  gap: 8px;
+}
+
+.console-annual-export-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 0 14px;
+  color: var(--annual-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--annual-card-soft);
+  border: 1px solid var(--annual-border);
+  border-radius: 10px;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.console-annual-export-btn:hover {
+  background: var(--settings-hover);
+  border-color: var(--annual-border-strong);
+}
+
+.console-annual-export-btn.is-primary {
+  color: var(--settings-primary-text);
+  background: var(--settings-primary);
+  border-color: transparent;
+}
+
+.console-annual-export-btn.is-primary:hover {
+  background: var(--settings-primary-hover);
+}
+
+/* Footer navigation */
+.console-annual-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px 14px;
+  border-top: 1px solid var(--annual-border);
+}
+
+.console-annual-counter {
+  color: var(--annual-subtle);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-annual-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 14px;
+  color: var(--annual-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  background: var(--annual-card);
+  border: 1px solid var(--annual-border);
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.console-annual-nav-btn.is-primary {
+  color: var(--settings-primary-text);
+  font-weight: 600;
+  background: var(--settings-primary);
+  border-color: transparent;
+}
+
+.console-annual-nav-btn:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+
+.console-annual-close:focus-visible,
+.console-annual-cta:focus-visible,
+.console-annual-nav-btn:focus-visible,
+.console-annual-progress__step:focus-visible,
+.console-annual-year-pill:focus-visible,
+.console-annual-year-menu-btn:focus-visible,
+.console-annual-theme-btn:focus-visible,
+.console-annual-switch-row:focus-visible,
+.console-annual-export-btn:focus-visible {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: 2px;
+}
+
+/* Mobile 390px parity — zero horizontal overflow */
+@media (max-width: 720px) {
+  .console-annual-dialog {
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+    border-radius: 14px;
+  }
+
+  .console-annual-shell {
+    height: calc(100dvh - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+
+  .console-annual-topbar {
+    padding: 12px 14px 8px;
+  }
+
+  .console-annual-topbar__scope {
+    display: none;
+  }
+
+  .console-annual-progress {
+    gap: 4px;
+    padding: 0 14px 10px;
+  }
+
+  .console-annual-progress__label {
+    display: none;
+  }
+
+  .console-annual-stage {
+    padding: 4px 14px 16px;
+  }
+
+  .console-annual-cover__year {
+    font-size: 48px;
+  }
+
+  .console-annual-cover__headline,
+  .console-annual-chapter-title {
+    font-size: 20px;
+  }
+
+  .console-annual-cover__stats,
+  .console-annual-stat-quad {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .console-annual-kpi-trio,
+  .console-annual-collab-grid,
+  .console-annual-poster-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .console-annual-cover__sep {
+    display: none;
+  }
+
+  .console-annual-cta,
+  .console-annual-nav-btn,
+  .console-annual-export-btn,
+  .console-annual-theme-btn,
+  .console-annual-switch-row,
+  .console-annual-year-pill,
+  .console-annual-year-menu-btn {
+    min-height: 44px;
+  }
+
+  .console-annual-close {
+    width: 44px;
+    height: 44px;
+  }
+
+  .console-annual-heatmap__grid {
+    grid-template-columns: 28px repeat(24, minmax(0, 1fr));
+    gap: 2px;
+    padding-right: 2px;
+  }
+
+  .console-annual-heatmap__cell {
+    min-height: 11px;
+    border-radius: 2px;
+  }
+
+  .console-annual-heatmap__day,
+  .console-annual-heatmap__hour {
+    font-size: 10px;
+  }
+
+  .console-annual-poster {
+    padding: 16px;
+  }
+
+  .console-annual-poster__year {
+    font-size: 38px;
+  }
+
+  .console-annual-footer {
+    padding: 10px 14px 12px;
+  }
+}
+
+@media (pointer: coarse) {
+  .console-usage-annual-trigger,
+  .console-annual-cta,
+  .console-annual-nav-btn,
+  .console-annual-export-btn,
+  .console-annual-theme-btn,
+  .console-annual-switch-row,
+  .console-annual-year-pill,
+  .console-annual-year-menu-btn {
+    min-height: 44px;
+  }
+
+  .console-annual-close {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .console-annual-dialog[open],
+  .console-annual-slide {
+    animation: none;
+  }
+
+  .console-usage-annual-trigger,
+  .console-annual-progress__bar,
+  .console-annual-switch,
+  .console-annual-switch__thumb,
+  .console-annual-heatmap__cell,
+  .console-annual-curve-dot {
+    transition: none;
+  }
+}

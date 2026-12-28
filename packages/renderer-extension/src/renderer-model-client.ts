@@ -1,9 +1,4 @@
-import {
-  sendRendererAnnualReview,
-  sendRendererThreadUsageInspect,
-  type AnnualReviewParams,
-  type AnnualReviewResult,
-} from "./renderer-usage-control.js";
+import { createRendererUsageClient, type RendererUsageClient } from "./renderer-usage-control.js";
 import {
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
@@ -246,7 +241,6 @@ import {
   type ThreadOwnershipListParams,
   type ThreadOwnershipListResult,
   type ThreadUsageInspection,
-  type ThreadUsageInspectionParams,
 } from "@codexhost/shared-contracts";
 import {
   runRendererCodexInstallation,
@@ -357,7 +351,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function notifiedThreadId(notification: unknown): ThreadUsageInspectionParams["threadId"] | null {
+function notifiedThreadId(notification: unknown): HostThreadId | null {
   if (
     !isRecord(notification) ||
     !(THREAD_USAGE_REFRESH_METHODS as readonly unknown[]).includes(notification.method)
@@ -389,7 +383,7 @@ function notificationTarget(manager: RequestManagerCandidate): RequestManagerCan
 export type NativeInferenceTarget = ThreadInspectionParams | { cwd: string };
 
 export interface RendererModelClient
-  extends Partial<RendererSessionImportClient>, RendererModelUpdateMethods {
+  extends Partial<RendererSessionImportClient>, RendererModelUpdateMethods, RendererUsageClient {
   watchThreadTree?(receive: (snapshot: ThreadTreeSnapshot) => void): () => void;
   hasDesktopThread?(id: string): Promise<boolean>;
   readDesktopThreadRoute?(
@@ -496,8 +490,6 @@ export interface RendererModelClient
   inspectThreadCommands(input: ThreadCommandsInspectParams): Promise<HarnessCommandCatalog>;
   executeThreadCommand(input: ThreadCommandExecuteParams): Promise<ThreadCommandExecuteResult>;
   listThreadOwnership(input: ThreadOwnershipListParams): Promise<ThreadOwnershipListResult>;
-  inspectThreadUsage(input: ThreadUsageInspectionParams): Promise<ThreadUsageInspection>;
-  getAnnualReview?(input?: AnnualReviewParams): Promise<AnnualReviewResult>;
   /** A Composer subscription can restrict reads to mounted Threads and defer them while its window is hidden. */
   subscribeThreadUsage?(
     listener: (update: ThreadUsageInspection) => void,
@@ -760,8 +752,7 @@ export function createRendererModelClient(
     const result = await manager.sendRequest(THREAD_COMMAND_EXECUTE_METHOD, params);
     return threadCommandExecuteResultSchema.parse(result);
   };
-  const inspectThreadUsage = (input: ThreadUsageInspectionParams): Promise<ThreadUsageInspection> =>
-    sendRendererThreadUsageInspect(manager, THREAD_USAGE_INSPECT_METHOD, input);
+  const usageMethods = createRendererUsageClient(manager, THREAD_USAGE_INSPECT_METHOD);
   const selectThreadModel = async (
     input: ThreadModelSelectParams,
   ): Promise<HarnessModelSelectionState> => {
@@ -785,7 +776,7 @@ export function createRendererModelClient(
   };
 
   return Object.freeze({
-    getAnnualReview: (input?: AnnualReviewParams) => sendRendererAnnualReview(manager, input),
+    ...usageMethods,
     async usesIndependentNativeInference(input?: NativeInferenceTarget): Promise<boolean> {
       if (!input) return false;
       if ("threadId" in input) {
@@ -1125,7 +1116,6 @@ export function createRendererModelClient(
       }
       return result;
     },
-    inspectThreadUsage,
     subscribeThreadUsage(
       listener: (update: ThreadUsageInspection) => void,
       isInterested: (threadId: HostThreadId) => boolean = () => true,
@@ -1144,7 +1134,7 @@ export function createRendererModelClient(
             if (threadId) notify(threadId);
           }),
         (params) =>
-          inspectThreadUsage({
+          usageMethods.inspectThreadUsage({
             ...params,
             ...(shouldIncludeSubagents(params.threadId) ? { includeSubagents: true } : {}),
           }),

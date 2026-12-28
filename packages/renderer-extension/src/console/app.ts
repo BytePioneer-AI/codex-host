@@ -9,6 +9,7 @@ import { getAgentGroupPreferenceStore } from "../agent-group-preference.js";
 import { createConsoleConnectionDiagnostics } from "./connection-diagnostics.js";
 import consoleCss from "./console.css";
 import consoleComponentsCss from "./components.css";
+import annualReviewCss from "./annual-review.css";
 import connectDevicesCss from "./pages/connect-devices.css";
 import receiptCss from "./receipt.css";
 import usageCss from "./usage/usage.css";
@@ -212,7 +213,7 @@ export function startConsoleApp(document: Document): void {
   // Constructable sheets: the page CSP forbids inline style elements.
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(
-    `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${consoleCss}\n${coloredBrandCss}\n${connectDevicesCss}`,
+    `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${annualReviewCss}\n${consoleCss}\n${coloredBrandCss}\n${connectDevicesCss}`,
   );
   shadow.adoptedStyleSheets = [sheet];
 

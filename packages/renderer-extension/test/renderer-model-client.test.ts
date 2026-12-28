@@ -697,6 +697,7 @@ describe("Renderer fixed Model request client", () => {
       "enableHostExtension",
       "executeThreadCommand",
       "forkThread",
+      "getAnnualReview",
       "getExtensionAutoStar",
       "getExtensionStarBackfill",
       "getGitHubStarPrompt",

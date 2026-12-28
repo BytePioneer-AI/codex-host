@@ -13,6 +13,7 @@ import ChevronRight from "lucide/dist/esm/icons/chevron-right.mjs";
 import ChevronUp from "lucide/dist/esm/icons/chevron-up.mjs";
 import CircleArrowUp from "lucide/dist/esm/icons/circle-arrow-up.mjs";
 import CircleOff from "lucide/dist/esm/icons/circle-off.mjs";
+import Clock from "lucide/dist/esm/icons/clock.mjs";
 import Copy from "lucide/dist/esm/icons/copy.mjs";
 import Download from "lucide/dist/esm/icons/download.mjs";
 import ExternalLink from "lucide/dist/esm/icons/external-link.mjs";
@@ -20,6 +21,7 @@ import Eye from "lucide/dist/esm/icons/eye.mjs";
 import EyeOff from "lucide/dist/esm/icons/eye-off.mjs";
 import Ellipsis from "lucide/dist/esm/icons/ellipsis.mjs";
 import FileArchive from "lucide/dist/esm/icons/file-archive.mjs";
+import Flame from "lucide/dist/esm/icons/flame.mjs";
 import FolderInput from "lucide/dist/esm/icons/folder-input.mjs";
 import FolderOpen from "lucide/dist/esm/icons/folder-open.mjs";
 import GitPullRequest from "lucide/dist/esm/icons/git-pull-request.mjs";
@@ -32,6 +34,7 @@ import Languages from "lucide/dist/esm/icons/languages.mjs";
 import LayoutDashboard from "lucide/dist/esm/icons/layout-dashboard.mjs";
 import LayoutGrid from "lucide/dist/esm/icons/layout-grid.mjs";
 import Link from "lucide/dist/esm/icons/link.mjs";
+import Moon from "lucide/dist/esm/icons/moon.mjs";
 import Network from "lucide/dist/esm/icons/network.mjs";
 import Palette from "lucide/dist/esm/icons/palette.mjs";
 import Pause from "lucide/dist/esm/icons/pause.mjs";
@@ -51,6 +54,7 @@ import SlidersHorizontal from "lucide/dist/esm/icons/sliders-horizontal.mjs";
 import Sparkles from "lucide/dist/esm/icons/sparkles.mjs";
 import Stethoscope from "lucide/dist/esm/icons/stethoscope.mjs";
 import Star from "lucide/dist/esm/icons/star.mjs";
+import Sun from "lucide/dist/esm/icons/sun.mjs";
 import TriangleAlert from "lucide/dist/esm/icons/triangle-alert.mjs";
 import Ticket from "lucide/dist/esm/icons/ticket.mjs";
 import Trash from "lucide/dist/esm/icons/trash-2.mjs";
@@ -131,6 +135,10 @@ export const RENDERER_SETTINGS_ICON_NAMES = [
   "puzzle",
   "sliders",
   "sparkles",
+  "sun",
+  "moon",
+  "clock",
+  "flame",
   "heart",
   "git-pull-request",
   "server",
@@ -233,6 +241,10 @@ const iconNodes = {
   plug: Plug,
   puzzle: Puzzle,
   sparkles: Sparkles,
+  sun: Sun,
+  moon: Moon,
+  clock: Clock,
+  flame: Flame,
   heart: Heart,
   "git-pull-request": GitPullRequest,
   server: Server,

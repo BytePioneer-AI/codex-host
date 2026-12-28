@@ -48,6 +48,7 @@ import { summaryTiles } from "../usage/summary.js";
 import { renderSessionsPanelView } from "../usage/sessions-panel.js";
 import type { ConsoleMessages } from "../messages.js";
 import { createModelPricesDialog } from "../model-prices.js";
+import { createAnnualReviewEntry } from "../annual-review-dialog.js";
 import { createUsageReceiptDialog } from "../receipt.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
 import type {
@@ -557,6 +558,14 @@ export function createUsageStatisticsPage(
       function updateReceiptState(): void {
         receiptButton.disabled = !canOpenPeriodReceipt();
       }
+      const annualReview = createAnnualReviewEntry(
+        document,
+        messages.annualReview,
+        request,
+        locale,
+        mountController.signal,
+        () => ({ offeredHosts, hostId: view.hostId, hostLabel: hostName, harnessNames: names }),
+      );
       const header = h(
         document,
         "div",
@@ -570,6 +579,7 @@ export function createUsageStatisticsPage(
           updated,
           refresh,
           auto.element,
+          annualReview.button,
           receiptButton,
         ),
       );
@@ -2247,6 +2257,7 @@ export function createUsageStatisticsPage(
         header,
         prices.element,
         receiptDialog.element,
+        annualReview.element,
         filters,
         notices,
         body,

@@ -2,23 +2,35 @@
 
 @keyframes drawerSlideIn {
   from {
-    opacity: 0;
     transform: translateX(18px) scale(0.985);
+    border-color: transparent;
+    box-shadow: none;
   }
   to {
-    opacity: 1;
     transform: translateX(0) scale(1);
   }
 }
 
 @keyframes drawerSlideOut {
   from {
-    opacity: 1;
     transform: translateX(0) scale(1);
   }
   to {
-    opacity: 0;
     transform: translateX(18px) scale(0.985);
+    border-color: transparent;
+    box-shadow: none;
+  }
+}
+
+@keyframes drawerFadeIn {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes drawerFadeOut {
+  to {
+    opacity: 0;
   }
 }
 
@@ -85,11 +97,11 @@
 }
 
 /* Floating glassmorphic studio sheet: keep backdrop-filter on an isolated ::before
- * backing layer so slide enter/exit and width transitions avoid three-layer repaint jank. */
+ * backing layer so slide enter/exit and width transitions avoid three-layer repaint jank,
+ * and keep opacity/isolation off `.drawer` so `.drawer::before` blurs continuously. */
 .drawer {
   position: relative;
   z-index: 1;
-  isolation: isolate;
   display: flex;
   flex-direction: column;
   width: min(856px, calc(100vw - 28px));
@@ -106,8 +118,12 @@
     inset 0 1px 0 rgb(255 255 255 / 95%);
   outline: none;
   overflow: hidden;
-  animation: drawerSlideIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: drawerSlideIn var(--dsw-duration-normal) var(--dsw-ease-out) backwards;
   transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.drawer > * {
+  animation: drawerFadeIn var(--dsw-duration-normal) var(--dsw-ease-out) backwards;
 }
 
 .drawer::before {
@@ -120,10 +136,16 @@
   backdrop-filter: blur(28px) saturate(155%);
   -webkit-backdrop-filter: blur(28px) saturate(155%);
   pointer-events: none;
+  animation: drawerFadeIn var(--dsw-duration-normal) var(--dsw-ease-out) backwards;
 }
 
 .root[data-leaving="true"] .drawer {
   animation: drawerSlideOut var(--dsw-duration-normal) var(--dsw-ease-in) both;
+}
+
+.root[data-leaving="true"] .drawer::before,
+.root[data-leaving="true"] .drawer > * {
+  animation: drawerFadeOut var(--dsw-duration-normal) var(--dsw-ease-in) both;
 }
 
 :global(body[data-ds-dark-theme]) .drawer {
@@ -1004,8 +1026,12 @@
 @media (prefers-reduced-motion: reduce) {
   .mask,
   .drawer,
+  .drawer::before,
+  .drawer > *,
   .root[data-leaving="true"] .mask,
-  .root[data-leaving="true"] .drawer {
+  .root[data-leaving="true"] .drawer,
+  .root[data-leaving="true"] .drawer::before,
+  .root[data-leaving="true"] .drawer > * {
     animation: none;
   }
 

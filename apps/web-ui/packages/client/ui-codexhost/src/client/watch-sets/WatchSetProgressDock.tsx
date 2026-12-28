@@ -43,6 +43,7 @@ import {
 import type { RelatedThreadsStore } from "../related-threads/related-threads-store.ts";
 import { WATCH_SETS_LOCALE_NS, type WatchSetsLocaleKey } from "./watch-sets-locales.ts";
 import {
+  allMembersCompleted,
   isEligibleWatchSetThread,
   canDismissWatchSet,
   type WatchSetsStore,
@@ -157,16 +158,15 @@ function hasWarningMember(watchSet: WatchSetProgress): boolean {
 }
 
 function waveDotState(watchSet: WatchSetProgress): StateDotState {
-  if (watchSet.deliveryState === "undeliverable" || hasErrorMember(watchSet)) return "error";
+  if (hasErrorMember(watchSet)) return "error";
   if (
-    watchSet.deliveryState === "deliveryUnknown" ||
     watchSet.deliveryState === "revoked" ||
     watchSet.reason === "watchTimedOut" ||
     hasWarningMember(watchSet)
   ) {
     return "warning";
   }
-  return canDismissWatchSet(watchSet) ? "done" : "ongoing";
+  return allMembersCompleted(watchSet) ? "done" : "ongoing";
 }
 
 function waveDeliveryBadge(
@@ -634,6 +634,10 @@ function WatchSetProgressList({
       : allDone
         ? "done"
         : "ongoing";
+  const deliveryIssue =
+    watchSets.find((ws) => ws.deliveryState === "undeliverable") ??
+    watchSets.find((ws) => ws.deliveryState === "deliveryUnknown");
+  const deliveryBadge = deliveryIssue ? waveDeliveryBadge(deliveryIssue, t) : null;
   const delivering = watchSets.some((ws) => ws.deliveryState === "inFlight");
   const queued = watchSets.some((ws) => ws.deliveryState === "pendingDelivery");
 
@@ -666,6 +670,8 @@ function WatchSetProgressList({
               <Tag tone={groupState === "error" ? "danger" : "warning"}>
                 {t("summary.attention")}
               </Tag>
+            ) : deliveryBadge ? (
+              <Tag tone={deliveryBadge.tone}>{deliveryBadge.label}</Tag>
             ) : allDone && (delivering || queued) ? (
               <Tag tone="info">
                 {t(delivering ? "delivery.inFlight" : "delivery.pendingDelivery")}

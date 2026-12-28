@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
-import { hostTurnIdSchema, type HostTurnId } from "@codexhost/shared-contracts";
+import {
+  harnessCommandDescriptorSchema,
+  hostTurnIdSchema,
+  type HostTurnId,
+} from "@codexhost/shared-contracts";
+import { SHARED_DELEGATION_METHOD } from "../src/shared-delegation.js";
 import {
   HostUpdateShutdownState,
   UPDATE_RECOVERY_MANIFEST_FILENAME,
@@ -28,6 +33,7 @@ import {
   startPiThread,
   startPiTurn,
   stopFixture,
+  writeRequest,
 } from "./app-server-host-fixture.js";
 
 const tempDirs: string[] = [];
@@ -772,5 +778,190 @@ describe("bounded update shutdown cancellation and AppServerHost snapshot", () =
     await vi.advanceTimersByTimeAsync(3_000);
     expect(onTrigger).toHaveBeenCalledWith({ autoResume: true });
     controller.dispose();
+  });
+
+  it("re-checks shutdown admission before session.execute in turn/start and command/execute and cleans up projection", async () => {
+    const command = harnessCommandDescriptorSchema.parse({
+      id: "fake.review",
+      invocation: "/review",
+      label: "Review",
+      argumentMode: "none",
+    });
+    for (const kind of ["turn", "command"] as const) {
+      let pauseNextRead = false;
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const fixture = createFixture({
+        sharedHarnessEnablement: {
+          read: async () => {
+            if (pauseNextRead && fixture.host.runningThreadIds().length > 0) {
+              entered.resolve();
+              await release.promise;
+            }
+            return { disabledIds: [] };
+          },
+        },
+      });
+      try {
+        const threadId = await startPiThread(fixture);
+        const session = fixture.adapter.sessions[0];
+        if (!session) throw new Error("Fake Session was not opened");
+        const commandExecute = vi.fn(async () => ({
+          ok: true as const,
+          value: { turnId: hostTurnIdSchema.parse("cmd-turn") },
+        }));
+        session.commands = {
+          list: async () => ({ ok: true, value: { commands: [command] } }),
+          execute: commandExecute,
+        };
+        const executeSpy = vi.spyOn(session, "execute");
+
+        pauseNextRead = true;
+        if (kind === "turn") {
+          writeRequest(fixture.desktopInput, {
+            id: 20,
+            method: "turn/start",
+            params: { threadId, input: [{ type: "text", text: "hello" }] },
+          });
+        } else {
+          writeRequest(fixture.desktopInput, {
+            id: 20,
+            method: "codexhost/thread/command/execute",
+            params: { threadId, commandId: command.id },
+          });
+        }
+
+        await entered.promise;
+        expect(fixture.host.runningThreadIds()).toEqual([threadId]);
+        fixture.host.beginShutdown();
+        release.resolve();
+
+        const reply = await fixture.collector.waitFor((message) => message.id === 20);
+        expect(reply).toMatchObject({ error: { code: -32090, message: "CodexHost is stopping" } });
+        expect(executeSpy).not.toHaveBeenCalledWith(
+          expect.objectContaining({ type: "turn.start" }),
+        );
+        expect(commandExecute).not.toHaveBeenCalled();
+        expect(fixture.host.runningThreadIds()).toEqual([]);
+      } finally {
+        release.resolve();
+        fixture.host.close();
+        await stopFixture(fixture);
+      }
+    }
+  });
+
+  it("blocks shared delegation start and send while allowing control/read operations after shutdown begins", async () => {
+    const owner = new SharedThreadOwner();
+    const peer = owner.connect();
+    const fixture = createFixture({ externalOnly: true });
+    owner.input.pipe(fixture.desktopInput);
+    fixture.desktopOutput.pipe(owner.output);
+    try {
+      const started = await peer.request("thread/start", {
+        model: "codexhost/pi-native",
+        cwd: "/synthetic",
+      });
+      expect(started.error).toBeUndefined();
+      const threadId = (started.result as { thread: { id: string } }).thread.id;
+
+      // Verify SharedThreadOwner rejects start/send directly once its admission closes.
+      owner.beginShutdown();
+      for (const operation of ["start", "send"] as const) {
+        await expect(
+          peer.request(SHARED_DELEGATION_METHOD, {
+            operation,
+            input: { threadId, task: "hi", message: "hi", harnessId: "pi" },
+          }),
+        ).resolves.toMatchObject({ error: { code: -32090, message: "CodexHost is stopping" } });
+      }
+
+      // Verify read/cancel/answer still pass through both SharedThreadOwner and external-only Host.
+      fixture.host.beginShutdown();
+      for (const [operation, input] of [
+        ["read", { threadId }],
+        ["cancel", { threadId }],
+        ["answer", { threadId, interactionId: "missing", response: { answers: {} } }],
+      ] as const) {
+        const reply = await peer.request(SHARED_DELEGATION_METHOD, { operation, input });
+        expect(reply.error).toBeUndefined();
+        expect(reply.result).toBeDefined();
+      }
+
+      // Verify the external-only Host itself also blocks start/send bypassing SharedThreadOwner.
+      let nextId = 100;
+      for (const operation of ["start", "send"] as const) {
+        const id = nextId++;
+        writeRequest(fixture.desktopInput, {
+          id,
+          method: SHARED_DELEGATION_METHOD,
+          params: {
+            operation,
+            input: { threadId, task: "hi", message: "hi", harnessId: "pi" },
+          },
+        });
+        await expect(
+          fixture.collector.waitFor((message) => message.id === id),
+        ).resolves.toMatchObject({ error: { code: -32090, message: "CodexHost is stopping" } });
+      }
+    } finally {
+      peer.close();
+      owner.close();
+      fixture.host.close();
+      await stopFixture(fixture);
+    }
+  });
+
+  it("retains concurrency quota and reuses in-flight probes across rounds after timeout until settled", async () => {
+    vi.useFakeTimers();
+    const statuses = new Map<string, "active" | "idle">([
+      ["child-slow", "active"],
+      ["child-next", "active"],
+    ]);
+    const markedIdle: string[] = [];
+    const inFlightProbes = new Map<string, Promise<"active" | "idle" | null>>();
+    const slowDeferred = Promise.withResolvers<"active" | "idle" | null>();
+    const probeCalls: string[] = [];
+    const probeStatus = vi.fn(async (childId: string) => {
+      probeCalls.push(childId);
+      if (childId === "child-slow") return slowDeferred.promise;
+      return "idle" as const;
+    });
+    const runRound = () =>
+      refreshUnobservedActiveSubagents({
+        activeStatuses: () => statuses,
+        runningSubagentsByParent: () => new Map(),
+        isLoadedActive: () => false,
+        isClosed: () => false,
+        concurrency: 1,
+        timeoutMs: 100,
+        inFlightProbes,
+        probeStatus,
+        markIdle: async (childId) => {
+          markedIdle.push(childId);
+          statuses.set(childId, "idle");
+        },
+      });
+
+    // Round 1 times out on child-slow; its quota stays occupied so child-next must not start.
+    const round1 = runRound();
+    await vi.advanceTimersByTimeAsync(150);
+    await round1;
+    expect(probeCalls).toEqual(["child-slow"]);
+    expect(inFlightProbes.size).toBe(1);
+    expect(markedIdle).toEqual([]);
+
+    // Round 2 reuses the in-flight probe for child-slow without re-probing or starting child-next
+    // until child-slow actually settles and frees its concurrency slot.
+    const round2 = runRound();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(probeCalls).toEqual(["child-slow"]);
+    expect(inFlightProbes.size).toBe(1);
+    slowDeferred.resolve("idle");
+    await round2;
+
+    expect(probeCalls).toEqual(["child-slow", "child-next"]);
+    expect(markedIdle).toEqual(["child-slow", "child-next"]);
+    expect(inFlightProbes.size).toBe(0);
   });
 });

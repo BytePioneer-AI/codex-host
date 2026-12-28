@@ -324,7 +324,7 @@ export class SharedThreadOwner {
       closed: ended.promise,
       request: async (method, params) => {
         if (closed) throw new Error("Shared Thread client is closed");
-        if (this.#admissionClosed && isNewTaskAdmissionMethod(method)) {
+        if (this.#admissionClosed && isNewTaskAdmissionMethod(method, params)) {
           return { error: { code: -32090, message: "CodexHost is stopping" } };
         }
         if (method === SHARED_SECTIONS_WATCH_METHOD) {

@@ -1,9 +1,14 @@
 import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
-import { handleHostUpdateRequest } from "./update-rpc.js";
+import {
+  handleHostUpdateRequest,
+  handleRuntimeMaintenanceRequest,
+  isRuntimeMaintenanceMethod,
+} from "./update-rpc.js";
 import {
   HostUpdateShutdownState,
   isNewTaskAdmissionMethod,
+  probeUnobservedSubagentStatus,
   type HostUpdateShutdownOptions,
   type UpdateRecoveryManifest,
   type UpdateRecoveryThreadSnapshot,
@@ -35,10 +40,6 @@ import {
   threadPrewarmDiscardParamsSchema,
   REMOTE_SSH_SETUP_METHOD,
   CONSOLE_REMOTE_CONNECTIONS_METHOD,
-  remoteSshSetupParamsSchema,
-  RUNTIME_STATUS_METHOD,
-  REMOTE_UPDATE_METHOD,
-  remoteUpdateParamsSchema,
   harnessInstallationRequestTimeoutMs,
   THREAD_CATALOG_READ_METHOD,
   threadCatalogReadParamsSchema,
@@ -106,18 +107,7 @@ import {
 } from "@codexhost/shared-contracts";
 import type { SharedThreadBridge } from "./shared-thread-bridge.js";
 import { claimDirectDesktopInput, getDirectDesktopOutput } from "./shared-thread-owner.js";
-import {
-  SHARED_GROUP_DIRECT_INPUT_METHOD,
-  SHARED_GROUP_TURN_INTERRUPTED_METHOD,
-  SHARED_THREAD_LIST_METHOD,
-  SHARED_THREAD_OWNERSHIP_METHOD,
-} from "./shared-thread-peer.js";
-
-function isSharedGroupNotificationMethod(method: string): boolean {
-  return (
-    method === SHARED_GROUP_DIRECT_INPUT_METHOD || method === SHARED_GROUP_TURN_INTERRUPTED_METHOD
-  );
-}
+import { SHARED_THREAD_LIST_METHOD, SHARED_THREAD_OWNERSHIP_METHOD } from "./shared-thread-peer.js";
 
 function isOfficialDirectInputMethod(method: string): boolean {
   return (
@@ -216,7 +206,11 @@ import {
   ensureOfficialThreadSubscribedForSend,
   startOfficialDelegationThread,
 } from "./schedule-host-bridge.js";
-import { handleSharedHostNotification } from "./shared-host-notifications.js";
+import {
+  handleSharedGroupNotificationRequest,
+  handleSharedHostNotification,
+  isSharedGroupNotificationMethod,
+} from "./shared-host-notifications.js";
 import {
   createCachedMemberHarnessInspector,
   type CachedMemberHarnessInspector,
@@ -3330,28 +3324,17 @@ export class AppServerHost {
   refreshUnobservedActiveSubagents(): Promise<void> {
     return this.#updateShutdown.refreshUnobservedSubagents({
       isClosed: () => this.#closeRequested || this.#desktopInputEnded,
-      probeStatus: async (childId) => {
-        const record =
-          this.#externalRuntime.get(childId)?.record ??
-          (await this.#repository.findSummary(childId).catch(() => null));
-        const subagent = record?.subagent;
-        if (!subagent) return null;
-        const readStatus = this.#externalAdapters.get(record.harnessId)?.subagents?.readStatus;
-        if (!readStatus) return null;
-        const parentRef =
-          this.#externalRuntime.get(subagent.parentHostThreadId)?.record.nativeSessionRef ??
-          (await this.#repository.findSummary(subagent.parentHostThreadId).catch(() => null))
-            ?.nativeSessionRef;
-        if (!parentRef) return null;
-        const status = await readStatus({
-          parent: parentRef,
-          nativeSubagentId: subagent.nativeSubagentId,
-          cwd: record.cwd,
-        });
-        if (status === "completed" || status === "failed" || status === "interrupted")
-          return "idle";
-        return status === "running" || status === "pending" ? "active" : null;
-      },
+      probeStatus: (childId) =>
+        probeUnobservedSubagentStatus(
+          {
+            getLoadedRecord: (id) => this.#externalRuntime.get(id)?.record,
+            findSummary: (id) => this.#repository.findSummary(id),
+            getLoadedParentRef: (id) => this.#externalRuntime.get(id)?.record.nativeSessionRef,
+            getReadStatus: (harnessId) =>
+              this.#externalAdapters.get(harnessId)?.subagents?.readStatus,
+          },
+          childId,
+        ),
       markIdle: (childId) => this.#setSubagentThreadStatus(childId, "idle"),
     });
   }
@@ -3574,7 +3557,7 @@ export class AppServerHost {
 
   /** Public client operations stay on this owner and never fall through to official Codex. */
   handleClientRequest(method: string, input: unknown): Promise<ConsoleHostReply> {
-    if (this.#updateShutdown.isAdmissionClosed() && isNewTaskAdmissionMethod(method))
+    if (this.#updateShutdown.isAdmissionClosed() && isNewTaskAdmissionMethod(method, input))
       return Promise.resolve({ error: { code: -32090, message: "CodexHost is stopping" } });
     if (isHostExtensionManagementMethod(method))
       return handleHostExtensionRequest(this.hostExtensions, method, input);
@@ -3939,7 +3922,10 @@ export class AppServerHost {
     origin: HostRequestOrigin,
   ): Promise<void> {
     if (this.#closeRequested) return;
-    if (this.#updateShutdown.isAdmissionClosed() && isNewTaskAdmissionMethod(request.method)) {
+    if (
+      this.#updateShutdown.isAdmissionClosed() &&
+      isNewTaskAdmissionMethod(request.method, request.params)
+    ) {
       await this.#writer.json(rpcError(request, -32090, "CodexHost is stopping"));
       return;
     }
@@ -3969,103 +3955,21 @@ export class AppServerHost {
         return;
       }
     }
-    if (
-      request.method === RUNTIME_STATUS_METHOD ||
-      request.method === REMOTE_UPDATE_METHOD ||
-      request.method === REMOTE_SSH_SETUP_METHOD
-    ) {
-      const maintenance = this.#options.runtimeMaintenance;
-      try {
-        if (!maintenance)
-          throw new Error("Runtime version management is unavailable in this build");
-        const result =
-          request.method === RUNTIME_STATUS_METHOD
-            ? await maintenance.status()
-            : request.method === REMOTE_SSH_SETUP_METHOD
-              ? await maintenance.setupSsh(remoteSshSetupParamsSchema.parse(request.params))
-              : await maintenance.start(remoteUpdateParamsSchema.parse(request.params).version);
-        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
-      } catch (error) {
-        await this.#writer.json(rpcError(request, -32090, errorMessage(error)));
-      }
+    if (isRuntimeMaintenanceMethod(request.method)) {
+      await this.#writer.json(
+        await handleRuntimeMaintenanceRequest(this.#options.runtimeMaintenance, request),
+      );
       return;
     }
     if (isSharedGroupNotificationMethod(request.method)) {
-      if (!this.#options.externalOnly) {
-        await this.#writer.json(rpcError(request, -32601, "Not a shared Thread Host"));
-        return;
-      }
-      const params = requestObject(request);
-      if (typeof params.threadId !== "string" || params.threadId.length === 0) {
-        await this.#writer.json(rpcError(request, -32602, "Invalid shared group notification"));
-        return;
-      }
-      if (
-        params.issuedAtMs !== undefined &&
-        (typeof params.issuedAtMs !== "number" || !Number.isFinite(params.issuedAtMs))
-      ) {
-        await this.#writer.json(rpcError(request, -32602, "Invalid shared group notification"));
-        return;
-      }
-      if (params.turnId !== undefined && typeof params.turnId !== "string") {
-        await this.#writer.json(rpcError(request, -32602, "Invalid shared group notification"));
-        return;
-      }
-      const issuedAtMs = typeof params.issuedAtMs === "number" ? params.issuedAtMs : undefined;
-      const turnId = typeof params.turnId === "string" ? params.turnId : undefined;
-      if (
-        request.method === SHARED_GROUP_DIRECT_INPUT_METHOD &&
-        params.steerActiveTurn !== undefined &&
-        typeof params.steerActiveTurn !== "boolean"
-      ) {
-        await this.#writer.json(rpcError(request, -32602, "Invalid shared group notification"));
-        return;
-      }
-      const shared = this.#options.sharedThreads;
-      if (shared?.options.delegateCreates) {
-        const outcome =
-          request.method === SHARED_GROUP_DIRECT_INPUT_METHOD
-            ? await shared.notifyGroupDirectInput(params.threadId, {
-                ...(issuedAtMs !== undefined ? { issuedAtMs } : {}),
-                ...(params.steerActiveTurn === true ? { steerActiveTurn: true } : {}),
-                ...(turnId !== undefined ? { turnId } : {}),
-              })
-            : await shared.notifyGroupTurnInterrupted(
-                params.threadId,
-                turnId,
-                issuedAtMs !== undefined ? { issuedAtMs } : undefined,
-              );
-        if (outcome.status === "unsupported") {
-          await this.#writer.json(
-            rpcError(request, -32601, "Method is unavailable on the shared Thread service"),
-          );
-          return;
-        }
-        if (outcome.status === "disconnected") {
-          await this.#writer.json(rpcError(request, -32090, "Shared Thread Host is disconnected"));
-          return;
-        }
-        if (outcome.status === "failed") {
-          await this.#writer.json(rpcError(request, -32090, errorMessage(outcome.error)));
-          return;
-        }
-        await this.#writer.json(rpcEnvelope(request, { result: {} }));
-        return;
-      }
-      if (request.method === SHARED_GROUP_DIRECT_INPUT_METHOD) {
-        this.#groups.clearStickyReply(params.threadId, {
-          ...(issuedAtMs !== undefined ? { issuedAtMs } : {}),
-          ...(params.steerActiveTurn === true ? { steerActiveTurn: true } : {}),
-          ...(turnId !== undefined ? { turnId } : {}),
-        });
-      } else {
-        this.#groups.markTurnInterrupted(
-          params.threadId,
-          turnId,
-          issuedAtMs !== undefined ? { issuedAtMs } : undefined,
-        );
-      }
-      await this.#writer.json(rpcEnvelope(request, { result: {} }));
+      await handleSharedGroupNotificationRequest(request, requestObject(request), {
+        externalOnly: this.#options.externalOnly === true,
+        sharedThreads: this.#options.sharedThreads,
+        clearStickyReply: (threadId, options) => this.#groups.clearStickyReply(threadId, options),
+        markTurnInterrupted: (threadId, turnId, options) =>
+          this.#groups.markTurnInterrupted(threadId, turnId, options),
+        writeJson: (msg) => this.#writer.json(msg),
+      });
       return;
     }
     if (this.#options.runtimeMaintenance?.blocked) {
@@ -10676,7 +10580,7 @@ export class AppServerHost {
       } catch (error) {
         this.#diagnose(error);
         await this.#writer.json(
-          error instanceof ExternalCommandError
+          error instanceof ExternalCommandError || error instanceof ExternalSteerError
             ? rpcError(request, error.code, error.message)
             : rpcError(request, -32073, `External Harness command failed: ${errorMessage(error)}`),
         );
@@ -10756,6 +10660,9 @@ export class AppServerHost {
           true,
           "sessionBusy",
         );
+      }
+      if (this.#updateShutdown.isAdmissionClosed()) {
+        throw new ExternalSteerError(-32090, "CodexHost is stopping", true);
       }
       assertActive?.();
       if (!manualCompaction && !preserveGroupSticky) {
@@ -14052,6 +13959,9 @@ export class AppServerHost {
       ) {
         const preview = firstUserMessagePreview([projection.projector.snapshotTurn()]);
         if (preview) projection.pendingPreview = preview;
+      }
+      if (this.#updateShutdown.isAdmissionClosed()) {
+        throw new ExternalSteerError(-32090, "CodexHost is stopping", true);
       }
       assertActive?.();
       if (!preserveGroupSticky) {

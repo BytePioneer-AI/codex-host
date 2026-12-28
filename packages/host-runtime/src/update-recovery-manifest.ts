@@ -3,6 +3,10 @@ import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path";
 import { z } from "zod";
 import type { UpdateRunningTask } from "@codexhost/shared-contracts";
+import {
+  SHARED_DELEGATION_METHOD,
+  isSharedDelegationAdmissionOperation,
+} from "./shared-delegation.js";
 import type { ExternalThread } from "./external-thread-runtime.js";
 
 export const UPDATE_RECOVERY_MANIFEST_FILENAME = "update-recovery-v1.json";
@@ -26,9 +30,11 @@ const NEW_TASK_ADMISSION_METHODS: ReadonlySet<string> = new Set([
   "thread/goal/set",
 ]);
 
-/** Returns true for RPC methods that admit or trigger a new Turn or task. */
-export function isNewTaskAdmissionMethod(method: string): boolean {
-  return NEW_TASK_ADMISSION_METHODS.has(method);
+/** Returns true for RPC methods/operations that admit or trigger a new Turn or task. */
+export function isNewTaskAdmissionMethod(method: string, params?: unknown): boolean {
+  if (NEW_TASK_ADMISSION_METHODS.has(method)) return true;
+  if (method === SHARED_DELEGATION_METHOD) return isSharedDelegationAdmissionOperation(params);
+  return false;
 }
 
 export const updateRecoveryThreadSnapshotSchema = z.strictObject({
@@ -604,10 +610,57 @@ async function probeWithTimeout(
   }
 }
 
+export interface UnobservedSubagentProbeDeps<TRef = unknown> {
+  getLoadedRecord(childId: string):
+    | {
+        harnessId: string;
+        cwd: string;
+        subagent?: { parentHostThreadId: string; nativeSubagentId: string } | undefined;
+      }
+    | undefined;
+  findSummary(threadId: string): Promise<{
+    harnessId: string;
+    cwd: string;
+    nativeSessionRef?: TRef | undefined;
+    subagent?: { parentHostThreadId: string; nativeSubagentId: string } | undefined;
+  } | null>;
+  getLoadedParentRef(parentHostThreadId: string): TRef | undefined;
+  getReadStatus(
+    harnessId: string,
+  ):
+    | ((input: { parent: TRef; nativeSubagentId: string; cwd: string }) => Promise<string | null>)
+    | undefined;
+}
+
+/** Resolves native status for an unobserved subagent thread without loading its session. */
+export async function probeUnobservedSubagentStatus<TRef>(
+  deps: UnobservedSubagentProbeDeps<TRef>,
+  childId: string,
+): Promise<"active" | "idle" | null> {
+  const record =
+    deps.getLoadedRecord(childId) ?? (await deps.findSummary(childId).catch(() => null));
+  const subagent = record?.subagent;
+  if (!subagent) return null;
+  const readStatus = deps.getReadStatus(record.harnessId);
+  if (!readStatus) return null;
+  const parentRef =
+    deps.getLoadedParentRef(subagent.parentHostThreadId) ??
+    (await deps.findSummary(subagent.parentHostThreadId).catch(() => null))?.nativeSessionRef;
+  if (!parentRef) return null;
+  const status = await readStatus({
+    parent: parentRef,
+    nativeSubagentId: subagent.nativeSubagentId,
+    cwd: record.cwd,
+  });
+  if (status === "completed" || status === "failed" || status === "interrupted") return "idle";
+  return status === "running" || status === "pending" ? "active" : null;
+}
+
 /**
  * Probes native status for cached `"active"` subagents that have no live parent observer
- * using bounded concurrency and timeout. Only verified terminal outcomes mark a child idle;
- * unknown, missing, failing, or timed-out probes keep the child active.
+ * using bounded concurrency and timeout. Timed-out probes retain their concurrency slot
+ * and are reused across rounds until the underlying promise settles. Only verified terminal
+ * outcomes mark a child idle; unknown, missing, failing, or timed-out probes keep it active.
  */
 export async function refreshUnobservedActiveSubagents(input: {
   activeStatuses: () => ReadonlyMap<string, "active" | "idle">;
@@ -618,6 +671,7 @@ export async function refreshUnobservedActiveSubagents(input: {
   markIdle: (childId: string) => Promise<void>;
   concurrency?: number;
   timeoutMs?: number;
+  inFlightProbes?: Map<string, Promise<"active" | "idle" | null>>;
 }): Promise<void> {
   if (input.isClosed()) return;
   const runningByParent = input.runningSubagentsByParent();
@@ -632,12 +686,52 @@ export async function refreshUnobservedActiveSubagents(input: {
 
   const limit = Math.max(1, input.concurrency ?? UNOBSERVED_SUBAGENT_REFRESH_CONCURRENCY);
   const timeoutMs = input.timeoutMs ?? UNOBSERVED_SUBAGENT_REFRESH_TIMEOUT_MS;
-  let nextIndex = 0;
+  const inFlightProbes =
+    input.inFlightProbes ?? new Map<string, Promise<"active" | "idle" | null>>();
+  const reusedCandidates: string[] = [];
+  const freshCandidates: string[] = [];
+  for (const childId of candidates) {
+    if (inFlightProbes.has(childId)) reusedCandidates.push(childId);
+    else freshCandidates.push(childId);
+  }
+  if (reusedCandidates.length === 0 && inFlightProbes.size >= limit) return;
+
+  const startProbe = (childId: string): Promise<"active" | "idle" | null> => {
+    let raw: Promise<"active" | "idle" | null>;
+    try {
+      raw = Promise.resolve(input.probeStatus(childId));
+    } catch {
+      raw = Promise.resolve(null);
+    }
+    const tracked = raw
+      .catch(() => null)
+      .finally(() => {
+        if (inFlightProbes.get(childId) === tracked) {
+          inFlightProbes.delete(childId);
+        }
+      });
+    inFlightProbes.set(childId, tracked);
+    return tracked;
+  };
+
+  let nextReused = 0;
+  let nextFresh = 0;
   const worker = async (): Promise<void> => {
-    while (nextIndex < candidates.length && !input.isClosed()) {
-      const childId = candidates[nextIndex++];
-      if (!childId) continue;
-      const outcome = await probeWithTimeout(input.probeStatus(childId), timeoutMs);
+    while (!input.isClosed()) {
+      let childId: string | undefined;
+      let tracked: Promise<"active" | "idle" | null> | undefined;
+      if (nextReused < reusedCandidates.length) {
+        childId = reusedCandidates[nextReused++];
+        if (childId) tracked = inFlightProbes.get(childId) ?? startProbe(childId);
+      } else if (nextFresh < freshCandidates.length) {
+        if (inFlightProbes.size >= limit) return;
+        childId = freshCandidates[nextFresh++];
+        if (childId) tracked = inFlightProbes.get(childId) ?? startProbe(childId);
+      } else {
+        return;
+      }
+      if (!childId || !tracked) continue;
+      const outcome = await probeWithTimeout(tracked, timeoutMs);
       if (outcome !== "idle" || input.isClosed()) continue;
       if (input.activeStatuses().get(childId) !== "active") continue;
       if (hasLiveSubagentObserver(input.runningSubagentsByParent(), childId)) continue;
@@ -661,6 +755,7 @@ export interface HostUpdateShutdownStateOptions {
 export class HostUpdateShutdownState {
   readonly #options: HostUpdateShutdownStateOptions;
   readonly #listeners = new Set<() => void>();
+  readonly #inFlightSubagentProbes = new Map<string, Promise<"active" | "idle" | null>>();
   #reason: string | undefined;
   #admissionClosed = false;
   #prepared = false;
@@ -736,6 +831,7 @@ export class HostUpdateShutdownState {
         isClosed: input.isClosed,
         probeStatus: input.probeStatus,
         markIdle: input.markIdle,
+        inFlightProbes: this.#inFlightSubagentProbes,
         ...(input.concurrency !== undefined ? { concurrency: input.concurrency } : {}),
         ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       });

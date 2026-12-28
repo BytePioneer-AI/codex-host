@@ -26,6 +26,12 @@ export interface ScopedDraftAnnotationItem {
   readonly artifactTitle: string;
 }
 
+export interface PreparedArtifactDraftSubmission {
+  readonly blockText: string;
+  readonly commentIds: readonly string[];
+  readonly onSent: () => void;
+}
+
 export function normalizeTargetScopeHostId(hostId?: string): string {
   const trimmed = hostId?.trim();
   return trimmed && trimmed.length > 0 ? trimmed : "local";
@@ -72,6 +78,7 @@ export class ArtifactCommentsStore {
   private byArtifact = new Map<string, readonly ArtifactCommentRecord[]>();
   private draftsByScope = new Map<string, readonly ArtifactCommentRecord[]>();
   private loadingArtifacts = new Set<string>();
+  private loadArtifactSeq = new Map<string, number>();
   private listeners = new Set<() => void>();
   private version = 0;
 
@@ -138,17 +145,25 @@ export class ArtifactCommentsStore {
 
   async loadArtifactComments(artifactId: string, hostId?: string): Promise<void> {
     const key = this.artifactKey(artifactId, hostId);
-    this.loadingArtifacts.add(key);
-    this.notify();
+    const seq = (this.loadArtifactSeq.get(key) ?? 0) + 1;
+    this.loadArtifactSeq.set(key, seq);
+    const hasCached = this.byArtifact.has(key);
+    if (!hasCached) {
+      this.loadingArtifacts.add(key);
+      this.notify();
+    }
     try {
       const res = await listArtifactComments({ artifactId, hostId });
+      if (this.loadArtifactSeq.get(key) !== seq) return;
       this.byArtifact.set(key, res.comments);
       this.syncScopeDraftsFromRecords(res.comments, artifactId);
     } catch {
       // Keep existing cache on transient errors.
     } finally {
-      this.loadingArtifacts.delete(key);
-      this.notify();
+      if (this.loadArtifactSeq.get(key) === seq) {
+        this.loadingArtifacts.delete(key);
+        this.notify();
+      }
     }
   }
 
@@ -284,11 +299,9 @@ export class ArtifactCommentsStore {
    * The returned `onSent()` callback must be invoked ONLY after the send succeeds;
    * if the send fails, drafts remain untouched in the capsule for retry.
    */
-  prepareScopeSubmission(scope: ArtifactCommentTargetScope): {
-    readonly blockText: string;
-    readonly commentIds: readonly string[];
-    readonly onSent: () => void;
-  } | null {
+  prepareScopeSubmission(
+    scope: ArtifactCommentTargetScope,
+  ): PreparedArtifactDraftSubmission | null {
     const items = this.getDraftsForScope(scope);
     if (items.length === 0) return null;
     const envelopeItems: ArtifactAnnotationEnvelopeItem[] = items.map(
@@ -304,13 +317,127 @@ export class ArtifactCommentsStore {
     const blockText = formatArtifactAnnotationsBlock(envelopeItems);
     const commentIds = items.map((entry) => entry.comment.id);
     const hostId = normalizeTargetScopeHostId(scope.hostId) === "local" ? undefined : scope.hostId;
+    let committed = false;
     return {
       blockText,
       commentIds,
       onSent: () => {
+        if (committed) return;
+        committed = true;
         void this.commitSentIds(commentIds, scope, hostId);
       },
     };
+  }
+
+  /**
+   * Prepare the `<artifact-annotations>` payload for all `draft` comments belonging to a single
+   * artifact (e.g., direct send from the annotation drawer). Drafts are marked sent only when
+   * `onSent()` is invoked after dispatch succeeds.
+   */
+  prepareArtifactDraftSubmission(
+    artifactId: string,
+    hostId?: string,
+  ): PreparedArtifactDraftSubmission | null {
+    const normalizedHost = normalizeTargetScopeHostId(hostId);
+    const rpcHostId = normalizedHost === "local" ? undefined : normalizedHost;
+    const draftsById = new Map<string, ArtifactCommentRecord>();
+
+    for (const comment of this.getArtifactComments(artifactId, hostId)) {
+      if (comment.status === "draft") {
+        draftsById.set(comment.id, comment);
+      }
+    }
+    for (const list of this.draftsByScope.values()) {
+      for (const comment of list) {
+        if (comment.status !== "draft" || comment.artifactId !== artifactId) continue;
+        const scopeHost = normalizeTargetScopeHostId(comment.targetScope?.hostId);
+        if (scopeHost !== normalizedHost) continue;
+        if (!draftsById.has(comment.id)) {
+          draftsById.set(comment.id, comment);
+        }
+      }
+    }
+
+    const drafts = [...draftsById.values()];
+    if (drafts.length === 0) return null;
+
+    const artifactTitle =
+      artifactsStore.getCachedSummary(artifactId, rpcHostId)?.summary?.title ??
+      artifactsStore.findCachedSummary(artifactId)?.summary?.title ??
+      artifactId;
+
+    const envelopeItems: ArtifactAnnotationEnvelopeItem[] = drafts.map((comment) => ({
+      commentId: comment.id,
+      artifactId: comment.artifactId,
+      artifactTitle,
+      version: comment.anchorVersion,
+      anchor: comment.anchor,
+      body: comment.body,
+    }));
+
+    const blockText = formatArtifactAnnotationsBlock(envelopeItems);
+    const commentIds = drafts.map((comment) => comment.id);
+    const targetScope =
+      drafts.find((comment) => comment.targetScope !== null)?.targetScope ??
+      this.activeScope ??
+      undefined;
+    let committed = false;
+
+    return {
+      blockText,
+      commentIds,
+      onSent: () => {
+        if (committed) return;
+        committed = true;
+        void this.commitArtifactSentIds(artifactId, commentIds, targetScope, rpcHostId);
+      },
+    };
+  }
+
+  private async commitArtifactSentIds(
+    artifactId: string,
+    commentIds: readonly string[],
+    targetScope: ArtifactCommentTargetScope | undefined,
+    hostId?: string,
+  ): Promise<void> {
+    if (commentIds.length === 0) return;
+    const idSet = new Set(commentIds);
+    const optimisticSentAt = new Date().toISOString();
+    const key = this.artifactKey(artifactId, hostId);
+    const existing = this.byArtifact.get(key);
+    if (existing !== undefined) {
+      this.byArtifact.set(
+        key,
+        existing.map((item) =>
+          idSet.has(item.id)
+            ? { ...item, status: "sent", sentAt: item.sentAt ?? optimisticSentAt }
+            : item,
+        ),
+      );
+    }
+    for (const [scopeKey, list] of this.draftsByScope.entries()) {
+      const filtered = list.filter((item) => !idSet.has(item.id));
+      if (filtered.length !== list.length) {
+        this.draftsByScope.set(scopeKey, filtered);
+      }
+    }
+    this.notify();
+
+    try {
+      const res = await markArtifactCommentsSent({
+        commentIds,
+        ...(targetScope !== undefined ? { targetScope } : {}),
+        hostId,
+      });
+      for (const updated of res.comments) {
+        this.upsertRecord(updated, hostId);
+      }
+    } catch {
+      void this.loadArtifactComments(artifactId, hostId);
+      if (targetScope !== undefined) {
+        void this.loadScopeDrafts(targetScope);
+      }
+    }
   }
 
   private async commitSentIds(
@@ -347,6 +474,7 @@ export class ArtifactCommentsStore {
     this.byArtifact.clear();
     this.draftsByScope.clear();
     this.loadingArtifacts.clear();
+    this.loadArtifactSeq.clear();
     this.notify();
   }
 }
@@ -365,9 +493,16 @@ export function useArtifactComments(
     artifactCommentsStore.getVersion,
     artifactCommentsStore.getVersion,
   );
+  const artifactsSnap = useSyncExternalStore(
+    artifactsStore.subscribe,
+    artifactsStore.getSnapshot,
+    artifactsStore.getSnapshot,
+  );
+  const artifactRevision = artifactsSnap.artifactRevisions[artifactId] ?? 0;
+  const reconnectRevision = artifactsSnap.reconnectRevision;
   useEffect(() => {
     void artifactCommentsStore.loadArtifactComments(artifactId, hostId);
-  }, [artifactId, hostId]);
+  }, [artifactId, hostId, artifactRevision, reconnectRevision]);
   return {
     comments: artifactCommentsStore.getArtifactComments(artifactId, hostId),
     loading: artifactCommentsStore.isArtifactLoading(artifactId, hostId),

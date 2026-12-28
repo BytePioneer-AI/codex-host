@@ -165,9 +165,11 @@
 .filterTabs {
   width: 100%;
   --dsh-st-radius: var(--dsw-radius-md);
+  --dsh-st-px: 6px;
+  --dsh-st-gap: 4px;
 }
 
-.filterTabs :global([role="tab"]) {
+.filterTabs :global([data-st-opt]) {
   flex: 1 1 0;
   justify-content: center;
 }

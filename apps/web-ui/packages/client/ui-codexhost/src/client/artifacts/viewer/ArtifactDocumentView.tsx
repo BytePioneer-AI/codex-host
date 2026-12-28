@@ -40,7 +40,7 @@ import {
   collectRenderedMarkdownHeadings,
   type MarkdownHeading,
 } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/markdown-toc";
-import type { ArtifactViewerMode } from "../artifacts-store.ts";
+import type { ArtifactAskTarget, ArtifactViewerMode } from "../artifacts-store.ts";
 import { buildArtifactDiffLabels, buildArtifactMarkdownLabels } from "../artifact-format.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { ArtifactAskAgentPill } from "./ArtifactAskAgentPill.tsx";
@@ -48,6 +48,7 @@ import { ArtifactDocumentEditor, type ConflictState } from "./ArtifactDocumentEd
 import { ArtifactOutlineCard } from "./ArtifactOutlineCard.tsx";
 import type { ViewerLayoutTier } from "./ArtifactViewerBar.tsx";
 import { ArtifactWordDiffView } from "./ArtifactWordDiffView.tsx";
+import { applyDocumentAnnotationHighlights } from "./document-annotation-highlights.ts";
 import {
   buildDocumentEditorialMetaItems,
   splitLeadingDocumentHeading,
@@ -57,11 +58,16 @@ import {
   DOCUMENT_ZOOM_MAX,
   DOCUMENT_ZOOM_MIN,
   collectAnnotatedHeadingIds,
+  normalizeHeadingSlug,
   readStoredDocumentZoom,
   stepDocumentZoomPercent,
   writeStoredDocumentZoom,
 } from "./viewer-reading-helpers.ts";
-import { buildWordDiffParagraphs, collectChangedHeadingIds } from "./word-diff-helpers.ts";
+import {
+  buildWordDiffParagraphs,
+  collectChangedHeadingIds,
+  type WordDiffDocument,
+} from "./word-diff-helpers.ts";
 import css from "./ArtifactDocumentView.module.css";
 
 export type { ConflictState };
@@ -69,6 +75,60 @@ export type { ConflictState };
 type CompareViewMode = "inline" | "lines";
 
 const ZOOM_PILL_MIN_WIDTH = 680;
+const HEADING_SCROLL_LOCK_MS = 450;
+
+function collectCompareHeadingElements(
+  scroller: HTMLElement,
+  headings: readonly MarkdownHeading[],
+  wordDiffDoc: WordDiffDocument | null,
+): HTMLElement[] {
+  const byAttr = Array.from(scroller.querySelectorAll<HTMLElement>("[data-diff-heading-id]"));
+  if (byAttr.length > 0) {
+    const byId = new Map<string, HTMLElement>();
+    for (const el of byAttr) {
+      const rawId = el.getAttribute("data-diff-heading-id");
+      if (rawId) {
+        const normalized = normalizeHeadingSlug(rawId);
+        if (!byId.has(normalized)) byId.set(normalized, el);
+      }
+    }
+    const mapped = headings.map((heading, idx) => {
+      const matched = byId.get(normalizeHeadingSlug(heading.id));
+      return matched ?? byAttr[idx];
+    });
+    if (mapped.some((el) => el !== undefined)) {
+      return mapped.filter((el): el is HTMLElement => el !== undefined);
+    }
+    return byAttr;
+  }
+
+  const wordDiffRoot = scroller.querySelector<HTMLElement>("[data-artifact-word-diff]");
+  if (wordDiffRoot !== null) {
+    const semantic = Array.from(
+      wordDiffRoot.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6"),
+    );
+    if (semantic.length > 0) return semantic;
+
+    if (wordDiffDoc !== null) {
+      const children = Array.from(wordDiffRoot.children).filter(
+        (child): child is HTMLElement => child instanceof HTMLElement,
+      );
+      if (children.length === wordDiffDoc.paragraphs.length) {
+        const activeHeadings: HTMLElement[] = [];
+        for (let i = 0; i < wordDiffDoc.paragraphs.length; i += 1) {
+          const para = wordDiffDoc.paragraphs[i]!;
+          if (para.blockKind === "heading" && para.status !== "removed") {
+            const el = children[i];
+            if (el !== undefined) activeHeadings.push(el);
+          }
+        }
+        if (activeHeadings.length > 0) return activeHeadings;
+      }
+    }
+  }
+
+  return Array.from(scroller.querySelectorAll<HTMLElement>("h1, h2, h3, h4"));
+}
 
 export interface ArtifactDocumentViewProps {
   readonly artifactId?: string | undefined;
@@ -85,6 +145,12 @@ export interface ArtifactDocumentViewProps {
   readonly entryPath: string;
   readonly headings: readonly MarkdownHeading[];
   readonly comments?: readonly ArtifactCommentRecord[] | undefined;
+  readonly selectedCommentId?: string | null | undefined;
+  readonly onSelectComment?: ((commentId: string) => void) | undefined;
+  readonly originThreadId?: string | null | undefined;
+  readonly pendingDraftCount?: number | undefined;
+  readonly onSendPendingDrafts?:
+    ((target: ArtifactAskTarget, extraPrompt: string) => Promise<boolean>) | undefined;
   readonly anchor?: string | undefined;
   readonly anchorSeq: number;
   readonly outlineOpen: boolean;
@@ -122,6 +188,11 @@ export function ArtifactDocumentView({
   entryPath,
   headings,
   comments,
+  selectedCommentId,
+  onSelectComment,
+  originThreadId: _originThreadId,
+  pendingDraftCount,
+  onSendPendingDrafts,
   anchor,
   anchorSeq,
   outlineOpen,
@@ -143,7 +214,9 @@ export function ArtifactDocumentView({
   t,
 }: ArtifactDocumentViewProps): ReactNode {
   const scrollportRef = useRef<HTMLDivElement | null>(null);
+  const markdownBodyRef = useRef<HTMLDivElement | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
+  const headingScrollLockUntilRef = useRef<number>(0);
   const [activeHeadingIndex, setActiveHeadingIndex] = useState(0);
   const [zoomPercent, setZoomPercent] = useState<number>(() => readStoredDocumentZoom());
   const [compareViewMode, setCompareViewMode] = useState<CompareViewMode>("inline");
@@ -173,9 +246,7 @@ export function ArtifactDocumentView({
 
   const changedHeadingIds = useMemo(() => {
     if (
-      mode !== "read" ||
-      activeVersion === undefined ||
-      activeVersion <= 1 ||
+      (mode !== "read" && mode !== "compare") ||
       diff === null ||
       headings.length < 2 ||
       entryDiffFile === undefined
@@ -183,8 +254,16 @@ export function ArtifactDocumentView({
       return undefined;
     }
     if (artifactId !== undefined && diff.artifactId !== artifactId) return undefined;
-    if (diff.toVersion !== activeVersion || diff.fromVersion !== activeVersion - 1) {
-      return undefined;
+    if (mode === "read") {
+      if (activeVersion === undefined || activeVersion <= 1) return undefined;
+      if (diff.toVersion !== activeVersion || diff.fromVersion !== activeVersion - 1) {
+        return undefined;
+      }
+    } else {
+      if (compareToVersion <= 1 || compareFromVersion === compareToVersion) return undefined;
+      if (diff.fromVersion !== compareFromVersion || diff.toVersion !== compareToVersion) {
+        return undefined;
+      }
     }
     const changed = collectChangedHeadingIds(
       entryDiffFile.oldText ?? "",
@@ -192,7 +271,17 @@ export function ArtifactDocumentView({
       headings,
     );
     return changed.size > 0 ? changed : undefined;
-  }, [activeVersion, artifactId, content, diff, entryDiffFile, headings, mode]);
+  }, [
+    activeVersion,
+    artifactId,
+    compareFromVersion,
+    compareToVersion,
+    content,
+    diff,
+    entryDiffFile,
+    headings,
+    mode,
+  ]);
 
   const wordDiffDoc = useMemo(() => {
     if (mode !== "compare" || compareViewMode !== "inline" || entryDiffFile === undefined) {
@@ -278,10 +367,21 @@ export function ArtifactDocumentView({
     [activeHeadingIndex, entryPath, headings, isDeleted, onCreateTextComment],
   );
 
+  const collectHeadingElements = useCallback(
+    (scroller: HTMLElement): HTMLElement[] => {
+      if (mode === "compare") {
+        return collectCompareHeadingElements(scroller, headings, wordDiffDoc);
+      }
+      return collectRenderedMarkdownHeadings(scroller);
+    },
+    [headings, mode, wordDiffDoc],
+  );
+
   const syncActiveHeading = useCallback(() => {
+    if (Date.now() < headingScrollLockUntilRef.current) return;
     const scroller = scrollportRef.current;
     if (scroller === null || headings.length < 2) return;
-    const elements = collectRenderedMarkdownHeadings(scroller);
+    const elements = collectHeadingElements(scroller);
     if (elements.length === 0) return;
     const scrollerTop = scroller.getBoundingClientRect().top;
     let active = 0;
@@ -291,9 +391,10 @@ export function ArtifactDocumentView({
       else break;
     }
     setActiveHeadingIndex((prev) => (prev === active ? prev : active));
-  }, [headings.length]);
+  }, [collectHeadingElements, headings.length]);
 
   const handleReadScroll = useCallback(() => {
+    if (Date.now() < headingScrollLockUntilRef.current) return;
     if (scrollFrameRef.current !== null) return;
     scrollFrameRef.current = requestAnimationFrame(() => {
       scrollFrameRef.current = null;
@@ -308,18 +409,28 @@ export function ArtifactDocumentView({
     [],
   );
 
-  const scrollToHeadingIndex = useCallback((index: number, behavior: ScrollBehavior = "smooth") => {
-    const scroller = scrollportRef.current;
-    if (scroller === null) return;
-    const elements = collectRenderedMarkdownHeadings(scroller);
-    const targetEl = elements[index];
-    if (targetEl === undefined) return;
-    const scrollerRect = scroller.getBoundingClientRect();
-    const targetRect = targetEl.getBoundingClientRect();
-    const top = Math.max(0, scroller.scrollTop + targetRect.top - scrollerRect.top - 24);
-    scroller.scrollTo({ top, behavior });
-    setActiveHeadingIndex(index);
-  }, []);
+  const scrollToHeadingIndex = useCallback(
+    (index: number, behavior: ScrollBehavior = "smooth") => {
+      setActiveHeadingIndex(index);
+      headingScrollLockUntilRef.current = Date.now() + HEADING_SCROLL_LOCK_MS;
+      const scroller = scrollportRef.current;
+      if (scroller === null) return;
+      const elements = collectHeadingElements(scroller);
+      const heading = headings[index];
+      let targetEl: HTMLElement | undefined = elements[index];
+      if (targetEl === undefined && mode === "compare" && heading !== undefined) {
+        const slug = normalizeHeadingSlug(heading.id);
+        targetEl =
+          scroller.querySelector<HTMLElement>(`[data-diff-heading-id="${slug}"]`) ?? undefined;
+      }
+      if (targetEl === undefined) return;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const targetRect = targetEl.getBoundingClientRect();
+      const top = Math.max(0, scroller.scrollTop + targetRect.top - scrollerRect.top - 24);
+      scroller.scrollTo({ top, behavior });
+    },
+    [collectHeadingElements, headings, mode],
+  );
 
   useEffect(() => {
     if (mode !== "read" || !anchor || headings.length === 0) return;
@@ -333,6 +444,32 @@ export function ArtifactDocumentView({
     });
     return () => cancelAnimationFrame(frame);
   }, [anchor, anchorSeq, headings, mode, scrollToHeadingIndex]);
+
+  useEffect(() => {
+    if (mode !== "read") return;
+    const bodyEl = markdownBodyRef.current;
+    if (bodyEl === null) return;
+    return applyDocumentAnnotationHighlights(bodyEl, comments ?? [], {
+      selectedCommentId,
+      onSelectComment,
+    });
+  }, [mode, content, comments, selectedCommentId, onSelectComment]);
+
+  useEffect(() => {
+    if (mode !== "read" || !selectedCommentId) return;
+    const bodyEl = markdownBodyRef.current;
+    if (bodyEl === null) return;
+    const highlights = bodyEl.querySelectorAll<HTMLElement>("[data-artifact-comment-highlight]");
+    for (const el of highlights) {
+      if (el.dataset.artifactCommentHighlight === selectedCommentId) {
+        const reducedMotion =
+          typeof window !== "undefined" &&
+          window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+        el.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+        break;
+      }
+    }
+  }, [mode, selectedCommentId]);
 
   const diffHunks = useMemo<DiffHunk[]>(() => {
     if (diff === null) return [];
@@ -358,9 +495,16 @@ export function ArtifactDocumentView({
   }, [diff]);
 
   const showDockedToc =
-    mode === "read" && layoutTier !== "narrow" && outlineOpen && headings.length >= 2;
+    (mode === "read" || mode === "compare") &&
+    layoutTier !== "narrow" &&
+    outlineOpen &&
+    headings.length >= 2;
   const showSheetToc =
-    mode === "read" && layoutTier === "narrow" && outlineOpen && headings.length >= 2;
+    (mode === "read" || mode === "compare") &&
+    layoutTier === "narrow" &&
+    outlineOpen &&
+    headings.length >= 2;
+  const showZoomPill = layoutTier !== "narrow" && containerWidth >= ZOOM_PILL_MIN_WIDTH;
   const tocPresence = usePresenceExit(showDockedToc, 150);
 
   if (mode === "compare") {
@@ -373,7 +517,26 @@ export function ArtifactDocumentView({
     }
     return (
       <div className={css.stage}>
-        <div className={css.comparePane} data-artifact-compare-view="">
+        {tocPresence.mounted && (
+          <ArtifactOutlineCard
+            headings={headings}
+            activeIndex={activeHeadingIndex}
+            mode="docked"
+            leaving={tocPresence.leaving}
+            annotatedHeadingIds={annotatedHeadingIds}
+            changedHeadingIds={changedHeadingIds}
+            onSelect={(heading) => scrollToHeadingIndex(heading.index, "smooth")}
+            onClose={onCloseOutline}
+            t={t}
+          />
+        )}
+
+        <div
+          ref={scrollportRef}
+          className={css.comparePane}
+          onScroll={handleReadScroll}
+          data-artifact-compare-view=""
+        >
           <div className={css.compareInner}>
             <div className={css.compareBar} data-artifact-compare-bar="">
               <div className={css.compareLead}>
@@ -461,6 +624,26 @@ export function ArtifactDocumentView({
             )}
           </div>
         </div>
+
+        {layoutTier === "narrow" && (
+          <BottomSheet
+            open={showSheetToc}
+            title={t("toc.title")}
+            onClose={onCloseOutline}
+            dataSheet="artifact-toc"
+          >
+            <ArtifactOutlineCard
+              headings={headings}
+              activeIndex={activeHeadingIndex}
+              mode="sheet"
+              annotatedHeadingIds={annotatedHeadingIds}
+              changedHeadingIds={changedHeadingIds}
+              onSelect={(heading) => scrollToHeadingIndex(heading.index, "smooth")}
+              onClose={onCloseOutline}
+              t={t}
+            />
+          </BottomSheet>
+        )}
       </div>
     );
   }
@@ -501,7 +684,11 @@ export function ArtifactDocumentView({
         />
       )}
 
-      <div className={css.readStage} data-artifact-read-stage="">
+      <div
+        className={css.readStage}
+        data-artifact-read-stage=""
+        data-has-zoom-pill={showZoomPill ? "true" : undefined}
+      >
         <div
           ref={scrollportRef}
           className={css.readPane}
@@ -572,7 +759,7 @@ export function ArtifactDocumentView({
               </header>
             ) : null}
 
-            <div className={css.markdownBody}>
+            <div ref={markdownBodyRef} className={css.markdownBody}>
               <MarkdownText
                 text={editorialHeading.body}
                 streaming={false}
@@ -598,12 +785,14 @@ export function ArtifactDocumentView({
             title={title ?? artifactId}
             version={activeVersion ?? 1}
             variant="floating"
+            pendingDraftCount={pendingDraftCount}
+            onSendPendingDrafts={onSendPendingDrafts}
             onNotify={onNotify}
             t={t}
           />
         )}
 
-        {layoutTier !== "narrow" && containerWidth >= ZOOM_PILL_MIN_WIDTH && (
+        {showZoomPill && (
           <div
             className={css.zoomPill}
             role="group"

@@ -87,8 +87,9 @@ export const VersionHistoryDrawer = memo(function VersionHistoryDrawer({
     const isHead = entry.version === headVersion;
     const isViewing = entry.version === activeVersion;
     const isRestoring = restoringVersion === entry.version;
-    const canCompareWithLatest = entry.version < headVersion;
-    const canCompareWithPrev = entry.version > 1;
+    const canCompareWithPrev = isHead && entry.version > 1;
+    const canCompareWithLatest = !isHead && entry.version < headVersion - 1;
+    const hasActions = canCompareWithLatest || canCompareWithPrev || !isHead;
 
     return (
       <div
@@ -129,39 +130,41 @@ export const VersionHistoryDrawer = memo(function VersionHistoryDrawer({
           <p className={css.note}>{entry.note}</p>
         )}
 
-        <div className={css.actions}>
-          {canCompareWithLatest ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<UiIcon icon={GitCompareIcon} size={13} />}
-              onClick={() => onCompareVersion(entry.version, headVersion)}
-            >
-              {t("diff.compareLabel", { from: entry.version, to: headVersion })}
-            </Button>
-          ) : canCompareWithPrev ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<UiIcon icon={GitCompareIcon} size={13} />}
-              onClick={() => onCompareVersion(entry.version - 1, entry.version)}
-            >
-              {t("diff.compareLabel", { from: entry.version - 1, to: entry.version })}
-            </Button>
-          ) : null}
+        {hasActions && (
+          <div className={css.actions}>
+            {canCompareWithLatest ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<UiIcon icon={GitCompareIcon} size={13} />}
+                onClick={() => onCompareVersion(entry.version, headVersion)}
+              >
+                {t("diff.compareLabel", { from: entry.version, to: headVersion })}
+              </Button>
+            ) : canCompareWithPrev ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<UiIcon icon={GitCompareIcon} size={13} />}
+                onClick={() => onCompareVersion(entry.version - 1, entry.version)}
+              >
+                {t("diff.compareLabel", { from: entry.version - 1, to: entry.version })}
+              </Button>
+            ) : null}
 
-          {!isHead && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={restoringVersion !== null}
-              icon={<UiIcon icon={RotateLeft01Icon} size={13} />}
-              onClick={() => onRestoreVersion(entry.version)}
-            >
-              {isRestoring ? t("action.saving") : t("action.restoreAsNew")}
-            </Button>
-          )}
-        </div>
+            {!isHead && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={restoringVersion !== null}
+                icon={<UiIcon icon={RotateLeft01Icon} size={13} />}
+                onClick={() => onRestoreVersion(entry.version)}
+              >
+                {isRestoring ? t("action.saving") : t("action.restoreAsNew")}
+              </Button>
+            )}
+          </div>
+        )}
       </div>
     );
   };

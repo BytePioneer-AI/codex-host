@@ -43,6 +43,8 @@ export interface ArtifactsStoreSnapshot {
   readonly librarySelectedId: string | null;
   /** Monotonic revision bumped on server `artifacts-changed` events or reconnects. */
   readonly revision: number;
+  /** Monotonic revision bumped only on reconnects or wildcard invalidations (no artifactId). */
+  readonly reconnectRevision: number;
   /** Per-artifact invalidation revision for fine-grained viewer refreshes. */
   readonly artifactRevisions: Readonly<Record<string, number>>;
   /** Lightweight summary cache for chat stream cards (live deleted/head state). */
@@ -89,11 +91,26 @@ export function resolveDefaultAskTarget(context: AskAgentTargetContext): Artifac
   return "new";
 }
 
+export const ARTIFACTS_CHANGED_DEDUPE_WINDOW_MS = 120;
+
+export interface ArtifactsStoreOptions {
+  readonly now?: (() => number) | undefined;
+  readonly changedEventDedupeWindowMs?: number | undefined;
+}
+
+interface RecentChangedEventEntry {
+  at: number;
+  reason: string | undefined;
+  pendingPayload?: ArtifactsChangedEventPayload | undefined;
+  timer?: ReturnType<typeof setTimeout> | undefined;
+}
+
 const INITIAL_SNAPSHOT: ArtifactsStoreSnapshot = {
   active: null,
   mobileSheetOpen: false,
   librarySelectedId: null,
   revision: 0,
+  reconnectRevision: 0,
   artifactRevisions: {},
   summaries: {},
 };
@@ -101,6 +118,14 @@ const INITIAL_SNAPSHOT: ArtifactsStoreSnapshot = {
 function cacheKeyOf(artifactId: string, hostId?: string): string {
   const normalized = hostId?.trim();
   return !normalized || normalized === "local" ? artifactId : `${normalized}:${artifactId}`;
+}
+
+function changedEventDedupeKey(payload: ArtifactsChangedEventPayload): string {
+  const normalizedHost = payload.hostId?.trim();
+  const host = !normalizedHost || normalizedHost === "local" ? "local" : normalizedHost;
+  return payload.artifactId !== undefined && payload.artifactId.length > 0
+    ? `${host}:${payload.artifactId}`
+    : `${host}:*`;
 }
 
 export class ArtifactsStore {
@@ -115,7 +140,16 @@ export class ArtifactsStore {
   private hasCurrentThreadResolver: (() => boolean) | undefined;
   private isLibraryActiveResolver: (() => boolean) | undefined;
   private inFlightSummaries = new Map<string, Promise<void>>();
+  private recentChangedEvents = new Map<string, RecentChangedEventEntry>();
   private nextRequestSeq = 1;
+  private readonly now: () => number;
+  private readonly changedEventDedupeWindowMs: number;
+
+  constructor(options?: ArtifactsStoreOptions) {
+    this.now = options?.now ?? (() => Date.now());
+    this.changedEventDedupeWindowMs =
+      options?.changedEventDedupeWindowMs ?? ARTIFACTS_CHANGED_DEDUPE_WINDOW_MS;
+  }
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -415,6 +449,10 @@ export class ArtifactsStore {
     this.emit({
       ...this.snapshot,
       revision: this.snapshot.revision + 1,
+      reconnectRevision:
+        artifactId === undefined
+          ? this.snapshot.reconnectRevision + 1
+          : this.snapshot.reconnectRevision,
       artifactRevisions: nextArtifactRevisions,
     });
     if (artifactId !== undefined) {
@@ -425,14 +463,74 @@ export class ArtifactsStore {
     }
   }
 
+  private pruneRecentChangedEvents(now: number): void {
+    if (this.recentChangedEvents.size <= 64) return;
+    for (const [key, entry] of this.recentChangedEvents.entries()) {
+      if (entry.timer === undefined && now - entry.at >= this.changedEventDedupeWindowMs) {
+        this.recentChangedEvents.delete(key);
+      }
+    }
+  }
+
   handleChangedEvent(payload: ArtifactsChangedEventPayload): void {
-    this.notifyMutation(payload.artifactId, payload.hostId);
+    const windowMs = this.changedEventDedupeWindowMs;
+    if (windowMs <= 0) {
+      this.notifyMutation(payload.artifactId, payload.hostId);
+      return;
+    }
+
+    const key = changedEventDedupeKey(payload);
+    const now = this.now();
+    this.pruneRecentChangedEvents(now);
+
+    const existing = this.recentChangedEvents.get(key);
+    if (existing === undefined || now - existing.at >= windowMs) {
+      if (existing?.timer !== undefined) {
+        clearTimeout(existing.timer);
+      }
+      this.recentChangedEvents.set(key, {
+        at: now,
+        reason: payload.reason,
+      });
+      this.notifyMutation(payload.artifactId, payload.hostId);
+      return;
+    }
+
+    // Duplicate broadcast for the same mutation across ClientChannel / EventHub channels.
+    if (
+      payload.reason === undefined ||
+      existing.reason === undefined ||
+      payload.reason === existing.reason
+    ) {
+      if (existing.reason === undefined && payload.reason !== undefined) {
+        existing.reason = payload.reason;
+      }
+      return;
+    }
+
+    // Distinct reason within the dedupe window: coalesce and flush latest payload when window ends.
+    existing.pendingPayload = payload;
+    if (existing.timer === undefined) {
+      const remainingMs = Math.max(1, windowMs - (now - existing.at));
+      existing.timer = setTimeout(() => {
+        const current = this.recentChangedEvents.get(key);
+        if (current === undefined) return;
+        const pending = current.pendingPayload;
+        current.pendingPayload = undefined;
+        current.timer = undefined;
+        if (pending === undefined) return;
+        current.at = this.now();
+        current.reason = pending.reason;
+        this.notifyMutation(pending.artifactId, pending.hostId);
+      }, remainingMs);
+    }
   }
 
   handleReconnect(): void {
     this.emit({
       ...this.snapshot,
       revision: this.snapshot.revision + 1,
+      reconnectRevision: this.snapshot.reconnectRevision + 1,
     });
     for (const [key, entry] of Object.entries(this.snapshot.summaries)) {
       if (entry.status !== "ready" && entry.status !== "error") continue;
@@ -445,6 +543,10 @@ export class ArtifactsStore {
 
   reset(): void {
     this.inFlightSummaries.clear();
+    for (const entry of this.recentChangedEvents.values()) {
+      if (entry.timer !== undefined) clearTimeout(entry.timer);
+    }
+    this.recentChangedEvents.clear();
     this.nextRequestSeq = 1;
     this.emit(INITIAL_SNAPSHOT);
   }

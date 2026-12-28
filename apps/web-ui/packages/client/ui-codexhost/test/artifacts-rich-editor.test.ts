@@ -1,4 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { AllSelection, TextSelection, type EditorState } from "prosemirror-state";
+import { redoDepth, undoDepth } from "prosemirror-history";
+import {
+  applyRichEditorTransaction,
+  createRichEditorState,
+  executeRichFormatCommand,
+} from "../src/client/artifacts/viewer/editor/ArtifactRichEditor.tsx";
 import {
   parseMarkdownToRichDoc,
   richMarkdownSchema,
@@ -135,5 +142,127 @@ describe("Artifact rich document Markdown codec", () => {
     expect(out).toContain("<summary>Raw HTML block</summary>");
     expect(out).toContain("</details>");
     expect(out).toContain("![Architecture](diagram.png)");
+  });
+});
+
+function findNodeRange(
+  state: EditorState,
+  typeName: string,
+): { readonly from: number; readonly to: number } {
+  let found: { from: number; to: number } | null = null;
+  state.doc.descendants((node, pos) => {
+    if (found === null && node.type.name === typeName) {
+      found = { from: pos, to: pos + node.nodeSize };
+      return false;
+    }
+    return undefined;
+  });
+  if (found === null) throw new Error(`Expected node of type ${typeName}`);
+  return found;
+}
+
+describe("Artifact rich editor undo/redo selection boundary", () => {
+  const MIXED_DOC = [
+    "# 架构评审",
+    "",
+    "这是正文第一段，准备在末尾追加内容。",
+    "",
+    "| 模块 | 负责人 | 状态 | 备注 |",
+    "| --- | --- | --- | --- |",
+    "| 解析器 | Alice | 通过 | 零丢字 |",
+    "| 编辑器 | Bob | 验证中 | 撤销回归 |",
+    "",
+    "## 后续计划",
+    "",
+    "- 完成宽表排版验收",
+    "- 清理历史选区残留",
+  ].join("\n");
+
+  it("keeps selection inside the edited paragraph after typing, bold, undo, and redo", () => {
+    let state = createRichEditorState(MIXED_DOC);
+    const dispatch = (tr: Parameters<typeof applyRichEditorTransaction>[1]) => {
+      state = applyRichEditorTransaction(state, tr);
+    };
+
+    const paraRange = findNodeRange(state, "paragraph");
+    const insertPos = paraRange.to - 1;
+    dispatch(state.tr.setSelection(TextSelection.create(state.doc, insertPos)));
+    dispatch(state.tr.insertText("重点结论"));
+
+    const boldFrom = insertPos;
+    const boldTo = insertPos + "重点结论".length;
+    dispatch(state.tr.setSelection(TextSelection.create(state.doc, boldFrom, boldTo)));
+    expect(executeRichFormatCommand(state, dispatch, "bold")).toBe(true);
+    expect(serializeRichDocToMarkdown(state.doc)).toContain("**重点结论**");
+
+    expect(executeRichFormatCommand(state, dispatch, "undo")).toBe(true);
+    const tableRangeAfterUndo = findNodeRange(state, "table");
+    const listRangeAfterUndo = findNodeRange(state, "bullet_list");
+    expect(state.selection.$from.sameParent(state.selection.$to)).toBe(true);
+    expect(state.selection.to).toBeLessThan(tableRangeAfterUndo.from);
+    expect(state.selection.to).toBeLessThan(listRangeAfterUndo.from);
+
+    expect(executeRichFormatCommand(state, dispatch, "redo")).toBe(true);
+    const tableRangeAfterRedo = findNodeRange(state, "table");
+    const listRangeAfterRedo = findNodeRange(state, "bullet_list");
+    expect(serializeRichDocToMarkdown(state.doc)).toContain("**重点结论**");
+    expect(state.selection.$from.sameParent(state.selection.$to)).toBe(true);
+    expect(state.selection.to).toBeLessThan(tableRangeAfterRedo.from);
+    expect(state.selection.to).toBeLessThan(listRangeAfterRedo.from);
+  });
+
+  it("clamps an inflated cross-block selection spanning paragraph, table, and list on undo/redo", () => {
+    let state = createRichEditorState(MIXED_DOC);
+    const dispatch = (tr: Parameters<typeof applyRichEditorTransaction>[1]) => {
+      state = applyRichEditorTransaction(state, tr);
+    };
+
+    const paraRange = findNodeRange(state, "paragraph");
+    const insertPos = paraRange.to - 1;
+    dispatch(state.tr.setSelection(TextSelection.create(state.doc, insertPos)));
+    dispatch(state.tr.insertText("关键"));
+
+    // Simulate a stale/inflated selection spanning paragraph -> table -> following bullet list
+    // before bold + undo + redo (or an AllSelection captured in history).
+    const listRange = findNodeRange(state, "bullet_list");
+    const listTextPos = listRange.from + 3;
+    const boldFrom = insertPos;
+    const boldTo = insertPos + "关键".length;
+
+    // Step 1: bold inside paragraph, then simulate browser selection inflation across table & list
+    // right before undo (and also verify an AllSelection bookmark cannot survive undo/redo).
+    dispatch(state.tr.setSelection(TextSelection.create(state.doc, boldFrom, boldTo)));
+    expect(executeRichFormatCommand(state, dispatch, "bold")).toBe(true);
+    expect(undoDepth(state)).toBeGreaterThan(0);
+
+    // Inflate selection across paragraph, entire table, and next section list.
+    dispatch(state.tr.setSelection(TextSelection.create(state.doc, boldFrom, listTextPos)));
+    expect(state.selection.$from.sameParent(state.selection.$to)).toBe(false);
+
+    // Undo should never leave a cross-block selection spanning table/list.
+    expect(executeRichFormatCommand(state, dispatch, "undo")).toBe(true);
+    expect(redoDepth(state)).toBeGreaterThan(0);
+    const tableAfterUndo = findNodeRange(state, "table");
+    expect(state.selection.$from.sameParent(state.selection.$to)).toBe(true);
+    expect(state.selection.to).toBeLessThan(tableAfterUndo.from);
+
+    // Redo should restore the bold mark cleanly with selection strictly inside the paragraph.
+    expect(executeRichFormatCommand(state, dispatch, "redo")).toBe(true);
+    const tableAfterRedo = findNodeRange(state, "table");
+    expect(serializeRichDocToMarkdown(state.doc)).toContain("**关键**");
+    expect(state.selection.$from.sameParent(state.selection.$to)).toBe(true);
+    expect(state.selection.to).toBeLessThan(tableAfterRedo.from);
+
+    // Also guard when an edit was recorded while AllSelection was active before a narrow mark edit.
+    dispatch(state.tr.setSelection(new AllSelection(state.doc)));
+    dispatch(state.tr.addMark(boldFrom, boldTo, richMarkdownSchema.marks.em!.create()));
+    expect(executeRichFormatCommand(state, dispatch, "undo")).toBe(true);
+    const tableAfterAllUndo = findNodeRange(state, "table");
+    expect(state.selection.empty).toBe(true);
+    expect(state.selection.to).toBeLessThan(tableAfterAllUndo.from);
+    expect(executeRichFormatCommand(state, dispatch, "redo")).toBe(true);
+    const tableAfterAllRedo = findNodeRange(state, "table");
+    expect(state.selection.empty).toBe(true);
+    expect(state.selection.to).toBeLessThan(tableAfterAllRedo.from);
   });
 });

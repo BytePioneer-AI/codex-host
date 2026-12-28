@@ -82,7 +82,7 @@
   padding: 7px 12px 7px 10px;
   background: var(--dsw-specific-sidebar-fill);
   border-color: var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-alias-settings-card-radius);
+  border-radius: var(--dsw-radius-xl);
   box-shadow: none;
   color: var(--dsw-alias-label-tertiary);
   cursor: default;

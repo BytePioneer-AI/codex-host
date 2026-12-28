@@ -38,6 +38,14 @@ export function resolveArtifactEntryPath(kind: ArtifactKind, entryPath?: string 
   }
 }
 
+export function resolveChatCardOpenVersion(
+  cardVersion: number,
+  headVersion?: number | undefined,
+): number | undefined {
+  if (headVersion === undefined || cardVersion >= headVersion) return undefined;
+  return cardVersion;
+}
+
 export interface ArtifactEventCardProps {
   readonly artifactId: string;
   readonly version: number;
@@ -91,17 +99,27 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
   const effectiveKind = liveSummary?.kind ?? kind;
   const effectiveEntryPath = resolveArtifactEntryPath(effectiveKind, liveSummary?.entryPath);
   const effectiveExcerpt = liveSummary?.excerpt ?? summary ?? "";
+  const liveHeadVersion = liveSummary?.headVersion;
   const isActive =
     snapshot.active?.artifactId === artifactId &&
-    (snapshot.active.version === undefined || snapshot.active.version === version);
+    (snapshot.active.version === undefined
+      ? liveHeadVersion === undefined || version >= liveHeadVersion
+      : snapshot.active.version === version);
   const canCompare =
     !isDeleted && !isPurged && (action === "updated" || action === "restored") && version > 1;
   const compareFrom = previousVersion ?? Math.max(1, version - 1);
 
   const handleOpen = useCallback(() => {
     if (isPurged || isDeleted) return;
-    artifactsStore.openArtifact({ artifactId, version, hostId, sessionId, mode: "read" });
-  }, [artifactId, hostId, isDeleted, isPurged, sessionId, version]);
+    const openVersion = resolveChatCardOpenVersion(version, liveHeadVersion);
+    artifactsStore.openArtifact({
+      artifactId,
+      ...(openVersion !== undefined ? { version: openVersion } : {}),
+      hostId,
+      sessionId,
+      mode: "read",
+    });
+  }, [artifactId, hostId, isDeleted, isPurged, liveHeadVersion, sessionId, version]);
 
   const handleCompare = useCallback(() => {
     if (!canCompare) return;

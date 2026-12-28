@@ -1,5 +1,13 @@
-/** Right-rail annotation drawer grouped into Draft / Sent / Resolved with inline edit, reply, and resolve. */
-import { useState, type ReactNode } from "react";
+/** Right-rail annotation drawer grouped into Draft / Sent / Resolved with inline edit, reply, resolve, and batch send. */
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import {
   CheckmarkCircle02Icon,
@@ -7,6 +15,7 @@ import {
   Delete02Icon,
   Message01Icon,
   PencilEdit01Icon,
+  SentIcon,
 } from "@hugeicons/core-free-icons";
 import type {
   ArtifactCommentAnchor,
@@ -20,7 +29,14 @@ import {
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { formatArtifactRelativeTime } from "../artifact-format.ts";
+import {
+  artifactsStore,
+  resolveAvailableAskTargets,
+  resolveDefaultAskTarget,
+  type ArtifactAskTarget,
+} from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
+import { buildDocumentAnnotationIndexMap } from "../viewer/document-annotation-highlights.ts";
 import { summarizeCommentAnchor } from "./artifact-comments-store.ts";
 import css from "./ArtifactCommentsDrawer.module.css";
 
@@ -30,6 +46,11 @@ export interface ArtifactCommentsDrawerProps {
   readonly isDeleted: boolean;
   readonly selectedCommentId?: string | null | undefined;
   readonly surface: "rail" | "sheet";
+  readonly originThreadId?: string | null | undefined;
+  readonly projectPath?: string | null | undefined;
+  readonly onSendDrafts?: ((target: ArtifactAskTarget) => Promise<void> | void) | undefined;
+  readonly sendingDrafts?: boolean | undefined;
+  readonly onSelectComment?: ((commentId: string) => void) | undefined;
   readonly onCreateGeneral: (anchor: ArtifactCommentAnchor, body: string) => Promise<void>;
   readonly onUpdateDraft: (commentId: string, body: string) => Promise<void>;
   readonly onDeleteDraft: (commentId: string) => Promise<void>;
@@ -39,12 +60,29 @@ export interface ArtifactCommentsDrawerProps {
   readonly t: ArtifactsTranslate;
 }
 
+function targetLabelKey(
+  target: ArtifactAskTarget,
+): "viewer.askAgentTargetOrigin" | "viewer.askAgentTargetCurrent" | "viewer.askAgentTargetNew" {
+  switch (target) {
+    case "origin":
+      return "viewer.askAgentTargetOrigin";
+    case "current":
+      return "viewer.askAgentTargetCurrent";
+    case "new":
+      return "viewer.askAgentTargetNew";
+  }
+}
+
 export function ArtifactCommentsDrawer({
   comments,
   loading,
   isDeleted,
   selectedCommentId,
   surface,
+  originThreadId,
+  onSendDrafts,
+  sendingDrafts,
+  onSelectComment,
   onCreateGeneral,
   onUpdateDraft,
   onDeleteDraft,
@@ -60,10 +98,69 @@ export function ArtifactCommentsDrawer({
   const [replyingId, setReplyingId] = useState<string | null>(null);
   const [replyDraft, setReplyDraft] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [localSending, setLocalSending] = useState(false);
+  const manualTargetRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useSyncExternalStore(
+    artifactsStore.subscribe,
+    artifactsStore.getSnapshot,
+    artifactsStore.getSnapshot,
+  );
+
+  const hasOriginThread = (originThreadId?.trim().length ?? 0) > 0;
+  const hasCurrentThread = artifactsStore.hasCurrentThread();
+  const inLibrary = artifactsStore.isLibraryActive();
+
+  const availableTargets = useMemo(
+    () => resolveAvailableAskTargets({ hasOriginThread, hasCurrentThread }),
+    [hasOriginThread, hasCurrentThread],
+  );
+  const defaultTarget = resolveDefaultAskTarget({
+    hasOriginThread,
+    hasCurrentThread,
+    inLibrary,
+  });
+
+  const [selectedTarget, setSelectedTarget] = useState<ArtifactAskTarget>(defaultTarget);
+  const effectiveTarget = availableTargets.includes(selectedTarget)
+    ? selectedTarget
+    : defaultTarget;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!manualTargetRef.current) {
+      setSelectedTarget(defaultTarget);
+    }
+  }, [defaultTarget]);
 
   const drafts = comments.filter((c) => c.status === "draft");
   const sent = comments.filter((c) => c.status === "sent");
   const resolved = comments.filter((c) => c.status === "resolved");
+  const annotationIndexMap = useMemo(() => buildDocumentAnnotationIndexMap(comments), [comments]);
+
+  const isSendingDrafts = sendingDrafts === true || localSending;
+
+  const handleSelectTarget = useCallback((target: ArtifactAskTarget) => {
+    manualTargetRef.current = true;
+    setSelectedTarget(target);
+  }, []);
+
+  const handleSendDrafts = useCallback(async () => {
+    if (onSendDrafts === undefined || drafts.length === 0 || isSendingDrafts) return;
+    setLocalSending(true);
+    try {
+      await onSendDrafts(effectiveTarget);
+    } finally {
+      if (mountedRef.current) setLocalSending(false);
+    }
+  }, [drafts.length, effectiveTarget, isSendingDrafts, onSendDrafts]);
 
   const handleSubmitGeneral = async (): Promise<void> => {
     const trimmed = newBody.trim();
@@ -79,23 +176,55 @@ export function ArtifactCommentsDrawer({
 
   const renderCard = (comment: ArtifactCommentRecord): ReactNode => {
     const anchorSummary = summarizeCommentAnchor(comment.anchor);
+    const annotationIndex = annotationIndexMap.get(comment.id);
     const isEditing = editingId === comment.id;
     const isReplying = replyingId === comment.id;
     const isBusy = busyId === comment.id;
+    const isSelected = selectedCommentId === comment.id;
+    const canLocate = onSelectComment !== undefined && !isEditing && !isReplying;
 
     return (
       <div
         key={comment.id}
-        className={clsx(css.item, selectedCommentId === comment.id && css.itemSelected)}
+        className={clsx(
+          css.item,
+          isSelected && css.itemSelected,
+          comment.status === "resolved" && css.itemResolved,
+          canLocate && css.itemInteractive,
+        )}
         data-artifact-comment={comment.id}
         data-artifact-comment-status={comment.status}
+        onClick={
+          canLocate
+            ? (event) => {
+                const target = event.target as HTMLElement | null;
+                if (target?.closest("button, textarea, input, a") !== null) return;
+                onSelectComment(comment.id);
+              }
+            : undefined
+        }
       >
         <div className={css.itemMeta}>
-          <span>
-            {t("version.label", { version: comment.anchorVersion })} ·{" "}
-            {formatArtifactRelativeTime(comment.createdAt, t)}
+          <span className={css.itemMetaLead}>
+            {annotationIndex !== undefined && (
+              <span
+                className={clsx(css.indexBadge, isSelected && css.indexBadgeSelected)}
+                data-artifact-comment-index={annotationIndex}
+              >
+                {`#${annotationIndex}`}
+              </span>
+            )}
+            <span>
+              {t("version.label", { version: comment.anchorVersion })} ·{" "}
+              {formatArtifactRelativeTime(comment.createdAt, t)}
+            </span>
           </span>
-          {comment.anchorStatus === "stale" && <Tag tone="warning">{t("annotations.stale")}</Tag>}
+          <span className={css.itemMetaBadges}>
+            {comment.status === "resolved" && (
+              <Tag tone="success">{t("annotations.groupResolved")}</Tag>
+            )}
+            {comment.anchorStatus === "stale" && <Tag tone="warning">{t("annotations.stale")}</Tag>}
+          </span>
         </div>
 
         {anchorSummary.length > 0 && (
@@ -139,11 +268,15 @@ export function ArtifactCommentsDrawer({
         {comment.replies.length > 0 && (
           <div className={css.replies}>
             {comment.replies.map((reply) => (
-              <div key={reply.id} className={css.replyRow}>
+              <div
+                key={reply.id}
+                className={clsx(css.replyRow, reply.authorKind === "agent" && css.replyRowAgent)}
+                data-artifact-reply-author={reply.authorKind}
+              >
                 <span className={css.replyAuthor}>
                   {reply.authorKind === "agent" ? t("author.agent") : t("annotations.you")}
                 </span>
-                <span>{reply.body}</span>
+                <span className={css.replyBody}>{reply.body}</span>
               </div>
             ))}
           </div>
@@ -248,6 +381,8 @@ export function ArtifactCommentsDrawer({
     );
   };
 
+  const showSendBar = drafts.length > 0 && !isDeleted && onSendDrafts !== undefined;
+
   return (
     <aside
       className={clsx(css.drawer, surface === "sheet" && css.drawerSheet)}
@@ -313,6 +448,61 @@ export function ArtifactCommentsDrawer({
           </>
         )}
       </div>
+
+      {showSendBar && (
+        <div className={css.sendBar} data-artifact-comments-send-bar="">
+          <div
+            className={css.targetRow}
+            role="radiogroup"
+            aria-label={t("annotations.sendTargetAria")}
+            data-artifact-comments-send-targets=""
+          >
+            {availableTargets.map((target, index) => {
+              const selected = effectiveTarget === target;
+              return (
+                <button
+                  key={target}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={isSendingDrafts}
+                  className={clsx(css.targetPill, selected && css.targetPillActive)}
+                  data-artifact-comments-target={target}
+                  onClick={() => handleSelectTarget(target)}
+                  onKeyDown={(event) => {
+                    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+                      event.preventDefault();
+                      const next = availableTargets[(index + 1) % availableTargets.length];
+                      if (next !== undefined) handleSelectTarget(next);
+                    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+                      event.preventDefault();
+                      const prev =
+                        availableTargets[
+                          (index - 1 + availableTargets.length) % availableTargets.length
+                        ];
+                      if (prev !== undefined) handleSelectTarget(prev);
+                    }
+                  }}
+                >
+                  {t(targetLabelKey(target))}
+                </button>
+              );
+            })}
+          </div>
+          <Button
+            variant="primary"
+            size="sm"
+            className={css.sendDraftsBtn}
+            disabled={isSendingDrafts}
+            aria-busy={isSendingDrafts || undefined}
+            data-artifact-comments-send-btn=""
+            icon={<UiIcon icon={SentIcon} size={13} />}
+            onClick={() => void handleSendDrafts()}
+          >
+            {t("annotations.sendDrafts", { count: drafts.length })}
+          </Button>
+        </div>
+      )}
 
       {!isDeleted && (
         <div className={css.composerFooter}>

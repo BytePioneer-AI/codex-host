@@ -172,7 +172,7 @@
   box-sizing: border-box;
   padding: 0 7px;
   border: var(--dsw-hairline-width) solid var(--dsw-alias-brand-primary);
-  border-radius: var(--dsw-radius-xs);
+  border-radius: var(--dsw-radius-sm);
   background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary);
   font: var(--dsw-font-xs-strong-13);

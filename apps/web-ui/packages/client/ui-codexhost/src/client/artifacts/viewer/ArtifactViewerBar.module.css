@@ -145,7 +145,7 @@
   height: 26px;
   padding: 0 8px;
   border: var(--dsw-hairline-width) solid var(--dsw-alias-brand-primary);
-  border-radius: var(--dsw-radius-xs);
+  border-radius: var(--dsw-radius-sm);
   background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary);
   font: var(--dsw-font-xs-strong-13);
@@ -157,7 +157,7 @@
   height: 22px;
   padding: 0 6px;
   border: none;
-  border-radius: var(--dsw-radius-xs);
+  border-radius: var(--dsw-radius-sm);
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent);
   font-family: var(--dsw-font-mono);
   font-size: var(--dsw-font-xxxs-11-font-size);

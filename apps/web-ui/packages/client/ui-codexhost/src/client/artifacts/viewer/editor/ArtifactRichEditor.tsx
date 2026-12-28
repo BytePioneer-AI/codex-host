@@ -11,7 +11,15 @@ import { baseKeymap, lift, setBlockType, toggleMark, wrapIn } from "prosemirror-
 import { history, redo, redoDepth, undo, undoDepth } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import type { MarkType, Node as PMNode, NodeType } from "prosemirror-model";
-import { EditorState, TextSelection, type Command, type Transaction } from "prosemirror-state";
+import {
+  AllSelection,
+  EditorState,
+  NodeSelection,
+  Selection,
+  TextSelection,
+  type Command,
+  type Transaction,
+} from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { observeComposition } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
@@ -41,6 +49,171 @@ export interface ArtifactRichEditorProps {
 }
 
 const EXTERNAL_SYNC_META = "artifact-rich-external-sync";
+const HISTORY_META_KEY = "history$";
+
+function isHistoryTransaction(tr: Transaction): boolean {
+  return tr.getMeta(HISTORY_META_KEY) !== undefined;
+}
+
+interface ChangedRange {
+  readonly from: number;
+  readonly to: number;
+}
+
+function computeHistoryChangedRange(tr: Transaction, docSize: number): ChangedRange | null {
+  let minFrom = Number.POSITIVE_INFINITY;
+  let maxTo = -1;
+
+  for (let i = 0; i < tr.steps.length; i += 1) {
+    let stepFrom = Number.POSITIVE_INFINITY;
+    let stepTo = -1;
+    const stepMap = tr.mapping.maps[i];
+    if (stepMap !== undefined) {
+      stepMap.forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+        if (newStart < stepFrom) stepFrom = newStart;
+        if (newEnd > stepTo) stepTo = newEnd;
+      });
+    }
+
+    if (stepTo < 0) {
+      const step = tr.steps[i] as { from?: unknown; to?: unknown } | undefined;
+      if (step !== undefined && typeof step.from === "number" && typeof step.to === "number") {
+        stepFrom = step.from;
+        stepTo = step.to;
+      }
+    }
+
+    if (stepTo >= 0) {
+      const tailMapping = tr.mapping.slice(i + 1);
+      const mappedFrom = Math.max(0, Math.min(docSize, tailMapping.map(stepFrom, -1)));
+      const mappedTo = Math.max(mappedFrom, Math.min(docSize, tailMapping.map(stepTo, 1)));
+      if (mappedFrom < minFrom) minFrom = mappedFrom;
+      if (mappedTo > maxTo) maxTo = mappedTo;
+    }
+  }
+
+  if (!Number.isFinite(minFrom) || maxTo < 0) return null;
+  return { from: minFrom, to: maxTo };
+}
+
+function selectionCrossesUnrelatedTable(
+  doc: PMNode,
+  from: number,
+  to: number,
+  changed: ChangedRange | null,
+): boolean {
+  let crossed = false;
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (crossed) return false;
+    if (node.type === richMarkdownSchema.nodes.table) {
+      const tableEnd = pos + node.nodeSize;
+      const changeTouchesTable = changed !== null && changed.to >= pos && changed.from <= tableEnd;
+      if (!changeTouchesTable) {
+        crossed = true;
+        return false;
+      }
+    }
+    return undefined;
+  });
+  return crossed;
+}
+
+function resolveSafeCursorNear(doc: PMNode, pos: number): Selection {
+  const clamped = Math.max(0, Math.min(doc.content.size, pos));
+  const $pos = doc.resolve(clamped);
+  if ($pos.parent.inlineContent) {
+    return TextSelection.create(doc, clamped);
+  }
+  return Selection.near($pos, -1);
+}
+
+/**
+ * Guard undo/redo transactions against restoring stale or inflated cross-block selections
+ * (e.g., spanning across a paragraph, table, and following list) when the actual undone/redone
+ * edit only touched a narrower range.
+ */
+function clampHistorySelection(tr: Transaction, state: EditorState): Selection | null {
+  const sel = state.selection;
+  const doc = state.doc;
+  const changed = computeHistoryChangedRange(tr, doc.content.size);
+
+  if (sel instanceof AllSelection) {
+    if (changed !== null && changed.from > 1 && changed.to < doc.content.size - 1) {
+      return resolveSafeCursorNear(doc, changed.to);
+    }
+    if (changed !== null) {
+      const $chgFrom = doc.resolve(changed.from);
+      const $chgTo = doc.resolve(changed.to);
+      if ($chgFrom.sameParent($chgTo)) {
+        return resolveSafeCursorNear(doc, changed.to);
+      }
+    }
+    return null;
+  }
+
+  if (sel.empty && sel instanceof TextSelection) {
+    return null;
+  }
+
+  if (sel instanceof NodeSelection) {
+    if (changed !== null && (sel.from < changed.from || sel.to > changed.to)) {
+      return resolveSafeCursorNear(doc, changed.to);
+    }
+    return null;
+  }
+
+  if (changed === null) {
+    return !sel.$from.sameParent(sel.$to) ? resolveSafeCursorNear(doc, sel.head) : null;
+  }
+
+  const $chgFrom = doc.resolve(changed.from);
+  const $chgTo = doc.resolve(changed.to);
+  const changeInSingleBlock = $chgFrom.sameParent($chgTo) && $chgFrom.parent.isTextblock;
+
+  const spillsOutsideChange = sel.from < changed.from || sel.to > changed.to;
+  const crossesBlocksWhenEditWasSingleBlock = changeInSingleBlock && !sel.$from.sameParent(sel.$to);
+  const crossesTable = selectionCrossesUnrelatedTable(doc, sel.from, sel.to, changed);
+
+  if (spillsOutsideChange || crossesBlocksWhenEditWasSingleBlock || crossesTable) {
+    return resolveSafeCursorNear(doc, changed.to);
+  }
+
+  return null;
+}
+
+/** Applies a ProseMirror transaction while clamping anomalous history undo/redo selections. */
+export function applyRichEditorTransaction(state: EditorState, tr: Transaction): EditorState {
+  const nextState = state.apply(tr);
+  if (!isHistoryTransaction(tr)) {
+    return nextState;
+  }
+  const safeSelection = clampHistorySelection(tr, nextState);
+  if (safeSelection === null || safeSelection.eq(nextState.selection)) {
+    return nextState;
+  }
+  return nextState.apply(nextState.tr.setSelection(safeSelection).setMeta("addToHistory", false));
+}
+
+/** Force-reconciles the browser DOM Selection with ProseMirror's state selection after history/focus updates. */
+function syncDomSelectionToState(view: EditorView): void {
+  if (!view.hasFocus()) return;
+  const win = view.dom.ownerDocument.defaultView;
+  const domSel = win?.getSelection();
+  if (domSel === null || domSel === undefined) return;
+  try {
+    const { anchor, head, empty } = view.state.selection;
+    const anchorDom = view.domAtPos(anchor);
+    if (empty) {
+      domSel.collapse(anchorDom.node, anchorDom.offset);
+      return;
+    }
+    const headDom = view.domAtPos(head);
+    domSel.collapse(anchorDom.node, anchorDom.offset);
+    domSel.extend(headDom.node, headDom.offset);
+  } catch {
+    // Ignore transient DOM detachment while editor unmounts.
+  }
+}
 
 interface AncestorMatch {
   readonly node: PMNode;
@@ -473,9 +646,9 @@ const handleSmartBackspace: Command = (state, dispatch) => {
   return false;
 };
 
-function createEditorState(
+export function createRichEditorState(
   markdown: string,
-  onSaveShortcutRef: { current: () => void },
+  onSaveShortcutRef: { current: () => void } = { current: () => {} },
 ): EditorState {
   const doc = parseMarkdownToRichDoc(markdown);
   return EditorState.create({
@@ -505,56 +678,55 @@ function createEditorState(
   });
 }
 
-function runFormatCommand(view: EditorView, command: EditorFormatCommand): void {
-  const { state, dispatch } = view;
+export function executeRichFormatCommand(
+  state: EditorState,
+  dispatch: (tr: Transaction) => void,
+  command: EditorFormatCommand,
+): boolean {
   switch (command) {
     case "undo":
-      undo(state, dispatch);
-      break;
+      return undo(state, dispatch);
     case "redo":
-      redo(state, dispatch);
-      break;
+      return redo(state, dispatch);
     case "heading1":
-      toggleHeadingCommand(1)(state, dispatch);
-      break;
+      return toggleHeadingCommand(1)(state, dispatch);
     case "heading2":
-      toggleHeadingCommand(2)(state, dispatch);
-      break;
+      return toggleHeadingCommand(2)(state, dispatch);
     case "heading3":
-      toggleHeadingCommand(3)(state, dispatch);
-      break;
+      return toggleHeadingCommand(3)(state, dispatch);
     case "bold":
-      toggleMark(richMarkdownSchema.marks.strong!)(state, dispatch);
-      break;
+      return toggleMark(richMarkdownSchema.marks.strong!)(state, dispatch);
     case "italic":
-      toggleMark(richMarkdownSchema.marks.em!)(state, dispatch);
-      break;
+      return toggleMark(richMarkdownSchema.marks.em!)(state, dispatch);
     case "strike":
-      toggleMark(richMarkdownSchema.marks.strike!)(state, dispatch);
-      break;
+      return toggleMark(richMarkdownSchema.marks.strike!)(state, dispatch);
     case "inlineCode":
-      toggleMark(richMarkdownSchema.marks.code!)(state, dispatch);
-      break;
+      return toggleMark(richMarkdownSchema.marks.code!)(state, dispatch);
     case "bulletList":
-      toggleListCommand(richMarkdownSchema.nodes.bullet_list!)(state, dispatch);
-      break;
+      return toggleListCommand(richMarkdownSchema.nodes.bullet_list!)(state, dispatch);
     case "orderedList":
-      toggleListCommand(richMarkdownSchema.nodes.ordered_list!)(state, dispatch);
-      break;
+      return toggleListCommand(richMarkdownSchema.nodes.ordered_list!)(state, dispatch);
     case "blockquote":
-      toggleBlockquoteCommand(state, dispatch);
-      break;
+      return toggleBlockquoteCommand(state, dispatch);
     case "codeBlock":
-      toggleCodeBlockCommand(state, dispatch);
-      break;
+      return toggleCodeBlockCommand(state, dispatch);
     case "table":
-      insertTableCommand(state, dispatch);
-      break;
+      return insertTableCommand(state, dispatch);
     case "divider":
-      insertHorizontalRuleCommand(state, dispatch);
-      break;
+      return insertHorizontalRuleCommand(state, dispatch);
   }
-  view.focus();
+}
+
+function runFormatCommand(view: EditorView, command: EditorFormatCommand): void {
+  const wasFocused = view.hasFocus();
+  const { state, dispatch } = view;
+  executeRichFormatCommand(state, dispatch, command);
+  if (!wasFocused || !view.hasFocus()) {
+    view.focus();
+  }
+  if (command === "undo" || command === "redo") {
+    syncDomSelectionToState(view);
+  }
 }
 
 export const ArtifactRichEditor = forwardRef<ArtifactRichEditorHandle, ArtifactRichEditorProps>(
@@ -579,7 +751,10 @@ export const ArtifactRichEditor = forwardRef<ArtifactRichEditorHandle, ArtifactR
 
     const syncPlaceholderAttr = (view: EditorView, nextPlaceholder: string) => {
       const firstP = view.dom.querySelector(":scope > p:first-child");
-      if (firstP instanceof HTMLElement) {
+      if (
+        firstP instanceof HTMLElement &&
+        firstP.getAttribute("data-placeholder") !== nextPlaceholder
+      ) {
         firstP.setAttribute("data-placeholder", nextPlaceholder);
       }
     };
@@ -614,7 +789,7 @@ export const ArtifactRichEditor = forwardRef<ArtifactRichEditorHandle, ArtifactR
       const guard = observeComposition(host.ownerDocument);
       compositionRef.current = guard;
 
-      const initialState = createEditorState(lastEmittedMarkdownRef.current, onSaveShortcutRef);
+      const initialState = createRichEditorState(lastEmittedMarkdownRef.current, onSaveShortcutRef);
       const view = new EditorView(host, {
         state: initialState,
         attributes: {
@@ -646,8 +821,12 @@ export const ArtifactRichEditor = forwardRef<ArtifactRichEditorHandle, ArtifactR
           return false;
         },
         dispatchTransaction(tr) {
-          const nextState = view.state.apply(tr);
+          const historyTr = isHistoryTransaction(tr);
+          const nextState = applyRichEditorTransaction(view.state, tr);
           view.updateState(nextState);
+          if (historyTr) {
+            syncDomSelectionToState(view);
+          }
           const nextEmpty = isDocEmpty(nextState.doc);
           setEmptyDoc(nextEmpty);
           syncPlaceholderAttr(view, placeholderRef.current);
@@ -688,7 +867,7 @@ export const ArtifactRichEditor = forwardRef<ArtifactRichEditorHandle, ArtifactR
       if (value === lastEmittedMarkdownRef.current) return;
 
       lastEmittedMarkdownRef.current = value;
-      const nextState = createEditorState(value, onSaveShortcutRef);
+      const nextState = createRichEditorState(value, onSaveShortcutRef);
       view.updateState(nextState);
       setEmptyDoc(isDocEmpty(nextState.doc));
       syncPlaceholderAttr(view, placeholder);

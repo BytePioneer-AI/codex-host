@@ -10,6 +10,7 @@ import { filterOutlineHeadings } from "../src/client/artifacts/viewer/viewer-rea
 import {
   buildWordDiffParagraphs,
   collectChangedHeadingIds,
+  parseInlineMarkdown,
 } from "../src/client/artifacts/viewer/word-diff-helpers.ts";
 
 function makeVersion(
@@ -143,6 +144,173 @@ describe("word-diff-helpers", () => {
     expect(changed.has("deployment")).toBe(false);
 
     expect(collectChangedHeadingIds(newMd, newMd, headings).size).toBe(0);
+  });
+
+  it("parses GFM tables without counting separator dashes and diffs added/removed columns accurately", () => {
+    const oldMd = [
+      "| 模块 | 状态 |",
+      "| --- | :---: |",
+      "| 词级 Diff | 进行中 |",
+      "| 目录导航 | 已完成 |",
+    ].join("\n");
+
+    // Adding a third column + tweaking separator dashes must NOT count `---` as a change.
+    const newMd = [
+      "| 模块 | 状态 | 负责人 |",
+      "| ----- | :----: | ---: |",
+      "| 词级 Diff | 已完成 | Alice |",
+      "| 目录导航 | 已完成 | Bob |",
+    ].join("\n");
+
+    const doc = buildWordDiffParagraphs(oldMd, newMd);
+    expect(doc.paragraphs).toHaveLength(1);
+    const tableBlock = doc.paragraphs[0]!;
+    expect(tableBlock.blockKind).toBe("table");
+    expect(tableBlock.status).toBe("modified");
+    expect(tableBlock.table).toBeDefined();
+
+    const { headerRow, bodyRows } = tableBlock.table!;
+    expect(headerRow.cells).toHaveLength(3);
+    expect(headerRow.cells.map((c) => c.status)).toEqual(["unchanged", "unchanged", "added"]);
+    expect(headerRow.cells[2]!.align).toBe("right");
+    expect(headerRow.cells[2]!.segments.map((s) => s.text).join("")).toBe("负责人");
+
+    // Row 0: status modified ("进行中" -> "已完成") + added owner ("Alice")
+    expect(bodyRows).toHaveLength(2);
+    expect(bodyRows[0]!.cells.map((c) => c.status)).toEqual(["unchanged", "modified", "added"]);
+    expect(bodyRows[1]!.cells.map((c) => c.status)).toEqual(["unchanged", "unchanged", "added"]);
+
+    // 4 logical changes: added header "负责人" (0), row 0 "进行中"->"已完成" (1), row 0 "Alice" (2), row 1 "Bob" (3).
+    expect(doc.totalChanges).toBe(4);
+    expect(headerRow.cells[2]!.firstChangeIndex).toBe(0);
+    expect(bodyRows[0]!.cells[1]!.firstChangeIndex).toBe(1);
+    expect(bodyRows[0]!.cells[2]!.firstChangeIndex).toBe(2);
+    expect(bodyRows[1]!.cells[2]!.firstChangeIndex).toBe(3);
+
+    // Pure separator formatting change produces 0 changes.
+    const reformattedSeparator = [
+      "| 模块 | 状态 |",
+      "| ------ | :------: |",
+      "| 词级 Diff | 进行中 |",
+      "| 目录导航 | 已完成 |",
+    ].join("\n");
+    const sameTableDoc = buildWordDiffParagraphs(oldMd, reformattedSeparator);
+    expect(sameTableDoc.totalChanges).toBe(0);
+    expect(sameTableDoc.paragraphs[0]!.status).toBe("unchanged");
+  });
+
+  it("handles removed GFM table columns and added/removed rows cleanly", () => {
+    const oldMd = [
+      "| Item | Cost | Notes |",
+      "| --- | --- | --- |",
+      "| API | 10ms | stable |",
+      "| Legacy | 80ms | old |",
+    ].join("\n");
+    const newMd = ["| Item | Cost |", "| --- | --- |", "| API | 10ms |", "| Edge | 5ms |"].join(
+      "\n",
+    );
+
+    const doc = buildWordDiffParagraphs(oldMd, newMd);
+    const table = doc.paragraphs[0]!.table!;
+    expect(table.headerRow.cells.map((c) => c.status)).toEqual([
+      "unchanged",
+      "unchanged",
+      "removed",
+    ]);
+    expect(table.bodyRows[0]!.cells.map((c) => c.status)).toEqual([
+      "unchanged",
+      "unchanged",
+      "removed",
+    ]);
+    // Legacy removed + Edge added
+    expect(table.bodyRows.some((r) => r.status === "removed")).toBe(true);
+    expect(table.bodyRows.some((r) => r.status === "added")).toBe(true);
+    expect(doc.totalChanges).toBeGreaterThan(0);
+  });
+
+  it("splits bullet and ordered lists into individual items and strips list markers", () => {
+    const oldMd = [
+      "- 第一项支持 **富文本**",
+      "- 第二项保持不变",
+      "",
+      "1. 安装依赖",
+      "2. 运行测试",
+    ].join("\n");
+
+    const newMd = [
+      "- 第一项支持 **富文本渲染**",
+      "- 第二项保持不变",
+      "- 第三项为新增条目",
+      "",
+      "1. 安装依赖",
+      "2. 运行全量测试",
+    ].join("\n");
+
+    const doc = buildWordDiffParagraphs(oldMd, newMd);
+    expect(doc.paragraphs).toHaveLength(2);
+
+    const bullet = doc.paragraphs[0]!;
+    expect(bullet.blockKind).toBe("bullet_list");
+    expect(bullet.status).toBe("modified");
+    expect(bullet.items).toHaveLength(3);
+    expect(bullet.items!.map((it) => it.status)).toEqual(["modified", "unchanged", "added"]);
+    // No raw `- ` marker or raw `**` leaks into rendered text
+    const firstBulletText = bullet.items![0]!.segments.map((s) => s.text).join("");
+    expect(firstBulletText).not.toContain("- ");
+    expect(firstBulletText).not.toContain("**");
+    expect(
+      bullet.items![0]!.segments.some((s) => s.bold && s.kind === "added" && s.text === "渲染"),
+    ).toBe(true);
+
+    const ordered = doc.paragraphs[1]!;
+    expect(ordered.blockKind).toBe("ordered_list");
+    expect(ordered.items).toHaveLength(2);
+    expect(ordered.items!.map((it) => it.status)).toEqual(["unchanged", "modified"]);
+    expect(ordered.items![1]!.segments.map((s) => s.text).join("")).not.toMatch(/^\d+\./u);
+
+    expect(doc.totalChanges).toBe(3);
+  });
+
+  it("strips inline bold, italic, code, and links while preserving rich formatting across word diffs", () => {
+    const spans = parseInlineMarkdown(
+      "使用 **加粗**、*斜体*、`runCheck()` 与 [文档](https://example.com) 及 [忽略](javascript:alert(1))",
+    );
+    expect(spans.some((s) => s.bold && s.text === "加粗")).toBe(true);
+    expect(spans.some((s) => s.italic && s.text === "斜体")).toBe(true);
+    expect(spans.some((s) => s.code && s.text === "runCheck()")).toBe(true);
+    expect(spans.some((s) => s.href === "https://example.com" && s.text === "文档")).toBe(true);
+    expect(spans.some((s) => s.href !== undefined && s.text === "忽略")).toBe(false);
+
+    const oldText = "调用 `foo()` 并检查 **缓存策略**。";
+    const newText = "调用 `bar()` 并检查 **淘汰策略**。";
+    const doc = buildWordDiffParagraphs(oldText, newText);
+    expect(doc.totalChanges).toBe(2);
+    const segs = doc.paragraphs[0]!.segments;
+    const joined = segs.map((s) => s.text).join("");
+    expect(joined).not.toContain("`");
+    expect(joined).not.toContain("**");
+    expect(segs.some((s) => s.code && s.kind === "removed" && s.text === "foo")).toBe(true);
+    expect(segs.some((s) => s.code && s.kind === "added" && s.text === "bar")).toBe(true);
+    expect(segs.some((s) => s.bold && s.kind === "removed" && s.text === "缓存")).toBe(true);
+    expect(segs.some((s) => s.bold && s.kind === "added" && s.text === "淘汰")).toBe(true);
+  });
+
+  it("strips code block fences and records stable headingId slugs matching TOC extraction", () => {
+    const oldMd = ["## 概述", "", "```ts", "const retries = 1;", "```", "", "## 概述"].join("\n");
+    const newMd = ["## 概述", "", "```ts", "const retries = 3;", "```", "", "## 概述"].join("\n");
+
+    const doc = buildWordDiffParagraphs(oldMd, newMd);
+    const headings = extractMarkdownHeadings(newMd);
+    expect(doc.paragraphs[0]!.blockKind).toBe("heading");
+    expect(doc.paragraphs[0]!.headingId).toBe(headings[0]!.id);
+    expect(doc.paragraphs[2]!.headingId).toBe(headings[1]!.id);
+
+    const codeBlock = doc.paragraphs[1]!;
+    expect(codeBlock.blockKind).toBe("code");
+    expect(codeBlock.codeLanguage).toBe("ts");
+    const codeText = codeBlock.segments.map((s) => s.text).join("");
+    expect(codeText).not.toContain("```");
+    expect(doc.totalChanges).toBe(1);
   });
 });
 

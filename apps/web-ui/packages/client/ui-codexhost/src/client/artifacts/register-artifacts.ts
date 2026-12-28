@@ -507,7 +507,6 @@ export function registerArtifacts(ctx: ClientContext): void {
         }
         artifactsStore.openArtifact({
           artifactId,
-          version: 1,
           hostId,
           sessionId: currentMounted,
           mode: "read",

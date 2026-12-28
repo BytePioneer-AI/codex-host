@@ -7,6 +7,7 @@ import type {
   ArtifactVersionSummary,
 } from "@codexhost/shared-contracts/artifacts";
 import { BottomSheet, RiskConfirmation } from "@deepseek-ai/dsh-client-ui-primitives";
+import type { ArtifactAskTarget } from "../artifacts-store.ts";
 import { artifactCommentsStore } from "../annotations/artifact-comments-store.ts";
 import { ArtifactCommentsDrawer } from "../annotations/ArtifactCommentsDrawer.tsx";
 import { VersionHistoryDrawer } from "../history/VersionHistoryDrawer.tsx";
@@ -34,6 +35,11 @@ export interface ArtifactViewerOverlaysProps {
   readonly commentsLoading: boolean;
   readonly commentsOpen: boolean;
   readonly selectedCommentId: string | null;
+  readonly originThreadId?: string | null | undefined;
+  readonly projectPath?: string | null | undefined;
+  readonly sendingDrafts: boolean;
+  readonly onSendDrafts: (target: ArtifactAskTarget, extraPrompt?: string) => Promise<boolean>;
+  readonly onSelectComment: (commentId: string) => void;
   readonly onCloseComments: () => void;
   readonly onCreateComment: (anchor: ArtifactCommentAnchor, body: string) => Promise<void>;
   readonly shareOpen: boolean;
@@ -68,6 +74,11 @@ export function ArtifactViewerOverlays({
   commentsLoading,
   commentsOpen,
   selectedCommentId,
+  originThreadId,
+  projectPath,
+  sendingDrafts,
+  onSendDrafts,
+  onSelectComment,
   onCloseComments,
   onCreateComment,
   shareOpen,
@@ -127,6 +138,13 @@ export function ArtifactViewerOverlays({
             isDeleted={isDeleted}
             selectedCommentId={selectedCommentId}
             surface="sheet"
+            originThreadId={originThreadId ?? detail.artifact.originThreadId}
+            projectPath={projectPath ?? detail.artifact.projectPath}
+            sendingDrafts={sendingDrafts}
+            onSendDrafts={async (target) => {
+              await onSendDrafts(target);
+            }}
+            onSelectComment={onSelectComment}
             onCreateGeneral={onCreateComment}
             onUpdateDraft={(id, body) =>
               artifactCommentsStore.updateDraft(id, body, hostId).then(() => undefined)

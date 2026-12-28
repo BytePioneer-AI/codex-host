@@ -39,6 +39,44 @@
   margin-top: 0;
 }
 
+.docViewport .docCanvas :global(.md-table-wide) {
+  overflow-x: hidden;
+  padding-bottom: 0;
+}
+
+.docViewport .docCanvas :global(table) {
+  width: 100%;
+  max-width: 100%;
+  table-layout: auto;
+  border-collapse: collapse;
+}
+
+.docViewport .docCanvas :global(th),
+.docViewport .docCanvas :global(td) {
+  min-width: 0;
+  max-width: none;
+  padding: 6px 8px;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.docViewport .docCanvas :global(th:first-child),
+.docViewport .docCanvas :global(td:first-child) {
+  padding-left: 0;
+}
+
+.docViewport .docCanvas :global(th:last-child),
+.docViewport .docCanvas :global(td:last-child) {
+  padding-right: 0;
+}
+
+.docViewport .docCanvas :global(table code) {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
 /* ---- Diagram real Mermaid / SVG render ---- */
 
 .diagramSurface {

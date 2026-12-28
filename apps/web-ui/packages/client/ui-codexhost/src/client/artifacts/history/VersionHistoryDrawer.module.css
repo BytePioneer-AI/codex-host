@@ -1,4 +1,4 @@
-/* Clean overlay version history drawer content; enter/exit presence owned by drawer shell. */
+/* Docked/overlay version history drawer content; enter/exit presence owned by drawer shell. */
 
 .drawer {
   position: relative;
@@ -77,7 +77,7 @@
   flex-direction: column;
   gap: 6px;
   padding: 10px 12px;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
   border: var(--dsw-hairline-width) solid transparent;
   background: transparent;
 }

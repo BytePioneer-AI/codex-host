@@ -119,7 +119,7 @@
   gap: 4px;
   max-width: calc(100% - 24px);
   padding: 4px 6px;
-  border-radius: var(--dsw-alias-settings-card-radius);
+  border-radius: var(--dsw-radius-xl);
   border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
   background: var(--dsw-menu-surface-fill);
   backdrop-filter: var(--dsw-menu-backdrop-filter);

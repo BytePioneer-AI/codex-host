@@ -90,6 +90,28 @@
   }
 }
 
+@keyframes drawerDockedIn {
+  from {
+    opacity: 0;
+    transform: translateX(var(--dsw-enter-offset));
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes drawerDockedOut {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(var(--dsw-enter-offset));
+  }
+}
+
 @keyframes stageContentEnter {
   from {
     opacity: 0;
@@ -128,14 +150,14 @@
 
 .drawerSlot {
   position: absolute;
-  top: 14px;
+  top: 52px;
   right: 16px;
   z-index: 26;
   display: flex;
   flex-direction: column;
   width: min(320px, calc(100% - 32px));
   max-width: calc(100% - 32px);
-  max-height: calc(100% - 28px);
+  max-height: calc(100% - 66px);
   min-height: 0;
   border-radius: var(--dsw-radius-lg);
   border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
@@ -153,6 +175,33 @@
 .drawerSlot[data-leaving="true"] {
   pointer-events: none;
   animation: drawerSlideOut var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+.root[data-artifact-drawer-docked="true"] .drawerSlot {
+  position: relative;
+  top: auto;
+  right: auto;
+  z-index: 1;
+  flex: 0 0 300px;
+  width: 300px;
+  max-width: 300px;
+  height: 100%;
+  max-height: none;
+  border: none;
+  border-left: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+  border-radius: 0;
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: none;
+  transform-origin: right center;
+  animation: drawerDockedIn var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+:global(body[data-ds-dark-theme]) .root[data-artifact-drawer-docked="true"] .drawerSlot {
+  box-shadow: none;
+}
+
+.root[data-artifact-drawer-docked="true"] .drawerSlot[data-leaving="true"] {
+  animation: drawerDockedOut var(--dsw-duration-fast) var(--dsw-ease-in) both;
 }
 
 .stateBox {
@@ -221,7 +270,9 @@
   .stageContent,
   .stageContent[data-transitioning="true"],
   .drawerSlot,
-  .drawerSlot[data-leaving="true"] {
+  .drawerSlot[data-leaving="true"],
+  .root[data-artifact-drawer-docked="true"] .drawerSlot,
+  .root[data-artifact-drawer-docked="true"] .drawerSlot[data-leaving="true"] {
     animation: none;
     transition: none;
   }

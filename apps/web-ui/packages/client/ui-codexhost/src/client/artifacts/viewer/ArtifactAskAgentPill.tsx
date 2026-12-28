@@ -37,8 +37,23 @@ export interface ArtifactAskAgentPillProps {
   readonly title: string;
   readonly version: number;
   readonly variant: "floating" | "dock";
+  readonly pendingDraftCount?: number | undefined;
+  readonly onSendPendingDrafts?:
+    ((target: ArtifactAskTarget, extraPrompt: string) => Promise<boolean>) | undefined;
   readonly onNotify: (text: string, tone?: "success") => void;
   readonly t: ArtifactsTranslate;
+}
+
+export function canSubmitAskAgentPill(params: {
+  readonly draft: string;
+  readonly submitting: boolean;
+  readonly pendingDraftCount?: number | undefined;
+  readonly hasSendPendingDraftsHandler: boolean;
+}): boolean {
+  if (params.submitting) return false;
+  if (params.draft.trim().length > 0) return true;
+  const count = Math.max(0, Math.floor(params.pendingDraftCount ?? 0));
+  return count > 0 && params.hasSendPendingDraftsHandler;
 }
 
 const POPOVER_GAP = 8;
@@ -63,6 +78,8 @@ export function ArtifactAskAgentPill({
   title,
   version,
   variant,
+  pendingDraftCount,
+  onSendPendingDrafts,
   onNotify,
   t,
 }: ArtifactAskAgentPillProps): ReactNode {
@@ -192,8 +209,40 @@ export function ArtifactAskAgentPill({
     inputRef.current?.focus();
   }, []);
 
+  const safePendingDraftCount = Math.max(0, Math.floor(pendingDraftCount ?? 0));
+  const hasPendingDrafts = safePendingDraftCount > 0;
+  const canSendPendingDrafts = hasPendingDrafts && onSendPendingDrafts !== undefined;
+  const canSubmit = canSubmitAskAgentPill({
+    draft,
+    submitting,
+    pendingDraftCount: safePendingDraftCount,
+    hasSendPendingDraftsHandler: onSendPendingDrafts !== undefined,
+  });
+
   const handleSubmit = useCallback(async () => {
     if (submittingRef.current) return;
+
+    if (canSendPendingDrafts) {
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        const sent = await onSendPendingDrafts(effectiveTarget, draft.trim());
+        if (sent) {
+          if (mountedRef.current) {
+            setDraft("");
+            setOpen(false);
+          }
+          onNotify(t("annotations.sentDraftsToast", { count: safePendingDraftCount }), "success");
+        }
+      } catch {
+        // Preserve draft in the popover so the user can retry.
+      } finally {
+        submittingRef.current = false;
+        if (mountedRef.current) setSubmitting(false);
+      }
+      return;
+    }
+
     const prompt = buildAskAgentPrompt({
       artifactId,
       title,
@@ -277,11 +326,14 @@ export function ArtifactAskAgentPill({
     }
   }, [
     artifactId,
+    canSendPendingDrafts,
     draft,
     effectiveTarget,
     onNotify,
+    onSendPendingDrafts,
     originThreadId,
     projectPath,
+    safePendingDraftCount,
     t,
     title,
     version,
@@ -301,6 +353,15 @@ export function ArtifactAskAgentPill({
         <UiIcon icon={SparklesIcon} size={13} />
       </span>
       <span className={css.triggerLabel}>{t("viewer.askAgent")}</span>
+      {hasPendingDrafts && (
+        <span
+          className={css.pendingBadge}
+          data-artifact-ask-pending-count={safePendingDraftCount}
+          aria-label={t("annotations.attachedDraftsHint", { count: safePendingDraftCount })}
+        >
+          {safePendingDraftCount}
+        </span>
+      )}
     </button>
   );
 
@@ -315,6 +376,14 @@ export function ArtifactAskAgentPill({
             aria-label={t("viewer.askAgent")}
             data-artifact-ask-agent-popover=""
           >
+            {hasPendingDrafts && (
+              <div className={css.attachedHint} data-artifact-ask-attached-hint="">
+                <span className={css.attachedDot} aria-hidden="true" />
+                <span className={css.attachedText}>
+                  {t("annotations.attachedDraftsHint", { count: safePendingDraftCount })}
+                </span>
+              </div>
+            )}
             <div
               className={css.targetRow}
               role="radiogroup"
@@ -394,7 +463,7 @@ export function ArtifactAskAgentPill({
                 variant="primary"
                 size="sm"
                 className={css.sendBtn}
-                disabled={submitting || draft.trim().length === 0}
+                disabled={!canSubmit}
                 aria-busy={submitting || undefined}
                 aria-label={t("viewer.askAgentDirectSend")}
                 title={t("viewer.askAgentDirectSend")}

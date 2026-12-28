@@ -1,5 +1,12 @@
 /** Data loading, editing, optimistic-lock conflict handling, and version mutations for ArtifactViewer. */
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type SetStateAction,
+} from "react";
 import type {
   ArtifactDetail,
   ArtifactDiffResult,
@@ -20,6 +27,25 @@ import {
 import { artifactsStore, type ArtifactViewerMode } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import type { ConflictState } from "./ArtifactDocumentEditor.tsx";
+
+export function resolveVersionFetchTarget(
+  selectedVersion: number | undefined,
+  followingLatest: boolean,
+): number | undefined {
+  return followingLatest ? undefined : selectedVersion;
+}
+
+export function shouldFollowLatestAfterFetch(params: {
+  readonly selectedVersion: number | undefined;
+  readonly followingLatest: boolean;
+  readonly pinnedExplicitly: boolean;
+  readonly fetchedVersion: number;
+  readonly headVersion: number;
+}): boolean {
+  if (params.selectedVersion === undefined || params.followingLatest) return true;
+  if (params.pinnedExplicitly) return false;
+  return params.fetchedVersion >= params.headVersion;
+}
 
 export interface UseArtifactViewerOptions {
   readonly artifactId: string;
@@ -50,7 +76,8 @@ export function useArtifactViewer({
   const [loading, setLoading] = useState(true);
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [selectedVersion, setSelectedVersion] = useState<number | undefined>(initialVersion);
+  const [selectedVersion, setSelectedVersionState] = useState<number | undefined>(initialVersion);
+  const [selectionNonce, setSelectionNonce] = useState(0);
   const [mode, setMode] = useState<ArtifactViewerMode>(initialMode ?? "read");
   const [compareFrom, setCompareFrom] = useState<number>(
     initialCompareFromVersion ?? Math.max(1, (initialVersion ?? 2) - 1),
@@ -66,10 +93,23 @@ export function useArtifactViewer({
   const loadGenRef = useRef(0);
   const diffKeyRef = useRef<string | null>(null);
   const prevArtifactKeyRef = useRef(`${hostId ?? ""}:${artifactId}`);
+  const prevRequestSeqRef = useRef(requestSeq);
+  const followingLatestRef = useRef(initialVersion === undefined);
+  const explicitHistoricalRef = useRef(false);
   const contentRef = useRef(content);
   contentRef.current = content;
   const modeRef = useRef(mode);
   modeRef.current = mode;
+
+  const setSelectedVersion = useCallback((next: SetStateAction<number | undefined>) => {
+    setSelectedVersionState((prev) => {
+      const resolved = typeof next === "function" ? next(prev) : next;
+      followingLatestRef.current = resolved === undefined;
+      explicitHistoricalRef.current = resolved !== undefined;
+      return resolved;
+    });
+    setSelectionNonce((n) => n + 1);
+  }, []);
 
   const storeSnap = useSyncExternalStore(
     artifactsStore.subscribe,
@@ -80,7 +120,11 @@ export function useArtifactViewer({
 
   useEffect(() => {
     const nextKey = `${hostId ?? ""}:${artifactId}`;
-    if (prevArtifactKeyRef.current !== nextKey) {
+    const artifactChanged = prevArtifactKeyRef.current !== nextKey;
+    const requestSeqChanged = prevRequestSeqRef.current !== requestSeq;
+    prevRequestSeqRef.current = requestSeq;
+
+    if (artifactChanged) {
       prevArtifactKeyRef.current = nextKey;
       setDetail(null);
       setContent("");
@@ -90,7 +134,19 @@ export function useArtifactViewer({
       setVersions([]);
       setLoadError(null);
     }
-    setSelectedVersion(initialVersion);
+
+    const wasFollowingLatest = followingLatestRef.current;
+    followingLatestRef.current = initialVersion === undefined;
+    explicitHistoricalRef.current = false;
+    setSelectedVersionState(initialVersion);
+    if (
+      !artifactChanged &&
+      requestSeqChanged &&
+      wasFollowingLatest &&
+      initialVersion !== undefined
+    ) {
+      setSelectionNonce((n) => n + 1);
+    }
     setMode(initialMode ?? "read");
     if (initialCompareFromVersion !== undefined && initialVersion !== undefined) {
       setCompareFrom(initialCompareFromVersion);
@@ -106,15 +162,23 @@ export function useArtifactViewer({
     setLoadGen(gen);
     setLoading(true);
     setLoadError(null);
+    const requestVersion = resolveVersionFetchTarget(selectedVersion, followingLatestRef.current);
     void (async () => {
       try {
         const fetched = await getArtifact(artifactId, {
-          version: selectedVersion,
+          version: requestVersion,
           hostId,
           signal: controller.signal,
         });
         if (controller.signal.aborted || loadGenRef.current !== gen) return;
         const resolvedVersion = fetched.version.version;
+        followingLatestRef.current = shouldFollowLatestAfterFetch({
+          selectedVersion,
+          followingLatest: followingLatestRef.current,
+          pinnedExplicitly: explicitHistoricalRef.current,
+          fetchedVersion: resolvedVersion,
+          headVersion: fetched.artifact.headVersion,
+        });
         let nextContent = "";
         if (fetched.artifact.kind === "document" || fetched.artifact.kind === "diagram") {
           const fileResult = await readArtifactFile(artifactId, {
@@ -150,7 +214,7 @@ export function useArtifactViewer({
       }
     })();
     return () => controller.abort();
-  }, [artifactId, selectedVersion, hostId, artifactRevision, t]);
+  }, [artifactId, selectedVersion, selectionNonce, hostId, artifactRevision, t]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -164,11 +228,14 @@ export function useArtifactViewer({
         if (!controller.signal.aborted) setVersionsLoading(false);
       });
     return () => controller.abort();
-  }, [artifactId, hostId, artifactRevision, detail?.artifact.headVersion]);
+  }, [artifactId, hostId, artifactRevision]);
+
+  const detailKind = detail?.artifact.kind;
+  const detailVersion = detail?.version.version;
 
   useEffect(() => {
     if (mode === "edit") return;
-    if (detail !== null && detail.artifact.kind !== "document") {
+    if (detailKind !== undefined && detailKind !== "document") {
       setDiff(null);
       diffKeyRef.current = null;
       setDiffLoading(false);
@@ -176,9 +243,9 @@ export function useArtifactViewer({
     }
 
     const isReadMode = mode === "read";
-    if (isReadMode && detail === null) return;
+    if (isReadMode && detailVersion === undefined) return;
 
-    const targetTo = isReadMode ? detail!.version.version : compareTo;
+    const targetTo = isReadMode ? detailVersion! : compareTo;
     const targetFrom = isReadMode ? targetTo - 1 : compareFrom;
 
     if (targetFrom === targetTo || targetFrom < 1 || targetTo < 1) {
@@ -188,7 +255,7 @@ export function useArtifactViewer({
       return;
     }
 
-    const requestKey = `${hostId ?? ""}:${artifactId}:${artifactRevision}:${targetFrom}:${targetTo}`;
+    const requestKey = `${hostId ?? ""}:${artifactId}:${targetFrom}:${targetTo}`;
     if (diffKeyRef.current === requestKey) {
       setDiffLoading(false);
       return;
@@ -216,7 +283,7 @@ export function useArtifactViewer({
         if (!controller.signal.aborted && !isReadMode) setDiffLoading(false);
       });
     return () => controller.abort();
-  }, [artifactId, artifactRevision, compareFrom, compareTo, detail, hostId, mode]);
+  }, [artifactId, compareFrom, compareTo, detailKind, detailVersion, hostId, mode]);
 
   const handleSave = useCallback(
     async (overrideBaseVersion?: number) => {
@@ -233,7 +300,9 @@ export function useArtifactViewer({
         });
         setDetail(updated);
         setContent(draft);
-        setSelectedVersion(undefined);
+        followingLatestRef.current = true;
+        explicitHistoricalRef.current = false;
+        setSelectedVersionState(undefined);
         setConflict(null);
         setMode("read");
         artifactsStore.recordSummary(updated.artifact, hostId);
@@ -304,7 +373,9 @@ export function useArtifactViewer({
         setDetail(restored);
         setContent(restoredContent);
         setDraft(restoredContent);
-        setSelectedVersion(undefined);
+        followingLatestRef.current = true;
+        explicitHistoricalRef.current = false;
+        setSelectedVersionState(undefined);
         setMode("read");
         artifactsStore.recordSummary(restored.artifact, hostId);
         artifactsStore.notifyMutation(artifactId, hostId);

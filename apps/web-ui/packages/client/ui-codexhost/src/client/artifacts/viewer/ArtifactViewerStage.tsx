@@ -14,7 +14,11 @@ import {
   type MermaidImage,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { MarkdownHeading } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/markdown-toc";
-import { artifactsStore, type ArtifactViewerMode } from "../artifacts-store.ts";
+import {
+  artifactsStore,
+  type ArtifactAskTarget,
+  type ArtifactViewerMode,
+} from "../artifacts-store.ts";
 import { artifactCommentsStore } from "../annotations/artifact-comments-store.ts";
 import { ArtifactCommentsDrawer } from "../annotations/ArtifactCommentsDrawer.tsx";
 import { VersionHistoryDrawer } from "../history/VersionHistoryDrawer.tsx";
@@ -68,6 +72,11 @@ export interface ArtifactViewerStageProps {
   readonly comments: readonly ArtifactCommentRecord[];
   readonly commentsLoading: boolean;
   readonly selectedCommentId: string | null;
+  readonly originThreadId?: string | null | undefined;
+  readonly projectPath?: string | null | undefined;
+  readonly pendingDraftCount: number;
+  readonly sendingDrafts: boolean;
+  readonly onSendDrafts: (target: ArtifactAskTarget, extraPrompt?: string) => Promise<boolean>;
   readonly onSelectComment: (id: string) => void;
   readonly onCreateComment: (anchor: ArtifactCommentAnchor, body: string) => Promise<void>;
   readonly activeRightRail: "history" | "comments" | null;
@@ -118,6 +127,11 @@ export function ArtifactViewerStage({
   comments,
   commentsLoading,
   selectedCommentId,
+  originThreadId,
+  projectPath,
+  pendingDraftCount,
+  sendingDrafts,
+  onSendDrafts,
   onSelectComment,
   onCreateComment,
   activeRightRail,
@@ -178,6 +192,11 @@ export function ArtifactViewerStage({
                 entryPath={detail.artifact.entryPath}
                 headings={headings}
                 comments={comments}
+                selectedCommentId={selectedCommentId}
+                onSelectComment={onSelectComment}
+                originThreadId={originThreadId ?? detail.artifact.originThreadId}
+                pendingDraftCount={pendingDraftCount}
+                onSendPendingDrafts={onSendDrafts}
                 anchor={anchor}
                 anchorSeq={requestSeq}
                 outlineOpen={outlineOpen}
@@ -274,6 +293,13 @@ export function ArtifactViewerStage({
               isDeleted={isDeleted}
               selectedCommentId={selectedCommentId}
               surface="rail"
+              originThreadId={originThreadId ?? detail?.artifact.originThreadId}
+              projectPath={projectPath ?? detail?.artifact.projectPath}
+              sendingDrafts={sendingDrafts}
+              onSendDrafts={async (target) => {
+                await onSendDrafts(target);
+              }}
+              onSelectComment={onSelectComment}
               onCreateGeneral={onCreateComment}
               onUpdateDraft={(id, body) =>
                 artifactCommentsStore.updateDraft(id, body, hostId).then(() => undefined)

@@ -108,16 +108,24 @@ export function ArtifactOutlineCard({
   const showFilterTabs = annotatedCount > 0 || changedCount > 0;
   const filterOptions = useMemo<readonly SlidingTabOption<OutlineFilterMode>[]>(() => {
     const opts: SlidingTabOption<OutlineFilterMode>[] = [
-      { value: "all", label: t("viewer.outlineFilterAll") },
+      { value: "all", label: t("viewer.outlineFilterAll"), count: headings.length },
     ];
     if (changedCount > 0) {
-      opts.push({ value: "changed", label: t("viewer.outlineFilterChanged") });
+      opts.push({
+        value: "changed",
+        label: t("viewer.outlineFilterChanged"),
+        count: changedCount,
+      });
     }
     if (annotatedCount > 0) {
-      opts.push({ value: "annotated", label: t("viewer.outlineFilterAnnotated") });
+      opts.push({
+        value: "annotated",
+        label: t("viewer.outlineFilterAnnotated"),
+        count: annotatedCount,
+      });
     }
     return opts;
-  }, [annotatedCount, changedCount, t]);
+  }, [annotatedCount, changedCount, headings.length, t]);
 
   useEffect(() => {
     if (mode === "sheet" || mode === "docked") return;
@@ -153,7 +161,7 @@ export function ArtifactOutlineCard({
       ),
     [activeFilterMode, annotatedHeadingIds, changedHeadingIds, headings, query],
   );
-  const showSearch = headings.length >= 6;
+  const showSearch = headings.length >= 3;
 
   return (
     <aside

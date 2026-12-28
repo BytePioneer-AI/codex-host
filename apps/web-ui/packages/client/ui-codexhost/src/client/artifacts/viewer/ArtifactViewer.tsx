@@ -2,12 +2,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RotateLeft01Icon } from "@hugeicons/core-free-icons";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
-import type { ArtifactCommentAnchor, ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
+import {
+  formatArtifactAnnotationsBlock,
+  type ArtifactAnnotationEnvelopeItem,
+  type ArtifactCommentAnchor,
+  type ArtifactCommentTargetScope,
+  type ArtifactSummary,
+} from "@codexhost/shared-contracts/artifacts";
 import { Button, Toast, UiIcon, type MermaidImage } from "@deepseek-ai/dsh-client-ui-primitives";
 import { extractMarkdownHeadings } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/markdown-toc";
-import { artifactsStore, type ArtifactViewerMode } from "../artifacts-store.ts";
+import { remoteSessionHostIdOf } from "../../groups/derive.ts";
+import {
+  artifactsStore,
+  type ArtifactAskTarget,
+  type ArtifactViewerMode,
+} from "../artifacts-store.ts";
 import {
   artifactCommentsStore,
+  normalizeTargetScopeHostId,
   useArtifactComments,
 } from "../annotations/artifact-comments-store.ts";
 import { matchesSessionId, resolveOriginSession } from "../session-binding.ts";
@@ -66,13 +78,34 @@ export function ArtifactViewer({
 }: ArtifactViewerProps): ReactNode {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const toastSeqRef = useRef(1);
+  const lastToastRef = useRef<{
+    readonly text: string;
+    readonly tone?: "success";
+    readonly at: number;
+  } | null>(null);
+  const sendingDraftsRef = useRef(false);
+  const mountedRef = useRef(true);
   const [diagramImage, setDiagramImage] = useState<MermaidImage | null>(null);
   const [bindWorkspaceOpen, setBindWorkspaceOpen] = useState(false);
   const [pendingLeaveAction, setPendingLeaveAction] = useState<(() => void) | null>(null);
   const [leaveAck, setLeaveAck] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [sendingDrafts, setSendingDrafts] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const notify = useCallback((text: string, tone?: "success") => {
+    const now = Date.now();
+    const prev = lastToastRef.current;
+    if (prev !== null && prev.text === text && prev.tone === tone && now - prev.at < 250) {
+      return;
+    }
+    lastToastRef.current = { text, ...(tone !== undefined ? { tone } : {}), at: now };
     toastSeqRef.current += 1;
     setToast({ id: toastSeqRef.current, text, ...(tone !== undefined ? { tone } : {}) });
   }, []);
@@ -225,6 +258,140 @@ export function ArtifactViewer({
     [activeVersion, artifactId, chrome, hostId, notify, t],
   );
 
+  const pendingDraftCount = useMemo(
+    () => comments.filter((c) => c.status === "draft").length,
+    [comments],
+  );
+
+  const handleSendArtifactDrafts = useCallback(
+    async (target: ArtifactAskTarget, extraPrompt = ""): Promise<boolean> => {
+      if (sendingDraftsRef.current) return false;
+      const prepared = artifactCommentsStore.prepareArtifactDraftSubmission(artifactId, hostId);
+      if (prepared === null) return false;
+
+      const trimmedExtra = extraPrompt.trim();
+      const originThreadId = state.detail?.artifact.originThreadId?.trim() || null;
+      const projectPath = state.detail?.artifact.projectPath?.trim() || null;
+      const activeScope = artifactCommentsStore.getActiveScope();
+
+      // Match the exact thread scope read by `registerComposerExternalDraftProvider` on submit
+      // so the same `<artifact-annotations>` entries are never appended twice.
+      let providerScope: ArtifactCommentTargetScope | null = null;
+      if (target === "current") {
+        if (activeScope?.scopeKind === "thread" && activeScope.threadId) {
+          providerScope = {
+            hostId: normalizeTargetScopeHostId(remoteSessionHostIdOf(activeScope.threadId)),
+            scopeKind: "thread",
+            threadId: activeScope.threadId,
+          };
+        }
+      } else if (target === "origin" && originThreadId !== null) {
+        providerScope = {
+          hostId: normalizeTargetScopeHostId(remoteSessionHostIdOf(originThreadId)),
+          scopeKind: "thread",
+          threadId: originThreadId,
+        };
+      }
+
+      const providerDraftIds = new Set(
+        providerScope !== null
+          ? artifactCommentsStore.getDraftsForScope(providerScope).map((entry) => entry.comment.id)
+          : [],
+      );
+      const uncoveredIds = prepared.commentIds.filter((id) => !providerDraftIds.has(id));
+
+      let inlineBlockText = "";
+      if (uncoveredIds.length === prepared.commentIds.length) {
+        inlineBlockText = prepared.blockText;
+      } else if (uncoveredIds.length > 0) {
+        const uncoveredSet = new Set(uncoveredIds);
+        const artifactTitle = state.detail?.artifact.title ?? artifactId;
+        const uncoveredComments = comments.filter(
+          (comment) => comment.status === "draft" && uncoveredSet.has(comment.id),
+        );
+        if (uncoveredComments.length === uncoveredIds.length) {
+          const envelopeItems: ArtifactAnnotationEnvelopeItem[] = uncoveredComments.map(
+            (comment) => ({
+              commentId: comment.id,
+              artifactId: comment.artifactId,
+              artifactTitle,
+              version: comment.anchorVersion,
+              anchor: comment.anchor,
+              body: comment.body,
+            }),
+          );
+          inlineBlockText = formatArtifactAnnotationsBlock(envelopeItems);
+        } else {
+          inlineBlockText = prepared.blockText;
+        }
+      }
+
+      const prompt =
+        inlineBlockText.length > 0
+          ? trimmedExtra.length > 0
+            ? `${trimmedExtra}\n\n${inlineBlockText}`
+            : inlineBlockText
+          : trimmedExtra.length > 0
+            ? trimmedExtra
+            : "请根据附带的产物批注修订该产物。";
+
+      const restoreDraftCaches = () => {
+        void artifactCommentsStore.loadArtifactComments(artifactId, hostId);
+        if (providerScope !== null) {
+          void artifactCommentsStore.loadScopeDrafts(providerScope);
+        } else if (activeScope !== null) {
+          void artifactCommentsStore.loadScopeDrafts(activeScope);
+        }
+      };
+
+      sendingDraftsRef.current = true;
+      setSendingDrafts(true);
+      try {
+        const outcome = await artifactsStore.dispatchAskAgent({
+          target,
+          prompt,
+          originThreadId,
+          projectPath,
+        });
+
+        if (outcome === "sent_current" || outcome === "sent_origin" || outcome === "started_new") {
+          prepared.onSent();
+          notify(
+            t("annotations.sentDraftsToast", { count: prepared.commentIds.length }),
+            "success",
+          );
+          return true;
+        }
+
+        if (outcome === "inserted_draft") {
+          notify(t("viewer.askAgentSent"), "success");
+          return false;
+        }
+
+        restoreDraftCaches();
+        notify(t("annotations.actionFailed"));
+        return false;
+      } catch {
+        restoreDraftCaches();
+        notify(t("annotations.actionFailed"));
+        return false;
+      } finally {
+        sendingDraftsRef.current = false;
+        if (mountedRef.current) setSendingDrafts(false);
+      }
+    },
+    [
+      artifactId,
+      comments,
+      hostId,
+      notify,
+      state.detail?.artifact.originThreadId,
+      state.detail?.artifact.projectPath,
+      state.detail?.artifact.title,
+      t,
+    ],
+  );
+
   const activeRightRail =
     chrome.layoutTier !== "narrow" && state.detail !== null
       ? chrome.historyOpen
@@ -258,12 +425,15 @@ export function ArtifactViewer({
     surface,
   ]);
 
+  const isDrawerDocked = chrome.containerWidth >= 720;
+
   return (
     <div
       ref={rootRef}
       className={css.root}
       data-artifact-viewer={artifactId}
       data-artifact-layout={chrome.layoutTier}
+      data-artifact-drawer-docked={isDrawerDocked ? "true" : "false"}
       tabIndex={-1}
     >
       {state.detail !== null && (
@@ -284,7 +454,9 @@ export function ArtifactViewer({
           surface={surface}
           isDeleted={isDeleted}
           canEdit={canEdit}
-          showOutlineToggle={state.mode === "read" && headings.length >= 2}
+          showOutlineToggle={
+            (state.mode === "read" || state.mode === "compare") && headings.length >= 2
+          }
           outlineOpen={chrome.outlineOpen}
           historyOpen={chrome.historyOpen}
           commentsOpen={chrome.commentsOpen}
@@ -421,6 +593,11 @@ export function ArtifactViewer({
         comments={comments}
         commentsLoading={commentsLoading}
         selectedCommentId={chrome.selectedCommentId}
+        originThreadId={state.detail?.artifact.originThreadId}
+        projectPath={state.detail?.artifact.projectPath}
+        pendingDraftCount={pendingDraftCount}
+        sendingDrafts={sendingDrafts}
+        onSendDrafts={handleSendArtifactDrafts}
         onSelectComment={chrome.openCommentInDrawer}
         onCreateComment={handleCreateComment}
         activeRightRail={activeRightRail}
@@ -451,6 +628,11 @@ export function ArtifactViewer({
         commentsLoading={commentsLoading}
         commentsOpen={chrome.commentsOpen}
         selectedCommentId={chrome.selectedCommentId}
+        originThreadId={state.detail?.artifact.originThreadId}
+        projectPath={state.detail?.artifact.projectPath}
+        sendingDrafts={sendingDrafts}
+        onSendDrafts={handleSendArtifactDrafts}
+        onSelectComment={chrome.openCommentInDrawer}
         onCloseComments={() => chrome.setCommentsOpen(false)}
         onCreateComment={handleCreateComment}
         shareOpen={chrome.shareOpen}

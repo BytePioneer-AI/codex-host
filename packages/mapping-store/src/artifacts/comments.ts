@@ -127,6 +127,130 @@ function loadRepliesByCommentIds(
   return map;
 }
 
+function normalizeWhitespace(value: string): string {
+  return value.replace(/\s+/gu, " ").trim();
+}
+
+function decodeBasicHtmlEntities(value: string): string {
+  return value
+    .replace(/&nbsp;/giu, " ")
+    .replace(/&amp;/giu, "&")
+    .replace(/&lt;/giu, "<")
+    .replace(/&gt;/giu, ">")
+    .replace(/&quot;/giu, '"')
+    .replace(/&#39;|&apos;/giu, "'");
+}
+
+function stripInlineMarkdown(text: string): string {
+  const codeSpans: string[] = [];
+  let result = text.replace(/(`+)([^`\n]+?)\1/gu, (_match, _ticks: string, body: string) => {
+    const token = `\u0000CODE${codeSpans.length}\u0000`;
+    codeSpans.push(body);
+    return token;
+  });
+
+  // Autolinks before HTML tag stripping so `<https://...>` preserves its visible text.
+  result = result.replace(/<(https?:\/\/[^>\s]+)>/giu, "$1");
+  // Images and links keep their rendered label/alt text.
+  result = result.replace(/!\[([^\]]*)\]\([^)\n]*\)/gu, "$1");
+  result = result.replace(/\[([^\]]+)\]\([^)\n]*\)/gu, "$1");
+  result = result.replace(/\[([^\]]+)\]\[[^\]]*\]/gu, "$1");
+
+  // Simple inline HTML tags (treat <br> as space so words on adjacent lines separate cleanly).
+  result = result.replace(/<br\s*\/?>/giu, " ");
+  result = result.replace(/<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*?)?\/?>/gu, "");
+
+  // Paired emphasis / strong / strikethrough (run twice for nested formatting such as **a _b_**).
+  for (let pass = 0; pass < 2; pass += 1) {
+    result = result
+      .replace(/(?<!\\)\*\*\*((?:(?!\n\n)[\s\S])+?)(?<!\\)\*\*\*/gu, "$1")
+      .replace(/(?<!\\)\*\*((?:(?!\n\n)[\s\S])+?)(?<!\\)\*\*/gu, "$1")
+      .replace(/(?<!\w)___((?:(?!\n\n)[\s\S])+?)___(?!\w)/gu, "$1")
+      .replace(/(?<!\w)__((?:(?!\n\n)[\s\S])+?)__(?!\w)/gu, "$1")
+      .replace(/(?<!\\)~~((?:(?!\n\n)[\s\S])+?)(?<!\\)~~/gu, "$1")
+      .replace(/(?<!\\)\*([^\s*](?:(?:(?!\n\n)[^*])*[^\s*])?)\*/gu, "$1")
+      .replace(/(?<!\w)_([^\s_](?:(?:(?!\n\n)[^_])*[^\s_])?)_(?!\w)/gu, "$1");
+  }
+
+  result = result.replace(/\\([\\`*_{}[\]()#+\-.!|>~])/gu, "$1");
+  result = decodeBasicHtmlEntities(result);
+
+  if (codeSpans.length > 0) {
+    result = result.replace(/\u0000CODE(\d+)\u0000/gu, (_match, rawIdx: string) => {
+      return codeSpans[Number(rawIdx)] ?? "";
+    });
+  }
+  return result;
+}
+
+function normalizeMarkdownToRenderedText(markdown: string): string {
+  const lines = markdown.replace(/\r\n?/gu, "\n").split("\n");
+  const normalizedLines: string[] = [];
+  let inFence = false;
+  let fenceChar = "";
+
+  for (const rawLine of lines) {
+    const fenceMatch = /^\s{0,3}(`{3,}|~{3,})/u.exec(rawLine);
+    if (fenceMatch) {
+      const markerChar = fenceMatch[1]![0]!;
+      if (!inFence) {
+        inFence = true;
+        fenceChar = markerChar;
+        continue;
+      }
+      if (markerChar === fenceChar) {
+        inFence = false;
+        fenceChar = "";
+        continue;
+      }
+    }
+
+    if (inFence) {
+      normalizedLines.push(rawLine);
+      continue;
+    }
+
+    // Skip link reference definitions, thematic breaks, and GFM table delimiter rows.
+    if (/^\s{0,3}\[[^\]]+\]:[ \t]*\S+.*$/u.test(rawLine)) continue;
+    if (/^\s{0,3}(?:[-*_][ \t]*){3,}$/u.test(rawLine)) continue;
+    if (/^\s*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?\s*$/u.test(rawLine)) {
+      continue;
+    }
+
+    let line = rawLine;
+    // Strip blockquotes, ATX headings, list markers, and task-list checkboxes.
+    line = line.replace(/^\s{0,3}(?:>[ \t]?)+/u, "");
+    line = line.replace(/^\s{0,3}#{1,6}[ \t]+/u, "").replace(/[ \t]+#+[ \t]*$/u, "");
+    line = line.replace(/^\s*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/u, "");
+
+    // Convert unescaped GFM table cell pipes to spaces while preserving escaped `\|`.
+    if (line.includes("|")) {
+      line = line.replace(/(?<!\\)\|/gu, " ");
+    }
+
+    normalizedLines.push(stripInlineMarkdown(line));
+  }
+
+  return normalizeWhitespace(normalizedLines.join("\n"));
+}
+
+/**
+ * Checks whether a rendered-text selection quote still exists in the Markdown source.
+ * Tries verbatim inclusion first, then falls back to normalized Markdown plain text so
+ * selections crossing inline emphasis, code spans, links, list prefixes, or table cells
+ * stay active until the underlying words are actually edited or removed.
+ */
+export function matchesDocumentTextQuote(markdown: string, quote: string): boolean {
+  if (quote.trim().length === 0) return false;
+  if (markdown.includes(quote)) return true;
+
+  const normalizedQuote = normalizeWhitespace(quote);
+  if (normalizedQuote.length === 0) return false;
+  if (normalizeWhitespace(markdown).includes(normalizedQuote)) return true;
+
+  return normalizeMarkdownToRenderedText(markdown).includes(normalizedQuote);
+}
+
 async function resolveAnchorStatus(
   db: DatabaseSync,
   cas: ArtifactCasStore,
@@ -165,7 +289,7 @@ async function resolveAnchorStatus(
       }
       headTextCache.set(cacheKey, text);
     }
-    return text !== null && text.includes(anchor.quote) ? "active" : "stale";
+    return text !== null && matchesDocumentTextQuote(text, anchor.quote) ? "active" : "stale";
   }
 
   let exists = headFileExistsCache.get(cacheKey);

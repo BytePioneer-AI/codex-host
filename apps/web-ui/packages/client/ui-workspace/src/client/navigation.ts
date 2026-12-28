@@ -137,6 +137,8 @@ export type SessionCreationState =
 export interface OpenSessionOptions {
   /** Secondary SessionId tried when the primary target is missing or unreachable. */
   readonly fallbackSessionId?: SessionId | undefined;
+  /** Invoked with the committed SessionId (primary or fallback) once this open succeeds. */
+  readonly onOpened?: ((sessionId: SessionId) => void) | undefined;
 }
 
 /** Workspace archive and directory operations consumed by Client UI domains. */
@@ -769,7 +771,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     continuation?: AbortSignal,
     options?: OpenSessionOptions,
   ): void {
-    this.startOpen(target, continuation, undefined, options?.fallbackSessionId);
+    this.startOpen(target, continuation, undefined, options);
   }
 
   private tryRedirectLocalSubagent(sessionId: SessionId, navigation: AbortSignal): boolean {
@@ -809,25 +811,19 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     target: SessionTarget,
     continuation?: AbortSignal,
     cancelSignal?: AbortSignal,
-    fallbackSessionId?: SessionId,
+    options?: OpenSessionOptions,
   ): AbortSignal | undefined {
     if (continuation?.aborted || cancelSignal?.aborted) return undefined;
     const fallback =
-      typeof target === "string" && fallbackSessionId !== undefined && fallbackSessionId !== target
-        ? fallbackSessionId
-        : undefined;
-    const archived = this.workspaces.list.getSnapshot().archivedSessionIds;
-    if (typeof target === "string" && archived.includes(target)) {
-      this.notify({ kind: "archivedNotOpenable" });
-      return undefined;
-    }
-    if (
       typeof target === "string" &&
-      !this.hasCachedSession(target) &&
-      fallback !== undefined &&
-      archived.includes(fallback) &&
-      this.hasCachedSession(fallback)
-    ) {
+      options?.fallbackSessionId !== undefined &&
+      options.fallbackSessionId !== target
+        ? options.fallbackSessionId
+        : undefined;
+    const onOpened = options?.onOpened;
+    const archived = this.workspaces.list.getSnapshot().archivedSessionIds;
+    const primaryArchived = typeof target === "string" && archived.includes(target);
+    if (primaryArchived && (fallback === undefined || archived.includes(fallback))) {
       this.notify({ kind: "archivedNotOpenable" });
       return undefined;
     }
@@ -845,32 +841,49 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       if (continuation !== undefined) this.ctx.layout.selectPanel(null, navigation);
     };
     const openResolvedId = (sessionId: SessionId): void => {
+      if (navigation.aborted) return;
       if (this.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId)) {
         this.notify({ kind: "archivedNotOpenable" });
         return;
       }
       if (this.tryRedirectLocalSubagent(sessionId, navigation)) return;
       openInMain(sessionId);
+      onOpened?.(sessionId);
     };
     this.clearOpening();
     if (typeof target !== "string") {
       openInMain(target);
       return navigation;
     }
+    if (primaryArchived && fallback !== undefined) {
+      if (this.hasCachedSession(fallback)) {
+        openResolvedId(fallback);
+        return navigation;
+      }
+      void this.resolveSession(
+        fallback,
+        navigation,
+        () => openResolvedId(fallback),
+        () => this.openSession(target, undefined, options),
+        () => {
+          this.notify({ kind: "archivedNotOpenable" });
+        },
+      );
+      return navigation;
+    }
     if (this.hasCachedSession(target)) {
       openResolvedId(target);
       return navigation;
     }
-    if (fallback !== undefined && this.hasCachedSession(fallback)) {
+    if (fallback !== undefined && !archived.includes(fallback) && this.hasCachedSession(fallback)) {
       openResolvedId(fallback);
       return navigation;
     }
-    const retryOptions = fallback === undefined ? undefined : { fallbackSessionId: fallback };
     void this.resolveSession(
       target,
       navigation,
       () => openResolvedId(target),
-      () => this.openSession(target, undefined, retryOptions),
+      () => this.openSession(target, undefined, options),
       undefined,
       fallback === undefined
         ? undefined
@@ -1019,7 +1032,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         } catch (fallbackError: unknown) {
           if (signal.aborted || this.openingLoad !== load) return;
           const fallbackHidden = hiddenRelatedThreadOf(fallbackError, fallback.sessionId);
-          if (fallbackHidden !== undefined && this.relatedThreadRedirect !== undefined) {
+          if (
+            fallbackHidden !== undefined &&
+            fallbackHidden.kind !== "unavailable" &&
+            this.relatedThreadRedirect !== undefined
+          ) {
             clear();
             this.relatedThreadRedirect(fallbackHidden, signal);
             return;

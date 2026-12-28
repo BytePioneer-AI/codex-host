@@ -222,13 +222,14 @@ function createHarness(options: {
     },
   };
 
+  const notices: unknown[] = [];
   const service = new UiWorkspaceService(
     ctx,
     {} as never,
     workspaces as IWorkspaces,
     sessions as ISessions,
     { pinSessionOrder: () => {} },
-    () => {},
+    (notice) => notices.push(notice),
   );
 
   return {
@@ -238,6 +239,7 @@ function createHarness(options: {
     workspacesStore,
     statusStore,
     retainedMain,
+    notices,
     createdCalls,
     loadSummaryCalls,
     get initializeDefaultCalls() {
@@ -1366,4 +1368,117 @@ it("openSession with fallbackSessionId prefers the primary remote target, falls 
   assert.equal(h.retainedMain.at(-1), coldRemoteOffline);
   assert.deepEqual(loaded, [coldRemoteOffline]);
   assert.deepEqual(h.service.opening.getSnapshot(), { state: "idle" });
+});
+
+it("openSession keeps primary errors on unavailable hidden fallbacks, isolates archive checks across candidates, and reports the committed target via onOpened", async () => {
+  const current = SessionId("current");
+  const remoteOnline = SessionId("web-remote:archived-local-online-remote");
+  const archivedLocalCached = SessionId("archived-local-online-remote");
+  const remoteMissing = SessionId("web-remote:archived-local-missing-remote");
+  const archivedLocalOnly = SessionId("archived-local-missing-remote");
+  const archivedRemotePrimary = SessionId("web-remote:archived-remote-live-local");
+  const liveLocalFallback = SessionId("archived-remote-live-local");
+  const remoteOffline = SessionId("web-remote:offline-with-hidden-fallback");
+  const hiddenUnavailableFallback = SessionId("offline-with-hidden-fallback");
+  const slowRemote = SessionId("web-remote:superseded-remote");
+  const slowFallback = SessionId("superseded-remote");
+  const summary = (id: SessionId) => ({
+    id,
+    displayTitle: id,
+    running: false,
+    blank: false,
+    updatedAt: 1,
+    retainedBy: {},
+  });
+  let releaseSlow: (() => void) | undefined;
+  const redirects: unknown[] = [];
+
+  const h = createHarness({
+    savedSessionId: current,
+    initialSessions: {
+      [current]: summary(current),
+      [archivedLocalCached]: summary(archivedLocalCached),
+    },
+    loadSummary: async (id, listStore) => {
+      if (id === slowRemote) {
+        await new Promise<void>((resolve) => {
+          releaseSlow = resolve;
+        });
+        throw remoteError("host/rejected", `thread not loaded: ${id}`);
+      }
+      if (id === remoteOnline || id === liveLocalFallback || id === slowFallback) {
+        listStore.update((draft) => {
+          draft.byId[id] = summary(id);
+          if (!draft.ids.includes(id)) draft.ids.push(id);
+        });
+        return;
+      }
+      if (id === remoteOffline) {
+        throw remoteError("remote/offline", "Peer offline");
+      }
+      if (id === hiddenUnavailableFallback) {
+        throw remoteError("session/related-thread-hidden", "Hidden child without parent");
+      }
+      throw remoteError("host/rejected", `thread not loaded: ${id}`);
+    },
+  });
+  h.service.setRelatedThreadRedirect((target) => {
+    redirects.push(target);
+  });
+  h.workspacesStore.update((draft) => {
+    draft.archivedSessionIds = [archivedLocalCached, archivedLocalOnly, archivedRemotePrimary];
+  });
+  await flushMicrotasks();
+
+  // 1. Archived cached local fallback must NOT block checking an uncached online remote primary.
+  const opened: SessionId[] = [];
+  h.service.openSession(remoteOnline, undefined, {
+    fallbackSessionId: archivedLocalCached,
+    onOpened: (id) => opened.push(id),
+  });
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), remoteOnline);
+  assert.deepEqual(opened, [remoteOnline]);
+  assert.deepEqual(h.notices, []);
+
+  // 2. When remote primary is missing and local fallback is archived, notify archivedNotOpenable.
+  h.service.openSession(remoteMissing, undefined, { fallbackSessionId: archivedLocalOnly });
+  await flushMicrotasks();
+  assert.deepEqual(h.notices, [{ kind: "archivedNotOpenable" }]);
+
+  // 3. When primary is archived and an unarchived fallback exists, open the fallback and report it.
+  h.notices.length = 0;
+  opened.length = 0;
+  h.service.openSession(archivedRemotePrimary, undefined, {
+    fallbackSessionId: liveLocalFallback,
+    onOpened: (id) => opened.push(id),
+  });
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), liveLocalFallback);
+  assert.deepEqual(opened, [liveLocalFallback]);
+  assert.deepEqual(h.notices, []);
+
+  // 4. Non-redirectable hidden fallback (`unavailable`) must preserve primary error & retry.
+  h.service.openSession(remoteOffline, undefined, {
+    fallbackSessionId: hiddenUnavailableFallback,
+  });
+  await flushMicrotasks();
+  assert.deepEqual(redirects, []);
+  assert.deepEqual(h.service.opening.getSnapshot(), {
+    state: "error",
+    sessionId: remoteOffline,
+    message: "Peer offline",
+  });
+
+  // 5. Superseded open never invokes stale onOpened.
+  opened.length = 0;
+  h.service.openSession(slowRemote, undefined, {
+    fallbackSessionId: slowFallback,
+    onOpened: (id) => opened.push(id),
+  });
+  h.service.openSession(current);
+  releaseSlow?.();
+  await flushMicrotasks();
+  assert.equal(h.retainedMain.at(-1), current);
+  assert.deepEqual(opened, []);
 });

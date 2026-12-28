@@ -8,15 +8,46 @@ import {
   THREAD_LINK_PATTERN,
   localThreadId,
   orderThreadLinkTargets,
+  resolveThreadLinkSessionId,
   resolveThreadLinkTargets,
   threadReferenceOf,
   threadReferenceUri,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import type { OpenSessionOptions } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import { sessionDeepLinkUrl } from "./related-threads/related-threads-deeplink.ts";
 import { SessionHarnessIcon } from "./SessionHarnessIcon.tsx";
 
 type ChatLinks = NonNullable<Context["chatLinks"]>;
+
+export interface SessionCatalogLookup {
+  readonly isKnown: (sessionId: string) => boolean;
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
+/** Check non-archived loaded Sessions so archived entries never shadow an uncached peer candidate. */
+export function createSessionCatalogLookup(
+  sessionsList: Pick<ISessions["list"], "getSnapshot" | "subscribe">,
+  workspacesList: Pick<IWorkspaces["list"], "getSnapshot" | "subscribe">,
+): SessionCatalogLookup {
+  return {
+    isKnown: (id: string): boolean => {
+      const sessionId = id as SessionId;
+      return (
+        sessionsList.getSnapshot().byId[sessionId] !== undefined &&
+        !workspacesList.getSnapshot().archivedSessionIds.includes(sessionId)
+      );
+    },
+    subscribe: (listener: () => void): (() => void) => {
+      const stopSessions = sessionsList.subscribe(listener);
+      const stopWorkspaces = workspacesList.subscribe(listener);
+      return () => {
+        stopSessions();
+        stopWorkspaces();
+      };
+    },
+  };
+}
 
 export interface ChatLinksDeps {
   readonly sessions: Pick<ISessions, "list">;
@@ -52,33 +83,10 @@ export function hostIdOfSession(sessions: Pick<ISessions, "list">, sessionId: Se
   return "local";
 }
 
-function sessionUrlFor(sessionId: SessionId): string {
-  if (typeof window === "undefined") {
-    return `https://codexhost.local/threads/${encodeURIComponent(sessionId)}`;
-  }
-  const destination = new URL(window.location.href);
-  destination.searchParams.set("session", sessionId);
-  return destination.href;
-}
-
 /** Build the `chatLinks` service with remote/local disambiguation for `?hostId=local` links. */
 export function createChatLinks(deps: ChatLinksDeps): ChatLinks {
   const { sessions, workspaces, openSession, saveAs } = deps;
-  const isKnownSession = (id: string): boolean => {
-    const sessionId = id as SessionId;
-    return (
-      sessions.list.getSnapshot().byId[sessionId] !== undefined ||
-      workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId)
-    );
-  };
-  const subscribeCatalog = (listener: () => void): (() => void) => {
-    const stopSessions = sessions.list.subscribe(listener);
-    const stopWorkspaces = workspaces.list.subscribe(listener);
-    return () => {
-      stopSessions();
-      stopWorkspaces();
-    };
-  };
+  const catalog = createSessionCatalogLookup(sessions.list, workspaces.list);
   const localTarget = (href: string) => {
     const threadId = localThreadId(href);
     if (threadId === undefined) return;
@@ -100,17 +108,17 @@ export function createChatLinks(deps: ChatLinksDeps): ChatLinks {
       (href: string) => {
         const rawTargets = resolveThreadLinkTargets(href, defaultHostId());
         if (rawTargets === undefined) return;
-        const targets = orderThreadLinkTargets(rawTargets, isKnownSession);
+        const targets = orderThreadLinkTargets(rawTargets, catalog.isKnown);
         const sessionId = targets.sessionId as SessionId;
         const fallbackSessionId = targets.fallbackSessionId as SessionId | undefined;
         return {
-          href: sessionUrlFor(sessionId),
+          href: sessionDeepLinkUrl(sessionId, fallbackSessionId),
           open: () => openTargets(sessionId, fallbackSessionId),
         };
       },
       {
         autoLinkPattern: THREAD_LINK_PATTERN,
-        subscribe: subscribeCatalog,
+        subscribe: catalog.subscribe,
       },
     );
   const defaultChatLinkResolver = makeChatLinkResolver(() => "local");
@@ -128,23 +136,14 @@ export function createChatLinks(deps: ChatLinksDeps): ChatLinks {
       };
     },
     watchTarget: (sessionId, threadId, explicitHostId) => {
-      const sessionHostId = hostIdOfSession(sessions, sessionId);
-      const declaredHostId = explicitHostId || sessionHostId;
-      const rawHref = threadReferenceUri({ threadId, hostId: declaredHostId, title: "" });
-      const rawTargets = resolveThreadLinkTargets(rawHref, sessionHostId);
-      if (rawTargets === undefined) return;
-      const targets = orderThreadLinkTargets(rawTargets, isKnownSession);
-      const targetSessionId = targets.sessionId as SessionId;
-      const fallbackSessionId = targets.fallbackSessionId as SessionId | undefined;
-      const effectiveHostId =
-        targetSessionId.startsWith("web-remote:") && declaredHostId === "local"
-          ? sessionHostId
-          : declaredHostId;
-      const href = threadReferenceUri({ threadId, hostId: effectiveHostId, title: "" });
+      const hostId = explicitHostId || hostIdOfSession(sessions, sessionId);
+      const href = threadReferenceUri({ threadId, hostId, title: "" });
+      const targetSessionId = resolveThreadLinkSessionId(href, hostId) as SessionId | undefined;
+      if (targetSessionId === undefined) return;
       return {
         href,
-        sessionUrl: sessionUrlFor(targetSessionId),
-        open: () => openTargets(targetSessionId, fallbackSessionId),
+        sessionUrl: sessionDeepLinkUrl(targetSessionId),
+        open: () => openSession(targetSessionId),
       };
     },
     resolve: defaultChatLinkResolver,

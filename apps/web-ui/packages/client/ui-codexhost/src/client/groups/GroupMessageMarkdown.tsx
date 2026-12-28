@@ -9,8 +9,11 @@ import {
 } from "@deepseek-ai/dsh-util-workspace-path";
 import {
   THREAD_LINK_PATTERN,
+  orderThreadLinkTargets,
   resolveThreadLinkTargets,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
+import type { SessionCatalogLookup } from "../chat-links.ts";
+import { sessionDeepLinkUrl } from "../related-threads/related-threads-deeplink.ts";
 import {
   classifyLinkPath,
   MarkdownDelegateProvider,
@@ -158,6 +161,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   onOpenFileLink,
   onOpenContextMenu,
   onJumpThread,
+  sessionCatalog,
 }: {
   readonly content: string;
   readonly streaming?: boolean | undefined;
@@ -189,6 +193,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   ) => void;
   readonly onOpenContextMenu: (state: GroupLinkMenuState) => void;
   readonly onJumpThread?: ((threadId: string, fallbackThreadId?: string) => void) | undefined;
+  readonly sessionCatalog?: SessionCatalogLookup | undefined;
 }): ReactNode {
   const useRpcLocalImages = hasCustomGroupRpcTransport() && !isRemoteRoom && roomId !== undefined;
   const resolveRpcLocalImage = useGroupMarkdownRpcImages(roomId, useRpcLocalImages);
@@ -334,26 +339,25 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   const resolveThreadLink = useMemo<MarkdownLinkResolver | undefined>(() => {
     if (onJumpThread === undefined) return undefined;
     const resolver = (href: string) => {
-      const targets = resolveThreadLinkTargets(href, senderHostId);
-      if (targets === undefined) return undefined;
+      const rawTargets = resolveThreadLinkTargets(href, senderHostId);
+      if (rawTargets === undefined) return undefined;
+      const targets =
+        sessionCatalog === undefined
+          ? rawTargets
+          : orderThreadLinkTargets(rawTargets, sessionCatalog.isKnown);
       const targetSessionId = targets.sessionId;
-      const safeUrl =
-        typeof window !== "undefined"
-          ? (() => {
-              const url = new URL(window.location.href);
-              url.searchParams.set("session", targetSessionId);
-              return url.href;
-            })()
-          : `https://codexhost.local/threads/${encodeURIComponent(targetSessionId)}`;
       return {
-        href: safeUrl,
+        href: sessionDeepLinkUrl(targetSessionId, targets.fallbackSessionId),
         open: () => {
           onJumpThread(targetSessionId, targets.fallbackSessionId);
         },
       };
     };
-    return Object.assign(resolver, { autoLinkPattern: THREAD_LINK_PATTERN });
-  }, [onJumpThread, senderHostId]);
+    return Object.assign(resolver, {
+      autoLinkPattern: THREAD_LINK_PATTERN,
+      ...(sessionCatalog === undefined ? {} : { subscribe: sessionCatalog.subscribe }),
+    });
+  }, [onJumpThread, senderHostId, sessionCatalog]);
 
   return (
     <MarkdownDelegateProvider

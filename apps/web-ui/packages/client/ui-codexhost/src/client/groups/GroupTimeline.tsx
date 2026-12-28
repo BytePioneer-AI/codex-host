@@ -67,6 +67,7 @@ import {
   type GroupOpenFileHandler,
   type GroupOpenFileOptions,
 } from "./GroupMessageMarkdown.tsx";
+import type { SessionCatalogLookup } from "../chat-links.ts";
 import {
   collectGroupLightboxEntries,
   leaseGroupAttachmentImage,
@@ -149,6 +150,7 @@ export interface GroupTimelineProps {
   readonly revealAnnotationRequest?: GroupRevealAnnotationRequest | null | undefined;
   readonly onLoadEarlier: () => void | boolean | Promise<void | boolean>;
   readonly onJumpThread: (threadId: string, fallbackThreadId?: string) => void;
+  readonly sessionCatalog?: SessionCatalogLookup | undefined;
   readonly onStopMember?: ((memberId: string, threadId: string) => void) | undefined;
   readonly stoppingMemberIds?: ReadonlySet<string> | undefined;
   readonly onReply: (message: GroupMessage) => void;
@@ -226,6 +228,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   revealAnnotationRequest = null,
   onLoadEarlier,
   onJumpThread,
+  sessionCatalog,
   onStopMember,
   stoppingMemberIds,
   onReply,
@@ -1061,6 +1064,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         expandCodeLabel={expandCodeLabel}
         collapseCodeLabel={collapseCodeLabel}
         onJumpThread={onJumpThread}
+        sessionCatalog={sessionCatalog}
         onReply={onReply}
         onCopyMessage={copyText}
         onOpenExternalLink={openExternalLink}
@@ -1257,6 +1261,7 @@ export const GroupTimeline = memo(function GroupTimeline({
               cwdOfThread={cwdOfThread}
               stoppingMemberIds={stoppingMemberIds}
               onJumpThread={onJumpThread}
+              sessionCatalog={sessionCatalog}
               onStopMember={onStopMember}
               mdLabels={mdLabels}
               imageLabels={imageLabels}

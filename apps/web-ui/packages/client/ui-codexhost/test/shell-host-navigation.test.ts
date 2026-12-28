@@ -71,7 +71,7 @@ function createTarget() {
     openRoom: vi.fn<(roomId: string) => void>(),
     openRelated: vi.fn<(target: unknown) => void>(),
     showRelatedUnavailable: vi.fn(),
-    openSession: vi.fn<(sessionId: string) => void>(),
+    openSession: vi.fn<(sessionId: string, fallbackSessionId?: string) => void>(),
   };
 }
 
@@ -541,5 +541,15 @@ describe("shell host navigation", () => {
     expect(() => host.set("connected")).not.toThrow();
     expect(target.openSession.mock.calls).toEqual([["in-memory"]]);
     dispose();
+  });
+
+  it("forwards a valid fallbackSession only when present on a remote session route", () => {
+    const target = createTarget();
+    openShellHostRoute("/?session=web-remote:peer-target&fallbackSession=local-1", target);
+    openShellHostRoute("/?session=ordinary-1", target);
+    expect(target.openSession.mock.calls).toEqual([
+      ["web-remote:peer-target", "local-1"],
+      ["ordinary-1"],
+    ]);
   });
 });

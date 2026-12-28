@@ -177,7 +177,7 @@ import type {
   ConversationController,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-input-trigger/client";
-import { createChatLinks } from "./chat-links.ts";
+import { createChatLinks, createSessionCatalogLookup } from "./chat-links.ts";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import { setConnectDevicesTab } from "./connect-devices-tab.ts";
@@ -733,12 +733,17 @@ export function apply(ctx: ClientContext): void {
     onUnavailable?: (offline?: { message: string }) => void,
     receipt?: (result: MobileNotificationReceipt) => void,
     retryOffline = true,
+    fallbackSessionId?: string,
   ): void => {
     const signal = AbortSignal.any([navigation, relatedLifetime.signal]);
+    const openOptions =
+      fallbackSessionId === undefined
+        ? undefined
+        : { fallbackSessionId: fallbackSessionId as SessionId };
     let retrying = false;
     let openedOffline = false;
     void navigateRelatedLink(input, signal, {
-      openSession: (id) => ctx.uiWorkspace.openSession(id as SessionId, signal),
+      openSession: (id) => ctx.uiWorkspace.openSession(id as SessionId, signal, openOptions),
       openRelated,
       showUnavailable: (offline) => {
         if (offline && typeof input === "string") {
@@ -769,7 +774,7 @@ export function apply(ctx: ClientContext): void {
             signal.removeEventListener("abort", finish);
             if (relatedLifetime.signal.aborted) return;
             if (signal.aborted) receipt("cancelled");
-            else navigateRelated(input, navigation, undefined, receipt, false);
+            else navigateRelated(input, navigation, undefined, receipt, false, fallbackSessionId);
           };
           const retry = () => {
             if (state.getSnapshot() === "connected") finish();
@@ -1043,14 +1048,17 @@ export function apply(ctx: ClientContext): void {
       closeGroupPanelIfActive: () => {
         scope.layout.selectPanel(null);
       },
-      openNativeThread: (threadId, fallbackThreadId) => {
-        scope.uiWorkspace.openSession(
-          threadId as SessionId,
-          undefined,
-          fallbackThreadId === undefined
+      openNativeThread: (threadId, fallbackThreadId, onOpened) => {
+        const options =
+          fallbackThreadId === undefined && onOpened === undefined
             ? undefined
-            : { fallbackSessionId: fallbackThreadId as SessionId },
-        );
+            : {
+                ...(fallbackThreadId === undefined
+                  ? {}
+                  : { fallbackSessionId: fallbackThreadId as SessionId }),
+                ...(onOpened === undefined ? {} : { onOpened }),
+              };
+        scope.uiWorkspace.openSession(threadId as SessionId, undefined, options);
       },
       isGroupPanelActive: () =>
         scope.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID,
@@ -1389,7 +1397,12 @@ export function apply(ctx: ClientContext): void {
       "ui-codexhost: default group right sidebar to minimum width",
     );
     scope.inject(["sidebarRight", "sidebarRightTabs"], (rightScope) => {
-      registerGroupMemorySidebar(rightScope, groupStore, GROUPS_NS);
+      registerGroupMemorySidebar(
+        rightScope,
+        groupStore,
+        GROUPS_NS,
+        createSessionCatalogLookup(scope.sessions.list, scope.workspaces.list),
+      );
       rightScope.effect(
         () =>
           rightScope.sidebarRight.registerPanelSession(GROUP_CHAT_PANEL_ID, groupSidebarSession),
@@ -2452,7 +2465,16 @@ export function apply(ctx: ClientContext): void {
     if (parsed.kind === "invalid-related") return void showRelatedUnavailable(false);
     if (deliveryId && androidNotifications) {
       androidNotifications.openTarget(`session:${parsed.sessionId}`, deliveryId);
-    } else navigateRelated(parsed.sessionId);
+    } else {
+      navigateRelated(
+        parsed.sessionId,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        parsed.fallbackSessionId,
+      );
+    }
   };
   openFromUrl();
   const shellHostNavigation = getShellHostNavigationBridge();
@@ -2466,7 +2488,8 @@ export function apply(ctx: ClientContext): void {
             openRoom: openGroupRoom,
             openRelated: (target) => navigateRelated(target),
             showRelatedUnavailable: () => showRelatedUnavailable(false),
-            openSession: (sessionId) => navigateRelated(sessionId),
+            openSession: (sessionId, fallbackSessionId) =>
+              navigateRelated(sessionId, undefined, undefined, undefined, true, fallbackSessionId),
           },
         }),
       "ui-codexhost: shell host navigation",

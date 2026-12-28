@@ -20,10 +20,13 @@ import {
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   THREAD_LINK_PATTERN,
+  orderThreadLinkTargets,
   resolveThreadLinkSessionId,
   resolveThreadLinkTargets,
   type ThreadLinkTargets,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
+import type { SessionCatalogLookup } from "../chat-links.ts";
+import { sessionDeepLinkUrl } from "../related-threads/related-threads-deeplink.ts";
 import {
   Button,
   IconCloseOutlineRegular,
@@ -173,6 +176,7 @@ export interface GroupSharedMemoryViewProps {
   readonly groupStore: GroupStore;
   readonly onNotify: (message: string) => void;
   readonly onJumpThread?: ((threadId: string, fallbackThreadId?: string) => void) | undefined;
+  readonly sessionCatalog?: SessionCatalogLookup | undefined;
   readonly surface: "tab" | "panel" | "modal";
   readonly wide?: boolean | undefined;
   readonly expanded?: boolean | undefined;
@@ -190,6 +194,7 @@ export function GroupSharedMemoryView({
   groupStore,
   onNotify,
   onJumpThread,
+  sessionCatalog,
   surface,
   wide = false,
   expanded = false,
@@ -501,19 +506,15 @@ export function GroupSharedMemoryView({
       const roomHostId =
         groupStore.store.getSnapshot().rooms.find((room) => room.roomId === roomId)?.remote
           ?.hostId ?? "local";
-      const targets = resolveMemoryThreadLinkTargets(href, roomHostId);
-      if (targets === undefined) return undefined;
+      const rawTargets = resolveMemoryThreadLinkTargets(href, roomHostId);
+      if (rawTargets === undefined) return undefined;
+      const targets =
+        sessionCatalog === undefined
+          ? rawTargets
+          : orderThreadLinkTargets(rawTargets, sessionCatalog.isKnown);
       const threadId = targets.sessionId;
-      const safeUrl =
-        typeof window !== "undefined"
-          ? (() => {
-              const url = new URL(window.location.href);
-              url.searchParams.set("session", threadId);
-              return url.href;
-            })()
-          : `https://codexhost.local/threads/${encodeURIComponent(threadId)}`;
       return {
-        href: safeUrl,
+        href: sessionDeepLinkUrl(threadId, targets.fallbackSessionId),
         open: () => {
           if (onJumpThread !== undefined) {
             onJumpThread(threadId, targets.fallbackSessionId);
@@ -523,8 +524,11 @@ export function GroupSharedMemoryView({
         },
       };
     };
-    return Object.assign(resolver, { autoLinkPattern: THREAD_LINK_PATTERN });
-  }, [groupStore, onJumpThread, roomId]);
+    return Object.assign(resolver, {
+      autoLinkPattern: THREAD_LINK_PATTERN,
+      ...(sessionCatalog === undefined ? {} : { subscribe: sessionCatalog.subscribe }),
+    });
+  }, [groupStore, onJumpThread, roomId, sessionCatalog]);
 
   const memoryBytes = groupUtf8ByteLength(draft);
   const memoryRatio = effectiveMaxBytes > 0 ? memoryBytes / effectiveMaxBytes : 0;

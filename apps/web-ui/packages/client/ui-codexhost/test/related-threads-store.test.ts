@@ -281,6 +281,33 @@ describe("Related deep-link parsing & error classification", () => {
       kind: "session",
       sessionId: "ordinary-1",
     });
+    expect(
+      parseRelatedDeepLink(
+        new URL("http://127.0.0.1:4400/?session=web-remote:peer-target&fallbackSession=local-1"),
+      ),
+    ).toEqual({
+      kind: "session",
+      sessionId: "web-remote:peer-target",
+      fallbackSessionId: "local-1",
+    });
+    expect(
+      parseRelatedDeepLink(
+        new URL("http://127.0.0.1:4400/?session=ordinary-1&fallbackSession=local-1"),
+      ),
+    ).toEqual({
+      kind: "session",
+      sessionId: "ordinary-1",
+    });
+    expect(
+      parseRelatedDeepLink(
+        new URL(
+          "http://127.0.0.1:4400/?session=web-remote:peer-target&fallbackSession=web-remote:other",
+        ),
+      ),
+    ).toEqual({
+      kind: "session",
+      sessionId: "web-remote:peer-target",
+    });
   });
 
   it("parses new-session folder links only for the shell", () => {

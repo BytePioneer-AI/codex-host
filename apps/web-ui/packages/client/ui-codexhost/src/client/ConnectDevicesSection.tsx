@@ -145,8 +145,10 @@ function Confirm({
 /** One explicit action enables the chosen route; selecting it only previews its address. */
 function ShareThisComputerPanel({
   t,
+  remote,
   onWebNotRunning,
 }: PropsLocale<"codexhostImport"> & {
+  readonly remote: boolean;
   readonly onWebNotRunning?: (() => void) | undefined;
 }): ReactNode {
   const adapter = useConnectDevicesAdapter();
@@ -156,7 +158,6 @@ function ShareThisComputerPanel({
   });
   const hasReadyDataRef = useRef(view.kind === "ready");
   hasReadyDataRef.current = view.kind === "ready";
-  const [remote, setRemote] = useState(false);
   const [confirming, setConfirming] = useState<ConfirmKind | null>(null);
   const [v2MigrationOpen, setV2MigrationOpen] = useState(false);
   const [peerMigrationCounts, setPeerMigrationCounts] = useState<{
@@ -209,12 +210,6 @@ function ShareThisComputerPanel({
   useEffect(() => {
     const controller = new AbortController();
     const seq = ++requestSeqRef.current;
-    void adapter
-      .readAuthStatus(controller.signal)
-      .then((status) => {
-        if (!controller.signal.aborted) setRemote(status.authenticated && !status.local);
-      })
-      .catch(() => undefined);
     void adapter.accessToken.get().then(
       (data) => {
         if (!controller.signal.aborted) applyIfLatest(seq, data);
@@ -731,6 +726,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
     [peersPanelId, sharePanelId, t],
   );
   const [webNotRunning, setWebNotRunning] = useState(false);
+  const [access, setAccess] = useState<"local" | "remote" | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [startingWeb, setStartingWeb] = useState(false);
   const [openingBrowser, setOpeningBrowser] = useState(false);
@@ -743,6 +739,16 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
   useEffect(() => {
     if (webNotRunning) return;
     prefetchRemotePeers(adapter.remotePeers);
+    const controller = new AbortController();
+    void adapter
+      .readAuthStatus(controller.signal)
+      .then((status) => {
+        if (!controller.signal.aborted && status.authenticated) {
+          setAccess(status.local ? "local" : "remote");
+        }
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
   }, [adapter, webNotRunning, reloadKey]);
 
   const handleStartWeb = useCallback(async () => {
@@ -885,6 +891,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
               >
                 <ShareThisComputerPanel
                   key={reloadKey}
+                  remote={access === "remote"}
                   t={t}
                   onWebNotRunning={handleWebNotRunning}
                 />
@@ -905,6 +912,7 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
                 )}
                 <RemotePeersPanel
                   key={reloadKey}
+                  localWeb={adapter.host === "web" && access === "local"}
                   t={t}
                   onOpenShareTab={() => setConnectDevicesTab("share")}
                   onWebNotRunning={handleWebNotRunning}

@@ -26,6 +26,7 @@ import {
   remotePeerIntroduceResultSchema,
   remotePeerEditableResultSchema,
   remotePeerEnableRelayResultSchema,
+  remotePeerBindAccountResultSchema,
   remotePeerSshPrepareResultSchema,
   remotePeerListDirsResultSchema,
   remotePeerManifestSchema,
@@ -38,6 +39,12 @@ import {
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
 import { AccessTokenStore } from "../src/access-tokens.ts";
+import { AccountClient } from "../src/account-client.ts";
+import { AccountSessionStore } from "../src/account-store.ts";
+import { readServiceOptions, writeServiceOptions } from "../src/background-service.ts";
+import { createPeerAccountTarget, type PeerAccountTarget } from "../src/peer-account-target.ts";
+import { servePeerV1Request, type PeerV1HandlerDeps } from "../src/peer-v1-http.ts";
+import { RemoteRelay } from "../src/remote-relay/state.ts";
 import { AccessAuth, CredentialConnections } from "../src/auth.ts";
 import {
   loadOrCreatePeerNodeId,
@@ -2025,6 +2032,8 @@ async function pairingNode(
     sshRuntime?: PeerHostManagerOptions["sshRuntime"];
     relayPoll?: PeerHostManagerOptions["relayPoll"];
     legacySshPairing?: boolean;
+    accountClient?: AccountClient;
+    accountTarget?: PeerAccountTarget;
     relaySet?: (args: Record<string, unknown>) => void;
     shareUrls?: () => WebNetworkAccessUrl[];
     resolveSelfShare?: (
@@ -2060,7 +2069,8 @@ async function pairingNode(
       return "error" in share ? share : { ...share, token, name };
     },
   });
-  manager.register(rpc);
+  const { accountClient } = options;
+  manager.register(rpc, accountClient ? { accountServices: () => ({ accountClient }) } : {});
   if (options.relaySet) rpc.register("codexhost/relaySet", options.relaySet);
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", origin);
@@ -2076,6 +2086,25 @@ async function pairingNode(
         return;
       }
       requestAuth = admission.auth;
+    }
+    if (url.pathname === "/api/peer/v1/account/bind") {
+      await servePeerV1Request({
+        request: req,
+        response: res,
+        pathname: url.pathname,
+        url: url.href,
+        peerManager: manager,
+        hasAuth: true,
+        sameOrigin: trust.sameOrigin(req),
+        credential: requestAuth?.credential,
+        accountTarget: options.accountTarget,
+        readBody: async () => {
+          let raw = "";
+          for await (const chunk of req) raw += String(chunk);
+          return raw;
+        },
+      } as PeerV1HandlerDeps);
+      return;
     }
     if (url.pathname === "/api/codexhost/relaySet" && options.relaySet) {
       let body = "";
@@ -2105,6 +2134,7 @@ async function pairingNode(
       const manifest = remotePeerManifestSchema.parse(
         await peerEndpoint("GET", url, {}, ws, rpc, epoch, "1", {
           peerPairing: peerPairingEnabled(),
+          sshAccountBinding: options.accountTarget !== undefined,
           nodeId: manager.selfNodeId(),
           peerNodes: manager.peerNodes(),
           ...(options.shareUrls === undefined
@@ -2510,6 +2540,18 @@ it("enables official Relay over the existing SSH tunnel and uses the refreshed a
     "auth/required",
   );
   assert.deepEqual(peer.shareOrigins, []);
+  const legacy = await a.rpc.dispatch(
+    methods.bindAccount,
+    { args: { peerId: peer.peerId, action: "start" } },
+    pairingAuth,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    true,
+  );
+  assert.ok(legacy.ok);
+  assert.deepEqual(legacy.value, { state: "error", code: "unsupported" });
   // Remote authenticated sessions (e.g. mobile Web UI) can also enable Relay.
   const enabled = await a.rpc.dispatch(
     methods.enableRelay,
@@ -2539,6 +2581,287 @@ it("enables official Relay over the existing SSH tunnel and uses the refreshed a
     c.store.load().map(({ origin }) => origin),
     [b.connection.origin],
   );
+});
+
+it("binds only a local administrator's SSH peer and verifies device authorization before enabling Relay", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ssh-account-"));
+  const hubData = new DataDir(join(root, "hub"));
+  const remoteData = new DataDir(join(root, "remote"));
+  const serviceUrl = "https://account.example.test";
+  const user = { id: "user-a", displayName: "A", tier: "free" };
+  new AccountSessionStore(hubData).update((session) => ({
+    ...session,
+    user,
+    refreshToken: "hub-only",
+  }));
+  const local = new AccountClient({ data: hubData, serviceUrl });
+  new AccountSessionStore(remoteData).update((session) => ({
+    ...session,
+    user,
+    refreshToken: "remote-only",
+  }));
+  const refresh = Promise.withResolvers<Response>();
+  let approveAs: string | undefined;
+  let elapsed = 0;
+  const remote = new AccountClient({
+    data: remoteData,
+    serviceUrl,
+    now: () => Date.now() + elapsed,
+    minPollIntervalMs: 5,
+    fetchImpl: async (url) => {
+      if (String(url).endsWith("/auth/refresh")) return refresh.promise;
+      if (String(url).endsWith("/device/start"))
+        return Response.json({
+          deviceCode: "remote-secret",
+          userCode: "ABCD-EFGH",
+          interval: 0.01,
+          expiresIn: 300,
+          verificationUri: "https://untrusted.invalid",
+          verificationUriComplete: "https://untrusted.invalid/code",
+        });
+      if (String(url).endsWith("/device/poll"))
+        return Response.json(
+          approveAs
+            ? {
+                status: "approved",
+                user: { ...user, id: approveAs },
+                accessToken: "access",
+                refreshToken: "remote-only",
+                relayToken: "relay",
+              }
+            : { status: "pending" },
+        );
+      return Response.json({}, { status: 404 });
+    },
+  });
+  const relay = new RemoteRelay(
+    remoteData,
+    true,
+    createServer(),
+    new RequestTrust(undefined),
+    undefined,
+    {
+      localPort: () => 4400,
+      getPskCandidates: () => ["local-test"],
+      getRelayToken: () => remote.currentRelayToken(),
+      connectV2: (opts) => {
+        opts.registered({ hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa", heartbeatIntervalMs: 25000 });
+        return {
+          close() {},
+          drainForCutover() {},
+          activeBridgeCount: () => 0,
+          revokeInvalidSessions() {},
+        };
+      },
+    },
+  );
+  t.after(() => {
+    remote.close();
+    local.close();
+    relay.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  let published = false;
+  let advertise = false;
+  const target = createPeerAccountTarget("node-ssh", remote, relay, () => {
+    published = true;
+  });
+  let activation: { signal: AbortSignal; result: ReturnType<PeerAccountTarget> } | undefined;
+  const peer = await pairingNode(t, "SSH", {
+    nodeId: "node-ssh",
+    accountTarget: (request, credential, signal) => {
+      const result = target(request, credential, signal);
+      if (request.action === "enable") activation = { signal, result };
+      return result;
+    },
+    shareUrls: () =>
+      advertise && relay.state.status === "connected"
+        ? [{ kind: "relay", url: "https://relay.example.test" }]
+        : [],
+  });
+  const requestStart = (changes: Record<string, string>, headers: Record<string, string> = {}) =>
+    fetch(new URL("/api/peer/v1/account/bind", peer.connection.origin), {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + peer.connection.token,
+        "content-type": "application/json",
+        ...headers,
+      },
+      body: JSON.stringify({
+        action: "start",
+        nodeId: "node-ssh",
+        userId: user.id,
+        serviceUrl,
+        requestId: randomUUID(),
+        ...changes,
+      }),
+    });
+  assert.equal((await requestStart({}, { "x-forwarded-for": "192.0.2.1" })).status, 403);
+  assert.deepEqual(await (await requestStart({ nodeId: "other" })).json(), {
+    state: "error",
+    code: "unavailable",
+  });
+  assert.deepEqual(
+    await (await requestStart({ serviceUrl: "https://other.example.test" })).json(),
+    { state: "error", code: "account-conflict" },
+  );
+  const port = Number(new URL(peer.connection.origin).port);
+  const hub = await pairingNode(t, "Hub", {
+    nodeId: "node-hub",
+    accountClient: local,
+    relayPoll: { intervalMs: 10, timeoutMs: 350 },
+    sshRuntime: {
+      handshakeImpl: async () => ({
+        ok: true,
+        latencyMs: 0,
+        handshake: { port, token: peer.connection.token, nodeId: "node-ssh" },
+      }),
+      allocatePortImpl: async () => port,
+      waitForReadyImpl: async () => true,
+      spawnImpl: () =>
+        spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }),
+    },
+  });
+  const added = await hub.rpc.dispatch(
+    methods.addSsh,
+    { args: { host: "test", installAuthorizedKey: false } },
+    pairingAuth,
+  );
+  assert.ok(added.ok);
+  const { peerId, hostId } = remotePeerSummarySchema.parse((added.value as { peer: unknown }).peer);
+  await hub.manager.waitForInitialConnection(hostId);
+  const bind = async (
+    action: "start" | "cancel" | "status",
+    requestId?: string,
+    signal?: AbortSignal,
+  ) => {
+    const reply = await hub.rpc.dispatch(
+      methods.bindAccount,
+      { args: { peerId, action, ...(requestId ? { requestId } : {}) } },
+      pairingAuth,
+      undefined,
+      false,
+      undefined,
+      signal,
+      true,
+    );
+    assert.ok(reply.ok);
+    assert.doesNotMatch(
+      JSON.stringify(reply.value),
+      /remote-secret|hub-only|remote-only|untrusted|user-a/u,
+    );
+    return remotePeerBindAccountResultSchema.parse(reply.value);
+  };
+  for (const [auth, viaRelay] of [
+    [{ ...pairingAuth, local: false }, false],
+    [pairingAuth, true],
+  ] as const) {
+    const denied = await hub.rpc.dispatch(
+      methods.bindAccount,
+      { args: { peerId, action: "start" } },
+      auth,
+      undefined,
+      viaRelay,
+      undefined,
+      undefined,
+      true,
+    );
+    assert.ok(!denied.ok && denied.error.code === "auth/required");
+  }
+  // Cancel the first RPC while a restored account is still refreshing its Relay token.
+  const controller = new AbortController();
+  const starting = bind("start", undefined, controller.signal);
+  await t.waitFor(() => assert.ok(activation));
+  controller.abort();
+  assert.deepEqual(await starting, { state: "cancelled" });
+  await t.waitFor(() => assert.ok(activation?.signal.aborted));
+  refresh.resolve(
+    Response.json({
+      user,
+      accessToken: "access",
+      refreshToken: "remote-only",
+      relayToken: "relay",
+    }),
+  );
+  assert.ok(activation);
+  await activation.result;
+  assert.equal(relay.access.enabled, false);
+  assert.equal(remote.status().state, "signed-in");
+  await remote.logout();
+  const pending = await bind("start");
+  assert.equal(pending.state, "pending");
+  assert.equal(pending.verificationUriComplete, serviceUrl + "/device?user_code=ABCD-EFGH");
+  assert.deepEqual(await bind("start"), { state: "error", code: "busy" });
+  assert.deepEqual(await bind("cancel", randomUUID()), { state: "error", code: "expired" });
+  assert.deepEqual(await bind("status", pending.requestId), pending);
+  const reconnect = async () => {
+    const result = await hub.rpc.dispatch(methods.reconnect, { args: { peerId } }, pairingAuth);
+    assert.ok(result.ok);
+    await hub.manager.waitForInitialConnection(hostId);
+  };
+  await reconnect();
+  assert.deepEqual(await bind("status", pending.requestId), { state: "error", code: "expired" });
+  assert.deepEqual(await bind("cancel", pending.requestId), { state: "cancelled" });
+  assert.equal(remote.status().state, "signed-out");
+
+  // A closed dialog no longer knows the old request ID. Starting again must clean it up.
+  const abandoned = await bind("start");
+  assert.equal(abandoned.state, "pending");
+  await reconnect();
+  const expiring = await bind("start");
+  assert.equal(expiring.state, "pending");
+  assert.notEqual(expiring.requestId, abandoned.requestId);
+  assert.deepEqual(await bind("cancel", abandoned.requestId), { state: "error", code: "expired" });
+  assert.deepEqual(await bind("status", expiring.requestId), expiring);
+  elapsed = 301_000;
+  await t.waitFor(() => assert.equal(remote.status().state, "signed-out"));
+  assert.deepEqual(await bind("status", expiring.requestId), { state: "error", code: "expired" });
+  elapsed = 0;
+
+  const mismatch = await bind("start");
+  assert.equal(mismatch.state, "pending");
+  approveAs = "user-b";
+  await t.waitFor(() => assert.equal(remote.status().state, "signed-out"));
+  assert.deepEqual(await bind("status", mismatch.requestId), {
+    state: "error",
+    code: "account-conflict",
+  });
+  assert.equal(new AccountSessionStore(remoteData).load().refreshToken, undefined);
+  assert.equal(relay.access.enabled, false);
+
+  approveAs = undefined;
+  const valid = await bind("start");
+  assert.equal(valid.state, "pending");
+  approveAs = user.id;
+  await t.waitFor(() => assert.equal(remote.status().state, "signed-in"));
+  assert.deepEqual(await bind("status", valid.requestId), { state: "error", code: "relay-failed" });
+  assert.equal(remote.status().user?.id, user.id);
+  assert.equal(published, false);
+  advertise = true;
+  assert.deepEqual(await bind("start"), { state: "connected" });
+  assert.ok(published);
+  assert.equal(hub.store.load().find((row) => row.peerId === peerId)?.transportKind, "ssh");
+  assert.deepEqual(await (await requestStart({ userId: "user-b" })).json(), {
+    state: "error",
+    code: "account-conflict",
+  });
+  assert.equal(remote.status().user?.id, user.id);
+  relay.setEnabled(false);
+  relay.setEnabled(false, undefined, {
+    kind: "self-hosted",
+    protocol: "v2",
+    relayUrl: "https://relay.example.test",
+  });
+  assert.deepEqual(await bind("start"), { state: "error", code: "relay-conflict" });
+  assert.equal(relay.access.kind, "self-hosted");
+  writeServiceOptions(remoteData, {
+    ...readServiceOptions(remoteData),
+    relayKind: "official",
+    relayEnabled: true,
+    relayProtocol: "v1",
+  });
+  assert.deepEqual(await bind("start"), { state: "error", code: "relay-conflict" });
+  assert.equal(relay.access.protocol, "v1");
 });
 
 it("refuses enableRelay without mutating a legacy peer that omits shareOrigins", async (t) => {

@@ -111,6 +111,7 @@ import { WebProductTelemetry } from "./web-telemetry.ts";
 import { createNetworkAccessMonitor } from "./network-access.ts";
 import { RemoteRelay } from "./remote-relay/state.ts";
 import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
+import { createPeerAccountTarget } from "./peer-account-target.ts";
 import {
   PairingCancelledError,
   detectPairLocale,
@@ -825,6 +826,7 @@ const peerManager: PeerHostManager = new PeerHostManager(
   },
 );
 peerManager.register(rpc, {
+  accountServices: () => accountServices,
   localNameStore: localComputerNameStore,
   localDelegationAvailable: () =>
     process.env.CODEXHOST_DISABLE_PEER_DELEGATION !== "1" &&
@@ -1241,6 +1243,7 @@ const server = createWebServer((request, response) => {
         serverVersion: SERVER_VERSION,
         localHostname: () => localComputerNameStore.get().localHostname,
         peerManager,
+        accountTarget: trust.isRelay(request) ? undefined : peerAccountTarget,
         peerUpdateController,
         peerPairingEnabled: peerPairingEnabled(),
         peerDelegationSupported: chHost.realtime?.peerDelegationSupported?.() === true,
@@ -1600,6 +1603,12 @@ const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, u
   ...createRelayAccountOptions(accountServices, () => events.emit(WEB_RELAY_STATE_CHANGED_EVENT)),
 });
 relayRef.current = relay;
+const peerAccountTarget =
+  accessTokens && accountServices.devicePairing
+    ? createPeerAccountTarget(localPeerNodeId, accountServices.accountClient, relay, () =>
+        accountServices.devicePairing?.notifyLocalStateChanged(),
+      )
+    : undefined;
 accountServices.accountClient.onRelayTokenChange((token) => relay.refreshRelayAuth(token));
 accountServices.accountClient.start();
 registerRelayRpc(rpc, accessTokens, relay);

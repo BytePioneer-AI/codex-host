@@ -73,7 +73,7 @@
     "packages/web-server/src/groups.ts": 1916,
     "packages/web-server/src/main.ts": 1925,
     "packages/web-server/src/peer-host-client.ts": 1692,
-    "packages/web-server/src/peer-host-manager.ts": 2236,
+    "packages/web-server/src/peer-host-manager.ts": 2230,
     "packages/web-server/src/peer-relay-v2-tunnel.ts": 1587,
     "packages/web-server/src/related-threads.ts": 1932,
     "packages/web-server/src/remote-relay/state.ts": 2131,

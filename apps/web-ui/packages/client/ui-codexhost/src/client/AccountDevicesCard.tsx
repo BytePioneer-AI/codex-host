@@ -126,12 +126,14 @@ export function AccountDevicesCard({
   mode = "standalone",
   pairedNodeIds,
   onUnpairedCountChange,
+  onSignedInServiceChange,
 }: {
   readonly t: Translate;
   readonly signedIn?: boolean | undefined;
   readonly mode?: "standalone" | "inline-peers" | undefined;
   readonly pairedNodeIds?: ReadonlySet<string> | undefined;
   readonly onUnpairedCountChange?: ((count: number) => void) | undefined;
+  readonly onSignedInServiceChange?: (serviceUrl: string | null) => void;
 }): ReactNode {
   const [supported, setSupported] = useState<boolean | null>(null);
   const [devices, setDevices] = useState<readonly AccountDeviceView[]>([]);
@@ -210,6 +212,9 @@ export function AccountDevicesCard({
         if (signedIn !== true) {
           const auth = await accountApi.status({ signal });
           if (signal?.aborted || !mountedRef.current) return;
+          onSignedInServiceChange?.(
+            auth.supported && auth.state === "signed-in" ? auth.serviceUrl : null,
+          );
           if (!auth.supported || auth.state !== "signed-in") {
             setSupported(false);
             setDevices([]);
@@ -252,7 +257,7 @@ export function AccountDevicesCard({
         }
       }
     },
-    [signedIn],
+    [signedIn, onSignedInServiceChange],
   );
 
   useEffect(() => {

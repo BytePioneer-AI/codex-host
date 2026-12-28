@@ -73,6 +73,7 @@ export interface PeerEndpointOptions {
   terminals?: boolean;
   delegation?: boolean;
   peerPairing?: boolean;
+  sshAccountBinding?: boolean;
   extensionUpdateTracking?: boolean;
   groupMemberSidebarVisibility?: boolean;
   groupSharedMemory?: boolean;
@@ -129,6 +130,7 @@ export async function peerEndpoint(
       ...(options?.projectlessWorkspaces ? { projectlessWorkspaces: 1 } : {}),
       ...(options?.portForward ? { portForward: 1, sidebarBrowser: 1 } : {}),
       ...(advertiseRelayV2 ? { relayV2: 1 } : {}),
+      ...(options?.sshAccountBinding ? { sshAccountBinding: 1 } : {}),
     };
     const osHostname = hostname();
     const effectiveHostname = options?.hostname?.trim().slice(0, 255) || osHostname;

@@ -53,6 +53,13 @@ const meResponseSchema = z.object({
   syncUsage: syncUsageSchema.optional(),
 });
 
+interface LoginConstraint {
+  readonly expectedUserId: string;
+  readonly expiresAt: number;
+  readonly onConflict: () => void;
+  readonly signal: AbortSignal;
+}
+
 export interface AccountClientOptions {
   data: DataDir;
   events?: Pick<EventHub, "emit"> | undefined;
@@ -148,9 +155,11 @@ export class AccountClient {
   private lastRefreshSucceededAtMs: number | undefined;
   private lastError: string | undefined;
 
+  private startingLogin: AbortController | undefined;
   private pendingLogin:
     | {
         info: PendingDeviceLogin;
+        constraint: LoginConstraint | undefined;
         deviceCode: string;
         expiresAtMs: number;
         intervalMs: number;
@@ -496,6 +505,8 @@ export class AccountClient {
   }
 
   private cancelPendingLoginInternal(emitEvent: boolean): void {
+    this.startingLogin?.abort();
+    this.startingLogin = undefined;
     if (!this.pendingLogin) return;
     const pending = this.pendingLogin;
     this.pendingLogin = undefined;
@@ -509,17 +520,40 @@ export class AccountClient {
     }
   }
 
-  async loginStart(): Promise<PendingDeviceLogin> {
+  get loginInProgress(): boolean {
+    return !!(this.startingLogin || this.pendingLogin);
+  }
+
+  async loginStart(constraint?: LoginConstraint): Promise<PendingDeviceLogin> {
     if (this.closed) {
       throw new RpcError("account/closed", "Account client is closed", {});
     }
+    if (constraint && (this.loginInProgress || this.status().state !== "signed-out"))
+      throw new RpcError("account/busy", "Account login is unavailable", {});
     this.cancelPendingLoginInternal(false);
+    const controller = new AbortController();
+    this.startingLogin = controller;
+    const signal = constraint
+      ? AbortSignal.any([controller.signal, constraint.signal])
+      : controller.signal;
+    try {
+      return await this.beginLogin(signal, constraint);
+    } finally {
+      if (this.startingLogin === controller) this.startingLogin = undefined;
+    }
+  }
+
+  private async beginLogin(
+    signal: AbortSignal,
+    constraint?: LoginConstraint,
+  ): Promise<PendingDeviceLogin> {
     this.lastError = undefined;
 
     let response: Response;
     try {
       response = await this.fetchImpl(`${this.serviceUrl}/v1/device/start`, {
         method: "POST",
+        signal,
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           clientKind: "web",
@@ -527,6 +561,7 @@ export class AccountClient {
         }),
       });
     } catch (error) {
+      signal.throwIfAborted();
       const message = error instanceof Error ? error.message : String(error);
       this.lastError = `Unable to reach account service: ${message}`;
       this.emitAccountChanged();
@@ -541,6 +576,7 @@ export class AccountClient {
     }
 
     const parsed = deviceStartResponseSchema.safeParse(await response.json());
+    signal.throwIfAborted();
     if (!parsed.success) {
       const message = "Invalid device login response from account service";
       this.lastError = message;
@@ -549,7 +585,10 @@ export class AccountClient {
     }
 
     const nowMs = this.now();
-    const expiresAtMs = nowMs + parsed.data.expiresIn * 1000;
+    const expiresAtMs = Math.min(
+      nowMs + parsed.data.expiresIn * 1000,
+      constraint?.expiresAt ?? Infinity,
+    );
     const info: PendingDeviceLogin = {
       userCode: parsed.data.userCode,
       verificationUri: parsed.data.verificationUri,
@@ -563,6 +602,7 @@ export class AccountClient {
     const abortController = new AbortController();
     const pending = {
       info,
+      constraint,
       deviceCode: parsed.data.deviceCode,
       expiresAtMs,
       intervalMs,
@@ -630,6 +670,11 @@ export class AccountClient {
       }
 
       const parsed = devicePollResponseSchema.safeParse(await response.json());
+      if (this.pendingLogin !== pending || this.closed) return;
+      if (pending.constraint && this.now() >= pending.expiresAtMs) {
+        this.loginCancel();
+        return;
+      }
       if (!parsed.success) {
         this.scheduleNextDevicePoll(pending);
         return;
@@ -667,6 +712,11 @@ export class AccountClient {
       }
 
       this.pendingLogin = undefined;
+      if (pending.constraint && result.user.id !== pending.constraint.expectedUserId) {
+        pending.constraint.onConflict();
+        this.emitAccountChanged();
+        return;
+      }
       this.applySessionTokens({
         refreshToken: result.refreshToken,
         accessToken: result.accessToken,

@@ -4,7 +4,6 @@ import { performance } from "node:perf_hooks";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 
 import type {
-  HarnessUsageEntry,
   HarnessUsageStatisticsCapability,
   HarnessUsageSubagentEdge,
 } from "@codexhost/harness-adapter";

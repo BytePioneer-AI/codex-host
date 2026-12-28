@@ -68,6 +68,7 @@ import {
   type WorkspaceBrowserInjected,
   type WorkspacePickerInjected,
 } from "./contract/slots.ts";
+import { createProjectLinkCopier } from "./project-link-copy.ts";
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from "./shortcuts.ts";
 import { UiWorkspaceService } from "./navigation.ts";
 import { registerDelegatedCompletionAutoAck } from "./delegated-completion-ack.ts";
@@ -765,6 +766,20 @@ export function apply(ctx: Context): void {
       }
     },
   });
+  const projectLinkCopier = createProjectLinkCopier({
+    fetchProjectLink: async (workspaceId) => {
+      const connection = ctx.get("connection") as ConnectionHandle;
+      const reply = await connection.rpc.call("/api", "codexhost/projectLink", {
+        args: { workspaceId },
+      });
+      const url = reply.ok ? (reply.value as { url?: unknown })?.url : undefined;
+      return typeof url === "string" ? url : undefined;
+    },
+    notify: (copied) => {
+      notify({ kind: copied ? "projectLinkCopied" : "projectLinkCopyFailed" });
+    },
+  });
+  ctx.effect(() => () => projectLinkCopier.dispose());
   const browserInjected = (): WorkspaceBrowserInjected => ({
     // Explicit group actions keep their target; unscoped New Session inherits
     // the current Session Workspace before the recent-Workspace fallback.
@@ -783,15 +798,7 @@ export function apply(ctx: Context): void {
     },
     copyWorkingDirectory,
     copyProjectLink: (workspaceId) => {
-      const connection = ctx.get("connection") as ConnectionHandle;
-      void connection.rpc
-        .call("/api", "codexhost/projectLink", { args: { workspaceId } })
-        .then((reply) => {
-          const url = reply.ok ? (reply.value as { url?: unknown })?.url : undefined;
-          return typeof url === "string" && writeClipboard(url);
-        })
-        .catch(() => false)
-        .then((copied) => notify({ kind: copied ? "projectLinkCopied" : "projectLinkCopyFailed" }));
+      void projectLinkCopier.copy(workspaceId);
     },
     openWorkspaceDirectory,
     markCompletionsRead: (sessionIds) => {

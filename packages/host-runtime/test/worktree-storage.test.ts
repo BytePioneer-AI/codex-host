@@ -895,6 +895,12 @@ describe("storage summary, safe cache cleanup, and controlled folder open", () =
     await writeFile(path.join(wtPath, "node_modules", "a.bin"), "a".repeat(200));
     await mkdir(path.join(otherPath, "node_modules"), { recursive: true });
     await writeFile(path.join(otherPath, "node_modules", "b.bin"), "b".repeat(8000));
+    // Ensure otherPath is strictly newer so it is deterministically picked as the heavy-dir sample
+    // regardless of filesystem mtime granularity or readdir order.
+    const olderTime = new Date(Date.now() - TWO_DAYS_MS);
+    const newerTime = new Date(Date.now() - TWO_DAYS_MS / 2);
+    await utimes(wtPath, olderTime, olderTime);
+    await utimes(otherPath, newerTime, newerTime);
 
     // Populate an estimated cache entry via repo sampling.
     clearWorktreeStorageSizeCache();
@@ -980,11 +986,15 @@ describe("storage summary, safe cache cleanup, and controlled folder open", () =
     await writeFile(path.join(wtDir, "apps", "web", "node_modules", "skip.bin"), "s".repeat(4096));
     const fileCount = 1200;
     const fileNamePrefix = "sibling-entry-name-with-padding-";
-    await Promise.all(
-      Array.from({ length: fileCount }, (_, index) =>
-        writeFile(path.join(wtDir, `${fileNamePrefix}${index}.txt`), "x"),
-      ),
-    );
+    const writeBatchSize = 32;
+    for (let start = 0; start < fileCount; start += writeBatchSize) {
+      const end = Math.min(start + writeBatchSize, fileCount);
+      await Promise.all(
+        Array.from({ length: end - start }, (_, offset) =>
+          writeFile(path.join(wtDir, `${fileNamePrefix}${start + offset}.txt`), "x"),
+        ),
+      );
+    }
 
     const batches: string[][] = [];
     mockState.execDu = ((_cmd: unknown, args: unknown, _opts: unknown, cb: unknown) => {

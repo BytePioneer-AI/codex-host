@@ -1,5 +1,13 @@
 /** Dual-channel online share popover anchored via useAnchoredPosition + MenuSurface + usePresenceExit. */
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   Copy01Icon,
@@ -17,6 +25,7 @@ import {
 import {
   BottomSheet,
   Button,
+  Input,
   MenuSurface,
   RiskConfirmation,
   SelectField,
@@ -24,16 +33,22 @@ import {
   SlidingTabs,
   Tag,
   UiIcon,
+  observeComposition,
   useAnchoredPosition,
   useDismissOnOutsidePointer,
   usePresenceExit,
   writeClipboard,
+  type SelectFieldOption,
   type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { artifactsStore } from "../artifacts-store.ts";
 import { formatArtifactBytes } from "../artifact-format.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import type { ViewerLayoutTier } from "../viewer/ArtifactViewerBar.tsx";
+import {
+  NEW_SUBDOMAIN_OPTION_VALUE,
+  type OfficialShareAddressMode,
+} from "./share-custom-address.ts";
 import { useArtifactShare } from "./use-artifact-share.ts";
 import css from "./ShareArtifactPopover.module.css";
 
@@ -46,6 +61,7 @@ export interface ShareArtifactPopoverProps {
   readonly anchorEl: HTMLElement | null;
   readonly layoutTier: ViewerLayoutTier;
   readonly artifactId: string;
+  readonly artifactTitle?: string | undefined;
   readonly headVersion: number;
   readonly fileCount: number;
   readonly totalBytes: number;
@@ -60,6 +76,7 @@ export function ShareArtifactPopover({
   anchorEl,
   layoutTier,
   artifactId,
+  artifactTitle,
   headVersion,
   fileCount,
   totalBytes,
@@ -71,6 +88,7 @@ export function ShareArtifactPopover({
   const panelRef = useRef<HTMLDivElement | null>(null);
   const anchorRef = useRef<HTMLElement | null>(anchorEl);
   anchorRef.current = anchorEl;
+  const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
   const [revokeConfirmOpen, setRevokeConfirmOpen] = useState(false);
   const [revokeAck, setRevokeAck] = useState(false);
 
@@ -87,11 +105,28 @@ export function ShareArtifactPopover({
   });
 
   useEffect(() => {
+    const observer = observeComposition(document);
+    compositionRef.current = observer;
+    return () => {
+      observer.dispose();
+      compositionRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
     setRevokeConfirmOpen(false);
     setRevokeAck(false);
   }, [artifactId, hostId]);
 
-  const share = useArtifactShare({ open, artifactId, headVersion, hostId, onNotify, t });
+  const share = useArtifactShare({
+    open,
+    artifactId,
+    artifactTitle,
+    headVersion,
+    hostId,
+    onNotify,
+    t,
+  });
 
   useDismissOnOutsidePointer(
     anchorRef,
@@ -119,6 +154,14 @@ export function ShareArtifactPopover({
     [t],
   );
 
+  const addressModeOptions = useMemo<readonly SlidingTabOption<OfficialShareAddressMode>[]>(
+    () => [
+      { value: "random", label: t("share.addressModeRandom") },
+      { value: "custom", label: t("share.addressModeCustom") },
+    ],
+    [t],
+  );
+
   const accessOptions = useMemo<readonly SlidingTabOption<ArtifactShareAccessMode>[]>(
     () => [
       { value: "public", label: t("share.accessPublic") },
@@ -136,11 +179,76 @@ export function ShareArtifactPopover({
     [t],
   );
 
+  const subdomainSelectOptions = useMemo<readonly SelectFieldOption<string>[]>(() => {
+    const baseDomain = share.customAddress.baseDomain;
+    const options: SelectFieldOption<string>[] = share.claimedSubdomains.map((sub) => ({
+      value: sub,
+      label: `${sub}.${baseDomain}`,
+    }));
+    if (share.customAddress.canClaimMore) {
+      options.push({
+        value: NEW_SUBDOMAIN_OPTION_VALUE,
+        label: t("share.customSubdomainNewOption"),
+      });
+    }
+    return options;
+  }, [
+    share.claimedSubdomains,
+    share.customAddress.baseDomain,
+    share.customAddress.canClaimMore,
+    t,
+  ]);
+
+  const subdomainInlineError = useMemo(() => {
+    if (
+      share.addressMode !== "custom" ||
+      !share.customAddress.usingNewSubdomain ||
+      share.newSubdomainInput.trim().length === 0
+    ) {
+      return null;
+    }
+    if (share.customAddress.subdomainIssue === "reserved") {
+      return t("share.customSubdomainReserved");
+    }
+    if (share.customAddress.subdomainIssue === "invalid") {
+      return t("share.customSubdomainInvalid");
+    }
+    return null;
+  }, [
+    share.addressMode,
+    share.customAddress.subdomainIssue,
+    share.customAddress.usingNewSubdomain,
+    share.newSubdomainInput,
+    t,
+  ]);
+
+  const pathInlineError =
+    share.addressMode === "custom" && share.customAddress.pathIssue !== null
+      ? t("share.customPathInvalid")
+      : null;
+
+  const showSubdomainSelect =
+    share.claimedSubdomains.length > 1 ||
+    (share.claimedSubdomains.length === 1 && share.customAddress.canClaimMore);
+
+  const handleCustomInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    if (event.key !== "Enter") return;
+    if (compositionRef.current?.guards(event.nativeEvent) || event.nativeEvent.isComposing) return;
+    if (share.busy || share.loading || !share.customAddress.canPublish) return;
+    event.preventDefault();
+    void share.handlePublish();
+  };
+
   const copyValue = (text: string, label: string): void => {
     void writeClipboard(text).then(
       () => onNotify(label, "success"),
       () => onNotify(t("toast.exportFailed")),
     );
+  };
+
+  const openShareSettings = (): void => {
+    onClose();
+    artifactsStore.openSettingsSection(ARTIFACT_SHARE_SETTINGS_SECTION_ID);
   };
 
   const content = (
@@ -190,10 +298,7 @@ export function ShareArtifactPopover({
             size="sm"
             className={css.fullButton}
             icon={<UiIcon icon={Settings02Icon} size={14} />}
-            onClick={() => {
-              onClose();
-              artifactsStore.openSettingsSection(ARTIFACT_SHARE_SETTINGS_SECTION_ID);
-            }}
+            onClick={openShareSettings}
           >
             {t("share.goToCloudflareSettings")}
           </Button>
@@ -284,6 +389,124 @@ export function ShareArtifactPopover({
           {share.provider === "official" && (
             <>
               <div className={css.fieldRow}>
+                <span className={css.fieldLabel}>{t("share.addressModeLabel")}</span>
+                <SlidingTabs
+                  variant="tray"
+                  size="sm"
+                  fullWidth
+                  aria-label={t("share.addressModeLabel")}
+                  value={share.addressMode}
+                  options={addressModeOptions}
+                  onChange={share.selectAddressMode}
+                />
+              </div>
+
+              {share.addressMode === "custom" && (
+                <div className={css.customAddressBox} data-artifact-share-custom-address="">
+                  <div className={css.fieldRow}>
+                    <span className={css.fieldLabel}>{t("share.customSubdomainLabel")}</span>
+
+                    {showSubdomainSelect && (
+                      <SelectField
+                        size="sm"
+                        value={share.selectedSubdomain}
+                        options={subdomainSelectOptions}
+                        ariaLabel={t("share.customSubdomainLabel")}
+                        disabled={share.busy}
+                        onChange={share.setSelectedSubdomain}
+                      />
+                    )}
+
+                    {!showSubdomainSelect && share.claimedSubdomains.length === 1 && (
+                      <div className={css.staticHostBox}>
+                        <span
+                          className={css.staticHostText}
+                          title={`${share.claimedSubdomains[0]}.${share.customAddress.baseDomain}`}
+                        >
+                          {share.claimedSubdomains[0]}.{share.customAddress.baseDomain}
+                        </span>
+                      </div>
+                    )}
+
+                    {share.customAddress.usingNewSubdomain && (
+                      <>
+                        <div className={css.affixRow}>
+                          <Input
+                            className={css.affixInput}
+                            value={share.newSubdomainInput}
+                            placeholder={t("share.customSubdomainPlaceholder")}
+                            disabled={share.busy}
+                            invalid={subdomainInlineError !== null}
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            aria-label={t("share.customSubdomainLabel")}
+                            onChange={(event) => share.setNewSubdomainInput(event.target.value)}
+                            onKeyDown={handleCustomInputKeyDown}
+                          />
+                          <span className={css.affixText}>.{share.customAddress.baseDomain}</span>
+                        </div>
+                        {share.claimedSubdomains.length === 0 && subdomainInlineError === null && (
+                          <p className={css.helperText}>
+                            {t("share.customSubdomainFirstClaimHint")}
+                          </p>
+                        )}
+                      </>
+                    )}
+
+                    {subdomainInlineError !== null && (
+                      <p className={css.errorText} role="alert">
+                        {subdomainInlineError}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className={css.fieldRow}>
+                    <span className={css.fieldLabel}>{t("share.customPathLabel")}</span>
+                    <div className={css.affixRow}>
+                      <span className={css.affixPrefix} aria-hidden="true">
+                        /
+                      </span>
+                      <Input
+                        className={css.affixInput}
+                        value={share.customPathInput}
+                        placeholder={t("share.customPathPlaceholder")}
+                        disabled={share.busy}
+                        invalid={pathInlineError !== null}
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        aria-label={t("share.customPathLabel")}
+                        onChange={(event) => share.setCustomPathInput(event.target.value)}
+                        onKeyDown={handleCustomInputKeyDown}
+                      />
+                    </div>
+                    {pathInlineError !== null && (
+                      <p className={css.errorText} role="alert">
+                        {pathInlineError}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className={css.previewBox} data-artifact-share-url-preview="">
+                    {share.customAddress.previewUrl !== null && pathInlineError === null ? (
+                      <span className={css.previewUrl} title={share.customAddress.previewUrl}>
+                        {share.customAddress.previewUrl}
+                      </span>
+                    ) : (
+                      <span className={css.previewPlaceholder}>
+                        {`https://<subdomain>.${share.customAddress.baseDomain}/${
+                          share.customAddress.effectivePath
+                            ? `${share.customAddress.effectivePath}/`
+                            : ""
+                        }`}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className={css.fieldRow}>
                 <span className={css.fieldLabel}>{t("share.accessModeLabel")}</span>
                 <SlidingTabs
                   variant="tray"
@@ -300,7 +523,7 @@ export function ShareArtifactPopover({
                 <SelectField
                   value={String(share.ttlDays)}
                   options={ttlOptions}
-                  aria-label={t("share.ttlLabel")}
+                  ariaLabel={t("share.ttlLabel")}
                   onChange={(val) => {
                     const parsed = Number.parseInt(val, 10);
                     if (parsed === 7 || parsed === 30 || parsed === 90) share.setTtlDays(parsed);
@@ -328,12 +551,28 @@ export function ShareArtifactPopover({
             variant="primary"
             size="sm"
             className={css.fullButton}
-            disabled={share.busy || share.loading}
+            disabled={
+              share.busy ||
+              share.loading ||
+              (share.provider === "official" && !share.customAddress.canPublish)
+            }
             icon={<UiIcon icon={Share01Icon} size={14} />}
             onClick={() => void share.handlePublish()}
           >
             {share.busy ? t("share.publishing") : t("share.publishLink")}
           </Button>
+
+          {share.provider === "official" && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className={css.manageLink}
+              icon={<UiIcon icon={Settings02Icon} size={13} />}
+              onClick={openShareSettings}
+            >
+              {t("share.manageSubdomains")}
+            </Button>
+          )}
         </div>
       )}
 

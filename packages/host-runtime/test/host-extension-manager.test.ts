@@ -1271,6 +1271,98 @@ it("keeps a running extension alive after a recoverable backend diagnostic", asy
   }
 });
 
+it("requires the manifest notification permission before granting backend subscriptions", async () => {
+  const watchers: Array<{ receive: (event: unknown) => void; released: boolean }> = [];
+  const manager = new HostExtensionManager(
+    dataDir,
+    () => undefined,
+    () => undefined,
+    {
+      readActivity: async () => ({
+        epoch: "manager-notifications",
+        revision: 0,
+        running: 0,
+        waiting: 0,
+        sessions: [],
+        notifications: [],
+      }),
+      watchNotifications: (receive) => {
+        const watcher = { receive: receive as (event: unknown) => void, released: false };
+        watchers.push(watcher);
+        return () => {
+          watcher.released = true;
+        };
+      },
+    },
+  );
+  cleanup.push(() => manager.close());
+  const worker = `export function activate(ctx) {
+    const events = [];
+    ctx.handle('supported', () => ctx.notifications !== undefined);
+    ctx.handle('subscribe', () => {
+      ctx.notifications.subscribe((event) => events.push(event));
+      return true;
+    });
+    ctx.handle('raw', () => {
+      process.send(JSON.stringify({ settings: { op: 'watchNotifications', watchId: 701 } }));
+      return true;
+    });
+    ctx.handle('events', () => events);
+  }`;
+  const denied = await manager.install({
+    source: await source(
+      "notify-denied",
+      { backend: { apiVersion: 1, entry: "worker.mjs" } },
+      { "worker.mjs": worker },
+    ),
+  });
+  const allowed = await manager.install({
+    source: await source(
+      "notify-allowed",
+      {
+        backend: { apiVersion: 1, entry: "worker.mjs" },
+        permissions: ["notifications:subscribe"],
+      },
+      { "worker.mjs": worker },
+    ),
+  });
+  const invoke = (id: string, activationId: string, method: string) =>
+    manager.invoke({ id, activationId, method });
+  try {
+    expect(await invoke("notify-denied", denied.activationId, "supported")).toBe(true);
+    await expect(invoke("notify-denied", denied.activationId, "subscribe")).rejects.toThrow(
+      "Extension permission notifications:subscribe is required",
+    );
+    // A subscription request forged past the SDK never reaches the Host watcher.
+    expect(await invoke("notify-denied", denied.activationId, "raw")).toBe(true);
+    expect(await invoke("notify-denied", denied.activationId, "supported")).toBe(true);
+    expect(watchers).toHaveLength(0);
+    expect(await invoke("notify-allowed", allowed.activationId, "subscribe")).toBe(true);
+    await expect.poll(() => watchers.length).toBe(1);
+    const event = {
+      epoch: "epoch",
+      threadId: "thread",
+      kind: "failed",
+      key: JSON.stringify(["thread", "turn"]),
+      revision: 1,
+      timestamp: 10,
+      turnId: "turn",
+    };
+    watchers[0]!.receive(event);
+    await expect
+      .poll(() => invoke("notify-allowed", allowed.activationId, "events"))
+      .toEqual([event]);
+    await manager.select({
+      action: "disable",
+      id: "notify-allowed",
+      expectedRevision: (await manager.list()).configuration.revision,
+    });
+    await expect.poll(() => watchers[0]!.released).toBe(true);
+  } finally {
+    await manager.close();
+  }
+});
+
 it("serves catalog screenshots by registered id and index, caches hits, and rejects unknown or out-of-range requests", async () => {
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
   const shotUrl = `https://github.com/owner/preview-ext/releases/download/v1.0.0/shot-${Date.now()}.png`;

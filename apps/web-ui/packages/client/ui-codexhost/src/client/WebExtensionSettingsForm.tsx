@@ -6,7 +6,14 @@ import {
   type JsonObject,
   type JsonValue,
 } from "@codexhost/shared-contracts";
-import { Button, SelectField, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Button,
+  SelectField,
+  SettingsGroup,
+  SettingsRow,
+  Switch,
+  settingsControlStyles,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { webExtensionsTransport, type ExtensionsTransport } from "./extensions-host-adapter.ts";
 import {
   buildDefaultSettings,
@@ -210,10 +217,10 @@ export function WebExtensionSettingsForm({
   };
 
   return (
-    <section className={css.settingsSection} data-web-extension-settings={extensionId}>
-      <div className={css.sectionHeader}>
-        <div className={css.sectionHeading}>
-          <h3 className={css.sectionTitle}>{t("extensions.settings.title")}</h3>
+    <section className={css.groupSection} data-web-extension-settings={extensionId}>
+      <div className={css.groupHeaderRow}>
+        <div className={css.groupHeading}>
+          <h3 className={css.groupTitle}>{t("extensions.settings.title")}</h3>
           {!enabled && (
             <span className={css.sectionNote}>{t("extensions.settings.disabledHint")}</span>
           )}
@@ -231,7 +238,7 @@ export function WebExtensionSettingsForm({
           )}
           {phase === "ready" && (
             <Button
-              variant="outline"
+              variant="ghost"
               size="sm"
               disabled={saveStatus.kind === "saving"}
               onClick={handleReset}
@@ -242,7 +249,11 @@ export function WebExtensionSettingsForm({
         </div>
       </div>
 
-      {phase === "loading" && <p className={css.hint}>{t("extensions.settings.loading")}</p>}
+      {phase === "loading" && (
+        <p className={css.centeredHint} role="status">
+          {t("extensions.settings.loading")}
+        </p>
+      )}
 
       {phase === "failed" && (
         <div className={css.inlineNotice} data-tone="danger" role="alert">
@@ -266,7 +277,7 @@ export function WebExtensionSettingsForm({
       )}
 
       {phase === "ready" && (
-        <div className={css.settingsList}>
+        <SettingsGroup aria-label={t("extensions.settings.title")}>
           {schema.map((field) => {
             const controlId = `${baseId}-${field.key}`;
             const label = resolveLocalizedExtensionText(field.label, locale);
@@ -275,27 +286,27 @@ export function WebExtensionSettingsForm({
               : undefined;
 
             return (
-              <div key={field.key} className={css.settingRow} data-setting-key={field.key}>
-                <div className={css.settingMeta}>
+              <SettingsRow
+                key={field.key}
+                data-setting-key={field.key}
+                title={
                   <label htmlFor={controlId} className={css.settingLabel}>
                     {label}
                   </label>
-                  {description && <p className={css.settingDescription}>{description}</p>}
-                </div>
-                <div className={css.settingControl}>
-                  {field.type === "boolean" && (
+                }
+                description={description}
+                control={
+                  field.type === "boolean" ? (
                     <Switch
                       label={label}
                       checked={Boolean(values[field.key])}
                       onChange={(checked) => updateField(field.key, checked)}
                     />
-                  )}
-
-                  {field.type === "string" && (
+                  ) : field.type === "string" ? (
                     <input
                       id={controlId}
                       type="text"
-                      className={css.settingTextInput}
+                      className={`${settingsControlStyles.input} ${css.settingTextInput}`}
                       value={draftStrings[field.key] ?? String(values[field.key] ?? "")}
                       placeholder={
                         field.placeholder
@@ -318,13 +329,11 @@ export function WebExtensionSettingsForm({
                         }
                       }}
                     />
-                  )}
-
-                  {field.type === "number" && (
+                  ) : field.type === "number" ? (
                     <input
                       id={controlId}
                       type="number"
-                      className={css.settingNumberInput}
+                      className={`${settingsControlStyles.input} ${css.settingNumberInput}`}
                       min={field.min}
                       max={field.max}
                       step={field.step}
@@ -364,9 +373,7 @@ export function WebExtensionSettingsForm({
                         }
                       }}
                     />
-                  )}
-
-                  {field.type === "range" && (
+                  ) : field.type === "range" ? (
                     <div className={css.settingRange}>
                       <input
                         id={controlId}
@@ -414,9 +421,7 @@ export function WebExtensionSettingsForm({
                         {String(values[field.key] ?? field.min)}
                       </output>
                     </div>
-                  )}
-
-                  {field.type === "select" && (
+                  ) : (
                     <SelectField
                       id={controlId}
                       className={css.settingSelect}
@@ -429,12 +434,12 @@ export function WebExtensionSettingsForm({
                       }))}
                       onChange={(next) => updateField(field.key, next)}
                     />
-                  )}
-                </div>
-              </div>
+                  )
+                }
+              />
             );
           })}
-        </div>
+        </SettingsGroup>
       )}
     </section>
   );

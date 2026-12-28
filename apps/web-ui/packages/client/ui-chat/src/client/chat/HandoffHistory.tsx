@@ -4,6 +4,7 @@ import type { ThreadHandoffHistoryPage, ThreadHandoffMetadata } from "@codexhost
 import type { ChatViewSlotProps } from "../contract/slots.ts";
 import { markdownLabels } from "../markdown-labels.ts";
 import { HandoffDivider, type HandoffDividerProps } from "./HandoffDivider.tsx";
+import { useChatVirtualState } from "./virtual-state-context.tsx";
 import messageCss from "./MessageItem.module.css";
 import css from "./HandoffDivider.module.css";
 
@@ -20,39 +21,63 @@ export function HandoffHistory({
   ...dividerProps
 }: HandoffHistoryProps): ReactNode {
   const { handoff, t } = dividerProps;
-  const [request, setRequest] = useState<{ beforeTurn?: number }>({});
-  const [pages, setPages] = useState<ThreadHandoffHistoryPage[]>([]);
-  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const virtualState = useChatVirtualState();
+  const cached = virtualState?.getHandoffHistory(targetId);
+  const [request, setRequest] = useState<{ beforeTurn?: number } | null>(() =>
+    cached?.state === "ready" || cached?.state === "error"
+      ? null
+      : cached?.beforeTurn !== undefined
+        ? { beforeTurn: cached.beforeTurn }
+        : {},
+  );
+  const [pages, setPages] = useState<readonly ThreadHandoffHistoryPage[]>(
+    () => cached?.pages ?? [],
+  );
+  const [state, setState] = useState<"loading" | "ready" | "error">(
+    () => cached?.state ?? "loading",
+  );
   const labels = useMemo(() => markdownLabels(t), [t]);
 
   useEffect(() => {
+    if (request === null) return;
     let current = true;
     void readHistory(targetId, request.beforeTurn)
       .then((page) => {
         if (!current) return;
         setPages((loaded) => {
-          if (request.beforeTurn === undefined) return [page];
-          const firstTurn = page.turns[0]?.turnNumber;
-          if (
-            loaded.some(
+          let next: readonly ThreadHandoffHistoryPage[];
+          if (request.beforeTurn === undefined) {
+            next = [page];
+          } else {
+            const firstTurn = page.turns[0]?.turnNumber;
+            next = loaded.some(
               (existing) =>
                 existing.nextBeforeTurn === page.nextBeforeTurn &&
                 existing.turns[0]?.turnNumber === firstTurn,
             )
-          ) {
-            return loaded;
+              ? loaded
+              : [page, ...loaded];
           }
-          return [page, ...loaded];
+          virtualState?.setHandoffHistory(targetId, { pages: next, state: "ready" });
+          return next;
         });
         setState("ready");
+        setRequest(null);
       })
       .catch(() => {
-        if (current) setState("error");
+        if (current) {
+          setState("error");
+          virtualState?.setHandoffHistory(targetId, {
+            pages,
+            state: "error",
+            beforeTurn: request.beforeTurn,
+          });
+        }
       });
     return () => {
       current = false;
     };
-  }, [targetId, readHistory, request]);
+  }, [targetId, readHistory, request, virtualState]);
 
   const oldestPage = pages[0];
   const nextBeforeTurn = oldestPage?.nextBeforeTurn ?? null;
@@ -82,7 +107,7 @@ export function HandoffHistory({
       {state === "error" ? (
         <div className={css.historyStatus} role="status">
           <span>{t("handoff.historyUnavailable")}</span>
-          <Button size="sm" onClick={() => fetchPage(request.beforeTurn)}>
+          <Button size="sm" onClick={() => fetchPage(request?.beforeTurn ?? cached?.beforeTurn)}>
             {t("retry")}
           </Button>
         </div>

@@ -119,7 +119,9 @@ export interface RendererNativeInferenceRoute {
 }
 
 export function createRendererNativeInferenceRoute(
-  onChange: () => void,
+  // Re-resolve the current client and draft before applying any asynchronous decision.
+  revalidate: (previouslyIndependent: boolean) => void,
+  composer?: Element,
 ): RendererNativeInferenceRoute {
   let route: Route | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -134,6 +136,28 @@ export function createRendererNativeInferenceRoute(
     clearTimer();
     route = null;
   };
+  const doc = composer?.ownerDocument;
+  const Observer = doc?.defaultView?.IntersectionObserver;
+  // Desktop keeps background tabs mounted. Wait for the first intersection
+  // before issuing any RPCs, even for a Composer first discovered in a hidden tab.
+  let intersecting = !Observer;
+  let active = intersecting && !doc?.hidden;
+  const syncVisibility = (): void => {
+    const next = intersecting && !doc?.hidden;
+    if (disposed || active === next) return;
+    active = next;
+    const previous = route?.independent ?? false;
+    if (!active) invalidate();
+    if (active || previous) revalidate(previous);
+  };
+  const observer =
+    Observer &&
+    new Observer((entries) => {
+      intersecting = entries.at(-1)?.isIntersecting === true;
+      syncVisibility();
+    });
+  if (composer) observer?.observe(composer);
+  doc?.addEventListener("visibilitychange", syncVisibility);
   const check = (current: Route): void => {
     const generation = ++requestGeneration;
     clearTimer();
@@ -143,13 +167,14 @@ export function createRendererNativeInferenceRoute(
         return;
       clearTimer();
       current.pending = false;
+      const previous = current.independent;
       current.independent = independent;
       current.checkedAt = Date.now();
       timer = setTimeout(() => {
         timer = null;
-        if (!disposed && route === current) onChange();
+        if (!disposed && route === current) revalidate(current.independent);
       }, REFRESH_MS);
-      onChange();
+      if (previous !== independent) revalidate(previous);
     };
     // Retain only a same-target proof during bounded revalidation, never after failure.
     timer = setTimeout(() => {
@@ -187,7 +212,7 @@ export function createRendererNativeInferenceRoute(
   };
   return {
     update(client, threadId, eligible, draft = null) {
-      if (disposed || !eligible || !client) {
+      if (disposed || !active || !eligible || !client) {
         invalidate();
         return false;
       }
@@ -221,6 +246,8 @@ export function createRendererNativeInferenceRoute(
     },
     dispose() {
       disposed = true;
+      observer?.disconnect();
+      doc?.removeEventListener("visibilitychange", syncVisibility);
       invalidate();
     },
   };

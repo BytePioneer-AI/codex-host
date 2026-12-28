@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+  MAX_USAGE_OUTPUT_TIMINGS,
   mergeUsageOutputTimings,
   threadUsageSnapshotSchema,
   usageMeasurementsSchema,
@@ -78,4 +79,21 @@ it("deduplicates concurrent observations deterministically using the earliest co
   expect(mergeUsageOutputTimings([delayed], [timing])).toEqual([timing]);
   expect(mergeUsageOutputTimings([timing], [delayed])).toEqual([timing]);
   expect(mergeUsageOutputTimings([timing], [timing])).toEqual([timing]);
+});
+
+it("bounds outputTimings to the most recently completed requests across merge and schema parse", () => {
+  const total = MAX_USAGE_OUTPUT_TIMINGS + 20;
+  const entries = Array.from({ length: total }, (_, index) => ({
+    ...timing,
+    requestId: `req-${String(index).padStart(4, "0")}`,
+    startedAtMs: 1_000 + index * 100,
+    completedAtMs: 1_050 + index * 100,
+  }));
+  const merged = mergeUsageOutputTimings(entries.slice(0, 100), entries.slice(100));
+  expect(merged).toHaveLength(MAX_USAGE_OUTPUT_TIMINGS);
+  expect(merged[0]?.requestId).toBe("req-0020");
+  expect(merged.at(-1)?.requestId).toBe(`req-${String(total - 1).padStart(4, "0")}`);
+
+  const parsed = usageMeasurementsSchema.parse({ outputTimings: entries });
+  expect(parsed.outputTimings).toEqual(merged);
 });

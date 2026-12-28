@@ -38,17 +38,24 @@ import {
   nativeTurnRefSchema,
 } from "@codexhost/shared-contracts";
 import {
+  canonicalDevinThinkingOptionId,
+  decodeDevinThinkingValue,
   devinCapabilities,
   devinCatalog,
   devinConfigurationState,
   devinThinking,
-  devinThinkingOptionId,
   devinModels,
   normalizeStoredDevinModelRef,
+  normalizeStoredDevinThinkingOptionId,
   devinModes,
   devinNativeModel,
 } from "./models.js";
-import { DevinTransport, type DevinSessionInfo, type DevinTransportOptions } from "./transport.js";
+import {
+  DevinTransport,
+  DevinTransportError,
+  type DevinSessionInfo,
+  type DevinTransportOptions,
+} from "./transport.js";
 import { listDevinSessionCandidates, resolveDevinSessionCandidate } from "./import.js";
 import { DevinTurnOutput, devinPromptTurnKey, devinSnapshot } from "./projection.js";
 import { DevinInteractions } from "./interactions.js";
@@ -56,6 +63,7 @@ import { DevinAccountQuota } from "./account-usage.js";
 import { createDevinAuth, type DevinAuthController } from "./auth.js";
 import {
   DevinHistoryError,
+  assertDevinCheckpointOwner,
   deriveDevinHistory,
   devinAddedPromptKey,
   devinCheckpoint,
@@ -77,6 +85,7 @@ export function devinError(error: unknown): HarnessError {
   );
   if (error instanceof DevinHistoryError)
     return { code: error.code, message, retryable: error.code === "sessionBusy" };
+  if (error instanceof DevinTransportError) return { code: error.code, message, retryable: false };
   const code = /not installed/iu.test(message)
     ? "notInstalled"
     : /auth|not logged in|login|unauthorized|credential/iu.test(message)
@@ -96,6 +105,7 @@ function rejected(code: HarnessError["code"], message: string): { ok: false; err
 const openingSessions = new WeakSet<DevinSession>();
 export class DevinAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredDevinModelRef;
+  readonly normalizeStoredThinkingOptionId = normalizeStoredDevinThinkingOptionId;
   readonly harnessId = harnessIdSchema.parse("devin");
   readonly auth: HarnessAuthCapability;
   readonly #auth: DevinAuthController;
@@ -167,13 +177,12 @@ export class DevinAdapter implements HarnessAdapter {
     const cwd = path.resolve(input.cwd ?? process.cwd());
     // Status-only observations must not replace the selected Harness's full catalog.
     const key = input.purpose === "availability" ? JSON.stringify([cwd, input.purpose]) : cwd;
-    const cached = this.#inspections.get(key);
     if (input.refresh) {
       this.#inspections.clear();
-      if (cached && this.#inspectionTasks.has(cached)) this.#inspections.set(key, cached);
+    } else {
+      const current = this.#inspections.get(key);
+      if (current) return current;
     }
-    const current = this.#inspections.get(key);
-    if (current) return current;
     const result = (async (): Promise<HarnessInspection> => {
       if (input.purpose === "availability") {
         try {
@@ -304,9 +313,13 @@ export class DevinAdapter implements HarnessAdapter {
       }
       if (input.kind === "rollbackLastTurn") {
         const state = session.initialState;
+        const expectedThinkingOptionId =
+          input.thinkingOptionId && canonicalDevinThinkingOptionId(input.thinkingOptionId);
         if (
           (input.model && !isDeepStrictEqual(state.effectiveModel, input.model)) ||
-          (input.thinkingOptionId && state.effectiveThinkingOptionId !== input.thinkingOptionId) ||
+          (input.thinkingOptionId &&
+            (!expectedThinkingOptionId ||
+              state.effectiveThinkingOptionId !== expectedThinkingOptionId)) ||
           (input.permissionModeId && state.effectivePermissionModeId !== input.permissionModeId)
         )
           throw new Error("Devin rollback did not preserve the requested configuration");
@@ -333,25 +346,25 @@ export class DevinAdapter implements HarnessAdapter {
   async #derive(input: DevinHistoryInput) {
     if (input.sourceRef.harnessId !== this.harnessId)
       throw new DevinHistoryError("invalidRequest", "Session belongs to another Harness");
-    if (
-      input.kind === "fork" &&
-      (input.checkpoint.harnessId !== this.harnessId ||
-        input.checkpoint.nativeSessionId !== input.sourceRef.nativeSessionId)
-    )
-      throw new DevinHistoryError(
-        "checkpointNotFound",
-        "Checkpoint does not belong to the source Session",
-      );
     const options = await this.#resolveTransportOptions(input.cwd, input.environment);
     const live = [...this.#sessions].find(
       (session) => session.transport.sessionId === input.sourceRef.nativeSessionId,
     );
-    if (live) return live.withHistory(() => deriveDevinHistory(input, live.transport, options));
+    if (live) {
+      if (!live.transport.nativeHistory)
+        throw new DevinHistoryError(
+          "unsupported",
+          "Devin did not negotiate the native revert extension",
+        );
+      return live.withHistory(() => deriveDevinHistory(input, live.transport, options));
+    }
     const source = new DevinTransport(options);
     let derived: Awaited<ReturnType<typeof deriveDevinHistory>> | undefined;
     let derivationError: unknown;
     try {
-      await source.open(input.sourceRef.nativeSessionId, true);
+      await source.open(input.sourceRef.nativeSessionId, true, true, () =>
+        assertDevinCheckpointOwner(input),
+      );
       derived = await deriveDevinHistory(input, source, options);
       return derived;
     } catch (error) {
@@ -641,9 +654,11 @@ export class DevinSession implements HarnessSession {
         value = devinNativeModel(this.info, command.model.id);
         configId = devinModels(this.info).configId;
       } else if (command.type === "thinking.select") {
-        const native = thinking.values.find(
-          ({ value }) => devinThinkingOptionId(value) === command.thinkingOptionId,
-        );
+        const requestedNativeValue = decodeDevinThinkingValue(command.thinkingOptionId);
+        const native =
+          requestedNativeValue === undefined
+            ? undefined
+            : thinking.values.find(({ value }) => value === requestedNativeValue);
         if (!native || !thinking.selector)
           return rejected(
             "invalidRequest",

@@ -551,7 +551,7 @@ export function createSidebarRightStore(
         );
       },
       // A floating pane holds one tab; docking it back lands in the active
-      // docked pane, and only a page is subject to the merge rule there.
+      // docked pane and reveals the column, with page tabs merging if needed.
       unfloatPane: (d, sessionId: string, paneId: PaneId) => {
         d.bySession = seat(d, sessionId, (s) =>
           advance(
@@ -560,9 +560,11 @@ export function createSidebarRightStore(
               const floated = getPane(state, paneId).tabs[0];
               const plan = (): readonly LayoutOp[] => planUnfloatPane(state, paneId);
               /* v8 ignore next -- a floating pane holds exactly one tab. */
-              return floated === undefined
-                ? plan()
-                : arriving(state, floated, activeDockPaneId(state), plan);
+              const dockOps =
+                floated === undefined
+                  ? plan()
+                  : arriving(state, floated, activeDockPaneId(state), plan);
+              return [...planSetExpanded(state, true), ...dockOps];
             },
             seed,
           ),

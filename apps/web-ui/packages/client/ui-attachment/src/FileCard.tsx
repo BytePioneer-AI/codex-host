@@ -3,6 +3,7 @@ import {
   FileTypeIcon,
   fileSizeText,
   IconCloseFillRegular,
+  StateDot,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import css from "./FileCard.module.css";
 
@@ -55,7 +56,11 @@ export function FileCard({
   return (
     <div className={`${css.card}${retryable ? ` ${css.failed}` : ""}`} title={name}>
       <span className={css.icon} aria-hidden>
-        {state === "uploading" ? <span className={css.spinner} /> : <FileTypeIcon path={name} />}
+        {state === "uploading" ? (
+          <StateDot state="ongoing" size={20} inheritColor />
+        ) : (
+          <FileTypeIcon path={name} />
+        )}
       </span>
       {retryable ? (
         <button

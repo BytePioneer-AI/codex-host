@@ -10,6 +10,7 @@ import {
   type RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 import { AcpProcess, AcpSessionRouter } from "@codexhost/adapter-acp";
+import type { HarnessError } from "@codexhost/harness-adapter";
 import { devinInvocation } from "./command.js";
 import { devinApiKey } from "./credentials.js";
 import { listDevinSessions } from "./sessions.js";
@@ -26,6 +27,14 @@ export interface DevinTransportOptions {
   environment: NodeJS.ProcessEnv;
   command?: string;
   timeoutMs?: number;
+}
+export class DevinTransportError extends Error {
+  constructor(
+    readonly code: HarnessError["code"],
+    message: string,
+  ) {
+    super(message);
+  }
 }
 export type DevinSessionInfo = (NewSessionResponse | LoadSessionResponse) & {
   nativeHistory?: boolean;
@@ -116,19 +125,39 @@ export class DevinTransport {
         meta?.["cognition.ai/revert"] === true &&
         meta?.["cognition.ai/revertHistoryRewound"] === true &&
         meta?.["cognition.ai/revertByUserMessageId"] === true;
-      // Devin 3000.11+ requires an explicit authenticate call carrying the API
-      // key in _meta.api_key on its browser method, which then skips PKCE.
-      // Without a key, never trigger the browser flow implicitly — let the
-      // following request surface authenticationRequired instead.
-      const authMethod = init.authMethods?.find(
-        (method) => method.id === DEVIN_API_KEY_AUTH_METHOD,
-      )?.id;
-      const apiKey = authMethod ? await devinApiKey(this.options.environment) : undefined;
-      if (authMethod && apiKey)
-        await acp.bounded(
-          connection.authenticate({ methodId: authMethod, _meta: { api_key: apiKey } }),
-          timeoutMs,
-        );
+      // Devin 3000.11+ advertises `devin-browser` when authentication is required
+      // and accepts `_meta.api_key` in place of its interactive PKCE flow.
+      // Without a usable key, fail fast as authenticationRequired rather than
+      // proceeding unauthenticated into session/list or session/new.
+      const authMethods = init.authMethods ?? [];
+      if (authMethods.length > 0) {
+        const authMethod = authMethods.find(
+          (method) => method.id === DEVIN_API_KEY_AUTH_METHOD,
+        )?.id;
+        const apiKey = authMethod ? await devinApiKey(this.options.environment) : undefined;
+        if (!authMethod || !apiKey) {
+          throw new DevinTransportError(
+            "authenticationRequired",
+            "Devin CLI authentication is required (run `devin auth login` or configure a Devin API key)",
+          );
+        }
+        try {
+          await acp.bounded(
+            connection.authenticate({ methodId: authMethod, _meta: { api_key: apiKey } }),
+            timeoutMs,
+          );
+        } catch (error) {
+          if (acp.isClosedOrFaulted) throw error;
+          const detail =
+            error instanceof Error && error.message.trim()
+              ? error.message.replaceAll(apiKey, "[redacted]")
+              : "";
+          throw new DevinTransportError(
+            "authenticationRequired",
+            detail ? `Devin authentication failed: ${detail}` : "Devin CLI authentication failed",
+          );
+        }
+      }
       return acp;
     } catch (error) {
       await this.close();
@@ -136,11 +165,22 @@ export class DevinTransport {
     }
   }
 
-  async open(sessionId?: string, requireSameCwd = false): Promise<DevinSessionInfo> {
+  async open(
+    sessionId?: string,
+    requireSameCwd = false,
+    requireNativeHistory = false,
+    beforeLoad?: () => void,
+  ): Promise<DevinSessionInfo> {
     if (this.#closed || this.#process) throw new Error("Devin transport cannot be reopened");
-    const acp = await this.#connect(Boolean(sessionId));
+    const acp = await this.#connect(Boolean(sessionId) && !requireNativeHistory);
     const { connection } = acp;
     try {
+      if (requireNativeHistory && !this.nativeHistory)
+        throw new DevinTransportError(
+          "unsupported",
+          "Devin did not negotiate the native revert extension",
+        );
+      beforeLoad?.();
       this.sessionId = sessionId ?? "";
       // Derivation must not use load's cwd parameter to silently relocate its source.
       if (sessionId && requireSameCwd && this.nativeHistory) await this.verifyCwd(this.options.cwd);

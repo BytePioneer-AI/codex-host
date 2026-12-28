@@ -2,9 +2,9 @@
 
 Gate A 已证明 Codex Desktop 可以通过 Shim 透明使用当前安装对应的官方 app-server，Gate C 已证明本地 Pi RPC 能执行 Agent Loop。当前尚缺的事实是：Codex Renderer 中的 Harness 选择能否在用户首次发送时到达 codexhost，使 Host 有机会在 Codex 和 Pi 之间路由。
 
-Paseo 拥有自己的 Composer 源码，因此可以在 submit callback 中直接读取当前 Provider、Model 和 cwd。codexhost 不拥有 Codex Renderer 源码，但可以借鉴这一语义：发送动作发生时读取当前选择，不提前创建 Session，也不在发送后猜测归属。
+提交动作发生时应直接读取当前 Provider、Model 和 cwd 选择，不提前创建 Session，也不在发送后猜测归属。codexhost 不拥有 Codex Renderer 源码，但可以遵循同一语义。
 
-CodexPlusPlus 证明了当前 Codex Desktop 可以通过 direct CDP 注入脚本、动态加载 Renderer chunk，并包装 dispatcher、app-server client `sendRequest`或 `electronBridge.sendMessageFromView`。codexhost 只参考这些行为事实并独立实现，不复制 AGPL 代码。
+当前 Codex Desktop 可以通过 direct CDP 注入脚本、动态加载 Renderer chunk，并包装 dispatcher、app-server client `sendRequest`或 `electronBridge.sendMessageFromView`。codexhost 基于这些已验证的行为事实独立实现，不复制第三方 AGPL 代码。
 
 本 change 只关闭下面这条链路：
 

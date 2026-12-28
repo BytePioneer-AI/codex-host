@@ -4,6 +4,7 @@ import type { HarnessOutput, HarnessSession } from "@codexhost/harness-adapter";
 import {
   harnessInspectionSchema,
   harnessPermissionModeIdSchema,
+  harnessThinkingOptionIdSchema,
   hostTurnIdSchema,
   nativeCheckpointRefSchema,
   nativeSessionRefSchema,
@@ -207,6 +208,30 @@ describe("Devin exact native history", () => {
       expect(histories.get("source")).toEqual(["u1", "u2", "u3"]);
     },
   );
+  it("returns unsupported when history.fork is false even if checkpoint does not belong to sourceRef", async () => {
+    negotiated = false;
+    const foreignCheckpoint = { ...checkpoint("step-u1"), nativeSessionId: "other-session" };
+    expect(
+      await adapter.open({
+        kind: "fork",
+        sourceRef,
+        checkpoint: foreignCheckpoint,
+        cwd,
+      }),
+    ).toMatchObject({ ok: false, error: { code: "unsupported" } });
+
+    const live = await value(await adapter.open({ kind: "resume", nativeRef: sourceRef, cwd }));
+    expect(live.capabilities.history.fork).toBe(false);
+    expect(
+      await adapter.open({
+        kind: "fork",
+        sourceRef,
+        checkpoint: foreignCheckpoint,
+        cwd,
+      }),
+    ).toMatchObject({ ok: false, error: { code: "unsupported" } });
+    expect(DevinTransport.prototype.historyRequest).not.toHaveBeenCalled();
+  });
   it.each([
     ["step-u2", ["u1", "u2"]],
     ["step-u3", ["u1", "u2", "u3"]],
@@ -397,6 +422,87 @@ describe("Devin exact native history", () => {
     });
     expect(result).toMatchObject({ ok: false });
     expect(!result.ok && result.error.message).toContain("source history changed");
+  });
+  it("compares rollback Thinking by canonical ID for legacy and escaped inputs", async () => {
+    const legacyHigh = harnessThinkingOptionIdSchema.parse(
+      `devin.${Buffer.from("high", "utf8").toString("base64url")}`,
+    );
+    const result = await adapter.open({
+      kind: "rollbackLastTurn",
+      sourceRef,
+      cwd,
+      model: devinModelRef("b"),
+      thinkingOptionId: legacyHigh,
+      permissionModeId: harnessPermissionModeIdSchema.parse("plan"),
+    });
+    const child = await value(result);
+    expect(child.initialState).toMatchObject({
+      effectiveModel: devinModelRef("b"),
+      effectiveThinkingOptionId: "high",
+      effectivePermissionModeId: "plan",
+    });
+    await child.close();
+
+    // Escaped `devin.raw:...` thinking option also passes canonical rollback verification.
+    const baseConfigure = present(
+      vi.mocked(DevinTransport.prototype.configure).getMockImplementation(),
+    );
+    vi.spyOn(DevinTransport.prototype, "configure").mockImplementation(async function (
+      this: DevinTransport,
+      configId,
+      selected,
+    ) {
+      const response = await baseConfigure.call(this, configId, selected);
+      const effort = response.configOptions.find((option) => option.id === "effort");
+      if (effort?.type === "select") {
+        effort.options = [...effort.options, { value: "devin.aGlnaA", name: "Literal Legacy" }];
+        if (configId === "effort" && selected === "devin.aGlnaA") {
+          effort.currentValue = "devin.aGlnaA";
+        }
+      }
+      return response;
+    });
+    const escapedChild = await value(
+      await adapter.open({
+        kind: "rollbackLastTurn",
+        sourceRef,
+        cwd,
+        model: devinModelRef("b"),
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("devin.raw:devin.aGlnaA"),
+        permissionModeId: harnessPermissionModeIdSchema.parse("plan"),
+      }),
+    );
+    expect(escapedChild.initialState).toMatchObject({
+      effectiveModel: devinModelRef("b"),
+      effectiveThinkingOptionId: "devin.raw:devin.aGlnaA",
+      effectivePermissionModeId: "plan",
+    });
+    await escapedChild.close();
+    vi.mocked(DevinTransport.prototype.configure).mockImplementation(baseConfigure);
+
+    // A later permission update that reverts thought_level still fails preservation check.
+    const original = present(vi.mocked(DevinTransport.prototype.configure).getMockImplementation());
+    vi.spyOn(DevinTransport.prototype, "configure").mockImplementation(async function (
+      this: DevinTransport,
+      configId,
+      selected,
+    ) {
+      const response = await original.call(this, configId, selected);
+      if (configId === "mode")
+        present(response.configOptions.find((option) => option.id === "effort")).currentValue =
+          "low";
+      return response;
+    });
+    const reverted = await adapter.open({
+      kind: "rollbackLastTurn",
+      sourceRef,
+      cwd,
+      model: devinModelRef("b"),
+      thinkingOptionId: legacyHigh,
+      permissionModeId: harnessPermissionModeIdSchema.parse("plan"),
+    });
+    expect(reverted).toMatchObject({ ok: false });
+    expect(!reverted.ok && reverted.error.message).toContain("did not preserve");
   });
   it("checks combined configuration after the final permission selection", async () => {
     const original = present(vi.mocked(DevinTransport.prototype.configure).getMockImplementation());

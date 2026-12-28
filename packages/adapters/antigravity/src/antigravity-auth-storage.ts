@@ -489,11 +489,15 @@ export class AntigravityAuthStorage {
       : [ANTIGRAVITY_KEYRING_ACCOUNT, ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT];
   }
 
-  async #liveKeyringAccountForWrite(payload: AntigravityOAuthTokenPayload): Promise<string> {
-    if (payload.unified === true || (await this.hasUnifiedSessionMarker())) {
-      return ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT;
+  // agy selects one credential using this marker, while our readback tries both.
+  // Publish the new selection after writing its credential and before retiring the old one.
+  async #syncUnifiedSessionMarker(unified: boolean): Promise<void> {
+    if (unified === (await this.hasUnifiedSessionMarker())) return;
+    if (unified) {
+      await atomicWriteFile0600(this.#platform, this.unifiedSessionMarkerPath, "");
+    } else {
+      await rm(this.unifiedSessionMarkerPath, { force: true });
     }
-    return ANTIGRAVITY_KEYRING_ACCOUNT;
   }
 
   async detectActiveExternalWriters(
@@ -681,13 +685,14 @@ export class AntigravityAuthStorage {
   }
 
   async writeLiveCredential(payload: AntigravityOAuthTokenPayload): Promise<void> {
-    const account = await this.#liveKeyringAccountForWrite(payload);
-    const staleAccount =
-      account === ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT
-        ? ANTIGRAVITY_KEYRING_ACCOUNT
-        : ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT;
+    const unified = payload.unified === true;
+    const account = unified ? ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT : ANTIGRAVITY_KEYRING_ACCOUNT;
+    const staleAccount = unified
+      ? ANTIGRAVITY_KEYRING_ACCOUNT
+      : ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT;
     if (this.#platform === "darwin" || this.#platform === "win32") {
       await this.#writeKeychain(ANTIGRAVITY_KEYRING_SERVICE, account, payload);
+      await this.#syncUnifiedSessionMarker(unified);
       await this.#deleteKeychain(ANTIGRAVITY_KEYRING_SERVICE, staleAccount);
       return;
     }
@@ -713,6 +718,7 @@ export class AntigravityAuthStorage {
             output.exitCode,
           );
         }
+        await this.#syncUnifiedSessionMarker(unified);
         const clearOutput = await this.#runCommand(
           "secret-tool",
           ["clear", "service", ANTIGRAVITY_KEYRING_SERVICE, "username", staleAccount],
@@ -727,15 +733,10 @@ export class AntigravityAuthStorage {
         }
         return;
       }
-      const targetPath =
-        account === ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT
-          ? this.unifiedFallbackTokenFilePath
-          : this.fallbackTokenFilePath;
-      const stalePath =
-        account === ANTIGRAVITY_UNIFIED_KEYRING_ACCOUNT
-          ? this.fallbackTokenFilePath
-          : this.unifiedFallbackTokenFilePath;
+      const targetPath = unified ? this.unifiedFallbackTokenFilePath : this.fallbackTokenFilePath;
+      const stalePath = unified ? this.fallbackTokenFilePath : this.unifiedFallbackTokenFilePath;
       await atomicWriteFile0600(this.#platform, targetPath, `${serialized}\n`);
+      await this.#syncUnifiedSessionMarker(unified);
       await rm(stalePath, { force: true });
       return;
     }

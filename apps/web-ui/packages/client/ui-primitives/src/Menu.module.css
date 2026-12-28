@@ -13,7 +13,7 @@
   flex-direction: column;
   gap: 0;
   border: 0;
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
   box-shadow: var(--dsw-elevation-prominent);
   /* Elevated surface: the scrollbar thumb takes the l2 elevation tokens. The
      declaration sits on the card rather than on `.scrollable .viewport`
@@ -56,8 +56,31 @@
   transform-origin: left center;
 }
 
-.list[data-placed="true"]:not(.phoneList) {
-  animation: menu-enter var(--dsw-duration-fast) var(--dsw-ease-snappy);
+/* Keep opacity off `.list` so it never forms a Backdrop Root that suppresses
+ * `MenuSurface`'s `.material` `backdrop-filter` while entering or leaving. */
+.list[data-placed="true"]:not(.phoneList):not([data-leaving="true"]) {
+  animation: menu-enter var(--dsw-duration-fast) var(--dsw-ease-snappy) backwards;
+}
+
+.list[data-placed="true"]:not(.phoneList):not([data-leaving="true"]) > * {
+  animation: menu-fade-in var(--dsw-duration-fast) var(--dsw-ease-snappy) backwards;
+}
+
+/* Menus hosting fixed-position component submenu cards fade in without a
+ * transform so the list never becomes a containing block for an open card. */
+.list[data-placed="true"]:not(.phoneList):not([data-leaving="true"]):has(
+    [data-menu-submenu-component]
+  ) {
+  animation-name: menu-enter-fade;
+}
+
+.list[data-leaving="true"]:not(.phoneList) {
+  pointer-events: none;
+  animation: menu-exit var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+.list[data-leaving="true"]:not(.phoneList) > * {
+  animation: menu-fade-out var(--dsw-duration-fast) var(--dsw-ease-in) both;
 }
 
 /* Portal mode: fixed in the viewport, coordinates supplied inline from the
@@ -85,9 +108,9 @@
 /* Viewport fit: the card stops 12px short of the viewport's top/bottom edges
  * (the portal MARGIN in Menu.tsx; the top side widens to the frame's published
  * overlay inset) and taller content scrolls inside
- * .viewport, so a pinned .footer stays visible. Menus with submenu rows skip
- * this class — the overflow clip would crop the side card, so they rely on
- * staying short. */
+ * .viewport, so a pinned .footer stays visible. Menus with data-driven submenu
+ * rows skip this class — their absolute side card would be cropped by the
+ * overflow clip; component submenu cards are fixed-positioned and unaffected. */
 .scrollable {
   max-height: calc(100vh - 12px - max(12px, var(--dsh-frame-overlay-top, 12px)));
 }
@@ -98,12 +121,25 @@
   min-height: 0;
 }
 
+.submenuRows {
+  display: flex;
+  flex-direction: column;
+}
+
+.slideIndicator {
+  border-radius: var(--dsw-radius-md);
+}
+
+.compactList .slideIndicator {
+  border-radius: var(--dsw-radius-sm);
+}
+
 .scrollable .viewport {
   overflow-y: auto;
 }
 
-/* Desktop shell: keep sticky group headings pinned while WKWebView bounces. */
-:global(html[data-tauri-shell]) .scrollable .viewport {
+/* Desktop shell: keep sticky group headings pinned during edge rubber-banding. */
+:global(html:is([data-codexhost-shell], [data-tauri-shell])) .scrollable .viewport {
   overscroll-behavior-y: none;
 }
 
@@ -115,7 +151,14 @@
   flex-direction: column;
   margin-top: 3px;
   padding-top: 3px;
-  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  border-top: var(--dsw-hairline-width) solid
+    color-mix(in srgb, var(--dsw-alias-border-l2) 65%, transparent);
+}
+
+@media (min-resolution: 2dppx) {
+  .footer {
+    border-top-color: var(--dsw-alias-border-l2);
+  }
 }
 
 .searchRows {
@@ -157,6 +200,7 @@
 
 /* Menu cell: compact text, icon, and selection spacing. */
 .item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -182,16 +226,19 @@
   transform: scale(0.988);
 }
 
-.item:hover:not(:disabled) {
+/* When SlidingListHighlight is disabled (e.g. phone sidebar), fall back to static row fills. */
+[data-highlight-disabled] .item:hover:not(:disabled),
+[data-highlight-disabled] .item:focus-visible:not(:disabled),
+.phoneList .item[aria-expanded="true"]:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-/* Arrow navigation moves real focus, so the row the keyboard is on carries the
-   same fill the pointer gets: the fill is the row's focus indication, and the
-   browser's default ring would double it. */
+/* Keep an independent keyboard focus ring so focus remains visible even if the pointer
+   leaves the list or crosses a separator and hides SlidingListHighlight. */
 .item:focus-visible:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
-  outline: none;
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
 }
 
 .denseList .item {
@@ -241,8 +288,8 @@
 .itemIcon {
   display: inline-flex;
   flex: none;
-  width: 14px;
-  height: 14px;
+  min-width: 14px;
+  min-height: 14px;
   align-items: center;
   justify-content: center;
   color: var(--dsw-alias-menu-icon);
@@ -266,6 +313,22 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.itemValue {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+}
+
+.submenuChevron {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .shortcut {
@@ -295,7 +358,7 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-/* Destructive row: error text/icon, danger hover fill. */
+/* Destructive row: error text/icon, danger hover fill (via SlidingListHighlight or static fallback). */
 .danger {
   color: var(--dsw-alias-state-error-primary);
 }
@@ -304,13 +367,15 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
-.danger:hover:not(:disabled) {
+[data-highlight-disabled] .danger:hover:not(:disabled),
+[data-highlight-disabled] .danger:focus-visible:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover-danger);
 }
 
 .danger:focus-visible:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover-danger);
-  outline: none;
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
 }
 
 /* Heading row: non-interactive small grey text, padding aligned with items. */
@@ -324,9 +389,15 @@
 /* Separator cell (figma 122:9481): py 4 / px 2 around the hairline. l2, not
  * l1, for the same reason as .footer: l1 is near-invisible on this surface. */
 .separator {
-  height: 0.5px;
+  height: var(--dsw-hairline-width);
   margin: 3px 2px;
-  background: var(--dsw-alias-border-l2);
+  background: color-mix(in srgb, var(--dsw-alias-border-l2) 65%, transparent);
+}
+
+@media (min-resolution: 2dppx) {
+  .separator {
+    background: var(--dsw-alias-border-l2);
+  }
 }
 
 /* A data separator directly followed by a row that starts a group draws one
@@ -337,19 +408,31 @@
   display: none;
 }
 
-/* The submenu aligns with the parent's bottom edge. Its hit bridge covers
- * the menu inset and the 6px gap so pointer movement keeps it open. */
+/* Submenus open beside the parent row; downward menus align to the parent's top edge,
+ * while upward menus align to the parent's bottom edge. Directional enter/exit motion is
+ * handled by MenuSurface (`animateSide="right"` + `leaving`), and the hit bridge covers the gap. */
 .submenu {
   position: absolute;
-  top: auto;
-  bottom: -4px;
+  top: -4px;
+  bottom: auto;
   left: calc(100% + 10px);
   z-index: 101;
   min-width: 163px;
-  --dsh-menu-enter-x: calc(-1 * var(--dsw-enter-offset));
-  --dsh-menu-enter-y: 0px;
-  transform-origin: left bottom;
-  animation: menu-enter var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.list[data-side="top"] .submenu {
+  top: auto;
+  bottom: -4px;
+}
+
+/* Outside a card (hidden, single-row, and inline groups) the submenu surface
+ * only groups its rows in the tree and takes no box or paint. */
+.submenuInline {
+  display: contents;
+}
+
+.submenuInline > [aria-hidden="true"] {
+  display: none;
 }
 
 .submenu::before {
@@ -359,6 +442,11 @@
   bottom: 0;
   left: -10px;
   width: 10px;
+}
+
+.submenu[data-side="left"]::before {
+  left: auto;
+  right: -10px;
 }
 
 /* Only menus explicitly projected into the phone sidebar use this layout. */
@@ -387,25 +475,68 @@
 .phoneList .submenu {
   position: static;
   min-width: 0;
+  margin: 2px 0 4px 14px;
+  padding: 2px 0 2px 10px;
+  border-left: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 0;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   box-shadow: none;
   animation: none;
 }
 
+.phoneList .submenu > * {
+  animation: none;
+}
+
+.phoneList .submenuChevronOpen {
+  transform: rotate(90deg);
+}
+
 @keyframes menu-enter {
   from {
-    opacity: 0;
     transform: translate(var(--dsh-menu-enter-x, 0px), var(--dsh-menu-enter-y, -4px))
       scale(var(--dsw-enter-scale));
+    box-shadow: none;
   }
   to {
-    opacity: 1;
     transform: translate(0, 0) scale(1);
   }
 }
 
+@keyframes menu-enter-fade {
+  from {
+    box-shadow: none;
+  }
+}
+
+@keyframes menu-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes menu-exit {
+  to {
+    transform: scale(0.98);
+    box-shadow: none;
+  }
+}
+
+@keyframes menu-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .list[data-placed="true"]:not(.phoneList),
-  .submenu {
+  .list[data-placed="true"]:not(.phoneList):not([data-leaving="true"]),
+  .list[data-placed="true"]:not(.phoneList):not([data-leaving="true"]) > *,
+  .list[data-leaving="true"]:not(.phoneList),
+  .list[data-leaving="true"]:not(.phoneList) > *,
+  .submenu,
+  .submenu > * {
     animation: none;
   }
 

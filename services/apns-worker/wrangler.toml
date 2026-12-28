@@ -1,0 +1,12 @@
+name = "codexhost-apns-gateway"
+main = "src/index.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = false
+
+[[routes]]
+pattern = "push.chost.dev"
+custom_domain = true
+
+[vars]
+APNS_TOPIC = "ai.bytepioneer.codexhost.ios"
+APNS_ALLOW_SANDBOX = "true"

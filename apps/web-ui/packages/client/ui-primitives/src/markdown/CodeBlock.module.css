@@ -16,6 +16,8 @@
   margin: 16px 0;
   color: var(--dsw-alias-label-primary);
   background: var(--dsl-code-block-background);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-stroke);
   border-radius: var(--dsl-code-block-border-radius);
 }
 
@@ -24,26 +26,27 @@
 }
 
 .bannerWrap {
-  position: sticky;
-  top: 0;
-  z-index: 6;
-  background-color: var(--dsw-alias-bg-base);
   border-top-left-radius: var(--dsl-code-block-border-radius);
   border-top-right-radius: var(--dsl-code-block-border-radius);
 }
 
 :global(body[data-codexhost-wallpaper]) .block {
-  background: color-mix(in srgb, var(--dsl-code-block-background) 84%, transparent);
-}
-
-:global(body[data-codexhost-wallpaper]) .bannerWrap {
-  background-color: transparent;
+  background: transparent;
 }
 
 :global(body[data-codexhost-wallpaper]) .banner {
   background: color-mix(in srgb, var(--dsl-code-block-banner-background-color) 88%, transparent);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
+}
+
+:global(body[data-codexhost-wallpaper]) .card > .bannerWrap > :global([data-code-block-banner]) {
+  background: color-mix(in srgb, var(--dsl-code-block-background) 84%, transparent);
+}
+
+:global(body[data-codexhost-wallpaper]) .block :where(pre),
+:global(body[data-codexhost-wallpaper]) .block :where(pre:global(.shiki)) {
+  background: color-mix(in srgb, var(--dsl-code-block-background) 84%, transparent) !important;
 }
 
 /* Top-level rows away from the viewport drop the blur; see near-viewport.ts. */
@@ -128,7 +131,7 @@
 }
 
 /* Shiki inlines its theme background var; route it to the repo token. */
-.block :where(pre.shiki) {
+.block :where(pre:global(.shiki)) {
   background: var(--dsl-code-block-background) !important;
 }
 
@@ -298,6 +301,7 @@
   .bannerWrap {
     border-radius: 0;
     background: transparent;
+    box-shadow: none;
   }
 
   .bannerWrap > :global([data-code-block-banner]) {

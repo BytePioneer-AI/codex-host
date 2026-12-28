@@ -31,12 +31,12 @@ export const Config: z<
   Config
 > = z.object({
   office: z.object({
-    maxCachedEntries: z.natural().min(1).max(Number.MAX_SAFE_INTEGER).default(8),
+    maxCachedEntries: z.natural().min(1).max(Number.MAX_SAFE_INTEGER).default(4),
     maxCachedBytes: z
       .natural()
       .min(1)
       .max(Number.MAX_SAFE_INTEGER)
-      .default(64 * 1024 * 1024),
+      .default(16 * 1024 * 1024),
     maxPending: z.natural().min(1).max(Number.MAX_SAFE_INTEGER).default(8),
     maxReaders: z.natural().min(1).max(Number.MAX_SAFE_INTEGER).default(32),
   }),

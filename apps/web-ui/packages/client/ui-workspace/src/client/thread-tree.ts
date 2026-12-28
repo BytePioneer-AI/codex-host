@@ -259,7 +259,8 @@ export function threadChildrenWindow<T extends ThreadWindowChild>(
 
 /**
  * Row-key projection prefix (e.g. `session:`, `recent:`, `linked:<group>:`,
- * `group:<roomId>:`, `pinned-group:<roomId>:`, `recent-group:<roomId>:`).
+ * `group:<roomId>:`, `pinned-group:<roomId>:`, `recent-group:<roomId>:`,
+ * `activity-group:<roomId>:`).
  */
 export function threadTreeRowKeyPrefix(rowKey: string): string {
   if (rowKey.startsWith("linked:")) {
@@ -267,6 +268,7 @@ export function threadTreeRowKeyPrefix(rowKey: string): string {
     if (secondColon !== -1) return rowKey.slice(0, secondColon + 1);
   }
   if (
+    rowKey.startsWith("activity-group:") ||
     rowKey.startsWith("recent-group:") ||
     rowKey.startsWith("pinned-group:") ||
     rowKey.startsWith("group:")

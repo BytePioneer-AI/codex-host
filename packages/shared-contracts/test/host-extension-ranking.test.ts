@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   hostExtensionCatalogEntrySchema,
+  isHostExtensionArchived,
   isHostExtensionCompatibleWithHost,
   rankHostExtensionCatalogEntries,
   scoreHostExtensionForRecommended,
@@ -48,6 +49,26 @@ describe("hostExtensionCatalogEntrySchema downloads7d", () => {
       false,
     );
     expect(hostExtensionCatalogEntrySchema.safeParse({ ...base, downloads7d: 3.5 }).success).toBe(
+      false,
+    );
+  });
+});
+
+describe("hostExtensionCatalogEntrySchema archived", () => {
+  it("accepts optional boolean archived flag and rejects non-boolean values", () => {
+    const base = makeEntry({ id: "legacy-ext" });
+    expect(hostExtensionCatalogEntrySchema.parse(base).archived).toBeUndefined();
+    expect(isHostExtensionArchived(base)).toBe(false);
+
+    const archivedEntry = hostExtensionCatalogEntrySchema.parse({ ...base, archived: true });
+    expect(archivedEntry.archived).toBe(true);
+    expect(isHostExtensionArchived(archivedEntry)).toBe(true);
+
+    const unarchivedEntry = hostExtensionCatalogEntrySchema.parse({ ...base, archived: false });
+    expect(unarchivedEntry.archived).toBe(false);
+    expect(isHostExtensionArchived(unarchivedEntry)).toBe(false);
+
+    expect(hostExtensionCatalogEntrySchema.safeParse({ ...base, archived: "yes" }).success).toBe(
       false,
     );
   });
@@ -154,6 +175,42 @@ describe("selectFeaturedHostExtensions", () => {
         (e) => e.id,
       ),
     ).toEqual(["ext-1", "ext-2", "ext-3"]);
+  });
+
+  it("never includes archived extensions in featured selection (explicit or fallback)", () => {
+    const entries = [
+      makeEntry({
+        id: "archived-featured",
+        featured: true,
+        featuredOrder: 0,
+        downloads: 9999,
+        archived: true,
+      }),
+      makeEntry({
+        id: "active-featured",
+        featured: true,
+        featuredOrder: 1,
+        downloads: 50,
+      }),
+      makeEntry({
+        id: "archived-popular",
+        downloads: 5000,
+        downloads7d: 900,
+        archived: true,
+      }),
+      makeEntry({ id: "active-1", downloads: 100, downloads7d: 20 }),
+    ];
+
+    expect(
+      selectFeaturedHostExtensions(entries, { host: "web", nowMs: NOW_MS }).map((e) => e.id),
+    ).toEqual(["active-featured"]);
+
+    const fallbackOnly = entries.filter((e) => !e.featured);
+    expect(
+      selectFeaturedHostExtensions(fallbackOnly, { host: "web", limit: 3, nowMs: NOW_MS }).map(
+        (e) => e.id,
+      ),
+    ).toEqual(["active-1"]);
   });
 });
 
@@ -744,5 +801,36 @@ describe("rankHostExtensionCatalogEntries", () => {
       "bbb-desc-hit",
       "aaa-details-hit",
     ]);
+  });
+
+  it("places archived extensions behind active extensions across sort modes without consuming diversity slots", () => {
+    const archivedGiant = makeEntry({
+      id: "archived-giant",
+      downloads: 50000,
+      downloads7d: 5000,
+      likes: 999,
+      publishedAt: "2026-12-04T11:00:00.000Z",
+      updatedAt: "2026-12-04T11:00:00.000Z",
+      archived: true,
+    });
+    const activeModest = makeEntry({
+      id: "active-modest",
+      downloads: 10,
+      downloads7d: 2,
+      likes: 1,
+      publishedAt: "2026-10-01T00:00:00.000Z",
+      updatedAt: "2026-10-01T00:00:00.000Z",
+    });
+
+    for (const sortMode of ["recommended", "downloads", "likes", "newest", "updated"] as const) {
+      expect(
+        rankHostExtensionCatalogEntries([archivedGiant, activeModest], {
+          host: "web",
+          sortMode,
+          applyDiversity: true,
+          nowMs: NOW_MS,
+        }).map((e) => e.id),
+      ).toEqual(["active-modest", "archived-giant"]);
+    }
   });
 });

@@ -12,15 +12,18 @@ import { createPortal } from "react-dom";
 import type { UseProjection } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  createShellResizeDeferrer,
   Tooltip,
   useAnchoredPosition,
   useDismissOnOutsidePointer,
+  usePresenceExit,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 
 import type { CodexResetCreditsOutcome } from "@codexhost/shared-contracts";
 import {
   CODEX_RESET_CREDITS_ERROR_CODES,
+  formatAccountBalance,
   formatAccountCreditBalance,
   formatAccountCreditsCompactCountdown,
   formatAccountCreditsCompactExpiry,
@@ -38,6 +41,15 @@ import {
   subscribeLiveQuota,
 } from "./live-quota-store.ts";
 import type { CodexHostUsageProjection, HostAccountCredits, HostThreadUsage } from "./usage.ts";
+import type { ThreadUsageSubagentRollup } from "@codexhost/shared-contracts";
+import {
+  formatRollupCostText,
+  HostUsageSubagentBreakdown,
+  readIncludeSubagentsPref,
+  rollupIncompleteNote,
+  UsagePopoverHeader,
+  writeIncludeSubagentsPref,
+} from "./HostUsageSubagentBreakdown.tsx";
 import css from "./HostUsageDock.module.css";
 
 type HostUsageDockProps = PropsLocale<"codexhostImport"> & { useProjection: UseProjection };
@@ -61,6 +73,7 @@ interface DetailGroup {
 const MEASURE_STYLE: CSSProperties = { visibility: "hidden", left: 0, top: 0 };
 const HOVER_OPEN_DELAY_MS = 160;
 const HOVER_CLOSE_DELAY_MS = 140;
+const PANEL_EXIT_MS = 140;
 const TAP_SLOP_PX = 8;
 /** Countdowns stay hidden until this little time remains. */
 const INDICATOR_SHOW_WITHIN_SECONDS = 50 * 60;
@@ -145,30 +158,46 @@ function quotaValue(used: number | undefined, limit: number | undefined, unit?: 
   return `${decimal(used, 2)} / ${decimal(limit, 2)}${unit ? ` ${unit}` : ""}`;
 }
 
-function summaryParts(usage: HostThreadUsage | null, t: Translate): string[] {
-  if (usage === null) return [];
+function summaryParts(
+  usage: HostThreadUsage | null,
+  rollup: ThreadUsageSubagentRollup | undefined,
+  t: Translate,
+): string[] {
+  const effectiveCost = rollup
+    ? formatRollupCostText(
+        rollup.totalCostUsd,
+        Boolean(rollup.incomplete || rollup.unpricedModels?.length),
+      )
+    : usage !== null
+      ? cost(usage)
+      : null;
+  if (usage === null && !rollup) return [];
   const result = [
-    usage.cacheHitRatePercent === undefined
+    usage?.cacheHitRatePercent === undefined
       ? null
       : `${t("usage.cache.short")} ${percent(usage.cacheHitRatePercent)}`,
-    usage.outputTokensPerSecond !== undefined
+    usage?.outputTokensPerSecond !== undefined
       ? tokenRate(usage.outputTokensPerSecond, t)
-      : usage.apiOutputTokensPerSecond !== undefined
+      : usage?.apiOutputTokensPerSecond !== undefined
         ? `API ${tokenRate(usage.apiOutputTokensPerSecond, t)}`
         : null,
-    cost(usage),
+    effectiveCost,
   ].filter((value): value is string => value !== null);
   if (result.length > 0) return result;
-  if (usage.sessionOutputTokensPerSecond !== undefined)
+  if (usage?.sessionOutputTokensPerSecond !== undefined)
     return [tokenRate(usage.sessionOutputTokensPerSecond, t)];
-  if (usage.totalTokens !== undefined)
-    return [`${tokenCount(usage.totalTokens)} ${t("usage.unit.tokens")}`];
-  const context = contextPercent(usage);
+  const totalTokens = rollup ? rollup.totalTokens : usage?.totalTokens;
+  if (totalTokens !== undefined) return [`${tokenCount(totalTokens)} ${t("usage.unit.tokens")}`];
+  const context = usage ? contextPercent(usage) : undefined;
   if (context !== undefined) return [`${t("usage.context")}: ${percent(context)}`];
   return [];
 }
 
-function usageGroups(usage: HostThreadUsage | null, t: Translate): DetailGroup[] {
+function usageGroups(
+  usage: HostThreadUsage | null,
+  rollup: ThreadUsageSubagentRollup | undefined,
+  t: Translate,
+): DetailGroup[] {
   const groups: DetailGroup[] = [];
   if (usage !== null) {
     const speed: DetailRow[] = [];
@@ -208,35 +237,55 @@ function usageGroups(usage: HostThreadUsage | null, t: Translate): DetailGroup[]
     if (usage.totalCredits !== undefined)
       session.push({ label: t("usage.credits"), value: credits(usage.totalCredits, t) });
     if (session.length) groups.push({ label: t("usage.group.session"), rows: session });
+  }
 
+  const tokenSource = rollup ?? usage;
+  if (tokenSource !== null) {
     const tokens: DetailRow[] = [];
-    const formattedCost = cost(usage);
-    if (formattedCost !== null)
-      tokens.push({
-        label: usage.costSource === "publicPrice" ? t("usage.cost.estimate") : t("usage.cost"),
-        value: formattedCost,
-        ...(usage.unpricedModels?.length
-          ? { note: `${t("usage.unpriced")}: ${usage.unpricedModels.join(", ")}` }
-          : {}),
-      });
-    if (usage.inputTokens !== undefined || usage.outputTokens !== undefined)
-      tokens.push({
-        label: t("usage.tokens.io"),
-        value: `${usage.inputTokens === undefined ? "—" : tokenCount(usage.inputTokens)} / ${usage.outputTokens === undefined ? "—" : tokenCount(usage.outputTokens)}`,
-      });
-    if (usage.cachedInputTokens !== undefined || usage.cacheWriteInputTokens !== undefined)
+    const formattedCost = rollup
+      ? formatRollupCostText(
+          rollup.totalCostUsd,
+          Boolean(rollup.incomplete || rollup.unpricedModels?.length),
+        )
+      : usage !== null
+        ? cost(usage)
+        : null;
+    if (formattedCost !== null) {
+      const note = rollup
+        ? rollupIncompleteNote(rollup, t)
+        : usage?.unpricedModels?.length
+          ? `${t("usage.unpriced")}: ${usage.unpricedModels.join(", ")}`
+          : undefined;
       tokens.push({
         label:
-          usage.cacheWriteInputTokens !== undefined && usage.cacheWriteInputTokens > 0
+          tokenSource.costSource === "publicPrice" ? t("usage.cost.estimate") : t("usage.cost"),
+        value: formattedCost,
+        ...(note ? { note } : {}),
+      });
+    }
+    if (tokenSource.inputTokens !== undefined || tokenSource.outputTokens !== undefined)
+      tokens.push({
+        label: t("usage.tokens.io"),
+        value: `${tokenSource.inputTokens === undefined ? "—" : tokenCount(tokenSource.inputTokens)} / ${tokenSource.outputTokens === undefined ? "—" : tokenCount(tokenSource.outputTokens)}`,
+      });
+    if (
+      tokenSource.cachedInputTokens !== undefined ||
+      (tokenSource.cacheWriteInputTokens !== undefined && tokenSource.cacheWriteInputTokens > 0)
+    )
+      tokens.push({
+        label:
+          tokenSource.cacheWriteInputTokens !== undefined && tokenSource.cacheWriteInputTokens > 0
             ? t("usage.tokens.cacheReadWrite")
             : t("usage.tokens.cacheRead"),
         value:
-          usage.cacheWriteInputTokens !== undefined && usage.cacheWriteInputTokens > 0
-            ? `${usage.cachedInputTokens === undefined ? "—" : tokenCount(usage.cachedInputTokens)} / ${tokenCount(usage.cacheWriteInputTokens)}`
-            : tokenCount(usage.cachedInputTokens ?? 0),
+          tokenSource.cacheWriteInputTokens !== undefined && tokenSource.cacheWriteInputTokens > 0
+            ? `${tokenSource.cachedInputTokens === undefined ? "—" : tokenCount(tokenSource.cachedInputTokens)} / ${tokenCount(tokenSource.cacheWriteInputTokens)}`
+            : tokenSource.cachedInputTokens === undefined
+              ? "—"
+              : tokenCount(tokenSource.cachedInputTokens),
       });
-    if (usage.totalTokens !== undefined)
-      tokens.push({ label: t("usage.tokens.total"), value: tokenCount(usage.totalTokens) });
+    if (tokenSource.totalTokens !== undefined)
+      tokens.push({ label: t("usage.tokens.total"), value: tokenCount(tokenSource.totalTokens) });
     if (tokens.length) groups.push({ label: t("usage.group.tokens"), rows: tokens });
   }
   return groups;
@@ -618,11 +667,18 @@ function ComposerIndicators({
       });
     };
     check();
-    const observer = new ResizeObserver(check);
+    const deferrer = createShellResizeDeferrer(el, check);
+    const observer = new ResizeObserver(() => {
+      if (deferrer.defer()) return;
+      check();
+    });
     observer.observe(el);
     if (dock) observer.observe(dock);
     if (container && container !== dock) observer.observe(container);
-    return () => observer.disconnect();
+    return () => {
+      deferrer.dispose();
+      observer.disconnect();
+    };
   }, [active.length]);
 
   if (active.length === 0) return null;
@@ -738,11 +794,25 @@ function HostUsageDockBody({
   t: Translate;
 }) {
   const usage = projection?.usage ?? null;
+  const subagentRollup = projection?.subagentRollup;
   const projectedAccount = projection?.accountCredits;
+  const projectedBalance = projection?.accountBalance;
+  const [includeSubagents, setIncludeSubagents] = useState<boolean>(readIncludeSubagentsPref);
+  const [breakdownExpanded, setBreakdownExpanded] = useState(false);
+  const activeRollup = includeSubagents ? subagentRollup : undefined;
+  const handleToggleIncludeSubagents = useCallback(() => {
+    setIncludeSubagents((prev) => {
+      const next = !prev;
+      writeIncludeSubagentsPref(next);
+      return next;
+    });
+  }, []);
   const harnessId = harness?.id;
   const harnessName = harness?.name;
   const [orbSyncedAccount, setOrbSyncedAccount] = useState<HostAccountCredits | undefined>(() =>
-    projectedAccount === undefined ? readOrbLiveQuotaCredits(harnessId) : undefined,
+    projectedAccount === undefined && projectedBalance === undefined
+      ? readOrbLiveQuotaCredits(harnessId)
+      : undefined,
   );
   const [redeemedAccount, setRedeemedAccount] = useState<HostAccountCredits | undefined>(undefined);
   const [resetPhase, setResetPhase] = useState<ResetRedeemPhase>("idle");
@@ -770,6 +840,15 @@ function HostUsageDockBody({
         harnessId,
         ...(harnessName ? { harnessName } : {}),
         accountCredits: projectedAccount,
+        ...(projectedBalance !== undefined ? { accountBalance: projectedBalance } : {}),
+      });
+      lastSessionSeqRef.current = getLiveQuotaEntry(harnessId)?.seq ?? lastSessionSeqRef.current;
+    } else if (projectedBalance !== undefined) {
+      setOrbSyncedAccount(undefined);
+      publishSessionLiveQuota({
+        harnessId,
+        ...(harnessName ? { harnessName } : {}),
+        accountBalance: projectedBalance,
       });
       lastSessionSeqRef.current = getLiveQuotaEntry(harnessId)?.seq ?? lastSessionSeqRef.current;
     } else if (
@@ -787,7 +866,7 @@ function HostUsageDockBody({
     } else {
       setOrbSyncedAccount(readOrbLiveQuotaCredits(harnessId));
     }
-  }, [harnessId, harnessName, projectedAccount, usage]);
+  }, [harnessId, harnessName, projectedAccount, projectedBalance, usage]);
 
   // Apply fresher account credits fetched by the floating orb (e.g. manual refresh) for this Harness.
   useEffect(() => {
@@ -912,8 +991,8 @@ function HostUsageDockBody({
         }
       });
   }, [harnessName, resetPhase, t]);
-  const summary = useMemo(() => summaryParts(usage, t), [usage, t]);
-  const groups = useMemo(() => usageGroups(usage, t), [usage, t]);
+  const summary = useMemo(() => summaryParts(usage, activeRollup, t), [usage, activeRollup, t]);
+  const groups = useMemo(() => usageGroups(usage, activeRollup, t), [usage, activeRollup, t]);
   const quotas = useMemo(() => quotaGroups(usage, account, t, nowMs), [usage, account, t, nowMs]);
   const firstScopedIndex = useMemo(
     () => quotas.findIndex((group) => group.title !== undefined),
@@ -924,9 +1003,23 @@ function HostUsageDockBody({
     account?.creditBalance,
     t("usage.dateLocale"),
   );
+  const accountBalanceText = projection?.accountBalance
+    ? formatAccountBalance(projection.accountBalance, t("usage.dateLocale"))
+    : null;
+  const quotaFooterText = creditBalanceText ?? accountBalanceText;
+  const quotaFooterLabel = creditBalanceText ? t("usage.creditBalance") : t("opsStrip.balance");
   const hasContext = usage !== null && contextPercent(usage) !== undefined;
-  const summaryText = summary.join(" · ");
-  const hasQuotaControl = Boolean(primary || creditBalanceText);
+  const summaryText =
+    summary.length > 0
+      ? summary.join(" · ")
+      : subagentRollup !== undefined
+        ? activeRollup !== undefined
+          ? t("usage.subagents.incompleteBadge")
+          : t("usage.title")
+        : "";
+  const hasUsageControl =
+    (summary.length > 0 && (groups.length > 0 || hasContext)) || subagentRollup !== undefined;
+  const hasQuotaControl = Boolean(primary || quotaFooterText);
   return (
     <>
       {hasQuotaControl && (
@@ -943,7 +1036,7 @@ function HostUsageDockBody({
           label={
             primary
               ? `${t("usage.quota.remaining")}: ${primary.value}`
-              : `${t("usage.creditBalance")}: ${creditBalanceText}`
+              : `${quotaFooterLabel}: ${quotaFooterText}`
           }
           title={t("usage.quota.details")}
           trigger={
@@ -968,7 +1061,7 @@ function HostUsageDockBody({
                 <span>{primary.value}</span>
               </>
             ) : (
-              <span>{creditBalanceText}</span>
+              <span>{quotaFooterText}</span>
             )
           }
         >
@@ -1032,14 +1125,14 @@ function HostUsageDockBody({
               ))}
             </section>
           ))}
-          {creditBalanceText && (
+          {quotaFooterText && (
             <div
               className={css.creditBalanceFooter}
               data-has-windows={quotas.length > 0 ? "" : undefined}
               data-credit-balance-footer=""
             >
-              <span className={css.creditBalanceLabel}>{t("usage.creditBalance")}</span>
-              <strong className={css.creditBalanceValue}>{creditBalanceText}</strong>
+              <span className={css.creditBalanceLabel}>{quotaFooterLabel}</span>
+              <strong className={css.creditBalanceValue}>{quotaFooterText}</strong>
             </div>
           )}
           {account?.resetCredits && (
@@ -1067,16 +1160,29 @@ function HostUsageDockBody({
         </UsagePopover>
       )}
       <ComposerIndicators indicators={indicators} t={t} />
-      {summary.length > 0 && (groups.length > 0 || hasContext) && (
+      {hasUsageControl && (
         <UsagePopover
           stat="codexhost-usage"
           label={`${t("usage.title")}: ${summaryText}`}
           title={t("usage.details")}
           trigger={<span className={css.label}>{summaryText}</span>}
         >
-          <header>{t("usage.title")}</header>
+          <UsagePopoverHeader
+            subagentRollup={subagentRollup}
+            includeSubagents={includeSubagents}
+            onToggle={handleToggleIncludeSubagents}
+            t={t}
+          />
           <ContextSummary usage={usage} t={t} />
           <DetailGroups groups={groups} />
+          {activeRollup && (
+            <HostUsageSubagentBreakdown
+              rollup={activeRollup}
+              expanded={breakdownExpanded}
+              onToggleExpand={() => setBreakdownExpanded((prev) => !prev)}
+              t={t}
+            />
+          )}
         </UsagePopover>
       )}
     </>
@@ -1105,6 +1211,8 @@ function UsagePopover({
   disableDismiss?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const { mounted, leaving } = usePresenceExit(open, PANEL_EXIT_MS);
+  const lastPositionRef = useRef<CSSProperties | null>(null);
   useEffect(() => {
     onOpenChange?.(open);
   }, [onOpenChange, open]);
@@ -1127,6 +1235,11 @@ function UsagePopover({
     gap: 8,
     margin: 12,
   });
+  if (open && position !== null) {
+    lastPositionRef.current = position;
+  }
+  const effectivePosition = leaving ? (lastPositionRef.current ?? position) : position;
+  const isPositioned = effectivePosition !== null;
   const cancelOpen = useCallback(() => {
     if (openTimer.current === null) return;
     window.clearTimeout(openTimer.current);
@@ -1146,12 +1259,17 @@ function UsagePopover({
   const scheduleOpen = useCallback(() => {
     cancelClose();
     if (open) return;
+    if (leaving) {
+      cancelOpen();
+      setOpen(true);
+      return;
+    }
     cancelOpen();
     openTimer.current = window.setTimeout(() => {
       openTimer.current = null;
       setOpen(true);
     }, HOVER_OPEN_DELAY_MS);
-  }, [cancelClose, cancelOpen, open]);
+  }, [cancelClose, cancelOpen, leaving, open]);
   const scheduleClose = useCallback(() => {
     cancelOpen();
     cancelClose();
@@ -1163,7 +1281,8 @@ function UsagePopover({
         !lockOpenRef.current &&
         rootRef.current?.matches(":hover") !== true &&
         panelRef.current?.matches(":hover") !== true &&
-        !rootRef.current?.contains(document.activeElement)
+        !rootRef.current?.contains(document.activeElement) &&
+        !panelRef.current?.contains(document.activeElement)
       )
         setOpen(false);
     }, HOVER_CLOSE_DELAY_MS);
@@ -1244,22 +1363,28 @@ function UsagePopover({
       >
         {trigger}
       </button>
-      {open &&
+      {mounted &&
         createPortal(
           <div
             ref={panelRef}
             className={`${css.panel} ${stat === "codexhost-quota" ? css.quotaPanel : ""}`}
-            style={{ ...panelStyle, ...(position ?? MEASURE_STYLE) }}
+            data-positioned={isPositioned ? "true" : undefined}
+            data-leaving={leaving ? "true" : undefined}
+            aria-hidden={leaving || undefined}
+            inert={leaving || undefined}
+            style={{ ...panelStyle, ...(effectivePosition ?? MEASURE_STYLE) }}
             role="dialog"
             aria-label={title}
             onPointerEnter={(event) => {
-              if (event.pointerType !== "mouse") return;
+              if (event.pointerType !== "mouse" || leaving) return;
               cancelClose();
             }}
             onPointerLeave={(event) => {
-              if (event.pointerType !== "mouse") return;
+              if (event.pointerType !== "mouse" || leaving) return;
               scheduleClose();
             }}
+            onFocus={cancelClose}
+            onBlur={scheduleClose}
           >
             {children}
           </div>,

@@ -1,7 +1,24 @@
 import readline from "node:readline";
 const scenario = process.argv[2];
+if (process.env.NO_OPEN_BROWSER !== "1") process.exit(10);
 if (process.argv[3] === "status") {
   if (process.argv.slice(4).join(" ") !== "--format json") process.exit(8);
+  if (scenario === "expired-login") {
+    console.log(
+      JSON.stringify({
+        status: "authenticated",
+        isAuthenticated: true,
+        hasAccessToken: true,
+        hasRefreshToken: true,
+        message: "Logged in (unable to fetch user details)",
+      }),
+    );
+    process.exit(0);
+  }
+  if (scenario === "empty-user-info") {
+    console.log(JSON.stringify({ isAuthenticated: true, hasAccessToken: true, userInfo: {} }));
+    process.exit(0);
+  }
   const signedIn =
     scenario !== "signed-out" &&
     !(scenario === "os-store" && process.env.AGENT_CLI_CREDENTIAL_STORE === "file");
@@ -9,7 +26,13 @@ if (process.argv[3] === "status") {
   console.log(JSON.stringify({ isAuthenticated: signedIn, hasAccessToken: signedIn, userInfo }));
   process.exit(0);
 }
-const needsHandshake = ["login-required", "signed-out", "login-rejected"].includes(scenario);
+const needsHandshake = [
+  "login-required",
+  "signed-out",
+  "expired-login",
+  "empty-user-info",
+  "login-rejected",
+].includes(scenario);
 let authenticated = false;
 const sessionId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 let promptId;
@@ -52,6 +75,8 @@ lines.on("line", (line) => {
     if (
       !needsHandshake ||
       scenario === "signed-out" ||
+      scenario === "expired-login" ||
+      scenario === "empty-user-info" ||
       authenticated ||
       message.params.methodId !== "cursor_login"
     )

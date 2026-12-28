@@ -124,6 +124,8 @@ export interface RootStandardSourceContribution {
 export interface RenderOpts {
   entryKey?: string;
   only?: string;
+  /** Hide one entry id, or a list of ids, from a list slot's dispatch. */
+  exclude?: string | readonly string[];
   fallback?: ReactNode;
   /** Opaque occurrence context consumed only by function-valued injected Hooks. */
   hookContext?: unknown;
@@ -195,6 +197,12 @@ export interface SlotRendererHost {
    * @returns false once the entry's registration was disposed.
    */
   isLive(entry: StoredEntry): boolean;
+  /**
+   * Whether a registered entry has already abdicated from its cell after crashing.
+   * @param entry - a previously rendered entry.
+   * @returns true if the entry retired via abdication.
+   */
+  isAbdicated?(entry: StoredEntry): boolean;
   /**
    * Resolve (create or return cached) the store instance for an entry's
    * declared handle under a scope key; lifecycle rides the ledger axis.

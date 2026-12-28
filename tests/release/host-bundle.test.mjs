@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
+import { build as esbuildBuild } from "esbuild";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -36,7 +39,7 @@ function validMetafile(extraInputs = {}) {
   };
 }
 
-async function runPackagedHost(host, directory, requests) {
+async function runPackagedHost(host, directory, requests, extraEnv = {}) {
   const official = path.join(directory, ".codex", "app-server");
   await mkdir(path.dirname(official), { recursive: true });
   const require = createRequire(import.meta.url);
@@ -77,6 +80,10 @@ async function runPackagedHost(host, directory, requests) {
     CODEXHOST_ANTIGRAVITY_COMMAND: path.join(directory, "missing-antigravity"),
     CODEXHOST_COPILOT_COMMAND: path.join(directory, "missing-copilot"),
   });
+  for (const [key, value] of Object.entries(extraEnv)) {
+    if (value === undefined) delete environment[key];
+    else environment[key] = value;
+  }
   const child = spawn(process.execPath, [host, "app-server"], {
     cwd: directory,
     env: environment,
@@ -224,6 +231,7 @@ describe("release Host and independent plugin Bundles", () => {
         "shebang-command",
         "shebang-regex",
         "signal-exit",
+        "undici",
         "which",
         "ws",
         "yaml",
@@ -246,24 +254,35 @@ describe("release Host and independent plugin Bundles", () => {
         .filter(({ manifest }) => manifest.surfaces?.includes("desktop") ?? true)
         .map(({ manifest }) => manifest.id);
       expect(pluginAudits.map(({ id }) => id)).toEqual(expectedIds);
-      expect(pluginAudits.find(({ id }) => id === "claude-code").runtimePackages).toContain(
-        "@anthropic-ai/claude-agent-sdk",
-      );
+      for (const [id, packages] of Object.entries({
+        "claude-code": ["@anthropic-ai/claude-agent-sdk"],
+        opencode: ["@opencode-ai/sdk", "@opencode/client"],
+        "qwen-code": ["@qwen-code/sdk"],
+        copilot: ["@microsoft/copilot-sdk"],
+        qoder: ["@qoder-ai/qoder-agent-sdk"],
+        "qoder-cn": ["@qodercn-ai/qodercn-agent-sdk"],
+      })) {
+        const audit = pluginAudits.find((plugin) => plugin.id === id);
+        expect(audit.runtimePackages).toEqual(expect.arrayContaining(packages));
+        for (const sdk of packages) expect(audit.eagerRuntimePackages).not.toContain(sdk);
+      }
       expect(pluginAudits.find(({ id }) => id === "grok").runtimePackages).toContain(
         "@agentclientprotocol/sdk",
-      );
-      expect(pluginAudits.find(({ id }) => id === "opencode").runtimePackages).toEqual(
-        expect.arrayContaining(["@opencode-ai/sdk", "@opencode/client"]),
       );
       expect(pluginAudits.find(({ id }) => id === "deepseek-harness").runtimePackages).toEqual([
         "diff",
         "ws",
+        "yaml",
         "zod",
       ]);
       const source = await readFile(path.join(app, "host-runtime.mjs"), "utf8");
-      expect(source).not.toContain("class ClaudeCodeAdapter");
-      expect(source).not.toContain("Claude Code is not installed");
-      expect(source).not.toContain("claude-agent-sdk");
+      expect(source).toMatch(/import\("\.\/host-chunk-/u);
+      for (const file of (await readdir(app)).filter((name) => name.startsWith("host-"))) {
+        const code = await readFile(path.join(app, file), "utf8");
+        expect(code).not.toContain("class ClaudeCodeAdapter");
+        expect(code).not.toContain("Claude Code is not installed");
+        expect(code).not.toContain("claude-agent-sdk");
+      }
       await mkdir(path.dirname(relocated), { recursive: true });
       await rename(app, relocated);
       const requests = [
@@ -459,6 +478,139 @@ describe("release Host and independent plugin Bundles", () => {
       });
       expect(stderr).not.toMatch(/Backend exited|ReferenceError/u);
     } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 45_000);
+
+  it("loads undici from a code-split ESM bundle and routes packaged Host catalog downloads through HTTPS_PROXY", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-proxy-split-release-"));
+    const repositoryRoot = path.resolve(import.meta.dirname, "../..");
+    const hostPath = path.join(directory, "app", "host-runtime.mjs");
+    const connectTargets = [];
+    const seenProxyUrls = [];
+    let originHits = 0;
+
+    const origin = http.createServer((_request, response) => {
+      originHits += 1;
+      response.setHeader("content-type", "application/octet-stream");
+      response.end(Buffer.from("origin-split-bytes"));
+    });
+    const proxy = http.createServer((request, response) => {
+      seenProxyUrls.push(request.url ?? "");
+      response.setHeader("content-type", "application/octet-stream");
+      response.end(Buffer.from("proxied-split-bytes"));
+    });
+    proxy.on("connect", (request, socket) => {
+      connectTargets.push(request.url ?? "");
+      socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+    });
+
+    const listen = (server) =>
+      new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const close = (server) =>
+      new Promise((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+
+    await Promise.all([listen(origin), listen(proxy)]);
+    const originPort = origin.address().port;
+    const proxyPort = proxy.address().port;
+
+    try {
+      // 1. Exercise downloadExtensionBytes directly in a code-split ESM bundle matching
+      // build-release.mjs (splitting: true puts CommonJS undici into a default-only chunk).
+      const harnessEntry = path.join(directory, "download-probe.ts");
+      const harnessOutDir = path.join(directory, "download-probe-out");
+      await writeFile(
+        harnessEntry,
+        `
+        import { downloadExtensionBytes } from ${JSON.stringify(path.join(repositoryRoot, "packages/harness-plugin-files/src/desktop-extension-download.ts"))};
+
+        const proxyEnvVars = {
+          HTTP_PROXY: ${JSON.stringify(`http://127.0.0.1:${proxyPort}`)},
+          NODE_USE_ENV_PROXY: "1",
+        };
+        const proxyEnv = {
+          get: (name: string) =>
+            name in proxyEnvVars ? { value: proxyEnvVars[name as keyof typeof proxyEnvVars] } : undefined,
+        };
+        const proxied = await downloadExtensionBytes(
+          "http://catalog.example.test/asset.zip",
+          1024,
+          undefined,
+          { allowUrl: () => true, proxyEnv },
+        );
+        const direct = await downloadExtensionBytes(
+          ${JSON.stringify(`http://127.0.0.1:${originPort}/asset.zip`)},
+          1024,
+          undefined,
+          { allowUrl: () => true, proxyEnv },
+        );
+        process.stdout.write(JSON.stringify({ proxied: proxied.toString("utf8"), direct: direct.toString("utf8") }));
+        `,
+      );
+      await esbuildBuild({
+        absWorkingDir: repositoryRoot,
+        entryPoints: { probe: harnessEntry },
+        outdir: harnessOutDir,
+        outExtension: { ".js": ".mjs" },
+        splitting: true,
+        chunkNames: "host-chunk-[hash]",
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        target: "node22",
+        packages: "bundle",
+        minify: true,
+        keepNames: false,
+        treeShaking: true,
+        banner: {
+          js: 'import { createRequire as __codexhostCreateRequire } from "node:module"; const require = __codexhostCreateRequire(import.meta.url);',
+        },
+        logLevel: "silent",
+      });
+      const { stdout: probeOutput } = await promisify(execFile)(
+        process.execPath,
+        [path.join(harnessOutDir, "probe.mjs")],
+        { encoding: "utf8" },
+      );
+      expect(JSON.parse(probeOutput)).toEqual({
+        proxied: "proxied-split-bytes",
+        direct: "origin-split-bytes",
+      });
+      expect(seenProxyUrls).toEqual(["http://catalog.example.test/asset.zip"]);
+      expect(originHits).toBe(1);
+
+      // 2. Exercise the real packaged host-runtime bundle via codexhost/extensions/catalog.
+      await buildReleaseHostBundle({
+        repositoryRoot,
+        outputPath: hostPath,
+      });
+      const { stderr } = await runPackagedHost(
+        hostPath,
+        directory,
+        [{ id: 1, method: "codexhost/extensions/catalog", params: { forceRefresh: true } }],
+        {
+          CODEXHOST_EXTERNAL_CLIENT_PORT: "off",
+          CODEXHOST_DESKTOP_EXTENSIONS_STATS_URL: "off",
+          http_proxy: undefined,
+          https_proxy: undefined,
+          all_proxy: undefined,
+          no_proxy: undefined,
+          HTTP_PROXY: undefined,
+          ALL_PROXY: undefined,
+          NO_PROXY: undefined,
+          HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
+          NODE_USE_ENV_PROXY: "1",
+          CODEXHOST_DESKTOP_EXTENSIONS_CATALOG_URL: "https://catalog.example.test/index.json",
+        },
+      );
+      expect(connectTargets, stderr).toContain("catalog.example.test:443");
+      expect(stderr).not.toMatch(/is not a constructor|is not a function/u);
+    } finally {
+      origin.closeAllConnections();
+      proxy.closeAllConnections();
+      await Promise.all([close(origin), close(proxy)]);
       await rm(directory, { recursive: true, force: true });
     }
   }, 45_000);

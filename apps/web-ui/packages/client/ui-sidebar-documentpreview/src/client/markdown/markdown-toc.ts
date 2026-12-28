@@ -37,21 +37,29 @@ const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/u;
 const ATX_HEADING_RE = /^[ ]{0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/u;
 const SETEXT_UNDERLINE_RE = /^[ ]{0,3}(=+|-+)[ \t]*$/u;
 const BLOCKQUOTE_RE = /^[ ]{0,3}>/u;
-const LIST_OR_RULE_RE = /^[ ]{0,3}(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+|(?:[*_-][ \t]*){3,})$/u;
+const LIST_OR_RULE_RE = /^[ ]{0,3}(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+|(?:[*_-][ \t]*){3,}$)/u;
 
 /** Strip common inline Markdown formatting so TOC labels read cleanly. */
 export function stripInlineMarkdown(raw: string): string {
-  return raw
-    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
-    .replace(/\[([^\]]+)\]\[[^\]]*\]/gu, "$1")
-    .replace(/`([^`]+)`/gu, "$1")
-    .replace(/(\*\*|__)(.*?)\1/gu, "$2")
-    .replace(/(\*|_)(.*?)\1/gu, "$2")
-    .replace(/~~(.*?)~~/gu, "$1")
-    .replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/gu, "$1")
-    .replace(/\s+/gu, " ")
-    .trim();
+  // Code spans are set aside: `__init__` is literal text, not emphasis.
+  const code: string[] = [];
+  return (
+    raw
+      .replace(/`([^`]+)`/gu, (_, text: string) => `\u0000${code.push(text) - 1}\u0000`)
+      .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
+      .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+      .replace(/\[([^\]]+)\]\[[^\]]*\]/gu, "$1")
+      .replace(/(?<!\\)\*\*(?=\S)(.*?[^\s\\])\*\*/gu, "$1")
+      .replace(/(?<!\\)\*(?=\S)(.*?[^\s\\])\*/gu, "$1")
+      // Underscores inside a word, as in `foo_bar_baz`, are not emphasis.
+      .replace(/(?<![\p{L}\p{N}_\\])__(?=\S)(.*?[^\s\\])__(?![\p{L}\p{N}])/gu, "$1")
+      .replace(/(?<![\p{L}\p{N}_\\])_(?=\S)(.*?[^\s\\])_(?![\p{L}\p{N}_])/gu, "$1")
+      .replace(/~~(.*?)~~/gu, "$1")
+      .replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/gu, "$1")
+      .replace(/\u0000(\d+)\u0000/gu, (_, index: string) => code[Number(index)] ?? "")
+      .replace(/\s+/gu, " ")
+      .trim()
+  );
 }
 
 /** Generate a readable slug that preserves Unicode letters/digits (including CJK). */

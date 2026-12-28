@@ -13,6 +13,7 @@ import {
   createDefaultRendererSettingsPages,
   type RendererUpdateClient,
 } from "../../src/settings/pages.js";
+import { RENDERER_UPDATE_REQUEST_TIMEOUT_MS } from "../../src/settings/update-request.js";
 import { RENDERER_UPDATE_STATUS_WAIT_MS } from "../../src/settings/update-status-poll.js";
 
 const messages = rendererSettingsMessages("en");
@@ -328,5 +329,140 @@ describe("Updates service reconnection", () => {
     expect(currentVersion?.textContent).toBe("v1.2.2");
     expect(installation?.hidden).toBe(false);
     expect(latestVersion?.hidden).toBe(false);
+  });
+
+  it("offers a Retry button when the initial update check times out", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const client = makeClient();
+    client.checkUpdate
+      .mockReturnValueOnce(new Promise<never>(() => {}))
+      .mockResolvedValueOnce(check());
+    const view = await mount(client);
+
+    await vi.advanceTimersByTimeAsync(RENDERER_UPDATE_REQUEST_TIMEOUT_MS);
+
+    expect(view.panel.dataset.updateState).toBe("failed");
+    expect(view.panel.textContent).toContain(messages.updateRequestTimeout);
+    const retryButton = [...view.panel.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes(messages.updateRetry),
+    );
+    expect(retryButton).toBeDefined();
+
+    retryButton!.click();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(client.checkUpdate).toHaveBeenLastCalledWith({ force: true });
+    expect(view.panel.dataset.updateState).toBe("available");
+    expect(view.panel.textContent).toContain(messages.updateAvailable);
+  });
+
+  it("preserves a previously loaded update action and offers Retry when a manual recheck times out", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const client = makeClient();
+    client.checkUpdate
+      .mockResolvedValueOnce(check())
+      .mockReturnValueOnce(new Promise<never>(() => {}))
+      .mockResolvedValueOnce(check());
+    const view = await mount(client);
+    const checkButton = view.content.querySelector<HTMLButtonElement>(
+      ".settings-update-card__top button",
+    );
+    if (!checkButton) throw new Error("Check for updates button is missing");
+
+    checkButton.click();
+    await vi.advanceTimersByTimeAsync(RENDERER_UPDATE_REQUEST_TIMEOUT_MS);
+
+    expect(view.panel.dataset.updateState).toBe("available");
+    expect(view.panel.textContent).toContain(messages.updateAvailable);
+    expect(view.panel.textContent).toContain(messages.updateCheckTimeoutRetained);
+    expect(view.panel.textContent).not.toContain(messages.updateRequestTimeout);
+    const buttons = [...view.panel.querySelectorAll("button")];
+    const updateButton = buttons.find((button) =>
+      button.textContent?.includes(messages.updateAndRestart),
+    );
+    const retryButton = buttons.find((button) =>
+      button.textContent?.includes(messages.updateRetry),
+    );
+    expect(updateButton).toBeDefined();
+    expect(retryButton).toBeDefined();
+
+    retryButton!.click();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(client.checkUpdate).toHaveBeenCalledTimes(3);
+    expect(client.checkUpdate).toHaveBeenLastCalledWith({ force: true });
+    expect(view.panel.textContent).not.toContain(messages.updateCheckTimeoutRetained);
+  });
+
+  it("does not revert to the pre-update snapshot or re-show Update when a recheck times out after succeeding", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const client = makeClient();
+    client.checkUpdate
+      .mockResolvedValueOnce(check())
+      .mockResolvedValueOnce(check())
+      .mockReturnValueOnce(new Promise<never>(() => {}));
+    client.readUpdateStatus.mockResolvedValueOnce({ status: status("succeeded") });
+    const view = await mount(client);
+    await view.start();
+    await vi.advanceTimersByTimeAsync(750);
+    expect(view.panel.dataset.updateState).toBe("succeeded");
+
+    const checkButton = view.content.querySelector<HTMLButtonElement>(
+      ".settings-update-card__top button",
+    );
+    if (!checkButton) throw new Error("Check for updates button is missing");
+    checkButton.click();
+    await vi.advanceTimersByTimeAsync(RENDERER_UPDATE_REQUEST_TIMEOUT_MS);
+
+    expect(view.panel.dataset.updateState).toBe("failed");
+    expect(view.panel.textContent).toContain(messages.updateRequestTimeout);
+    expect(view.panel.textContent).not.toContain(messages.updateCheckTimeoutRetained);
+    expect(view.panel.textContent).not.toContain(messages.updateAndRestart);
+    const version = view.content.querySelector(".settings-update-metadata strong");
+    expect(version?.textContent).toBe("v1.2.3");
+  });
+});
+
+describe("Updates background staging preference", () => {
+  it("hydrates, toggles, and rolls back the background staging switch on error", async () => {
+    const readUpdatePreferences = vi.fn(async () => ({ backgroundStagingEnabled: true }));
+    const setUpdatePreferences = vi
+      .fn<
+        (params: { backgroundStagingEnabled: boolean }) => Promise<{
+          backgroundStagingEnabled: boolean;
+        }>
+      >()
+      .mockResolvedValueOnce({ backgroundStagingEnabled: false })
+      .mockRejectedValueOnce(new Error("save failed"));
+    const client: RendererUpdateClient = {
+      ...makeClient(),
+      readUpdatePreferences,
+      setUpdatePreferences,
+    };
+    const view = await mount(client);
+    const group = view.content.querySelector<HTMLElement>(".settings-update-preferences");
+    const toggle = group?.querySelector<HTMLInputElement>('input[role="switch"]');
+    expect(group?.hidden).toBe(false);
+    expect(toggle?.checked).toBe(true);
+    expect(toggle?.disabled).toBe(false);
+
+    toggle!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setUpdatePreferences).toHaveBeenNthCalledWith(1, { backgroundStagingEnabled: false });
+    expect(toggle?.checked).toBe(false);
+    expect(toggle?.disabled).toBe(false);
+
+    toggle!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setUpdatePreferences).toHaveBeenNthCalledWith(2, { backgroundStagingEnabled: true });
+    expect(toggle?.checked).toBe(false);
+    expect(group?.textContent).toContain(messages.updatePreferencesSaveFailed);
+  });
+
+  it("hides the preference group when the client does not expose update preferences", async () => {
+    const client = makeClient();
+    const view = await mount(client);
+    const group = view.content.querySelector<HTMLElement>(".settings-update-preferences");
+    expect(group?.hidden).toBe(true);
   });
 });

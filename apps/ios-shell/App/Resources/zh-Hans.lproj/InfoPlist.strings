@@ -1,0 +1,5 @@
+/* 系统权限弹窗说明 */
+"NSCameraUsageDescription" = "用于扫描电脑端 codexhost 的连接二维码。";
+"NSLocalNetworkUsageDescription" = "用于连接局域网或 VPN 中的 codexhost 电脑。";
+"NSMicrophoneUsageDescription" = "用于在已配对的 codexhost 电脑会话中进行语音输入。";
+"NSPhotoLibraryUsageDescription" = "用于从相册选择图片和文件并发送到 codexhost 会话。";

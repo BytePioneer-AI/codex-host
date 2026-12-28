@@ -1,4 +1,5 @@
 import { isRemoteGroupMember, type GroupMemberStatus, type GroupRoom } from "./group-chat.js";
+import type { ThreadTreeNode } from "./thread-tree-watch.js";
 
 /** Read-only summary of a surviving local Group Chat exposed to extensions. */
 export interface ThreadGroupSummary {
@@ -29,6 +30,8 @@ export interface ThreadGroupsSnapshot {
   readonly groups: Readonly<Record<string, ThreadGroupSummary>>;
   readonly memberships: Readonly<Record<string, readonly ThreadGroupMembership[]>>;
   readonly formerMemberships?: Readonly<Record<string, readonly ThreadGroupFormerMembership[]>>;
+  /** Current and former local seat Threads, including those without a tree edge. */
+  readonly threads?: Readonly<Record<string, Readonly<ThreadTreeNode>>>;
 }
 
 function parseGroupUpdatedAtMs(updatedAt: string): number | undefined {
@@ -42,10 +45,14 @@ function parseGroupUpdatedAtMs(updatedAt: string): number | undefined {
  * Remote-owned rooms and remote Peer members are excluded so remote Thread IDs
  * never collide with local Host Thread IDs.
  */
-export function buildThreadGroupsSnapshot(rooms: readonly GroupRoom[]): ThreadGroupsSnapshot {
+export function buildThreadGroupsSnapshot(
+  rooms: readonly GroupRoom[],
+  summaries?: ThreadGroupsSnapshot["threads"],
+): ThreadGroupsSnapshot {
   const groups: Record<string, ThreadGroupSummary> = {};
   const memberships: Record<string, ThreadGroupMembership[]> = {};
   const formerMemberships: Record<string, ThreadGroupFormerMembership[]> = {};
+  const threads: Record<string, Readonly<ThreadTreeNode>> = {};
   let hasFormerMemberships = false;
 
   for (const room of rooms) {
@@ -58,6 +65,8 @@ export function buildThreadGroupsSnapshot(rooms: readonly GroupRoom[]): ThreadGr
     };
     for (const member of room.members) {
       if (isRemoteGroupMember(member)) continue;
+      const current = summaries?.[member.threadId];
+      if (current) threads[member.threadId] = current;
       const list = (memberships[member.threadId] ??= []);
       list.push({
         roomId: room.roomId,
@@ -71,6 +80,8 @@ export function buildThreadGroupsSnapshot(rooms: readonly GroupRoom[]): ThreadGr
       });
       for (const formerThreadId of member.formerThreadIds ?? []) {
         if (formerThreadId === member.threadId) continue;
+        const former = summaries?.[formerThreadId];
+        if (former) threads[formerThreadId] = former;
         const formerList = (formerMemberships[formerThreadId] ??= []);
         if (
           !formerList.some(
@@ -92,5 +103,6 @@ export function buildThreadGroupsSnapshot(rooms: readonly GroupRoom[]): ThreadGr
     groups,
     memberships,
     ...(hasFormerMemberships ? { formerMemberships } : {}),
+    ...(summaries !== undefined ? { threads } : {}),
   };
 }

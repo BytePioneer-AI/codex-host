@@ -7,12 +7,17 @@ import {
   harnessThinkingOptionIdSchema,
   hostTurnIdSchema,
   nativeCheckpointRefSchema,
+  nativeSessionRefSchema,
 } from "@codexhost/shared-contracts";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import * as derivation from "../src/derivation.js";
 import { CodeBuddyAdapter } from "../src/codebuddy-adapter.js";
 import { CodeBuddyError } from "../src/common.js";
 import { modelRef } from "../src/configuration.js";
 import { configOptions, fixture } from "./fixtures.js";
+import { codeBuddyPrimaryHistoryPath } from "../src/history.js";
 
 const adapters: CodeBuddyAdapter[] = [];
 afterEach(async () => {
@@ -63,6 +68,87 @@ async function create(adapter: CodeBuddyAdapter, environment = {}) {
 }
 
 describe("CodeBuddy native Adapter", () => {
+  it("reads cold Native Session history from disk without spawning ACP clients or accepting foreign refs", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "cb-cold-read-"));
+    try {
+      const cwd = root;
+      const environment = { CODEBUDDY_CONFIG_DIR: root };
+      const nativeRef = nativeSessionRefSchema.parse({
+        harnessId: "codebuddy",
+        nativeSessionId: "cold-side-chat-1",
+        formatVersion: 1,
+      });
+      const rows = [
+        {
+          type: "message",
+          role: "user",
+          id: "user-1",
+          content: [
+            { type: "input_text", text: "<side_chat_context>ctx</side_chat_context>\n\nq1" },
+          ],
+        },
+        {
+          type: "message",
+          role: "assistant",
+          id: "assistant-user-1",
+          parentId: "user-1",
+          status: "completed",
+          content: [{ type: "output_text", text: "a1" }],
+        },
+        {
+          type: "message",
+          role: "user",
+          id: "user-2",
+          parentId: "assistant-user-1",
+          content: [{ type: "input_text", text: "q2" }],
+        },
+      ];
+      const file = codeBuddyPrimaryHistoryPath(cwd, nativeRef, environment);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, rows.map((row) => JSON.stringify(row)).join("\n"), "utf8");
+
+      const native = fixture();
+      const adapter = new CodeBuddyAdapter({
+        environment,
+        clientFactory: native.clientFactory,
+        // No readHistory override: exercise the real on-disk JSONL reader.
+      });
+      adapters.push(adapter);
+
+      const result = await adapter.readSnapshot({ nativeRef, cwd });
+      expect(native.clients).toHaveLength(0);
+      if (!result.ok) throw new Error(result.error.message);
+      expect(result.value.turns.map((turn) => turn.nativeTurnRef.nativeTurnKey)).toEqual([
+        "user-1",
+        "user-2",
+      ]);
+      expect(result.value.turns[0]?.nativeTurnRef).toMatchObject({
+        harnessId: "codebuddy",
+        nativeSessionId: "cold-side-chat-1",
+      });
+      expect(result.value.turns[0]?.input).toEqual([
+        { type: "text", text: "<side_chat_context>ctx</side_chat_context>\n\nq1" },
+      ]);
+      expect(result.value.turns[1]?.input).toEqual([{ type: "text", text: "q2" }]);
+
+      expect(
+        await adapter.readSnapshot({
+          cwd,
+          nativeRef: { ...nativeRef, harnessId: "workbuddy" },
+        }),
+      ).toMatchObject({ ok: false, error: { code: "invalidRequest" } });
+      expect(
+        await adapter.readSnapshot({
+          cwd,
+          nativeRef: { ...nativeRef, nativeSessionId: "cold-side-chat-missing" },
+        }),
+      ).toMatchObject({ ok: false, error: { code: "sessionNotFound" } });
+      expect(native.clients).toHaveLength(0);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(["fork", "rollbackLastTurn"] as const)(
     "does not begin %s after shutdown completes during a source snapshot",
     async (kind) => {

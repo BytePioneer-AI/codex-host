@@ -48,8 +48,22 @@ export interface ModelDirectoryState {
   status: "idle" | "loading" | "ready" | "selecting" | "error";
   /** Selection submitted by the latest `select` until it settles; null otherwise. */
   pending: ModelSelection | null;
+  /** True while a blank draft optimistically displays a pending selection ahead of Host confirmation. */
+  optimistic?: boolean;
+  /** Which control initiated the in-flight selection so sibling controls do not spin together. */
+  pendingSource?: "harness" | "model" | null;
   /** Whole-request or selection failure text; null when none. */
   error: string | null;
+}
+
+interface PendingDraftSubmission {
+  generation: number;
+  selection: ModelSelection;
+  roleSlug: string | null | undefined;
+  previous: ModelSelection | null;
+  previousEffort: string | undefined;
+  nextEffort: string | undefined;
+  resolve: (result: RemoteResult<void>) => void;
 }
 
 /** One session's shared directory controller; disposed with the session scope. */
@@ -66,13 +80,20 @@ export class ModelDirectory {
     notInstalled: [],
     status: "idle",
     pending: null,
+    optimistic: false,
+    pendingSource: null,
     error: null,
   });
 
   /** Latest selection operation wins; an older response never overwrites a newer one. */
   private generation = 0;
   private disposed = false;
+  private projectedVersion = 0;
   private acknowledgedEffort?: { selection: ModelSelection; projection: unknown };
+  private optimisticSelection: ModelSelection | null = null;
+  private pendingSource: "harness" | "model" | null = null;
+  private draftInFlight: Promise<RemoteResult<void>> | undefined;
+  private queuedDraftSubmission: PendingDraftSubmission | undefined;
   private readonly unsubscribeCatalog: () => void;
   private readonly unsubscribeSelection: () => void;
 
@@ -98,6 +119,10 @@ export class ModelDirectory {
       this.syncInputs();
     });
     this.unsubscribeSelection = projected.subscribe(() => {
+      this.projectedVersion += 1;
+      if (this.store.getSnapshot().pending === null) {
+        this.optimisticSelection = null;
+      }
       this.syncInputs();
     });
     this.syncInputs();
@@ -115,9 +140,9 @@ export class ModelDirectory {
   }
 
   /**
-   * Select the complete provider/model/reasoning selection. The durable
-   * projection frame updates the shared current; failures surface on the store
-   * and return with the operation so each entry can present its own failure.
+   * Select the complete provider/model/reasoning selection. Blank drafts update
+   * optimistically when the catalog is ready, coalescing rapid switches so only
+   * the latest intent reaches the Host; failures roll back to the durable projection.
    * @param selection - provider, provider-owned model id, and optional adapter-owned effort.
    * @param roleSlug - draft-only Role binding: a slug binds, null clears, omitted keeps it.
    * @returns the selection outcome, including the original Remote failure.
@@ -125,18 +150,111 @@ export class ModelDirectory {
   async select(selection: ModelSelection, roleSlug?: string | null): Promise<RemoteResult<void>> {
     this.assertAvailable();
     const previous = this.store.getSnapshot().current;
-    const projection = this.projected.getSnapshot();
     const previousEffort =
       previous?.reasoningEffort ??
       (previous === null ? undefined : this.catalog.reasoningFor(previous)?.defaultEffort);
     const nextEffort =
       selection.reasoningEffort ?? this.catalog.reasoningFor(selection)?.defaultEffort;
     const generation = ++this.generation;
+    const blank = this.isBlank();
+    const catalog = this.catalog.store.getSnapshot();
+    const canOptimistic = blank && catalog.status === "ready" && catalog.value !== null;
+    const source: "harness" | "model" =
+      previous?.provider !== selection.provider || roleSlug !== undefined ? "harness" : "model";
+    this.pendingSource = source;
+    this.optimisticSelection = canOptimistic ? selection : null;
     this.store.update((s) => {
       s.status = "selecting";
       s.pending = selection;
+      s.optimistic = canOptimistic;
+      s.pendingSource = source;
       s.error = null;
     });
+    if (canOptimistic) {
+      this.syncInputs();
+    }
+    const submission: Omit<PendingDraftSubmission, "resolve"> = {
+      generation,
+      selection,
+      roleSlug,
+      previous,
+      previousEffort,
+      nextEffort,
+    };
+    if (blank) {
+      return this.enqueueDraftSelect(submission);
+    }
+    return this.executeSelect(submission);
+  }
+
+  /**
+   * Wait for any in-flight or queued blank-draft selection to settle so first
+   * send uses the latest selection shown in the UI rather than an earlier one.
+   */
+  async waitForPendingDraftSelect(): Promise<RemoteResult<void>> {
+    if (!this.isBlank() || this.draftInFlight === undefined) {
+      return { ok: true, value: undefined };
+    }
+    let lastResult: RemoteResult<void> = { ok: true, value: undefined };
+    while (this.draftInFlight !== undefined) {
+      lastResult = await this.draftInFlight;
+    }
+    return lastResult;
+  }
+
+  private enqueueDraftSelect(
+    submission: Omit<PendingDraftSubmission, "resolve">,
+  ): Promise<RemoteResult<void>> {
+    return new Promise<RemoteResult<void>>((resolve) => {
+      const next: PendingDraftSubmission = { ...submission, resolve };
+      if (this.draftInFlight !== undefined) {
+        const superseded = this.queuedDraftSubmission;
+        if (
+          superseded !== undefined &&
+          next.roleSlug === undefined &&
+          superseded.roleSlug !== undefined &&
+          superseded.selection.provider === next.selection.provider
+        ) {
+          next.roleSlug = superseded.roleSlug;
+        }
+        superseded?.resolve({ ok: true, value: undefined });
+        this.queuedDraftSubmission = next;
+        return;
+      }
+      const run = async (initial: PendingDraftSubmission): Promise<RemoteResult<void>> => {
+        let current: PendingDraftSubmission | undefined = initial;
+        let lastResult: RemoteResult<void> = { ok: true, value: undefined };
+        while (current !== undefined) {
+          const result = await this.executeSelect(current);
+          lastResult = result;
+          current.resolve(result);
+          current = this.queuedDraftSubmission;
+          this.queuedDraftSubmission = undefined;
+        }
+        return lastResult;
+      };
+      const loop = run(next).finally(() => {
+        if (this.draftInFlight === loop) this.draftInFlight = undefined;
+      });
+      this.draftInFlight = loop;
+    });
+  }
+
+  private async executeSelect({
+    generation,
+    selection,
+    roleSlug,
+    previous,
+    previousEffort,
+    nextEffort,
+  }: Omit<PendingDraftSubmission, "resolve">): Promise<RemoteResult<void>> {
+    const startProjectedVersion = this.projectedVersion;
+    const effortOnly =
+      !this.isBlank() &&
+      roleSlug === undefined &&
+      previous?.provider === selection.provider &&
+      previous.model === selection.model;
+    const startProjection = this.projected.getSnapshot();
     const result = await this.sessions.selectModel({
       sessionId: this.sessionId,
       provider: selection.provider,
@@ -150,25 +268,22 @@ export class ModelDirectory {
       return result.ok ? { ok: true, value: undefined } : result;
     }
     if (!result.ok) {
+      this.optimisticSelection = null;
+      this.pendingSource = null;
+      this.store.update((s) => {
+        s.pending = null;
+        s.optimistic = false;
+        s.pendingSource = null;
+      });
+      this.syncInputs();
       this.store.update((s) => {
         s.status = "error";
         s.pending = null;
+        s.optimistic = false;
+        s.pendingSource = null;
         s.error = `${result.error.code}: ${result.error.message}`;
       });
       return result;
-    }
-    const confirmed = result.value?.selected;
-    if (
-      roleSlug === undefined &&
-      previous?.provider === selection.provider &&
-      previous.model === selection.model &&
-      confirmed?.provider === selection.provider &&
-      confirmed.model === selection.model &&
-      this.projected.getSnapshot() === projection
-    ) {
-      // The unary reply and the follow frame travel separately. Show only the
-      // Host-confirmed effort, without overriding a newer projected selection.
-      this.acknowledgedEffort = { selection: confirmed, projection };
     }
     if (previous !== null) {
       const from = `${previous.provider}/${previous.model}`;
@@ -187,7 +302,25 @@ export class ModelDirectory {
           switch_to: nextEffort ?? "default",
         });
     }
+    this.pendingSource = null;
+    if (this.projectedVersion !== startProjectedVersion) {
+      this.optimisticSelection = null;
+    }
+    const confirmed = result.value?.selected;
+    if (
+      effortOnly &&
+      !this.isBlank() &&
+      confirmed?.provider === selection.provider &&
+      confirmed.model === selection.model &&
+      this.projected.getSnapshot() === startProjection
+    ) {
+      // The unary acknowledgement can arrive before its matching follow frame.
+      this.acknowledgedEffort = { selection: confirmed, projection: startProjection };
+    }
     this.syncInputs(true);
+    if (!this.isBlank() && previous?.model !== selection.model) {
+      this.catalog.refresh?.();
+    }
     return { ok: true, value: undefined };
   }
 
@@ -198,9 +331,15 @@ export class ModelDirectory {
     if (this.disposed) return;
     ++this.generation;
     this.acknowledgedEffort = undefined;
+    this.optimisticSelection = null;
+    this.pendingSource = null;
+    this.queuedDraftSubmission?.resolve({ ok: true, value: undefined });
+    this.queuedDraftSubmission = undefined;
     this.store.update((state) => {
       if (state.status === "selecting") state.status = "idle";
       state.pending = null;
+      state.optimistic = false;
+      state.pendingSource = null;
       state.error = null;
     });
     this.syncInputs();
@@ -209,6 +348,10 @@ export class ModelDirectory {
   /** Scope teardown: late settlements lose write access to the store. */
   dispose(): void {
     this.disposed = true;
+    this.optimisticSelection = null;
+    this.pendingSource = null;
+    this.queuedDraftSubmission?.resolve({ ok: true, value: undefined });
+    this.queuedDraftSubmission = undefined;
     this.unsubscribeSelection();
     this.unsubscribeCatalog();
   }
@@ -226,21 +369,21 @@ export class ModelDirectory {
     const projected = modelSelectionProjection(rawProjection);
     if (this.acknowledgedEffort?.projection !== rawProjection) this.acknowledgedEffort = undefined;
     const blank = this.isBlank();
+    if (!blank) {
+      this.optimisticSelection = null;
+    }
     // A started (non-blank) Session's Harness and Model are fixed by the Host;
     // an empty `{ lastUsed: null, next: null }` placeholder means controls have
     // not landed yet and must never fall back to the blank-draft global default.
     const unresolvedProjected =
       projected === undefined || (!blank && projected.lastUsed === null && projected.next === null);
-    const projectedSelection = unresolvedProjected
+    const optimistic = blank ? this.optimisticSelection : null;
+    const intended = unresolvedProjected
       ? undefined
-      : (projected.next ?? catalog.value?.default);
-    const acknowledged = this.acknowledgedEffort?.selection;
-    const intended =
-      acknowledged &&
-      projectedSelection?.provider === acknowledged.provider &&
-      projectedSelection.model === acknowledged.model
-        ? acknowledged
-        : projectedSelection;
+      : (optimistic ??
+        this.acknowledgedEffort?.selection ??
+        projected.next ??
+        catalog.value?.default);
     const boundHarnessId = projected?.lastUsed?.provider ?? null;
     const harnesses = catalog.value?.groups ?? [];
     const groups = harnesses.filter((group) => group.id === (boundHarnessId ?? intended?.provider));
@@ -250,12 +393,14 @@ export class ModelDirectory {
       effort === undefined
         ? undefined
         : (reasoning?.efforts.find((level) => level.id === effort)?.name ?? effort);
+    const currentSnapshot = this.store.getSnapshot();
+    const pending = selectionSettled ? null : currentSnapshot.pending;
     if (catalog.status !== "ready" || catalog.value === null || unresolvedProjected) {
       this.store.set({
         current:
           catalog.value === null || (!blank && unresolvedProjected)
             ? null
-            : this.store.getSnapshot().current,
+            : currentSnapshot.current,
         ...(retainedEffort === undefined ? {} : { retainedEffort }),
         routable: null,
         groups,
@@ -270,7 +415,9 @@ export class ModelDirectory {
         modelFavorites: catalog.value?.modelFavorites ?? {},
         preferencesAvailable: catalog.value?.preferencesAvailable ?? false,
         status: catalog.status === "error" ? "error" : "loading",
-        pending: selectionSettled ? null : this.store.getSnapshot().pending,
+        pending,
+        optimistic: false,
+        pendingSource: this.pendingSource,
         error: catalog.error,
       });
       return;
@@ -300,11 +447,10 @@ export class ModelDirectory {
       rememberedSelections: catalog.value.rememberedSelections ?? {},
       modelFavorites: catalog.value.modelFavorites ?? {},
       preferencesAvailable: catalog.value.preferencesAvailable ?? false,
-      status:
-        !selectionSettled && this.store.getSnapshot().status === "selecting"
-          ? "selecting"
-          : "ready",
-      pending: selectionSettled ? null : this.store.getSnapshot().pending,
+      status: pending !== null ? "selecting" : "ready",
+      pending,
+      optimistic: optimistic !== null && pending !== null,
+      pendingSource: this.pendingSource,
       error: null,
     });
   }

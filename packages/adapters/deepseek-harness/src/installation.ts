@@ -23,9 +23,34 @@ import {
 } from "./generation-selector.js";
 
 const DESKTOP_UPDATE_NOTICE = {
-  en: "This CLI is bundled with the DeepSeek Harness desktop app. Check for updates inside DeepSeek Harness.",
-  "zh-CN": "此 CLI 内置于 DeepSeek Harness 桌面应用，请在 DeepSeek Harness 应用内检查更新。",
+  en: "Quit CodexHost and any DSH commands. Update in the DeepSeek Harness desktop app, then reopen CodexHost.",
+  "zh-CN":
+    "如需更新，请退出 CodexHost 并结束其他 DSH 命令。在 DeepSeek Harness 桌面端更新后，重新打开 CodexHost。",
 } as const;
+
+function installationNotice(
+  version: string,
+  invocation: DeepSeekCommandInvocation,
+  canUpdate: boolean,
+) {
+  const verified = DEEPSEEK_VERIFIED_VERSIONS.includes(version);
+  const desktop = invocation.desktopBundle;
+  const source = desktop
+    ? "Bundled desktop CLI"
+    : invocation.kind === "npx"
+      ? "npx"
+      : "Standalone CLI";
+  const zhSource = desktop ? "桌面端内置 CLI" : invocation.kind === "npx" ? "npx" : "独立 CLI";
+  const guidance = desktop
+    ? DESKTOP_UPDATE_NOTICE
+    : canUpdate
+      ? undefined
+      : { en: "Update with the original installer.", "zh-CN": "请使用原安装方式更新。" };
+  return {
+    en: `${source} · ${verified ? "verified" : "not verified"}${guidance ? "\n" + guidance.en : ""}`,
+    "zh-CN": `${zhSource} · ${verified ? "已验证" : "尚未验证"}${guidance ? "\n" + guidance["zh-CN"] : ""}`,
+  };
+}
 
 async function checkDesktopInstallation(
   invocation: DeepSeekCommandInvocation,
@@ -47,7 +72,7 @@ async function checkDesktopInstallation(
     updateAvailable: false,
     canUpdate: false,
     messageCode: "deepseek-desktop-updater",
-    notice: { ...DESKTOP_UPDATE_NOTICE },
+    notice: installationNotice(currentVersion, invocation, false),
     message: DESKTOP_UPDATE_NOTICE.en,
   };
 }
@@ -120,14 +145,10 @@ export function createDeepSeekInstallation(
         ...(updateAvailable && !DEEPSEEK_VERIFIED_VERSIONS.includes(latestVersion)
           ? { latestVerifiedVersion: DEEPSEEK_NEWEST_VERIFIED_VERSION }
           : {}),
+        notice: installationNotice(currentVersion, invocation, canUpdate),
         ...(!canUpdate
           ? {
               messageCode: "deepseek-original-installer",
-              notice: {
-                en: "Update with the original installer. Python, desktop, and project-local installations are not upgraded through global npm.",
-                "zh-CN":
-                  "请使用原安装方式更新。Python、桌面应用及项目内安装不会通过全局 npm 更新。",
-              },
               message:
                 "Update with the original installer. Python, desktop, and project-local installations are not upgraded through global npm.",
             }

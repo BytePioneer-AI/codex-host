@@ -38,6 +38,7 @@
  * session-scoped seat would force a Session binding, which would activate and
  * retain every listed Session.
  */
+import type { WebSessionSideChat } from "@codexhost/shared-contracts";
 import type { ReactNode } from "react";
 import type { ConfigFormSnapshot } from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { WorkspacePreferences, ThreadTreeCollapseStyle } from "../workspace-preferences.ts";
@@ -143,8 +144,10 @@ export interface SessionRowScheduleOwnerProps {
 export interface SidebarGroupMemberItem {
   readonly memberId: string;
   readonly threadId: SessionId;
+  /** Earlier Threads previously bound to this seat before reset/rebind, most recent last. */
+  readonly formerThreadIds?: readonly SessionId[] | undefined;
   readonly displayName: string;
-  /** Only local Threads can be opened natively; remote members stay listed but disabled. */
+  /** Whether this member Thread can be opened from the Web sidebar (false for offline uncached or transitive foreign-peer members). */
   readonly openable: boolean;
   readonly remote?:
     | {
@@ -174,6 +177,11 @@ export interface SidebarGroupRoomItem {
         readonly color?: string | undefined;
       }
     | undefined;
+  /**
+   * True while the room has group messages newer than the user's read cursor and is not
+   * selected (same rule as the Group Chat sidebar row). Absent when the source has no cursor.
+   */
+  readonly hasUnreadMessages?: boolean | undefined;
 }
 
 /** Loading / remote-failure status for the Group Chats sidebar section. */
@@ -272,17 +280,35 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       owner: SessionRowScheduleOwnerProps;
     };
     /**
-     * The rows of one Session's "..." menu, in ascending `order`. ui-workspace
-     * registers the shipped rows here — `pin` (100), `rename` (200), `fork`
-     * (300), `archive` (400) — so a plugin row is placed by its own `order`
-     * among them. Use a package-namespaced `id`; reusing a shipped id at
-     * another `priority` shadows that row. Each entry renders one
-     * `role="menuitem"` `<button>` (the shipped rows use ui-primitives'
+     * The rows of one Session's "..." menu. ui-workspace registers the shipped
+     * rows here — `pin` (100), `move-to-project` (140), `move-to-section` (150),
+     * `remove-from-section` (155), `move-section-up` (160), `move-section-down`
+     * (165), `rename` (200), `mark-as-unread` (250), `mark-children-as-read`
+     * (260), `fork` (300), `copy-session-link` (350), `copy-working-directory`
+     * (360), `archive` (400), `delete` (500) — plus other packages' entries
+     * (ui-codexhost adds detach, split-pane, new-window, copy-markdown, and
+     * reference-draft rows). Use a package-namespaced `id`; reusing a shipped
+     * id at another `priority` shadows that row. Each entry renders one
+     * `role="menuitem"` row (the shipped rows use ui-primitives'
      * `MenuItemButton`, which adds the host styling and `separatorBefore`),
      * decides its own visibility from its own state, and dismisses the menu
      * through the injected `useMenuOpenState` hook after acting; the list's
      * keyboard walk and focus return read the DOM, so any such button joins
      * them. Labels come from the contributing package's locale namespace.
+     *
+     * The owner renders these entries in the style-A layout: built-in ids are
+     * grouped into submenus ("Open with": `codexhost.open-in-split-pane`,
+     * `codexhost.open-in-new-window`; "Move to":
+     * `codexhost.detach-thread-parent`, `move-to-project`, `move-to-section`,
+     * `remove-from-section`, `move-section-up`, `move-section-down`; "Copy &
+     * reference": `copy-session-link`, `codexhost.copy-conversation-markdown`,
+     * `copy-working-directory`, then `codexhost.reference-current-draft` after a
+     * hairline), plain rows for the core and lifecycle groups, and every entry
+     * whose id is not in a built-in group as a top-level row in ascending
+     * `order` between the secondary groups and archive/delete. Each group still
+     * dispatches its members through this slot, so an entry returning null is
+     * omitted: a submenu with one visible entry flattens to that row, and one
+     * with none disappears with its separator.
      * @example
      * return {
      *   inject: ['slots'],
@@ -420,8 +446,8 @@ export type WorkspaceBrowserInjected = {
   startSession: (workspaceId?: WorkspaceId, options?: { readonly sectionId?: string }) => void;
   /** Copy the source Host's exact directory path without opening its Workspace or Session. */
   copyWorkingDirectory: (cwd: string) => void;
-  /** Open a real Session, optionally in a side-by-side split pane when Alt/Option-clicked. */
-  open: (sessionId: SessionId, options?: SessionOpenOptions) => void;
+  /** Open a Session or split pane; report when the Session still needs asynchronous resolution. */
+  open: (sessionId: SessionId, options?: SessionOpenOptions) => "pending" | void;
   /** Open a Group Chat member (or delegated) Thread while preserving source-group return context. */
   openGroupMemberThread?: ((roomId: string, threadId: SessionId) => void) | undefined;
   /** Read-only single-slot speculative prewarm for pointerdown/hover. */
@@ -430,6 +456,8 @@ export type WorkspaceBrowserInjected = {
   cancelPrewarmSession?: (() => void) | undefined;
   /** Acknowledge unread completion reminders for the given Sessions without opening them. */
   markCompletionsRead?: ((sessionIds: Iterable<SessionId>) => void) | undefined;
+  /** Advance the Group Chat read cursor for the given rooms without opening them. */
+  markGroupRoomsRead?: ((roomIds: readonly string[]) => void) | undefined;
   /**
    * Search current visible conversation messages. The Host fixes the result
    * bound; `hasMore` means the query needs narrowing.
@@ -529,6 +557,7 @@ export type RowToast =
    * a report can be searched by it — and any other failure's own message.
    */
   | { kind: "createFailed"; message: string }
+  | { kind: "folderOpenFailed"; folder: string; message: string }
   | { kind: "forkFailed"; message: string }
   | { kind: "recentVisitsStorageFailed" }
   | { kind: "sectionMoveUnknown" }
@@ -614,7 +643,11 @@ export interface DeleteSessionRequest {
 export interface DeleteSessionDialogInjected {
   hooks: { deleteRequest: HostObservable<DeleteSessionRequest | null> };
   dismiss: () => void;
-  deleteSession: (request: DeleteSessionRequest, includeChildren: boolean) => Promise<void>;
+  deleteSession: (
+    request: DeleteSessionRequest,
+    includeChildren: boolean,
+    confirmed?: readonly WebSessionSideChat[],
+  ) => Promise<WebSessionSideChat[]>;
 }
 
 /**

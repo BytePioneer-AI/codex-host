@@ -109,17 +109,19 @@ Pi RPC 在 Windows UNC 工作目录（例如 `\\wsl.localhost\Ubuntu\home\user\p
 
 ## DeepSeek Harness 的特殊性
 
-DeepSeek Adapter 只对接写 Session Format V4 的 DSH，已在 `0.1.7-rc.1`、`0.1.7-rc.2`、`0.2.0-rc.1`、`0.2.0-rc.2`、`0.2.1-rc.1`、`0.2.1-rc.2`、`0.2.1-rc.3`、`0.2.1-rc.4`、`0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3`、`0.2.2-rc.4`、`0.2.2-rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2` 和 `0.3.0-rc.3` 验证。低于最低版本 `0.1.7-rc.1` 的 CLI 在启动托管 Web 前被拒绝；不低于门槛的其他 SemVer 版本不会只因版本不同被拒绝，但不代表已验证兼容。Legacy 协议及外部 Host attach/fallback 已移除。默认诊断端点为：
+DeepSeek Adapter 只对接写 Session Format V4 的 DSH，逐版验证证据见[版本验证记录](../harnesses/deepseek/dsh-version-validation.md)。低于最低版本 `0.1.7-rc.1` 的 CLI 在启动托管 Web 前被拒绝；不低于门槛的其他 SemVer 版本不会只因版本不同被拒绝，但不代表已验证兼容。Legacy 协议及外部 Host attach/fallback 已移除。默认诊断端点为：
 
 ```text
 http://127.0.0.1:3080/
 ```
 
+本地 Host 的「高级设置」可指定桌面端安装目录或 CLI 文件，清除后恢复环境变量配置或自动发现。版本卡片显示安装来源与当前版本的验证状态。桌面端内置 CLI 隐藏未知的最新版和不可用的更新按钮。更新桌面应用前应退出 CodexHost 并结束其他 DSH 命令，更新后重新打开 CodexHost。
+
 连接流程是：
 
 1. 校验诊断端点只包含无凭据的 loopback HTTP 根地址，拒绝 bootstrap URL 和查询参数。
 2. 显式配置命令（优先读取连接设置的 `launchCommand`，其次 `CODEXHOST_DEEPSEEK_HARNESS_COMMAND`）时只解析指定路径（缺失时返回未安装，不回退到其他来源），同时支持可执行文件路径与桌面端安装目录（macOS `.app` 拼接 `Contents/Resources/runtime/cli/bin/dsh`，Windows 拼接 `resources\runtime\cli\bin\dsh.cmd`，Linux 拼接 `resources/runtime/cli/bin/dsh`；目录缺失 CLI 时严格返回未安装）。默认依次在 `PATH`、Node 版本管理器目录和 POSIX 常见安装目录中查找 `dsh`（若 `PATH` 中符号链接指向桌面端内置 shim，也识别为桌面端来源）；未命中时再探测官方 DSH 桌面端内置 CLI：Windows 通过绝对路径 `%SystemRoot%\System32\cmd.exe` 在单次有限时隐藏子控制台中先切至 UTF-8（`chcp.com 65001`）再调用 `%SystemRoot%\System32\reg.exe` 批量查询 `HKCU\Software\DeepSeekHarness\Command`（`Directory` → `<Directory>\dsh.cmd`）、`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\1bf39983-50d0-5fe0-9ef4-cece76f67c5e`、`HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\1bf39983-50d0-5fe0-9ef4-cece76f67c5e` 与 `HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\1bf39983-50d0-5fe0-9ef4-cece76f67c5e`（`InstallLocation` → `<InstallLocation>\resources\runtime\cli\bin\dsh.cmd`），依次失效、缺失或超时时再回退 `%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd` 与 `%ProgramFiles%\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`；macOS 检查 `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh` 与 `~/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`。仍未命中时才使用本地 `npx --offline --no-install @deepseek-ai/dsh` 回退。桌面端内置 CLI 在版本检查时返回 `versionKind: "application"`、`latestVersion: "Unknown"`、`canUpdate: false`，不请求 npm registry，引导在 DeepSeek Harness 桌面应用内检查更新；独立 CLI 与离线 `npx` 仍查询 npm `latest`。启动时补齐所选命令目录与 Host Node 目录。POSIX 下，如果 `dsh` 指向另一目录里的符号链接目标，而且目标旁有可执行的 `node`，子进程优先使用该 Node.js。
-3. 执行 `--version`，要求输出单行规范 SemVer。低于 `0.1.7-rc.1` 时返回 `unsupported`（stage `version`，不可重试），不启动托管 Web；中英文提示列出已验证版本，说明高于最新已验证版本的版本可以尝试连接但适配度可能有限，桌面端来源引导更新 DeepSeek Harness 桌面应用，独立 CLI 来源给出 npm 升级命令。其余版本一律按 V4 profile 尝试，不因版本较新而被拒绝。实际 Web Remote、日志及流式事件仍按 V4 协议严格验证，不兼容时返回真实启动或协议错误。
+3. 执行 `--version`，要求输出单行规范 SemVer。低于 `0.1.7-rc.1` 时返回 `unsupported`（stage `version`，不可重试），不启动托管 Web；中英文提示说明当前版本和最低版本，桌面端来源引导更新 DeepSeek Harness 桌面应用，独立 CLI 来源给出 npm 升级命令。其余版本一律按 V4 profile 尝试，不因版本较新而被拒绝。实际 Web Remote、日志及流式事件仍按 V4 协议严格验证，不兼容时返回真实启动或协议错误。
 4. 对诊断端点做无凭据指纹检查。若已有 DSH Web 返回已识别的认证要求，提示关闭该实例后重新诊断；不会接管其凭据或停止它。端点属于其他服务时不向其发送会话内容。
 5. 启动 `web --no-open --host 127.0.0.1 --port 0`，等待原生 bootstrap，完成认证，再建立 HTTP/WebSocket 通信。托管进程使用自己的临时端口。
 
@@ -137,7 +139,7 @@ DeepSeek 的 endpoint 校验、Host 启动、就绪等待和 HTTP/WebSocket 生�
 
 - 命令明确区分 macOS/Linux 终端与 Windows PowerShell；npm 安装提示 Node.js 前置依赖。页面列出系统选项，不根据本机系统推断远程 Host 的系统。
 - 远程 Host 必须在目标机器操作；Windows 原生 Host 不会自动使用 WSL 中的安装。
-- DeepSeek 独立 CLI 的安装指引与“更新 CLI”跟随 npm `latest`；桌面端内置 CLI 无需 Node.js，版本卡片显示应用版本并引导在桌面端内检查更新；已验证版本列表不是连接白名单。更新验证结果时应同步维护设置页的支持版本说明、插件 notice，以及 Adapter `generation-selector.ts` 中的已验证版本列表（低版本提示使用此列表，独立 CLI 升级命令跟随 npm `latest`），参见[版本验证记录](../harnesses/deepseek/dsh-version-validation.md)。通常无需手动运行 `dsh web`；DSH 桌面端与托管 Web 的 profile Provider 配置相互独立，Web profile 无可用 Provider 时需打开 Web UI 完成配置。`dsh --version` 成功不代表 Web 插件可启动；诊断报插件加载错误时应核对实际依赖树，放开版本范围不能修复 DSH CLI 自身的启动故障。
+- DeepSeek 独立 CLI 的安装指引与“更新 CLI”跟随 npm `latest`；桌面端内置 CLI 无需 Node.js，版本卡片显示应用版本并引导在桌面端内检查更新；已验证版本列表用于升级确认，不限制较新版本的连接。新增验证版本时同步维护 `generation-selector.ts`、插件 notice 中的最近验证版本与[版本验证记录](../harnesses/deepseek/dsh-version-validation.md)。通常无需手动运行 `dsh web`；DSH 桌面端与托管 Web 的 profile Provider 配置相互独立，Web profile 无可用 Provider 时需打开 Web UI 完成配置。`dsh --version` 成功不代表 Web 插件可启动；诊断报插件加载错误时应核对实际依赖树，放开版本范围不能修复 DSH CLI 自身的启动故障。
 - WorkBuddy 与 WorkBuddy CN 分别引导从 workbuddy.ai / workbuddy.cn 官网下载桌面应用，不冒充 CLI npm 包、不提供未经确认的 Linux 安装命令。桌面登录态与内置 CLI 认证不能混为一谈。
 - Qoder 与 Qoder CN 使用各自安装源和启动命令。
 - 完成安装及原生认证/配置后，用户手动重新检测。复制失败显示反馈；诊断失败仍沿用现有连接错误详情。自定义 WorkBuddy 路径和环境变量变更可能需要重启 codexhost。

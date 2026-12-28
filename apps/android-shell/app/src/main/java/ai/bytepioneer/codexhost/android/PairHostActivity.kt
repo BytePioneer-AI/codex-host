@@ -1,6 +1,8 @@
 package ai.bytepioneer.codexhost.android
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Bundle
@@ -15,8 +17,6 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import ai.bytepioneer.codexhost.android.core.AuthResult
@@ -51,6 +51,8 @@ internal class PairHostActivity : NativeActivity() {
     private lateinit var token: TextInputEditText
     private var scanMode = true
     private var busy = false
+    private val activeTypeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    private val regularTypeface by lazy { Typeface.create("sans-serif", Typeface.NORMAL) }
 
     private val cameraPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted && scanMode) startCamera() else showTab(false)
@@ -118,7 +120,7 @@ internal class PairHostActivity : NativeActivity() {
             showTab(false)
         }
 
-        val scan = savedInstanceState?.getBoolean(SCAN_MODE) ?: true
+        val scan = savedInstanceState?.getBoolean(SCAN_MODE) ?: !intent.getBooleanExtra(EXTRA_START_MANUAL, false)
         showTab(scan)
         if (scan && savedInstanceState == null && !hasCameraPermission()) {
             cameraPermission.launch(Manifest.permission.CAMERA)
@@ -134,7 +136,7 @@ internal class PairHostActivity : NativeActivity() {
         manualPanel.isVisible = !scan
         updateTabStyles(scan)
         if (scan) {
-            WindowCompat.getInsetsController(window, scanPanel).hide(WindowInsetsCompat.Type.ime())
+            hideImeIfVisible(scanPanel)
             startCamera()
         } else {
             scanner.stop()
@@ -144,18 +146,16 @@ internal class PairHostActivity : NativeActivity() {
     private fun updateTabStyles(scan: Boolean) {
         val activeText = ContextCompat.getColor(this, R.color.text_primary)
         val inactiveText = ContextCompat.getColor(this, R.color.text_secondary)
-        val activeWeight = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        val regularWeight = Typeface.create("sans-serif", Typeface.NORMAL)
 
         scanTab.setBackgroundResource(if (scan) R.drawable.bg_segment_active else 0)
         scanTabIcon.setColorFilter(if (scan) activeText else inactiveText)
         scanTabText.setTextColor(if (scan) activeText else inactiveText)
-        scanTabText.typeface = if (scan) activeWeight else regularWeight
+        scanTabText.typeface = if (scan) activeTypeface else regularTypeface
 
         manualTab.setBackgroundResource(if (!scan) R.drawable.bg_segment_active else 0)
         manualTabIcon.setColorFilter(if (!scan) activeText else inactiveText)
         manualTabText.setTextColor(if (!scan) activeText else inactiveText)
-        manualTabText.typeface = if (!scan) activeWeight else regularWeight
+        manualTabText.typeface = if (!scan) activeTypeface else regularTypeface
     }
 
     private fun startCamera() {
@@ -166,6 +166,7 @@ internal class PairHostActivity : NativeActivity() {
                 val link = PairingLinkParser.parse(text)
                 showTab(false)
                 if (link != null) {
+                    MobileHaptics.notification(window.decorView, "success")
                     address.setText(link.manualAddress)
                     token.setText(link.token)
                 }
@@ -195,23 +196,56 @@ internal class PairHostActivity : NativeActivity() {
         busy = true
         verify.isEnabled = false
         scanTab.isEnabled = false
-        WindowCompat.getInsetsController(window, token).hide(WindowInsetsCompat.Type.ime())
+        hideImeIfVisible(token)
         message(R.string.pair_connecting, inProgress = true)
         lifecycleScope.launch {
             try {
                 if (link.isRelayV2) {
-                    val profile = store.profileFor(link)
-                    store.save(profile, link.token)
-                    token.text?.clear()
-                    address.text?.clear()
-                    startActivity(SessionWebActivity.intent(this@PairHostActivity, profile.id))
-                    finish()
+                    when (val plan = store.prepareRelayV2Pairing(link)) {
+                        is RelayV2PairingPlan.SaveImmediately -> {
+                            store.save(plan.profile, plan.token)
+                            OnboardingPrefs.markCompleted(this@PairHostActivity)
+                            token.text?.clear()
+                            address.text?.clear()
+                            startActivity(SessionWebActivity.intent(this@PairHostActivity, plan.profile.id))
+                            finish()
+                        }
+                        is RelayV2PairingPlan.StageUntilVerified -> {
+                            token.text?.clear()
+                            address.text?.clear()
+                            startActivity(
+                                SessionWebActivity.stagedRelayV2Intent(
+                                    context = this@PairHostActivity,
+                                    id = plan.existingProfile.id,
+                                    relayV2 = plan.relayV2,
+                                    token = plan.token,
+                                ),
+                            )
+                            finish()
+                        }
+                        is RelayV2PairingPlan.SaveWithDeferredCleanup -> {
+                            store.save(plan.newProfile, plan.token)
+                            OnboardingPrefs.markCompleted(this@PairHostActivity)
+                            token.text?.clear()
+                            address.text?.clear()
+                            startActivity(
+                                SessionWebActivity.deferredCleanupRelayV2Intent(
+                                    context = this@PairHostActivity,
+                                    id = plan.newProfile.id,
+                                    hostId = plan.newProfile.relayV2?.hostId.orEmpty(),
+                                    supersededProfileIds = plan.supersededProfileIds,
+                                ),
+                            )
+                            finish()
+                        }
+                    }
                     return@launch
                 }
                 when (val result = withContext(Dispatchers.IO) { AuthSessionClient().login(link.origin, link.token) }) {
                     is AuthResult.Authenticated -> {
                         val profile = store.profileFor(link)
                         store.save(profile, link.token)
+                        OnboardingPrefs.markCompleted(this@PairHostActivity)
                         if (BrowserBoundary.supportsMultiProfile()) {
                             BrowserBoundary.initialize(uiExecutor)
                             if (!BrowserBoundary.setCookie(profile.id, link.origin, result.setCookie)) {
@@ -254,5 +288,9 @@ internal class PairHostActivity : NativeActivity() {
     companion object {
         const val EXTRA_ORIGIN = "origin"
         private const val SCAN_MODE = "scanMode"
+        private const val EXTRA_START_MANUAL = "startManual"
+
+        fun intent(context: Context, startInManualMode: Boolean = false): Intent =
+            Intent(context, PairHostActivity::class.java).putExtra(EXTRA_START_MANUAL, startInManualMode)
     }
 }

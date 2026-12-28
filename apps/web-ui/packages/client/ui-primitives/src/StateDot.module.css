@@ -16,7 +16,7 @@
 }
 
 .dot[data-state="done"] {
-  color: var(--dsw-alias-state-success-primary);
+  color: var(--dsw-alias-state-success-dot);
 }
 
 .dot[data-state="warning"] {
@@ -35,12 +35,18 @@
 /* Ongoing is the sole non-dot state: a quiet full ring sits behind a fixed-length
  * arc while the complete glyph rotates continuously on the compositor thread. */
 .spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
   color: var(--dsw-alias-label-tertiary);
   transform-origin: center;
-  will-change: transform;
-  contain: layout style paint;
   animation: dsh-state-dot-spin 1.15s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
+}
+
+.spinner[data-inherit-color] {
+  color: inherit;
 }
 
 .spinnerTrack,
@@ -82,8 +88,8 @@
     transform var(--dsw-duration-normal) var(--dsw-ease-spring);
 }
 .step[data-state="done"] {
-  border-color: var(--dsw-alias-state-success-primary);
-  background: var(--dsw-alias-state-success-primary);
+  border-color: var(--dsw-alias-state-success-dot);
+  background: var(--dsw-alias-state-success-dot);
 }
 .step[data-state="error"] {
   border-color: var(--dsw-alias-state-error-primary);
@@ -96,7 +102,6 @@
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation: none;
-    will-change: auto;
   }
 
   .dot::after,

@@ -1,0 +1,37 @@
+.controls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.moreTrigger {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 10px 0 12px;
+  border-radius: var(--dsw-radius-sm);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: var(--dsw-font-xs-13-line-height);
+}
+
+.moreTrigger.moreTriggerActive {
+  border-color: var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.moreTrigger.moreTriggerOpen {
+  border-color: var(--dsw-alias-border-l1);
+}
+
+.moreMenu {
+  min-width: 148px;
+}
+
+@media (pointer: coarse) {
+  .moreTrigger {
+    height: 44px;
+    min-height: 44px;
+  }
+}

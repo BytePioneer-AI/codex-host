@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -14,10 +14,10 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function temporaryRoot(): string {
-  const root = mkdtempSync(path.join(os.tmpdir(), "pi-discovery-test-"));
+function temporaryRoot(parent = os.tmpdir()): string {
+  const root = mkdtempSync(path.join(parent, "pi-discovery-test-"));
   roots.push(root);
-  return root;
+  return realpathSync(root);
 }
 
 function writePiPackage(directory: string): void {
@@ -29,11 +29,92 @@ function writePiPackage(directory: string): void {
 }
 
 describe("Pi package discovery", () => {
+  function managedShell() {
+    const root = temporaryRoot();
+    const launcher = path.join(root, "agent/bin/pi");
+    const install = path.join(root, "agent/install");
+    mkdirSync(path.dirname(launcher), { recursive: true });
+    writeFileSync(
+      launcher,
+      `#!/bin/sh
+pi_current_file=$pi_agent_dir/install/current-version
+pi_release_dir=$pi_agent_dir/install/releases/$pi_current_version
+pi_release_bin=$pi_release_dir/node_modules/.bin/pi
+exec "$pi_release_bin" "$@"
+`,
+      "utf8",
+    );
+    const relative = "node_modules/@earendil-works/pi-coding-agent";
+    writePiPackage(path.join(root, relative));
+    const pkg = path.join(install, "releases/2.0.0-beta+1", relative);
+    writePiPackage(pkg);
+    mkdirSync(path.join(pkg, "dist/bundle"), { recursive: true });
+    writeFileSync(path.join(pkg, "dist/bundle/cli.js"), "", "utf8");
+    const current = path.join(install, "current-version");
+    writeFileSync(current, "2.0.0-beta+1\n", "utf8");
+    const marker = (type: string, entry: string) =>
+      writeFileSync(
+        path.join(install, "managed-install.json"),
+        JSON.stringify({
+          kind: "pi-managed-install",
+          schemaVersion: 1,
+          layout: "releases-v1",
+          entrypoint: { type, path: entry },
+        }),
+        "utf8",
+      );
+    return { root, launcher, pkg, current, marker };
+  }
+
+  it("binds the managed shell launcher to its marker and active release", () => {
+    const { launcher, pkg, current, marker } = managedShell();
+    expect(findPiPackageDirectory(launcher)).toBeUndefined();
+    marker("symlink", launcher);
+    expect(findPiPackageDirectory(launcher)).toBeUndefined();
+    marker("script", launcher);
+    expect(findPiPackageDirectory(launcher)).toBe(pkg);
+    writeFileSync(current, "../..\n", "utf8");
+    expect(findPiPackageDirectory(launcher)).toBeUndefined();
+    writeFileSync(current, "2.0.0-beta+1\n", "utf8");
+    writeFileSync(launcher, "#!/bin/sh\nexit 1\n", "utf8");
+    expect(findPiPackageDirectory(launcher)).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === "win32")("follows only a matching managed PATH link", () => {
+    const { root, launcher, pkg, marker } = managedShell();
+    const link = path.join(root, "pi");
+    symlinkSync(launcher, link);
+    marker("symlink", link);
+    expect(findPiPackageDirectory(link)).toBe(pkg);
+    expect(findPiPackageDirectory(launcher)).toBe(pkg);
+    rmSync(link);
+    symlinkSync(process.execPath, link);
+    expect(findPiPackageDirectory(launcher)).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === "win32")("resolves .. after following a directory symlink", () => {
+    const root = temporaryRoot(process.cwd());
+    const actual = path.join(root, "actual");
+    mkdirSync(path.join(actual, "bin"), { recursive: true });
+    symlinkSync(path.join(actual, "bin"), path.join(root, "link"));
+    for (const dir of [root, actual]) {
+      writeFileSync(path.join(dir, "pi"), "#!/bin/sh\n", { mode: 0o755, encoding: "utf8" });
+      writePiPackage(path.join(dir, "node_modules/@earendil-works/pi-coding-agent"));
+    }
+    const command = `${path.relative(process.cwd(), root)}/link/../pi`;
+    const resolved = resolvePiExecutable({ command, environment: {} });
+    expect(realpathSync.native(resolved)).toBe(realpathSync.native(command));
+    expect(findPiPackageDirectory(resolved)).toBe(
+      path.join(actual, "node_modules/@earendil-works/pi-coding-agent"),
+    );
+  });
+
   it("finds the package next to a version-manager npm shim", () => {
-    const versionRoot = path.join(temporaryRoot(), "nvm", "v24.13.1");
+    // Keep the shim on the cwd volume so Windows can form a relative path.
+    const versionRoot = path.join(temporaryRoot(process.cwd()), "nvm", "v24.13.1");
     mkdirSync(versionRoot, { recursive: true });
     const shim = path.join(versionRoot, "pi.cmd");
-    writeFileSync(shim, "@echo off\r\n");
+    writeFileSync(shim, "@echo off\r\n", { mode: 0o755, encoding: "utf8" });
     const packageDirectory = path.join(
       versionRoot,
       "node_modules",
@@ -43,6 +124,13 @@ describe("Pi package discovery", () => {
     writePiPackage(packageDirectory);
 
     expect(findPiPackageDirectory(shim)).toBe(packageDirectory);
+    const command = path.relative(process.cwd(), shim);
+    const resolved = resolvePiExecutable({ command, environment: {} });
+    expect(resolved).toBe(shim);
+    expect(findPiPackageDirectory(resolved)).toBe(packageDirectory);
+    expect(findPiPackageDirectory("pi.cmd")).toBeUndefined();
+    expect(findPiPackageDirectory(path.join(versionRoot, "missing"))).toBeUndefined();
+    expect(findPiPackageDirectory(path.join(versionRoot, "node_modules"))).toBeUndefined();
     const cliEntry = path.join(packageDirectory, "dist", "bundle", "cli.js");
     mkdirSync(path.dirname(cliEntry), { recursive: true });
     writeFileSync(cliEntry, "");

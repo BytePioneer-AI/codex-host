@@ -41,3 +41,73 @@ export async function hasCompletedOfficialTurn(
     seen.add(cursor);
   }
 }
+
+/**
+ * Read an official Thread's status and only its newest Turn headers without pulling
+ * full Turn item payloads (multi-megabyte multimodal rollouts) across JSON-RPC stdio.
+ * Falls back to `thread/read { includeTurns: true }` only when `thread/turns/list` is
+ * unavailable/malformed or an ephemeral Thread requires Turn inspection.
+ */
+export async function readOfficialThreadWithRecentTurns(
+  request: (method: string, params: JsonObject) => Promise<JsonObject>,
+  threadId: string,
+  options: { readonly turnLimit: number; readonly includeIdleTurns?: boolean },
+): Promise<JsonObject> {
+  const light = await request("thread/read", {
+    threadId,
+    includeTurns: false,
+  });
+  if (object(light.error) || !object(light.result)) return light;
+  const thread = object(light.result.thread) ? light.result.thread : null;
+  if (!thread) return light;
+  const existingTurns = Array.isArray(thread.turns) ? thread.turns : [];
+  const statusType = object(thread.status) ? thread.status.type : undefined;
+  if (
+    existingTurns.length > 0 ||
+    statusType === undefined ||
+    (statusType === "notLoaded" && options.includeIdleTurns !== true)
+  ) {
+    return light;
+  }
+  const needsRecentTurns =
+    statusType === "active" ||
+    statusType === "systemError" ||
+    (options.includeIdleTurns === true && (statusType === "idle" || statusType === "notLoaded"));
+  if (!needsRecentTurns || options.turnLimit <= 0) {
+    return light;
+  }
+  if (thread.ephemeral === true) {
+    return request("thread/read", { threadId, includeTurns: true });
+  }
+  const page = await request("thread/turns/list", {
+    threadId,
+    limit: options.turnLimit,
+    sortDirection: "desc",
+    itemsView: "notLoaded",
+  });
+  if (object(page.error)) {
+    const message = typeof page.error.message === "string" ? page.error.message : "";
+    if (message.includes("is not materialized yet")) {
+      return light;
+    }
+    if (isOfficialThreadMissing(message)) {
+      return page;
+    }
+    return request("thread/read", { threadId, includeTurns: true });
+  }
+  if (!object(page.result) || !Array.isArray(page.result.data)) {
+    return request("thread/read", { threadId, includeTurns: true });
+  }
+  const descTurns = page.result.data.filter((turn): turn is JsonObject => object(turn));
+  const ascTurns = descTurns.slice().reverse();
+  return {
+    ...light,
+    result: {
+      ...light.result,
+      thread: {
+        ...thread,
+        turns: ascTurns,
+      },
+    },
+  };
+}

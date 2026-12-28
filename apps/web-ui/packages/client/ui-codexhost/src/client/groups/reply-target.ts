@@ -73,12 +73,12 @@ export interface LatestPolicyQueue {
 export type GroupReplyTargetResolution =
   | {
       readonly kind: "all" | "members";
-      readonly source: "explicit" | "default";
+      readonly source: "explicit" | "reply" | "default";
       readonly members: readonly GroupMember[];
     }
   | {
       readonly kind: "none";
-      readonly source: "explicit" | "default";
+      readonly source: "explicit" | "reply" | "default";
       readonly members: readonly [];
       readonly reason?:
         | "no_last_speaker"
@@ -486,9 +486,13 @@ export function hasGroupSteerMention(content: string): boolean {
 export function deriveGroupComposerReplyTarget({
   room,
   content,
+  replyToMemberId,
+  replyWake,
 }: {
   readonly room: ReplyTargetRoom;
   readonly content: string;
+  readonly replyToMemberId?: string | undefined;
+  readonly replyWake?: boolean | undefined;
 }): GroupReplyTargetResolution {
   const activeMembers = room.members.filter((member) => member.status === "active");
   const addressed = new Set<string>();
@@ -539,6 +543,15 @@ export function deriveGroupComposerReplyTarget({
           reason: hasRemovedMention && !hasMutedMention ? "removed_mention" : "muted_mention",
         };
   }
+  if (replyWake === false) {
+    return { kind: "none", source: "reply", members: [] };
+  }
+  if (replyToMemberId !== undefined) {
+    const replyMember = activeMembers.find((member) => member.memberId === replyToMemberId);
+    if (replyMember !== undefined) {
+      return { kind: "members", source: "reply", members: [replyMember] };
+    }
+  }
   if (room.unmentionedMemberId !== undefined) {
     const member = room.members.find((member) => member.memberId === room.unmentionedMemberId);
     if (member?.status === "active") {
@@ -565,7 +578,11 @@ export function deriveGroupComposerReplyTarget({
   return { kind: "none", source: "default", members: [] };
 }
 
-/** True when the message explicitly @mentions at least one active member and never @all. */
+/** True when the message explicitly @mentions or replies to at least one active member and never @all. */
 export function isValidPrivateReplyTarget(reply: GroupReplyTargetResolution): boolean {
-  return reply.source === "explicit" && reply.kind === "members" && reply.members.length > 0;
+  return (
+    (reply.source === "explicit" || reply.source === "reply") &&
+    reply.kind === "members" &&
+    reply.members.length > 0
+  );
 }

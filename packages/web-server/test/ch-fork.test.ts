@@ -301,6 +301,47 @@ it("does not report a native Codex fork as confirmed without a distinct child ID
   assert.equal(host.threads.size, 1);
 });
 
+it("forks an earlier completed CH Turn while a newer Turn is still in progress", async (t) => {
+  const { host, source, call } = fixture(t, 4);
+  source.status = { type: "active", activeFlags: [] };
+  source.turns.push({
+    id: "native-running",
+    status: "inProgress",
+    items: [
+      { id: "u-running", type: "userMessage", content: [{ type: "text", text: "still working" }] },
+      { id: "a-running", type: "agentMessage", text: "halfway done", phase: null },
+    ],
+  });
+  source.updatedAt++;
+  const page = await call<{ records: Array<{ event: WireEvent }> }>("session/page", {
+    address: { sessionId: "source" },
+    throughSeq: Number.MAX_SAFE_INTEGER,
+    maxMessages: 1000,
+  });
+  const completedEnds = page.records.filter((r) => r.event.type === "turn/end");
+  assert.equal(completedEnds.length, 4);
+  const earlierEnd = defined(completedEnds[1]).event.seq;
+  const latestCompletedEnd = defined(completedEnds[3]).event.seq;
+
+  const firstFork = await call<{ sessionId: string }>("session/fork", {
+    sessionId: "source",
+    atSeq: earlierEnd,
+  });
+  const secondFork = await call<{ sessionId: string }>("session/fork", {
+    sessionId: "source",
+    atSeq: latestCompletedEnd,
+  });
+  assert.equal(firstFork.sessionId, "fork-1");
+  assert.equal(secondFork.sessionId, "fork-2");
+  assert.deepEqual(
+    host.requests.filter((r) => r.method === "codexhost/thread/fork").map((r) => r.params),
+    [
+      { threadId: "source", lastTurnId: "native-1" },
+      { threadId: "source", lastTurnId: "native-3" },
+    ],
+  );
+});
+
 it("rejects a retired rendering window rather than forking a stale coordinate", async () => {
   const host = new FakeChHost();
   host.inspection.capabilities.history.fork = true;

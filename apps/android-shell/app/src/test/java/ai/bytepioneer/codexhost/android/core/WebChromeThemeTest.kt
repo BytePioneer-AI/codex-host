@@ -75,6 +75,13 @@ class WebChromeThemeTest {
     }
 
     @Test
+    fun themeSyncScriptSkipsTitleOnlyHeadMutations() {
+        val script = WebChromeThemeSyncScript.SCRIPT
+        assertTrue("Expected title-only mutation filter", script.contains("isTitleOnlyMutation"))
+        assertTrue("Expected observer to route through mutation filter", script.contains("new MutationObserver(onMutations)"))
+    }
+
+    @Test
     fun discardsStaleWebViewThemeCallbacksAcrossHostSwitchAndReconnect() {
         val state = WebChromeThemeSessionState()
         val oldDarkTheme = WebChromeTheme(0xFF151517.toInt(), lightSystemBars = false)

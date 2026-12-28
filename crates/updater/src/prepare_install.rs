@@ -15,6 +15,11 @@ const EXECUTABLES: &[&str] = &[
     "libexec/codexhost-updater.exe",
 ];
 
+/// The Electron desktop shell directory. Its main executable, crash handler and
+/// any other helper image can hold files open, so every `.exe` below it is a
+/// shutdown target.
+const DESKTOP_SHELL_DIRECTORY: &str = "libexec/codexhost-shell";
+
 fn installation_executables(root: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     if !root.is_absolute() {
         return Err("installation directory must be absolute".into());
@@ -44,7 +49,67 @@ fn installation_executables(root: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>>
         }
         executables.push(executable);
     }
+    desktop_shell_executables(&root, &root.join(DESKTOP_SHELL_DIRECTORY), &mut executables)?;
+    executables.sort();
+    executables.dedup();
     Ok(executables)
+}
+
+/// Collects every `.exe` below `directory`. Links are resolved and must stay
+/// inside the installation; linked directories are not descended into.
+fn desktop_shell_executables(
+    root: &Path,
+    directory: &Path,
+    executables: &mut Vec<PathBuf>,
+) -> Result<(), Box<dyn Error>> {
+    let resolved_dir = match directory.canonicalize() {
+        Ok(resolved_dir) => resolved_dir,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if !resolved_dir.starts_with(root) {
+        return Err(format!(
+            "desktop shell directory links outside the installation: {}",
+            directory.display()
+        )
+        .into());
+    }
+    let entries = match std::fs::read_dir(&resolved_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        let metadata = std::fs::symlink_metadata(&path)?;
+        if metadata.is_dir() {
+            desktop_shell_executables(root, &path, executables)?;
+            continue;
+        }
+        let linked = metadata.file_type().is_symlink();
+        let is_exe = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+        if !linked && !is_exe {
+            continue;
+        }
+        let resolved = match path.canonicalize() {
+            Ok(resolved) => resolved,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if !resolved.starts_with(root) {
+            return Err(format!(
+                "desktop shell file links outside the installation: {}",
+                path.display()
+            )
+            .into());
+        }
+        if is_exe && resolved.is_file() {
+            executables.push(resolved);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn prepare(root: &Path) -> Result<(), Box<dyn Error>> {
@@ -130,10 +195,11 @@ mod tests {
     #[test]
     fn selects_only_known_executables_in_the_requested_installation() {
         let fixture = Fixture::new();
-        let expected = EXECUTABLES
+        let mut expected = EXECUTABLES
             .iter()
             .map(|file| fixture.file(&format!("target/{file}")))
             .collect::<Vec<_>>();
+        expected.sort();
         fixture.file("other/runtime/node.exe");
         fixture.file("target/runtime/other.exe");
         fixture.file("target/app/plugins/other/node.exe");
@@ -141,6 +207,60 @@ mod tests {
             installation_executables(&fixture.0.join("target")).unwrap(),
             expected
         );
+    }
+
+    #[test]
+    fn includes_every_executable_below_the_desktop_shell_directory() {
+        let fixture = Fixture::new();
+        let mut expected = vec![
+            fixture.file("libexec/codexhost-shell/codexhost-shell.exe"),
+            fixture.file("libexec/codexhost-shell/chrome_crashpad_handler.EXE"),
+            fixture.file("libexec/codexhost-shell/resources/helpers/helper.exe"),
+            fixture.file("libexec/codexhost-shell.exe"),
+        ];
+        expected.sort();
+        fixture.file("libexec/codexhost-shell/resources/app/main.cjs");
+        fixture.file("libexec/codexhost-shell/ffmpeg.dll");
+        fs::create_dir_all(fixture.0.join("libexec/codexhost-shell/locales.exe")).unwrap();
+        assert_eq!(installation_executables(&fixture.0).unwrap(), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_desktop_shell_links_that_escape_the_installation() {
+        let fixture = Fixture::new();
+        let outside = fixture.file("outside/evil.exe");
+        let installation = fixture.0.join("target");
+        let shell = installation.join("libexec/codexhost-shell");
+        fs::create_dir_all(&shell).unwrap();
+        let inside = fixture.file("target/libexec/codexhost-shell/codexhost-shell.exe");
+        // A link to an executable inside the installation is followed once.
+        std::os::unix::fs::symlink(&inside, shell.join("alias.exe")).unwrap();
+        assert_eq!(
+            installation_executables(&installation).unwrap(),
+            vec![inside.clone()]
+        );
+
+        std::os::unix::fs::symlink(&outside, shell.join("escape.exe")).unwrap();
+        assert!(installation_executables(&installation).is_err());
+        fs::remove_file(shell.join("escape.exe")).unwrap();
+
+        std::os::unix::fs::symlink(outside.parent().unwrap(), shell.join("linked-dir")).unwrap();
+        assert!(installation_executables(&installation).is_err());
+        fs::remove_file(shell.join("linked-dir")).unwrap();
+
+        // A dangling symlink cannot refer to a running executable and must not abort scanning.
+        std::os::unix::fs::symlink(shell.join("missing.exe"), shell.join("dangling.exe")).unwrap();
+        assert_eq!(
+            installation_executables(&installation).unwrap(),
+            vec![inside.clone()]
+        );
+        fs::remove_file(shell.join("dangling.exe")).unwrap();
+
+        // The shell directory itself may not be a link out of the installation.
+        fs::remove_dir_all(&shell).unwrap();
+        std::os::unix::fs::symlink(outside.parent().unwrap(), &shell).unwrap();
+        assert!(installation_executables(&installation).is_err());
     }
 
     #[test]

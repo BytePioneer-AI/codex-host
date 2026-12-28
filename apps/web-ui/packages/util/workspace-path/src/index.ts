@@ -129,3 +129,28 @@ export function fileMediaUrl(base: string, path: string): string | undefined {
     return undefined;
   return new URL(`api/file?path=${encodeURIComponent(path)}`, base).href;
 }
+
+/**
+ * Address a session-scoped media file through the authenticated streaming route.
+ * @param base - HTTP(S) application base, including its deployment prefix, or `dsh-app://app/`.
+ * @param sessionId - Session identity whose workspace scope authorizes the file.
+ * @param path - Native absolute file path; URL escapes in authored Markdown must already be decoded.
+ * @returns Streaming media URL, or undefined for unsupported transports and invalid ids or paths.
+ */
+export function workspaceFileMediaUrl(
+  base: string,
+  sessionId: string,
+  path: string,
+): string | undefined {
+  if (
+    (!/^https?:/u.test(base) && !base.startsWith("dsh-app://app/")) ||
+    sessionId === "" ||
+    /[\u0000-\u001f\u007f]/u.test(sessionId) ||
+    !isAbsoluteWorkspacePath(path) ||
+    /^[/\\]{2}/u.test(path) ||
+    /[\u0000-\u001f\u007f]/u.test(path)
+  )
+    return undefined;
+  const query = new URLSearchParams({ sessionId, path }).toString();
+  return new URL(`api/workspace-file/media?${query}`, base).href;
+}

@@ -25,6 +25,7 @@ import type { ReactNode, RefObject } from "react";
 import clsx from "clsx";
 import {
   Button,
+  createShellResizeDeferrer,
   focusWithoutRing,
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
@@ -36,6 +37,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { DockZone, LayoutState, PaneNode, TabId, TabRecord } from "../contract/types.ts";
 import { getTab } from "../engine/tree.ts";
+import { stripTabSpace } from "./measure.ts";
 import type { PaneCallbacks, SplitBlock } from "./render.ts";
 import { TabMenu } from "./TabMenu.tsx";
 import { TabTitle } from "./TabTitle.tsx";
@@ -179,7 +181,6 @@ const TAB_MIN_WIDTH = 68;
 const TAB_MIN_WIDTH_COARSE = 72;
 const TAB_MAX_WIDTH = 160;
 const TAB_MARGIN_X = 2;
-const OVERFLOW_BUTTON_FALLBACK_FOOTPRINT = 32;
 
 function minChipWidth(): number {
   if (
@@ -229,8 +230,6 @@ function scrollActiveChipIntoView(element: HTMLElement, chip: HTMLElement, smoot
 function useStripMetrics(
   stripRef: RefObject<HTMLDivElement | null>,
   boxRef: RefObject<HTMLDivElement | null>,
-  fillRef: RefObject<HTMLDivElement | null>,
-  overflowWrapRef: RefObject<HTMLSpanElement | null>,
   tabs: readonly TabId[],
   canAdd: boolean,
 ): boolean {
@@ -246,22 +245,15 @@ function useStripMetrics(
 
     const sync = (): void => {
       if (strip.clientWidth > 0 && box.clientWidth > 0) {
-        const fillWidth = fillRef.current?.clientWidth ?? 0;
-        let overflowFootprint = 0;
-        if (overflowingRef.current) {
-          const wrapWidth = overflowWrapRef.current?.offsetWidth ?? 0;
-          const gap = Number.parseFloat(getComputedStyle(strip).columnGap);
-          overflowFootprint =
-            wrapWidth > 0
-              ? wrapWidth + (Number.isFinite(gap) ? gap : 4)
-              : OVERFLOW_BUTTON_FALLBACK_FOOTPRINT;
-        }
-        const available = box.clientWidth + fillWidth + overflowFootprint;
+        const available = stripTabSpace(strip);
         const floor = minChipWidth();
         const count = Math.max(1, tabs.length);
         const perTab = Math.floor(available / count) - TAB_MARGIN_X;
         const cap = Math.max(floor, Math.min(TAB_MAX_WIDTH, perTab));
-        box.style.setProperty("--dsh-dockkit-tab-max-width", `${cap}px`);
+        const nextCap = `${cap}px`;
+        if (box.style.getPropertyValue("--dsh-dockkit-tab-max-width") !== nextCap) {
+          box.style.setProperty("--dsh-dockkit-tab-max-width", nextCap);
+        }
 
         const minNeeded = tabs.length * (floor + TAB_MARGIN_X);
         const nextOverflowing =
@@ -280,16 +272,26 @@ function useStripMetrics(
       applyScrollFades(box);
     };
 
-    sync();
     box.addEventListener("scroll", onScroll, { passive: true });
-    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(sync);
-    observer?.observe(strip);
-    observer?.observe(box);
+    if (typeof ResizeObserver !== "undefined") {
+      const deferrer = createShellResizeDeferrer(box, sync);
+      const observer = new ResizeObserver(() => {
+        if (deferrer.defer()) return;
+        sync();
+      });
+      observer.observe(strip);
+      observer.observe(box);
+      return () => {
+        deferrer.dispose();
+        box.removeEventListener("scroll", onScroll);
+        observer.disconnect();
+      };
+    }
+    sync();
     return () => {
       box.removeEventListener("scroll", onScroll);
-      observer?.disconnect();
     };
-  }, [stripRef, boxRef, fillRef, overflowWrapRef, tabs, canAdd]);
+  }, [stripRef, boxRef, tabs, canAdd]);
 
   return overflowing;
 }
@@ -311,8 +313,19 @@ function useActiveChipInView(
     const smooth = mounted.current;
     mounted.current = true;
     /* v8 ignore next -- the box and the active tab's chip are rendered with the strip. */
-    if (element === null || chip === undefined) return;
+    if (element === null || chip === undefined) return undefined;
+    if (typeof ResizeObserver !== "undefined" && typeof requestAnimationFrame === "function") {
+      const frame = requestAnimationFrame(() => {
+        if (element.isConnected && chip.isConnected) {
+          scrollActiveChipIntoView(element, chip, smooth);
+        }
+      });
+      return () => {
+        cancelAnimationFrame(frame);
+      };
+    }
     scrollActiveChipIntoView(element, chip, smooth);
+    return undefined;
   }, [box, chips, tabs, activeTabId]);
 }
 
@@ -337,8 +350,16 @@ export function TabStrip({
 }): ReactNode {
   // The open context menu and the chip that opened it; the menu positions
   // itself against that chip from its portal.
+  const menuSeqRef = useRef(0);
   const [menu, setMenu] = useState<
-    { readonly tabId: TabId; readonly tab: TabRecord; readonly anchor: HTMLElement } | undefined
+    | {
+        readonly tabId: TabId;
+        readonly tab: TabRecord;
+        readonly anchor: HTMLElement;
+        readonly seq: number;
+        readonly closing: boolean;
+      }
+    | undefined
   >(undefined);
   const [overflowOpen, setOverflowOpen] = useState(false);
   const [closeAll, setCloseAll] = useState<{
@@ -349,17 +370,8 @@ export function TabStrip({
   const [chips] = useState(() => new Map<TabId, HTMLElement>());
   const stripRef = useRef<HTMLDivElement | null>(null);
   const stripTabs = useRef<HTMLDivElement | null>(null);
-  const stripFillRef = useRef<HTMLDivElement | null>(null);
-  const overflowWrapRef = useRef<HTMLSpanElement | null>(null);
   const canAdd = callbacks.canAddTab(pane.id);
-  const overflowing = useStripMetrics(
-    stripRef,
-    stripTabs,
-    stripFillRef,
-    overflowWrapRef,
-    pane.tabs,
-    canAdd,
-  );
+  const overflowing = useStripMetrics(stripRef, stripTabs, pane.tabs, canAdd);
   useActiveChipInView(stripTabs, chips, pane.tabs, pane.activeTabId);
   useEffect(() => {
     const element = stripTabs.current;
@@ -485,6 +497,7 @@ export function TabStrip({
                 onPointerDown={(event) => {
                   // Touch pans the chip row; only primary mouse/pen presses start docking drags.
                   if (event.pointerType === "touch" || event.button !== 0) return;
+                  event.preventDefault();
                   callbacks.onTabPressed(tabId, event);
                 }}
                 onMouseDown={(event) => {
@@ -512,6 +525,7 @@ export function TabStrip({
                 }}
                 onClick={(event) => {
                   event.stopPropagation();
+                  focusWithoutRing(event.currentTarget, { preventScroll: true });
                   activate(tabId);
                 }}
                 onKeyDown={(event) => {
@@ -525,7 +539,13 @@ export function TabStrip({
                     (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
                   ) {
                     event.preventDefault();
-                    setMenu({ tabId, tab, anchor: event.currentTarget });
+                    setMenu({
+                      tabId,
+                      tab,
+                      anchor: event.currentTarget,
+                      seq: ++menuSeqRef.current,
+                      closing: false,
+                    });
                     return;
                   }
                   if (
@@ -550,7 +570,11 @@ export function TabStrip({
                 onContextMenu={(event) => {
                   event.preventDefault();
                   const anchor = event.currentTarget;
-                  setMenu((current) => (current?.tab === tab ? undefined : { tabId, tab, anchor }));
+                  setMenu((current) =>
+                    current?.tab === tab && !current.closing
+                      ? undefined
+                      : { tabId, tab, anchor, seq: ++menuSeqRef.current, closing: false },
+                  );
                 }}
               >
                 <span className={css.tabTitleSlot}>
@@ -586,8 +610,20 @@ export function TabStrip({
                 )}
                 {active && menu?.tab === tab && (
                   <TabMenu
+                    key={menu.seq}
                     labels={callbacks.labels}
                     anchor={menu.anchor}
+                    onFloat={
+                      !quiet &&
+                      callbacks.onFloatTab !== undefined &&
+                      callbacks.labels.floatTab !== undefined
+                        ? () => {
+                            focusWithoutRing(menu.anchor, { preventScroll: true });
+                            setMenu(undefined);
+                            callbacks.onFloatTab?.(tabId);
+                          }
+                        : undefined
+                    }
                     onClose={
                       closable
                         ? () => {
@@ -596,8 +632,15 @@ export function TabStrip({
                           }
                         : undefined
                     }
+                    onCloseStart={() => {
+                      const seq = menu.seq;
+                      setMenu((current) =>
+                        current?.seq === seq ? { ...current, closing: true } : current,
+                      );
+                    }}
                     onDismiss={() => {
-                      setMenu(undefined);
+                      const seq = menu.seq;
+                      setMenu((current) => (current?.seq === seq ? undefined : current));
                     }}
                     bulkActions={[
                       {
@@ -653,7 +696,7 @@ export function TabStrip({
         )}
       </div>
       {overflowing && (
-        <span ref={overflowWrapRef} className={css.overflowWrap} data-dockkit-overflow-wrap>
+        <span className={css.overflowWrap} data-dockkit-overflow-wrap>
           <Menu
             open={active && overflowOpen}
             onClose={() => setOverflowOpen(false)}
@@ -754,7 +797,7 @@ export function TabStrip({
           </button>
         </Tooltip>
       )}
-      <div ref={stripFillRef} className={css.stripFill} data-dockkit-strip-fill />
+      <div className={css.stripFill} data-dockkit-strip-fill />
       {!(callbacks.hideSplitWhenBlocked && block !== undefined) && (
         <Tooltip
           label={

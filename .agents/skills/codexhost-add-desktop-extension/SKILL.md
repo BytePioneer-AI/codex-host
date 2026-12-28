@@ -108,7 +108,15 @@ export async function mount(root, api) {
 
 ### 2.4 Web 宿主注入（`web`）
 
-ESM 模块（`.mjs`），导出 `activate(api)` 并可返回清理函数（也可只声明 `web.style` 纯 CSS 扩展）。通过 `api.dom.mount(regionOrEl)`（内置区域 `app`、`topbar`、`sidebar`、`conversation`、`composer-dock`）、`api.dom.mark`、`api.session.getActive()` / `api.session.onChange(cb)`（只读主会话上下文：`id`、`title`、`cwd`、`workspaceId`、`isBlank`、`isRemote`、`running`）、`api.threads?.watchTree(cb)`、`api.navigate?.openThread(threadId)`、`api.harnesses?.describe(id)`、`api.tabIcon?.set(pngDataUrl | null)`、`api.assets.url`、`api.storage`、`api.backend.invoke`、`api.settings.registerPage`、`api.panels.register` 与 `api.signal` / `api.track` 集成，停用时自动回收全部节点、标记与订阅。
+ESM 模块（`.mjs`），导出 `activate(api)` 并可返回清理函数（也可只声明 `web.style` 纯 CSS 扩展）。通过 `api.dom.mount(regionOrEl)`（内置区域 `app`、`topbar`、`sidebar`、`conversation`、`composer-dock`）、`api.dom.mark`、`api.session.getActive()` / `api.session.onChange(cb)`（只读主会话上下文：`id`、`title`、`cwd`、`workspaceId`、`isBlank`、`isRemote`、`running`）、`api.conversation?.observeMessages(cb, options?)`（消息渲染后处理钩子，默认仅在非流式落定后触发，通过 `message.mount()` 在独立托管托盘内安全挂载并与 `message.signal` 联动清理，需用可选链兼容旧宿主）、`api.threads?.watchTree(cb)`、`api.navigate?.openThread(threadId)`、`api.harnesses?.describe(id)`、`api.tabIcon?.set(pngDataUrl | null)`、`api.assets.url`、`api.storage`、`api.backend.invoke`、`api.settings.registerPage`、`api.panels.register` 与 `api.signal` / `api.track` 集成，停用时自动回收全部节点、标记与订阅。
+
+- **消息渲染后处理安全边界（`api.conversation?.observeMessages`）**：
+  - 扩展必须检查 `api.conversation?.observeMessages` 是否存在以兼容旧宿主；
+  - 默认 `{ includeStreaming: false }` 仅对已结束渲染的非流式消息触发回调（流式结束后会自动补发），传入 `{ includeStreaming: true }` 可在流式阶段收到 `isStreaming: true` 回调并在结束后按新快照重建；
+  - 通过 `message.element` 读取消息渲染结果（严禁直接修改其内部由 React 托管的文本节点），使用 `message.mount({ position?: "append" | "prepend" })` 在宿主托管容器内挂载自定义卡片或操作条，并监听 `message.signal` 或返回清理函数以在消息卸载、重建、切换会话或扩展卸载时释放资源；
+  - 扩展不得假定跨扩展状态共享，且应保持单消息回调幂等、无副作用泄露。
+
+- **读取宿主菜单 / 列表 DOM 时跳过装饰节点**：宿主列表容器首位可能有 `aria-hidden="true"` 的装饰元素（如 `SlidingListHighlight` 的滑动高亮 `<span>`），它不是条目。只用语义选择器取真实条目（选中状态与选择操作取内部的 `[role="menuitemradio"]` 按钮，`[role="none"]` 只是行包装节点），不要按 `children[i]` 固定下标取值；无法识别结构时回退宿主原生界面，不要把菜单解析失败当成致命错误。
 
 ### 2.5 单实例 Node 后端（`backend`）
 

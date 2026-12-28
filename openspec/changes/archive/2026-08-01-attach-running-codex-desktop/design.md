@@ -2,7 +2,7 @@
 
 The production launcher currently performs one process-name/path check and exits whenever Codex Desktop is running. A clean codexhost launch owns a richer process chain: the Desktop inherits the Shim and Host environment, exposes a random loopback Electron Inspector, starts app-server through the Shim, and is monitored together with Desktop Controller. The current Windows machine provides a live example of that chain and proves that a second launcher can discover a running controlled Desktop without modifying it.
 
-CodexPlusPlus uses a per-user launcher guard, invokes Windows packaged application activation again, and attempts CDP injection when Codex already exists. codexhost can adopt the same three-state launch model, but its attachment success condition must include the existing Host/app-server transport in addition to Renderer installation.
+The target design uses a three-state launch model (stale cleanup, clean launch, and running-Desktop reuse), and its attachment success condition must include the existing Host/app-server transport in addition to Renderer installation.
 
 The predecessor Gate and production-chain designs rejected every existing Desktop. This change intentionally replaces that launcher decision; existing Harness ownership behavior remains unchanged.
 
@@ -57,7 +57,7 @@ When Desktop exists without a live codexhost owner and valid Controller handshak
 
 Windows Codex Desktop `26.727.6591.0` proved that packaged second activation and direct execution cannot add an Inspector/CDP endpoint to the existing root. Retaining an always-failing bootstrap would add timeout and process-control complexity without a supported route to Host/app-server rebinding.
 
-Alternative: inject only Renderer controls like CodexPlusPlus. Rejected because the visible external Agent would not have a corresponding Host transport.
+Alternative: inject only Renderer controls without an existing Host transport. Rejected because the visible external Agent would not have a corresponding Host transport.
 
 ### 5. Launcher owns only clean-launch resources
 

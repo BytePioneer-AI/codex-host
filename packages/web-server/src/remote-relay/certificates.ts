@@ -1,5 +1,6 @@
 import { createPrivateKey, X509Certificate } from "node:crypto";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createSecureContext, type SecureContext } from "node:tls";
 import type { DataDir } from "../store.ts";
 import type { WebRelayCertificate } from "@codexhost/shared-contracts";
@@ -15,6 +16,19 @@ import {
 import type { RelayTls } from "./tls.ts";
 
 const hour = 60 * 60_000;
+
+export function migrateLegacyRelayCertFiles(data: DataDir, ownerHost: string | undefined): void {
+  const directory =
+    ownerHost && data.path("remote-relay", "endpoints", encodeURIComponent(ownerHost));
+  for (const file of ["certificate.pem", "certificate-state.json"]) {
+    const legacy = data.path("remote-relay", file);
+    if (!existsSync(legacy)) continue;
+    if (directory) {
+      mkdirSync(directory, { recursive: true });
+      renameSync(legacy, join(directory, file));
+    } else rmSync(legacy, { force: true });
+  }
+}
 
 export interface CertificateRecord {
   hostname: string;

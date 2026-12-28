@@ -127,6 +127,11 @@ export class TauriWebViewPresentation implements BrowserPresentation {
           "class",
           "hidden",
           "data-menu-popup",
+          "data-drop-overlay",
+          "data-hover-card",
+          "data-selection-actions",
+          "data-preview-floating-chat",
+          "data-download-tray",
           "data-dockkit-pointer",
         ],
       });

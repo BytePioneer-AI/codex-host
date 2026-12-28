@@ -17,6 +17,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
+  margin-bottom: 24px;
 }
 
 .settings-account-header > :first-child {
@@ -27,15 +28,16 @@
 .settings-account-header .settings-section-label {
   margin: 0;
   padding: 0;
-  font-size: 22px;
-  line-height: 1.3;
-  font-weight: 650;
-  letter-spacing: -0.025em;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
 }
 
 .settings-account-header .settings-page-description {
-  margin: 4px 0 0;
-  font-size: 12.5px;
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 20px;
   color: var(--settings-muted);
 }
 
@@ -62,9 +64,9 @@
 
 /* --- Toolbar --- */
 .settings-account-toolbar {
-  margin-top: 14px;
-  padding: 10px 0;
-  border-top: 1px solid var(--settings-divider);
+  margin-top: 0;
+  padding: 0 0 12px;
+  border-top: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -139,10 +141,11 @@
   display: inline-flex;
   align-items: center;
   gap: 0;
-  padding: 2px;
+  height: 32px;
+  padding: 3px;
   border-radius: 8px;
-  background: light-dark(rgb(0 0 0 / 4.5%), rgb(255 255 255 / 6%));
-  box-shadow: inset 0 0 0 0.5px light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 8%));
+  background: var(--settings-surface);
+  box-shadow: inset 0 0 0 0.5px var(--settings-divider);
 }
 
 .settings-account-display-controls button {
@@ -156,7 +159,7 @@
   background: transparent;
   border: 0;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
   user-select: none;
@@ -177,10 +180,8 @@
 
 .settings-account-display-controls button[aria-pressed="true"] {
   color: var(--settings-text);
-  background: light-dark(#ffffff, #2c2c30);
-  box-shadow:
-    0 0 0 0.5px light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 12%)),
-    0 1px 2px 0 light-dark(rgb(0 0 0 / 6%), rgb(0 0 0 / 40%));
+  background: var(--settings-control-fill);
+  box-shadow: var(--settings-control-shadow);
 }
 
 /* Restrained desktop hairline Add Account trigger (never a loud black block) */
@@ -188,31 +189,25 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 11px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
   color: var(--settings-text);
-  background: light-dark(#ffffff, #2a2a2e);
+  background: var(--settings-control-fill);
   border: 0;
   border-radius: 8px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow:
-    0 0 0 0.5px light-dark(rgb(0 0 0 / 13%), rgb(255 255 255 / 14%)),
-    0 1px 2px 0 light-dark(rgb(0 0 0 / 5%), rgb(0 0 0 / 32%));
+  box-shadow: var(--settings-control-shadow);
   transition:
-    background-color 120ms ease,
-    box-shadow 120ms ease,
+    box-shadow 140ms ease,
     transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .settings-account-add-btn:hover:not(:disabled) {
-  background: light-dark(#f8f8fa, #313136);
-  box-shadow:
-    0 0 0 0.5px light-dark(rgb(0 0 0 / 20%), rgb(255 255 255 / 22%)),
-    0 1px 3px 0 light-dark(rgb(0 0 0 / 7%), rgb(0 0 0 / 40%));
+  box-shadow: var(--settings-control-shadow-hover);
 }
 
 .settings-account-add-btn:active:not(:disabled) {
@@ -332,14 +327,14 @@
 
 /* --- Unified Hairline Account List (compact high-density, Harness-grouped) --- */
 .settings-account-list {
-  --acct-identity-col: minmax(220px, 34%);
+  --acct-identity-col: minmax(185px, 34%);
   --acct-action-col: 28px;
-  --acct-col-gap: 20px;
-  --account-border: light-dark(rgb(13 13 13 / 9.5%), rgb(255 255 255 / 10%));
-  --account-surface: light-dark(#ffffff, #222225);
-  --account-head: light-dark(#fafafa, #1c1c1f);
-  --account-row-hover: light-dark(#f7f8fa, #27272c);
-  --account-muted: light-dark(#666670, #9c9ca6);
+  --acct-col-gap: 16px;
+  --account-border: var(--settings-border);
+  --account-surface: var(--settings-panel);
+  --account-head: var(--settings-subpanel-fill);
+  --account-row-hover: var(--settings-hover);
+  --account-muted: var(--settings-muted);
   --account-rail: light-dark(rgb(13 13 13 / 8.5%), rgb(255 255 255 / 11%));
   --account-rail-active: light-dark(#16784a, #4ade80);
   --meter-track: light-dark(rgb(13 13 13 / 6.5%), rgb(255 255 255 / 10%));
@@ -349,9 +344,10 @@
   --meter-warn-track: light-dark(rgb(199 116 12 / 11%), rgb(240 181 76 / 14%));
   --meter-hot: light-dark(#d93025, #f56c63);
   --meter-hot-track: light-dark(rgb(217 48 37 / 12%), rgb(245 108 99 / 16%));
-  border: 1px solid var(--account-border);
-  border-radius: 10px;
+  border: 0;
+  border-radius: var(--settings-card-radius);
   background: var(--account-surface);
+  box-shadow: var(--settings-card-shadow);
   overflow: hidden;
   container-type: inline-size;
 }
@@ -361,10 +357,10 @@
   grid-template-columns: var(--acct-identity-col) minmax(0, 1fr) var(--acct-action-col);
   align-items: center;
   gap: var(--acct-col-gap);
-  padding: 6px 14px;
+  padding: 8px 16px;
   background: var(--account-head);
   border-bottom: 1px solid var(--settings-divider);
-  color: var(--account-muted);
+  color: var(--settings-subtle);
   font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.01em;
@@ -377,11 +373,21 @@
 
 .settings-account-list__body > .settings-account-row,
 .settings-account-list__body > .settings-account-group {
-  border-top: 1px solid var(--settings-divider);
+  position: relative;
 }
 
-.settings-account-list__body > :first-child {
-  border-top: 0;
+.settings-account-list__body > .settings-account-row + .settings-account-row::before,
+.settings-account-list__body > .settings-account-row + .settings-account-group::before,
+.settings-account-list__body > .settings-account-group + .settings-account-row::before,
+.settings-account-list__body > .settings-account-group + .settings-account-group::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 16px;
+  left: 16px;
+  height: 1px;
+  background: var(--settings-divider);
+  pointer-events: none;
 }
 
 .settings-account-row {
@@ -398,7 +404,8 @@
   grid-template-columns: var(--acct-identity-col) minmax(0, 1fr) var(--acct-action-col);
   align-items: center;
   gap: var(--acct-col-gap);
-  padding: 9px 14px;
+  min-height: 56px;
+  padding: 12px 16px;
 }
 
 .settings-account-row__grid:has(.settings-account-quotas[data-cols="2"]) {
@@ -1254,9 +1261,9 @@
 }
 
 .settings-account-details {
-  padding: 10px 14px 12px 46px;
+  padding: 12px 16px 14px 48px;
   border-top: 1px solid var(--settings-divider);
-  background: var(--settings-inset);
+  background: var(--settings-subpanel-fill);
 }
 
 .settings-account-reset-details {
@@ -1564,7 +1571,7 @@
 
 .accounts-popover__confirm-danger {
   border: 0;
-  background: var(--settings-danger);
+  background: light-dark(#b42318, #dc2626);
   color: #ffffff;
 }
 
@@ -1907,10 +1914,11 @@
    smoothui-accordion Quiet Collapsible Secondary Section: Pi Accounts
    ========================================================================== */
 .settings-pi-accounts {
-  margin-top: 10px;
-  border: 1px solid var(--settings-border);
-  border-radius: 11px;
+  margin-top: 20px;
+  border: 0;
+  border-radius: var(--settings-card-radius);
   background: var(--settings-panel);
+  box-shadow: var(--settings-card-shadow);
   overflow: hidden;
 }
 
@@ -2257,7 +2265,7 @@
 /* ==========================================================================
    Responsive Container Queries & Motion Preferences (Desktop -> 390px Mobile)
    ========================================================================== */
-@container (max-width: 680px) {
+@container (max-width: 560px) {
   .settings-account-list__head {
     display: none;
   }
@@ -2355,12 +2363,12 @@
 
 @media (max-width: 480px) {
   .settings-account-header .settings-section-label {
-    font-size: 22px;
+    font-size: 20px;
   }
 
   .settings-account-toolbar {
-    margin-top: 16px;
-    padding: 12px 0;
+    margin-top: 0;
+    padding: 0 0 12px;
     gap: 10px;
   }
 
@@ -2369,10 +2377,12 @@
     flex: 1 1 100%;
     max-width: none;
     margin-right: 0;
+    min-height: 36px;
     padding: 4px 10px;
-    border: 1px solid var(--settings-border);
+    border: 0;
     border-radius: 8px;
-    background: var(--settings-inset);
+    background: var(--settings-control-fill);
+    box-shadow: var(--settings-control-shadow);
   }
 
   .settings-account-toolbar__right {
@@ -2385,14 +2395,40 @@
   }
 }
 
+@media (max-width: 640px), (pointer: coarse) {
+  .settings-credential-dialog input {
+    font-size: 16px;
+  }
+}
+
 @media (pointer: coarse) {
   .settings-account-toolbar input[type="search"],
   .accounts-cmd__input {
     font-size: 16px;
   }
 
+  .settings-account-add-btn,
+  .settings-account-search,
+  .settings-account-switcher,
   .accounts-popover__item {
-    min-height: 40px;
+    min-height: 44px;
+  }
+
+  .settings-account-add-btn {
+    height: 44px;
+  }
+
+  .settings-account-display-controls {
+    height: 44px;
+  }
+
+  .settings-account-display-controls button {
+    height: 38px;
+  }
+
+  .settings-account-more {
+    width: 44px;
+    height: 44px;
   }
 
   .settings-account-slot__controls {
@@ -2402,16 +2438,17 @@
   .settings-account-switch-btn,
   .settings-account-inline-danger,
   .settings-account-inline-cancel {
-    height: 32px;
+    min-height: 44px;
+    height: 44px;
     padding: 0 12px;
-    font-size: 12.5px;
+    font-size: 13px;
   }
 
   .settings-account-refresh-slot-btn,
   .settings-account-remove-btn,
   .settings-account-probe-btn {
-    width: 32px;
-    height: 32px;
+    width: 44px;
+    height: 44px;
     opacity: 1;
   }
 
@@ -2468,7 +2505,8 @@
 @media (prefers-reduced-motion: reduce) {
   .accounts-popover,
   .accounts-cmd-dialog,
-  .settings-account-login-banner__dot {
+  .settings-account-login-banner__dot,
+  .settings-account-refresh-slot-btn[data-loading="true"] svg {
     animation: none;
   }
 

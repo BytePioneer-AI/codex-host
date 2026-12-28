@@ -4,7 +4,7 @@
 
 ## 现有路径与职责
 
-- 含多选字段的外部 Question 使用上游共享卡片及 Host 值答复接口；它们不登记为原生 `requestUserInput`，本委派接口暂不列出这些卡片。
+- 使用上游共享卡片的外部 Question（含多选字段，或 Adapter 显式标记 `sharedCard: true` 的非 secret 文本题，例如 Pi 的 `input` / `editor`）不登记为原生 `requestUserInput`；委派接口直接从共享卡片集合里列出尚未作答的卡片，按卡片自身选项解析答复，因此只靠自由文本作答的 `input` / `editor` 同样可列出、可应答。授权类（secret）题仍不走委派。
 - 外部 Harness 的其他结构化 Question 仍由现有 projector 生成 Desktop 请求；委派方看到的 `request` 就是该请求的 params，答复仍由原有 `parseResponse` 映射选项文本，再交给 Adapter 的 `interaction.respond`。
 - 原生 Codex 的 `item/tool/requestUserInput` 沿已有服务端请求 ID 映射返回；共享服务中的 Web 与委派复用客户端通道的挂起请求和回复路径，不先转成 HostQuestion 再转换回去。
 - 原生 Codex 的异步选择题来自 `delivery: "async"` 的 `agentMessage.questions`。`NativeAsyncQuestions` 由 `OfficialRuntimeScope` 持有，统一解析、保存待答事实和领取状态；同一原生运行范围内的 Desktop 连接、共享 Web 服务与委派共用同一实例。答复复用原生客户端通道协议：读取最近五轮检查已答消息，活动轮使用 `turn/steer`，空闲时使用 `turn/start`；它不是服务端 RPC 请求，不发送 `serverRequest/resolved`。
@@ -60,7 +60,8 @@ MCP 使用 `thread_answer`，参数为 `thread`、`interactionId` 和相同的 `
 - Web 的 Skip 只隐藏该 Web 凭证的题目投影，不结算待答事实；委派仍可回答，不发送原生答案或取消。原生运行代次重建后仍可从历史恢复。
 - 同步请求在超时、取消、Turn 结束或原生解决后失效。异步事实由原生运行范围在后端代次停止时清理，关闭单个 Desktop 连接不清理其他连接共用的事实；客户端重置不释放其他连接共用的题目事实或领取。原生关闭 Thread 后仍沿用原客户端清理规则，不增加持久化问题状态。
 - 原生启动请求按对应 RPC 响应结算，活跃轮按匹配 Turn 的终态结算，输出写完后才释放断连排空约束。尚未完成的请求记录提前到达的终态，避免晚响应复活旧轮；旧轮结束不清理下一轮的启动。
-- watch 注册和轮询都优先判断终态，已结束返回 `alreadyTerminal` 或报告终态结果；仅非终态存在待答题时返回 `alreadyNeedsInput` 或报告 `needsInput`。题目不改变 Thread 状态，异步题可以在空闲时仍待答；收到终态后应 read 查看未答题。答复后可重新 watch。
+- watch 注册和轮询都优先判断终态，已结束时返回 `alreadyTerminal` 或报告终态结果。非终态 Thread 有未跳过的待答题时，注册返回 `alreadyNeedsInput`，观察报告 `needsInput`。异步题可以在 Thread 空闲时仍待答，收到终态后应 read 查看未答题。
+- 委派方能根据任务目标、上下文或合理技术判断自行决定时，优先直接代答，随后再注册 watch。仅当确实需要用户本人拍板或额外授权时，再简短提示待答位置（用户可在提问的 Thread 直接答复，委派方不再重复提问），并用 `thread watch <thread> --skip-question <interactionId>` 继续观察；若有多个已知待答题，可重复传入该选项。跳过只作用于单路 watch 的通知判定。详见 [Thread watch 的结果](thread-watch.md#结果)。
 - wait 遇到待处理请求即返回 `timedOut: false`。通知投递机制保持原有语义，调用者收到通知后应读取当前状态。
 
 ## 外部 Harness 失败历史

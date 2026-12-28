@@ -39,11 +39,14 @@ export class ChHarnessCommands {
     private readonly host: ChHostClient,
     private readonly resolve: (sessionId: string) => Promise<ChThread>,
   ) {}
+  private async inspectThread(threadId: string): Promise<HarnessCommandCatalog> {
+    return harnessCommandCatalogSchema.parse(
+      await this.host.request("codexhost/thread/commands/inspect", { threadId }),
+    );
+  }
   async inspect(sessionId: string): Promise<HarnessCommandCatalog> {
     const thread = await this.resolve(sessionId);
-    return harnessCommandCatalogSchema.parse(
-      await this.host.request("codexhost/thread/commands/inspect", { threadId: thread.id }),
-    );
+    return this.inspectThread(thread.id);
   }
   /** Draft catalog from its workspace; the Host reads it without creating a Thread. */
   async inspectDraft(harnessId: string, cwd?: string): Promise<HarnessCommandCatalog> {
@@ -61,7 +64,7 @@ export class ChHarnessCommands {
       throw new RpcError("session/busy", "The Thread is busy. Direct commands cannot be queued.");
     this.pending.add(thread.id);
     try {
-      const command = requireDirectCommand(await this.inspect(sessionId), commandId);
+      const command = requireDirectCommand(await this.inspectThread(thread.id), commandId);
       return threadCommandExecuteResultSchema.parse(
         await this.host.request("codexhost/thread/command/execute", {
           threadId: thread.id,

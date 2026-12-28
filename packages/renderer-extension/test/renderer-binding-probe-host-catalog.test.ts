@@ -131,7 +131,12 @@ vi.mock("../src/renderer-composer-dom.js", async (importOriginal) => {
         nativePermissionModeControl: null,
         nativeContextUsageControl: null,
         nativePermissionModeControlVerified: false,
-        credits: { anchor: null, place: vi.fn(), root: { remove: vi.fn() } },
+        credits: {
+          anchor: null,
+          place: vi.fn(),
+          refreshCountdown: () => {},
+          root: { remove: vi.fn() },
+        },
         usage: null,
         harnessCommands: {
           setCommands: vi.fn(),
@@ -385,6 +390,29 @@ function installFakeBrowser(): void {
   );
 }
 
+function scanComposer(): void {
+  testState.notifyMutations?.([
+    {
+      type: "attributes",
+      target: testState.sendButton,
+      addedNodes: [],
+      removedNodes: [],
+    } as unknown as MutationRecord,
+  ]);
+  for (const callback of testState.animationFrames.splice(0)) callback(performance.now());
+}
+
+// Keep the DOM node connected while React temporarily publishes a tree without its Fiber.
+function unpublishEditor(): () => void {
+  const root = { stateNode: { current: null as unknown }, child: null as unknown };
+  root.stateNode.current = root;
+  const editor = { return: root, memoizedProps: { isOrbit: false } };
+  Object.assign(testState.editor, { __reactFiber$editor: editor });
+  return () => {
+    root.child = editor;
+  };
+}
+
 afterEach(() => {
   const api = (
     globalThis.window as unknown as {
@@ -547,6 +575,103 @@ describe("Renderer binding Harness directory diagnostics", () => {
       probe.dispose();
     }
   });
+  it("restores draft Agent selection when the same SSH Host gets a capable client", async () => {
+    installFakeBrowser();
+    testState.modelTarget = ["default"];
+    const hostId = "remote-ssh-discovered:linux";
+    const stock = createRendererModelClient([
+      {
+        sendRequest: async () => {
+          throw Object.assign(new Error("Method not found"), { code: -32601 });
+        },
+      },
+    ]);
+    const local = { listHarnessPlugins: async () => ({ plugins: [] }) };
+    const connected = { listHarnessPlugins, inspectHarness: async () => readyInspection() };
+    let remote: unknown = stock;
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "claude-code"],
+      defaultAgent: "codex",
+    });
+    try {
+      probe.setAdapter(
+        { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+        undefined,
+        () => true,
+        {
+          currentHostId: () => hostId,
+          clientForHost: (target: string) => (target === "local" ? local : remote),
+        } as never,
+      );
+      const host = () =>
+        testState
+          .getConnectionDiagnostics?.()
+          ?.snapshot()
+          .hosts.find((h) => h.hostId === hostId);
+      await vi.waitFor(() => expect(host()?.directoryUnsupported).toBe(true));
+      remote = connected;
+      testState.notifyMutations?.([
+        { type: "attributes", target: testState.editor } as unknown as MutationRecord,
+      ]);
+      for (const callback of testState.animationFrames.splice(0)) callback(performance.now());
+      await vi.waitFor(() =>
+        expect(host()?.agents.find((a) => a.agent === "claude-code")?.availability).toBe("ready"),
+      );
+      testState.selectAgent?.("claude-code");
+      await vi.waitFor(() => expect(testState.renderedModelViews.at(-1)?.status).toBe("ready"));
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  it.each([null, { totalTokens: 120 }])(
+    "keeps periodic Codex checks out of picker rendering and handoff layout (usage %j)",
+    async (usage) => {
+      vi.useFakeTimers();
+      installFakeBrowser();
+      const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+      const probe = installRendererBindingProbe({ enabledAgents: ["codex"] });
+      const checks: string[] = [];
+      let layoutRead = false;
+      const client = {
+        listHarnessPlugins: async () => ({ plugins: [] }),
+        inspectThread: async () => ({ owner: "codex", locked: true }),
+        inspectThreadCommands: async () => ({ commands: [] }),
+        inspectThreadUsage: async () => ({ threadId: "thread-a", usage }),
+        usesIndependentNativeInference: async ({ threadId }: { threadId: string }) => {
+          checks.push(threadId);
+          return checks.length === 2;
+        },
+      };
+      try {
+        probe.setAdapter(
+          { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+          undefined,
+          undefined,
+          { currentHostId: () => "local", clientForHost: () => client } as never,
+          () => true,
+          () => {
+            layoutRead = true;
+            return false;
+          },
+        );
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(layoutRead).toBe(true);
+        layoutRead = false;
+        checks.length = 0;
+        testState.renderedModelViews.length = 0;
+        await vi.advanceTimersByTimeAsync(10000);
+        expect(checks).toEqual(["thread-a", "thread-a"]);
+        expect(layoutRead).toBe(false);
+        expect(testState.renderedModelViews).toEqual([]);
+      } finally {
+        probe.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("keeps stock Codex usable and probes a replacement local connection", async () => {
     installFakeBrowser();
     const request = vi.fn(async (method: string) => {
@@ -1167,12 +1292,17 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
   it("does not refresh sidebar ownership during unchanged Host reconciliation, but refreshes on a Host switch", async () => {
     installFakeBrowser();
     let hostId = "local";
+    const subscriptions = new Set<string>();
     const host = {
       listHarnessPlugins: async () => ({ plugins: [] }),
       inspectThread: vi.fn(async () => ({ owner: "codex", locked: true })),
       inspectThreadCommands: async () => ({ commands: [] }),
       inspectThreadUsage: async () => ({ threadId: "thread-a", usage: null }),
-      subscribeThreadUsage: () => () => undefined,
+      subscribeThreadUsage: () => {
+        const subscribedHost = hostId;
+        subscriptions.add(subscribedHost);
+        return () => subscriptions.delete(subscribedHost);
+      },
     };
     const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
     const probe = installRendererBindingProbe({ enabledAgents: ["codex"], defaultAgent: "codex" });
@@ -1204,9 +1334,11 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
     for (let index = 0; index < 10; index += 1) reconcile();
     expect(testState.sidebarRefresh).not.toHaveBeenCalled();
 
+    expect([...subscriptions]).toEqual(["local"]);
     hostId = "remote";
     reconcile();
     expect(testState.sidebarRefresh).toHaveBeenCalled();
+    expect([...subscriptions]).toEqual(["remote"]);
     await vi.waitFor(() =>
       expect(getAgent({ hostId: "remote", threadId: "thread-a", draftId: null })).toBe("codex"),
     );
@@ -1274,9 +1406,14 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       const quota: AccountCreditsSnapshot = { usedPercent: 10, periodType: "five_hour" };
       let accountCredits: AccountCreditsSnapshot | undefined;
       let notifyUsage: ((notification: unknown) => void) | undefined;
-      const sendRequest = vi.fn(async (method: string) => {
+      const sendRequest = vi.fn(async (method: string, params: unknown) => {
         if (method !== THREAD_USAGE_INSPECT_METHOD) throw new Error(`Unexpected method ${method}`);
-        return { threadId: "thread-a", usage, accountCreditsSupported: true, accountCredits };
+        return {
+          threadId: (params as { threadId: string }).threadId,
+          usage,
+          accountCreditsSupported: true,
+          accountCredits,
+        };
       });
       const client = createRendererModelClient([
         {
@@ -1330,6 +1467,32 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
         await vi.advanceTimersByTimeAsync(16_000);
         expect(testState.renderedCredits).toEqual(quota);
         expect(usageReads()).toBe(8); // Notification-triggered read, not renewed polling.
+
+        const push = async (threadId: string) => {
+          notifyUsage?.({ method: THREAD_USAGE_UPDATED_METHOD, params: { threadId } });
+          await vi.advanceTimersByTimeAsync(0);
+        };
+        const displayed = testState.renderedCredits;
+        await push("thread-a");
+        expect(usageReads()).toBe(9);
+        expect(testState.renderedCredits).toBe(displayed);
+        await push("unmounted");
+        expect(usageReads()).toBe(9);
+
+        accountCredits = { ...quota, creditBalance: { balance: 12 } };
+        await push("thread-a");
+        expect(testState.renderedCredits).toEqual(accountCredits);
+
+        const restore = unpublishEditor();
+        const previous = accountCredits;
+        accountCredits = { ...quota, usedPercent: 40 };
+        await push("thread-a");
+        accountCredits = undefined;
+        await push("thread-a");
+        expect(testState.renderedCredits).toEqual(previous);
+        restore();
+        scanComposer();
+        expect(testState.renderedCredits).toBeNull();
       } finally {
         probe.dispose();
       }
@@ -2672,6 +2835,8 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       getHarnessEnablement?: () => Promise<unknown>;
       inspectCodexStatus?: (request: { refresh?: boolean }) => Promise<unknown>;
       sendDesktopSurfaceRequest?: () => Promise<unknown>;
+      inspectThread?: () => Promise<unknown>;
+      inspectThreadUsage?: (input: { threadId: string }) => Promise<unknown>;
     } = {},
     prepareDraft?: () => void,
   ) {
@@ -2738,6 +2903,56 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       },
     });
   }
+
+  it.each([false, true])("reads Role draft quota on owner error (recovery %s)", async (recover) => {
+    const role = {
+      slug: "reviewer",
+      name: "Reviewer",
+      harnessId: "claude-code",
+      model: "role-model",
+      avatar: "builtin:reviewer-otter",
+    };
+    const credits = { periodType: "weekly", usedPercent: 37 };
+    const { availability } = await installChangeNotifyingProbe(
+      async () => readyInspection(role.model),
+      {
+        listHarnessPlugins: async () => ({
+          plugins: [{ id: role.harnessId, name: "Claude Code", version: "1" }],
+        }),
+        sendDesktopSurfaceRequest: async () => ({ roles: [role] }),
+        inspectThread: async () => {
+          throw new Error("Owner unavailable");
+        },
+        inspectThreadUsage: async ({ threadId }) => ({
+          threadId,
+          usage: { totalTokens: 12 },
+          accountCredits: credits,
+        }),
+      },
+      prepareLocalRoleDraft,
+    );
+    await vi.waitFor(() => {
+      expect(availability()).toBe("ready");
+      expect(testState.selectRole).not.toBeNull();
+    });
+    testState.selectRole?.(role.slug);
+    await vi.waitFor(() => expect(testState.renderedModelViews.at(-1)?.status).toBe("ready"));
+    const event = new Event("click", { cancelable: true });
+    Object.defineProperty(event, "target", { value: testState.sendButton });
+    testState.documentListeners.get("click")!(event);
+    expect(event.defaultPrevented).toBe(false);
+    testState.modelTarget = ["conversation", "created"];
+    scanComposer();
+    if (recover) {
+      // The first inspection settles while the same editor is absent from the published tree.
+      const restore = unpublishEditor();
+      await Promise.resolve();
+      scanComposer();
+      restore();
+      scanComposer();
+    }
+    await vi.waitFor(() => expect(testState.renderedCredits).toEqual(credits));
+  });
 
   it("rebuilds the Host execution directory and discards inspections for a disabled Harness", async () => {
     const plugin = { id: "claude-code", name: "Claude Code", version: "1" };
@@ -4311,6 +4526,182 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
         ]);
       });
       expect(probe.status().availability.antigravity).toBe("unavailable");
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  it("shows newly refreshed readyInspection models on a locked Thread even when sessionCatalog still holds the older snapshot", async () => {
+    installFakeBrowser();
+    const modelA = harnessModelRefSchema.parse({ id: "gemini-3.1-pro" });
+    const modelB = harnessModelRefSchema.parse({ id: "claude-opus-4-6" });
+    const modelC = harnessModelRefSchema.parse({ id: "gemini-4-neon" });
+    const staleSessionCatalog: HarnessModelCatalog = {
+      models: [
+        { ref: modelA, label: "Gemini 3.1 Pro" },
+        { ref: modelB, label: "Claude Opus 4.6" },
+      ],
+      defaultModel: modelA,
+      thinkingOptions: [],
+    };
+    let upgraded = false;
+    const localClient = {
+      listHarnessPlugins: vi.fn(async () => ({
+        plugins: [
+          harnessPluginDescriptorSchema.parse({
+            id: "antigravity",
+            name: "Antigravity CLI",
+            version: "1.0.0",
+          }),
+        ],
+      })),
+      inspectHarness: vi.fn(async () => ({
+        status: "ready" as const,
+        catalog: {
+          models: [
+            { ref: modelA, label: "Gemini 3.1 Pro" },
+            { ref: modelB, label: "Claude Opus 4.6" },
+            ...(upgraded ? [{ ref: modelC, label: "Gemini 4 Neon" }] : []),
+          ],
+          defaultModel: modelA,
+          thinkingOptions: [],
+        },
+        capabilities: {
+          configuration: {
+            selectModel: true,
+            selectThinkingOption: false,
+            selectPermissionMode: false,
+            permissionModeScope: "live" as const,
+          },
+          history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
+        },
+      })),
+      inspectThread: vi.fn(async () => ({
+        owner: "external" as const,
+        locked: true as const,
+        harnessId: harnessIdSchema.parse("antigravity"),
+        transportModelId: "codexhost/antigravity-native",
+        effectiveModel: modelA,
+        catalog: staleSessionCatalog,
+        history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
+      })),
+      selectThreadModel: vi.fn(async ({ model }: { threadId: string; model: typeof modelB }) => ({
+        effectiveModel: model,
+      })),
+      inspectThreadCommands: vi.fn(async () => ({ commands: [] })),
+      inspectThreadUsage: vi.fn(async () => ({ threadId: "thread-a", usage: null })),
+      subscribeThreadUsage: () => () => undefined,
+      sendDesktopSurfaceRequest: vi.fn(async () => ({ roles: [] })),
+    };
+
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "antigravity"],
+      defaultAgent: "codex",
+    });
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      () => true,
+      {
+        ...localClient,
+        currentHostId: () => "local",
+        knownHostIds: () => ["local"],
+        clientForHost: () => localClient,
+      } as never,
+    );
+
+    try {
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.status).toBe("ready");
+        expect(last?.catalog?.models.map((m) => m.ref.id)).toEqual([
+          "gemini-3.1-pro",
+          "claude-opus-4-6",
+        ]);
+      });
+
+      upgraded = true;
+      assert(testState.refreshModels);
+      testState.refreshModels();
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.refreshing).not.toBe(true);
+        expect(last?.status).toBe("ready");
+        expect(last?.catalog?.models.map((m) => m.ref.id)).toEqual([
+          "gemini-3.1-pro",
+          "claude-opus-4-6",
+          "gemini-4-neon",
+        ]);
+      });
+
+      // Selecting modelB when inspectThread still returns the stale 2-model session catalog keeps modelC.
+      assert(testState.selectModel);
+      testState.selectModel(harnessModelRefKey(modelB));
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.status).toBe("ready");
+        expect(last?.selected?.id).toBe("claude-opus-4-6");
+        expect(last?.catalog?.models.map((m) => m.ref.id)).toEqual([
+          "gemini-3.1-pro",
+          "claude-opus-4-6",
+          "gemini-4-neon",
+        ]);
+      });
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  it("renders empty status when a ready inspection returns an empty model catalog with selectModel enabled", async () => {
+    installFakeBrowser();
+    testState.modelTarget = ["default"];
+    const localClient = {
+      listHarnessPlugins: vi.fn(async () => ({
+        plugins: [
+          harnessPluginDescriptorSchema.parse({
+            id: "kimi",
+            name: "Kimi",
+            version: "1.0.0",
+          }),
+        ],
+      })),
+      inspectHarness: vi.fn(async () => ({
+        status: "ready" as const,
+        catalog: { models: [], thinkingOptions: [] },
+        capabilities: {
+          configuration: {
+            selectModel: true,
+            selectThinkingOption: false,
+            selectPermissionMode: false,
+            permissionModeScope: "live" as const,
+          },
+          history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
+        },
+      })),
+    };
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "kimi"],
+      defaultAgent: "kimi",
+    });
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      () => true,
+      {
+        ...localClient,
+        currentHostId: () => "local",
+        knownHostIds: () => ["local"],
+        clientForHost: () => localClient,
+      } as never,
+    );
+    try {
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.status).toBe("empty");
+        expect(last?.catalog).toEqual({ models: [], thinkingOptions: [] });
+      });
     } finally {
       probe.dispose();
     }

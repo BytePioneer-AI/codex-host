@@ -262,7 +262,117 @@ it("hands off at latest or exact atSeq boundary and forwards target harness/mode
 
   const list = await call<{ items: Array<{ sessionId: string }> }>("session/list");
   assert.ok(list.items.some((row) => row.sessionId === "handoff-1"));
-  assert.ok(!host.requests.some((r) => r.method === THREAD_HANDOFF_CAPABILITIES_METHOD));
+  assert.deepEqual(
+    host.requests.filter((r) => r.method === THREAD_HANDOFF_CAPABILITIES_METHOD),
+    [{ method: THREAD_HANDOFF_CAPABILITIES_METHOD, params: { sourceThreadId: source.id } }],
+  );
+});
+
+it("auto-enables watch rebinding for regular and group member handoffs while skipping role handoffs and degrading on unsupported Hosts", async (t) => {
+  const { host, source, makeSessions } = fixture(t, 2, () => ({ watchRebindV1: true }));
+  const { call } = makeSessions();
+
+  // Regular 1:1 handoff with omitted rebindWatches auto-enables watch rebinding when supported.
+  const direct = await call<Omit<ThreadHandoffResult, "threadId"> & { sessionId: string }>(
+    "session/handoff",
+    {
+      sessionId: source.id,
+      targetHarnessId: "pi",
+      rebindGroupMembers: false,
+    },
+  );
+  assert.deepEqual(direct.reboundWatches, watchResults.reboundWatches);
+  assert.deepEqual(direct.inFlightWatches, watchResults.inFlightWatches);
+  assert.deepEqual(direct.watchRebindFailures, watchResults.watchRebindFailures);
+  assert.deepEqual(host.requests.filter((r) => r.method === THREAD_HANDOFF_METHOD).at(-1)?.params, {
+    sourceThreadId: source.id,
+    lastTurnId: "native-1",
+    targetHarnessId: "pi",
+    rebindGroupMembers: false,
+    rebindWatches: true,
+  });
+
+  // Group member handoff with expectedGroupMember also auto-enables watch rebinding.
+  host.requests.length = 0;
+  const expectedGroupMember = {
+    roomId: "11111111-1111-4111-8111-111111111111",
+    memberId: "22222222-2222-4222-8222-222222222222",
+  };
+  const groupMember = await call<Omit<ThreadHandoffResult, "threadId"> & { sessionId: string }>(
+    "session/handoff",
+    {
+      sessionId: source.id,
+      targetHarnessId: "codex",
+      rebindGroupMembers: true,
+      expectedGroupMember,
+    },
+  );
+  assert.deepEqual(groupMember.reboundWatches, watchResults.reboundWatches);
+  assert.ok(groupMember.reboundGroups?.length);
+  assert.deepEqual(host.requests.filter((r) => r.method === THREAD_HANDOFF_METHOD).at(-1)?.params, {
+    sourceThreadId: source.id,
+    lastTurnId: "native-1",
+    targetHarnessId: "codex",
+    rebindGroupMembers: true,
+    expectedGroupMember,
+    rebindWatches: true,
+  });
+
+  // Role handoff omits watch rebinding and skips capability probing even on a capable Host.
+  host.requests.length = 0;
+  const roleHandoff = await call<Omit<ThreadHandoffResult, "threadId"> & { sessionId: string }>(
+    "session/handoff",
+    {
+      sessionId: source.id,
+      targetHarnessId: "pi",
+      targetRoleSlug: "reviewer",
+      rebindGroupMembers: false,
+    },
+  );
+  assert.equal("reboundWatches" in roleHandoff, false);
+  assert.equal(
+    host.requests.some((r) => r.method === THREAD_HANDOFF_CAPABILITIES_METHOD),
+    false,
+  );
+  assert.deepEqual(host.requests.filter((r) => r.method === THREAD_HANDOFF_METHOD).at(-1)?.params, {
+    sourceThreadId: source.id,
+    lastTurnId: "native-1",
+    targetHarnessId: "pi",
+    targetRoleSlug: "reviewer",
+    rebindGroupMembers: false,
+  });
+
+  // Legacy or restricted Hosts degrade cleanly without failing regular handoffs.
+  for (const capability of [
+    undefined,
+    () => ({ watchRebindV1: false }),
+    () => {
+      throw new RpcError(
+        "host/rejected",
+        `Invalid request: unknown variant \`${THREAD_HANDOFF_CAPABILITIES_METHOD}\``,
+        { hostCode: -32600 },
+      );
+    },
+  ]) {
+    const legacy = fixture(t, 2, capability);
+    const created = await legacy
+      .makeSessions()
+      .call<Omit<ThreadHandoffResult, "threadId"> & { sessionId: string }>("session/handoff", {
+        sessionId: legacy.source.id,
+        targetHarnessId: "pi",
+        rebindGroupMembers: true,
+        expectedGroupMember,
+      });
+    assert.equal(created.sessionId, "handoff-1");
+    assert.equal("reboundWatches" in created, false);
+    assert.deepEqual(legacy.host.requests.find((r) => r.method === THREAD_HANDOFF_METHOD)?.params, {
+      sourceThreadId: legacy.source.id,
+      lastTurnId: "native-1",
+      targetHarnessId: "pi",
+      rebindGroupMembers: true,
+      expectedGroupMember,
+    });
+  }
 });
 
 it("negotiates watch rebinding for the source Thread and preserves watch outcomes", async (t) => {
@@ -572,4 +682,100 @@ it("returns session/handoff-unavailable when all Turns failed or were interrupte
     host.requests.some((r) => r.method === THREAD_HANDOFF_METHOD),
     false,
   );
+});
+
+it("refreshes Web threadTreeParent and threadTreeDescendantCount projections after session/handoff reparents direct children", async (t) => {
+  const { host, source, makeSessions } = fixture(t, 2);
+  const child = host.add("child-1", source.cwd, "Worker Child", false);
+  const grandchild = host.add("grandchild-1", source.cwd, "Grandchild", false);
+  const treeParents: Record<string, string> = {
+    [child.id]: source.id,
+    [grandchild.id]: child.id,
+  };
+  const handoffEdges: Record<string, { sourceThreadId: string; createdAtMs: number }> = {};
+
+  const prevRequest = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/tree/read") {
+      return {
+        parents: { ...treeParents },
+        ...(params.includeHandoffs ? { handoffs: { ...handoffEdges } } : {}),
+      } as T;
+    }
+    const result = await prevRequest<T>(method, params);
+    if (method === THREAD_HANDOFF_METHOD) {
+      const targetId = (result as { threadId: string; handoff: ThreadHandoffMetadata }).threadId;
+      const meta = (result as { threadId: string; handoff: ThreadHandoffMetadata }).handoff;
+      for (const [childId, parentId] of Object.entries(treeParents)) {
+        if (parentId === String(params.sourceThreadId)) {
+          treeParents[childId] = targetId;
+        }
+      }
+      handoffEdges[targetId] = {
+        sourceThreadId: String(params.sourceThreadId),
+        createdAtMs: meta.createdAtMs,
+      };
+    }
+    return result;
+  };
+
+  const { call, handlers } = makeSessions();
+  type ListItem = {
+    sessionId: string;
+    projections: {
+      values: {
+        threadTreeParent?: string | null;
+        threadTreeDescendantCount?: number;
+        codexhostHandoffTarget?: string | null;
+      };
+    };
+  };
+  const listBefore = await call<{ items: ListItem[] }>("session/list", {});
+  const beforeById = new Map(
+    listBefore.items.map((item) => [item.sessionId, item.projections.values]),
+  );
+  assert.equal(beforeById.get(child.id)?.threadTreeParent, source.id);
+  assert.equal(beforeById.get(grandchild.id)?.threadTreeParent, child.id);
+  assert.equal(beforeById.get(source.id)?.threadTreeDescendantCount, 2);
+
+  // Also subscribe to live control projections for an already-opened child session.
+  const pushed: Array<{ type?: string; key?: string; value?: unknown; sessionId?: string }> = [];
+  const sink: StreamSink = {
+    id: "reparent-sink",
+    push(event: unknown) {
+      pushed.push(event as { type?: string; key?: string; value?: unknown; sessionId?: string });
+    },
+    end() {},
+    fail() {},
+    onClose() {},
+    closed: false,
+  };
+  await defined(handlers.get("session/control"))({}, sink);
+  await call("session/page", {
+    address: { sessionId: child.id },
+    throughSeq: Number.MAX_SAFE_INTEGER,
+  });
+
+  const created = await call<{ sessionId: string }>("session/handoff", {
+    sessionId: source.id,
+    targetHarnessId: "codex",
+  });
+  const targetId = created.sessionId;
+
+  // Verify live control projection updated during session/handoff's own refresh before any session/list call.
+  assert.equal(
+    pushed.findLast((entry) => entry.sessionId === child.id && entry.key === "threadTreeParent")
+      ?.value,
+    targetId,
+  );
+
+  const listAfter = await call<{ items: ListItem[] }>("session/list", {});
+  const afterById = new Map(
+    listAfter.items.map((item) => [item.sessionId, item.projections.values]),
+  );
+  assert.equal(afterById.get(child.id)?.threadTreeParent, targetId);
+  assert.equal(afterById.get(grandchild.id)?.threadTreeParent, child.id);
+  assert.equal(afterById.get(source.id)?.threadTreeDescendantCount, 0);
+  assert.equal(afterById.get(targetId)?.threadTreeDescendantCount, 2);
+  assert.equal(afterById.get(source.id)?.codexhostHandoffTarget, targetId);
 });

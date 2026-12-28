@@ -1,0 +1,13 @@
+{
+  "allowOnce": "今回のみ許可",
+  "categoryFiles": "ファイル編集",
+  "categoryPermission": "権限リクエスト",
+  "categoryTerminal": "ターミナル",
+  "collapse": "折りたたむ",
+  "detail.aria": "承認の詳細",
+  "escalation": "{toolName} の実行を許可しますか？",
+  "expand": "展開",
+  "moreOptions": "承認オプション",
+  "reject": "拒否",
+  "waiting": "承認待ち"
+}

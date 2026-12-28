@@ -1,27 +1,45 @@
 /** Workspace registry and the `workspace/*` Remote surface. */
 
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, statSync } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { homedir } from "node:os";
+import { mkdirSync } from "node:fs";
+import { basename, resolve } from "node:path";
 import {
   THREAD_SECTION_CAPABILITY,
-  desktopProjectPathKey,
   harnessIdSchema,
+  workspaceRootPathKey,
   projectHarnessSelectionSchema,
   type ClientThreadSectionAppearance,
   type ProjectHarnessSelection,
   type ThreadCatalogReadParams,
 } from "@codexhost/shared-contracts";
 
-import { nativeProjectRootOwners } from "./ch-project-groups.ts";
+import { remoteWorkspaceHostId } from "./remote-workspaces.ts";
 import { type DataDir, requestOf } from "./store.ts";
 import { RpcError, type RpcRegistry, type StreamRegistry, type StreamSink } from "./transport.ts";
+import * as workspaceOverrides from "./workspace-overrides.ts";
+import type { PinnedWorkspaceOverride } from "./workspace-overrides.ts";
+import {
+  assertWorkspaceRootRevision,
+  buildWorkspaceCatalogScope,
+  createLocalWorkspaceRootIndex,
+  findLocalWorkspaceByRootPath,
+  findNativeWorkspaceByExactPath,
+  findNativeWorkspaceByPath,
+  orderSyncedLocalWorkspaces,
+  orderedWorkspaceRootPaths,
+  parseWorkspaceCreateRequest,
+  patchLocalWorkspaceAtomically,
+  projectVisibleLocalWorkspaces,
+  resolveAbsoluteWorkspacePath as workspacePath,
+  resolveLocalWorkspaceCreateSpec,
+} from "./workspace-roots.ts";
 
 export interface WorkspaceView {
   remote?: { hostId: string; displayName: string; state: string; color?: string };
   workspaceId: string;
   path: string;
+  /** Ordered source folders for multi-root projects; first entry matches `path`. */
+  rootPaths?: string[];
   title: string;
   sessionIds: string[];
   createdAt: string;
@@ -31,8 +49,15 @@ export interface WorkspaceView {
 }
 
 export interface ProjectCommands {
-  create(path: string): Promise<{ workspace: WorkspaceView; created: boolean } | undefined>;
+  create(
+    path: string,
+    options?: { title?: string; rootPaths?: readonly string[] },
+  ): Promise<{ workspace: WorkspaceView; created: boolean } | undefined>;
   rename(workspaceId: string, title: string): Promise<{ workspace: WorkspaceView } | undefined>;
+  update?(
+    workspaceId: string,
+    patch: { title?: string; rootPaths?: readonly string[]; expectedRootPaths?: readonly string[] },
+  ): Promise<{ workspace: WorkspaceView } | undefined>;
   delete(workspaceId: string): Promise<{ deleted: true } | undefined>;
   insertBefore(
     workspaceId: string,
@@ -65,12 +90,6 @@ interface ProjectSectionOverride {
   prepend?: true;
 }
 
-interface PinnedWorkspaceOverride {
-  official: boolean;
-  target: boolean;
-  pinnedAt?: number;
-}
-
 interface WorkspaceHarnessPreference {
   selection: ProjectHarnessSelection;
   lastHarnessId?: string;
@@ -85,6 +104,10 @@ interface WorkspaceState {
   projectSectionOrder?: Record<string, string[]>;
   /** Web sidebar workspace pins, anchored to the official Desktop pin state they supersede. */
   pinnedWorkspaceOverrides?: Record<string, PinnedWorkspaceOverride>;
+  /** Explicit user display titles for non-native local workspaces, keyed by workspaceId. */
+  customTitles?: Record<string, string>;
+  /** Anchored title overrides for native projects when legacy Desktop labels mask a reset. */
+  nativeTitleOverrides?: Record<string, workspaceOverrides.NativeTitleOverride>;
   /** Web-created assignments keyed by the Host-qualified Web Session ID. */
   remoteProjectIds?: Record<string, string>;
   items: WorkspaceView[];
@@ -100,25 +123,6 @@ interface WorkspaceState {
 }
 
 const FILE = "workspaces.json";
-
-function remoteWorkspaceHostId(workspaceId: string): string | undefined {
-  if (!workspaceId.startsWith("remote-workspace:")) return undefined;
-  const payload = workspaceId.slice("remote-workspace:".length);
-  try {
-    const parsed: unknown = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    if (
-      Array.isArray(parsed) &&
-      parsed.length === 2 &&
-      typeof parsed[0] === "string" &&
-      parsed[0]
-    ) {
-      return parsed[0];
-    }
-  } catch {
-    /* Non-base64url remote workspace IDs have no encoded hostId. */
-  }
-  return undefined;
-}
 
 /**
  * Merge persisted `displayOrder` (retaining offline remote slots) with currently visible workspaces.
@@ -173,15 +177,6 @@ function mergeDisplayOrder(
   }
   merged.push(...tail);
   return merged;
-}
-
-function workspacePath(path: string): string {
-  const expanded = path.startsWith("~") ? join(homedir(), path.slice(1)) : path;
-  if (!isAbsolute(expanded))
-    throw new RpcError("workspace/invalid-path", `Workspace path must be absolute: ${path}`, {
-      path,
-    });
-  return resolve(expanded);
 }
 
 interface NativeProject {
@@ -423,13 +418,16 @@ export class Workspaces {
     return this.data.path(...parts);
   }
 
-  rememberRemoteProject(sessionId: string, projectId: string): void {
-    (this.state.remoteProjectIds ??= {})[sessionId] = projectId;
+  /** `null` records an explicitly projectless Thread, persisted as an empty ID. */
+  rememberRemoteProject(sessionId: string, projectId: string | null): void {
+    (this.state.remoteProjectIds ??= {})[sessionId] = projectId ?? "";
     this.save();
   }
 
-  remoteProjectId(sessionId: string): string | undefined {
-    return this.state.remoteProjectIds?.[sessionId];
+  /** `null` means explicitly projectless; `undefined` means no recorded assignment. */
+  remoteProjectId(sessionId: string): string | null | undefined {
+    const projectId = this.state.remoteProjectIds?.[sessionId];
+    return projectId === "" ? null : projectId;
   }
 
   private broadcast(frame: unknown, sectionCapability?: boolean): void {
@@ -453,37 +451,14 @@ export class Workspaces {
     } else if (!references) {
       base = [...this.remoteGroups, ...items];
     } else {
-      const allowedRoots = new Set(
-        [...references.values()].filter((path): path is string => path !== undefined),
-      );
       base = [
         ...this.remoteGroups,
-        ...items
-          .filter((workspace) => {
-            // Legacy automatic rows from the previous build are hidden, not deleted.
-            const legacyReference =
-              workspace.origin === undefined &&
-              workspace.sessionIds.length > 0 &&
-              workspace.sessionIds.some((id) => references.has(id)) &&
-              workspace.sessionIds.every((id) => references.has(id) || id.startsWith("draft-"));
-            return (
-              workspace.origin === "web" ||
-              !(workspace.origin === "codexhost" || legacyReference) ||
-              allowedRoots.has(workspace.path) ||
-              this.referenceProjectRoots.has(workspace.path)
-            );
-          })
-          .map((workspace) => ({
-            ...workspace,
-            sessionIds: workspace.sessionIds.filter(
-              (id) =>
-                !references.has(id) ||
-                references.get(id) === workspace.path ||
-                (workspace.origin === "web" &&
-                  references.get(id) === undefined &&
-                  !this.referenceProjectless.has(id)),
-            ),
-          })),
+        ...projectVisibleLocalWorkspaces(
+          items,
+          references,
+          this.referenceProjectRoots,
+          this.referenceProjectless,
+        ),
       ];
     }
     if (!this.state.displayOrder || this.state.displayOrder.length === 0) return base;
@@ -594,17 +569,26 @@ export class Workspaces {
     this.nativeRoots = new Map(projects.map((project) => [project.id, project.rootPaths]));
     this.nativeRootOwners = roots;
     this.legacyAssignments = legacyAssignments;
+    const { valid: validTitleOverrides, changed: titleOverridesChanged } =
+      workspaceOverrides.reconcileNativeTitleOverrides(
+        workspaceOverrides.readNativeTitleOverrides(this.state.nativeTitleOverrides),
+        projects,
+        nativeProjectWorkspaceId,
+      );
+    if (titleOverridesChanged) this.saveStateRecord("nativeTitleOverrides", validTitleOverrides);
     this.nativeWorkspaces = projects.map((project) => {
+      const workspaceId = nativeProjectWorkspaceId(project.id);
       const current = members.get(project.id) ?? [];
       const memberIds = new Set(current);
       // Keep the order sessions already had in Web; only newly listed members are appended.
       const kept = (previous.get(project.id)?.sessionIds ?? []).filter((id) => memberIds.has(id));
       const keptIds = new Set(kept);
       return {
-        workspaceId: nativeProjectWorkspaceId(project.id),
+        workspaceId,
         projectId: project.id,
         path: project.rootPaths[0] ?? "",
-        title: project.name,
+        ...(project.rootPaths.length > 0 ? { rootPaths: [...project.rootPaths] } : {}),
+        title: validTitleOverrides[workspaceId]?.target ?? project.name,
         sessionIds: [...kept, ...current.filter((id) => !keptIds.has(id))],
         createdAt: previous.get(project.id)?.createdAt ?? now,
         updatedAt: previous.get(project.id)?.updatedAt ?? now,
@@ -858,6 +842,7 @@ export class Workspaces {
   private referenceThreadSections: ThreadSectionView[] = [];
   private legacyThreadSections: ThreadSectionView[] = [];
   private referenceThreadSectionsV1: true | undefined;
+  private referenceThreadSectionsComplete = false;
   private referenceSectionWorkspaceIdsDirty = false;
 
   hasThreadSection(id: string): boolean {
@@ -881,7 +866,7 @@ export class Workspaces {
   ): void {
     if (!sections) {
       this.officialThreadSectionsV1 = undefined;
-      this.publishProjectSections();
+      this.publishProjectSections(false);
       return;
     }
     const paths = this.nativeWorkspaces
@@ -944,7 +929,12 @@ export class Workspaces {
     this.officialThreadSections = next;
     this.referenceSectionWorkspaceIdsDirty = false;
     this.officialThreadSectionsV1 = threadSectionsV1;
-    this.publishProjectSections();
+    this.publishProjectSections(threadSectionsV1 === true && !officialUnavailable);
+  }
+
+  /** Keep the last projection during a failed read without confirming deletions. */
+  invalidateThreadSectionCatalog(): void {
+    if (this.referenceThreadSectionsComplete) this.publishProjectSections(false);
   }
 
   /** Removes persisted workspace section placements/order for an explicitly deleted section. */
@@ -996,6 +986,7 @@ export class Workspaces {
     sections: ReadonlyArray<Omit<ThreadSectionView, "workspaceIds">>,
     threadSectionsV1: true | undefined,
     movedId?: string,
+    officialUnavailable = false,
   ): boolean {
     const current = this.officialThreadSections ?? [];
     if (
@@ -1031,11 +1022,13 @@ export class Workspaces {
       const workspaceIds = current[i]?.workspaceIds;
       return workspaceIds === undefined ? section : { ...section, workspaceIds };
     });
-    this.publishProjectSections();
+    this.publishProjectSections(threadSectionsV1 === true && !officialUnavailable);
     return true;
   }
 
-  private publishProjectSections(): void {
+  private publishProjectSections(
+    threadSectionsComplete = this.referenceThreadSectionsComplete,
+  ): void {
     const official = this.officialThreadSections ?? [];
     const registered = this.localWorkspaceIds();
     const rawOverrides = this.state.projectSectionOverrides;
@@ -1081,18 +1074,21 @@ export class Workspaces {
     const projected = threadSectionsV1 ? next : legacy;
     if (
       threadSectionsV1 === this.referenceThreadSectionsV1 &&
+      threadSectionsComplete === this.referenceThreadSectionsComplete &&
       JSON.stringify(projected) === JSON.stringify(this.referenceThreadSections)
     )
       return;
     const legacyChanged = JSON.stringify(legacy) !== JSON.stringify(this.legacyThreadSections);
     this.referenceThreadSections = projected;
     this.referenceThreadSectionsV1 = threadSectionsV1;
+    this.referenceThreadSectionsComplete = threadSectionsComplete;
     this.legacyThreadSections = legacy;
     this.broadcast(
       {
         type: "threadSections",
         threadSections: projected,
         ...(threadSectionsV1 ? { [THREAD_SECTION_CAPABILITY]: true } : {}),
+        ...(threadSectionsComplete ? { threadSectionsComplete: true } : {}),
       },
       true,
     );
@@ -1302,42 +1298,58 @@ export class Workspaces {
     this.publishPinnedWorkspaces();
   }
 
+  private saveStateRecord<K extends "nativeTitleOverrides" | "pinnedWorkspaceOverrides">(
+    key: K,
+    overrides: NonNullable<WorkspaceState[K]>,
+  ): void {
+    const state: WorkspaceState = { ...this.state };
+    if (Object.keys(overrides).length > 0) state[key] = overrides;
+    else delete state[key];
+    this.data.writeJson(FILE, state);
+    this.state = state;
+  }
+
+  setNativeTitleOverride(workspaceId: string, official: string, target: string): WorkspaceView {
+    const trimmed = target.trim();
+    if (!trimmed) throw new RpcError("workspace/invalid-name", "Workspace name cannot be empty.");
+    const workspace = this.nativeWorkspaces?.find((item) => item.workspaceId === workspaceId);
+    if (!workspace)
+      throw new RpcError("workspace/not-found", `Unknown workspace ${workspaceId}`, {
+        workspaceId,
+      });
+    this.saveStateRecord("nativeTitleOverrides", {
+      ...workspaceOverrides.readNativeTitleOverrides(this.state.nativeTitleOverrides),
+      [workspaceId]: { official, target: trimmed },
+    });
+    workspace.title = trimmed;
+    workspace.updatedAt = new Date().toISOString();
+    const visible = this.list().find((item) => item.workspaceId === workspaceId) ?? workspace;
+    this.broadcast({ type: "upsert", workspace: visible });
+    return visible;
+  }
+
+  removeNativeTitleOverride(workspaceId: string): void {
+    const existing = workspaceOverrides.readNativeTitleOverrides(this.state.nativeTitleOverrides);
+    if (Object.hasOwn(existing, workspaceId))
+      this.saveStateRecord(
+        "nativeTitleOverrides",
+        workspaceOverrides.omitRecordKey(existing, workspaceId) ?? {},
+      );
+  }
+
   removePinnedWorkspaceOverride(workspaceId: string): void {
     const existing = this.pinnedWorkspaceOverrides();
     if (!Object.hasOwn(existing, workspaceId)) return;
-    const overrides = Object.fromEntries(
-      Object.entries(existing).filter(([id]) => id !== workspaceId),
-    );
-    this.savePinnedWorkspaces(overrides);
+    this.savePinnedWorkspaces(workspaceOverrides.omitRecordKey(existing, workspaceId) ?? {});
     this.publishPinnedWorkspaces();
   }
 
   private pinnedWorkspaceOverrides(): Record<string, PinnedWorkspaceOverride> {
-    const raw = this.state.pinnedWorkspaceOverrides;
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-    const valid: Record<string, PinnedWorkspaceOverride> = {};
-    for (const [id, entry] of Object.entries(raw)) {
-      if (
-        entry &&
-        typeof entry === "object" &&
-        typeof entry.official === "boolean" &&
-        typeof entry.target === "boolean"
-      ) {
-        valid[id] =
-          typeof entry.pinnedAt === "number" && Number.isFinite(entry.pinnedAt)
-            ? { official: entry.official, target: entry.target, pinnedAt: entry.pinnedAt }
-            : { official: entry.official, target: entry.target };
-      }
-    }
-    return valid;
+    return workspaceOverrides.readPinnedWorkspaceOverrides(this.state.pinnedWorkspaceOverrides);
   }
 
   private savePinnedWorkspaces(overrides: Record<string, PinnedWorkspaceOverride>): void {
-    const state: WorkspaceState = { ...this.state };
-    if (Object.keys(overrides).length > 0) state.pinnedWorkspaceOverrides = overrides;
-    else delete state.pinnedWorkspaceOverrides;
-    this.data.writeJson(FILE, state);
-    this.state = state;
+    this.saveStateRecord("pinnedWorkspaceOverrides", overrides);
   }
 
   private publishPinnedWorkspaces(): void {
@@ -1463,43 +1475,59 @@ export class Workspaces {
 
   byExactPath(path: string): WorkspaceView | undefined {
     if (this.nativeWorkspaces) {
-      if (!isAbsolute(path)) return undefined;
-      const absolute = resolve(path);
-      let multiRootMatch: WorkspaceView | undefined;
-      for (const item of this.nativeWorkspaces) {
-        if (!item.projectId) continue;
-        const roots = this.nativeRoots.get(item.projectId);
-        if (!roots?.some((root) => isAbsolute(root) && resolve(root) === absolute)) continue;
-        if (roots.length === 1) return item;
-        multiRootMatch ??= item;
-      }
-      return multiRootMatch;
+      return findNativeWorkspaceByExactPath(this.nativeWorkspaces, this.nativeRoots, path);
     }
-    return this.state.items.find((item) => item.path === path);
+    return findLocalWorkspaceByRootPath(this.state.items, path, false);
   }
 
   byPath(path: string): WorkspaceView | undefined {
     if (this.nativeWorkspaces) {
-      const key = desktopProjectPathKey(path);
-      const owner = this.nativeRootOwners.get(key);
-      if (owner) return this.byProjectId(owner.projectId);
-      if (this.nativeRootOwners.size > 0) return undefined;
-      const fallback = nativeProjectRootOwners(
-        this.nativeWorkspaces.flatMap((item) =>
-          item.projectId
-            ? [
-                {
-                  id: item.projectId,
-                  name: item.title,
-                  rootPaths: this.nativeRoots.get(item.projectId) ?? [],
-                },
-              ]
-            : [],
-        ),
-      ).get(key);
-      return fallback ? this.byProjectId(fallback.projectId) : undefined;
+      return findNativeWorkspaceByPath(
+        this.nativeWorkspaces,
+        this.nativeRoots,
+        this.nativeRootOwners,
+        (projectId) => this.byProjectId(projectId),
+        path,
+      );
     }
-    return this.state.items.find((item) => item.path === path);
+    return findLocalWorkspaceByRootPath(this.state.items, path, true);
+  }
+
+  private projectCommands: ProjectCommands | undefined;
+
+  rootPathsOf(workspaceId: string): string[] {
+    return orderedWorkspaceRootPaths(this.get(workspaceId), this.nativeRoots);
+  }
+
+  async updateWorkspace(
+    workspaceId: string,
+    patch: { title?: string; rootPaths?: readonly string[]; expectedRootPaths?: readonly string[] },
+  ): Promise<{ workspace: WorkspaceView }> {
+    const native = await this.projectCommands?.update?.(workspaceId, patch);
+    if (native) return native;
+    const workspace = this.require(workspaceId);
+    assertWorkspaceRootRevision(patch.expectedRootPaths, this.rootPathsOf(workspaceId));
+    const previousCustomTitles = this.state.customTitles;
+    patchLocalWorkspaceAtomically(workspace, patch, workspacePath, (w) => {
+      if (patch.title !== undefined) {
+        const next = workspaceOverrides.nextCustomTitlesOnRename(
+          workspaceOverrides.readCustomTitles(previousCustomTitles),
+          w,
+          w.title,
+          this.referenceProjectRoots,
+        );
+        if (next) this.state.customTitles = next;
+        else delete this.state.customTitles;
+      }
+      try {
+        this.touch(w);
+      } catch (error) {
+        if (previousCustomTitles) this.state.customTitles = previousCustomTitles;
+        else delete this.state.customTitles;
+        throw error;
+      }
+    });
+    return { workspace };
   }
 
   /**
@@ -1507,30 +1535,12 @@ export class Workspaces {
    * Workspaces, which list their own Threads. Remote or unknown Workspaces have none.
    */
   catalogScope(workspaceId: string): ThreadCatalogReadParams["scope"] {
-    const local = this.list().filter((item) => !item.remote);
-    const workspace = local.find((item) => item.workspaceId === workspaceId);
-    if (!workspace) return undefined;
-    if (workspace.projectId)
-      return {
-        projectId: workspace.projectId,
-        legacyThreadIds: Object.keys(this.legacyAssignments)
-          .filter((id) => this.legacyAssignments[id] === workspace.projectId)
-          .slice(0, 1024),
-        rootPaths: [...this.nativeRootOwners.values()]
-          .filter((root) => root.projectId === workspace.projectId)
-          .slice(0, 1024)
-          .map((root) => root.path),
-      };
-    const excludeCwds = local.flatMap((item) => {
-      const nested = relative(workspace.path, item.path);
-      return nested !== "" &&
-        !isAbsolute(nested) &&
-        nested !== ".." &&
-        !nested.startsWith(`..${sep}`)
-        ? [item.path]
-        : [];
-    });
-    return { cwd: workspace.path, excludeCwds: excludeCwds.slice(0, 1_024) };
+    return buildWorkspaceCatalogScope(
+      this.list().filter((item) => !item.remote),
+      workspaceId,
+      this.legacyAssignments,
+      this.nativeRootOwners,
+    );
   }
 
   ownerOf(sessionId: string): WorkspaceView | undefined {
@@ -1556,24 +1566,36 @@ export class Workspaces {
     return [...new Set([...this.localArchivedSessionIds(), ...this.remoteArchives])];
   }
 
-  create(path: string, referenceOnly = false): { workspace: WorkspaceView; created: boolean } {
-    const absolute = workspacePath(path);
-    if (!referenceOnly && (!existsSync(absolute) || !statSync(absolute).isDirectory())) {
-      throw new RpcError("workspace/invalid-path", `Not a directory: ${absolute}`, { path });
-    }
-    const existing = this.byPath(absolute);
-    if (existing !== undefined) {
-      if (!referenceOnly && existing.origin !== "web") {
-        existing.origin = "web";
-        this.touch(existing);
+  create(
+    path: string,
+    referenceOnly = false,
+    options?: { title?: string; rootPaths?: readonly string[] },
+  ): { workspace: WorkspaceView; created: boolean } {
+    const spec = resolveLocalWorkspaceCreateSpec({
+      path,
+      referenceOnly,
+      title: options?.title,
+      rootPaths: options?.rootPaths,
+      existingItems: this.state.items,
+      resolveWorkspacePath: workspacePath,
+    });
+    const { absolute } = spec;
+    if (spec.singleRoot) {
+      const existing = this.byPath(absolute);
+      if (existing !== undefined) {
+        if (!referenceOnly && existing.origin !== "web") {
+          existing.origin = "web";
+          this.touch(existing);
+        }
+        return { workspace: existing, created: false };
       }
-      return { workspace: existing, created: false };
     }
     const now = new Date().toISOString();
     const workspace: WorkspaceView = {
       workspaceId: randomUUID(),
       path: absolute,
-      title: basename(absolute) || absolute,
+      ...(spec.rootPaths ? { rootPaths: spec.rootPaths } : {}),
+      title: spec.title,
       sessionIds: [],
       createdAt: now,
       updatedAt: now,
@@ -1633,8 +1655,13 @@ export class Workspaces {
   ): WorkspaceView | undefined {
     const workspace = this.referenceWorkspace(cwd);
     if (!workspace) return undefined;
-    if (title && workspace.origin !== "web" && workspace.title !== title) {
-      workspace.title = title;
+    const nextTitle = workspaceOverrides.resolveSyncedWorkspaceTitle(
+      workspace,
+      workspaceOverrides.readCustomTitles(this.state.customTitles),
+      title,
+    );
+    if (workspace.title !== nextTitle) {
+      workspace.title = nextTitle;
       this.touch(workspace);
     }
     if (!workspace.sessionIds.includes(sessionId)) {
@@ -1658,7 +1685,8 @@ export class Workspaces {
       ...workspace,
       sessionIds: [...workspace.sessionIds],
     }));
-    const byPath = new Map(items.map((workspace) => [workspace.path, workspace]));
+    const rootIndex = createLocalWorkspaceRootIndex(items);
+    const customTitles = workspaceOverrides.readCustomTitles(this.state.customTitles);
     const members = new Map<string, Set<string>>();
     const now = new Date().toISOString();
     const deletedPaths = new Set(this.state.deletedPaths);
@@ -1666,7 +1694,7 @@ export class Workspaces {
     const rootPaths = new Set(roots.map((root) => root.path));
     for (const { path, title, listings } of roots) {
       if (deletedPaths.has(path)) continue;
-      let workspace = byPath.get(path);
+      let workspace = rootIndex.get(path);
       if (!workspace) {
         workspace = {
           workspaceId: randomUUID(),
@@ -1678,16 +1706,34 @@ export class Workspaces {
           origin: "codexhost",
         };
         items.push(workspace);
-        byPath.set(path, workspace);
-      } else if (workspace.origin !== "web") workspace.title = title;
-      else if (isLegacyDefaultTitle(workspace.title, path, listings)) workspace.title = title;
+        rootIndex.register(workspace);
+      } else {
+        workspace.title = workspaceOverrides.resolveSyncedWorkspaceTitle(
+          workspace,
+          customTitles,
+          title,
+          isLegacyDefaultTitle(workspace.title, path, listings),
+        );
+      }
     }
+    const multiRootOwner = new Map(
+      items
+        .filter((item) => item.origin === "web" && (item.rootPaths?.length ?? 0) > 1)
+        .flatMap((workspace) => workspace.sessionIds.map((id) => [id, workspace] as const)),
+    );
     for (const { sessionId, cwd, title } of sessions) {
-      let workspace = byPath.get(resolve(cwd));
+      const explicit = multiRootOwner.get(sessionId);
+      let workspace =
+        explicit &&
+        explicit.rootPaths?.some(
+          (root) => workspaceRootPathKey(root) === workspaceRootPathKey(resolve(cwd)),
+        )
+          ? explicit
+          : rootIndex.get(resolve(cwd));
       if (!workspace) {
         const path = workspacePath(cwd);
         if (deletedPaths.has(path)) continue;
-        workspace = byPath.get(path);
+        workspace = rootIndex.get(path);
         if (!workspace) {
           workspace = {
             workspaceId: randomUUID(),
@@ -1699,10 +1745,14 @@ export class Workspaces {
             origin: "codexhost",
           };
           items.push(workspace);
-          byPath.set(path, workspace);
+          rootIndex.register(workspace);
         }
       }
-      if (title && workspace.origin !== "web") workspace.title = title;
+      workspace.title = workspaceOverrides.resolveSyncedWorkspaceTitle(
+        workspace,
+        customTitles,
+        title,
+      );
       let ids = members.get(workspace.workspaceId);
       if (!ids) {
         ids = new Set(workspace.sessionIds);
@@ -1717,10 +1767,7 @@ export class Workspaces {
     // every other workspace keeps its place after them.
     const ordered = this.state.manualOrder
       ? items
-      : [
-          ...roots.flatMap((root) => byPath.get(root.path) ?? []),
-          ...items.filter((workspace) => !rootPaths.has(workspace.path)),
-        ];
+      : orderSyncedLocalWorkspaces(roots, items, rootIndex.get);
     let changed =
       ordered.length !== this.state.items.length ||
       ordered.some(
@@ -1839,9 +1886,10 @@ export class Workspaces {
   }
 
   register(rpc: RpcRegistry, streams: StreamRegistry, commands?: ProjectCommands): void {
+    this.projectCommands = commands;
     rpc.register("workspace/create", async (args) => {
-      const { path } = requestOf<{ path: string }>(args);
-      return (await commands?.create(path)) ?? this.create(path);
+      const { primary, options } = parseWorkspaceCreateRequest(requestOf(args));
+      return (await commands?.create(primary, options)) ?? this.create(primary, false, options);
     });
     rpc.register("workspace/initializeDefault", async () => {
       if (this.usesNativeProjects) return undefined;
@@ -1856,10 +1904,20 @@ export class Workspaces {
     });
     rpc.register("workspace/rename", async (args) => {
       const request = requestOf<{ workspaceId: string; title: string }>(args);
-      const native = await commands?.rename(request.workspaceId, request.title);
+      const trimmed = typeof request.title === "string" ? request.title.trim() : "";
+      if (!trimmed) throw new RpcError("workspace/invalid-name", "Workspace name cannot be empty.");
+      const native = await commands?.rename(request.workspaceId, trimmed);
       if (native) return native;
       const workspace = this.require(request.workspaceId);
-      workspace.title = request.title;
+      workspace.title = trimmed;
+      const nextCustomTitles = workspaceOverrides.nextCustomTitlesOnRename(
+        workspaceOverrides.readCustomTitles(this.state.customTitles),
+        workspace,
+        trimmed,
+        this.referenceProjectRoots,
+      );
+      if (nextCustomTitles) this.state.customTitles = nextCustomTitles;
+      else delete this.state.customTitles;
       this.touch(workspace);
       return { workspace };
     });
@@ -1868,68 +1926,15 @@ export class Workspaces {
       const native = await commands?.delete(request.workspaceId);
       if (native) return native;
       const workspace = this.require(request.workspaceId);
-      const {
-        displayOrder: currentDisplayOrder,
-        pinnedWorkspaceOverrides: currentPinnedOverrides,
-        harnessPreferences: currentHarnessPreferences,
-        ...stateWithoutOrderOrPins
-      } = this.state;
-      void currentPinnedOverrides;
-      void currentHarnessPreferences;
-      const nextDisplayOrder = currentDisplayOrder?.filter((id) => id !== request.workspaceId);
-      const nextPinnedOverrides = Object.fromEntries(
-        Object.entries(this.pinnedWorkspaceOverrides()).filter(
-          ([id]) => id !== request.workspaceId,
-        ),
+      const { state, hadSectionOverride } = workspaceOverrides.pruneDeletedWorkspaceMetadata(
+        this.state,
+        request.workspaceId,
+        workspace.path,
+        {
+          pinnedWorkspaceOverrides: this.pinnedWorkspaceOverrides(),
+          harnessPreferences: this.harnessPreferencesRecord(),
+        },
       );
-      const nextHarnessPreferences = Object.fromEntries(
-        Object.entries(this.harnessPreferencesRecord()).filter(
-          ([id]) => id !== request.workspaceId,
-        ),
-      );
-      const nextProjectSectionOverrides = Object.fromEntries(
-        Object.entries(this.state.projectSectionOverrides ?? {}).filter(
-          ([id]) => id !== request.workspaceId,
-        ),
-      );
-      const nextProjectSectionOrder = Object.fromEntries(
-        Object.entries(this.state.projectSectionOrder ?? {}).flatMap(([sectionId, ids]) => {
-          const remaining = ids.filter((id) => id !== request.workspaceId);
-          return remaining.length > 1 ? [[sectionId, remaining]] : [];
-        }),
-      );
-      const hadSectionOverride =
-        Object.keys(nextProjectSectionOverrides).length !==
-          Object.keys(this.state.projectSectionOverrides ?? {}).length ||
-        JSON.stringify(nextProjectSectionOrder) !==
-          JSON.stringify(this.state.projectSectionOrder ?? {});
-      const {
-        projectSectionOverrides: _prevSectionOverrides,
-        projectSectionOrder: _prevSectionOrder,
-        ...restState
-      } = stateWithoutOrderOrPins;
-      void _prevSectionOverrides;
-      void _prevSectionOrder;
-      const state: WorkspaceState = {
-        ...restState,
-        items: this.state.items.filter((item) => item.workspaceId !== request.workspaceId),
-        deletedPaths: [...(this.state.deletedPaths ?? []), workspace.path],
-        ...(nextDisplayOrder && nextDisplayOrder.length > 0
-          ? { displayOrder: nextDisplayOrder }
-          : {}),
-        ...(Object.keys(nextPinnedOverrides).length > 0
-          ? { pinnedWorkspaceOverrides: nextPinnedOverrides }
-          : {}),
-        ...(Object.keys(nextHarnessPreferences).length > 0
-          ? { harnessPreferences: nextHarnessPreferences }
-          : {}),
-        ...(Object.keys(nextProjectSectionOverrides).length > 0
-          ? { projectSectionOverrides: nextProjectSectionOverrides }
-          : {}),
-        ...(Object.keys(nextProjectSectionOrder).length > 0
-          ? { projectSectionOrder: nextProjectSectionOrder }
-          : {}),
-      };
       this.data.writeJson(FILE, state);
       this.state = state;
       this.broadcast({ type: "remove", workspaceId: request.workspaceId });
@@ -1987,18 +1992,43 @@ export class Workspaces {
       );
       if (native) return native;
       const workspace = this.require(request.workspaceId);
-      for (const other of this.state.items) {
-        if (other !== workspace && other.sessionIds.includes(request.sessionId)) {
-          other.sessionIds = other.sessionIds.filter((id) => id !== request.sessionId);
-          this.touch(other);
+      if (!this.state.items.includes(workspace))
+        throw new RpcError(
+          "workspace/not-found",
+          `Unknown local workspace ${request.workspaceId}`,
+          {
+            workspaceId: request.workspaceId,
+          },
+        );
+      const updatedAt = new Date().toISOString();
+      const updates = new Map<WorkspaceView, WorkspaceView>();
+      for (const item of this.state.items) {
+        if (item === workspace) {
+          updates.set(item, {
+            ...item,
+            sessionIds: insertSessionId(
+              item.sessionIds,
+              request.sessionId,
+              request.beforeSessionId,
+            ),
+            updatedAt,
+          });
+        } else if (item.sessionIds.includes(request.sessionId)) {
+          updates.set(item, {
+            ...item,
+            sessionIds: item.sessionIds.filter((id) => id !== request.sessionId),
+            updatedAt,
+          });
         }
       }
-      workspace.sessionIds = insertSessionId(
-        workspace.sessionIds,
-        request.sessionId,
-        request.beforeSessionId,
-      );
-      this.touch(workspace);
+      const before = this.list().map((item) => ({ ...item }));
+      this.data.writeJson(FILE, {
+        ...this.state,
+        items: this.state.items.map((item) => updates.get(item) ?? item),
+      });
+      // Keep existing Workspace references current after the complete move is saved.
+      for (const [item, next] of updates) Object.assign(item, next);
+      this.publishWorkspaceChanges(before);
       return { workspace };
     });
     const setMembership =
@@ -2045,6 +2075,9 @@ export class Workspaces {
           threadSections: capable ? this.referenceThreadSections : this.legacyThreadSections,
           ...(capable && this.referenceThreadSectionsV1
             ? { [THREAD_SECTION_CAPABILITY]: true }
+            : {}),
+          ...(capable && this.referenceThreadSectionsComplete
+            ? { threadSectionsComplete: true }
             : {}),
           archivedSessionIds: this.archivedSessionIds(),
           ...(this.referenceOnlyDefault ? { canStartProjectless: true } : {}),

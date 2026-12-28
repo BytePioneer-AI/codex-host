@@ -50,6 +50,8 @@ export interface RpcContext {
   readonly signal?: AbortSignal;
   /** Whether the HTTP request arrived on a loopback socket; absent for in-process calls. */
   readonly loopback?: boolean;
+  /** Whether the request may have next-message suggestions generated; absent for in-process calls. */
+  readonly suggestionsAllowed?: boolean;
 }
 
 export type RpcHandler = (args: Record<string, unknown>, context: RpcContext) => unknown;
@@ -91,6 +93,7 @@ export class RpcRegistry {
     sessionListTiming?: SessionListTiming,
     signal?: AbortSignal,
     loopback?: boolean,
+    suggestionsAllowed?: boolean,
   ): Promise<RpcResult> {
     const handler = this.handlers.get(method);
     if (handler === undefined) {
@@ -119,6 +122,7 @@ export class RpcRegistry {
           ...(afterResponse === undefined ? {} : { afterResponse }),
           ...(signal === undefined ? {} : { signal }),
           ...(loopback === undefined ? {} : { loopback }),
+          ...(suggestionsAllowed === undefined ? {} : { suggestionsAllowed }),
         });
       const value = this.around ? await this.around(method, args ?? {}, next) : await next();
       if (this.stateVector !== undefined) {
@@ -159,6 +163,7 @@ export class RpcRegistry {
     onSessionListTiming?: (timing: SessionListTiming, ok: boolean) => void,
     signal?: AbortSignal,
     loopback?: boolean,
+    suggestionsAllowed?: boolean,
   ): Promise<string> {
     let envelope: { type?: string; rpcId?: string; method?: string; payload?: unknown };
     try {
@@ -186,6 +191,7 @@ export class RpcRegistry {
       timing,
       signal,
       loopback,
+      suggestionsAllowed,
     );
     const serialize = () => {
       const reply = JSON.stringify({ type: "server-response", rpcId: envelope.rpcId, result });

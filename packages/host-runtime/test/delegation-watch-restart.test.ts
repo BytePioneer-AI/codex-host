@@ -178,21 +178,67 @@ describe("DelegationWatchService across a Host Runtime restart", () => {
     expect(store.records.size).toBe(0);
   });
 
-  it("resumes watching after a restart and notifies once", async () => {
+  it("merges skips into the existing watch and restores them after restart", async () => {
     const store = memoryStore();
-    const before = runtime({ child: { status: "running" }, parent: { status: "completed" } });
+    const pending: Record<string, DelegationPendingQuestion[]> = {
+      child: [
+        { kind: "requestUserInput", interactionId: "question", turnId: "turn-child", request: {} },
+      ],
+    };
+    const before = runtime(
+      { child: { status: "running" }, parent: { status: "completed" } },
+      pending,
+    );
     const first = service(before, store);
-    await first.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 });
+    const input = { threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 };
+    await expect(first.watch({ ...input, skipQuestions: ["question"] })).resolves.toMatchObject({
+      state: "watching",
+      skipQuestions: ["question"],
+    });
+    const [original] = [...store.records.values()];
+    expect(original).toMatchObject({ skipQuestions: ["question"] });
+    pending.child!.push({ ...pending.child![0]!, interactionId: "another-question" });
+    const result = await first.watch({
+      ...input,
+      timeoutMs: 30_000,
+      skipQuestions: ["question", "another-question"],
+    });
+    expect([...store.records.values()]).toMatchObject([
+      { id: original!.id, skipQuestions: ["question", "another-question"] },
+    ]);
+    expect(result).toMatchObject({
+      state: "watching",
+      timeoutMs: 60_000,
+      skipQuestions: ["question", "another-question"],
+    });
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(before.sent).toEqual([]);
     const listed = await first.watches();
     first.close();
 
-    const after = runtime({ child: { status: "running" }, parent: { status: "completed" } });
+    const after = runtime(
+      { child: { status: "running" }, parent: { status: "completed" } },
+      pending,
+    );
     const second = service(after, store);
     await expect(second.watches()).resolves.toEqual(listed);
+    await expect(
+      second.watch({ ...input, skipQuestions: ["question", "another-question"] }),
+    ).resolves.toMatchObject({
+      state: "watching",
+      skipQuestions: ["question", "another-question"],
+    });
 
     // The Turn survived the restart (its Thread is held elsewhere), then finished.
     await vi.advanceTimersByTimeAsync(POLL_MS);
     expect(after.sent).toEqual([]);
+    delete pending.child;
+    await expect(
+      second.watch({ ...input, skipQuestions: ["another-question", "future-question"] }),
+    ).resolves.toMatchObject({
+      state: "watching",
+      skipQuestions: ["question", "another-question", "future-question"],
+    });
     after.update("child", { status: "completed" });
     await vi.advanceTimersByTimeAsync(POLL_MS);
     expect(after.sent).toHaveLength(1);

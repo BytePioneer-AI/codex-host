@@ -23,7 +23,7 @@ import {
   type ThreadChildrenLoadState,
 } from "../thread-tree.ts";
 import { hasExplicitTreeStyle, type ThreadTreeCollapseStyle } from "../workspace-preferences.ts";
-import { collectHiddenGroupMemberIds } from "./sidebar-window.ts";
+import { collectHiddenSidebarSessionIds } from "./sidebar-window.ts";
 
 const EMPTY_EXPANSION: Readonly<Record<string, boolean>> = {};
 const EMPTY_FOREST: readonly SessionNode[] = [];
@@ -120,10 +120,12 @@ export function ThreadTreeViewProvider({
   const groupRooms = useGroupRooms((rooms) => rooms);
   const expansion = useStore((state) => state.threadExpansion ?? EMPTY_EXPANSION);
   const archivedFilter = useStore((state) => state.archivedFilter ?? "default");
-  const hiddenGroupMemberIds = useMemo(
+  const hiddenSidebarSessionIds = useMemo(
     () =>
-      archivedFilter === "only" ? EMPTY_HIDDEN_MEMBER_IDS : collectHiddenGroupMemberIds(groupRooms),
-    [archivedFilter, groupRooms],
+      archivedFilter === "only"
+        ? EMPTY_HIDDEN_MEMBER_IDS
+        : collectHiddenSidebarSessionIds(groupRooms, list.byId),
+    [archivedFilter, groupRooms, list.byId],
   );
   const rawForest = useMemo(
     () =>
@@ -147,7 +149,7 @@ export function ThreadTreeViewProvider({
   );
   const forest = useMemo(
     () =>
-      hiddenGroupMemberIds.size === 0
+      hiddenSidebarSessionIds.size === 0
         ? rawForest
         : deriveThreadForest(
             list,
@@ -164,7 +166,7 @@ export function ThreadTreeViewProvider({
                   }),
             },
             new Map(),
-            hiddenGroupMemberIds,
+            hiddenSidebarSessionIds,
           ),
     [
       rawForest,
@@ -173,7 +175,7 @@ export function ThreadTreeViewProvider({
       archivedSessionIds,
       archivedFilter,
       threadSections,
-      hiddenGroupMemberIds,
+      hiddenSidebarSessionIds,
     ],
   );
   const targets = useMemo(() => {

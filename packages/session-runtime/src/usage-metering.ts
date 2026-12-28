@@ -5,6 +5,7 @@ import {
 } from "@codexhost/shared-contracts";
 import {
   hostDerivedUsageFields,
+  nativeUsageForPublication,
   parseHostUsage,
   parseHostUsageRequest,
   type HostUsage,
@@ -65,9 +66,24 @@ export class UsageMeter {
   #lastLatencyLive = false;
   readonly #timedRequests = new Set<string>();
   readonly #outputTimings = new Map<string, UsageOutputTiming>();
+  #overflowOutputTimingTokens = 0;
+  #overflowOutputTimingMs = 0;
 
   get metered(): boolean {
     return this.#metered;
+  }
+
+  /** Read-only snapshot of recorded requests and completeness for subagent rollup calculations. */
+  snapshotRequests(): {
+    readonly requests: readonly HostUsageRequest[];
+    readonly complete: boolean;
+    readonly metered: boolean;
+  } {
+    return {
+      requests: [...this.#requests.values()],
+      complete: this.#metered && this.#historyComplete && !this.#invalidRecord,
+      metered: this.#metered,
+    };
   }
 
   /** Host-observed Turn timing; returns true when a displayed metric changes. */
@@ -78,7 +94,8 @@ export class UsageMeter {
         this.turnStarted(event.turnId, nowMs);
         return false;
       case "item.updated":
-        return event.update.type === "text.append" && event.update.text.length > 0
+        return (event.update.type === "text.append" || event.update.type === "text.replace") &&
+          event.update.text.length > 0
           ? this.outputObserved(event.turnId, nowMs)
           : false;
       case "item.started":
@@ -194,16 +211,19 @@ export class UsageMeter {
       return false;
     }
     if (current) this.#timedRequests.add(request.requestId);
-    this.restoreOutputTimings([
-      {
-        version: 4,
-        requestId: request.requestId,
-        turnId,
-        outputTokens: request.outputTokens,
-        startedAtMs: request.startedAtMs,
-        completedAtMs: request.completedAtMs,
-      },
-    ]);
+    this.#mergeOutputTimings(
+      [
+        {
+          version: 4,
+          requestId: request.requestId,
+          turnId,
+          outputTokens: request.outputTokens,
+          startedAtMs: request.startedAtMs,
+          completedAtMs: request.completedAtMs,
+        },
+      ],
+      true,
+    );
     if (current) {
       this.#turnOutputTokens += request.outputTokens;
       this.#turnOutputMs += request.completedAtMs - request.startedAtMs;
@@ -223,6 +243,7 @@ export class UsageMeter {
         tokens += timing.outputTokens;
         milliseconds += timing.completedAtMs - timing.startedAtMs;
       }
+      if (milliseconds <= 0) return true;
       this.#outputTokensPerSecond = tokens / (milliseconds / 1000);
     }
     this.#lastOutputAtMs =
@@ -290,8 +311,40 @@ export class UsageMeter {
 
   /** Restore completed request facts without starting a clock or changing the latest Turn TPS. */
   restoreOutputTimings(values: readonly UsageOutputTiming[]): void {
-    for (const value of mergeUsageOutputTimings([...this.#outputTimings.values()], values))
-      this.#outputTimings.set(value.requestId, value);
+    this.#mergeOutputTimings(values, false);
+  }
+
+  #mergeOutputTimings(
+    values: readonly UsageOutputTiming[],
+    accumulateDroppedInputs: boolean,
+  ): void {
+    const merged = mergeUsageOutputTimings([...this.#outputTimings.values()], values);
+    const retainedIds = new Set(merged.map((value) => value.requestId));
+    for (const [id, previous] of this.#outputTimings) {
+      if (!retainedIds.has(id)) this.#accumulateOverflowTiming(previous);
+    }
+    if (accumulateDroppedInputs) {
+      for (const value of values) {
+        if (!this.#outputTimings.has(value.requestId) && !retainedIds.has(value.requestId)) {
+          this.#accumulateOverflowTiming(value);
+        }
+      }
+    }
+    this.#outputTimings.clear();
+    for (const value of merged) this.#outputTimings.set(value.requestId, value);
+  }
+
+  #accumulateOverflowTiming(timing: UsageOutputTiming): void {
+    if (timing.completedAtMs <= timing.startedAtMs) return;
+    const request = this.#requests.get(timing.requestId);
+    if (
+      request?.startedAtMs !== undefined &&
+      request.completedAtMs !== undefined &&
+      request.completedAtMs > request.startedAtMs
+    )
+      return;
+    this.#overflowOutputTimingTokens += timing.outputTokens;
+    this.#overflowOutputTimingMs += timing.completedAtMs - timing.startedAtMs;
   }
 
   get outputTimingTurnId(): string | undefined {
@@ -302,6 +355,10 @@ export class UsageMeter {
     for (const [id, timing] of this.#outputTimings)
       if (timing.turnId !== this.#turnId && !turnIds.has(timing.turnId))
         this.#outputTimings.delete(id);
+    if (turnIds.size === 0 && this.#turnId === null) {
+      this.#overflowOutputTimingTokens = 0;
+      this.#overflowOutputTimingMs = 0;
+    }
     if (
       !this.#lastOutputLive &&
       this.#lastOutputTurnId &&
@@ -430,6 +487,7 @@ export class UsageMeter {
       ),
     ) as HostUsage;
     const sessionCacheUsage = usage.sessionCacheUsage;
+    delete usage.tokenUsageUnknown;
     delete usage.sessionCacheUsage;
     if (!this.#metered && sessionCacheUsage) {
       try {
@@ -475,7 +533,7 @@ export class UsageMeter {
     try {
       return parseHostUsage(usage);
     } catch {
-      return native;
+      return nativeUsageForPublication(native);
     }
   }
 
@@ -529,8 +587,8 @@ export class UsageMeter {
       }
     >(this.#requests);
     for (const [id, timing] of this.#outputTimings) requests.set(id, timing);
-    let tokens = 0;
-    let milliseconds = 0;
+    let tokens = this.#overflowOutputTimingTokens;
+    let milliseconds = this.#overflowOutputTimingMs;
     for (const request of requests.values()) {
       if (
         request.startedAtMs === undefined ||

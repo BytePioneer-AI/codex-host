@@ -86,6 +86,8 @@ export interface SessionSnapshot {
   /** Local prompt-submission echoes not yet observed as durable events or queue occurrences. */
   readonly pendingSubmissions: readonly PendingSubmission[];
   readonly running: boolean;
+  /** Browser-local start time for the current idle-to-running submission, when known. */
+  readonly localRunStartTime?: number;
   readonly subagent: {
     readonly address: SubagentAddress;
     /** Absent until the direct-parent catalog resolves. */

@@ -146,7 +146,7 @@ describe.runIf(process.env.CODEXHOST_COPILOT_NATIVE_TEST === "1")(
         const unchanged = await source.readSnapshot();
         expect(unchanged).toEqual(before);
         await forkOutput.close();
-        const inspector = createCopilotClient({ cwd, environment: process.env });
+        const inspector = await createCopilotClient({ cwd, environment: process.env });
         try {
           await inspector.start();
           const ownIds = async () =>

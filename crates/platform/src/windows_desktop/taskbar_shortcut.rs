@@ -1,7 +1,9 @@
 //! Managed Start menu entry for the unpackaged Desktop taskbar group.
 //! No window properties or changes to the independent shell's shortcut.
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -9,7 +11,9 @@ use windows::Win32::Storage::EnhancedStorage::{
     PKEY_AppUserModel_ExcludeFromShowInNewInstall, PKEY_AppUserModel_ID,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
+};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
     IShellLinkW, SHCNE_CREATE, SHCNE_DELETE, SHCNE_ID, SHCNE_UPDATEITEM, SHCNF_PATHW,
@@ -21,6 +25,9 @@ use super::{ComApartment, PlatformError, windows_error};
 use crate::installation::sha256_file;
 use crate::node_entrypoint_path;
 use crate::windows_command_line::windows_command_line;
+use crate::windows_shortcut_path::{
+    windows_shortcut_working_directory, windows_working_directory_matches,
+};
 
 pub struct WindowsTaskbarShortcut {
     link: PathBuf,
@@ -89,7 +96,15 @@ impl WindowsTaskbarShortcut {
                 "Run codexhost through its npm wrapper".into(),
             ));
         }
-        if !linked || managed.target_changed || managed.npm_record != self.npm_record() {
+        let expected_working_dir = self.expected_working_directory()?;
+        if !linked
+            || managed.target_changed
+            || managed.npm_record != self.npm_record()
+            || !windows_working_directory_matches(
+                &self.read_working_directory(&self.link)?,
+                &expected_working_dir,
+            )
+        {
             return self.create(&icon);
         }
         let hash = format!("sha256:{:x}", Sha256::digest(&icon));
@@ -263,11 +278,41 @@ impl WindowsTaskbarShortcut {
         fs::remove_dir(&self.cache)
     }
 
-    fn save_link(&self, path: &Path) -> Result<(), PlatformError> {
+    fn expected_working_directory(&self) -> Result<PathBuf, PlatformError> {
         let bin = self.target.parent().ok_or_else(|| {
             PlatformError::Invalid("Invalid codexhost installation directory".into())
         })?;
         let root = bin.parent().unwrap_or(bin);
+        let stable = self.cache.parent().unwrap_or(&self.cache);
+        Ok(windows_shortcut_working_directory(
+            root,
+            self.npm.is_some(),
+            stable,
+        ))
+    }
+
+    fn read_working_directory(&self, path: &Path) -> Result<PathBuf, PlatformError> {
+        let _apartment = ComApartment::initialize()?;
+        let result = || -> windows::core::Result<PathBuf> {
+            // SAFETY: COM is initialized and the HSTRING / buffer live through each call.
+            unsafe {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                link.cast::<IPersistFile>()?
+                    .Load(&HSTRING::from(path.as_os_str()), STGM_READ)?;
+                let mut buffer = vec![0_u16; 4096];
+                link.GetWorkingDirectory(&mut buffer)?;
+                let len = buffer
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(buffer.len());
+                Ok(PathBuf::from(OsString::from_wide(&buffer[..len])))
+            }
+        };
+        result().map_err(|e| windows_error("cannot read Desktop taskbar shortcut", e))
+    }
+
+    fn save_link(&self, path: &Path) -> Result<(), PlatformError> {
+        let working_dir = self.expected_working_directory()?;
         let _apartment = ComApartment::initialize()?;
         let result = || -> windows::core::Result<()> {
             // SAFETY: COM is initialized and each HSTRING lives through the call.
@@ -292,7 +337,7 @@ impl WindowsTaskbarShortcut {
                 }
                 // Resolve relative to the final Start menu location, not the staging directory.
                 link.SetRelativePath(&HSTRING::from(self.link.as_os_str()), 0)?;
-                link.SetWorkingDirectory(&HSTRING::from(root.as_os_str()))?;
+                link.SetWorkingDirectory(&HSTRING::from(working_dir.as_os_str()))?;
                 link.SetIconLocation(&HSTRING::from(self.icon().as_os_str()), 0)?;
                 let props: IPropertyStore = link.cast()?;
                 props.SetValue(
@@ -384,5 +429,65 @@ fn taskbar_shortcut_survives_package_removal_and_preserves_user_edits() {
     fs::remove_file(shortcut.icon()).unwrap();
     assert!(shortcut.remove().unwrap());
     assert!(!shortcut.link.exists() && !shortcut.cache.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn npm_taskbar_shortcut_uses_stable_cwd_and_refreshes_stale_link() {
+    let root = crate::temporary_directory("desktop-taskbar-npm-cwd");
+    let desktop = root.join("ChatGPT.exe");
+    fs::create_dir(root.join("resources")).unwrap();
+    let icon = b"\0\0\x01\0fixture";
+    fs::write(root.join("resources/chatgpt-app-light.ico"), icon).unwrap();
+    let npm_pkg = root.join(r"npm\node_modules\@codexhost\cli-win32-x64");
+    let bin = npm_pkg.join("bin");
+    let cli_bin = root.join(r"npm\node_modules\@codexhost\cli\bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&cli_bin).unwrap();
+    let node = root.join("node.exe");
+    let wrapper = cli_bin.join("codexhost.js");
+    let target = bin.join("codexhost.exe");
+    fs::write(&node, b"node").unwrap();
+    fs::write(&wrapper, b"wrapper").unwrap();
+    fs::write(&target, b"exe").unwrap();
+    let stable = root.join(r"local\codexhost");
+    let shortcut = WindowsTaskbarShortcut {
+        link: root.join("menu/ChatGPT (codexhost).lnk"),
+        target,
+        npm: Some((node, wrapper)),
+        cache: stable.join("desktop-taskbar"),
+    };
+
+    shortcut.sync(&desktop).unwrap();
+    assert!(windows_working_directory_matches(
+        &shortcut.read_working_directory(&shortcut.link).unwrap(),
+        &stable
+    ));
+
+    // Simulate a pre-fix managed shortcut whose WorkingDirectory still points at cli-win32-x64.
+    let _apartment = ComApartment::initialize().unwrap();
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+        link.SetWorkingDirectory(&HSTRING::from(npm_pkg.as_os_str()))
+            .unwrap();
+        link.cast::<IPersistFile>()
+            .unwrap()
+            .Save(&HSTRING::from(shortcut.link.as_os_str()), true)
+            .unwrap();
+    }
+    let owner = shortcut.owner_record(
+        &sha256_file(&shortcut.link).unwrap(),
+        &sha256_file(&shortcut.icon()).unwrap(),
+    );
+    fs::write(shortcut.cache.join("owner"), owner).unwrap();
+
+    shortcut.sync(&desktop).unwrap();
+    assert!(windows_working_directory_matches(
+        &shortcut.read_working_directory(&shortcut.link).unwrap(),
+        &stable
+    ));
+    let refreshed = fs::read(&shortcut.link).unwrap();
+    shortcut.sync(&desktop).unwrap();
+    assert_eq!(fs::read(&shortcut.link).unwrap(), refreshed);
     fs::remove_dir_all(root).unwrap();
 }

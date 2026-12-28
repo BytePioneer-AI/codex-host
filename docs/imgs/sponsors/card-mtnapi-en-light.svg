@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="96" viewBox="0 0 390 96" fill="none" role="img" aria-label="Mountains API">
+  <defs>
+    <linearGradient id="bg-me-l" x1="0" y1="0" x2="0" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f7f9fc"/>
+    </linearGradient>
+    <radialGradient id="glow-me-l" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(36 28) rotate(32) scale(165 78)">
+      <stop offset="0%" stop-color="rgba(13,148,136,0.05)"/>
+      <stop offset="100%" stop-color="rgba(13,148,136,0.05)" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="clip-me-l">
+      <rect x="18.5" y="16.5" width="27" height="27" rx="7.5"/>
+    </clipPath>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="389" height="95" rx="13.5" fill="url(#bg-me-l)" stroke="#d6dde6"/>
+  <rect x="1" y="1" width="388" height="94" rx="13" fill="url(#glow-me-l)"/>
+  <path d="M14 1.5 H376" stroke="rgba(255,255,255,0.9)" stroke-width="1" stroke-linecap="round"/>
+
+  <!-- Brand icon well -->
+  <rect x="18" y="16" width="28" height="28" rx="8" fill="#f1f5f9" stroke="rgba(15,23,42,0.10)"/>
+  <image href="data:image/png;base64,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" x="20" y="18" width="24" height="24" clip-path="url(#clip-me-l)" preserveAspectRatio="xMidYMid meet"/>
+
+  <!-- Brand name -->
+  <text x="55" y="34.5" fill="#0f172a" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" letter-spacing="-0.2">Mountains API</text>
+
+  <!-- Highlight badge -->
+  <rect x="260" y="19" width="112" height="22" rx="7" fill="rgba(13,148,136,0.08)" stroke="rgba(13,148,136,0.22)"/>
+  <text x="316.0" y="33.8" text-anchor="middle" fill="#0f766e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" font-weight="600">Low Cost · +1.00</text>
+
+  <!-- Primary & secondary copy -->
+  <text x="18" y="61" fill="#334155" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500">Affordable ChatGPT &amp; image generation APIs</text>
+  <text x="18" y="80" fill="#64748b" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" font-weight="400">Daily check-in credits · Claim 1.00 test credit</text>
+
+  <!-- Subtle right chevron -->
+  <path d="M366 71.5 L370.5 76 L366 80.5" stroke="#94a3b8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

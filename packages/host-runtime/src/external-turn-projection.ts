@@ -1,3 +1,4 @@
+import type { StoredThreadRecordV1, StoredTurnMappingV1 } from "@codexhost/mapping-store";
 import type { HostEvent } from "@codexhost/harness-adapter";
 import {
   CodexTurnProjector,
@@ -15,7 +16,12 @@ import {
 import type { ExternalThread, ExternalThreadRuntime } from "./external-thread-runtime.js";
 import { firstUserMessagePreview } from "./external-thread-preview.js";
 import type { ExternalThreadQueue } from "./external-thread-queue.js";
-import type { ExternalThreadRepository, FailedTurn } from "./external-thread-repository.js";
+import {
+  externalThreadValue,
+  type ExternalThreadRepository,
+  type FailedTurn,
+} from "./external-thread-repository.js";
+import { ownTurns } from "./external-thread-side-chat.js";
 import type { ExternalTurnSteering } from "./external-turn-steering.js";
 
 export interface ProjectedTurn {
@@ -151,6 +157,107 @@ export function withFailedTurns(
   return turns;
 }
 
+export type HostFailedTurnStatus = "none" | "unconfirmed" | "prunable";
+
+/** Retain only live user/assistant message Items when recording a failed Turn in memory. */
+export function liveFailedTurnItems(turn: JsonObject): JsonObject[] {
+  return Array.isArray(turn.items)
+    ? turn.items.filter(
+        (item): item is JsonObject =>
+          isJsonObject(item) && (item.type === "userMessage" || item.type === "agentMessage"),
+      )
+    : [];
+}
+
+/** Merge durable and live failed Turns in order even if a live store write failed. */
+export function orderedFailedTurns(
+  record: StoredThreadRecordV1,
+  live: ReadonlyMap<string, LiveFailedTurn> | undefined,
+): FailedTurn[] {
+  const durable = record.failedTurns ?? [];
+  if (!live?.size) return durable;
+  return [
+    ...durable.filter(({ hostTurnId }) => !live.has(hostTurnId)),
+    ...Array.from(live.values(), ({ failure }) => failure),
+  ];
+}
+
+/** Classify whether a Turn is a known Host failure and whether its native identity is still pending. */
+export function classifyHostFailedTurn(
+  record: StoredThreadRecordV1,
+  live: ReadonlyMap<string, LiveFailedTurn> | undefined,
+  turnId: string,
+): HostFailedTurnStatus {
+  const liveEntry = live?.get(turnId);
+  const storedEntry = record.failedTurns?.find(({ hostTurnId }) => hostTurnId === turnId);
+  if (!liveEntry && !storedEntry) return "none";
+  if (
+    liveEntry?.failure.submissionId ||
+    record.failedTurnSubmissions?.[turnId as HostTurnId] !== undefined
+  ) {
+    return "unconfirmed";
+  }
+  return "prunable";
+}
+
+/** Drop undone or explicitly removed live failures and refresh retained nativeTurnRef links. */
+export function pruneLiveFailures(
+  live: Map<string, LiveFailedTurn> | undefined,
+  previousMappings: readonly StoredTurnMappingV1[],
+  retainedMappings: readonly StoredTurnMappingV1[],
+  extraRemovedIds?: ReadonlySet<string>,
+): void {
+  if (!live) return;
+  const undone = new Set<string>(
+    previousMappings.slice(retainedMappings.length).map(({ hostTurnId }) => hostTurnId),
+  );
+  for (const [id, entry] of live) {
+    const { afterTurnId } = entry.failure;
+    if (extraRemovedIds?.has(id) || undone.has(id) || (afterTurnId && undone.has(afterTurnId))) {
+      live.delete(id);
+    } else {
+      entry.failure = {
+        ...entry.failure,
+        nativeTurnRef: retainedMappings.find(({ hostTurnId }) => hostTurnId === id)?.nativeTurnRef,
+      };
+    }
+  }
+}
+
+/** Update in-memory Thread state after pruning Host-only failed Turns. */
+export function applyHostFailedTurnPrune(
+  current: ExternalThread,
+  record: StoredThreadRecordV1,
+  live: Map<string, LiveFailedTurn> | undefined,
+  ids: readonly HostTurnId[],
+  running: boolean,
+): JsonObject {
+  const removeFailedTurnIds = new Set<string>(ids);
+  pruneLiveFailures(live, current.record.turnMappings, record.turnMappings, removeFailedTurnIds);
+  const turns = current.turns.filter(
+    (turn) => typeof turn.id !== "string" || !removeFailedTurnIds.has(turn.id),
+  );
+  if (current.projectedTerminalTurnId && removeFailedTurnIds.has(current.projectedTerminalTurnId)) {
+    current.projectedTerminalTurnId = null;
+  }
+  const own = ownTurns(record, turns);
+  if (current.retainedPreview && record.preview === undefined) {
+    const preview = firstUserMessagePreview(own);
+    if (preview) current.retainedPreview = preview;
+    else if (!own.length) delete current.retainedPreview;
+  }
+  current.record = record;
+  current.turns = turns;
+  current.thread = externalThreadValue({
+    record,
+    turns: own,
+    fallbackPreview: current.retainedPreview,
+    sessionId: current.sessionId,
+    running,
+  });
+  return current.thread;
+}
+
 /** Harness events that belong to one Turn, as opposed to Session, usage and subagent events. */
 export type TurnScopedEvent = Exclude<
   HostEvent,
@@ -206,7 +313,7 @@ export interface ExternalTurnProjectionHost {
   >;
   readonly steering: Pick<
     ExternalTurnSteering,
-    "hasPending" | "finishPendingAdmission" | "terminal"
+    "hasPending" | "finishPendingAdmission" | "terminal" | "wasInterrupted"
   >;
   onTurnCompleted?(thread: ExternalThread, turn: JsonObject): void;
   onThreadCompacted?(thread: ExternalThread): void;
@@ -446,6 +553,7 @@ export class ExternalTurnProjection {
       this.#host.signalActiveWorkChanged();
       const delegation = await this.#host.repository.getDelegationByChild(
         thread.record.hostThreadId,
+        { includeDetached: true },
       );
       if (delegation) {
         const status =
@@ -528,14 +636,24 @@ export class ExternalTurnProjection {
           : { type: "idle" },
       );
       const steering = this.#host.steering.terminal(thread.id, event.turnId, event.outcome);
+      const status = event.outcome.status;
       if (!steering) {
-        const status = event.outcome.status;
         if (status === "succeeded") void this.#host.startNextQueuedExternalTurn(thread);
         else {
           const reason = status === "cancelled" ? "interrupted" : "failed";
           if (this.#host.queue.pause(thread.id, reason))
             await this.#host.publishExternalQueue(thread.id);
         }
+      } else if (
+        status === "failed" ||
+        (status === "cancelled" && this.#host.steering.wasInterrupted(thread.id, event.turnId))
+      ) {
+        // The replacement never started, so steering released nothing. Keep the original queue
+        // paused instead of letting a later append auto-start its head. A cancelled Turn that the
+        // steer itself stopped is expected: its replacement runs, and the queue advances after it.
+        const reason = status === "cancelled" ? "interrupted" : "failed";
+        if (this.#host.queue.pause(thread.id, reason))
+          await this.#host.publishExternalQueue(thread.id);
       }
     } else if (
       event.type === "item.completed" &&

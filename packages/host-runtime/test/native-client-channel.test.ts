@@ -6,6 +6,7 @@ import { NATIVE_CODEX_GOAL_METHOD } from "@codexhost/shared-contracts";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { CODEX_APPROVE_FOR_ME_MODE } from "../src/codex-runtime/native-permission-presets.js";
 import { NativeClientChannel, type NativeClientReply } from "../src/native-client-channel.js";
+import { FIRST_HISTORY_DEADLINE_MS } from "../src/native-first-history.js";
 
 const thread: JsonObject = {
   id: "native-thread",
@@ -93,6 +94,107 @@ it.each([
     expect([...nativeThreads]).toEqual(confirmed || cleanupFails ? [thread.id] : []);
   },
 );
+
+it("adds approvalPolicy: never when starting a native Thread with Full access unless overridden", async () => {
+  const seen: JsonObject[] = [];
+  const channel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    async request(method, params) {
+      if (method !== "thread/start") throw new Error(`Unexpected native method ${method}`);
+      seen.push(params);
+      return {
+        result: {
+          thread,
+          model: "gpt-5.4",
+          activePermissionProfile: { id: ":danger-full-access" },
+          approvalPolicy: params.approvalPolicy ?? "never",
+        },
+      };
+    },
+    respond: async () => {},
+  });
+  await channel.request("thread/start", { permissions: ":danger-full-access" });
+  await channel.request("thread/start", {
+    permissions: ":danger-full-access",
+    approvalPolicy: "on-request",
+  });
+  expect(seen).toEqual([
+    { permissions: ":danger-full-access", approvalPolicy: "never" },
+    { permissions: ":danger-full-access", approvalPolicy: "on-request" },
+  ]);
+
+  // Respects configRequirements allowedApprovalPolicies forbidding "never" and retries on RPC error.
+  const restrictedSeen: JsonObject[] = [];
+  const restrictedChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    async request(method, params) {
+      if (method === "configRequirements/read") {
+        return { result: { requirements: { allowedApprovalPolicies: ["on-request"] } } };
+      }
+      if (method !== "thread/start") throw new Error(`Unexpected native method ${method}`);
+      restrictedSeen.push(params);
+      return {
+        result: {
+          thread,
+          model: "gpt-5.4",
+          activePermissionProfile: { id: ":danger-full-access" },
+          approvalPolicy: "on-request",
+        },
+      };
+    },
+    respond: async () => {},
+  });
+  await restrictedChannel.request("thread/start", { permissions: ":danger-full-access" });
+  expect(restrictedSeen).toEqual([{ permissions: ":danger-full-access" }]);
+
+  const fallbackSeen: JsonObject[] = [];
+  const fallbackChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    async request(method, params) {
+      if (method === "configRequirements/read") return { result: { requirements: null } };
+      if (method !== "thread/start") throw new Error(`Unexpected native method ${method}`);
+      fallbackSeen.push(params);
+      if (params.approvalPolicy === "never") {
+        return { error: { code: -32602, message: "approvalPolicy never rejected" } };
+      }
+      return {
+        result: {
+          thread,
+          model: "gpt-5.4",
+          activePermissionProfile: { id: ":danger-full-access" },
+          approvalPolicy: "on-request",
+        },
+      };
+    },
+    respond: async () => {},
+  });
+  const fallbackReply = await fallbackChannel.request("thread/start", {
+    permissions: ":danger-full-access",
+  });
+  expect("result" in fallbackReply).toBe(true);
+  expect(fallbackSeen).toEqual([
+    { permissions: ":danger-full-access", approvalPolicy: "never" },
+    { permissions: ":danger-full-access" },
+  ]);
+
+  // Unknown-outcome timeout (-32093) must NOT retry non-idempotent thread/start.
+  const timeoutSeen: JsonObject[] = [];
+  const timeoutChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    async request(method, params) {
+      if (method === "configRequirements/read") return { result: { requirements: null } };
+      if (method !== "thread/start") throw new Error(`Unexpected native method ${method}`);
+      timeoutSeen.push(params);
+      return { error: { code: -32093, message: "Official request timed out" } };
+    },
+    respond: async () => {},
+  });
+  const timeoutReply = await timeoutChannel.request("thread/start", {
+    permissions: ":danger-full-access",
+  });
+  expect(timeoutReply).toEqual({ error: { code: -32093, message: "Official request timed out" } });
+  expect(timeoutSeen).toEqual([{ permissions: ":danger-full-access", approvalPolicy: "never" }]);
+});
 
 it("shows a Desktop Thread's confirmed legacy workspace sandbox and automatic reviewer", async () => {
   const channel = new NativeClientChannel({
@@ -1163,6 +1265,13 @@ it("validates, guards, and forwards native thread/revert while clearing async qu
   expect(
     await channel.request("turn/start", { threadId: "native-thread", input: [] }),
   ).toMatchObject({ error: { code: -32078 } });
+  expect(
+    await channel.request("thread/realtime/start", {
+      threadId: "native-thread",
+      voiceSessionId: "voice-during-revert",
+      sdp: "offer",
+    }),
+  ).toMatchObject({ error: { code: -32078 } });
 
   const nativeReply = {
     result: {
@@ -1176,6 +1285,88 @@ it("validates, guards, and forwards native thread/revert while clearing async qu
   expect(channel.interactions("native-thread")).toEqual([]);
   expect(changed).toHaveBeenCalledWith("native-thread", "codexhost/thread/questions/updated");
   expect(changed).toHaveBeenCalledWith("native-thread", "thread/reverted");
+});
+
+it("fences plan changes and reverts while native Web voice is active", async () => {
+  const { channel, request } = snapshotChannel();
+  await channel.request("codexhost/thread/inspect", { threadId: "native-thread" });
+  request.mockResolvedValueOnce({ result: {} });
+
+  const starting = channel.request("thread/realtime/start", {
+    threadId: "native-thread",
+    voiceSessionId: "voice-active",
+    sdp: "offer",
+  });
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith(
+      "thread/realtime/start",
+      expect.objectContaining({ threadId: "native-thread", voiceSessionId: "voice-active" }),
+    ),
+  );
+  channel.observeMessage({
+    method: "thread/realtime/sdp",
+    params: { threadId: "native-thread", sdp: "answer" },
+  });
+  await expect(starting).resolves.toEqual({ result: { sdp: "answer" } });
+
+  expect(
+    await channel.request("codexhost/thread/collaboration-mode/select", {
+      threadId: "native-thread",
+      mode: "plan",
+    }),
+  ).toMatchObject({ error: { code: -32078, message: expect.stringContaining("voice call") } });
+  expect(
+    await channel.request("thread/revert", {
+      threadId: "native-thread",
+      beforeTurnId: "turn-1",
+    }),
+  ).toMatchObject({ error: { code: -32078, message: expect.stringContaining("voice call") } });
+  expect(request).not.toHaveBeenCalledWith("thread/settings/update", expect.anything());
+  expect(request).not.toHaveBeenCalledWith("thread/revert", expect.anything());
+});
+
+it("reserves native Web voice admission while Thread resume is pending", async () => {
+  const events = new ClientChannelEvents();
+  let releaseResume!: (reply: NativeClientReply) => void;
+  const request = vi.fn(async (method: string): Promise<NativeClientReply> => {
+    if (method === "thread/resume")
+      return new Promise((resolve) => {
+        releaseResume = resolve;
+      });
+    if (method === "thread/realtime/start") return { result: {} };
+    throw new Error(`Unexpected native method ${method}`);
+  });
+  const channel = new NativeClientChannel({ events, request, respond: async () => {} });
+  const starting = channel.request("thread/realtime/start", {
+    threadId: "native-thread",
+    voiceSessionId: "voice-resuming",
+    sdp: "offer",
+  });
+  await vi.waitFor(() => expect(request).toHaveBeenCalledWith("thread/resume", expect.anything()));
+
+  expect(
+    await channel.request("codexhost/thread/collaboration-mode/select", {
+      threadId: "native-thread",
+      mode: "plan",
+    }),
+  ).toMatchObject({ error: { code: -32078, message: expect.stringContaining("voice call") } });
+  expect(
+    await channel.request("thread/realtime/start", {
+      threadId: "native-thread",
+      voiceSessionId: "voice-duplicate",
+      sdp: "offer",
+    }),
+  ).toMatchObject({ error: { code: -32078 } });
+
+  releaseResume({ result: { thread } });
+  await vi.waitFor(() =>
+    expect(request).toHaveBeenCalledWith("thread/realtime/start", expect.anything()),
+  );
+  channel.observeMessage({
+    method: "thread/realtime/sdp",
+    params: { threadId: "native-thread", sdp: "answer" },
+  });
+  await expect(starting).resolves.toEqual({ result: { sdp: "answer" } });
 });
 
 it("preserves skipped async questions across thread/reverted and releases claim on -32078 busy rejection", async () => {
@@ -1495,3 +1686,429 @@ it("does not write reasoning_effort: null when switching collaborationMode on a 
   });
   expect(Object.hasOwn(collabSettings ?? {}, "reasoning_effort")).toBe(false);
 });
+
+function firstHistoryChannel(pages: Array<NativeClientReply | "hang">) {
+  const { channel, request } = snapshotChannel();
+  const implementation = request.getMockImplementation();
+  if (!implementation) throw new Error("Missing native fixture");
+  let listed = 0;
+  request.mockImplementation(async (method) => {
+    if (method !== "thread/turns/list") return implementation(method);
+    const page = pages[Math.min(listed++, pages.length - 1)];
+    return page === "hang" ? new Promise<NativeClientReply>(() => {}) : page;
+  });
+  const lists = () =>
+    request.mock.calls.filter(([method]) => method === "thread/turns/list").length;
+  const read = (nativeFirstHistory: "new" | "turnSeen") =>
+    channel.snapshot("native-thread", { acknowledgeHistory: true, nativeFirstHistory });
+  return { channel, lists, read };
+}
+
+const openedTurn = {
+  id: "first-turn",
+  status: "completed",
+  items: [{ id: "user-1", type: "userMessage", content: [] }],
+};
+const emptyPage: NativeClientReply = { result: { data: [], nextCursor: null } };
+const notMaterialized: NativeClientReply = {
+  error: {
+    code: -32600,
+    message: `thread ${thread.id} is not materialized yet; thread/turns/list is unavailable before first user message`,
+  },
+};
+
+it.each([
+  ["turnSeen", "a legal empty page", emptyPage],
+  ["turnSeen", "the not-materialized error", notMaterialized],
+  [
+    "new",
+    "a running Turn without items",
+    {
+      result: { data: [{ id: "first-turn", status: "inProgress", items: [] }], nextCursor: null },
+    },
+  ],
+  [
+    "new",
+    "pagination unsupported without a started-Thread record",
+    { error: listTurnsUnsupportedError },
+  ],
+] as const)("rereads the first page for %s while it is %s", async (mode, _case, pending) => {
+  const { lists, read } = firstHistoryChannel([
+    pending,
+    pending,
+    { result: { data: [openedTurn], nextCursor: null } },
+  ]);
+  expect((await read(mode)).turnsPage.data).toEqual([openedTurn]);
+  expect(lists()).toBe(3);
+});
+
+it("treats an empty page or the not-materialized error before the first send as final", async () => {
+  for (const page of [emptyPage, notMaterialized]) {
+    const { lists, read } = firstHistoryChannel([page]);
+    expect((await read("new")).turnsPage).toEqual({ data: [], nextCursor: null });
+    expect(lists()).toBe(1);
+  }
+});
+
+it("waits past the short empty-rollout window when first-turn history materializes during cold start", async () => {
+  vi.useFakeTimers();
+  try {
+    const { channel, request } = snapshotChannel();
+    const implementation = request.getMockImplementation();
+    if (!implementation) throw new Error("Missing native fixture");
+    const started = performance.now();
+    request.mockImplementation(async (method) => {
+      if (method !== "thread/turns/list") return implementation(method);
+      if (performance.now() - started < 2_000) return emptyPage;
+      return { result: { data: [openedTurn], nextCursor: null } };
+    });
+
+    const pending = channel.snapshot("native-thread", {
+      acknowledgeHistory: true,
+      nativeFirstHistory: "turnSeen",
+    });
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect((await pending).turnsPage.data).toEqual([openedTurn]);
+    const listCalls = request.mock.calls.filter(
+      ([method]) => method === "thread/turns/list",
+    ).length;
+    expect(listCalls).toBe(8);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("ends a persistent opening page with a read error at the shared deadline, never an empty page", async () => {
+  vi.useFakeTimers();
+  try {
+    const empty = firstHistoryChannel([emptyPage]);
+    const emptyRead = empty.read("turnSeen");
+    const emptyExpect = expect(emptyRead).rejects.toMatchObject({
+      message: "First-turn history is not ready yet",
+    });
+    await vi.advanceTimersByTimeAsync(FIRST_HISTORY_DEADLINE_MS);
+    await emptyExpect;
+    expect(empty.lists()).toBe(23);
+
+    const unsupported = firstHistoryChannel([{ error: listTurnsUnsupportedError }]);
+    const unsupportedRead = unsupported.read("new");
+    const unsupportedExpect =
+      expect(unsupportedRead).rejects.toMatchObject(listTurnsUnsupportedError);
+    await vi.advanceTimersByTimeAsync(FIRST_HISTORY_DEADLINE_MS);
+    await unsupportedExpect;
+    expect(unsupported.lists()).toBe(23);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("gives up at the shared deadline without waiting for a stuck retry or publishing it", async () => {
+  vi.useFakeTimers();
+  try {
+    const { lists, read } = firstHistoryChannel([emptyPage, "hang"]);
+    const started = performance.now();
+    let settled = false;
+    const pending = read("turnSeen").finally(() => {
+      settled = true;
+    });
+    const rejected = expect(pending).rejects.toMatchObject({
+      message: "First-turn history is not ready yet",
+    });
+    await vi.advanceTimersByTimeAsync(FIRST_HISTORY_DEADLINE_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejected;
+    expect(performance.now() - started).toBe(FIRST_HISTORY_DEADLINE_MS);
+    expect(lists()).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("shares one deadline across thread/read and thread/turns/list retries in a first-turn snapshot", async () => {
+  vi.useFakeTimers();
+  try {
+    const { channel, request } = snapshotChannel();
+    const implementation = request.getMockImplementation();
+    if (!implementation) throw new Error("Missing native fixture");
+    const started = performance.now();
+    request.mockImplementation(async (method) => {
+      if (method === "thread/read" && performance.now() - started < 6_000) {
+        return { error: emptyRolloutError };
+      }
+      if (method === "thread/turns/list") return emptyPage;
+      return implementation(method);
+    });
+
+    const pending = channel.snapshot("native-thread", {
+      acknowledgeHistory: true,
+      nativeFirstHistory: "turnSeen",
+    });
+    const rejected = expect(pending).rejects.toMatchObject({
+      message: "First-turn history is not ready yet",
+    });
+    await vi.advanceTimersByTimeAsync(FIRST_HISTORY_DEADLINE_MS);
+    await rejected;
+    expect(performance.now() - started).toBeLessThanOrEqual(FIRST_HISTORY_DEADLINE_MS);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  [{ result: { nextCursor: null } }, "a missing data array"],
+  [{ result: { data: [], nextCursor: "older" } }, "an empty page with a next cursor"],
+] as const)("rejects %s instead of substituting an empty page", async (page) => {
+  const { read } = firstHistoryChannel([page]);
+  await expect(read("new")).rejects.toMatchObject({
+    message: "Native Codex returned an invalid Turn page",
+  });
+});
+
+it("ignores the hint without acknowledged history", async () => {
+  const { channel, lists } = firstHistoryChannel([emptyPage]);
+  await channel.snapshot("native-thread", { nativeFirstHistory: "turnSeen" });
+  expect(lists()).toBe(1);
+});
+
+it("suppresses client events for ephemeral native threads and clears tracking on unload", () => {
+  const { channel, events } = snapshotChannel();
+  const observed: Array<{ threadId: string; method: string }> = [];
+  events.subscribe((event) => {
+    if (event.type === "changed") observed.push({ threadId: event.threadId, method: event.method });
+  });
+
+  channel.observeMessage({
+    method: "thread/started",
+    params: { thread: { ...thread, id: "eph-1", ephemeral: true } },
+  });
+  channel.observeMessage({
+    method: "turn/started",
+    params: { threadId: "eph-1", turn: { id: "turn-eph" } },
+  });
+  channel.observeMessage({
+    method: "thread/status/changed",
+    params: { threadId: "eph-1", status: { type: "active" } },
+  });
+  channel.observeMessage({
+    method: "turn/completed",
+    params: { threadId: "eph-1", turn: { id: "turn-eph", status: "completed" } },
+  });
+  channel.observeMessage({ method: "thread/closed", params: { threadId: "eph-1" } });
+
+  channel.observeMessage({
+    method: "thread/started",
+    params: { thread: { ...thread, id: "eph-2", ephemeral: true } },
+  });
+  channel.observeMessage({
+    method: "thread/status/changed",
+    params: { threadId: "eph-2", status: { type: "notLoaded" } },
+  });
+
+  channel.observeMessage({
+    method: "thread/started",
+    params: { thread: { ...thread, id: "regular-1", ephemeral: false } },
+  });
+  expect(observed).toEqual([{ threadId: "regular-1", method: "thread/started" }]);
+
+  observed.length = 0;
+  channel.resetGeneration();
+  expect(observed).toEqual([{ threadId: "regular-1", method: "thread/status/changed" }]);
+});
+
+it("handles ephemeral threads in snapshot without failing on unsupported turns/queue RPCs, while preserving genuine errors", async () => {
+  const ephemeralThread: JsonObject = { ...thread, id: "eph-cold", ephemeral: true };
+  const ephemeralTurnsError = {
+    code: -32600,
+    message: "ephemeral threads do not support thread/turns/list",
+  };
+  const ephemeralQueueError = (id: string) => ({
+    code: -32600,
+    message: `ephemeral thread does not support queued submissions: ${id}`,
+  });
+
+  // Cold readOnly snapshot where thread/read and thread/turns/list race in parallel.
+  const coldCalls: string[] = [];
+  const coldChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => undefined,
+    async request(method): Promise<NativeClientReply> {
+      coldCalls.push(method);
+      if (method === "thread/read") {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        return { result: { thread: ephemeralThread } };
+      }
+      if (method === "thread/turns/list") return { error: ephemeralTurnsError };
+      throw new Error(`Unexpected native method ${method}`);
+    },
+  });
+  const firstCold = await coldChannel.snapshot(
+    "eph-cold",
+    { truncateToolOutput: true },
+    { readOnly: true },
+  );
+  expect(firstCold.thread.ephemeral).toBe(true);
+  expect(firstCold.turnsPage).toEqual({ data: [], nextCursor: null });
+
+  // Once learned as ephemeral, subsequent snapshots skip thread/turns/list altogether.
+  coldCalls.length = 0;
+  const secondCold = await coldChannel.snapshot(
+    "eph-cold",
+    { truncateToolOutput: true },
+    { readOnly: true },
+  );
+  expect(secondCold.turnsPage).toEqual({ data: [], nextCursor: null });
+  expect(coldCalls).toEqual(["thread/read"]);
+
+  // Non-readOnly snapshot with includeQueue learns ephemeral from thread/resume and skips turns + queue.
+  const liveCalls: string[] = [];
+  const liveThread: JsonObject = { ...thread, id: "eph-live", ephemeral: true };
+  const liveChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => undefined,
+    async request(method): Promise<NativeClientReply> {
+      liveCalls.push(method);
+      if (method === "thread/resume") return { result: { thread: liveThread, model: "gpt-5.4" } };
+      if (method === "thread/read") return { result: { thread: liveThread } };
+      throw new Error(`Unexpected native method ${method}`);
+    },
+  });
+  const liveSnapshot = await liveChannel.snapshot("eph-live", {}, { includeQueue: true });
+  expect(liveSnapshot.turnsPage).toEqual({ data: [], nextCursor: null });
+  expect(liveSnapshot.queue).toEqual({ items: [], pausedReason: null });
+  expect(liveCalls).toEqual(["thread/resume", "thread/read"]);
+
+  // Parallel race on an already-resumed ephemeral thread tolerates exact ephemeral turns & queue errors.
+  const raceThread: JsonObject = { ...thread, id: "eph-race", ephemeral: true };
+  const raceChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => undefined,
+    async request(method): Promise<NativeClientReply> {
+      if (method === "thread/resume") {
+        // Simulate resume without ephemeral flag so thread/read discovers it in parallel.
+        return { result: { thread: { ...thread, id: "eph-race" }, model: "gpt-5.4" } };
+      }
+      if (method === "thread/read") {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        return { result: { thread: raceThread } };
+      }
+      if (method === "thread/turns/list") return { error: ephemeralTurnsError };
+      if (method === "thread/queue/list") return { error: ephemeralQueueError("eph-race") };
+      throw new Error(`Unexpected native method ${method}`);
+    },
+  });
+  const raceSnapshot = await raceChannel.snapshot("eph-race", {}, { includeQueue: true });
+  expect(raceSnapshot.turnsPage).toEqual({ data: [], nextCursor: null });
+  expect(raceSnapshot.queue).toEqual({ items: [], pausedReason: null });
+
+  // Genuine errors on ephemeral threads and unexpected ephemeral errors on persistent threads must still reject.
+  const persistentErrChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => undefined,
+    async request(method): Promise<NativeClientReply> {
+      if (method === "thread/resume") return { result: { thread, model: "gpt-5.4" } };
+      if (method === "thread/read") return { result: { thread: { ...thread, ephemeral: false } } };
+      if (method === "thread/turns/list") return { error: ephemeralTurnsError };
+      throw new Error(`Unexpected native method ${method}`);
+    },
+  });
+  await expect(
+    persistentErrChannel.snapshot("native-thread", {
+      acknowledgeHistory: true,
+      nativeFirstHistory: "turnSeen",
+    }),
+  ).rejects.toMatchObject(ephemeralTurnsError);
+
+  const ephemeralInternalErrChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => undefined,
+    async request(method): Promise<NativeClientReply> {
+      if (method === "thread/read") {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        return { result: { thread: ephemeralThread } };
+      }
+      if (method === "thread/turns/list") {
+        return { error: { code: -32603, message: "internal storage error" } };
+      }
+      throw new Error(`Unexpected native method ${method}`);
+    },
+  });
+  await expect(
+    ephemeralInternalErrChannel.snapshot("eph-cold", {}, { readOnly: true }),
+  ).rejects.toMatchObject({ code: -32603, message: "internal storage error" });
+});
+
+it.each([
+  ["thread/closed", { method: "thread/closed", params: { threadId: "eph-cleanup" } }],
+  [
+    "notLoaded",
+    {
+      method: "thread/status/changed",
+      params: { threadId: "eph-cleanup", status: { type: "notLoaded" } },
+    },
+  ],
+  ["thread/deleted", { method: "thread/deleted", params: { threadId: "eph-cleanup" } }],
+] as const)(
+  "clears loaded state when an ephemeral thread terminates via %s without emitting client events",
+  async (_label, closeNotification) => {
+    const events = new ClientChannelEvents();
+    const observed: Array<{ threadId: string; method: string }> = [];
+    events.subscribe((event) => {
+      if (event.type === "changed")
+        observed.push({ threadId: event.threadId, method: event.method });
+    });
+    const ephemeralThread: JsonObject = { ...thread, id: "eph-cleanup", ephemeral: true };
+    const calls: string[] = [];
+    const channel = new NativeClientChannel({
+      events,
+      respond: async () => undefined,
+      async request(method): Promise<NativeClientReply> {
+        calls.push(method);
+        if (method === "thread/start" || method === "thread/resume") {
+          return {
+            result: {
+              thread: ephemeralThread,
+              model: "gpt-5.4",
+              reasoningEffort: "high",
+            },
+          };
+        }
+        if (method === "thread/read") return { result: { thread: ephemeralThread } };
+        if (method === "thread/turns/list") return { error: listTurnsUnsupportedError };
+        throw new Error(`Unexpected native method ${method}`);
+      },
+    });
+
+    await channel.request("thread/start", { ephemeral: true });
+    // Before close, configuration is cached and snapshot skips thread/resume because it is loaded.
+    calls.length = 0;
+    const loaded = await channel.snapshot("eph-cleanup", {});
+    expect(loaded.configuration).toMatchObject({
+      effectiveModel: { id: "gpt-5.4" },
+      effectiveThinkingOptionId: "high",
+      codexCollaborationMode: "default",
+    });
+    expect(calls).toEqual(["thread/read"]);
+
+    // Close / unload / delete must clear all loaded state while suppressing client events.
+    observed.length = 0;
+    channel.observeMessage(closeNotification);
+    expect(observed).toEqual([]);
+
+    // Confirmed configuration (including readOnly fallback) and collaboration mode are gone.
+    const afterCloseReadOnly = await channel.snapshot("eph-cleanup", {}, { readOnly: true });
+    expect(afterCloseReadOnly.configuration).toEqual({});
+
+    // Started-thread retry tracking is gone (no list_turns retry burst).
+    calls.length = 0;
+    await expect(
+      channel.request("thread/turns/list", { threadId: "eph-cleanup" }),
+    ).resolves.toEqual({ error: listTurnsUnsupportedError });
+    expect(calls).toEqual(["thread/turns/list"]);
+
+    // Resumed-thread tracking is gone (non-readOnly snapshot must resume again).
+    calls.length = 0;
+    await channel.snapshot("eph-cleanup", {});
+    expect(calls[0]).toBe("thread/resume");
+  },
+);

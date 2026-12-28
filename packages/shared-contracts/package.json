@@ -24,6 +24,14 @@
       "types": "./dist/sidebar-browser.d.ts",
       "import": "./dist/sidebar-browser.js"
     },
+    "./browser-annotation": {
+      "types": "./dist/browser-annotation.d.ts",
+      "import": "./dist/browser-annotation.js"
+    },
+    "./browser-annotation-engine": {
+      "types": "./dist/browser-annotation-engine.d.ts",
+      "import": "./dist/browser-annotation-engine.js"
+    },
     "./constants": {
       "types": "./dist/constants.d.ts",
       "import": "./dist/constants.js"
@@ -51,6 +59,10 @@
     "./group-chat": {
       "types": "./dist/group-chat-pure.d.ts",
       "import": "./dist/group-chat-pure.js"
+    },
+    "./schedules": {
+      "types": "./dist/schedules-pure.d.ts",
+      "import": "./dist/schedules-pure.js"
     },
     "./schemas": {
       "types": "./dist/index.d.ts",

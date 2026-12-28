@@ -1,8 +1,118 @@
+import { parseAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
+import {
+  splitBrowserAnnotationsPrompt,
+  type BrowserElementAnnotation,
+} from "@codexhost/shared-contracts/browser-annotation";
+import {
+  parseBrowserHandbackNotice,
+  parseThreadWatchNoticeSections,
+  parseUiCardReceiptMessages,
+  type BrowserHandbackNotice,
+  type ParsedThreadWatchNoticeSection,
+  type ParsedUiCardReceiptMessage,
+} from "@codexhost/shared-contracts/constants";
+import {
+  parseGroupContextMessage,
+  type ParsedGroupContextMessage,
+} from "@codexhost/shared-contracts/group-chat";
 import {
   restoreDelegationMentionCarriersForEdit,
   stripDelegationMentionFooter,
   stripDelegationMentions,
 } from "@codexhost/shared-contracts/mentions";
+import {
+  parseScheduleDeliveryMessage,
+  type ParsedScheduleDeliveryMessage,
+} from "@codexhost/shared-contracts/schedules";
+
+export interface ResolvedUserBubbleEnvelope {
+  readonly text: string;
+  readonly browserAnnotations: readonly BrowserElementAnnotation[];
+  readonly notice: ParsedThreadWatchNoticeSection[] | undefined;
+  readonly browserHandback: BrowserHandbackNotice | undefined;
+  readonly groupContext: ParsedGroupContextMessage | null;
+  readonly scheduleDelivery: ParsedScheduleDeliveryMessage | null;
+  readonly uiCardReceipt: ParsedUiCardReceiptMessage | null;
+  readonly uiCardReceipts: readonly ParsedUiCardReceiptMessage[] | null;
+}
+
+/**
+ * Detect structured user envelopes (watch notices, browser handback notices, group wakes,
+ * schedule deliveries, UI card receipts) on raw text blocks first so nested `## My request:`
+ * lines inside annotated group entries do not truncate the outer envelope. When raw
+ * text does not match an envelope, strip ordinary annotation/Desktop request headers
+ * and check the restored body for structured envelopes as well.
+ */
+export function resolveUserBubbleEnvelope(rawTexts: readonly string[]): ResolvedUserBubbleEnvelope {
+  const rawText = rawTexts.join("");
+  const rawNotice = parseThreadWatchNoticeSections(rawText);
+  const rawBrowserHandback = rawNotice ? undefined : parseBrowserHandbackNotice(rawText);
+  const rawGroupContext =
+    rawNotice || rawBrowserHandback ? null : parseGroupContextMessage(rawText);
+  const rawScheduleDelivery =
+    rawNotice || rawBrowserHandback || rawGroupContext
+      ? null
+      : parseScheduleDeliveryMessage(rawText);
+  const rawUiCardReceipts =
+    rawNotice || rawBrowserHandback || rawGroupContext || rawScheduleDelivery
+      ? null
+      : parseUiCardReceiptMessages(rawText);
+  if (
+    rawNotice ||
+    rawBrowserHandback ||
+    rawGroupContext ||
+    rawScheduleDelivery ||
+    rawUiCardReceipts
+  ) {
+    return {
+      text: rawText,
+      browserAnnotations: [],
+      notice: rawNotice,
+      browserHandback: rawBrowserHandback,
+      groupContext: rawGroupContext,
+      scheduleDelivery: rawScheduleDelivery,
+      uiCardReceipt: rawUiCardReceipts?.[0] ?? null,
+      uiCardReceipts: rawUiCardReceipts,
+    };
+  }
+  const browserAnnotations: BrowserElementAnnotation[] = [];
+  const strippedParts = rawTexts.map((part) => {
+    const split = splitBrowserAnnotationsPrompt(part);
+    if (split !== null) {
+      browserAnnotations.push(...split.annotations);
+      return split.text;
+    }
+    return part;
+  });
+  let partsForResponse = strippedParts;
+  if (browserAnnotations.length === 0 && rawTexts.length > 1) {
+    const joinedSplit = splitBrowserAnnotationsPrompt(rawText);
+    if (joinedSplit !== null) {
+      browserAnnotations.push(...joinedSplit.annotations);
+      partsForResponse = [joinedSplit.text];
+    }
+  }
+  const text = partsForResponse.map((part) => parseAnnotatedMessage(part).body).join("");
+  const notice = parseThreadWatchNoticeSections(text);
+  const browserHandback = notice ? undefined : parseBrowserHandbackNotice(text);
+  const groupContext = notice || browserHandback ? null : parseGroupContextMessage(text);
+  const scheduleDelivery =
+    notice || browserHandback || groupContext ? null : parseScheduleDeliveryMessage(text);
+  const uiCardReceipts =
+    notice || browserHandback || groupContext || scheduleDelivery
+      ? null
+      : parseUiCardReceiptMessages(text);
+  return {
+    text,
+    browserAnnotations,
+    notice,
+    browserHandback,
+    groupContext,
+    scheduleDelivery,
+    uiCardReceipt: uiCardReceipts?.[0] ?? null,
+    uiCardReceipts,
+  };
+}
 
 interface QuestionReply {
   question: string;

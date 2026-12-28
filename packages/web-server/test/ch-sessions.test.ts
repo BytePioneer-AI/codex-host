@@ -25,6 +25,7 @@ import {
   type StreamHandler,
 } from "../src/transport.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
+import { tryGenerateThreadTitle } from "../src/ch-thread-titles.ts";
 import { createChHostClient, DesktopChHostClient } from "../src/ch-host-client.ts";
 import { nativeProjectRootOwners, projectGroupRoot } from "../src/ch-project-groups.ts";
 import { nativeProjectCommands } from "../src/ch-project-commands.ts";
@@ -135,6 +136,42 @@ it("routes /goal only for supported local Codex Threads and keeps other Harness 
   assert.ok(!host.requests.some(({ method }) => method === "turn/start"));
 });
 
+it("creates drafts with a requested Harness and Model without changing the defaults", async (t) => {
+  const host = nativeCodex(new FakeChHost());
+  host.inspection.catalog.models.push({ ref: { id: "alternate" }, label: "Alternate" });
+  const { root, rpc } = setupSectionRpc(t, host);
+  const selection = async (initialModel?: { harnessId?: string; model?: string }) => {
+    const created = await rpc.dispatch("session/create", {
+      args: { request: { cwd: root, initialModel } },
+    });
+    assert.ok(created.ok, JSON.stringify(created));
+    const { sessionId } = created.value as { sessionId: string };
+    const projections = await rpc.dispatch("session/projections", {
+      args: { request: { sessionId } },
+    });
+    assert.ok(projections.ok);
+    return (projections.value as { values: { modelSelection: { next: unknown } } }).values
+      .modelSelection.next;
+  };
+  const defaults = await selection();
+  assert.deepEqual(await selection({ harnessId: "fake" }), {
+    provider: "fake",
+    model: "native",
+  });
+  assert.deepEqual(await selection({ harnessId: "fake", model: "alternate" }), {
+    provider: "fake",
+    model: "alternate",
+  });
+  assert.deepEqual(await selection(), defaults);
+  for (const initialModel of [{ harnessId: "missing" }, { harnessId: "fake", model: "missing" }]) {
+    const result = await rpc.dispatch("session/create", {
+      args: { request: { cwd: root, initialModel } },
+    });
+    assert.ok(!result.ok);
+  }
+  assert.ok(!host.requests.some(({ method }) => method === "turn/start"));
+});
+
 it("refreshes cached Harness inspection results on explicit Web RPC refresh", async (t) => {
   const host = new FakeChHost();
   const { root, rpc } = setupSectionRpc(t, host);
@@ -216,7 +253,11 @@ function setupSectionRpc(t: TestContext, host: FakeChHost, { projectCommands = f
     },
     async subscribe(args: Record<string, unknown>, onSections?: (sections: unknown) => void) {
       assert.ok(follow);
-      type Sections = { threadSections: unknown; [THREAD_SECTION_CAPABILITY]?: true };
+      type Sections = {
+        threadSections: unknown;
+        [THREAD_SECTION_CAPABILITY]?: true;
+        threadSectionsComplete?: true;
+      };
       type Frame = { type: "baseline"; value: Sections } | ({ type: "threadSections" } & Sections);
       const frames: Frame[] = [];
       await follow(args, {
@@ -244,6 +285,7 @@ function setupSectionRpc(t: TestContext, host: FakeChHost, { projectCommands = f
 }
 
 const sectionFollowArgs = { [THREAD_SECTION_CAPABILITY]: true };
+const completeSectionFollow = { ...sectionFollowArgs, threadSectionsComplete: true };
 
 it("advertises section capability for an empty list only when both ends opt in", async (t) => {
   const host = new FakeChHost();
@@ -277,19 +319,50 @@ it("advertises section capability for an empty list only when both ends opt in",
   supportsSections = true;
   assert.ok((await list()).ok);
   const empty = { type: "threadSections", threadSections: [] };
-  assert.deepEqual(capable.updates().at(-1), { ...empty, ...sectionFollowArgs });
+  assert.deepEqual(capable.updates().at(-1), { ...empty, ...completeSectionFollow });
   assert.deepEqual(legacy.updates().at(-1), empty);
   const capableBaseline = (await subscribe(sectionFollowArgs)).baseline;
   assert.deepEqual(capableBaseline.threadSections, []);
   assert.equal(capableBaseline[THREAD_SECTION_CAPABILITY], true);
+  assert.equal(capableBaseline.threadSectionsComplete, true);
   const legacyBaseline = (await subscribe({ [THREAD_SECTION_CAPABILITY]: false })).baseline;
   assert.deepEqual(legacyBaseline.threadSections, []);
   assert.equal(Object.hasOwn(legacyBaseline, THREAD_SECTION_CAPABILITY), false);
 
   supportsSections = false;
   assert.ok((await list()).ok);
-  assert.deepEqual(capable.updates(), [legacyFrame, { ...empty, ...sectionFollowArgs }, empty]);
+  assert.deepEqual(capable.updates(), [legacyFrame, { ...empty, ...completeSectionFollow }, empty]);
   assert.deepEqual(legacy.updates(), [legacyFrame, empty]);
+});
+
+it("publishes an empty official catalog as complete only while its source is available", async (t) => {
+  const host = new FakeChHost();
+  const { list, subscribe } = setupSectionRpc(t, host);
+  const request = host.request.bind(host);
+  let status: { officialUnavailable?: true; complete?: false } = { officialUnavailable: true };
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method !== "codexhost/thread/sections/list") return request<T>(method, params);
+    assert.equal(params.requireComplete, true);
+    return { ...sectionFollowArgs, ...status, sections: [] } as T;
+  };
+
+  const beforeLoad = await subscribe(sectionFollowArgs);
+  assert.equal(beforeLoad.baseline.threadSectionsComplete, undefined);
+  assert.ok((await list()).ok);
+  const degraded = await subscribe(sectionFollowArgs);
+  assert.equal(degraded.baseline[THREAD_SECTION_CAPABILITY], true);
+  assert.equal(degraded.baseline.threadSectionsComplete, undefined);
+  assert.deepEqual(degraded.baseline.threadSections, []);
+
+  status = {};
+  assert.ok((await list()).ok);
+  const empty = { type: "threadSections", threadSections: [] };
+  assert.deepEqual(degraded.updates(), [{ ...empty, ...completeSectionFollow }]);
+
+  status = { complete: false };
+  assert.ok((await list()).ok);
+  assert.deepEqual(degraded.updates().at(-1), { ...empty, ...sectionFollowArgs });
+  assert.equal((await subscribe(sectionFollowArgs)).baseline.threadSectionsComplete, undefined);
 });
 
 it("projects confirmed section writes to capable and legacy Workspace followers", async (t) => {
@@ -379,7 +452,7 @@ it("projects confirmed section writes to capable and legacy Workspace followers"
   const frame = (...threadSections: unknown[]) => ({ type: "threadSections", threadSections });
   const capableFrame = (...threadSections: unknown[]) => ({
     ...frame(...threadSections),
-    ...sectionFollowArgs,
+    ...completeSectionFollow,
   });
   const visible = ({ id, name }: typeof created) => ({ id, name, threadIds: [] });
   assert.deepEqual(capable.updates(), [
@@ -540,8 +613,8 @@ it("retries a shared sections change after a catalog read and preserves the proj
     return request<T>(method, params);
   };
   let updates = 0;
-  await subscribe(sectionFollowArgs, (sections) => {
-    if (++updates === 2) published.resolve(sections);
+  const browser = await subscribe(sectionFollowArgs, (sections) => {
+    if (++updates === 3) published.resolve(sections);
   });
   const stale = list();
   await entered.promise;
@@ -556,12 +629,29 @@ it("retries a shared sections change after a catalog read and preserves the proj
   assert.ok((await stale).ok);
   await immediate();
   assert.equal(reads, 2);
+  assert.deepEqual(browser.updates(), [
+    {
+      type: "threadSections",
+      threadSections: [{ id: "shared", name: "Initial", threadIds: [] }],
+      ...completeSectionFollow,
+    },
+    {
+      type: "threadSections",
+      threadSections: [{ id: "shared", name: "Initial", threadIds: [] }],
+      ...sectionFollowArgs,
+    },
+  ]);
   const baseline = (await subscribe(sectionFollowArgs)).baseline;
   assert.equal(baseline[THREAD_SECTION_CAPABILITY], true);
   assert.deepEqual(baseline.threadSections, [{ id: "shared", name: "Initial", threadIds: [] }]);
   t.mock.timers.tick(1000);
   assert.deepEqual(await published.promise, [{ id: "shared", name, threadIds: [] }]);
   assert.equal(reads, 3);
+  assert.deepEqual(browser.updates().at(-1), {
+    type: "threadSections",
+    threadSections: [{ id: "shared", name, threadIds: [] }],
+    ...completeSectionFollow,
+  });
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> =>
     method === "codexhost/thread/sections/list"
       ? ({
@@ -857,6 +947,38 @@ it("respects native titles, manual renames and prompt fallback on new external T
       assert.equal(thread.name, expected);
     });
   }
+});
+
+it("retries codexhost/thread/title/generate without threadId when a legacy host rejects -32602", async () => {
+  const seenParams: Array<Record<string, unknown>> = [];
+  const row = { id: "thread-legacy", cwd: "/synthetic", name: "" };
+  const host = {
+    request: async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      if (method === "codexhost/thread/title/generate") {
+        seenParams.push(params);
+        if ("threadId" in params) {
+          throw new RpcError("host/rejected", "Invalid title generation input", {
+            hostCode: -32602,
+          });
+        }
+        return "Legacy host title" as T;
+      }
+      if (method === "thread/read") return { thread: { ...row } } as T;
+      if (method === "thread/name/set") {
+        row.name = String(params.name);
+        return {} as T;
+      }
+      throw new Error(`Unexpected method: ${method}`);
+    },
+  } as unknown as Parameters<typeof tryGenerateThreadTitle>[0];
+
+  const changed = await tryGenerateThreadTitle(host, row as never, "Fix bug", true, () => true);
+  assert.equal(changed, true);
+  assert.equal(row.name, "Legacy host title");
+  assert.deepEqual(seenParams, [
+    { prompt: "Fix bug", cwd: "/synthetic", threadId: "thread-legacy" },
+    { prompt: "Fix bug", cwd: "/synthetic" },
+  ]);
 });
 
 it("propagates native section membership and summaries to browsers that did not paginate", async (t) => {
@@ -1247,7 +1369,7 @@ it("rereads section placement after an archive notification invalidates the held
   assert.deepEqual(browser.updates(), [
     {
       type: "threadSections",
-      ...sectionFollowArgs,
+      ...completeSectionFollow,
       threadSections: [{ ...section, threadIds: [last.id] }],
     },
   ]);
@@ -1413,7 +1535,7 @@ it("preserves omitted, null and precise section anchors and surfaces Host owner 
   assert.deepEqual(follower.updates(), updates);
   assert.deepEqual(
     capable.updates(),
-    updates.map((frame) => ({ ...frame, ...sectionFollowArgs })),
+    updates.map((frame) => ({ ...frame, ...completeSectionFollow })),
   );
   assert.ok((await rpc.dispatch("workspace/delete", { args: { request: { workspaceId } } })).ok);
   assert.ok((await move({ ...toResearch, beforeSessionId: null })).ok);
@@ -1775,6 +1897,7 @@ it("binds local Web steer to the displayed Turn and a supporting external Host",
           content: [{ type: "text", text: "keep this message" }],
           mode: "steer",
           expectedTurnId,
+          composerSuggestions: false,
         },
       },
     });
@@ -1791,6 +1914,21 @@ it("binds local Web steer to the displayed Turn and a supporting external Host",
   );
 
   thread[THREAD_STEER_STRICT_TARGET_FIELD] = true;
+  const compactionItem = {
+    id: "compact-item",
+    type: "contextCompaction",
+    status: "inProgress",
+  };
+  thread.turns.at(-1)!.items.push(compactionItem);
+  const compactingSteer = await steer("current-turn");
+  assert.equal(compactingSteer.ok, false);
+  assert.equal(compactingSteer.error.code, "session/busy");
+  assert.deepEqual(
+    host.requests.filter(({ method }) => method.startsWith("turn/")),
+    [],
+  );
+
+  compactionItem.status = "completed";
   assert.deepEqual(await steer("current-turn"), { ok: true, value: { accepted: true } });
   assert.deepEqual(
     host.requests.filter(({ method }) => method.startsWith("turn/")),
@@ -1802,11 +1940,52 @@ it("binds local Web steer to the displayed Turn and a supporting external Host",
           expectedTurnId: "current-turn",
           clientUserMessageId: "message",
           codexhostSteerStrictTarget: true,
+          composerSuggestions: false,
           input: [{ type: "text", text: "keep this message", text_elements: [] }],
         },
       },
     ],
   );
+});
+
+it("states the suggestion switch from the first message on, but only where suggestions are allowed", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-suggestion-switch-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = new FakeChHost();
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  const draft = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+  assert.ok(draft.ok);
+  const { sessionId } = draft.value as { sessionId: string };
+  const send = async (allowed: boolean | undefined, switchedOn?: boolean) => {
+    const request = {
+      sessionId,
+      content: [{ type: "text", text: "hello" }],
+      mode: "queue",
+      ...(switchedOn === undefined ? {} : { composerSuggestions: switchedOn }),
+    };
+    const none = undefined;
+    const sent = await rpc.dispatch(
+      "session/prompt",
+      { args: { request } },
+      ...([none, none, false, none, none, none, allowed] as const),
+    );
+    assert.ok(sent.ok);
+    return host.requests.findLast(({ method }) => method === "turn/start")?.params
+      .composerSuggestions;
+  };
+  assert.equal(await send(true, true), true);
+  // Safe mode or an unknown remote user: a process that already generates them must stop.
+  assert.equal(await send(false, true), false);
+  assert.equal(await send(undefined, true), false);
+  assert.equal(await send(true, false), false);
+  assert.equal(await send(true), undefined);
 });
 
 it("shares one native history read across concurrent browser consumers", async (t) => {

@@ -279,11 +279,14 @@ export function createFixture(
     sharedExternalStoreOwner?: AppServerHostOptions["sharedExternalStoreOwner"];
     remoteControlGroupRooms?: AppServerHostOptions["remoteControlGroupRooms"];
     sharedDelegation?: DelegationControlRegistration;
+    delegatedThreadActivity?: AppServerHostOptions["delegatedThreadActivity"];
     externalOnly?: boolean;
     sharedHarnessEnablement?: AppServerHostOptions["sharedHarnessEnablement"];
+    availabilityCache?: AppServerHostOptions["availabilityCache"];
     desktopConnected?: AppServerHostOptions["desktopConnected"];
     environment?: NodeJS.ProcessEnv;
     pluginDirectory?: string;
+    pluginLoadTimeoutMs?: number;
     sharedPluginRoots?: readonly string[];
     codexUsage?: boolean;
     externalAdapters?: ReadonlyMap<ExternalHarnessId, FakeHarnessAdapter>;
@@ -355,12 +358,16 @@ export function createFixture(
       ? { remoteControlGroupRooms: options.remoteControlGroupRooms }
       : {}),
     ...(options.sharedDelegation ? { sharedDelegation: options.sharedDelegation } : {}),
+    ...(options.delegatedThreadActivity
+      ? { delegatedThreadActivity: options.delegatedThreadActivity }
+      : {}),
     stockCodexPath: "/synthetic/codex",
     arguments: ["app-server"],
     ...(options.externalOnly !== undefined ? { externalOnly: options.externalOnly } : {}),
     ...(options.sharedHarnessEnablement
       ? { sharedHarnessEnablement: options.sharedHarnessEnablement }
       : {}),
+    ...(options.availabilityCache ? { availabilityCache: options.availabilityCache } : {}),
     ...(options.desktopConnected ? { desktopConnected: options.desktopConnected } : {}),
     desktopInput,
     desktopOutput,
@@ -376,6 +383,9 @@ export function createFixture(
       ...(options.environment ?? {}),
     },
     ...(pluginDirectory ? { pluginRoots: [pluginDirectory] } : {}),
+    ...(options.pluginLoadTimeoutMs !== undefined
+      ? { pluginLoadTimeoutMs: options.pluginLoadTimeoutMs }
+      : {}),
     ...(sharedPluginRoots ? { sharedPluginRoots } : {}),
     externalAdapters: new Map<ExternalHarnessId, HarnessAdapter>([
       ...(options.externalAdapters ??

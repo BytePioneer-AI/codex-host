@@ -2,9 +2,9 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import type { AgentRole } from "@codexhost/shared-contracts";
-import { isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import {
   Button,
+  Checkbox,
   Modal,
   ROLE_ACCENT_SWATCHES,
   RoleAvatar,
@@ -12,7 +12,7 @@ import {
   roleAvatarUrl,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { downloadViaBlobFetch } from "../relay-v2-download.ts";
+import { startUnifiedUrlDownload } from "../download-dispatch.ts";
 import { RoleHarnessIcon } from "./RoleHarnessIcon.tsx";
 import { buildRoleSubmissionMarkdown, buildRoleSubmitUrl } from "./role-submit.ts";
 import css from "./RoleSubmitModal.module.css";
@@ -176,22 +176,23 @@ export function RoleSubmitModal({
   const handleDownloadAvatar = async () => {
     if (!isCustomAvatar || selectedRole === null) return;
     const fileName = `${selectedRole.slug}.${customAvatarExt}`;
-    if (isRelayV2NoSw()) {
-      try {
-        await downloadViaBlobFetch(customAvatarHref, fileName);
-        setStatusMessage(t("submitModal.avatarDownloaded"));
-      } catch {
+    try {
+      const settled = await startUnifiedUrlDownload({
+        url: customAvatarHref,
+        fileName,
+      });
+      if (settled?.phase === "failed") {
         setStatusMessage(t("submitModal.avatarCopyFallback"));
+        return;
       }
-      return;
+      if (settled?.phase === "cancelled") {
+        setStatusMessage(null);
+        return;
+      }
+      setStatusMessage(t("submitModal.avatarDownloaded"));
+    } catch {
+      setStatusMessage(t("submitModal.avatarCopyFallback"));
     }
-    const link = document.createElement("a");
-    link.href = customAvatarHref;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setStatusMessage(t("submitModal.avatarDownloaded"));
   };
 
   const handleCopyMarkdown = async () => {
@@ -350,19 +351,22 @@ export function RoleSubmitModal({
               </div>
             </div>
 
-            <label className={css.checkboxRow}>
-              <input
-                type="checkbox"
-                checked={includeRecommendedHarness}
-                onChange={(event) => setIncludeRecommendedHarness(event.target.checked)}
-              />
-              <RoleHarnessIcon harnessId={selectedRole.harnessId} size={13} />
-              <span>
-                {t("submitModal.includeHarness", {
-                  harness: harnessLabelOf(selectedRole.harnessId),
-                })}
-              </span>
-            </label>
+            <Checkbox
+              size="sm"
+              checked={includeRecommendedHarness}
+              className={css.checkboxRow}
+              onChange={setIncludeRecommendedHarness}
+              label={
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                  <RoleHarnessIcon harnessId={selectedRole.harnessId} size={13} />
+                  <span>
+                    {t("submitModal.includeHarness", {
+                      harness: harnessLabelOf(selectedRole.harnessId),
+                    })}
+                  </span>
+                </span>
+              }
+            />
           </div>
         )}
 

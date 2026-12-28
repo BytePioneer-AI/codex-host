@@ -6,13 +6,12 @@
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceView } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import { FLAT_SESSION_ORDER_KEY } from "./stores.ts";
 import {
   threadTreeOrderSource,
   workspaceTreeMembers,
   type ThreadTreeOrder,
 } from "./thread-tree-order.ts";
-import { owningGroupKey, sessionMemberIds, type SessionRowState, UNGROUPED_KEY } from "./tree.ts";
+import { owningGroupKey, type SessionRowState, UNGROUPED_KEY } from "./tree.ts";
 
 /** What `pinSessionOrder` reconciles a pinned Session's accounts against. */
 export interface PinOrderSource {
@@ -22,7 +21,7 @@ export interface PinOrderSource {
 }
 
 /**
- * Every account's complete membership: each Workspace, Ungrouped, and the flat list. A
+ * Every account's complete membership: each Workspace and Ungrouped. A
  * Workspace's members are the roots the browser lists there, including the root of a tree
  * shown through a delegated child, so a pin write keeps that root's saved slot.
  * @param workspaces - current Host Workspaces.
@@ -60,7 +59,6 @@ export function pinOrderSource(
           (id) => !accounted.has(id),
         ),
       ],
-      [FLAT_SESSION_ORDER_KEY, rootMembers(sessionMemberIds(list, rowState.archivedSessionIds))],
     ]),
     summaries: treeOrder.summaries,
     rowState,
@@ -68,7 +66,7 @@ export function pinOrderSource(
 }
 
 /**
- * The accounts a pinned Session leads: its group (or Ungrouped) and the flat list.
+ * The account a pinned Session leads: its owning Workspace group (or Ungrouped).
  * @param workspaces - current Host Workspaces.
  * @param sessionId - the Session being pinned.
  * @returns the account keys `pinSessionOrder` fronts.
@@ -77,5 +75,5 @@ export function pinOrderAccounts(
   workspaces: readonly WorkspaceView[],
   sessionId: SessionId,
 ): readonly string[] {
-  return [owningGroupKey(workspaces, sessionId), FLAT_SESSION_ORDER_KEY];
+  return [owningGroupKey(workspaces, sessionId)];
 }

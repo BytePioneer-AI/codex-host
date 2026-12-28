@@ -75,7 +75,7 @@ describe("thread watch notice", () => {
     const remoteEntries: ThreadWatchNoticeEntry[] = [
       {
         hostId: "remote-peer:gpu-box_1",
-        threadId: "t-remote-1",
+        threadId: "t-remote-1）(%!.",
         label: "构建检查",
         outcome: "completed",
       },
@@ -92,7 +92,7 @@ describe("thread watch notice", () => {
       [
         THREAD_WATCH_NOTICE_HEADER,
         "",
-        "- [构建检查](thread://t-remote-1?hostId=remote-peer%3Agpu-box_1): completed",
+        "- [构建检查](thread://t-remote-1%EF%BC%89%28%25%21%2E?hostId=remote-peer%3Agpu-box_1): completed",
         "- [t-remote-2](thread://t-remote-2?hostId=remote-peer%3Anode-b): needsInput. Waiting for an answer.",
       ].join("\n"),
     );

@@ -1,0 +1,14 @@
+{
+  "history.back": "戻る",
+  "history.forward": "進む",
+  "panels.customizeHeading": "サイドバーに表示",
+  "panels.label": "グローバルパネル",
+  "panels.settings.description": "左のハンドルをドラッグして並べ替え、名前をクリックして表示・非表示を切り替えます。",
+  "panels.settings.reorder": "「{label}」の順序を変更",
+  "panels.settings.reset": "デフォルトに戻す",
+  "panels.settings.title": "サイドバーのナビゲーション項目",
+  "session.new": "新しいセッション",
+  "session.new.label": "新しいセッション",
+  "toggle.collapse": "サイドバーを折りたたむ",
+  "toggle.open": "サイドバーを開く"
+}

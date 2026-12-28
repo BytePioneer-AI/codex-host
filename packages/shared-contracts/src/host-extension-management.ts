@@ -81,6 +81,7 @@ export const hostExtensionCatalogEntrySchema = z
     downloads7d: z.number().int().min(0).optional(),
     featured: z.boolean().optional(),
     featuredOrder: z.int().nonnegative().optional(),
+    archived: z.boolean().optional(),
     changelog: z.array(hostExtensionChangelogEntrySchema).max(20).optional(),
   })
   .refine(({ targets, apis }) => {

@@ -40,6 +40,9 @@ export async function rollbackAntigravityLastTurn(
       kind: "resume",
       nativeRef: input.sourceRef,
       cwd: input.cwd,
+      ...(input.additionalDirectories?.length
+        ? { additionalDirectories: input.additionalDirectories }
+        : {}),
       ...(input.environment ? { environment: input.environment } : {}),
       ...(input.model ? { model: input.model } : {}),
       ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),

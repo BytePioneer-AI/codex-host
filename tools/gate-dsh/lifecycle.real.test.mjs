@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, it } from "vitest";
-import { encodePiModelRef } from "../../packages/adapters/pi/dist/pi-model-catalog.js";
+import { describe, inject, it } from "vitest";
 import { DeepSeekHarnessAdapter } from "../../packages/adapters/deepseek-harness/dist/index.js";
 
 async function waitFor(predicate, label) {
@@ -17,12 +16,13 @@ async function waitFor(predicate, label) {
   throw new Error(`Timed out: ${label}`);
 }
 
-for (const [id, variable, Adapter] of [
-  ["deepseek-harness", "CODEXHOST_DSH_REAL_COMMAND", DeepSeekHarnessAdapter],
-]) {
-  const command = process.env[variable];
-  describe.runIf(Boolean(command))(`${id} native lifecycle`, () => {
-    it("streams, cancels without overlap, edits and resumes empty and retained history", async () => {
+const gate = inject("dshGate");
+const command = gate?.command ?? process.env.CODEXHOST_DSH_REAL_COMMAND;
+describe.runIf(Boolean(command))("deepseek-harness native lifecycle", () => {
+  it(
+    "streams, cancels without overlap, edits and resumes empty and retained history",
+    { timeout: 180_000 },
+    async () => {
       const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "codexhost-lifecycle-")));
       const responses = new Set();
       let overlapping = false;
@@ -143,39 +143,14 @@ for (const [id, variable, Adapter] of [
       });
       await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
       const baseURL = `http://127.0.0.1:${server.address().port}/v1`;
-      const agentDirectory = path.join(root, "pi-agent");
-      await mkdir(agentDirectory, { recursive: true });
-      await writeFile(
-        path.join(agentDirectory, "models.json"),
-        JSON.stringify({
-          providers: {
-            "lifecycle-test": {
-              baseUrl: baseURL,
-              api: "openai-completions",
-              apiKey: "test-only",
-              models: [
-                {
-                  id: "test-model",
-                  name: "Lifecycle test",
-                  reasoning: false,
-                  contextWindow: 32000,
-                  maxTokens: 4000,
-                },
-              ],
-            },
-          },
-        }),
-      );
       const environment = {
         ...process.env,
-        PI_CODING_AGENT_DIR: agentDirectory,
-        PI_CODING_AGENT_SESSION_DIR: path.join(root, "pi-sessions"),
         DSH_HOME: path.join(root, "dsh"),
         DEEPSEEK_API_KEY: "test-only",
         DEEPSEEK_BASE_URL: baseURL,
       };
       const createAdapter = () =>
-        new Adapter({
+        new DeepSeekHarnessAdapter({
           command,
           environment,
           endpoint: `${new URL(baseURL).origin}/`,
@@ -186,6 +161,8 @@ for (const [id, variable, Adapter] of [
       let events = [];
       const consumers = [];
       const attach = (next) => {
+        // Check the Adapter's actual CLI version on create and both cold resumes.
+        if (gate) assert.equal(next.initialState.nativeRef?.locator?.dshVersion, gate.version);
         session = next;
         events = [];
         const observed = events;
@@ -220,14 +197,7 @@ for (const [id, variable, Adapter] of [
       try {
         const inspection = await adapter.inspect({ cwd: root });
         assert.equal(inspection.status, "ready", JSON.stringify(inspection));
-        const model =
-          id === "pi"
-            ? inspection.catalog.models.find(
-                (model) =>
-                  model.ref.id ===
-                  encodePiModelRef({ provider: "lifecycle-test", id: "test-model" }).id,
-              )?.ref
-            : inspection.catalog.defaultModel;
+        const model = inspection.catalog.defaultModel;
         assert.ok(model, "test Model missing");
         attach(opened(await adapter.open({ kind: "create", cwd: root, model, environment })));
         await start("first", "FIRST_INPUT");
@@ -330,13 +300,16 @@ for (const [id, variable, Adapter] of [
           JSON.stringify({ modelRequests, overlapDetails, responses: responses.size, heldClosed }),
         );
       } finally {
-        await adapter.close();
-        await Promise.all(consumers);
-        for (const response of responses) response.destroy();
-        server.closeAllConnections();
-        await new Promise((resolve) => server.close(resolve));
-        await rm(root, { recursive: true, force: true });
+        try {
+          await adapter.close();
+          await Promise.all(consumers);
+        } finally {
+          for (const response of responses) response.destroy();
+          server.closeAllConnections();
+          await new Promise((resolve) => server.close(resolve));
+          await rm(root, { recursive: true, force: true });
+        }
       }
-    }, 180000);
-  });
-}
+    },
+  );
+});

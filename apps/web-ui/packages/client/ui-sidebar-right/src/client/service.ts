@@ -46,7 +46,7 @@ import {
   findTabPane,
   getPane,
 } from "@deepseek-ai/dsh-client-ui-dockkit";
-import type { MainPanelId } from "@deepseek-ai/dsh-client-ui-layout/client";
+import type { MainPanelId, RightbarFocusPolicy } from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { BoundActions } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {
@@ -94,6 +94,8 @@ interface SidebarRightSessions {
   readonly expanded: ObservableSnapshot<boolean>;
   /** The active tab of the on-screen Session's active pane, when expanded or not. */
   readonly activeTab: ObservableSnapshot<TabRecord | undefined>;
+  /** The host kind ("dock" or "float") of the pane owning the active tab, when present. */
+  readonly activeTabHost: ObservableSnapshot<"dock" | "float" | undefined>;
   /** Open tab metadata across saved and adopted Sessions. */
   readonly openTabs: SidebarTabInventory["source"];
 }
@@ -123,6 +125,7 @@ export function createSidebarRightController(
   const ready = createSnapshotStore<SessionId | undefined>(undefined);
   const expanded = createSnapshotStore<boolean>(false);
   const activeTab = createSnapshotStore<TabRecord | undefined>(undefined);
+  const activeTabHost = createSnapshotStore<"dock" | "float" | undefined>(undefined);
   const inventory = new SidebarTabInventory();
   const syncDerived = (): void => {
     const current = onScreen.getSnapshot();
@@ -136,7 +139,9 @@ export function createSidebarRightController(
     const activePane = layout === undefined ? undefined : getPane(layout, layout.activePaneId);
     const nextActiveTab =
       activePane?.activeTabId === undefined ? undefined : layout?.tabs[activePane.activeTabId];
+    const nextActiveTabHost = nextActiveTab === undefined ? undefined : activePane?.host;
     if (activeTab.getSnapshot() !== nextActiveTab) activeTab.set(nextActiveTab);
+    if (activeTabHost.getSnapshot() !== nextActiveTabHost) activeTabHost.set(nextActiveTabHost);
   };
   const controller = new SidebarRightController(tabs, pin, host, {
     adopted,
@@ -145,6 +150,7 @@ export function createSidebarRightController(
     ready,
     expanded,
     activeTab,
+    activeTabHost,
     openTabs: inventory.source,
   });
   return {
@@ -209,6 +215,10 @@ export interface SidebarRightHost {
     panelId: MainPanelId,
     session: ObservableSnapshot<SessionId | undefined>,
   ) => () => void;
+  /**
+   * Apply or clear a temporary desktop focus policy on the enclosing frame.
+   */
+  readonly setRightbarFocus?: (policy: RightbarFocusPolicy | null) => void;
 }
 
 /** Where an open lands; every field is optional and the defaults are the common case. */
@@ -322,6 +332,11 @@ export interface ISidebarRight {
    * @param paneId - the floating pane; one that is missing or docked is left alone.
    */
   dock(paneId: PaneId): void;
+  /**
+   * Apply or clear a temporary desktop focus policy for the right sidebar without
+   * mutating the user's saved sidebar collapse or rightbar width preferences.
+   */
+  setRightbarFocus(policy: RightbarFocusPolicy | null): void;
 }
 
 /** Cross-plugin right-Sidebar face (ctx.sidebarRight). */
@@ -336,6 +351,8 @@ export class SidebarRightController implements ISidebarRight {
   readonly expanded: ObservableSnapshot<boolean>;
   /** Reactive active tab of the on-screen Session's active pane. */
   readonly activeTab: ObservableSnapshot<TabRecord | undefined>;
+  /** Reactive host kind ("dock" or "float") of the pane owning the on-screen Session's active tab. */
+  readonly activeTabHost: ObservableSnapshot<"dock" | "float" | undefined>;
   private readonly adopted: ReadonlyMap<SessionId, Adoption>;
   private readonly rooms: ReadonlyMap<SessionId, RoomRule>;
   private readonly closeHandlers = new Map<string, SidebarRightCloseHandler>();
@@ -379,6 +396,7 @@ export class SidebarRightController implements ISidebarRight {
     this.ready = sessions.ready;
     this.expanded = sessions.expanded;
     this.activeTab = sessions.activeTab;
+    this.activeTabHost = sessions.activeTabHost;
     this.openTabs = sessions.openTabs;
     this.tabDomain = new TabDomain(this, pin);
   }
@@ -854,6 +872,11 @@ export class SidebarRightController implements ISidebarRight {
     const node = this.mountedSurface()?.layout.nodes[paneId];
     if (node === undefined || node.kind !== "pane" || node.host !== "float") return;
     actions.unfloatPane(sessionId, paneId);
+  }
+
+  /** Apply or clear a temporary desktop focus policy for the right sidebar. */
+  setRightbarFocus(policy: RightbarFocusPolicy | null): void {
+    this.host.setRightbarFocus?.(policy);
   }
 
   /**

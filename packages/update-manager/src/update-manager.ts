@@ -26,6 +26,7 @@ import {
   type NpmDownloadProgress,
   type NpmReleaseTarget,
 } from "./npm-registry.js";
+import { OPERATION_ARTIFACT_FILES } from "./operation-state.js";
 import {
   readStagedUpdate,
   stageArtifact as stageArtifactToDisk,
@@ -43,6 +44,7 @@ import {
   type BackgroundUpdateStatus,
 } from "./status.js";
 
+import { formatUpdateError } from "./error-format.js";
 import { waitForUpdaterReady } from "./updater-ready.js";
 
 const REQUEST_SCHEMA_VERSION = 1;
@@ -205,7 +207,7 @@ interface PreparedCommonUpdate {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return formatUpdateError(error, { fallback: "Update operation failed" });
 }
 
 function systemErrorCode(error: unknown): string | null {
@@ -345,7 +347,7 @@ export function createBackgroundUpdateManager(
         ? {}
         : { downloadedBytes: progress.downloadedBytes }),
       ...(progress?.totalBytes === undefined ? {} : { totalBytes: progress.totalBytes }),
-      ...(error === undefined ? {} : { error: errorMessage(error).slice(0, 500) }),
+      ...(error === undefined ? {} : { error: errorMessage(error) }),
     };
   }
 
@@ -471,11 +473,11 @@ export function createBackgroundUpdateManager(
 
   async function prepareArtifact(
     common: PreparedCommonUpdate,
-    installation: BackgroundUpdateInstallation,
+    installation: Exclude<BackgroundUpdateInstallation, "npm">,
     sourceValue: ArtifactSource,
-    fileName: string,
     waitForStaged?: () => Promise<void>,
   ): Promise<{ source: ArtifactSource; artifactPath: string }> {
+    const fileName = OPERATION_ARTIFACT_FILES[installation];
     const temporaryPath = path.join(common.workDirectory, `.${fileName}.download`);
     const artifactPath = path.join(common.workDirectory, fileName);
     let progress: ReturnType<typeof progressReporter> | undefined;
@@ -516,7 +518,11 @@ export function createBackgroundUpdateManager(
       await rename(temporaryPath, artifactPath);
       return { source, artifactPath };
     } catch (error) {
-      await rm(temporaryPath, { force: true });
+      await Promise.all([
+        rm(temporaryPath, { force: true }),
+        rm(`${temporaryPath}.part`, { force: true }),
+        rm(`${temporaryPath}.part.meta`, { force: true }),
+      ]);
       await progress?.flush();
       await writeFailedStatus(common.statusPath, common.version, installation, error);
       throw error;
@@ -620,7 +626,6 @@ export function createBackgroundUpdateManager(
         common,
         "windows-installer",
         options.artifact,
-        "update.exe",
         options.waitForStaged,
       );
       return finalize(
@@ -646,7 +651,6 @@ export function createBackgroundUpdateManager(
         common,
         "macos-dmg",
         options.artifact,
-        "update.dmg",
         options.waitForStaged,
       );
       return finalize(
@@ -671,7 +675,6 @@ export function createBackgroundUpdateManager(
         common,
         "linux-archive",
         options.artifact,
-        "update.tar.gz",
         options.waitForStaged,
       );
       return finalize(

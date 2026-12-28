@@ -13,7 +13,7 @@ export {
   CodeBuddyError,
   type CodeBuddyRuntimeProfile,
 } from "./common.js";
-export { capabilitiesForProfile, modelRef } from "./configuration.js";
+export { capabilitiesForProfile, modelRef, withContextWindowVariants } from "./configuration.js";
 export { deriveCodeBuddySession, type DerivationOptions } from "./derivation.js";
 export {
   codeBuddyCanonicalCwd,

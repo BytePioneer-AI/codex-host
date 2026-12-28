@@ -712,6 +712,16 @@ fn dev_web_ui_is_forwarded_only_for_source_checkout_and_tracked_for_reuse() {
 
     options.dev_web_ui = None;
     let without_dev = super::serve_command(&options, &root.join("node.ready")).unwrap();
+    let args: Vec<_> = without_dev.get_args().collect();
+    let expected_entrypoint = codexhost_platform::node_entrypoint_path(&runtime);
+    assert_eq!(
+        &args[..3],
+        [
+            std::ffi::OsStr::new("--disable-warning=UNDICI-EHPA"),
+            std::ffi::OsStr::new("--use-system-ca"),
+            expected_entrypoint.as_os_str(),
+        ]
+    );
     let forwarded = without_dev
         .get_envs()
         .find_map(|(key, value)| (key == super::DEV_WEB_UI_ENV).then_some(value))

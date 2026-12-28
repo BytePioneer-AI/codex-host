@@ -10,9 +10,12 @@ import {
 import type { GrokNativeSessionLocation, GrokTransportEvent } from "./acp-transport.js";
 import { isGrokMethodNotFound } from "./grok-fork.js";
 import { mapGrokReplay, resolveGrokLastTurnPromptIndex } from "./grok-history.js";
+import { grokSameWorkspace } from "./native-storage.js";
 
 export const GROK_REWIND_EXECUTE_METHOD = "_x.ai/rewind/execute";
 export const GROK_REWIND_POINTS_METHOD = "_x.ai/rewind/points";
+const DEFAULT_REWIND_HISTORY_SETTLE_TIMEOUT_MS = 2_000;
+const DEFAULT_REWIND_HISTORY_POLL_INTERVAL_MS = 25;
 
 export interface GrokRewindParams {
   sessionId: string;
@@ -36,6 +39,8 @@ export interface GrokRewindInput {
   readHistory(cwd: string, sessionId: string): Promise<GrokTransportEvent[]>;
   rewindAndLoad(params: GrokRewindParams): Promise<{ sessionId: string }>;
   sourceRef: NativeSessionRef;
+  historySettleTimeoutMs?: number;
+  historyPollIntervalMs?: number;
 }
 
 function error(code: HarnessError["code"], message: string, retryable = false): HarnessError {
@@ -44,6 +49,23 @@ function error(code: HarnessError["code"], message: string, retryable = false): 
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+function matchesTurnKeys(
+  snapshot: HostThreadSnapshot,
+  expectedKeys: readonly string[],
+  sessionId: string,
+): boolean {
+  if (snapshot.turns.length !== expectedKeys.length) return false;
+  return snapshot.turns.every(
+    (turn, index) =>
+      turn.nativeTurnRef.nativeTurnKey === expectedKeys[index] &&
+      turn.nativeTurnRef.nativeSessionId === sessionId,
+  );
 }
 
 export function buildGrokRewindParams(input: {
@@ -136,7 +158,7 @@ export async function rewindGrokLastTurn(
   }
   const sourceCwd = path.resolve(located.cwd);
   const targetCwd = path.resolve(input.cwd);
-  if (sourceCwd !== targetCwd) {
+  if (!grokSameWorkspace(sourceCwd, targetCwd)) {
     return {
       ok: false,
       error: error("invalidRequest", "Grok last-Turn Rewind must stay in the source cwd"),
@@ -183,22 +205,37 @@ export async function rewindGrokLastTurn(
     };
   }
 
-  const derived = await readSnapshot({ ...input, cwd: targetCwd }, sessionId);
-  if (!derived.ok) return derived;
-  const expectedKeys = source.value.turns
-    .slice(0, -1)
-    .map((turn) => turn.nativeTurnRef.nativeTurnKey);
-  const actualKeys = derived.value.turns.map((turn) => turn.nativeTurnRef.nativeTurnKey);
-  if (
-    derived.value.turns.length !== source.value.turns.length - 1 ||
-    actualKeys.some((key, index) => key !== expectedKeys[index]) ||
-    derived.value.turns.some((turn) => turn.nativeTurnRef.nativeSessionId !== sessionId)
-  ) {
-    return {
-      ok: false,
-      error: error("protocolError", "Grok Native Rewind history is invalid"),
-    };
+  const sourceKeys = source.value.turns.map((turn) => turn.nativeTurnRef.nativeTurnKey);
+  const expectedKeys = sourceKeys.slice(0, -1);
+  const settleTimeoutMs = Math.max(
+    0,
+    input.historySettleTimeoutMs ?? DEFAULT_REWIND_HISTORY_SETTLE_TIMEOUT_MS,
+  );
+  const pollIntervalMs = Math.max(
+    1,
+    input.historyPollIntervalMs ?? DEFAULT_REWIND_HISTORY_POLL_INTERVAL_MS,
+  );
+  const deadline = Date.now() + settleTimeoutMs;
+
+  let derived = await readSnapshot({ ...input, cwd: targetCwd }, sessionId);
+  while (true) {
+    if (derived.ok && matchesTurnKeys(derived.value, expectedKeys, sessionId)) {
+      return { ok: true, value: { sessionId } };
+    }
+    // Grok CLI persists rewind_marker / pending_rewind asynchronously after acknowledging
+    // _x.ai/rewind/execute; wait while native history is still pre-rewind or mid-write.
+    const pendingPersist = !derived.ok || matchesTurnKeys(derived.value, sourceKeys, sessionId);
+    const remainingMs = deadline - Date.now();
+    if (!pendingPersist || remainingMs <= 0) {
+      break;
+    }
+    await delay(Math.min(pollIntervalMs, remainingMs));
+    derived = await readSnapshot({ ...input, cwd: targetCwd }, sessionId);
   }
 
-  return { ok: true, value: { sessionId } };
+  if (!derived.ok) return derived;
+  return {
+    ok: false,
+    error: error("protocolError", "Grok Native Rewind history is invalid"),
+  };
 }

@@ -826,14 +826,14 @@ export class AntigravityAuthController implements HarnessAuthCapability {
         }
       };
 
-      await this.#storage.writeLiveCredential(targetPayload);
       let readBack: AntigravityOAuthTokenPayload | null;
       try {
+        await this.#storage.writeLiveCredential(targetPayload);
         readBack = await this.#storage.readLiveCredential();
       } catch (error) {
         await rollback();
         throw new Error(
-          `Antigravity Keyring readback failed after switch; rolled back previous credentials (${error instanceof Error ? error.message : String(error)})`,
+          `Antigravity credential switch failed; attempted to restore previous credentials (${error instanceof Error ? error.message : String(error)})`,
         );
       }
 

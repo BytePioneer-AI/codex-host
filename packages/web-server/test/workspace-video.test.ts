@@ -21,7 +21,12 @@ test("workspace media requires authentication and a local workspace, and support
   writeFileSync(join(root, audioName), bytes);
   writeFileSync(join(root, "page.html"), "<script>alert(1)</script>");
   writeFileSync(join(root, "音频 #1.WAV"), bytes);
+  writeFileSync(join(root, "audio.m4a"), bytes);
+  writeFileSync(join(root, "audio.ogg"), bytes);
+  writeFileSync(join(root, "audio.opus"), bytes);
   writeFileSync(join(root, "audio.flac"), bytes);
+  writeFileSync(join(root, "audio.aac"), bytes);
+  writeFileSync(join(root, "audio.wma"), bytes);
   writeFileSync(join(root, "empty.mp4"), "");
   const host = new FakeChHost();
   host.add("video-thread", root);
@@ -55,6 +60,11 @@ test("workspace media requires authentication and a local workspace, and support
   for (const [route, name, contentType] of [
     ["media", audioName, "audio/mpeg"],
     ["media", "音频 #1.WAV", "audio/wav"],
+    ["media", "audio.m4a", "audio/mp4"],
+    ["media", "audio.ogg", "audio/ogg"],
+    ["media", "audio.opus", "audio/ogg"],
+    ["media", "audio.flac", "audio/flac"],
+    ["media", "audio.aac", "audio/aac"],
     ["video", videoName, "video/mp4"],
   ] as const) {
     await t.test(`${route} serves ${contentType}`, async () => {
@@ -126,7 +136,7 @@ test("workspace media requires authentication and a local workspace, and support
     headers: { ...headers, range: "bytes=0-" },
   });
   assert.equal(empty.status, 416);
-  assert.equal((await fetch(fileUrl("media", "audio.flac"), { headers })).status, 415);
+  assert.equal((await fetch(fileUrl("media", "audio.wma"), { headers })).status, 415);
 
   const download = await fetch(fileUrl("download", audioName), { headers });
   assert.equal(download.status, 200);
@@ -138,33 +148,65 @@ test("workspace media requires authentication and a local workspace, and support
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), bytes);
 });
 
-test("streams absolute media paths, including Windows drive paths in Codex Markdown", async (t) => {
+test("streams absolute media paths across projectless/deleted-cwd sessions, rejects unknown sessions and unsafe paths", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "ch-media-absolute-link-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const root = join(directory, "workspace");
+  const deletedRoot = join(directory, "deleted-workspace");
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
-    void serveWorkspaceMedia(request, response, url, () => root);
+    void serveWorkspaceMedia(request, response, url, (sessionId) => {
+      if (sessionId === "projectless") return "";
+      if (sessionId === "deleted-cwd") return deletedRoot;
+      if (sessionId === "unknown") return undefined;
+      return root;
+    });
   });
   t.after(() => new Promise<void>((done) => server.close(() => done())));
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
   for (const [name, contentType] of [
     ["音频 #1.mp3", "audio/mpeg"],
     ["配音 #1.WAV", "audio/wav"],
+    ["语音.m4a", "audio/mp4"],
+    ["语音.ogg", "audio/ogg"],
+    ["语音.opus", "audio/ogg"],
+    ["无损.flac", "audio/flac"],
+    ["播客.aac", "audio/aac"],
     ["视频 #1.mp4", "video/mp4"],
   ] as const) {
     const file = join(directory, name);
     writeFileSync(file, "0123456789");
     const paths = process.platform === "win32" ? [file, `/${file.replaceAll("\\", "/")}`] : [file];
-    const url = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
-    for (const path of paths) {
-      url.searchParams.set("path", path);
-      const preview = await fetch(url, { headers: { range: "bytes=0-3" } });
-      assert.equal(preview.status, 206, path);
-      assert.equal(preview.headers.get("content-type"), contentType);
-      assert.equal(await preview.text(), "0123");
+    for (const sessionId of ["known", "projectless", "deleted-cwd"] as const) {
+      const url = new URL(base);
+      url.searchParams.set("sessionId", sessionId);
+      for (const path of paths) {
+        url.searchParams.set("path", path);
+        const preview = await fetch(url, { headers: { range: "bytes=0-3" } });
+        assert.equal(preview.status, 206, `${sessionId}:${path}`);
+        assert.equal(preview.headers.get("content-type"), contentType);
+        assert.equal(await preview.text(), "0123");
+      }
     }
+  }
+
+  const sampleFile = join(directory, "语音.m4a");
+  for (const [sessionId, path] of [
+    ["unknown", sampleFile],
+    ["projectless", "语音.m4a"],
+    ["deleted-cwd", "语音.m4a"],
+    ["known", "//server/share/audio.mp3"],
+    ["known", "\\\\server\\share\\audio.mp3"],
+    ["known", "\\\\?\\C:\\temp\\audio.mp3"],
+    ["known", `${directory}/bad\u0000.mp3`],
+    ["known", `${directory}/bad\n.mp3`],
+  ] as const) {
+    const url = new URL(base);
+    url.searchParams.set("sessionId", sessionId);
+    url.searchParams.set("path", path);
+    assert.equal((await fetch(url)).status, 404, `${sessionId}:${path}`);
   }
 });
 

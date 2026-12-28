@@ -1,26 +1,38 @@
-/* The on/off appearance keys off aria-checked rather than a parallel class, so
- * the visual state cannot disagree with the state assistive technology reads.
+/*
+ * Adapted from AffectUI Switch (Clean)
+ * Copyright (c) 2026 Florian Höller (adfects)
+ * Licensed under the MIT License
+ * Source: https://github.com/flohoeller/affectui/blob/24b2e1cf8104923642e807107576aba7c5ae4ce9/components/switch-clean.tsx
  *
- * The capsule track and circular thumb opt out of the global superellipse. */
+ * Mapped to `--dsw-*` semantic tokens for Light & Dark parity.
+ * The on/off appearance keys off aria-checked rather than a parallel class, so
+ * the visual state cannot disagree with the state assistive technology reads.
+ * The capsule track and circular thumb opt out of the global superellipse.
+ */
 .switch {
+  --dsh-sw-w: 36px;
+  --dsh-sw-h: 20px;
+  --dsh-sw-pad: 2px;
+  --dsh-sw-thumb: calc(var(--dsh-sw-h) - var(--dsh-sw-pad) * 2);
+  --dsh-sw-travel: calc(var(--dsh-sw-w) - var(--dsh-sw-h));
+  --dsh-sw-stretch: 5px;
+
   box-sizing: border-box;
   position: relative;
   flex: 0 0 auto;
-  width: 36px;
-  height: 20px;
-  padding: 2px;
+  width: var(--dsh-sw-w);
+  height: var(--dsh-sw-h);
+  padding: var(--dsh-sw-pad);
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--dsw-radius-pill);
   corner-shape: round;
   background: var(--dsw-alias-border-l3);
-  box-shadow: inset 0 0.5px 1.5px rgba(0, 0, 0, 0.08);
   cursor: pointer;
   touch-action: manipulation;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
+    background-color var(--dsw-duration-normal) var(--dsw-ease-out),
     opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
@@ -51,15 +63,15 @@
 
 .thumb {
   display: block;
-  width: 16px;
-  height: 16px;
-  border-radius: 999px;
+  width: var(--dsh-sw-thumb);
+  height: var(--dsh-sw-thumb);
+  border-radius: var(--dsw-radius-pill);
   corner-shape: round;
   background: var(--dsw-alias-label-primary-foreground);
   box-shadow: var(--dsw-control-shadow);
   transition:
     transform var(--dsw-duration-normal) var(--dsw-ease-spring),
-    width var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    width var(--dsw-duration-fast) var(--dsw-ease-out),
     background-color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
@@ -68,15 +80,16 @@
 }
 
 .switch[aria-checked="true"] .thumb {
-  transform: translateX(16px);
+  transform: translateX(var(--dsh-sw-travel));
 }
 
+/* Pressed: the thumb stretches toward the direction of travel, then springs across on release. */
 .switch:active:not(:disabled) .thumb {
-  width: 19px;
+  width: calc(var(--dsh-sw-thumb) + var(--dsh-sw-stretch));
 }
 
 .switch[aria-checked="true"]:active:not(:disabled) .thumb {
-  transform: translateX(13px);
+  transform: translateX(calc(var(--dsh-sw-travel) - var(--dsh-sw-stretch)));
 }
 
 @media (pointer: coarse) {
@@ -94,10 +107,10 @@
   }
 
   .switch:active:not(:disabled) .thumb {
-    width: 16px;
+    width: var(--dsh-sw-thumb);
   }
 
   .switch[aria-checked="true"]:active:not(:disabled) .thumb {
-    transform: translateX(16px);
+    transform: translateX(var(--dsh-sw-travel));
   }
 }

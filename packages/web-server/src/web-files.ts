@@ -4,6 +4,7 @@ import { constants, createReadStream } from "node:fs";
 import { mkdir, open, realpath, lstat, link, rm, type FileHandle } from "node:fs/promises";
 import { mkdirSync, realpathSync, lstatSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { sanitizeGroupAttachmentFilename as safeName } from "@codexhost/shared-contracts";
 import type { DataDir } from "./store.ts";
 import { RpcError } from "./transport.ts";
 import { WebImages, inspectImage, WEB_IMAGE_LIMITS, type WebImageRef } from "./web-images.ts";
@@ -40,44 +41,6 @@ interface Receipt extends SavedFile {
 }
 function invalid(reason: string, message: string): never {
   throw new RpcError("session/attachment-invalid", message, { reason });
-}
-const MAX_NAME_BYTES = 160;
-const MAX_EXTENSION_BYTES = 32;
-/** Longest prefix of `value` within `bytes` UTF-8 bytes, never splitting a code point. */
-function truncateBytes(value: string, bytes: number): string {
-  let result = "";
-  for (const char of value) {
-    if (Buffer.byteLength(result + char) > bytes) break;
-    result += char;
-  }
-  return result;
-}
-// Windows drops trailing dots and spaces. Strip dots and every `trim()` whitespace in one
-// pass, so a cut ending in "\u00a0." cannot leave a no-break space that a second pass removes.
-const trimName = (value: string): string => value.trim().replace(/[.\s]+$/u, "");
-const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
-/** Fits an already trimmed name within `limit` bytes, keeping a short extension. */
-function fitName(clean: string, limit: number): string {
-  if (Buffer.byteLength(clean) <= limit) return clean;
-  // Keep a short extension so a long file name still opens as its type.
-  const extension = /\.[^. ]+$/u.exec(clean)?.[0] ?? "";
-  const kept = Buffer.byteLength(extension) <= MAX_EXTENSION_BYTES ? extension : "";
-  const stem = trimName(
-    truncateBytes(clean.slice(0, clean.length - kept.length), limit - Buffer.byteLength(kept)),
-  );
-  // A cut may end on a dot or space, which Windows drops and `trimName` removes.
-  if (stem) return `${stem}${kept}`;
-  // A stem of only dots or spaces trims away; name it so the extension survives.
-  return kept ? `attachment${kept}` : trimName(truncateBytes(clean, limit));
-}
-/** Idempotent: `reference()` accepts a stored object only when its name is already safe. */
-function safeName(name = "attachment"): string {
-  const clean = trimName(name.normalize("NFC").replace(/[\\/<>:"|?*\u0000-\u001f\u007f]/gu, "_"));
-  let result = fitName(clean, MAX_NAME_BYTES);
-  // Check device names on the final name: trimming a cut can expose one ("CON   .txt").
-  // The prefix gets its byte from the name so the result stays within the limit.
-  if (RESERVED_NAME.test(result)) result = `_${fitName(result, MAX_NAME_BYTES - 1)}`;
-  return result || "attachment";
 }
 
 export const WEB_FILE_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;

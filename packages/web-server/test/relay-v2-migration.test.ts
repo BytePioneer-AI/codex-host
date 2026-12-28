@@ -541,6 +541,7 @@ it("advertises secret-free Relay v2 shareOrigins, stays backward-compatible for 
   assert.deepEqual(collected[0]?.relayV2, {
     relayUrl: "https://ws.chost.dev",
     hostId,
+    trustDomain: "official",
   });
   assert.deepEqual(collected[1], { kind: "lan", origin: "http://192.168.1.20:4400" });
 

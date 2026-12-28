@@ -31,8 +31,10 @@ export interface WorkspaceView {
   readonly workspaceId: WorkspaceId;
   /** Canonical project identity when Codex owns the workspace. */
   readonly projectId?: string;
-  /** Canonical host directory path. */
+  /** Canonical host directory path (primary root). */
   readonly path: string;
+  /** Ordered source folders for multi-root workspaces; first entry matches `path`. */
+  readonly rootPaths?: readonly string[];
   /** User-visible title. */
   readonly title: string;
   /** Sessions accounted to this Workspace in manual order. */
@@ -64,6 +66,8 @@ declare module "@deepseek-ai/dsh-typert-protocol" {
       readonly sessionId: SessionId;
       readonly beforeSessionId?: SessionId;
     };
+    /** The request names an archive scope this backend does not serve; nothing was written. */
+    "session/archive-invalid": {};
     /** The verb needs an interaction the composed backend does not serve. */
     "directory-picker/unavailable": { readonly capability: string };
     /** The target is not fully qualified, or the backend cannot list it. */
@@ -78,6 +82,8 @@ declare module "@deepseek-ai/dsh-typert-protocol" {
 /** Existing directory requested for Workspace adoption. */
 export interface WorkspaceCreateRequest {
   readonly path: string;
+  readonly rootPaths?: readonly string[];
+  readonly title?: string;
 }
 
 /** Created or previously registered Workspace. */
@@ -128,7 +134,8 @@ export interface WorkspaceInsertSessionBeforeRequest {
 /** Session requested for archival from Workspace grouping surfaces. */
 export interface WorkspaceArchiveSessionRequest {
   readonly sessionId: SessionId;
-  readonly scope?: "single";
+  /** `"tree"` archives or restores the Session together with its delegation tree. */
+  readonly scope?: "single" | "tree";
   /**
    * Stop the Session's running work — its turn, subagent descendants, owned
    * background jobs, and active schedules — instead of refusing the archive
@@ -156,6 +163,11 @@ export type WorkspaceDeleteSessionValue = Record<string, never>;
 /** Complete archived Session set after a mutation. */
 export interface WorkspaceArchiveValue {
   readonly archivedSessionIds: readonly SessionId[];
+  /**
+   * Descendants a `"tree"` archive left unarchived, such as running ones; omitted
+   * when nothing was left behind.
+   */
+  readonly failedSessionIds?: readonly SessionId[];
 }
 
 /** Session requested for pinning ahead of unpinned Sessions on grouping surfaces. */
@@ -295,6 +307,8 @@ export interface WorkspaceBaseline {
   readonly pinnedWorkspaceIds?: readonly WorkspaceId[];
   readonly threadSections?: readonly WorkspaceThreadSection[];
   readonly threadSectionsV1?: true;
+  /** The official catalog confirmed the currently published section IDs. */
+  readonly threadSectionsComplete?: true;
 }
 
 /** One ordered Workspace change after a generation's baseline. */
@@ -309,6 +323,7 @@ export type WorkspaceFollowIncrement =
       readonly type: "threadSections";
       readonly threadSections: readonly WorkspaceThreadSection[];
       readonly threadSectionsV1?: true;
+      readonly threadSectionsComplete?: true;
     };
 
 /** Workspace state stream; every generation starts with exactly one baseline. */

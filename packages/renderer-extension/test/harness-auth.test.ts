@@ -13,6 +13,7 @@ import accountsCss from "../src/settings/accounts.css?raw";
 import { createRendererModelClient } from "../src/renderer-model-client.js";
 import { createAccountsSettingsPage } from "../src/settings/accounts-page.js";
 import {
+  ACCOUNTS_SNAPSHOT_FRESH_MS,
   clearAccountsPageSnapshot,
   clearPausedAccountProbes,
   readAccountsPageSnapshot,
@@ -181,6 +182,27 @@ describe("Harness Auth client bridge and unified UI", () => {
     expect(writeText).toHaveBeenCalledWith("ABCD-1234");
     expect(panel.element.textContent).toContain("已复制");
 
+    const copyLinkBtn = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="copy-link"]',
+    );
+    expect(copyLinkBtn?.textContent).toContain("复制链接");
+    expect(copyLinkBtn?.className).toContain("pointer-coarse:min-h-11");
+    copyLinkBtn!.click();
+    await flushMicrotasks();
+    expect(writeText).toHaveBeenLastCalledWith("https://example.com/activate");
+    expect(
+      panel.element.querySelector('[data-harness-auth-action="copy-link"]')?.textContent,
+    ).toContain("已复制");
+
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="copy-code"]')!
+      .click();
+    await flushMicrotasks();
+    expect(
+      panel.element.querySelector('[data-harness-auth-action="copy-code"]')?.textContent,
+    ).toContain("复制失败");
+
     await vi.advanceTimersByTimeAsync(1_500);
     expect(harnessAuth).toHaveBeenCalledWith({
       harnessId: "claude-code",
@@ -285,6 +307,300 @@ describe("Harness Auth client bridge and unified UI", () => {
     });
     expect(onAuthChanged).toHaveBeenCalledTimes(1);
     controller.abort();
+  });
+
+  it("copies inside the active dialog via execCommand fallback, reports failure, and retains focus", async () => {
+    vi.useFakeTimers();
+    const doc = document;
+    const dialog = doc.createElement("dialog");
+    dialog.open = true;
+    const root = doc.createElement("div");
+    dialog.append(root);
+    doc.body.append(dialog);
+    const controller = new AbortController();
+    const clipboardDescriptor = Object.getOwnPropertyDescriptor(globalThis.navigator, "clipboard");
+    const execCommandDescriptor = Object.getOwnPropertyDescriptor(doc, "execCommand");
+
+    try {
+      Object.defineProperty(globalThis.navigator, "clipboard", {
+        value: undefined,
+        configurable: true,
+      });
+      let copiedValue = "";
+      let textareaParent: HTMLElement | null = null;
+      const execCommand = vi.fn((command: string): boolean => {
+        if (command !== "copy") return false;
+        const textarea = dialog.querySelector<HTMLTextAreaElement>("textarea");
+        textareaParent = textarea?.parentElement ?? null;
+        copiedValue = textarea?.value ?? "";
+        return true;
+      });
+      Object.defineProperty(doc, "execCommand", {
+        value: execCommand,
+        configurable: true,
+      });
+
+      const verificationUri = "https://auth.openai.com/oauth/authorize?state=copy-fallback";
+      const status: HarnessAuthStatus = {
+        harnessId: "pi" as HarnessId,
+        mode: "coexistence",
+        authenticated: true,
+        activeAccountId: "slot-1",
+        accounts: [
+          {
+            id: "slot-1",
+            label: "alice@example.com",
+            email: "alice@example.com",
+            authKind: "oauth",
+            active: true,
+          },
+        ],
+        methods: [{ id: "google", label: "Google OAuth", primitive: "browser-oauth" }],
+        activeLogin: {
+          loginId: "pi-copy-1",
+          methodId: "google",
+          primitive: "browser-oauth",
+          state: "waiting",
+          verificationUri,
+          canSubmitCallback: true,
+        },
+      };
+      const harnessAuth = vi.fn(async (): Promise<HarnessAuthStatus> => status);
+      const panel = mountHarnessAuthPanel(
+        root,
+        controller.signal,
+        () => ({ harnessAuth }),
+        harnessAuthChinese,
+        { harnessId: "pi" as HarnessId },
+      );
+      root.append(panel.element);
+      await panel.refresh();
+
+      const copyLink = (): HTMLButtonElement =>
+        panel.element.querySelector<HTMLButtonElement>('[data-harness-auth-action="copy-link"]')!;
+      expect(copyLink().className).toContain("pointer-coarse:min-h-11");
+      copyLink().focus();
+      expect(doc.activeElement).toBe(copyLink());
+      copyLink().click();
+      await flushMicrotasks();
+
+      expect(execCommand).toHaveBeenCalledWith("copy");
+      expect(textareaParent).toBe(dialog);
+      expect(copiedValue).toBe(verificationUri);
+      expect(dialog.querySelector("textarea")).toBeNull();
+      expect(copyLink().textContent).toContain("已复制");
+      expect(doc.activeElement).toBe(copyLink());
+
+      Object.defineProperty(globalThis.navigator, "clipboard", {
+        value: {
+          writeText: vi.fn(async () => {
+            throw new Error("denied");
+          }),
+        },
+        configurable: true,
+      });
+      execCommand.mockReturnValue(false);
+      copyLink().focus();
+      copyLink().click();
+      await flushMicrotasks();
+
+      expect(execCommand).toHaveBeenCalledTimes(2);
+      expect(copyLink().textContent).toContain("复制失败");
+      expect(doc.activeElement).toBe(copyLink());
+    } finally {
+      controller.abort();
+      dialog.remove();
+      if (execCommandDescriptor) {
+        Object.defineProperty(doc, "execCommand", execCommandDescriptor);
+      } else {
+        Reflect.deleteProperty(doc, "execCommand");
+      }
+      if (clipboardDescriptor) {
+        Object.defineProperty(globalThis.navigator, "clipboard", clipboardDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis.navigator, "clipboard");
+      }
+    }
+  });
+
+  it("keeps user focus when a copy finishes after the user moves away", async () => {
+    vi.useFakeTimers();
+    const doc = document;
+    const dialog = doc.createElement("dialog");
+    dialog.open = true;
+    const root = doc.createElement("div");
+    dialog.append(root);
+    doc.body.append(dialog);
+    const controller = new AbortController();
+    const clipboardDescriptor = Object.getOwnPropertyDescriptor(globalThis.navigator, "clipboard");
+    let resolveWrite!: () => void;
+
+    try {
+      Object.defineProperty(globalThis.navigator, "clipboard", {
+        value: {
+          writeText: vi.fn(
+            () =>
+              new Promise<void>((resolve) => {
+                resolveWrite = resolve;
+              }),
+          ),
+        },
+        configurable: true,
+      });
+      const status: HarnessAuthStatus = {
+        harnessId: "pi" as HarnessId,
+        mode: "coexistence",
+        authenticated: false,
+        accounts: [],
+        methods: [{ id: "google", label: "Google OAuth", primitive: "browser-oauth" }],
+        activeLogin: {
+          loginId: "pi-focus-1",
+          methodId: "google",
+          primitive: "browser-oauth",
+          state: "waiting",
+          verificationUri: "https://accounts.example.com/authorize?state=focus",
+          canSubmitCallback: true,
+        },
+      };
+      const harnessAuth = vi.fn(async (): Promise<HarnessAuthStatus> => status);
+      const panel = mountHarnessAuthPanel(
+        root,
+        controller.signal,
+        () => ({ harnessAuth }),
+        harnessAuthChinese,
+        { harnessId: "pi" as HarnessId },
+      );
+      root.append(panel.element);
+      await panel.refresh();
+
+      panel.element
+        .querySelector<HTMLButtonElement>('[data-harness-auth-action="toggle-callback"]')!
+        .click();
+      const input = panel.element.querySelector<HTMLInputElement>(
+        'input[data-harness-auth-field="callback-input"]',
+      )!;
+      const copyLink = panel.element.querySelector<HTMLButtonElement>(
+        '[data-harness-auth-action="copy-link"]',
+      )!;
+      copyLink.focus();
+      expect(doc.activeElement).toBe(copyLink);
+      copyLink.click();
+      input.focus();
+      expect(doc.activeElement).toBe(input);
+
+      resolveWrite();
+      await flushMicrotasks();
+
+      expect(doc.activeElement).toBe(input);
+      expect(
+        panel.element.querySelector('[data-harness-auth-action="copy-link"]')?.textContent,
+      ).toContain("已复制");
+    } finally {
+      controller.abort();
+      dialog.remove();
+      if (clipboardDescriptor) {
+        Object.defineProperty(globalThis.navigator, "clipboard", clipboardDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis.navigator, "clipboard");
+      }
+    }
+  });
+
+  it("keeps unsent secret-form input when copy feedback settles after switching methods", async () => {
+    vi.useFakeTimers();
+    const doc = makeDoc("copy-feedback-secret-form");
+    const root = doc.createElement("div");
+    const controller = new AbortController();
+    const clipboardDescriptor = Object.getOwnPropertyDescriptor(globalThis.navigator, "clipboard");
+    let resolveWrite!: () => void;
+
+    try {
+      Object.defineProperty(globalThis.navigator, "clipboard", {
+        value: {
+          writeText: vi.fn(
+            () =>
+              new Promise<void>((resolve) => {
+                resolveWrite = resolve;
+              }),
+          ),
+        },
+        configurable: true,
+      });
+      const methods: HarnessAuthStatus["methods"] = [
+        { id: "google", label: "Google OAuth", primitive: "browser-oauth" },
+        {
+          id: "api-key",
+          label: "API Key",
+          primitive: "secret-form",
+          fields: [{ id: "apiKey", label: "API Key", type: "secret" }],
+        },
+      ];
+      const activeStatus: HarnessAuthStatus = {
+        harnessId: "pi" as HarnessId,
+        mode: "coexistence",
+        authenticated: false,
+        accounts: [],
+        methods,
+        activeLogin: {
+          loginId: "pi-switch-1",
+          methodId: "google",
+          primitive: "browser-oauth",
+          state: "waiting",
+          verificationUri: "https://accounts.example.com/authorize?state=switch",
+        },
+      };
+      const idleStatus: HarnessAuthStatus = {
+        harnessId: "pi" as HarnessId,
+        mode: "coexistence",
+        authenticated: false,
+        accounts: [],
+        methods,
+      };
+      const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> =>
+        params.action === "loginCancel" ? idleStatus : activeStatus,
+      );
+      const panel = mountHarnessAuthPanel(
+        root,
+        controller.signal,
+        () => ({ harnessAuth }),
+        harnessAuthChinese,
+        { harnessId: "pi" as HarnessId },
+      );
+      root.append(panel.element);
+      await panel.refresh();
+
+      panel.element
+        .querySelector<HTMLButtonElement>('[data-harness-auth-action="copy-link"]')!
+        .click();
+      panel.element
+        .querySelector<HTMLButtonElement>('[data-harness-auth-action="cancel-login"]')!
+        .click();
+      await flushMicrotasks();
+      panel.element
+        .querySelector<HTMLButtonElement>('[data-harness-auth-method-tab="api-key"]')!
+        .click();
+      const input = panel.element.querySelector<HTMLInputElement>(
+        'input[data-harness-auth-field="apiKey"]',
+      )!;
+      input.value = "sk-first";
+
+      resolveWrite();
+      await flushMicrotasks();
+      expect(panel.element.contains(input)).toBe(true);
+      expect(input.value).toBe("sk-first");
+
+      input.value = "sk-second";
+      await vi.advanceTimersByTimeAsync(1_800);
+      expect(panel.element.contains(input)).toBe(true);
+      expect(input.value).toBe("sk-second");
+    } finally {
+      controller.abort();
+      if (clipboardDescriptor) {
+        Object.defineProperty(globalThis.navigator, "clipboard", clipboardDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis.navigator, "clipboard");
+      }
+    }
   });
 
   it("keeps browser-oauth submission feedback active while verifying, preserves draft on error, and completes on loginStatus poll", async () => {
@@ -475,6 +791,11 @@ describe("Harness Auth client bridge and unified UI", () => {
     const doc = makeDoc("browser-oauth-opened-state");
     const root = doc.createElement("div");
     const controller = new AbortController();
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
 
     let loginSeq = 0;
     const makePending = (loginId: string): HarnessAuthStatus => ({
@@ -546,6 +867,19 @@ describe("Harness Auth client bridge and unified UI", () => {
       .querySelector<HTMLButtonElement>('[data-harness-auth-action="start-login"]')!
       .click();
     await flushMicrotasks();
+
+    const copyLinkBtn = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="copy-link"]',
+    )!;
+    copyLinkBtn.click();
+    await flushMicrotasks();
+    expect(writeText).toHaveBeenCalledWith("https://auth.openai.com/oauth/authorize?state=abc");
+    expect(
+      panel.element.querySelector('[data-harness-auth-action="copy-link"]')?.textContent,
+    ).toContain("已复制");
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="waiting"]')?.textContent,
+    ).toContain("等待在浏览器中完成授权…");
 
     // Stage 1: default waiting banner before opening auth page.
     const authLink = panel.element.querySelector<HTMLAnchorElement>(
@@ -1656,6 +1990,11 @@ describe("Harness Auth client bridge and unified UI", () => {
     firstCleanup?.();
     firstCtrl.abort();
 
+    // Age the cached snapshot past the fresh-skip window so reopen exercises stale-while-revalidate.
+    const saved = readAccountsPageSnapshot(document);
+    expect(saved).not.toBeNull();
+    writeAccountsPageSnapshot(document, saved!, Date.now() - ACCOUNTS_SNAPSHOT_FRESH_MS - 1_000);
+
     // 2. Reopen page while all live RPCs are still pending: cached accounts & quotas paint synchronously!
     const reopenCodex = makeDeferred<CodexList>();
     const reopenUsage = makeDeferred<CodexUsage>();
@@ -2428,9 +2767,9 @@ describe("Harness Auth client bridge and unified UI", () => {
     c3.abort();
   });
 
-  it("keeps multi-account slot quota probe controls accessible at <= 680px container widths", async () => {
+  it("keeps multi-account slot quota probe controls accessible at <= 560px container widths", async () => {
     const narrowBlockMatch = accountsCss.match(
-      /@container\s*\(max-width:\s*680px\)\s*\{([\s\S]*?)\n\}/u,
+      /@container\s*\(max-width:\s*560px\)\s*\{([\s\S]*?)\n\}/u,
     );
     expect(narrowBlockMatch).toBeTruthy();
     const narrowBlock = narrowBlockMatch![1]!;
@@ -3206,5 +3545,275 @@ describe("Harness Auth client bridge and unified UI", () => {
 
     controller.abort();
     root.remove();
+  });
+
+  it("keeps multi-scope columns aligned across grouped accounts and preserves snapshot labels during account switch until live telemetry resolves", async () => {
+    const doc = makeDoc("switch-snapshot-order");
+    const content = doc.createElement("div");
+    doc.body.append(content);
+    const controller = new AbortController();
+
+    const geminiScope = {
+      id: "Gemini Models",
+      label: "Gemini Models",
+      localizations: { "zh-CN": { label: "Gemini 模型" } },
+    };
+    const claudeScope = {
+      id: "Claude and GPT models",
+      label: "Claude and GPT models",
+      localizations: { "zh-CN": { label: "Claude 与 GPT 模型" } },
+    };
+
+    const aliceCredits = {
+      usedPercent: 100,
+      periodType: "five_hour" as const,
+      label: "Gemini Models · 5-hour window",
+      scope: geminiScope,
+      productUsage: [
+        {
+          product: "Gemini Models · Weekly window",
+          periodType: "weekly" as const,
+          scope: geminiScope,
+          usagePercent: 83,
+        },
+        {
+          product: "Claude and GPT models · 5-hour window",
+          periodType: "five_hour" as const,
+          scope: claudeScope,
+          usagePercent: 20,
+        },
+        {
+          product: "Claude and GPT models · Weekly window",
+          periodType: "weekly" as const,
+          scope: claudeScope,
+          usagePercent: 100,
+        },
+      ],
+    };
+    // Standby slot's cached snapshot leads with Claude instead of Gemini.
+    const bobCachedCredits = {
+      usedPercent: 100,
+      periodType: "five_hour" as const,
+      label: "Claude and GPT models · 5-hour window",
+      scope: claudeScope,
+      productUsage: [
+        {
+          product: "Claude and GPT models · Weekly window",
+          periodType: "weekly" as const,
+          scope: claudeScope,
+          usagePercent: 100,
+        },
+        {
+          product: "Gemini Models · 5-hour window",
+          periodType: "five_hour" as const,
+          scope: geminiScope,
+          usagePercent: 99,
+        },
+        {
+          product: "Gemini Models · Weekly window",
+          periodType: "weekly" as const,
+          scope: geminiScope,
+          usagePercent: 38,
+        },
+      ],
+    };
+    const bobLiveCredits = {
+      usedPercent: 0,
+      periodType: "five_hour" as const,
+      label: "Gemini Models · 5-hour window",
+      scope: geminiScope,
+      productUsage: [
+        {
+          product: "Gemini Models · Weekly window",
+          periodType: "weekly" as const,
+          scope: geminiScope,
+          usagePercent: 55,
+        },
+        {
+          product: "Claude and GPT models · Weekly window",
+          periodType: "weekly" as const,
+          scope: claudeScope,
+          usagePercent: 100,
+        },
+      ],
+    };
+
+    let activeId = "ag-alice";
+    const slots = [
+      {
+        id: "ag-alice",
+        label: "alice@example.com",
+        email: "alice@example.com",
+        plan: "AI Pro",
+        provider: "google",
+        authKind: "oauth",
+        cachedCredits: aliceCredits,
+        cachedQuotaUpdatedAt: "2026-12-26T11:45:00.000Z",
+      },
+      {
+        id: "ag-bob",
+        label: "bob@example.com",
+        email: "bob@example.com",
+        plan: "AI Pro",
+        provider: "google",
+        authKind: "oauth",
+        cachedCredits: bobCachedCredits,
+        cachedQuotaUpdatedAt: "2026-12-25T16:28:00.000Z",
+      },
+    ];
+
+    let resolveBobLive: ((value: unknown) => void) | null = null;
+    let inspectCalls = 0;
+    const inspectHarnessAccount = vi.fn(async ({ harnessId }: { harnessId: HarnessId }) => {
+      inspectCalls += 1;
+      if (inspectCalls === 1) {
+        return {
+          harnessId,
+          harnessName: "Antigravity CLI",
+          account: {
+            email: "alice@example.com",
+            plan: "AI Pro",
+            credits: aliceCredits,
+          },
+        };
+      }
+      return new Promise((resolve) => {
+        resolveBobLive = resolve;
+      });
+    });
+
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.action === "switchAccount") {
+        activeId = params.accountId;
+      }
+      return {
+        harnessId: "antigravity" as HarnessId,
+        mode: "single-slot",
+        authenticated: true,
+        activeAccountId: activeId,
+        accounts: slots.map((slot) => ({ ...slot, active: slot.id === activeId })),
+        methods: [{ id: "agy-oauth", label: "Google OAuth", primitive: "browser-oauth" }],
+      };
+    });
+
+    const page = createAccountsSettingsPage(
+      rendererSettingsMessages("zh-CN"),
+      () => ({
+        listCodexAccounts: async () => ({
+          version: 2 as const,
+          currentAccountId: null,
+          phase: "ready" as const,
+          revision: 1,
+          instanceId: "host-1",
+          accounts: [],
+        }),
+        listHarnessAccountSources: async () => ({
+          sources: [{ harnessId: "antigravity" as HarnessId, harnessName: "Antigravity CLI" }],
+        }),
+        inspectHarnessAccount: inspectHarnessAccount as never,
+        harnessAuth,
+      }),
+      () => ({
+        snapshot: () => ({
+          adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+          hosts: [
+            {
+              hostId: "local",
+              active: true,
+              agents: [{ agent: "antigravity", availability: "ready", error: null }],
+            },
+          ],
+        }),
+        refresh: async () => undefined,
+        subscribe: () => () => undefined,
+      }),
+    );
+
+    const cleanup = page.mount({
+      content,
+      signal: controller.signal,
+      runLatest: async (task, handlers) => {
+        try {
+          handlers.success(await task());
+        } catch (error) {
+          handlers.failure(error);
+        }
+      },
+    });
+
+    const rowFor = (slotId: string) =>
+      content.querySelector<HTMLElement>(
+        `[data-harness-id="antigravity"][data-account-slot-id="${slotId}"]`,
+      );
+    const windowTitles = (slotId: string) =>
+      [...(rowFor(slotId)?.querySelectorAll(".settings-account-usage__title") ?? [])].map(
+        (el) => el.textContent,
+      );
+
+    await vi.waitFor(() => {
+      expect(rowFor("ag-alice")?.textContent).toContain("当前");
+      expect(rowFor("ag-bob")?.textContent).toContain("快照 ·");
+    });
+
+    const expectedAlignedOrder = [
+      "Claude 与 GPT 模型 · 5 小时",
+      "Gemini 模型 · 5 小时",
+      "Claude 与 GPT 模型 · 周额度",
+      "Gemini 模型 · 周额度",
+    ];
+
+    // Before switch: Alice has live telemetry (no snapshot badge); both rows share the same
+    // canonical column order even though Alice's snapshot leads with Gemini and Bob's leads with Claude.
+    expect(rowFor("ag-alice")?.querySelector(".settings-account-snapshot")).toBeNull();
+    expect(windowTitles("ag-alice")).toEqual(expectedAlignedOrder);
+    expect(windowTitles("ag-bob")).toEqual(expectedAlignedOrder);
+
+    // Switch to Bob while post-switch live inspection is still pending.
+    rowFor("ag-bob")
+      ?.querySelector<HTMLButtonElement>('[data-accounts-switch-slot="ag-bob"]')
+      ?.click();
+
+    await vi.waitFor(() => {
+      expect(rowFor("ag-bob")?.dataset.active).toBe("true");
+      expect(resolveBobLive).not.toBeNull();
+    });
+
+    // Immediately after switching (before live telemetry resolves):
+    // - Group heading preserves the source name instead of reverting to raw harness ID.
+    // - Column order remains unchanged across rows.
+    // - Bob shows both Current and its cached snapshot timestamp.
+    // - Alice (now standby) drops stale live telemetry and displays its own snapshot timestamp.
+    expect(content.querySelector(".settings-account-group__name")?.textContent).toBe(
+      "Antigravity CLI",
+    );
+    expect(windowTitles("ag-bob")).toEqual(expectedAlignedOrder);
+    expect(windowTitles("ag-alice")).toEqual(expectedAlignedOrder);
+    expect(rowFor("ag-bob")?.textContent).toContain("当前");
+    expect(rowFor("ag-bob")?.querySelector(".settings-account-snapshot")?.textContent).toContain(
+      "快照 ·",
+    );
+    expect(rowFor("ag-alice")?.querySelector(".settings-account-snapshot")?.textContent).toContain(
+      "快照 ·",
+    );
+
+    // Once Bob's live inspection finishes, Bob updates to live credits and clears its snapshot label.
+    resolveBobLive!({
+      harnessId: "antigravity" as HarnessId,
+      harnessName: "Antigravity CLI",
+      account: {
+        email: "bob@example.com",
+        plan: "AI Pro",
+        credits: bobLiveCredits,
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(rowFor("ag-bob")?.querySelector(".settings-account-snapshot")).toBeNull();
+      expect(rowFor("ag-bob")?.textContent).toContain("45%");
+    });
+
+    cleanup();
+    controller.abort();
+    content.remove();
   });
 });

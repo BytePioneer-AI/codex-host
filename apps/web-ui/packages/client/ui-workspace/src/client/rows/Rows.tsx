@@ -18,7 +18,6 @@ import {
   HoverCard,
   IconArchiveOutlineRegular,
   IconCopyOutlineRegular,
-  IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
   IconFolderCloseRegular,
   IconFolderOpenRegular,
@@ -30,13 +29,14 @@ import {
   IconTrashOutlineRegular,
   IconUnarchiveOutlineRegular,
   Menu,
+  type MenuEntry,
   relativeTime,
   StateDot,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ShortcutCatalogEntry } from "@deepseek-ai/dsh-client-shortcuts/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
-import { abbreviateHomePath } from "@deepseek-ai/dsh-util-workspace-path";
+import { abbreviateHomePath, workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import type {
   MenuOpenState,
   SessionOpenOptions,
@@ -46,9 +46,12 @@ import type { GroupNode, SearchResultNode, SessionNode } from "../tree.ts";
 import { effectiveThreadDescendantCount } from "../thread-tree.ts";
 import {
   THREAD_REFERENCE_MIME,
+  beginThreadReferenceDrag,
+  clearThreadReferenceDrag,
   threadReferenceInsert,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
 import { SessionRowContent } from "./SessionRowContent.tsx";
+import { SessionMenuContent } from "./SessionMenuContent.tsx";
 import { InvertedClickGuard } from "./inverted-click.ts";
 import { useRelativeTimeText } from "./relative-time-clock.ts";
 import { sessionStatuses, SessionStatusDots } from "./session-status.tsx";
@@ -164,22 +167,35 @@ function RelativeTimeLabel({
   return <>{label}</>;
 }
 
-/** Hover-card body: workspace title, optional directory path, optional creation time. */
+/** Hover-card body: workspace title, optional directory path(s), optional creation time. */
 function WorkspaceHoverContent({
   label,
   cwd,
+  rootPaths,
   createdAt,
   t,
 }: {
   label: string;
   cwd: string | undefined;
+  rootPaths?: readonly string[] | undefined;
   createdAt: number | undefined;
   t: RowTranslate;
 }) {
+  const paths = rootPaths && rootPaths.length > 1 ? rootPaths : cwd ? [cwd] : [];
   return (
     <div className={css.hoverContent}>
       <div className={css.hoverTitle}>{label}</div>
-      {cwd !== undefined && cwd !== "" && <div className={css.hoverPath}>{cwd}</div>}
+      {paths.length > 0 && (
+        <div className={css.hoverPathList}>
+          {paths.map((itemPath, index) => (
+            <div key={itemPath} className={css.hoverPath}>
+              {paths.length > 1 && index === 0
+                ? `${itemPath} (${t("workspaceSettings.primary")})`
+                : itemPath}
+            </div>
+          ))}
+        </div>
+      )}
       {createdAt !== undefined && <div className={css.hoverTime}>{createdLabel(createdAt, t)}</div>}
     </div>
   );
@@ -264,6 +280,7 @@ function RemoteFolderGlobe({
  */
 export function ProjectRowItem({
   group,
+  currentLocation,
   foldedActivity,
   onToggle,
   onCreate,
@@ -277,6 +294,7 @@ export function ProjectRowItem({
   t,
 }: {
   group: GroupNode;
+  currentLocation: boolean;
   /** What the folded group hides: its own Threads and those of nested Workspaces. */
   foldedActivity?: GroupNode["activity"] | undefined;
   newShortcut?: ShortcutCatalogEntry | undefined;
@@ -287,8 +305,7 @@ export function ProjectRowItem({
   /** Local Workspace actions; absent for the ungrouped bucket and remote Workspaces. */
   actions?:
     | {
-        rename: () => void;
-        defaultHarness?: (returnFocusTo: HTMLElement | null) => void;
+        settings?: (returnFocusTo: HTMLElement | null) => void;
         moveToSection?: () => void;
         delete: () => void;
       }
@@ -330,32 +347,53 @@ export function ProjectRowItem({
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const pinLabel = t(pin?.pinned ? "menu.unpinWorkspace" : "menu.pinWorkspace");
   const PinIcon = pin?.pinned ? IconPinFillRegular : IconPinOutlineRegular;
-  const workspaceMenuItems = [
+  const folderPaths =
+    row.rootPaths && row.rootPaths.length > 0
+      ? row.rootPaths
+      : row.cwd !== undefined && row.cwd.trim() !== ""
+        ? [row.cwd]
+        : [];
+  const multiRoot = folderPaths.length > 1;
+  const workspaceMenuItems: MenuEntry[] = [
     ...(pin ? [{ id: "pin", label: pinLabel, icon: <PinIcon /> }] : []),
-    ...(row.cwd !== undefined && row.cwd.trim() !== ""
+    ...(actions?.settings
       ? [
           {
-            id: "copy-working-directory",
-            label: t("menu.copyWorkingDirectory"),
-            icon: <IconCopyOutlineRegular />,
+            id: "settings",
+            label: t("menu.workspaceSettings"),
+            icon: <IconSettingsOutlineRegular />,
           },
         ]
       : []),
+    ...(folderPaths.length > 0
+      ? [
+          multiRoot
+            ? {
+                id: "copy-working-directory",
+                label: t("menu.copyWorkingDirectory"),
+                icon: <IconCopyOutlineRegular />,
+                submenu: folderPaths.map((folderPath, index) => ({
+                  id: `copy-root:${index}`,
+                  label:
+                    index === 0
+                      ? `${workspaceTitleOf(folderPath) || folderPath} (${t("workspaceSettings.primary")})`
+                      : workspaceTitleOf(folderPath) || folderPath,
+                  icon: <IconFolderCloseRegular />,
+                })),
+              }
+            : {
+                id: "copy-working-directory",
+                label: t("menu.copyWorkingDirectory"),
+                icon: <IconCopyOutlineRegular />,
+              },
+        ]
+      : []),
+    ...(actions?.moveToSection
+      ? [{ id: "move", label: t("menu.moveToSection"), icon: <IconFolderCloseRegular /> }]
+      : []),
     ...(actions
       ? [
-          { id: "rename", label: t("rename"), icon: <IconEditOutlineRegular /> },
-          ...(actions.defaultHarness
-            ? [
-                {
-                  id: "defaultHarness",
-                  label: t("defaultHarness.title"),
-                  icon: <IconSettingsOutlineRegular />,
-                },
-              ]
-            : []),
-          ...(actions.moveToSection
-            ? [{ id: "move", label: t("menu.moveToSection"), icon: <IconFolderCloseRegular /> }]
-            : []),
+          { type: "separator" as const, id: "workspace-danger-sep" },
           {
             id: "delete",
             label: t("delete.workspace"),
@@ -382,6 +420,7 @@ export function ProjectRowItem({
       data-touch-dragging={touchDrag.dragging || undefined}
       role="treeitem"
       aria-expanded={row.expanded}
+      aria-current={currentLocation ? "location" : undefined}
       tabIndex={-1}
       onContextMenu={(e) => {
         if (touchDrag.suppressContextMenu()) {
@@ -422,6 +461,9 @@ export function ProjectRowItem({
       }
       onDragEnd={drag?.end}
     >
+      {(currentLocation || menuOpen || touchDrag.dragging) && (
+        <span className={css.rowSurface} aria-hidden="true" />
+      )}
       <span className={clsx(css.slot, row.expanded && css.folderExpanded)}>
         {isRemoteFallback ? (
           <IconQueueOutlineRegular size={16} />
@@ -455,6 +497,11 @@ export function ProjectRowItem({
           </span>
         </span>
       )}
+      {!showRemoteIndicator && multiRoot && (
+        <span className={css.folderCountBadge} data-workspace-folder-count={folderPaths.length}>
+          {t("workspaceSettings.folderCount", { n: folderPaths.length })}
+        </span>
+      )}
       {activityState !== undefined && foldedActivity !== undefined && (
         <span className={css.projectActivity} data-project-activity={activityState}>
           <StateDot state={activityState} size={activityState === "ongoing" ? 16 : undefined} />
@@ -472,15 +519,21 @@ export function ProjectRowItem({
             open={menuOpen}
             onClose={() => {
               setMenuOpen(false);
+              setContextPoint(null);
             }}
             items={workspaceMenuItems}
             onSelect={(id) => {
               setMenuOpen(false);
+              setContextPoint(null);
               if (id === "pin") pin?.toggle();
-              if (id === "copy-working-directory" && row.cwd !== undefined)
-                copyWorkingDirectory(row.cwd);
-              if (id === "rename") actions?.rename();
-              if (id === "defaultHarness") actions?.defaultHarness?.(menuTriggerRef.current);
+              if (id === "settings") actions?.settings?.(menuTriggerRef.current);
+              if (id === "copy-working-directory" && folderPaths[0] !== undefined)
+                copyWorkingDirectory(folderPaths[0]);
+              if (id.startsWith("copy-root:")) {
+                const idx = Number.parseInt(id.slice("copy-root:".length), 10);
+                const targetPath = Number.isInteger(idx) ? folderPaths[idx] : undefined;
+                if (targetPath !== undefined) copyWorkingDirectory(targetPath);
+              }
               if (id === "move") actions?.moveToSection?.();
               if (id === "delete") actions?.delete();
             }}
@@ -512,6 +565,7 @@ export function ProjectRowItem({
             shortcutKeys={newShortcut?.keys}
             side="bottom"
             align="end"
+            portal
             delayMs={500}
           >
             <button
@@ -543,6 +597,11 @@ export function ProjectRowItem({
         <WorkspaceHoverContent
           label={label}
           cwd={cwd === undefined ? undefined : abbreviateHomePath(cwd, home)}
+          rootPaths={
+            folderPaths.length > 1
+              ? folderPaths.map((itemPath) => abbreviateHomePath(itemPath, home))
+              : undefined
+          }
           createdAt={row.createdAt}
           t={t}
         />
@@ -693,7 +752,7 @@ export function SearchResultItem({
         )}
         {result.archived && (
           <span className={css.rowActions}>
-            <Tooltip label={t("actions.unarchive")} side="bottom" align="end" delayMs={500}>
+            <Tooltip label={t("actions.unarchive")} side="bottom" align="end" portal delayMs={500}>
               <button
                 type="button"
                 className={css.iconButton}
@@ -1031,12 +1090,23 @@ export const SessionNodeItem = memo(
                     ? node.id
                     : threadReferenceInsert(reference).clipboardText,
                 );
-                if (reference !== undefined)
+                if (reference !== undefined) {
                   e.dataTransfer.setData(THREAD_REFERENCE_MIME, JSON.stringify(reference));
+                  beginThreadReferenceDrag(reference, e.currentTarget);
+                } else {
+                  clearThreadReferenceDrag();
+                }
                 if (reorderable) drag?.start();
               }
         }
-        onDragEnd={!draggable ? undefined : (e) => drag?.end(e.dataTransfer.dropEffect === "copy")}
+        onDragEnd={
+          !draggable
+            ? undefined
+            : (e) => {
+                clearThreadReferenceDrag();
+                drag?.end(e.dataTransfer.dropEffect === "copy");
+              }
+        }
         onDragOver={
           drag === undefined
             ? undefined
@@ -1056,10 +1126,14 @@ export const SessionNodeItem = memo(
                 if (e.dataTransfer.dropEffect === "copy") return;
                 e.preventDefault();
                 e.stopPropagation();
+                clearThreadReferenceDrag();
                 drag.drop(rowHalf(e), e.dataTransfer.dropEffect);
               }
         }
       >
+        {(selected || menuOpen || Boolean(drag?.touchDragging)) && (
+          <span className={css.rowSurface} aria-hidden="true" />
+        )}
         <div className={css.sessionMain}>
           <SessionRowContent
             identityLabel={
@@ -1134,7 +1208,7 @@ export const SessionNodeItem = memo(
                     <StateDot state="ongoing" size={14} className={css.sectionMovingSpinner} />
                   ) : !row.blank ? (
                     <RelativeTimeLabel
-                      updatedAt={row.updatedAt}
+                      updatedAt={!expanded && tree !== undefined ? tree.updatedAt : row.updatedAt}
                       now={now}
                       variant="compact"
                       t={t}
@@ -1159,6 +1233,7 @@ export const SessionNodeItem = memo(
                     open={menuOpen}
                     onClose={() => {
                       setMenuOpen(false);
+                      setContextPoint(null);
                     }}
                     portal
                     autoFocus
@@ -1186,16 +1261,15 @@ export const SessionNodeItem = memo(
                       </button>
                     }
                   >
-                    {renderSlot(
-                      "sidebar.workspaces.session.menu.item",
-                      {
-                        sessionId: node.id,
-                        displayTitle: row.title,
-                        threadTreeChild: depth > 0,
-                        ...(markChildThreadsRead === undefined ? {} : { markChildThreadsRead }),
-                      },
-                      { hookContext: menuOpenState },
-                    )}
+                    <SessionMenuContent
+                      sessionId={node.id}
+                      displayTitle={row.title}
+                      threadTreeChild={depth > 0}
+                      markChildThreadsRead={markChildThreadsRead}
+                      renderSlot={renderSlot}
+                      menuOpenState={menuOpenState}
+                      t={t}
+                    />
                   </Menu>
                   <span className={css.quickActions}>
                     {renderSlot("sidebar.workspaces.session.row.action", {

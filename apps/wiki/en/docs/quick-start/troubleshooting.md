@@ -34,6 +34,12 @@ Clear the Gatekeeper quarantine attribute in Terminal, then open the app again:
 xattr -dr com.apple.quarantine /Applications/codexhost.app
 ```
 
+### A Skill opens Codex Desktop when prompting for private input on macOS
+
+If this happens only with a particular local Skill, check the AppleScript it runs. Calling `tell application id "com.openai.codex" to activate` before `display dialog` tells macOS to launch the official app or bring it to the front, even when the session is in the standalone CodexHost app.
+
+If the script only needs to show a prompt, remove that activation command and keep the `with hidden answer` option on `display dialog`. Bring CodexHost to the front, trigger the prompt again, and click **Cancel** without entering anything. Check that focus returns to the original window.
+
 ### An agent is missing from the composer selector
 
 Open **codexhost Settings → Connections** (or check Connections in `codexhost console`). CodexHost does not bundle third-party agent binaries—install and sign in to the corresponding CLI (`claude`, `pi`, `agy`, etc.), or install it directly from the Connections page.

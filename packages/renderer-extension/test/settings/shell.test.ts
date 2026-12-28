@@ -163,6 +163,16 @@ describe("Renderer settings centered modal shell", () => {
 
       popup.remove();
 
+      // 4. ShadowRoot-mounted settings-select popover also defers Escape until dismissed.
+      const selectPopover = document.createElement("div");
+      selectPopover.className = "settings-select__popover";
+      shell.root.shadowRoot!.append(selectPopover);
+
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      expect(shell.open).toBe(true);
+
+      selectPopover.remove();
+
       // Once all nested overlays are closed, Escape closes the outer settings modal.
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
       expect(shell.open).toBe(false);

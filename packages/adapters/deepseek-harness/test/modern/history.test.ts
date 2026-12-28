@@ -236,15 +236,6 @@ describe("DeepSeek Harness Modern history projection", () => {
       nativeRef: { nativeSessionId: SESSION_ID },
       effectiveThinkingOptionId: "high",
     });
-    expect(projection.contextWindowTokens).toBe(128_000);
-    expect(projection.usage).toMatchObject({
-      inputTokens: 5,
-      cachedInputTokens: 2,
-      outputTokens: 3,
-      reasoningOutputTokens: 1,
-      contextUsedTokens: 7,
-      contextWindowTokens: 128_000,
-    });
     expect(projection.incompleteTurn).toBeUndefined();
     expect(projection.lastSeq).toBe(10);
   });
@@ -322,7 +313,7 @@ describe("DeepSeek Harness Modern history projection", () => {
     }
   });
 
-  it("keeps surface replacement copies out of the human transcript and Usage", () => {
+  it("keeps surface replacement copies out of the human transcript", () => {
     const replacementUser = {
       ...userMessage(3, ["model-only replacement"]),
       surfaceOp: { op: "replace" as const, startSeq: 2, endSeq: 2 },
@@ -348,7 +339,6 @@ describe("DeepSeek Harness Modern history projection", () => {
         { item: { type: "agentMessage", text: "visible answer" } },
       ],
     });
-    expect(projection.usage).toMatchObject({ inputTokens: 5, outputTokens: 3 });
   });
 
   it("keeps a late timed-question reply out of the human transcript", () => {
@@ -918,6 +908,18 @@ describe("DeepSeek Harness Modern history projection", () => {
     ).toThrowError(ModernHistoryError);
   });
 
+  it("accepts a trace id on native retry and terminal failures", () => {
+    const failure = { message: "provider error", code: "SERVER", traceId: "trace-1" };
+    const validator = new ModernEventValidator();
+    validator.accept(llmRetry(100, failure));
+    validator.accept(event(1, "turn/start", { turn: 1 }));
+    expect(() =>
+      validator.accept(
+        event(2, "turn/end", { turn: 1, reason: { kind: "error", error: failure } }),
+      ),
+    ).not.toThrow();
+  });
+
   it("accepts the recorded DSH image-offload failure in an assistant attempt", () => {
     const recorded = {
       type: "assistant/attempt",
@@ -1055,12 +1057,14 @@ describe("DeepSeek Harness Modern history projection", () => {
     ];
 
     const projection = projectModernHistory({ sessionId: SESSION_ID, events });
-    expect(projection.usage).toMatchObject({ inputTokens: 4, outputTokens: 2 });
     expect(projection.snapshot.turns[0]?.outcome).toEqual({ status: "succeeded" });
   });
 });
 
-function llmRetry(delayMs: unknown) {
+function llmRetry(
+  delayMs: unknown,
+  failure = { message: "502 status code (no body)", code: "SERVER" },
+) {
   return event(0, "llm/retry", {
     retryId: "retry-1",
     turn: 1,
@@ -1071,6 +1075,6 @@ function llmRetry(delayMs: unknown) {
     retry: 1,
     maxRetries: 5,
     delayMs,
-    failure: { message: "502 status code (no body)", code: "SERVER" },
+    failure,
   });
 }

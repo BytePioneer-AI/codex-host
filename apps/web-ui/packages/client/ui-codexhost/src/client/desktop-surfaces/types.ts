@@ -1,5 +1,10 @@
 /** Clean host-agnostic adapter contract for mounting React surfaces inside Codex Desktop. */
-import type { AgentRole, HarnessPluginDescriptor } from "@codexhost/shared-contracts";
+import type {
+  AgentRole,
+  HarnessPluginDescriptor,
+  ThreadHandoffParams,
+  ThreadHandoffResult,
+} from "@codexhost/shared-contracts";
 import type { ExtensionsHostAdapter } from "../extensions-host-adapter.ts";
 import type { DesktopConnectDevicesBridge } from "../connect-devices-host-adapter.ts";
 import type { SessionImportHostAdapter } from "../session-import-host-adapter.ts";
@@ -91,10 +96,13 @@ export interface DesktopSurfacesAdapter {
   getWorkspaceRoots(): readonly string[];
   openNativeThread(threadId: string, returnTarget?: DesktopGroupReturnTarget): Promise<void>;
   openRoleDraft(role: AgentRole): Promise<void>;
+  handoffThread?(input: ThreadHandoffParams): Promise<ThreadHandoffResult>;
   onOpenGroup?(roomId: string): void;
   onOpenGroupModal?(): void;
   onRolesUpdated?(): void;
   onClose?(): void;
+  /** Opens the CodexHost settings shell; present only where the host provides one. */
+  onOpenSettings?(): void;
 }
 
 export interface DesktopSurfaceHandle {

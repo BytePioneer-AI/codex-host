@@ -35,6 +35,7 @@ export interface CodeBuddyRuntimeProfile {
     extend: (
       catalog: HarnessModelCatalog,
       listed: readonly string[],
+      options?: readonly Record<string, unknown>[],
     ) => Promise<HarnessModelCatalog>;
     acceptsUnlistedCurrent: (listed: readonly string[], matchesKnownModel: boolean) => boolean;
     includes: (
@@ -47,6 +48,20 @@ export interface CodeBuddyRuntimeProfile {
   readonly modelRates?: boolean;
   /** Native automatic Thinking option, independent of the currently selected effort. */
   readonly defaultThinkingOptionId?: string;
+  /**
+   * Lightweight extended-context variant: when the native config exposes the
+   * configured window option, every selectable Model also gets a variant ref
+   * (base id + suffix). Selecting the variant switches the base Model and sets
+   * the native window option; resume re-applies it from the variant ref.
+   */
+  readonly contextWindowVariant?: {
+    /** Native config option id (e.g. `context_window`). */
+    optionId: string;
+    /** Native option value that enables the extended window (e.g. `1000000`). */
+    value: string;
+    /** Suffix appended to a Model ref id to form its extended-window variant. */
+    suffix: string;
+  };
 }
 
 export const CODEBUDDY_RUNTIME_PROFILE: CodeBuddyRuntimeProfile = {

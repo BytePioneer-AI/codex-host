@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -707,6 +707,274 @@ describe("ArtifactsService, RPC, CLI, and Control Routes", () => {
       service.close();
     }
   });
+
+  it("supports CLI --bind-workspace (auto-derived and explicit) plus automatic two-way sync across get/edit/update/restore", async () => {
+    const root = await makeTempDir("codexhost-artifacts-w9a-host-");
+    const workspaceDir = await makeTempDir("codexhost-artifacts-w9a-ws-");
+    const outsideDir = await makeTempDir("codexhost-artifacts-w9a-out-");
+    const dataDir = path.join(root, "data");
+
+    const changedEvents: Array<{ artifactId?: string }> = [];
+    const service = new ArtifactsService({
+      directory: path.join(dataDir, "artifacts"),
+      resolveThreadCwd: () => workspaceDir,
+      resolveActiveTurnId: () => "turn-w9a-1",
+      changed: (event) => changedEvents.push(event),
+      sweepIntervalMs: 0,
+    });
+    const registry = new DelegationControlRegistry();
+    const unregister = registry.register(
+      {
+        artifacts: service,
+        listHarnesses: async () => ({ harnesses: [] }),
+        inspect: async () => {
+          throw new Error("unused");
+        },
+        start: async () => {
+          throw new Error("unused");
+        },
+        send: async () => {
+          throw new Error("unused");
+        },
+        cancel: async () => {
+          throw new Error("unused");
+        },
+        read: async () => {
+          throw new Error("unused");
+        },
+        wait: async () => {
+          throw new Error("unused");
+        },
+        answer: async () => {
+          throw new Error("unused");
+        },
+        list: async () => ({ threads: [], nextCursor: null }),
+      },
+      { harnessCatalog: true },
+    );
+    const controlServer = await startDelegationControlServer({
+      token: "test-w9a-token",
+      api: registry,
+      environment: { CODEXHOST_DATA_DIR: dataDir },
+    });
+
+    try {
+      const cliEnv: NodeJS.ProcessEnv = {
+        CODEXHOST_RUNTIME_ENDPOINT: controlServer.endpoint,
+        CODEXHOST_RUNTIME_TOKEN: "test-w9a-token",
+        CODEXHOST_THREAD_ID: "thread-w9a-1",
+      };
+
+      // Help text documents --bind-workspace [relPath]
+      const createHelp = await runArtifactCli({
+        command: "create",
+        arguments: ["--help"],
+        environment: cliEnv,
+        cwd: workspaceDir,
+      });
+      expect(createHelp).toContain("--bind-workspace [relPath]");
+
+      // 1. Switch-mode --bind-workspace auto-derives relPath from local --file inside projectPath
+      await mkdir(path.join(workspaceDir, "docs"), { recursive: true });
+      const specPath = path.join(workspaceDir, "docs", "design.md");
+      await writeFile(specPath, "# Design Spec\n\nInitial version.\n", "utf8");
+
+      const boundDoc = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "Design Spec",
+            "--file",
+            "docs/design.md",
+            "--bind-workspace",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as { artifact: { id: string; workspaceSyncPath: string; headVersion: number } };
+      expect(boundDoc.artifact.workspaceSyncPath).toBe("docs/design.md");
+      expect(boundDoc.artifact.headVersion).toBe(1);
+      expect(
+        (await service.workspaceSync({ artifactId: boundDoc.artifact.id, action: "status" })).state,
+      ).toBe("synced");
+
+      // 2. Explicit --bind-workspace <relPath> for web .html writes missing file atomically
+      const boundWeb = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "Analytics Report",
+            "--kind",
+            "web",
+            "--content",
+            "<h1>Analytics v1</h1>",
+            "--bind-workspace",
+            "reports/dashboard.html",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as { artifact: { id: string; workspaceSyncPath: string } };
+      expect(boundWeb.artifact.workspaceSyncPath).toBe("reports/dashboard.html");
+      expect(await readFile(path.join(workspaceDir, "reports/dashboard.html"), "utf8")).toBe(
+        "<h1>Analytics v1</h1>",
+      );
+
+      // 3. Switch-mode --bind-workspace for diagram .svg infers diagram.svg entry and syncs
+      const svgPath = path.join(workspaceDir, "docs", "arch.svg");
+      await writeFile(svgPath, "<svg><text>Arch v1</text></svg>", "utf8");
+      const boundSvg = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "Arch Diagram",
+            "--kind",
+            "diagram",
+            "--file",
+            "docs/arch.svg",
+            "--bind-workspace",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as { artifact: { id: string; entryPath: string; workspaceSyncPath: string } };
+      expect(boundSvg.artifact.entryPath).toBe("diagram.svg");
+      expect(boundSvg.artifact.workspaceSyncPath).toBe("docs/arch.svg");
+
+      // 4. Invalid extension or outside file rejects cleanly BEFORE creating an orphan artifact
+      const countBeforeInvalid = (await service.list()).items.length;
+      await expect(
+        runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "Bad Ext",
+            "--content",
+            "export const x = 1;",
+            "--bind-workspace",
+            "src/app.ts",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ).rejects.toMatchObject({
+        details: { code: ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH },
+      });
+
+      const outsideMd = path.join(outsideDir, "outside.md");
+      await writeFile(outsideMd, "# Outside\n", "utf8");
+      await expect(
+        runArtifactCli({
+          command: "create",
+          arguments: ["--title", "Outside File", "--file", outsideMd, "--bind-workspace"],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ).rejects.toMatchObject({
+        details: { code: ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH },
+      });
+
+      await expect(
+        runArtifactCli({
+          command: "create",
+          arguments: ["--title", "No File", "--content", "hello", "--bind-workspace"],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+      expect((await service.list()).items.length).toBe(countBeforeInvalid);
+
+      // 5. Auto-pull on get() when disk is ahead (and NOT when reading historical version)
+      await writeFile(specPath, "# Design Spec\n\nEdited externally in IDE.\n", "utf8");
+      const historical = await service.get({ artifactId: boundDoc.artifact.id, version: 1 });
+      expect(historical.artifact.headVersion).toBe(1);
+
+      const eventsBeforePull = changedEvents.length;
+      const latestAfterPull = await service.get({ artifactId: boundDoc.artifact.id });
+      expect(latestAfterPull.artifact.headVersion).toBe(2);
+      expect(latestAfterPull.version.authorKind).toBe("sync");
+      expect(changedEvents.length).toBeGreaterThan(eventsBeforePull);
+
+      // CLI read also sees the auto-pulled disk content cleanly
+      await writeFile(specPath, "# Design Spec\n\nEdited again in IDE.\n", "utf8");
+      const cliRead = JSON.parse(
+        await runArtifactCli({
+          command: "read",
+          arguments: [boundDoc.artifact.id, "--json"],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as { artifact: { headVersion: number }; file: { version: number; content: string } };
+      expect(cliRead.artifact.headVersion).toBe(3);
+      expect(cliRead.file.version).toBe(3);
+      expect(cliRead.file.content).toContain("Edited again in IDE.");
+
+      // 6. Auto-push on updateUserEdit, updateFromCli, restoreVersion, and restoreFromCli
+      await service.updateUserEdit({
+        artifactId: boundDoc.artifact.id,
+        baseVersion: 3,
+        content: "# Design Spec\n\nEdited in Artifact UI.\n",
+      });
+      expect(await readFile(specPath, "utf8")).toBe("# Design Spec\n\nEdited in Artifact UI.\n");
+
+      await runArtifactCli({
+        command: "update",
+        arguments: [
+          boundDoc.artifact.id,
+          "--base-version",
+          "4",
+          "--patch-file",
+          "document.md",
+          "--old",
+          "Edited in Artifact UI.",
+          "--new",
+          "Patched by Agent CLI.",
+          "--json",
+        ],
+        environment: cliEnv,
+        cwd: workspaceDir,
+      });
+      expect(await readFile(specPath, "utf8")).toBe("# Design Spec\n\nPatched by Agent CLI.\n");
+
+      await service.restoreVersion({
+        artifactId: boundDoc.artifact.id,
+        targetVersion: 1,
+        baseVersion: 5,
+      });
+      expect(await readFile(specPath, "utf8")).toBe("# Design Spec\n\nInitial version.\n");
+
+      await runArtifactCli({
+        command: "restore",
+        arguments: [boundDoc.artifact.id, "--version", "5", "--base-version", "6", "--json"],
+        environment: cliEnv,
+        cwd: workspaceDir,
+      });
+      expect(await readFile(specPath, "utf8")).toBe("# Design Spec\n\nPatched by Agent CLI.\n");
+
+      // 7. Diverged conflict protection: external IDE edit + artifact edit NEVER overwrites disk
+      await writeFile(specPath, "# Design Spec\n\nConcurrent IDE edit.\n", "utf8");
+      await service.updateUserEdit({
+        artifactId: boundDoc.artifact.id,
+        baseVersion: 7,
+        content: "# Design Spec\n\nConcurrent UI edit.\n",
+      });
+      expect(await readFile(specPath, "utf8")).toBe("# Design Spec\n\nConcurrent IDE edit.\n");
+      expect(
+        (await service.workspaceSync({ artifactId: boundDoc.artifact.id, action: "status" })).state,
+      ).toBe("diverged");
+    } finally {
+      await controlServer.close();
+      unregister();
+      registry.close();
+      service.close();
+    }
+  });
 });
 
 describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel Compat", () => {
@@ -715,12 +983,15 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     const first = await ensureArtifactsSkill({ dataDirectory: dataDir });
     expect(first.status).toBe("installed");
     expect(first.version).toBe(ARTIFACTS_SKILL_VERSION);
-    expect(ARTIFACTS_SKILL_VERSION).toBe(3);
+    expect(ARTIFACTS_SKILL_VERSION).toBe(4);
     expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
       "d0197d667ce107c07a5668e9ac57e5a3ecb2f7708a33945165f20eb8b15943c4",
     );
     expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
       "d1d341459d4af4b547e1cfa8537d9ebd2e7802927d9901bad736fcf2e8746aaf",
+    );
+    expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
+      "16d24f31a15bfe973bb1f800f8e7e9a4f1e50fc838f9c4d882a55ed380cc4a91",
     );
     expect(first.path).toBe(path.join(dataDir, "skills", "codexhost-artifacts", "SKILL.md"));
     const content = await readFile(first.path, "utf8");
@@ -730,6 +1001,12 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     expect(content).toContain("about:srcdoc");
     expect(content).toContain("diagram.mmd");
     expect(content).toContain("artifact comments <artifactId> list");
+    expect(content).toContain("--bind-workspace");
+    expect(content).toContain("Workspace-Bound Project Deliverables");
+    expect(content).toContain("Strict Anti-Bloat Blacklist");
+    expect(content).toContain("README.md");
+    expect(content).toContain("CHANGELOG.md");
+    expect(content).toContain("AGENTS.md");
 
     const second = await ensureArtifactsSkill({ dataDirectory: dataDir });
     expect(second.status).toBe("current");

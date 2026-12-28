@@ -51,6 +51,11 @@ import {
   buildVersionMenuItems,
 } from "../src/client/artifacts/viewer/viewer-bar-menus.ts";
 import {
+  buildWorkspaceMergePrompt,
+  suggestWorkspacePath,
+} from "../src/client/artifacts/viewer/WorkspaceSyncBar.tsx";
+import { buildEditorConflictMergePrompt } from "../src/client/artifacts/viewer/ArtifactDocumentEditor.tsx";
+import {
   DOCUMENT_ZOOM_DEFAULT,
   DOCUMENT_ZOOM_MAX,
   DOCUMENT_ZOOM_MIN,
@@ -440,20 +445,90 @@ describe("Wave 3 annotations batching & workspace sync", () => {
 
     const diagramExport = buildExportMenuItems("diagram", "flow.mmd", false, t, {
       showBindWorkspace: true,
+      projectName: "codex-host",
     });
-    expect(diagramExport.some((item) => item.id === "bind-workspace")).toBe(false);
+    expect(diagramExport.map((item) => item.id)).toEqual([
+      "export-heading",
+      "export-mmd",
+      "export-svg",
+      "export-png",
+      "sep-export-actions",
+      "bind-workspace",
+    ]);
     expect(diagramExport.map((item) => ("value" in item ? item.value : undefined))).toEqual([
       undefined,
       ".mmd",
       ".svg",
       ".png",
+      undefined,
+      "codex-host",
     ]);
+
+    const diagramExportUnboundHidden = buildExportMenuItems("diagram", "flow.mmd", false, t, {
+      showBindWorkspace: false,
+    });
+    expect(diagramExportUnboundHidden.some((item) => item.id === "bind-workspace")).toBe(false);
 
     const webExport = buildExportMenuItems("web", "index.html", false, t);
     expect(webExport.map((item) => ("value" in item ? item.value : undefined))).toEqual([
       undefined,
       ".zip",
     ]);
+
+    const webExportBindable = buildExportMenuItems("web", "index.html", false, t, {
+      showBindWorkspace: true,
+      projectName: "codex-host",
+    });
+    expect(webExportBindable.map((item) => item.id)).toEqual([
+      "export-heading",
+      "export-zip",
+      "sep-export-actions",
+      "bind-workspace",
+    ]);
+
+    expect(suggestWorkspacePath("Architecture Spec", "document", "document.md")).toBe(
+      "docs/architecture-spec.md",
+    );
+    expect(suggestWorkspacePath("Order Flow", "diagram", "flow.mmd")).toBe("docs/order-flow.mmd");
+    expect(suggestWorkspacePath("System Map", "diagram", "map.svg")).toBe("docs/system-map.svg");
+    expect(suggestWorkspacePath("Pricing Demo", "web", "index.html")).toBe(
+      "reports/pricing-demo.html",
+    );
+
+    const mergePrompt = buildWorkspaceMergePrompt({
+      artifactId: ARTIFACT_ID,
+      title: "Architecture Spec",
+      headVersion: 4,
+      boundPath: "docs/architecture-spec.md",
+      diffResult: {
+        artifactId: ARTIFACT_ID,
+        boundPath: "docs/architecture-spec.md",
+        state: "diverged",
+        headVersion: 4,
+        artifactSha256: "aaa",
+        diskSha256: "bbb",
+        lastSyncedSha256: "000",
+        diskExists: true,
+        oldText: "# Disk version",
+        newText: "# Artifact version",
+      },
+    });
+    expect(mergePrompt).toContain(`codexhost://artifact/${ARTIFACT_ID}?v=4`);
+    expect(mergePrompt).toContain("docs/architecture-spec.md");
+    expect(mergePrompt).toContain("# Disk version");
+    expect(mergePrompt).toContain("# Artifact version");
+
+    const editorMergePrompt = buildEditorConflictMergePrompt({
+      artifactId: ARTIFACT_ID,
+      title: "Architecture Spec",
+      entryPath: "document.md",
+      latestVersion: 5,
+      draftContent: "# My local draft",
+      latestContent: "# Remote latest",
+    });
+    expect(editorMergePrompt).toContain(`codexhost://artifact/${ARTIFACT_ID}?v=5`);
+    expect(editorMergePrompt).toContain("# My local draft");
+    expect(editorMergePrompt).toContain("# Remote latest");
 
     const versionMenu = buildVersionMenuItems([], 2, t, { includeHistoryAction: true });
     expect(versionMenu.map((item) => item.id)).toEqual([

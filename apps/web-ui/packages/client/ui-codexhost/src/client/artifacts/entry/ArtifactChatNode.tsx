@@ -9,7 +9,11 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ArrowRight01Icon, GitCompareIcon, RotateLeft01Icon } from "@hugeicons/core-free-icons";
+import {
+  ArrowRight01Icon,
+  ArrowTurnBackwardIcon,
+  GitCompareIcon,
+} from "@hugeicons/core-free-icons";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { Button, StateDot, Tag, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -180,7 +184,11 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
           size="sm"
           disabled={restoring}
           icon={
-            restoring ? <StateDot state="ongoing" /> : <UiIcon icon={RotateLeft01Icon} size={13} />
+            restoring ? (
+              <StateDot state="ongoing" />
+            ) : (
+              <UiIcon icon={ArrowTurnBackwardIcon} size={13} />
+            )
           }
           onClick={() => void handleRestoreDeleted()}
         >

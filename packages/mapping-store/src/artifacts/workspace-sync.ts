@@ -18,13 +18,19 @@ import {
   artifactWorkspaceSyncParamsSchema,
   normalizeArtifactRelPath,
   type ArtifactDetail,
+  type ArtifactKind,
   type ArtifactWorkspaceSyncParams,
   type ArtifactWorkspaceSyncResult,
   type ArtifactWorkspaceSyncState,
 } from "@codexhost/shared-contracts";
 
 import type { ArtifactCasStore } from "./cas.js";
-import { ArtifactsStoreError, type ArtifactRow, type UpdateArtifactInput } from "./helpers.js";
+import {
+  ArtifactsStoreError,
+  type ArtifactRow,
+  type RestoreArtifactVersionInput,
+  type UpdateArtifactInput,
+} from "./helpers.js";
 
 export interface WorkspaceSyncStoreContext {
   readonly db: DatabaseSync;
@@ -32,9 +38,20 @@ export interface WorkspaceSyncStoreContext {
   readonly now: () => Date;
   readonly getDetail: (artifactId: string) => ArtifactDetail;
   readonly updateArtifact: (input: UpdateArtifactInput) => Promise<ArtifactDetail>;
+  readonly restoreVersion: (input: RestoreArtifactVersionInput) => Promise<ArtifactDetail>;
 }
 
-const MARKDOWN_EXTENSION_RE = /\.(?:md|markdown)$/iu;
+const WORKSPACE_SYNC_EXTENSION_BY_KIND: Readonly<Record<ArtifactKind, RegExp>> = {
+  document: /\.(?:md|markdown)$/iu,
+  diagram: /\.(?:mmd|mermaid|svg)$/iu,
+  web: /\.(?:html|htm)$/iu,
+};
+
+const WORKSPACE_SYNC_EXTENSIONS_LABEL_BY_KIND: Readonly<Record<ArtifactKind, string>> = {
+  document: ".md/.markdown",
+  diagram: ".mmd/.mermaid/.svg",
+  web: ".html/.htm",
+};
 
 function sha256Hex(buffer: Buffer): string {
   return createHash("sha256").update(buffer).digest("hex");
@@ -54,13 +71,18 @@ function isEnoent(error: unknown): boolean {
   );
 }
 
-export function validateWorkspaceSyncRelPath(rawRelPath: string): string {
+export function validateWorkspaceSyncRelPath(
+  rawRelPath: string,
+  kind: ArtifactKind = "document",
+): string {
   const normalized = normalizeArtifactRelPath(rawRelPath);
-  if (normalized === null || !MARKDOWN_EXTENSION_RE.test(normalized)) {
+  const extensionRe = WORKSPACE_SYNC_EXTENSION_BY_KIND[kind];
+  const allowedLabel = WORKSPACE_SYNC_EXTENSIONS_LABEL_BY_KIND[kind];
+  if (normalized === null || !extensionRe.test(normalized)) {
     throw new ArtifactsStoreError(
       ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
-      `Workspace sync path must be a relative non-hidden .md/.markdown file: "${rawRelPath}"`,
-      { relPath: rawRelPath },
+      `Workspace sync path for ${kind} artifact must be a relative non-hidden ${allowedLabel} file: "${rawRelPath}"`,
+      { relPath: rawRelPath, kind },
     );
   }
   return normalized;
@@ -73,17 +95,29 @@ interface ResolvedWorkspaceTarget {
   readonly diskExists: boolean;
 }
 
-function resolveContainedWorkspaceTarget(
+export function resolveContainedWorkspaceTarget(
   projectPath: string,
   rawRelPath: string,
+  kind: ArtifactKind = "document",
 ): ResolvedWorkspaceTarget {
-  const relPath = validateWorkspaceSyncRelPath(rawRelPath);
+  const relPath = validateWorkspaceSyncRelPath(rawRelPath, kind);
+
+  if (!path.isAbsolute(projectPath)) {
+    throw new ArtifactsStoreError(
+      ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
+      `Artifact project directory must be an absolute path: "${projectPath}"`,
+      { projectPath },
+    );
+  }
 
   let projectRootReal: string;
   try {
     projectRootReal = realpathSync(projectPath);
-    if (!statSync(projectRootReal).isDirectory()) {
-      throw new Error("not a directory");
+    if (
+      !statSync(projectRootReal).isDirectory() ||
+      path.dirname(projectRootReal) === projectRootReal
+    ) {
+      throw new Error("not a valid project directory");
     }
   } catch {
     throw new ArtifactsStoreError(
@@ -278,13 +312,6 @@ function selectArtifactForSync(db: DatabaseSync, artifactId: string): ArtifactRo
       `Cannot sync deleted artifact: ${artifactId}`,
     );
   }
-  if (artifact.kind !== "document") {
-    throw new ArtifactsStoreError(
-      ARTIFACT_ERROR_CODES.UNSUPPORTED_MEDIA_TYPE,
-      `Workspace sync is only supported for document artifacts (got "${artifact.kind}")`,
-      { kind: artifact.kind },
-    );
-  }
   if (!artifact.project_path) {
     throw new ArtifactsStoreError(
       ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
@@ -349,7 +376,7 @@ export async function runArtifactWorkspaceSync(
         "Workspace sync bind requires relPath",
       );
     }
-    const target = resolveContainedWorkspaceTarget(projectPath, parsed.relPath);
+    const target = resolveContainedWorkspaceTarget(projectPath, parsed.relPath, artifact.kind);
     const diskBuf = readDiskFileBounded(target);
     const diskSha256 = diskBuf ? sha256Hex(diskBuf) : null;
     const lastSyncedSha256 =
@@ -398,7 +425,7 @@ export async function runArtifactWorkspaceSync(
         diskExists: false,
       };
     }
-    const target = resolveContainedWorkspaceTarget(projectPath, effectiveRelPath);
+    const target = resolveContainedWorkspaceTarget(projectPath, effectiveRelPath, artifact.kind);
     const diskBuf = readDiskFileBounded(target);
     const diskSha256 = diskBuf ? sha256Hex(diskBuf) : null;
     const state = computeWorkspaceSyncState({
@@ -423,10 +450,10 @@ export async function runArtifactWorkspaceSync(
   if (!effectiveRelPath) {
     throw new ArtifactsStoreError(
       ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
-      `Artifact ${artifact.id} is not bound to a workspace Markdown path`,
+      `Artifact ${artifact.id} is not bound to a workspace path`,
     );
   }
-  const target = resolveContainedWorkspaceTarget(projectPath, effectiveRelPath);
+  const target = resolveContainedWorkspaceTarget(projectPath, effectiveRelPath, artifact.kind);
   const diskBuf = readDiskFileBounded(target);
   const diskSha256 = diskBuf ? sha256Hex(diskBuf) : null;
   const state = computeWorkspaceSyncState({
@@ -488,7 +515,7 @@ export async function runArtifactWorkspaceSync(
       detail = await ctx.updateArtifact({
         artifactId: artifact.id,
         baseVersion: artifact.head_version,
-        files: [{ path: artifact.entry_path, data: diskBuf, mediaType: "text/markdown" }],
+        files: [{ path: artifact.entry_path, data: diskBuf }],
         authorKind: "sync",
         note: `Pulled from ${target.relPath}`,
       });
@@ -552,6 +579,31 @@ export async function runArtifactWorkspaceSync(
     }
   }
 
+  let finalHeadVersion = artifact.head_version;
+  if (
+    target.diskExists &&
+    diskBuf &&
+    diskSha256 !== null &&
+    diskSha256 !== artifactSha256 &&
+    (state === "diverged" || state === "disk_ahead")
+  ) {
+    const backupDetail = await ctx.updateArtifact({
+      artifactId: artifact.id,
+      baseVersion: artifact.head_version,
+      files: [{ path: artifact.entry_path, data: diskBuf }],
+      authorKind: "sync",
+      note: `Backup of local ${target.relPath} before overwrite`,
+    });
+    const restoredDetail = await ctx.restoreVersion({
+      artifactId: artifact.id,
+      targetVersion: artifact.head_version,
+      baseVersion: backupDetail.artifact.headVersion,
+      authorKind: "sync",
+      note: `Pushed v${artifact.head_version} to ${target.relPath}`,
+    });
+    finalHeadVersion = restoredDetail.artifact.headVersion;
+  }
+
   const artifactBuf = await ctx.cas.readAll(artifactSha256);
   writeDiskFileAtomic(target, artifactBuf);
   const nowIso = ctx.now().toISOString();
@@ -567,11 +619,117 @@ export async function runArtifactWorkspaceSync(
     artifactId: artifact.id,
     boundPath: target.relPath,
     state: "synced",
-    headVersion: artifact.head_version,
+    headVersion: finalHeadVersion,
     artifactSha256,
     diskSha256: artifactSha256,
     lastSyncedSha256: artifactSha256,
     diskExists: true,
     detail: ctx.getDetail(artifact.id),
   };
+}
+
+/**
+ * Automatically pull external workspace edits into a new `authorKind: "sync"` artifact version
+ * when the bound disk file is strictly ahead (`state === "disk_ahead"`). Never throws.
+ */
+export async function syncArtifactWorkspaceIfDiskAhead(
+  ctx: WorkspaceSyncStoreContext,
+  artifactId: string,
+): Promise<ArtifactDetail | null> {
+  const artifact = ctx.db.prepare("SELECT * FROM artifacts WHERE id = ?").get(artifactId) as
+    ArtifactRow | undefined;
+  if (!artifact || artifact.deleted_at !== null) return null;
+  if (!artifact.workspace_sync_path || !artifact.project_path) return null;
+
+  try {
+    const target = resolveContainedWorkspaceTarget(
+      artifact.project_path,
+      artifact.workspace_sync_path,
+      artifact.kind,
+    );
+    const diskBuf = readDiskFileBounded(target);
+    if (!target.diskExists || !diskBuf) return null;
+
+    const artifactSha256 = selectEntrySha256(ctx.db, artifact);
+    const diskSha256 = sha256Hex(diskBuf);
+    const state = computeWorkspaceSyncState({
+      boundPath: target.relPath,
+      diskExists: target.diskExists,
+      artifactSha256,
+      diskSha256,
+      lastSyncedSha256: artifact.workspace_sync_sha256,
+    });
+    if (state !== "disk_ahead") return null;
+
+    await ctx.updateArtifact({
+      artifactId: artifact.id,
+      baseVersion: artifact.head_version,
+      files: [{ path: artifact.entry_path, data: diskBuf }],
+      authorKind: "sync",
+      note: `Synced from ${target.relPath}`,
+    });
+
+    const nowIso = ctx.now().toISOString();
+    ctx.db
+      .prepare(
+        `UPDATE artifacts
+         SET workspace_sync_sha256 = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(diskSha256, nowIso, artifact.id);
+
+    return ctx.getDetail(artifact.id);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Automatically push artifact updates back to the bound workspace file when there is no conflict
+ * (`state === "artifact_ahead"` or file not yet created at a validated path). Never overwrites
+ * diverged disk edits and never throws.
+ */
+export async function syncArtifactWorkspaceIfArtifactAhead(
+  ctx: WorkspaceSyncStoreContext,
+  artifactId: string,
+): Promise<"pushed" | "diverged" | "skipped"> {
+  const artifact = ctx.db.prepare("SELECT * FROM artifacts WHERE id = ?").get(artifactId) as
+    ArtifactRow | undefined;
+  if (!artifact || artifact.deleted_at !== null) return "skipped";
+  if (!artifact.workspace_sync_path || !artifact.project_path) return "skipped";
+
+  try {
+    const target = resolveContainedWorkspaceTarget(
+      artifact.project_path,
+      artifact.workspace_sync_path,
+      artifact.kind,
+    );
+    const diskBuf = readDiskFileBounded(target);
+    const artifactSha256 = selectEntrySha256(ctx.db, artifact);
+    const diskSha256 = diskBuf ? sha256Hex(diskBuf) : null;
+    const state = computeWorkspaceSyncState({
+      boundPath: target.relPath,
+      diskExists: target.diskExists,
+      artifactSha256,
+      diskSha256,
+      lastSyncedSha256: artifact.workspace_sync_sha256,
+    });
+
+    if (state === "diverged") return "diverged";
+    if (state !== "artifact_ahead" && state !== "missing") return "skipped";
+
+    const artifactBuf = await ctx.cas.readAll(artifactSha256);
+    writeDiskFileAtomic(target, artifactBuf);
+    ctx.db
+      .prepare(
+        `UPDATE artifacts
+         SET workspace_sync_sha256 = ?
+         WHERE id = ?`,
+      )
+      .run(artifactSha256, artifact.id);
+
+    return "pushed";
+  } catch {
+    return "skipped";
+  }
 }

@@ -3,10 +3,10 @@ import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 
 import clsx from "clsx";
 import {
   ArrowDown01Icon,
+  ArrowTurnBackwardIcon,
   ArrowUp01Icon,
   Cancel01Icon,
   GitCompareIcon,
-  RotateLeft01Icon,
 } from "@hugeicons/core-free-icons";
 import type { ArtifactVersionSummary } from "@codexhost/shared-contracts/artifacts";
 import {
@@ -14,6 +14,7 @@ import {
   Skeleton,
   SlidingListHighlight,
   Tag,
+  Tooltip,
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
@@ -153,15 +154,20 @@ export const VersionHistoryDrawer = memo(function VersionHistoryDrawer({
             ) : null}
 
             {!isHead && (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={restoringVersion !== null}
-                icon={<UiIcon icon={RotateLeft01Icon} size={13} />}
-                onClick={() => onRestoreVersion(entry.version)}
+              <Tooltip
+                label={t("action.restoreAsNewTooltip", { version: entry.version })}
+                side="top"
               >
-                {isRestoring ? t("action.saving") : t("action.restoreAsNew")}
-              </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={restoringVersion !== null}
+                  icon={<UiIcon icon={ArrowTurnBackwardIcon} size={13} />}
+                  onClick={() => onRestoreVersion(entry.version)}
+                >
+                  {isRestoring ? t("action.saving") : t("action.restoreAsNew")}
+                </Button>
+              </Tooltip>
             )}
           </div>
         )}

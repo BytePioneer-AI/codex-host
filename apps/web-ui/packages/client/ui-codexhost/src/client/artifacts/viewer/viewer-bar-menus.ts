@@ -69,6 +69,14 @@ export function buildExportMenuItems(
     id: "export-heading",
     text: t("action.exportAs"),
   };
+  const bindWorkspaceEntry: MenuEntry | null = options?.showBindWorkspace
+    ? {
+        id: "bind-workspace",
+        label: t("sync.bindButton"),
+        ...(options.projectName ? { value: options.projectName } : {}),
+        icon: createElement(UiIcon, { icon: FolderLinksIcon, size: 14 }),
+      }
+    : null;
 
   if (kind === "diagram") {
     const items: MenuEntry[] = [heading];
@@ -97,11 +105,14 @@ export function buildExportMenuItems(
         disabled: exporting,
       },
     );
+    if (bindWorkspaceEntry !== null) {
+      items.push({ type: "separator", id: "sep-export-actions" }, bindWorkspaceEntry);
+    }
     return items;
   }
 
   if (kind === "web") {
-    return [
+    const items: MenuEntry[] = [
       heading,
       {
         id: "export-zip",
@@ -111,6 +122,10 @@ export function buildExportMenuItems(
         disabled: exporting,
       },
     ];
+    if (bindWorkspaceEntry !== null) {
+      items.push({ type: "separator", id: "sep-export-actions" }, bindWorkspaceEntry);
+    }
+    return items;
   }
 
   const items: MenuEntry[] = [
@@ -144,16 +159,7 @@ export function buildExportMenuItems(
       disabled: exporting,
     },
     { type: "separator", id: "sep-export-actions" },
-    ...(options?.showBindWorkspace
-      ? [
-          {
-            id: "bind-workspace",
-            label: t("sync.bindButton"),
-            ...(options.projectName ? { value: options.projectName } : {}),
-            icon: createElement(UiIcon, { icon: FolderLinksIcon, size: 14 }),
-          } satisfies MenuEntry,
-        ]
-      : []),
+    ...(bindWorkspaceEntry !== null ? [bindWorkspaceEntry] : []),
     {
       id: "copy-md",
       label: t("action.copyMarkdown"),

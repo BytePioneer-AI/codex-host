@@ -138,6 +138,9 @@ export interface CreateArtifactFromCliInput {
   readonly inlineFiles?: readonly CliArtifactInlineFileInput[] | undefined;
   readonly diskFiles?: readonly CliArtifactDiskFileInput[] | undefined;
   readonly diskDir?: string | undefined;
+  readonly workspaceSyncPath?: string | undefined;
+  readonly bindWorkspace?: boolean | undefined;
+  readonly sourceDiskPath?: string | undefined;
   readonly note?: string | undefined;
 }
 
@@ -732,6 +735,13 @@ export class ArtifactsService {
   }
 
   async get(params: ArtifactGetParams): Promise<ArtifactDetail> {
+    if (params.version === undefined) {
+      const synced = await this.#store.syncWorkspaceIfDiskAhead(params.artifactId);
+      if (synced) {
+        this.#emitChanged(this.#summaryChangedEvent(synced.artifact));
+        return synced;
+      }
+    }
     return this.#store.get(params);
   }
 
@@ -760,6 +770,7 @@ export class ArtifactsService {
       authorKind: "user",
       ...(params.note !== undefined ? { note: params.note } : {}),
     });
+    await this.#store.syncWorkspaceIfArtifactAhead(updated.artifact.id);
     this.#emitChanged(this.#summaryChangedEvent(updated.artifact));
     return updated;
   }
@@ -775,6 +786,7 @@ export class ArtifactsService {
       ...params,
       authorKind: "user",
     });
+    await this.#store.syncWorkspaceIfArtifactAhead(restored.artifact.id);
     this.#emitChanged(this.#summaryChangedEvent(restored.artifact));
     return restored;
   }
@@ -1134,17 +1146,94 @@ export class ArtifactsService {
 
   // ---- CLI Operations ----
 
+  async #resolveCreateWorkspaceSyncPath(
+    projectPath: string | null,
+    kind: ArtifactKind,
+    input: CreateArtifactFromCliInput,
+  ): Promise<string | null> {
+    const explicit = input.workspaceSyncPath?.trim();
+    const requested = explicit !== undefined || input.bindWorkspace === true;
+    if (!requested) return null;
+
+    if (!projectPath || !path.isAbsolute(projectPath)) {
+      throw new ArtifactsStoreError(
+        ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
+        "Workspace binding requires a valid absolute projectPath for the calling session",
+      );
+    }
+
+    let projectRootReal: string;
+    try {
+      projectRootReal = await realpath(projectPath);
+      const info = await lstat(projectRootReal);
+      if (!info.isDirectory() || path.dirname(projectRootReal) === projectRootReal) {
+        throw new Error("invalid project root");
+      }
+    } catch {
+      throw new ArtifactsStoreError(
+        ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
+        `Session projectPath "${projectPath}" is not an accessible workspace directory`,
+      );
+    }
+
+    let rawRelPath: string;
+    if (explicit !== undefined) {
+      if (explicit.length === 0) {
+        throw new ArtifactsStoreError(
+          ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
+          "workspaceSyncPath must be a non-empty relative path",
+        );
+      }
+      rawRelPath = explicit;
+    } else {
+      const candidateDiskPath =
+        input.sourceDiskPath ??
+        input.diskFiles?.find((entry) => entry.path === input.entryPath)?.diskPath ??
+        (input.diskFiles?.length === 1 ? input.diskFiles[0]?.diskPath : undefined);
+      if (!candidateDiskPath) {
+        throw new ArtifactsStoreError(
+          ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
+          "bindWorkspace requires a local --file path inside projectPath or an explicit workspaceSyncPath",
+        );
+      }
+      const absCandidate = path.isAbsolute(candidateDiskPath)
+        ? candidateDiskPath
+        : path.resolve(projectRootReal, candidateDiskPath);
+      let fileReal: string;
+      try {
+        fileReal = await realpath(absCandidate);
+      } catch {
+        throw new ArtifactsStoreError(
+          ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
+          `Workspace bind source file does not exist or is unreadable: "${candidateDiskPath}"`,
+        );
+      }
+      if (!isWithinRoot(fileReal, projectRootReal)) {
+        throw new ArtifactsStoreError(
+          ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
+          `Workspace bind source file "${candidateDiskPath}" escapes project root`,
+        );
+      }
+      rawRelPath = path.relative(projectRootReal, fileReal).split(path.sep).join("/");
+    }
+
+    return this.#store.validateWorkspaceSyncTarget(projectRootReal, rawRelPath, kind);
+  }
+
   async createFromCli(input: CreateArtifactFromCliInput): Promise<ArtifactDetail> {
     const scope = await this.#resolveCallerScope(input);
+    const kind = input.kind ?? "document";
+    const boundRelPath = await this.#resolveCreateWorkspaceSyncPath(scope.projectPath, kind, input);
     const files = await this.#materializeCliFiles(scope.threadId, input);
-    const created = await this.#store.create({
-      kind: input.kind ?? "document",
+    let created = await this.#store.create({
+      kind,
       title: input.title,
       ...(input.entryPath !== undefined ? { entryPath: input.entryPath } : {}),
       files,
       projectPath: scope.projectPath,
       originThreadId: scope.threadId,
       originRoomId: scope.roomId,
+      ...(boundRelPath !== null ? { workspaceSyncPath: boundRelPath } : {}),
       authorKind: "agent",
       authorId: scope.threadId,
       ...(input.note !== undefined ? { note: input.note } : {}),
@@ -1153,6 +1242,24 @@ export class ArtifactsService {
         ...(input.note ? { summary: input.note } : {}),
       },
     });
+    if (boundRelPath !== null) {
+      const bindResult = await this.#store.workspaceSync({
+        artifactId: created.artifact.id,
+        action: "bind",
+        relPath: boundRelPath,
+      });
+      if (bindResult.state === "missing") {
+        const pushResult = await this.#store.workspaceSync({
+          artifactId: created.artifact.id,
+          action: "push",
+          baseVersion: created.artifact.headVersion,
+          expectedDiskSha256: null,
+        });
+        created = pushResult.detail ?? created;
+      } else {
+        created = bindResult.detail ?? created;
+      }
+    }
     this.#emitChanged({
       artifactId: created.artifact.id,
       threadId: scope.threadId,
@@ -1182,6 +1289,7 @@ export class ArtifactsService {
         ...(input.note ? { summary: input.note } : {}),
       },
     });
+    await this.#store.syncWorkspaceIfArtifactAhead(updated.artifact.id);
     this.#emitChanged({
       artifactId: updated.artifact.id,
       threadId: scope.threadId,
@@ -1204,6 +1312,7 @@ export class ArtifactsService {
         ...(input.note ? { summary: input.note } : {}),
       },
     });
+    await this.#store.syncWorkspaceIfArtifactAhead(restored.artifact.id);
     this.#emitChanged({
       artifactId: restored.artifact.id,
       threadId: scope.threadId,

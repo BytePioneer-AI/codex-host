@@ -227,6 +227,15 @@ export async function routeArtifactsPostRequest(
       if (body.roomId !== undefined && typeof body.roomId !== "string") {
         throw invalid("roomId must be a string");
       }
+      if (body.workspaceSyncPath !== undefined && typeof body.workspaceSyncPath !== "string") {
+        throw invalid("workspaceSyncPath must be a string");
+      }
+      if (body.bindWorkspace !== undefined && typeof body.bindWorkspace !== "boolean") {
+        throw invalid("bindWorkspace must be a boolean");
+      }
+      if (body.sourceDiskPath !== undefined && typeof body.sourceDiskPath !== "string") {
+        throw invalid("sourceDiskPath must be a string");
+      }
       const inlineFiles = parseInlineFiles(body.inlineFiles);
       const diskFiles = parseDiskFiles(body.diskFiles);
       const detail = await artifacts.createFromCli({
@@ -237,6 +246,11 @@ export async function routeArtifactsPostRequest(
         ...(inlineFiles !== undefined ? { inlineFiles } : {}),
         ...(diskFiles !== undefined ? { diskFiles } : {}),
         ...(body.diskDir !== undefined ? { diskDir: body.diskDir } : {}),
+        ...(body.workspaceSyncPath !== undefined
+          ? { workspaceSyncPath: body.workspaceSyncPath }
+          : {}),
+        ...(body.bindWorkspace !== undefined ? { bindWorkspace: body.bindWorkspace } : {}),
+        ...(body.sourceDiskPath !== undefined ? { sourceDiskPath: body.sourceDiskPath } : {}),
         ...(body.note !== undefined ? { note: body.note } : {}),
         ...(body.roomId !== undefined ? { roomId: body.roomId } : {}),
         ...(typeof body.turnId === "string" ? { turnId: body.turnId } : {}),
@@ -306,13 +320,11 @@ export async function routeArtifactsPostRequest(
         ...(body.limit !== undefined ? { limit: body.limit } : {}),
       });
       if (!parsed.success) throw invalid("Invalid artifact read parameters");
-      const [detail, file] = await Promise.all([
-        artifacts.get({
-          artifactId: parsed.data.artifactId,
-          ...(parsed.data.version !== undefined ? { version: parsed.data.version } : {}),
-        }),
-        artifacts.readFile(parsed.data),
-      ]);
+      const detail = await artifacts.get({
+        artifactId: parsed.data.artifactId,
+        ...(parsed.data.version !== undefined ? { version: parsed.data.version } : {}),
+      });
+      const file = await artifacts.readFile(parsed.data);
       return {
         artifact: detail.artifact,
         version: detail.version,

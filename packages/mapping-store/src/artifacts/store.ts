@@ -34,6 +34,7 @@ import {
   type ArtifactDiffVersionsParams,
   type ArtifactGetManifestParams,
   type ArtifactGetParams,
+  type ArtifactKind,
   type ArtifactListEventsForScopeParams,
   type ArtifactListEventsForScopeResult,
   type ArtifactListParams,
@@ -111,7 +112,13 @@ import {
   type ArtifactSharesListResult,
   type ArtifactSharesRemoveResult,
 } from "./shares.js";
-import { runArtifactWorkspaceSync } from "./workspace-sync.js";
+import {
+  resolveContainedWorkspaceTarget,
+  runArtifactWorkspaceSync,
+  syncArtifactWorkspaceIfArtifactAhead,
+  syncArtifactWorkspaceIfDiskAhead,
+  type WorkspaceSyncStoreContext,
+} from "./workspace-sync.js";
 
 export { ArtifactsStoreError, extractArtifactExcerpt, inferArtifactMediaType };
 export type {
@@ -1389,20 +1396,37 @@ export class ArtifactsStore {
     return resolveArtifactComment(this.#commentsContext(this.#openDb()), params);
   }
 
-  // ---- Workspace .md Sync ----
+  // ---- Workspace Sync ----
+
+  #workspaceSyncContext(): WorkspaceSyncStoreContext {
+    return {
+      db: this.#openDb(),
+      cas: this.#cas,
+      now: this.#now,
+      getDetail: (artifactId) => this.get({ artifactId }),
+      updateArtifact: (input) => this.update(input),
+      restoreVersion: (input) => this.restoreVersion(input),
+    };
+  }
+
+  validateWorkspaceSyncTarget(
+    projectPath: string,
+    rawRelPath: string,
+    kind: ArtifactKind = "document",
+  ): string {
+    return resolveContainedWorkspaceTarget(projectPath, rawRelPath, kind).relPath;
+  }
 
   workspaceSync(params: ArtifactWorkspaceSyncParams): Promise<ArtifactWorkspaceSyncResult> {
-    const db = this.#openDb();
-    return runArtifactWorkspaceSync(
-      {
-        db,
-        cas: this.#cas,
-        now: this.#now,
-        getDetail: (artifactId) => this.get({ artifactId }),
-        updateArtifact: (input) => this.update(input),
-      },
-      params,
-    );
+    return runArtifactWorkspaceSync(this.#workspaceSyncContext(), params);
+  }
+
+  syncWorkspaceIfDiskAhead(artifactId: string): Promise<ArtifactDetail | null> {
+    return syncArtifactWorkspaceIfDiskAhead(this.#workspaceSyncContext(), artifactId);
+  }
+
+  syncWorkspaceIfArtifactAhead(artifactId: string): Promise<"pushed" | "diverged" | "skipped"> {
+    return syncArtifactWorkspaceIfArtifactAhead(this.#workspaceSyncContext(), artifactId);
   }
 
   // ---- Share Ledger (no CASCADE delete with artifact trash) ----

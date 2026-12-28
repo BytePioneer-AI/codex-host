@@ -84,6 +84,7 @@ export interface ArtifactEditorFormatPillProps {
   readonly mode: "rich" | "source";
   readonly formatState: EditorFormatState;
   readonly disabled?: boolean | undefined;
+  readonly inline?: boolean | undefined;
   readonly onCommand: (command: EditorFormatCommand) => void;
   readonly t: ArtifactsTranslate;
 }
@@ -120,6 +121,7 @@ export function ArtifactEditorFormatPill({
   mode,
   formatState,
   disabled = false,
+  inline = false,
   onCommand,
   t,
 }: ArtifactEditorFormatPillProps): ReactNode {
@@ -324,7 +326,11 @@ export function ArtifactEditorFormatPill({
           : `${t("editor.toolbar.heading1")} / ${t("editor.toolbar.heading2")} / ${t("editor.toolbar.heading3")}`;
 
   return (
-    <div ref={wrapRef} className={css.pillWrap} data-artifact-editor-format-pill="">
+    <div
+      ref={wrapRef}
+      className={clsx(css.pillWrap, inline && css.pillWrapInline)}
+      data-artifact-editor-format-pill=""
+    >
       {openMenu === "heading" && (
         <div
           className={clsx(css.popoverMenu, css.popoverMenuHeading)}

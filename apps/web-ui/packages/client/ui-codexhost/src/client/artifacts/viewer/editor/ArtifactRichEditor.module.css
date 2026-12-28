@@ -92,6 +92,60 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  container-type: inline-size;
+}
+
+.editorBottomDock {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 16px;
+  z-index: 20;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.editorAskSlot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  max-width: 100%;
+  pointer-events: auto;
+}
+
+.editorAskSlot :global([data-artifact-ask-agent-floating]) {
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  transform: none;
+  z-index: auto;
+  max-width: 100%;
+}
+
+.editorAskSlot :global([data-artifact-ask-agent-trigger]) {
+  height: 38px;
+  padding: 0 14px;
+}
+
+:global(body[data-ds-dark-theme]) .editorAskSlot :global([data-artifact-ask-agent-trigger]) {
+  box-shadow: var(--dsw-shadow-lv3);
+}
+
+/* Desktop right-sidebar fullscreen: lift editor bottom dock clear of the bottom-centered floating chat capsule. */
+:global([data-rightbar-fullscreen]) .editorBottomDock {
+  bottom: 68px;
+}
+
+:global([data-rightbar-fullscreen]) .richScrollport,
+:global([data-rightbar-fullscreen]) .textarea,
+:global([data-rightbar-fullscreen]) .splitPreview {
+  padding-bottom: 148px;
 }
 
 /* Rich WYSIWYG paper viewport */
@@ -428,22 +482,49 @@
   line-height: 1.8;
 }
 
+@container (max-width: 619px) {
+  .editorBottomDock {
+    left: 8px;
+    right: 8px;
+    bottom: 12px;
+    flex-wrap: wrap;
+    row-gap: 6px;
+    column-gap: 6px;
+  }
+
+  .editorAskSlot :global([data-artifact-ask-agent-trigger]) {
+    height: 34px;
+    padding: 0 12px;
+  }
+
+  .richScrollport,
+  .textarea,
+  .splitPreview {
+    padding-bottom: 120px;
+  }
+}
+
 @media (max-width: 600px) {
   .topBar {
     padding: 6px 12px;
   }
 
   .richScrollport {
-    padding: 24px 16px 96px;
+    padding: 24px 16px 120px;
   }
 
   .textarea {
-    padding: 16px 16px 96px;
+    padding: 16px 16px 120px;
     font-size: var(--dsw-font-base-16-font-size);
   }
 }
 
 @media (pointer: coarse) {
+  .editorAskSlot :global([data-artifact-ask-agent-trigger]) {
+    height: auto;
+    min-height: 44px;
+  }
+
   .textarea {
     font-size: var(--dsw-font-base-16-font-size);
   }

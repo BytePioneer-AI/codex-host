@@ -4,13 +4,14 @@ import path from "node:path";
 
 import { codexhostDataDirectory } from "../external-clients.js";
 
-export const ARTIFACTS_SKILL_VERSION = 3;
+export const ARTIFACTS_SKILL_VERSION = 4;
 export const ARTIFACTS_SKILL_NAME = "codexhost-artifacts";
 const ARTIFACTS_SKILL_RELATIVE_PATH = path.join("skills", ARTIFACTS_SKILL_NAME, "SKILL.md");
 
 export const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "d0197d667ce107c07a5668e9ac57e5a3ecb2f7708a33945165f20eb8b15943c4",
   "d1d341459d4af4b547e1cfa8537d9ebd2e7802927d9901bad736fcf2e8746aaf",
+  "16d24f31a15bfe973bb1f800f8e7e9a4f1e50fc838f9c4d882a55ed380cc4a91",
 ];
 
 export const CODEXHOST_ARTIFACTS_SKILL = `---
@@ -32,13 +33,35 @@ Use this CLI only inside a CodexHost-managed session (where \`CODEXHOST_CLI_PATH
 - **Proactively use \`codexhost artifact\`** (even when the user does not explicitly say "artifact")
   for substantial, self-contained, durable deliverables (typically >15–20 lines for documents, or
   any standalone diagram or offline web bundle) that the user will read, save, annotate, revise
-  across turns, inspect diffs on, sync to workspace Markdown, export, or share via public link:
+  across turns, inspect diffs on, sync to workspace files, export, or share via public link:
   - \`--kind document\` (entry \`document.md\`): design docs, RFCs, specs, PRDs, architecture
     proposals, audit reports, runbooks, and long-form writing.
   - \`--kind diagram\` (entry \`diagram.mmd\` or \`diagram.svg\`): standalone Mermaid or pure-SVG
     architecture, sequence, state, and data-flow diagrams.
   - \`--kind web\` (entry \`index.html\`): self-contained offline interactive HTML/CSS/JS bundles,
     dashboards, prototypes, and visual reports.
+- **Workspace-Bound Project Deliverables**:
+  - When the user asks in a project workspace to write or generate a complete standalone document
+    (design doc, proposal, spec, PRD, research/evaluation/audit report, checklist, etc. as
+    \`.md\`/\`.markdown\`), standalone architecture/flow diagram (\`.mmd\`/\`.mermaid\`/\`.svg\`),
+    or standalone previewable interactive web page/report/prototype (self-contained \`.html\`/\`.htm\`)
+    — **even when the user specifies a destination path inside the project** (e.g.
+    \`docs/design.md\`, \`docs/arch.svg\`, \`reports/dashboard.html\`) — first write the local project
+    file, then immediately register and bind it via:
+    \`"$CODEXHOST_CLI_PATH" artifact create --title "<Title>" --kind <document|diagram|web> --file <path> --bind-workspace\`
+    (or pass \`--bind-workspace <relPath>\` directly in one step).
+  - This keeps the file in the project directory with conflict-safe two-way sync while making it
+    immediately previewable in chat and indexed under **Artifacts → By Project**.
+- **Strict Anti-Bloat Blacklist (NEVER auto-register these as Artifacts)**:
+  - Standard repository/meta files: \`README.md\`, \`CHANGELOG.md\`, \`CONTRIBUTING.md\`,
+    \`LICENSE*\`, \`AGENTS.md\`, \`CLAUDE.md\`, \`SKILL.md\`, \`.github/**\`, \`dist/**\`,
+    \`node_modules/**\`.
+  - Application source \`index.html\`, inline component templates or icon \`.svg\` assets, and test
+    fixtures or snapshots.
+  - Small incremental edits to existing unbound files (tweaking a few lines, fixing typos, adding
+    links).
+  - Source code or configuration files (\`.ts\`, \`.tsx\`, \`.js\`, \`.py\`, \`.rs\`, \`.json\`,
+    \`.yaml\`, etc.).
 - **Keep artifacts clean and consolidated**:
   - Do **not** duplicate the full document or HTML source into chat prose—summarize key points in
     2–3 lines and link the Artifact instead.
@@ -73,9 +96,10 @@ Use this CLI only inside a CodexHost-managed session (where \`CODEXHOST_CLI_PATH
 ## Commands (invoke via \`"$CODEXHOST_CLI_PATH"\`)
 
 - **Create**:
-  \`"$CODEXHOST_CLI_PATH" artifact create --title "<Title>" --file - [--kind document|diagram|web] [--entry <relPath>] [--note "<note>"] [--json]\`
+  \`"$CODEXHOST_CLI_PATH" artifact create --title "<Title>" --file - [--kind document|diagram|web] [--entry <relPath>] [--bind-workspace [relPath]] [--note "<note>"] [--json]\`
   Use \`--file <path>\`, \`--file relPath=localPath\`, or \`--files-dir <dir>\` for multi-file
-  bundles or files exceeding 1.5 MiB.
+  bundles or files exceeding 1.5 MiB. Add \`--bind-workspace\` (auto-derived from \`--file <path>\`)
+  or \`--bind-workspace <relPath>\` to bind the entry file to a project path with two-way sync.
 - **Targeted patch update (preferred for revisions)**:
   \`"$CODEXHOST_CLI_PATH" artifact update <artifactId> --base-version <N> --patch-file document.md --old "<exact snippet>" --new "<replacement>" [--note "<note>"] [--json]\`
   For multiple patches in one atomic version, pipe a JSON array \`[{"path":"document.md","old":"...","new":"..."}]\` with \`--patches-stdin\`.

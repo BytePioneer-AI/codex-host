@@ -23,6 +23,17 @@
   pointer-events: none;
 }
 
+.pillWrapInline {
+  position: relative;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  z-index: auto;
+  max-width: 100%;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
 .pill {
   pointer-events: auto;
   display: inline-flex;
@@ -202,7 +213,7 @@
 }
 
 @media (max-width: 600px) {
-  .pillWrap {
+  .pillWrap:not(.pillWrapInline) {
     bottom: 12px;
     max-width: calc(100% - 16px);
   }

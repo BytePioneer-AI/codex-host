@@ -30,6 +30,7 @@ import {
   SlidingTabs,
   UiIcon,
   selectionAnswerClassName,
+  useDismissOnOutsidePointer,
   usePresenceExit,
   type DiffHunk,
   type SelectionActionsLabels,
@@ -53,6 +54,7 @@ import {
   buildDocumentEditorialMetaItems,
   splitLeadingDocumentHeading,
 } from "./document-editorial.ts";
+import { applyDocumentReadEnhancements } from "./document-read-enhancements.ts";
 import {
   DOCUMENT_ZOOM_DEFAULT,
   DOCUMENT_ZOOM_MAX,
@@ -76,6 +78,7 @@ type CompareViewMode = "inline" | "lines";
 
 const ZOOM_PILL_MIN_WIDTH = 680;
 const HEADING_SCROLL_LOCK_MS = 450;
+const BREADCRUMB_SCROLL_THRESHOLD = 72;
 
 function collectCompareHeadingElements(
   scroller: HTMLElement,
@@ -217,7 +220,12 @@ export function ArtifactDocumentView({
   const markdownBodyRef = useRef<HTMLDivElement | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
   const headingScrollLockUntilRef = useRef<number>(0);
+  const breadcrumbTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const breadcrumbMenuRef = useRef<HTMLDivElement | null>(null);
+  const breadcrumbActiveItemRef = useRef<HTMLButtonElement | null>(null);
   const [activeHeadingIndex, setActiveHeadingIndex] = useState(0);
+  const [scrolledPastHeader, setScrolledPastHeader] = useState(false);
+  const [breadcrumbOpen, setBreadcrumbOpen] = useState(false);
   const [zoomPercent, setZoomPercent] = useState<number>(() => readStoredDocumentZoom());
   const [compareViewMode, setCompareViewMode] = useState<CompareViewMode>("inline");
   const [activeChangeIndex, setActiveChangeIndex] = useState(0);
@@ -243,6 +251,22 @@ export function ArtifactDocumentView({
       diff.files.find((file) => !file.binary)
     );
   }, [diff, entryPath]);
+
+  const readDiffForActiveVersion =
+    mode === "read" &&
+    activeVersion !== undefined &&
+    activeVersion > 1 &&
+    diff !== null &&
+    entryDiffFile !== undefined &&
+    (artifactId === undefined || diff.artifactId === artifactId) &&
+    diff.toVersion === activeVersion &&
+    diff.fromVersion === activeVersion - 1
+      ? entryDiffFile
+      : null;
+  const readDiffOldText =
+    readDiffForActiveVersion !== null ? (readDiffForActiveVersion.oldText ?? null) : null;
+  const readDiffNewText =
+    readDiffForActiveVersion !== null ? (readDiffForActiveVersion.newText ?? content) : null;
 
   const changedHeadingIds = useMemo(() => {
     if (
@@ -394,13 +418,17 @@ export function ArtifactDocumentView({
   }, [collectHeadingElements, headings.length]);
 
   const handleReadScroll = useCallback(() => {
-    if (Date.now() < headingScrollLockUntilRef.current) return;
     if (scrollFrameRef.current !== null) return;
     scrollFrameRef.current = requestAnimationFrame(() => {
       scrollFrameRef.current = null;
+      const scroller = scrollportRef.current;
+      if (scroller !== null && mode === "read") {
+        const past = scroller.scrollTop > BREADCRUMB_SCROLL_THRESHOLD;
+        setScrolledPastHeader((prev) => (prev === past ? prev : past));
+      }
       syncActiveHeading();
     });
-  }, [syncActiveHeading]);
+  }, [mode, syncActiveHeading]);
 
   useEffect(
     () => () => {
@@ -426,7 +454,8 @@ export function ArtifactDocumentView({
       if (targetEl === undefined) return;
       const scrollerRect = scroller.getBoundingClientRect();
       const targetRect = targetEl.getBoundingClientRect();
-      const top = Math.max(0, scroller.scrollTop + targetRect.top - scrollerRect.top - 24);
+      const topOffset = mode === "read" && headings.length >= 2 ? 52 : 24;
+      const top = Math.max(0, scroller.scrollTop + targetRect.top - scrollerRect.top - topOffset);
       scroller.scrollTo({ top, behavior });
     },
     [collectHeadingElements, headings, mode],
@@ -444,6 +473,17 @@ export function ArtifactDocumentView({
     });
     return () => cancelAnimationFrame(frame);
   }, [anchor, anchorSeq, headings, mode, scrollToHeadingIndex]);
+
+  useEffect(() => {
+    if (mode !== "read") return;
+    const bodyEl = markdownBodyRef.current;
+    if (bodyEl === null) return;
+    return applyDocumentReadEnhancements(bodyEl, {
+      activeVersion,
+      oldText: readDiffOldText,
+      newText: readDiffNewText,
+    });
+  }, [activeVersion, content, mode, readDiffNewText, readDiffOldText]);
 
   useEffect(() => {
     if (mode !== "read") return;
@@ -506,6 +546,64 @@ export function ArtifactDocumentView({
     headings.length >= 2;
   const showZoomPill = layoutTier !== "narrow" && containerWidth >= ZOOM_PILL_MIN_WIDTH;
   const tocPresence = usePresenceExit(showDockedToc, 150);
+
+  const safeActiveHeadingIndex =
+    headings.length > 0 ? Math.min(Math.max(0, activeHeadingIndex), headings.length - 1) : 0;
+  const activeHeading = headings[safeActiveHeadingIndex];
+  const minHeadingDepth = useMemo(
+    () =>
+      headings.length === 0
+        ? 1
+        : headings.reduce((min, item) => (item.depth < min ? item.depth : min), headings[0]!.depth),
+    [headings],
+  );
+  const showBreadcrumb = mode === "read" && headings.length >= 2 && scrolledPastHeader;
+  const breadcrumbPresence = usePresenceExit(showBreadcrumb, 150);
+
+  useEffect(() => {
+    const scroller = scrollportRef.current;
+    const past =
+      mode === "read" &&
+      headings.length >= 2 &&
+      scroller !== null &&
+      scroller.scrollTop > BREADCRUMB_SCROLL_THRESHOLD;
+    setScrolledPastHeader((prev) => (prev === past ? prev : past));
+  }, [activeVersion, artifactId, headings.length, mode]);
+
+  useEffect(() => {
+    if (!showBreadcrumb) setBreadcrumbOpen(false);
+  }, [showBreadcrumb]);
+
+  const handleDismissBreadcrumb = useCallback((nextOpen: boolean) => {
+    if (!nextOpen) setBreadcrumbOpen(false);
+  }, []);
+
+  useDismissOnOutsidePointer(
+    breadcrumbTriggerRef,
+    breadcrumbOpen && showBreadcrumb,
+    handleDismissBreadcrumb,
+    breadcrumbMenuRef,
+  );
+
+  useEffect(() => {
+    if (!breadcrumbOpen) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setBreadcrumbOpen(false);
+        breadcrumbTriggerRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [breadcrumbOpen]);
+
+  useEffect(() => {
+    if (breadcrumbOpen) {
+      breadcrumbActiveItemRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [breadcrumbOpen]);
 
   if (mode === "compare") {
     if (compareToVersion <= 1 || compareFromVersion === compareToVersion) {
@@ -649,6 +747,20 @@ export function ArtifactDocumentView({
   }
 
   if (mode === "edit") {
+    const editAskAgentSlot =
+      !isDeleted && artifactId !== undefined ? (
+        <ArtifactAskAgentPill
+          artifactId={artifactId}
+          title={title ?? artifactId}
+          version={activeVersion ?? 1}
+          variant="floating"
+          pendingDraftCount={pendingDraftCount}
+          onSendPendingDrafts={onSendPendingDrafts}
+          onNotify={onNotify}
+          t={t}
+        />
+      ) : undefined;
+
     return (
       <ArtifactDocumentEditor
         entryPath={entryPath}
@@ -659,6 +771,7 @@ export function ArtifactDocumentView({
         conflict={conflict}
         markdownLabels={markdownLabels}
         diffLabels={diffLabels}
+        askAgentSlot={editAskAgentSlot}
         onDraftChange={onDraftChange}
         onSave={onSave}
         onCancelEdit={onCancelEdit}
@@ -689,6 +802,87 @@ export function ArtifactDocumentView({
         data-artifact-read-stage=""
         data-has-zoom-pill={showZoomPill ? "true" : undefined}
       >
+        {breadcrumbPresence.mounted && activeHeading !== undefined && (
+          <div
+            className={css.breadcrumbDock}
+            data-artifact-reading-breadcrumb=""
+            data-leaving={breadcrumbPresence.leaving ? "true" : undefined}
+            inert={breadcrumbPresence.leaving || undefined}
+          >
+            <button
+              ref={breadcrumbTriggerRef}
+              type="button"
+              className={clsx(css.breadcrumbPill, breadcrumbOpen && css.breadcrumbPillOpen)}
+              aria-label={t("toc.title")}
+              aria-haspopup="menu"
+              aria-expanded={breadcrumbOpen}
+              title={activeHeading.text}
+              data-artifact-reading-breadcrumb-trigger=""
+              onClick={() => setBreadcrumbOpen((prev) => !prev)}
+            >
+              <span className={css.breadcrumbTitle}>{activeHeading.text}</span>
+              <span className={css.breadcrumbSep} aria-hidden="true">
+                ·
+              </span>
+              <span className={css.breadcrumbCount}>
+                {`${safeActiveHeadingIndex + 1} / ${headings.length}`}
+              </span>
+              <span
+                className={clsx(css.breadcrumbChevron, breadcrumbOpen && css.breadcrumbChevronOpen)}
+                aria-hidden="true"
+              >
+                <UiIcon icon={ArrowDown01Icon} size={12} />
+              </span>
+            </button>
+
+            {breadcrumbOpen && (
+              <div
+                ref={breadcrumbMenuRef}
+                className={css.breadcrumbMenu}
+                role="menu"
+                aria-label={t("toc.title")}
+                data-artifact-reading-breadcrumb-menu=""
+              >
+                {headings.map((heading) => {
+                  const active = heading.index === safeActiveHeadingIndex;
+                  const indent = Math.min(4, Math.max(0, heading.depth - minHeadingDepth));
+                  const slug = normalizeHeadingSlug(heading.id);
+                  const hasAnnotation = annotatedHeadingIds?.has(slug) === true;
+                  const hasChange = changedHeadingIds?.has(slug) === true;
+                  return (
+                    <button
+                      key={heading.id}
+                      ref={active ? breadcrumbActiveItemRef : undefined}
+                      type="button"
+                      role="menuitem"
+                      className={clsx(
+                        css.breadcrumbMenuItem,
+                        active && css.breadcrumbMenuItemActive,
+                      )}
+                      style={{ "--crumb-indent": indent } as CSSProperties}
+                      aria-current={active ? "location" : undefined}
+                      title={heading.text}
+                      data-breadcrumb-heading-index={heading.index}
+                      onClick={() => {
+                        setBreadcrumbOpen(false);
+                        scrollToHeadingIndex(heading.index, "smooth");
+                      }}
+                    >
+                      <span className={css.breadcrumbMenuItemText}>{heading.text}</span>
+                      {(hasChange || hasAnnotation) && (
+                        <span className={css.breadcrumbMenuItemDots} aria-hidden="true">
+                          {hasChange && <span className={css.breadcrumbChangedDot} />}
+                          {hasAnnotation && <span className={css.breadcrumbAnnotatedDot} />}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         <div
           ref={scrollportRef}
           className={css.readPane}

@@ -5,14 +5,15 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "reac
 import clsx from "clsx";
 import {
   ArrowRight01Icon,
+  ArrowTurnBackwardIcon,
   ArrowUpRight01Icon,
   BrowserIcon,
   Comment01Icon,
   Delete02Icon,
   File02Icon,
+  FolderLinksIcon,
   MoreHorizontalIcon,
   PencilEdit01Icon,
-  RotateLeft01Icon,
   Share01Icon,
   Tick02Icon,
   WorkflowSquare01Icon,
@@ -153,6 +154,10 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
   const kindLabel = t(kindLabelKey(item.kind));
   const activeShareCount = (item.shares ?? []).length;
   const sentCommentCount = item.sentCommentCount ?? 0;
+  const workspaceSyncPath =
+    !isTrash && item.workspaceSyncPath !== null && item.workspaceSyncPath.trim().length > 0
+      ? item.workspaceSyncPath.trim()
+      : null;
 
   const headerSection = (
     <div className={css.header}>
@@ -219,6 +224,12 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
             </span>
             <span className={css.time}>{relativeTime}</span>
           </>
+        )}
+        {workspaceSyncPath !== null && (
+          <span className={css.syncPathChip} title={workspaceSyncPath} data-artifact-sync-path="">
+            <UiIcon icon={FolderLinksIcon} size={10} />
+            <span className={css.syncPathText}>{workspaceSyncPath}</span>
+          </span>
         )}
         {activeShareCount > 0 && (
           <span className={css.statusBadge} title={t("share.title")}>
@@ -329,7 +340,7 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
             variant="outline"
             size="sm"
             disabled={isBusy}
-            icon={<UiIcon icon={RotateLeft01Icon} size={13} />}
+            icon={<UiIcon icon={ArrowTurnBackwardIcon} size={13} />}
             onClick={() => onRestore(item)}
           >
             {t("action.restore")}

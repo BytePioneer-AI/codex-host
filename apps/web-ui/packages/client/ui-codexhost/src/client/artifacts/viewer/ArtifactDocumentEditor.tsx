@@ -1,6 +1,12 @@
 /** WYSIWYG rich-text + Markdown source/split document editor with floating formatting pill and conflict banner. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Alert02Icon, Copy01Icon, GitCompareIcon } from "@hugeicons/core-free-icons";
+import {
+  Alert02Icon,
+  Copy01Icon,
+  Download01Icon,
+  GitCompareIcon,
+  SparklesIcon,
+} from "@hugeicons/core-free-icons";
 import {
   Button,
   DiffBlock,
@@ -15,6 +21,7 @@ import {
   type MarkdownLabels,
   type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { artifactsStore, resolveDefaultAskTarget } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import {
   ArtifactEditorFormatPill,
@@ -39,11 +46,57 @@ export interface ArtifactDocumentEditorProps {
   readonly conflict: ConflictState | null;
   readonly markdownLabels: MarkdownLabels;
   readonly diffLabels: DiffBlockLabels;
+  readonly askAgentSlot?: ReactNode | undefined;
   readonly onDraftChange: (next: string) => void;
   readonly onSave: (overrideBaseVersion?: number) => void;
   readonly onCancelEdit: () => void;
+  readonly onReloadLatest?: (() => void) | undefined;
+  readonly onAskAgentMerge?:
+    ((draftContent: string, latestContent: string | null) => void) | undefined;
   readonly onNotify: (message: string, tone?: "success") => void;
   readonly t: ArtifactsTranslate;
+}
+
+const MERGE_SNIPPET_MAX_CHARS = 3000;
+
+function truncateMergeSnippet(text: string): string {
+  if (text.length <= MERGE_SNIPPET_MAX_CHARS) return text;
+  return `${text.slice(0, MERGE_SNIPPET_MAX_CHARS)}\n...(truncated, total ${text.length} chars)`;
+}
+
+export function buildEditorConflictMergePrompt(params: {
+  readonly artifactId?: string | undefined;
+  readonly title?: string | undefined;
+  readonly entryPath: string;
+  readonly latestVersion: number;
+  readonly draftContent: string;
+  readonly latestContent: string | null;
+}): string {
+  const safeTitle = (params.title?.trim() || params.entryPath).replace(/[\r\n]+/gu, " ");
+  const headerRef =
+    params.artifactId !== undefined && params.artifactId.length > 0
+      ? `[${safeTitle.replace(/\[/gu, "(").replace(/\]/gu, ")")}](codexhost://artifact/${params.artifactId}?v=${params.latestVersion})`
+      : `「${safeTitle}」(v${params.latestVersion})`;
+  const sections: string[] = [
+    headerRef,
+    `编辑冲突合并请求：产物「${safeTitle}」(${params.entryPath}) 在编辑期间已更新至 v${params.latestVersion}。`,
+    "请保留双方有效改动，将下方「我的未保存草稿」与「最新正式版本」智能合并，并更新为新的产物版本。",
+    "",
+    "### 我的未保存草稿",
+    "```markdown",
+    truncateMergeSnippet(params.draftContent),
+    "```",
+  ];
+  if (params.latestContent !== null) {
+    sections.push(
+      "",
+      `### 当前最新版本 (v${params.latestVersion})`,
+      "```markdown",
+      truncateMergeSnippet(params.latestContent),
+      "```",
+    );
+  }
+  return sections.join("\n");
 }
 
 type EditLayout = "rich" | "source" | "split";
@@ -204,9 +257,12 @@ export function ArtifactDocumentEditor({
   conflict,
   markdownLabels,
   diffLabels,
+  askAgentSlot,
   onDraftChange,
   onSave,
   onCancelEdit,
+  onReloadLatest,
+  onAskAgentMerge,
   onNotify,
   t,
 }: ArtifactDocumentEditorProps): ReactNode {
@@ -216,13 +272,21 @@ export function ArtifactDocumentEditor({
   const [editLayout, setEditLayout] = useState<EditLayout>("rich");
   const [formatState, setFormatState] = useState<EditorFormatState>(EMPTY_FORMAT_STATE);
   const [showConflictDiff, setShowConflictDiff] = useState(false);
+  const [dismissedConflict, setDismissedConflict] = useState<ConflictState | null>(null);
+  const [mergingWithAgent, setMergingWithAgent] = useState(false);
 
   const effectiveEditLayout: EditLayout =
     !canSplitEdit && editLayout === "split" ? "source" : editLayout;
+  const activeConflict = conflict !== null && conflict !== dismissedConflict ? conflict : null;
 
   useEffect(() => {
-    if (conflict === null) setShowConflictDiff(false);
-  }, [conflict]);
+    if (conflict === null) {
+      setShowConflictDiff(false);
+      setDismissedConflict(null);
+    } else if (conflict !== dismissedConflict) {
+      setShowConflictDiff(false);
+    }
+  }, [conflict, dismissedConflict]);
 
   useEffect(() => {
     if (effectiveEditLayout === "rich") return;
@@ -248,9 +312,9 @@ export function ArtifactDocumentEditor({
   }, [canSplitEdit, t]);
 
   const conflictDiffHunks = useMemo<DiffHunk[]>(() => {
-    if (conflict === null || conflict.latestContent === null) return [];
-    return [{ path: entryPath, oldText: conflict.latestContent, newText: draft }];
-  }, [conflict, draft, entryPath]);
+    if (activeConflict === null || activeConflict.latestContent === null) return [];
+    return [{ path: entryPath, oldText: activeConflict.latestContent, newText: draft }];
+  }, [activeConflict, draft, entryPath]);
 
   const handleCopyDraft = useCallback(async () => {
     try {
@@ -261,11 +325,95 @@ export function ArtifactDocumentEditor({
     }
   }, [draft, onNotify, t]);
 
+  const handleReloadLatest = useCallback(() => {
+    if (activeConflict === null) return;
+    setShowConflictDiff(false);
+    setDismissedConflict(activeConflict);
+    if (onReloadLatest !== undefined) {
+      onReloadLatest();
+      return;
+    }
+    if (activeConflict.latestContent !== null) {
+      onDraftChange(activeConflict.latestContent);
+    }
+    const snap = artifactsStore.getSnapshot();
+    const inLibrary = artifactsStore.isLibraryActive();
+    const resolvedArtifactId = inLibrary
+      ? (snap.librarySelectedId ?? snap.active?.artifactId)
+      : (snap.active?.artifactId ?? snap.librarySelectedId);
+    const resolvedHostId = !inLibrary ? snap.active?.hostId : undefined;
+    if (resolvedArtifactId) {
+      artifactsStore.notifyMutation(resolvedArtifactId, resolvedHostId);
+    }
+    onNotify(
+      t("conflict.reloadedLatestToast", { latest: activeConflict.latestVersion }),
+      "success",
+    );
+  }, [activeConflict, onDraftChange, onNotify, onReloadLatest, t]);
+
+  const handleAskAgentMerge = useCallback(async () => {
+    if (activeConflict === null || mergingWithAgent) return;
+    if (onAskAgentMerge !== undefined) {
+      onAskAgentMerge(draft, activeConflict.latestContent);
+      return;
+    }
+    const snap = artifactsStore.getSnapshot();
+    const inLibrary = artifactsStore.isLibraryActive();
+    const resolvedArtifactId = inLibrary
+      ? (snap.librarySelectedId ?? snap.active?.artifactId ?? undefined)
+      : (snap.active?.artifactId ?? snap.librarySelectedId ?? undefined);
+    const summary =
+      resolvedArtifactId !== undefined
+        ? artifactsStore.findCachedSummary(resolvedArtifactId)?.summary
+        : undefined;
+    const originThreadId = summary?.originThreadId?.trim() || null;
+    const projectPath = summary?.projectPath?.trim() || null;
+    const prompt = buildEditorConflictMergePrompt({
+      artifactId: resolvedArtifactId,
+      title: summary?.title,
+      entryPath,
+      latestVersion: activeConflict.latestVersion,
+      draftContent: draft,
+      latestContent: activeConflict.latestContent,
+    });
+    const target = resolveDefaultAskTarget({
+      hasOriginThread: originThreadId !== null,
+      hasCurrentThread: artifactsStore.hasCurrentThread(),
+      inLibrary,
+    });
+
+    setMergingWithAgent(true);
+    try {
+      const outcome = await artifactsStore.dispatchAskAgent({
+        target,
+        prompt,
+        originThreadId,
+        projectPath,
+      });
+      if (outcome === "sent_current" || outcome === "sent_origin" || outcome === "started_new") {
+        onNotify(t("conflict.askAgentMergeSent"), "success");
+        return;
+      }
+      if (outcome === "inserted_draft" || artifactsStore.insertTextIntoActiveComposer(prompt)) {
+        onNotify(t("viewer.askAgentSent"), "success");
+        return;
+      }
+      try {
+        await writeClipboard(prompt);
+        onNotify(t("toast.copiedDraft"), "success");
+      } catch {
+        onNotify(t("error.saveFailed"));
+      }
+    } finally {
+      setMergingWithAgent(false);
+    }
+  }, [activeConflict, draft, entryPath, mergingWithAgent, onAskAgentMerge, onNotify, t]);
+
   const handleSaveShortcut = useCallback(() => {
     if (isDirty && !saving) {
-      onSave(conflict?.latestVersion);
+      onSave(activeConflict?.latestVersion);
     }
-  }, [conflict?.latestVersion, isDirty, onSave, saving]);
+  }, [activeConflict?.latestVersion, isDirty, onSave, saving]);
 
   const handleFormatCommand = useCallback(
     (command: EditorFormatCommand) => {
@@ -329,15 +477,15 @@ export function ArtifactDocumentEditor({
           </div>
         </div>
 
-        {conflict !== null && (
+        {activeConflict !== null && (
           <div className={css.conflictBanner} role="alert" data-artifact-conflict-banner="">
             <div className={css.conflictHeader}>
               <UiIcon icon={Alert02Icon} size={15} />
-              <span>{t("conflict.banner", { latest: conflict.latestVersion })}</span>
+              <span>{t("conflict.banner", { latest: activeConflict.latestVersion })}</span>
             </div>
             <p className={css.conflictDesc}>{t("conflict.description")}</p>
             <div className={css.conflictActions}>
-              {conflict.latestContent !== null && (
+              {activeConflict.latestContent !== null && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -355,11 +503,31 @@ export function ArtifactDocumentEditor({
               >
                 {t("action.copyDraft")}
               </Button>
+              {(activeConflict.latestContent !== null || onReloadLatest !== undefined) && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={saving || mergingWithAgent}
+                  icon={<UiIcon icon={Download01Icon} size={14} />}
+                  onClick={handleReloadLatest}
+                >
+                  {t("action.reloadLatest")}
+                </Button>
+              )}
               <Button
                 variant="tinted"
                 size="sm"
-                disabled={saving}
-                onClick={() => onSave(conflict.latestVersion)}
+                disabled={saving || mergingWithAgent}
+                icon={<UiIcon icon={SparklesIcon} size={14} />}
+                onClick={() => void handleAskAgentMerge()}
+              >
+                {t("action.askAgentMerge")}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={saving || mergingWithAgent}
+                onClick={() => onSave(activeConflict.latestVersion)}
               >
                 {t("action.saveOnLatest")}
               </Button>
@@ -423,13 +591,21 @@ export function ArtifactDocumentEditor({
             </div>
           )}
 
-          <ArtifactEditorFormatPill
-            mode={effectiveEditLayout === "rich" ? "rich" : "source"}
-            formatState={effectiveEditLayout === "rich" ? formatState : EMPTY_FORMAT_STATE}
-            disabled={saving}
-            onCommand={handleFormatCommand}
-            t={t}
-          />
+          <div className={css.editorBottomDock} data-artifact-editor-bottom-dock="">
+            <ArtifactEditorFormatPill
+              mode={effectiveEditLayout === "rich" ? "rich" : "source"}
+              formatState={effectiveEditLayout === "rich" ? formatState : EMPTY_FORMAT_STATE}
+              disabled={saving}
+              inline
+              onCommand={handleFormatCommand}
+              t={t}
+            />
+            {askAgentSlot !== undefined && askAgentSlot !== null && (
+              <div className={css.editorAskSlot} data-artifact-editor-ask-slot="">
+                {askAgentSlot}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

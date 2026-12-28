@@ -1,4 +1,4 @@
-/* Restrained inline workspace .md sync strip (rendered only when bound) and diff modal. */
+/* Restrained inline project file sync strip (rendered only when bound) and diff modal. */
 
 .bar {
   display: flex;
@@ -48,7 +48,8 @@
 .actions {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  flex-wrap: wrap;
+  gap: 4px;
   flex: none;
 }
 
@@ -85,6 +86,6 @@
 
 @media (pointer: coarse) {
   .actions :global(button) {
-    min-height: 40px;
+    min-height: 44px;
   }
 }

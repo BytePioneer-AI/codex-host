@@ -1,15 +1,17 @@
-/** Workspace `.md` bind/status/diff/pull/push controller and restrained bound strip for document artifacts. */
+/** Project file bind/status/diff/pull/push/auto-sync controller and restrained bound strip for all artifact kinds. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowDataTransferHorizontalIcon,
   Download01Icon,
   GitCompareIcon,
   RefreshIcon,
+  SparklesIcon,
   Unlink01Icon,
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import {
   ARTIFACT_ERROR_CODES,
+  type ArtifactKind,
   type ArtifactWorkspaceSyncResult,
   type ArtifactWorkspaceSyncState,
 } from "@codexhost/shared-contracts/artifacts";
@@ -20,21 +22,27 @@ import {
   Modal,
   Tag,
   UiIcon,
+  writeClipboard,
   type DiffHunk,
   type TagTone,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { ArtifactsApiError } from "../artifacts-api.ts";
 import { syncArtifactWorkspace } from "../artifacts-api-extra.ts";
-import { artifactsStore } from "../artifacts-store.ts";
+import { artifactsStore, resolveDefaultAskTarget } from "../artifacts-store.ts";
 import { buildArtifactDiffLabels } from "../artifact-format.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
+import { isSvgDiagramPath } from "./diagram-utils.ts";
 import css from "./WorkspaceSyncBar.module.css";
 
 export interface WorkspaceSyncBarProps {
   readonly artifactId: string;
   readonly title: string;
+  readonly kind: ArtifactKind;
+  readonly entryPath?: string | undefined;
   readonly headVersion: number;
   readonly workspaceSyncPath: string | null;
+  readonly originThreadId?: string | null | undefined;
+  readonly projectPath?: string | null | undefined;
   readonly bindModalOpen: boolean;
   readonly onBindModalOpenChange: (open: boolean) => void;
   readonly hostId?: string | undefined;
@@ -43,14 +51,88 @@ export interface WorkspaceSyncBarProps {
   readonly t: ArtifactsTranslate;
 }
 
-function suggestWorkspaceMdPath(title: string): string {
+const FOCUS_REFRESH_COOLDOWN_MS = 800;
+const MERGE_SNIPPET_MAX_CHARS = 2400;
+
+export function suggestWorkspacePath(
+  title: string,
+  kind: ArtifactKind = "document",
+  entryPath?: string,
+): string {
   const slug = title
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/gu, "-")
     .replace(/-+/gu, "-")
     .replace(/^-|-$/gu, "");
-  return `docs/${slug.length > 0 ? slug.slice(0, 60) : "artifact"}.md`;
+  const baseName = slug.length > 0 ? slug.slice(0, 60) : "artifact";
+  if (kind === "web") return `reports/${baseName}.html`;
+  if (kind === "diagram") {
+    const ext = entryPath !== undefined && isSvgDiagramPath(entryPath) ? "svg" : "mmd";
+    return `docs/${baseName}.${ext}`;
+  }
+  return `docs/${baseName}.md`;
+}
+
+function placeholderWorkspacePath(kind: ArtifactKind, entryPath?: string): string {
+  if (kind === "web") return "reports/index.html";
+  if (kind === "diagram") {
+    return entryPath !== undefined && isSvgDiagramPath(entryPath)
+      ? "docs/diagram.svg"
+      : "docs/diagram.mmd";
+  }
+  return "docs/design.md";
+}
+
+function truncateMergeText(text: string): string {
+  if (text.length <= MERGE_SNIPPET_MAX_CHARS) return text;
+  return `${text.slice(0, MERGE_SNIPPET_MAX_CHARS)}\n...(truncated, total ${text.length} chars)`;
+}
+
+function countLines(text: string): number {
+  return text.length === 0 ? 0 : text.split(/\r?\n/u).length;
+}
+
+export function buildWorkspaceMergePrompt(params: {
+  readonly artifactId: string;
+  readonly title: string;
+  readonly headVersion: number;
+  readonly boundPath: string;
+  readonly diffResult?: ArtifactWorkspaceSyncResult | null | undefined;
+}): string {
+  const safeTitle = params.title.trim().replace(/[\r\n]+/gu, " ") || params.artifactId;
+  const escapedLabel = safeTitle.replace(/\[/gu, "(").replace(/\]/gu, ")");
+  const link = `[${escapedLabel}](codexhost://artifact/${params.artifactId}?v=${params.headVersion})`;
+  const sections: string[] = [
+    link,
+    `本地文件同步冲突合并请求：产物「${safeTitle}」(v${params.headVersion}) 与项目本地文件 \`${params.boundPath}\` 出现双边修改分歧。`,
+    "请仔细比对产物版本与本地磁盘文件的双方改动，在不丢失任一方有效内容的前提下完成智能合并，并同步更新产物与本地项目文件。",
+  ];
+
+  const diff = params.diffResult;
+  if (
+    diff !== undefined &&
+    diff !== null &&
+    (diff.oldText !== undefined || diff.newText !== undefined)
+  ) {
+    const diskText = diff.state === "disk_ahead" ? (diff.newText ?? "") : (diff.oldText ?? "");
+    const artifactText = diff.state === "disk_ahead" ? (diff.oldText ?? "") : (diff.newText ?? "");
+    sections.push(
+      `差异摘要：产物 v${params.headVersion}（${countLines(artifactText)} 行，${artifactText.length} 字符）vs 本地文件 \`${params.boundPath}\`（${countLines(diskText)} 行，${diskText.length} 字符）。`,
+      "",
+      `### 产物当前版本 (v${params.headVersion})`,
+      "```",
+      truncateMergeText(artifactText),
+      "```",
+      "",
+      `### 本地项目文件 (${params.boundPath})`,
+      "```",
+      truncateMergeText(diskText),
+      "```",
+    );
+  }
+
+  return sections.join("\n");
 }
 
 function stateTone(state: ArtifactWorkspaceSyncState): TagTone {
@@ -72,8 +154,12 @@ function stateTone(state: ArtifactWorkspaceSyncState): TagTone {
 export function WorkspaceSyncBar({
   artifactId,
   title,
+  kind,
+  entryPath,
   headVersion,
   workspaceSyncPath,
+  originThreadId,
+  projectPath,
   bindModalOpen,
   onBindModalOpenChange,
   hostId,
@@ -84,7 +170,7 @@ export function WorkspaceSyncBar({
   const [syncInfo, setSyncInfo] = useState<ArtifactWorkspaceSyncResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [pathDraft, setPathDraft] = useState(
-    () => workspaceSyncPath ?? suggestWorkspaceMdPath(title),
+    () => workspaceSyncPath ?? suggestWorkspacePath(title, kind, entryPath),
   );
   const [diffModalOpen, setDiffModalOpen] = useState(false);
   const [diffResult, setDiffResult] = useState<ArtifactWorkspaceSyncResult | null>(null);
@@ -93,6 +179,12 @@ export function WorkspaceSyncBar({
   const activeArtifactIdRef = useRef(artifactId);
   activeArtifactIdRef.current = artifactId;
   const prevWorkspaceSyncPathRef = useRef(workspaceSyncPath);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const diffModalOpenRef = useRef(diffModalOpen);
+  diffModalOpenRef.current = diffModalOpen;
+  const autoSyncingRef = useRef(false);
+  const lastFocusRefreshAtRef = useRef(0);
 
   const diffLabels = useMemo(() => buildArtifactDiffLabels(t), [t]);
 
@@ -106,27 +198,62 @@ export function WorkspaceSyncBar({
   useEffect(() => {
     if (!bindModalOpen) return;
     setModalError(null);
-    setPathDraft(workspaceSyncPath ?? suggestWorkspaceMdPath(title));
-  }, [bindModalOpen, title, workspaceSyncPath]);
+    setPathDraft(workspaceSyncPath ?? suggestWorkspacePath(title, kind, entryPath));
+  }, [bindModalOpen, entryPath, kind, title, workspaceSyncPath]);
 
-  const refreshStatus = useCallback(async () => {
-    const requestedArtifactId = artifactId;
-    setLoading(true);
-    try {
-      const res = await syncArtifactWorkspace({
-        artifactId: requestedArtifactId,
-        action: "status",
-        hostId,
-      });
-      if (activeArtifactIdRef.current !== requestedArtifactId) return;
-      setSyncInfo(res);
-      if (res.boundPath) setPathDraft(res.boundPath);
-    } catch {
-      // Keep previous state on transient error.
-    } finally {
-      if (activeArtifactIdRef.current === requestedArtifactId) setLoading(false);
-    }
-  }, [artifactId, hostId]);
+  const refreshStatus = useCallback(
+    async (options?: {
+      readonly silent?: boolean | undefined;
+      readonly autoPullIfDiskAhead?: boolean | undefined;
+    }) => {
+      const requestedArtifactId = artifactId;
+      const silent = options?.silent === true;
+      if (!silent) setLoading(true);
+      try {
+        const res = await syncArtifactWorkspace({
+          artifactId: requestedArtifactId,
+          action: "status",
+          hostId,
+        });
+        if (activeArtifactIdRef.current !== requestedArtifactId) return;
+        setSyncInfo(res);
+        if (res.boundPath) setPathDraft(res.boundPath);
+
+        if (
+          options?.autoPullIfDiskAhead === true &&
+          res.state === "disk_ahead" &&
+          !busyRef.current &&
+          !diffModalOpenRef.current &&
+          !autoSyncingRef.current
+        ) {
+          autoSyncingRef.current = true;
+          try {
+            const pulled = await syncArtifactWorkspace({
+              artifactId: requestedArtifactId,
+              action: "pull",
+              baseVersion: res.headVersion,
+              expectedDiskSha256: res.diskSha256,
+              hostId,
+            });
+            if (activeArtifactIdRef.current !== requestedArtifactId) return;
+            setSyncInfo(pulled);
+            artifactsStore.notifyMutation(requestedArtifactId, hostId);
+            onSynced();
+            onNotify(t("sync.autoSyncedToast"), "success");
+          } catch {
+            // Keep disk_ahead indicator if auto-pull raced with another edit.
+          } finally {
+            autoSyncingRef.current = false;
+          }
+        }
+      } catch {
+        // Keep previous state on transient error.
+      } finally {
+        if (!silent && activeArtifactIdRef.current === requestedArtifactId) setLoading(false);
+      }
+    },
+    [artifactId, hostId, onNotify, onSynced, t],
+  );
 
   useEffect(() => {
     const prevPath = prevWorkspaceSyncPathRef.current;
@@ -137,6 +264,30 @@ export function WorkspaceSyncBar({
     }
     void refreshStatus();
   }, [refreshStatus, headVersion, workspaceSyncPath]);
+
+  useEffect(() => {
+    if (workspaceSyncPath === null || typeof window === "undefined") return;
+    const triggerSeamlessRefresh = (): void => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - lastFocusRefreshAtRef.current < FOCUS_REFRESH_COOLDOWN_MS) return;
+      lastFocusRefreshAtRef.current = now;
+      void refreshStatus({ silent: true, autoPullIfDiskAhead: true });
+    };
+    const handleVisibilityChange = (): void => {
+      if (document.visibilityState === "visible") triggerSeamlessRefresh();
+    };
+    window.addEventListener("focus", triggerSeamlessRefresh);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+    return () => {
+      window.removeEventListener("focus", triggerSeamlessRefresh);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
+    };
+  }, [refreshStatus, workspaceSyncPath]);
 
   const handleBind = async (): Promise<void> => {
     const trimmed = pathDraft.trim();
@@ -199,11 +350,14 @@ export function WorkspaceSyncBar({
   };
 
   const handleTransfer = async (action: "pull" | "push"): Promise<void> => {
-    const source = diffResult ?? syncInfo;
-    if (source === null || busy) return;
+    if (busy) return;
     setBusy(true);
     setModalError(null);
     try {
+      const source =
+        diffResult ??
+        syncInfo ??
+        (await syncArtifactWorkspace({ artifactId, action: "status", hostId }));
       const res = await syncArtifactWorkspace({
         artifactId,
         action,
@@ -229,12 +383,81 @@ export function WorkspaceSyncBar({
         if (latest !== null) {
           setSyncInfo(latest);
           setDiffResult(latest);
+          setDiffModalOpen(true);
         }
       } else {
-        setModalError(error instanceof Error ? error.message : t("sync.actionFailed"));
+        const message = error instanceof Error ? error.message : t("sync.actionFailed");
+        if (diffModalOpen) setModalError(message);
+        else onNotify(message);
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleAskAgentMerge = async (): Promise<void> => {
+    if (busy) return;
+    const targetPath = (syncInfo !== null ? syncInfo.boundPath : workspaceSyncPath) ?? "";
+    if (targetPath.length === 0) return;
+
+    setBusy(true);
+    setModalError(null);
+    try {
+      let latestDiff = diffResult;
+      if (
+        latestDiff === null ||
+        (latestDiff.oldText === undefined && latestDiff.newText === undefined)
+      ) {
+        latestDiff = await syncArtifactWorkspace({ artifactId, action: "diff", hostId }).catch(
+          () => null,
+        );
+        if (latestDiff !== null && activeArtifactIdRef.current === artifactId) {
+          setSyncInfo(latestDiff);
+          setDiffResult(latestDiff);
+        }
+      }
+
+      const prompt = buildWorkspaceMergePrompt({
+        artifactId,
+        title,
+        headVersion: latestDiff?.headVersion ?? syncInfo?.headVersion ?? headVersion,
+        boundPath: latestDiff?.boundPath ?? targetPath,
+        diffResult: latestDiff,
+      });
+      const normalizedOriginThreadId = originThreadId?.trim() || null;
+      const normalizedProjectPath = projectPath?.trim() || null;
+      const defaultTarget = resolveDefaultAskTarget({
+        hasOriginThread: normalizedOriginThreadId !== null,
+        hasCurrentThread: artifactsStore.hasCurrentThread(),
+        inLibrary: artifactsStore.isLibraryActive(),
+      });
+
+      const outcome = await artifactsStore.dispatchAskAgent({
+        target: defaultTarget,
+        prompt,
+        originThreadId: normalizedOriginThreadId,
+        projectPath: normalizedProjectPath,
+      });
+
+      if (outcome === "sent_current" || outcome === "sent_origin" || outcome === "started_new") {
+        setDiffModalOpen(false);
+        onNotify(t("sync.askAgentMergeSent"), "success");
+        return;
+      }
+      if (outcome === "inserted_draft" || artifactsStore.insertTextIntoActiveComposer(prompt)) {
+        setDiffModalOpen(false);
+        onNotify(t("viewer.askAgentSent"), "success");
+        return;
+      }
+      try {
+        await writeClipboard(prompt);
+        setDiffModalOpen(false);
+        onNotify(t("toast.copiedDraft"), "success");
+      } catch {
+        onNotify(t("sync.actionFailed"));
+      }
+    } finally {
+      if (activeArtifactIdRef.current === artifactId) setBusy(false);
     }
   };
 
@@ -242,6 +465,8 @@ export function WorkspaceSyncBar({
     syncInfo?.state ?? (workspaceSyncPath ? "synced" : "unbound");
   const boundPath = syncInfo !== null ? syncInfo.boundPath : workspaceSyncPath;
   const needsSync = state !== "unbound" && state !== "synced";
+  const isDiverged = state === "diverged";
+  const isDiffDiverged = (diffResult?.state ?? state) === "diverged";
   const showStrip = boundPath !== null && boundPath.length > 0;
 
   const diffHunks = useMemo<DiffHunk[]>(() => {
@@ -251,12 +476,12 @@ export function WorkspaceSyncBar({
     if (oldText === newText) return [];
     return [
       {
-        path: diffResult.boundPath ?? "document.md",
+        path: diffResult.boundPath ?? entryPath ?? "document.md",
         oldText,
         newText,
       },
     ];
-  }, [diffResult]);
+  }, [diffResult, entryPath]);
 
   return (
     <>
@@ -278,15 +503,46 @@ export function WorkspaceSyncBar({
 
           <div className={css.actions}>
             <Button
-              variant={needsSync ? "tinted" : "ghost"}
+              variant={isDiverged ? "outline" : needsSync ? "tinted" : "ghost"}
               size="sm"
-              className={css.actionBtn}
+              className={isDiverged || needsSync ? undefined : css.actionBtn}
               disabled={busy || loading}
               icon={<UiIcon icon={GitCompareIcon} size={12} />}
               onClick={() => void handleOpenDiff()}
             >
               {t("sync.compareAndSync")}
             </Button>
+            {isDiverged && (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy || loading}
+                  icon={<UiIcon icon={Download01Icon} size={12} />}
+                  onClick={() => void handleTransfer("pull")}
+                >
+                  {t("sync.pullFromDisk")}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy || loading}
+                  icon={<UiIcon icon={Upload01Icon} size={12} />}
+                  onClick={() => void handleTransfer("push")}
+                >
+                  {t("sync.pushToDisk")}
+                </Button>
+                <Button
+                  variant="tinted"
+                  size="sm"
+                  disabled={busy || loading}
+                  icon={<UiIcon icon={SparklesIcon} size={12} />}
+                  onClick={() => void handleAskAgentMerge()}
+                >
+                  {t("sync.askAgentMerge")}
+                </Button>
+              </>
+            )}
             <Button
               variant="ghost"
               size="sm"
@@ -335,7 +591,7 @@ export function WorkspaceSyncBar({
           <p className={css.modalHint}>{t("sync.bindModalHint")}</p>
           <Input
             value={pathDraft}
-            placeholder="docs/design.md"
+            placeholder={placeholderWorkspacePath(kind, entryPath)}
             disabled={busy}
             onChange={(event) => setPathDraft(event.currentTarget.value)}
           />
@@ -368,6 +624,16 @@ export function WorkspaceSyncBar({
                 onClick={() => void handleTransfer("pull")}
               >
                 {t("sync.pullFromDisk")}
+              </Button>
+            )}
+            {isDiffDiverged && (
+              <Button
+                variant="tinted"
+                disabled={busy}
+                icon={<UiIcon icon={SparklesIcon} size={14} />}
+                onClick={() => void handleAskAgentMerge()}
+              >
+                {t("sync.askAgentMerge")}
               </Button>
             )}
             <Button

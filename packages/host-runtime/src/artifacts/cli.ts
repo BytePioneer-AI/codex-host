@@ -55,7 +55,7 @@ Run \`codexhost artifact <command> --help\` for detailed usage.
 `;
 
 const ARTIFACT_SUBCOMMAND_HELP: Readonly<Record<string, string>> = {
-  create: `usage: codexhost artifact create --title <text> [--kind document|diagram|web] [--file <path|-> | --content <text> | --files-dir <dir>] [--entry <relPath>] [--note <text>] [--room <roomId>] [--json]
+  create: `usage: codexhost artifact create --title <text> [--kind document|diagram|web] [--file <path|-> | --content <text> | --files-dir <dir>] [--entry <relPath>] [--bind-workspace [relPath]] [--note <text>] [--room <roomId>] [--json]
 `,
   update: `usage: codexhost artifact update <artifactId> --base-version <N> [--patch-file <relPath>] [--old <text> --new <text>] [--patches-stdin] [--file <localPath|relPath=localPath>] [--files-dir <dir>] [--remove <relPath>] [--title <text>] [--note <text>] [--room <roomId>] [--json]
 `,
@@ -119,6 +119,7 @@ const VALUE_FLAGS = new Set([
 ]);
 
 const BOOLEAN_FLAGS = new Set(["--json", "--patches-stdin", "--all", "--reopen"]);
+const OPTIONAL_VALUE_FLAGS = new Set(["--bind-workspace"]);
 
 interface ParsedArtifactArgs {
   readonly positionals: string[];
@@ -142,6 +143,28 @@ function parseArtifactArguments(args: readonly string[]): ParsedArtifactArgs {
     if (token.startsWith("--")) {
       const eqIndex = token.indexOf("=");
       const name = eqIndex === -1 ? token : token.slice(0, eqIndex);
+      if (OPTIONAL_VALUE_FLAGS.has(name)) {
+        if (eqIndex !== -1) {
+          const value = token.slice(eqIndex + 1);
+          if (value.length === 0) throw invalid(`Missing value for ${name}`);
+          options.set(name, value);
+          const list = repeated.get(name) ?? [];
+          list.push(value);
+          repeated.set(name, list);
+        } else {
+          const next = args[i + 1];
+          if (next !== undefined && !next.startsWith("--") && next !== "-h") {
+            options.set(name, next);
+            const list = repeated.get(name) ?? [];
+            list.push(next);
+            repeated.set(name, list);
+            i += 1;
+          } else {
+            flags.add(name);
+          }
+        }
+        continue;
+      }
       if (!VALUE_FLAGS.has(name)) {
         throw invalid(`Unknown option '${name}'`);
       }
@@ -299,6 +322,17 @@ function defaultEntryForKind(kind: string): string {
   return "document.md";
 }
 
+function inferDefaultEntryForCreate(kind: string, fileSpecs: readonly string[]): string {
+  if (kind === "diagram" && fileSpecs.length === 1) {
+    const spec = fileSpecs[0]!;
+    const eqIndex = spec.indexOf("=");
+    if (eqIndex <= 0 && /\.svg$/iu.test(spec)) {
+      return "diagram.svg";
+    }
+  }
+  return defaultEntryForKind(kind);
+}
+
 function parseFileArgSpec(
   spec: string,
   defaultRelPath: string,
@@ -327,9 +361,11 @@ async function resolveFileInputs(input: {
 }): Promise<{
   readonly inlineFiles: CliArtifactInlineFileInput[];
   readonly diskFiles: CliArtifactDiskFileInput[];
+  readonly sourceDiskPaths: Map<string, string>;
 }> {
   const inlineFiles: CliArtifactInlineFileInput[] = [];
   const diskFiles: CliArtifactDiskFileInput[] = [];
+  const sourceDiskPaths = new Map<string, string>();
 
   for (const spec of input.specs) {
     const { relPath, source } = parseFileArgSpec(spec, input.defaultRelPath);
@@ -351,6 +387,7 @@ async function resolveFileInputs(input: {
     if (!info.isFile()) {
       throw invalid(`File '${source}' must be a regular file`);
     }
+    sourceDiskPaths.set(relPath, resolved);
     if (info.size > ARTIFACT_INLINE_FILE_MAX_BYTES) {
       diskFiles.push({ path: relPath, diskPath: resolved });
       continue;
@@ -367,7 +404,7 @@ async function resolveFileInputs(input: {
     });
   }
 
-  return { inlineFiles, diskFiles };
+  return { inlineFiles, diskFiles, sourceDiskPaths };
 }
 
 function formatDetailText(detail: ArtifactDetail): string {
@@ -468,29 +505,37 @@ export async function runArtifactCli(input: {
   const asJson = parsed.flags.has("--json") || formatOpt === "json";
 
   if (command === "create") {
-    rejectUnknownOptions(parsed, [
-      "--title",
-      "--kind",
-      "--file",
-      "--content",
-      "--files-dir",
-      "--entry",
-      "--note",
-      "--room",
-    ]);
+    rejectUnknownOptions(
+      parsed,
+      [
+        "--title",
+        "--kind",
+        "--file",
+        "--content",
+        "--files-dir",
+        "--entry",
+        "--bind-workspace",
+        "--note",
+        "--room",
+      ],
+      ["--bind-workspace"],
+    );
     if (parsed.positionals.length > 0) {
       throw invalid("artifact create takes no positional arguments");
     }
     const title = parsed.options.get("--title");
     if (!title || !title.trim()) throw invalid("artifact create requires --title <text>");
     const kind = parsed.options.get("--kind") ?? "document";
-    const entryPath = parsed.options.get("--entry") ?? defaultEntryForKind(kind);
     const fileSpecs = parsed.repeated.get("--file") ?? [];
+    const entryPath = parsed.options.get("--entry") ?? inferDefaultEntryForCreate(kind, fileSpecs);
     const inlineContent = parsed.options.get("--content");
     const filesDir = parsed.options.get("--files-dir");
+    const explicitBindPath = parsed.options.get("--bind-workspace");
+    const bindWorkspaceFlag = parsed.flags.has("--bind-workspace");
 
     const inlineFiles: CliArtifactInlineFileInput[] = [];
     const diskFiles: CliArtifactDiskFileInput[] = [];
+    let sourceDiskPaths = new Map<string, string>();
 
     if (inlineContent !== undefined) {
       if (Buffer.byteLength(inlineContent, "utf8") > ARTIFACT_INLINE_FILE_MAX_BYTES) {
@@ -514,11 +559,24 @@ export async function runArtifactCli(input: {
       });
       inlineFiles.push(...resolved.inlineFiles);
       diskFiles.push(...resolved.diskFiles);
+      sourceDiskPaths = resolved.sourceDiskPaths;
     }
     if (inlineFiles.length === 0 && diskFiles.length === 0 && !filesDir) {
       throw invalid(
         "artifact create requires --file <path|->, --content <text>, or --files-dir <dir>",
       );
+    }
+
+    let sourceDiskPath: string | undefined;
+    if (explicitBindPath === undefined && bindWorkspaceFlag) {
+      sourceDiskPath =
+        sourceDiskPaths.get(entryPath) ??
+        (sourceDiskPaths.size === 1 ? [...sourceDiskPaths.values()][0] : undefined);
+      if (!sourceDiskPath) {
+        throw invalid(
+          "--bind-workspace without a path requires a local --file <path> (or pass --bind-workspace <relPath>)",
+        );
+      }
     }
 
     const detail = await postControlRequest<ArtifactDetail>({
@@ -533,6 +591,10 @@ export async function runArtifactCli(input: {
         ...(inlineFiles.length > 0 ? { inlineFiles } : {}),
         ...(diskFiles.length > 0 ? { diskFiles } : {}),
         ...(filesDir !== undefined ? { diskDir: path.resolve(cwd, filesDir) } : {}),
+        ...(explicitBindPath !== undefined ? { workspaceSyncPath: explicitBindPath } : {}),
+        ...(explicitBindPath === undefined && bindWorkspaceFlag
+          ? { bindWorkspace: true, sourceDiskPath }
+          : {}),
         ...(parsed.options.get("--note") !== undefined
           ? { note: parsed.options.get("--note") }
           : {}),

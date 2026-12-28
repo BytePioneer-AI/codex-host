@@ -1,6 +1,6 @@
 /** Unified full-bleed ArtifactViewer shell for document, diagram, and web artifacts. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { RotateLeft01Icon } from "@hugeicons/core-free-icons";
+import { ArrowTurnBackwardIcon } from "@hugeicons/core-free-icons";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import {
   formatArtifactAnnotationsBlock,
@@ -9,7 +9,13 @@ import {
   type ArtifactCommentTargetScope,
   type ArtifactSummary,
 } from "@codexhost/shared-contracts/artifacts";
-import { Button, Toast, UiIcon, type MermaidImage } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Button,
+  Toast,
+  Tooltip,
+  UiIcon,
+  type MermaidImage,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { extractMarkdownHeadings } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/markdown-toc";
 import { remoteSessionHostIdOf } from "../../groups/derive.ts";
 import {
@@ -142,6 +148,13 @@ export function ArtifactViewer({
     state.detail?.artifact.deletedAt !== null && state.detail?.artifact.deletedAt !== undefined;
   const isDirty = state.mode === "edit" && state.draft !== state.content;
   const canEdit = state.detail?.artifact.kind === "document" && !isHistorical && !isDeleted;
+  const hasProjectPath =
+    typeof state.detail?.artifact.projectPath === "string" &&
+    state.detail.artifact.projectPath.trim().length > 0;
+  const isBindableKind =
+    state.detail?.artifact.kind === "document" ||
+    state.detail?.artifact.kind === "diagram" ||
+    state.detail?.artifact.kind === "web";
   const entryMediaType = state.detail?.files.find(
     (f) => f.path === state.detail?.artifact.entryPath,
   )?.mediaType;
@@ -464,8 +477,7 @@ export function ArtifactViewer({
           shareOpen={chrome.shareOpen}
           exporting={exportApi.exporting}
           showBindWorkspace={
-            state.detail.artifact.kind === "document" &&
-            state.detail.artifact.workspaceSyncPath === null
+            isBindableKind && hasProjectPath && state.detail.artifact.workspaceSyncPath === null
           }
           showBack={onBack !== undefined}
           onBack={onBack !== undefined ? () => guardUnsaved(onBack) : undefined}
@@ -524,26 +536,35 @@ export function ArtifactViewer({
               {t("action.returnLatest")}
             </Button>
             {!isDeleted && (
-              <Button
-                variant="tinted"
-                size="sm"
-                disabled={state.restoringVersion !== null}
-                icon={<UiIcon icon={RotateLeft01Icon} size={13} />}
-                onClick={() => void state.handleRestoreVersion(activeVersion)}
+              <Tooltip
+                label={t("action.restoreAsNewTooltip", { version: activeVersion })}
+                side="bottom"
               >
-                {t("action.restoreAsNew")}
-              </Button>
+                <Button
+                  variant="tinted"
+                  size="sm"
+                  disabled={state.restoringVersion !== null}
+                  icon={<UiIcon icon={ArrowTurnBackwardIcon} size={13} />}
+                  onClick={() => void state.handleRestoreVersion(activeVersion)}
+                >
+                  {t("action.restoreAsNew")}
+                </Button>
+              </Tooltip>
             )}
           </div>
         </div>
       )}
 
-      {state.detail !== null && state.detail.artifact.kind === "document" && !isDeleted && (
+      {state.detail !== null && isBindableKind && hasProjectPath && !isDeleted && (
         <WorkspaceSyncBar
           artifactId={artifactId}
           title={state.detail.artifact.title}
+          kind={state.detail.artifact.kind}
+          entryPath={state.detail.artifact.entryPath}
           headVersion={headVersion}
           workspaceSyncPath={state.detail.artifact.workspaceSyncPath}
+          originThreadId={state.detail.artifact.originThreadId}
+          projectPath={state.detail.artifact.projectPath}
           bindModalOpen={bindWorkspaceOpen}
           onBindModalOpenChange={setBindWorkspaceOpen}
           hostId={hostId}

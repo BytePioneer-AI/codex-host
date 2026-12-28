@@ -253,7 +253,12 @@ async function removeUnpreparedLock(
     if (!entry.startsWith(prefix)) continue;
     const pid = Number(entry.slice(prefix.length).split("-")[0]);
     if (Number.isSafeInteger(pid) && pid > 0 && !processIsAlive(pid)) {
-      await rm(path.join(directory, entry), { force: true });
+      try {
+        await rm(path.join(directory, entry), { force: true });
+      } catch {
+        // A claim we cannot remove still pins the lock. Leave it busy until the next recovery.
+        return;
+      }
     }
   }
   const claim = `${file}.recover-${process.pid}-${randomUUID()}`;

@@ -12,6 +12,8 @@ const snapshot = z.object({
   threadId: z.string(),
   harnessId: z.union([z.literal("codex"), harnessIdSchema]),
   status,
+  roleSlug: z.string().optional(),
+  roleName: z.string().optional(),
   turn: z.object({ turnId: z.string(), status }).nullable(),
   progress: z.array(z.object({ id: z.string(), turnId: z.string(), text: z.string() })),
   result: z.object({

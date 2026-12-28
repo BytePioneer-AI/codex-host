@@ -200,6 +200,28 @@ describe("Claude last-Turn rollback", () => {
     expect(session.initialState.effectiveModel).toEqual(model);
   });
 
+  it("keeps additional directories when the last Turn is rolled back to a pending Session", async () => {
+    const f = await fixture();
+    const additionalDirectories = [path.join(f.directory, "extra")];
+    const session = await unwrap(
+      f.adapter().open({
+        kind: "rollbackLastTurn",
+        cwd: f.directory,
+        sourceRef: f.sourceRef,
+        model,
+        additionalDirectories,
+      }),
+    );
+    expect(
+      await session.execute({
+        type: "turn.start",
+        turnId: hostTurnIdSchema.parse(randomUUID()),
+        input: [{ type: "text", text: "edited" }],
+      }),
+    ).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(f.transports[0]?.input).toMatchObject({ additionalDirectories }));
+  });
+
   it("reserves empty history, restores it in another Adapter and uses the same ID for edited input", async () => {
     const f = await fixture();
     const source = structuredClone(f.histories.get(f.sourceRef.nativeSessionId));

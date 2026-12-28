@@ -10,6 +10,10 @@ except ModuleNotFoundError as exc:
     from persistence.conversation.sessions import (
         INTERNAL_LISTING_SOURCES, NewSession, SessionOrder, SessionQuery, SessionWindow,
     )
+    try:
+        from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
+    except ImportError:
+        LEGACY_LOCAL_SOURCES = frozenset({'cli', 'tui', 'gui', 'desktop', 'oneshot', 'tool', 'acp'})
     from persistence_assembly import open_persistence, open_persistence_reader, profile_scope, store_location
     from session_rules.session_ids import new_session_id
 
@@ -72,9 +76,21 @@ except ModuleNotFoundError as exc:
         query = SessionQuery(order=SessionOrder.LAST_ACTIVE, exclude_sources=INTERNAL_LISTING_SOURCES,
             id_query=session_id, include_subagents=include_subagents)
         return [entry.as_list_row() for entry in db.store.sessions.list_sessions(query, SessionWindow(limit=None))]
+
+    def source_policy(db, session_id):
+        bindings = getattr(getattr(db, 'store', None), 'bindings', None)
+        if bindings is None or not hasattr(bindings, 'receipt'):
+            return None
+        try:
+            receipt = bindings.receipt(session_id)
+        except Exception:
+            return None
+        policy = getattr(receipt, 'policy', None)
+        return policy if isinstance(policy, dict) else None
 else:
     from hermes_state import SessionDB, _default_db_path as default_db_path
     from hermes_state_sessions import INTERNAL_LISTING_SOURCES
+    LEGACY_LOCAL_SOURCES = frozenset({'cli', 'tui', 'gui', 'desktop', 'oneshot', 'tool', 'acp'})
 
     def resume_display(db, session_id):
         return db.get_resume_conversations(session_id)[1]
@@ -82,4 +98,7 @@ else:
     def list_sessions(db, session_id, include_subagents):
         return db.list_sessions_rich(limit=-1, order_by_last_active=True,
             exclude_sources=list(INTERNAL_LISTING_SOURCES), id_query=session_id, include_subagents=include_subagents)
+
+    def source_policy(db, session_id):
+        return None
 `;

@@ -77,6 +77,7 @@ export {
   zoneSplit,
 } from "./engine/constraints.ts";
 export {
+  clampFloatRect,
   containsPoint,
   dividerSizes,
   DRAG_THRESHOLD,

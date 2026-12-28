@@ -6,10 +6,13 @@ import {
   formatGroupMemberMentionLink,
   parseAnnotatedMessage,
   parseGroupContextMessage,
+  type GroupMember,
+  type GroupRoom,
 } from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
 import {
   groupRosterFits,
+  isRoutedToGroupMember,
   packGroupContext,
   packGroupContextWithImages,
 } from "../src/group-context-packer.js";
@@ -117,10 +120,10 @@ it("keeps the newest messages under the UTF-8 budget and indexes omitted history
   const room = groupRoom([self]);
   // Each message stays within GROUP_SINGLE_MESSAGE_MAX_BYTES, while 6 combined exceed GROUP_CONTEXT_MAX_BYTES.
   const messages = [
-    "一".repeat(1_200),
-    "二".repeat(1_200),
-    "三".repeat(1_200),
-    "四".repeat(1_200),
+    "一".repeat(1_160),
+    "二".repeat(1_160),
+    "三".repeat(1_160),
+    "四".repeat(1_160),
     "🌙".repeat(900),
     "latest",
   ].map((text, i) => groupMessage(room.roomId, i + 1, text));
@@ -1134,4 +1137,45 @@ it("filters private whispers by visibleToMemberIds, marks visible ones private, 
   expect(carolCaughtUp.hasPrivateMessages).toBe(false);
   expect(carolCaughtUp.unreadMessageCount).toBe(0);
   expect(carolCaughtUp.packedMessageCount).toBe(0);
+});
+
+it("routes only addressed messages to members of a lightweight room, judged by the recipients recorded at post time", () => {
+  const lead = groupMember("lead", { displayName: "Lead" });
+  const worker = groupMember("worker", { displayName: "Worker" });
+  const peer = groupMember("peer", { displayName: "Peer" });
+  const room = groupRoom([lead, worker, peer], {
+    leaderMemberId: lead.memberId,
+    lightweightMode: true,
+  });
+  const messages = [
+    groupMessage(room.roomId, 1, "for the leader", { recipientMemberIds: [lead.memberId] }),
+    groupMessage(room.roomId, 2, "for the worker", { recipientMemberIds: [worker.memberId] }),
+    groupMessage(room.roomId, 3, "peer report", {
+      senderType: "agent",
+      senderMemberId: peer.memberId,
+      recipientMemberIds: [],
+    }),
+    groupMessage(room.roomId, 4, "everyone", { mentionAll: true, recipientMemberIds: [] }),
+    groupMessage(room.roomId, 5, "posted before the mode was on"),
+  ];
+  const seqs = (target: GroupRoom, member: GroupMember) =>
+    messages.filter((msg) => isRoutedToGroupMember(target, member, msg)).map((msg) => msg.seq);
+
+  expect(seqs(room, worker)).toEqual([2, 4, 5]);
+  expect(seqs(room, lead)).toEqual([1, 2, 3, 4, 5]);
+  expect(seqs({ ...room, lightweightMode: undefined }, worker)).toEqual([1, 2, 3, 4, 5]);
+  expect(seqs({ ...room, leaderMemberId: undefined }, worker)).toEqual([1, 2, 3, 4, 5]);
+
+  const rule = "You only receive messages addressed to you";
+  expect(packGroupContext(room, worker, messages)).toContain(
+    `${rule}; run "$CODEXHOST_CLI_PATH" group read ${room.roomId} if you need the rest of the room.`,
+  );
+  expect(packGroupContext(room, lead, messages)).not.toContain(rule);
+  expect(packGroupContext({ ...room, lightweightMode: undefined }, worker, messages)).not.toContain(
+    rule,
+  );
+  // A remote member's CLI reaches its own Host, which does not hold this room.
+  const remote = packGroupContext(room, { ...worker, hostId: "remote-peer:lab" }, messages);
+  expect(remote).toContain(`${rule}.`);
+  expect(remote).not.toContain("group read");
 });

@@ -1,6 +1,11 @@
 /** Browser-safe projection of the public CodexHost Thread Usage contract. */
 
-import type { AccountCreditsSnapshot, ThreadUsageSnapshot } from "@codexhost/shared-contracts";
+import type {
+  AccountBalanceSnapshot,
+  AccountCreditsSnapshot,
+  ThreadUsageSnapshot,
+  ThreadUsageSubagentRollup,
+} from "@codexhost/shared-contracts";
 
 export interface HostThreadUsage {
   readonly composerIndicators?: ThreadUsageSnapshot["composerIndicators"];
@@ -36,6 +41,8 @@ export type HostAccountProductUsage = NonNullable<AccountCreditsSnapshot["produc
 export interface CodexHostUsageProjection {
   readonly usage: HostThreadUsage | null;
   readonly accountCredits?: HostAccountCredits;
+  readonly accountBalance?: AccountBalanceSnapshot;
+  readonly subagentRollup?: ThreadUsageSubagentRollup;
 }
 
 declare module "@deepseek-ai/dsh-session-projection/types" {

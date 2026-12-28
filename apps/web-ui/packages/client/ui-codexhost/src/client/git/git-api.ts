@@ -22,6 +22,7 @@ import {
   type WebGitPullParams,
   type WebGitPushParams,
   type WebGitRemoveRepoParams,
+  type WebGitRemoveWorktreeParams,
   type WebGitReposParams,
   type WebGitReposResult,
   type WebGitStageParams,
@@ -83,6 +84,10 @@ export interface GitApi {
   repos(params: WebGitReposParams, options?: GitRpcOptions): Promise<WebGitReposResult>;
   addRepo(params: WebGitAddRepoParams, options?: GitRpcOptions): Promise<WebGitReposResult>;
   removeRepo(params: WebGitRemoveRepoParams, options?: GitRpcOptions): Promise<WebGitReposResult>;
+  removeWorktree(
+    params: WebGitRemoveWorktreeParams,
+    options?: GitRpcOptions,
+  ): Promise<WebGitReposResult>;
   status(params: WebGitStatusParams, options?: GitRpcOptions): Promise<WebGitStatusResult>;
   diff(params: WebGitDiffParams, options?: GitRpcOptions): Promise<WebGitDiffResult>;
   log(params: WebGitLogParams, options?: GitRpcOptions): Promise<WebGitLogResult>;
@@ -116,6 +121,8 @@ export const gitApi: GitApi = {
     callGitRpc<WebGitReposResult>(WEB_GIT_METHODS.addRepo, params, options),
   removeRepo: (params, options) =>
     callGitRpc<WebGitReposResult>(WEB_GIT_METHODS.removeRepo, params, options),
+  removeWorktree: (params, options) =>
+    callGitRpc<WebGitReposResult>(WEB_GIT_METHODS.removeWorktree, params, options),
   status: (params, options) =>
     callGitRpc<WebGitStatusResult>(WEB_GIT_METHODS.status, params, options),
   diff: (params, options) => callGitRpc<WebGitDiffResult>(WEB_GIT_METHODS.diff, params, options),

@@ -95,6 +95,41 @@ function createMockCtx(services: Record<string, unknown>): ClientContext {
   } as unknown as ClientContext;
 }
 
+describe("WebExtensionApi main panel navigation", () => {
+  it("only selects live main panels owned by this activation", () => {
+    let selected: string | undefined;
+    const services = {
+      slots: { inject: () => () => undefined },
+      layout: {
+        selectPanel(id: string) {
+          selected = id;
+        },
+      },
+    };
+    const managed = createWebExtensionApi({
+      ctx: createMockCtx(services),
+      document,
+      entry: createEntry(),
+      rpc: createMockRpc(),
+      onSettingsRevisionObserved: () => undefined,
+    });
+    const { register, openMain } = managed.api.panels;
+    const panel = { id: "inbox", title: "Inbox", render: () => undefined };
+    register({ ...panel, placement: "sidebar" });
+    expect(openMain?.("inbox")).toBe(false);
+    const remove = register({ ...panel, placement: "main" });
+    expect(openMain?.("cx-ext-panel:other:main:inbox")).toBe(false);
+    expect(selected).toBeUndefined();
+    expect(openMain?.("inbox")).toBe(true);
+    expect(selected).toBe("cx-ext-panel:sample-ext:main:inbox");
+    remove();
+    expect(openMain?.("inbox")).toBe(false);
+    register({ ...panel, placement: "main" });
+    managed.reclaim();
+    expect(openMain?.("inbox")).toBe(false);
+  });
+});
+
 describe("WebExtensionApi session context and composer-dock region", () => {
   it("returns null when sessions service is absent or no session is retained by mainView", () => {
     const absent = createWebExtensionApi({

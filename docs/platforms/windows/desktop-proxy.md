@@ -2,6 +2,12 @@
 
 此设置仅作用于 CodexHost 在 Windows 上新启动的官方 Codex Desktop，包括 Store 版和通过 CodexHost 启动的解压版。未设置代理地址时，桌面继续使用原有的 Chromium 代理策略。CodexHost 自带桌面、Web、独立启动的官方桌面、Host、CLI 和 Harness 的代理配置保持原样。
 
+## Host 与官方后端的系统代理
+
+在 Windows 上，CodexHost 会为自身的 Node 请求补充静态系统代理。启动官方 `codex app-server` 时，Host 会过滤这部分自动补充的 `HTTP_PROXY`、`HTTPS_PROXY` 和 `ALL_PROXY`，由官方后端自行读取系统代理。这样可以避免离线沙箱因继承本地代理端口而反复请求更新防火墙。
+
+启动 Host 前显式设置的代理变量仍会传给官方后端，即使地址与系统代理相同。仅依赖环境变量的命令行工具可能需要单独配置代理。代理设置不会授予沙箱额外的联网权限。
+
 ## 在 PowerShell 中启动
 
 设置代理地址和可选例外，等正在运行的任务结束后，**完整退出官方 Codex Desktop**，再从同一个 PowerShell 窗口执行 `codexhost launch`。

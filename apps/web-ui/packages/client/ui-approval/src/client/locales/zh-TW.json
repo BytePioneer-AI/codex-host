@@ -1,0 +1,13 @@
+{
+  "allowOnce": "允許一次",
+  "categoryFiles": "編輯檔案",
+  "categoryPermission": "權限請求",
+  "categoryTerminal": "終端機",
+  "collapse": "收合",
+  "detail.aria": "核准詳細資料",
+  "escalation": "允許執行工具 {toolName}？",
+  "expand": "展開",
+  "moreOptions": "更多允許選項",
+  "reject": "拒絕",
+  "waiting": "等待核准"
+}

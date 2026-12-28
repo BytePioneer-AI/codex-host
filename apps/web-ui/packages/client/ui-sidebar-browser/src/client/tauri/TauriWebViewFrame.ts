@@ -1,5 +1,6 @@
 /** Tauri 2 native child Webview navigation provider behind the shared BrowserFrame interface. */
 import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { isBrowserElementAnnotation } from "@codexhost/shared-contracts/browser-annotation";
 import type { SidebarBrowserForwardResponse } from "@codexhost/shared-contracts/sidebar-browser";
 import {
   emptyBrowserFrame,
@@ -115,7 +116,12 @@ export class TauriWebViewFrame implements BrowserFrame {
     deps?: TauriWebViewFrameDeps,
   ) {
     this.checkpoint = currentBrowserTarget(options.initial);
-    this.store = createSnapshotStore(emptyBrowserFrame());
+    this.store = createSnapshotStore({
+      ...emptyBrowserFrame(),
+      carrierKind: "tauri",
+      annotating: false,
+      annotateSupported: typeof this.bridge.setAnnotate === "function",
+    });
     this.isLocalOrigin = deps?.isLocalOrigin ?? defaultIsLocalOrigin;
     this.resolveForward = deps?.resolveForward ?? requestSidebarBrowserForward;
     this.unsubscribeEvents = this.bridge.subscribe((event) => {
@@ -167,6 +173,7 @@ export class TauriWebViewFrame implements BrowserFrame {
       error: undefined,
       externalUrl: undefined,
       portForward: undefined,
+      annotating: false,
     });
     this.persist(target);
 
@@ -222,7 +229,12 @@ export class TauriWebViewFrame implements BrowserFrame {
 
   goBack(): void {
     if (this.disposed || !this.ensured || !this.store.getSnapshot().canGoBack) return;
-    this.store.set({ ...this.store.getSnapshot(), loading: true, error: undefined });
+    this.store.set({
+      ...this.store.getSnapshot(),
+      loading: true,
+      error: undefined,
+      annotating: false,
+    });
     void this.bridge.navAction(this.webviewTabId, "back").catch((error: unknown) => {
       this.reportError(error);
     });
@@ -230,7 +242,12 @@ export class TauriWebViewFrame implements BrowserFrame {
 
   goForward(): void {
     if (this.disposed || !this.ensured || !this.store.getSnapshot().canGoForward) return;
-    this.store.set({ ...this.store.getSnapshot(), loading: true, error: undefined });
+    this.store.set({
+      ...this.store.getSnapshot(),
+      loading: true,
+      error: undefined,
+      annotating: false,
+    });
     void this.bridge.navAction(this.webviewTabId, "forward").catch((error: unknown) => {
       this.reportError(error);
     });
@@ -244,10 +261,26 @@ export class TauriWebViewFrame implements BrowserFrame {
       this.loadUrl(current.target);
       return;
     }
-    this.store.set({ ...current, loading: true, error: undefined });
+    this.store.set({ ...current, loading: true, error: undefined, annotating: false });
     void this.bridge.navAction(this.webviewTabId, "reload").catch((error: unknown) => {
       this.reportError(error);
     });
+  }
+
+  setAnnotate(enabled: boolean): void {
+    if (this.disposed || typeof this.bridge.setAnnotate !== "function") return;
+    if (!this.ensured) {
+      if (!enabled) this.setAnnotatingState(false);
+      return;
+    }
+    void this.bridge.setAnnotate(this.webviewTabId, enabled).then(
+      (active) => {
+        if (!this.disposed) this.setAnnotatingState(Boolean(active));
+      },
+      () => {
+        if (!this.disposed) this.setAnnotatingState(false);
+      },
+    );
   }
 
   dispose(): Promise<void> {
@@ -362,6 +395,22 @@ export class TauriWebViewFrame implements BrowserFrame {
       this.ensured = false;
       this.evicted = this.hasRequestedPage && this.store.getSnapshot().target !== undefined;
       this.lastSentBounds = undefined;
+      this.setAnnotatingState(false);
+      return;
+    }
+    if (event.kind === "annotateState") {
+      this.setAnnotatingState(event.active);
+      return;
+    }
+    if (event.kind === "annotated") {
+      if (isBrowserElementAnnotation(event.annotation)) {
+        const mapping = this.lookupForwardMapping(event.annotation.url);
+        const translated =
+          mapping === undefined ? undefined : translateForwardedUrl(event.annotation.url, mapping);
+        this.options.onElementAnnotated?.(
+          translated === undefined ? event.annotation : { ...event.annotation, url: translated },
+        );
+      }
       return;
     }
     if (event.kind === "openTab") {
@@ -473,7 +522,14 @@ export class TauriWebViewFrame implements BrowserFrame {
       ...current,
       loading: false,
       error: { code: undefined, description },
+      annotating: false,
     });
     this.syncBoundsIfEnsured();
+  }
+
+  private setAnnotatingState(active: boolean): void {
+    const current = this.store.getSnapshot();
+    if (current.annotating === active) return;
+    this.store.set({ ...current, annotating: active });
   }
 }

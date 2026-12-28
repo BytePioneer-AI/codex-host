@@ -4,6 +4,7 @@ import { cliCredentialsPath, readCliCredentials } from "./cli-credentials.js";
 import {
   DELEGATION_RUNTIME_ENDPOINT_ENV,
   DELEGATION_RUNTIME_TOKEN_ENV,
+  DELEGATION_THREAD_ID_ENV,
   DelegationControlError,
   EXTERNAL_CLIENT_TOKEN_ENV,
   EXTERNAL_CLIENT_TOKEN_FILE_ENV,
@@ -99,6 +100,12 @@ export async function resolveRuntimeConnection(
   if (endpoint || token) throw missingHostEnvironment(missing, false);
   const client = await clientToken(environment);
   if (!client) {
+    // A managed session process keeps its Thread identity marker even after its runtime credentials
+    // are cleared or filtered. Never let that incomplete session silently become the local CLI.
+    // CODEXHOST_CLI_PATH and CODEXHOST_CLI_NODE_PATH are not identity markers: both launchers set
+    // the CLI path on every command they forward, and an npm install without its own Node needs the
+    // Node path from the user.
+    if (environment[DELEGATION_THREAD_ID_ENV]) throw missingHostEnvironment(missing, false);
     const local = await readCliCredentials(cliCredentialsPath(environment));
     if (!local) throw missingHostEnvironment(missing, true);
     return { endpoint: local.endpoint, token: local.token, kind: "client" };

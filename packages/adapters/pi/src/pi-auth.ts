@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -30,6 +29,8 @@ const API_KEY_METHOD_PREFIX = "api-key:";
 const DEFAULT_LOGIN_READY_WAIT_MS = 4_500;
 const DEFAULT_SUBMIT_SETTLE_WAIT_MS = 1_500;
 const DEFAULT_MAX_LOGIN_LIFETIME_MS = 10 * 60_000;
+const PI_AUTH_INSTALLATION_ERROR =
+  "Pi in-app authentication requires the official Pi installer or an npm installation of @earendil-works/pi-coding-agent. Standalone binaries are not supported for in-app login.";
 
 const POPULAR_PROVIDER_ORDER = [
   "anthropic",
@@ -104,14 +105,20 @@ export interface PiModelRuntimeLike {
     providerId: string,
     type: "api_key" | "oauth",
     interaction: PiAuthInteraction,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; getDeviceId?: () => string },
   ): Promise<unknown>;
   logout(providerId: string, options?: { signal?: AbortSignal }): Promise<void>;
+}
+
+interface PiDeviceSettings {
+  getOrCreateDeviceId(): string;
+  flush(): Promise<void>;
 }
 
 export interface PiLoadedAuthRuntime {
   backend: PiAuthStorageBackend;
   runtime: PiModelRuntimeLike;
+  deviceSettings?: PiDeviceSettings;
 }
 
 export interface PiAuthOptions {
@@ -249,30 +256,26 @@ async function writeBackendApiKey(
   throw new Error("Pi auth storage backend does not support locked writes");
 }
 
-/** Dynamically loads the user's installed npm `@earendil-works/pi-coding-agent` runtime modules. */
+/** Load the auth runtime belonging to the selected Pi CLI. */
 async function loadInstalledPiAuthRuntime(
   command: string | undefined,
   environment: NodeJS.ProcessEnv,
   agentDir: string,
   authPath: string,
+  methodId?: string,
 ): Promise<PiLoadedAuthRuntime> {
   const resolved = resolvePiExecutable({
     ...(command ? { command } : {}),
     environment,
   });
-  let executable: string;
-  try {
-    executable = await realpath(resolved);
-  } catch {
+  if (!path.isAbsolute(resolved) || !existsSync(resolved)) {
     throw new PiUnsupportedLayoutError(
-      "Pi CLI executable was not found. Install @earendil-works/pi-coding-agent via npm to manage Pi credentials in app.",
+      "Pi CLI executable was not found. Use the official Pi installer or npm to manage Pi credentials in app.",
     );
   }
-  const packageDir = findPiPackageDirectory(executable);
+  const packageDir = findPiPackageDirectory(resolved);
   if (!packageDir) {
-    throw new PiUnsupportedLayoutError(
-      "Pi in-app authentication requires an npm installation of @earendil-works/pi-coding-agent. Standalone binaries are not supported for in-app login.",
-    );
+    throw new PiUnsupportedLayoutError(PI_AUTH_INSTALLATION_ERROR);
   }
 
   const authStoragePath = path.join(packageDir, "dist", "core", "auth-storage.js");
@@ -317,7 +320,19 @@ async function loadInstalledPiAuthRuntime(
     allowModelNetwork: false,
     refreshOnCreate: false,
   });
-  return { backend, runtime };
+  const loaded: PiLoadedAuthRuntime = { backend, runtime };
+  if (methodId !== `${OAUTH_METHOD_PREFIX}openai`) return loaded;
+
+  const settingsPath = path.join(packageDir, "dist", "core", "settings-manager.js");
+  if (!existsSync(settingsPath)) return loaded;
+  const { SettingsManager } = (await import(pathToFileURL(settingsPath).href)) as {
+    SettingsManager?: {
+      create(cwd: string, agentDir: string, options: { projectTrusted: boolean }): PiDeviceSettings;
+    };
+  };
+  const settings = SettingsManager?.create?.(process.cwd(), agentDir, { projectTrusted: false });
+  if (typeof settings?.getOrCreateDeviceId === "function") loaded.deviceSettings = settings;
+  return loaded;
 }
 
 function providerSortRank(id: string): number {
@@ -442,19 +457,13 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
     ...options.environment,
   });
 
-  const loadRuntime = async (): Promise<{
-    agentDir: string;
-    authPath: string;
-    backend: PiAuthStorageBackend;
-    runtime: PiModelRuntimeLike;
-  }> => {
+  const loadRuntime = async (methodId?: string): Promise<PiLoadedAuthRuntime> => {
     const env = effectiveEnv();
     const agentDir = resolvePiAgentDir(env);
     const authPath = path.join(agentDir, "auth.json");
-    const loaded = options.loadRuntime
-      ? await options.loadRuntime({ agentDir, authPath })
-      : await loadInstalledPiAuthRuntime(options.command, env, agentDir, authPath);
-    return { agentDir, authPath, ...loaded };
+    return options.loadRuntime
+      ? options.loadRuntime({ agentDir, authPath })
+      : loadInstalledPiAuthRuntime(options.command, env, agentDir, authPath, methodId);
   };
 
   const stopActiveLogin = (): void => {
@@ -484,7 +493,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
         map.set(record.name, record.source.label);
       }
     } catch {
-      // Missing agentDir or non-npm layout simply means no managed imports to list.
+      // A missing agentDir or unsupported layout means no managed imports to list.
     }
     return map;
   };
@@ -566,12 +575,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
         ...(overrides?.error ? { error: clampString(overrides.error, 1024) } : {}),
       });
     } catch (error) {
-      const message =
-        overrides?.error ??
-        sanitizeErrorMessage(
-          error,
-          "Pi in-app authentication requires an npm-installed @earendil-works/pi-coding-agent package.",
-        );
+      const message = overrides?.error ?? sanitizeErrorMessage(error, PI_AUTH_INSTALLATION_ERROR);
       return harnessAuthStatusSchema.parse({
         harnessId: piHarnessId,
         mode: "coexistence",
@@ -619,15 +623,13 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
       }
 
       if (params.action === "loginStart") {
-        let loaded: { backend: PiAuthStorageBackend; runtime: PiModelRuntimeLike };
+        const methodId = params.methodId.trim();
+        let loaded: PiLoadedAuthRuntime;
         try {
-          loaded = await loadRuntime();
+          loaded = await loadRuntime(methodId);
         } catch (error) {
           return buildStatus({
-            error: sanitizeErrorMessage(
-              error,
-              "Pi in-app authentication requires an npm-installed @earendil-works/pi-coding-agent package.",
-            ),
+            error: sanitizeErrorMessage(error, PI_AUTH_INSTALLATION_ERROR),
           });
         }
         if (disposed) {
@@ -640,8 +642,6 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
             error: "Pi Adapter is closed",
           });
         }
-
-        const methodId = params.methodId.trim();
 
         // API key flow
         if (methodId === API_KEY_METHOD_ID || methodId.startsWith(API_KEY_METHOD_PREFIX)) {
@@ -811,8 +811,12 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
           },
         };
 
+        const { deviceSettings } = loaded;
         void loaded.runtime
-          .login(providerId, "oauth", interaction, { signal: controller.signal })
+          .login(providerId, "oauth", interaction, {
+            signal: controller.signal,
+            ...(deviceSettings ? { getDeviceId: () => deviceSettings.getOrCreateDeviceId() } : {}),
+          })
           .then(() => {
             clearTimeout(session.timer);
             if (session.pendingPrompt) {
@@ -848,6 +852,8 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
         const waitTimer = setTimeout(() => session.readyResolve?.(), loginReadyWaitMs);
         await readyPromise;
         clearTimeout(waitTimer);
+        // Pi queues the first device ID write; a cancelled login may be retried immediately.
+        if (deviceSettings) await deviceSettings.flush();
 
         if (session.state === "succeeded") {
           const snapshot = buildActiveLoginSnapshot(session, "succeeded");
@@ -996,10 +1002,7 @@ export function createPiAuthCapability(options: PiAuthOptions = {}): HarnessAuth
         loaded = await loadRuntime();
       } catch (error) {
         return buildStatus({
-          error: sanitizeErrorMessage(
-            error,
-            "Pi in-app authentication requires an npm-installed @earendil-works/pi-coding-agent package.",
-          ),
+          error: sanitizeErrorMessage(error, PI_AUTH_INSTALLATION_ERROR),
         });
       }
       if (disposed) {

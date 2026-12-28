@@ -103,8 +103,18 @@
                     android:id="@+id/drawerStatusDot"
                     android:layout_width="6dp"
                     android:layout_height="6dp"
-                    android:layout_marginEnd="6dp"
+                    android:layout_marginEnd="5dp"
                     android:background="@drawable/bg_status_dot"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/drawerOnlineText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:fontFamily="sans-serif-medium"
+                    android:maxLines="1"
+                    android:textSize="10.5sp"
                     android:visibility="gone" />
 
                 <TextView

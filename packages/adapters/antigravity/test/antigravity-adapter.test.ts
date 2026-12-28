@@ -184,6 +184,16 @@ class FakeTransport implements AntigravityAcpTransportLike {
     this.result.resolve({ stopReason: "cancelled" });
   });
 }
+const ISOLATED_TEST_AUTH_SLOTS_DIR = path.join(os.tmpdir(), "codexhost-antigravity-test-no-slots");
+const ISOLATED_TEST_AUTH_DEPENDENCIES: NonNullable<
+  ConstructorParameters<typeof AntigravityAdapter>[0]
+>["authDependencies"] = {
+  storage: {
+    platform: "linux",
+    homeDirectory: path.join(os.tmpdir(), "codexhost-antigravity-test-no-auth"),
+    isWsl: async () => true,
+  },
+};
 const adapters: AntigravityAdapter[] = [];
 const directories: string[] = [];
 function fixture(
@@ -192,6 +202,8 @@ function fixture(
 ) {
   const transports: FakeTransport[] = [];
   const adapter = new AntigravityAdapter({
+    authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+    authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
     ...options,
     createTransport: (input) => {
       const transport = new FakeTransport(input);
@@ -266,6 +278,70 @@ it("keeps an unconfirmed startup shutdown visible across later attempts", async 
   await send("retry");
   await completed(outputs, "retry");
   expect(session.failedStartupReleased).toBe(false);
+});
+
+/** A Session after its first Turn, on an account that agy reads from a file in its home. */
+async function signedInSession(environment: NodeJS.ProcessEnv = {}) {
+  const home = await mkdtemp(path.join(os.tmpdir(), "agy-sample-account-"));
+  directories.push(home);
+  const tokenFile = path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+  await mkdir(path.dirname(tokenFile), { recursive: true });
+  const signIn = (email: string) =>
+    writeFile(tokenFile, JSON.stringify({ id_token_email: email, refresh_token: email }));
+  await signIn("old@example.com");
+  const { adapter, transports } = fixture(
+    {
+      command: path.join(home, "no-agy"),
+      environment: { HOME: home, USERPROFILE: home, ...environment },
+      authDependencies: {
+        storage: { platform: "linux", homeDirectory: home, isWsl: async () => true },
+      },
+    },
+    (transport) => {
+      transport.initialize.mockResolvedValue({
+        protocolVersion: 1,
+        agentInfo: { name: "agy", version: "1.6.4" },
+      });
+    },
+  );
+  const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+  (await start(session, transports)).result.resolve({ stopReason: "end_turn" });
+  await completed(outputs);
+  const { signal } = new AbortController();
+  const sample = () => {
+    const answer = required(session.sample?.({ instructions: "", input: "", signal }));
+    answer.catch(() => undefined);
+    return answer;
+  };
+  return { session, transports, sample, signIn, signOut: () => rm(tokenFile) };
+}
+
+it.each(["switched", "signed out"] as const)(
+  "does not sample when the account was %s during the Turn",
+  async (change) => {
+    const { session, transports, sample, signIn, signOut } = await signedInSession();
+    await (change === "switched" ? signIn("new@example.com") : signOut());
+    await expect(sample()).rejects.toThrow(/account/u);
+    expect(transports).toHaveLength(1);
+    await session.close();
+  },
+);
+
+it("samples without an account when the environment holds the credentials of every process", async () => {
+  const { session, transports, sample, signOut } = await signedInSession({ GEMINI_API_KEY: "key" });
+  await signOut();
+  sample();
+  await vi.waitFor(() => expect(transports[1]?.handler).toBeDefined());
+  await session.close();
+});
+
+it("ends a running sample with its Session and waits until it has cleaned up", async () => {
+  const { session, transports, sample: request } = await signedInSession();
+  const sample = request();
+  await vi.waitFor(() => expect(transports[1]?.handler).toBeDefined());
+  await session.close();
+  expect(fs.existsSync(required(transports[1]).options.cwd)).toBe(false);
+  await expect(sample).rejects.toThrow();
 });
 
 /** CortexStepMetadata field 1 is the step's native creation time. */
@@ -472,6 +548,140 @@ describe("Antigravity ACP Session", () => {
       session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini")
         ?.supportedThinkingOptionIds,
     ).toEqual(["low", "high"]);
+  });
+  it("preserves per-model thinking efforts from availableModels, normalizes Extra to XHigh, and clamps on switch", async () => {
+    const { adapter, transports } = fixture();
+    const availableModels: AntigravityAcpAvailableModel[] = [
+      { modelId: "gemini-4-neon-low", name: "Gemini Neon (Low)" },
+      { modelId: "gemini-4-neon-medium", name: "Gemini Neon (Medium)" },
+      { modelId: "gemini-4-neon-high", name: "Gemini Neon (High)" },
+      { modelId: "gemini-4-neon-xhigh", name: "Gemini Neon (XHigh)" },
+      { modelId: "gemini-4-carbon-low", name: "Gemini Carbon (Low)" },
+      { modelId: "gemini-4-carbon-medium", name: "Gemini Carbon (Medium)" },
+      { modelId: "gemini-4-carbon-high", name: "Gemini Carbon (High)" },
+      { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    ];
+    const modelChoices = [
+      { value: "gemini-4-neon", name: "Gemini Neon" },
+      { value: "gemini-4-carbon", name: "Gemini Carbon" },
+      { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    ];
+    adapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.availableModels = availableModels;
+      transport.config = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          currentValue: "gemini-4-neon",
+          options: modelChoices,
+        },
+        {
+          id: "thought_level",
+          name: "Thinking",
+          currentValue: "xhigh",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+            { value: "xhigh", name: "Extra" },
+          ],
+        },
+      ];
+      transports.push(transport);
+      return transport;
+    };
+
+    const { session } = await sessionOf(await adapter.open({ kind: "create", cwd: process.cwd() }));
+    const transport = await start(session, transports);
+
+    expect(session.initialState.availableThinkingOptions).toEqual([
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium" },
+      { id: "high", label: "High" },
+      { id: "xhigh", label: "XHigh" },
+    ]);
+    expect(session.modelCatalog()).toMatchObject({
+      defaultModel: model("gemini-4-neon"),
+      defaultThinkingOptionId: "xhigh",
+      thinkingOptions: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "XHigh" },
+      ],
+    });
+    expect(session.modelCatalog()?.thinkingOptionsScope).toBeUndefined();
+    expect(
+      session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini-4-carbon")
+        ?.supportedThinkingOptionIds,
+    ).toEqual(["low", "medium", "high"]);
+    expect(
+      session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini-pro-orchestrator-neon")
+        ?.supportedThinkingOptionIds,
+    ).toEqual([]);
+
+    // Switching from an xhigh model to a high-capped model clamps effectiveThinkingOptionId to high
+    // while keeping xhigh available on gemini-4-neon in the session catalog.
+    transport.setConfigOption.mockImplementation(async (id, value) => {
+      if (id === "model" && value === "gemini-4-carbon") {
+        transport.config = [
+          {
+            id: "model",
+            category: "model",
+            name: "Model",
+            currentValue: "gemini-4-carbon",
+            options: modelChoices,
+          },
+          {
+            id: "thought_level",
+            name: "Thinking",
+            currentValue: "xhigh",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "medium", name: "Medium" },
+              { value: "high", name: "High" },
+            ],
+          },
+        ];
+      } else if (id === "thought_level") {
+        transport.config = transport.config.map((entry) =>
+          entry.id === "thought_level" ? { ...entry, currentValue: value } : entry,
+        );
+      } else if (id === "model" && value === "gemini-pro-orchestrator-neon") {
+        transport.config = [
+          {
+            id: "model",
+            category: "model",
+            name: "Model",
+            currentValue: "gemini-pro-orchestrator-neon",
+            options: modelChoices,
+          },
+        ];
+      }
+      return transport.config;
+    });
+
+    expect(
+      await session.execute({ type: "model.select", model: model("gemini-4-carbon") }),
+    ).toEqual({ ok: true, value: { completed: true } });
+    expect(session.initialState.effectiveModel).toEqual(model("gemini-4-carbon"));
+    expect(session.initialState.effectiveThinkingOptionId).toBe("high");
+    expect(
+      session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini-4-neon")
+        ?.supportedThinkingOptionIds,
+    ).toEqual(["low", "medium", "high", "xhigh"]);
+
+    expect(
+      await session.execute({
+        type: "model.select",
+        model: model("gemini-pro-orchestrator-neon"),
+      }),
+    ).toEqual({ ok: true, value: { completed: true } });
+    expect(session.initialState.effectiveModel).toEqual(model("gemini-pro-orchestrator-neon"));
+    expect(session.initialState.effectiveThinkingOptionId).toBeUndefined();
+    expect(session.initialState.availableThinkingOptions).toEqual([]);
   });
   it("reconciles colon-delimited and grouped ACP model options via availableModels", async () => {
     const groupedConfig = (): AntigravityAcpConfigOption[] => [
@@ -1170,6 +1380,8 @@ describe("Antigravity ACP Session", () => {
     const gate = deferred<InitializeResponse>();
     let transport: FakeTransport | undefined;
     const adapter = new AntigravityAdapter({
+      authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+      authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
       createTransport: (options) => {
         transport = new FakeTransport(options);
         transport.initialize.mockReturnValue(gate.promise);
@@ -1340,6 +1552,136 @@ describe("Antigravity ACP Session", () => {
       ]);
     } finally {
       resume.resolve(undefined);
+      db.close();
+    }
+  });
+  it("forks earlier persisted turns on a resumed session while a newer turn or subagent runs", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "agy-live-fork-resumed-"));
+    directories.push(home);
+    const activePrompt = deferred<AntigravityPromptResult>();
+    const { adapter, transports } = fixture(
+      { environment: { HOME: home, USERPROFILE: home } },
+      (transport, index) => {
+        if (index === 0) transport.result = activePrompt;
+      },
+    );
+    const nativeRef = ref();
+    const db = await createNativeHistoryDatabase(home, nativeRef.nativeSessionId);
+    db.exec(`PRAGMA journal_mode = WAL;
+      ALTER TABLE steps ADD COLUMN metadata BLOB;
+      CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT);
+      CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);`);
+    db.prepare("INSERT INTO trajectory_meta VALUES (?, ?)").run(
+      randomUUID(),
+      nativeRef.nativeSessionId,
+    );
+    userStep(db, 0, "turn 0");
+    answerStep(db, 1, "answer 0");
+    userStep(db, 2, "turn 1");
+    answerStep(db, 3, "answer 1");
+    const subActive = randomUUID();
+    const summaryPath = path.join(home, ".gemini", "antigravity-cli", "conversation_summaries.db");
+    const summaries = new DatabaseSync(summaryPath);
+    summaries.exec(
+      "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, status TEXT, step_count INTEGER, last_user_input_time TEXT, raw_summary BLOB, last_user_input_step_index INTEGER, last_modified_time TEXT, not_fully_idle INTEGER, killed INTEGER, parent_conversation_id TEXT)",
+    );
+    summaries
+      .prepare(
+        "INSERT INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_RUNNING', 4, '2026-01-01T00:00:00Z', ?, 2, '2026-01-01T00:00:00Z', 1, 0, NULL)",
+      )
+      .run(nativeRef.nativeSessionId, Buffer.from("main"));
+    try {
+      const source = await sessionOf(await adapter.open({ kind: "resume", cwd: home, nativeRef }));
+      const transport = await start(source.session, transports);
+      await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(1));
+
+      // Before turn-2's userStep commits, turn-0 already has cutoff=2 (turn-1) so it forks immediately.
+      const forkedEarly = await adapter.open({
+        kind: "fork",
+        cwd: home,
+        sourceRef: nativeRef,
+        checkpoint: { ...nativeRef, checkpointId: "turn-0" },
+      });
+      expect(forkedEarly).toMatchObject({ ok: true });
+      if (forkedEarly.ok) await forkedEarly.value.close();
+
+      // Commit turn-2 and spawn a running subagent owned by turn-2.
+      userStep(db, 4, "turn 2 active");
+      answerStep(db, 5, `spawned ${subActive}`);
+      summaries
+        .prepare(
+          "INSERT INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_RUNNING', 1, '2026-01-01T00:00:00Z', ?, 0, '2026-01-01T00:00:00Z', 1, 0, ?)",
+        )
+        .run(subActive, Buffer.from("sub"), nativeRef.nativeSessionId);
+      const forkedPrev = await adapter.open({
+        kind: "fork",
+        cwd: home,
+        sourceRef: nativeRef,
+        checkpoint: { ...nativeRef, checkpointId: "turn-1" },
+      });
+      expect(forkedPrev.ok).toBe(true);
+      if (forkedPrev.ok) {
+        const snap = await forkedPrev.value.readSnapshot();
+        assert(snap.ok);
+        expect(snap.value.turns.map((turn) => turn.input)).toEqual([
+          [{ type: "text", text: "turn 0" }],
+          [{ type: "text", text: "turn 1" }],
+        ]);
+        await forkedPrev.value.close();
+      }
+      activePrompt.resolve({ stopReason: "end_turn" });
+      await completed(source.outputs);
+    } finally {
+      summaries.close();
+      db.close();
+    }
+  });
+  it("forks earlier persisted turns on an idle session while background work is active", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "agy-live-fork-wake-idle-"));
+    directories.push(home);
+    const { adapter, transports } = fixture({ environment: { HOME: home, USERPROFILE: home } });
+    const nativeRef = ref();
+    const db = await createNativeHistoryDatabase(home, nativeRef.nativeSessionId);
+    db.exec(`PRAGMA journal_mode = WAL;
+      CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT);
+      CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);`);
+    db.prepare("INSERT INTO trajectory_meta VALUES (?, ?)").run(
+      randomUUID(),
+      nativeRef.nativeSessionId,
+    );
+    userStep(db, 0, "idle turn 0");
+    answerStep(db, 1, "idle answer 0");
+    systemStep(db, 2, "wake-bg", "task_notification");
+    answerStep(db, 3, "wake bg answer", "wake-bg");
+    try {
+      const source = await sessionOf(await adapter.open({ kind: "resume", cwd: home, nativeRef }));
+      const transport = await start(source.session, transports);
+      userStep(db, 4, "settled turn");
+      answerStep(db, 5, "settled answer");
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(source.outputs);
+      const spy = vi.spyOn(source.session, "hasBackgroundWork").mockReturnValue(true);
+      try {
+        const forked = await adapter.open({
+          kind: "fork",
+          cwd: home,
+          sourceRef: nativeRef,
+          checkpoint: { ...nativeRef, checkpointId: "turn-0" },
+        });
+        expect(forked).toMatchObject({ ok: true });
+        if (forked.ok) await forked.value.close();
+        const forkedWake = await adapter.open({
+          kind: "fork",
+          cwd: home,
+          sourceRef: nativeRef,
+          checkpoint: { ...nativeRef, checkpointId: "wake-2" },
+        });
+        expect(forkedWake).toMatchObject({ ok: true });
+        if (forkedWake.ok) await forkedWake.value.close();
+      } finally {
+        spy.mockRestore();
+      }
+    } finally {
       db.close();
     }
   });
@@ -2595,6 +2937,8 @@ describe("Antigravity ACP Session", () => {
   it("restores the original connection after a failed Skip permissions restart", async () => {
     const transports: FakeTransport[] = [];
     const adapter = new AntigravityAdapter({
+      authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+      authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
       createTransport: (options) => {
         const transport = new FakeTransport(options);
         transports.push(transport);
@@ -2782,6 +3126,8 @@ describe("Antigravity ACP Session", () => {
       ["thought_level", "high"],
     ]);
     const broken = new AntigravityAdapter({
+      authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+      authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
       createTransport: (input) => {
         const transport = new FakeTransport(input);
         transport.openSession.mockImplementation(async () => ({
@@ -4095,6 +4441,16 @@ describe("Antigravity foreground native commits", () => {
               });
         expect(executed).toEqual({ ok: true, value: { turnId: "t-local" } });
         await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(2));
+        expect(session.capabilities.steer).toBe(false);
+        expect((await session.readCapabilities()).steer).toBe(false);
+        await expect(
+          session.execute({
+            type: "turn.steer",
+            turnId: turnId("t-local"),
+            input: [{ type: "text", text: "follow-up during local command" }],
+          }),
+        ).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
+        expect(transport.steer).not.toHaveBeenCalled();
         required(transport.handler).onEvent({ type: "agent.text", text: "Local command output" });
         transport.result.resolve({ stopReason: "end_turn" });
         await completed(outputs, "t-local");
@@ -4126,6 +4482,7 @@ describe("Antigravity foreground native commits", () => {
       });
       expect(executed).toEqual({ ok: true, value: { turnId: "t-plan" } });
       await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(2));
+      expect(session.capabilities.steer).toBe(false);
       required(transport.handler).onEvent({ type: "agent.text", text: "Planned outline" });
       transport.result.resolve({ stopReason: "end_turn" });
       await completed(outputs, "t-plan");
@@ -5113,6 +5470,79 @@ describe("Antigravity idle wake Turns", () => {
       expect(lastCompactionIndex).toBeLessThan(turnDoneIndex);
       await session.close();
     } finally {
+      db.close();
+    }
+  });
+
+  it("requires a fresh native user step for a confirmed steer, even for repeated text", async () => {
+    const { session, transport, outputs, db } = await setup();
+    try {
+      // Legacy Hosts read the cached property or query without requesting a receipt.
+      expect(session.capabilities.confirmedSteer).toBeUndefined();
+      expect((await session.readCapabilities?.())?.confirmedSteer).toBeUndefined();
+      await expect(
+        session.readCapabilities?.({ requireConfirmation: true }),
+      ).resolves.toMatchObject({
+        steer: true,
+        confirmedSteer: "text",
+      });
+      expect((await session.readCapabilities?.())?.confirmedSteer).toBeUndefined();
+      const steer = session.execute({
+        type: "turn.steer",
+        turnId: turnId("t1"),
+        requireConfirmation: true,
+        input: [{ type: "text", text: "hello" }],
+      });
+      transport.result.resolve({ stopReason: "end_turn" });
+      // Neither the pre-existing "hello" nor the end of the superseded prompt is a receipt.
+      expect(await Promise.race([steer, setImmediate("pending")])).toBe("pending");
+      userStep(db, 2, "hello", "steered");
+      await expect(steer).resolves.toEqual({ ok: true, value: { accepted: true } });
+      required(transport.steerResults[0]).resolve({ stopReason: "end_turn" });
+      await completed(outputs);
+    } finally {
+      await session.close();
+      db.close();
+    }
+  });
+
+  it("refuses a confirmed steer without a readable boundary before submitting it", async () => {
+    const { session, transport, db } = await setup();
+    try {
+      // An unrelated step is visible but the first prompt has not committed its input yet.
+      db.exec("DELETE FROM steps WHERE step_type = 14");
+      const result = session.execute({
+        type: "turn.steer",
+        turnId: turnId("t1"),
+        requireConfirmation: true,
+        input: [{ type: "text", text: "hello" }],
+      });
+      // The original prompt with identical text finally arrives. This is not a steer receipt.
+      userStep(db, 2, "hello", "original");
+      await expect(result).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
+      expect(transport.steer).not.toHaveBeenCalled();
+    } finally {
+      await session.close();
+      db.close();
+    }
+  });
+
+  it("leaves a failed prompt unconfirmed after submission instead of enabling a replay", async () => {
+    const { session, transport, outputs, db } = await setup();
+    try {
+      const steer = session.execute({
+        type: "turn.steer",
+        turnId: turnId("t1"),
+        requireConfirmation: true,
+        input: [{ type: "text", text: "correction" }],
+      });
+      transport.result.resolve({ stopReason: "end_turn" });
+      userStep(db, 2, "unrelated input", "other");
+      required(transport.steerResults[0]).reject(new Error("late failure"));
+      await expect(steer).rejects.toThrow(/confirm/i);
+      await completed(outputs);
+    } finally {
+      await session.close();
       db.close();
     }
   });
@@ -6862,6 +7292,1024 @@ describe("native session titles", () => {
 
       transport.result.resolve({ stopReason: "end_turn" });
       await completed(outputs);
+    } finally {
+      await session.close();
+    }
+  });
+});
+
+describe("Antigravity non-blocking schedule decoupling", () => {
+  interface TrackedPrompt {
+    parts: readonly AntigravityPromptInputPart[];
+    handler: AntigravityActivePromptHandler;
+    deferred: ReturnType<typeof deferred<AntigravityPromptResult>>;
+    parked: boolean;
+  }
+
+  function enableParking(transport: FakeTransport) {
+    const prompts: TrackedPrompt[] = [];
+    let active: TrackedPrompt | null = null;
+    const parked = new Set<TrackedPrompt>();
+    transport.prompt = vi.fn(
+      (parts: readonly AntigravityPromptInputPart[], handler: AntigravityActivePromptHandler) => {
+        const entry: TrackedPrompt = {
+          parts,
+          handler,
+          deferred: deferred<AntigravityPromptResult>(),
+          parked: false,
+        };
+        active = entry;
+        prompts.push(entry);
+        transport.parts = parts;
+        transport.handler = handler;
+        transport.result = entry.deferred;
+        void entry.deferred.promise
+          .then(
+            () => {
+              if (active === entry) {
+                active = null;
+                transport.handler = undefined;
+              }
+              const wasParked = parked.delete(entry);
+              if (wasParked && parked.size === 0 && active === null && !transport.isClosed) {
+                transport.options.onParkedPromptSettled?.();
+              }
+            },
+            () => {
+              if (active === entry) {
+                active = null;
+                transport.handler = undefined;
+              }
+              parked.delete(entry);
+            },
+          )
+          .catch(() => undefined);
+        return entry.deferred.promise;
+      },
+    );
+    transport.parkActivePrompt = vi.fn(() => {
+      if (!active || transport.isClosed) return false;
+      active.parked = true;
+      parked.add(active);
+      active = null;
+      transport.handler = undefined;
+      return true;
+    });
+    transport.hasParkedPrompt = vi.fn(() => parked.size > 0);
+    transport.close = vi.fn(async () => {
+      transport.isClosed = true;
+      if (active) active.deferred.resolve({ stopReason: "cancelled" });
+      for (const entry of parked) entry.deferred.resolve({ stopReason: "cancelled" });
+      parked.clear();
+      active = null;
+      transport.handler = undefined;
+    });
+    return { prompts, parked };
+  }
+
+  async function appendTranscript(
+    home: string,
+    sessionId: string,
+    step: Record<string, unknown>,
+  ): Promise<void> {
+    const file = path.join(
+      home,
+      ".gemini",
+      "antigravity-cli",
+      "brain",
+      sessionId,
+      ".system_generated",
+      "logs",
+      "transcript.jsonl",
+    );
+    await mkdir(path.dirname(file), { recursive: true });
+    await fs.promises.appendFile(file, `${JSON.stringify(step)}\n`, "utf8");
+  }
+
+  async function makeHome(): Promise<{ home: string; env: NodeJS.ProcessEnv }> {
+    const home = await mkdtemp(path.join(os.tmpdir(), "agy-schedule-decouple-"));
+    directories.push(home);
+    const dataDir = path.join(home, "codexhost-data");
+    return {
+      home,
+      env: {
+        HOME: home,
+        USERPROFILE: home,
+        CODEXHOST_DATA_DIR: dataDir,
+      },
+    };
+  }
+
+  it("completes Turn early for DurationSeconds timer, keeps background work alive, and persists finite prompt window", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 60,
+        backgroundWaitRetryDelaysMs: [15, 25, 40],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      const transport = await start(session, transports, "t1");
+      const sessionId = required(transport.sessionId);
+      const handler = required(controller.prompts[0]?.handler);
+
+      handler.onEvent({
+        type: "tool.call",
+        toolCallId: "sched-1",
+        name: "schedule",
+        args: { DurationSeconds: 172_800, Prompt: "Check status in 48h" },
+        status: "in_progress",
+      });
+      handler.onEvent({
+        type: "tool.update",
+        toolCallId: "sched-1",
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/timer-48h",
+      });
+      handler.onEvent({ type: "agent.text", text: "Timer scheduled for 48 hours." });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_200, size: 100_000 });
+
+      // Underlying session/prompt is never resolved, yet the turn completes promptly.
+      await completed(outputs, "t1", 2_000);
+      expect(transport.parkActivePrompt).toHaveBeenCalledTimes(1);
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      const windows = await readPromptWindows(sessionId, env);
+      expect(windows).toHaveLength(1);
+      expect(Number.isFinite(windows[0]!.returnedAtMs)).toBe(true);
+      expect(windows[0]!.returnedAtMs).toBeGreaterThanOrEqual(windows[0]!.submittedAtMs);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("allows subsequent turn.start while parked, parks follow-up turn under active timer, and clears background work on manage_task(kill)", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 60,
+        backgroundWaitRetryDelaysMs: [15, 25, 40],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      const transport = await start(session, transports, "t1");
+      const sessionId = required(transport.sessionId);
+
+      // Turn 1: schedule a 48h timer and reply.
+      const h1 = required(controller.prompts[0]?.handler);
+      h1.onEvent({
+        type: "tool.call",
+        toolCallId: "sched-1",
+        name: "schedule",
+        args: { DurationSeconds: 172_800, Prompt: "Remind me in 48h" },
+        status: "in_progress",
+      });
+      h1.onEvent({
+        type: "tool.update",
+        toolCallId: "sched-1",
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/timer-48h",
+      });
+      h1.onEvent({ type: "agent.text", text: "Scheduled." });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_000, size: 100_000 });
+      await completed(outputs, "t1", 2_000);
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      // Turn 2: immediately send a follow-up turn while Turn 1's prompt is still parked.
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t2"),
+          input: [{ type: "text", text: "Read README.md" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t2" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(2));
+
+      // Mirror real agy: Turn 2 supersedes Turn 1's parked prompt on the wire.
+      controller.prompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await setImmediate();
+
+      // Turn 2 reads a file and replies without calling schedule; the original 48h timer still keeps
+      // Turn 2's prompt open in agy, so Turn 2 also settles early.
+      const h2 = required(controller.prompts[1]?.handler);
+      h2.onEvent({
+        type: "tool.call",
+        toolCallId: "read-1",
+        name: "read_file",
+        args: { Path: "README.md" },
+        status: "in_progress",
+      });
+      h2.onEvent({
+        type: "tool.update",
+        toolCallId: "read-1",
+        status: "completed",
+        rawOutput: "# Project",
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_500, size: 100_000 });
+      h2.onEvent({ type: "agent.text", text: "README describes the project." });
+      await appendTranscript(home, sessionId, {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_800, size: 100_000 });
+      await completed(outputs, "t2", 2_000);
+      expect(transport.parkActivePrompt).toHaveBeenCalledTimes(2);
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      // Turn 3: kill the timer via manage_task and return end_turn normally.
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t3"),
+          input: [{ type: "text", text: "Cancel the timer" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t3" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(3));
+      controller.prompts[1]!.deferred.resolve({ stopReason: "end_turn" });
+      await setImmediate();
+
+      const h3 = required(controller.prompts[2]?.handler);
+      h3.onEvent({
+        type: "tool.call",
+        toolCallId: "kill-1",
+        name: "manage_task",
+        args: { Action: "kill", TaskId: "timer-48h" },
+        status: "in_progress",
+      });
+      h3.onEvent({
+        type: "tool.update",
+        toolCallId: "kill-1",
+        status: "completed",
+        rawOutput: 'Task "timer-48h" killed',
+      });
+      h3.onEvent({ type: "agent.text", text: "Timer cancelled." });
+      h3.onResponse?.();
+      controller.prompts[2]!.deferred.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t3", 2_000);
+      expect(session.hasBackgroundWork()).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("publishes timer wake after early settle as turn.autonomous.completed without duplicating when old prompt later resolves", async () => {
+    const { home, env } = await makeHome();
+    const sessionId = randomUUID();
+    const db = await createNativeHistoryDatabase(home, sessionId);
+    let controller!: ReturnType<typeof enableParking>;
+    try {
+      db.exec("ALTER TABLE steps ADD COLUMN metadata BLOB");
+      userStep(db, 0, "Set a short timer");
+
+      const { adapter, transports } = fixture(
+        {
+          environment: env,
+          backgroundWaitSettleMs: 15,
+          backgroundWaitFallbackMs: 60,
+          backgroundWaitRetryDelaysMs: [15, 25, 40],
+        },
+        (transport) => {
+          controller = enableParking(transport);
+        },
+      );
+      const { session, outputs } = await sessionOf(
+        await adapter.open({ kind: "resume", cwd: home, nativeRef: ref(sessionId) }),
+      );
+      try {
+        const transport = await start(session, transports, "t1");
+        const h1 = required(controller.prompts[0]?.handler);
+        h1.onEvent({
+          type: "tool.call",
+          toolCallId: "sched-short",
+          name: "schedule",
+          args: { DurationSeconds: 15, Prompt: "Wake up and report" },
+          status: "in_progress",
+        });
+        h1.onEvent({
+          type: "tool.update",
+          toolCallId: "sched-short",
+          status: "completed",
+          rawOutput: "Tool is running as a background task with task id: sess/timer-15s",
+        });
+        h1.onEvent({ type: "agent.text", text: "Waiting 15 seconds." });
+        await appendTranscript(home, sessionId, {
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+        });
+        transport.eventHandler?.({ type: "usage.context", used: 900, size: 100_000 });
+        await completed(outputs, "t1", 2_000);
+
+        const windows = await readPromptWindows(sessionId, env);
+        expect(windows).toHaveLength(1);
+        const wakeAtMs = windows[0]!.returnedAtMs + 50;
+
+        // Timer fires while Turn 1 is parked: SQLite records wake step after returnedAtMs.
+        systemStep(db, 2, "timer-wake");
+        answerStep(db, 3, "Timer fired!", "timer-wake");
+        stampStep(db, 2, wakeAtMs);
+        transport.eventHandler?.({ type: "agent.text", text: "Timer fired!" });
+
+        await vi.waitFor(
+          () =>
+            expect(
+              events(outputs).filter((event) => event.type === "turn.autonomous.completed"),
+            ).toHaveLength(1),
+          { timeout: 3_000 },
+        );
+        const autonomous = events(outputs).find(
+          (event) => event.type === "turn.autonomous.completed",
+        );
+        assert(autonomous?.type === "turn.autonomous.completed");
+        expect(autonomous.snapshot.nativeTurnRef.nativeTurnKey).toBe("wake-2");
+
+        // Underlying parked session/prompt eventually resolves after the wake finishes.
+        controller.prompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+        await setImmediate();
+        expect(transport.hasParkedPrompt?.()).toBe(false);
+        expect(events(outputs).filter((event) => event.type === "turn.completed")).toHaveLength(1);
+        expect(
+          events(outputs).filter((event) => event.type === "turn.autonomous.completed"),
+        ).toHaveLength(1);
+        expect(events(outputs).filter((event) => event.type === "session.faulted")).toEqual([]);
+      } finally {
+        await session.close();
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  it("handles both non-daemon and daemon CronExpression schedules accurately", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 60,
+        backgroundWaitRetryDelaysMs: [15, 25, 40],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      // Non-daemon cron (IsDaemon omitted / false): settles early without blocking Turn completion.
+      const transport = await start(session, transports, "t-nondaemon");
+      const sessionId = required(transport.sessionId);
+      const h1 = required(controller.prompts[0]?.handler);
+      h1.onEvent({
+        type: "tool.call",
+        toolCallId: "cron-fg",
+        name: "schedule",
+        args: { CronExpression: "*/5 * * * *", Prompt: "Poll every 5m" },
+        status: "in_progress",
+      });
+      h1.onEvent({
+        type: "tool.update",
+        toolCallId: "cron-fg",
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/cron-fg-1",
+      });
+      h1.onEvent({ type: "agent.text", text: "Non-daemon cron active." });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_100, size: 100_000 });
+      await completed(outputs, "t-nondaemon", 2_000);
+      expect(transport.parkActivePrompt).toHaveBeenCalledTimes(1);
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      // Kill the non-daemon cron before testing IsDaemon: true.
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-kill-fg"),
+          input: [{ type: "text", text: "Kill non-daemon cron" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-kill-fg" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(2));
+      controller.prompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await setImmediate();
+      const h2 = required(controller.prompts[1]?.handler);
+      h2.onEvent({
+        type: "tool.call",
+        toolCallId: "kill-fg",
+        name: "manage_task",
+        args: { Action: "kill", TaskId: "cron-fg-1" },
+        status: "completed",
+        rawOutput: 'Task "cron-fg-1" killed',
+      });
+      h2.onResponse?.();
+      controller.prompts[1]!.deferred.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t-kill-fg", 2_000);
+      expect(session.hasBackgroundWork()).toBe(false);
+
+      // Daemon cron (IsDaemon: true): official end_turn returns normally, keeping hasBackgroundWork() true.
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-daemon-1"),
+          input: [{ type: "text", text: "Start daemon cron" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-daemon-1" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(3));
+      const h3 = required(controller.prompts[2]?.handler);
+      h3.onEvent({
+        type: "tool.call",
+        toolCallId: "cron-daemon-1",
+        name: "schedule",
+        args: { CronExpression: "0 * * * *", IsDaemon: true, Prompt: "Hourly daemon" },
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/daemon-1",
+      });
+      h3.onEvent({ type: "agent.text", text: "Daemon cron running." });
+      h3.onResponse?.();
+      controller.prompts[2]!.deferred.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t-daemon-1", 2_000);
+      expect(transport.parkActivePrompt).toHaveBeenCalledTimes(1);
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      // Clear via manage_task(kill).
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-daemon-kill"),
+          input: [{ type: "text", text: "Kill daemon cron" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-daemon-kill" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(4));
+      const h4 = required(controller.prompts[3]?.handler);
+      h4.onEvent({
+        type: "tool.call",
+        toolCallId: "kill-daemon-1",
+        name: "manage_task",
+        args: { Action: "kill", TaskId: "daemon-1" },
+        status: "completed",
+        rawOutput: 'Task "daemon-1" killed',
+      });
+      h4.onResponse?.();
+      controller.prompts[3]!.deferred.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t-daemon-kill", 2_000);
+      expect(session.hasBackgroundWork()).toBe(false);
+
+      // Clear via manage_task(list) reporting no background tasks.
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-daemon-2"),
+          input: [{ type: "text", text: "Start second daemon cron" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-daemon-2" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(5));
+      const h5 = required(controller.prompts[4]?.handler);
+      h5.onEvent({
+        type: "tool.call",
+        toolCallId: "cron-daemon-2",
+        name: "schedule",
+        args: { CronExpression: "0 * * * *", IsDaemon: true, Prompt: "Hourly daemon 2" },
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/daemon-2",
+      });
+      h5.onResponse?.();
+      controller.prompts[4]!.deferred.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t-daemon-2", 2_000);
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-daemon-list"),
+          input: [{ type: "text", text: "List tasks" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-daemon-list" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(6));
+      const h6 = required(controller.prompts[5]?.handler);
+      h6.onEvent({
+        type: "tool.call",
+        toolCallId: "list-empty",
+        name: "manage_task",
+        args: { Action: "list" },
+        status: "completed",
+        rawOutput: "No background tasks are currently running.",
+      });
+      h6.onResponse?.();
+      controller.prompts[5]!.deferred.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t-daemon-list", 2_000);
+      expect(session.hasBackgroundWork()).toBe(false);
+
+      // Clear via turn.cancel (agy session/cancel kills background tasks).
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-daemon-3"),
+          input: [{ type: "text", text: "Start third daemon cron" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-daemon-3" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(7));
+      const h7 = required(controller.prompts[6]?.handler);
+      h7.onEvent({
+        type: "tool.call",
+        toolCallId: "cron-daemon-3",
+        name: "schedule",
+        args: { CronExpression: "0 * * * *", IsDaemon: true, Prompt: "Hourly daemon 3" },
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/daemon-3",
+      });
+      h7.onResponse?.();
+      controller.prompts[6]!.deferred.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t-daemon-3", 2_000);
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-cancel"),
+          input: [{ type: "text", text: "Cancel me" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-cancel" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(8));
+      expect(await session.execute({ type: "turn.cancel", turnId: turnId("t-cancel") })).toEqual({
+        ok: true,
+        value: { cancellationRequested: true },
+      });
+      controller.prompts[7]!.deferred.resolve({ stopReason: "cancelled" });
+      await completed(outputs, "t-cancel", 2_000);
+      expect(session.hasBackgroundWork()).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("does not settle early while a non-daemon run_command is still running alongside a schedule", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 50,
+        backgroundWaitRetryDelaysMs: [15, 20],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      const transport = await start(session, transports, "t1");
+      const sessionId = required(transport.sessionId);
+      const handler = required(controller.prompts[0]?.handler);
+
+      handler.onEvent({
+        type: "tool.call",
+        toolCallId: "sched-1",
+        name: "schedule",
+        args: { DurationSeconds: 172_800, Prompt: "Check in 48h" },
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/timer-48h",
+      });
+      handler.onEvent({
+        type: "tool.call",
+        toolCallId: "cmd-1",
+        name: "run_command",
+        args: { CommandLine: "sleep 15", IsDaemon: false },
+        status: "in_progress",
+      });
+      handler.onEvent({ type: "agent.text", text: "Waiting for command to finish..." });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_100, size: 100_000 });
+
+      // Wait longer than settleMs + fallbackMs: must NOT settle while non-daemon command is active.
+      await new Promise((resolve) => setTimeout(resolve, 140));
+      expect(events(outputs).filter((event) => event.type === "turn.completed")).toHaveLength(0);
+      expect(transport.parkActivePrompt).not.toHaveBeenCalled();
+
+      // Now finish the command and deliver the final assistant reply.
+      handler.onEvent({
+        type: "tool.update",
+        toolCallId: "cmd-1",
+        status: "completed",
+        rawOutput: { output: "done", exit_code: 0 },
+      });
+      handler.onEvent({ type: "agent.text", text: "Command finished; timer remains scheduled." });
+      await appendTranscript(home, sessionId, {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_400, size: 100_000 });
+
+      await completed(outputs, "t1", 2_000);
+      expect(transport.parkActivePrompt).toHaveBeenCalledTimes(1);
+      expect(session.hasBackgroundWork()).toBe(true);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("clears non-daemon schedules when the last parked prompt resolves naturally without clearing daemon crons or park-replace", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 60,
+        backgroundWaitRetryDelaysMs: [15, 25, 40],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      const transport = await start(session, transports, "t-cron-only");
+      const sessionId = required(transport.sessionId);
+      const h1 = required(controller.prompts[0]?.handler);
+      h1.onEvent({
+        type: "tool.call",
+        toolCallId: "cron-fg-1",
+        name: "schedule",
+        args: { CronExpression: "*/5 * * * *", Prompt: "Check status" },
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/cron-fg-1",
+      });
+      h1.onEvent({ type: "agent.text", text: "Non-daemon cron scheduled." });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_000, size: 100_000 });
+      await completed(outputs, "t-cron-only", 2_000);
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      // Parked prompt resolves naturally with no active replacement prompt -> clears non-daemon cron.
+      controller.prompts[0]!.deferred.resolve({ stopReason: "end_turn" });
+      await vi.waitFor(() => expect(session.hasBackgroundWork()).toBe(false));
+
+      // Mixed non-daemon + daemon cron: natural resolve clears only the non-daemon cron.
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-mixed"),
+          input: [{ type: "text", text: "Start both crons" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-mixed" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(2));
+      const h2 = required(controller.prompts[1]?.handler);
+      h2.onEvent({
+        type: "tool.call",
+        toolCallId: "cron-fg-2",
+        name: "schedule",
+        args: { CronExpression: "*/5 * * * *", Prompt: "Temporary poll" },
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/cron-fg-2",
+      });
+      h2.onEvent({
+        type: "tool.call",
+        toolCallId: "cron-daemon-keep",
+        name: "schedule",
+        args: { CronExpression: "0 * * * *", IsDaemon: true, Prompt: "Hourly daemon" },
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/daemon-keep",
+      });
+      h2.onEvent({ type: "agent.text", text: "Both crons running." });
+      await appendTranscript(home, sessionId, {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_300, size: 100_000 });
+      await completed(outputs, "t-mixed", 2_000);
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      // park-replace: start t-replace before resolving prompts[1]; non-daemon cron stays alive until t-replace finishes.
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-replace"),
+          input: [{ type: "text", text: "Follow up while parked" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-replace" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(3));
+      controller.prompts[1]!.deferred.resolve({ stopReason: "end_turn" });
+      await setImmediate();
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      const h3 = required(controller.prompts[2]?.handler);
+      h3.onEvent({ type: "agent.text", text: "Still polling." });
+      await appendTranscript(home, sessionId, {
+        step_index: 5,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_600, size: 100_000 });
+      await completed(outputs, "t-replace", 2_000);
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      // Natural resolve clears cron-fg-2 but preserves cron-daemon-keep.
+      controller.prompts[2]!.deferred.resolve({ stopReason: "end_turn" });
+      await vi.waitFor(() => expect(transport.hasParkedPrompt?.()).toBe(false));
+      expect(session.hasBackgroundWork()).toBe(true);
+
+      // Killing the daemon cron now leaves zero active schedules.
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-kill-daemon"),
+          input: [{ type: "text", text: "Kill daemon" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-kill-daemon" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(4));
+      const h4 = required(controller.prompts[3]?.handler);
+      h4.onEvent({
+        type: "tool.call",
+        toolCallId: "kill-daemon",
+        name: "manage_task",
+        args: { Action: "kill", TaskId: "daemon-keep" },
+        status: "completed",
+        rawOutput: 'Task "daemon-keep" killed',
+      });
+      h4.onResponse?.();
+      controller.prompts[3]!.deferred.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t-kill-daemon", 2_000);
+      expect(session.hasBackgroundWork()).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("routes autonomous wake permissions and questions to a valid wake owner after parking without relaxing session checks", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 60,
+        backgroundWaitRetryDelaysMs: [15, 25, 40],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      const transport = await start(session, transports, "t-park");
+      const sessionId = required(transport.sessionId);
+      const h1 = required(controller.prompts[0]?.handler);
+
+      h1.onEvent({
+        type: "tool.call",
+        toolCallId: "sched-wake",
+        name: "schedule",
+        args: { DurationSeconds: 120, Prompt: "Run check" },
+        status: "completed",
+        rawOutput: "Tool is running as a background task with task id: sess/wake-timer",
+      });
+      h1.onEvent({ type: "agent.text", text: "Waiting." });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_000, size: 100_000 });
+      await completed(outputs, "t-park", 2_000);
+      expect(transport.hasParkedPrompt?.()).toBe(true);
+
+      // Wrong sessionId must still be rejected.
+      await expect(
+        required(transport.interactionHandler).onPermission({
+          sessionId: "wrong-session",
+          toolCall: { toolCallId: "wake-wrong", name: "run_command", kind: "execute" },
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+        }),
+      ).resolves.toEqual({ outcome: { outcome: "cancelled" } });
+
+      // Autonomous wake emits a tool call, permission request, and question while Turn 1 is parked.
+      transport.eventHandler?.({
+        type: "tool.call",
+        toolCallId: "wake-cmd-1",
+        name: "run_command",
+        kind: "execute",
+        args: { command: "echo hi" },
+        status: "in_progress",
+      });
+      const permissionPromise = required(transport.interactionHandler).onPermission({
+        sessionId,
+        toolCall: { toolCallId: "wake-cmd-1", name: "run_command", kind: "execute" },
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      const questionPromise = required(transport.interactionHandler).onElicitation({
+        sessionId,
+        toolCallId: "wake-ask-1",
+        mode: "form",
+        message: "Proceed?",
+        requestedSchema: {
+          type: "object",
+          properties: { confirm: { type: "string", title: "Confirm" } },
+        },
+      } as Parameters<AntigravityActivePromptHandler["onElicitation"]>[0]);
+
+      await vi.waitFor(() =>
+        expect(outputs.filter((output) => output.kind === "interaction")).toHaveLength(2),
+      );
+      const wakeInteractions = outputs.flatMap((output) =>
+        output.kind === "interaction" ? [output.interaction] : [],
+      );
+      const approval = wakeInteractions.find((item) => item.type === "approval");
+      const question = wakeInteractions.find((item) => item.type === "question");
+      assert(approval?.type === "approval");
+      assert(question?.type === "question");
+      expect(approval.turnId).not.toBe("t-park");
+      expect(question.turnId).toBe(approval.turnId);
+      expect(events(outputs)).toContainEqual({
+        type: "turn.autonomous.started",
+        turnId: approval.turnId,
+        input: [],
+      });
+
+      expect(
+        await session.execute({
+          type: "interaction.respond",
+          interactionId: approval.interactionId,
+          response: { type: "approval", actionId: "allow" },
+        }),
+      ).toEqual({ ok: true, value: { accepted: true } });
+      await expect(permissionPromise).resolves.toEqual({
+        outcome: { outcome: "selected", optionId: "allow" },
+      });
+      // Wake owner stays open until its remaining question is answered.
+      expect(
+        events(outputs).some(
+          (event) => event.type === "turn.completed" && event.turnId === approval.turnId,
+        ),
+      ).toBe(false);
+
+      expect(
+        await session.execute({
+          type: "interaction.respond",
+          interactionId: question.interactionId,
+          response: { type: "question", answers: { confirm: ["yes"] }, cancelled: false },
+        }),
+      ).toEqual({ ok: true, value: { accepted: true } });
+      await expect(questionPromise).resolves.toEqual({
+        action: "accept",
+        content: { confirm: "yes" },
+      });
+      expect(events(outputs)).toContainEqual({
+        type: "turn.completed",
+        turnId: approval.turnId,
+        ephemeral: true,
+        outcome: { status: "succeeded" },
+      });
+
+      // Late permission for the already-settled wake tool must be cancelled.
+      await expect(
+        required(transport.interactionHandler).onPermission({
+          sessionId,
+          toolCall: { toolCallId: "wake-cmd-1", name: "run_command", kind: "execute" },
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+        }),
+      ).resolves.toEqual({ outcome: { outcome: "cancelled" } });
+
+      // Follow-up user turn succeeds cleanly after wake interaction completes.
+      expect(
+        await session.execute({
+          type: "turn.start",
+          turnId: turnId("t-after-wake"),
+          input: [{ type: "text", text: "All good" }],
+        }),
+      ).toEqual({ ok: true, value: { turnId: "t-after-wake" } });
+      await vi.waitFor(() => expect(controller.prompts).toHaveLength(2));
+      controller.prompts[1]!.handler.onResponse?.();
+      controller.prompts[1]!.deferred.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t-after-wake", 2_000);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("blocks early settle while a non-daemon run_command backgrounded past WaitMsBeforeAsync is still running alongside a schedule", async () => {
+    const { home, env } = await makeHome();
+    let controller!: ReturnType<typeof enableParking>;
+    const { adapter, transports } = fixture(
+      {
+        environment: env,
+        backgroundWaitSettleMs: 15,
+        backgroundWaitFallbackMs: 60,
+        backgroundWaitRetryDelaysMs: [15, 25, 40],
+      },
+      (transport) => {
+        controller = enableParking(transport);
+      },
+    );
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    try {
+      const transport = await start(session, transports, "t-bg-cmd");
+      const sessionId = required(transport.sessionId);
+      const h1 = required(controller.prompts[0]?.handler);
+
+      h1.onEvent({
+        type: "tool.call",
+        toolCallId: "sched-bg-1",
+        name: "schedule",
+        status: "completed",
+        args: { DurationSeconds: 180, Prompt: "check release" },
+        rawOutput: `Tool is running as a background task with task id: ${sessionId}/task-10`,
+      });
+      h1.onEvent({
+        type: "tool.call",
+        toolCallId: "cmd-bg-1",
+        name: "run_command",
+        kind: "execute",
+        status: "in_progress",
+        args: { CommandLine: "sleep 12 && echo ok", WaitMsBeforeAsync: 10000 },
+      });
+      // Command exceeds WaitMsBeforeAsync and settles on ACP as completed while running in background.
+      h1.onEvent({
+        type: "tool.update",
+        toolCallId: "cmd-bg-1",
+        status: "completed",
+        rawOutput: `Tool is running as a background task with task id: ${sessionId}/task-11`,
+      });
+      h1.onEvent({
+        type: "agent.text",
+        text: "Command moved to background, waiting for output...",
+      });
+      await appendTranscript(home, sessionId, {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [],
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_100, size: 100_000 });
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(
+        events(outputs).some(
+          (event) => event.type === "turn.completed" && event.turnId === "t-bg-cmd",
+        ),
+      ).toBe(false);
+
+      // Once transcript records background command completion and the model posts its final reply,
+      // the Turn settles cleanly on the remaining schedule.
+      await appendTranscript(home, sessionId, {
+        step_index: 2,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content: `Task id "${sessionId}/task-11" finished with result:\nCommand exited with code 0.`,
+      });
+      h1.onEvent({ type: "agent.text", text: "Command finished successfully." });
+      await appendTranscript(home, sessionId, {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [],
+      });
+      transport.eventHandler?.({ type: "usage.context", used: 1_500, size: 100_000 });
+
+      await completed(outputs, "t-bg-cmd", 2_000);
+      expect(transport.hasParkedPrompt?.()).toBe(true);
+      expect(session.hasBackgroundWork()).toBe(true);
     } finally {
       await session.close();
     }

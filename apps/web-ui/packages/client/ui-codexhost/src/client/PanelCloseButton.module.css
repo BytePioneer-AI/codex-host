@@ -1,0 +1,62 @@
+/* Compact ghost close control aligned with modal/settings chrome and 44px touch targets. */
+.button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-app-region: no-drag;
+  transition:
+    background-color var(--dsw-duration-fast, 140ms) var(--dsw-ease-snappy, ease),
+    color var(--dsw-duration-fast, 140ms) var(--dsw-ease-snappy, ease),
+    transform var(--dsw-duration-instant, 100ms) var(--dsw-ease-snappy, ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .button:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.button:active:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-active);
+  color: var(--dsw-alias-label-primary);
+  transform: scale(var(--dsw-press-scale-sm, 0.96));
+}
+
+.button:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  .button {
+    width: 44px;
+    height: 44px;
+    border-radius: 999px;
+    corner-shape: round;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button {
+    transition: none;
+  }
+}

@@ -7,6 +7,7 @@ const ADOPTING_METHODS = new Set([
   "thread/resume",
   "thread/fork",
   "thread/revert",
+  "codexhost/thread/rewind",
   "thread/rollback",
   "thread/delete",
   "codexhost/thread/fork",

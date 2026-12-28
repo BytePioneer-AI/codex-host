@@ -56,6 +56,9 @@ export function workBuddyRuntimeProfile(
     // Verified online on the international CLI 2.137.1. The China CLI 2.147.0 ships the same
     // public `--fork-session` mode and `_codebuddy.ai/session/rollback` extension.
     historyCapabilities: { fork: true, forkAcrossCwd: true, rollbackLastTurn: true },
+    // WorkBuddy 5.13.2 exposes a native `context_window` config option. Expose a
+    // lightweight `[1M]` variant per Model instead of a cross-layer state machine.
+    contextWindowVariant: { optionId: "context_window", value: "1000000", suffix: " [1M]" },
   };
 }
 

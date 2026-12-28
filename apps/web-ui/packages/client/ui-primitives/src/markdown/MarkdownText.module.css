@@ -15,27 +15,27 @@
 
 .markdown h1 {
   font: var(--dsw-font-markdown-h1);
-  margin: 32px 0 16px;
+  margin: 18px 0 8px;
 }
 
 .markdown h2 {
   font: var(--dsw-font-markdown-h2);
-  margin: 32px 0 16px;
+  margin: 16px 0 6px;
 }
 
 .markdown h3 {
   font: var(--dsw-font-markdown-h3);
-  margin: 32px 0 16px;
+  margin: 14px 0 4px;
 }
 
 .markdown h4 {
   font: var(--dsw-font-markdown-h4);
-  margin: 16px 0;
+  margin: 14px 0 4px;
 }
 
 .markdown :where(h5, h6) {
   font: var(--dsw-font-markdown-base-strong);
-  margin: 16px 0;
+  margin: 12px 0 4px;
 }
 
 .markdown :where(h1, h2, h3, h4, h5, h6) strong {
@@ -43,7 +43,7 @@
 }
 
 .markdown p {
-  margin: 16px 0;
+  margin: 12px 0;
 }
 
 /* Tighten h4–h6 against a following list (design: 8px gap). */
@@ -104,8 +104,8 @@
 }
 
 .markdown :where(ul, ol) {
-  margin: 16px 0;
-  padding-left: 18px;
+  margin: 10px 0;
+  padding-left: 22px;
 }
 
 .markdown li:not(:first-child) {
@@ -117,8 +117,9 @@
 }
 
 .markdown li::marker {
-  line-height: 24px;
-  color: var(--dsw-alias-label-secondary);
+  line-height: 23px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
 }
 
 /* Nested ol under ul/ol: markers inside (models sometimes emit this shape). */
@@ -159,7 +160,7 @@
 }
 
 .markdown pre {
-  margin: 16px 0;
+  margin: 12px 0;
   font-family: var(--ds-font-family-code);
   overflow: auto;
 }
@@ -170,11 +171,12 @@
   font: var(--dsw-font-markdown-code);
   font-family: var(--ds-font-family-code);
   font-variant-ligatures: none;
-  font-size: 0.875em !important;
+  font-size: 0.92em !important;
   background-color: var(--dsw-alias-markdown-inline-code);
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-radius-sm);
-  padding: 1.5px 5px;
+  border: none;
+  /* ui-style-allow: Codex Desktop inline code chip radius */
+  border-radius: 6px;
+  padding: 1px 6px;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
@@ -218,6 +220,137 @@
 .markdown input[type="checkbox"] {
   margin: 0 8px 0 0;
   accent-color: var(--dsw-alias-label-secondary);
+}
+
+.tableBlock {
+  position: relative;
+  width: 100%;
+}
+
+.tableActions {
+  position: absolute;
+  top: 4px;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tableCopyButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-button-floating-fill);
+  color: var(--dsw-alias-label-secondary);
+  box-shadow: var(--dsw-control-shadow);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    opacity var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.tableCopyButton:hover {
+  background: var(--dsw-alias-button-floating-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.tableCopyButton:active {
+  background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.tableCopyButton[data-copied="true"] {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.tableFitButtonActive {
+  color: var(--dsw-alias-brand-primary);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 12%,
+    var(--dsw-alias-button-floating-fill)
+  );
+}
+
+.tableFitButtonActive:hover {
+  color: var(--dsw-alias-brand-primary);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 18%,
+    var(--dsw-alias-button-floating-hover)
+  );
+}
+
+.tableCopyButton:focus-visible {
+  outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.tableCopiedIcon {
+  animation: table-copy-pop var(--dsw-duration-normal) var(--dsw-ease-spring);
+}
+
+@keyframes table-copy-pop {
+  from {
+    opacity: 0.4;
+    transform: scale(0.72);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (hover: hover) {
+  .tableActions {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .tableBlock:hover .tableActions,
+  .tableBlock:focus-within .tableActions,
+  .tableBlock[data-copied="true"] .tableActions,
+  .tableBlock[data-fit-width="true"] .tableActions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (pointer: coarse) {
+  .tableCopyButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (hover: none) {
+  /* Place always-visible table actions above the table on touch devices so they never overlap headers. */
+  .tableActions {
+    position: static;
+    justify-content: flex-end;
+    margin-bottom: 4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tableActions,
+  .tableCopyButton {
+    transition: none;
+  }
+
+  .tableCopiedIcon {
+    animation: none;
+  }
 }
 
 .tableScroll {
@@ -311,6 +444,42 @@
 
 .tableScroll table code {
   font-size: 11px;
+}
+
+.tableScroll.tableFit {
+  overflow-x: hidden;
+}
+
+.tableScroll.tableFit table {
+  width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
+}
+
+.tableScroll.tableFit th,
+.tableScroll.tableFit td {
+  min-width: 0;
+  max-width: none;
+  padding: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.tableScroll.tableFit th:first-child,
+.tableScroll.tableFit td:first-child {
+  padding-left: 0;
+}
+
+.tableScroll.tableFit th:last-child,
+.tableScroll.tableFit td:last-child {
+  padding-right: 0;
+}
+
+.tableScroll.tableFit table code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .markdown > *:first-child,
@@ -447,6 +616,10 @@
   color: inherit !important;
 }
 
+.markdown.compact .tableActions {
+  display: none;
+}
+
 .markdown.compact .tableScroll {
   width: 100%;
   max-width: 100%;
@@ -560,10 +733,6 @@
   pointer-events: none;
   user-select: none;
 }
-.imageSpinner {
-  flex: none;
-  animation: markdown-image-spin 0.9s linear infinite;
-}
 .markdown > p:first-child > .imageButton:first-child {
   margin-top: 0;
 }
@@ -618,11 +787,6 @@
     transform: translateX(100%);
   }
 }
-@keyframes markdown-image-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 @keyframes markdown-image-reveal {
   from {
     opacity: 0;
@@ -634,7 +798,6 @@
 @media (prefers-reduced-motion: reduce) {
   .imageButtonLoading::before,
   .imageFrameLoading::before,
-  .imageSpinner,
   .imageReveal {
     animation: none;
   }
@@ -652,6 +815,32 @@
   margin: 12px 0;
 }
 .imageGrid .imageButton {
+  margin: 0;
+}
+.video {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: min(320px, 50vh);
+  margin: 12px 0;
+  box-sizing: border-box;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-skeleton);
+  object-fit: contain;
+}
+.markdown > p:first-child > .video:first-child {
+  margin-top: 0;
+}
+.markdown > p:last-child > .video:last-child {
+  margin-bottom: 0;
+}
+.markdown li:not(:last-child) > .video:last-child,
+.markdown li:not(:last-child) > p:last-child > .video:last-child {
+  margin-bottom: 12px;
+}
+.imageGrid .video {
   margin: 0;
 }
 .markdown li:not(:last-child) > .imageGrid:last-child {

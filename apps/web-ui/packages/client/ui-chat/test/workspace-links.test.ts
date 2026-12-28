@@ -1,7 +1,5 @@
-import type { WorkspaceFileStat } from "@deepseek-ai/dsh-api-workspace-files/types";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import { RemoteError, type RemoteResult } from "@deepseek-ai/dsh-typert-protocol";
 import { describe, expect, it, vi } from "vitest";
 import { openWorkspaceLink } from "../src/client/open-workspace-link.ts";
 import { parseFileLink } from "../../ui-primitives/src/markdown/file-link.ts";
@@ -18,43 +16,20 @@ function destinations() {
   };
 }
 
-function openLink(
-  href: string,
-  workspaceFiles: Parameters<typeof openWorkspaceLink>[0],
-  sidebar: Parameters<typeof openWorkspaceLink>[1],
-) {
+function openLink(href: string, sidebar: Parameters<typeof openWorkspaceLink>[0]) {
   const link = parseFileLink(href);
   if (link === undefined) throw new Error(`Not a local link: ${href}`);
-  return openWorkspaceLink(workspaceFiles, sidebar, sessionId, cwd, link.path, link.line);
-}
-
-function notAFile(path: string, kind: "directory" | "symlink"): RemoteResult<WorkspaceFileStat> {
-  return {
-    ok: false,
-    error: new RemoteError("workspace-file/not-regular-file", `Not a regular file: ${path}`, {
-      path,
-      kind,
-    }),
-  };
-}
-
-function regularFile(path: string): RemoteResult<WorkspaceFileStat> {
-  const absolutePath = path.startsWith("/") ? path : `${cwd}/${path}`;
-  return { ok: true, value: { absolutePath, bytes: 8, version: "v1" } };
+  return openWorkspaceLink(sidebar, sessionId, cwd, link.path, link.line);
 }
 
 describe("open a local Markdown workspace link in chat", () => {
   it.each([
-    ["notes.v2", "notes.v2"],
     ["D:/Demo%20Workspace/%E5%9B%BE%E8%A1%A8/", "D:/Demo Workspace/图表/"],
+    ["src/components/", "src/components/"],
     [".", "."],
-  ])("opens directory %s in Files and not in a preview", async (href, path) => {
+  ])("opens explicit directory %s synchronously in Files and not in a preview", (href, path) => {
     const sidebar = destinations();
-    await openLink(
-      href,
-      { stat: async (_session, target) => notAFile(target, "directory") },
-      sidebar,
-    );
+    openLink(href, sidebar);
     expect(sidebar.openTabIn).toHaveBeenCalledWith(sessionId, "files", {
       params: { directory: path },
     });
@@ -62,19 +37,35 @@ describe("open a local Markdown workspace link in chat", () => {
   });
 
   it.each([
+    ["before.png", "before.png", undefined],
+    ["notes.v2", "notes.v2", undefined],
     ["README", "README", undefined],
     ["README#L7", "README", { params: { line: 7 } }],
     ["sandbox:/mnt/data/report.md", "/mnt/data/report.md", undefined],
     ["sandbox:/tmp/report%201.md#L3", "/tmp/report%201.md", { params: { line: 3 } }],
-  ])("opens regular file %s in the session preview", async (href, path, options) => {
+  ])(
+    "opens file or ambiguous path %s synchronously in the session preview without waiting for stat",
+    (href, path, options) => {
+      const sidebar = destinations();
+      openLink(href, sidebar);
+      expect(sidebar.openResourceIn).toHaveBeenCalledWith(
+        sessionId,
+        `dsh-resource://file/session/${sessionId}/${path}`,
+        options,
+      );
+      expect(sidebar.openTabIn).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not treat a bare root slash as an explicit directory shortcut", () => {
     const sidebar = destinations();
-    await openLink(href, { stat: async (_session, target) => regularFile(target) }, sidebar);
+    openWorkspaceLink(sidebar, sessionId, cwd, "/");
+    expect(sidebar.openTabIn).not.toHaveBeenCalled();
     expect(sidebar.openResourceIn).toHaveBeenCalledWith(
       sessionId,
-      `dsh-resource://file/session/${sessionId}/${path}`,
-      options,
+      `dsh-resource://file/session/${sessionId}//`,
+      undefined,
     );
-    expect(sidebar.openTabIn).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -89,24 +80,11 @@ describe("open a local Markdown workspace link in chat", () => {
     expect(parseFileLink(href)).toBeUndefined();
   });
 
-  it("keeps non-directory errors on the preview path", async () => {
+  it("does not open anything when another session is mounted", () => {
     const sidebar = destinations();
-    await openLink("alias", { stat: async () => notAFile("alias", "symlink") }, sidebar);
-    expect(sidebar.openResourceIn).toHaveBeenCalledWith(
-      sessionId,
-      `dsh-resource://file/session/${sessionId}/alias`,
-      undefined,
-    );
-    expect(sidebar.openTabIn).not.toHaveBeenCalled();
-  });
-
-  it("does not open a result after switching sessions during the lookup", async () => {
-    const sidebar = destinations();
-    const pending = Promise.withResolvers<RemoteResult<WorkspaceFileStat>>();
-    const opening = openLink("reports", { stat: () => pending.promise }, sidebar);
     sidebar.mounted.set("another-session" as SessionId);
-    pending.resolve(notAFile("reports", "directory"));
-    await opening;
+    openLink("before.png", sidebar);
+    openLink("src/components/", sidebar);
     expect(sidebar.openTabIn).not.toHaveBeenCalled();
     expect(sidebar.openResourceIn).not.toHaveBeenCalled();
   });

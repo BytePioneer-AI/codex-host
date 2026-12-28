@@ -301,7 +301,7 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         [action] if action == "status" => {
-            let status = current_status(&data_dir)?;
+            let status = reported_status(&data_dir)?;
             if !status.supported {
                 println!("unsupported");
             } else if status.installed {
@@ -320,13 +320,41 @@ pub fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         [action, flag] if action == "status" && flag == "--json" => {
-            let status = current_status(&data_dir)?;
+            let status = reported_status(&data_dir)?;
             println!("{}", status.to_json());
             Ok(())
         }
         _ => Err(format!("usage: {USAGE}").into()),
     }
 }
+
+// Only explicit status checks should start PowerShell, never the startup prompt.
+#[cfg(target_os = "windows")]
+fn reported_status(data_dir: &Path) -> Result<ShortcutStatus, Box<dyn Error>> {
+    let mut status = current_status(data_dir)?;
+    let mut valid = Vec::new();
+    for path in status.paths {
+        let script = format!(
+            "$ErrorActionPreference = 'Stop'; \
+             $shell = New-Object -ComObject WScript.Shell; \
+             $link = $shell.CreateShortcut({}); \
+             if ([string]::IsNullOrWhiteSpace($link.TargetPath)) {{ exit 3 }}",
+            powershell_single_quote(&path.to_string_lossy()),
+        );
+        let result = run_shortcut_script(&script)?;
+        match result.code() {
+            Some(0) => valid.push(path),
+            Some(3) => (),
+            _ => return Err(format!("could not inspect shortcut {}", path.display()).into()),
+        }
+    }
+    status.installed = !valid.is_empty();
+    status.paths = valid;
+    Ok(status)
+}
+
+#[cfg(not(target_os = "windows"))]
+use self::current_status as reported_status;
 
 fn current_status(data_dir: &Path) -> Result<ShortcutStatus, Box<dyn Error>> {
     let decision = PromptRecord::read(data_dir)?.map(|record| record.decision);
@@ -411,7 +439,7 @@ fn macos_shortcut_info_plist(version: &str, has_icon: bool) -> String {
   <key>CFBundleVersion</key>
   <string>{escaped_version}</string>
   <key>LSMinimumSystemVersion</key>
-  <string>12.0</string>
+  <string>13.0</string>
   <key>LSUIElement</key>
   <true/>
   <key>NSHighResolutionCapable</key>
@@ -482,14 +510,25 @@ fn is_managed_macos_shortcut(bundle: &Path) -> bool {
 
 #[cfg(target_os = "macos")]
 fn find_macos_icon_source(executable: &Path) -> Option<PathBuf> {
+    let package_root = env::var_os(NPM_PACKAGE_ROOT_ENV).map(PathBuf::from);
+    find_macos_icon_source_with_package_root(executable, package_root.as_deref())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn find_macos_icon_source_with_package_root(
+    executable: &Path,
+    package_root: Option<&Path>,
+) -> Option<PathBuf> {
     let mut candidates = Vec::new();
-    if let Some(package_root) = env::var_os(NPM_PACKAGE_ROOT_ENV) {
-        let root = PathBuf::from(package_root);
+    if let Some(root) = package_root {
+        candidates.push(root.join("app/desktop-shell/icons/AppIcon.icns"));
         candidates.push(root.join("libexec/CodexHost.app/Contents/Resources/AppIcon.icns"));
     }
     if let Some(parent) = executable.parent().and_then(Path::parent) {
+        candidates.push(parent.join("app/desktop-shell/icons/AppIcon.icns"));
         candidates.push(parent.join("libexec/CodexHost.app/Contents/Resources/AppIcon.icns"));
         candidates.push(parent.join("Resources/codexhost.icns"));
+        candidates.push(parent.join("Resources/app/desktop-shell/icons/AppIcon.icns"));
         candidates.push(parent.join("Helpers/CodexHost.app/Contents/Resources/AppIcon.icns"));
     }
     candidates.into_iter().find(|candidate| candidate.is_file())
@@ -648,14 +687,19 @@ fn build_windows_shortcut_script(
     working_dir: &Path,
 ) -> String {
     format!(
-        "$shell = New-Object -ComObject WScript.Shell; \
+        "$ErrorActionPreference = 'Stop'; \
+         $shell = New-Object -ComObject WScript.Shell; \
          $shortcut = $shell.CreateShortcut({path}); \
          $shortcut.TargetPath = {target}; \
          $shortcut.Arguments = '--start-menu'; \
          $shortcut.WorkingDirectory = {workdir}; \
          $shortcut.IconLocation = {icon}; \
          $shortcut.Description = 'CodexHost'; \
-         $shortcut.Save()",
+         $shortcut.Save(); \
+         $saved = $shell.CreateShortcut({path}); \
+         if ($saved.TargetPath -ne {target} -or $saved.Arguments -ne '--start-menu') {{ \
+             throw 'CodexHost shortcut verification failed' \
+         }}",
         path = powershell_single_quote(&shortcut_path.to_string_lossy()),
         target = powershell_single_quote(&target_exe.to_string_lossy()),
         workdir = powershell_single_quote(&working_dir.to_string_lossy()),
@@ -664,28 +708,70 @@ fn build_windows_shortcut_script(
 }
 
 #[cfg(target_os = "windows")]
+fn run_shortcut_script(script: &str) -> io::Result<std::process::ExitStatus> {
+    Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+        ])
+        .arg(script)
+        .status()
+}
+
+#[cfg(target_os = "windows")]
+fn windows_stable_working_directory() -> Option<PathBuf> {
+    env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("codexhost"))
+        .or_else(startup_record::data_directory)
+        .or_else(|| env::var_os("USERPROFILE").map(PathBuf::from))
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn leave_npm_platform_working_directory() {
+    let Ok(cwd) = env::current_dir() else {
+        return;
+    };
+    if !codexhost_platform::is_npm_platform_package_path(&cwd) {
+        return;
+    }
+    if let Some(dir) = windows_stable_working_directory() {
+        let _ = fs::create_dir_all(&dir);
+        let _ = env::set_current_dir(&dir);
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn install_shortcuts() -> Result<Vec<PathBuf>, Box<dyn Error>> {
-    let executable = env::current_exe()?.canonicalize()?;
-    let working_dir = executable
+    // current_exe is absolute on Windows, and canonicalize or a verbatim
+    // parent launch can add a `\\?\` prefix that WScript.Shell rejects when
+    // setting TargetPath.
+    let executable = codexhost_platform::node_entrypoint_path(&env::current_exe()?);
+    let install_root = executable
         .parent()
         .and_then(Path::parent)
         .unwrap_or_else(|| executable.parent().unwrap_or(Path::new(".")));
+    let stable_dir =
+        windows_stable_working_directory().unwrap_or_else(|| install_root.to_path_buf());
+    let working_dir = codexhost_platform::windows_shortcut_working_directory(
+        install_root,
+        is_npm_installation(),
+        &stable_dir,
+    );
+    if working_dir.as_path() != install_root {
+        let _ = fs::create_dir_all(&working_dir);
+    }
     let paths = windows_shortcut_paths()?;
     for shortcut in &paths {
         if let Some(parent) = shortcut.parent() {
             fs::create_dir_all(parent)?;
         }
-        let script = build_windows_shortcut_script(shortcut, &executable, working_dir);
-        let status = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-            ])
-            .arg(&script)
-            .status()?;
+        let script = build_windows_shortcut_script(shortcut, &executable, &working_dir);
+        let status = run_shortcut_script(&script)?;
         if !status.success() {
             return Err(format!(
                 "could not create Windows shortcut at {} (exit {status})",
@@ -804,6 +890,7 @@ mod tests {
         let plist = fs::read_to_string(bundle.join("Contents/Info.plist")).unwrap();
         assert!(plist.contains("com.codexhost.npm-shortcut"));
         assert!(plist.contains("<string>codexhost.icns</string>"));
+        assert!(plist.contains("<key>LSMinimumSystemVersion</key>\n  <string>13.0</string>"));
         assert!(bundle.join("Contents/Resources/codexhost.icns").is_file());
         let script = fs::read_to_string(bundle.join("Contents/MacOS/codexhost")).unwrap();
         assert!(script.contains("CODEXHOST_NO_SHORTCUT_PROMPT=1"));
@@ -841,6 +928,85 @@ mod tests {
         assert!(err.to_string().contains("unmanaged app bundle"));
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn find_macos_icon_source_supports_electron_npm_and_installer_layouts() {
+        let dir = env::temp_dir().join(format!("codexhost-shortcut-icon-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        // Electron npm package layout: app/desktop-shell/icons/AppIcon.icns
+        let npm_root = dir.join("npm-pkg");
+        let npm_exe = npm_root.join("bin/codexhost");
+        let npm_icon = npm_root.join("app/desktop-shell/icons/AppIcon.icns");
+        fs::create_dir_all(npm_exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(npm_icon.parent().unwrap()).unwrap();
+        fs::write(&npm_exe, b"bin").unwrap();
+        fs::write(&npm_icon, b"icns").unwrap();
+        assert_eq!(
+            find_macos_icon_source_with_package_root(&npm_exe, Some(&npm_root)),
+            Some(npm_icon.clone())
+        );
+        // Also resolves from executable parent when NPM_PACKAGE_ROOT_ENV is absent.
+        assert_eq!(
+            find_macos_icon_source_with_package_root(&npm_exe, None),
+            Some(npm_icon)
+        );
+
+        // macOS installer bundle fallback: Helpers/CodexHost.app/Contents/Resources/AppIcon.icns
+        let app_contents = dir.join("codexhost.app/Contents");
+        let app_exe = app_contents.join("MacOS/codexhost");
+        let helper_icon =
+            app_contents.join("Helpers/CodexHost.app/Contents/Resources/AppIcon.icns");
+        fs::create_dir_all(app_exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(helper_icon.parent().unwrap()).unwrap();
+        fs::write(&app_exe, b"bin").unwrap();
+        fs::write(&helper_icon, b"icns").unwrap();
+        assert_eq!(
+            find_macos_icon_source_with_package_root(&app_exe, None),
+            Some(helper_icon)
+        );
+
+        // Legacy Tauri/payload layout fallback still works when Electron icon is absent.
+        let legacy_root = dir.join("legacy-pkg");
+        let legacy_exe = legacy_root.join("bin/codexhost");
+        let legacy_icon = legacy_root.join("libexec/CodexHost.app/Contents/Resources/AppIcon.icns");
+        fs::create_dir_all(legacy_exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(legacy_icon.parent().unwrap()).unwrap();
+        fs::write(&legacy_exe, b"bin").unwrap();
+        fs::write(&legacy_icon, b"icns").unwrap();
+        assert_eq!(
+            find_macos_icon_source_with_package_root(&legacy_exe, Some(&legacy_root)),
+            Some(legacy_icon)
+        );
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn shortcut_install_does_not_report_success_for_an_empty_target() {
+        let dir = env::temp_dir().join(format!("codexhost-link-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let link = dir.join("test.lnk");
+        let exe = env::current_exe().unwrap();
+        let install = |target: &Path| {
+            let script = build_windows_shortcut_script(&link, target, &dir);
+            run_shortcut_script(&script).unwrap().success()
+        };
+        let check = format!(
+            "$ErrorActionPreference = 'Stop'; \
+             $link = (New-Object -ComObject WScript.Shell).CreateShortcut({}); \
+             if ($link.TargetPath -ne {}) {{ exit 1 }}",
+            powershell_single_quote(&link.to_string_lossy()),
+            powershell_single_quote(&exe.to_string_lossy()),
+        );
+        let rejected = !install(&exe.canonicalize().unwrap());
+        let verified = rejected || run_shortcut_script(&check).unwrap().success();
+        let repaired = install(&exe) && run_shortcut_script(&check).unwrap().success();
+        fs::remove_file(link).unwrap();
+        fs::remove_dir(dir).unwrap();
+        assert!(verified && repaired);
     }
 
     #[test]

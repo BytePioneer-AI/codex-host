@@ -6,6 +6,8 @@ import { resolveHarnessExecutable, runInstallationCommand } from "@codexhost/har
 import type * as HarnessDiscovery from "@codexhost/harness-discovery";
 import {
   CODEX_DISCOVERY_SPEC,
+  discoverOfficialCodexExecutable,
+  parseDesktopCodexExecutableFromInspect,
   resolveOfficialCodexExecutable,
 } from "../src/codex-runtime/command.js";
 
@@ -240,5 +242,83 @@ describe("Windows npm shim discovery", () => {
         { isExecutable: () => true },
       )?.executable,
     ).toBe(candidate);
+  });
+});
+
+describe("Desktop executable rediscovery via launcher inspect", () => {
+  it("prefers the reported CLI and recognizes legacy Windows and macOS install roots", () => {
+    const winRoot = "\\\\?\\C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1218.5643.0";
+    const macRoot = "/Applications/Codex.app";
+    for (const [platform, desktop, installRoot, executablePath] of [
+      ["win32", "windows", winRoot, winRoot + "\\app\\resources\\codex.exe"],
+      ["darwin", "macos", macRoot, macRoot + "/Contents/Resources/codex"],
+    ] as const) {
+      const inspect = (fields: object) =>
+        parseDesktopCodexExecutableFromInspect(
+          JSON.stringify({ schemaVersion: 1, desktop: { platform: desktop, ...fields } }),
+          platform,
+        );
+      expect(
+        inspect({ executableCodexCli: executablePath, installRoot: installRoot + "-old" }),
+      ).toEqual({ executablePath, authoritative: true });
+      expect(inspect({ installRoot })).toEqual({ executablePath, authoritative: false });
+    }
+    expect(
+      parseDesktopCodexExecutableFromInspect(
+        JSON.stringify({ schemaVersion: 2, desktop: { executableCodexCli: "/abs/codex" } }),
+        "linux",
+      ),
+    ).toBeNull();
+    expect(
+      parseDesktopCodexExecutableFromInspect(
+        JSON.stringify({ schemaVersion: 1, desktop: { executableCodexCli: "relative/codex" } }),
+        "linux",
+      ),
+    ).toBeNull();
+    expect(parseDesktopCodexExecutableFromInspect("not json", "linux")).toBeNull();
+  });
+
+  it("rediscovers an updated Desktop binary ahead of PATH when the previous Desktop path disappears", async () => {
+    const pathCli = await installation();
+    const updatedDesktop = await installation(
+      "WindowsApps/OpenAI.Codex_26.1218.5643.0/app/resources",
+    );
+    const removedDesktopPath = path.join(
+      path.dirname(updatedDesktop.command),
+      "removed",
+      path.basename(updatedDesktop.command),
+    );
+    const discovery = await discoverOfficialCodexExecutable(
+      removedDesktopPath,
+      pathCli.environment,
+      {
+        fromDesktop: true,
+        verifyExplicitExecutable: true,
+        discoverDesktop: async () => updatedDesktop.command,
+        readVersion: async () => "0.180.0-alpha.5",
+      },
+    );
+    expect(discovery).toMatchObject({
+      executablePath: updatedDesktop.command,
+      version: "0.180.0-alpha.5",
+      source: "desktop",
+      installChannel: "desktop",
+      canUpdateNpm: false,
+    });
+
+    const fallback = await discoverOfficialCodexExecutable(
+      removedDesktopPath,
+      pathCli.environment,
+      {
+        fromDesktop: true,
+        verifyExplicitExecutable: true,
+        discoverDesktop: async () => null,
+        readVersion: async () => "0.170.0",
+      },
+    );
+    expect(fallback).toMatchObject({
+      executablePath: pathCli.command,
+      source: "cli",
+    });
   });
 });

@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest";
+import {
+  EXPLICIT_DELEGATION_CONFIG_GUIDANCE,
+  formatDelegationMentionLink,
+  parseDelegationMentionFooter,
+  restoreDelegationMentionCarriersForEdit,
+} from "@codexhost/shared-contracts";
 
 import {
   attachDelegationSkillInput,
@@ -129,6 +135,99 @@ describe("delegation mention rewrite", () => {
     expect(mixedBody).toContain("For local targets, run `delegate start --harness <id>`.");
   });
 
+  it.each([
+    ["中文=高,thinking=true", "`中文=高,thinking=true`"],
+    ["a`b``c", "```a`b``c```"],
+    ["`开头", "`` `开头 ``"],
+    ["结尾``", "``` 结尾`` ```"],
+    ["`", "`` ` ``"],
+    ["  两侧  ", "`   两侧   `"],
+    [" 左", "` 左`"],
+    ["右 ", "`右 `"],
+  ])("preserves Model and Thinking %j in CommonMark code spans and edit carriers", (id, span) => {
+    const local = { harnessId: "pi", label: "Pi", model: id, thinking: id };
+    const remote = { ...local, hostId: "remote-peer:studio", label: "Studio" };
+    const request = [local, remote].map(formatDelegationMentionLink).join(" and ");
+    const rewritten = rewriteDelegationMentionText(request);
+    expect(rewritten).toContain(`, Model ${span}, Thinking ${span})`);
+    expect(parseDelegationMentionFooter(rewritten)?.mentions).toEqual([local, remote]);
+    expect(restoreDelegationMentionCarriersForEdit(rewritten)).toBe(request);
+  });
+
+  it("preserves multiple distinct Model/Thinking configs on the same Harness and instructs exact flags with no silent fallback", () => {
+    const opus = formatDelegationMentionLink({
+      harnessId: "claude-code",
+      model: "claude-opus-4-6",
+      thinking: "xhigh",
+      label: "Claude Code · Opus 5.5 · Extra High",
+    });
+    const sonnet = formatDelegationMentionLink({
+      harnessId: "claude-code",
+      model: "claude-sonnet-4-6",
+      thinking: "medium",
+      label: "Claude Code · Sonnet 4.6 · Medium",
+    });
+    const remotePi = formatDelegationMentionLink({
+      hostId: "remote-peer:peer-studio",
+      harnessId: "pi",
+      model: "codex-alice/gpt-5.4~fast",
+      label: "Mac Studio · Pi · GPT-5.4 · Fast",
+    });
+
+    const localRewritten = rewriteDelegationMentionInput(
+      [
+        { type: "text", text: `First ask ${opus} to review architecture.` },
+        { type: "text", text: `Then ask ${sonnet} to add unit tests.` },
+      ],
+      skill,
+    );
+    expect(localRewritten).toHaveLength(3);
+    expect((localRewritten?.[0] as { text: string }).text).toBe(
+      "First ask @Claude Code · Opus 5.5 · Extra High to review architecture.",
+    );
+    const localBody = (localRewritten?.[1] as { text: string }).text;
+    expect(localBody).toContain(
+      "@Claude Code · Opus 5.5 · Extra High (Harness `claude-code`, Model `claude-opus-4-6`, Thinking `xhigh`)",
+    );
+    expect(localBody).toContain(
+      "@Claude Code · Sonnet 4.6 · Medium (Harness `claude-code`, Model `claude-sonnet-4-6`, Thinking `medium`)",
+    );
+    expect(localBody).toContain(EXPLICIT_DELEGATION_CONFIG_GUIDANCE);
+    expect(localBody).not.toContain("subagent://");
+
+    // Round-trip through shared-contracts footer parser and edit restoration.
+    const singleText = rewriteDelegationMentionText(
+      `Review ${opus} and ${sonnet} plus ${remotePi}`,
+    );
+    expect(singleText).toContain(
+      "@Mac Studio · Pi · GPT-5.4 · Fast (remote Host `remote-peer:peer-studio`, Harness `pi`, Model `codex-alice/gpt-5.4~fast`)",
+    );
+    expect(singleText).toContain(EXPLICIT_DELEGATION_CONFIG_GUIDANCE);
+    expect(parseDelegationMentionFooter(singleText)?.mentions).toEqual([
+      {
+        harnessId: "claude-code",
+        model: "claude-opus-4-6",
+        thinking: "xhigh",
+        label: "Claude Code · Opus 5.5 · Extra High",
+      },
+      {
+        harnessId: "claude-code",
+        model: "claude-sonnet-4-6",
+        thinking: "medium",
+        label: "Claude Code · Sonnet 4.6 · Medium",
+      },
+      {
+        hostId: "remote-peer:peer-studio",
+        harnessId: "pi",
+        model: "codex-alice/gpt-5.4~fast",
+        label: "Mac Studio · Pi · GPT-5.4 · Fast",
+      },
+    ]);
+    expect(restoreDelegationMentionCarriersForEdit(singleText)).toBe(
+      `Review ${opus} and ${sonnet} plus ${remotePi}`,
+    );
+  });
+
   it("extracts thread:// references from text and mention items while ignoring malformed links", () => {
     expect(
       extractThreadReferencesFromInput([
@@ -171,7 +270,11 @@ describe("delegation mention rewrite", () => {
           text:
             "See thread://bare-bang! Did you read thread://bare-question? " +
             "Context: thread://bare-colon: And thread://bare-ssh?hostId=remote-ssh-discovered%3Aubuntu! " +
-            "Keep [Dot](thread://markdown.dot.) and [@Angle](<thread://markdown.angle.?hostId=local>).",
+            "参考【thread://task-1】和「thread://task-2?hostId=local」的结论。 thread://colon?hostId=local: " +
+            "Keep [Dot](thread://markdown.dot.) and [@Angle](<thread://markdown.angle.?hostId=local>). " +
+            "[Child](thread://foo）bar?hostId=local) [Encoded](<thread://foo%EF%BC%89bar>), " +
+            "[Explicit](thread://colon?hostId=local:) " +
+            "thread://bad?hostId=local&extra=1",
         },
       ]),
     ).toEqual([
@@ -179,8 +282,14 @@ describe("delegation mention rewrite", () => {
       { threadId: "bare-question" },
       { threadId: "bare-colon" },
       { threadId: "bare-ssh", hostId: "remote-ssh-discovered:ubuntu" },
+      { threadId: "task-1" },
+      { threadId: "task-2", hostId: "local" },
+      { threadId: "colon", hostId: "local" },
       { threadId: "markdown.dot." },
       { threadId: "markdown.angle.", hostId: "local" },
+      { threadId: "foo）bar", hostId: "local" },
+      { threadId: "foo）bar" },
+      { threadId: "colon", hostId: "local:" },
     ]);
   });
 

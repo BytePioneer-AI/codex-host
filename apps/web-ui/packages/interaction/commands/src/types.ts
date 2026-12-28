@@ -72,7 +72,7 @@ export interface CommandDescriptor {
  * surface dispatching a human-typed line, so the sole variant is `user`.
  */
 export interface CommandSourceMap {
-  user: { kind: "user" };
+  user: { kind: "user"; rpcId?: string };
 }
 
 /** The union over {@link CommandSourceMap} — who issued a command line. */
@@ -89,6 +89,9 @@ declare module "@deepseek-ai/cordis" {
     "commands/change"(sessionId?: SessionId): void;
   }
 }
+
+/** Explicit compaction result; command success alone does not imply a history write. */
+export type CommandCompactionResult = "committed" | "noop" | "failed" | "unconfirmed";
 
 declare module "@deepseek-ai/dsh-session/types" {
   interface SessionEventMap {
@@ -113,6 +116,7 @@ declare module "@deepseek-ai/dsh-session/types" {
       commandId: CommandId;
       kind: "success" | "error";
       text?: string;
+      compactionResult?: CommandCompactionResult;
       sourceEventSeq?: import("@deepseek-ai/dsh-session/types").SessionSeq;
     };
   }

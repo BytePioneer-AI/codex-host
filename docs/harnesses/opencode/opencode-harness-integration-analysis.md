@@ -23,6 +23,14 @@ OpenCode 保留一个 Harness ID 和一个预装插件。`versioned-adapter.ts` 
 
 v1 的已有 Native Ref 不变。v2 的 Session locator 额外记录 `protocol: 2`，公共 `formatVersion` 仍为 `1`。Resume/Fork/Rollback 必须匹配 CLI 主版本；匹配失败保留原记录并提示选择对应安装。codexhost 不迁移 OpenCode 数据库，也不承诺 v1/v2 会话可互换。
 
+### Thinking / variant 标识与默认语义
+
+- 正常原生 variant 直接作为 Thinking Option ID 暴露（如 `high`、`reasoning/high`、字面 `default` 及中文/空格/符号）；未指定 variant（`undefined`）固定映射为哨兵 ID `ocv.default`，与模型自身声明的字面 `default` variant 分离，避免目录 ID 冲突。
+- 原生 variant 若以保留前缀 `ocv.` 开头（含原生 `ocv.default`、`ocv.aGlnaA` 或 `ocv.esc:*`），采用可逆的 UTF-8 百分号转义 `ocv.esc:<encoded>`（RFC 3986 非保留字节原样输出，其余字节转为大写 `%XX`），避免与 `ocv.default` 哨兵及历史 Base64URL 编码产生歧义。
+- `normalizeStoredThinkingOptionId(id, catalog, model?)` 对 v1/v2 统一生效：保留受支持的 `ocv.default` 与现行规范 ID；严格校验历史 `ocv.<base64url>`（校验前缀、规范 Base64URL 重编码一致、有效非空白 UTF-8 且不含控制字符或孤立代理项）并映射到当前规范 ID（如 `ocv.ZGVmYXVsdA` → `default`、`ocv.aGlnaA` → `high`、原生 `ocv.*` → `ocv.esc:...`）；有目标模型时仅放行该模型 `supportedThinkingOptionIds` 中的选项，无目标模型时对照 `catalog.thinkingOptions`，畸形或不受支持的输入返回 `undefined`。
+- 创建与实时切换严格校验目标模型的 `supportedThinkingOptionIds`，拒绝仅由其他模型支持或未在目录声明的任意字符串，并严格区分三种语义：未提供 Thinking 时沿用原生默认行为；显式选择 `ocv.default` 时清除 variant；显式选择字面 `default` 时发送 `variant: "default"`。
+- OpenCode v2 会把未指定默认态回读为字面 `"default"`：`v2State` 在模型未声明字面 `default` variant 时将其解释为 `ocv.default`，在模型声明了字面 `default` variant 时解释为字面 `default`；当原生回读的 variant 不在当前模型支持列表中时省略 `effectiveThinkingOptionId`，不构造虚假有效状态。
+
 ### v2 的原生语义与限制
 
 - 每个会话管理独立的 loopback 前台 `serve` 进程，随机密码、原生固定用户名 `opencode`；不连接用户共享后台服务。关闭/启动失败回收进程。配置与认证继续由原生 OpenCode 读取。

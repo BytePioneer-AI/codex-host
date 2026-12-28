@@ -1,0 +1,38 @@
+/* Portalled to the viewport-level portal container so fullscreen right panels and phone
+   drawers (z-index 40-41) cannot cover the notice, while Modal (1000) and Toast (1100) stay above it. */
+.anchor {
+  position: fixed;
+  top: calc(var(--dsh-portal-inset-top, 0px) + env(safe-area-inset-top, 0px) + 12px);
+  right: 0;
+  left: var(--dsh-portal-inset-left, 0px);
+  z-index: 500;
+  box-sizing: border-box;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+/* Only the card intercepts clicks; the surrounding band passes through to the panel.
+   Side margins keep the panel's top-right close control clear. */
+.card {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: min(520px, calc(100% - 112px));
+  max-width: calc(100% - 32px);
+  max-height: calc(100vh - 96px);
+  overflow: auto;
+  padding: 8px 12px 8px 16px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-lg, 14px);
+  background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-2));
+  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter, blur(18px) saturate(160%));
+  backdrop-filter: var(--dsw-menu-backdrop-filter, blur(18px) saturate(160%));
+  box-shadow: var(--dsw-elevation-prominent, var(--dsw-shadow-lv3, 0 8px 24px rgb(0 0 0 / 0.16)));
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}

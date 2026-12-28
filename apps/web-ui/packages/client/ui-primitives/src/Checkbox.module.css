@@ -1,8 +1,21 @@
+/*
+ * Checkmark stroke-draw and press feedback adapted from AffectUI Checkbox (Clean):
+ * Copyright (c) 2026 Florian Höller (adfects)
+ * Licensed under the MIT License
+ * Source: https://github.com/flohoeller/affectui/blob/24b2e1cf8104923642e807107576aba7c5ae4ce9/components/checkbox-clean.tsx
+ *
+ * Styled exclusively through CodexHost `--dsw-*` semantic tokens.
+ */
+
 .checkbox {
+  --dsh-chk-box: 16px;
+  --dsh-chk-mark: 15px;
+
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
+  min-width: 0;
+  font-size: var(--dsw-font-s-14-font-size);
   line-height: 20px;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
@@ -11,21 +24,29 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+.checkbox[data-size="sm"] {
+  --dsh-chk-box: 14px;
+  --dsh-chk-mark: 13px;
+  gap: 7px;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 17px;
+}
+
 .control {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
+  width: var(--dsh-chk-box);
+  height: var(--dsh-chk-box);
 }
 
 .input {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  inset: -4px;
+  width: calc(100% + 8px);
+  height: calc(100% + 8px);
   margin: 0;
   opacity: 0;
   cursor: inherit;
@@ -36,69 +57,80 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: 5px;
+  width: var(--dsh-chk-box);
+  height: var(--dsh-chk-box);
+  border: 0;
+  border-radius: calc(var(--dsw-radius-xs) + 0.5px);
   background: var(--dsw-alias-bg-layer-1);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3);
   color: var(--dsw-alias-label-primary-foreground);
   pointer-events: none;
   transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
-    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
-    box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy),
-    transform var(--dsw-duration-fast) var(--dsw-ease-spring);
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .check {
-  width: 11px;
-  height: 11px;
-  opacity: 0;
-  transform: scale(0.65);
-  transition:
-    opacity var(--dsw-duration-instant) var(--dsw-ease-out),
-    transform var(--dsw-duration-normal) var(--dsw-ease-spring);
+  display: block;
+  width: var(--dsh-chk-mark);
+  height: var(--dsh-chk-mark);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-.check path {
-  stroke-dasharray: 14;
-  stroke-dashoffset: 14;
-  transition: stroke-dashoffset var(--dsw-duration-normal) var(--dsw-ease-out);
+.tick,
+.dash {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
 }
 
-.input:checked + .box {
-  border-color: var(--dsw-alias-brand-primary);
+.input:is(:checked, :indeterminate) + .box {
   background: var(--dsw-alias-brand-primary);
   box-shadow: var(--dsw-control-shadow);
 }
 
-.input:checked + .box .check {
-  opacity: 1;
-  transform: scale(1);
+.input:checked:not(:indeterminate) + .box .tick {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset var(--dsw-duration-normal) var(--dsw-ease-out);
 }
 
-.input:checked + .box .check path {
+.input:indeterminate + .box .dash {
   stroke-dashoffset: 0;
+  transition: stroke-dashoffset var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .checkbox:active:not(:has(.input:disabled)) .box {
-  transform: scale(0.9);
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.label {
+  min-width: 0;
+}
+
+.checkbox[data-truncate] .label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .checkbox:hover:not(:has(.input:disabled)) .input:not(:checked) + .box {
-    border-color: var(--dsw-alias-border-l4);
+  .checkbox:hover:not(:has(.input:disabled)) .input:not(:checked):not(:indeterminate) + .box {
+    box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l4);
     background: var(--dsw-alias-interactive-bg-hover);
   }
 
-  .checkbox:hover:not(:has(.input:disabled)) .input:checked + .box {
+  .checkbox:hover:not(:has(.input:disabled)) .input:is(:checked, :indeterminate) + .box {
     background: var(--dsw-alias-button-primary-hover);
-    border-color: var(--dsw-alias-button-primary-hover);
   }
 }
 
 .input:focus-visible + .box {
-  outline: var(--dsw-focus-ring-width) solid
+  outline: var(--dsw-focus-ring-width, 2px) solid
     var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
 }
@@ -118,8 +150,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   .box,
-  .check,
-  .check path {
+  .tick,
+  .dash,
+  .input:checked:not(:indeterminate) + .box .tick,
+  .input:indeterminate + .box .dash {
     transition: none;
   }
 

@@ -1,0 +1,14 @@
+{
+  "command": "Commands",
+  "crumbs.aria": "Folder navigation",
+  "drill.aria": "Browse folder",
+  "drill.hint": "Browse folder",
+  "drill.key": "Tab",
+  "loading": "Loading…",
+  "search.aria": "Search menu",
+  "search.empty": "No matches",
+  "search.placeholder": "Search commands, skills, sessions or agents…",
+  "skill": "Skills",
+  "subagent": "Subagents",
+  "suggestions.aria": "Trigger suggestions"
+}

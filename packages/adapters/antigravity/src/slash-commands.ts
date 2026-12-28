@@ -156,3 +156,34 @@ export function parseAndFormatAntigravityCommand(
     value: { prompt, descriptor },
   };
 }
+
+/** Format a built-in or live ACP command invocation into its slash prompt text. */
+export async function resolveAntigravityCommandPrompt(
+  invocation: HarnessCommandInvocation,
+  resolveCatalog: () => Promise<HarnessCommandCatalog>,
+): Promise<HarnessResult<string>> {
+  const formatted = parseAndFormatAntigravityCommand(invocation);
+  if (formatted.ok) return { ok: true, value: formatted.value.prompt };
+  if (formatted.error.code !== "unsupported") return formatted;
+  const catalog = await resolveCatalog();
+  const descriptor = catalog.commands.find(
+    (command) => command.id === invocation.commandId || command.invocation === invocation.commandId,
+  );
+  if (!descriptor) return formatted;
+  const args = invocation.arguments ?? {};
+  if (
+    Object.keys(args).some((key) => key !== "text") ||
+    (args.text !== undefined && typeof args.text !== "string")
+  ) {
+    return {
+      ok: false,
+      error: {
+        code: "invalidRequest",
+        message: "Command accepts only a text argument",
+        retryable: false,
+      },
+    };
+  }
+  const text = typeof args.text === "string" ? args.text.trim() : "";
+  return { ok: true, value: text ? `${descriptor.invocation} ${text}` : descriptor.invocation };
+}

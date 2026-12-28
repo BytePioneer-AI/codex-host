@@ -7,6 +7,7 @@ import path from "node:path";
 import { errorBody, jsonBody, writeJson } from "./delegation-control-server.js";
 import { readCliCredentials } from "./cli-credentials.js";
 import { DelegationControlError, EXTERNAL_CLIENT_PORT_ENV } from "./delegation-types.js";
+import { SidebarBrowserBridgeClientError } from "./sidebar-browser-bridge-client.js";
 import {
   bearerToken,
   codexhostDataDirectory,
@@ -140,7 +141,13 @@ export async function startExternalClientServer(input: {
         response.destroy();
         return;
       }
-      writeJson(response, error instanceof DelegationControlError ? 400 : 500, errorBody(error));
+      writeJson(
+        response,
+        error instanceof DelegationControlError || error instanceof SidebarBrowserBridgeClientError
+          ? 400
+          : 500,
+        errorBody(error),
+      );
     });
   });
   try {

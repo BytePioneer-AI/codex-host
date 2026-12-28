@@ -114,6 +114,9 @@ function parseBuckets(groups: readonly unknown[]): ParsedBucket[] {
     const currentGroupOrder = groupOrder++;
     for (const bucket of group.buckets) {
       if (!isRecord(bucket)) continue;
+      // Disabled buckets (for example a 5-hour window suspended after its weekly limit is
+      // exhausted) carry a placeholder `remaining_fraction: 1` and no active window.
+      if (bucket.disabled === true) continue;
       const usagePercent = usedPercentFrom(bucket.remaining_fraction);
       if (usagePercent === null) continue;
       const window = nonEmptyString(bucket.window) ?? "";

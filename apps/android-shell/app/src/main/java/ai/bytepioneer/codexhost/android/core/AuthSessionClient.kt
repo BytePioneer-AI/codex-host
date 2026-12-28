@@ -48,7 +48,7 @@ internal class AuthSessionClient {
             val cookie = response.headers("Set-Cookie").mapNotNull { header ->
                 val parsed = Cookie.parse(origin.url, header)
                 header.takeIf {
-                    parsed != null && parsed.name == origin.cookieName && parsed.value.isNotEmpty() &&
+                    parsed != null && origin.matchesCookieName(parsed.name) && parsed.value.isNotEmpty() &&
                         parsed.secure == origin.secure && parsed.httpOnly && parsed.hostOnly &&
                         parsed.path == "/" && parsed.expiresAt > System.currentTimeMillis()
                 }

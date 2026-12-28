@@ -183,6 +183,153 @@ describe("LocaleRuntime.registerLazy", () => {
     dispose();
     await ctx.fiber.dispose();
   });
+
+  it("maps Traditional Chinese browser tags (zh-TW/zh-HK/zh-MO/zh-Hant) to zh-TW and falls back to zh when a namespace lacks zh-TW", async () => {
+    for (const tag of ["zh-TW", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-HK"]) {
+      const ctx = new Context();
+      const locale = new LocaleRuntime(ctx, undefined, { languages: [tag], preference: null });
+      expect(locale.getLocale().active).toBe("zh-TW");
+
+      const zhLoader = vi.fn(async () => ({ onlyInZh: "简体兜底" }));
+      const enLoader = vi.fn(async () => ({ onlyInZh: "English fallback" }));
+      const dispose = locale.registerLazy("missingTwNs", { zh: zhLoader, en: enLoader });
+      await locale.awaitReady();
+
+      expect(zhLoader).toHaveBeenCalledTimes(1);
+      expect(enLoader).not.toHaveBeenCalled();
+      expect(locale.bind("missingTwNs")("onlyInZh")).toBe("简体兜底");
+
+      dispose();
+      await ctx.fiber.dispose();
+    }
+  });
+
+  it("maps browser tags to built-in international locales and falls back to en on missing keys", async () => {
+    for (const [tag, expectedId, sampleText] of [
+      ["ja-JP", "ja", "こんにちは"],
+      ["ko-KR", "ko", "안녕하세요"],
+      ["ru-RU", "ru", "Привет"],
+      ["es-MX", "es", "Hola"],
+      ["pt-BR", "pt-BR", "Olá"],
+      ["pt-PT", "pt-BR", "Olá"],
+      ["fr-CA", "fr", "Bonjour"],
+      ["de-DE", "de", "Hallo"],
+    ] as const) {
+      const ctx = new Context();
+      const locale = new LocaleRuntime(ctx, undefined, { languages: [tag], preference: null });
+      expect(locale.getLocale().active).toBe(expectedId);
+
+      const targetLoader = vi.fn(async () => ({ present: sampleText }));
+      const enLoader = vi.fn(async () => ({
+        present: "Hello",
+        missingInTarget: "English fallback",
+      }));
+      const dispose = locale.registerLazy("intlNs", {
+        [expectedId]: targetLoader,
+        en: enLoader,
+      });
+      await locale.awaitReady();
+
+      expect(targetLoader).toHaveBeenCalledTimes(1);
+      expect(enLoader).not.toHaveBeenCalled();
+
+      const t = locale.bind("intlNs");
+      expect(t("present")).toBe(sampleText);
+      expect(t("missingInTarget")).toBe("missingInTarget");
+      await vi.waitFor(() => {
+        expect(t("missingInTarget")).toBe("English fallback");
+      });
+      expect(enLoader).toHaveBeenCalledTimes(1);
+
+      dispose();
+      await ctx.fiber.dispose();
+    }
+  });
+
+  it("self-heals sparse derived dictionaries by loading the fallback locale on key miss", async () => {
+    const ctx = new Context();
+    const locale = new LocaleRuntime(ctx, undefined, { languages: ["zh-TW"], preference: null });
+    const twLoader = vi.fn(async () => ({ present: "繁體文案" }));
+    const zhLoader = vi.fn(async () => ({ present: "简体文案", missingInTw: "简体兜底文案" }));
+    const enLoader = vi.fn(async () => ({ present: "English", missingInTw: "English fallback" }));
+
+    const dispose = locale.registerLazy("sparseNs", {
+      "zh-TW": twLoader,
+      zh: zhLoader,
+      en: enLoader,
+    });
+    await locale.awaitReady();
+
+    expect(twLoader).toHaveBeenCalledTimes(1);
+    expect(zhLoader).not.toHaveBeenCalled();
+
+    const t = locale.bind("sparseNs");
+    expect(t("present")).toBe("繁體文案");
+    expect(zhLoader).not.toHaveBeenCalled();
+
+    // First lookup of a missing key triggers async fallback load of `zh`
+    const revisions: number[] = [];
+    const unsubscribe = locale.subscribe(() => revisions.push(locale.getSnapshot().revision));
+    expect(t("missingInTw")).toBe("missingInTw");
+    await vi.waitFor(() => {
+      expect(t("missingInTw")).toBe("简体兜底文案");
+    });
+    expect(zhLoader).toHaveBeenCalledTimes(1);
+    expect(enLoader).not.toHaveBeenCalled();
+    expect(revisions.length).toBeGreaterThan(0);
+
+    unsubscribe();
+    dispose();
+    await ctx.fiber.dispose();
+  });
+
+  it("defers post-paint lazy registrations past awaitReady and hydrates registerTieredLazy without re-fetching core", async () => {
+    const ctx = new Context();
+    const locale = new LocaleRuntime(ctx, undefined, { languages: ["zh-CN"], preference: null });
+
+    const deferredNsLoader = vi.fn(async () => ({ secondary: "二级页" }));
+    const coreZhLoader = vi.fn(async () => ({ coreKey: "核心" }));
+    const extraZhLoader = vi.fn(async () => ({ settingsKey: "设置" }));
+    const coreEnLoader = vi.fn(async () => ({ coreKey: "Core" }));
+    const extraEnLoader = vi.fn(async () => ({ settingsKey: "Settings" }));
+
+    const disposeDeferred = locale.registerLazy(
+      "secondaryNs",
+      { zh: deferredNsLoader, en: async () => ({ secondary: "Secondary" }) },
+      { defer: "post-paint" },
+    );
+    const disposeTiered = locale.registerTieredLazy("tieredNs", {
+      core: { zh: coreZhLoader, en: coreEnLoader },
+      deferred: { zh: extraZhLoader, en: extraEnLoader },
+    });
+
+    await locale.awaitReady();
+    expect(coreZhLoader).toHaveBeenCalledTimes(1);
+    expect(extraZhLoader).not.toHaveBeenCalled();
+    expect(deferredNsLoader).not.toHaveBeenCalled();
+    expect(locale.bind("tieredNs")("coreKey")).toBe("核心");
+
+    // Wait for post-paint timer to hydrate deferred keys and register secondary namespace
+    await vi.waitFor(() => {
+      expect(locale.bind("tieredNs")("settingsKey")).toBe("设置");
+      expect(locale.bind("secondaryNs")("secondary")).toBe("二级页");
+    });
+    expect(coreZhLoader).toHaveBeenCalledTimes(1);
+    expect(extraZhLoader).toHaveBeenCalledTimes(1);
+    expect(deferredNsLoader).toHaveBeenCalledTimes(1);
+
+    // Switching language after hydration loads both core and deferred for the new locale
+    locale.setLocale("en");
+    await locale.awaitReady("en");
+    expect(locale.bind("tieredNs")("coreKey")).toBe("Core");
+    expect(locale.bind("tieredNs")("settingsKey")).toBe("Settings");
+    expect(coreEnLoader).toHaveBeenCalledTimes(1);
+    expect(extraEnLoader).toHaveBeenCalledTimes(1);
+
+    disposeDeferred();
+    disposeTiered();
+    await ctx.fiber.dispose();
+  });
 });
 
 describe("bowser-stub", () => {

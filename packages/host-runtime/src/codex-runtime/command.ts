@@ -1,8 +1,11 @@
+import { execFile } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 import {
+  environmentValue,
   harnessCandidates,
   isExecutableFile,
+  LAUNCHER_EXECUTABLE_ENV,
   targetPath,
   runInstallationCommand,
   versionFromOutput,
@@ -215,11 +218,96 @@ export interface DiscoverOfficialCodexOptions {
   readonly fromDesktop?: boolean;
   /** Verify an explicitly supplied executable exists before trusting it (for status/refresh). */
   readonly verifyExplicitExecutable?: boolean;
+  /** Rediscover Codex Desktop's bundled CLI via the native launcher when needed. */
+  readonly discoverDesktop?: (environment: NodeJS.ProcessEnv) => Promise<string | null>;
   readonly readVersion?: (
     command: string,
     environment: NodeJS.ProcessEnv,
   ) => Promise<string | null>;
   readonly inspectNpm?: typeof inspectNpmCodexInstallation;
+}
+
+const LAUNCHER_INSPECT_TIMEOUT_MS = 10_000;
+const LAUNCHER_INSPECT_MAX_BUFFER_BYTES = 1024 * 1024;
+
+export interface DesktopInspectExecutable {
+  readonly executablePath: string;
+  readonly authoritative: boolean;
+}
+
+export function parseDesktopCodexExecutableFromInspect(
+  stdout: string,
+  platform: NodeJS.Platform = process.platform,
+): DesktopInspectExecutable | null {
+  try {
+    const parsed = JSON.parse(stdout) as {
+      schemaVersion?: unknown;
+      desktop?: {
+        platform?: unknown;
+        installRoot?: unknown;
+        executableCodexCli?: unknown;
+      } | null;
+    } | null;
+    if (parsed?.schemaVersion !== 1 || !parsed.desktop || typeof parsed.desktop !== "object") {
+      return null;
+    }
+    const pathFlavor = targetPath(platform);
+    if (typeof parsed.desktop.executableCodexCli === "string") {
+      const candidate = parsed.desktop.executableCodexCli.trim();
+      if (candidate && pathFlavor.isAbsolute(candidate)) {
+        return { executablePath: candidate, authoritative: true };
+      }
+      return null;
+    }
+    // Compatibility fallback for older launchers that emit installRoot without executableCodexCli.
+    if (typeof parsed.desktop.installRoot !== "string") return null;
+    const installRoot = parsed.desktop.installRoot.trim();
+    if (!installRoot || !pathFlavor.isAbsolute(installRoot)) return null;
+    if (parsed.desktop.platform === "windows" && platform === "win32") {
+      return {
+        executablePath: pathFlavor.join(installRoot, "app", "resources", "codex.exe"),
+        authoritative: false,
+      };
+    }
+    if (parsed.desktop.platform === "macos" && platform === "darwin") {
+      return {
+        executablePath: pathFlavor.join(installRoot, "Contents", "Resources", "codex"),
+        authoritative: false,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function defaultDiscoverDesktopCodexExecutable(
+  environment: NodeJS.ProcessEnv,
+): Promise<DesktopInspectExecutable | null> {
+  const platform = process.platform;
+  const launcher = environmentValue(environment, LAUNCHER_EXECUTABLE_ENV)?.trim();
+  if (!launcher || !isAbsolute(launcher) || !isExecutableFile(launcher, platform)) {
+    return null;
+  }
+  return new Promise((resolveResult) => {
+    execFile(
+      launcher,
+      ["inspect", "--json"],
+      {
+        env: environment,
+        timeout: LAUNCHER_INSPECT_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: LAUNCHER_INSPECT_MAX_BUFFER_BYTES,
+      },
+      (error, stdout) => {
+        if (error) {
+          resolveResult(null);
+          return;
+        }
+        resolveResult(parseDesktopCodexExecutableFromInspect(stdout, platform));
+      },
+    );
+  });
 }
 
 async function defaultReadCodexVersion(
@@ -317,6 +405,32 @@ export async function discoverOfficialCodexExecutable(
     }
   }
 
+  const desktopDiscovered = options.discoverDesktop
+    ? await options
+        .discoverDesktop(environment)
+        .then((candidate) =>
+          candidate ? { executablePath: candidate, authoritative: true } : null,
+        )
+    : await defaultDiscoverDesktopCodexExecutable(environment);
+  if (
+    desktopDiscovered &&
+    !isDesktopProxy(desktopDiscovered.executablePath, environment) &&
+    isExecutable(desktopDiscovered.executablePath)
+  ) {
+    const version = await readVersion(desktopDiscovered.executablePath, environment);
+    if (desktopDiscovered.authoritative || version !== null) {
+      return {
+        executablePath: desktopDiscovered.executablePath,
+        rawCandidatePath: null,
+        version,
+        source: "desktop",
+        installChannel: "desktop",
+        rejectedCandidate: rejected?.candidate ?? null,
+        canUpdateNpm: false,
+      };
+    }
+  }
+
   const runnable = CODEX_DISCOVERY_SPEC.runnableCandidate ?? ((candidate: string) => candidate);
   const seen = new Set<string>();
   for (const { candidate } of harnessCandidates(CODEX_DISCOVERY_SPEC, { environment })) {
@@ -375,7 +489,7 @@ export async function discoverOfficialCodexExecutable(
   };
 }
 
-/** Desktop discovery is supplied by the native launcher; PATH is the fallback. */
+/** Prefer an explicit Desktop path, then rediscover Codex Desktop via the native launcher before falling back to PATH. */
 export async function resolveOfficialCodexExecutable(
   stockCodexPath: string,
   environment: NodeJS.ProcessEnv,

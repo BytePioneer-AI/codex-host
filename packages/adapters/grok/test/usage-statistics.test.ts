@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 import { createGrokUsageStatistics } from "../src/usage-statistics.js";
+import { writeUnifiedGrokSession } from "./unified-storage-fixture.js";
 
 let home: string;
 const signal = new AbortController().signal;
@@ -117,6 +118,186 @@ it("counts a turn Grok marks incomplete, which has no cost of its own, as free",
     // Without the mark and without a recorded cost, the price list decides.
     ["p11:grok-4.7", undefined],
   ]);
+});
+
+it("reads Grok 2.0.x unified usage.json alongside 1.0.x updates.jsonl and excludes fork copies", async () => {
+  await session("legacy-1", [turn("p-legacy", 1_000_000, usage)], {
+    generated_title: "Legacy Session",
+  });
+  await writeUnifiedGrokSession(home, {
+    cwd: "/work/unified",
+    sessionId: "unified-parent",
+    title: "Unified Session",
+    turns: [{ promptId: "p-u1", requestId: "req-u1", userText: "Hi", assistantText: "Hey" }],
+    usage: {
+      sessionId: "unified-parent",
+      updatedAt: new Date(2_000_000).toISOString(),
+      turns: [
+        {
+          turnNumber: 1,
+          endedAt: new Date(2_000_000).toISOString(),
+          turnId: "req-u1",
+          modelUsage: {
+            "grok-4.6": { ...usage, costUsdTicks: 25_000_000 },
+          },
+        },
+      ],
+    },
+  });
+  await writeUnifiedGrokSession(home, {
+    cwd: "/work/unified",
+    sessionId: "unified-fork",
+    title: "Unified Fork",
+    forkParentId: "unified-parent",
+    forkCreatedAt: new Date(3_000_000).toISOString(),
+    turns: [{ promptId: "p-u1", requestId: "req-u1", userText: "Hi", assistantText: "Hey" }],
+    usage: {
+      sessionId: "unified-fork",
+      updatedAt: new Date(4_000_000).toISOString(),
+      turns: [
+        {
+          turnNumber: 1,
+          endedAt: new Date(2_000_000).toISOString(),
+          turnId: "req-u1",
+          modelUsage: { "grok-4.6": usage },
+        },
+        {
+          turnNumber: 2,
+          endedAt: new Date(4_000_000).toISOString(),
+          turnId: "req-u2",
+          modelUsage: { "grok-4.6": usage },
+        },
+      ],
+    },
+  });
+
+  const capability = createGrokUsageStatistics({ GROK_HOME: home });
+  const sources = await capability.listSources(signal);
+  expect(sources.map((source) => path.basename(source.id)).sort()).toEqual([
+    "updates.jsonl",
+    "usage.json",
+    "usage.json",
+  ]);
+  const entries = (
+    await Promise.all(sources.map((source) => capability.readSource(source.id, signal)))
+  )
+    .flat()
+    .sort((a, b) => a.occurredAtMs - b.occurredAtMs);
+  expect(entries).toEqual([
+    expect.objectContaining({
+      id: "p-legacy:grok-4.7",
+      sessionId: "legacy-1",
+      cwd: "/work",
+      sessionTitle: "Legacy Session",
+    }),
+    expect.objectContaining({
+      id: "req-u1:grok-4.6",
+      occurredAtMs: 2_000_000,
+      model: "grok-4.6",
+      inputTokens: 100,
+      cachedInputTokens: 60,
+      cacheWriteInputTokens: 0,
+      outputTokens: 20,
+      reasoningOutputTokens: 5,
+      costUsd: 0.0025,
+      sessionId: "unified-parent",
+      cwd: path.resolve("/work/unified"),
+      sessionTitle: "Unified Session",
+    }),
+    expect.objectContaining({
+      id: "req-u2:grok-4.6",
+      occurredAtMs: 4_000_000,
+      sessionId: "unified-fork",
+      cwd: path.resolve("/work/unified"),
+      sessionTitle: "Unified Fork",
+    }),
+  ]);
+});
+
+it("deduplicates an upgraded session present in both legacy updates.jsonl and unified usage.json by sessionId", async () => {
+  await session("upgraded-same-id", [turn("p-legacy-1", 1_000_000, usage)], {
+    generated_title: "Legacy Title",
+  });
+  await writeUnifiedGrokSession(home, {
+    cwd: "/work",
+    sessionId: "upgraded-same-id",
+    title: "Upgraded Title",
+    turns: [
+      { promptId: "p-legacy-1", requestId: "req-migrated-1", userText: "Hi", assistantText: "Hey" },
+    ],
+    usage: {
+      sessionId: "upgraded-same-id",
+      updatedAt: new Date(2_000_000).toISOString(),
+      turns: [
+        {
+          turnNumber: 1,
+          endedAt: new Date(1_000_000).toISOString(),
+          turnId: "req-migrated-1",
+          modelUsage: { "grok-4.7": usage },
+        },
+        {
+          turnNumber: 2,
+          endedAt: new Date(2_000_000).toISOString(),
+          turnId: "req-new-2",
+          modelUsage: { "grok-4.7": usage },
+        },
+      ],
+    },
+  });
+
+  // When unified usage.json exists for the same sessionId but has no turns, keep legacy.
+  await session("empty-unified-upgrade", [turn("p-only-legacy", 1_500_000, usage)]);
+  await writeUnifiedGrokSession(home, {
+    cwd: "/work",
+    sessionId: "empty-unified-upgrade",
+    turns: [],
+    usage: {
+      sessionId: "empty-unified-upgrade",
+      updatedAt: new Date(1_500_000).toISOString(),
+      turns: [],
+    },
+  });
+
+  const capability = createGrokUsageStatistics({ GROK_HOME: home });
+  const sources = await capability.listSources(signal);
+  expect(
+    sources
+      .map((source) => `${path.basename(path.dirname(source.id))}/${path.basename(source.id)}`)
+      .sort(),
+  ).toEqual([
+    "empty-unified-upgrade/updates.jsonl",
+    "empty-unified-upgrade/usage.json",
+    "upgraded-same-id/usage.json",
+  ]);
+
+  const entries = (
+    await Promise.all(sources.map((source) => capability.readSource(source.id, signal)))
+  )
+    .flat()
+    .sort((a, b) => a.occurredAtMs - b.occurredAtMs);
+  expect(
+    entries.map((entry) => ({
+      id: entry.id,
+      sessionId: entry.sessionId,
+      title: entry.sessionTitle,
+    })),
+  ).toEqual([
+    { id: "req-migrated-1:grok-4.7", sessionId: "upgraded-same-id", title: "Upgraded Title" },
+    { id: "p-only-legacy:grok-4.7", sessionId: "empty-unified-upgrade", title: undefined },
+    { id: "req-new-2:grok-4.7", sessionId: "upgraded-same-id", title: "Upgraded Title" },
+  ]);
+});
+
+it("propagates unified usage.json read errors instead of returning empty entries", async () => {
+  const dir = await writeUnifiedGrokSession(home, {
+    cwd: "/work",
+    sessionId: "unreadable-usage",
+    turns: [{ promptId: "p-1", requestId: "req-1", userText: "Hi", assistantText: "Hey" }],
+  });
+  await mkdir(path.join(dir, "usage.json"), { recursive: true });
+
+  const capability = createGrokUsageStatistics({ GROK_HOME: home });
+  await expect(capability.readSource(path.join(dir, "usage.json"), signal)).rejects.toThrow();
 });
 
 it("pre-filters irrelevant updates while keeping first user prompt fallback, whitespace variants, and escaped keys", async () => {

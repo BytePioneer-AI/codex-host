@@ -19,9 +19,12 @@ import {
   IconWarningOutlineRegular,
   RemotePluginIcon,
   SelectField,
+  SlidingTabs,
   StateDot,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { copyText } from "./api.ts";
+import { PanelCloseButton } from "./PanelCloseButton.tsx";
 import {
   classifyDefaultSessionImportError,
   createWebSessionImportHostAdapter,
@@ -39,6 +42,8 @@ export interface ImportPageFace {
   openSession?: SessionImportOpenSession | undefined;
   /** Optional host adapter; when omitted, defaults to Web's HTTP RPC transport. */
   adapter?: SessionImportHostAdapter | undefined;
+  /** Dismiss the standalone Import panel and return to the active conversation. */
+  onClose?: (() => void) | undefined;
 }
 
 export type ImportPageProps = ImportPageFace & PropsLocale<"codexhostImport">;
@@ -98,6 +103,7 @@ function candidateKey(
 export function ImportPage({
   openSession,
   adapter: providedAdapter,
+  onClose,
   t,
 }: ImportPageProps): ReactNode {
   const adapter = useMemo<SessionImportHostAdapter>(() => {
@@ -418,6 +424,25 @@ export function ImportPage({
     hostSnapshot.hosts.length > 1 ||
     (hostSnapshot.hosts.length === 1 && hostSnapshot.hosts[0]?.id !== "local");
   const showHarnessTabs = sources !== null && (isDesktop ? sources.length > 0 : sources.length > 1);
+  const harnessTabOptions = useMemo<SlidingTabOption<HarnessId>[]>(
+    () =>
+      (sources ?? []).map((source) => ({
+        value: source.harnessId,
+        label: source.name,
+        icon: useRemoteIcons ? (
+          <RemotePluginIcon
+            id={source.harnessId}
+            src={`/harness-icons/${encodeURIComponent(source.harnessId)}`}
+            presentationUrl="/harness-icons/presentation.json"
+            size={TAB_ICON_SIZE}
+            fallback={<IconDataOutlineRegular size={TAB_ICON_SIZE} />}
+          />
+        ) : (
+          <IconDataOutlineRegular size={TAB_ICON_SIZE} />
+        ),
+      })),
+    [sources, useRemoteIcons],
+  );
   const showSearch = sources !== null && sources.length > 0 && statusError === null;
   const isLoading =
     statusError === null && (sources === null || (active !== null && items === null));
@@ -430,23 +455,30 @@ export function ImportPage({
     >
       <div className={css.inner}>
         <header className={css.header} data-window-drag={!isDesktop || undefined}>
-          <div className={css.heading}>
-            <h1 className={css.title}>{t("title")}</h1>
+          <h1 className={css.title}>{t("title")}</h1>
+          <div className={css.subcopy}>
             <p className={css.subtitle}>
               {isDesktop ? t("import.desktopSubtitle") : t("subtitle")}
             </p>
             {isDesktop && <p className={css.note}>{t("import.availabilityNote")}</p>}
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            className={css.refresh}
-            icon={<IconRefreshOutlineRegular size={14} />}
-            disabled={isLocked || isLoading}
-            onClick={refresh}
-          >
-            {t("refresh")}
-          </Button>
+          <div className={css.headerActions}>
+            <Button
+              variant="outline"
+              size="sm"
+              className={css.refresh}
+              icon={<IconRefreshOutlineRegular size={14} />}
+              disabled={isLocked || isLoading}
+              onClick={refresh}
+            >
+              {t("refresh")}
+            </Button>
+          </div>
+          {onClose !== undefined && (
+            <div className={css.closeSlot}>
+              <PanelCloseButton label={t("close")} onClose={onClose} />
+            </div>
+          )}
         </header>
 
         {showHostSelector && (
@@ -471,39 +503,21 @@ export function ImportPage({
         )}
 
         {showHarnessTabs && (
-          <div className={css.tabs} role="tablist" aria-label={t("sources")}>
-            {sources.map((source) => (
-              <button
-                key={source.harnessId}
-                type="button"
-                role="tab"
-                aria-selected={source.harnessId === active}
-                className={css.tab}
-                data-active={source.harnessId === active || undefined}
-                disabled={isLocked}
-                onClick={() => {
-                  if (source.harnessId === active) return;
-                  resetList();
-                  setActive(source.harnessId);
-                }}
-              >
-                <span className={css.tabIcon} aria-hidden="true">
-                  {useRemoteIcons ? (
-                    <RemotePluginIcon
-                      id={source.harnessId}
-                      src={`/harness-icons/${encodeURIComponent(source.harnessId)}`}
-                      presentationUrl="/harness-icons/presentation.json"
-                      size={TAB_ICON_SIZE}
-                      fallback={<IconDataOutlineRegular size={TAB_ICON_SIZE} />}
-                    />
-                  ) : (
-                    <IconDataOutlineRegular size={TAB_ICON_SIZE} />
-                  )}
-                </span>
-                {source.name}
-              </button>
-            ))}
-          </div>
+          <SlidingTabs
+            className={css.harnessTabs}
+            variant="buttons"
+            size="lg"
+            kind="tabs"
+            aria-label={t("sources")}
+            disabled={isLocked}
+            value={active ?? undefined}
+            options={harnessTabOptions}
+            onChange={(next) => {
+              if (next === active) return;
+              resetList();
+              setActive(next);
+            }}
+          />
         )}
 
         {showSearch && (

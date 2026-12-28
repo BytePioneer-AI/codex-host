@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import {
   buildThreadGroupsSnapshot,
   desktopExtensionSettingFieldSchema,
+  groupsListResultSchema,
   parseDesktopExtensionManifest,
   resolveDesktopExtensionSlots,
   resolveLocalizedExtensionText,
@@ -325,7 +326,7 @@ test("buildThreadGroupsSnapshot indexes 0/1/multi-group local memberships and ex
     ...overrides,
   });
 
-  const snapshot = buildThreadGroupsSnapshot([
+  const rooms = [
     makeRoom({
       roomId: "11111111-1111-4111-8111-111111111111",
       title: "Alpha",
@@ -344,6 +345,7 @@ test("buildThreadGroupsSnapshot indexes 0/1/multi-group local memberships and ex
           memberId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
           threadId: "t-shared",
           hostId: "peer-1",
+          formerThreadIds: ["remote-former"],
           handle: "remote-collide",
           displayName: "Remote Twin",
         }),
@@ -383,7 +385,19 @@ test("buildThreadGroupsSnapshot indexes 0/1/multi-group local memberships and ex
         }),
       ],
     }),
-  ]);
+  ];
+  const snapshot = buildThreadGroupsSnapshot(rooms);
+  expect(snapshot).not.toHaveProperty("threads");
+  const current = { harnessId: "codex", status: "running", archived: false };
+  const former = { harnessId: "pi", status: "idle", archived: true, title: "Previous draft" };
+  const { threads } = groupsListResultSchema.parse({
+    rooms: [],
+    threads: { "t-shared": current, "t-former": former, "remote-former": current },
+  });
+  expect(buildThreadGroupsSnapshot(rooms, threads).threads).toEqual({
+    "t-shared": current,
+    "t-former": former,
+  });
 
   expect(snapshot.groups).toEqual({
     "11111111-1111-4111-8111-111111111111": {

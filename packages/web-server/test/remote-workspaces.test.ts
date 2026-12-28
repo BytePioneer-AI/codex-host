@@ -1,12 +1,26 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { remoteWorkspaceGroups } from "../src/remote-workspaces.ts";
-import { RemoteSessions, remoteSessionId } from "../src/remote-sessions.ts";
+import {
+  RemoteSessions,
+  remoteSessionId,
+  type RemotePeerProvider,
+} from "../src/remote-sessions.ts";
 import { RemoteProjectDraft } from "../src/remote-project-draft.ts";
-import { decodeHarnessPluginRoute, type RemoteSessionOperation } from "@codexhost/shared-contracts";
+import {
+  decodeHarnessPluginRoute,
+  remoteSessionOperationSchema,
+  type RemoteSessionOperation,
+} from "@codexhost/shared-contracts";
 import { Workspaces } from "../src/workspaces.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcRegistry, StreamRegistry, type StreamHandler } from "../src/transport.ts";
+import {
+  EventHub,
+  RpcError,
+  RpcRegistry,
+  StreamRegistry,
+  type StreamHandler,
+} from "../src/transport.ts";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -143,6 +157,19 @@ it("tracks, clears, validates, and forwards roleSlug on remote project drafts", 
     model: { id: "claude-sonnet" },
     thinkingOptionId: "high",
   });
+
+  await draft.select(
+    {
+      provider: "pi",
+      model: "claude-sonnet",
+      reasoningEffort: "legacy-high",
+      roleSlug: "reviewer",
+    },
+    catalogLoader,
+  );
+  const legacyStart = await draft.startOperation(catalogLoader);
+  assert.equal(legacyStart.kind, "startSelected");
+  assert.equal(decodeHarnessPluginRoute(legacyStart.model)?.thinkingOptionId, "legacy-high");
 
   // Switching to a plain Harness without roleSlug clears the Role.
   await draft.select(
@@ -815,4 +842,338 @@ it("PeerHostManager invokes onPeerRemoved only on permanent remove, not disable"
       .displayOrder?.includes(rem.workspaceId),
     false,
   );
+});
+
+it("starts a peer Thread without a project and lets the peer allocate its directory", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-projectless-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const workspaces = new Workspaces(new DataDir(dir), dir);
+  const hostId = "remote-peer:studio";
+  const host = {
+    hostId,
+    online: true,
+    epoch: "one",
+    // The allocated directory sits under this project; it must still stay ungrouped.
+    projects: [{ id: "docs", name: "Docs", path: "/Users/me/Documents", threadIds: [] }],
+  };
+  const thread = {
+    id: "scratch-thread",
+    cwd: "/Users/me/Documents/Codex/2026-12-08/tidy-the-notes",
+    createdAt: 1,
+    updatedAt: 1,
+    modelProvider: "openai",
+    status: { type: "idle" },
+  };
+  let capabilities: { projectlessWorkspaces?: 1 } = {};
+  const starts: RemoteSessionOperation[] = [];
+  let allocationFails = true;
+  const remote: RemoteSessions = new RemoteSessions(
+    new EventHub("projectless"),
+    async (op) => {
+      if (op.kind === "hosts") return [host];
+      if (op.kind === "list") return { data: [], nextCursor: null };
+      if (op.kind === "projectHarnesses") return [];
+      if (op.kind === "inspectHarness")
+        return {
+          status: "ready",
+          catalog: { models: [{ ref: { id: "native" }, label: "Native" }], thinkingOptions: [] },
+          capabilities: {
+            configuration: {
+              selectModel: true,
+              selectThinkingOption: false,
+              selectPermissionMode: false,
+              permissionModeScope: "live",
+            },
+            history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+          },
+        };
+      if (op.kind === "startSelected") {
+        starts.push(op);
+        if (allocationFails) {
+          allocationFails = false;
+          throw new RpcError(
+            "remote/request-failed",
+            "Projectless workspace could not be allocated",
+            {
+              hostCode: -32081,
+              threadNotCreated: true,
+            },
+          );
+        }
+        return { thread };
+      }
+      if (op.kind === "prompt") return {};
+      throw new Error(`unexpected operation ${op.kind}`);
+    },
+    workspaces,
+    {
+      source: () => undefined,
+      client: (id) =>
+        id === hostId
+          ? ({
+              state: "connected",
+              manifest: { capabilities },
+            } as unknown as NonNullable<ReturnType<NonNullable<RemotePeerProvider["client"]>>>)
+          : undefined,
+    },
+  );
+  t.after(() => remote.close());
+  const rpc = new RpcRegistry();
+  for (const method of ["session/create", "session/prompt"])
+    rpc.register(method, () => {
+      throw new Error("local fallback");
+    });
+  remote.install(rpc, new StreamRegistry());
+  await remote.refresh();
+  const workspaceId = remoteWorkspaceId(hostId, null);
+  const create = () => rpc.dispatch("session/create", { args: { request: { workspaceId } } });
+
+  // A peer that predates projectless starts is refused instead of guessing a directory.
+  const refused = await create();
+  assert.ok(!refused.ok);
+  assert.equal(refused.error.code, "remote/unsupported");
+
+  capabilities = { projectlessWorkspaces: 1 };
+  const opened = await create();
+  assert.ok(opened.ok, JSON.stringify(opened));
+  const draftId = (opened.value as { sessionId: string }).sessionId;
+  const send = () =>
+    rpc.dispatch("session/prompt", {
+      args: {
+        request: {
+          sessionId: draftId,
+          requestId: "first",
+          content: [{ type: "text", text: "tidy the notes" }],
+        },
+      },
+    });
+  // A confirmed allocation failure created no Thread, so the same submission can retry.
+  const failed = await send();
+  assert.ok(!failed.ok);
+  const sent = await send();
+  assert.ok(sent.ok, JSON.stringify(sent));
+
+  // The first send carries only the naming hint; no project path and no project assignment.
+  assert.equal(starts.length, 2);
+  const start = starts[1];
+  assert.ok(start?.kind === "startSelected");
+  assert.equal(start.cwd, undefined);
+  assert.deepEqual(start.projectlessWorkspace, { prompt: "tidy the notes" });
+  const sessionId = remoteSessionId(hostId, thread.id);
+  assert.equal(workspaces.remoteProjectId(sessionId), null);
+  const ungrouped = workspaces.list().find((w) => w.workspaceId === workspaceId);
+  assert.ok(ungrouped?.sessionIds.includes(sessionId));
+
+  // The contract rejects a start that names both a project and no project.
+  assert.ok(
+    !remoteSessionOperationSchema.safeParse({ ...start, cwd: "/Users/me/Documents" }).success,
+  );
+});
+
+it("groups discovered peer Threads by registered project before cwd and preserves projectless choices", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-discovery-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const workspaces = new Workspaces(new DataDir(dir), dir);
+  const hostId = "remote-peer:studio";
+  const base = {
+    cwd: "/docs/Codex/scratch",
+    modelProvider: "external",
+    createdAt: 1,
+    updatedAt: 1,
+    status: { type: "idle" },
+  };
+  const threads = [
+    { ...base, id: "scratch-thread", workspaceKind: "projectless" },
+    { ...base, id: "legacy", projectId: null },
+    { ...base, id: "direct", cwd: "/worktrees/docs", projectId: "docs" },
+    { ...base, id: "worktree", cwd: "/worktrees/topic", projectId: "src" },
+    { ...base, id: "assigned", projectId: "src" },
+    { ...base, id: "saved", projectId: "src" },
+    { ...base, id: "repo-owner", cwd: "/home/user/worktrees/repo", projectId: "repo" },
+    { ...base, id: "repo-inherit", cwd: "/home/user/worktrees/repo/" },
+    {
+      ...base,
+      id: "repo-projectless",
+      cwd: "/home/user/worktrees/repo",
+      workspaceKind: "projectless",
+    },
+    { ...base, id: "repo-null-row", cwd: "/home/user/worktrees/repo", projectId: null },
+    { ...base, id: "repo-saved-null", cwd: "/home/user/worktrees/repo" },
+    { ...base, id: "repo-other-cwd", cwd: "/home/user/worktrees/other" },
+    { ...base, id: "win-owner", cwd: "C:\\Work\\Repo", projectId: "win" },
+    { ...base, id: "win-inherit", cwd: "c:/work/repo/" },
+  ];
+  workspaces.rememberRemoteProject(remoteSessionId(hostId, "saved"), null);
+  workspaces.rememberRemoteProject(remoteSessionId(hostId, "repo-saved-null"), null);
+  const host = {
+    hostId,
+    online: true,
+    epoch: "one",
+    projects: [
+      { id: "docs", name: "Docs", path: "/docs", threadIds: [] },
+      { id: "codex-project:src", name: "Source", path: "/src", threadIds: [] },
+      { id: "repo", name: "Repo", path: "/home/user/projects/repo", threadIds: [] },
+      { id: "win", name: "Win", path: "C:\\Projects\\Repo", threadIds: [] },
+    ],
+  };
+  const remote = new RemoteSessions(
+    new EventHub("discovery"),
+    async (op) => {
+      if (op.kind === "hosts") return [host];
+      if (op.kind === "list") return { data: threads, nextCursor: null };
+      throw new Error(`unexpected operation ${op.kind}`);
+    },
+    workspaces,
+  );
+  t.after(() => remote.close());
+  await remote.refresh();
+  const groupOf = (id: string) =>
+    workspaces.list().find((w) => w.sessionIds.includes(remoteSessionId(hostId, id)))?.workspaceId;
+  assert.equal(groupOf("scratch-thread"), remoteWorkspaceId(hostId, null));
+  assert.equal(groupOf("saved"), remoteWorkspaceId(hostId, null));
+  assert.equal(groupOf("legacy"), remoteWorkspaceId(hostId, "docs"));
+  assert.equal(groupOf("direct"), remoteWorkspaceId(hostId, "docs"));
+  assert.equal(groupOf("worktree"), remoteWorkspaceId(hostId, "codex-project:src"));
+  assert.equal(groupOf("assigned"), remoteWorkspaceId(hostId, "codex-project:src"));
+  assert.equal(groupOf("repo-owner"), remoteWorkspaceId(hostId, "repo"));
+  assert.equal(groupOf("repo-inherit"), remoteWorkspaceId(hostId, "repo"));
+  assert.equal(groupOf("repo-projectless"), remoteWorkspaceId(hostId, null));
+  assert.equal(groupOf("repo-null-row"), remoteWorkspaceId(hostId, "repo"));
+  assert.equal(groupOf("repo-saved-null"), remoteWorkspaceId(hostId, null));
+  assert.equal(groupOf("repo-other-cwd"), remoteWorkspaceId(hostId, null));
+  assert.equal(groupOf("win-owner"), remoteWorkspaceId(hostId, "win"));
+  assert.equal(groupOf("win-inherit"), remoteWorkspaceId(hostId, "win"));
+});
+
+it("inherits assigned cwd only within the same host and skips ambiguous, stale, or empty cwd", () => {
+  const host = (
+    hostId: string,
+    projects: Array<{ id: string; path: string; threadIds?: string[] }>,
+  ) => ({
+    hostId,
+    online: true,
+    projects: projects.map((p) => ({ name: p.id, threadIds: [], ...p })),
+  });
+  const workspaceOf = (groups: ReturnType<typeof remoteWorkspaceGroups>, sessionId: string) =>
+    groups.find((g) => g.sessionIds.includes(sessionId))?.workspaceId;
+
+  const inherited = remoteWorkspaceGroups(
+    [host("remote-peer:one", [{ id: "p1", path: "/projects/one" }])],
+    [
+      {
+        sessionId: "a",
+        hostId: "remote-peer:one",
+        threadId: "t1",
+        cwd: "/worktrees/shared",
+        projectId: "p1",
+      },
+      { sessionId: "b", hostId: "remote-peer:one", threadId: "t2", cwd: "/worktrees/shared/" },
+    ],
+  );
+  assert.equal(workspaceOf(inherited, "b"), remoteWorkspaceId("remote-peer:one", "p1"));
+
+  const member = remoteWorkspaceGroups(
+    [host("remote-peer:one", [{ id: "p1", path: "/projects/one", threadIds: ["t1"] }])],
+    [
+      { sessionId: "a", hostId: "remote-peer:one", threadId: "t1", cwd: "/worktrees/member" },
+      { sessionId: "b", hostId: "remote-peer:one", threadId: "t2", cwd: "/worktrees/member" },
+    ],
+  );
+  assert.equal(workspaceOf(member, "b"), remoteWorkspaceId("remote-peer:one", "p1"));
+
+  const ambiguous = remoteWorkspaceGroups(
+    [
+      host("remote-peer:one", [
+        { id: "p1", path: "/projects/one" },
+        { id: "p2", path: "/projects/two" },
+      ]),
+    ],
+    [
+      {
+        sessionId: "a",
+        hostId: "remote-peer:one",
+        threadId: "t1",
+        cwd: "/worktrees/shared",
+        projectId: "p1",
+      },
+      {
+        sessionId: "b",
+        hostId: "remote-peer:one",
+        threadId: "t2",
+        cwd: "/worktrees/shared/",
+        projectId: "p2",
+      },
+      { sessionId: "c", hostId: "remote-peer:one", threadId: "t3", cwd: "/worktrees/shared" },
+    ],
+  );
+  assert.equal(workspaceOf(ambiguous, "c"), remoteWorkspaceId("remote-peer:one", null));
+
+  const crossHost = remoteWorkspaceGroups(
+    [
+      host("remote-peer:one", [{ id: "p1", path: "/projects/one" }]),
+      host("remote-peer:two", [{ id: "p1", path: "/projects/one" }]),
+    ],
+    [
+      {
+        sessionId: "a",
+        hostId: "remote-peer:one",
+        threadId: "t1",
+        cwd: "/worktrees/shared",
+        projectId: "p1",
+      },
+      { sessionId: "b", hostId: "remote-peer:two", threadId: "t2", cwd: "/worktrees/shared" },
+    ],
+  );
+  assert.equal(workspaceOf(crossHost, "b"), remoteWorkspaceId("remote-peer:two", null));
+
+  const explicitNull = remoteWorkspaceGroups(
+    [host("remote-peer:one", [{ id: "p1", path: "/projects/one" }])],
+    [
+      {
+        sessionId: "a",
+        hostId: "remote-peer:one",
+        threadId: "t1",
+        cwd: "/worktrees/shared",
+        projectId: "p1",
+      },
+      {
+        sessionId: "b",
+        hostId: "remote-peer:one",
+        threadId: "t2",
+        cwd: "/worktrees/shared",
+        projectId: null,
+      },
+    ],
+  );
+  assert.equal(workspaceOf(explicitNull, "b"), remoteWorkspaceId("remote-peer:one", null));
+
+  const stale = remoteWorkspaceGroups(
+    [host("remote-peer:one", [{ id: "p1", path: "/projects/one" }])],
+    [
+      {
+        sessionId: "a",
+        hostId: "remote-peer:one",
+        threadId: "t1",
+        cwd: "/worktrees/shared",
+        projectId: "p1",
+      },
+      {
+        sessionId: "b",
+        hostId: "remote-peer:one",
+        threadId: "t2",
+        cwd: "/worktrees/shared",
+        projectId: "gone",
+      },
+    ],
+  );
+  assert.equal(workspaceOf(stale, "b"), remoteWorkspaceId("remote-peer:one", null));
+
+  const empty = remoteWorkspaceGroups(
+    [host("remote-peer:one", [{ id: "p1", path: "/projects/one" }])],
+    [
+      { sessionId: "a", hostId: "remote-peer:one", threadId: "t1", cwd: "", projectId: "p1" },
+      { sessionId: "b", hostId: "remote-peer:one", threadId: "t2", cwd: "" },
+    ],
+  );
+  assert.equal(workspaceOf(empty, "b"), remoteWorkspaceId("remote-peer:one", null));
 });

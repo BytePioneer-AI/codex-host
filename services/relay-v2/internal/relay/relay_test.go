@@ -519,6 +519,138 @@ func TestEmbeddedWebShellPrecompressedGzipAndETag304(t *testing.T) {
 	}
 }
 
+func TestShellAssetsEnforceNoCacheWithETagAcrossEmbeddedAndWebDir(t *testing.T) {
+	shellFiles := map[string][]byte{
+		"index.html":          []byte("<!doctype html><html><body>shell</body></html>"),
+		"boot.js":             []byte("console.log('boot');"),
+		"mux.js":              []byte("console.log('mux');"),
+		"native-transport.js": []byte("console.log('native');"),
+		"sw.js":               []byte("self.addEventListener('fetch', () => {});"),
+	}
+
+	// 1. EmbeddedWebFS mode: all shell assets serve Cache-Control: no-cache + ETag and 304 on If-None-Match.
+	fsMap := fstest.MapFS{}
+	for name, data := range shellFiles {
+		fsMap[name] = &fstest.MapFile{Data: data}
+	}
+	embeddedEnv := startTestRelay(t, Config{Open: true, EmbeddedWebFS: fsMap})
+
+	for _, reqPath := range []string{"/", "/index.html", "/boot.js", "/mux.js", "/native-transport.js", "/sw.js"} {
+		resp, err := http.Get(embeddedEnv.baseHTTP + reqPath)
+		if err != nil {
+			t.Fatalf("embedded GET %s: %v", reqPath, err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("embedded GET %s: status=%d", reqPath, resp.StatusCode)
+		}
+		if got := resp.Header.Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("embedded GET %s: expected Cache-Control=no-cache, got %q", reqPath, got)
+		}
+		etag := resp.Header.Get("ETag")
+		if etag == "" {
+			t.Fatalf("embedded GET %s: missing ETag", reqPath)
+		}
+
+		condReq, err := http.NewRequest(http.MethodGet, embeddedEnv.baseHTTP+reqPath, nil)
+		if err != nil {
+			t.Fatalf("embedded NewRequest %s: %v", reqPath, err)
+		}
+		condReq.Header.Set("If-None-Match", etag)
+		condResp, err := http.DefaultClient.Do(condReq)
+		if err != nil {
+			t.Fatalf("embedded conditional GET %s: %v", reqPath, err)
+		}
+		_ = condResp.Body.Close()
+		if condResp.StatusCode != http.StatusNotModified {
+			t.Fatalf("embedded conditional GET %s: expected 304, got %d", reqPath, condResp.StatusCode)
+		}
+		if got := condResp.Header.Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("embedded conditional GET %s: expected Cache-Control=no-cache, got %q", reqPath, got)
+		}
+	}
+
+	// 2. WebDir mode (including precompressed .gz variant): /, /boot.js, /mux.js, /native-transport.js, /sw.js
+	//    all serve Cache-Control: no-cache + ETag and 304 on If-None-Match.
+	webDir := t.TempDir()
+	for name, data := range shellFiles {
+		if err := os.WriteFile(filepath.Join(webDir, name), data, 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	_, _ = gzw.Write(shellFiles["boot.js"])
+	_ = gzw.Close()
+	if err := os.WriteFile(filepath.Join(webDir, "boot.js.gz"), gzBuf.Bytes(), 0o644); err != nil {
+		t.Fatalf("write boot.js.gz: %v", err)
+	}
+
+	webDirEnv := startTestRelay(t, Config{Open: true, WebDir: webDir})
+	rawClient := &http.Client{
+		Transport: &http.Transport{DisableCompression: true},
+	}
+	t.Cleanup(rawClient.CloseIdleConnections)
+
+	for _, tc := range []struct {
+		path           string
+		acceptEncoding string
+	}{
+		{path: "/"},
+		{path: "/index.html"},
+		{path: "/boot.js"},
+		{path: "/boot.js", acceptEncoding: "gzip"},
+		{path: "/mux.js"},
+		{path: "/native-transport.js"},
+		{path: "/sw.js"},
+	} {
+		req, err := http.NewRequest(http.MethodGet, webDirEnv.baseHTTP+tc.path, nil)
+		if err != nil {
+			t.Fatalf("webDir NewRequest %s: %v", tc.path, err)
+		}
+		if tc.acceptEncoding != "" {
+			req.Header.Set("Accept-Encoding", tc.acceptEncoding)
+		}
+		resp, err := rawClient.Do(req)
+		if err != nil {
+			t.Fatalf("webDir GET %s: %v", tc.path, err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("webDir GET %s: status=%d", tc.path, resp.StatusCode)
+		}
+		if got := resp.Header.Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("webDir GET %s (ae=%q): expected Cache-Control=no-cache, got %q", tc.path, tc.acceptEncoding, got)
+		}
+		etag := resp.Header.Get("ETag")
+		if etag == "" {
+			t.Fatalf("webDir GET %s (ae=%q): missing ETag", tc.path, tc.acceptEncoding)
+		}
+
+		condReq, err := http.NewRequest(http.MethodGet, webDirEnv.baseHTTP+tc.path, nil)
+		if err != nil {
+			t.Fatalf("webDir conditional NewRequest %s: %v", tc.path, err)
+		}
+		if tc.acceptEncoding != "" {
+			condReq.Header.Set("Accept-Encoding", tc.acceptEncoding)
+		}
+		condReq.Header.Set("If-None-Match", etag)
+		condResp, err := rawClient.Do(condReq)
+		if err != nil {
+			t.Fatalf("webDir conditional GET %s: %v", tc.path, err)
+		}
+		_ = condResp.Body.Close()
+		if condResp.StatusCode != http.StatusNotModified {
+			t.Fatalf("webDir conditional GET %s: expected 304, got %d", tc.path, condResp.StatusCode)
+		}
+		if got := condResp.Header.Get("Cache-Control"); got != "no-cache" {
+			t.Fatalf("webDir conditional GET %s: expected Cache-Control=no-cache, got %q", tc.path, got)
+		}
+	}
+}
+
 func TestHostRegisterAuthAndTimeout(t *testing.T) {
 	env := startTestRelay(t, Config{
 		AccessKey:       "chrv2_secret_test_key",

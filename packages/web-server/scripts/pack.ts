@@ -189,7 +189,9 @@ await packWebRuntime(out);
  */
 function copyRuntimePackage(name: string, copied: Set<string>): void {
   if (copied.has(name)) return;
-  const source = join(repoRoot, "node_modules", name);
+  const localSource = join(repoRoot, "packages/web-server/node_modules", name);
+  const rootSource = join(repoRoot, "node_modules", name);
+  const source = existsSync(join(localSource, "package.json")) ? localSource : rootSource;
   if (!existsSync(source)) return;
   copied.add(name);
   cpSync(source, join(out, "node_modules", name), { recursive: true, dereference: true });

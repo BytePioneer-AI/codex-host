@@ -1,17 +1,13 @@
 import { randomUUID } from "node:crypto";
 
-import {
-  isSDKAssistantMessage,
-  isSDKPartialAssistantMessage,
-  isSDKResultMessage,
-  isSDKSystemMessage,
-  isSDKUserMessage,
+import type * as QwenSdkModule from "@qwen-code/sdk";
+import type {
   query,
-  type CanUseTool,
-  type PermissionResult,
-  type Query,
-  type SDKMessage,
-  type SDKUserMessage,
+  CanUseTool,
+  PermissionResult,
+  Query,
+  SDKMessage,
+  SDKUserMessage,
 } from "@qwen-code/sdk";
 import { withNodeRuntimeOnPath } from "@codexhost/harness-discovery";
 import type { HarnessPermissionModeId } from "@codexhost/shared-contracts";
@@ -19,6 +15,9 @@ import type { HarnessPermissionModeId } from "@codexhost/shared-contracts";
 import { decodeQwenCodePermissionModeId } from "./permission-modes.js";
 import { resolveQwenCodeExecutable } from "./command.js";
 import { qwenCodeToolKind } from "./qwen-tool-output.js";
+
+type QwenSdk = typeof QwenSdkModule;
+let sdk: Promise<QwenSdk> | undefined;
 
 export type QwenCodeTransportFaultKind =
   "notInstalled" | "authenticationRequired" | "unavailable" | "protocolError" | "processExited";
@@ -149,6 +148,30 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function isAuthenticationErrorText(text: string): boolean {
+  const lower = text.toLowerCase();
+  return (
+    lower.includes("auth_required") ||
+    lower.includes("auth type") ||
+    lower.includes("auth method") ||
+    lower.includes("authentication") ||
+    lower.includes("re-authenticate") ||
+    lower.includes("unauthenticated") ||
+    lower.includes("not authenticated") ||
+    lower.includes("not logged in") ||
+    lower.includes("sign in") ||
+    lower.includes("missing api key") ||
+    lower.includes("settings.security.auth.apikey") ||
+    lower.includes("run /auth") ||
+    lower.includes("认证失败") ||
+    lower.includes("无效的认证方式") ||
+    (lower.includes("缺少") && lower.includes("api key")) ||
+    (/(?:openai|anthropic|gemini|google|dashscope|bailian)[a-z_]*api_key/u.test(lower) &&
+      (lower.includes("not found") || lower.includes("missing") || lower.includes("未找到"))) ||
+    (lower.includes("qwen oauth") && (lower.includes("discontinued") || lower.includes("停用")))
+  );
+}
+
 function classifyError(
   error: unknown,
   stage: "startup" | "turn" = "startup",
@@ -163,13 +186,7 @@ function classifyError(
       diagnostic: text,
     });
   }
-  if (
-    lower.includes("auth_required") ||
-    lower.includes("auth type") ||
-    lower.includes("authentication") ||
-    lower.includes("not logged in") ||
-    lower.includes("sign in")
-  ) {
+  if (isAuthenticationErrorText(text)) {
     return new QwenCodeTransportError(
       "authenticationRequired",
       "Qwen Code CLI authentication is required",
@@ -179,6 +196,21 @@ function classifyError(
   return new QwenCodeTransportError("unavailable", text, {
     cause: error,
   });
+}
+
+function selectStartupError(
+  initError: unknown,
+  streamFailure: QwenCodeTransportError | null,
+): QwenCodeTransportError {
+  const classified = classifyError(initError);
+  if (!streamFailure) return classified;
+  if (classified.kind === "notInstalled" || classified.kind === "authenticationRequired") {
+    return classified;
+  }
+  if (streamFailure.kind === "authenticationRequired") {
+    return streamFailure;
+  }
+  return streamFailure.kind !== "processExited" ? streamFailure : classified;
 }
 
 function rawToolOutput(content: unknown): string | undefined {
@@ -202,6 +234,7 @@ export class QwenCodeSdkTransport {
   #failure: QwenCodeTransportError | null = null;
   #input: PushableInput | null = null;
   #modelId: string | undefined;
+  #onStartupFault: (() => void) | null = null;
   #query: Query | null = null;
   #sessionId: string | null = null;
 
@@ -312,7 +345,6 @@ export class QwenCodeSdkTransport {
     }
     const inputStream = new PushableInput();
     const abortController = new AbortController();
-    const queryFactory = this.#options.queryFactory ?? query;
     const sessionId = resumeSessionId ?? randomUUID();
     const permissionMode = decodeQwenCodePermissionModeId(input.permissionMode);
     const environment = this.#environment();
@@ -321,6 +353,10 @@ export class QwenCodeSdkTransport {
         ...(this.#options.command ? { command: this.#options.command } : {}),
         ...(this.#options.environment ? { environment: this.#options.environment } : {}),
       });
+      const api = await (sdk ??= import("@qwen-code/sdk"));
+      if (this.#closed || this.#query)
+        throw new Error("Qwen Code SDK Transport cannot be opened twice");
+      const queryFactory = this.#options.queryFactory ?? api.query;
       const session = queryFactory({
         prompt: inputStream,
         options: {
@@ -342,8 +378,13 @@ export class QwenCodeSdkTransport {
       this.#input = inputStream;
       this.#query = session;
       this.#sessionId = sessionId;
-      void this.#consume(session);
-      await session.initialized;
+      const consume = this.#consume(session, api);
+      try {
+        await session.initialized;
+      } catch (error) {
+        await this.#drainStartupFailure(consume);
+        throw selectStartupError(error, this.#failure);
+      }
       if (this.#failure) throw this.#failure;
       const initializedSessionId = session.getSessionId();
       if (!initializedSessionId) {
@@ -356,6 +397,27 @@ export class QwenCodeSdkTransport {
     } catch (error) {
       await this.close();
       throw classifyError(error);
+    }
+  }
+
+  async #drainStartupFailure(consume: Promise<void>): Promise<void> {
+    if (this.#failure) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const faulted = new Promise<void>((resolve) => {
+      this.#onStartupFault = resolve;
+    });
+    try {
+      await Promise.race([
+        consume,
+        faulted,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 50);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      this.#onStartupFault = null;
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
 
@@ -423,12 +485,35 @@ export class QwenCodeSdkTransport {
       isRecord(context) &&
       typeof context.modelName === "string" &&
       context.modelName.trim().length > 0
-        ? context.modelName
+        ? context.modelName.trim()
         : undefined;
+    const contextLimit =
+      isRecord(context) && typeof context.contextWindowSize === "number"
+        ? context.contextWindowSize
+        : undefined;
+    const activeModelId =
+      typeof this.#modelId === "string" && this.#modelId.trim().length > 0
+        ? this.#modelId.trim()
+        : undefined;
+    const envModelId =
+      typeof this.#options.environment?.OPENAI_MODEL === "string" &&
+      this.#options.environment.OPENAI_MODEL.trim().length > 0
+        ? this.#options.environment.OPENAI_MODEL.trim()
+        : undefined;
+    if (availableModels.length === 0) {
+      const fallbackModelId = activeModelId ?? contextModelId ?? envModelId;
+      if (fallbackModelId) {
+        availableModels.push({
+          modelId: fallbackModelId,
+          name: fallbackModelId,
+          _meta: contextLimit !== undefined ? { contextLimit } : undefined,
+        });
+      }
+    }
     const isAvailable = (modelId: string | undefined): modelId is string =>
       modelId !== undefined && availableModels.some((candidate) => candidate.modelId === modelId);
-    const currentModelId = isAvailable(this.#modelId)
-      ? this.#modelId
+    const currentModelId = isAvailable(activeModelId)
+      ? activeModelId
       : isAvailable(contextModelId)
         ? contextModelId
         : availableModels[0]?.modelId;
@@ -442,9 +527,9 @@ export class QwenCodeSdkTransport {
     return { currentModelId, availableModels };
   }
 
-  async #consume(session: Query): Promise<void> {
+  async #consume(session: Query, api: QwenSdk): Promise<void> {
     try {
-      for await (const message of session) this.#message(message);
+      for await (const message of session) this.#message(message, api);
       if (!this.#closed) {
         this.#fault(
           new QwenCodeTransportError("processExited", "Qwen Code SDK stream ended unexpectedly"),
@@ -455,7 +540,14 @@ export class QwenCodeSdkTransport {
     }
   }
 
-  #message(message: SDKMessage): void {
+  #message(message: SDKMessage, api: QwenSdk): void {
+    const {
+      isSDKAssistantMessage,
+      isSDKPartialAssistantMessage,
+      isSDKResultMessage,
+      isSDKSystemMessage,
+      isSDKUserMessage,
+    } = api;
     if (isSDKSystemMessage(message)) {
       if (message.model) this.#modelId = message.model;
       if (
@@ -545,6 +637,9 @@ export class QwenCodeSdkTransport {
   #fault(error: QwenCodeTransportError): void {
     if (this.#closed || this.#failure) return;
     this.#failure = error;
+    const notifyStartup = this.#onStartupFault;
+    this.#onStartupFault = null;
+    notifyStartup?.();
     const active = this.#active;
     this.#active = null;
     active?.reject(error);

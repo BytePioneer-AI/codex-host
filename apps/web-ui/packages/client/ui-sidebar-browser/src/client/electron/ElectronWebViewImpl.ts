@@ -51,7 +51,7 @@ export class ElectronWebViewImpl implements BrowserFrame {
     private readonly presentation: ElectronWebviewPresentation,
   ) {
     this.checkpoint = currentBrowserTarget(options.initial);
-    this.store = createSnapshotStore(emptyBrowserFrame());
+    this.store = createSnapshotStore({ ...emptyBrowserFrame(), carrierKind: "electron" });
   }
 
   /** @returns immutable carrier-neutral navigation state. */
@@ -236,6 +236,15 @@ export class ElectronWebViewImpl implements BrowserFrame {
         const failure = event as LoadFailureEvent;
         if (failure.isMainFrame && failure.errorCode !== -3) {
           this.failed({ code: failure.errorCode, description: failure.errorDescription });
+        }
+      },
+      { signal },
+    );
+    element.addEventListener(
+      "close",
+      () => {
+        if (this.element === element && !signal.aborted) {
+          this.options.closeRequested?.();
         }
       },
       { signal },

@@ -32,8 +32,11 @@ export function registerVoiceStatus(rpc: RpcRegistry, host: VoiceHost): void {
       );
       if (includeAudioFormat) return parsed;
       return { available: parsed.audioFormat === "wav" ? false : parsed.available };
-    } catch {
-      return { available: false };
+    } catch (error) {
+      if (hostIncompatible(error) || !includeAudioFormat) {
+        return { available: false };
+      }
+      throw new RpcError("voice/unavailable", "Could not check voice availability.");
     }
   });
   rpc.register(VOICE_CONFIG_GET_METHOD, async () => {

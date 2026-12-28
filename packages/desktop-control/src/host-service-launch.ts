@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { isAbsolute, join } from "node:path";
 import { discoverHostClientChannel } from "./host-client-channel.js";
@@ -80,14 +81,19 @@ async function probeHostClientChannel(
 async function waitForServiceChannel(
   directory: string,
   timing: HostServiceReadyTiming,
-): Promise<boolean> {
+): Promise<void> {
+  // The shell can copy this message into issue reports. Keep all reasons static.
+  const failure = "Independent CH Host did not publish a ready authenticated endpoint";
   const deadline = Date.now() + timing.busyWaitMs;
   for (;;) {
     const ready = await discoverHostClientChannel(directory);
-    if (ready?.owner !== "service") return false;
+    if (!ready) throw new Error(`${failure} (no usable Host descriptor found)`);
+    if (ready.owner !== "service") throw new Error(`${failure} (non-service Host descriptor)`);
     const probe = await probeHostClientChannel(ready, timing.probeMs);
-    if (probe !== "busy") return probe === "online";
-    if (Date.now() >= deadline) return false;
+    if (probe === "online") return;
+    if (probe === "offline") throw new Error(`${failure} (event channel probe failed)`);
+    if (Date.now() >= deadline)
+      throw new Error(`${failure} (timed out waiting for the event channel)`);
   }
 }
 
@@ -106,8 +112,7 @@ export async function ensureHostService(
     );
   // The Launcher only confirms a live service owner; a saturated Host may answer late.
   await runHostService(options, "ensure");
-  if (!(await waitForServiceChannel(directory, timing)))
-    throw new Error("Independent CH Host did not publish a ready authenticated endpoint");
+  await waitForServiceChannel(directory, timing);
 }
 
 /** Refresh the SSH connection's independent owner without starting an unused service. */
@@ -141,8 +146,12 @@ async function runHostService(options: HostServiceLaunch, action: "ensure" | "re
   }
   if (!isAbsolute(options.launcher))
     throw new Error("Shared Host Launcher must be an absolute path");
+  const source = { ...process.env, ...options.environment };
   const env = Object.fromEntries(
-    Object.entries({ ...process.env, ...options.environment }).filter(([key, value]) => {
+    Object.entries(source).filter(([key, value]) => {
+      // Let the service launcher rediscover system settings instead of inheriting
+      // an unmarked proxy that would look like an explicit user override.
+      if (isSystemProxyVariable(source, key)) return false;
       const upper = key.toUpperCase();
       if (upper === "CODEX_DESKTOP_MANAGED" || upper === "CODEX_SERVICE_OWNER") return false;
       if (upper === "CODEXHOST_WEB_SERVICE") return value === "0" || value === "1";
@@ -166,4 +175,14 @@ async function runHostService(options: HostServiceLaunch, action: "ensure" | "re
     maxBuffer: 64 * 1024,
     windowsHide: true,
   });
+}
+
+/** Match launcher metadata and unchanged Windows proxy fallbacks, never explicit overrides. */
+export function isSystemProxyVariable(source: NodeJS.ProcessEnv, key: string): boolean {
+  const upper = key.toUpperCase();
+  if (/^CODEXHOST_SYSTEM_(HTTP|HTTPS|ALL)_PROXY$/.test(upper)) return true;
+  if (!["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"].includes(upper)) return false;
+  const digest = source[`CODEXHOST_SYSTEM_${upper}`];
+  const value = source[key];
+  return !!digest && !!value && createHash("sha256").update(value).digest("hex") === digest;
 }

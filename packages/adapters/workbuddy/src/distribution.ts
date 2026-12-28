@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { CodeBuddyError } from "@codexhost/adapter-codebuddy";
 import { targetPath } from "@codexhost/harness-discovery";
@@ -122,6 +122,54 @@ export function rejectForeignWorkBuddyProduct(
     );
 }
 
+/** Testable filesystem inputs for locating account snapshots in the data root. */
+export interface WorkBuddySnapshotDependencies {
+  /** Directory listing used to find account snapshots written by WorkBuddy 5.13+. */
+  readDirectory?: ((directory: string) => string[]) | undefined;
+  /** File metadata for ordering snapshots; production defaults to `lstatSync`. */
+  stat?: ((file: string) => { mtimeMs?: number }) | undefined;
+}
+
+const ACCOUNT_SNAPSHOT = /^acc-product-config-v3-.+\.json$/u;
+
+/** Account snapshots written by WorkBuddy 5.13+ live in `product-snapshots/`; older releases use `cache/`. */
+function newestAccountSnapshot(
+  root: string,
+  platform: NodeJS.Platform,
+  dependencies: WorkBuddySnapshotDependencies,
+): string | undefined {
+  const paths = targetPath(platform);
+  const legacy = paths.join(root, "cache", "acc-product-config-v3.json");
+  let snapshots: string[];
+  try {
+    const directory = paths.join(root, "product-snapshots");
+    snapshots = (dependencies.readDirectory ?? readdirSync)(directory)
+      .filter((name) => ACCOUNT_SNAPSHOT.test(name))
+      .map((name) => paths.join(directory, name));
+  } catch {
+    // Releases before 5.13 keep the account snapshot under cache/ only.
+    return legacy;
+  }
+  if (snapshots.length === 0) return legacy;
+  const stat = dependencies.stat ?? lstatSync;
+  let best = legacy;
+  let bestModified = -1;
+  const consider = (file: string) => {
+    try {
+      const modified = stat(file).mtimeMs ?? 0;
+      if (modified > bestModified || (modified === bestModified && file > best)) {
+        best = file;
+        bestModified = modified;
+      }
+    } catch {
+      // Missing candidates do not hide the other snapshot locations.
+    }
+  };
+  consider(legacy);
+  for (const candidate of snapshots) consider(candidate);
+  return best;
+}
+
 /** The same data-root boundary for native startup, history, import, subagents and usage. */
 export function verifiedWorkBuddyRootSnapshot(
   root: string,
@@ -129,6 +177,7 @@ export function verifiedWorkBuddyRootSnapshot(
   platform: NodeJS.Platform = process.platform,
   readText: (file: string) => string = readWorkBuddyProductConfiguration,
   source?: string,
+  dependencies: WorkBuddySnapshotDependencies = {},
 ): string | undefined {
   if (source) {
     const relative = path.relative(path.join(realpathSync(root), "projects"), realpathSync(source));
@@ -138,7 +187,8 @@ export function verifiedWorkBuddyRootSnapshot(
         "WorkBuddy usage source is outside the selected data root",
       );
   }
-  const candidate = targetPath(platform).join(root, "cache", "acc-product-config-v3.json");
+  const candidate = newestAccountSnapshot(root, platform, dependencies);
+  if (!candidate) return;
   let product: unknown;
   try {
     product = JSON.parse(readText(candidate));

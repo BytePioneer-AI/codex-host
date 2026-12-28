@@ -9,6 +9,8 @@ const snapshot = {
   threadId: "thread",
   harnessId: "pi",
   status: "completed",
+  roleSlug: "reviewer",
+  roleName: "Reviewer",
   turn: { turnId: "t3", status: "completed" },
   progress: [],
   result: { availability: "available", text: "Latest result" },

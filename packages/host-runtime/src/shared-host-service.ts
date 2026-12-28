@@ -10,12 +10,14 @@ import { createProductionExternalThreadStore } from "./external-thread-repositor
 import { installedHarnessPluginOptions } from "./installed-harness-plugins.js";
 import { hasLauncherManagedUpdateRuntime, prepareDelegationRuntime } from "./run-host-runtime.js";
 import { createHostUpdateCoordinator } from "./update-coordinator.js";
+import { readUpdateBackgroundStagingPreference } from "./update-rpc.js";
 import { HostReleaseAnnouncement } from "./release-announcement.js";
 import { HostProductTelemetry } from "./product-telemetry.js";
 import { prepareLocalCodex } from "./native-account-host.js";
 import { startClientChannelServer } from "./client-channel-server.js";
 import { startConsoleControlServer } from "./console-control-server.js";
 import { SharedThreadOwner } from "./shared-thread-owner.js";
+import { DelegatedThreadActivity } from "./delegated-thread-activity.js";
 import { nativeRelaySession } from "./native-relay.js";
 import { sharedHostDesktop } from "./shared-host-desktop.js";
 import type { DelegationControlRegistration } from "./delegation-types.js";
@@ -114,8 +116,10 @@ export async function runSharedHostService(
   const usageStatistics = new UsageStatistics({
     directory: path.join(defaultModelPriceDirectory(env), "usage-statistics"),
     prices,
+    staleAfterMs: 20_000,
     diagnose: (message) => process.stderr.write(`${message}\n`),
   });
+  usageStatistics.scheduleWarmup();
   try {
     return await prepareDelegationRuntime({
       environment: env,
@@ -138,6 +142,7 @@ export async function runSharedHostService(
           authSlotsDir: path.join(env.CODEXHOST_DATA_DIR, "auth-slots"),
         });
         const owner = new SharedThreadOwner();
+        const delegatedThreadActivity = new DelegatedThreadActivity();
         const desktops = new Set<AppServerHost>();
         const desktopRuns = new Set<Promise<number>>();
         let delegation: DelegationControlRegistration | undefined;
@@ -151,6 +156,8 @@ export async function runSharedHostService(
                 environment: hostEnvironment,
                 runningTaskCount: () => runningTasksCount(),
                 background: { enabled: true },
+                readBackgroundStagingEnabled: () =>
+                  readUpdateBackgroundStagingPreference(hostEnvironment),
               })
             : undefined;
         const releaseAnnouncement = new HostReleaseAnnouncement(
@@ -183,6 +190,7 @@ export async function runSharedHostService(
           desktopConnected: () => desktops.size > 0,
           mappingStore: store,
           closeMappingStoreOnExit: false,
+          delegatedThreadActivity,
           officialRuntimeScope: official.officialRuntimeScope,
           codexRuntimeControl: official.codexRuntimeControl,
           accountControl: official.accountControl,
@@ -237,6 +245,7 @@ export async function runSharedHostService(
           official,
           owner,
           sharedExternalStoreOwner: host.sharedExternalStoreOwner(),
+          delegatedThreadActivity,
           hostExtensions: host.hostExtensions,
           store,
           prices,
@@ -332,6 +341,7 @@ export async function runSharedHostService(
       },
     });
   } finally {
+    usageStatistics.close();
     prices.close();
     await store.close();
   }

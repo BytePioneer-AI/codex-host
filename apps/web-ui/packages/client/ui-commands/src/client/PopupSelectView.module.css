@@ -46,6 +46,7 @@
   cursor: pointer;
   font-size: 12px;
   color: var(--dsw-alias-label-primary);
+  transition: background-color var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
 .rowActive {
@@ -140,4 +141,14 @@
   font-size: 11px;
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    animation: none;
+  }
+
+  .row {
+    transition: none;
+  }
 }

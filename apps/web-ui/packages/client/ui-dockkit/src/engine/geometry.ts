@@ -214,6 +214,29 @@ export function resizedRect(rect: FloatRect, dx: number, dy: number, min: Size):
 }
 
 /**
+ * Clamp a floating panel's rectangle into the visible viewport so its header,
+ * dock/close controls, and resize handle stay reachable. Returns `rect`
+ * unchanged when the viewport has no positive dimensions.
+ * @param rect - candidate floating rectangle.
+ * @param viewport - visible viewport size in CSS pixels.
+ * @param minTop - top inset reserved for host chrome (e.g. Windows caption bar).
+ * @returns rectangle bounded inside the viewport.
+ */
+export function clampFloatRect(rect: FloatRect, viewport: Size, minTop = 0): FloatRect {
+  if (!(viewport.width > 0) || !(viewport.height > 0)) return rect;
+  const topFloor =
+    Number.isFinite(minTop) && minTop > 0 ? Math.min(minTop, Math.max(0, viewport.height - 1)) : 0;
+  const width = Math.min(rect.width, viewport.width);
+  const height = Math.min(rect.height, Math.max(1, viewport.height - topFloor));
+  const maxX = Math.max(0, viewport.width - width);
+  const maxY = Math.max(topFloor, viewport.height - height);
+  const x = Math.min(maxX, Math.max(0, rect.x));
+  const y = Math.min(maxY, Math.max(topFloor, rect.y));
+  if (x === rect.x && y === rect.y && width === rect.width && height === rect.height) return rect;
+  return { x, y, width, height };
+}
+
+/**
  * Where a panel should appear when a tab is dropped outside the docked area.
  * @param x - drop point x.
  * @param y - drop point y.

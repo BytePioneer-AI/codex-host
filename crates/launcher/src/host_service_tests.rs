@@ -103,6 +103,38 @@ fn restart_existing_leaves_an_absent_owner_and_other_installation_untouched() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn service_clean_drops_only_unchanged_system_proxies() {
+    use sha2::{Digest, Sha256};
+    const TEST: &str = "host_service::tests::service_clean_drops_only_unchanged_system_proxies";
+    const CHILD: &str = "CODEXHOST_TEST_PROXY_CLEAN";
+    if env::var_os(CHILD).is_some() {
+        let mut command = Command::new("unused");
+        super::clean(&mut command);
+        let removed = |name: &str| command.get_envs().any(|(k, v)| k == name && v.is_none());
+        assert!(removed("HTTP_PROXY"));
+        assert!(removed("CODEXHOST_SYSTEM_HTTP_PROXY"));
+        assert!(!removed("HTTPS_PROXY"));
+        assert!(!removed("ALL_PROXY"));
+        return;
+    }
+    let url = "http://127.0.0.1:3128";
+    let marker = format!("{:x}", Sha256::digest(url));
+    let status = Command::new(env::current_exe().unwrap())
+        .args(["--exact", TEST])
+        .env(CHILD, "1")
+        .env("HTTP_PROXY", url)
+        .env("CODEXHOST_SYSTEM_HTTP_PROXY", &marker)
+        .env("HTTPS_PROXY", url)
+        .env_remove("CODEXHOST_SYSTEM_HTTPS_PROXY")
+        .env("ALL_PROXY", "http://localhost:9000")
+        .env("CODEXHOST_SYSTEM_ALL_PROXY", marker)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 #[test]
 fn service_environment_preserves_opt_in_settings() {
     const TEST: &str = "host_service::tests::service_environment_preserves_opt_in_settings";
@@ -356,4 +388,38 @@ fn serve_command_injects_macos_login_shell_path_under_minimal_path() {
         .unwrap();
     fs::remove_dir_all(&root).unwrap();
     assert!(status.success());
+}
+
+#[test]
+fn serve_command_passes_node_runtime_flags_before_entrypoint() {
+    let root = env::temp_dir().join(format!("codexhost-host-args-{}", std::process::id()));
+    let runtime = root.join("host-runtime.mjs");
+    let options = super::Options {
+        node: root.join("node"),
+        runtime: runtime.clone(),
+        data: root.clone(),
+        ready: None,
+        extras: Vec::new(),
+    };
+    let command = super::serve_command(&options, &root.join("node.ready")).unwrap();
+    let args: Vec<_> = command.get_args().collect();
+    let expected_entrypoint = codexhost_platform::node_entrypoint_path(&runtime);
+    assert_eq!(
+        &args[..3],
+        [
+            std::ffi::OsStr::new("--disable-warning=UNDICI-EHPA"),
+            std::ffi::OsStr::new("--use-system-ca"),
+            expected_entrypoint.as_os_str(),
+        ]
+    );
+    #[cfg(target_os = "macos")]
+    assert!(command.get_envs().any(|(key, value)| {
+        key == crate::LAUNCHER_EXEC_DISCLAIMED_ENV && value == Some(std::ffi::OsStr::new("1"))
+    }));
+    #[cfg(not(target_os = "macos"))]
+    assert!(
+        !command
+            .get_envs()
+            .any(|(key, _)| key == crate::LAUNCHER_EXEC_DISCLAIMED_ENV)
+    );
 }

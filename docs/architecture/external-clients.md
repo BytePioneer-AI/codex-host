@@ -9,7 +9,7 @@
 - Host 成功开启本机监听后，原子写入 `<数据目录>/cli-credentials.json`（默认 `~/.codexhost/cli-credentials.json`），包含端点、短期令牌和进程信息。文件以 0600 创建；CLI 在 POSIX 上检查当前用户所有权和私有权限，并拒绝符号链接、非回环地址及已退出进程的凭据。Windows 依赖用户数据目录的 ACL，不能把数据目录设为其他用户可读写的共享目录。
 - 该令牌只存在于当前监听的内存及私有凭据文件，不写入命名客户端注册表。Host 重启会更换令牌；正常关闭仅删除自己发布的凭据。原有 `external-client-endpoint.json` 仍不包含令牌。
 - 自动认证的 CLI 共用 `client:local-cli` 来源及事件日志，可用 `thread list --client local-cli` 查找任务；`local-cli` 是保留名称。需要独立应用身份时，仍可显式登记命名客户端。
-- 连接优先级：完整的 Host 注入参数 → 显式客户端令牌／令牌文件 → 本机私有凭据。部分缺失的 Host 参数仍报错，不自动改变内部会话身份；显式令牌无效时不会回退到本机凭据。
+- 连接优先级：完整的 Host 注入参数 → 显式客户端令牌／令牌文件 → 本机私有凭据。部分缺失的 Host 参数仍报错，不自动改变内部会话身份；显式令牌无效时不会回退到本机凭据。托管会话保留了 `CODEXHOST_THREAD_ID` 却缺少 `CODEXHOST_RUNTIME_ENDPOINT`／`CODEXHOST_RUNTIME_TOKEN` 时也按缺失 Host 参数报错，不再回退本机凭据。`CODEXHOST_CLI_PATH`／`CODEXHOST_CLI_NODE_PATH` 只表示 CLI 与 Node 的执行路径，不是会话身份标记：npm 与原生启动器转发 CLI 命令时都会自动注入 `CODEXHOST_CLI_PATH`，这类本机命令仍正常使用本机凭据；`local-cli` 的 `group post`（含 `--notice`）一律被拒绝并返回 `FORBIDDEN`，不提供 CLI 选项；人类请通过 UI 发帖，脚本或集成使用显式注册的 `dispatch` 客户端，托管成员会话仍以绑定 Thread 身份发帖。
 - HTTP／MCP 不免认证，仍须显式提供 Bearer 令牌。
 
 ### 委派时选择 Model 与速度
@@ -52,6 +52,7 @@ HTTP 与 MCP 的以下参数及 JSON 结果和 CLI 对齐（HTTP 用 `threadId`�
 | `POST /v1/delegate/start` | `delegate_start` | 可选 `worktree`（新分支名）、`base`（Git ref）、`watch` 及 `watchTimeoutMs` |
 | `POST /v1/thread/watches` | `thread_watches` | 原样返回 Host 的 watches，含 `taskName`、`threadStatus`、`watchedForMs` |
 | `POST /v1/thread/unwatch` | `thread_unwatch` | 可选 `threadId`；HTTP 可给 `notifyThreadId`（只能是调用客户端或 Thread，省略时为调用客户端），MCP 固定为调用客户端；返回 `removed` 与 `inFlight` |
+| `POST /v1/thread/rename` | `thread_rename` | 修改本机 Thread 标题（对应 CLI `codexhost thread rename [<thread>] --title <text>`）；支持外部冷/热会话（不唤醒冷会话）与官方 Codex Thread，拒绝只读子代理与跨远程 Host |
 
 `interrupt: true` 先取消活动 Turn、确认空闲后只发送一次，读取、取消和等待停下共用 30 秒期限；取消失败或超时不发送。目标空闲时直接发送，不排队、不自动重试，保留已有 watch 并抑制临时停下通知。省略或 `false` 保持普通 send 行为。
 
@@ -69,6 +70,7 @@ HTTP 与 MCP 的以下参数及 JSON 结果和 CLI 对齐（HTTP 用 `threadId`�
 
 CLI、HTTP、MCP 共用 `thread read` / `wait` 的读取投影：
 
+- Thread 有角色时响应带可选的 `roleSlug` / `roleName`，来自创建时保存的 `roleSnapshot`，字段名与 `/v1/group/list` 成员项一致；没有角色时省略这两个字段。
 - `result` 读取最近 Turn 的结果；运行时 compact 输出仍附带最近一条非空 `progress`，停止后不再显示。这是读取当前中间进展的路径。
 - `messages` 以完整 Turn 为单位读取，只返回非空用户消息及每轮的一条最终 Agent 回复，不提供中间说明。优先取带 `phase: "final"` 的非空回复；已结束的 Turn 没有 final 标记时取最后一条非空 Agent 消息，并作为 final 输出。运行中的 Turn 标为 `running`，只含用户输入。
 - 响应含 `totalTurns`（过滤前的 Turn 总数）、实际范围 `from` / `to`，以及 `turns` 数组。每个 Turn 带 `turnNumber`、`turnId`、`status`、`messages`；没有正文的失败或中断 Turn 也保留。Turn 从新到旧排列，轮内先列用户消息，再列最终回复。序号取原始 turns 数组下标加一，追加 Turn 不改变旧序号。
@@ -105,7 +107,7 @@ Rarely needed: debugging only. Exports the full Thread to a JSON file and return
 ## 登记与认证
 
 - `codexhost client add <name> [--scope read|dispatch]` 生成 `chc_` 开头的随机令牌并只输出一次；`client list` 列出名称、登记时间与权限范围；`client set <name> --scope read|dispatch` 修改权限范围，令牌不变，下一次请求生效；`client remove` 立即吊销。
-- 权限范围在执行前由外部监听的路由统一检查，HTTP 与 MCP 工具走同一处。`read` 只能使用 `host info`、`project list`、`harness list`、`harness inspect`、`harness account list`、`thread read`、`thread file`、`thread wait`、`thread watches`、`thread list` 与事件（`/v1/events`、`/v1/events/poll`）；其余路由（`delegate start`、`thread send`、`answer`、`export`、`cancel`、`watch`、`unwatch`、`harness recycle`，以及以后新增的路由）需要 `dispatch`，`read` 客户端调用时返回 `FORBIDDEN`，不改变任何 Thread。
+- 权限范围在执行前由外部监听的路由统一检查，HTTP 与 MCP 工具走同一处。`read` 只能使用 `host info`、`project list`、`harness list`、`harness inspect`、`harness account list`、`thread read`、`thread file`、`thread wait`、`thread watches`、`thread list` 与事件（`/v1/events`、`/v1/events/poll`）；其余路由（`delegate start`、`thread send`、`thread rename`、`answer`、`export`、`cancel`、`watch`、`unwatch`、`harness recycle`，以及以后新增的路由）需要 `dispatch`，`read` 客户端调用时返回 `FORBIDDEN`，不改变任何 Thread。
 - `client add` 默认 `dispatch`；权限范围出现之前登记的客户端与自动认证的 `local-cli` 都按 `dispatch` 处理。
 - 登记保存在 `<数据目录>/external-clients.json`（默认 `~/.codexhost`，仅当前用户可读写），只存加盐 SHA-256 摘要。CLI 直接编辑该文件，因此 Runtime 未运行时也能登记；Runtime 按文件修改时间重读，删除在下一次请求生效。
 - 名称只允许小写字母、数字和连字符，同时用作事件日志的目录名；`local-cli` 保留给自动认证的本机 CLI。
@@ -145,7 +147,7 @@ Rarely needed: debugging only. Exports the full Thread to a JSON file and return
 
 ## MCP
 
-外部监听在 `/mcp` 以 Streamable HTTP 提供 MCP：每个 POST 携带一条 JSON-RPC 消息并以 JSON 应答；`GET` 返回 405（不提供服务端主动流，推送用 `/v1/events`），`DELETE` 视为结束会话。工具与 CLI 一一对应：`harness_list`、`harness_inspect`、`host_info`、`project_list`、`delegate_start`、`thread_read`、`thread_export`、`thread_file_read`、`thread_wait`（最多 60 秒）、`thread_list`、`thread_send`、`thread_cancel`、`thread_watch`、`thread_unwatch`、`thread_watches`、`events_poll`。工具结果同时以文本和 `structuredContent` 返回 CLI 的 JSON；委派错误作为 `isError` 结果返回相同的错误代码。实现不依赖 MCP SDK。
+外部监听在 `/mcp` 以 Streamable HTTP 提供 MCP：每个 POST 携带一条 JSON-RPC 消息并以 JSON 应答；`GET` 返回 405（不提供服务端主动流，推送用 `/v1/events`），`DELETE` 视为结束会话。工具与 CLI 一一对应：`harness_list`、`harness_inspect`、`host_info`、`project_list`、`delegate_start`、`thread_read`、`thread_export`、`thread_file_read`、`thread_wait`（最多 60 秒）、`thread_list`、`thread_send`、`thread_cancel`、`thread_rename`、`thread_watch`、`thread_unwatch`、`thread_watches`、`events_poll`。工具结果同时以文本和 `structuredContent` 返回 CLI 的 JSON；委派错误作为 `isError` 结果返回相同的错误代码。实现不依赖 MCP SDK。
 
 ### 设备与项目发现
 

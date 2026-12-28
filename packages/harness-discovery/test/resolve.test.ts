@@ -178,6 +178,29 @@ describe("harness discovery", () => {
     );
   });
 
+  it.each([
+    ["linux", {}, `${HOME}/.local/share/pnpm/bin/demo`],
+    ["darwin", {}, `${HOME}/Library/pnpm/bin/demo`],
+    ["win32", {}, String.raw`C:\Users\u\AppData\Local\pnpm\bin\demo.cmd`],
+    ["linux", {}, `${HOME}/.local/share/mise/installs/node/24.0.0/bin/demo`],
+    ["linux", {}, `${HOME}/.local/share/mise/shims/demo`],
+    ["linux", { MISE_DATA_DIR: "/srv/mise" }, "/srv/mise/shims/demo"],
+  ] as const)("finds a pnpm 11 or mise install on %s with %j: %s", (platform, variables, file) => {
+    const resolution = resolveHarnessExecutable(
+      spec,
+      {
+        environment: { PATH: "", ...variables },
+        homeDirectory: platform === "win32" ? String.raw`C:\Users\u` : HOME,
+        platform,
+      },
+      {
+        ...only(file),
+        subdirectories: (directory) => (directory.endsWith("mise/installs/node") ? ["24.0.0"] : []),
+      },
+    );
+    expect(resolution).toEqual({ executable: file, source: "install-root" });
+  });
+
   it("reads FNM_DIR as fnm's root on Windows too", () => {
     const directories = versionManagerBinaryDirectories({
       platform: "win32",
@@ -187,6 +210,75 @@ describe("harness discovery", () => {
         directory === String.raw`D:\fnm\node-versions` ? ["v22.12.0"] : [],
     });
     expect(directories).toContain(String.raw`D:\fnm\node-versions\v22.12.0\installation`);
+  });
+
+  it("includes APPDATA\\pnpm on Windows and XDG_DATA_HOME/pnpm on POSIX", () => {
+    const windowsDirs = versionManagerBinaryDirectories({
+      platform: "win32",
+      environment: {
+        LOCALAPPDATA: String.raw`C:\Users\u\AppData\Local`,
+        APPDATA: String.raw`C:\Users\u\AppData\Roaming`,
+      },
+      home: String.raw`C:\Users\u`,
+      subdirectories: () => [],
+    });
+    expect(windowsDirs).toContain(String.raw`C:\Users\u\AppData\Local\pnpm`);
+    expect(windowsDirs).toContain(String.raw`C:\Users\u\AppData\Roaming\pnpm`);
+
+    const windowsResolution = resolveHarnessExecutable(
+      spec,
+      {
+        environment: {
+          PATH: "",
+          LOCALAPPDATA: String.raw`C:\Users\u\AppData\Local`,
+          APPDATA: String.raw`C:\Users\u\AppData\Roaming`,
+        },
+        homeDirectory: String.raw`C:\Users\u`,
+        platform: "win32",
+      },
+      {
+        ...only(String.raw`C:\Users\u\AppData\Roaming\pnpm\demo.cmd`),
+        subdirectories: () => [],
+      },
+    );
+    expect(windowsResolution).toEqual({
+      executable: String.raw`C:\Users\u\AppData\Roaming\pnpm\demo.cmd`,
+      source: "install-root",
+    });
+
+    const posixDirs = versionManagerBinaryDirectories({
+      platform: "linux",
+      environment: { XDG_DATA_HOME: "/srv/xdg-data" },
+      home: HOME,
+      subdirectories: () => [],
+    });
+    expect(posixDirs).toContain("/srv/xdg-data/pnpm");
+    expect(posixDirs).toContain(`${HOME}/.local/share/pnpm`);
+
+    const dedupedPosixDirs = versionManagerBinaryDirectories({
+      platform: "linux",
+      environment: { XDG_DATA_HOME: `${HOME}/.local/share` },
+      home: HOME,
+      subdirectories: () => [],
+    });
+    expect(dedupedPosixDirs.filter((dir) => dir === `${HOME}/.local/share/pnpm`)).toHaveLength(1);
+
+    const posixResolution = resolveHarnessExecutable(
+      spec,
+      {
+        environment: { PATH: "", XDG_DATA_HOME: "/srv/xdg-data" },
+        homeDirectory: HOME,
+        platform: "linux",
+      },
+      {
+        ...only("/srv/xdg-data/pnpm/demo"),
+        subdirectories: () => [],
+      },
+    );
+    expect(posixResolution).toEqual({
+      executable: "/srv/xdg-data/pnpm/demo",
+      source: "install-root",
+    });
   });
 });
 

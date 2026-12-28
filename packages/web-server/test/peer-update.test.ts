@@ -8,7 +8,10 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import * as c from "@codexhost/shared-contracts";
-import { CODEXHOST_GITHUB_LATEST_MANIFEST_URL } from "@codexhost/update-manager";
+import {
+  CODEXHOST_GITHUB_LATEST_MANIFEST_URL,
+  CODEXHOST_R2_LATEST_MANIFEST_URL,
+} from "@codexhost/update-manager";
 import { PeerHostManager } from "../src/peer-host-manager.ts";
 import { PeerHostStore } from "../src/peer-host-store.ts";
 import { PeerLatestReleaseCache } from "../src/peer-latest-release.ts";
@@ -395,6 +398,24 @@ it("caches latest formal release across callers, reuses local update check, and 
   currentTime += 6_000;
   assert.equal(await githubLaggingCache.resolve(), "0.46.0");
   assert.equal(githubLaggingAttempts, 3);
+
+  // 8. R2 (dl.chost.dev) fallback resolves latest version when both GitHub and CNB fail.
+  const r2FallbackCache = new PeerLatestReleaseCache({
+    now: () => currentTime,
+    freshnessWaitMs: 50,
+    fetchImpl: (async (input: string | URL | Request) => {
+      const url = String(input);
+      assert.equal(url.includes("api.github.com"), false);
+      if (url === CODEXHOST_GITHUB_LATEST_MANIFEST_URL || url.includes("cnb.cool")) {
+        throw new Error(`mirror unavailable: ${url}`);
+      }
+      if (url === CODEXHOST_R2_LATEST_MANIFEST_URL) {
+        return new Response(JSON.stringify(manifestPayload("0.47.0")), { status: 200 });
+      }
+      throw new Error(`unexpected url: ${url}`);
+    }) as typeof fetch,
+  });
+  assert.equal(await r2FallbackCache.resolve(), "0.47.0");
 });
 
 it("enforces strict validation, active-task protection, and idempotency on /api/peer/v1/update", async (t) => {

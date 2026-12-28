@@ -21,8 +21,12 @@ import EyeOff from "lucide/dist/esm/icons/eye-off.mjs";
 import Ellipsis from "lucide/dist/esm/icons/ellipsis.mjs";
 import FileArchive from "lucide/dist/esm/icons/file-archive.mjs";
 import FolderInput from "lucide/dist/esm/icons/folder-input.mjs";
+import FolderOpen from "lucide/dist/esm/icons/folder-open.mjs";
+import GitPullRequest from "lucide/dist/esm/icons/git-pull-request.mjs";
 import Globe from "lucide/dist/esm/icons/globe.mjs";
 import GripVertical from "lucide/dist/esm/icons/grip-vertical.mjs";
+import Handshake from "lucide/dist/esm/icons/handshake.mjs";
+import Heart from "lucide/dist/esm/icons/heart.mjs";
 import Info from "lucide/dist/esm/icons/info.mjs";
 import Languages from "lucide/dist/esm/icons/languages.mjs";
 import LayoutDashboard from "lucide/dist/esm/icons/layout-dashboard.mjs";
@@ -36,9 +40,11 @@ import Play from "lucide/dist/esm/icons/play.mjs";
 import Plug from "lucide/dist/esm/icons/plug.mjs";
 import PlugZap from "lucide/dist/esm/icons/plug-zap.mjs";
 import Puzzle from "lucide/dist/esm/icons/puzzle.mjs";
+import ReceiptText from "lucide/dist/esm/icons/receipt-text.mjs";
 import RefreshCw from "lucide/dist/esm/icons/refresh-cw.mjs";
 import RotateCcw from "lucide/dist/esm/icons/rotate-ccw.mjs";
 import Route from "lucide/dist/esm/icons/route.mjs";
+import Server from "lucide/dist/esm/icons/server.mjs";
 import Settings from "lucide/dist/esm/icons/settings.mjs";
 import ShieldCheck from "lucide/dist/esm/icons/shield-check.mjs";
 import SlidersHorizontal from "lucide/dist/esm/icons/sliders-horizontal.mjs";
@@ -80,6 +86,7 @@ export const RENDERER_SETTINGS_ICON_NAMES = [
   "about",
   "info",
   "external-link",
+  "receipt",
   "refresh",
   "eye",
   "eye-off",
@@ -113,6 +120,7 @@ export const RENDERER_SETTINGS_ICON_NAMES = [
   "shield-check",
   "upload",
   "file-archive",
+  "folder-open",
   "link",
   "globe",
   "palette",
@@ -123,6 +131,11 @@ export const RENDERER_SETTINGS_ICON_NAMES = [
   "puzzle",
   "sliders",
   "sparkles",
+  "heart",
+  "git-pull-request",
+  "server",
+  "handshake",
+  "star-filled",
   "category-appearance",
   "category-interface",
   "category-workflow",
@@ -163,6 +176,7 @@ const iconNodes = {
   about: Info,
   info: Info,
   "external-link": ExternalLink,
+  receipt: ReceiptText,
   refresh: RefreshCw,
   eye: Eye,
   "eye-off": EyeOff,
@@ -209,6 +223,7 @@ const iconNodes = {
   sliders: SlidersHorizontal,
   upload: Upload,
   "file-archive": FileArchive,
+  "folder-open": FolderOpen,
   link: Link,
   globe: Globe,
   palette: Palette,
@@ -218,6 +233,22 @@ const iconNodes = {
   plug: Plug,
   puzzle: Puzzle,
   sparkles: Sparkles,
+  heart: Heart,
+  "git-pull-request": GitPullRequest,
+  server: Server,
+  handshake: Handshake,
+  "star-filled": [
+    [
+      "path",
+      {
+        fill: "currentColor",
+        stroke: "currentColor",
+        "stroke-width": "1.5",
+        "stroke-linejoin": "round",
+        d: "M12 2.6l2.9 5.88 6.49.94-4.7 4.58 1.11 6.46L12 17.4l-5.8 3.06 1.11-6.46-4.7-4.58 6.49-.94L12 2.6z",
+      },
+    ],
+  ],
   "category-appearance": [
     ["path", { d: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" }],
     ["path", { d: "M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" }],
@@ -265,6 +296,40 @@ export function createRendererSettingsIcon(name: RendererSettingsIconName, size 
   icon.setAttribute("data-settings-icon", name);
   icon.classList.add("codexhost-settings-icon");
   return icon;
+}
+
+/**
+ * Featherweight circular arc spinner adapted from affectUI Spinner (MIT License,
+ * Copyright (c) 2026 Florian Höller — https://github.com/flohoeller/affectui/blob/24b2e1cf8104923642e807107576aba7c5ae4ce9/components/spinner-clean.tsx).
+ */
+export function createRendererSettingsSpinner(
+  size = 14,
+  ownerDocument: Document = document,
+): SVGElement {
+  const svg = ownerDocument.createElementNS(SVG_NAMESPACE, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.setAttribute("data-settings-spinner", "true");
+  svg.classList.add("codexhost-settings-icon", "codexhost-settings-spinner");
+  const track = ownerDocument.createElementNS(SVG_NAMESPACE, "circle");
+  track.setAttribute("cx", "8");
+  track.setAttribute("cy", "8");
+  track.setAttribute("r", "6");
+  track.setAttribute("fill", "none");
+  track.setAttribute("stroke", "currentColor");
+  track.setAttribute("stroke-opacity", "0.18");
+  track.setAttribute("stroke-width", "1.8");
+  const arc = ownerDocument.createElementNS(SVG_NAMESPACE, "path");
+  arc.setAttribute("d", "M8 2a6 6 0 0 1 6 6");
+  arc.setAttribute("fill", "none");
+  arc.setAttribute("stroke", "currentColor");
+  arc.setAttribute("stroke-width", "1.8");
+  arc.setAttribute("stroke-linecap", "round");
+  svg.append(track, arc);
+  return svg;
 }
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";

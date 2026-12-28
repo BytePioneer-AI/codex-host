@@ -1,0 +1,523 @@
+/* Account & Cloud Sync settings page — macOS-restrained SettingsPage / SettingsGroup / SettingsRow rhythm. */
+
+.host {
+  width: 100%;
+  min-width: 0;
+}
+
+.stack,
+.skeletonBody,
+.lazyError,
+.cardBody,
+.rowCopy,
+.pendingBody,
+.domainSection,
+.deleteModalBody {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.stack {
+  gap: 24px;
+}
+
+.skeletonBody {
+  gap: 14px;
+  padding: 16px 20px;
+}
+
+.skeletonRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lazyError {
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ==================== Shared Card Rows & Icon Badges ==================== */
+
+.cardRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  min-height: 58px;
+  padding: 12px 16px;
+  min-width: 0;
+}
+
+.rowIdentity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.rowCopy {
+  flex: 1 1 auto;
+  gap: 2px;
+}
+
+.rowTitle {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-strong-13);
+  overflow-wrap: anywhere;
+}
+
+.rowSubtitle {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+  overflow-wrap: anywhere;
+}
+
+.rowError {
+  margin: 0;
+  color: var(--dsw-alias-state-error-primary);
+  font: var(--dsw-font-xxs-12);
+  overflow-wrap: anywhere;
+}
+
+.neutralAvatar {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--dsw-radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.brandBadge,
+.neutralBadge {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--dsw-radius-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.brandBadge {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent),
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent)
+  );
+  border: var(--dsw-hairline-width) solid
+    color-mix(in srgb, var(--dsw-alias-brand-primary) 18%, transparent);
+  color: var(--dsw-alias-brand-primary);
+}
+
+.neutralBadge {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.hairlineNotice {
+  position: relative;
+  padding: 10px 16px 12px;
+}
+
+.hairlineNotice::before,
+.localFirstSection::before,
+.domainSection::before,
+.syncFooter::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 16px;
+  height: var(--dsw-hairline-width);
+  background: var(--dsw-alias-border-l2);
+  pointer-events: none;
+}
+
+.inlineAction {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--dsw-radius-sm);
+  font: var(--dsw-font-xs-13);
+  white-space: nowrap;
+  gap: 6px;
+}
+
+/* ==================== Signed-out Local-first List & Sync Teaser ==================== */
+
+.localFirstSection {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px 16px;
+  min-width: 0;
+}
+
+.localFirstHeading {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-strong-12);
+}
+
+.localFirstList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.localFirstItem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font: var(--dsw-font-xs-13);
+}
+
+.localFirstIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.localFirstText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.localFirstPrimary {
+  color: var(--dsw-alias-label-primary);
+}
+
+.localFirstSep {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.localFirstSecondary {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.teaserStatus {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+  white-space: nowrap;
+}
+
+/* ==================== Pending Device Code ==================== */
+
+.pendingBody {
+  gap: 14px;
+  padding: 16px;
+}
+
+.pendingTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.codeBox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+}
+
+.codeMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.codeLabel {
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxxs-11);
+}
+
+.codeValue {
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-l-20-font-size);
+  line-height: var(--dsw-font-l-20-line-height);
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  font-variant-ligatures: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-primary);
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pendingFooter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.meta {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.fallbackLink {
+  width: fit-content;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+}
+
+/* ==================== Signed-in Profile ==================== */
+
+.avatar {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--dsw-radius-pill);
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
+  color: var(--dsw-alias-brand-primary);
+  font: var(--dsw-font-xs-strong-13);
+  font-weight: 600;
+  user-select: none;
+}
+
+.avatarImage {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.profileNameRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.profileName {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-strong-13);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.providerTag {
+  flex: none;
+}
+
+.profileEmail {
+  margin: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ==================== Cloud Sync Controls (Progressive Disclosure) ==================== */
+
+.domainSection {
+  position: relative;
+  gap: 10px;
+  padding: 12px 16px;
+}
+
+.domainItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.domainHint {
+  margin: 0;
+  padding-inline-start: 24px;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+  overflow-wrap: anywhere;
+}
+
+.syncFooter {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 12px 16px 14px;
+  min-width: 0;
+}
+
+.spinning {
+  animation: accountSyncSpin 900ms linear infinite;
+}
+
+@keyframes accountSyncSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ==================== Danger Zone & Modal ==================== */
+
+.error {
+  margin: 0;
+  color: var(--dsw-alias-state-error-primary);
+  font: var(--dsw-font-xxs-12);
+  overflow-wrap: anywhere;
+}
+
+.dangerOutline {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.dangerOutline:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.deleteModal {
+  width: min(440px, 100%);
+}
+
+.deleteModalBody {
+  gap: 12px;
+}
+
+.deleteRiskRow {
+  display: flex;
+  align-items: center;
+}
+
+.deleteWarning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-settings-subpanel-fill);
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+  overflow-wrap: anywhere;
+}
+
+.deleteWarning p {
+  margin: 0;
+}
+
+.deleteWarningIcon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.dangerConfirm {
+  background: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+.dangerConfirm:hover:not(:disabled) {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-error-primary) 88%,
+    var(--dsw-alias-label-primary)
+  );
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+/* ==================== Responsive & Accessibility ==================== */
+
+@media (max-width: 640px) {
+  .stack {
+    gap: 20px;
+  }
+
+  .cardRow,
+  .localFirstSection,
+  .domainSection,
+  .syncFooter,
+  .pendingBody,
+  .hairlineNotice {
+    padding-inline: 14px;
+  }
+
+  .hairlineNotice::before,
+  .localFirstSection::before,
+  .domainSection::before,
+  .syncFooter::before {
+    left: 14px;
+    right: 14px;
+  }
+
+  .codeBox {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+@media (pointer: coarse) {
+  .inlineAction {
+    min-height: 44px;
+    padding: 0 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinning {
+    animation: none;
+  }
+}

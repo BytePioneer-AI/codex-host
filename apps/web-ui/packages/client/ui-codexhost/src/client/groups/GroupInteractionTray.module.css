@@ -18,7 +18,13 @@
   flex-direction: column;
   gap: 8px;
   width: 100%;
-  max-width: min(100%, calc(var(--dsh-chat-content-width, 732px) + 32px));
+  max-width: min(
+    100%,
+    var(
+      --dsh-composer-card-max-width,
+      min(calc(var(--dsh-chat-content-width, 732px) - 16px), 780px)
+    )
+  );
   margin: 0 auto;
 }
 

@@ -32,6 +32,7 @@ export interface ModelGroup {
     /** Native Fast variant of this Model; selected through the same Model RPC. */
     fastModel?: string;
     ultrafastModel?: string;
+    deferredThinkingValidation?: true;
     reasoning?: { efforts: Array<{ id: string; name: string }>; defaultEffort?: string };
   }>;
 }
@@ -140,6 +141,10 @@ export function groupOf(
       });
       return {
         id: harnessModelRefKey(model.ref),
+        ...(catalog.thinkingOptionsScope === "activeModel" &&
+        model.supportedThinkingOptionIds === undefined
+          ? { deferredThinkingValidation: true as const }
+          : {}),
         name: model.label,
         ...(model.resolvedModelLabel !== undefined && model.resolvedModelLabel !== model.label
           ? { description: model.resolvedModelLabel }

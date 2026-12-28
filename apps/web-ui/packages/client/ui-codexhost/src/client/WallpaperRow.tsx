@@ -8,6 +8,7 @@ import {
   type ChangeEvent,
   type ReactNode,
 } from "react";
+import { SettingsRow, settingsControlStyles } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   ACCEPTED_WALLPAPER_MIME_TYPES,
@@ -67,93 +68,96 @@ export function WallpaperRow({ wallpaper, t }: WallpaperRowProps): ReactNode {
 
   return (
     <div className={css.section} data-wallpaper-settings>
-      <div className={css.row}>
-        <div className={css.text}>
-          <div className={css.title}>{t("wallpaper.title")}</div>
-          <div
-            className={snapshot.error === null ? css.desc : css.error}
-            role={snapshot.error === null ? undefined : "alert"}
-          >
-            {description}
-          </div>
-        </div>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept={ACCEPTED_WALLPAPER_MIME_TYPES.join(",")}
-          className={css.fileInput}
-          tabIndex={-1}
-          aria-hidden="true"
-          data-wallpaper-file-input
-          onChange={handleFileChange}
-        />
-        <div className={css.controls}>
-          {snapshot.hasImage && snapshot.imageUrl !== null && (
-            <div className={css.preview} data-wallpaper-preview aria-hidden="true">
-              <div
-                className={css.previewImage}
-                style={{
-                  backgroundImage: `url(${JSON.stringify(snapshot.imageUrl)})`,
-                  opacity: snapshot.opacity / 100,
+      <SettingsRow
+        title={t("wallpaper.title")}
+        description={description}
+        descriptionTone={snapshot.error === null ? "default" : "error"}
+        descriptionRole={snapshot.error === null ? undefined : "alert"}
+        control={
+          <>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={ACCEPTED_WALLPAPER_MIME_TYPES.join(",")}
+              className={css.fileInput}
+              tabIndex={-1}
+              aria-hidden="true"
+              data-wallpaper-file-input
+              onChange={handleFileChange}
+            />
+            <div className={css.controls}>
+              {snapshot.hasImage && snapshot.imageUrl !== null && (
+                <div className={css.preview} data-wallpaper-preview aria-hidden="true">
+                  <div
+                    className={css.previewImage}
+                    style={{
+                      backgroundImage: `url(${JSON.stringify(snapshot.imageUrl)})`,
+                      opacity: snapshot.opacity / 100,
+                    }}
+                  />
+                </div>
+              )}
+              <button
+                type="button"
+                className={settingsControlStyles.button}
+                disabled={snapshot.loading}
+                data-wallpaper-upload
+                onClick={() => {
+                  fileInputRef.current?.click();
                 }}
-              />
+              >
+                {t(snapshot.hasImage ? "wallpaper.replace" : "wallpaper.upload")}
+              </button>
+              {snapshot.hasImage && (
+                <button
+                  type="button"
+                  className={settingsControlStyles.button}
+                  disabled={snapshot.loading}
+                  data-wallpaper-remove
+                  onClick={() => {
+                    void wallpaper.remove();
+                  }}
+                >
+                  {t("wallpaper.remove")}
+                </button>
+              )}
             </div>
-          )}
-          <button
-            type="button"
-            className={css.button}
-            disabled={snapshot.loading}
-            data-wallpaper-upload
-            onClick={() => {
-              fileInputRef.current?.click();
-            }}
-          >
-            {t(snapshot.hasImage ? "wallpaper.replace" : "wallpaper.upload")}
-          </button>
-          {snapshot.hasImage && (
-            <button
-              type="button"
-              className={css.button}
-              disabled={snapshot.loading}
-              data-wallpaper-remove
-              onClick={() => {
-                void wallpaper.remove();
-              }}
-            >
-              {t("wallpaper.remove")}
-            </button>
-          )}
-        </div>
-      </div>
+          </>
+        }
+      />
       {snapshot.hasImage && (
-        <div className={`${css.row} ${css.opacityRow}`}>
-          <div className={css.text}>
-            <label htmlFor={sliderId} className={css.title}>
+        <SettingsRow
+          className={css.opacityRow}
+          title={
+            <label htmlFor={sliderId} className={css.opacityLabel}>
               {t("wallpaper.opacity")}
             </label>
-          </div>
-          <div className={css.sliderWrap}>
-            <input
-              id={sliderId}
-              type="range"
-              min={WALLPAPER_OPACITY_MIN}
-              max={WALLPAPER_OPACITY_MAX}
-              step={1}
-              value={snapshot.opacity}
-              aria-valuetext={`${snapshot.opacity}%`}
-              className={css.slider}
-              style={{ "--ch-slider-progress": `${snapshot.opacity}%` } as CSSProperties}
-              data-wallpaper-opacity
-              onPointerDown={startPreview}
-              onChange={(event) => {
-                wallpaper.setOpacity(Number(event.currentTarget.value));
-              }}
-            />
-            <span className={css.opacityValue} data-wallpaper-opacity-value>
-              {snapshot.opacity}%
-            </span>
-          </div>
-        </div>
+          }
+          controlClassName={css.opacityControl}
+          control={
+            <div className={css.sliderWrap}>
+              <input
+                id={sliderId}
+                type="range"
+                min={WALLPAPER_OPACITY_MIN}
+                max={WALLPAPER_OPACITY_MAX}
+                step={1}
+                value={snapshot.opacity}
+                aria-valuetext={`${snapshot.opacity}%`}
+                className={css.slider}
+                style={{ "--ch-slider-progress": `${snapshot.opacity}%` } as CSSProperties}
+                data-wallpaper-opacity
+                onPointerDown={startPreview}
+                onChange={(event) => {
+                  wallpaper.setOpacity(Number(event.currentTarget.value));
+                }}
+              />
+              <span className={css.opacityValue} data-wallpaper-opacity-value>
+                {snapshot.opacity}%
+              </span>
+            </div>
+          }
+        />
       )}
     </div>
   );

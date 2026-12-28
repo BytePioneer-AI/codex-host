@@ -33,7 +33,7 @@ export interface RendererDelegationRoleTarget {
 }
 
 /**
- * Filter Roles by name, slug, description, or Harness label.
+ * Filter Roles by name or slug only (never by description or underlying Harness).
  * Prefix matches on name or slug rank ahead of substring matches.
  */
 export function filterDelegationRoles(
@@ -45,17 +45,10 @@ export function filterDelegationRoles(
   const scored = roles.flatMap((role, index) => {
     const name = role.name.toLowerCase();
     const slug = role.slug.toLowerCase();
-    const description = role.description.toLowerCase();
-    const harnessLabel = role.harnessLabel.toLowerCase();
-    const harnessId = role.harnessId.toLowerCase();
     const score =
       name.startsWith(needle) || slug.startsWith(needle)
         ? 2
-        : name.includes(needle) ||
-            slug.includes(needle) ||
-            description.includes(needle) ||
-            harnessLabel.includes(needle) ||
-            harnessId.includes(needle)
+        : name.includes(needle) || slug.includes(needle)
           ? 1
           : 0;
     return score > 0 ? [{ role, score, index }] : [];

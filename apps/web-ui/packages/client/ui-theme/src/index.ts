@@ -2,32 +2,53 @@
 import type {} from "@deepseek-ai/dsh-settings";
 
 import type { Volatile } from "@deepseek-ai/cordis";
-import type { ThemePreference } from "./theme-settings.ts";
+import type {
+  AccentColorPreference,
+  AppIconPreset,
+  MenuBarIconPreset,
+  ThemePreference,
+} from "./theme-settings.ts";
 import z from "@deepseek-ai/schemastery";
 
 import type { Context } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-host-webserver";
 import { bootThemeInjections } from "./boot-theme.ts";
 import {
+  ACCENT_COLOR_PATTERN,
+  APP_ICON_PRESETS,
+  DEFAULT_ACCENT_COLOR,
+  DEFAULT_APP_ICON,
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
+  DEFAULT_MENU_BAR_ICON,
   DEFAULT_PREFERENCE,
   DEFAULT_UI_FONT,
   FONT_NAME_MAX_LENGTH,
   FONT_NAME_PATTERN,
   FONT_SIZE_MIN,
   FONT_SIZE_MAX,
+  MENU_BAR_ICON_PRESETS,
   THEME_PREFERENCES,
 } from "./theme-settings.ts";
 
 export {
+  ACCENT_COLOR_FIELD,
+  ACCENT_COLOR_PATTERN,
+  ACCENT_COLOR_PRESETS,
+  ACCENT_COLOR_TOKEN_NAMES,
+  APP_ICON_DATA_URIS,
+  APP_ICON_FIELD,
+  APP_ICON_PRESETS,
   buildCodeFontFamilyStack,
   buildUiFontFamilyStack,
   CODE_FONT_FIELD,
   CODE_FONT_VARIABLE,
+  DEFAULT_ACCENT_COLOR,
+  DEFAULT_APP_ICON,
   DEFAULT_CODE_FONT,
   DEFAULT_CODE_FONT_STACK,
   DEFAULT_FONT_SIZE,
+  DEFAULT_MENU_BAR_ICON,
   DEFAULT_PREFERENCE,
   DEFAULT_UI_FONT,
   DEFAULT_UI_FONT_STACK,
@@ -36,8 +57,22 @@ export {
   FONT_SIZE_FIELD,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
+  MENU_BAR_ICON_FIELD,
+  MENU_BAR_ICON_PRESETS,
+  MENU_BAR_OBSIDIAN_DATA_URIS,
+  MONO_FONT_VARIABLE,
+  getAccentSwatchColor,
+  getAppIconDataUri,
+  isAccentColorPreset,
+  isAppIconPreset,
+  isMenuBarIconPreset,
+  normalizeAccentColor,
+  normalizeAppIcon,
   normalizeFontName,
+  normalizeMenuBarIcon,
+  parseAccentColorInput,
   parseFontNameInput,
+  resolveAccentColorTokens,
   serializeCssFontName,
   THEME_PREFERENCE_FIELD,
   THEME_PREFERENCES,
@@ -45,6 +80,10 @@ export {
   UI_FONT_FIELD,
   UI_FONT_OVERRIDE_VARIABLE,
   UI_FONT_VARIABLE,
+  type AccentColorPreference,
+  type AccentColorPreset,
+  type AppIconPreset,
+  type MenuBarIconPreset,
   type ThemePreference,
   type ThemeSettings,
 } from "./theme-settings.ts";
@@ -59,6 +98,12 @@ export interface Config {
   uiFont: Volatile<string>;
   /** Optional local code font family name. */
   codeFont: Volatile<string>;
+  /** Accent color preset id or custom `#rrggbb` hex. */
+  accentColor: Volatile<AccentColorPreference>;
+  /** Selected application icon preset id. */
+  appIcon: Volatile<AppIconPreset>;
+  /** Selected menu bar icon choice. */
+  menuBarIcon: Volatile<MenuBarIconPreset>;
 }
 
 /** Live theme and typography preferences. */
@@ -86,6 +131,19 @@ export const Config = z.object({
     .pattern(FONT_NAME_PATTERN)
     .default(DEFAULT_CODE_FONT)
     .volatile(),
+  accentColor: z
+    .string()
+    .pattern(ACCENT_COLOR_PATTERN)
+    .default(DEFAULT_ACCENT_COLOR)
+    .volatile() as unknown as z<Volatile<AccentColorPreference>>,
+  appIcon: z
+    .union([...APP_ICON_PRESETS])
+    .default(DEFAULT_APP_ICON)
+    .volatile(),
+  menuBarIcon: z
+    .union([...MENU_BAR_ICON_PRESETS])
+    .default(DEFAULT_MENU_BAR_ICON)
+    .volatile(),
 });
 
 /** Supply the current palette before browser plugins start.
@@ -105,6 +163,9 @@ export function apply(ctx: Context, config: Config): void {
           config.fontSize.get(),
           config.uiFont.get(),
           config.codeFont.get(),
+          config.accentColor.get(),
+          config.appIcon.get(),
+          config.menuBarIcon.get(),
         ),
       );
     },

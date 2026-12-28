@@ -8,12 +8,6 @@ import { Toast, useSustainedRecovery } from "@deepseek-ai/dsh-client-ui-primitiv
 import css from "./HostConnectionStatus.module.css";
 import { computerOffline } from "./auth-watch.ts";
 
-declare module "@deepseek-ai/dsh-session-projection/types" {
-  interface SessionProjectionMap {
-    nativeInteractionError: string | null;
-  }
-}
-
 export type HostConnectionNotice =
   | {
       readonly kind: "connection";
@@ -96,6 +90,34 @@ export function resolveHostConnectionNotice({
   return undefined;
 }
 
+export interface ResolveHostConnectionToastInput {
+  readonly nativeInteractionError?: string | null | undefined;
+  readonly nativeConnection?:
+    | { readonly state: "connected" | "reconnecting"; readonly message?: string | undefined }
+    | null
+    | undefined;
+  readonly notice?: HostConnectionNotice | undefined;
+}
+
+/**
+ * Resolve the transient toast message for a session.
+ * Explicit user-initiated interaction errors always surface as a toast; passive
+ * `nativeConnection.message` text is suppressed whenever the host is reconnecting
+ * or a connection notice banner is already shown.
+ */
+export function resolveHostConnectionToast({
+  nativeInteractionError,
+  nativeConnection,
+  notice,
+}: ResolveHostConnectionToastInput): string | undefined {
+  if (nativeInteractionError) return nativeInteractionError;
+  if (!nativeConnection?.message) return undefined;
+  if (nativeConnection.state === "reconnecting" || notice?.kind === "connection") {
+    return undefined;
+  }
+  return nativeConnection.message;
+}
+
 export function HostConnectionStatus({
   sessionId,
   useSession,
@@ -110,20 +132,20 @@ export function HostConnectionStatus({
 } & PropsLocale<"codexhostImport">) {
   const carrier = useSyncExternalStore(connection.state.subscribe, connection.state.getSnapshot);
   const computer = useSyncExternalStore(computerOffline.subscribe, computerOffline.getSnapshot);
-  const host = useSyncExternalStore(
+  const nativeConnection = useSyncExternalStore(
     (fn) => list.subscribe(fn),
     () =>
       sessionId === undefined
         ? undefined
-        : list.getSnapshot().byId[sessionId]?.projectionValues?.nativeConnection?.state,
+        : list.getSnapshot().byId[sessionId]?.projectionValues?.nativeConnection,
   );
-  const error = useSyncExternalStore(
+  const host = nativeConnection?.state;
+  const nativeInteractionError = useSyncExternalStore(
     (fn) => list.subscribe(fn),
-    () => {
-      const values =
-        sessionId === undefined ? undefined : list.getSnapshot().byId[sessionId]?.projectionValues;
-      return values?.nativeInteractionError ?? values?.nativeConnection?.message;
-    },
+    () =>
+      sessionId === undefined
+        ? undefined
+        : list.getSnapshot().byId[sessionId]?.projectionValues?.nativeInteractionError,
   );
   const historyError = useSyncExternalStore(
     (fn) => list.subscribe(fn),
@@ -156,7 +178,6 @@ export function HostConnectionStatus({
     );
   };
   const [dismissed, setDismissed] = useState("");
-  const key = `${sessionId}:${error ?? ""}`;
   const recovering = carrier === undefined || carrier === "connecting";
   const noticeRecovery = useSustainedRecovery(recovering);
   const notice = resolveHostConnectionNotice({
@@ -169,6 +190,12 @@ export function HostConnectionStatus({
     historyError,
     retryError,
   });
+  const error = resolveHostConnectionToast({
+    nativeInteractionError,
+    nativeConnection,
+    notice,
+  });
+  const key = `${sessionId}:${error ?? ""}`;
   const lastSyncedAt = useSession((session) =>
     notice === undefined || notice.kind === "history" ? undefined : session.lastSyncedAt,
   );

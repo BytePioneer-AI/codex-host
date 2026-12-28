@@ -42,12 +42,27 @@ describe("sentFileOpenPath", () => {
     ).toBeUndefined();
   });
 
-  it("stays closed for a Remote Peer file, whose path only the Peer can resolve", () => {
+  it("opens a Remote Peer file card when a nativePath or ready upload path is present", () => {
     expect(
       sentFileOpenPath(
         { attachmentId: "peer-file:abc", name: "clip.mp4", bytes: 0, nativePath: stored },
         undefined,
       ),
+    ).toBe(stored);
+    expect(
+      sentFileOpenPath(
+        { attachmentId: "peer-file:abc", name: "clip.mp4", bytes: 0 },
+        { status: "ready", nativePath: stored },
+      ),
+    ).toBe(stored);
+    expect(
+      sentFileOpenPath(
+        { attachmentId: "peer-file:abc", name: "clip.mp4", bytes: 0, nativePath: stored },
+        { status: "uploading" },
+      ),
+    ).toBeUndefined();
+    expect(
+      sentFileOpenPath({ attachmentId: "peer-file:abc", name: "clip.mp4", bytes: 0 }, undefined),
     ).toBeUndefined();
   });
 });

@@ -10,7 +10,9 @@ import {
   IconChevronDownOutlineRegular,
   IconRefreshOutlineRegular,
   Menu,
+  SettingsRow,
   Tooltip,
+  settingsControlStyles,
   type MenuEntry,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime, PropsStore } from "@deepseek-ai/dsh-client-ui-slots";
@@ -266,7 +268,7 @@ function FontPicker({
       anchor={
         <button
           type="button"
-          className={clsx(css.trigger, open && css.triggerOpen)}
+          className={clsx(settingsControlStyles.trigger, css.trigger, open && css.triggerOpen)}
           data-font-picker={kind}
           aria-label={`${ariaLabel}: ${displayValue}`}
           aria-haspopup="menu"
@@ -294,7 +296,7 @@ function FontPicker({
           </span>
           <IconChevronDownOutlineRegular
             size={13}
-            className={clsx(css.chevron, open && css.chevronOpen)}
+            className={open ? settingsControlStyles.chevronOpen : settingsControlStyles.chevron}
             aria-hidden="true"
           />
         </button>
@@ -351,51 +353,54 @@ export function FontFamilyRow({
   const showRowNotice = scanState.status === "unsupported" || scanState.status === "error";
 
   return (
-    <div className={css.row} data-fonts-settings>
-      <div className={css.rowText}>
-        <div className={css.title}>{t("fonts.title")}</div>
-        <div className={css.desc}>{t("fonts.description")}</div>
-      </div>
-      <div className={css.controls}>
-        <div className={css.pickers}>
-          <FontPicker
-            kind="ui"
-            roleLabel={t("fonts.uiLabel")}
-            ariaLabel={t("fonts.uiAriaLabel")}
-            value={uiFont}
-            onChange={setUiFont}
-            scanState={scanState}
-            onScan={handleScan}
-            t={t}
-          />
-          <FontPicker
-            kind="code"
-            roleLabel={t("fonts.codeLabel")}
-            ariaLabel={t("fonts.codeAriaLabel")}
-            value={codeFont}
-            onChange={setCodeFont}
-            scanState={scanState}
-            onScan={handleScan}
-            t={t}
-          />
-        </div>
-        <Tooltip label={scanLabel} side="top" align="end" portal>
-          <button
-            type="button"
-            className={clsx(css.scanButton, isScanning && css.scanButtonBusy)}
-            data-font-scan-trigger=""
-            aria-label={scanLabel}
-            aria-busy={isScanning || undefined}
-            disabled={isScanning}
-            onClick={handleScan}
-          >
-            <IconRefreshOutlineRegular
-              size={15}
-              className={clsx(css.scanIcon, isScanning && css.scanIconSpin)}
+    <SettingsRow
+      title={t("fonts.title")}
+      description={t("fonts.description")}
+      data-fonts-settings
+      controlClassName={css.controlSlot}
+      control={
+        <div className={css.controls}>
+          <div className={css.pickers}>
+            <FontPicker
+              kind="ui"
+              roleLabel={t("fonts.uiLabel")}
+              ariaLabel={t("fonts.uiAriaLabel")}
+              value={uiFont}
+              onChange={setUiFont}
+              scanState={scanState}
+              onScan={handleScan}
+              t={t}
             />
-          </button>
-        </Tooltip>
-      </div>
+            <FontPicker
+              kind="code"
+              roleLabel={t("fonts.codeLabel")}
+              ariaLabel={t("fonts.codeAriaLabel")}
+              value={codeFont}
+              onChange={setCodeFont}
+              scanState={scanState}
+              onScan={handleScan}
+              t={t}
+            />
+          </div>
+          <Tooltip label={scanLabel} side="top" align="end" portal>
+            <button
+              type="button"
+              className={clsx(settingsControlStyles.iconButton, isScanning && css.scanButtonBusy)}
+              data-font-scan-trigger=""
+              aria-label={scanLabel}
+              aria-busy={isScanning || undefined}
+              disabled={isScanning}
+              onClick={handleScan}
+            >
+              <IconRefreshOutlineRegular
+                size={14}
+                className={clsx(css.scanIcon, isScanning && css.scanIconSpin)}
+              />
+            </button>
+          </Tooltip>
+        </div>
+      }
+    >
       {showRowNotice && (
         <div
           className={clsx(css.rowNotice, scanState.status === "error" && css.rowNoticeError)}
@@ -404,6 +409,6 @@ export function FontFamilyRow({
           {resolveScanStatusText(scanState, t)}
         </div>
       )}
-    </div>
+    </SettingsRow>
   );
 }

@@ -13,6 +13,7 @@ import path from "node:path";
 
 import type { GrokNativeSessionLocation, GrokTransportEvent } from "./acp-transport.js";
 import { mapGrokReplay, resolveGrokTargetPromptIndex } from "./grok-history.js";
+import { grokSameWorkspace } from "./native-storage.js";
 
 export const GROK_SESSION_FORK_METHOD = "_x.ai/session/fork";
 export const GROK_SESSION_DELETE_METHOD = "_x.ai/session/delete";
@@ -208,7 +209,7 @@ export async function forkGrokSession(
     };
   }
 
-  const sameCwd = sourceCwd === targetCwd;
+  const sameCwd = grokSameWorkspace(sourceCwd, targetCwd);
   let derivedSessionId: string;
   try {
     const forked = await input.forkAndLoad(

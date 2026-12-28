@@ -1,4 +1,5 @@
 /** Conversation view and session-local presentation state. */
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { DraftInput } from "./draft-editor.ts";
 
 /**
@@ -16,6 +17,15 @@ export interface ConversationViewRequest {
   readonly view: string;
   /** Target-owned opaque focus identity. */
   readonly focus: string;
+}
+
+/** Semantic request to reveal and mount a specific message inside a virtualized Chat view. */
+export interface ConversationMessageRevealRequest {
+  readonly seq: number;
+  readonly sessionId: SessionId;
+  readonly messageId?: string | undefined;
+  readonly query: string;
+  readonly snippet: string;
 }
 
 /** Per-session state owned by the target-neutral Conversation shell. */

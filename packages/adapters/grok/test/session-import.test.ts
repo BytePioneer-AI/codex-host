@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { GrokAdapter } from "../src/grok-adapter.js";
 import { GrokSessionImport } from "../src/session-import.js";
+import { writeUnifiedGrokSession } from "./unified-storage-fixture.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -207,6 +208,117 @@ describe("Grok native Session import discovery", () => {
     expect(await adapter.sessionImport.listCandidates()).toMatchObject({
       ok: false,
       error: { code: "invalidState" },
+    });
+  });
+
+  it("discovers Grok 2.0.x unified Sessions alongside 1.0.x, respects leases, skips subagents, and deduplicates upgrades", async () => {
+    const f = await fixture();
+    // 1.0.x only session
+    await f.save("s-legacy-only");
+    // 2.0.x unified session with live lease
+    await writeUnifiedGrokSession(f.home, {
+      cwd: f.cwd,
+      sessionId: "s-unified-live",
+      title: "Unified title",
+      updatedAtMs: 1_797_224_605_000,
+      leasePid: process.pid,
+      turns: [{ promptId: "p-u1", userText: "Unified prompt", assistantText: "Answer" }],
+    });
+    // 2.0.x unified session with stale lease and no meta title (falls back to first prompt)
+    await writeUnifiedGrokSession(f.home, {
+      cwd: f.cwd,
+      sessionId: "s-unified-stale",
+      updatedAtMs: 1_797_224_606_000,
+      leasePid: 2_147_483_646,
+      turns: [{ promptId: "p-u2", userText: "Prompt\n fallback", assistantText: "Ok" }],
+    });
+    // 2.0.x unified subagent (excluded via both projects/*/subagents and subagent-task- prefix)
+    await writeUnifiedGrokSession(f.home, {
+      cwd: f.cwd,
+      sessionId: "s-unified-sub",
+      subagentParentId: "s-unified-live",
+      turns: [
+        {
+          promptId: "subagent-task-call_1",
+          userText: "Child prompt",
+          assistantText: "Child reply",
+          isSubagent: true,
+        },
+      ],
+    });
+    // 2.0.x unified session quoting the subagent marker in normal user prompt (must stay importable)
+    await writeUnifiedGrokSession(f.home, {
+      cwd: f.cwd,
+      sessionId: "s-unified-quoted-marker",
+      title: "Quoted Marker",
+      updatedAtMs: 1_797_224_607_000,
+      turns: [
+        {
+          promptId: "p-q1",
+          userText: "Why does it say You are running as a subagent under a parent agent.?",
+          assistantText: "Explanation",
+        },
+      ],
+    });
+    // 2.0.x unified empty session (0 turns -> not importable)
+    await writeUnifiedGrokSession(f.home, {
+      cwd: f.cwd,
+      sessionId: "s-unified-empty",
+      turns: [],
+    });
+    // Upgraded session present in both 1.0.x and 2.0.x for the same cwd -> deduplicated (prefers unified)
+    await f.save("s-upgraded", { summary: { generated_title: "Old title" } });
+    await writeUnifiedGrokSession(f.home, {
+      cwd: f.cwd,
+      sessionId: "s-upgraded",
+      title: "Upgraded title",
+      updatedAtMs: 1_797_224_609_000,
+      turns: [{ promptId: "p-up", userText: "Upgraded prompt", assistantText: "Done" }],
+    });
+
+    const listed = await f.importer.listCandidates();
+    if (!listed.ok) throw new Error(listed.error.message);
+    const byId = new Map(listed.value.map((candidate) => [candidate.nativeSessionId, candidate]));
+    expect([...byId.keys()].sort()).toEqual([
+      "s-legacy-only",
+      "s-unified-live",
+      "s-unified-quoted-marker",
+      "s-unified-stale",
+      "s-upgraded",
+    ]);
+    expect(byId.get("s-unified-live")).toEqual({
+      nativeSessionId: "s-unified-live",
+      title: "Unified title",
+      updatedAt: 1_797_224_605_000,
+      cwd: f.cwd,
+      running: true,
+    });
+    expect(byId.get("s-unified-stale")).toEqual({
+      nativeSessionId: "s-unified-stale",
+      title: "Prompt fallback",
+      updatedAt: 1_797_224_606_000,
+      cwd: f.cwd,
+      running: null,
+    });
+    expect(byId.get("s-upgraded")).toMatchObject({
+      nativeSessionId: "s-upgraded",
+      title: "Upgraded title",
+      cwd: f.cwd,
+    });
+    expect(await f.importer.resolveCandidate("s-unified-live")).toMatchObject({
+      ok: true,
+      value: {
+        candidate: { nativeSessionId: "s-unified-live", running: true },
+        nativeRef: { harnessId: "grok", nativeSessionId: "s-unified-live", formatVersion: 1 },
+      },
+    });
+    expect(await f.importer.resolveCandidate("s-unified-sub")).toMatchObject({
+      ok: false,
+      error: { code: "sessionNotFound" },
+    });
+    expect(await f.importer.resolveCandidate("s-unified-empty")).toMatchObject({
+      ok: false,
+      error: { code: "sessionNotFound" },
     });
   });
 });

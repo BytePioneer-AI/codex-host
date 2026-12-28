@@ -1,7 +1,8 @@
 /** Interactive wizard and scriptable CLI entry point for `codexhost web pair`. */
 import qrcode from "qrcode-terminal";
 import type { WebAccessState } from "@codexhost/shared-contracts";
-import { OFFICIAL_RELAY_HOST } from "./remote-relay/settings.ts";
+import { parseRelayV2PeerLink } from "./remote-relay-v2/links.ts";
+import { OFFICIAL_RELAY_HOST, OFFICIAL_RELAY_V2_URL } from "./remote-relay/settings.ts";
 import {
   PairingCancelledError,
   createStyle,
@@ -87,6 +88,21 @@ function renderQrCode(value: string): Promise<string> {
   });
 }
 
+function buildMobilePairingUrl(url: string, token: string): string {
+  const mobile = new URL(url);
+  const relayV2 = parseRelayV2PeerLink(url);
+  if (relayV2) {
+    if (!relayV2.key) {
+      const params = new URLSearchParams(mobile.hash.slice(1));
+      params.set("key", token);
+      mobile.hash = params.toString();
+    }
+    return mobile.href;
+  }
+  mobile.hash = new URLSearchParams({ token }).toString();
+  return mobile.href;
+}
+
 export async function formatPairingOutput(
   pair: PairResult,
   options: { json: boolean; locale: PairLocale; io: TerminalIO },
@@ -96,16 +112,15 @@ export async function formatPairingOutput(
   }
   const msg = pairMessages(options.locale);
   const style = createStyle(supportsColor(options.io));
-  const mobile = new URL(pair.url);
-  mobile.hash = new URLSearchParams({ token: pair.token }).toString();
+  const mobileHref = buildMobilePairingUrl(pair.url, pair.token);
   const lines = [
     style.bold(msg.outputHeader),
     `${msg.outputUrlLabel}${style.cyan(pair.url)}`,
     `${msg.outputTokenLabel}${style.green(pair.token)}`,
-    `${msg.outputPhoneLabel}${mobile.href}`,
+    `${msg.outputPhoneLabel}${mobileHref}`,
   ];
   if (options.io.output.isTTY) {
-    const qr = await renderQrCode(mobile.href);
+    const qr = await renderQrCode(mobileHref);
     lines.push("", style.dim(msg.outputQrHint), qr.trimEnd());
   }
   if (pair.mode === "lan") {
@@ -141,9 +156,19 @@ function buildModeOptions(
       ...(officialActive ? { badge: msg.currentBadge } : {}),
       preview: () => {
         const lines: string[] = [
-          style.dim(msg.previewControlHost(relay?.officialHost ?? OFFICIAL_RELAY_HOST)),
+          style.dim(
+            msg.previewControlHost(
+              relay?.protocol === "v2"
+                ? (relay.v2OfficialUrl ?? OFFICIAL_RELAY_V2_URL)
+                : (relay?.officialHost ?? OFFICIAL_RELAY_HOST),
+            ),
+          ),
         ];
-        if (relay?.officialHostname) {
+        if (relay?.protocol === "v2") {
+          if (relay.kind === "official" && relay.state.status === "connected") {
+            lines.push(msg.previewCurrentAddress(relay.state.url));
+          }
+        } else if (relay?.officialHostname) {
           lines.push(msg.previewCurrentAddress(`https://${relay.officialHostname}/`));
         }
         if (officialActive) {
@@ -153,7 +178,13 @@ function buildModeOptions(
               : style.cyan(msg.previewStatusConnecting),
           );
         } else if (selfHostedActive) {
-          lines.push(style.yellow(msg.previewOfficialSwitchNote(relay?.customHost ?? "")));
+          lines.push(
+            style.yellow(
+              msg.previewOfficialSwitchNote(
+                (relay?.protocol === "v2" ? relay.v2CustomUrl : relay?.customHost) ?? "",
+              ),
+            ),
+          );
         } else {
           lines.push(style.dim(msg.previewStatusOff));
         }
@@ -167,12 +198,18 @@ function buildModeOptions(
       ...(selfHostedActive ? { badge: msg.currentBadge } : {}),
       preview: () => {
         const lines: string[] = [];
-        if (relay?.customHost) {
-          lines.push(msg.previewSelfHostedSaved(relay.customHost));
+        const savedSelfHosted =
+          relay?.protocol === "v2" ? (relay.v2CustomUrl ?? relay.customHost) : relay?.customHost;
+        if (savedSelfHosted) {
+          lines.push(msg.previewSelfHostedSaved(savedSelfHosted));
         } else {
           lines.push(style.dim(msg.previewSelfHostedUnset));
         }
-        if (relay?.customHostname) {
+        if (relay?.protocol === "v2") {
+          if (relay.kind === "self-hosted" && relay.state.status === "connected") {
+            lines.push(msg.previewCurrentAddress(relay.state.url));
+          }
+        } else if (relay?.customHostname) {
           lines.push(msg.previewCurrentAddress(`https://${relay.customHostname}/`));
         }
         if (selfHostedActive) {

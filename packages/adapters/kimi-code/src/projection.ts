@@ -450,29 +450,30 @@ export function parseKimiUsage(
     size ?? (contextWindowTokens && contextWindowTokens > 0 ? contextWindowTokens : undefined);
   const contextUsed = used ?? (typeof update.tokens === "number" ? update.tokens : undefined);
 
+  const promptTokens = (inputTokens ?? 0) + (cachedInputTokens ?? 0) + (cacheWriteInputTokens ?? 0);
+  const effectiveContextUsed = contextUsed ?? (promptTokens > 0 ? promptTokens : undefined);
+  const hasContext = windowTokens !== undefined && effectiveContextUsed !== undefined;
+
   if (
-    contextUsed === undefined &&
-    windowTokens === undefined &&
+    !hasContext &&
     totalTokens === undefined &&
-    inputTokens === undefined
+    inputTokens === undefined &&
+    outputTokens === undefined
   ) {
     return null;
   }
 
-  const promptTokens = (inputTokens ?? 0) + (cachedInputTokens ?? 0) + (cacheWriteInputTokens ?? 0);
-  const effectiveContextUsed = contextUsed ?? (promptTokens > 0 ? promptTokens : undefined);
   const contextUsagePercent =
-    windowTokens && effectiveContextUsed !== undefined && windowTokens > 0
-      ? (effectiveContextUsed / windowTokens) * 100
-      : undefined;
+    hasContext && windowTokens > 0 ? (effectiveContextUsed / windowTokens) * 100 : undefined;
   const cacheHitRatePercent =
     promptTokens > 0 && cachedInputTokens !== undefined
       ? (cachedInputTokens / promptTokens) * 100
       : undefined;
 
   return {
-    ...(windowTokens !== undefined ? { contextWindowTokens: windowTokens } : {}),
-    ...(effectiveContextUsed !== undefined ? { contextUsedTokens: effectiveContextUsed } : {}),
+    ...(hasContext
+      ? { contextWindowTokens: windowTokens, contextUsedTokens: effectiveContextUsed }
+      : {}),
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),

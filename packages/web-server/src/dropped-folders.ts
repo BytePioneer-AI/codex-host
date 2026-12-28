@@ -8,7 +8,7 @@
  * as ambiguous rather than guessed.
  */
 import { execFile } from "node:child_process";
-import { lstat, opendir, readdir, realpath } from "node:fs/promises";
+import { opendir, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import {
@@ -77,10 +77,10 @@ interface Match {
 
 const nfc = (value: string): string => value.normalize("NFC");
 
-/** Whether a filesystem error means the path does not exist or is not a folder. */
+/** Whether a filesystem error means the path does not exist, is a broken link loop, or is not a folder. */
 function isAbsent(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  return code === "ENOENT" || code === "ENOTDIR";
+  return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP";
 }
 
 /**
@@ -110,11 +110,10 @@ export async function resolveDroppedFolder(
       if (nfc(basename(candidate)) !== want.name || isNoise(candidate)) continue;
       let real: string;
       try {
-        // A link candidate could lead anywhere, including slow mounts; only real folders count.
-        if ((await lstat(candidate)).isSymbolicLink()) continue;
         real = await realpath(candidate);
+        if (!(await stat(real)).isDirectory()) continue;
       } catch (error: unknown) {
-        // Gone or not a folder is a skip; permission or I/O failures leave the search undecided.
+        // Gone, broken link, or not a folder is a skip; permission or I/O failures leave the search undecided.
         if (!isAbsent(error)) incomplete = true;
         continue;
       }
@@ -149,14 +148,15 @@ export async function resolveDroppedFolder(
 
 /**
  * Whether the path a Desktop shell's drop hook reported passes the same test
- * a searched candidate must: a real folder (not a link) with the dropped name,
- * outside dependency and system trees, whose first level matches what the
- * page read. Any page on this machine can send a path, so it earns no trust of its own.
+ * a searched candidate must: a folder (or symlink resolving to a directory) with
+ * the dropped name, outside dependency and system trees, whose first level matches
+ * what the page read. Any page on this machine can send a path, so it earns no trust of its own.
  */
 async function shellPathHolds(path: string, folder: Folder): Promise<boolean> {
   if (!isAbsolute(path) || nfc(basename(path)) !== folder.name || isNoise(path)) return false;
   try {
-    if (!(await lstat(path)).isDirectory()) return false;
+    const target = await realpath(path);
+    if (!(await stat(target)).isDirectory()) return false;
   } catch {
     return false;
   }
@@ -168,8 +168,13 @@ async function shellPathHolds(path: string, folder: Folder): Promise<boolean> {
 function isNoise(path: string): boolean {
   const segments = path.split(/[/\\]/u);
   if (segments.some((segment) => NOISE_SEGMENTS.has(segment))) return true;
-  // macOS system trees hold same-named folders (`src`, `docs`) that no user drags in.
-  return process.platform === "darwin" && /^\/(?:System|Library|private|usr)\//u.test(path);
+  // macOS system trees hold same-named folders (`src`, `docs`) that no user drags in,
+  // while `/private/tmp` and `/private/var` back user temp directories (`/tmp`, `/var/folders`).
+  return (
+    process.platform === "darwin" &&
+    (/^\/(?:System|Library|usr)\//u.test(path) ||
+      (/^\/private\//u.test(path) && !/^\/private\/(?:tmp|var)(?:\/|$)/u.test(path)))
+  );
 }
 
 /** `<root>/<name>` for the workspace, its ancestors, and the usual user folders. */
@@ -218,7 +223,7 @@ async function verify(path: string, folder: Folder): Promise<Match | "unverifiab
   if (reported === 0 && counted > 0) return undefined;
   let mtimeMs: number;
   try {
-    mtimeMs = (await lstat(path)).mtimeMs;
+    mtimeMs = (await stat(path)).mtimeMs;
   } catch (error: unknown) {
     return isAbsent(error) ? undefined : "unverifiable";
   }
@@ -292,13 +297,16 @@ async function scanHome(
         continue;
       }
       for (const entry of entries) {
-        // Links are neither matched nor followed, so the walk cannot cycle or reach slow mounts.
-        if (!entry.isDirectory()) continue;
-        const path = join(dir, entry.name);
-        if (nfc(entry.name) === name) found.push(path);
-        if (SCAN_SKIP.has(entry.name)) continue;
-        if (++queued > SCAN_MAX_DIRECTORIES) return { found, complete: false };
-        next.push(path);
+        if (entry.isDirectory()) {
+          const path = join(dir, entry.name);
+          if (nfc(entry.name) === name) found.push(path);
+          if (SCAN_SKIP.has(entry.name)) continue;
+          if (++queued > SCAN_MAX_DIRECTORIES) return { found, complete: false };
+          next.push(path);
+        } else if (entry.isSymbolicLink() && nfc(entry.name) === name) {
+          // Matching symlinked folders are verified without descending into linked subtrees.
+          found.push(join(dir, entry.name));
+        }
       }
     }
     level = next;

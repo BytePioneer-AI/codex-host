@@ -45,6 +45,156 @@ async function expectedBundledCost(
 }
 
 describe("external thread persisted usage snapshot", () => {
+  it.each([false, true])(
+    "sanitizes inspection fallback when price lookup fails: context=%s",
+    async (withContext) => {
+      const prices = new ModelPriceCatalog();
+      const f = createFixture({ modelPrices: prices });
+      try {
+        const threadId = await startPiThread(f);
+        const turnId = await startPiTurn(f, threadId, 8_000);
+        await f.collector.waitFor((m) => turnEvent(m, "turn/started", turnId));
+        vi.spyOn(prices, "lookup").mockRejectedValue(new Error("fixture price lookup unavailable"));
+        f.adapter.sessions[0]!.publishUsage({
+          tokenUsageUnknown: true,
+          cacheHitRatePercent: 25,
+          ...(withContext ? { contextUsedTokens: 5, contextWindowTokens: 200 } : {}),
+        });
+        let nextId = 8_001;
+        await vi.waitFor(async () => {
+          const id = nextId++;
+          writeRequest(f.desktopInput, {
+            id,
+            method: "codexhost/thread/usage/inspect",
+            params: { threadId },
+          });
+          const reply = await f.collector.waitFor((m) => m.id === id);
+          expect(reply).not.toHaveProperty("error");
+          const usage = threadUsageInspectionSchema.parse(reply.result).usage;
+          expect(usage?.cacheHitRatePercent).toBe(25);
+          expect(usage?.inputTokens).toBeUndefined();
+          expect(usage).not.toHaveProperty("tokenUsageUnknown");
+          if (withContext) {
+            expect(usage?.contextUsedTokens).toBe(5);
+          }
+        });
+      } finally {
+        await stopFixture(f);
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "persists explicit unknown token totals across cold recovery and live clears: context=%s",
+    async (withContext) => {
+      const first = createFixture();
+      let second: ReturnType<typeof createFixture> | undefined;
+      let third: ReturnType<typeof createFixture> | undefined;
+      let firstClosed = false;
+      let secondClosed = false;
+      let id = 7_000;
+      const inspect = async (f: ReturnType<typeof createFixture>, threadId: string) => {
+        const requestId = id++;
+        writeRequest(f.desktopInput, {
+          id: requestId,
+          method: "codexhost/thread/usage/inspect",
+          params: { threadId },
+        });
+        return threadUsageInspectionSchema.parse(
+          (await f.collector.waitFor((m) => m.id === requestId)).result,
+        ).usage;
+      };
+      try {
+        const threadId = await startPiThread(first);
+        const turnId = await startPiTurn(first, threadId, id++);
+        await first.collector.waitFor((m) => turnEvent(m, "turn/started", turnId));
+        const session = first.adapter.sessions[0]!;
+        session.publishUsage({ inputTokens: 100, outputTokens: 20, totalTokens: 120 });
+        session.succeedTurn();
+        await first.collector.waitFor((m) => turnEvent(m, "turn/completed", turnId));
+        const nativeRef = session.initialState.nativeRef!;
+        const snapshot = session.persistedSnapshot();
+        await closeFixture(first);
+        firstClosed = true;
+        const unknown = {
+          tokenUsageUnknown: true as const,
+          ...(withContext
+            ? { contextUsedTokens: 5, contextWindowTokens: 200, cacheHitRatePercent: 25 }
+            : {}),
+        };
+        const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+        vi.spyOn(adapter, "open").mockImplementation(async () => {
+          const resumed = new FakeHarnessSession(
+            adapter.harnessId,
+            adapter.catalog,
+            adapter.catalog.defaultModel,
+            nativeRef,
+            snapshot,
+            true,
+            "/synthetic",
+            true,
+            undefined,
+            unknown,
+          );
+          adapter.sessions.push(resumed);
+          return { ok: true, value: resumed };
+        });
+        second = createFixture({
+          mappingStoreDirectory: first.mappingStoreDirectory,
+          externalAdapters: new Map([[adapter.harnessId, adapter]]),
+        });
+        const resumeId = id++;
+        writeRequest(second.desktopInput, {
+          id: resumeId,
+          method: "thread/resume",
+          params: { threadId },
+        });
+        const reply = await second.collector.waitFor((m) => m.id === resumeId);
+        expect(reply).not.toHaveProperty("error");
+        expect((await inspect(second, threadId))?.inputTokens).toBeUndefined();
+        const resumed = adapter.sessions[0]!;
+        resumed.emitEvent({ type: "usage.history", complete: false });
+        resumed.publishUsage({ inputTokens: 0, outputTokens: 0 });
+        await vi.waitFor(async () =>
+          expect((await inspect(second!, threadId))?.inputTokens).toBe(0),
+        );
+        resumed.publishUsage(unknown);
+        await vi.waitFor(async () =>
+          expect((await inspect(second!, threadId))?.inputTokens).toBeUndefined(),
+        );
+        await closeFixture(second);
+        secondClosed = true;
+        const metadata = JSON.parse(
+          await readFile(
+            join(first.mappingStoreDirectory, "thread-metadata", `${threadId}.json`),
+            "utf8",
+          ),
+        );
+        expect(metadata.usageSnapshot?.values.inputTokens).toBeUndefined();
+        expect(metadata.usageSnapshot?.values ?? {}).not.toHaveProperty("tokenUsageUnknown");
+        if (withContext) {
+          expect(metadata.usageSnapshot?.values).toMatchObject({
+            contextUsedTokens: 5,
+            cacheHitRatePercent: 25,
+          });
+        }
+        third = createFixture({ mappingStoreDirectory: first.mappingStoreDirectory });
+        expect((await inspect(third, threadId))?.inputTokens).toBeUndefined();
+      } finally {
+        if (!firstClosed) {
+          await closeFixture(first);
+        }
+        if (second && !secondClosed) {
+          await closeFixture(second);
+        }
+        if (third) {
+          await closeFixture(third);
+        }
+        await rm(first.mappingStoreDirectory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("persists context and derived cost, serves cold inspect after idle release & restart without waking, and bridges reconnect before live usage_update", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     vi.setSystemTime(100_000);

@@ -6,10 +6,11 @@
  * through its face. Local text/Markdown/code files up to 2 MiB also support
  * switching between Preview and inline Edit with optimistic-lock saves.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import clsx from "clsx";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {
   InjectFace,
   PropsLocale,
@@ -18,6 +19,7 @@ import type {
   PropsStore,
 } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type {} from "@deepseek-ai/dsh-client-ui-sidebar-files/client";
 import {
   Button,
   FileTypeIcon,
@@ -29,6 +31,7 @@ import {
   IconPauseOutlineRegular,
   IconPlayOutlineRegular,
   IconRefreshOutlineRegular,
+  IconSearchOutlineRegular,
   IconWarningTriangleOutlineRegular,
   IconWrapFillRegular,
   Menu,
@@ -44,15 +47,22 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { pathPartsOf, relativizeToCwd } from "@deepseek-ai/dsh-util-workspace-path";
 import type { TextInjected } from "./face.ts";
-import { deliverPreviewSelection, resolvePreviewSelectionLineRange } from "./preview-selection.ts";
 import {
+  deliverPreviewSelection,
+  resolvePreviewSelectionLineRange,
+  type PreviewPanelComposer,
+} from "./preview-selection.ts";
+import {
+  directoryPathFromFailure,
   emptyFailureRecourse,
   failureLine,
   remoteWorkspacePreviewBlockKey,
   type RemoteHostWorkspaceCapabilities,
 } from "./failure-line.ts";
 import { InlineTextEditor } from "./InlineTextEditor.tsx";
+import { DocumentFindBar } from "./DocumentFindBar.tsx";
 import { LoadingIndicator } from "./LoadingIndicator.tsx";
+import { useDocumentFind } from "./use-document-find.ts";
 import {
   hostFileOf,
   WorkspaceFileWriteRpcError,
@@ -90,6 +100,7 @@ import {
   type DocumentPaneMode,
   type EditSessionState,
 } from "./edit-state.ts";
+import { IMAGE_BODY_ID } from "./image/index.ts";
 import { MARKDOWN_BODY_ID } from "./markdown/index.ts";
 import { MarkdownToc } from "./markdown/MarkdownToc.tsx";
 import {
@@ -136,6 +147,8 @@ function scrollRatioOf(element: HTMLElement | null): number {
 }
 
 const EMPTY_EDIT_SESSION = createEditSession();
+const noPanel = () => null;
+const subscribeNone = () => () => {};
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -263,11 +276,8 @@ function isMacPlatform(): boolean {
 
 /** Private registration inputs; the framework binds the registry source to useDocumentPreviews. */
 export interface TextPreviewInjected extends TextInjected {
-  readonly openExternal: (
-    sessionId: import("@deepseek-ai/dsh-session/types").SessionId,
-    path: string,
-    signal: AbortSignal,
-  ) => Promise<void>;
+  readonly panelComposer?: PreviewPanelComposer | undefined;
+  readonly openExternal: (sessionId: SessionId, path: string, signal: AbortSignal) => Promise<void>;
   readonly writeFile: WriteWorkspaceFile;
   readonly readAllBytes: ReadDocumentBytes;
   readonly hooks: {
@@ -314,7 +324,12 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     writeFile,
     readAllBytes,
     inputActions,
+    panelComposer,
   } = props;
+  const owner = useSyncExternalStore(
+    panelComposer?.subscribe ?? subscribeNone,
+    panelComposer?.getSnapshot ?? noPanel,
+  );
   const { tab } = useTabInfo();
   const { navigation, signal } = tab;
   const meta = useResource<"file">(tab.contentId);
@@ -352,6 +367,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     candidates.find((candidate) => candidate.id === state?.rendererId) ?? candidates[0];
   const mode = selected?.loading;
   const isMarkdown = selected?.id === MARKDOWN_BODY_ID;
+  const loadingLabel = selected?.id === IMAGE_BODY_ID ? t("loading.image") : t("loading");
   const contentRendererId = mode === "renderer" ? selected?.id : undefined;
   const current =
     (state?.mode ?? "text-pages") === mode && state?.contentRendererId === contentRendererId
@@ -360,6 +376,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
 
   const previewRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const diffContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollportRef = useRef<HTMLElement | null>(null);
   const splitPreviewRef = useRef<HTMLDivElement | null>(null);
   const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -375,6 +392,8 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
   const [openError, setOpenError] = useState<string>();
   const [tocOpen, setTocOpen] = useState(false);
   const [activeHeadingIndex, setActiveHeadingIndex] = useState(0);
+  const [directoryRedirectFailed, setDirectoryRedirectFailed] = useState(false);
+  const directoryRedirectedRef = useRef<string | undefined>(undefined);
   const docKey = useMemo(
     () => editDocumentKey(file.sessionId, file.path),
     [file.sessionId, file.path],
@@ -427,6 +446,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     setActiveHeadingIndex(0);
     setPendingLeaveAction(null);
     setLoadingEditSource(false);
+    setDirectoryRedirectFailed(false);
     setEditorInitialScrollRatio(undefined);
     pendingPreviewScrollRatioRef.current = null;
   }, [docKey]);
@@ -545,6 +565,30 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     mode === "renderer"
       ? current?.version !== undefined
       : loaded.length > 0 || current?.complete !== undefined;
+  const directoryTarget =
+    !hasContent && !isEditing
+      ? (directoryPathFromFailure(meta.failure, file.path) ??
+        directoryPathFromFailure(current?.failure, file.path))
+      : undefined;
+
+  useEffect(() => {
+    if (directoryTarget === undefined || signal.aborted) return;
+    const redirectKey = `${tab.id}:${tab.contentId}`;
+    if (directoryRedirectedRef.current === redirectKey) return;
+    if (typeof tab.actions.openTab !== "function") {
+      setDirectoryRedirectFailed(true);
+      return;
+    }
+    directoryRedirectedRef.current = redirectKey;
+    try {
+      tab.actions.openTab("files", {
+        replaceTab: true,
+        params: { directory: directoryTarget },
+      });
+    } catch {
+      setDirectoryRedirectFailed(true);
+    }
+  }, [directoryTarget, signal, tab.actions, tab.contentId, tab.id]);
   storedScrollTopRef.current = state?.scrollTop ?? 0;
   const bindBody = useCallback((body: HTMLDivElement | null): void => {
     const previous = bodyRef.current;
@@ -772,9 +816,10 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
         filePath: previewFilePath,
         range: lineRange,
         inputActions,
+        destination: panelComposer && { composer: panelComposer, owner, sessionId: file.sessionId },
       });
     },
-    [previewFilePath, fullText, inputActions],
+    [previewFilePath, fullText, inputActions, panelComposer, owner, file.sessionId],
   );
   const previewTextBytes = useMemo(
     () => (previewText !== undefined ? utf8ByteLength(previewText) : undefined),
@@ -816,6 +861,47 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
   const compactHeader = containerWidth > 0 && containerWidth < 560;
   const showShortcutHint = containerWidth >= 660;
   const shortcutLabel = useMemo(() => (isMacPlatform() ? "⌘S" : "Ctrl+S"), []);
+  const findShortcutKeys = useMemo(() => (isMacPlatform() ? ["⌘", "F"] : ["Ctrl", "F"]), []);
+  const showingChanges =
+    change !== undefined && change.diffs.length > 0 && fileViewMode === "changes";
+  const canFind =
+    showingChanges ||
+    (isEditing && !loadingEditSource) ||
+    (!isEditing &&
+      mode === "text-pages" &&
+      hasContent &&
+      current?.failure === undefined &&
+      remoteBlockKey === undefined);
+  const findSearchRootRef = showingChanges ? diffContainerRef : bodyRef;
+  const findScrollportRef = showingChanges ? diffContainerRef : scrollportRef;
+  const findContentSignature = showingChanges
+    ? `changes:${change.diffs.length}:${navigation.revision}`
+    : `${selected?.id ?? ""}:${editState.mode}:${loaded.length}:${previewText?.length ?? 0}:${current?.eof ? 1 : 0}`;
+  const docFind = useDocumentFind({
+    enabled: canFind,
+    isEditing: !showingChanges && isEditing,
+    editText: editState.draftContent,
+    contentSignature: findContentSignature,
+    docKey,
+    previewRef,
+    searchRootRef: findSearchRootRef,
+    scrollportRef: findScrollportRef,
+    editorTextareaRef,
+  });
+  const findToolButton = canFind ? (
+    <Tooltip label={t("find.open")} shortcutKeys={findShortcutKeys} side="bottom" delayMs={400}>
+      <button
+        type="button"
+        className={css.tool}
+        aria-label={t("find.open")}
+        aria-pressed={docFind.open}
+        data-textpreview-tool="find"
+        onClick={docFind.toggleFind}
+      >
+        <IconSearchOutlineRegular size={15} />
+      </button>
+    </Tooltip>
+  ) : null;
 
   // Extract Markdown headings for the TOC from current rendered or live-split content.
   const markdownSourceForToc = isMarkdown
@@ -1307,7 +1393,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     />
   );
 
-  if (change !== undefined && change.diffs.length > 0 && fileViewMode === "changes") {
+  if (showingChanges) {
     return (
       <div
         ref={previewRef}
@@ -1319,11 +1405,46 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
           {pathLabel}
           <div className={css.headerControls}>
             {viewTabs}
+            {findToolButton}
             {renderSlot("sidebar.right.tab.document.actions", fileOwner)}
           </div>
         </div>
-        <FileChangeDiffView change={change} t={t} />
+        <div className={css.stage}>
+          {docFind.open && (
+            <DocumentFindBar
+              query={docFind.query}
+              matchCase={docFind.matchCase}
+              matchCount={docFind.matchCount}
+              activeIndex={docFind.activeIndex}
+              truncated={docFind.truncated}
+              inputRef={docFind.inputRef}
+              onQueryChange={docFind.setQuery}
+              onToggleMatchCase={docFind.toggleMatchCase}
+              onNext={docFind.nextMatch}
+              onPrev={docFind.prevMatch}
+              onClose={docFind.closeFind}
+              t={t}
+            />
+          )}
+          <div ref={diffContainerRef} className={css.changesHost} data-textpreview-changes-body>
+            <FileChangeDiffView change={change} t={t} />
+          </div>
+        </div>
         {unsavedModal}
+      </div>
+    );
+  }
+
+  if (directoryTarget !== undefined && !directoryRedirectFailed) {
+    return (
+      <div ref={previewRef} className={css.preview} data-textpreview-state="loading">
+        <div className={clsx(css.header, compactHeader && css.headerCompact)}>
+          {pathLabel}
+          <div className={css.headerControls}>{viewTabs}</div>
+        </div>
+        <div className={clsx(css.status, css.loadingBody)}>
+          <LoadingIndicator label={loadingLabel} />
+        </div>
       </div>
     );
   }
@@ -1402,7 +1523,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
           {meta.status === "none" ? (
             <p className={css.statusLine}>{t("resourceUnavailable")}</p>
           ) : (
-            <LoadingIndicator label={t("loading")} />
+            <LoadingIndicator label={loadingLabel} />
           )}
         </div>
       </div>
@@ -1640,6 +1761,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
             </Tooltip>
           )}
           {/* jscpd:ignore-end */}
+          {findToolButton}
           {renderSlot("sidebar.right.tab.document.actions", fileOwner)}
         </div>
       </div>
@@ -1688,6 +1810,24 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
       )}
 
       <div className={css.stage}>
+        {docFind.open && (
+          <DocumentFindBar
+            query={docFind.query}
+            matchCase={docFind.matchCase}
+            matchCount={docFind.matchCount}
+            activeIndex={docFind.activeIndex}
+            truncated={docFind.truncated}
+            partialContent={!isEditing && mode === "text-pages" && current?.eof === false}
+            onLoadMore={loadNext}
+            inputRef={docFind.inputRef}
+            onQueryChange={docFind.setQuery}
+            onToggleMatchCase={docFind.toggleMatchCase}
+            onNext={docFind.nextMatch}
+            onPrev={docFind.prevMatch}
+            onClose={docFind.closeFind}
+            t={t}
+          />
+        )}
         {tocOpen && showTocControl && (
           <MarkdownToc
             headings={tocHeadings}
@@ -1719,6 +1859,8 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
                 saveError={editState.saveError}
                 initialScrollRatio={editorInitialScrollRatio}
                 textareaRef={editorTextareaRef}
+                findMatches={docFind.open ? docFind.editMatches : undefined}
+                activeFindIndex={docFind.activeIndex}
                 t={t}
               />
             </div>
@@ -1776,7 +1918,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
             }}
           >
             {mode !== "renderer" && !hasContent && current?.failure === undefined && (
-              <LoadingIndicator label={t("loading")} />
+              <LoadingIndicator label={loadingLabel} />
             )}
             {content !== undefined &&
               renderSlot(
@@ -1877,7 +2019,14 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
       {unsavedModal}
       {selectionEnabled && (
         <SelectionActions
-          key={`${tab.id}:${selected.id}`}
+          key={JSON.stringify({
+            tab: tab.id,
+            content: tab.contentId,
+            renderer: selected.id,
+            owner,
+          })}
+          // Above fullscreen panes (40), floating files (60) and preview chat (80), below menus.
+          portalZIndex={90}
           labels={selectionLabels}
           onAdd={handleSelectionAdd}
           container={bodyRef}

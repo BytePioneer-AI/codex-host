@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -136,6 +136,95 @@ describe("Qwen Code history", () => {
     expect(snapshot.turns[0]?.items).toMatchObject([
       {
         item: { type: "toolExecution", toolName: "read_file" },
+        outcome: { status: "cancelled" },
+      },
+    ]);
+  });
+
+  it("projects every parallel tool result in a single record with its own output and status", () => {
+    const snapshot = mapQwenCodeHistory(
+      [
+        { type: "user", message: { role: "user", parts: [{ text: "run all three" }] } },
+        {
+          type: "assistant",
+          message: {
+            role: "model",
+            parts: [
+              {
+                functionCall: {
+                  id: "call-1",
+                  name: "run_shell_command",
+                  args: { command: "echo one" },
+                },
+              },
+              {
+                functionCall: {
+                  id: "call-2",
+                  name: "run_shell_command",
+                  args: { command: "exit 1" },
+                },
+              },
+              {
+                functionCall: {
+                  id: "call-3",
+                  name: "read_file",
+                  args: { file_path: "/workspace/missing.txt" },
+                },
+              },
+            ],
+          },
+        },
+        {
+          type: "user",
+          toolCallResult: {
+            callId: "call-1",
+            status: "success",
+            resultDisplay: "display-1",
+          },
+          message: {
+            role: "user",
+            parts: [
+              { functionResponse: { id: "call-1", response: "raw-1" } },
+              {
+                functionResponse: {
+                  id: "call-2",
+                  status: "error",
+                  error: true,
+                  response: "stderr-2",
+                },
+              },
+              {
+                functionResponse: {
+                  id: "call-3",
+                  status: "cancelled",
+                  response: "aborted-3",
+                },
+              },
+            ],
+          },
+        },
+      ],
+      harnessId,
+      sessionId,
+      "/workspace",
+    );
+
+    expect(snapshot.turns).toHaveLength(1);
+    expect(snapshot.turns[0]?.items).toMatchObject([
+      {
+        item: { type: "commandExecution", command: "echo one", output: "display-1" },
+        outcome: { status: "succeeded" },
+      },
+      {
+        item: { type: "commandExecution", command: "exit 1", output: "stderr-2" },
+        outcome: { status: "failed", error: { code: "nativeFailure" } },
+      },
+      {
+        item: {
+          type: "toolExecution",
+          toolName: "read_file",
+          output: { content: [{ type: "text", text: "aborted-3" }] },
+        },
         outcome: { status: "cancelled" },
       },
     ]);
@@ -406,4 +495,55 @@ describe("Qwen Code history", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "reads history written under the realpath of a symlinked workspace",
+    async () => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-qwen-symlink-"));
+      try {
+        const realWorkspace = path.join(root, "real-workspace");
+        const linkWorkspace = path.join(root, "link-workspace");
+        const runtimeDir = path.join(root, "runtime");
+        await mkdir(realWorkspace, { recursive: true });
+        await symlink(realWorkspace, linkWorkspace);
+        const canonicalWorkspace = await realpath(realWorkspace);
+        const chats = path.join(
+          runtimeDir,
+          "projects",
+          projectDirectory(canonicalWorkspace),
+          "chats",
+        );
+        await mkdir(chats, { recursive: true });
+        await writeFile(
+          path.join(chats, `${sessionId}.jsonl`),
+          [
+            { type: "user", message: { role: "user", parts: [{ text: "from symlink" }] } },
+            { type: "assistant", message: { role: "model", parts: [{ text: "restored" }] } },
+          ]
+            .map((record) => JSON.stringify(record))
+            .join("\n"),
+          "utf8",
+        );
+
+        const snapshot = await readQwenCodeHistory(
+          linkWorkspace,
+          harnessId,
+          sessionId,
+          [],
+          64_000,
+          {
+            QWEN_RUNTIME_DIR: runtimeDir,
+          },
+        );
+
+        expect(snapshot.turns).toHaveLength(1);
+        expect(snapshot.turns[0]).toMatchObject({
+          input: [{ type: "text", text: "from symlink" }],
+          items: [{ item: { type: "agentMessage", text: "restored" } }],
+        });
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 });

@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ApprovalCard,
+  triggerMobileHapticNotification,
   type ApprovalCardAction,
   type ApprovalCardFileDiff,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -124,6 +125,7 @@ function ApprovalFlow({
     waiting.current = true;
     setAnswered(true);
     void pending.answer(outcome).catch(() => {
+      triggerMobileHapticNotification("error");
       if (!active.current || !pending.answerable) return;
       waiting.current = false;
       setAnswered(false);

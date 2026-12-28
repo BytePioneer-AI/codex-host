@@ -5,9 +5,15 @@
  */
 import { defineStore, type EngineStoreHandle } from "@deepseek-ai/dsh-client-store";
 import {
+  DEFAULT_ACCENT_COLOR,
+  DEFAULT_APP_ICON,
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
+  DEFAULT_MENU_BAR_ICON,
   DEFAULT_UI_FONT,
+  type AccentColorPreference,
+  type AppIconPreset,
+  type MenuBarIconPreset,
   type ThemePreference,
 } from "../theme-settings.ts";
 
@@ -108,6 +114,81 @@ export function createFontFamilyRowStore(): EngineStoreHandle<
         if (revision <= d.revision) return;
         d.uiFont = uiFont;
         d.codeFont = codeFont;
+        d.revision = revision;
+      },
+    },
+  });
+}
+
+/** Store state mirrored from the theme snapshot's accent color. */
+export interface AccentColorRowState {
+  /** Persisted accent preset id or `#rrggbb` custom hex. */
+  accentColor: AccentColorPreference;
+  /** Service revision; -1 until first sync so revision 0 lands as a change. */
+  revision: number;
+}
+
+/** Declared action shape giving the exported factory a stable return type. */
+type AccentColorRowActions = {
+  sync: (draft: AccentColorRowState, accentColor: AccentColorPreference, revision: number) => void;
+};
+
+/**
+ * Declares the accent color row state and write surface.
+ * @returns the store handle.
+ */
+export function createAccentColorRowStore(): EngineStoreHandle<
+  AccentColorRowState,
+  AccentColorRowActions
+> {
+  return defineStore({
+    init: (): AccentColorRowState => ({ accentColor: DEFAULT_ACCENT_COLOR, revision: -1 }),
+    actions: {
+      sync: (d, accentColor: AccentColorPreference, revision: number) => {
+        if (revision <= d.revision) return;
+        d.accentColor = accentColor;
+        d.revision = revision;
+      },
+    },
+  });
+}
+
+/** Store state mirrored from the theme snapshot's application icon preset. */
+export interface AppIconRowState {
+  /** Persisted application icon preset id. */
+  appIcon: AppIconPreset;
+  /** Persisted menu bar icon choice. */
+  menuBarIcon: MenuBarIconPreset;
+  /** Service revision; -1 until first sync so revision 0 lands as a change. */
+  revision: number;
+}
+
+/** Declared action shape giving the exported factory a stable return type. */
+type AppIconRowActions = {
+  sync: (
+    draft: AppIconRowState,
+    appIcon: AppIconPreset,
+    menuBarIcon: MenuBarIconPreset,
+    revision: number,
+  ) => void;
+};
+
+/**
+ * Declares the application icon row state and write surface.
+ * @returns the store handle.
+ */
+export function createAppIconRowStore(): EngineStoreHandle<AppIconRowState, AppIconRowActions> {
+  return defineStore({
+    init: (): AppIconRowState => ({
+      appIcon: DEFAULT_APP_ICON,
+      menuBarIcon: DEFAULT_MENU_BAR_ICON,
+      revision: -1,
+    }),
+    actions: {
+      sync: (d, appIcon: AppIconPreset, menuBarIcon: MenuBarIconPreset, revision: number) => {
+        if (revision <= d.revision) return;
+        d.appIcon = appIcon;
+        d.menuBarIcon = menuBarIcon;
         d.revision = revision;
       },
     },

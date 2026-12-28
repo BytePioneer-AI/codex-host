@@ -3,6 +3,109 @@ import { it } from "node:test";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
 
+for (const status of ["committed", "noop", "failed", "unconfirmed"] as const) {
+  it(`publishes a generic ${status} result on the existing command lifecycle`, async () => {
+    const host = new FakeChChannel();
+    const row = host.add("manual-compaction", "/project");
+    row.turns = [];
+    const command = {
+      name: "compress",
+      clientUserMessageId: "synthetic-input",
+      turn: {
+        id: "manual",
+        status: status === "failed" || status === "unconfirmed" ? "failed" : "completed",
+        items: [
+          {
+            id: "manual-item",
+            type: "contextCompaction",
+            status:
+              status === "committed" ? "completed" : status === "noop" ? "interrupted" : "failed",
+            compactionResult: status,
+          },
+          { id: "detail", type: "agentMessage", text: "Native detail" },
+        ],
+      },
+    };
+    host.commands.set(row.id, command);
+    const view = new ChThreadHistory(host, row, "fake", () => {});
+    await view.refresh();
+    await view.refresh();
+    assert.deepEqual(
+      view.log.events.map(({ type, data }) => [type, data]),
+      [
+        [
+          "command/run",
+          {
+            commandId: "manual",
+            name: "compress",
+            source: { kind: "user", rpcId: "synthetic-input" },
+          },
+        ],
+        [
+          "command/done",
+          {
+            commandId: "manual",
+            kind: command.turn.status === "failed" ? "error" : "success",
+            text: "Native detail",
+            compactionResult: status,
+          },
+        ],
+      ],
+    );
+  });
+}
+
+for (const name of ["compact", "compress"] as const) {
+  for (const hasItem of [false, true]) {
+    it(`settles /${name} once if it disappears ${hasItem ? "after" : "before"} the compaction item appears`, async () => {
+      const host = new FakeChChannel();
+      const row = host.add("missing-compaction", "/project");
+      row.turns = [];
+      host.commands.set(row.id, {
+        name,
+        turn: {
+          id: "missing",
+          status: "inProgress",
+          items: hasItem ? [{ id: "item", type: "contextCompaction", status: "inProgress" }] : [],
+        },
+      });
+      const view = new ChThreadHistory(host, row, "fake", () => {});
+      await view.refresh();
+      host.commands.delete(row.id);
+      await view.refresh(true);
+      await view.refresh(true);
+      assert.deepEqual(
+        view.log.events.filter((e) => e.type === "command/done").map((e) => e.data),
+        [{ commandId: "missing", kind: "error", compactionResult: "unconfirmed" }],
+      );
+    });
+  }
+}
+
+it("does not infer a commit from a legacy completed item or a preview", async () => {
+  const host = new FakeChChannel();
+  const row = host.add("preview-compaction", "/project");
+  row.turns = [];
+  host.commands.set(row.id, {
+    name: "compress",
+    turn: {
+      id: "preview",
+      status: "completed",
+      items: [
+        { id: "item", type: "contextCompaction", status: "completed" },
+        { id: "detail", type: "agentMessage", text: "Native preview" },
+      ],
+    },
+  });
+  const view = new ChThreadHistory(host, row, "fake", () => {});
+  await view.refresh();
+  assert.deepEqual(view.log.events.find((event) => event.type === "command/done")?.data, {
+    commandId: "preview",
+    kind: "success",
+    text: "Native preview",
+  });
+});
+
 for (const status of ["completed", "failed", "interrupted"]) {
   it(`projects manual compression ${status} without inserting a native Turn`, async () => {
     const host = new FakeChChannel();

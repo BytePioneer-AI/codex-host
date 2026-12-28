@@ -1,3 +1,4 @@
+import type { shellCategory } from "@deepseek-ai/dsh-client-ui-conversation/shell-actions";
 /** Business data for Chat process groups; source Nodes remain in the Chat store. */
 export type ProcessActivity =
   | "read"
@@ -14,9 +15,15 @@ export type ProcessActivity =
   | "questions"
   | "tools";
 
+export type ProcessCategory = ProcessActivity | ReturnType<typeof shellCategory>;
+
 /** Distinct-call category ranking and the current live task detail. */
 export interface ProcessActivitySummary {
-  readonly counts: readonly { readonly kind: ProcessActivity; readonly count: number }[];
+  readonly browserOnly?: boolean;
+  readonly counts: readonly {
+    readonly kind: ProcessCategory;
+    readonly count: number;
+  }[];
   readonly running: ProcessActivity | undefined;
   readonly runningDetail: string;
   /** Present only while the selected live activity has not reached tool/call. */

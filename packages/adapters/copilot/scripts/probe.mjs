@@ -46,7 +46,7 @@ if (!process.argv.includes("--worker")) {
   let result;
   try {
     const executable = resolveCopilotExecutable({ environment });
-    client = createCopilotClient({ cwd: process.cwd(), environment });
+    client = await createCopilotClient({ cwd: process.cwd(), environment });
     await client.start();
     const status = await client.getStatus();
     const before = (await client.listSessions()).map(({ sessionId }) => sessionId).sort();

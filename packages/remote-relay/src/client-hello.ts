@@ -7,43 +7,55 @@ export interface ClientHello {
   alpn: string[];
 }
 
+/** Reads a big-endian integer that must lie wholly before `end`. */
+function readUInt(bytes: Buffer, offset: number, size: 1 | 2, end: number, error: string): number {
+  if (offset + size > end) throw new Error(error);
+  return bytes.readUIntBE(offset, size);
+}
+
 function extensions(hello: Buffer): ClientHello {
+  const invalid = "Missing SNI or invalid ClientHello";
   let offset = 4 + 2 + 32;
-  offset += 1 + hello.readUInt8(offset);
-  offset += 2 + hello.readUInt16BE(offset);
-  offset += 1 + hello.readUInt8(offset);
-  const end = offset + 2 + hello.readUInt16BE(offset);
+  offset += 1 + readUInt(hello, offset, 1, hello.length, invalid);
+  offset += 2 + readUInt(hello, offset, 2, hello.length, invalid);
+  offset += 1 + readUInt(hello, offset, 1, hello.length, invalid);
+  const end = offset + 2 + readUInt(hello, offset, 2, hello.length, invalid);
+  if (end !== hello.length) throw new Error(invalid);
   offset += 2;
   let servername = "";
   const alpn: string[] = [];
   while (offset < end) {
-    const type = hello.readUInt16BE(offset);
-    const length = hello.readUInt16BE(offset + 2);
+    const type = readUInt(hello, offset, 2, end, "Invalid ClientHello extension");
+    const length = readUInt(hello, offset + 2, 2, end, "Invalid ClientHello extension");
     offset += 4;
     const next = offset + length;
-    if (next > hello.length) throw new Error("Invalid ClientHello extension");
+    if (next > end) throw new Error("Invalid ClientHello extension");
     if (type === 0) {
+      const list = readUInt(hello, offset, 2, next, "Invalid SNI");
       let cursor = offset + 2;
+      if (cursor + list !== next) throw new Error("Invalid SNI");
       while (cursor < next) {
-        const nameType = hello.readUInt8(cursor);
-        const size = hello.readUInt16BE(cursor + 1);
+        const nameType = readUInt(hello, cursor, 1, next, "Invalid SNI");
+        const size = readUInt(hello, cursor + 1, 2, next, "Invalid SNI");
         cursor += 3;
         if (cursor + size > next) throw new Error("Invalid SNI");
         if (nameType === 0) servername = hello.toString("ascii", cursor, cursor + size);
         cursor += size;
       }
     } else if (type === 16) {
+      const list = readUInt(hello, offset, 2, next, "Invalid ALPN");
       let cursor = offset + 2;
+      if (cursor + list !== next) throw new Error("Invalid ALPN");
       while (cursor < next) {
-        const size = hello.readUInt8(cursor++);
-        if (cursor + size > next) throw new Error("Invalid ALPN");
+        const size = readUInt(hello, cursor++, 1, next, "Invalid ALPN");
+        if (size === 0 || cursor + size > next) throw new Error("Invalid ALPN");
         alpn.push(hello.toString("ascii", cursor, cursor + size));
         cursor += size;
       }
     }
     offset = next;
   }
-  if (end !== hello.length || !servername) throw new Error("Missing SNI or invalid ClientHello");
+  if (!servername) throw new Error(invalid);
   return { servername, alpn };
 }
 

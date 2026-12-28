@@ -1,11 +1,16 @@
 import type { AttachmentId, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts/constants";
+import { CommandId } from "@deepseek-ai/dsh-commands/brand";
 import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
 import { carrierFailure } from "@deepseek-ai/dsh-api-gateway/client";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { LlmAttemptId, MessageId } from "@deepseek-ai/dsh-llm/brand";
 import { expect, it, vi } from "vitest";
 import { TYPERT_REMOTE } from "../generated/remote.js";
+import {
+  COMPOSER_SUGGESTIONS_STORAGE_KEY,
+  storeComposerSuggestionsEnabled,
+} from "../src/client/composer-suggestions-switch.ts";
 import { ProjectionValueStore } from "../src/client/sessions/projection-store.ts";
 import type { SessionRemotes } from "../src/client/sessions/remotes.ts";
 import { Session } from "../src/client/sessions/session.ts";
@@ -28,6 +33,173 @@ function fixture(id = sessionId) {
   });
   return { prompt, projections, session };
 }
+
+it("keeps the browser-local clock anchor across observed echo retirement, idle relays, and follow-ups", async () => {
+  const frames: FrameRequestCallback[] = [];
+  const originalRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  }) as typeof globalThis.requestAnimationFrame;
+
+  const { push, session } = createLiveFollowFixture({ cursor: -1, records: [] });
+  const submittedAt = 1_700_000_000_000;
+  vi.useFakeTimers({ now: submittedAt, toFake: ["Date"] });
+  try {
+    await session.open();
+    const first = session.beginSubmission({ mode: "queue", text, attachments: [] });
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    // A repeated idle relay (e.g. session list refresh during upload) must not drop the anchor.
+    session.handleRunning(false);
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    // Durable admission retires the echo before running=true arrives, while preserving the anchor.
+    push({
+      type: "event",
+      event: {
+        type: "user/message",
+        seq: SessionSeq(0),
+        time: submittedAt - 30_000,
+        surfaceOp: "append",
+        data: {
+          id: MessageId("msg-anchor-1"),
+          role: "user",
+          content,
+          source: { kind: "user", rpcId: first.requestId },
+        },
+      },
+    });
+    await vi.waitFor(() => expect(frames.length).toBeGreaterThanOrEqual(1));
+    while (frames.length > 0) frames.shift()!(16);
+    expect(session.getSnapshot().pendingSubmissions).toEqual([]);
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    // A follow-up submitted while running=true is still in flight must not reset the anchor.
+    vi.setSystemTime(submittedAt + 5_000);
+    session.beginSubmission({ mode: "queue", text: "Follow-up", attachments: [] });
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    session.handleRunning(true);
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    // Queued additions during the run do not reset the clock; ending the run clears it.
+    vi.setSystemTime(submittedAt + 12_000);
+    session.beginSubmission({ mode: "queue", text: "Queued while running", attachments: [] });
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    session.handleRunning(false);
+    expect(session.getSnapshot().localRunStartTime).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+    await session.dispose();
+    globalThis.requestAnimationFrame = originalRaf;
+  }
+});
+
+it("clears the local clock anchor on definite failure while keeping unconfirmed sends until retry", async () => {
+  const { prompt, session } = fixture();
+  const baseTime = 1_700_000_000_000;
+  vi.useFakeTimers({ now: baseTime });
+  try {
+    // Pre-prompt abandon (e.g. attachment failure) clears the anchor so another client's run
+    // does not inherit a stale local timestamp.
+    const abandoned = session.beginSubmission({ mode: "queue", text, attachments: [] });
+    expect(session.getSnapshot().localRunStartTime).toBe(baseTime);
+    abandoned.abandon();
+    expect(session.getSnapshot().localRunStartTime).toBeUndefined();
+    session.handleRunning(true);
+    expect(session.getSnapshot().localRunStartTime).toBeUndefined();
+    session.handleRunning(false);
+
+    // Definite prompt rejection clears the anchor for both echo-backed and direct prompt paths.
+    vi.setSystemTime(baseTime + 10_000);
+    prompt.mockResolvedValueOnce({
+      ok: false,
+      error: new RemoteError("host/rejected", "Busy", { hostCode: -32072 }),
+    });
+    const rejected = session.beginSubmission({ mode: "queue", text, attachments: [] });
+    await session.prompt(content, "queue", undefined, rejected.requestId);
+    expect(session.getSnapshot().localRunStartTime).toBeUndefined();
+
+    vi.setSystemTime(baseTime + 20_000);
+    prompt.mockResolvedValueOnce({
+      ok: false,
+      error: new RemoteError("host/rejected", "Busy", { hostCode: -32072 }),
+    });
+    await session.prompt(content, "queue");
+    expect(session.getSnapshot().localRunStartTime).toBeUndefined();
+
+    // Unconfirmed send keeps the anchor if Host starts running, but a new idle retry refreshes it.
+    vi.setSystemTime(baseTime + 30_000);
+    prompt.mockResolvedValueOnce({ ok: false, error: lostReply });
+    const uncertain = session.beginSubmission({ mode: "queue", text, attachments: [] });
+    await session.prompt(content, "queue", undefined, uncertain.requestId);
+    expect(session.getSnapshot().localRunStartTime).toBe(baseTime + 30_000);
+
+    vi.setSystemTime(baseTime + 45_000);
+    session.beginSubmission({ mode: "queue", text: "Retry", attachments: [] });
+    expect(session.getSnapshot().localRunStartTime).toBe(baseTime + 45_000);
+  } finally {
+    vi.useRealTimers();
+    await session.dispose();
+  }
+});
+
+it("clears the local clock anchor when a reconnect snapshot shows the anchored turn ended", async () => {
+  const { replace, session } = createLiveFollowFixture({ cursor: -1, records: [] });
+  const submittedAt = 1_700_000_000_000;
+  vi.useFakeTimers({ now: submittedAt, toFake: ["Date"] });
+  try {
+    await session.open();
+    const submission = session.beginSubmission({ mode: "queue", text, attachments: [] });
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    // Browser missed both running=true and running=false; resync delivers the completed turn.
+    replace({
+      cursor: 2,
+      records: [
+        {
+          type: "event",
+          event: {
+            type: "turn/start",
+            seq: SessionSeq(0),
+            time: submittedAt,
+            data: { turn: 1 },
+          },
+        },
+        {
+          type: "event",
+          event: {
+            type: "user/message",
+            seq: SessionSeq(1),
+            time: submittedAt,
+            surfaceOp: "append",
+            data: {
+              id: MessageId("msg-missed-run"),
+              role: "user",
+              content,
+              source: { kind: "user", rpcId: submission.requestId },
+            },
+          },
+        },
+        {
+          type: "event",
+          event: {
+            type: "turn/end",
+            seq: SessionSeq(2),
+            time: submittedAt + 5_000,
+            data: { turn: 1, reason: { kind: "completed" } },
+          },
+        },
+      ],
+    });
+    await vi.waitFor(() => expect(session.getSnapshot().localRunStartTime).toBeUndefined());
+  } finally {
+    vi.useRealTimers();
+    await session.dispose();
+  }
+});
 
 it("rejects a prepared steer after its Session retires the submission", async () => {
   const { prompt, projections, session } = fixture();
@@ -73,6 +245,40 @@ it("uses the current projection for a direct steer without a registered submissi
   expect(prompt).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ expectedTurnId: "current-turn" }),
     undefined,
+  );
+  await session.dispose();
+});
+
+it("retires only the matching typed command echo without a user message", async () => {
+  const { session: draft } = fixture(SessionId("draft-thread"));
+  const { session } = fixture();
+  const send = () => draft.beginSubmission({ mode: "queue", text: "/compress", attachments: [] });
+  const first = send();
+  const second = send();
+  session.eventSource.replace(
+    [
+      {
+        type: "event",
+        event: {
+          type: "command/run",
+          seq: SessionSeq(0),
+          time: 1,
+          data: {
+            commandId: CommandId("manual"),
+            name: "compress",
+            source: { kind: "user", rpcId: first.requestId },
+          },
+        },
+      },
+    ],
+    false,
+  );
+  draft.handoffSubmissions(session);
+  await draft.dispose();
+  await vi.waitFor(() =>
+    expect(session.getSnapshot().pendingSubmissions.map((s) => s.requestId)).toEqual([
+      second.requestId,
+    ]),
   );
   await session.dispose();
 });
@@ -212,6 +418,35 @@ it.each([
   await session.dispose();
 });
 
+it("states with each prompt whether this page shows next-message suggestions", async () => {
+  const { prompt, session } = fixture();
+  const stated = async () => {
+    await session.prompt(content, "queue");
+    return prompt.mock.lastCall?.[0].composerSuggestions;
+  };
+  const stored = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => stored.set(key, value),
+  });
+  try {
+    expect(await stated()).toBe(false);
+    // Another window of this browser turns it on.
+    stored.set(COMPOSER_SUGGESTIONS_STORAGE_KEY, "true");
+    expect(await stated()).toBe(true);
+    storeComposerSuggestionsEnabled(false);
+    expect(await stated()).toBe(false);
+    // The browser denies storage: the switch lasts until the page is reloaded.
+    vi.stubGlobal("localStorage", undefined);
+    storeComposerSuggestionsEnabled(true);
+    expect(await stated()).toBe(true);
+  } finally {
+    storeComposerSuggestionsEnabled(false);
+    vi.unstubAllGlobals();
+    await session.dispose();
+  }
+});
+
 it("preserves the remote delivery fields in the strict prompt wire codecs", () => {
   const prompt = TYPERT_REMOTE.descriptors.find(
     (descriptor) => descriptor.namespace === "session" && descriptor.method === "prompt",
@@ -230,7 +465,7 @@ it("preserves the remote delivery fields in the strict prompt wire codecs", () =
     ...input,
     expectedTurnId: null,
   });
-  const idle = { ...input, mode: "queue", sendWhenIdle: true };
+  const idle = { ...input, mode: "queue", sendWhenIdle: true, composerSuggestions: true };
   expect(request.create().parse(idle)).toEqual(idle);
   expect(receipt.create().parse({ accepted: true, queueStartUnconfirmed: true })).toEqual({
     accepted: true,

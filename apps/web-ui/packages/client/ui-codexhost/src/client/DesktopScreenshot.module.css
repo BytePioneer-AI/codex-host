@@ -39,12 +39,6 @@
   cursor: progress;
 }
 
-.spinner {
-  display: inline-flex;
-  flex: none;
-  animation: spin 0.8s linear infinite;
-}
-
 .float {
   position: fixed;
   z-index: 40;
@@ -138,18 +132,6 @@
   font-size: 12px;
   line-height: 16px;
   overflow-wrap: anywhere;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .spinner {
-    animation: none;
-  }
 }
 
 @media (pointer: coarse) {

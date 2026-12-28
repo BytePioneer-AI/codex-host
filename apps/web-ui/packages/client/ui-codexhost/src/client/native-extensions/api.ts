@@ -9,6 +9,7 @@ import {
   WEB_EXTENSION_REGIONS,
   buildThreadGroupsSnapshot,
   hostExtensionAssetUrl,
+  type GitRemoteCapabilities,
   type HostExtensionRuntimeEntry,
   type JsonObject,
   type JsonValue,
@@ -21,6 +22,8 @@ import {
   type WebExtensionRegion,
 } from "@codexhost/shared-contracts";
 import { ExtensionContributionRegistry } from "./contributions.ts";
+import { ExtensionConversationMessageRegistry } from "./conversation-messages.ts";
+import { createWebExtensionGitApi } from "./git-readonly.ts";
 import { ExtensionRightSidebarRegistry } from "./right-sidebar.tsx";
 import type { WebNativeExtensionRpcClient } from "./rpc.ts";
 import { createTabIconContribution } from "./tab-icon.ts";
@@ -325,6 +328,7 @@ export interface CreateWebExtensionApiOptions {
     ((listener: (tree: ThreadTreeSnapshot) => void) => () => void) | undefined;
   readonly watchThreadGroups?:
     ((listener: (groups: ThreadGroupsSnapshot) => void) => () => void) | undefined;
+  readonly gitCapabilities?: GitRemoteCapabilities | undefined;
   readonly onSettingsRevisionObserved: (revision: number) => void;
 }
 
@@ -339,12 +343,20 @@ export function createWebExtensionApi(
     rpc,
     watchThreadTree,
     watchThreadGroups,
+    gitCapabilities,
     onSettingsRevisionObserved,
   } = options;
   const { id, activationId, digest } = entry;
   const hasBackend = Boolean(entry.manifest.backend);
   const controller = new AbortController();
   const contributions = new ExtensionContributionRegistry(ctx, id, controller.signal);
+  const conversationMessages = new ExtensionConversationMessageRegistry({
+    document: doc,
+    extensionId: id,
+    extensionSignal: controller.signal,
+    readActiveSessionId: () => readActiveSessionSnapshot(ctx)?.id ?? null,
+    readSessionCwd: (sessionId) => readSessionSnapshotById(ctx, sessionId)?.cwd ?? null,
+  });
   const rightSidebar = new ExtensionRightSidebarRegistry({
     ctx,
     document: doc,
@@ -804,7 +816,7 @@ export function createWebExtensionApi(
           unsubscribe = watchThreadGroups(deliver);
         } else if (rpc.groupsList !== undefined) {
           void rpc.groupsList(controller.signal).then(
-            (result) => deliver(buildThreadGroupsSnapshot(result.rooms)),
+            (result) => deliver(buildThreadGroupsSnapshot(result.rooms, result.threads)),
             () => undefined,
           );
         }
@@ -837,6 +849,15 @@ export function createWebExtensionApi(
           typeof sessions.loadSummary === "function"
         ) {
           await sessions.loadSummary(target).catch(() => undefined);
+          guard();
+        }
+        if (
+          typeof requestAnimationFrame === "function" &&
+          (typeof document === "undefined" || document.visibilityState !== "hidden")
+        ) {
+          await new Promise<void>((resolveFrame) => {
+            requestAnimationFrame(() => resolveFrame());
+          });
           guard();
         }
         uiWorkspace.openSession(target);
@@ -884,6 +905,9 @@ export function createWebExtensionApi(
       },
     },
     panels: {
+      openMain(panelId) {
+        return contributions.openMain(panelId);
+      },
       register(panel) {
         guard();
         return contributions.registerPanel(panel);
@@ -903,6 +927,28 @@ export function createWebExtensionApi(
         return rightSidebar.toggleTab(tabId, options);
       },
     },
+    conversation: {
+      observeMessages(callback, observeOptions) {
+        guard();
+        return conversationMessages.observeMessages(callback, observeOptions);
+      },
+    },
+    git: createWebExtensionGitApi({
+      extensionId: id,
+      signal: controller.signal,
+      guard,
+      capabilities: gitCapabilities,
+      transport:
+        rpc.gitReadonly !== undefined
+          ? (method, params, reqSignal) => {
+              const fn = rpc.gitReadonly;
+              if (fn === undefined) {
+                return Promise.reject(new Error("Read-only Git API transport is unavailable."));
+              }
+              return fn(method, params, reqSignal);
+            }
+          : undefined,
+    }),
   };
 
   const reclaim = (activateDispose?: WebExtensionDispose): void => {
@@ -911,6 +957,7 @@ export function createWebExtensionApi(
     if (!controller.signal.aborted) controller.abort();
     contributions.abortAll();
     rightSidebar.abortAll();
+    conversationMessages.abortAll();
 
     // Drop subscriptions before invoking user cleanup.
     storageListeners.clear();
@@ -920,6 +967,7 @@ export function createWebExtensionApi(
     // Unregister custom settings pages, panels, and right-sidebar tabs.
     contributions.disposeAll();
     rightSidebar.disposeAll();
+    conversationMessages.disposeAll();
 
     // Run activate() disposer and tracked disposers (LIFO) with full isolation.
     if (typeof activateDispose === "function") {

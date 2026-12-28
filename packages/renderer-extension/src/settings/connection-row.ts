@@ -60,6 +60,30 @@ export interface ConnectionRowView {
   setSelected(selected: boolean): void;
 }
 
+export function connectionDiagnosticText(
+  hostId: string,
+  item: Pick<ConnectionListItem, "name" | "availability" | "error">,
+): string {
+  const error = item.error;
+  return [
+    "codexhost connection diagnostics",
+    `host: ${hostId}`,
+    `agent: ${item.name}`,
+    `status: ${item.availability}`,
+    ...(error
+      ? [
+          `error.code: ${error.code}`,
+          `error.message: ${error.message}`,
+          `retryable: ${error.retryable}`,
+          ...(error.stage ? [`stage: ${error.stage}`] : []),
+          ...(error.durationMs !== undefined ? [`durationMs: ${error.durationMs}`] : []),
+          ...(error.diagnostic ? [`diagnostic: ${error.diagnostic}`] : []),
+          ...(error.stderrTail ? [`stderr:\n${error.stderrTail}`] : []),
+        ]
+      : []),
+  ].join("\n");
+}
+
 export function connectionStatusLabel(
   availability: ConnectionAvailability,
   messages: RendererSettingsMessages,
@@ -314,12 +338,19 @@ export function createConnectionRowView(
           const button = document.createElement("button");
           button.type = "button";
           button.className = "settings-connection-view-error";
-          button.textContent = messages.connectionViewError;
           button.addEventListener("click", (event) => {
             event.stopPropagation();
             currentSelect();
           });
           viewErrorButton = button;
+        }
+        const actionLabel =
+          item.error.code === "authenticationRequired" ||
+          item.error.code === "configurationRequired"
+            ? messages.connectionViewDetails
+            : messages.connectionViewError;
+        if (viewErrorButton.textContent !== actionLabel) {
+          viewErrorButton.textContent = actionLabel;
         }
         nextActions.push(viewErrorButton);
       }

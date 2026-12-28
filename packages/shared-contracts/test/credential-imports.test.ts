@@ -25,6 +25,23 @@ describe("credential import bridge boundary", () => {
       ).toBe(false);
     }
   });
+  it("accepts legacy removal or a complete, display-only record identity", () => {
+    const remove = { action: "remove", name: "codex", confirmed: true };
+    const expected = { sourceId: "source", importedAt: "2026-01-01T00:00:00Z" };
+    for (const request of [remove, { ...remove, expected }]) {
+      expect(credentialImportsParamsSchema.parse({ request }).request).toEqual(request);
+    }
+    for (const invalid of [
+      { sourceId: expected.sourceId },
+      { importedAt: expected.importedAt },
+      { ...expected, owner: "private" },
+    ]) {
+      expect(
+        credentialImportsParamsSchema.safeParse({ request: { ...remove, expected: invalid } })
+          .success,
+      ).toBe(false);
+    }
+  });
   it("rejects a response with secret-bearing fields", () => {
     const source = { id: "source", harnessId: "grok", provider: "xai", label: "account" };
     expect(

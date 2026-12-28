@@ -8,7 +8,7 @@ import { withNodeRuntimeOnPath } from "./node-runtime.js";
 /** Trusted Adapter-owned sources only; never accept these options from an RPC caller. */
 export type HarnessInstallerSource =
   | { npm: string; allowScripts?: string }
-  | { posix: string; windows: string; shell?: "sh" | "bash" };
+  | { posix: string; windows: string; shell?: "sh" | "bash"; windowsPreamble?: string };
 
 export function createHarnessInstaller(
   environment: NodeJS.ProcessEnv,
@@ -61,7 +61,8 @@ export function createHarnessInstaller(
     const directory = await mkdtemp(join(tmpdir(), "codexhost-installer-"));
     try {
       const file = join(directory, windows ? "install.ps1" : "install.sh");
-      await writeFile(file, script, { mode: 0o600 });
+      const preamble = windows && source.windowsPreamble ? source.windowsPreamble + "\n" : "";
+      await writeFile(file, preamble + script, { mode: 0o600 });
       await runInstallationCommand(
         windows ? "powershell.exe" : (source.shell ?? "bash"),
         windows

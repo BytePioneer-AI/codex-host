@@ -52,7 +52,10 @@ export async function devinCredentials(
   environment: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
 ): Promise<DevinCredentials | undefined> {
-  const explicit = environment.CODEXHOST_DEVIN_API_KEY?.trim() || environment.DEVIN_API_KEY?.trim();
+  const explicit =
+    environment.CODEXHOST_DEVIN_API_KEY?.trim() ||
+    environment.DEVIN_API_KEY?.trim() ||
+    environment.WINDSURF_API_KEY?.trim();
   if (explicit) return { apiKey: explicit, source: "environment" };
   try {
     const file = devinCredentialsPath(environment, platform);

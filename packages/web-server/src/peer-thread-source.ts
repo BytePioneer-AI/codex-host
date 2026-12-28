@@ -720,6 +720,7 @@ export class PeerThreadSource {
       projector ? (path, projectionKey) => projector.projectImage(path, projectionKey) : undefined,
       {
         hostThreadId: threadId,
+        remoteHostId: this.hostId,
         ...(projector?.projectText ? { projectText: projector.projectText } : {}),
       },
     );

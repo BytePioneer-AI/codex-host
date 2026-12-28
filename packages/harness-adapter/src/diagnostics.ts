@@ -22,10 +22,14 @@ export function filterAmbientNodeWarnings(output: string): string {
     .join("\n");
 }
 
-export function sanitizeDiagnosticTail(value: string): string {
-  const redacted = value
+export function redactCredentialValues(value: string): string {
+  return value
     .replace(BEARER_PATTERN, "Bearer [redacted]")
     .replace(SENSITIVE_VALUE_PATTERN, "$1$2[redacted]");
+}
+
+export function sanitizeDiagnosticTail(value: string): string {
+  const redacted = redactCredentialValues(value);
   return redacted.length <= DIAGNOSTIC_TAIL_MAX_LENGTH
     ? redacted
     : redacted.slice(-DIAGNOSTIC_TAIL_MAX_LENGTH);

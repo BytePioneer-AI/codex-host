@@ -104,8 +104,6 @@ export function mountCredentialImports(
 
   const importedRecords = (): readonly CredentialImportRecord[] =>
     snapshot.targets.find((target) => target.harnessId === TARGET_HARNESS_ID)?.imports ?? [];
-  const sourceOf = (record: CredentialImportRecord): CredentialSource | undefined =>
-    snapshot.sources.find((source) => source.id === record.source.id);
   const piTarget = () =>
     snapshot.targets.find((candidate) => candidate.harnessId === TARGET_HARNESS_ID);
   /** Current native logins Pi can take, in the order the Host reports them. */
@@ -221,7 +219,9 @@ export function mountCredentialImports(
     label.translate = false;
     const meta = document.createElement("div");
     meta.className = "settings-account-metadata";
-    const source = sourceOf(record);
+    const source = compatibleSources().find(
+      (source) => source.id === record.source.id && source.provider === record.source.provider,
+    );
     const parts: HTMLElement[] = [
       metaPart(rendererAgentLabel(agent, pluginFor(agent)), "settings-pi-accounts__agent"),
       metaPart(`${record.name}/…`, undefined, true),
@@ -257,7 +257,7 @@ export function mountCredentialImports(
     remove.setAttribute("aria-label", `${messages.remove}: ${shown(record.source.label)}`);
     remove.disabled = busy;
     remove.addEventListener("click", () => openDialog("remove", { record }, `row:${record.name}`));
-    // A copy whose source login is not the current one simply cannot be copied again: no button.
+    // Reimport needs both the original login and a compatible target.
     if (source) actions.append(reimport);
     actions.append(remove);
     row.append(mark, identity, actions);
@@ -570,7 +570,16 @@ export function mountCredentialImports(
           cancel,
           command(
             messages.remove,
-            () => submit({ action: "remove", name: record.name, confirmed: true }, null),
+            () =>
+              submit(
+                {
+                  action: "remove",
+                  name: record.name,
+                  expected: { sourceId: record.source.id, importedAt: record.importedAt },
+                  confirmed: true,
+                },
+                null,
+              ),
             "danger",
           ),
         );

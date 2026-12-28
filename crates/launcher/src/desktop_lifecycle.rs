@@ -52,13 +52,12 @@ impl Instance {
             .filter(|id| id.started_at_micros == self.started_at_micros))
     }
 
-    fn verify_image(&self) -> Result<()> {
-        self.verify_image_with(process_snapshot)
-    }
-
-    /// Accepts the exec path recorded for an executable that an app update
-    /// unlinked. Only the orphan Controller check may use it: the HMAC handshake
-    /// that follows proves identity, because that path is writable by the process.
+    /// Accepts the exec path recorded for an executable that an app or npm update
+    /// unlinked. Callers must already hold independent proof of identity:
+    /// - orphan Controller check: followed by the HMAC handshake;
+    /// - live Launcher check (`!guard_free`): the exclusive `launcher-v1.lock`
+    ///   flock is held, `owner.launcher.live()` verified PID + `started_at_micros`,
+    ///   and shutdown only publishes the private `stop-request` nonce.
     fn verify_recorded_image(&self) -> Result<()> {
         self.verify_image_with(process_snapshot_with_recorded_executable)
     }
@@ -156,14 +155,7 @@ impl Owner {
 
 #[cfg(any(target_os = "linux", test))]
 fn stripped_deleted_executable(observed: &Path) -> Option<PathBuf> {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-
-    let original = observed
-        .as_os_str()
-        .as_bytes()
-        .strip_suffix(b" (deleted)")?;
-    (!observed.exists()).then(|| PathBuf::from(OsStr::from_bytes(original)))
+    codexhost_platform::strip_deleted_linux_executable(observed)
 }
 
 fn same_executable(expected: &Path, observed: &Path) -> bool {
@@ -172,14 +164,29 @@ fn same_executable(expected: &Path, observed: &Path) -> bool {
     }
     #[cfg(target_os = "linux")]
     if let Some(original) = stripped_deleted_executable(observed) {
-        return original == expected;
+        return original == expected || original.canonicalize().ok().as_deref() == Some(expected);
     }
     false
 }
 
-fn is_current_installation(executable: &Path) -> Result<bool> {
-    let current = std::env::current_exe()?.canonicalize()?;
+fn is_current_installation_for(
+    current_exe: &Path,
+    executable: &Path,
+    allow_linux_deleted_suffix: bool,
+) -> Result<bool> {
+    let current = codexhost_platform::canonicalize_observed_executable_with(
+        current_exe,
+        allow_linux_deleted_suffix,
+    )?;
     Ok(same_executable(&current, executable))
+}
+
+fn is_current_installation(executable: &Path) -> Result<bool> {
+    is_current_installation_for(
+        &std::env::current_exe()?,
+        executable,
+        cfg!(target_os = "linux"),
+    )
 }
 
 fn check_installation(executable: &Path) -> Result<()> {
@@ -323,7 +330,7 @@ impl Lifecycle {
                     return Err("Desktop Launcher ownership changed; retry after it settles".into());
                 }
                 if !guard_free {
-                    owner.launcher.verify_image()?;
+                    owner.launcher.verify_recorded_image()?;
                     if owner
                         .controller
                         .live()?

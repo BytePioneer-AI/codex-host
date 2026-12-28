@@ -31,6 +31,11 @@ import {
 } from "./delegation-diagram.js";
 import type { DelegationMessages } from "./delegation-messages.js";
 import type { RendererSettingsMessages } from "./localization.js";
+import {
+  createSettingsSelect,
+  type SettingsSelectControl,
+  type SettingsSelectOption,
+} from "./settings-select.js";
 
 export type RendererDelegationClient = Pick<
   RendererModelClient,
@@ -47,6 +52,35 @@ export interface DelegationSettingsPageOptions {
 
 const DEFAULT_CATALOG_LOAD_TIMEOUT_MS = 15_000;
 const CATALOG_PRELOAD_CONCURRENCY = 2;
+const CATALOG_CACHE_TTL_MS = 60_000;
+
+interface PersistedCatalogEntry {
+  readonly catalog: HarnessModelCatalog;
+  readonly capabilities: HarnessSessionCapabilities;
+  readonly fetchedAt: number;
+}
+
+const documentCatalogCaches = new WeakMap<Document, Map<string, PersistedCatalogEntry>>();
+
+function getDocumentCatalogCache(doc: Document): Map<string, PersistedCatalogEntry> {
+  let cache = documentCatalogCaches.get(doc);
+  if (!cache) {
+    cache = new Map();
+    documentCatalogCaches.set(doc, cache);
+  }
+  return cache;
+}
+
+/**
+ * Invalidates cached Delegation model catalogs for a Document so the next mount
+ * or preload re-runs `inspectHarness` (all Harnesses when `harnessId` is omitted).
+ */
+export function invalidateDelegationCatalogCache(doc: Document, harnessId?: string): void {
+  const cache = documentCatalogCaches.get(doc);
+  if (!cache) return;
+  if (harnessId !== undefined) cache.delete(harnessId);
+  else cache.clear();
+}
 
 interface DelegationReadyAgent {
   readonly id: string;
@@ -65,9 +99,9 @@ type CatalogCacheEntry =
 
 interface DelegationRowView {
   readonly root: HTMLElement;
-  readonly modelSelect: HTMLSelectElement;
+  readonly modelSelect: SettingsSelectControl;
   readonly effortWrap: HTMLElement;
-  readonly effortSelect: HTMLSelectElement;
+  readonly effortSelect: SettingsSelectControl;
   readonly feedback: HTMLElement;
   readonly effectiveCell: HTMLElement;
   readonly markWrap: HTMLElement;
@@ -258,23 +292,6 @@ function buildHowtoExamples(
   });
 }
 
-function setSelectOptions(
-  doc: Document,
-  select: HTMLSelectElement,
-  options: readonly { value: string; label: string; disabled?: boolean }[],
-  selectedValue: string,
-): void {
-  const nodes = options.map((opt) => {
-    const option = doc.createElement("option");
-    option.value = opt.value;
-    option.textContent = opt.label;
-    if (opt.disabled) option.disabled = true;
-    return option;
-  });
-  select.replaceChildren(...nodes);
-  select.value = selectedValue;
-}
-
 export function createDelegationSettingsPage(
   messages: RendererSettingsMessages,
   getDiagnostics: () => RendererConnectionDiagnostics | null = () => null,
@@ -317,7 +334,24 @@ export function createDelegationSettingsPage(
       let readyAgents = resolveReadyAgents(diagnostics?.snapshot() ?? null, groupPreference);
       let confirmedByHarness: Record<string, HarnessDelegationDefault> = {};
       let delegationByHarness: Record<string, HarnessDelegationDefault> = {};
+      const persistedCatalogs = getDocumentCatalogCache(doc);
       const catalogs = new Map<string, CatalogCacheEntry>();
+      const hydratePersistedCatalog = (harnessId: string): boolean => {
+        if (catalogs.has(harnessId)) return catalogs.get(harnessId)?.status === "ready";
+        const cached = persistedCatalogs.get(harnessId);
+        if (!cached) return false;
+        if (Date.now() - cached.fetchedAt >= CATALOG_CACHE_TTL_MS) {
+          persistedCatalogs.delete(harnessId);
+          return false;
+        }
+        catalogs.set(harnessId, {
+          status: "ready",
+          catalog: cached.catalog,
+          capabilities: cached.capabilities,
+        });
+        return true;
+      };
+      for (const agent of readyAgents) hydratePersistedCatalog(agent.id);
       const catalogLoadGenerations = new Map<string, number>();
       const catalogLoadTimers = new Map<string, ReturnType<typeof setTimeout>>();
       const preloadQueue: string[] = [];
@@ -506,6 +540,7 @@ export function createDelegationSettingsPage(
       const enqueuePreloads = (agents: readonly DelegationReadyAgent[]): void => {
         if (!isActive() || !getClient()?.inspectHarness) return;
         for (const agent of agents) {
+          if (hydratePersistedCatalog(agent.id)) continue;
           if (
             !catalogs.has(agent.id) &&
             !activePreloads.has(agent.id) &&
@@ -524,9 +559,16 @@ export function createDelegationSettingsPage(
       ): void => {
         const client = getClient();
         if (!client?.inspectHarness) return;
+        if (forceRetry) {
+          persistedCatalogs.delete(harnessId);
+        } else if (hydratePersistedCatalog(harnessId)) {
+          syncRow(harnessId);
+          diagram.updateAgents(diagramAgents());
+          return;
+        }
         const existing = catalogs.get(harnessId);
-        if (existing?.status === "loading" || existing?.status === "ready") return;
-        if (existing?.status === "error" && !forceRetry) return;
+        if (existing?.status === "loading") return;
+        if (!forceRetry && (existing?.status === "ready" || existing?.status === "error")) return;
 
         const parsedHarnessId = harnessIdSchema.safeParse(harnessId);
         if (!parsedHarnessId.success) return;
@@ -543,6 +585,13 @@ export function createDelegationSettingsPage(
           if (!isCurrent()) return;
           clearCatalogLoadTimer(harnessId);
           catalogs.set(harnessId, entry);
+          if (entry.status === "ready") {
+            persistedCatalogs.set(harnessId, {
+              catalog: entry.catalog,
+              capabilities: entry.capabilities,
+              fetchedAt: Date.now(),
+            });
+          }
           syncRow(harnessId);
           diagram.updateAgents(diagramAgents());
         };
@@ -707,21 +756,74 @@ export function createDelegationSettingsPage(
         const selects = doc.createElement("div");
         selects.className = "settings-delegation__selects";
 
+        const triggerLoad = (event?: Event): void => {
+          const before = catalogs.get(agent.id);
+          if (!before) ensureCatalog(agent.id);
+          if (
+            event &&
+            (event.type === "mousedown" || event.type === "pointerdown") &&
+            catalogs.get(agent.id)?.status === "loading"
+          ) {
+            event.preventDefault?.();
+          }
+        };
+
         const modelWrap = doc.createElement("div");
         modelWrap.className =
           "settings-delegation__select-wrap settings-delegation__select-wrap--model";
-        const modelSelect = doc.createElement("select");
-        modelSelect.className = "settings-delegation__select";
-        modelSelect.dataset.delegationControl = "model";
-        modelWrap.append(modelSelect);
+        const modelSelect = createSettingsSelect(doc, {
+          className: "settings-delegation__select",
+          minPopoverWidth: 220,
+          onBeforeInteract: triggerLoad,
+          onChange: (nextModelId) => {
+            const saved = delegationByHarness[agent.id];
+            let nextThinkingId = saved?.thinkingOptionId;
+            const entry = catalogs.get(agent.id);
+            if (entry?.status === "ready" && nextThinkingId) {
+              const supported = supportedThinkingOptions(entry, nextModelId || undefined) ?? [];
+              if (!supported.some((option) => option.id === nextThinkingId)) {
+                nextThinkingId = undefined;
+              }
+            }
+            const nextConfig: HarnessDelegationDefault | null =
+              nextModelId || nextThinkingId
+                ? {
+                    ...(nextModelId ? { model: harnessModelRefFromKey(nextModelId) } : {}),
+                    ...(nextThinkingId
+                      ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(nextThinkingId) }
+                      : {}),
+                  }
+                : null;
+            saveDelegationPreference(agent.id, nextConfig);
+          },
+        });
+        modelSelect.trigger.dataset.delegationControl = "model";
+        modelWrap.append(modelSelect.trigger);
 
         const effortWrap = doc.createElement("div");
         effortWrap.className =
           "settings-delegation__select-wrap settings-delegation__select-wrap--effort";
-        const effortSelect = doc.createElement("select");
-        effortSelect.className = "settings-delegation__select";
-        effortSelect.dataset.delegationControl = "thinking";
-        effortWrap.append(effortSelect);
+        const effortSelect = createSettingsSelect(doc, {
+          className: "settings-delegation__select",
+          minPopoverWidth: 132,
+          onBeforeInteract: triggerLoad,
+          onChange: (nextThinkingId) => {
+            const saved = delegationByHarness[agent.id];
+            const nextModel = saved?.model;
+            const nextConfig: HarnessDelegationDefault | null =
+              nextModel || nextThinkingId
+                ? {
+                    ...(nextModel ? { model: nextModel } : {}),
+                    ...(nextThinkingId
+                      ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(nextThinkingId) }
+                      : {}),
+                  }
+                : null;
+            saveDelegationPreference(agent.id, nextConfig);
+          },
+        });
+        effortSelect.trigger.dataset.delegationControl = "thinking";
+        effortWrap.append(effortSelect.trigger);
 
         selects.append(modelWrap, effortWrap);
 
@@ -735,63 +837,6 @@ export function createDelegationSettingsPage(
         effectiveCell.className = "settings-delegation__effective-cell";
 
         row.append(agentCell, controlsCell, effectiveCell);
-
-        const triggerLoad = (event?: Event): void => {
-          const before = catalogs.get(agent.id);
-          if (!before) ensureCatalog(agent.id);
-          if (
-            event &&
-            (event.type === "mousedown" || event.type === "pointerdown") &&
-            catalogs.get(agent.id)?.status === "loading"
-          ) {
-            event.preventDefault?.();
-          }
-        };
-        modelSelect.addEventListener("focus", triggerLoad);
-        modelSelect.addEventListener("pointerdown", triggerLoad);
-        modelSelect.addEventListener("mousedown", triggerLoad);
-        effortSelect.addEventListener("focus", triggerLoad);
-        effortSelect.addEventListener("pointerdown", triggerLoad);
-        effortSelect.addEventListener("mousedown", triggerLoad);
-
-        modelSelect.addEventListener("change", () => {
-          const nextModelId = modelSelect.value;
-          const saved = delegationByHarness[agent.id];
-          let nextThinkingId = saved?.thinkingOptionId;
-          const entry = catalogs.get(agent.id);
-          if (entry?.status === "ready" && nextThinkingId) {
-            const supported = supportedThinkingOptions(entry, nextModelId || undefined) ?? [];
-            if (!supported.some((option) => option.id === nextThinkingId)) {
-              nextThinkingId = undefined;
-            }
-          }
-          const nextConfig: HarnessDelegationDefault | null =
-            nextModelId || nextThinkingId
-              ? {
-                  ...(nextModelId ? { model: harnessModelRefFromKey(nextModelId) } : {}),
-                  ...(nextThinkingId
-                    ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(nextThinkingId) }
-                    : {}),
-                }
-              : null;
-          saveDelegationPreference(agent.id, nextConfig);
-        });
-
-        effortSelect.addEventListener("change", () => {
-          const nextThinkingId = effortSelect.value;
-          const saved = delegationByHarness[agent.id];
-          const nextModel = saved?.model;
-          const nextConfig: HarnessDelegationDefault | null =
-            nextModel || nextThinkingId
-              ? {
-                  ...(nextModel ? { model: nextModel } : {}),
-                  ...(nextThinkingId
-                    ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(nextThinkingId) }
-                    : {}),
-                }
-              : null;
-          saveDelegationPreference(agent.id, nextConfig);
-        });
 
         return {
           root: row,
@@ -820,12 +865,8 @@ export function createDelegationSettingsPage(
         view.dotEl.style.background = delegationAgentDotColor(agent.id);
         view.nameEl.textContent = agent.name;
         view.idEl.textContent = agent.id;
-        view.modelSelect.setAttribute(
-          "aria-label",
-          formatTemplate(copy.modelSelectLabel, { agent: agent.name }),
-        );
-        view.effortSelect.setAttribute(
-          "aria-label",
+        view.modelSelect.setAriaLabel(formatTemplate(copy.modelSelectLabel, { agent: agent.name }));
+        view.effortSelect.setAriaLabel(
           formatTemplate(copy.thinkingSelectLabel, { agent: agent.name }),
         );
 
@@ -840,9 +881,7 @@ export function createDelegationSettingsPage(
         const savedModel = saved?.model;
         const savedModelId = savedModel ? harnessModelRefKey(savedModel) : "";
         const followDefaultLabel = formatFollowAgentDefaultLabel(harnessId, entry, copy);
-        const modelOptions: Array<{ value: string; label: string; disabled?: boolean }> = [
-          { value: "", label: followDefaultLabel },
-        ];
+        const modelOptions: SettingsSelectOption[] = [{ value: "", label: followDefaultLabel }];
         if (entry?.status === "ready") {
           for (const model of entry.catalog.models) {
             modelOptions.push({ value: harnessModelRefKey(model.ref), label: model.label });
@@ -857,11 +896,11 @@ export function createDelegationSettingsPage(
         if (isLoading) {
           modelOptions.push({ value: "__loading__", label: copy.loadingModels, disabled: true });
         }
-        setSelectOptions(doc, view.modelSelect, modelOptions, savedModelId);
+        view.modelSelect.setOptions(modelOptions, savedModelId);
         const selectedModelOption = modelOptions.find((option) => option.value === savedModelId);
-        view.modelSelect.title = selectedModelOption?.label ?? followDefaultLabel;
-        view.modelSelect.disabled = !persistable || isLoading;
-        view.modelSelect.setAttribute("aria-busy", isLoading ? "true" : "false");
+        view.modelSelect.setTitle(selectedModelOption?.label ?? followDefaultLabel);
+        view.modelSelect.setDisabled(!persistable || isLoading);
+        view.modelSelect.setBusy(isLoading);
 
         // Thinking options
         const savedThinkingId = saved?.thinkingOptionId ?? "";
@@ -869,38 +908,32 @@ export function createDelegationSettingsPage(
         if (thinkingChoices === null) {
           // Catalog not loaded yet: keep thinking select visible so layout stays stable while loading.
           view.effortWrap.hidden = false;
-          const options: Array<{ value: string; label: string; disabled?: boolean }> = [
-            { value: "", label: copy.defaultThinking },
-          ];
+          const options: SettingsSelectOption[] = [{ value: "", label: copy.defaultThinking }];
           if (savedThinkingId) {
             options.push({ value: savedThinkingId, label: savedThinkingId });
           }
           if (isLoading) {
             options.push({ value: "__loading__", label: copy.loadingModels, disabled: true });
           }
-          setSelectOptions(doc, view.effortSelect, options, savedThinkingId);
-          view.effortSelect.disabled = !persistable || isLoading;
-          view.effortSelect.setAttribute("aria-busy", isLoading ? "true" : "false");
+          view.effortSelect.setOptions(options, savedThinkingId);
+          view.effortSelect.setDisabled(!persistable || isLoading);
+          view.effortSelect.setBusy(isLoading);
         } else if (thinkingChoices.length === 0) {
           view.effortWrap.hidden = true;
-          view.effortSelect.setAttribute("aria-busy", "false");
+          view.effortSelect.closeMenu(false);
+          view.effortSelect.setBusy(false);
         } else {
           view.effortWrap.hidden = false;
-          const options: Array<{ value: string; label: string }> = [
+          const options: SettingsSelectOption[] = [
             { value: "", label: copy.defaultThinking },
             ...thinkingChoices.map((option) => ({ value: option.id, label: option.label })),
           ];
           const hasSavedThinking =
             Boolean(savedThinkingId) &&
             thinkingChoices.some((option) => option.id === savedThinkingId);
-          setSelectOptions(
-            doc,
-            view.effortSelect,
-            options,
-            hasSavedThinking ? savedThinkingId : "",
-          );
-          view.effortSelect.disabled = !persistable;
-          view.effortSelect.setAttribute("aria-busy", "false");
+          view.effortSelect.setOptions(options, hasSavedThinking ? savedThinkingId : "");
+          view.effortSelect.setDisabled(!persistable);
+          view.effortSelect.setBusy(false);
         }
 
         // Inline loading / error feedback
@@ -961,6 +994,8 @@ export function createDelegationSettingsPage(
         const activeIds = new Set(readyAgents.map((agent) => agent.id));
         for (const [id, view] of rowViews) {
           if (!activeIds.has(id)) {
+            view.modelSelect.dispose();
+            view.effortSelect.dispose();
             view.root.remove();
             rowViews.delete(id);
           }
@@ -981,6 +1016,7 @@ export function createDelegationSettingsPage(
       const refreshAgents = (): void => {
         if (!isActive()) return;
         readyAgents = resolveReadyAgents(diagnostics?.snapshot() ?? null, groupPreference);
+        for (const agent of readyAgents) hydratePersistedCatalog(agent.id);
         examples = buildHowtoExamples(readyAgents, copy);
         syncExampleDisplay();
         syncAllRows();
@@ -1030,6 +1066,11 @@ export function createDelegationSettingsPage(
 
       return () => {
         disposed = true;
+        for (const view of rowViews.values()) {
+          view.modelSelect.dispose();
+          view.effortSelect.dispose();
+        }
+        rowViews.clear();
         for (const timer of catalogLoadTimers.values()) clearTimeout(timer);
         catalogLoadTimers.clear();
         preloadQueue.length = 0;

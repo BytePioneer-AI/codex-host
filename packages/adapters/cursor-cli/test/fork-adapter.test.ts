@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { harnessPermissionModeIdSchema, hostTurnIdSchema } from "@codexhost/shared-contracts";
+import {
+  harnessPermissionModeIdSchema,
+  harnessThinkingOptionIdSchema,
+  hostTurnIdSchema,
+} from "@codexhost/shared-contracts";
 import type { ForkSessionInput } from "@codexhost/harness-adapter";
 import { CursorAdapter } from "../src/adapter.js";
+import { cursorModelRef } from "../src/models.js";
 import { CursorTransport, type CursorSessionInfo } from "../src/transport.js";
 import { forkCursorSession } from "../src/fork.js";
 import { cursorCheckpoint } from "../src/fork-support.js";
@@ -276,6 +281,149 @@ describe("Cursor Adapter fork adoption", () => {
     expect(result.value.initialState.effectiveModel).toEqual(model);
     expect(result.value.initialState.effectivePermissionModeId).toBe(permissionModeId);
     expect(CursorTransport.prototype.configure).not.toHaveBeenCalled();
+  });
+  it("preserves priority Fast tier and canonical Thinking across fork and applies explicit tier changes on rollback", async () => {
+    const fastAndThinkingInfo = (
+      sessionId: string,
+      fastValue: "false" | "true",
+      effortValue: "low" | "high",
+    ) => ({
+      sessionId,
+      nativeModels: [
+        {
+          value: "model",
+          name: "Model",
+          configOptions: [
+            {
+              id: "fast",
+              name: "Fast",
+              category: "model_config",
+              type: "select" as const,
+              currentValue: fastValue,
+              options: [
+                { value: "false", name: "Off" },
+                { value: "true", name: "On" },
+              ],
+            },
+            {
+              id: "effort",
+              name: "Effort",
+              category: "thought_level",
+              type: "select" as const,
+              currentValue: effortValue,
+              options: [
+                { value: "low", name: "Low" },
+                { value: "high", name: "High" },
+              ],
+            },
+          ],
+        },
+      ],
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          type: "select" as const,
+          currentValue: "model",
+          options: [{ value: "model", name: "Model" }],
+        },
+        {
+          id: "mode",
+          name: "Mode",
+          type: "select" as const,
+          currentValue: "agent",
+          options: [{ value: "agent", name: "Agent" }],
+        },
+        {
+          id: "fast",
+          name: "Fast",
+          category: "model_config",
+          type: "select" as const,
+          currentValue: fastValue,
+          options: [
+            { value: "false", name: "Off" },
+            { value: "true", name: "On" },
+          ],
+        },
+        {
+          id: "effort",
+          name: "Effort",
+          category: "thought_level",
+          type: "select" as const,
+          currentValue: effortValue,
+          options: [
+            { value: "low", name: "Low" },
+            { value: "high", name: "High" },
+          ],
+        },
+      ],
+    });
+
+    const stateBySession = new Map<string, ReturnType<typeof fastAndThinkingInfo>>();
+    vi.mocked(CursorTransport.prototype.open).mockImplementation(async function (
+      this: CursorTransport,
+      sessionId,
+    ) {
+      const id = sessionId ?? sourceId;
+      load(this, id);
+      const created =
+        id === sourceId
+          ? fastAndThinkingInfo(id, "true", "low")
+          : fastAndThinkingInfo(id, "false", "high");
+      stateBySession.set(id, created);
+      return structuredClone(created);
+    });
+    vi.mocked(CursorTransport.prototype.configure).mockImplementation(async function (
+      this: CursorTransport,
+      configId,
+      value,
+    ) {
+      const current = stateBySession.get(this.sessionId);
+      if (!current) throw new Error("Missing state");
+      current.configOptions = current.configOptions.map((option) =>
+        option.id === configId ? { ...option, currentValue: value } : option,
+      );
+      return { configOptions: structuredClone(current.configOptions) };
+    });
+
+    native.turns = [{ id: randomUUID(), text: "hello", rewindRoot: "a".repeat(64) }];
+    const f = await fixture();
+    expect(f.source.initialState.effectiveModel).toEqual(cursorModelRef("model", "priority"));
+    expect(f.source.initialState.effectiveThinkingOptionId).toBe("effort=low");
+
+    const forked = await f.adapter.open(f.input);
+    if (!forked.ok) throw new Error(forked.error.message);
+    expect(forked.value.initialState.effectiveModel).toEqual(cursorModelRef("model", "priority"));
+    expect(forked.value.initialState.effectiveThinkingOptionId).toBe("effort=low");
+    expect(CursorTransport.prototype.configure).toHaveBeenCalledWith("fast", "true");
+    expect(CursorTransport.prototype.configure).toHaveBeenCalledWith("effort", "low");
+
+    // Rollback explicitly switching back to Normal tier writes fast=false when derived starts in Fast.
+    vi.mocked(CursorTransport.prototype.configure).mockClear();
+    vi.mocked(CursorTransport.prototype.open).mockImplementationOnce(async function (
+      this: CursorTransport,
+      sessionId,
+    ) {
+      const id = sessionId ?? targetId;
+      load(this, id);
+      const loaded = fastAndThinkingInfo(id, "true", "low");
+      stateBySession.set(id, loaded);
+      return structuredClone(loaded);
+    });
+    native.target = [];
+    f.transaction.expected = [];
+    const rolledBack = await f.adapter.open({
+      kind: "rollbackLastTurn",
+      cwd: f.input.cwd,
+      sourceRef: f.input.sourceRef,
+      model: cursorModelRef("model"),
+      thinkingOptionId: harnessThinkingOptionIdSchema.parse("effort=high"),
+    });
+    if (!rolledBack.ok) throw new Error(rolledBack.error.message);
+    expect(rolledBack.value.initialState.effectiveModel).toEqual(cursorModelRef("model"));
+    expect(rolledBack.value.initialState.effectiveThinkingOptionId).toBe("effort=high");
+    expect(CursorTransport.prototype.configure).toHaveBeenCalledWith("fast", "false");
+    expect(CursorTransport.prototype.configure).toHaveBeenCalledWith("effort", "high");
   });
   it("rejects rollback with no history without launching the CLI", async () => {
     const f = await fixture();

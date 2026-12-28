@@ -30,8 +30,13 @@ ArchitecturesInstallIn64BitMode=arm64
 [Files]
 ; Extract the new helper before touching an existing installation, including older versions.
 Source: "{#PayloadRoot}\libexec\codexhost-updater.exe"; DestName: "codexhost-install-helper.exe"; Flags: dontcopy
-; Includes libexec\codexhost-shell.exe when present in the payload.
+; Recursively includes libexec\codexhost-shell\* (Electron desktop shell runtime and resources).
 Source: "{#PayloadRoot}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+
+[InstallDelete]
+; Clean up legacy standalone shell binary and prior Electron shell files before extracting the new tree.
+Type: files; Name: "{app}\libexec\codexhost-shell.exe"
+Type: filesandordirs; Name: "{app}\libexec\codexhost-shell"
 
 [Icons]
 Name: "{userdesktop}\codexhost"; Filename: "{app}\bin\codexhost-start.exe"; WorkingDir: "{app}"
@@ -47,12 +52,32 @@ Filename: "{app}\bin\codexhost.exe"; Parameters: "autostart off"; Flags: runhidd
 Filename: "{app}\bin\codexhost.exe"; Parameters: "shortcut remove --windows-taskbar"; Flags: runhidden; RunOnceId: "RemoveCodexhostTaskbarShortcut"
 
 [UninstallDelete]
+Type: filesandordirs; Name: "{app}\libexec\codexhost-shell"
 Type: filesandordirs; Name: "{app}"
 
 [Messages]
 UninstalledAll=%1 was successfully removed from your computer.%n%nTailscale Serve configuration is still retained. Run "tailscale serve status" to check it. If the HTTPS 443 root path points to codexhost, remove only that path with "tailscale serve --https=443 --set-path=/ off" (use the actual HTTPS port if different).
 
 [Code]
+procedure InitializeWizard;
+var
+  Dir, Drive: String;
+begin
+  { Released Updaters pass canonical Windows paths in /DIR. Both Inno's
+    directory validation and the helper's trailing \. need a normal path. }
+  Dir := WizardDirValue;
+  if Copy(Dir, 1, 4) <> '\\?\' then
+    Exit;
+  { Do not redirect a verbatim-only name to a different directory. }
+  if (Pos('.\', AddBackslash(Dir)) <> 0) or (Pos(' \', AddBackslash(Dir)) <> 0) then
+    Exit;
+  Drive := UpperCase(Copy(Dir, 5, 1));
+  if SameText(Copy(Dir, 5, 4), 'UNC\') and (Length(Dir) > 8) then
+    WizardForm.DirEdit.Text := '\\' + Copy(Dir, 9, MaxInt)
+  else if (Drive >= 'A') and (Drive <= 'Z') and (Copy(Dir, 6, 2) = ':\') then
+    WizardForm.DirEdit.Text := Copy(Dir, 5, MaxInt);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
@@ -74,4 +99,35 @@ begin
   except
     Result := 'Could not prepare codexhost installation: ' + GetExceptionMessage;
   end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  AumidSubKey: String;
+  IconUri: String;
+  NormalizedIconUri: String;
+  AppPrefix: String;
+begin
+  if CurUninstallStep <> usPostUninstall then
+    Exit;
+  AumidSubKey := 'Software\Classes\AppUserModelId\com.codexhost.shell';
+  if not RegKeyExists(HKEY_CURRENT_USER, AumidSubKey) then
+    Exit;
+  IconUri := '';
+  if RegQueryStringValue(HKEY_CURRENT_USER, AumidSubKey, 'IconUri', IconUri) then begin
+    NormalizedIconUri := Trim(IconUri);
+    if CompareText(Copy(NormalizedIconUri, 1, 8), 'file:///') = 0 then
+      Delete(NormalizedIconUri, 1, 8);
+    StringChangeEx(NormalizedIconUri, '/', '\', True);
+  end else
+    NormalizedIconUri := '';
+  AppPrefix := AddBackslash(ExpandConstant('{app}'));
+  if (NormalizedIconUri <> '') and
+     (CompareText(Copy(NormalizedIconUri, 1, Length(AppPrefix)), AppPrefix) = 0) then begin
+    if RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, AumidSubKey) then
+      Log('Removed HKCU\' + AumidSubKey)
+    else
+      Log('Could not remove HKCU\' + AumidSubKey);
+  end else
+    Log('Retained HKCU\' + AumidSubKey + ' because IconUri is missing or points outside this installation: ' + IconUri);
 end;

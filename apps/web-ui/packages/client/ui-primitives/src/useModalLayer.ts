@@ -225,9 +225,17 @@ export function useModalLayer(
       // Portaled menus own their traversal while they contain focus.
       const active = deepActiveElement(document);
       if (active?.closest('[role="menu"], [data-menu-popup]')) return;
-      const items = [...element.querySelectorAll<HTMLElement>(focusable)].filter(
-        (item) => !item.closest("[inert], [hidden]"),
-      );
+      const items = [...element.querySelectorAll<HTMLElement>(focusable)].filter((item) => {
+        if (item.closest("[inert], [hidden]")) return false;
+        let current: HTMLElement | null = item;
+        while (current !== null) {
+          const style = window.getComputedStyle(current);
+          if (style.display === "none" || style.visibility === "hidden") return false;
+          if (current === element) break;
+          current = current.parentElement;
+        }
+        return true;
+      });
       const first = items[0] ?? element;
       const last = items.at(-1) ?? element;
       const atEdge = event.shiftKey ? active === first : active === last;

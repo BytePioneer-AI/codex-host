@@ -339,9 +339,20 @@ describe("Codex session usage capability", () => {
           time_to_first_token_ms: 1234,
         }),
     );
+    const { createReadStream: open } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const opened = vi.mocked(createReadStream);
+    let parentGrew = false;
+    opened.mockImplementation((...args) => {
+      if (args[0] === parentFile && !parentGrew) {
+        parentGrew = true;
+        appendFileSync(parentFile, row(5, "event_msg", { type: "task_started" }));
+      }
+      return open(...args);
+    });
     const plugin = adapter();
     try {
       const restored = await plugin.sessionUsage.read(thread, signal());
+      expect(parentGrew).toBe(true);
       expect(restored).toMatchObject({
         complete: true,
         usage: { inputTokens: 200, outputTokens: 30 },
@@ -368,6 +379,7 @@ describe("Codex session usage capability", () => {
       await writeFile(parentFile, parentRows());
       expect((await plugin.sessionUsage.read(thread, signal()))?.complete).toBe(true);
     } finally {
+      opened.mockImplementation(open);
       await plugin.close();
     }
   });

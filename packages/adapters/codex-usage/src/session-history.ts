@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { parseHostUsage, type HostUsage, type HarnessUsageEntry } from "@codexhost/harness-adapter";
 import { HarnessUsageSourceChangedError } from "@codexhost/harness-adapter/usage-statistics";
 import {
@@ -42,7 +43,20 @@ export function createCodexSessionHistoryReader(environment: NodeJS.ProcessEnv) 
     );
     return !dirsChanged;
   };
+  /** An active Turn can append while its rollout is read; retry a bounded number of times. */
   const read = async (
+    ...args: Parameters<typeof readOnce>
+  ): Promise<CodexSessionHistory | null> => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await readOnce(...args);
+      } catch (error) {
+        if (attempt >= 2 || !HarnessUsageSourceChangedError.is(error)) throw error;
+      }
+      await delay(50 * (attempt + 1), undefined, { signal: args[1] });
+    }
+  };
+  const readOnce = async (
     sessionId: string,
     signal: AbortSignal,
     limit?: number,

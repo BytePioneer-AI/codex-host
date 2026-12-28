@@ -12,6 +12,21 @@
   box-sizing: border-box;
 }
 
+.voiceNotice {
+  min-width: 0;
+}
+
+.voiceNotice:empty {
+  display: none;
+}
+
+.voiceStrip {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-top: 2px;
+}
+
 .errorBanner {
   display: flex;
   align-items: center;

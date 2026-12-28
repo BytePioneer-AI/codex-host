@@ -113,6 +113,7 @@ import { LazyVoiceInput } from "./voice-input-loader.ts";
 import {
   canFinishVoiceClip,
   groupVoiceKey,
+  parentIdFromSideChatVoiceKey,
   refreshCachedVoiceStatus,
   roomIdFromGroupVoiceKey,
   watchVoiceStatusLifecycle,
@@ -456,7 +457,7 @@ export function apply(ctx: ClientContext): void {
     isMicrophoneReserved: realtimeVoice.hasActiveCall,
     retainSession: (sessionId) => {
       if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return undefined;
-      const id = sessionId as SessionId;
+      const id = (parentIdFromSideChatVoiceKey(sessionId) ?? sessionId) as SessionId;
       const target = ctx.sessions.subagentAddress(id) ?? id;
       return ctx.sessions.retain(target, { source: "controllerOperation" });
     },
@@ -470,7 +471,8 @@ export function apply(ctx: ClientContext): void {
         }
         return true;
       }
-      const id = sessionId as SessionId;
+      // A Side Chat recording lives only as long as its parent Session.
+      const id = (parentIdFromSideChatVoiceKey(sessionId) ?? sessionId) as SessionId;
       if (ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(id)) return false;
       const binding = ctx.sessions.binding(id);
       if (binding?.session.getSnapshot().removed) return false;
@@ -481,6 +483,7 @@ export function apply(ctx: ClientContext): void {
       return true;
     },
     isSessionLocked: (sessionId) => {
+      if (parentIdFromSideChatVoiceKey(sessionId) !== undefined) return false;
       if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return false;
       const id = sessionId as SessionId;
       if (ctx.get("conversation")?.blocks.storeFor(id).getSnapshot() !== undefined) return true;
@@ -512,6 +515,11 @@ export function apply(ctx: ClientContext): void {
   );
   ctx.effect(() => () => voice.dispose(), "ui-codexhost: release microphone");
   const activeVoiceSessionId = (): string | undefined => {
+    const focusedVoiceKey =
+      document.activeElement instanceof Element
+        ? document.activeElement.closest<HTMLElement>("[data-voice-key]")?.dataset.voiceKey
+        : undefined;
+    if (focusedVoiceKey) return voice.resolveActiveSessionId(focusedVoiceKey);
     if (ctx.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID) {
       const snap = activeGroupStore?.store.getSnapshot();
       const activeRoomId = snap?.activeRoomId ?? snap?.rooms[0]?.roomId;
@@ -810,7 +818,7 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     scope.effect(() => quotaOrbRightSidebar.bind(scope.sidebarRight.expanded));
     registerGitSidebar(scope, gitStore);
-    relatedController = registerRelatedThreads(scope, relatedStore);
+    relatedController = registerRelatedThreads(scope, relatedStore, { voice, voiceT: t });
     pendingRelatedAside?.(relatedController);
     if (typeof scope.uiWorkspace.setRelatedThreadRedirect === "function") {
       scope.effect(

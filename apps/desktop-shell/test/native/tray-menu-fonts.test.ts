@@ -77,7 +77,6 @@ function setup(
   const overlay = vi.fn();
   const dock = { setBadge: vi.fn(), setMenu: vi.fn() };
   const openSession = vi.fn();
-  const registerStatusMarks = vi.fn(async () => true);
   const commands: string[] = [];
   const createdBitmaps: Array<{
     buffer: Buffer;
@@ -137,7 +136,6 @@ function setup(
       getMainWindow: () => window as never,
       getWindowById: (id) => (id === "main" ? (window as never) : null),
       openSession,
-      registerStatusMarks,
       schedule: (callback) => {
         callback();
         return noop;
@@ -153,7 +151,6 @@ function setup(
     overlay,
     dock,
     openSession,
-    registerStatusMarks,
     commands,
     actions,
     window,
@@ -253,17 +250,13 @@ describe("tray and menu controller", () => {
   });
 
   it("lists the sessions behind the Dock badge and opens the clicked one", async () => {
-    const { controller, dock, openSession, actions, registerStatusMarks } = setup("darwin");
+    const { controller, dock, openSession, actions } = setup("darwin");
     const dockMenu = (): MenuItemConstructorOptions[] => dock.setMenu.mock.lastCall?.[0].template;
-    const labels = () => dockMenu().map((item) => item.label ?? item.type);
-    controller.setBadgeCount(0);
-    expect(registerStatusMarks).not.toHaveBeenCalled();
     controller.setBadgeCount(23, [
       { sessionId: "asks", title: "x".repeat(60), waiting: true },
       { sessionId: "done", title: "R&D notes", waiting: false },
     ]);
-    // Without its font a mark would show as a box, so the headings start as plain text.
-    expect(labels()).toEqual([
+    expect(dockMenu().map((item) => item.label ?? item.type)).toEqual([
       "Waiting for You",
       `\u2003${"x".repeat(31)}…`,
       "separator",
@@ -271,8 +264,6 @@ describe("tray and menu controller", () => {
       "\u2003R&&D notes",
       "21 More",
     ]);
-    await vi.waitFor(() => expect(labels()[0]).toBe("\u{FCD11}\u200DWaiting for You"));
-    expect(labels()[3]).toBe("\u{FCD12}\u200DCompleted");
     const click = (index: number) =>
       dockMenu()[index]!.click!(undefined as never, undefined as never, undefined as never);
     click(4);
@@ -286,7 +277,6 @@ describe("tray and menu controller", () => {
 
     controller.setBadgeCount(0);
     expect(dockMenu()).toEqual([]);
-    expect(registerStatusMarks).toHaveBeenCalledTimes(1);
   });
 
   it("syncs the installed shell's taskbar icon without taking over other or customized shortcuts", () => {

@@ -24,7 +24,6 @@ import {
   type DownloadController,
   type NativeDownloadEvent,
 } from "./downloads.js";
-import { registerStatusMarks, STATUS_MARKS_FONT } from "./dock-menu.js";
 import { createSystemFontLister } from "./fonts.js";
 import { createOcclusionBridge, loadMacosBridge, type MacosBridge } from "./macos-bridge.js";
 import {
@@ -332,7 +331,6 @@ export function createNativeCapabilities(
     getMainWindow: deps.getMainWindow,
     getWindowById: deps.getWindowById,
     openSession: (sessionId) => notifications.openSession(sessionId),
-    registerStatusMarks: () => registerStatusMarks(path.join(iconsDir, STATUS_MARKS_FONT)),
     showError: (message) => electron.dialog.showErrorBox("CodexHost", message),
   });
 

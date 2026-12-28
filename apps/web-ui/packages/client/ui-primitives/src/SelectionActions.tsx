@@ -402,6 +402,11 @@ export function SelectionActions({
       if (origin?.closest("[data-selection-actions]") != null) return;
       // Right-click or secondary buttons do not start a drag selection.
       if (event.button !== 0) return;
+      // Preserve an open comment card while the user has typed a draft so an
+      // accidental outside click does not discard unsaved note text.
+      if (composingRef.current && (commentFieldRef.current?.value.trim() ?? "") !== "") {
+        return;
+      }
       // Long-press may end in pointercancel. Keep its input type through handle drags.
       mobileTouchRef.current = isMobileTouch(event, origin);
       suppressRef.current = true;

@@ -771,8 +771,8 @@ if (consoleArguments !== null) {
     {
       env: {
         ...updateEnvironment,
-        // The CLI reads cli-credentials.json from the caller's data root, even over managed SSH.
-        ...(process.env.CODEXHOST_DATA_DIR
+        // Preserve the SSH data root for schedule without redirecting the local client registry.
+        ...(delegationArguments[0] === "schedule" && process.env.CODEXHOST_DATA_DIR
           ? { CODEXHOST_DATA_DIR: process.env.CODEXHOST_DATA_DIR }
           : {}),
         CODEXHOST_CLI_PATH: fileURLToPath(import.meta.url),

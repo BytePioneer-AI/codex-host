@@ -1047,9 +1047,12 @@ describe("npm package release", () => {
     );
   });
 
+  const defaultDataDir = path.join(os.homedir(), ".codexhost");
   it.each([
     { args: ["schedule", "list"], dataDir: managedSshEnvironment.CODEXHOST_DATA_DIR },
-    { args: ["launch"], dataDir: path.join(os.homedir(), ".codexhost") },
+    { args: ["client", "set", "reviewer", "--scope", "read"], dataDir: defaultDataDir },
+    { args: ["client", "remove", "reviewer"], dataDir: defaultDataDir },
+    { args: ["launch"], dataDir: defaultDataDir },
   ])("isolates managed SSH bootstrap variables for $args", async ({ args, dataDir }) => {
     const { result, calls } = await runGeneratedWrapperLifecycle(
       "darwin",

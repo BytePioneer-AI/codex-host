@@ -108,6 +108,7 @@ export const workerRevokeResponseSchema = z.object({
 export interface PairedPeerEntry {
   readonly peerId: string;
   readonly nodeId?: string | undefined;
+  readonly isSsh?: boolean;
   readonly online?: boolean | undefined;
   readonly enabled?: boolean | undefined;
 }
@@ -219,10 +220,11 @@ export function reconcilePairedPeersState(params: {
       }
     }
   }
-  for (const id of current.keys()) {
+  for (const [id, peer] of current) {
     const wasKnown = params.knownPairedDeviceIds.has(id);
     params.knownPairedDeviceIds.add(id);
-    if (params.suppressedAutoPairDeviceIds.delete(id)) stateChanged = true;
+    // An independent SSH route survives account revocation and does not grant permission to re-pair.
+    if (!peer.isSsh && params.suppressedAutoPairDeviceIds.delete(id)) stateChanged = true;
     if (!wasKnown) params.autoPairBackoff.delete(id);
   }
   return { current, stateChanged };

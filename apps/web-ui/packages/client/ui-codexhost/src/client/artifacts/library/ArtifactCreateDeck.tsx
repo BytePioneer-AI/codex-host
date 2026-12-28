@@ -13,11 +13,13 @@ import {
   BrowserIcon,
   File02Icon,
   Image01Icon,
+  Layers01Icon,
   PencilEdit02Icon,
   SparklesIcon,
   Table01Icon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
+import clsx from "clsx";
 import {
   Tooltip,
   UiIcon,
@@ -31,6 +33,7 @@ export type ArtifactCreateEntryKind =
   "document" | "whiteboard" | "diagram" | "web" | "data" | "image";
 
 export interface ArtifactCreateDeckProps {
+  readonly variant?: "compact" | "empty" | undefined;
   readonly creatingManual?: boolean | undefined;
   readonly onCreateBlank: (kind: "document" | "diagram", customTitle?: string) => void;
   readonly onCreateDraft: (prompt: string) => void;
@@ -54,11 +57,13 @@ export function buildKindDraftPrompt(basePrompt: string, userInput: string): str
 }
 
 export function ArtifactCreateDeck({
+  variant = "compact",
   creatingManual = false,
   onCreateBlank,
   onCreateDraft,
   t,
 }: ArtifactCreateDeckProps): ReactNode {
+  const isEmpty = variant === "empty";
   const [draft, setDraft] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
@@ -181,11 +186,22 @@ export function ArtifactCreateDeck({
 
   return (
     <section
-      className={css.deck}
+      className={clsx(css.deck, isEmpty && css.deckEmpty)}
       aria-label={t("library.composerAria")}
-      data-artifacts-create-deck="composer"
+      data-artifacts-create-deck={isEmpty ? "empty" : "composer"}
+      data-artifacts-empty-library={isEmpty ? "" : undefined}
     >
-      <div className={css.inputBar}>
+      {isEmpty && (
+        <div className={css.emptyHero}>
+          <span className={css.emptyEmblem} aria-hidden="true">
+            <UiIcon icon={Layers01Icon} size={20} />
+          </span>
+          <h2 className={css.emptyTitle}>{t("library.emptyStudioTitle")}</h2>
+          <p className={css.emptySubtitle}>{t("library.emptyStudioSubtitle")}</p>
+        </div>
+      )}
+
+      <div className={clsx(css.inputBar, isEmpty && css.inputBarEmpty)}>
         <span className={css.leadingIcon} aria-hidden="true">
           <UiIcon icon={SparklesIcon} size={16} />
         </span>
@@ -214,27 +230,46 @@ export function ArtifactCreateDeck({
         </button>
       </div>
 
-      <div className={css.entryRow} role="group" aria-label={t("library.composerAria")}>
+      <div
+        className={clsx(css.entryRow, isEmpty && css.entryRowEmpty)}
+        role="group"
+        aria-label={t("library.composerAria")}
+      >
         {entries.map((entry) => {
           const disabled = entry.mode === "blank" && creatingManual;
+          const button = (
+            <button
+              key={entry.kind}
+              type="button"
+              className={clsx(css.entry, isEmpty && css.entryEmpty)}
+              data-create-kind={entry.kind}
+              disabled={disabled}
+              onClick={() => handleEntryClick(entry)}
+            >
+              <span
+                className={clsx(css.entryIcon, isEmpty && css.entryIconEmpty)}
+                data-kind={entry.kind}
+                aria-hidden="true"
+              >
+                <UiIcon icon={entry.icon} size={isEmpty ? 16 : 15} />
+              </span>
+              <span className={css.entryCopy}>
+                <span className={css.entryLabel}>{entry.label}</span>
+                {isEmpty && <span className={css.entryDesc}>{entry.tooltip}</span>}
+              </span>
+            </button>
+          );
+
+          if (isEmpty) return button;
           return (
             <Tooltip key={entry.kind} label={entry.tooltip} side="bottom" delayMs={280} portal>
-              <button
-                type="button"
-                className={css.entry}
-                data-create-kind={entry.kind}
-                disabled={disabled}
-                onClick={() => handleEntryClick(entry)}
-              >
-                <span className={css.entryIcon} data-kind={entry.kind} aria-hidden="true">
-                  <UiIcon icon={entry.icon} size={15} />
-                </span>
-                <span className={css.entryLabel}>{entry.label}</span>
-              </button>
+              {button}
             </Tooltip>
           );
         })}
       </div>
+
+      {isEmpty && <p className={css.emptyFootnote}>{t("library.emptyHint")}</p>}
     </section>
   );
 }

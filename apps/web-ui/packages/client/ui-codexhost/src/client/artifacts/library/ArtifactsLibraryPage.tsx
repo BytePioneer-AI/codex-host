@@ -803,20 +803,20 @@ export function ArtifactsLibraryPage({
                     <UiIcon icon={isTrash ? Delete02Icon : Layers01Icon} size={18} />
                   </span>
                   <h1 className={css.title}>{isTrash ? t("kind.trash") : t("library.title")}</h1>
-                  {!lib.loading && (
+                  {!lib.loading && !isEmptyShowcase && (
                     <span className={css.countBadge} data-artifacts-total-count="">
                       <ArtifactRollingNumber value={filteredItems.length} />
                     </span>
                   )}
                 </div>
 
-                {!isTrash && (
+                {!isTrash && !isEmptyShowcase && (
                   <>
                     <span className={css.headerDivider} aria-hidden="true" />
                     <SlidingTabs
                       kind="tabs"
                       variant="tray"
-                      size="sm"
+                      size="md"
                       options={groupTabs}
                       value={viewMode}
                       aria-label={t("library.groupByAria")}
@@ -848,25 +848,25 @@ export function ArtifactsLibraryPage({
               </div>
             </header>
 
-            {!isTrash && (
+            {isEmptyShowcase && !isTrash ? (
               <ArtifactCreateDeck
+                variant="empty"
                 creatingManual={creatingManual}
                 onCreateBlank={(kind, customTitle) => void handleCreateBlank(kind, customTitle)}
                 onCreateDraft={handleQuickCreate}
                 t={t}
               />
-            )}
-
-            {isEmptyShowcase && !isTrash ? (
-              <div className={css.emptyPane} data-artifacts-empty-library="">
-                <span className={css.emptyIconTile} aria-hidden="true">
-                  <UiIcon icon={Layers01Icon} size={20} />
-                </span>
-                <p className={css.emptyTitle}>{t("library.empty")}</p>
-                <p className={css.emptyHint}>{t("library.emptyHint")}</p>
-              </div>
             ) : (
               <>
+                {!isTrash && (
+                  <ArtifactCreateDeck
+                    variant="compact"
+                    creatingManual={creatingManual}
+                    onCreateBlank={(kind, customTitle) => void handleCreateBlank(kind, customTitle)}
+                    onCreateDraft={handleQuickCreate}
+                    t={t}
+                  />
+                )}
                 <div className={css.toolbar}>
                   <div className={css.toolbarLeft}>
                     {isTrash ? (

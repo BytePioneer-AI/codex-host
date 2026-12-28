@@ -88,14 +88,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 22px;
-  height: 20px;
+  min-width: 24px;
+  height: 22px;
   padding: 0 7px;
   box-sizing: border-box;
   border-radius: var(--dsw-radius-pill);
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
-  font: var(--dsw-font-xxxs-11);
-  font-weight: 600;
+  font: var(--dsw-font-xxs-12);
+  font-weight: 560;
   font-variant-numeric: tabular-nums;
   line-height: 1;
   color: var(--dsw-alias-label-secondary);
@@ -107,7 +107,7 @@
 
 .headerDivider {
   width: var(--dsw-hairline-width);
-  height: 18px;
+  height: 20px;
   flex: none;
   background: var(--dsw-alias-border-l2);
 }
@@ -120,6 +120,7 @@
 }
 
 .trashButton {
+  height: 32px;
   white-space: nowrap;
   color: var(--dsw-alias-label-secondary);
 }
@@ -171,11 +172,11 @@
   flex: 0 1 auto;
   min-width: 0;
   white-space: nowrap;
-  --dsh-st-h: 28px;
-  --dsh-st-px: 10px;
-  --dsh-st-pad: 2px;
+  --dsh-st-h: 32px;
+  --dsh-st-px: 12px;
+  --dsh-st-pad: 3px;
   --dsh-st-radius: var(--dsw-radius-md);
-  --dsh-st-fs: var(--dsw-font-xxs-12-font-size);
+  --dsh-st-fs: var(--dsw-font-xs-13-font-size);
   --dsh-st-text: var(--dsw-alias-label-secondary);
   --dsh-st-ink: var(--dsw-alias-label-primary);
   --dsh-st-track: color-mix(

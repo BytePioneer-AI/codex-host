@@ -202,8 +202,6 @@
   "library.searchClear": "清除搜索",
   "library.searchPlaceholder": "搜索产物...",
   "library.selectHint": "选择左侧任意产物以阅读、对比版本或就地编辑。",
-  "library.sortRecent": "最近",
-  "library.sortTitle": "标题",
   "library.subtitle": "智能体在各个项目里做的文档、图表与交互网页。",
   "library.title": "产物库",
   "library.trashNotice": "回收站中的产物将在 {days} 天后永久清理。",

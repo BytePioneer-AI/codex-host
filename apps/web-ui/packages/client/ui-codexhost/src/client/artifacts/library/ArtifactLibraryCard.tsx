@@ -238,6 +238,9 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
   const previewSection = (
     <div className={css.previewStage}>
       <div className={css.previewMat}>
+        <span className={css.previewAura} aria-hidden="true" />
+        <span className={css.previewDotGrid} aria-hidden="true" />
+        <span className={css.previewHolo} aria-hidden="true" />
         <div className={css.previewPaper}>
           <ArtifactMiniPaper
             artifactId={item.id}

@@ -202,8 +202,6 @@
   "library.searchClear": "Clear search",
   "library.searchPlaceholder": "Search artifacts...",
   "library.selectHint": "Select an artifact to inspect, compare versions, or edit.",
-  "library.sortRecent": "Recent",
-  "library.sortTitle": "Title",
   "library.subtitle": "Documents, diagrams, and interactive pages created across your projects.",
   "library.title": "Artifacts",
   "library.trashNotice": "Items in Trash are permanently removed after {days} days.",

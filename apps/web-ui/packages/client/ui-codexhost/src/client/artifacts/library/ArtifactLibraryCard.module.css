@@ -1,6 +1,7 @@
 /* Hairline layered gallery card (adapted from PickUI affectui-card, MIT): header on top, unobstructed real preview below. */
 
 .card {
+  --artifact-aura: var(--dsw-static-deepseek-400);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -16,6 +17,18 @@
     transform var(--dsw-duration-fast) var(--dsw-ease-out),
     background-color var(--dsw-duration-fast) var(--dsw-ease-out),
     box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.card[data-artifact-kind="document"] {
+  --artifact-aura: var(--dsw-static-deepseek-400);
+}
+
+.card[data-artifact-kind="diagram"] {
+  --artifact-aura: var(--dsw-static-green-450);
+}
+
+.card[data-artifact-kind="web"] {
+  --artifact-aura: var(--dsw-static-blue-450);
 }
 
 :global(body[data-ds-dark-theme]) .card {
@@ -246,23 +259,238 @@
   box-sizing: border-box;
 }
 
+/* Pearlescent silk / obsidian velvet framed mat echoing the collectible role card surface */
 .previewMat {
+  --artifact-tint-rose: color-mix(
+    in srgb,
+    var(--dsw-static-red-400) 48%,
+    var(--dsw-static-deepseek-300)
+  );
+  --artifact-tint-aqua: color-mix(
+    in srgb,
+    var(--dsw-static-blue-300) 60%,
+    var(--dsw-static-green-400)
+  );
+  --artifact-tint-gold: var(--dsw-static-amber-400);
+  --artifact-tint-iris: color-mix(
+    in srgb,
+    var(--dsw-static-red-400) 34%,
+    var(--dsw-static-deepseek-400)
+  );
+
+  position: relative;
   width: 100%;
-  padding: 8px;
+  padding: 10px;
   box-sizing: border-box;
+  overflow: hidden;
+  isolation: isolate;
   border-radius: var(--dsw-radius-md);
-  background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 82%, var(--dsw-alias-bg-base));
-  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
-    color-mix(in srgb, var(--dsw-alias-border-l1) 90%, transparent);
+  background: linear-gradient(
+    152deg,
+    color-mix(in srgb, var(--artifact-aura) 14%, var(--dsw-static-neutral-00)) 0%,
+    color-mix(in srgb, var(--artifact-aura) 5%, var(--dsw-static-neutral-50)) 46%,
+    color-mix(in srgb, var(--artifact-aura) 13%, var(--dsw-alias-bg-module-platform)) 100%
+  );
 }
 
 :global(body[data-ds-dark-theme]) .previewMat {
-  background: color-mix(in srgb, var(--dsw-alias-bg-base) 76%, var(--dsw-alias-bg-layer-1));
-  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l1);
+  background: linear-gradient(
+    158deg,
+    color-mix(
+        in srgb,
+        var(--artifact-aura) 20%,
+        color-mix(in srgb, var(--dsw-static-deepseek-900) 32%, var(--dsw-alias-bg-base))
+      )
+      0%,
+    color-mix(in srgb, var(--dsw-static-deepseek-900) 24%, var(--dsw-static-neutral-900)) 50%,
+    color-mix(in srgb, var(--artifact-aura) 14%, var(--dsw-static-neutral-900)) 100%
+  );
+}
+
+/* Crisp inner specular bevel rim & hairline mat frame */
+.previewMat::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--artifact-aura) 14%, var(--dsw-alias-border-l1)),
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 72%, transparent);
+  transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+:global(body[data-ds-dark-theme]) .previewMat::after {
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--artifact-aura) 18%, var(--dsw-alias-border-l1)),
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 12%, transparent);
+}
+
+.card:not(.cardTrashed):hover .previewMat::after,
+.card[data-menu-open="true"] .previewMat::after {
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--artifact-aura) 24%, var(--dsw-alias-border-l2)),
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 86%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .card:not(.cardTrashed):hover .previewMat::after,
+:global(body[data-ds-dark-theme]) .card[data-menu-open="true"] .previewMat::after {
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--artifact-aura) 28%, var(--dsw-alias-border-l2)),
+    inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 16%, transparent);
+}
+
+/* Multi-point soft atmospheric pearlescent glow */
+.previewAura {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      ellipse 72% 58% at 14% 8%,
+      color-mix(in srgb, var(--artifact-aura) 24%, transparent) 0%,
+      color-mix(in srgb, var(--artifact-aura) 10%, transparent) 48%,
+      transparent 76%
+    ),
+    radial-gradient(
+      circle 140px at 90% 10%,
+      color-mix(in srgb, var(--artifact-tint-aqua) 22%, transparent) 0%,
+      transparent 72%
+    ),
+    radial-gradient(
+      circle 135px at 10% 92%,
+      color-mix(in srgb, var(--artifact-tint-rose) 20%, transparent) 0%,
+      transparent 72%
+    ),
+    radial-gradient(
+      circle 125px at 92% 90%,
+      color-mix(in srgb, var(--artifact-tint-gold) 16%, transparent) 0%,
+      transparent 72%
+    );
+  opacity: 0.92;
+  transition: opacity var(--dsw-duration-slow) var(--dsw-ease-out);
+}
+
+:global(body[data-ds-dark-theme]) .previewAura {
+  background:
+    radial-gradient(
+      ellipse 74% 60% at 14% 8%,
+      color-mix(in srgb, var(--artifact-aura) 30%, transparent) 0%,
+      color-mix(in srgb, var(--artifact-aura) 12%, transparent) 48%,
+      transparent 78%
+    ),
+    radial-gradient(
+      circle 148px at 90% 10%,
+      color-mix(in srgb, var(--artifact-tint-aqua) 24%, transparent) 0%,
+      transparent 74%
+    ),
+    radial-gradient(
+      circle 140px at 10% 92%,
+      color-mix(in srgb, var(--artifact-tint-rose) 22%, transparent) 0%,
+      transparent 74%
+    ),
+    radial-gradient(
+      circle 130px at 92% 90%,
+      color-mix(in srgb, var(--artifact-tint-gold) 18%, transparent) 0%,
+      transparent 74%
+    );
+}
+
+.card:not(.cardTrashed):hover .previewAura,
+.card[data-menu-open="true"] .previewAura {
+  opacity: 1;
+}
+
+/* Fine collectible micro-dot grid */
+.previewDotGrid {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image: radial-gradient(
+    color-mix(
+        in srgb,
+        var(--artifact-aura) 34%,
+        color-mix(in srgb, var(--dsw-static-neutral-900) 14%, transparent)
+      )
+      1px,
+    transparent 1px
+  );
+  background-size: 14px 14px;
+  opacity: 0.36;
+  mask-image: radial-gradient(ellipse 96% 94% at 50% 50%, black 48%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 96% 94% at 50% 50%, black 48%, transparent 100%);
+}
+
+:global(body[data-ds-dark-theme]) .previewDotGrid {
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--dsw-static-neutral-00) 18%, transparent) 1px,
+    transparent 1px
+  );
+  opacity: 0.42;
+}
+
+/* Prismatic diagonal holographic sheen with hover glide */
+.previewHolo {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    118deg,
+    transparent 18%,
+    color-mix(in srgb, var(--artifact-tint-rose) 34%, transparent) 34%,
+    color-mix(in srgb, var(--dsw-static-blue-300) 42%, transparent) 46%,
+    color-mix(in srgb, var(--artifact-tint-aqua) 34%, transparent) 56%,
+    color-mix(in srgb, var(--artifact-tint-gold) 32%, transparent) 66%,
+    color-mix(in srgb, var(--artifact-tint-iris) 30%, transparent) 75%,
+    transparent 88%
+  );
+  background-size: 220% 220%;
+  background-position: 18% 18%;
+  mix-blend-mode: overlay;
+  opacity: 0.34;
+  transition:
+    opacity var(--dsw-duration-slow) var(--dsw-ease-out),
+    background-position var(--dsw-duration-slow) var(--dsw-ease-out);
+}
+
+:global(body[data-ds-dark-theme]) .previewHolo {
+  background: linear-gradient(
+    118deg,
+    transparent 16%,
+    color-mix(in srgb, var(--dsw-static-blue-300) 34%, transparent) 34%,
+    color-mix(in srgb, var(--artifact-tint-rose) 34%, transparent) 46%,
+    color-mix(in srgb, var(--dsw-static-green-400) 28%, transparent) 58%,
+    color-mix(in srgb, var(--artifact-tint-gold) 26%, transparent) 70%,
+    transparent 86%
+  );
+  background-size: 220% 220%;
+  background-position: 18% 18%;
+  mix-blend-mode: color-dodge;
+  opacity: 0.24;
+}
+
+.card:not(.cardTrashed):hover .previewHolo,
+.card[data-menu-open="true"] .previewHolo {
+  background-position: 78% 72%;
+  opacity: 0.68;
+}
+
+:global(body[data-ds-dark-theme]) .card:not(.cardTrashed):hover .previewHolo,
+:global(body[data-ds-dark-theme]) .card[data-menu-open="true"] .previewHolo {
+  opacity: 0.56;
 }
 
 .previewPaper {
   position: relative;
+  z-index: 1;
   width: 100%;
   aspect-ratio: 16 / 10;
   overflow: hidden;
@@ -270,7 +498,7 @@
   background: var(--dsw-alias-bg-base);
   box-shadow:
     inset 0 0 0 var(--dsw-hairline-width)
-      color-mix(in srgb, var(--dsw-alias-border-l2) 72%, transparent),
+      color-mix(in srgb, var(--dsw-alias-border-l2) 78%, transparent),
     var(--dsw-shadow-lv1);
   transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
 }
@@ -279,14 +507,38 @@
   background: var(--dsw-alias-bg-layer-2);
   box-shadow:
     inset 0 0 0 var(--dsw-hairline-width)
-      color-mix(in srgb, var(--dsw-alias-border-l2) 72%, transparent),
+      color-mix(in srgb, var(--dsw-alias-border-l2) 78%, transparent),
     var(--dsw-shadow-lv1);
 }
 
-.card:not(.cardTrashed):hover .previewPaper {
+.card:not(.cardTrashed):hover .previewPaper,
+.card[data-menu-open="true"] .previewPaper {
   box-shadow:
     inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3),
-    var(--dsw-shadow-lv1);
+    var(--dsw-shadow-lv2);
+}
+
+.cardTrashed .previewMat {
+  background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 82%, var(--dsw-alias-bg-base));
+}
+
+:global(body[data-ds-dark-theme]) .cardTrashed .previewMat {
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 76%, var(--dsw-alias-bg-layer-1));
+}
+
+.cardTrashed .previewMat::after {
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
+    color-mix(in srgb, var(--dsw-alias-border-l1) 90%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .cardTrashed .previewMat::after {
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l1);
+}
+
+.cardTrashed .previewAura,
+.cardTrashed .previewDotGrid,
+.cardTrashed .previewHolo {
+  opacity: 0;
 }
 
 .cardTrashed .previewPaper {
@@ -372,6 +624,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .card,
+  .previewMat::after,
+  .previewAura,
+  .previewHolo,
   .previewPaper,
   .selectBox,
   .moreWrap,
@@ -382,5 +637,10 @@
   .card:not(.cardTrashed):hover,
   .card[data-menu-open="true"] {
     transform: none;
+  }
+
+  .card:not(.cardTrashed):hover .previewHolo,
+  .card[data-menu-open="true"] .previewHolo {
+    background-position: 18% 18%;
   }
 }

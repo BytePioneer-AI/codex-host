@@ -22,7 +22,6 @@ import {
   Folder01Icon,
   Layers01Icon,
   MessageMultiple02Icon,
-  Sorting05Icon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
@@ -34,7 +33,6 @@ import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slo
 import {
   BottomSheet,
   Button,
-  Menu,
   RiskConfirmation,
   SearchField,
   Skeleton,
@@ -42,7 +40,6 @@ import {
   Toast,
   UiIcon,
   usePresenceExit,
-  type MenuEntry,
   type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { PanelCloseButton } from "../../PanelCloseButton.tsx";
@@ -85,8 +82,6 @@ export interface ArtifactsLibraryPageFace {
 
 export type ArtifactsLibraryPageProps = ArtifactsLibraryPageFace &
   PropsLocale<"codexhostArtifacts">;
-
-type LibrarySortMode = "recent" | "title";
 
 interface ToastState {
   readonly id: number;
@@ -215,8 +210,6 @@ export function ArtifactsLibraryPage({
   const [groupBy, setGroupBy] = useState<LibraryGroupBy>("flat");
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [query, setQuery] = useState("");
-  const [sortMode, setSortMode] = useState<LibrarySortMode>("recent");
-  const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [filters, setFilters] = useState<ArtifactLibraryFilters>(EMPTY_LIBRARY_FILTERS);
   const [lastVisitAtMs] = useState<number | null>(() => readLastVisitAt());
   const [seenIds, setSeenIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -304,14 +297,6 @@ export function ArtifactsLibraryPage({
     [t],
   );
 
-  const sortMenuItems = useMemo<readonly MenuEntry[]>(
-    () => [
-      { id: "recent", label: t("library.sortRecent"), checked: sortMode === "recent" },
-      { id: "title", label: t("library.sortTitle"), checked: sortMode === "title" },
-    ],
-    [sortMode, t],
-  );
-
   const groupTabs = useMemo<readonly SlidingTabOption<LibraryGroupBy>[]>(
     () => [
       { value: "flat", label: t("library.groupByFlat") },
@@ -352,16 +337,11 @@ export function ArtifactsLibraryPage({
     [activeShareArtifactIds, changedIds, filters, isTrash, lib.items, showChangedOnly],
   );
 
-  const sortedItems = useMemo(() => {
-    if (sortMode === "recent" || filteredItems.length <= 1) return filteredItems;
-    return [...filteredItems].sort((a, b) => a.title.localeCompare(b.title));
-  }, [filteredItems, sortMode]);
-
   const groups = useMemo(
     () =>
       isTrash || groupBy === "flat"
         ? []
-        : groupArtifactsForLibrary(sortedItems, groupBy, {
+        : groupArtifactsForLibrary(filteredItems, groupBy, {
             sessionsById: sessionsState.byId,
             labels: {
               deletedSession: t("library.deletedSession"),
@@ -370,7 +350,7 @@ export function ArtifactsLibraryPage({
               untitledSession: t("library.untitledSession"),
             },
           }),
-    [groupBy, isTrash, sessionsState.byId, sortedItems, t],
+    [filteredItems, groupBy, isTrash, sessionsState.byId, t],
   );
 
   const toggleGroupCollapsed = useCallback((groupKey: string) => {
@@ -383,12 +363,12 @@ export function ArtifactsLibraryPage({
   }, []);
 
   const visibleSelectedItems = useMemo(
-    () => sortedItems.filter((item) => selectedIds.has(item.id)),
-    [selectedIds, sortedItems],
+    () => filteredItems.filter((item) => selectedIds.has(item.id)),
+    [filteredItems, selectedIds],
   );
 
   const allVisibleSelected =
-    sortedItems.length > 0 && visibleSelectedItems.length === sortedItems.length;
+    filteredItems.length > 0 && visibleSelectedItems.length === filteredItems.length;
 
   const handleQuickCreate = useCallback(
     (prompt: string) => {
@@ -438,8 +418,8 @@ export function ArtifactsLibraryPage({
       setSelectedIds(new Set());
       return;
     }
-    setSelectedIds(new Set(sortedItems.map((item) => item.id)));
-  }, [allVisibleSelected, sortedItems]);
+    setSelectedIds(new Set(filteredItems.map((item) => item.id)));
+  }, [allVisibleSelected, filteredItems]);
 
   const handleRequestDeleteCard = useCallback(
     async (item: ArtifactSummary) => {
@@ -543,7 +523,7 @@ export function ArtifactsLibraryPage({
   );
 
   const activeStageId = !isTrash && !isCompactViewport ? lib.selectedId : null;
-  const switcherItems = useMemo(() => (isTrash ? [] : sortedItems), [isTrash, sortedItems]);
+  const switcherItems = useMemo(() => (isTrash ? [] : filteredItems), [filteredItems, isTrash]);
   const hasSearchQuery = query.trim().length > 0;
   const activeFilterCount = countActiveLibraryFilters(filters);
   const hasExtraFilters = activeFilterCount > 0 || showChangedOnly;
@@ -655,7 +635,7 @@ export function ArtifactsLibraryPage({
                       </span>
                       {!lib.loading && (
                         <ArtifactRollingNumber
-                          value={sortedItems.length}
+                          value={filteredItems.length}
                           className={css.countNum}
                         />
                       )}
@@ -706,41 +686,12 @@ export function ArtifactsLibraryPage({
 
                     <div className={css.toolbarRight}>
                       {!isTrash && (
-                        <>
-                          <ArtifactLibraryFilterPopover
-                            filters={filters}
-                            projects={availableProjects}
-                            onChange={setFilters}
-                            t={t}
-                          />
-                          <Menu
-                            open={sortMenuOpen}
-                            onClose={() => setSortMenuOpen(false)}
-                            items={sortMenuItems}
-                            align="end"
-                            portal
-                            compact
-                            onSelect={(id) => {
-                              if (id === "recent" || id === "title") setSortMode(id);
-                            }}
-                            anchor={
-                              <button
-                                type="button"
-                                className={css.toolbarButton}
-                                aria-expanded={sortMenuOpen}
-                                onClick={() => setSortMenuOpen((prev) => !prev)}
-                              >
-                                <UiIcon icon={Sorting05Icon} size={13} />
-                                <span>
-                                  {sortMode === "recent"
-                                    ? t("library.sortRecent")
-                                    : t("library.sortTitle")}
-                                </span>
-                                <UiIcon icon={ArrowDown01Icon} size={12} />
-                              </button>
-                            }
-                          />
-                        </>
+                        <ArtifactLibraryFilterPopover
+                          filters={filters}
+                          projects={availableProjects}
+                          onChange={setFilters}
+                          t={t}
+                        />
                       )}
 
                       <SearchField
@@ -785,10 +736,10 @@ export function ArtifactsLibraryPage({
                     <button
                       type="button"
                       className={css.inlineBrandAction}
-                      disabled={sortedItems.length === 0 || lib.batchDeleting}
+                      disabled={filteredItems.length === 0 || lib.batchDeleting}
                       onClick={handleToggleSelectAllVisible}
                     >
-                      {t("library.multiSelectAll", { count: sortedItems.length })}
+                      {t("library.multiSelectAll", { count: filteredItems.length })}
                     </button>
                     {visibleSelectedItems.length > 0 && (
                       <button
@@ -860,7 +811,7 @@ export function ArtifactsLibraryPage({
                         <Skeleton height={236} className={css.skeletonCard} />
                       </div>
                     ) : null
-                  ) : sortedItems.length === 0 ? (
+                  ) : filteredItems.length === 0 ? (
                     <div className={css.emptyPane}>
                       <span className={css.emptyIconTile} aria-hidden="true">
                         <UiIcon icon={emptyIcon} size={20} />
@@ -932,7 +883,7 @@ export function ArtifactsLibraryPage({
                   ) : (
                     <>
                       <div className={css.grid} data-artifacts-gallery-grid="">
-                        {sortedItems.map(renderCard)}
+                        {filteredItems.map(renderCard)}
                       </div>
 
                       {lib.nextCursor !== null && (

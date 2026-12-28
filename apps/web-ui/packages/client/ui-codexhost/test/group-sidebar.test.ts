@@ -34,7 +34,11 @@ import {
   startGroupListRecovery,
 } from "../src/client/groups/recovery.ts";
 import { resolveSessionGroupPrefixRoom } from "../src/client/groups/SessionGroupPrefix.tsx";
-import { GroupStore, mergeRoomSnapshot } from "../src/client/groups/store.ts";
+import {
+  copyGroupConfiguration,
+  resolveCopiedDefaultMemberIndex,
+} from "../src/client/groups/group-create-seed.ts";
+import { GroupStore, GroupStoreCore, mergeRoomSnapshot } from "../src/client/groups/store.ts";
 
 function makeRoom(
   roomId: string,
@@ -105,6 +109,104 @@ function makeGroupStore(
   });
   return groupStore;
 }
+
+describe("copy group configuration", () => {
+  it("prefills fresh member definitions and keeps a leader hidden from the sidebar", () => {
+    const source = makeRoom(
+      "old-room",
+      "Design Sync",
+      [
+        { memberId: "retired", threadId: "old-removed", status: "removed" },
+        { memberId: "leader", threadId: "old-leader", showInSidebar: false },
+        { memberId: "reviewer", threadId: "old-reviewer" },
+      ],
+      {
+        leaderMemberId: "leader",
+        lightweightMode: true,
+        allowAgentMentions: false,
+        maxAgentHops: 20,
+        relayHopLimit: 0,
+      },
+    );
+    source.members[2]!.roleSlug = "reviewer";
+    const store = makeGroupStore([source]);
+
+    store.openCreateModal(source);
+    expect(store.store.getSnapshot().createModalOpen).toBe(true);
+    expect(store.store.getSnapshot().createSeed).toEqual({
+      title: "Design Sync",
+      defaultCwd: "/workspace/demo",
+      leaderIndex: 0,
+      lightweightMode: true,
+      unmentionedPolicy: "none",
+      unmentionedMemberIndex: null,
+      allowAgentMentions: false,
+      maxAgentHops: 0,
+      members: [
+        { displayName: "leader", harnessId: "claude-code" },
+        { displayName: "reviewer", harnessId: "claude-code", roleSlug: "reviewer" },
+      ],
+    });
+    store.closeCreateModal();
+    store.openCreateModal();
+    expect(store.store.getSnapshot().createSeed).toBeNull();
+  });
+
+  it("maps an explicit fixed recipient through draft removal or reordering without copying IDs", () => {
+    const source = makeRoom(
+      "source",
+      "Review",
+      [
+        { memberId: "gone", threadId: "old-gone", status: "removed" },
+        { memberId: "lead", threadId: "old-lead" },
+        { memberId: "peer", threadId: "old-peer" },
+      ],
+      { leaderMemberId: "lead", unmentionedMemberId: "peer" },
+    );
+    const seed = copyGroupConfiguration(source);
+    expect(seed.unmentionedMemberIndex).toBe(1);
+    expect(resolveCopiedDefaultMemberIndex(seed, [{ copyIndex: 1 }, { copyIndex: 0 }])).toBe(0);
+    expect(resolveCopiedDefaultMemberIndex(seed, [{ copyIndex: 0 }, {}])).toBeNull();
+    expect(
+      copyGroupConfiguration({ ...source, unmentionedMemberId: "lead" }).unmentionedMemberIndex,
+    ).toBe(0);
+    expect(
+      copyGroupConfiguration({
+        ...source,
+        unmentionedMemberId: "lead",
+        leaderSyncedDefaultMember: true,
+      }).unmentionedMemberIndex,
+    ).toBeUndefined();
+  });
+
+  it("does not reuse a projectless room's generated workspace or copy remote participants locally", () => {
+    const source = makeRoom("room-a", "Projectless", [{ memberId: "a", threadId: "old-a" }], {
+      projectlessWorkspace: { workspaceRoot: "/generated", outputDirectory: "/generated/output" },
+      defaultCwd: "/generated",
+    });
+    // The Web shell instantiates Core directly, before attaching the lazy chat runtime.
+    const store = new GroupStoreCore({
+      selectGroupPanel: () => {},
+      closeGroupPanelIfActive: () => {},
+      openNativeThread: () => {},
+      isGroupPanelActive: () => false,
+      markMemberSessionsRead: () => {},
+    });
+
+    store.openCreateModal(source);
+    expect(store.store.getSnapshot().createSeed?.defaultCwd).toBe("");
+    store.closeCreateModal();
+    const remoteRooms: GroupRoom[] = [
+      { ...source, remote: { hostId: "remote-a", displayName: "Remote" } },
+      { ...source, members: [{ ...source.members[0]!, hostId: "remote-a" }] },
+    ];
+    for (const room of remoteRooms) {
+      store.openCreateModal(room);
+      expect(store.store.getSnapshot().createModalOpen).toBe(false);
+      expect(store.store.getSnapshot().createSeed).toBeNull();
+    }
+  });
+});
 
 describe("resolveSessionGroupPrefixRoom", () => {
   it("omits prefix for removed members, hidden sidebar setting, and standalone threads", () => {

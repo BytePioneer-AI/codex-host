@@ -4764,6 +4764,29 @@ it("clears disallowed queued peer relays when enabling or switching leader mode 
   );
 });
 
+it("creates groups with explicit fixed and disabled defaults without overriding leader behavior", async () => {
+  const { create } = await setup();
+  const members = [
+    { kind: "harness", harnessId: "pi", displayName: "Lead" },
+    { kind: "harness", harnessId: "pi", displayName: "Peer" },
+  ];
+  const disabled = await create(members, { leaderMemberIndex: 0, unmentionedMemberIndex: null });
+  expect(disabled.leaderMemberId).toBe(disabled.members[0]!.memberId);
+  expect(disabled.unmentionedMemberId).toBeUndefined();
+  expect(disabled.leaderSyncedDefaultMember).toBeUndefined();
+  for (const index of [0, 1]) {
+    const fixed = await create(members, { leaderMemberIndex: 0, unmentionedMemberIndex: index });
+    expect(fixed.unmentionedMemberId).toBe(fixed.members[index]!.memberId);
+    expect(fixed.leaderSyncedDefaultMember).toBeUndefined();
+  }
+  const noLeader = await create(members, { unmentionedMemberIndex: 1 });
+  expect(noLeader.leaderMemberId).toBeUndefined();
+  expect(noLeader.unmentionedMemberId).toBe(noLeader.members[1]!.memberId);
+  const follow = await create(members, { leaderMemberIndex: 0 });
+  expect(follow.unmentionedMemberId).toBe(follow.members[0]!.memberId);
+  expect(follow.leaderSyncedDefaultMember).toBe(true);
+});
+
 it("distinguishes leader-synced default reply members from user-pinned defaults across switches and clearing", async () => {
   const { call, create } = await setup();
 

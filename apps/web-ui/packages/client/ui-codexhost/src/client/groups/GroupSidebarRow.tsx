@@ -7,6 +7,7 @@ import type { HostObservable, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh
 import type { SidebarGroupMemberExpand } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import {
   IconChevronDownOutlineRegular,
+  IconCopyOutlineRegular,
   IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
   IconPinFillRegular,
@@ -24,7 +25,12 @@ import {
 } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { GroupStore } from "./store.ts";
-import { deriveRoomActivity, formatGroupRelativeTime, roomRemoteHostSummaries } from "./derive.ts";
+import {
+  canCopyGroupConfiguration,
+  deriveRoomActivity,
+  formatGroupRelativeTime,
+  roomRemoteHostSummaries,
+} from "./derive.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
 import css from "./GroupSidebar.module.css";
 
@@ -348,6 +354,17 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
             >
               {t("row.rename")}
             </MenuItemButton>
+            {canCopyGroupConfiguration(room) && (
+              <MenuItemButton
+                icon={<IconCopyOutlineRegular size={14} />}
+                onSelect={() => {
+                  setMenuOpen(false);
+                  groupStore.openCreateModal(room);
+                }}
+              >
+                {t("row.copyConfiguration")}
+              </MenuItemButton>
+            )}
             <MenuItemButton
               separatorBefore
               danger

@@ -473,17 +473,39 @@ export const groupsCreateParamsSchema = z
     avatar: groupRoomAvatarSchema.optional(),
     defaultCwd: nonblankString.optional(),
     leaderMemberIndex: nonnegativeInteger.optional(),
+    /** Omitted: normal leader default. Null: no default wake. Index: fixed recipient. */
+    unmentionedMemberIndex: nonnegativeInteger.nullable().optional(),
     members: z.array(groupCreateMemberInputSchema),
   })
-  .superRefine(({ leaderMemberIndex, members }, context) => {
-    if (leaderMemberIndex !== undefined && leaderMemberIndex >= members.length) {
-      context.addIssue({
-        code: "custom",
-        path: ["leaderMemberIndex"],
-        message: "Leader member index must reference a member in the room",
-      });
-    }
-  });
+  .superRefine(
+    ({ leaderMemberIndex, unmentionedMemberIndex, unmentionedPolicy, members }, context) => {
+      if (leaderMemberIndex !== undefined && leaderMemberIndex >= members.length) {
+        context.addIssue({
+          code: "custom",
+          path: ["leaderMemberIndex"],
+          message: "Leader member index must reference a member in the room",
+        });
+      }
+      if (typeof unmentionedMemberIndex === "number" && unmentionedMemberIndex >= members.length) {
+        context.addIssue({
+          code: "custom",
+          path: ["unmentionedMemberIndex"],
+          message: "Default member index must reference a member in the room",
+        });
+      }
+      if (
+        unmentionedMemberIndex !== undefined &&
+        unmentionedPolicy !== undefined &&
+        unmentionedPolicy !== "none"
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["unmentionedMemberIndex"],
+          message: 'An explicit default member requires unmentionedPolicy "none"',
+        });
+      }
+    },
+  );
 export const groupsCreateResultSchema = z.object({ room: groupRoomSchema });
 export const groupsUpdateParamsSchema = z
   .strictObject({

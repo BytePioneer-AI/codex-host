@@ -5,9 +5,11 @@ import {
   type CodeBuddyRuntimeProfile,
 } from "@codexhost/adapter-codebuddy";
 import type {
+  HarnessInspection,
   HarnessResult,
   HarnessSession,
   InspectHarnessAccountInput,
+  InspectHarnessInput,
   OpenSessionInput,
 } from "@codexhost/harness-adapter";
 import type {
@@ -119,6 +121,17 @@ export class WorkBuddyAdapter extends CodeBuddyAdapter {
       inspect: (input) => this.inspect(input),
       dependencies: authDependencies,
     });
+  }
+
+  override inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
+    // WorkBuddy's bundled CLI answers ACP `initialize` even when signed out and enforces
+    // authentication only during `session/new`, so availability probes reuse the ephemeral
+    // full inspection path instead of stopping after `initialize`.
+    if (input.purpose === "availability") {
+      const { purpose: _purpose, ...rest } = input;
+      return super.inspect(rest);
+    }
+    return super.inspect(input);
   }
 
   override async open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>> {

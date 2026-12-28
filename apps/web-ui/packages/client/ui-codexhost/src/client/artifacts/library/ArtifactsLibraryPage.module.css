@@ -1,4 +1,4 @@
-/* CodexHost Artifacts workbench: single-row top bar with first-class view tabs & +New menu, kind/search toolbar, and gallery grid. */
+/* CodexHost Artifacts workbench: single-row top bar with first-class view tabs, monochrome composer deck, kind/search toolbar, and gallery grid. */
 
 .page {
   display: flex;
@@ -117,21 +117,6 @@
   align-items: center;
   gap: 6px;
   flex: none;
-}
-
-.newButton {
-  height: 30px;
-  padding: 0 11px;
-  gap: 5px;
-  border-radius: var(--dsw-radius-md);
-  white-space: nowrap;
-}
-
-.newButtonChevron {
-  display: inline-flex;
-  align-items: center;
-  margin-left: -1px;
-  opacity: 0.85;
 }
 
 .trashButton {
@@ -712,7 +697,6 @@
 }
 
 @media (pointer: coarse) {
-  .newButton,
   .trashButton,
   .toolbarButton,
   .toolbarRight .searchField,

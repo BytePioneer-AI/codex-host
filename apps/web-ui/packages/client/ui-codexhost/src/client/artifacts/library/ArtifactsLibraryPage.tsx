@@ -1,4 +1,4 @@
-/** CodexHost Artifacts workbench: single-row top bar with unified +New menu, kind/search toolbar, and gallery/project/session/book views. */
+/** CodexHost Artifacts workbench: single-row top bar, monochrome composer deck, kind/search toolbar, and gallery/project/session/book views. */
 import {
   useCallback,
   useEffect,
@@ -10,7 +10,6 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  Add01Icon,
   Alert02Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
@@ -20,12 +19,10 @@ import {
   CheckmarkSquare02Icon,
   Delete02Icon,
   File02Icon,
-  FileEditIcon,
   Folder01Icon,
   Image01Icon,
   Layers01Icon,
   MessageMultiple02Icon,
-  PencilEdit02Icon,
   Table01Icon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
@@ -38,7 +35,6 @@ import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slo
 import {
   BottomSheet,
   Button,
-  Menu,
   RiskConfirmation,
   SearchField,
   Skeleton,
@@ -46,7 +42,6 @@ import {
   Toast,
   UiIcon,
   usePresenceExit,
-  type MenuEntry,
   type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { PanelCloseButton } from "../../PanelCloseButton.tsx";
@@ -118,6 +113,38 @@ const EMPTY_SESSIONS_STATE: SessionListState = {
 const noopSubscribe = (): (() => void) => () => {};
 const getEmptySessions = (): SessionListState => EMPTY_SESSIONS_STATE;
 const GROUP_COLLAPSE_EXIT_MS = 140;
+const MAX_BLANK_TITLE_CHARS = 60;
+
+export function buildBlankArtifactDraft(params: {
+  readonly kind: "document" | "diagram";
+  readonly customTitle?: string | undefined;
+  readonly untitledDocument: string;
+  readonly untitledWhiteboard: string;
+}): {
+  readonly kind: "document" | "diagram";
+  readonly title: string;
+  readonly entryPath: string;
+  readonly content: string;
+} {
+  const trimmedTitle = params.customTitle?.trim() ?? "";
+  const hasCustomTitle = trimmedTitle.length > 0;
+  const title = hasCustomTitle
+    ? trimmedTitle.slice(0, MAX_BLANK_TITLE_CHARS)
+    : params.kind === "document"
+      ? params.untitledDocument
+      : params.untitledWhiteboard;
+  const entryPath = params.kind === "document" ? "document.md" : "whiteboard.excalidraw";
+  const content =
+    params.kind === "document"
+      ? `# ${hasCustomTitle ? trimmedTitle : title}\n\n`
+      : DEFAULT_BLANK_EXCALIDRAW_CONTENT;
+  return {
+    kind: params.kind,
+    title,
+    entryPath,
+    content,
+  };
+}
 
 type LibraryViewMode = LibraryGroupBy | "book";
 
@@ -263,7 +290,6 @@ export function ArtifactsLibraryPage({
   const [stageInitialMode, setStageInitialMode] = useState<ArtifactViewerMode | undefined>(
     undefined,
   );
-  const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [creatingManual, setCreatingManual] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
 
@@ -358,59 +384,6 @@ export function ArtifactsLibraryPage({
       { value: "book", label: t("library.groupByBook") },
     ],
     [t],
-  );
-
-  const newMenuItems = useMemo<readonly MenuEntry[]>(
-    () => [
-      { type: "label", id: "sec-manual", text: t("library.newSectionManual") },
-      {
-        id: "manual-doc",
-        label: t("library.newBlankDoc"),
-        value: t("library.newBlankDocSub"),
-        icon: <UiIcon icon={FileEditIcon} size={14} />,
-        disabled: creatingManual,
-      },
-      {
-        id: "manual-whiteboard",
-        label: t("library.newBlankWhiteboard"),
-        value: t("library.newBlankWhiteboardSub"),
-        icon: <UiIcon icon={PencilEdit02Icon} size={14} />,
-        disabled: creatingManual,
-      },
-      { type: "separator", id: "sep-agent" },
-      { type: "label", id: "sec-agent", text: t("library.newSectionAgent") },
-      {
-        id: "agent-doc",
-        label: t("library.createDocTitle"),
-        icon: <UiIcon icon={File02Icon} size={14} />,
-      },
-      {
-        id: "agent-diagram",
-        label: t("library.createDiagramTitle"),
-        icon: <UiIcon icon={WorkflowSquare01Icon} size={14} />,
-      },
-      {
-        id: "agent-whiteboard",
-        label: t("library.createWhiteboardTitle"),
-        icon: <UiIcon icon={PencilEdit02Icon} size={14} />,
-      },
-      {
-        id: "agent-web",
-        label: t("library.createWebTitle"),
-        icon: <UiIcon icon={BrowserIcon} size={14} />,
-      },
-      {
-        id: "agent-data",
-        label: t("library.createDataTitle"),
-        icon: <UiIcon icon={Table01Icon} size={14} />,
-      },
-      {
-        id: "agent-image",
-        label: t("library.createImageTitle"),
-        icon: <UiIcon icon={Image01Icon} size={14} />,
-      },
-    ],
-    [creatingManual, t],
   );
 
   const activeShareArtifactIds = useMemo(
@@ -541,31 +514,32 @@ export function ArtifactsLibraryPage({
 
   const handleQuickCreate = useCallback(
     (prompt: string) => {
-      void artifactsStore.dispatchAskAgent({ target: "new", prompt }).then((outcome) => {
+      const trimmed = prompt.trim();
+      if (trimmed.length === 0) return;
+      void artifactsStore.dispatchAskAgent({ target: "new", prompt: trimmed }).then((outcome) => {
         if (outcome === "unavailable") {
           onClose?.();
-          artifactsStore.insertTextIntoActiveComposer(prompt);
+          artifactsStore.insertTextIntoActiveComposer(trimmed);
         }
       });
     },
     [onClose],
   );
 
-  const handleCreateManual = useCallback(
-    async (kind: "document" | "diagram") => {
+  const handleCreateBlank = useCallback(
+    async (kind: "document" | "diagram", customTitle?: string) => {
       if (creatingManual) return;
       setCreatingManual(true);
       try {
-        const title =
-          kind === "document" ? t("library.untitledDocument") : t("library.untitledWhiteboard");
-        const entryPath = kind === "document" ? "document.md" : "whiteboard.excalidraw";
-        const content = kind === "document" ? `# ${title}\n\n` : DEFAULT_BLANK_EXCALIDRAW_CONTENT;
+        const draftPayload = buildBlankArtifactDraft({
+          kind,
+          customTitle,
+          untitledDocument: t("library.untitledDocument"),
+          untitledWhiteboard: t("library.untitledWhiteboard"),
+        });
         const selectedProjectPath = filters.projects.length === 1 ? filters.projects[0] : undefined;
         const created = await createUserArtifact({
-          kind,
-          title,
-          entryPath,
-          content,
+          ...draftPayload,
           ...(selectedProjectPath !== undefined ? { projectPath: selectedProjectPath } : {}),
         });
         artifactsStore.recordSummary(created.artifact);
@@ -582,29 +556,6 @@ export function ArtifactsLibraryPage({
       }
     },
     [creatingManual, filters.projects, isCompactViewport, notify, t, tab],
-  );
-
-  const handleNewMenuSelect = useCallback(
-    (id: string) => {
-      if (id === "manual-doc") {
-        void handleCreateManual("document");
-      } else if (id === "manual-whiteboard") {
-        void handleCreateManual("diagram");
-      } else if (id === "agent-doc") {
-        handleQuickCreate(t("library.createDocPrompt"));
-      } else if (id === "agent-diagram") {
-        handleQuickCreate(t("library.createDiagramPrompt"));
-      } else if (id === "agent-whiteboard") {
-        handleQuickCreate(t("library.createWhiteboardPrompt"));
-      } else if (id === "agent-web") {
-        handleQuickCreate(t("library.createWebPrompt"));
-      } else if (id === "agent-data") {
-        handleQuickCreate(t("library.createDataPrompt"));
-      } else if (id === "agent-image") {
-        handleQuickCreate(t("library.createImagePrompt"));
-      }
-    },
-    [handleCreateManual, handleQuickCreate, t],
   );
 
   const handleOpenCard = useCallback(
@@ -877,36 +828,9 @@ export function ArtifactsLibraryPage({
               </div>
 
               <div className={css.headerActions}>
-                <Menu
-                  open={newMenuOpen}
-                  onClose={() => setNewMenuOpen(false)}
-                  items={newMenuItems}
-                  align="end"
-                  portal
-                  onSelect={handleNewMenuSelect}
-                  anchor={
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      className={css.newButton}
-                      disabled={creatingManual}
-                      aria-expanded={newMenuOpen}
-                      aria-haspopup="menu"
-                      data-artifacts-new-button=""
-                      icon={<UiIcon icon={Add01Icon} size={14} />}
-                      onClick={() => setNewMenuOpen((prev) => !prev)}
-                    >
-                      <span>{t("library.newButton")}</span>
-                      <span className={css.newButtonChevron} aria-hidden="true">
-                        <UiIcon icon={ArrowDown01Icon} size={13} />
-                      </span>
-                    </Button>
-                  }
-                />
-
                 <Button
                   size="sm"
-                  variant={isTrash ? "tinted" : "ghost"}
+                  variant={isTrash ? "outline" : "ghost"}
                   className={css.trashButton}
                   aria-pressed={isTrash}
                   icon={<UiIcon icon={Delete02Icon} size={14} />}
@@ -924,13 +848,23 @@ export function ArtifactsLibraryPage({
               </div>
             </header>
 
-            {isEmptyShowcase && !isTrash ? (
+            {!isTrash && (
               <ArtifactCreateDeck
                 creatingManual={creatingManual}
-                onCreateBlank={(kind) => void handleCreateManual(kind)}
+                onCreateBlank={(kind, customTitle) => void handleCreateBlank(kind, customTitle)}
                 onCreateDraft={handleQuickCreate}
                 t={t}
               />
+            )}
+
+            {isEmptyShowcase && !isTrash ? (
+              <div className={css.emptyPane} data-artifacts-empty-library="">
+                <span className={css.emptyIconTile} aria-hidden="true">
+                  <UiIcon icon={Layers01Icon} size={20} />
+                </span>
+                <p className={css.emptyTitle}>{t("library.empty")}</p>
+                <p className={css.emptyHint}>{t("library.emptyHint")}</p>
+              </div>
             ) : (
               <>
                 <div className={css.toolbar}>

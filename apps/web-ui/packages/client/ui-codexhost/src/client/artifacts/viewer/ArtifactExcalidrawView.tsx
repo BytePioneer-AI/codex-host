@@ -31,6 +31,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactViewerMode } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
+import { ArtifactBlankAiBar, isBlankExcalidrawContent } from "./ArtifactBlankAiBar.tsx";
 import { readIsDarkTheme, subscribeIsDarkTheme } from "./diagram-utils.ts";
 import type { ExcalidrawCanvasHandle } from "./ExcalidrawCanvas.tsx";
 import css from "./ArtifactExcalidrawView.module.css";
@@ -40,6 +41,7 @@ const LazyExcalidrawCanvas = lazy(() => import("./ExcalidrawCanvas.tsx"));
 export interface ArtifactExcalidrawViewProps {
   readonly artifactId: string;
   readonly title?: string | undefined;
+  readonly projectPath?: string | null | undefined;
   readonly version: number;
   readonly entryPath: string;
   readonly content: string;
@@ -108,6 +110,7 @@ function precheckExcalidrawJson(rawContent: string): string | null {
 export function ArtifactExcalidrawView({
   artifactId,
   title,
+  projectPath,
   version,
   entryPath,
   content,
@@ -148,6 +151,11 @@ export function ArtifactExcalidrawView({
   const [isDirty, setIsDirty] = useState(false);
   const [canvasParseError, setCanvasParseError] = useState<string | null>(null);
   const [sourceSnapshot, setSourceSnapshot] = useState<string>(content);
+  const [dismissedBlankAi, setDismissedBlankAi] = useState(false);
+
+  useEffect(() => {
+    setDismissedBlankAi(false);
+  }, [artifactId]);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<ExcalidrawCanvasHandle | null>(null);
@@ -283,6 +291,13 @@ export function ArtifactExcalidrawView({
 
   const showCanvas = parseError === null;
   const viewModeEnabled = displayTab === "view" || isDeleted;
+  const showBlankAiBar =
+    showCanvas &&
+    displayTab === "edit" &&
+    !isDeleted &&
+    !isDirty &&
+    !dismissedBlankAi &&
+    isBlankExcalidrawContent(content);
 
   return (
     <div
@@ -340,6 +355,20 @@ export function ArtifactExcalidrawView({
           <Button variant="outline" size="sm" onClick={() => handleTabChange("source")}>
             {copy.sourceTab}
           </Button>
+        </div>
+      ) : null}
+
+      {showBlankAiBar ? (
+        <div className={css.blankAiOverlay} data-excalidraw-blank-ai="">
+          <ArtifactBlankAiBar
+            kind="whiteboard"
+            artifactId={artifactId}
+            title={title}
+            entryPath={entryPath}
+            projectPath={projectPath}
+            onDismiss={() => setDismissedBlankAi(true)}
+            onNotify={onNotify}
+          />
         </div>
       ) : null}
 

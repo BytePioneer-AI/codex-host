@@ -1,24 +1,56 @@
-/** Clean CodexHost original empty-state welcome board for an unpopulated Artifacts library. */
-import { useMemo, type ReactNode } from "react";
+/** Monochrome Artifacts creation workbench: single-row composer input plus 6 unified artifact entry chips. */
 import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import {
+  ArrowUp02Icon,
   BrowserIcon,
   File02Icon,
-  FileEditIcon,
   Image01Icon,
-  Layers01Icon,
   PencilEdit02Icon,
+  SparklesIcon,
   Table01Icon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
-import { Button, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Tooltip,
+  UiIcon,
+  observeComposition,
+  type UiIconData,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactsTranslate } from "../locales.ts";
 import css from "./ArtifactCreateDeck.module.css";
 
+export type ArtifactCreateEntryKind =
+  "document" | "whiteboard" | "diagram" | "web" | "data" | "image";
+
 export interface ArtifactCreateDeckProps {
   readonly creatingManual?: boolean | undefined;
-  readonly onCreateBlank: (kind: "document" | "diagram") => void;
+  readonly onCreateBlank: (kind: "document" | "diagram", customTitle?: string) => void;
   readonly onCreateDraft: (prompt: string) => void;
   readonly t: ArtifactsTranslate;
+}
+
+interface CreateEntryDef {
+  readonly kind: ArtifactCreateEntryKind;
+  readonly icon: UiIconData;
+  readonly label: string;
+  readonly tooltip: string;
+  readonly mode: "blank" | "draft";
+  readonly blankKind?: "document" | "diagram" | undefined;
+  readonly draftPrompt?: string | undefined;
+}
+
+export function buildKindDraftPrompt(basePrompt: string, userInput: string): string {
+  const trimmed = userInput.trim();
+  if (trimmed.length === 0) return basePrompt;
+  return `${basePrompt}${trimmed}`;
 }
 
 export function ArtifactCreateDeck({
@@ -27,104 +59,181 @@ export function ArtifactCreateDeck({
   onCreateDraft,
   t,
 }: ArtifactCreateDeckProps): ReactNode {
-  const agentTemplates = useMemo(
-    () =>
-      [
-        {
-          id: "document",
-          icon: File02Icon,
-          label: t("library.createDocTitle"),
-          prompt: t("library.createDocPrompt"),
-        },
-        {
-          id: "diagram",
-          icon: WorkflowSquare01Icon,
-          label: t("library.createDiagramTitle"),
-          prompt: t("library.createDiagramPrompt"),
-        },
-        {
-          id: "whiteboard",
-          icon: PencilEdit02Icon,
-          label: t("library.createWhiteboardTitle"),
-          prompt: t("library.createWhiteboardPrompt"),
-        },
-        {
-          id: "web",
-          icon: BrowserIcon,
-          label: t("library.createWebTitle"),
-          prompt: t("library.createWebPrompt"),
-        },
-        {
-          id: "data",
-          icon: Table01Icon,
-          label: t("library.createDataTitle"),
-          prompt: t("library.createDataPrompt"),
-        },
-        {
-          id: "image",
-          icon: Image01Icon,
-          label: t("library.createImageTitle"),
-          prompt: t("library.createImagePrompt"),
-        },
-      ] as const,
+  const [draft, setDraft] = useState("");
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (input === null) return;
+    const guard = observeComposition(input.ownerDocument);
+    compositionRef.current = guard;
+    return () => {
+      guard.dispose();
+      if (compositionRef.current === guard) compositionRef.current = null;
+    };
+  }, []);
+
+  const trimmedDraft = draft.trim();
+  const canSubmit = trimmedDraft.length > 0;
+
+  const handleSubmit = useCallback(() => {
+    const text = draft.trim();
+    if (text.length === 0) return;
+    setDraft("");
+    onCreateDraft(text);
+  }, [draft, onCreateDraft]);
+
+  const handleKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLInputElement>) => {
+      if (
+        event.key !== "Enter" ||
+        event.shiftKey ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      // oxlint-disable-next-line typescript/no-deprecated -- IME 229 covers engines without isComposing.
+      const fallbackComposing = event.nativeEvent.isComposing || event.keyCode === 229;
+      const guarded =
+        compositionRef.current !== null
+          ? compositionRef.current.guards(event.nativeEvent) || fallbackComposing
+          : fallbackComposing;
+      if (guarded) return;
+      event.preventDefault();
+      handleSubmit();
+    },
+    [handleSubmit],
+  );
+
+  const entries = useMemo<readonly CreateEntryDef[]>(
+    () => [
+      {
+        kind: "document",
+        icon: File02Icon,
+        label: t("library.createDocTitle"),
+        tooltip: t("library.createDocTip"),
+        mode: "blank",
+        blankKind: "document",
+      },
+      {
+        kind: "whiteboard",
+        icon: PencilEdit02Icon,
+        label: t("library.createWhiteboardTitle"),
+        tooltip: t("library.createWhiteboardTip"),
+        mode: "blank",
+        blankKind: "diagram",
+      },
+      {
+        kind: "diagram",
+        icon: WorkflowSquare01Icon,
+        label: t("library.createDiagramTitle"),
+        tooltip: t("library.createDiagramTip"),
+        mode: "draft",
+        draftPrompt: t("library.createDiagramPrompt"),
+      },
+      {
+        kind: "web",
+        icon: BrowserIcon,
+        label: t("library.createWebTitle"),
+        tooltip: t("library.createWebTip"),
+        mode: "draft",
+        draftPrompt: t("library.createWebPrompt"),
+      },
+      {
+        kind: "data",
+        icon: Table01Icon,
+        label: t("library.createDataTitle"),
+        tooltip: t("library.createDataTip"),
+        mode: "draft",
+        draftPrompt: t("library.createDataPrompt"),
+      },
+      {
+        kind: "image",
+        icon: Image01Icon,
+        label: t("library.createImageTitle"),
+        tooltip: t("library.createImageTip"),
+        mode: "draft",
+        draftPrompt: t("library.createImagePrompt"),
+      },
+    ],
     [t],
+  );
+
+  const handleEntryClick = useCallback(
+    (entry: CreateEntryDef) => {
+      const currentInput = draft.trim();
+      if (entry.mode === "blank" && entry.blankKind !== undefined) {
+        if (creatingManual) return;
+        if (currentInput.length > 0) setDraft("");
+        onCreateBlank(entry.blankKind, currentInput.length > 0 ? currentInput : undefined);
+        return;
+      }
+      if (entry.draftPrompt !== undefined) {
+        if (currentInput.length > 0) setDraft("");
+        onCreateDraft(buildKindDraftPrompt(entry.draftPrompt, currentInput));
+      }
+    },
+    [creatingManual, draft, onCreateBlank, onCreateDraft],
   );
 
   return (
     <section
-      className={css.board}
-      aria-label={t("library.emptyWelcomeTitle")}
-      data-artifacts-create-deck="empty"
+      className={css.deck}
+      aria-label={t("library.composerAria")}
+      data-artifacts-create-deck="composer"
     >
-      <div className={css.hero}>
-        <span className={css.emblem} aria-hidden="true">
-          <UiIcon icon={Layers01Icon} size={22} />
+      <div className={css.inputBar}>
+        <span className={css.leadingIcon} aria-hidden="true">
+          <UiIcon icon={SparklesIcon} size={16} />
         </span>
-        <h2 className={css.title}>{t("library.emptyWelcomeTitle")}</h2>
-        <p className={css.hint}>{t("library.emptyWelcomeHint")}</p>
 
-        <div className={css.manualActions}>
-          <Button
-            variant="primary"
-            size="md"
-            className={css.primaryAction}
-            disabled={creatingManual}
-            icon={<UiIcon icon={FileEditIcon} size={15} />}
-            onClick={() => onCreateBlank("document")}
-          >
-            {t("library.newBlankDoc")}
-          </Button>
-          <Button
-            variant="outline"
-            size="md"
-            className={css.secondaryAction}
-            disabled={creatingManual}
-            icon={<UiIcon icon={PencilEdit02Icon} size={15} />}
-            onClick={() => onCreateBlank("diagram")}
-          >
-            {t("library.newBlankWhiteboard")}
-          </Button>
-        </div>
+        <input
+          ref={inputRef}
+          type="text"
+          className={css.input}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder={t("library.composerPlaceholder")}
+          aria-label={t("library.composerPlaceholder")}
+          data-artifacts-composer-input=""
+        />
+
+        <button
+          type="button"
+          className={css.submitButton}
+          disabled={!canSubmit}
+          aria-label={t("library.composerSubmit")}
+          data-artifacts-composer-submit=""
+          onClick={handleSubmit}
+        >
+          <UiIcon icon={ArrowUp02Icon} size={15} />
+        </button>
       </div>
 
-      <div className={css.agentSection}>
-        <span className={css.agentHeading}>{t("library.createHeading")}</span>
-        <div className={css.chipRow}>
-          {agentTemplates.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={css.chip}
-              data-kind={item.id}
-              onClick={() => onCreateDraft(item.prompt)}
-            >
-              <span className={css.chipIcon} aria-hidden="true">
-                <UiIcon icon={item.icon} size={14} />
-              </span>
-              <span className={css.chipLabel}>{item.label}</span>
-            </button>
-          ))}
-        </div>
+      <div className={css.entryRow} role="group" aria-label={t("library.composerAria")}>
+        {entries.map((entry) => {
+          const disabled = entry.mode === "blank" && creatingManual;
+          return (
+            <Tooltip key={entry.kind} label={entry.tooltip} side="bottom" delayMs={280} portal>
+              <button
+                type="button"
+                className={css.entry}
+                data-create-kind={entry.kind}
+                disabled={disabled}
+                onClick={() => handleEntryClick(entry)}
+              >
+                <span className={css.entryIcon} aria-hidden="true">
+                  <UiIcon icon={entry.icon} size={14} />
+                </span>
+                <span className={css.entryLabel}>{entry.label}</span>
+              </button>
+            </Tooltip>
+          );
+        })}
       </div>
     </section>
   );

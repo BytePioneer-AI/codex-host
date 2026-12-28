@@ -23,6 +23,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { artifactsStore, resolveDefaultAskTarget } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
+import { ArtifactBlankAiBar, isBlankMarkdownDraft } from "./ArtifactBlankAiBar.tsx";
 import {
   ArtifactEditorFormatPill,
   EMPTY_FORMAT_STATE,
@@ -38,6 +39,9 @@ export interface ConflictState {
 }
 
 export interface ArtifactDocumentEditorProps {
+  readonly artifactId?: string | undefined;
+  readonly title?: string | undefined;
+  readonly projectPath?: string | null | undefined;
   readonly entryPath: string;
   readonly canSplitEdit: boolean;
   readonly draft: string;
@@ -249,6 +253,9 @@ function applySourceFormatCommand(
 }
 
 export function ArtifactDocumentEditor({
+  artifactId,
+  title,
+  projectPath,
   entryPath,
   canSplitEdit,
   draft,
@@ -274,10 +281,21 @@ export function ArtifactDocumentEditor({
   const [showConflictDiff, setShowConflictDiff] = useState(false);
   const [dismissedConflict, setDismissedConflict] = useState<ConflictState | null>(null);
   const [mergingWithAgent, setMergingWithAgent] = useState(false);
+  const [dismissedBlankAi, setDismissedBlankAi] = useState(false);
 
   const effectiveEditLayout: EditLayout =
     !canSplitEdit && editLayout === "split" ? "source" : editLayout;
   const activeConflict = conflict !== null && conflict !== dismissedConflict ? conflict : null;
+  const showBlankAiBar =
+    artifactId !== undefined &&
+    artifactId.length > 0 &&
+    !dismissedBlankAi &&
+    activeConflict === null &&
+    isBlankMarkdownDraft(draft);
+
+  useEffect(() => {
+    setDismissedBlankAi(false);
+  }, [artifactId]);
 
   useEffect(() => {
     if (conflict === null) {
@@ -538,6 +556,18 @@ export function ArtifactDocumentEditor({
               </div>
             )}
           </div>
+        )}
+
+        {showBlankAiBar && artifactId !== undefined && (
+          <ArtifactBlankAiBar
+            kind="document"
+            artifactId={artifactId}
+            title={title}
+            entryPath={entryPath}
+            projectPath={projectPath}
+            onDismiss={() => setDismissedBlankAi(true)}
+            onNotify={onNotify}
+          />
         )}
 
         <div className={css.canvasArea}>

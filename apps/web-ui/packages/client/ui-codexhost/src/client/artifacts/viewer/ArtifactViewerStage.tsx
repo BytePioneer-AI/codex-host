@@ -278,6 +278,7 @@ export function ArtifactViewerStage({
                     <ArtifactExcalidrawView
                       artifactId={artifactId}
                       title={detail.artifact.title}
+                      projectPath={detail.artifact.projectPath}
                       version={activeVersion}
                       entryPath={detail.artifact.entryPath}
                       content={content}

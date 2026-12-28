@@ -763,6 +763,9 @@ export function ArtifactDocumentView({
 
     return (
       <ArtifactDocumentEditor
+        artifactId={artifactId}
+        title={title}
+        projectPath={projectPath}
         entryPath={entryPath}
         canSplitEdit={canSplitEdit}
         draft={draft}

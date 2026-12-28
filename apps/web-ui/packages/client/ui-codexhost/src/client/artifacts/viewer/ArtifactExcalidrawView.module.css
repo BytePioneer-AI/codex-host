@@ -90,6 +90,18 @@
   font: var(--dsw-font-xxs-12);
 }
 
+/* Non-blocking floating AI drafting bar over blank Excalidraw canvas (below top toolbar & hint line). */
+.blankAiOverlay {
+  position: absolute;
+  top: 104px;
+  left: 16px;
+  right: 16px;
+  z-index: 18;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
 /* Floating unsaved-changes capsule bar */
 .saveBar {
   position: absolute;
@@ -148,6 +160,12 @@
 }
 
 @media (max-width: 730px) {
+  .blankAiOverlay {
+    top: 68px;
+    left: 12px;
+    right: 12px;
+  }
+
   .dock {
     bottom: 62px;
   }

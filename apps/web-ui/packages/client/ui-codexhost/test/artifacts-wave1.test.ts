@@ -1,3 +1,6 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ARTIFACT_ERROR_CODES,
@@ -21,6 +24,13 @@ import {
   DEFAULT_BLANK_MARKDOWN_CONTENT,
 } from "../src/client/artifacts/artifacts-api-extra.ts";
 import { ArtifactsStore } from "../src/client/artifacts/artifacts-store.ts";
+import type { ArtifactsLocaleKey, ArtifactsTranslate } from "../src/client/artifacts/locales.ts";
+import zhLocale from "../src/client/artifacts/locales/zh.json";
+import {
+  ArtifactCreateDeck,
+  buildKindDraftPrompt,
+} from "../src/client/artifacts/library/ArtifactCreateDeck.tsx";
+import { buildBlankArtifactDraft } from "../src/client/artifacts/library/ArtifactsLibraryPage.tsx";
 import {
   clearArtifactThumbnailCache,
   getCachedArtifactThumbnail,
@@ -935,5 +945,264 @@ describe("artifact-thumbnail-cache", () => {
     if (excalidrawPayload?.kind === "diagram") {
       expect(excalidrawPayload.image.src).toContain("data:image/svg+xml");
     }
+  });
+});
+
+describe("ArtifactCreateDeck monochrome composer workbench", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+  const activeRoots: Array<{ readonly root: Root; readonly host: HTMLElement }> = [];
+
+  const t: ArtifactsTranslate = (
+    key: ArtifactsLocaleKey,
+    params?: Record<string, string | number>,
+  ) => {
+    let template: string = zhLocale[key] ?? key;
+    if (params !== undefined) {
+      for (const [paramKey, value] of Object.entries(params)) {
+        template = template.replaceAll(`{${paramKey}}`, String(value));
+      }
+    }
+    return template;
+  };
+
+  function mountDeck(props: {
+    readonly creatingManual?: boolean;
+    readonly onCreateBlank: (kind: "document" | "diagram", customTitle?: string) => void;
+    readonly onCreateDraft: (prompt: string) => void;
+  }): HTMLElement {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    act(() => {
+      root.render(createElement(ArtifactCreateDeck, { ...props, t }));
+    });
+    activeRoots.push({ root, host });
+    return host;
+  }
+
+  function setInputValue(input: HTMLInputElement, value: string): void {
+    const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    act(() => {
+      valueSetter?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  afterEach(() => {
+    while (activeRoots.length > 0) {
+      const entry = activeRoots.pop()!;
+      act(() => {
+        entry.root.unmount();
+      });
+      entry.host.remove();
+    }
+    document.body.innerHTML = "";
+  });
+
+  it("renders composer bar and 6 unique artifact entries, submitting trimmed text on Enter and click", () => {
+    const onCreateBlank = vi.fn();
+    const onCreateDraft = vi.fn();
+    const host = mountDeck({ onCreateBlank, onCreateDraft });
+
+    const kindButtons = Array.from(host.querySelectorAll<HTMLButtonElement>("[data-create-kind]"));
+    expect(kindButtons.map((btn) => btn.dataset.createKind)).toEqual([
+      "document",
+      "whiteboard",
+      "diagram",
+      "web",
+      "data",
+      "image",
+    ]);
+
+    const input = host.querySelector<HTMLInputElement>("[data-artifacts-composer-input]")!;
+    const submitBtn = host.querySelector<HTMLButtonElement>("[data-artifacts-composer-submit]")!;
+    expect(submitBtn.disabled).toBe(true);
+
+    // Whitespace-only input keeps submit disabled and ignores Enter.
+    setInputValue(input, "   ");
+    expect(submitBtn.disabled).toBe(true);
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(onCreateDraft).not.toHaveBeenCalled();
+
+    // Non-empty input submits on Enter and clears composer.
+    setInputValue(input, "  对比三种缓存架构  ");
+    expect(submitBtn.disabled).toBe(false);
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(onCreateDraft).toHaveBeenCalledTimes(1);
+    expect(onCreateDraft).toHaveBeenLastCalledWith("对比三种缓存架构");
+    expect(input.value).toBe("");
+    expect(submitBtn.disabled).toBe(true);
+
+    // Clicking the submit button submits trimmed text and clears composer.
+    setInputValue(input, "  季度营收看板  ");
+    act(() => {
+      submitBtn.click();
+    });
+    expect(onCreateDraft).toHaveBeenCalledTimes(2);
+    expect(onCreateDraft).toHaveBeenLastCalledWith("季度营收看板");
+    expect(input.value).toBe("");
+  });
+
+  it("guards Enter submission during CJK IME composition and late closing Enter", () => {
+    const onCreateBlank = vi.fn();
+    const onCreateDraft = vi.fn();
+    const host = mountDeck({ onCreateBlank, onCreateDraft });
+    const input = host.querySelector<HTMLInputElement>("[data-artifacts-composer-input]")!;
+
+    setInputValue(input, "架构设计");
+
+    // Enter while composing is ignored.
+    act(() => {
+      input.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true }),
+      );
+    });
+    expect(onCreateDraft).not.toHaveBeenCalled();
+    expect(input.value).toBe("架构设计");
+
+    // Late Enter right after compositionend before keyup is also guarded by observeComposition.
+    act(() => {
+      input.dispatchEvent(new Event("compositionend", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(onCreateDraft).not.toHaveBeenCalled();
+    expect(input.value).toBe("架构设计");
+
+    // keyCode 229 fallback guard.
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
+      const imeEvent = new KeyboardEvent("keydown", { key: "Enter", bubbles: true });
+      Object.defineProperty(imeEvent, "keyCode", { value: 229 });
+      input.dispatchEvent(imeEvent);
+    });
+    expect(onCreateDraft).not.toHaveBeenCalled();
+
+    // Normal Enter after composition finishes submits cleanly.
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(onCreateDraft).toHaveBeenCalledTimes(1);
+    expect(onCreateDraft).toHaveBeenCalledWith("架构设计");
+    expect(input.value).toBe("");
+  });
+
+  it("creates blank document/whiteboard directly and links composer text as custom title", () => {
+    const onCreateBlank = vi.fn();
+    const onCreateDraft = vi.fn();
+    const host = mountDeck({ onCreateBlank, onCreateDraft });
+    const input = host.querySelector<HTMLInputElement>("[data-artifacts-composer-input]")!;
+    const docBtn = host.querySelector<HTMLButtonElement>('[data-create-kind="document"]')!;
+    const wbBtn = host.querySelector<HTMLButtonElement>('[data-create-kind="whiteboard"]')!;
+
+    // Empty composer creates untitled blank artifacts.
+    act(() => {
+      docBtn.click();
+    });
+    expect(onCreateBlank).toHaveBeenLastCalledWith("document", undefined);
+
+    act(() => {
+      wbBtn.click();
+    });
+    expect(onCreateBlank).toHaveBeenLastCalledWith("diagram", undefined);
+
+    // Non-empty composer passes trimmed text as title and clears composer.
+    setInputValue(input, "  支付链路设计文档  ");
+    act(() => {
+      docBtn.click();
+    });
+    expect(onCreateBlank).toHaveBeenLastCalledWith("document", "支付链路设计文档");
+    expect(input.value).toBe("");
+
+    setInputValue(input, "  微服务拓扑白板  ");
+    act(() => {
+      wbBtn.click();
+    });
+    expect(onCreateBlank).toHaveBeenLastCalledWith("diagram", "微服务拓扑白板");
+    expect(input.value).toBe("");
+    expect(onCreateDraft).not.toHaveBeenCalled();
+  });
+
+  it("launches agent drafts for diagram/web/data/image with optional composer text", () => {
+    const onCreateBlank = vi.fn();
+    const onCreateDraft = vi.fn();
+    const host = mountDeck({ onCreateBlank, onCreateDraft });
+    const input = host.querySelector<HTMLInputElement>("[data-artifacts-composer-input]")!;
+
+    const cases: ReadonlyArray<{
+      readonly kind: "diagram" | "web" | "data" | "image";
+      readonly basePrompt: string;
+      readonly topic: string;
+    }> = [
+      { kind: "diagram", basePrompt: zhLocale["library.createDiagramPrompt"], topic: "订单状态机" },
+      { kind: "web", basePrompt: zhLocale["library.createWebPrompt"], topic: "产品定价计算器" },
+      { kind: "data", basePrompt: zhLocale["library.createDataPrompt"], topic: "云厂商价格对比" },
+      { kind: "image", basePrompt: zhLocale["library.createImagePrompt"], topic: "产品发布封面" },
+    ];
+
+    for (const entry of cases) {
+      const btn = host.querySelector<HTMLButtonElement>(`[data-create-kind="${entry.kind}"]`)!;
+
+      // Without input: sends starter prompt.
+      act(() => {
+        btn.click();
+      });
+      expect(onCreateDraft).toHaveBeenLastCalledWith(entry.basePrompt);
+
+      // With input: combines starter prompt + user topic and clears input.
+      setInputValue(input, `  ${entry.topic}  `);
+      act(() => {
+        btn.click();
+      });
+      expect(onCreateDraft).toHaveBeenLastCalledWith(
+        buildKindDraftPrompt(entry.basePrompt, entry.topic),
+      );
+      expect(input.value).toBe("");
+    }
+
+    expect(onCreateBlank).not.toHaveBeenCalled();
+  });
+
+  it("builds blank document and whiteboard payloads with custom title truncation and defaults", () => {
+    expect(
+      buildBlankArtifactDraft({
+        kind: "document",
+        untitledDocument: "未命名文档",
+        untitledWhiteboard: "未命名白板",
+      }),
+    ).toEqual({
+      kind: "document",
+      title: "未命名文档",
+      entryPath: "document.md",
+      content: "# 未命名文档\n\n",
+    });
+
+    const longTitle = "A".repeat(80);
+    const customDoc = buildBlankArtifactDraft({
+      kind: "document",
+      customTitle: `  ${longTitle}  `,
+      untitledDocument: "未命名文档",
+      untitledWhiteboard: "未命名白板",
+    });
+    expect(customDoc.title).toBe("A".repeat(60));
+    expect(customDoc.content).toBe(`# ${longTitle}\n\n`);
+
+    const customBoard = buildBlankArtifactDraft({
+      kind: "diagram",
+      customTitle: "  核心架构白板  ",
+      untitledDocument: "未命名文档",
+      untitledWhiteboard: "未命名白板",
+    });
+    expect(customBoard).toEqual({
+      kind: "diagram",
+      title: "核心架构白板",
+      entryPath: "whiteboard.excalidraw",
+      content: DEFAULT_BLANK_EXCALIDRAW_CONTENT,
+    });
   });
 });

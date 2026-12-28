@@ -246,6 +246,7 @@
   padding: 0;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-button-floating-fill);
   color: var(--dsw-alias-label-secondary);
   box-shadow: var(--dsw-control-shadow);

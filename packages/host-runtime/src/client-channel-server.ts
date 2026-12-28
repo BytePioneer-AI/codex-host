@@ -36,6 +36,7 @@ import { ClientChannelRequestError } from "./client-channel-error.js";
 import { WebSocketServer } from "ws";
 import { attachRemoteAppServerSession } from "./remote-app-server-session.js";
 import type { RemoteAppServerSessionStreams, RemoteAppServerSession } from "./remote-app-server.js";
+import { isNewTaskAdmissionMethod } from "./update-recovery-manifest.js";
 
 export interface ClientChannelTarget {
   readonly clientEvents: ClientChannelEvents;
@@ -72,6 +73,7 @@ export async function startClientChannelServer(options: {
   shutdown?: {
     runningTasks(): number;
     stop(options?: { reason?: string }): void | Promise<void>;
+    beginStop?(): void;
     isStopping?(): boolean;
   };
   /** When provided, advertises `capabilities.peerDelegation=1` and routes internal peer delegation exclusively here. */
@@ -211,6 +213,7 @@ export async function startClientChannelServer(options: {
         const shutdown = options.shutdown;
         if (url.pathname === "/v1/shutdown" && shutdown) {
           const runningTasks = shutdown.runningTasks();
+          shutdown.beginStop?.();
           const reason = typeof input.reason === "string" ? input.reason : undefined;
           response.once("finish", () =>
             setImmediate(() => {
@@ -223,6 +226,10 @@ export async function startClientChannelServer(options: {
           return;
         }
         if (url.pathname === "/v1/rpc" && typeof input.method === "string") {
+          if (options.shutdown?.isStopping?.() && isNewTaskAdmissionMethod(input.method)) {
+            reply(503, { error: { code: -32090, message: "Host is stopping" } });
+            return;
+          }
           if (input.method === PEER_DELEGATION_CHANNEL_METHOD) {
             if (options.peerDelegation) {
               reply(200, await options.peerDelegation(input.params));

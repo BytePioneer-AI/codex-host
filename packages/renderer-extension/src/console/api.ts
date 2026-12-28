@@ -180,7 +180,7 @@ export function consoleUpdateClient(): RendererUpdateClient {
         ) {
           return { dismissed: (result as { dismissed: boolean }).dismissed };
         }
-        return { dismissed: true };
+        return { dismissed: false };
       } catch {
         return { dismissed: false };
       }

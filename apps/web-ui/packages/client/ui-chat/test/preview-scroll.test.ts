@@ -835,6 +835,108 @@ describe("attachPreviewScroll (virtualized controller)", () => {
     attachment.dispose();
   });
 
+  it("consumes an equal-position echo before releasing follow for small reader scrolls", () => {
+    const initialTurns = Array.from({ length: 20 }, (_, i) => i + 1);
+    const harness = createVirtualPreviewHarness(initialTurns, 200);
+    const source = createSnapshotStore(makeWindow(initialTurns, 1, "replace", true));
+    const attachment = attachPreviewScroll({
+      list: harness.viewport.list,
+      column: harness.viewport.column,
+      source,
+      loadEarlier: vi.fn(),
+      autoLoad: true,
+      loadingOlder: false,
+      controllerRef: harness.controllerRef,
+      followingRef: harness.followingRef,
+    });
+
+    const bottom = harness.viewport.list.scrollTop;
+    attachment.recordProgrammaticScroll(bottom, "follow");
+    harness.viewport.setScrollTop(bottom);
+    harness.viewport.setScrollTop(bottom - 0.75);
+    expect(harness.followingRef.current).toBe(false);
+
+    attachment.dispose();
+  });
+
+  it("does not treat a reader scroll three pixels above a newly reduced floor as a clamp", () => {
+    const initialTurns = Array.from({ length: 20 }, (_, i) => i + 1);
+    const harness = createVirtualPreviewHarness(initialTurns, 200);
+    const source = createSnapshotStore(makeWindow(initialTurns, 1, "replace", true));
+    const attachment = attachPreviewScroll({
+      list: harness.viewport.list,
+      column: harness.viewport.column,
+      source,
+      loadEarlier: vi.fn(),
+      autoLoad: true,
+      loadingOlder: false,
+      controllerRef: harness.controllerRef,
+      followingRef: harness.followingRef,
+    });
+
+    harness.setRows(initialTurns, new Map([[20, 500]]));
+    attachment.notifyLayout();
+    const newFloor = harness.viewport.list.scrollHeight - harness.viewport.list.clientHeight;
+    harness.setRows(initialTurns, new Map([[20, 400]]));
+    const reducedFloor = harness.viewport.list.scrollHeight - harness.viewport.list.clientHeight;
+    expect(reducedFloor).toBe(newFloor - 100);
+    harness.viewport.setScrollTop(reducedFloor - 3);
+    expect(harness.followingRef.current).toBe(false);
+
+    attachment.dispose();
+  });
+
+  it("accumulates consecutive subpixel reader scrolls before releasing follow", () => {
+    const initialTurns = Array.from({ length: 20 }, (_, i) => i + 1);
+    const harness = createVirtualPreviewHarness(initialTurns, 200);
+    const source = createSnapshotStore(makeWindow(initialTurns, 1, "replace", true));
+    const attachment = attachPreviewScroll({
+      list: harness.viewport.list,
+      column: harness.viewport.column,
+      source,
+      loadEarlier: vi.fn(),
+      autoLoad: true,
+      loadingOlder: false,
+      controllerRef: harness.controllerRef,
+      followingRef: harness.followingRef,
+    });
+
+    const bottom = harness.viewport.list.scrollTop;
+    harness.viewport.setScrollTop(bottom);
+    harness.viewport.setScrollTop(bottom - 0.4);
+    expect(harness.followingRef.current).toBe(true);
+    harness.viewport.setScrollTop(bottom - 0.8);
+    expect(harness.followingRef.current).toBe(false);
+
+    attachment.dispose();
+  });
+
+  it("refreshes the scroll baseline when input precedes a programmatic scroll echo", () => {
+    const initialTurns = Array.from({ length: 20 }, (_, i) => i + 1);
+    const harness = createVirtualPreviewHarness(initialTurns, 200);
+    const source = createSnapshotStore(makeWindow(initialTurns, 1, "replace", true));
+    const attachment = attachPreviewScroll({
+      list: harness.viewport.list,
+      column: harness.viewport.column,
+      source,
+      loadEarlier: vi.fn(),
+      autoLoad: true,
+      loadingOlder: false,
+      controllerRef: harness.controllerRef,
+      followingRef: harness.followingRef,
+    });
+
+    const bottom = harness.viewport.list.scrollTop;
+    harness.viewport.setScrollTop(bottom);
+    attachment.recordProgrammaticScroll(bottom - 100, "follow");
+    harness.viewport.list.scrollTop = bottom - 100;
+    harness.viewport.list.dispatchEvent(new harness.viewport.dom.window.Event("pointerdown"));
+    harness.viewport.list.dispatchEvent(new harness.viewport.dom.window.Event("scroll"));
+    expect(harness.followingRef.current).toBe(true);
+
+    attachment.dispose();
+  });
+
   it("preserves follow or reading position when clicking to expand a collapsible process block", () => {
     const initialTurns = Array.from({ length: 20 }, (_, i) => i + 1);
     const harness = createVirtualPreviewHarness(initialTurns, 200);

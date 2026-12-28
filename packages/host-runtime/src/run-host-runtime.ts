@@ -411,6 +411,7 @@ export async function runFullHostRuntime(
   });
   usageStatistics.scheduleWarmup();
   let readRunningTasks: () => readonly UpdateRunningTask[] = () => [];
+  let refreshRunningTasks: () => Promise<void> = () => Promise.resolve();
   const ownedUpdateCoordinator =
     !input.updateCoordinator &&
     hostRuntimePath &&
@@ -419,6 +420,7 @@ export async function runFullHostRuntime(
           hostRuntimePath,
           environment: input.environment,
           runningTasks: () => readRunningTasks(),
+          refreshRunningTasks: () => refreshRunningTasks(),
           background: { enabled: true },
           readBackgroundStagingEnabled: () =>
             readUpdateBackgroundStagingPreference(input.environment),
@@ -533,6 +535,7 @@ export async function runFullHostRuntime(
                 ...(desktopShellOpener ? { desktopShellOpener } : {}),
               });
               readRunningTasks = () => host.runningTasks();
+              refreshRunningTasks = () => host.refreshUnobservedActiveSubagents();
               void host.hostExtensions?.seedDefaultDesktopExtensions(
                 undefined,
                 delegationEnvironment,

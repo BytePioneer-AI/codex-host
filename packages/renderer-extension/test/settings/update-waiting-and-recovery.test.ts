@@ -8,7 +8,10 @@ import type {
 } from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { UpdateRecoverySnapshot } from "../../src/renderer-update-client.js";
+import {
+  parseUpdateRecoverySnapshot,
+  type UpdateRecoverySnapshot,
+} from "../../src/renderer-update-client.js";
 import { RendererSettingsPageScope } from "../../src/settings/core.js";
 import { rendererSettingsMessages } from "../../src/settings/localization.js";
 import {
@@ -18,6 +21,7 @@ import {
 import {
   UPDATE_WAITING_CHANGED_EVENT,
   UPDATE_WAITING_POLL_INTERVAL_MS,
+  createUpdateWaitingPoll,
 } from "../../src/settings/update-waiting-panel.js";
 
 const messages = rendererSettingsMessages("zh-CN");
@@ -277,5 +281,162 @@ describe("Updates page safe restart waiting state & recovery banner", () => {
     const view = await mountUpdates(client);
     const banner = view.content.querySelector<HTMLElement>(".settings-update-recovery");
     expect(banner?.hidden).toBe(true);
+  });
+
+  it("unwraps { recovery } from backend recovery RPC responses", () => {
+    const record: UpdateRecoverySnapshot = {
+      fromVersion: "0.65.1",
+      toVersion: "0.66.0",
+      createdAtMs: 1_700_000_000,
+      autoResume: true,
+      dismissed: false,
+      threads: [],
+    };
+    expect(parseUpdateRecoverySnapshot({ recovery: record })).toEqual(record);
+    expect(parseUpdateRecoverySnapshot({ recovery: null })).toBeNull();
+    expect(parseUpdateRecoverySnapshot(record)).toBeNull();
+  });
+
+  it("restores the recovery banner when dismissUpdateRecovery returns dismissed: false", async () => {
+    const snapshot: UpdateRecoverySnapshot = {
+      fromVersion: "0.65.1",
+      toVersion: "0.66.0",
+      createdAtMs: Date.now() - 10_000,
+      autoResume: false,
+      dismissed: false,
+      threads: [
+        {
+          threadId: "thread-b",
+          harnessId: "codex",
+          title: "需手动继续",
+          turnId: "turn-2",
+          parentThreadId: null,
+          wasWaitingForInteraction: true,
+          status: "manual",
+        },
+      ],
+    };
+    const client: RendererUpdateClient = {
+      checkUpdate: vi.fn(async () =>
+        baseCheck({ updateAvailable: false, runningTaskCount: 0, runningTasks: [] }),
+      ),
+      startUpdate: vi.fn(async () => ({ status: makeStatus("prepared") })),
+      readUpdateStatus: vi.fn(async () => ({ status: null })),
+      readUpdateRecovery: vi.fn(async () => snapshot),
+      dismissUpdateRecovery: vi.fn(async () => ({ dismissed: false })),
+    };
+
+    const view = await mountUpdates(client);
+    const banner = view.content.querySelector<HTMLElement>(".settings-update-recovery")!;
+    expect(banner.hidden).toBe(false);
+    banner.querySelector<HTMLButtonElement>(".settings-update-recovery__dismiss")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(banner.hidden).toBe(false);
+  });
+
+  it("transitions to status polling when cancelRestartWhenIdle returns cancelled: false", async () => {
+    const waitingState: UpdateRestartWhenIdleState = {
+      waitingCount: 1,
+      autoResume: true,
+      requestedAt: "2026-12-28T09:00:00.000Z",
+    };
+    const client: RendererUpdateClient = {
+      checkUpdate: vi.fn(async () => baseCheck({ restartWhenIdle: waitingState })),
+      startUpdate: vi.fn(async () => ({ status: makeStatus("prepared") })),
+      readUpdateStatus: vi.fn(async () => ({ status: makeStatus("downloading") })),
+      cancelRestartWhenIdle: vi.fn(async () => ({ cancelled: false, restartWhenIdle: null })),
+    };
+
+    const view = await mountUpdates(client);
+    expect(view.panel.dataset.updateState).toBe("waiting-for-idle");
+    view.panel.querySelector<HTMLButtonElement>('[data-waiting-action="cancel"]')!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.readUpdateStatus).toHaveBeenCalledTimes(1);
+    expect(view.panel.dataset.updateState).toBe("downloading");
+  });
+
+  it("keeps waiting card, cancel button, and polling when cancelRestartWhenIdle fails", async () => {
+    const waitingState: UpdateRestartWhenIdleState = {
+      waitingCount: 2,
+      autoResume: true,
+      requestedAt: "2026-12-28T09:00:00.000Z",
+    };
+    const readUpdateStatus = vi.fn(async () => ({
+      status: null,
+      runningTaskCount: 2,
+      runningTasks,
+      restartWhenIdle: waitingState,
+    }));
+    const client: RendererUpdateClient = {
+      checkUpdate: vi.fn(async () => baseCheck({ restartWhenIdle: waitingState })),
+      startUpdate: vi.fn(async () => ({ status: makeStatus("prepared") })),
+      readUpdateStatus,
+      cancelRestartWhenIdle: vi.fn(async () => {
+        throw new Error("network down");
+      }),
+    };
+
+    const view = await mountUpdates(client);
+    expect(view.panel.dataset.updateState).toBe("waiting-for-idle");
+    view.panel.querySelector<HTMLButtonElement>('[data-waiting-action="cancel"]')!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.panel.dataset.updateState).toBe("waiting-for-idle");
+    const cancelBtn = view.panel.querySelector<HTMLButtonElement>('[data-waiting-action="cancel"]');
+    expect(cancelBtn).not.toBeNull();
+    expect(cancelBtn?.disabled).toBe(false);
+    expect(view.panel.querySelector(".settings-update-error")).not.toBeNull();
+
+    await vi.advanceTimersByTimeAsync(UPDATE_WAITING_POLL_INTERVAL_MS);
+    expect(readUpdateStatus).toHaveBeenCalled();
+  });
+
+  it("reschedules the active waiting poll when a re-entrant start fires while a request is in flight", async () => {
+    const scope = new RendererSettingsPageScope();
+    const content = document.createElement("div");
+    document.body.append(content);
+    const delivered: UpdateStatusResult[] = [];
+    const poll = createUpdateWaitingPoll(
+      {
+        content,
+        signal: scope.signal,
+        runLatest: (op, handlers) => scope.runLatest(op, handlers),
+      },
+      { onStatusResult: (result) => delivered.push(result) },
+    );
+
+    const requestA = Promise.withResolvers<UpdateStatusResult>();
+    const readA = vi.fn(() => requestA.promise);
+    const readB = vi.fn(async (): Promise<UpdateStatusResult> => ({
+      status: null,
+      runningTaskCount: 1,
+      restartWhenIdle: {
+        waitingCount: 1,
+        autoResume: true,
+        requestedAt: "2026-12-28T09:00:00.000Z",
+      },
+    }));
+
+    poll.start(readA);
+    await vi.advanceTimersByTimeAsync(UPDATE_WAITING_POLL_INTERVAL_MS);
+    expect(readA).toHaveBeenCalledTimes(1);
+
+    // Re-entrant start(B) while A is still in flight.
+    poll.start(readB);
+    // B's timer fires while A is still in flight.
+    await vi.advanceTimersByTimeAsync(UPDATE_WAITING_POLL_INTERVAL_MS);
+    expect(readB).toHaveBeenCalledTimes(0);
+
+    // A resolves late -> discarded, and B must be rescheduled.
+    requestA.resolve({ status: null, runningTaskCount: 9 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(delivered).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(UPDATE_WAITING_POLL_INTERVAL_MS);
+    expect(readB).toHaveBeenCalledTimes(1);
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]?.runningTaskCount).toBe(1);
+
+    poll.dispose();
+    scope.dispose();
   });
 });

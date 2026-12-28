@@ -137,12 +137,24 @@ export function createUpdateRecoveryBanner(options: {
     dismissButton.title = messages.updateRecoveryDismiss;
     dismissButton.append(createRendererSettingsIcon("close", 14));
     dismissButton.addEventListener("click", () => {
+      const previousSnapshot = currentSnapshot;
       currentSnapshot = null;
       section.hidden = true;
       section.replaceChildren();
       const client = getClient();
       if (client?.dismissUpdateRecovery) {
-        void client.dismissUpdateRecovery().catch(() => undefined);
+        void client
+          .dismissUpdateRecovery()
+          .then((result) => {
+            if (signal.aborted || result.dismissed) return;
+            currentSnapshot = previousSnapshot;
+            render();
+          })
+          .catch(() => {
+            if (signal.aborted) return;
+            currentSnapshot = previousSnapshot;
+            render();
+          });
       }
     });
 

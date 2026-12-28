@@ -17,7 +17,7 @@ type Props = Pick<WorkspaceBrowserProps, "loadMoreSessions" | "t"> & {
   collapse?: () => void;
 };
 
-/** The existing inline reveal action also requests one older page when local rows run out. */
+/** The existing inline reveal action also requests one older Workspace page when rows run out. */
 export function SessionListExpansion({
   rowKey,
   hiddenCount,

@@ -529,6 +529,7 @@ export interface ShellCoreHostContext {
   readonly version: string;
   readonly platform: NodeJS.Platform;
   getHomeOrigin(): string | null;
+  getHomeLogin?(): string | null;
   getLauncherExecutable(): string | null;
   emitToMainRenderer(channel: string, payload: unknown): void;
   dispatchMenuCommand(commandId: string): void;

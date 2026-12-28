@@ -396,6 +396,8 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/update/cancelRestartWhenIdle",
   "codexhost/update/preferences/get",
   "codexhost/update/preferences/set",
+  "codexhost/update/recovery/get",
+  "codexhost/update/recovery/dismiss",
   "codexhost/announcement/get",
   "codexhost/announcement/acknowledge",
   PRODUCT_TELEMETRY_GET_METHOD,

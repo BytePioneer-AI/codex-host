@@ -19,8 +19,9 @@
   grid-template-columns: auto minmax(0, 1fr);
   flex: none;
   box-sizing: border-box;
-  min-height: 76px;
-  padding: 10px 28px 0 20px;
+  min-height: calc(76px + env(safe-area-inset-top, 0px));
+  padding: calc(10px + env(safe-area-inset-top, 0px)) calc(28px + env(safe-area-inset-right, 0px)) 0
+    20px;
   /* Window chrome (title crumbs, view tabs, actions) is not selectable text. */
   -webkit-user-select: none;
   user-select: none;
@@ -32,8 +33,17 @@
 }
 
 .header:where(:not(:has(.tabs))) {
-  min-height: 46px;
-  padding: 8px 20px 6px 18px;
+  min-height: calc(46px + env(safe-area-inset-top, 0px));
+  padding: calc(8px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px))
+    6px 18px;
+}
+
+:global([data-sidebar-zero]) .header {
+  padding-inline-start: calc(20px + env(safe-area-inset-left, 0px));
+}
+
+:global([data-sidebar-zero]) .header:where(:not(:has(.tabs))) {
+  padding-inline-start: calc(18px + env(safe-area-inset-left, 0px));
 }
 
 :global([data-windows-titlebar]) .header:where(:not(:has(.tabs))) {
@@ -54,7 +64,7 @@
 
 /* Only the macOS titlebar needs reserved drag space before a Session exists. */
 :global(html:not([data-platform="darwin"])) .headerSessionless {
-  padding-top: 0;
+  padding-top: env(safe-area-inset-top, 0px);
 }
 
 :global(html:not([data-platform="darwin"])) .headerSessionless .titleRow {
@@ -245,11 +255,12 @@ button.crumb:hover {
 /* Split-pane chrome refinements: compact header breathing room, subtle focus
    distinction, and fluid column widths that never overflow narrow panes. */
 .headerSplit {
-  padding-inline: 14px 16px;
+  padding-inline: 14px calc(16px + env(safe-area-inset-right, 0px));
 }
 
 .headerSplit:where(:not(:has(.tabs))) {
-  padding: 10px 16px 6px 14px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px))
+    6px 14px;
 }
 
 .headerSplit[data-split-first="false"] .titleRow {
@@ -302,8 +313,9 @@ button.crumb:hover {
   position: relative;
   z-index: 8;
   row-gap: 0;
-  padding-top: env(safe-area-inset-top);
-  padding-bottom: 0;
+  min-height: 0;
+  padding: env(safe-area-inset-top, 0px) calc(28px + env(safe-area-inset-right, 0px)) 0
+    calc(20px + env(safe-area-inset-left, 0px));
   border-bottom: none;
   background: transparent;
 }
@@ -426,6 +438,13 @@ button.crumb:hover {
   min-height: 44px;
   padding-inline-start: 0;
   margin-inline: -8px -16px;
+}
+
+@media (max-width: 375px) {
+  :global([data-phone]) .titleRow {
+    grid-template-columns: minmax(52px, 1fr) minmax(0, auto) minmax(76px, 1fr);
+    gap: 4px;
+  }
 }
 
 :global([data-phone]) .titleCluster {
@@ -873,7 +892,7 @@ button.crumb:hover {
      elected overlay are siblings — and custom properties inherit down to
      whichever entry is mounted. */
   --dsh-composer-card-max-width: min(calc(var(--dsh-chat-content-width) + 20px), 940px);
-  --dsh-composer-text-max-height: 336px;
+  --dsh-composer-text-max-height: min(336px, 38dvh);
 }
 
 .composerSeat :is(input, textarea, [contenteditable="true"], [contenteditable=""]) {

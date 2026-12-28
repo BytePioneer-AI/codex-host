@@ -300,7 +300,18 @@ async function runLauncherLifecycle(
   }
 }
 
-async function runGeneratedWrapperLifecycle(platform, userArguments, exitCodes) {
+const managedSshEnvironment = {
+  CODEX_INSTALL_DIR: "/remote/codex",
+  CODEXHOST_DATA_DIR: "/remote/host-data",
+  CODEXHOST_DEFAULT_AGENT: "legacy",
+  CODEXHOST_HOST_NODE_PATH: "/remote/node",
+  CODEXHOST_HOST_RUNTIME_PATH: "/remote/host-runtime.mjs",
+  CODEXHOST_REMOTE_SSH_MANAGED: "1",
+  CODEXHOST_STOCK_CODEX_PATH: "/remote/codex/bin/codex",
+  CODEXHOST_CLAUDE_COMMAND: "/shared/claude",
+};
+
+async function runGeneratedWrapperLifecycle(platform, userArguments, exitCodes, environment = {}) {
   const root = await temporaryDirectory();
   try {
     const { launcherPath, npmCliPath } = await createLauncherLifecycleFixture(root, platform);
@@ -322,6 +333,9 @@ childProcess.spawn = (command, args, options) => {
   appendFileSync(process.env.CODEXHOST_TEST_CALLS, JSON.stringify({
     command,
     args,
+    env: Object.fromEntries(
+      ${JSON.stringify(Object.keys(environment))}.map((key) => [key, options?.env?.[key]]),
+    ),
     npmNodePath: options?.env?.CODEXHOST_NPM_NODE_PATH,
     npmWrapperPath: options?.env?.CODEXHOST_NPM_LAUNCHER_PATH,
     stdoutFd: Array.isArray(options?.stdio) ? options.stdio[1]?.fd : null,
@@ -342,6 +356,7 @@ syncBuiltinESMExports();
         encoding: "utf8",
         env: {
           ...process.env,
+          ...environment,
           CODEXHOST_TEST_PLATFORM: platform,
           CODEXHOST_TEST_CALLS: callsPath,
           CODEXHOST_TEST_EXIT_CODES: JSON.stringify(exitCodes),
@@ -721,6 +736,7 @@ describe("npm package release", () => {
     ["role", "check", "architect"],
     ["thread", "file", "thread-id", "--path", "outputs/result.png"],
     ["group", "post", "room-id", "--to", "@reviewer", "--message", "Review"],
+    ["schedule", "create", "--name", "Review", "--prompt", "Review changes", "--in", "10m"],
   ])("routes discovery, file reads and help through the npm CLI: %j", async (...args) => {
     const { result, calls } = await runGeneratedWrapperLifecycle("darwin", args, [0]);
     expect(result.status, result.stderr).toBe(0);
@@ -752,6 +768,7 @@ describe("npm package release", () => {
         "darwin",
         ["host", command, "--data", data],
         [0],
+        managedSshEnvironment,
       );
       expect(result.status, result.stderr).toBe(0);
       expect(calls).toHaveLength(1);
@@ -763,7 +780,7 @@ describe("npm package release", () => {
         "--host-runtime",
         expect.stringMatching(/host-runtime\.mjs$/u),
         "--data",
-        expect.any(String),
+        path.join(os.homedir(), ".codexhost"),
         "--data",
         data,
       ]);
@@ -1030,31 +1047,25 @@ describe("npm package release", () => {
     );
   });
 
-  it("does not forward remote SSH bootstrap variables into a local Desktop launch", () => {
-    const source = createNpmBinLauncherSource({ version: "0.1.0" });
-    expect(source).toContain('import { homedir } from "node:os"');
-    expect(source).toContain('if (updateEnvironment.CODEXHOST_REMOTE_SSH_MANAGED === "1")');
-    expect(source).toContain("delete updateEnvironment[name]");
-    expect(source).toContain(
-      'updateEnvironment.CODEXHOST_DATA_DIR = path.join(homedir(), ".codexhost")',
+  const defaultDataDir = path.join(os.homedir(), ".codexhost");
+  it.each([
+    { args: ["schedule", "list"], dataDir: managedSshEnvironment.CODEXHOST_DATA_DIR },
+    { args: ["client", "set", "reviewer", "--scope", "read"], dataDir: defaultDataDir },
+    { args: ["client", "remove", "reviewer"], dataDir: defaultDataDir },
+    { args: ["launch"], dataDir: defaultDataDir },
+  ])("isolates managed SSH bootstrap variables for $args", async ({ args, dataDir }) => {
+    const { result, calls } = await runGeneratedWrapperLifecycle(
+      "darwin",
+      args,
+      [0],
+      managedSshEnvironment,
     );
-    const listStart = source.indexOf("const remoteSshBootstrapEnvironment = [");
-    const listEnd = source.indexOf("];", listStart);
-    expect(listStart).toBeGreaterThanOrEqual(0);
-    expect(listEnd).toBeGreaterThan(listStart);
-    const sanitizationSource = source.slice(listStart, listEnd);
-    for (const name of [
-      "CODEX_INSTALL_DIR",
-      "CODEXHOST_DATA_DIR",
-      "CODEXHOST_DEFAULT_AGENT",
-      "CODEXHOST_HOST_NODE_PATH",
-      "CODEXHOST_HOST_RUNTIME_PATH",
-      "CODEXHOST_REMOTE_SSH_MANAGED",
-      "CODEXHOST_STOCK_CODEX_PATH",
-    ]) {
-      expect(sanitizationSource).toContain(JSON.stringify(name));
-    }
-    expect(sanitizationSource).not.toContain("CODEXHOST_CLAUDE_COMMAND");
+    expect(result.status, result.stderr).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].env).toEqual({
+      CODEXHOST_DATA_DIR: dataDir,
+      CODEXHOST_CLAUDE_COMMAND: managedSshEnvironment.CODEXHOST_CLAUDE_COMMAND,
+    });
   });
 
   it.runIf(process.platform === "darwin")(

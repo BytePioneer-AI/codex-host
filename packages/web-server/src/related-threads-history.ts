@@ -853,6 +853,7 @@ function isExternalHistoryTurn(value: unknown): value is ChTurn {
 
 interface SafeHistoryRawPageResult {
   readonly turns: ChTurn[];
+  readonly observedSubagentModel?: string;
   readonly nextRawCursor: string | null;
   readonly cursorMode: "native" | "legacy";
   readonly bodyUnavailableReason?: RelatedThreadBodyUnavailableReason;
@@ -909,6 +910,7 @@ async function readSafeRelatedHistoryRawPage(
   }
 
   let page: TurnsListPageResponse;
+  let observedSubagentModel: string | undefined;
   if (owner === "external") {
     let raw: unknown;
     try {
@@ -960,6 +962,7 @@ async function readSafeRelatedHistoryRawPage(
       throw new RpcError("related-thread/invalid-cursor", "Invalid scoped Host history cursor.");
     }
     page = { data, nextCursor };
+    observedSubagentModel = scoped.observedSubagentModel;
   } else {
     page = await host.request<TurnsListPageResponse>("thread/turns/list", {
       threadId: thread.id,
@@ -988,6 +991,7 @@ async function readSafeRelatedHistoryRawPage(
     nextRawCursor:
       typeof page.nextCursor === "string" && page.nextCursor.length > 0 ? page.nextCursor : null,
     cursorMode: "native",
+    ...(observedSubagentModel ? { observedSubagentModel } : {}),
   };
 }
 
@@ -1002,18 +1006,24 @@ export async function readSafeRelatedHistoryPage(input: {
   cursor: DecodedBoundCursor | null;
   limit: number;
   resolveImage?: RelatedThreadImageResolver;
-}): Promise<SafeHistoryPageResult> {
+}): Promise<SafeHistoryPageResult & { readonly displayThread: ChThread }> {
   const projectionContext = { thread: input.thread, harnessId: input.harnessId ?? "codex" };
   const raw = await readSafeRelatedHistoryRawPage(input);
   if (raw.bodyUnavailableReason) {
     return {
+      displayThread: input.thread,
       turns: [],
       nextRawCursor: null,
       cursorMode: raw.cursorMode,
       bodyUnavailableReason: raw.bodyUnavailableReason,
     };
   }
+  const observedModel = input.kind === "subagent" ? raw.observedSubagentModel : undefined;
   return {
+    // Child transcript observations are display metadata, not routing configuration.
+    displayThread: observedModel
+      ? { ...input.thread, model: observedModel, reasoningEffort: null }
+      : input.thread,
     turns: await projectTurnsSequentially(
       raw.turns,
       input.resolveImage ?? defaultResolveImage,

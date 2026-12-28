@@ -91,12 +91,23 @@ function safeWebContentsUrl(wc: { getURL?: () => string; isDestroyed?: () => boo
 
 export const SESSION_WINDOW_STATE_VERSION = 1;
 
-export interface PersistedSessionWindowEntry {
-  readonly sessionId: string;
-  readonly route: string;
-  readonly title: string | null;
-  readonly bounds: RectBounds;
-}
+export type PersistedWindowKind = "session" | "room";
+
+export type PersistedSessionWindowEntry =
+  | {
+      readonly kind: "session";
+      readonly sessionId: string;
+      readonly route: string;
+      readonly title: string | null;
+      readonly bounds: RectBounds;
+    }
+  | {
+      readonly kind: "room";
+      readonly roomId: string;
+      readonly route: string;
+      readonly title: string | null;
+      readonly bounds: RectBounds;
+    };
 
 export interface PersistedSessionWindowsState {
   readonly version: typeof SESSION_WINDOW_STATE_VERSION;
@@ -148,11 +159,16 @@ export function clampSessionWindowBounds(
   };
 }
 
-/** Extracts a home-origin session window's sessionId and safe route for persistence. */
+/** Extracts a home-origin session or group room window's typed identity and safe route for persistence. */
 export function extractSessionWindowPersistenceMeta(
   rawUrl: string | null | undefined,
   homeLogin: string | null,
-): { readonly sessionId: string; readonly route: string } | null {
+): {
+  readonly kind: PersistedWindowKind;
+  readonly id: string;
+  readonly key: string;
+  readonly route: string;
+} | null {
   if (!rawUrl || !homeLogin || !isSameWebOrigin(rawUrl, homeLogin)) {
     return null;
   }
@@ -163,7 +179,10 @@ export function extractSessionWindowPersistenceMeta(
     return null;
   }
   const sessionId = parsed.searchParams.get("session")?.trim();
-  if (!sessionId) {
+  const roomId = parsed.searchParams.get("room")?.trim();
+  const kind: PersistedWindowKind | null = sessionId ? "session" : roomId ? "room" : null;
+  const id = sessionId || roomId || "";
+  if (!kind || !id) {
     return null;
   }
   const cleanParams = new URLSearchParams(parsed.searchParams);
@@ -177,7 +196,7 @@ export function extractSessionWindowPersistenceMeta(
   if (!validHostRoute(route)) {
     return null;
   }
-  return { sessionId, route };
+  return { kind, id, key: `${kind}:${id}`, route };
 }
 
 function sessionWindowsStatePath(dataDir: string): string {
@@ -199,12 +218,32 @@ export function readPersistedSessionWindowsState(dataDir: string): PersistedSess
     for (const item of record.windows) {
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       const entry = item as Record<string, unknown>;
-      const sessionId = typeof entry.sessionId === "string" ? entry.sessionId.trim() : "";
-      if (!sessionId || seen.has(sessionId)) continue;
+      const rawSessionId = typeof entry.sessionId === "string" ? entry.sessionId.trim() : "";
+      const rawRoomId = typeof entry.roomId === "string" ? entry.roomId.trim() : "";
+      const kind: PersistedWindowKind | null =
+        entry.kind === "room"
+          ? rawRoomId
+            ? "room"
+            : null
+          : entry.kind === "session"
+            ? rawSessionId
+              ? "session"
+              : null
+            : rawSessionId
+              ? "session"
+              : rawRoomId
+                ? "room"
+                : null;
+      const id = kind === "room" ? rawRoomId : kind === "session" ? rawSessionId : "";
+      if (!kind || !id) continue;
+      const dedupeKey = `${kind}:${id}`;
+      if (seen.has(dedupeKey)) continue;
+      const defaultRoute =
+        kind === "room"
+          ? `/?room=${encodeURIComponent(id)}`
+          : `/?session=${encodeURIComponent(id)}`;
       const route =
-        typeof entry.route === "string" && validHostRoute(entry.route)
-          ? entry.route
-          : `/?session=${encodeURIComponent(sessionId)}`;
+        typeof entry.route === "string" && validHostRoute(entry.route) ? entry.route : defaultRoute;
       if (!validHostRoute(route)) continue;
       const rawBounds = entry.bounds;
       if (!rawBounds || typeof rawBounds !== "object" || Array.isArray(rawBounds)) continue;
@@ -222,8 +261,12 @@ export function readPersistedSessionWindowsState(dataDir: string): PersistedSess
         typeof entry.title === "string" && entry.title.trim().length > 0
           ? entry.title.trim()
           : null;
-      seen.add(sessionId);
-      entries.push({ sessionId, route, title, bounds: validBounds });
+      seen.add(dedupeKey);
+      entries.push(
+        kind === "room"
+          ? { kind: "room", roomId: id, route, title, bounds: validBounds }
+          : { kind: "session", sessionId: id, route, title, bounds: validBounds },
+      );
       if (entries.length >= MAX_SESSION_WINDOWS) break;
     }
     return entries;
@@ -737,7 +780,7 @@ export class SessionWindowManager {
         extractSessionWindowPersistenceMeta(liveUrl, homeLogin) ??
         extractSessionWindowPersistenceMeta(entry.lastSafeUrl, homeLogin) ??
         extractSessionWindowPersistenceMeta(entry.targetUrl, homeLogin);
-      if (!meta || seen.has(meta.sessionId)) continue;
+      if (!meta || seen.has(meta.key)) continue;
       let bounds = entry.lastBounds;
       try {
         if (typeof entry.window.isMinimized !== "function" || !entry.window.isMinimized()) {
@@ -756,13 +799,24 @@ export class SessionWindowManager {
         // Keep last captured bounds.
       }
       if (!bounds) continue;
-      seen.add(meta.sessionId);
-      entries.push({
-        sessionId: meta.sessionId,
-        route: meta.route,
-        title: entry.rawTitle,
-        bounds,
-      });
+      seen.add(meta.key);
+      entries.push(
+        meta.kind === "room"
+          ? {
+              kind: "room",
+              roomId: meta.id,
+              route: meta.route,
+              title: entry.rawTitle,
+              bounds,
+            }
+          : {
+              kind: "session",
+              sessionId: meta.id,
+              route: meta.route,
+              title: entry.rawTitle,
+              bounds,
+            },
+      );
     }
     return entries;
   }

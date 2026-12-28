@@ -91,6 +91,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
 }
 
 .overlay[data-leaving="true"] {
@@ -122,10 +125,29 @@
   position: relative;
   z-index: 1;
   display: flex;
-  width: min(1100px, calc(100vw - 64px));
-  height: min(840px, calc(100vh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))));
-  height: min(840px, calc(100dvh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))));
-  max-width: calc(100vw - 64px);
+  width: min(
+    1100px,
+    calc(100vw - max(64px, 32px + env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)))
+  );
+  height: min(
+    840px,
+    calc(
+      100vh -
+        max(24px, var(--dsh-frame-overlay-top, 24px), calc(env(safe-area-inset-top, 0px) + 12px)) -
+        max(24px, var(--dsh-frame-overlay-top, 24px), calc(env(safe-area-inset-bottom, 0px) + 12px))
+    )
+  );
+  height: min(
+    840px,
+    calc(
+      100dvh -
+        max(24px, var(--dsh-frame-overlay-top, 24px), calc(env(safe-area-inset-top, 0px) + 12px)) -
+        max(24px, var(--dsh-frame-overlay-top, 24px), calc(env(safe-area-inset-bottom, 0px) + 12px))
+    )
+  );
+  max-width: calc(
+    100vw - max(64px, 32px + env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px))
+  );
   border-radius: var(--dsw-radius-lg);
   overflow: hidden;
   background: var(--dsw-alias-bg-layer-2);
@@ -255,6 +277,11 @@
   left: 10px;
   right: 10px;
   border-radius: var(--dsw-radius-sm);
+  /* ui-style-allow: align settings nav highlight glide duration with sidebar glidePill (110ms) */
+  transition:
+    transform 110ms var(--dsw-ease-out),
+    height 110ms var(--dsw-ease-out),
+    opacity var(--dsw-duration-instant) ease;
 }
 
 .navGroup {
@@ -384,6 +411,7 @@
   height: 7px;
   margin-left: auto;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--dsw-alias-state-error-primary, #ef4444);
 }
 
@@ -526,7 +554,7 @@
   .overlay {
     align-items: flex-end;
     box-sizing: border-box;
-    padding-top: max(12px, env(safe-area-inset-top, 0px));
+    padding: max(12px, env(safe-area-inset-top, 0px)) 0 0;
   }
 
   .panel {
@@ -888,6 +916,7 @@
   }
 
   .panel,
+  .navList .navHighlight,
   .navCell,
   .close {
     transition: none;

@@ -257,6 +257,7 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--ch-peer-swatch);
   box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--dsw-alias-label-primary) 16%, transparent);
 }
@@ -284,6 +285,7 @@
   padding: 0;
   border: 0;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--ch-peer-swatch);
   box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--dsw-alias-label-primary) 18%, transparent);
   cursor: pointer;
@@ -805,6 +807,7 @@
   width: 10px;
   height: 10px;
   border-radius: 50%;
+  corner-shape: round;
 }
 
 .peerSkeletonName {
@@ -1122,6 +1125,7 @@
   height: 20px;
   margin-top: 1px;
   border-radius: 999px;
+  corner-shape: round;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1452,6 +1456,7 @@
   height: 6px;
   margin-top: 5.5px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-state-error-primary);
 }
 
@@ -2105,6 +2110,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-label-tertiary);
 }
 
@@ -2620,6 +2626,7 @@
   width: 14px;
   height: 14px;
   border-radius: 50%;
+  corner-shape: round;
   display: grid;
   place-items: center;
   flex: none;
@@ -2634,6 +2641,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--ch-peer-swatch);
 }
 
@@ -3447,6 +3455,7 @@
   width: 16px;
   height: 16px;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--dsw-alias-label-primary);
   color: var(--dsw-alias-bg-layer-2);
   --ch-linux-tux-backdrop: currentColor;

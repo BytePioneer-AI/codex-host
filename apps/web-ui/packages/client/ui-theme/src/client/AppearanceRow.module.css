@@ -70,6 +70,7 @@
   width: 16px;
   height: 16px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
   /* ui-style-allow: white checkmark contrasts against accent badge */
   color: #ffffff;
@@ -134,6 +135,7 @@
   width: 8px;
   height: 8px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
 }
 

@@ -10,6 +10,7 @@ import {
 import type { MainPanelId } from "./service.ts";
 import {
   clampWidth,
+  PHONE_BREAKPOINT,
   RIGHTBAR_DEFAULT_RATIO,
   RIGHTBAR_MAX_RATIO,
   RIGHTBAR_MIN,
@@ -334,12 +335,17 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
           d.layoutInfo.narrowExpanded = expanded;
         }
       },
-      // Crossing the breakpoint in either direction drops the override: the
-      // narrow default is auto-collapsed, the wide state is the preference.
+      // Crossing SIDEBAR_AUTO_COLLAPSE in either direction, or folding down
+      // across PHONE_BREAKPOINT into the overlay drawer, drops narrowExpanded
+      // so a mid-width inline sidebar does not ambush the phone view.
       setViewportWidth: (d, width: number) => {
         if (d.layoutInfo.viewportWidth === width) return;
         d.layoutInfo.rightbarInstant = false;
-        if (d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE !== width < SIDEBAR_AUTO_COLLAPSE) {
+        const crossedAutoCollapse =
+          d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE !== width < SIDEBAR_AUTO_COLLAPSE;
+        const enteredPhone =
+          d.layoutInfo.viewportWidth >= PHONE_BREAKPOINT && width < PHONE_BREAKPOINT;
+        if (crossedAutoCollapse || enteredPhone) {
           d.layoutInfo.narrowExpanded = false;
         }
         d.layoutInfo.viewportWidth = width;

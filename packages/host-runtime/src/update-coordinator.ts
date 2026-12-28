@@ -1,3 +1,4 @@
+import { lstat } from "node:fs/promises";
 import type {
   UpdateBackgroundDownload,
   UpdateBackgroundPhase,
@@ -115,6 +116,7 @@ export interface CreateHostUpdateCoordinatorOptions {
   npmRelease?: NpmReleaseAvailability;
   runningTaskCount?(): number;
   runningTasks?(): readonly UpdateRunningTask[];
+  refreshRunningTasks?(): void | Promise<void>;
   onActiveWorkChanged?(listener: () => void): () => void;
   onUpdateStarting?(intent: HostUpdatePendingIntent): void;
   diagnose?(error: unknown): void;
@@ -254,6 +256,16 @@ export function createHostUpdateCoordinator(
     checkedAt: number;
     installable: { available: boolean; error: string | null };
   } | null = null;
+  let cachedVerifiedStaged: {
+    version: string;
+    target: string;
+    artifactPath: string;
+    sha256: string;
+    size: number;
+    mtimeMs: number;
+    ctimeMs: number;
+    ino: number;
+  } | null = null;
   let cachedReleaseHistory: {
     entries: readonly UpdateReleaseHistoryEntry[];
     fetchedAt: number;
@@ -358,6 +370,7 @@ export function createHostUpdateCoordinator(
     ...(options.onActiveWorkChanged
       ? { subscribeActiveWorkChanged: options.onActiveWorkChanged }
       : {}),
+    ...(options.refreshRunningTasks ? { refreshWaitableState: options.refreshRunningTasks } : {}),
     now,
     ...(options.restartWhenIdlePollMs !== undefined
       ? { pollIntervalMs: options.restartWhenIdlePollMs }
@@ -480,19 +493,61 @@ export function createHostUpdateCoordinator(
       !staged ||
       staged.version !== release.version ||
       staged.target !== context.metadata.target ||
-      staged.distribution !== "installer"
+      staged.distribution !== "installer" ||
+      !staged.artifactPath ||
+      !staged.sha256
     ) {
+      cachedVerifiedStaged = null;
       return false;
     }
     try {
       const selected = selectInstallerReleaseArtifact(release, context.metadata.target);
+      if (
+        cachedVerifiedStaged &&
+        cachedVerifiedStaged.version === staged.version &&
+        cachedVerifiedStaged.target === staged.target &&
+        cachedVerifiedStaged.artifactPath === staged.artifactPath &&
+        cachedVerifiedStaged.sha256 === selected.source.sha256 &&
+        staged.sha256 === selected.source.sha256 &&
+        (selected.source.size === undefined || staged.size === selected.source.size)
+      ) {
+        const meta = await lstat(staged.artifactPath);
+        if (
+          meta.isFile() &&
+          !meta.isSymbolicLink() &&
+          meta.size === cachedVerifiedStaged.size &&
+          meta.mtimeMs === cachedVerifiedStaged.mtimeMs &&
+          meta.ctimeMs === cachedVerifiedStaged.ctimeMs &&
+          meta.ino === cachedVerifiedStaged.ino
+        ) {
+          return true;
+        }
+      }
       const verified = await verifyStagedArtifact(
         context.common.stateDirectory,
         staged,
         selected.source,
       );
-      return verified !== null;
+      if (!verified) {
+        cachedVerifiedStaged = null;
+        return false;
+      }
+      const meta = await lstat(staged.artifactPath);
+      if (meta.isFile() && !meta.isSymbolicLink()) {
+        cachedVerifiedStaged = {
+          version: staged.version,
+          target: staged.target,
+          artifactPath: staged.artifactPath,
+          sha256: selected.source.sha256,
+          size: meta.size,
+          mtimeMs: meta.mtimeMs,
+          ctimeMs: meta.ctimeMs,
+          ino: meta.ino,
+        };
+      }
+      return true;
     } catch {
+      cachedVerifiedStaged = null;
       return false;
     }
   }

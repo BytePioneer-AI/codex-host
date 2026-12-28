@@ -365,6 +365,7 @@
   "summaryIsland.toggleClose": "요약 패널 숨기기",
   "summaryIsland.toggleOpen": "요약 패널 표시",
   "title": "세션 가져오기",
+  "uiCards.action.cancel": "취소",
   "untitled": "제목 없는 세션",
   "usage.cache.average": "평균 캐시 적중",
   "usage.cache.latest": "최근 캐시 적중 (CH)",

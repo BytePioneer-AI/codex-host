@@ -145,7 +145,7 @@ export function SettingsLauncher({
     if (!connected || settingsOpen) return;
     let activeController: AbortController | null = null;
     const refresh = (): void => {
-      activeController?.abort();
+      if (activeController !== null) return;
       const controller = new AbortController();
       activeController = controller;
       // Closing settings or periodic polling refreshes the badge as background staging completes.
@@ -186,6 +186,9 @@ export function SettingsLauncher({
         })
         .catch(() => undefined)
         .finally(() => {
+          if (activeController === controller) {
+            activeController = null;
+          }
           if (!controller.signal.aborted) {
             updateLastCheckedAtRef.current = Date.now();
           }
@@ -201,7 +204,7 @@ export function SettingsLauncher({
     }
     const timer = window.setInterval(
       () => {
-        if (document.visibilityState === "hidden") return;
+        if (document.visibilityState === "hidden" || activeController !== null) return;
         refresh();
       },
       waitingForIdle ? UPDATE_WAITING_REFRESH_INTERVAL_MS : UPDATE_REFRESH_INTERVAL_MS,
@@ -209,6 +212,7 @@ export function SettingsLauncher({
     return () => {
       window.clearInterval(timer);
       activeController?.abort();
+      activeController = null;
     };
   }, [connected, settingsOpen, waitingForIdle]);
 

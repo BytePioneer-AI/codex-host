@@ -42,6 +42,7 @@ export interface RenderUpdateWaitingPanelOptions {
   readonly runningTasks?: readonly UpdateRunningTask[] | undefined;
   readonly messages: RendererSettingsMessages;
   readonly busy?: boolean | undefined;
+  readonly error?: string | null | undefined;
   readonly onRestartNow: () => void;
   readonly onCancelWaiting: () => void;
 }
@@ -50,7 +51,7 @@ export function renderUpdateWaitingPanel(
   panel: HTMLElement,
   options: RenderUpdateWaitingPanelOptions,
 ): void {
-  const { waiting, targetVersion, runningTasks, messages, busy = false } = options;
+  const { waiting, targetVersion, runningTasks, messages, busy = false, error } = options;
   const document = panel.ownerDocument;
   panel.dataset.updateState = "waiting-for-idle";
   delete panel.dataset.inline;
@@ -136,6 +137,13 @@ export function renderUpdateWaitingPanel(
 
   actions.append(restartNowBtn, cancelBtn);
   panel.append(actions);
+
+  if (error) {
+    const errorEl = document.createElement("p");
+    errorEl.className = "settings-update-error";
+    errorEl.textContent = error;
+    panel.append(errorEl);
+  }
 }
 
 /** Polls update status every 3 seconds while waiting for active sessions to finish. */
@@ -154,6 +162,7 @@ export function createUpdateWaitingPoll(
   let disposed = false;
   let activeRead: (() => Promise<UpdateStatusResult>) | null = null;
   let inFlight = false;
+  let pendingReschedule = false;
 
   const clearTimer = (): void => {
     if (timer !== undefined) {
@@ -167,7 +176,12 @@ export function createUpdateWaitingPoll(
     if (disposed || context.signal.aborted || !activeRead || !window) return;
     timer = window.setTimeout(() => {
       timer = undefined;
-      if (disposed || context.signal.aborted || !activeRead || inFlight) return;
+      if (disposed || context.signal.aborted || !activeRead) return;
+      if (inFlight) {
+        pendingReschedule = true;
+        return;
+      }
+      pendingReschedule = false;
       const readStatus = activeRead;
       inFlight = true;
       void runBoundedRendererUpdateRequest(
@@ -177,13 +191,27 @@ export function createUpdateWaitingPoll(
       )
         .then((result) => {
           inFlight = false;
-          if (disposed || context.signal.aborted || activeRead !== readStatus) return;
+          if (disposed || context.signal.aborted || !activeRead) return;
+          if (activeRead !== readStatus) {
+            if (pendingReschedule || timer === undefined) {
+              pendingReschedule = false;
+              schedule();
+            }
+            return;
+          }
           handlers.onStatusResult(result);
           if (activeRead === readStatus) schedule();
         })
         .catch(() => {
           inFlight = false;
-          if (disposed || context.signal.aborted || activeRead !== readStatus) return;
+          if (disposed || context.signal.aborted || !activeRead) return;
+          if (activeRead !== readStatus) {
+            if (pendingReschedule || timer === undefined) {
+              pendingReschedule = false;
+              schedule();
+            }
+            return;
+          }
           schedule();
         });
     }, UPDATE_WAITING_POLL_INTERVAL_MS);
@@ -193,15 +221,18 @@ export function createUpdateWaitingPoll(
     start(readStatus) {
       if (disposed || context.signal.aborted) return;
       activeRead = readStatus;
+      pendingReschedule = false;
       schedule();
     },
     stop() {
       activeRead = null;
+      pendingReschedule = false;
       clearTimer();
     },
     dispose() {
       disposed = true;
       activeRead = null;
+      pendingReschedule = false;
       clearTimer();
     },
   };

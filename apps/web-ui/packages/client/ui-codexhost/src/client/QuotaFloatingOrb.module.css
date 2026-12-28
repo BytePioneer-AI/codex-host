@@ -213,15 +213,23 @@
 }
 
 /* When the right sidebar is expanded, gently recess a right-edge resting capsule into a
-   slim translucent edge tab so it stays clear of webpage controls; hover or focus restores it. */
+   slim translucent edge handle so it stays clear of webpage controls; hover or focus restores it.
+   The dock keeps a 12px right gutter and the capsule is 36px wide, so moving it by 100% + 8px
+   leaves exactly its 4px left padding visible as a clean rounded tab and hides the gauge ring
+   entirely. The tab takes the same neutral tone as the drag snap guide so it stays discoverable
+   on both light and dark surfaces. */
 .dock[data-edge="right"][data-sidebar-avoid="true"][data-mode="tucked"] .dockSurface {
-  opacity: 0.42;
-  transform: translateX(calc(100% - 4px));
+  opacity: 1;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary, #ffffff) 24%, transparent);
+  box-shadow: none;
+  transform: translateX(calc(100% + 8px));
 }
 
 .dock[data-edge="right"][data-sidebar-avoid="true"][data-mode="tucked"] .dockSurface:hover,
 .dock[data-edge="right"][data-sidebar-avoid="true"][data-mode="tucked"] .dockSurface:focus-within {
   opacity: 1;
+  background: var(--orb-glass-bg);
+  box-shadow: var(--orb-glass-shadow);
   transform: translateX(0);
 }
 

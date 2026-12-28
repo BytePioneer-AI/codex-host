@@ -676,6 +676,7 @@ if (userArguments.length === 0) {
   userArguments[0] === "delegate" ||
   userArguments[0] === "thread" ||
   userArguments[0] === "group" ||
+  userArguments[0] === "schedule" ||
   userArguments[0] === "role" ||
   userArguments[0] === "client" ||
   userArguments[0] === "events"
@@ -709,6 +710,7 @@ if (userArguments.length === 0) {
       "  codexhost delegate start ...",
       "  codexhost thread send|cancel|read|wait|watch|watches|list|file ...",
       "  codexhost group list|read|post|member|reset|memory ...",
+      "  codexhost schedule list|get|runs|create|update|pause|resume|delete|run|reset-binding ...",
       "  codexhost role list|check ...",
       "  codexhost client add|list|remove ...",
       "  codexhost events [--after <id>] [--limit <n>] [--follow true|false]",
@@ -769,6 +771,10 @@ if (consoleArguments !== null) {
     {
       env: {
         ...updateEnvironment,
+        // Preserve the SSH data root for schedule without redirecting the local client registry.
+        ...(delegationArguments[0] === "schedule" && process.env.CODEXHOST_DATA_DIR
+          ? { CODEXHOST_DATA_DIR: process.env.CODEXHOST_DATA_DIR }
+          : {}),
         CODEXHOST_CLI_PATH: fileURLToPath(import.meta.url),
       },
       stdio: "inherit",

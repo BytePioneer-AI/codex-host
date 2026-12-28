@@ -722,6 +722,7 @@ export class ShellApplication {
       version: this.version,
       platform: process.platform,
       getHomeOrigin: () => originString(this.homeLogin),
+      getHomeLogin: () => this.homeLogin,
       getLauncherExecutable: () => this.launcher.executable,
       emitToMainRenderer: (channel, payload) => {
         if (channel === "download" || channel === "codexhost:download-event") {

@@ -840,7 +840,9 @@ export class DesktopControlRequests {
       request.method === "codexhost/update/restartWhenIdle" ||
       request.method === "codexhost/update/cancelRestartWhenIdle" ||
       request.method === "codexhost/update/preferences/get" ||
-      request.method === "codexhost/update/preferences/set"
+      request.method === "codexhost/update/preferences/set" ||
+      request.method === "codexhost/update/recovery/get" ||
+      request.method === "codexhost/update/recovery/dismiss"
     ) {
       this.#host.dispatchReply(request, () => this.#host.handleUpdateRequest(request));
       return true;

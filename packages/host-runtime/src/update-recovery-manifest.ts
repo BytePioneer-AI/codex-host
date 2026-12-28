@@ -3,12 +3,39 @@ import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path";
 import { z } from "zod";
 import type { UpdateRunningTask } from "@codexhost/shared-contracts";
+import {
+  SHARED_DELEGATION_METHOD,
+  isSharedDelegationAdmissionOperation,
+} from "./shared-delegation.js";
 import type { ExternalThread } from "./external-thread-runtime.js";
 
 export const UPDATE_RECOVERY_MANIFEST_FILENAME = "update-recovery-v1.json";
 export const UPDATE_RECOVERY_MANIFEST_VERSION = 1;
 export const UPDATE_SHUTDOWN_CANCEL_BUDGET_MS = 4_000;
 export const UPDATE_RECOVERY_MANIFEST_MAX_BYTES = 512 * 1024;
+export const UNOBSERVED_SUBAGENT_REFRESH_CONCURRENCY = 2;
+export const UNOBSERVED_SUBAGENT_REFRESH_TIMEOUT_MS = 5_000;
+
+const NEW_TASK_ADMISSION_METHODS: ReadonlySet<string> = new Set([
+  "turn/start",
+  "turn/steer",
+  "thread/start",
+  "thread/fork",
+  "thread/queue/add",
+  "thread/queue/start",
+  "codexhost/thread/queue/send-now",
+  "codexhost/thread/command/execute",
+  "review/start",
+  "thread/realtime/start",
+  "thread/goal/set",
+]);
+
+/** Returns true for RPC methods/operations that admit or trigger a new Turn or task. */
+export function isNewTaskAdmissionMethod(method: string, params?: unknown): boolean {
+  if (NEW_TASK_ADMISSION_METHODS.has(method)) return true;
+  if (method === SHARED_DELEGATION_METHOD) return isSharedDelegationAdmissionOperation(params);
+  return false;
+}
 
 export const updateRecoveryThreadSnapshotSchema = z.strictObject({
   threadId: z.string().min(1).max(1_024),
@@ -277,10 +304,18 @@ function resolveStartedAtMs(map: Map<string, number>, threadId: string, nowMs: n
   return nowMs;
 }
 
+export interface ThreadSummaryHint {
+  harnessId: string;
+  title?: string;
+  subagent?: { parentHostThreadId: string } | undefined;
+}
+
 export interface HostActiveTaskSourceAdapters {
   externalThreads: () => readonly ExternalThread[];
   subagentThreadStatuses: () => ReadonlyMap<string, "active" | "idle">;
   runningSubagentsByParent: () => ReadonlyMap<string, ReadonlySet<string>>;
+  readThreadSummary?: (threadId: string) => ThreadSummaryHint | null | undefined;
+  delegationParents?: () => ReadonlyMap<string, string>;
   officialActiveTurns: ReadonlyMap<string, string>;
   officialOwnerActiveThreadIds: () => readonly string[];
   officialOwnerPendingTurnStartThreadIds?: () => readonly string[];
@@ -296,6 +331,7 @@ export function buildHostActiveTaskSource(
   delegationParents?: ReadonlyMap<string, string>,
   nowMs?: number,
 ): HostActiveTaskSource {
+  const resolvedDelegationParents = delegationParents ?? adapters.delegationParents?.();
   const externalThreads = adapters.externalThreads();
   const externalById = new Map<string, ExternalThread>(
     externalThreads.map((thread) => [thread.id, thread] as const),
@@ -315,19 +351,31 @@ export function buildHostActiveTaskSource(
   for (const childId of activeSubagentIds) {
     const loaded = externalById.get(childId);
     if (loaded && isExternalThreadActive(loaded)) continue;
+    const summary = loaded ? undefined : (adapters.readThreadSummary?.(childId) ?? undefined);
     const parentThreadId =
       subagentParents.get(childId) ??
       loaded?.record.subagent?.parentHostThreadId ??
-      delegationParents?.get(childId) ??
+      summary?.subagent?.parentHostThreadId ??
+      resolvedDelegationParents?.get(childId) ??
       null;
     const parentThread = parentThreadId ? externalById.get(parentThreadId) : undefined;
+    const parentSummary =
+      !loaded && !parentThread && parentThreadId
+        ? (adapters.readThreadSummary?.(parentThreadId) ?? undefined)
+        : undefined;
+    const title = loaded
+      ? (loaded.record.title || loaded.retainedPreview || "").slice(0, 500)
+      : summary?.title?.slice(0, 500);
     activeSubagents.push({
       threadId: childId,
       parentThreadId,
-      harnessId: loaded?.harnessId ?? parentThread?.harnessId ?? "external",
-      ...(loaded
-        ? { title: (loaded.record.title || loaded.retainedPreview || "").slice(0, 500) }
-        : {}),
+      harnessId:
+        loaded?.harnessId ??
+        summary?.harnessId ??
+        parentThread?.harnessId ??
+        parentSummary?.harnessId ??
+        "external",
+      ...(title !== undefined ? { title } : {}),
     });
   }
   const officialPendingTurnStartThreadIds = [
@@ -346,7 +394,7 @@ export function buildHostActiveTaskSource(
     isDelegatedChild: adapters.isDelegatedChild,
     isWaitingForInteraction: adapters.isWaitingForInteraction,
     startedAtMsMap: adapters.startedAtMsMap,
-    ...(delegationParents ? { delegationParents } : {}),
+    ...(resolvedDelegationParents ? { delegationParents: resolvedDelegationParents } : {}),
     ...(nowMs !== undefined ? { nowMs } : {}),
   };
 }
@@ -534,6 +582,166 @@ export async function readDelegationParentMap(
   );
 }
 
+function hasLiveSubagentObserver(
+  runningSubagentsByParent: ReadonlyMap<string, ReadonlySet<string>>,
+  childId: string,
+): boolean {
+  for (const children of runningSubagentsByParent.values()) {
+    if (children.has(childId)) return true;
+  }
+  return false;
+}
+
+async function probeWithTimeout(
+  probe: Promise<"active" | "idle" | null>,
+  timeoutMs: number,
+): Promise<"active" | "idle" | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), Math.max(0, timeoutMs));
+    if (typeof timer === "object" && timer !== null && "unref" in timer) {
+      (timer as { unref?: () => void }).unref?.();
+    }
+  });
+  try {
+    return await Promise.race([probe.catch(() => null), timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export interface UnobservedSubagentProbeDeps<TRef = unknown> {
+  getLoadedRecord(childId: string):
+    | {
+        harnessId: string;
+        cwd: string;
+        subagent?: { parentHostThreadId: string; nativeSubagentId: string } | undefined;
+      }
+    | undefined;
+  findSummary(threadId: string): Promise<{
+    harnessId: string;
+    cwd: string;
+    nativeSessionRef?: TRef | undefined;
+    subagent?: { parentHostThreadId: string; nativeSubagentId: string } | undefined;
+  } | null>;
+  getLoadedParentRef(parentHostThreadId: string): TRef | undefined;
+  getReadStatus(
+    harnessId: string,
+  ):
+    | ((input: { parent: TRef; nativeSubagentId: string; cwd: string }) => Promise<string | null>)
+    | undefined;
+}
+
+/** Resolves native status for an unobserved subagent thread without loading its session. */
+export async function probeUnobservedSubagentStatus<TRef>(
+  deps: UnobservedSubagentProbeDeps<TRef>,
+  childId: string,
+): Promise<"active" | "idle" | null> {
+  const record =
+    deps.getLoadedRecord(childId) ?? (await deps.findSummary(childId).catch(() => null));
+  const subagent = record?.subagent;
+  if (!subagent) return null;
+  const readStatus = deps.getReadStatus(record.harnessId);
+  if (!readStatus) return null;
+  const parentRef =
+    deps.getLoadedParentRef(subagent.parentHostThreadId) ??
+    (await deps.findSummary(subagent.parentHostThreadId).catch(() => null))?.nativeSessionRef;
+  if (!parentRef) return null;
+  const status = await readStatus({
+    parent: parentRef,
+    nativeSubagentId: subagent.nativeSubagentId,
+    cwd: record.cwd,
+  });
+  if (status === "completed" || status === "failed" || status === "interrupted") return "idle";
+  return status === "running" || status === "pending" ? "active" : null;
+}
+
+/**
+ * Probes native status for cached `"active"` subagents that have no live parent observer
+ * using bounded concurrency and timeout. Timed-out probes retain their concurrency slot
+ * and are reused across rounds until the underlying promise settles. Only verified terminal
+ * outcomes mark a child idle; unknown, missing, failing, or timed-out probes keep it active.
+ */
+export async function refreshUnobservedActiveSubagents(input: {
+  activeStatuses: () => ReadonlyMap<string, "active" | "idle">;
+  runningSubagentsByParent: () => ReadonlyMap<string, ReadonlySet<string>>;
+  isLoadedActive: (threadId: string) => boolean;
+  isClosed: () => boolean;
+  probeStatus: (childId: string) => Promise<"active" | "idle" | null>;
+  markIdle: (childId: string) => Promise<void>;
+  concurrency?: number;
+  timeoutMs?: number;
+  inFlightProbes?: Map<string, Promise<"active" | "idle" | null>>;
+}): Promise<void> {
+  if (input.isClosed()) return;
+  const runningByParent = input.runningSubagentsByParent();
+  const candidates: string[] = [];
+  for (const [childId, status] of input.activeStatuses()) {
+    if (status !== "active") continue;
+    if (hasLiveSubagentObserver(runningByParent, childId)) continue;
+    if (input.isLoadedActive(childId)) continue;
+    candidates.push(childId);
+  }
+  if (candidates.length === 0) return;
+
+  const limit = Math.max(1, input.concurrency ?? UNOBSERVED_SUBAGENT_REFRESH_CONCURRENCY);
+  const timeoutMs = input.timeoutMs ?? UNOBSERVED_SUBAGENT_REFRESH_TIMEOUT_MS;
+  const inFlightProbes =
+    input.inFlightProbes ?? new Map<string, Promise<"active" | "idle" | null>>();
+  const reusedCandidates: string[] = [];
+  const freshCandidates: string[] = [];
+  for (const childId of candidates) {
+    if (inFlightProbes.has(childId)) reusedCandidates.push(childId);
+    else freshCandidates.push(childId);
+  }
+  if (reusedCandidates.length === 0 && inFlightProbes.size >= limit) return;
+
+  const startProbe = (childId: string): Promise<"active" | "idle" | null> => {
+    let raw: Promise<"active" | "idle" | null>;
+    try {
+      raw = Promise.resolve(input.probeStatus(childId));
+    } catch {
+      raw = Promise.resolve(null);
+    }
+    const tracked = raw
+      .catch(() => null)
+      .finally(() => {
+        if (inFlightProbes.get(childId) === tracked) {
+          inFlightProbes.delete(childId);
+        }
+      });
+    inFlightProbes.set(childId, tracked);
+    return tracked;
+  };
+
+  let nextReused = 0;
+  let nextFresh = 0;
+  const worker = async (): Promise<void> => {
+    while (!input.isClosed()) {
+      let childId: string | undefined;
+      let tracked: Promise<"active" | "idle" | null> | undefined;
+      if (nextReused < reusedCandidates.length) {
+        childId = reusedCandidates[nextReused++];
+        if (childId) tracked = inFlightProbes.get(childId) ?? startProbe(childId);
+      } else if (nextFresh < freshCandidates.length) {
+        if (inFlightProbes.size >= limit) return;
+        childId = freshCandidates[nextFresh++];
+        if (childId) tracked = inFlightProbes.get(childId) ?? startProbe(childId);
+      } else {
+        return;
+      }
+      if (!childId || !tracked) continue;
+      const outcome = await probeWithTimeout(tracked, timeoutMs);
+      if (outcome !== "idle" || input.isClosed()) continue;
+      if (input.activeStatuses().get(childId) !== "active") continue;
+      if (hasLiveSubagentObserver(input.runningSubagentsByParent(), childId)) continue;
+      if (input.isLoadedActive(childId)) continue;
+      await input.markIdle(childId).catch(() => undefined);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, candidates.length) }, () => worker()));
+}
+
 export interface HostUpdateShutdownStateOptions {
   adapters: HostActiveTaskSourceAdapters;
   listDelegations: () => Promise<
@@ -547,20 +755,91 @@ export interface HostUpdateShutdownStateOptions {
 export class HostUpdateShutdownState {
   readonly #options: HostUpdateShutdownStateOptions;
   readonly #listeners = new Set<() => void>();
+  readonly #inFlightSubagentProbes = new Map<string, Promise<"active" | "idle" | null>>();
   #reason: string | undefined;
+  #admissionClosed = false;
   #prepared = false;
   #captured: UpdateRecoveryThreadSnapshot[] | undefined;
+  #delegationParents: Map<string, string> | undefined;
+  #unobservedRefresh: Promise<void> | null = null;
+  #delegationParentsRefresh: Promise<void> | null = null;
 
   constructor(options: HostUpdateShutdownStateOptions) {
     this.#options = options;
   }
 
+  closeAdmission(): void {
+    this.#admissionClosed = true;
+  }
+
+  isAdmissionClosed(): boolean {
+    return this.#admissionClosed;
+  }
+
+  #resolvedDelegationParents(
+    override?: ReadonlyMap<string, string>,
+  ): ReadonlyMap<string, string> | undefined {
+    if (override) return override;
+    if (this.#options.adapters.delegationParents) {
+      return this.#options.adapters.delegationParents();
+    }
+    return this.#delegationParents;
+  }
+
   source(delegationParents?: ReadonlyMap<string, string>, nowMs?: number): HostActiveTaskSource {
-    return buildHostActiveTaskSource(this.#options.adapters, delegationParents, nowMs);
+    return buildHostActiveTaskSource(
+      this.#options.adapters,
+      this.#resolvedDelegationParents(delegationParents),
+      nowMs,
+    );
   }
 
   runningTasks(): UpdateRunningTask[] {
     return collectHostRunningTasks(this.source());
+  }
+
+  refreshDelegationParents(): Promise<void> {
+    if (this.#delegationParentsRefresh) return this.#delegationParentsRefresh;
+    const pending = readDelegationParentMap(this.#options.listDelegations)
+      .then((parents) => {
+        this.#delegationParents = parents;
+      })
+      .finally(() => {
+        this.#delegationParentsRefresh = null;
+      });
+    this.#delegationParentsRefresh = pending;
+    return pending;
+  }
+
+  refreshUnobservedSubagents(input: {
+    isClosed: () => boolean;
+    probeStatus: (childId: string) => Promise<"active" | "idle" | null>;
+    markIdle: (childId: string) => Promise<void>;
+    concurrency?: number;
+    timeoutMs?: number;
+  }): Promise<void> {
+    if (this.#unobservedRefresh) return this.#unobservedRefresh;
+    const pending = (async () => {
+      await this.refreshDelegationParents();
+      await refreshUnobservedActiveSubagents({
+        activeStatuses: () => this.#options.adapters.subagentThreadStatuses(),
+        runningSubagentsByParent: () => this.#options.adapters.runningSubagentsByParent(),
+        isLoadedActive: (id) =>
+          this.#options.adapters
+            .externalThreads()
+            .some((thread) => thread.id === id && isExternalThreadActive(thread)),
+        isClosed: input.isClosed,
+        probeStatus: input.probeStatus,
+        markIdle: input.markIdle,
+        inFlightProbes: this.#inFlightSubagentProbes,
+        ...(input.concurrency !== undefined ? { concurrency: input.concurrency } : {}),
+        ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+      });
+    })().finally(() => {
+      this.#unobservedRefresh = null;
+    });
+    this.#unobservedRefresh = pending;
+    return pending;
   }
 
   subscribe(listener: () => void): () => void {
@@ -592,6 +871,7 @@ export class HostUpdateShutdownState {
 
   async captureSnapshot(interruptedAtMs = Date.now()): Promise<UpdateRecoveryThreadSnapshot[]> {
     const parents = await readDelegationParentMap(this.#options.listDelegations);
+    this.#delegationParents = parents;
     return collectHostRecoveryThreads(this.source(parents, interruptedAtMs));
   }
 
@@ -604,6 +884,7 @@ export class HostUpdateShutdownState {
     this.#prepared = true;
     const intent = this.#options.pendingIntent();
     const parents = await readDelegationParentMap(this.#options.listDelegations);
+    this.#delegationParents = parents;
     return runHostUpdateShutdown({
       source: this.source(parents),
       externalThreads: [

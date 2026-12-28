@@ -164,12 +164,19 @@ describe("SessionWindowManager persistence and display-clamped restoration", () 
     mockState.windows[1]!.bounds = { x: 180, y: 90, width: 880, height: 640 };
     mockState.windows[1]!.emit("resize");
 
+    // Group room window sharing the same raw ID as a session must persist distinctly.
+    manager.open(HOME_LOGIN, "/?room=sess-alpha", "Alpha Room");
+    mockState.windows[2]!.bounds = { x: 260, y: 120, width: 920, height: 680 };
+    mockState.windows[2]!.emit("move");
+
     // Remote peer session window must not be persisted into local home session state.
     manager.open("https://remote.example.com/", "/?session=remote-only", "Remote");
 
     const saved = manager.saveState(tmpDir, HOME_LOGIN);
-    expect(saved).toHaveLength(2);
-    expect(saved.map((w) => w.sessionId)).toEqual(["sess-alpha", "sess-beta"]);
+    expect(saved).toHaveLength(3);
+    expect(
+      saved.map((w) => (w.kind === "room" ? `room:${w.roomId}` : `session:${w.sessionId}`)),
+    ).toEqual(["session:sess-alpha", "session:sess-beta", "room:sess-alpha"]);
     expect(fs.existsSync(path.join(tmpDir, SHELL_SESSION_WINDOWS_STATE_FILE))).toBe(true);
 
     manager.closeAll();
@@ -179,8 +186,8 @@ describe("SessionWindowManager persistence and display-clamped restoration", () 
     const restoredLabels = restoredManager.restoreFromState(tmpDir, HOME_LOGIN, [
       { x: 0, y: 25, width: 1440, height: 875 },
     ]);
-    expect(restoredLabels).toHaveLength(2);
-    expect(mockState.windows).toHaveLength(2);
+    expect(restoredLabels).toHaveLength(3);
+    expect(mockState.windows).toHaveLength(3);
 
     // First window was on an unplugged external monitor (x=2400) -> clamped inside primary screen.
     expect(mockState.windows[0]!.options).toMatchObject({
@@ -196,7 +203,41 @@ describe("SessionWindowManager persistence and display-clamped restoration", () 
       width: 880,
       height: 640,
     });
+    // Third window (group room) restored with its own route and bounds.
+    expect(mockState.windows[2]!.options).toMatchObject({
+      x: 260,
+      y: 120,
+      width: 920,
+      height: 680,
+    });
+    expect(mockState.windows[2]!.webContents.url).toContain("?room=sess-alpha");
     // State file is consumed so a startup crash will not duplicate windows.
     expect(readPersistedSessionWindowsState(tmpDir)).toEqual([]);
+  });
+
+  it("reads legacy v1 entries without kind as session entries", () => {
+    fs.writeFileSync(
+      path.join(tmpDir, SHELL_SESSION_WINDOWS_STATE_FILE),
+      JSON.stringify({
+        version: 1,
+        windows: [
+          {
+            sessionId: "legacy-1",
+            route: "/?session=legacy-1",
+            title: "Legacy",
+            bounds: { x: 100, y: 100, width: 900, height: 700 },
+          },
+        ],
+      }),
+    );
+    expect(readPersistedSessionWindowsState(tmpDir)).toEqual([
+      {
+        kind: "session",
+        sessionId: "legacy-1",
+        route: "/?session=legacy-1",
+        title: "Legacy",
+        bounds: { x: 100, y: 100, width: 900, height: 700 },
+      },
+    ]);
   });
 });

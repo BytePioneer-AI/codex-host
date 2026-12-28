@@ -777,11 +777,20 @@
   height: 0;
 }
 
-.phoneDrawerBody {
+/* Desktop frames keep the drawer inner wrappers transparent to .sidebarCol so
+   crossing the phone breakpoint never remounts the sidebar subtree. */
+.phoneDrawerBody,
+.phoneDrawerContent {
+  display: contents;
+}
+
+.frame[data-phone] .phoneDrawerBody {
+  display: block;
   height: 100%;
 }
 
-.phoneDrawerContent {
+.frame[data-phone] .phoneDrawerContent {
+  display: block;
   height: 100%;
   min-height: 0;
 }

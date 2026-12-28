@@ -1,17 +1,27 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import { MappingStore } from "@codexhost/mapping-store";
-import { harnessIdSchema, hostThreadIdSchema } from "@codexhost/shared-contracts";
+import {
+  UPDATE_RECOVERY_GET_METHOD,
+  harnessIdSchema,
+  hostThreadIdSchema,
+} from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
 
 import { projectExternalSnapshot } from "../src/external-subagent-threads.js";
 import { EXTERNAL_RESUME_INTERRUPTED_UNSUPPORTED } from "../src/external-turn-input.js";
 import {
+  UPDATE_RECOVERY_MANIFEST_VERSION,
+  writeUpdateRecoveryManifest,
+} from "../src/update-recovery-manifest.js";
+import {
   closeFixture,
   createFixture,
   method,
   requestId,
+  startExternalThread,
   startPiThread,
   startPiTurn,
   stopFixture,
@@ -409,6 +419,133 @@ describe("External Thread toolOutput carrier when input is empty", () => {
       }
     } finally {
       await stopFixture(fixture);
+    }
+  });
+
+  it("cancels pending auto-resume when Desktop sends turn/start directly to #startExternalTurn without self-cancelling runner turns", async () => {
+    const dataDir = mkdtempSync(path.join(tmpdir(), "codexhost-desktop-cancel-recovery-"));
+    const first = createFixture();
+    try {
+      const manualThreadId = await startExternalThread(first, "codexhost/pi-native", 1);
+      const manualRef = first.adapter.sessions[0]!.initialState.nativeRef!;
+      const autoThreadId = await startExternalThread(first, "codexhost/pi-native", 2);
+      const autoRef = first.adapter.sessions[1]!.initialState.nativeRef!;
+      const mappingDir = first.mappingStoreDirectory;
+      await closeFixture(first);
+
+      const now = Date.now();
+      await writeUpdateRecoveryManifest(dataDir, {
+        version: UPDATE_RECOVERY_MANIFEST_VERSION,
+        fromVersion: "1.0.0",
+        toVersion: "1.1.0",
+        createdAtMs: now,
+        autoResume: true,
+        threads: [
+          {
+            threadId: manualThreadId,
+            harnessId: "pi",
+            title: "Manual override",
+            turnId: "prev-manual",
+            parentThreadId: null,
+            wasWaitingForInteraction: false,
+            interruptedAtMs: now,
+          },
+          {
+            threadId: autoThreadId,
+            harnessId: "pi",
+            title: "Auto resumed",
+            turnId: "prev-auto",
+            parentThreadId: null,
+            wasWaitingForInteraction: false,
+            interruptedAtMs: now,
+          },
+        ],
+      });
+
+      const manualSession = new FakeHarnessSession(
+        harnessIdSchema.parse("pi"),
+        first.adapter.catalog,
+        undefined,
+        manualRef,
+      );
+      const autoSession = new FakeHarnessSession(
+        harnessIdSchema.parse("pi"),
+        first.adapter.catalog,
+        undefined,
+        autoRef,
+      );
+      const manualResumeStarted = Promise.withResolvers<void>();
+      const releaseManualResume = Promise.withResolvers<void>();
+      const manualAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+      let manualOpens = 0;
+      vi.spyOn(manualAdapter, "open").mockImplementation(async (input) => {
+        if (
+          input.kind === "resume" &&
+          input.nativeRef.nativeSessionId === manualRef.nativeSessionId
+        ) {
+          manualOpens += 1;
+          if (manualOpens === 1) {
+            manualResumeStarted.resolve();
+            await releaseManualResume.promise;
+          }
+          return { ok: true, value: manualSession };
+        }
+        return { ok: true, value: autoSession };
+      });
+
+      const reopened = createFixture({
+        externalAdapters: new Map([["pi", manualAdapter]]),
+        mappingStoreDirectory: mappingDir,
+        environment: { ...process.env, CODEXHOST_DATA_DIR: dataDir },
+      });
+      try {
+        await reopened.ready;
+        await manualResumeStarted.promise;
+
+        // Send a manual turn/start directly over Desktop input while auto-resume is resuming.
+        writeRequest(reopened.desktopInput, {
+          id: 99,
+          method: "turn/start",
+          params: {
+            threadId: manualThreadId,
+            input: [{ type: "text", text: "manual Desktop turn" }],
+          },
+        });
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        releaseManualResume.resolve();
+        const manualReply = await reopened.collector.waitFor((message) => requestId(message, 99));
+        expect(manualReply).not.toHaveProperty("error");
+
+        await vi.waitFor(async () => {
+          const state = await reopened.host.handleConsoleRequest(UPDATE_RECOVERY_GET_METHOD, {});
+          expect("result" in state).toBe(true);
+          const threads =
+            (state as { result: { recovery: { threads: { threadId: string; status: string }[] } } })
+              .result.recovery?.threads ?? [];
+          expect(threads).toEqual([
+            expect.objectContaining({ threadId: autoThreadId, status: "resumed" }),
+          ]);
+        });
+
+        const manualTurnId = (manualReply.result as { turn: { id: string } }).turn.id;
+        await reopened.collector.waitFor((message) =>
+          turnEvent(message, "turn/started", manualTurnId),
+        );
+        manualSession.succeedTurn();
+        await reopened.collector.waitFor((message) =>
+          turnEvent(message, "turn/completed", manualTurnId),
+        );
+        const manualSnapshot = await manualSession.readSnapshot();
+        if (!manualSnapshot.ok) throw new Error(manualSnapshot.error.message);
+        expect(manualSnapshot.value.turns.map((turn) => turn.input[0]?.text)).toEqual([
+          "manual Desktop turn",
+        ]);
+      } finally {
+        await stopFixture(reopened);
+      }
+    } finally {
+      await stopFixture(first);
+      rmSync(dataDir, { recursive: true, force: true });
     }
   });
 });

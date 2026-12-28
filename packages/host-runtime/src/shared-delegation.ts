@@ -14,6 +14,15 @@ import {
 
 export const SHARED_DELEGATION_METHOD = "codexhost/shared-threads/delegation";
 
+const DELEGATION_ADMISSION_OPERATIONS: ReadonlySet<string> = new Set(["start", "send"]);
+
+/** Returns true when a shared delegation RPC request starts or sends new work. */
+export function isSharedDelegationAdmissionOperation(params: unknown): boolean {
+  if (!params || typeof params !== "object" || Array.isArray(params)) return false;
+  const operation = (params as { operation?: unknown }).operation;
+  return typeof operation === "string" && DELEGATION_ADMISSION_OPERATIONS.has(operation);
+}
+
 /** Repository-backed lineage and idempotency lookup hooks for `DelegationControlRegistration`. */
 export function delegationMetadataLookupHooks(
   repository: Pick<

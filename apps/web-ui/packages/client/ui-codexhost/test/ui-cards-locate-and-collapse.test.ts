@@ -500,3 +500,356 @@ describe("UiCardView collapse & reveal behavior", () => {
     store.dispose();
   });
 });
+
+function makeHtmlCard(
+  cardId: string,
+  overrides: {
+    readonly threadId?: string;
+    readonly title?: string;
+    readonly interactionMode?: "blocking" | "passive";
+    readonly status?: UiCardRecord["status"];
+  } = {},
+): UiCardRecord {
+  const threadId = overrides.threadId ?? "session-1";
+  const interactionMode = overrides.interactionMode ?? "blocking";
+  const status = overrides.status ?? "pending";
+  return {
+    cardId,
+    version: 1,
+    kind: "html",
+    interactionMode,
+    status,
+    scope: { kind: "thread", threadId },
+    createdAt: "2026-04-01T00:00:00.000Z",
+    updatedAt: "2026-04-01T00:00:00.000Z",
+    payload: {
+      kind: "html",
+      title: overrides.title ?? `HTML Card ${cardId}`,
+      interactionMode,
+      html: "<div><button id='submit'>Submit</button></div>",
+    },
+    ...(status === "submitted"
+      ? {
+          submission: {
+            kind: "html",
+            value: { ok: true },
+            summary: "Submitted",
+          },
+        }
+      : {}),
+  };
+}
+
+function makeSpecCard(
+  cardId: string,
+  overrides: {
+    readonly threadId?: string;
+    readonly title?: string;
+    readonly interactionMode?: "blocking" | "passive";
+    readonly status?: UiCardRecord["status"];
+  } = {},
+): UiCardRecord {
+  const threadId = overrides.threadId ?? "session-1";
+  const interactionMode = overrides.interactionMode ?? "blocking";
+  const status = overrides.status ?? "pending";
+  return {
+    cardId,
+    version: 1,
+    kind: "spec",
+    interactionMode,
+    status,
+    scope: { kind: "thread", threadId },
+    createdAt: "2026-04-01T00:00:00.000Z",
+    updatedAt: "2026-04-01T00:00:00.000Z",
+    payload: {
+      kind: "spec",
+      title: overrides.title ?? `Spec Card ${cardId}`,
+      interactionMode,
+      nodes: [
+        {
+          type: "input",
+          stateKey: "name",
+          label: "Name",
+        },
+      ],
+    },
+  };
+}
+
+describe("UiCardView host cancel button for blocking HTML cards", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    mockPreviewObjectUrls();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: vi.fn(() => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("renders host cancel button for inline blocking pending HTML cards and dismisses on click", async () => {
+    const htmlPending = makeHtmlCard("html-blocking-pending", {
+      title: "Interactive Gallery",
+      interactionMode: "blocking",
+      status: "pending",
+    });
+    const { transport } = createFakeTransport([htmlPending]);
+    const store = new UiCardsStore(transport);
+    const t = createTranslator();
+
+    await act(async () => {
+      root.render(
+        createElement(UiCardView, {
+          cardId: "html-blocking-pending",
+          threadId: "session-1",
+          store,
+          t,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const cancelBtn = container.querySelector<HTMLButtonElement>("[data-ui-card-cancel]");
+    expect(cancelBtn).not.toBeNull();
+    expect(cancelBtn?.textContent).toBe("Cancel");
+    expect(cancelBtn?.disabled).toBe(false);
+
+    await act(async () => {
+      cancelBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(transport.dismiss).toHaveBeenCalledTimes(1);
+    expect(transport.dismiss).toHaveBeenCalledWith("html-blocking-pending", undefined, {
+      hostId: undefined,
+    });
+    const cardEl = container.querySelector('[data-ui-card="html-blocking-pending"]');
+    expect(cardEl?.getAttribute("data-ui-card-status")).toBe("dismissed");
+    expect(cardEl?.getAttribute("data-ui-card-collapsed")).toBe("true");
+    expect(container.querySelector("[data-ui-card-cancel]")).toBeNull();
+    store.dispose();
+  });
+
+  it("does not render host cancel button for passive, submitted, or dismissed HTML cards", async () => {
+    const passiveCard = makeHtmlCard("html-passive", {
+      interactionMode: "passive",
+      status: "pending",
+    });
+    const submittedCard = makeHtmlCard("html-submitted", {
+      interactionMode: "blocking",
+      status: "submitted",
+    });
+    const dismissedCard = makeHtmlCard("html-dismissed", {
+      interactionMode: "blocking",
+      status: "dismissed",
+    });
+    const { transport } = createFakeTransport([passiveCard, submittedCard, dismissedCard]);
+    const store = new UiCardsStore(transport);
+    const t = createTranslator();
+
+    await act(async () => {
+      root.render(
+        createElement(
+          "div",
+          null,
+          createElement(UiCardView, { cardId: "html-passive", threadId: "session-1", store, t }),
+          createElement(UiCardView, { cardId: "html-submitted", threadId: "session-1", store, t }),
+          createElement(UiCardView, { cardId: "html-dismissed", threadId: "session-1", store, t }),
+        ),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.querySelectorAll("[data-ui-card-cancel]").length).toBe(0);
+    store.dispose();
+  });
+
+  it("disables cancel button and blocks duplicate dismiss calls while submitting", async () => {
+    const htmlPending = makeHtmlCard("html-slow-dismiss", {
+      interactionMode: "blocking",
+      status: "pending",
+    });
+    let resolveDismiss!: (value: { card: UiCardRecord }) => void;
+    const { transport } = createFakeTransport([htmlPending]);
+    transport.dismiss = vi.fn(
+      () =>
+        new Promise<{ card: UiCardRecord }>((resolve) => {
+          resolveDismiss = resolve;
+        }),
+    );
+    const store = new UiCardsStore(transport);
+    const t = createTranslator();
+
+    await act(async () => {
+      root.render(
+        createElement(UiCardView, {
+          cardId: "html-slow-dismiss",
+          threadId: "session-1",
+          store,
+          t,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const cancelBtn = container.querySelector<HTMLButtonElement>("[data-ui-card-cancel]");
+    expect(cancelBtn).not.toBeNull();
+
+    await act(async () => {
+      cancelBtn?.click();
+      await Promise.resolve();
+    });
+
+    expect(cancelBtn?.disabled).toBe(true);
+    await act(async () => {
+      cancelBtn?.click();
+      await Promise.resolve();
+    });
+
+    expect(transport.dismiss).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveDismiss({
+        card: { ...htmlPending, version: 2, status: "dismissed" },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector("[data-ui-card-cancel]")).toBeNull();
+    store.dispose();
+  });
+
+  it("does not render a second host cancel button on decide or spec cards", async () => {
+    const decideCard = makeDecideCard("decide-pending", { status: "pending" });
+    const specCard = makeSpecCard("spec-pending", {
+      interactionMode: "blocking",
+      status: "pending",
+    });
+    const { transport } = createFakeTransport([decideCard, specCard]);
+    const store = new UiCardsStore(transport);
+    const t = createTranslator();
+
+    await act(async () => {
+      root.render(
+        createElement(
+          "div",
+          null,
+          createElement(UiCardView, { cardId: "decide-pending", threadId: "session-1", store, t }),
+          createElement(UiCardView, { cardId: "spec-pending", threadId: "session-1", store, t }),
+        ),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.querySelectorAll("[data-ui-card-cancel]").length).toBe(0);
+    // Each card keeps its own single built-in Ignore button inside its body.
+    const decideWrapper = container.querySelector('[data-ui-card-wrapper="decide-pending"]');
+    const specWrapper = container.querySelector('[data-ui-card-wrapper="spec-pending"]');
+    const decideDismissBtns = [...(decideWrapper?.querySelectorAll("button") ?? [])].filter(
+      (btn) => btn.textContent?.trim() === "Ignore" || btn.textContent?.trim() === "Cancel",
+    );
+    const specDismissBtns = [...(specWrapper?.querySelectorAll("button") ?? [])].filter(
+      (btn) => btn.textContent?.trim() === "Ignore" || btn.textContent?.trim() === "Cancel",
+    );
+    expect(decideDismissBtns).toHaveLength(1);
+    expect(specDismissBtns).toHaveLength(1);
+    store.dispose();
+  });
+
+  it("supports cancelling a blocking HTML card inside Wide Stage while keeping close button non-destructive", async () => {
+    const htmlPending = makeHtmlCard("html-stage-cancel", {
+      title: "Wide Gallery",
+      interactionMode: "blocking",
+      status: "pending",
+    });
+    const { transport } = createFakeTransport([htmlPending]);
+    const store = new UiCardsStore(transport);
+    const t = createTranslator();
+
+    await act(async () => {
+      root.render(
+        createElement(UiCardView, {
+          cardId: "html-stage-cancel",
+          threadId: "session-1",
+          store,
+          t,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const expandBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Fullscreen view"]',
+    );
+    expect(expandBtn).not.toBeNull();
+
+    // Open Wide Stage Modal
+    await act(async () => {
+      expandBtn?.click();
+      await Promise.resolve();
+    });
+
+    const stageCloseBtn = document.querySelector<HTMLButtonElement>(
+      '[role="dialog"] button[aria-label="Close"]',
+    );
+    const stageCancelBtn = document.querySelector<HTMLButtonElement>("[data-ui-card-stage-cancel]");
+    expect(stageCloseBtn).not.toBeNull();
+    expect(stageCancelBtn).not.toBeNull();
+    expect(stageCancelBtn?.textContent).toBe("Cancel");
+
+    // Clicking the modal close (×) button closes the stage without dismissing the card.
+    await act(async () => {
+      stageCloseBtn?.click();
+      await Promise.resolve();
+    });
+    expect(transport.dismiss).not.toHaveBeenCalled();
+
+    // Re-open Wide Stage and click the host Cancel button to dismiss the card and close the stage.
+    await act(async () => {
+      expandBtn?.click();
+      await Promise.resolve();
+    });
+    const reopenCancelBtn = document.querySelector<HTMLButtonElement>(
+      "[data-ui-card-stage-cancel]",
+    );
+    expect(reopenCancelBtn).not.toBeNull();
+
+    await act(async () => {
+      reopenCancelBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(transport.dismiss).toHaveBeenCalledTimes(1);
+    expect(transport.dismiss).toHaveBeenCalledWith("html-stage-cancel", undefined, {
+      hostId: undefined,
+    });
+    const cardEl = container.querySelector('[data-ui-card="html-stage-cancel"]');
+    expect(cardEl?.getAttribute("data-ui-card-status")).toBe("dismissed");
+    expect(cardEl?.getAttribute("data-ui-card-collapsed")).toBe("true");
+    store.dispose();
+  });
+});

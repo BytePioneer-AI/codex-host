@@ -1,6 +1,7 @@
 .root {
   --plugin-workspace-gutter: clamp(16px, 3vw, 32px);
   --plugin-workspace-foot: 24px;
+  --plugin-workspace-max-width: 960px;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -14,27 +15,43 @@
    covers. Combined with .page top padding, desktop content begins 40px below the top edge. */
 .head {
   flex: none;
-  padding-top: calc(16px + var(--dsh-frame-top-clearance, 0px));
+  box-sizing: border-box;
+  padding: calc(16px + var(--dsh-frame-top-clearance, 0px)) var(--plugin-workspace-gutter) 0;
 }
 
 .tabBar {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 960px;
-  margin: 0 auto 12px;
-  padding: 0 var(--plugin-workspace-gutter) 6px;
+  align-items: stretch;
+  gap: 12px;
+  width: 100%;
+  max-width: var(--plugin-workspace-max-width);
+  margin: 0 auto;
   border-bottom: 1px solid var(--dsw-alias-border-l1);
   box-sizing: border-box;
 }
 
+.root[data-standalone] .tabBar {
+  max-width: none;
+}
+
 .pageTabs {
-  --dsh-st-h: 32px;
-  --dsh-st-px: 10px;
-  --dsh-st-fill: var(--dsw-alias-interactive-bg-active);
-  --dsh-st-wash: var(--dsw-alias-interactive-bg-hover);
+  --dsh-st-h: 30px;
   flex: 1;
   min-width: 0;
+  margin-bottom: -1px;
+}
+
+.tabBar .pageTabs[data-variant="underline"] {
+  --dsh-st-px: 2px;
+  --dsh-st-gap: 20px;
+  --dsh-st-fs: var(--dsw-font-s-14-font-size);
+  --dsh-st-lh: var(--dsw-font-s-14-line-height);
+  box-shadow: none;
+}
+
+.closeButton {
+  align-self: center;
+  margin-bottom: 2px;
 }
 
 .panel {
@@ -59,6 +76,7 @@
 .root[data-standalone] .panel {
   display: flex;
   overflow: hidden;
+  padding-top: 12px;
   padding-bottom: max(12px, env(safe-area-inset-bottom));
 }
 
@@ -72,4 +90,24 @@
 
 :global([data-phone]) .head {
   padding-top: max(52px, calc(env(safe-area-inset-top) + 48px));
+}
+
+@media (max-width: 640px) {
+  .pageTabs {
+    --dsh-st-h: 38px;
+  }
+
+  .tabBar .pageTabs[data-variant="underline"] {
+    --dsh-st-gap: 16px;
+  }
+
+  .closeButton {
+    margin-bottom: 0;
+  }
+}
+
+@media (pointer: coarse) {
+  .closeButton {
+    margin-bottom: 0;
+  }
 }

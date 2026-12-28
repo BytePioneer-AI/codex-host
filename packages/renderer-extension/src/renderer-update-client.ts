@@ -2,6 +2,8 @@ import {
   UPDATE_CANCEL_RESTART_WHEN_IDLE_METHOD,
   UPDATE_PREFERENCES_GET_METHOD,
   UPDATE_PREFERENCES_SET_METHOD,
+  UPDATE_RECOVERY_DISMISS_METHOD,
+  UPDATE_RECOVERY_GET_METHOD,
   UPDATE_RESTART_WHEN_IDLE_METHOD,
   updateCancelRestartWhenIdleParamsSchema,
   updateCancelRestartWhenIdleResultSchema,
@@ -10,6 +12,7 @@ import {
   updateEmptyParamsSchema,
   updatePreferencesSchema,
   updatePreferencesSetParamsSchema,
+  updateRecoveryDismissResultSchema,
   updateReleaseHistoryParamsSchema,
   updateReleaseHistoryResultSchema,
   updateRestartWhenIdleParamsSchema,
@@ -22,6 +25,10 @@ import {
   type UpdateCheckResult,
   type UpdatePreferences,
   type UpdatePreferencesSetParams,
+  type UpdateRecoveryDismissResult,
+  type UpdateRecoveryRecord,
+  type UpdateRecoveryThreadState,
+  type UpdateRecoveryThreadStatus,
   type UpdateReleaseHistoryParams,
   type UpdateReleaseHistoryResult,
   type UpdateRestartWhenIdleParams,
@@ -35,40 +42,18 @@ export const UPDATE_CHECK_METHOD = "codexhost/update/check";
 export const UPDATE_RELEASES_METHOD = "codexhost/update/releases";
 export const UPDATE_START_METHOD = "codexhost/update/start";
 export const UPDATE_STATUS_METHOD = "codexhost/update/status";
-export const UPDATE_RECOVERY_GET_METHOD = "codexhost/update/recovery/get";
-export const UPDATE_RECOVERY_DISMISS_METHOD = "codexhost/update/recovery/dismiss";
 export {
   UPDATE_CANCEL_RESTART_WHEN_IDLE_METHOD,
   UPDATE_PREFERENCES_GET_METHOD,
   UPDATE_PREFERENCES_SET_METHOD,
+  UPDATE_RECOVERY_DISMISS_METHOD,
+  UPDATE_RECOVERY_GET_METHOD,
   UPDATE_RESTART_WHEN_IDLE_METHOD,
 };
 
-export type UpdateRecoveryThreadStatus = "pending" | "resuming" | "resumed" | "failed" | "manual";
-
-export interface UpdateRecoveryThread {
-  readonly threadId: string;
-  readonly harnessId: string;
-  readonly title: string;
-  readonly turnId: string | null;
-  readonly parentThreadId: string | null;
-  readonly wasWaitingForInteraction: boolean;
-  readonly status: UpdateRecoveryThreadStatus;
-  readonly error?: string;
-}
-
-export interface UpdateRecoverySnapshot {
-  readonly fromVersion: string;
-  readonly toVersion: string;
-  readonly createdAtMs: number;
-  readonly autoResume: boolean;
-  readonly dismissed: boolean;
-  readonly threads: readonly UpdateRecoveryThread[];
-}
-
-export interface UpdateRecoveryDismissResult {
-  readonly dismissed: boolean;
-}
+export type { UpdateRecoveryDismissResult, UpdateRecoveryThreadStatus };
+export type UpdateRecoveryThread = UpdateRecoveryThreadState;
+export type UpdateRecoverySnapshot = UpdateRecoveryRecord;
 
 const VALID_RECOVERY_STATUSES = new Set<UpdateRecoveryThreadStatus>([
   "pending",
@@ -82,22 +67,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Tolerantly parses the post-restart recovery snapshot; returns null for absent or invalid data. */
+/** Tolerantly parses the post-restart recovery RPC state `{ recovery }`; returns null when absent or invalid. */
 export function parseUpdateRecoverySnapshot(raw: unknown): UpdateRecoverySnapshot | null {
-  if (!isRecord(raw)) return null;
+  if (!isRecord(raw) || !("recovery" in raw)) return null;
+  const candidate = raw.recovery;
+  if (!isRecord(candidate)) return null;
   if (
-    typeof raw.fromVersion !== "string" ||
-    typeof raw.toVersion !== "string" ||
-    typeof raw.createdAtMs !== "number" ||
-    !Number.isFinite(raw.createdAtMs) ||
-    typeof raw.autoResume !== "boolean" ||
-    typeof raw.dismissed !== "boolean" ||
-    !Array.isArray(raw.threads)
+    typeof candidate.fromVersion !== "string" ||
+    typeof candidate.toVersion !== "string" ||
+    typeof candidate.createdAtMs !== "number" ||
+    !Number.isFinite(candidate.createdAtMs) ||
+    typeof candidate.autoResume !== "boolean" ||
+    typeof candidate.dismissed !== "boolean" ||
+    !Array.isArray(candidate.threads)
   ) {
     return null;
   }
   const threads: UpdateRecoveryThread[] = [];
-  for (const item of raw.threads) {
+  for (const item of candidate.threads) {
     if (!isRecord(item)) continue;
     if (
       typeof item.threadId !== "string" ||
@@ -121,11 +108,11 @@ export function parseUpdateRecoverySnapshot(raw: unknown): UpdateRecoverySnapsho
     });
   }
   return {
-    fromVersion: raw.fromVersion,
-    toVersion: raw.toVersion,
-    createdAtMs: raw.createdAtMs,
-    autoResume: raw.autoResume,
-    dismissed: raw.dismissed,
+    fromVersion: candidate.fromVersion,
+    toVersion: candidate.toVersion,
+    createdAtMs: candidate.createdAtMs,
+    autoResume: candidate.autoResume,
+    dismissed: candidate.dismissed,
     threads,
   };
 }
@@ -220,10 +207,12 @@ export function createRendererUpdateRpcMethods(
           UPDATE_RECOVERY_DISMISS_METHOD,
           updateEmptyParamsSchema.parse({}),
         );
+        const parsed = updateRecoveryDismissResultSchema.safeParse(result);
+        if (parsed.success) return parsed.data;
         if (isRecord(result) && typeof result.dismissed === "boolean") {
           return { dismissed: result.dismissed };
         }
-        return { dismissed: true };
+        return { dismissed: false };
       } catch {
         return { dismissed: false };
       }

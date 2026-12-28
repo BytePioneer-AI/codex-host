@@ -116,6 +116,7 @@
   padding: 0;
   border: 2px solid transparent;
   border-radius: 50%;
+  corner-shape: round;
   cursor: pointer;
   touch-action: manipulation;
 }

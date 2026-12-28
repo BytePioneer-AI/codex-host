@@ -588,43 +588,45 @@ export function createUpdatesSettingsPage(
         });
       };
 
-      const waitingPoll = createUpdateWaitingPoll(context, {
-        onStatusResult(result) {
-          if (isPendingStatus(result.status)) {
-            waitingState = null;
-            waitingTasks = [];
-            waitingPoll.stop();
-            syncWaitingBroadcast(null);
-            renderPendingStatus(
-              result.status,
-              statusMessage(result.status, messages) ?? messages.updatePreparing,
-            );
-            const activeClient = getClient();
-            if (activeClient) statusPoll.start(() => activeClient.readUpdateStatus());
-            return;
-          }
-          if (result.status?.phase === "succeeded" || result.status?.phase === "failed") {
-            waitingState = null;
-            waitingTasks = [];
-            waitingPoll.stop();
-            syncWaitingBroadcast(null);
-            void load({ force: true });
-            return;
-          }
-          if (result.restartWhenIdle) {
-            waitingState = result.restartWhenIdle;
-            waitingTasks = result.runningTasks ?? waitingTasks;
-            syncWaitingBroadcast(waitingState);
-            const activeClient = getClient();
-            if (activeClient) showWaitingPanel(activeClient, waitingState, waitingTasks);
-            return;
-          }
+      const handleWaitingStatusResult = (result: UpdateStatusResult): void => {
+        if (isPendingStatus(result.status)) {
           waitingState = null;
           waitingTasks = [];
           waitingPoll.stop();
           syncWaitingBroadcast(null);
-          void load({ silent: true });
-        },
+          renderPendingStatus(
+            result.status,
+            statusMessage(result.status, messages) ?? messages.updatePreparing,
+          );
+          const activeClient = getClient();
+          if (activeClient) statusPoll.start(() => activeClient.readUpdateStatus());
+          return;
+        }
+        if (result.status?.phase === "succeeded" || result.status?.phase === "failed") {
+          waitingState = null;
+          waitingTasks = [];
+          waitingPoll.stop();
+          syncWaitingBroadcast(null);
+          void load({ force: true });
+          return;
+        }
+        if (result.restartWhenIdle) {
+          waitingState = result.restartWhenIdle;
+          waitingTasks = result.runningTasks ?? waitingTasks;
+          syncWaitingBroadcast(waitingState);
+          const activeClient = getClient();
+          if (activeClient) showWaitingPanel(activeClient, waitingState, waitingTasks);
+          return;
+        }
+        waitingState = null;
+        waitingTasks = [];
+        waitingPoll.stop();
+        syncWaitingBroadcast(null);
+        void load({ silent: true });
+      };
+
+      const waitingPoll = createUpdateWaitingPoll(context, {
+        onStatusResult: handleWaitingStatusResult,
       });
 
       const statusPoll = createRendererUpdateStatusPoll(context, {
@@ -827,6 +829,7 @@ export function createUpdatesSettingsPage(
         client: UpdatesPageClient,
         waiting: UpdateRestartWhenIdleState,
         tasks: readonly UpdateRunningTask[] = waitingTasks,
+        errorMessage?: string | null,
       ): void => {
         waitingState = waiting;
         waitingTasks = tasks;
@@ -837,6 +840,7 @@ export function createUpdatesSettingsPage(
           runningTasks: tasks,
           messages,
           busy: waitingActionBusy,
+          error: errorMessage,
           onRestartNow: () => {
             if (waitingActionBusy || pending) return;
             const autoResume = waitingState?.autoResume ?? true;
@@ -849,34 +853,51 @@ export function createUpdatesSettingsPage(
           onCancelWaiting: () => {
             if (waitingActionBusy || !client.cancelRestartWhenIdle) return;
             waitingActionBusy = true;
-            renderUpdateWaitingPanel(panel, {
-              waiting,
-              targetVersion: latestCheckResult?.latestVersion ?? null,
-              runningTasks: tasks,
-              messages,
-              busy: true,
-              onRestartNow: () => {},
-              onCancelWaiting: () => {},
-            });
+            showWaitingPanel(client, waitingState ?? waiting, waitingTasks);
             const cancelFn = client.cancelRestartWhenIdle.bind(client);
             void runBoundedRendererUpdateRequest(() => cancelFn(), context.signal)
-              .then(() => {
+              .then((result) => {
                 if (context.signal.aborted) return;
                 waitingActionBusy = false;
-                waitingPoll.stop();
-                waitingState = null;
-                waitingTasks = [];
-                syncWaitingBroadcast(null);
-                if (latestCheckResult) {
-                  renderCheck({ ...latestCheckResult, restartWhenIdle: null }, client);
-                } else {
-                  void load({ silent: true });
+                if (result.cancelled) {
+                  waitingPoll.stop();
+                  waitingState = null;
+                  waitingTasks = [];
+                  syncWaitingBroadcast(null);
+                  if (latestCheckResult) {
+                    renderCheck({ ...latestCheckResult, restartWhenIdle: null }, client);
+                  } else {
+                    void load({ silent: true });
+                  }
+                  return;
                 }
+                void runBoundedRendererUpdateRequest(
+                  () => client.readUpdateStatus(),
+                  context.signal,
+                )
+                  .then((statusResult) => {
+                    if (context.signal.aborted) return;
+                    handleWaitingStatusResult(statusResult);
+                    if (waitingState) waitingPoll.start(() => client.readUpdateStatus());
+                  })
+                  .catch((error) => {
+                    if (context.signal.aborted) return;
+                    const msg =
+                      error instanceof RendererUpdateRequestTimeoutError
+                        ? messages.updateRequestTimeout
+                        : messages.updateServiceUnavailable;
+                    showWaitingPanel(client, waitingState ?? waiting, waitingTasks, msg);
+                    waitingPoll.start(() => client.readUpdateStatus());
+                  });
               })
               .catch((error) => {
                 if (context.signal.aborted) return;
                 waitingActionBusy = false;
-                renderRequestFailure(error, client, true);
+                const msg =
+                  error instanceof RendererUpdateRequestTimeoutError
+                    ? messages.updateRequestTimeout
+                    : messages.updateServiceUnavailable;
+                showWaitingPanel(client, waitingState ?? waiting, waitingTasks, msg);
               });
           },
         });

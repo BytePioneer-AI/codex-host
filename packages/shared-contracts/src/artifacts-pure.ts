@@ -12,6 +12,9 @@ export const ARTIFACT_REPLY_ID_PATTERN = /^cmr_[0-9A-HJKMNP-TV-Z]{26}$/u;
 export const ARTIFACT_KINDS = ["document", "diagram", "web", "data", "image"] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 
+export const ARTIFACT_USER_CREATE_KINDS = ["document", "diagram"] as const;
+export type ArtifactUserCreateKind = (typeof ARTIFACT_USER_CREATE_KINDS)[number];
+
 const ARTIFACT_KIND_BY_EXTENSION: Readonly<Record<string, ArtifactKind>> = {
   ".md": "document",
   ".markdown": "document",
@@ -147,6 +150,7 @@ export const ARTIFACTS_GET_MANIFEST_METHOD = "codexhost/artifacts/getManifest";
 export const ARTIFACTS_READ_FILE_METHOD = "codexhost/artifacts/readFile";
 export const ARTIFACTS_LIST_VERSIONS_METHOD = "codexhost/artifacts/listVersions";
 export const ARTIFACTS_DIFF_VERSIONS_METHOD = "codexhost/artifacts/diffVersions";
+export const ARTIFACTS_CREATE_USER_METHOD = "codexhost/artifacts/createUser";
 export const ARTIFACTS_UPDATE_USER_EDIT_METHOD = "codexhost/artifacts/updateUserEdit";
 export const ARTIFACTS_RENAME_METHOD = "codexhost/artifacts/rename";
 export const ARTIFACTS_RESTORE_VERSION_METHOD = "codexhost/artifacts/restoreVersion";
@@ -201,6 +205,7 @@ export const ARTIFACTS_RPC_METHODS = [
   ARTIFACTS_READ_FILE_METHOD,
   ARTIFACTS_LIST_VERSIONS_METHOD,
   ARTIFACTS_DIFF_VERSIONS_METHOD,
+  ARTIFACTS_CREATE_USER_METHOD,
   ARTIFACTS_UPDATE_USER_EDIT_METHOD,
   ARTIFACTS_RENAME_METHOD,
   ARTIFACTS_RESTORE_VERSION_METHOD,
@@ -730,6 +735,15 @@ export interface ArtifactSharePublishResult {
   readonly share: ArtifactShareRecord;
   /** Returned once on initial creation or access-code reset; never persisted in plaintext. */
   readonly accessCode?: string | undefined;
+}
+
+export interface ArtifactCreateUserParams {
+  readonly kind: ArtifactUserCreateKind;
+  readonly title: string;
+  readonly entryPath?: string | undefined;
+  readonly content: string;
+  readonly projectPath?: string | null | undefined;
+  readonly note?: string | undefined;
 }
 
 export interface ArtifactOpenLocalParams {

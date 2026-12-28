@@ -14,6 +14,12 @@ import {
   restoreArtifactVersion,
   updateArtifactUserEdit,
 } from "../src/client/artifacts/artifacts-api.ts";
+import {
+  ARTIFACTS_CREATE_USER_METHOD,
+  createUserArtifact,
+  DEFAULT_BLANK_EXCALIDRAW_CONTENT,
+  DEFAULT_BLANK_MARKDOWN_CONTENT,
+} from "../src/client/artifacts/artifacts-api-extra.ts";
 import { ArtifactsStore } from "../src/client/artifacts/artifacts-store.ts";
 import {
   clearArtifactThumbnailCache,
@@ -185,6 +191,77 @@ describe("artifacts-api", () => {
       artifactId: VALID_ID,
       threadId: "thr_1",
       reason: "updated",
+    });
+  });
+
+  it("creates user-authored blank documents and whiteboards via createUser RPC", async () => {
+    const parsedBoard = JSON.parse(DEFAULT_BLANK_EXCALIDRAW_CONTENT) as {
+      type: string;
+      version: number;
+      source: string;
+      elements: unknown[];
+      appState: Record<string, unknown>;
+      files: Record<string, unknown>;
+    };
+    expect(parsedBoard.type).toBe("excalidraw");
+    expect(parsedBoard.version).toBe(2);
+    expect(parsedBoard.source).toBe("codexhost");
+    expect(parsedBoard.elements).toEqual([]);
+    expect(parsedBoard.files).toEqual({});
+    expect(DEFAULT_BLANK_MARKDOWN_CONTENT).toContain("# ");
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          result: {
+            ok: true,
+            value: {
+              artifact: { ...SAMPLE_SUMMARY, kind: "diagram", entryPath: "whiteboard.excalidraw" },
+              version: {
+                version: 1,
+                entryPath: "whiteboard.excalidraw",
+                authorKind: "user",
+                authorId: null,
+                note: null,
+                restoredFromVersion: null,
+                fileCount: 1,
+                totalBytes: DEFAULT_BLANK_EXCALIDRAW_CONTENT.length,
+                createdAt: "2026-12-28T00:00:00.000Z",
+              },
+              files: [],
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    const created = await createUserArtifact(
+      {
+        kind: "diagram",
+        title: "  Untitled whiteboard  ",
+        entryPath: "whiteboard.excalidraw",
+        content: DEFAULT_BLANK_EXCALIDRAW_CONTENT,
+        projectPath: "/repo",
+      },
+      { hostId: "peer-2" },
+    );
+
+    expect(created.artifact.entryPath).toBe("whiteboard.excalidraw");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `api/${ARTIFACTS_CREATE_USER_METHOD}`,
+      expect.objectContaining({ method: "POST" }),
+    );
+    const body = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body)) as {
+      payload: { args: Record<string, unknown> };
+    };
+    expect(body.payload.args).toEqual({
+      kind: "diagram",
+      title: "Untitled whiteboard",
+      entryPath: "whiteboard.excalidraw",
+      content: DEFAULT_BLANK_EXCALIDRAW_CONTENT,
+      projectPath: "/repo",
+      hostId: "peer-2",
     });
   });
 });

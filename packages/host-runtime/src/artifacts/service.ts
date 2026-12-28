@@ -1,5 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm } from "node:fs/promises";
+import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -22,7 +21,6 @@ import {
   artifactCommentIdSchema,
   artifactIdSchema,
   artifactListBySourceUiCardsParamsSchema,
-  artifactOpenLocalParamsSchema,
   artifactPromoteFromUiCardParamsSchema,
   artifactWorkspaceSyncParamsSchema,
   groupRoomIdSchema,
@@ -37,6 +35,7 @@ import {
   type ArtifactCommentsReplyParams,
   type ArtifactCommentsResolveParams,
   type ArtifactCommentsUpdateDraftParams,
+  type ArtifactCreateUserParams,
   type ArtifactDetail,
   type ArtifactDiffResult,
   type ArtifactDiffVersionsParams,
@@ -75,11 +74,9 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { DelegationControlError } from "../delegation-types.js";
-import {
-  buildGroupLocalFileOpenCommand,
-  defaultGroupLocalFileOpener,
-  type GroupLocalFileOpener,
-} from "../group-local-files.js";
+import type { GroupLocalFileOpener } from "../group-local-files.js";
+import { openLocalArtifact } from "./open-local.js";
+import { createUserArtifact } from "./user-create.js";
 
 const SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 
@@ -207,20 +204,6 @@ export interface ResolveArtifactCommentFromCliInput {
 function isWithinRoot(candidateRealPath: string, rootRealPath: string): boolean {
   const rel = path.relative(rootRealPath, candidateRealPath);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
-
-function isEnoent(error: unknown): boolean {
-  return (
-    typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT"
-  );
-}
-
-function sanitizeMaterializedBasename(relPath: string): string {
-  const cleaned = path.posix
-    .basename(relPath)
-    .replace(/[<>:"/\\|?*\x00-\x1f\x7f]/gu, "_")
-    .replace(/^[.\s]+|[.\s]+$/gu, "");
-  return cleaned.length > 0 && cleaned !== "." && cleaned !== ".." ? cleaned : "artifact";
 }
 
 function invalid(message: string, details?: Record<string, unknown>): DelegationControlError {
@@ -786,6 +769,12 @@ export class ArtifactsService {
     return this.#store.diffVersions(params);
   }
 
+  async createUser(params: ArtifactCreateUserParams): Promise<ArtifactDetail> {
+    const created = await createUserArtifact(this.#store, params);
+    this.#emitChanged(this.#summaryChangedEvent(created.artifact));
+    return created;
+  }
+
   async updateUserEdit(params: ArtifactUpdateUserEditParams): Promise<ArtifactDetail> {
     const existing = this.#store.get({ artifactId: params.artifactId, includeDeleted: true });
     const updated = await this.#store.update({
@@ -1060,133 +1049,10 @@ export class ArtifactsService {
   }
 
   async openLocal(params: ArtifactOpenLocalParams): Promise<ArtifactOpenLocalResult> {
-    const parsed = artifactOpenLocalParamsSchema.parse(params);
-    const detail = this.#store.get({
-      artifactId: parsed.artifactId,
-      ...(parsed.version !== undefined ? { version: parsed.version } : {}),
+    return openLocalArtifact(this.#store, params, {
+      localFileOpener: this.#options.localFileOpener,
+      platform: this.#options.platform,
     });
-    const targetVersion = detail.version.version;
-    const manifest = this.#store.getManifest({
-      artifactId: detail.artifact.id,
-      version: targetVersion,
-    });
-    const targetPath = parsed.path ?? manifest.entryPath;
-    if (!manifest.files.some((entry) => entry.path === targetPath)) {
-      throw new ArtifactsStoreError(
-        ARTIFACT_ERROR_CODES.NOT_FOUND,
-        `File "${targetPath}" not found in artifact ${detail.artifact.id} v${targetVersion}`,
-      );
-    }
-
-    const mode = parsed.mode ?? "open";
-    const platform = this.#options.platform ?? process.platform;
-    const opener = this.#options.localFileOpener ?? defaultGroupLocalFileOpener;
-    const launch = async (
-      realPath: string,
-      source: "workspace" | "materialized",
-    ): Promise<ArtifactOpenLocalResult> => {
-      const spec = buildGroupLocalFileOpenCommand(realPath, mode, { isDirectory: false, platform });
-      await opener({ ...spec, platform });
-      return { opened: true, mode, source, path: realPath };
-    };
-
-    const { projectPath, workspaceSyncPath, headVersion } = detail.artifact;
-    const isLatestEntry =
-      targetVersion === headVersion &&
-      (parsed.path === undefined || targetPath === manifest.entryPath);
-    if (
-      isLatestEntry &&
-      projectPath !== null &&
-      path.isAbsolute(projectPath) &&
-      workspaceSyncPath !== null &&
-      workspaceSyncPath.trim().length > 0
-    ) {
-      const projectRealRoot = await realpath(projectPath)
-        .then(async (resolved) => ((await lstat(resolved)).isDirectory() ? resolved : null))
-        .catch(() => null);
-      if (projectRealRoot !== null) {
-        const candidate = path.resolve(projectRealRoot, workspaceSyncPath);
-        if (!isWithinRoot(candidate, projectRealRoot)) {
-          throw new ArtifactsStoreError(
-            ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
-            `Workspace file "${workspaceSyncPath}" escapes project root`,
-          );
-        }
-        const realTarget = await realpath(candidate).catch((error) => {
-          if (isEnoent(error)) return null;
-          throw error;
-        });
-        if (realTarget !== null) {
-          if (!isWithinRoot(realTarget, projectRealRoot)) {
-            throw new ArtifactsStoreError(
-              ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
-              `Workspace file "${workspaceSyncPath}" escapes project root`,
-            );
-          }
-          if ((await lstat(realTarget)).isFile()) {
-            return launch(realTarget, "workspace");
-          }
-        }
-      }
-    }
-
-    const chunks: Buffer[] = [];
-    let offset = 0;
-    for (;;) {
-      const chunk = await this.#store.readFile({
-        artifactId: detail.artifact.id,
-        version: targetVersion,
-        path: targetPath,
-        encoding: "base64",
-        ...(offset > 0 ? { offset } : {}),
-      });
-      const piece = Buffer.from(chunk.content, "base64");
-      chunks.push(piece);
-      offset += piece.byteLength;
-      if (!chunk.truncated || piece.byteLength === 0) break;
-    }
-    const rawBytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
-
-    const openedRoot = path.join(this.#store.directory, "opened");
-    await mkdir(openedRoot, { recursive: true, mode: 0o700 });
-    const openedRootReal = await realpath(openedRoot);
-    const versionDir = path.join(openedRootReal, detail.artifact.id, `v${String(targetVersion)}`);
-    await mkdir(versionDir, { recursive: true, mode: 0o700 });
-    const versionDirReal = await realpath(versionDir);
-    const targetFile = path.join(versionDirReal, sanitizeMaterializedBasename(targetPath));
-    if (
-      !isWithinRoot(versionDirReal, openedRootReal) ||
-      !isWithinRoot(targetFile, openedRootReal) ||
-      path.dirname(targetFile) !== versionDirReal
-    ) {
-      throw new ArtifactsStoreError(
-        ARTIFACT_ERROR_CODES.INVALID_PATH,
-        "Materialized artifact path escapes opened root",
-      );
-    }
-
-    const tempFile = path.join(versionDirReal, `.tmp-${randomUUID()}`);
-    const handle = await open(tempFile, "wx", 0o600);
-    try {
-      await handle.writeFile(rawBytes);
-    } finally {
-      await handle.close();
-    }
-    try {
-      await rename(tempFile, targetFile);
-    } catch (error) {
-      await rm(tempFile, { force: true }).catch(() => undefined);
-      throw error;
-    }
-
-    const realMaterialized = await realpath(targetFile);
-    if (!isWithinRoot(realMaterialized, openedRootReal)) {
-      throw new ArtifactsStoreError(
-        ARTIFACT_ERROR_CODES.INVALID_PATH,
-        "Materialized artifact file escapes opened root",
-      );
-    }
-    return launch(realMaterialized, "materialized");
   }
 
   // ---- CLI Comments Operations (strictly hideDrafts: true + caller scope isolation) ----

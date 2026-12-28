@@ -26,6 +26,7 @@ import {
   type ArtifactCommentStatus,
   type ArtifactCommentTargetScope,
   type ArtifactCommentsListResult,
+  type ArtifactDetail,
   type ArtifactListBySourceUiCardsResult,
   type ArtifactPromoteFromUiCardResult,
   type ArtifactShareAccessMode,
@@ -40,6 +41,53 @@ import {
   type ArtifactWorkspaceSyncResult,
 } from "@codexhost/shared-contracts/artifacts";
 import { callArtifactsRpc, normalizeHostId } from "./artifacts-api.ts";
+
+/* ==================== Manual User Creation ==================== */
+
+export const ARTIFACTS_CREATE_USER_METHOD = "codexhost/artifacts/createUser";
+
+export const DEFAULT_BLANK_MARKDOWN_CONTENT = "# 未命名文档\n\n";
+
+export const DEFAULT_BLANK_EXCALIDRAW_CONTENT =
+  '{"type":"excalidraw","version":2,"source":"codexhost","elements":[],"appState":{"viewBackgroundColor":"#ffffff","currentItemFontFamily":2,"currentItemRoughness":1},"files":{}}';
+
+export interface CreateUserArtifactParams {
+  readonly kind: "document" | "diagram";
+  readonly title: string;
+  readonly entryPath?: string | undefined;
+  readonly content: string;
+  readonly projectPath?: string | null | undefined;
+  readonly note?: string | undefined;
+}
+
+export interface CreateUserArtifactOptions {
+  readonly hostId?: string | undefined;
+  readonly signal?: AbortSignal | undefined;
+}
+
+export async function createUserArtifact(
+  params: CreateUserArtifactParams,
+  options?: CreateUserArtifactOptions,
+): Promise<ArtifactDetail> {
+  const hostId = normalizeHostId(options?.hostId);
+  const entryPath = params.entryPath?.trim();
+  const note = params.note?.trim();
+  const projectPath =
+    typeof params.projectPath === "string" ? params.projectPath.trim() : params.projectPath;
+  return callArtifactsRpc<ArtifactDetail>(
+    ARTIFACTS_CREATE_USER_METHOD,
+    {
+      kind: params.kind,
+      title: params.title.trim(),
+      ...(entryPath !== undefined && entryPath.length > 0 ? { entryPath } : {}),
+      content: params.content,
+      ...(projectPath !== undefined && projectPath !== "" ? { projectPath } : {}),
+      ...(note !== undefined && note.length > 0 ? { note } : {}),
+      ...(hostId !== undefined ? { hostId } : {}),
+    },
+    options?.signal,
+  );
+}
 
 /* ==================== Wave 2: HTML UI Card Promote ==================== */
 

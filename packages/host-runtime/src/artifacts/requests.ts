@@ -8,6 +8,7 @@ import {
   ARTIFACTS_COMMENTS_REPLY_METHOD,
   ARTIFACTS_COMMENTS_RESOLVE_METHOD,
   ARTIFACTS_COMMENTS_UPDATE_DRAFT_METHOD,
+  ARTIFACTS_CREATE_USER_METHOD,
   ARTIFACTS_DELETE_METHOD,
   ARTIFACTS_DIFF_VERSIONS_METHOD,
   ARTIFACTS_GET_MANIFEST_METHOD,
@@ -36,6 +37,7 @@ import {
   artifactCommentsReplyParamsSchema,
   artifactCommentsResolveParamsSchema,
   artifactCommentsUpdateDraftParamsSchema,
+  artifactCreateUserParamsSchema,
   artifactDeleteParamsSchema,
   artifactDiffVersionsParamsSchema,
   artifactGetManifestParamsSchema,
@@ -71,6 +73,7 @@ export type ArtifactsRpc = Pick<
   | "readFile"
   | "listVersions"
   | "diffVersions"
+  | "createUser"
   | "updateUserEdit"
   | "rename"
   | "restoreVersion"
@@ -127,6 +130,9 @@ const handlers = {
   [ARTIFACTS_DIFF_VERSIONS_METHOD]: endpoint(
     artifactDiffVersionsParamsSchema,
     (artifacts, params) => artifacts.diffVersions(params),
+  ),
+  [ARTIFACTS_CREATE_USER_METHOD]: endpoint(artifactCreateUserParamsSchema, (artifacts, params) =>
+    artifacts.createUser(params),
   ),
   [ARTIFACTS_UPDATE_USER_EDIT_METHOD]: endpoint(
     artifactUpdateUserEditParamsSchema,

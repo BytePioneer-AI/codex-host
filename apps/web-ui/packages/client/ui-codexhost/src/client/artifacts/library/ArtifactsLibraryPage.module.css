@@ -1,4 +1,4 @@
-/* Centered wide-canvas Artifacts workbench with clean main canvas, hairline toolbar, multi-select bar, and changed-visit notice. */
+/* CodexHost Artifacts workbench: single-row top bar with first-class view tabs & +New menu, kind/search toolbar, and gallery grid. */
 
 .page {
   display: flex;
@@ -36,26 +36,33 @@
   max-width: 1180px;
   margin: 0 auto;
   box-sizing: border-box;
-  padding: calc(24px + var(--dsh-frame-top-clearance, 0px)) 36px 56px;
+  padding: calc(20px + var(--dsh-frame-top-clearance, 0px)) 36px 56px;
 }
+
+/* ---- Single-row workbench top bar ---- */
 
 .header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px 16px;
   min-width: 0;
+  padding-bottom: 14px;
+  border-bottom: var(--dsw-hairline-width) solid
+    color-mix(in srgb, var(--dsw-alias-border-l1) 90%, transparent);
 }
 
 .headerLead {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
   min-width: 0;
 }
 
 .headerTitle {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -68,6 +75,43 @@
   flex: none;
 }
 
+.title {
+  margin: 0;
+  font: var(--dsw-font-l-20);
+  font-weight: 600;
+  letter-spacing: var(--dsw-tracking-heading);
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+
+.countBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  font: var(--dsw-font-xxxs-11);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--dsw-alias-label-secondary);
+}
+
+:global(body[data-ds-dark-theme]) .countBadge {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 11%, transparent);
+}
+
+.headerDivider {
+  width: var(--dsw-hairline-width);
+  height: 18px;
+  flex: none;
+  background: var(--dsw-alias-border-l2);
+}
+
 .headerActions {
   display: inline-flex;
   align-items: center;
@@ -75,58 +119,27 @@
   flex: none;
 }
 
+.newButton {
+  height: 30px;
+  padding: 0 11px;
+  gap: 5px;
+  border-radius: var(--dsw-radius-md);
+  white-space: nowrap;
+}
+
+.newButtonChevron {
+  display: inline-flex;
+  align-items: center;
+  margin-left: -1px;
+  opacity: 0.85;
+}
+
 .trashButton {
   white-space: nowrap;
   color: var(--dsw-alias-label-secondary);
 }
 
-.title {
-  margin: 0;
-  font: var(--dsw-font-l-20);
-  font-weight: 600;
-  letter-spacing: var(--dsw-tracking-heading);
-  color: var(--dsw-alias-label-primary);
-}
-
-.subtitle {
-  margin: 0;
-  font: var(--dsw-font-xs-13);
-  color: var(--dsw-alias-label-secondary);
-}
-
-.sectionCaption {
-  margin: 0;
-  font: var(--dsw-font-xxs-12);
-  color: var(--dsw-alias-label-tertiary);
-}
-
-/* ---- List header & single-row hairline toolbar ---- */
-
-.listHeader {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 24px;
-}
-
-.listCountRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.listCountLead {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 7px;
-}
-
-.countNum {
-  font: var(--dsw-font-xs-strong-13);
-  color: var(--dsw-alias-label-secondary);
-}
+/* ---- Second row: kind filter pills + search/filter/multiselect ---- */
 
 .toolbar {
   display: flex;
@@ -134,6 +147,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px 14px;
+  margin-top: 14px;
 }
 
 .toolbarLeft {
@@ -157,7 +171,7 @@
   min-width: 0;
   white-space: nowrap;
   --dsh-st-h: 32px;
-  --dsh-st-px: 13px;
+  --dsh-st-px: 12px;
   --dsh-st-gap: 4px;
   --dsh-st-radius: var(--dsw-radius-md);
   --dsh-st-text: var(--dsw-alias-label-secondary);
@@ -253,9 +267,9 @@
 }
 
 .toolbarRight .searchField {
-  width: 204px;
-  flex: 0 1 204px;
-  min-width: 140px;
+  width: 256px;
+  flex: 0 1 256px;
+  min-width: 160px;
   height: 32px;
   margin: 0;
   padding: 0 10px;
@@ -390,7 +404,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 16px;
+  margin-top: 14px;
   padding: 9px 14px;
   border-radius: var(--dsw-radius-sm);
   background: var(--dsw-alias-state-warn-tertiary);
@@ -399,17 +413,19 @@
   color: var(--dsw-alias-state-warn-label);
 }
 
+/* ---- Gallery grid & grouped sections ---- */
+
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+  gap: 16px;
   margin-top: 16px;
 }
 
 .groupList {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 22px;
   margin-top: 16px;
 }
 
@@ -575,7 +591,7 @@
 }
 
 .skeletonCard {
-  border-radius: var(--dsw-radius-xl);
+  border-radius: var(--dsw-radius-lg);
 }
 
 .emptyPane {
@@ -586,7 +602,7 @@
   gap: 8px;
   margin-top: 16px;
   padding: 64px 24px;
-  border-radius: var(--dsw-radius-xl);
+  border-radius: var(--dsw-radius-lg);
   background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 42%, var(--dsw-alias-bg-base));
   box-shadow: inset 0 0 0 var(--dsw-hairline-width)
     color-mix(in srgb, var(--dsw-alias-border-l2) 64%, transparent);
@@ -666,6 +682,10 @@
     padding-left: 40px;
   }
 
+  .headerDivider {
+    display: none;
+  }
+
   .toolbarLeft,
   .toolbarRight {
     width: 100%;
@@ -692,6 +712,7 @@
 }
 
 @media (pointer: coarse) {
+  .newButton,
   .trashButton,
   .toolbarButton,
   .toolbarRight .searchField,

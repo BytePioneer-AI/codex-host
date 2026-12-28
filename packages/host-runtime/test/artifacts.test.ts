@@ -9,6 +9,7 @@ import {
   ARTIFACTS_COMMENTS_CREATE_DRAFT_METHOD,
   ARTIFACTS_COMMENTS_LIST_METHOD,
   ARTIFACTS_COMMENTS_MARK_SENT_METHOD,
+  ARTIFACTS_CREATE_USER_METHOD,
   ARTIFACTS_GET_METHOD,
   ARTIFACTS_LIST_BY_SOURCE_UI_CARDS_METHOD,
   ARTIFACTS_LIST_METHOD,
@@ -1798,6 +1799,226 @@ describe("ArtifactsService.openLocal & codexhost/artifacts/openLocal RPC", () =>
       } finally {
         winService.close();
       }
+    } finally {
+      service.close();
+    }
+  });
+});
+
+describe("ArtifactsService.createUser & codexhost/artifacts/createUser RPC", () => {
+  it("creates user-authored Markdown documents and Excalidraw whiteboards, emits artifacts-changed, and rejects invalid extensions or oversized content", async () => {
+    const root = await makeTempDir("codexhost-artifacts-create-user-");
+    const artifactsDir = path.join(root, "artifacts");
+    const changedEvents: Array<{ artifactId?: string; threadId?: string; roomId?: string }> = [];
+
+    const service = new ArtifactsService({
+      directory: artifactsDir,
+      changed: (event) => changedEvents.push(event),
+      sweepIntervalMs: 0,
+    });
+
+    try {
+      // 1. Blank user Markdown document (default entryPath: document.md)
+      const docContent = "# Weekly Notes\n\n- Draft ideas\n";
+      const docResp = await handleArtifactsRequest(
+        {
+          id: 201,
+          method: ARTIFACTS_CREATE_USER_METHOD,
+          params: {
+            kind: "document",
+            title: "  Weekly Notes  ",
+            content: docContent,
+            projectPath: "/tmp/demo-project",
+            note: "Initial user draft",
+          },
+        },
+        service,
+      );
+      expect("result" in docResp).toBe(true);
+      const docDetail = (
+        docResp as {
+          result: {
+            artifact: {
+              id: string;
+              kind: string;
+              title: string;
+              entryPath: string;
+              projectPath: string | null;
+              headVersion: number;
+              originThreadId: string | null;
+              originRoomId: string | null;
+            };
+            version: { version: number; authorKind: string; note: string | null };
+            files: Array<{ path: string; mediaType: string }>;
+          };
+        }
+      ).result;
+      expect(docDetail.artifact).toMatchObject({
+        kind: "document",
+        title: "Weekly Notes",
+        entryPath: "document.md",
+        projectPath: "/tmp/demo-project",
+        headVersion: 1,
+        originThreadId: null,
+        originRoomId: null,
+      });
+      expect(docDetail.version).toMatchObject({
+        version: 1,
+        authorKind: "user",
+        note: "Initial user draft",
+      });
+      expect(docDetail.files).toEqual([
+        expect.objectContaining({ path: "document.md", mediaType: "text/markdown" }),
+      ]);
+      expect(changedEvents).toContainEqual({ artifactId: docDetail.artifact.id });
+
+      const docRead = await service.readFile({ artifactId: docDetail.artifact.id });
+      expect(docRead.content).toBe(docContent);
+      expect(docRead.mediaType).toBe("text/markdown");
+
+      // 2. Blank user Excalidraw whiteboard (default entryPath: whiteboard.excalidraw)
+      const boardContent = JSON.stringify({
+        type: "excalidraw",
+        version: 2,
+        elements: [],
+        appState: {},
+        files: {},
+      });
+      const boardResp = await handleArtifactsRequest(
+        {
+          id: 202,
+          method: ARTIFACTS_CREATE_USER_METHOD,
+          params: {
+            kind: "diagram",
+            title: "System Whiteboard",
+            content: boardContent,
+          },
+        },
+        service,
+      );
+      expect("result" in boardResp).toBe(true);
+      const boardDetail = (
+        boardResp as {
+          result: {
+            artifact: {
+              id: string;
+              kind: string;
+              entryPath: string;
+              projectPath: string | null;
+              headVersion: number;
+            };
+            version: { authorKind: string };
+            files: Array<{ path: string; mediaType: string }>;
+          };
+        }
+      ).result;
+      expect(boardDetail.artifact).toMatchObject({
+        kind: "diagram",
+        entryPath: "whiteboard.excalidraw",
+        projectPath: null,
+        headVersion: 1,
+      });
+      expect(boardDetail.version.authorKind).toBe("user");
+      expect(boardDetail.files).toEqual([
+        expect.objectContaining({
+          path: "whiteboard.excalidraw",
+          mediaType: "application/vnd.excalidraw+json",
+        }),
+      ]);
+      expect(changedEvents).toContainEqual({ artifactId: boardDetail.artifact.id });
+
+      const boardRead = await service.readFile({ artifactId: boardDetail.artifact.id });
+      expect(boardRead.content).toBe(boardContent);
+      expect(boardRead.mediaType).toBe("application/vnd.excalidraw+json");
+
+      // 3. Explicit allowed extension for diagram (.mmd) succeeds
+      const mmdResp = await handleArtifactsRequest(
+        {
+          id: 203,
+          method: ARTIFACTS_CREATE_USER_METHOD,
+          params: {
+            kind: "diagram",
+            title: "Flowchart",
+            entryPath: "flow.mmd",
+            content: "flowchart LR\n  A --> B\n",
+          },
+        },
+        service,
+      );
+      expect("result" in mmdResp).toBe(true);
+
+      // 4. Rejects disallowed or mismatched entryPath extensions
+      const eventCountBeforeErrors = changedEvents.length;
+      const badDocExt = await handleArtifactsRequest(
+        {
+          id: 204,
+          method: ARTIFACTS_CREATE_USER_METHOD,
+          params: {
+            kind: "document",
+            title: "Wrong Ext",
+            entryPath: "notes.txt",
+            content: "plain text",
+          },
+        },
+        service,
+      );
+      expect("error" in badDocExt && badDocExt.error?.data).toMatchObject({
+        code: ARTIFACT_ERROR_CODES.UNSUPPORTED_MEDIA_TYPE,
+      });
+
+      const mismatchedDiagramExt = await handleArtifactsRequest(
+        {
+          id: 205,
+          method: ARTIFACTS_CREATE_USER_METHOD,
+          params: {
+            kind: "diagram",
+            title: "Markdown as Diagram",
+            entryPath: "notes.md",
+            content: "# not a diagram",
+          },
+        },
+        service,
+      );
+      expect("error" in mismatchedDiagramExt && mismatchedDiagramExt.error?.data).toMatchObject({
+        code: ARTIFACT_ERROR_CODES.UNSUPPORTED_MEDIA_TYPE,
+      });
+
+      const badDocAsExcalidraw = await handleArtifactsRequest(
+        {
+          id: 206,
+          method: ARTIFACTS_CREATE_USER_METHOD,
+          params: {
+            kind: "document",
+            title: "Board as Doc",
+            entryPath: "whiteboard.excalidraw",
+            content: "{}",
+          },
+        },
+        service,
+      );
+      expect("error" in badDocAsExcalidraw && badDocAsExcalidraw.error?.data).toMatchObject({
+        code: ARTIFACT_ERROR_CODES.UNSUPPORTED_MEDIA_TYPE,
+      });
+
+      // 5. Rejects content exceeding ARTIFACT_INLINE_FILE_MAX_BYTES (UTF-8 byte length)
+      const oversizedContent = "a".repeat(ARTIFACT_INLINE_FILE_MAX_BYTES + 1);
+      const tooLargeResp = await handleArtifactsRequest(
+        {
+          id: 207,
+          method: ARTIFACTS_CREATE_USER_METHOD,
+          params: {
+            kind: "document",
+            title: "Too Large",
+            content: oversizedContent,
+          },
+        },
+        service,
+      );
+      expect("error" in tooLargeResp && tooLargeResp.error?.data).toMatchObject({
+        code: ARTIFACT_ERROR_CODES.INLINE_TOO_LARGE,
+      });
+
+      expect(changedEvents.length).toBe(eventCountBeforeErrors);
     } finally {
       service.close();
     }

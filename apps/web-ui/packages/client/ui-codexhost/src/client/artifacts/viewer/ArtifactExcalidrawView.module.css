@@ -1,185 +1,47 @@
-/* Interactive Excalidraw whiteboard viewer: pan/zoom canvas, direct-drag selection overlay, inline text editor, and floating pill dock. */
+/* Lazily loaded official Excalidraw whiteboard stage, dirty save capsule, source view, and floating pill dock. */
 
 .stage {
   position: relative;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  background: var(--dsw-alias-bg-base);
-  overflow: hidden;
-}
-
-.canvasViewport {
-  position: relative;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  touch-action: none;
-  user-select: none;
-  background-color: var(--dsw-specific-sidebar-fill);
-  background-image: radial-gradient(circle, var(--dsw-alias-border-l2) 0.85px, transparent 0.85px);
-  background-size: 20px 20px;
-  cursor: grab;
-  outline: none;
-}
-
-:global(body[data-ds-dark-theme]) .canvasViewport {
-  background-color: var(--dsw-alias-bg-base);
-}
-
-.canvasViewportPanning {
-  cursor: grabbing;
-}
-
-.canvasViewportEdit {
-  cursor: default;
-}
-
-.canvasViewportDraggingElement {
-  cursor: move;
-}
-
-.sceneLayer {
-  position: absolute;
-  top: 0;
-  left: 0;
-  transform-origin: 0 0;
-  pointer-events: none;
-  will-change: transform;
-}
-
-.svgMount {
   width: 100%;
   height: 100%;
-  pointer-events: none;
-}
-
-/* Soft hairline selection box + tabular dimensions badge in Edit mode */
-.selectionBox {
-  position: absolute;
-  pointer-events: none;
-  border-radius: var(--dsw-radius-xs);
-  border: var(--dsw-hairline-width) solid var(--dsw-alias-brand-primary);
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 5%, transparent);
-  box-shadow: var(--dsw-elevation-stroke);
-  box-sizing: border-box;
-  z-index: 8;
-}
-
-.selectionHandle {
-  position: absolute;
-  width: 7px;
-  height: 7px;
-  border-radius: var(--dsw-radius-pill);
-  border: var(--dsw-hairline-width) solid var(--dsw-alias-brand-primary);
+  min-width: 0;
+  min-height: 0;
   background: var(--dsw-alias-bg-base);
-  box-sizing: border-box;
-}
-
-.handleNw {
-  top: -4px;
-  left: -4px;
-}
-
-.handleNe {
-  top: -4px;
-  right: -4px;
-}
-
-.handleSw {
-  bottom: -4px;
-  left: -4px;
-}
-
-.handleSe {
-  bottom: -4px;
-  right: -4px;
-}
-
-.selectionSizeTag {
-  position: absolute;
-  left: 50%;
-  top: calc(100% + 6px);
-  transform: translateX(-50%);
-  padding: 2px 6px;
-  border-radius: var(--dsw-radius-xs);
-  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
-  background: var(--dsw-menu-surface-fill);
-  color: var(--dsw-alias-label-secondary);
-  font-family: var(--dsw-font-mono);
-  font-size: var(--dsw-font-xxxs-11-font-size);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-  white-space: nowrap;
-  box-shadow: var(--dsw-shadow-lv1);
-}
-
-/* Inline floating text editor when double-clicking a text or labeled shape */
-.inlineTextWrap {
-  position: absolute;
-  z-index: 16;
-  display: flex;
-  flex-direction: column;
-  min-width: 120px;
-}
-
-.inlineTextarea {
-  width: 100%;
-  min-height: 36px;
-  padding: 6px 8px;
-  border-radius: var(--dsw-radius-sm);
-  border: var(--dsw-hairline-width) solid var(--dsw-alias-brand-primary);
-  background: var(--dsw-alias-bg-layer-1);
-  color: var(--dsw-alias-label-primary);
-  font: var(--dsw-font-s-14);
-  line-height: 1.3;
-  text-align: center;
-  resize: both;
-  box-shadow: var(--dsw-elevation-prominent-shadow);
-  outline: none;
-  box-sizing: border-box;
-}
-
-.inlineTextarea:focus-visible {
-  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
-  outline-offset: 1px;
-}
-
-/* Edit mode hint pill at top center */
-.editHintPill {
-  position: absolute;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 12;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: calc(100% - 24px);
-  padding: 4px 10px;
-  border-radius: var(--dsw-radius-pill);
-  border: var(--dsw-hairline-width) solid
-    color-mix(in srgb, var(--dsw-alias-brand-primary) 32%, var(--dsw-alias-border-l2));
-  background: var(--dsw-menu-surface-fill);
-  backdrop-filter: var(--dsw-menu-backdrop-filter);
-  color: var(--dsw-alias-label-secondary);
-  font: var(--dsw-font-xxs-12);
-  white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
-  box-shadow: var(--dsw-shadow-lv1);
-  pointer-events: none;
 }
 
-.editHintDot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--dsw-radius-pill);
-  background: var(--dsw-alias-brand-primary);
-  flex: none;
+.canvasHost {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.canvasHostHidden {
+  display: none;
+}
+
+.canvasHost :global(.excalidraw) {
+  width: 100%;
+  height: 100%;
+  --color-primary: var(--dsw-alias-brand-primary);
+}
+
+.loadingBox {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
 }
 
 .dirtyBadge {
@@ -228,18 +90,42 @@
   font: var(--dsw-font-xxs-12);
 }
 
-/* Floating glass pill dock */
+/* Floating unsaved-changes capsule bar */
+.saveBar {
+  position: absolute;
+  right: 16px;
+  bottom: 62px;
+  z-index: 22;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 32px);
+  padding: 5px 8px;
+  border-radius: var(--dsw-radius-pill);
+  border: var(--dsw-hairline-width) solid
+    color-mix(in srgb, var(--dsw-alias-state-warn-primary) 36%, var(--dsw-alias-border-l2));
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow: var(--dsw-elevation-prominent-shadow);
+}
+
+.saveBar :global(button) {
+  white-space: nowrap;
+  flex: none;
+}
+
+/* Compact bottom-center glass pill dock (mode switch + SVG/PNG export) */
 .dock {
   position: absolute;
   left: 50%;
-  bottom: 16px;
+  bottom: 14px;
   transform: translateX(-50%);
   z-index: 20;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   max-width: calc(100% - 24px);
-  padding: 5px 8px;
+  padding: 4px 8px;
   border-radius: var(--dsw-radius-pill);
   border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
   background: var(--dsw-menu-surface-fill);
@@ -261,24 +147,27 @@
   margin: 0 2px;
 }
 
-.zoomPercentBtn {
-  min-width: 46px;
-  font-family: var(--dsw-font-mono);
-  font-variant-numeric: tabular-nums;
+@media (max-width: 730px) {
+  .dock {
+    bottom: 62px;
+  }
+
+  .saveBar {
+    right: 50%;
+    transform: translateX(50%);
+    bottom: 110px;
+  }
 }
 
 @media (max-width: 640px) {
   .sourcePane {
-    padding: 12px 12px 84px;
-  }
-
-  .inlineTextarea {
-    font: var(--dsw-font-base-16);
+    padding: 12px 12px 96px;
   }
 }
 
 @media (pointer: coarse) {
-  .dock :global(button) {
-    min-height: 40px;
+  .dock :global(button),
+  .saveBar :global(button) {
+    min-height: 44px;
   }
 }

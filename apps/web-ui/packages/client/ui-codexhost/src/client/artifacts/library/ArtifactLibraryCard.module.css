@@ -1,4 +1,4 @@
-/* Hairline layered gallery card (adapted from PickUI affectui-card, MIT): header on top, unobstructed real preview below. */
+/* Top-anchored gallery card: luminous framed preview canvas on top, frosted format/version capsule, compact footer below. */
 
 .card {
   --artifact-aura: var(--dsw-static-deepseek-400);
@@ -6,7 +6,7 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border-radius: var(--dsw-radius-xl);
+  border-radius: var(--dsw-radius-lg);
   background: var(--dsw-alias-bg-base);
   box-shadow:
     inset 0 0 0 var(--dsw-hairline-width)
@@ -106,220 +106,14 @@
   cursor: pointer;
 }
 
-/* ---- Top header: title + quiet metadata row ---- */
-
-.header {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  padding: 12px 14px 9px;
-}
-
-.titleRow {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding-right: 26px;
-}
-
-.titleRowSelecting {
-  padding-right: 0;
-}
-
-.selectBox {
-  display: inline-grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  flex: none;
-  box-sizing: border-box;
-  border-radius: var(--dsw-radius-xs);
-  background: var(--dsw-alias-bg-base);
-  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3);
-  color: var(--dsw-alias-label-primary-foreground);
-  transition:
-    background-color var(--dsw-duration-instant) var(--dsw-ease-out),
-    box-shadow var(--dsw-duration-instant) var(--dsw-ease-out),
-    transform var(--dsw-duration-instant) var(--dsw-ease-out);
-}
-
-:global(body[data-ds-dark-theme]) .selectBox {
-  background: var(--dsw-alias-bg-layer-2);
-}
-
-.selectBoxChecked {
-  background: var(--dsw-alias-brand-primary);
-  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-brand-primary);
-}
-
-.updatedDot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: var(--dsw-radius-pill);
-  background: var(--dsw-alias-brand-primary);
-}
-
-.title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font: var(--dsw-font-xs-strong-13);
-  font-weight: 600;
-  letter-spacing: var(--dsw-tracking-ui);
-  color: var(--dsw-alias-label-primary);
-}
-
-.cardTrashed .title {
-  color: var(--dsw-alias-label-secondary);
-}
-
-.renameInput {
-  min-width: 0;
-  width: 100%;
-  height: 24px;
-  box-sizing: border-box;
-  padding: 0 7px;
-  border: var(--dsw-hairline-width) solid var(--dsw-alias-brand-primary);
-  border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-alias-bg-base);
-  color: var(--dsw-alias-label-primary);
-  font: var(--dsw-font-xs-strong-13);
-  outline: none;
-}
-
-.metaRow {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  overflow: hidden;
-  font: var(--dsw-font-xxs-12);
-  color: var(--dsw-alias-label-tertiary);
-  font-variant-numeric: tabular-nums;
-}
-
-.kindMark {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  color: var(--dsw-alias-label-secondary);
-  white-space: nowrap;
-}
-
-.kindMark[data-kind="web"] {
-  color: var(--dsw-alias-brand-primary);
-}
-
-.kindMark[data-kind="diagram"] {
-  color: var(--dsw-alias-state-success-primary);
-}
-
-.kindMark[data-kind="data"] {
-  color: color-mix(in srgb, var(--dsw-static-green-600) 56%, var(--dsw-static-blue-600));
-}
-
-.kindMark[data-kind="image"] {
-  color: color-mix(in srgb, var(--dsw-static-red-500) 48%, var(--dsw-static-deepseek-500));
-}
-
-:global(body[data-ds-dark-theme]) .kindMark[data-kind="data"] {
-  color: color-mix(in srgb, var(--dsw-static-green-400) 58%, var(--dsw-static-blue-400));
-}
-
-:global(body[data-ds-dark-theme]) .kindMark[data-kind="image"] {
-  color: color-mix(in srgb, var(--dsw-static-red-400) 48%, var(--dsw-static-deepseek-400));
-}
-
-.metaSep {
-  flex: none;
-  color: var(--dsw-alias-label-caption);
-  line-height: 1;
-  user-select: none;
-}
-
-.versionText {
-  flex: none;
-  font-family: var(--dsw-font-mono);
-  font-size: var(--dsw-font-xxxs-11-font-size);
-  line-height: 1.2;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.time {
-  flex: none;
-  white-space: nowrap;
-}
-
-.syncPathChip {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 18px;
-  min-width: 0;
-  max-width: 100%;
-  flex: 0 1 auto;
-  padding: 0 5px;
-  border-radius: var(--dsw-radius-xs);
-  background: var(--dsw-specific-sidebar-fill);
-  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
-    color-mix(in srgb, var(--dsw-alias-border-l2) 72%, transparent);
-  color: var(--dsw-alias-label-secondary);
-  font-family: var(--dsw-font-mono);
-  font-size: var(--dsw-font-xxxs-11-font-size);
-  line-height: 1;
-  overflow: hidden;
-}
-
-.syncPathChip > svg {
-  flex: none;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.syncPathText {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.statusBadge,
-.commentBadge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 18px;
-  padding: 0 5px;
-  flex: none;
-  border-radius: var(--dsw-radius-pill);
-  font: var(--dsw-font-xxxs-11);
-  font-variant-numeric: tabular-nums;
-}
-
-.statusBadge {
-  margin-left: auto;
-  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent);
-  color: var(--dsw-alias-state-success-primary);
-}
-
-.commentBadge {
-  background: var(--dsw-alias-state-warn-tertiary);
-  color: var(--dsw-alias-state-warn-label);
-}
-
-/* ---- Bottom real-content framed preview stage ---- */
+/* ---- Top preview canvas ---- */
 
 .previewStage {
   width: 100%;
-  padding: 0 10px 10px;
+  padding: 10px 10px 0;
   box-sizing: border-box;
 }
 
-/* Pearlescent silk / obsidian velvet framed mat echoing the collectible role card surface */
 .previewMat {
   --artifact-tint-rose: color-mix(
     in srgb,
@@ -367,7 +161,6 @@
   );
 }
 
-/* Crisp inner specular bevel rim & hairline mat frame */
 .previewMat::after {
   content: "";
   position: absolute;
@@ -405,7 +198,6 @@
     inset 0 1px 0 color-mix(in srgb, var(--dsw-static-neutral-00) 16%, transparent);
 }
 
-/* Multi-point soft atmospheric pearlescent glow */
 .previewAura {
   position: absolute;
   inset: 0;
@@ -467,7 +259,6 @@
   opacity: 1;
 }
 
-/* Fine collectible micro-dot grid */
 .previewDotGrid {
   position: absolute;
   inset: 0;
@@ -496,7 +287,6 @@
   opacity: 0.42;
 }
 
-/* Prismatic diagonal holographic sheen with hover glide */
 .previewHolo {
   position: absolute;
   inset: 0;
@@ -578,6 +368,320 @@
     var(--dsw-shadow-lv2);
 }
 
+/* Top-right floating frosted capsule for format extension & version */
+.formatVersionPill {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 84%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--dsw-alias-border-l2) 86%, transparent),
+    var(--dsw-shadow-lv1);
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--dsw-alias-label-secondary);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+:global(body[data-ds-dark-theme]) .formatVersionPill {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 82%, transparent);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--dsw-alias-border-l3) 76%, transparent),
+    var(--dsw-shadow-lv1);
+  color: var(--dsw-alias-label-primary);
+}
+
+.pillFormat {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+  letter-spacing: var(--dsw-tracking-ui);
+}
+
+.pillSep {
+  color: var(--dsw-alias-label-caption);
+}
+
+.pillVersion {
+  color: var(--dsw-alias-label-secondary);
+}
+
+@keyframes updatedPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.42;
+    transform: scale(0.84);
+  }
+}
+
+.updatedDot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-brand-primary);
+  animation: updatedPulse 2.4s var(--dsw-ease-out) infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
+}
+
+/* Top-left hover / multi-select checkbox */
+.selectCorner {
+  position: absolute;
+  top: 15px;
+  left: 15px;
+  z-index: 4;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 82%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--dsw-alias-border-l2) 86%, transparent),
+    var(--dsw-shadow-lv1);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-out),
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+:global(body[data-ds-dark-theme]) .selectCorner {
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 84%, transparent);
+}
+
+.card:hover .selectCorner,
+.card:focus-within .selectCorner,
+.selectCornerVisible {
+  opacity: 1;
+}
+
+.selectCorner:active {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.selectCorner:focus-visible {
+  opacity: 1;
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+.selectBox {
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-bg-base);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3);
+  color: var(--dsw-alias-label-primary-foreground);
+  transition:
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+:global(body[data-ds-dark-theme]) .selectBox {
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.selectBoxChecked {
+  background: var(--dsw-alias-brand-primary);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-brand-primary);
+}
+
+/* ---- Compact bottom card footer ---- */
+
+.footer {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px 12px 11px;
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 20px;
+}
+
+.titleRowWithMenu {
+  padding-right: 26px;
+}
+
+.title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--dsw-font-xs-strong-13);
+  font-weight: 580;
+  letter-spacing: var(--dsw-tracking-ui);
+  color: var(--dsw-alias-label-primary);
+}
+
+.cardTrashed .title {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.renameInput {
+  min-width: 0;
+  width: 100%;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 7px;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-brand-primary);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-strong-13);
+  outline: none;
+}
+
+.metaRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.metaLeft {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.kindMark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+.kindMark[data-kind="web"] {
+  color: var(--dsw-alias-brand-primary);
+}
+
+.kindMark[data-kind="diagram"] {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.kindMark[data-kind="data"] {
+  color: color-mix(in srgb, var(--dsw-static-green-600) 56%, var(--dsw-static-blue-600));
+}
+
+.kindMark[data-kind="image"] {
+  color: color-mix(in srgb, var(--dsw-static-red-500) 48%, var(--dsw-static-deepseek-500));
+}
+
+:global(body[data-ds-dark-theme]) .kindMark[data-kind="data"] {
+  color: color-mix(in srgb, var(--dsw-static-green-400) 58%, var(--dsw-static-blue-400));
+}
+
+:global(body[data-ds-dark-theme]) .kindMark[data-kind="image"] {
+  color: color-mix(in srgb, var(--dsw-static-red-400) 48%, var(--dsw-static-deepseek-400));
+}
+
+.syncPathChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
+  padding: 0 5px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-specific-sidebar-fill);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
+    color-mix(in srgb, var(--dsw-alias-border-l2) 72%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 1;
+  overflow: hidden;
+}
+
+.syncPathChip > svg {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.syncPathText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.statusBadge,
+.commentBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 5px;
+  flex: none;
+  border-radius: var(--dsw-radius-pill);
+  font: var(--dsw-font-xxxs-11);
+  font-variant-numeric: tabular-nums;
+}
+
+.statusBadge {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.commentBadge {
+  background: var(--dsw-alias-state-warn-tertiary);
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.time {
+  flex: none;
+  margin-left: auto;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* ---- Trashed appearance ---- */
+
 .cardTrashed .previewMat {
   background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 82%, var(--dsw-alias-bg-base));
 }
@@ -606,12 +710,13 @@
   filter: grayscale(0.85);
 }
 
-/* ---- Corner actions menu (sits cleanly beside header, never occludes preview) ---- */
+/* ---- Footer-aligned actions menu (never collides with top-right format pill) ---- */
 
 .moreWrap {
   position: absolute;
-  top: 9px;
-  right: 9px;
+  right: 8px;
+  bottom: 29px;
+  z-index: 4;
   opacity: 0;
   transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
@@ -659,7 +764,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
-  padding: 6px 10px 10px;
+  padding: 0 10px 10px;
 }
 
 @media (pointer: coarse) {
@@ -670,6 +775,11 @@
   .moreButton {
     width: 34px;
     height: 34px;
+  }
+
+  .selectCorner {
+    width: 32px;
+    height: 32px;
   }
 
   .renameInput {
@@ -688,10 +798,15 @@
   .previewAura,
   .previewHolo,
   .previewPaper,
+  .selectCorner,
   .selectBox,
   .moreWrap,
   .moreButton {
     transition: none;
+  }
+
+  .updatedDot {
+    animation: none;
   }
 
   .card:not(.cardTrashed):hover,

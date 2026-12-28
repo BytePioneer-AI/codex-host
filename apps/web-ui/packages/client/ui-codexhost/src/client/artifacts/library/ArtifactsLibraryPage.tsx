@@ -1,5 +1,4 @@
-// Toolbar & hairline card layout informed by PickUI affectui-card and coss-ui-toolbar (MIT License)
-/** Centered wide-canvas Artifacts workbench with session/project/flat grouping and full-bleed ArtifactViewer stage. */
+/** CodexHost Artifacts workbench: single-row top bar with unified +New menu, kind/search toolbar, and gallery/project/session/book views. */
 import {
   useCallback,
   useEffect,
@@ -11,6 +10,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
+  Add01Icon,
   Alert02Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
@@ -20,10 +20,12 @@ import {
   CheckmarkSquare02Icon,
   Delete02Icon,
   File02Icon,
+  FileEditIcon,
   Folder01Icon,
   Image01Icon,
   Layers01Icon,
   MessageMultiple02Icon,
+  PencilEdit02Icon,
   Table01Icon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
@@ -36,6 +38,7 @@ import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slo
 import {
   BottomSheet,
   Button,
+  Menu,
   RiskConfirmation,
   SearchField,
   Skeleton,
@@ -43,10 +46,12 @@ import {
   Toast,
   UiIcon,
   usePresenceExit,
+  type MenuEntry,
   type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { PanelCloseButton } from "../../PanelCloseButton.tsx";
-import { artifactsStore } from "../artifacts-store.ts";
+import { createUserArtifact, DEFAULT_BLANK_EXCALIDRAW_CONTENT } from "../artifacts-api-extra.ts";
+import { artifactsStore, type ArtifactViewerMode } from "../artifacts-store.ts";
 import {
   groupArtifactsForLibrary,
   resolveOriginSession,
@@ -255,6 +260,11 @@ export function ArtifactsLibraryPage({
   const [pendingSharedDelete, setPendingSharedDelete] = useState<PendingSharedDelete | null>(null);
   const [deleteSharedAck, setDeleteSharedAck] = useState(false);
   const [narrowViewerId, setNarrowViewerId] = useState<string | null>(null);
+  const [stageInitialMode, setStageInitialMode] = useState<ArtifactViewerMode | undefined>(
+    undefined,
+  );
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
+  const [creatingManual, setCreatingManual] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const sessionsState = useSyncExternalStore(
@@ -343,11 +353,64 @@ export function ArtifactsLibraryPage({
   const groupTabs = useMemo<readonly SlidingTabOption<LibraryViewMode>[]>(
     () => [
       { value: "flat", label: t("library.groupByFlat") },
-      { value: "session", label: t("library.groupBySession") },
       { value: "project", label: t("library.groupByProject") },
+      { value: "session", label: t("library.groupBySession") },
       { value: "book", label: t("library.groupByBook") },
     ],
     [t],
+  );
+
+  const newMenuItems = useMemo<readonly MenuEntry[]>(
+    () => [
+      { type: "label", id: "sec-manual", text: t("library.newSectionManual") },
+      {
+        id: "manual-doc",
+        label: t("library.newBlankDoc"),
+        value: t("library.newBlankDocSub"),
+        icon: <UiIcon icon={FileEditIcon} size={14} />,
+        disabled: creatingManual,
+      },
+      {
+        id: "manual-whiteboard",
+        label: t("library.newBlankWhiteboard"),
+        value: t("library.newBlankWhiteboardSub"),
+        icon: <UiIcon icon={PencilEdit02Icon} size={14} />,
+        disabled: creatingManual,
+      },
+      { type: "separator", id: "sep-agent" },
+      { type: "label", id: "sec-agent", text: t("library.newSectionAgent") },
+      {
+        id: "agent-doc",
+        label: t("library.createDocTitle"),
+        icon: <UiIcon icon={File02Icon} size={14} />,
+      },
+      {
+        id: "agent-diagram",
+        label: t("library.createDiagramTitle"),
+        icon: <UiIcon icon={WorkflowSquare01Icon} size={14} />,
+      },
+      {
+        id: "agent-whiteboard",
+        label: t("library.createWhiteboardTitle"),
+        icon: <UiIcon icon={PencilEdit02Icon} size={14} />,
+      },
+      {
+        id: "agent-web",
+        label: t("library.createWebTitle"),
+        icon: <UiIcon icon={BrowserIcon} size={14} />,
+      },
+      {
+        id: "agent-data",
+        label: t("library.createDataTitle"),
+        icon: <UiIcon icon={Table01Icon} size={14} />,
+      },
+      {
+        id: "agent-image",
+        label: t("library.createImageTitle"),
+        icon: <UiIcon icon={Image01Icon} size={14} />,
+      },
+    ],
+    [creatingManual, t],
   );
 
   const activeShareArtifactIds = useMemo(
@@ -428,6 +491,17 @@ export function ArtifactsLibraryPage({
     [exitMultiSelect, viewMode],
   );
 
+  const handleOpenCardInBook = useCallback(
+    (item: ArtifactSummary) => {
+      const targetProjectKey =
+        item.projectPath !== null && item.projectPath.trim().length > 0
+          ? normalizeBookProjectKey(item.projectPath)
+          : PROJECT_BOOK_UNLINKED_KEY;
+      handleOpenProjectBook(targetProjectKey, item.id);
+    },
+    [handleOpenProjectBook],
+  );
+
   const handleBookProjectKeyChange = useCallback((nextProjectKey: string) => {
     setBookProjectKey(nextProjectKey);
     setBookActiveId(null);
@@ -477,6 +551,62 @@ export function ArtifactsLibraryPage({
     [onClose],
   );
 
+  const handleCreateManual = useCallback(
+    async (kind: "document" | "diagram") => {
+      if (creatingManual) return;
+      setCreatingManual(true);
+      try {
+        const title =
+          kind === "document" ? t("library.untitledDocument") : t("library.untitledWhiteboard");
+        const entryPath = kind === "document" ? "document.md" : "whiteboard.excalidraw";
+        const content = kind === "document" ? `# ${title}\n\n` : DEFAULT_BLANK_EXCALIDRAW_CONTENT;
+        const selectedProjectPath = filters.projects.length === 1 ? filters.projects[0] : undefined;
+        const created = await createUserArtifact({
+          kind,
+          title,
+          entryPath,
+          content,
+          ...(selectedProjectPath !== undefined ? { projectPath: selectedProjectPath } : {}),
+        });
+        artifactsStore.recordSummary(created.artifact);
+        artifactsStore.notifyMutation(created.artifact.id);
+        const targetMode: ArtifactViewerMode = kind === "document" ? "edit" : "read";
+        setStageInitialMode(targetMode);
+        if (tab === "trash") setTab("all");
+        if (isCompactViewport) setNarrowViewerId(created.artifact.id);
+        else artifactsStore.selectLibraryArtifact(created.artifact.id);
+      } catch {
+        notify(t("library.createFailed"));
+      } finally {
+        setCreatingManual(false);
+      }
+    },
+    [creatingManual, filters.projects, isCompactViewport, notify, t, tab],
+  );
+
+  const handleNewMenuSelect = useCallback(
+    (id: string) => {
+      if (id === "manual-doc") {
+        void handleCreateManual("document");
+      } else if (id === "manual-whiteboard") {
+        void handleCreateManual("diagram");
+      } else if (id === "agent-doc") {
+        handleQuickCreate(t("library.createDocPrompt"));
+      } else if (id === "agent-diagram") {
+        handleQuickCreate(t("library.createDiagramPrompt"));
+      } else if (id === "agent-whiteboard") {
+        handleQuickCreate(t("library.createWhiteboardPrompt"));
+      } else if (id === "agent-web") {
+        handleQuickCreate(t("library.createWebPrompt"));
+      } else if (id === "agent-data") {
+        handleQuickCreate(t("library.createDataPrompt"));
+      } else if (id === "agent-image") {
+        handleQuickCreate(t("library.createImagePrompt"));
+      }
+    },
+    [handleCreateManual, handleQuickCreate, t],
+  );
+
   const handleOpenCard = useCallback(
     (item: ArtifactSummary) => {
       if (isTrash) return;
@@ -488,6 +618,7 @@ export function ArtifactsLibraryPage({
           return next;
         });
       }
+      setStageInitialMode(undefined);
       if (isCompactViewport) setNarrowViewerId(item.id);
       else artifactsStore.selectLibraryArtifact(item.id);
     },
@@ -499,14 +630,18 @@ export function ArtifactsLibraryPage({
     artifactsStore.openOriginThread(item.originThreadId);
   }, []);
 
-  const handleToggleSelectCard = useCallback((item: ArtifactSummary) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(item.id)) next.delete(item.id);
-      else next.add(item.id);
-      return next;
-    });
-  }, []);
+  const handleToggleSelectCard = useCallback(
+    (item: ArtifactSummary) => {
+      if (!multiSelectMode) setMultiSelectMode(true);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(item.id)) next.delete(item.id);
+        else next.add(item.id);
+        return next;
+      });
+    },
+    [multiSelectMode],
+  );
 
   const handleToggleSelectAllVisible = useCallback(() => {
     if (allVisibleSelected) {
@@ -588,6 +723,7 @@ export function ArtifactsLibraryPage({
           multiSelectMode={multiSelectMode}
           selected={selectedIds.has(item.id)}
           onToggleSelect={handleToggleSelectCard}
+          onOpenInBook={!isTrash ? handleOpenCardInBook : undefined}
           onOpenOriginSession={cardOpenOrigin}
           onOpen={handleOpenCard}
           onRename={lib.handleRenameCard}
@@ -604,6 +740,7 @@ export function ArtifactsLibraryPage({
     [
       changedIds,
       handleOpenCard,
+      handleOpenCardInBook,
       handleOpenOriginSession,
       handleRequestDeleteCard,
       handleToggleSelectCard,
@@ -668,13 +805,21 @@ export function ArtifactsLibraryPage({
         <main className={css.fullStage}>
           <ArtifactViewer
             artifactId={activeStageId}
+            initialMode={stageInitialMode}
             surface="main"
             sessionsById={sessionsState.byId}
             onOpenOriginSession={onOpenSession}
             switcherItems={switcherItems}
-            onSwitchArtifact={(nextId) => artifactsStore.selectLibraryArtifact(nextId)}
-            onBack={() => artifactsStore.selectLibraryArtifact(null)}
+            onSwitchArtifact={(nextId) => {
+              setStageInitialMode(undefined);
+              artifactsStore.selectLibraryArtifact(nextId);
+            }}
+            onBack={() => {
+              setStageInitialMode(undefined);
+              artifactsStore.selectLibraryArtifact(null);
+            }}
             onDeleted={() => {
+              setStageInitialMode(undefined);
               artifactsStore.selectLibraryArtifact(null);
               artifactsStore.notifyMutation();
             }}
@@ -707,10 +852,58 @@ export function ArtifactsLibraryPage({
                     <UiIcon icon={isTrash ? Delete02Icon : Layers01Icon} size={18} />
                   </span>
                   <h1 className={css.title}>{isTrash ? t("kind.trash") : t("library.title")}</h1>
+                  {!lib.loading && (
+                    <span className={css.countBadge} data-artifacts-total-count="">
+                      <ArtifactRollingNumber value={filteredItems.length} />
+                    </span>
+                  )}
                 </div>
-                {!isTrash && <p className={css.subtitle}>{t("library.subtitle")}</p>}
+
+                {!isTrash && (
+                  <>
+                    <span className={css.headerDivider} aria-hidden="true" />
+                    <SlidingTabs
+                      kind="tabs"
+                      variant="tray"
+                      size="sm"
+                      options={groupTabs}
+                      value={viewMode}
+                      aria-label={t("library.groupByAria")}
+                      onChange={handleViewModeChange}
+                      className={css.groupTabs}
+                    />
+                  </>
+                )}
               </div>
+
               <div className={css.headerActions}>
+                <Menu
+                  open={newMenuOpen}
+                  onClose={() => setNewMenuOpen(false)}
+                  items={newMenuItems}
+                  align="end"
+                  portal
+                  onSelect={handleNewMenuSelect}
+                  anchor={
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      className={css.newButton}
+                      disabled={creatingManual}
+                      aria-expanded={newMenuOpen}
+                      aria-haspopup="menu"
+                      data-artifacts-new-button=""
+                      icon={<UiIcon icon={Add01Icon} size={14} />}
+                      onClick={() => setNewMenuOpen((prev) => !prev)}
+                    >
+                      <span>{t("library.newButton")}</span>
+                      <span className={css.newButtonChevron} aria-hidden="true">
+                        <UiIcon icon={ArrowDown01Icon} size={13} />
+                      </span>
+                    </Button>
+                  }
+                />
+
                 <Button
                   size="sm"
                   variant={isTrash ? "tinted" : "ghost"}
@@ -724,50 +917,24 @@ export function ArtifactsLibraryPage({
                 >
                   {t("kind.trash")}
                 </Button>
+
                 {onClose !== undefined && (
                   <PanelCloseButton label={t("action.close")} onClose={onClose} />
                 )}
               </div>
             </header>
 
-            {!isTrash && (
+            {isEmptyShowcase && !isTrash ? (
               <ArtifactCreateDeck
-                mode={isEmptyShowcase ? "showcase" : "compact"}
-                onCreate={handleQuickCreate}
+                creatingManual={creatingManual}
+                onCreateBlank={(kind) => void handleCreateManual(kind)}
+                onCreateDraft={handleQuickCreate}
                 t={t}
               />
-            )}
-
-            {!isEmptyShowcase && (
+            ) : (
               <>
-                <div className={css.listHeader}>
-                  <div className={css.listCountRow}>
-                    <div className={css.listCountLead}>
-                      <span className={css.sectionCaption}>
-                        {isTrash ? t("kind.trash") : t("library.title")}
-                      </span>
-                      {!lib.loading && (
-                        <ArtifactRollingNumber
-                          value={filteredItems.length}
-                          className={css.countNum}
-                        />
-                      )}
-                    </div>
-                    {!isTrash && (
-                      <SlidingTabs
-                        kind="tabs"
-                        variant="tray"
-                        size="sm"
-                        options={groupTabs}
-                        value={viewMode}
-                        aria-label={t("library.groupByAria")}
-                        onChange={handleViewModeChange}
-                        className={css.groupTabs}
-                      />
-                    )}
-                  </div>
-
-                  <div className={css.toolbar}>
+                <div className={css.toolbar}>
+                  <div className={css.toolbarLeft}>
                     {isTrash ? (
                       <Button
                         size="sm"
@@ -796,46 +963,46 @@ export function ArtifactsLibraryPage({
                         className={css.kindTabs}
                       />
                     )}
+                  </div>
 
-                    <div className={css.toolbarRight}>
-                      {!isTrash && (
-                        <ArtifactLibraryFilterPopover
-                          filters={filters}
-                          projects={availableProjects}
-                          onChange={setFilters}
-                          t={t}
-                        />
-                      )}
+                  <div className={css.toolbarRight}>
+                    <SearchField
+                      className={css.searchField}
+                      value={query}
+                      onChange={setQuery}
+                      onClear={() => setQuery("")}
+                      placeholder={t("library.searchPlaceholder")}
+                      clearLabel={t("library.searchClear")}
+                      aria-label={t("library.searchPlaceholder")}
+                    />
 
-                      <SearchField
-                        className={css.searchField}
-                        value={query}
-                        onChange={setQuery}
-                        onClear={() => setQuery("")}
-                        placeholder={t("library.searchPlaceholder")}
-                        clearLabel={t("library.searchClear")}
-                        aria-label={t("library.searchPlaceholder")}
+                    {!isTrash && (
+                      <ArtifactLibraryFilterPopover
+                        filters={filters}
+                        projects={availableProjects}
+                        onChange={setFilters}
+                        t={t}
                       />
+                    )}
 
-                      {!isTrash && (
-                        <button
-                          type="button"
-                          className={clsx(
-                            css.toolbarButton,
-                            multiSelectMode && css.toolbarButtonActive,
-                          )}
-                          aria-pressed={multiSelectMode}
-                          data-artifacts-multiselect-toggle=""
-                          onClick={() => {
-                            if (multiSelectMode) exitMultiSelect();
-                            else setMultiSelectMode(true);
-                          }}
-                        >
-                          <UiIcon icon={CheckmarkSquare02Icon} size={13} />
-                          <span>{t("library.multiSelect")}</span>
-                        </button>
-                      )}
-                    </div>
+                    {!isTrash && (
+                      <button
+                        type="button"
+                        className={clsx(
+                          css.toolbarButton,
+                          multiSelectMode && css.toolbarButtonActive,
+                        )}
+                        aria-pressed={multiSelectMode}
+                        data-artifacts-multiselect-toggle=""
+                        onClick={() => {
+                          if (multiSelectMode) exitMultiSelect();
+                          else setMultiSelectMode(true);
+                        }}
+                      >
+                        <UiIcon icon={CheckmarkSquare02Icon} size={13} />
+                        <span>{t("library.multiSelect")}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -1025,7 +1192,10 @@ export function ArtifactsLibraryPage({
         <BottomSheet
           open={narrowViewerId !== null}
           title={t("tab.title")}
-          onClose={() => setNarrowViewerId(null)}
+          onClose={() => {
+            setStageInitialMode(undefined);
+            setNarrowViewerId(null);
+          }}
           className={css.sheetRoot}
           bodyClassName={css.sheetBody}
           dataSheet="artifact-library-viewer"
@@ -1033,18 +1203,24 @@ export function ArtifactsLibraryPage({
           {narrowViewerId !== null && (
             <ArtifactViewer
               artifactId={narrowViewerId}
+              initialMode={stageInitialMode}
               surface="sheet"
               sessionsById={sessionsState.byId}
               onOpenOriginSession={
                 onOpenSession !== undefined
                   ? (sessionId) => {
+                      setStageInitialMode(undefined);
                       setNarrowViewerId(null);
                       onOpenSession(sessionId);
                     }
                   : undefined
               }
-              onBack={() => setNarrowViewerId(null)}
+              onBack={() => {
+                setStageInitialMode(undefined);
+                setNarrowViewerId(null);
+              }}
               onDeleted={() => {
+                setStageInitialMode(undefined);
                 setNarrowViewerId(null);
                 artifactsStore.notifyMutation();
               }}

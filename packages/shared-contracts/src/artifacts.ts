@@ -20,6 +20,7 @@ import {
   ARTIFACT_SHARE_TTL_OPTIONS,
   ARTIFACT_STREAM_ACTIONS,
   ARTIFACT_TITLE_MAX_CHARS,
+  ARTIFACT_USER_CREATE_KINDS,
   normalizeArtifactRelPath,
 } from "./artifacts-pure.js";
 
@@ -47,6 +48,7 @@ export const artifactReplyIdSchema = z
   .regex(ARTIFACT_REPLY_ID_PATTERN, "Invalid artifact comment reply ID");
 
 export const artifactKindSchema = z.enum(ARTIFACT_KINDS);
+export const artifactUserCreateKindSchema = z.enum(ARTIFACT_USER_CREATE_KINDS);
 export const artifactAuthorKindSchema = z.enum(ARTIFACT_AUTHOR_KINDS);
 export const artifactStreamActionSchema = z.enum(ARTIFACT_STREAM_ACTIONS);
 export const artifactCommentStatusSchema = z.enum(ARTIFACT_COMMENT_STATUSES);
@@ -261,6 +263,15 @@ export const artifactDiffVersionsParamsSchema = z.object({
   includeDeleted: z.boolean().optional(),
 });
 export type ArtifactDiffVersionsParams = z.infer<typeof artifactDiffVersionsParamsSchema>;
+
+export const artifactCreateUserParamsSchema = z.object({
+  kind: artifactUserCreateKindSchema,
+  title: artifactTitleSchema,
+  entryPath: artifactRelPathSchema.optional(),
+  content: z.string(),
+  projectPath: z.string().min(1).nullable().optional(),
+  note: artifactNoteSchema.optional(),
+});
 
 export const artifactUpdateUserEditParamsSchema = z.object({
   artifactId: artifactIdSchema,

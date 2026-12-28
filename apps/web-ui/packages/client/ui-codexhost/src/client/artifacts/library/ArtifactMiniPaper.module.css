@@ -205,9 +205,11 @@
 .dataMiniHeader {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 6px;
+  padding-right: 72px;
   flex: none;
+  min-width: 0;
 }
 
 .formatPill {

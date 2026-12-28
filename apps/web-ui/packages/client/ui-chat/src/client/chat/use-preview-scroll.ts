@@ -405,6 +405,8 @@ export function attachPreviewScroll(params: {
     currentController()?.cancelPendingAlign();
     marks.clear();
     pendingReaderUpward = 0;
+    previousTop = Math.max(0, list.scrollTop);
+    previousFloor = Math.max(0, list.scrollHeight - list.clientHeight);
     if (event && "deltaY" in event && typeof (event as WheelEvent).deltaY === "number") {
       if ((event as WheelEvent).deltaY < 0) {
         setFollowing(false);

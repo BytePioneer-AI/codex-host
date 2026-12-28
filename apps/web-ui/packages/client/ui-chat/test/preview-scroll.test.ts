@@ -911,6 +911,32 @@ describe("attachPreviewScroll (virtualized controller)", () => {
     attachment.dispose();
   });
 
+  it("refreshes the scroll baseline when input precedes a programmatic scroll echo", () => {
+    const initialTurns = Array.from({ length: 20 }, (_, i) => i + 1);
+    const harness = createVirtualPreviewHarness(initialTurns, 200);
+    const source = createSnapshotStore(makeWindow(initialTurns, 1, "replace", true));
+    const attachment = attachPreviewScroll({
+      list: harness.viewport.list,
+      column: harness.viewport.column,
+      source,
+      loadEarlier: vi.fn(),
+      autoLoad: true,
+      loadingOlder: false,
+      controllerRef: harness.controllerRef,
+      followingRef: harness.followingRef,
+    });
+
+    const bottom = harness.viewport.list.scrollTop;
+    harness.viewport.setScrollTop(bottom);
+    attachment.recordProgrammaticScroll(bottom - 100, "follow");
+    harness.viewport.list.scrollTop = bottom - 100;
+    harness.viewport.list.dispatchEvent(new harness.viewport.dom.window.Event("pointerdown"));
+    harness.viewport.list.dispatchEvent(new harness.viewport.dom.window.Event("scroll"));
+    expect(harness.followingRef.current).toBe(true);
+
+    attachment.dispose();
+  });
+
   it("preserves follow or reading position when clicking to expand a collapsible process block", () => {
     const initialTurns = Array.from({ length: 20 }, (_, i) => i + 1);
     const harness = createVirtualPreviewHarness(initialTurns, 200);

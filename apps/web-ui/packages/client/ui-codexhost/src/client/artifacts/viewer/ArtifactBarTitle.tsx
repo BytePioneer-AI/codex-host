@@ -148,7 +148,9 @@ export function ArtifactBarTitle({
               {artifactKindIcon(kind, 12)}
             </span>
             <span className={css.titleText}>{title}</span>
-            <UiIcon icon={ArrowDown01Icon} size={12} className={css.chevron} />
+            <span className={css.chevron} aria-hidden="true">
+              <UiIcon icon={ArrowDown01Icon} size={12} />
+            </span>
           </button>
         }
       />

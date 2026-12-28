@@ -71,22 +71,22 @@
 @keyframes drawerSlideIn {
   from {
     opacity: 0;
-    transform: translateX(14px);
+    transform: translateY(calc(var(--dsw-enter-offset) * -1)) scale(var(--dsw-enter-scale));
   }
   to {
     opacity: 1;
-    transform: translateX(0);
+    transform: translateY(0) scale(1);
   }
 }
 
 @keyframes drawerSlideOut {
   from {
     opacity: 1;
-    transform: translateX(0);
+    transform: translateY(0) scale(1);
   }
   to {
     opacity: 0;
-    transform: translateX(12px);
+    transform: translateY(calc(var(--dsw-enter-offset) * -1)) scale(var(--dsw-enter-scale));
   }
 }
 
@@ -128,24 +128,25 @@
 
 .drawerSlot {
   position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
+  top: 14px;
+  right: 16px;
   z-index: 26;
   display: flex;
   flex-direction: column;
-  width: min(328px, calc(100% - 20px));
-  max-width: 100%;
+  width: min(320px, calc(100% - 32px));
+  max-width: calc(100% - 32px);
+  max-height: calc(100% - 28px);
   min-height: 0;
-  border-left: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-layer-1);
+  border-radius: var(--dsw-radius-lg);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
   box-shadow: var(--dsw-elevation-prominent-shadow);
   overflow: hidden;
+  transform-origin: top right;
   animation: drawerSlideIn var(--dsw-duration-normal) var(--dsw-ease-out) both;
 }
 
 :global(body[data-ds-dark-theme]) .drawerSlot {
-  background: var(--dsw-specific-sidebar-fill);
   box-shadow: var(--dsw-shadow-lv3);
 }
 

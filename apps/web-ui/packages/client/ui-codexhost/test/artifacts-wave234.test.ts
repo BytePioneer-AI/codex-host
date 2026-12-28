@@ -41,6 +41,29 @@ import { stripDuplicateTitlePrefix } from "../src/client/artifacts/library/Artif
 import { promotedUiCardsStore } from "../src/client/artifacts/promote-store.ts";
 import { buildPassiveSvgImage } from "../src/client/artifacts/viewer/diagram-utils.ts";
 import {
+  buildDocumentEditorialMetaItems,
+  extractProjectName,
+  splitLeadingDocumentHeading,
+} from "../src/client/artifacts/viewer/document-editorial.ts";
+import {
+  buildExportMenuItems,
+  buildOverflowMenuItems,
+  buildVersionMenuItems,
+} from "../src/client/artifacts/viewer/viewer-bar-menus.ts";
+import {
+  DOCUMENT_ZOOM_DEFAULT,
+  DOCUMENT_ZOOM_MAX,
+  DOCUMENT_ZOOM_MIN,
+  DOCUMENT_ZOOM_STORAGE_KEY,
+  buildAskAgentPrompt,
+  clampDocumentZoomPercent,
+  collectAnnotatedHeadingIds,
+  filterOutlineHeadings,
+  readStoredDocumentZoom,
+  stepDocumentZoomPercent,
+  writeStoredDocumentZoom,
+} from "../src/client/artifacts/viewer/viewer-reading-helpers.ts";
+import {
   ARTIFACT_WEB_FRAME_CHANNEL,
   injectArtifactWebHead,
   parseArtifactWebFrameMessage,
@@ -369,6 +392,249 @@ describe("Wave 3 annotations batching & workspace sync", () => {
       scopeKind: "thread",
       threadId: "thr_9",
     });
+  });
+
+  it("integrates workspace .md bind action and format suffixes into export, version, and overflow menus", () => {
+    const t = ((key: string, params?: Record<string, unknown>) =>
+      params?.version !== undefined ? `v${String(params.version)}` : key) as unknown as Parameters<
+      typeof buildExportMenuItems
+    >[3];
+
+    const unboundDocExport = buildExportMenuItems("document", "document.md", false, t, {
+      showBindWorkspace: true,
+      projectName: "codex-host",
+    });
+    expect(unboundDocExport.map((item) => item.id)).toEqual([
+      "export-heading",
+      "export-docx",
+      "export-pdf",
+      "export-md",
+      "export-html",
+      "sep-export-actions",
+      "bind-workspace",
+      "copy-md",
+    ]);
+    expect(unboundDocExport.map((item) => ("value" in item ? item.value : undefined))).toEqual([
+      undefined,
+      ".docx",
+      ".pdf",
+      ".md",
+      ".html",
+      undefined,
+      "codex-host",
+      undefined,
+    ]);
+
+    const boundDocExport = buildExportMenuItems("document", "document.md", false, t, {
+      showBindWorkspace: false,
+    });
+    expect(boundDocExport.map((item) => item.id)).toEqual([
+      "export-heading",
+      "export-docx",
+      "export-pdf",
+      "export-md",
+      "export-html",
+      "sep-export-actions",
+      "copy-md",
+    ]);
+
+    const diagramExport = buildExportMenuItems("diagram", "flow.mmd", false, t, {
+      showBindWorkspace: true,
+    });
+    expect(diagramExport.some((item) => item.id === "bind-workspace")).toBe(false);
+    expect(diagramExport.map((item) => ("value" in item ? item.value : undefined))).toEqual([
+      undefined,
+      ".mmd",
+      ".svg",
+      ".png",
+    ]);
+
+    const webExport = buildExportMenuItems("web", "index.html", false, t);
+    expect(webExport.map((item) => ("value" in item ? item.value : undefined))).toEqual([
+      undefined,
+      ".zip",
+    ]);
+
+    const versionMenu = buildVersionMenuItems([], 2, t, { includeHistoryAction: true });
+    expect(versionMenu.map((item) => item.id)).toEqual([
+      "2",
+      "sep-version-history",
+      "open-history",
+    ]);
+
+    const compareVersionMenu = buildVersionMenuItems([], 2, t, { includeHistoryAction: false });
+    expect(compareVersionMenu.map((item) => item.id)).toEqual(["2"]);
+
+    const desktopOverflow = buildOverflowMenuItems({
+      isNarrow: false,
+      isDeleted: false,
+      showOutlineToggle: true,
+      commentsCount: 0,
+      exportItems: unboundDocExport,
+      t,
+    });
+    expect(desktopOverflow.map((item) => item.id)).toEqual([
+      "history",
+      "rename",
+      "sep-danger",
+      "delete",
+    ]);
+
+    const narrowOverflow = buildOverflowMenuItems({
+      isNarrow: true,
+      isDeleted: false,
+      showOutlineToggle: true,
+      commentsCount: 0,
+      exportItems: unboundDocExport,
+      t,
+    });
+    expect(narrowOverflow.filter((item) => item.id === "bind-workspace")).toHaveLength(1);
+  });
+
+  it("extracts editorial document heading and metadata without duplicating leading H1", () => {
+    expect(splitLeadingDocumentHeading("# Design Spec\n\nBody text")).toEqual({
+      heading: "Design Spec",
+      hasLeadingH1: true,
+      body: "Body text",
+    });
+
+    expect(splitLeadingDocumentHeading("# Spec for `codexhost`\n\nBody")).toEqual({
+      heading: null,
+      hasLeadingH1: true,
+      body: "# Spec for `codexhost`\n\nBody",
+    });
+
+    expect(splitLeadingDocumentHeading("## Section 1\n\nParagraph")).toEqual({
+      heading: null,
+      hasLeadingH1: false,
+      body: "## Section 1\n\nParagraph",
+    });
+
+    expect(extractProjectName("/Users/dev/work/codex-host/")).toBe("codex-host");
+    expect(extractProjectName("C:\\repo\\my-app\\")).toBe("my-app");
+    expect(extractProjectName(null)).toBeNull();
+
+    const t = ((key: string, params?: Record<string, unknown>) => {
+      if (key === "version.label") return `v${String(params?.version)}`;
+      if (key === "time.daysAgo") return `${String(params?.count)}d ago`;
+      return key;
+    }) as unknown as Parameters<typeof buildDocumentEditorialMetaItems>[0]["t"];
+
+    expect(
+      buildDocumentEditorialMetaItems({
+        authorKind: "agent",
+        projectPath: "/Users/dev/codex-host",
+        version: 3,
+        timestamp: "2026-12-25T00:00:00.000Z",
+        nowMs: Date.parse("2026-12-28T00:00:00.000Z"),
+        t,
+      }),
+    ).toEqual(["author.agent", "codex-host", "v3", "3d ago"]);
+  });
+
+  it("clamps/persists document text zoom, formats ask-agent prompts, and filters annotated outline headings", () => {
+    expect(clampDocumentZoomPercent(40)).toBe(DOCUMENT_ZOOM_MIN);
+    expect(clampDocumentZoomPercent(180)).toBe(DOCUMENT_ZOOM_MAX);
+    expect(clampDocumentZoomPercent(Number.NaN)).toBe(DOCUMENT_ZOOM_DEFAULT);
+    expect(stepDocumentZoomPercent(100, 1)).toBe(105);
+    expect(stepDocumentZoomPercent(85, -1)).toBe(85);
+    expect(stepDocumentZoomPercent(130, 1)).toBe(130);
+
+    const backing = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        backing.set(key, value);
+      },
+    };
+    vi.stubGlobal("window", { localStorage: fakeStorage });
+    try {
+      expect(readStoredDocumentZoom()).toBe(100);
+      writeStoredDocumentZoom(115);
+      expect(backing.get(DOCUMENT_ZOOM_STORAGE_KEY)).toBe("115");
+      expect(readStoredDocumentZoom()).toBe(115);
+      backing.set(DOCUMENT_ZOOM_STORAGE_KEY, "999");
+      expect(readStoredDocumentZoom()).toBe(DOCUMENT_ZOOM_MAX);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(
+      buildAskAgentPrompt({
+        artifactId: ARTIFACT_ID,
+        title: "Design [v2] Spec",
+        version: 4,
+        instruction: "  Tighten the migration checklist  ",
+      }),
+    ).toBe(
+      `[Design (v2) Spec](codexhost://artifact/${ARTIFACT_ID}?v=4)\nTighten the migration checklist`,
+    );
+    expect(
+      buildAskAgentPrompt({
+        artifactId: ARTIFACT_ID,
+        title: "Design Spec",
+        version: 2,
+        instruction: "   ",
+      }),
+    ).toBe("");
+
+    const makeComment = (
+      id: string,
+      status: ArtifactCommentRecord["status"],
+      anchor: ArtifactCommentRecord["anchor"],
+    ): ArtifactCommentRecord => ({
+      id,
+      artifactId: ARTIFACT_ID,
+      anchorVersion: 1,
+      anchor,
+      anchorStatus: "active",
+      body: "Note",
+      status,
+      targetScope: null,
+      sentAt: null,
+      resolvedAt: status === "resolved" ? "2026-12-28T00:00:00.000Z" : null,
+      resolvedBy: status === "resolved" ? "user" : null,
+      replies: [],
+      createdAt: "2026-12-28T00:00:00.000Z",
+      updatedAt: "2026-12-28T00:00:00.000Z",
+    });
+
+    const annotatedIds = collectAnnotatedHeadingIds([
+      makeComment("c1", "draft", {
+        kind: "document_text",
+        filePath: "doc.md",
+        headingSlug: "Architecture",
+        quote: "Layered boundaries",
+      }),
+      makeComment("c2", "resolved", {
+        kind: "document_text",
+        filePath: "doc.md",
+        headingSlug: "Resolved-Section",
+        quote: "Done",
+      }),
+      makeComment("c3", "sent", { kind: "general" }),
+    ]);
+    expect(Array.from(annotatedIds)).toEqual(["architecture"]);
+
+    const headings = [
+      { id: "overview", text: "Overview", depth: 2, index: 0 },
+      { id: "architecture", text: "Architecture", depth: 2, index: 1 },
+      { id: "resolved-section", text: "Resolved Section", depth: 2, index: 2 },
+    ];
+    expect(filterOutlineHeadings(headings, "", "all", annotatedIds).map((h) => h.id)).toEqual([
+      "overview",
+      "architecture",
+      "resolved-section",
+    ]);
+    expect(filterOutlineHeadings(headings, "", "annotated", annotatedIds).map((h) => h.id)).toEqual(
+      ["architecture"],
+    );
+    expect(
+      filterOutlineHeadings(headings, "arch", "annotated", annotatedIds).map((h) => h.id),
+    ).toEqual(["architecture"]);
+    expect(
+      filterOutlineHeadings(headings, "over", "annotated", annotatedIds).map((h) => h.id),
+    ).toEqual([]);
   });
 });
 

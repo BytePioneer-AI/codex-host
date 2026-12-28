@@ -164,13 +164,20 @@ export function ArtifactViewerStage({
           >
             {detail !== null && detail.artifact.kind === "document" ? (
               <ArtifactDocumentView
+                artifactId={artifactId}
                 mode={mode}
                 layoutTier={layoutTier}
                 containerWidth={containerWidth}
                 canSplitEdit={canSplitEdit}
+                title={detail.artifact.title}
+                activeVersion={activeVersion}
+                authorKind={detail.version.authorKind}
+                projectPath={detail.artifact.projectPath}
+                updatedAt={detail.version.createdAt || detail.artifact.updatedAt}
                 content={content}
                 entryPath={detail.artifact.entryPath}
                 headings={headings}
+                comments={comments}
                 anchor={anchor}
                 anchorSeq={requestSeq}
                 outlineOpen={outlineOpen}
@@ -194,6 +201,7 @@ export function ArtifactViewerStage({
             ) : detail !== null && detail.artifact.kind === "diagram" ? (
               <ArtifactDiagramView
                 artifactId={artifactId}
+                title={detail.artifact.title}
                 version={activeVersion}
                 entryPath={detail.artifact.entryPath}
                 mediaType={entryMediaType}
@@ -208,6 +216,7 @@ export function ArtifactViewerStage({
                 onSelectComment={onSelectComment}
                 onCreateComment={onCreateComment}
                 onRenderedImageChange={onRenderedImageChange}
+                onNotify={onNotify}
                 t={t}
               />
             ) : detail !== null && detail.artifact.kind === "web" ? (

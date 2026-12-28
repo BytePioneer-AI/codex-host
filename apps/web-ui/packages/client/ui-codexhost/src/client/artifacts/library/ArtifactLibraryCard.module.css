@@ -1,41 +1,68 @@
-/* Single-layer gallery card: recessed preview canvas on top + calm 2-line metadata footer. */
+/* Hairline layered gallery card (adapted from PickUI affectui-card, MIT): header on top, unobstructed real preview below. */
 
 .card {
   position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border-radius: var(--dsw-alias-settings-card-radius);
-  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-xl);
   background: var(--dsw-alias-bg-base);
-  box-shadow: var(--dsw-shadow-lv1);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--dsw-alias-border-l2) 75%, transparent),
+    var(--dsw-shadow-lv1);
   overflow: hidden;
-  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
+  transition:
+    transform var(--dsw-duration-fast) var(--dsw-ease-out),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 :global(body[data-ds-dark-theme]) .card {
   background: var(--dsw-alias-bg-layer-1);
-  box-shadow: none;
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
+    color-mix(in srgb, var(--dsw-alias-border-l2) 58%, transparent);
 }
 
 .card:not(.cardTrashed):hover,
 .card[data-menu-open="true"] {
-  transform: translateY(-1px);
-  border-color: var(--dsw-alias-border-l3);
-  box-shadow: var(--dsw-elevation-panel-shadow);
+  transform: translateY(-2px);
+  background: var(--dsw-alias-bg-base);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3),
+    var(--dsw-elevation-panel-shadow);
 }
 
 :global(body[data-ds-dark-theme]) .card:not(.cardTrashed):hover,
 :global(body[data-ds-dark-theme]) .card[data-menu-open="true"] {
-  border-color: var(--dsw-alias-border-l4);
-  box-shadow: var(--dsw-shadow-lv2);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 55%, var(--dsw-alias-bg-layer-1));
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3),
+    var(--dsw-shadow-lv2);
 }
 
 .card:has(.cardInteractive:focus-visible) {
-  border-color: var(--dsw-alias-brand-primary);
   box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 20%, transparent),
-    var(--dsw-shadow-lv1);
+    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 24%, transparent),
+    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-brand-primary);
+}
+
+.cardSelected {
+  box-shadow:
+    inset 0 0 0 1.5px var(--dsw-alias-brand-primary),
+    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .cardSelected {
+  box-shadow:
+    inset 0 0 0 1.5px var(--dsw-alias-brand-primary),
+    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent);
+}
+
+.cardSelected:not(.cardTrashed):hover {
+  box-shadow:
+    inset 0 0 0 1.5px var(--dsw-alias-brand-primary),
+    var(--dsw-elevation-panel-shadow);
 }
 
 .cardBody {
@@ -54,38 +81,60 @@
   cursor: pointer;
 }
 
-.previewArea {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 9.4;
-  overflow: hidden;
-  background: var(--dsw-specific-sidebar-fill);
-  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
-}
+/* ---- Top header: title + quiet metadata row ---- */
 
-:global(body[data-ds-dark-theme]) .previewArea {
-  background: var(--dsw-alias-bg-base);
-}
-
-.cardTrashed .previewArea {
-  opacity: 0.65;
-  filter: grayscale(0.85);
-}
-
-.footer {
+.header {
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
-  padding: 12px 14px 13px;
+  padding: 12px 14px 9px;
 }
 
-.footerTop {
+.titleRow {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
+  padding-right: 26px;
+}
+
+.titleRowSelecting {
+  padding-right: 0;
+}
+
+.selectBox {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-bg-base);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3);
+  color: var(--dsw-alias-label-primary-foreground);
+  transition:
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-instant) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+:global(body[data-ds-dark-theme]) .selectBox {
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.selectBoxChecked {
+  background: var(--dsw-alias-brand-primary);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-brand-primary);
+}
+
+.updatedDot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-brand-primary);
 }
 
 .title {
@@ -94,22 +143,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font: var(--dsw-font-xs-strong-13);
-  font-weight: 560;
+  font-weight: 600;
   letter-spacing: var(--dsw-tracking-ui);
   color: var(--dsw-alias-label-primary);
 }
 
 .cardTrashed .title {
   color: var(--dsw-alias-label-secondary);
-}
-
-.versionText {
-  flex: none;
-  font-family: var(--dsw-font-mono);
-  font-size: var(--dsw-font-xxxs-11-font-size);
-  line-height: 1.2;
-  color: var(--dsw-alias-label-tertiary);
-  font-variant-numeric: tabular-nums;
 }
 
 .renameInput {
@@ -129,23 +169,44 @@
 .metaRow {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
   min-width: 0;
+  overflow: hidden;
   font: var(--dsw-font-xxs-12);
   color: var(--dsw-alias-label-tertiary);
   font-variant-numeric: tabular-nums;
 }
 
-.metaKind {
+.kindMark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
   color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
 }
 
+.kindMark[data-kind="web"] {
+  color: var(--dsw-alias-brand-primary);
+}
+
+.kindMark[data-kind="diagram"] {
+  color: var(--dsw-alias-state-success-primary);
+}
+
 .metaSep {
-  width: var(--dsw-hairline-width);
-  height: 9px;
-  background: var(--dsw-alias-border-l3);
   flex: none;
+  color: var(--dsw-alias-label-caption);
+  line-height: 1;
+  user-select: none;
+}
+
+.versionText {
+  flex: none;
+  font-family: var(--dsw-font-mono);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 1.2;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .time {
@@ -153,12 +214,95 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
 }
+
+.statusBadge,
+.commentBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 5px;
+  flex: none;
+  border-radius: var(--dsw-radius-pill);
+  font: var(--dsw-font-xxxs-11);
+  font-variant-numeric: tabular-nums;
+}
+
+.statusBadge {
+  margin-left: auto;
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.commentBadge {
+  background: var(--dsw-alias-state-warn-tertiary);
+  color: var(--dsw-alias-state-warn-label);
+}
+
+/* ---- Bottom real-content framed preview stage ---- */
+
+.previewStage {
+  width: 100%;
+  padding: 0 10px 10px;
+  box-sizing: border-box;
+}
+
+.previewMat {
+  width: 100%;
+  padding: 8px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 82%, var(--dsw-alias-bg-base));
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
+    color-mix(in srgb, var(--dsw-alias-border-l1) 90%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .previewMat {
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 76%, var(--dsw-alias-bg-layer-1));
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l1);
+}
+
+.previewPaper {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-base);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--dsw-alias-border-l2) 72%, transparent),
+    var(--dsw-shadow-lv1);
+  transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+:global(body[data-ds-dark-theme]) .previewPaper {
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--dsw-alias-border-l2) 72%, transparent),
+    var(--dsw-shadow-lv1);
+}
+
+.card:not(.cardTrashed):hover .previewPaper {
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3),
+    var(--dsw-shadow-lv1);
+}
+
+.cardTrashed .previewPaper {
+  opacity: 0.62;
+  filter: grayscale(0.85);
+}
+
+/* ---- Corner actions menu (sits cleanly beside header, never occludes preview) ---- */
 
 .moreWrap {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  top: 9px;
+  right: 9px;
   opacity: 0;
   transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
@@ -175,13 +319,15 @@
   width: 26px;
   height: 26px;
   padding: 0;
-  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  border: none;
   border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-menu-surface-fill);
-  backdrop-filter: var(--dsw-menu-backdrop-filter);
-  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
-  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
+  transition:
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out),
+    color var(--dsw-duration-instant) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
 .moreButton:active {
@@ -190,7 +336,7 @@
 
 .moreButton:hover,
 .moreButton[aria-expanded="true"] {
-  border-color: var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
 
@@ -204,9 +350,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
-  padding: 8px 12px 10px;
-  border-top: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
-  background: var(--dsw-specific-sidebar-fill);
+  padding: 6px 10px 10px;
 }
 
 @media (pointer: coarse) {
@@ -215,8 +359,8 @@
   }
 
   .moreButton {
-    width: 36px;
-    height: 36px;
+    width: 34px;
+    height: 34px;
   }
 
   .renameInput {
@@ -231,6 +375,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .card,
+  .previewPaper,
+  .selectBox,
   .moreWrap,
   .moreButton {
     transition: none;

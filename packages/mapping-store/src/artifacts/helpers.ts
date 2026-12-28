@@ -301,6 +301,8 @@ export function extractArtifactExcerpt(
   maxChars = ARTIFACT_EXCERPT_MAX_CHARS,
 ): string {
   const cleaned = text
+    .replace(/<!--[\s\S]*?-->/gu, " ")
+    .replace(/<(style|script|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/giu, " ")
     .replace(/```[\s\S]*?```/gu, " ")
     .replace(/`([^`]*)`/gu, "$1")
     .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")

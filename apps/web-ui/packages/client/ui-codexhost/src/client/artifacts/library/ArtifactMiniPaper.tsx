@@ -1,13 +1,43 @@
-/** Pure-CSS miniature medium preview rendered in the upper canvas of each gallery card. */
-import { memo, type ReactNode } from "react";
+/** Real scaled content thumbnail for Artifacts gallery cards (document Markdown, diagram SVG/Mermaid, offline web iframe). */
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import type { ArtifactKind } from "@codexhost/shared-contracts/artifacts";
+import { MarkdownText, type MarkdownLabels } from "@deepseek-ai/dsh-client-ui-primitives";
+import { buildArtifactMarkdownLabels } from "../artifact-format.ts";
+import type { ArtifactsTranslate } from "../locales.ts";
+import { readIsDarkTheme, subscribeIsDarkTheme } from "../viewer/diagram-utils.ts";
+import {
+  getCachedArtifactThumbnail,
+  loadArtifactThumbnail,
+  type ArtifactThumbnailPayload,
+} from "./artifact-thumbnail-cache.ts";
 import css from "./ArtifactMiniPaper.module.css";
 
+const WEB_VIEWPORT_WIDTH = 1280;
+const WEB_VIEWPORT_HEIGHT = 800;
+const DOC_VIEWPORT_WIDTH = 660;
+
+const FALLBACK_MARKDOWN_LABELS: MarkdownLabels = {
+  code: { copyLabel: "", copiedLabel: "" },
+  footnotes: "",
+};
+
 export interface ArtifactMiniPaperProps {
+  readonly artifactId?: string | undefined;
+  readonly version?: number | undefined;
+  readonly entryPath?: string | undefined;
   readonly kind: ArtifactKind;
   readonly title: string;
   readonly excerpt: string;
+  readonly t?: ArtifactsTranslate | undefined;
 }
 
 export function stripDuplicateTitlePrefix(excerpt: string, title: string): string {
@@ -27,141 +57,193 @@ export function stripDuplicateTitlePrefix(excerpt: string, title: string): strin
   return trimmed;
 }
 
-function splitExcerptLines(
-  excerpt: string,
-  title: string,
-): {
-  readonly lead: string;
-  readonly codeSnippet: string | null;
-} {
-  const trimmed = stripDuplicateTitlePrefix(excerpt, title);
-  if (trimmed.length === 0) return { lead: "", codeSnippet: null };
-  const codeMatch = trimmed.match(/`([^`]{6,84})`/u);
-  if (codeMatch !== null && codeMatch[1] !== undefined) {
-    const lead = trimmed
-      .replace(codeMatch[0], "")
-      .replace(/\s{2,}/gu, " ")
-      .trim();
-    return { lead: lead.length > 0 ? lead : trimmed, codeSnippet: codeMatch[1] };
+export function sanitizeWebExcerpt(excerpt: string): string {
+  const trimmed = excerpt.trim();
+  if (trimmed.length === 0) return "";
+  const withoutCss = trimmed
+    .replace(
+      /(?:^|\s)(?::?root|html|body|\*|@[a-z-]+|[.#]?[a-zA-Z_-][\w-]*(?:\s*,\s*[.#]?[a-zA-Z_-][\w-]*)*)\s*\{[^}]*(?:\}|$)/gu,
+      " ",
+    )
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (withoutCss.length === 0 || /(?:^|\s)--[a-z0-9-]+\s*:/iu.test(withoutCss)) {
+    return "";
   }
-  return { lead: trimmed, codeSnippet: null };
+  return withoutCss;
 }
 
 export const ArtifactMiniPaper = memo(function ArtifactMiniPaper({
+  artifactId,
+  version,
+  entryPath,
   kind,
   title,
   excerpt,
+  t,
 }: ArtifactMiniPaperProps): ReactNode {
-  const { lead, codeSnippet } = splitExcerptLines(excerpt, title);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [dark, setDark] = useState(readIsDarkTheme);
+  const [inView, setInView] = useState(false);
+  const [hasEnteredView, setHasEnteredView] = useState(false);
+  const [boxWidth, setBoxWidth] = useState(320);
 
-  if (kind === "diagram") {
-    return (
-      <div className={clsx(css.preview, css.diagram)} aria-hidden="true">
-        <div className={css.diagramStage}>
-          <div className={css.flowPrimary}>
-            <span className={css.flowNode}>
-              <span className={css.nodeBarShort} />
-            </span>
-            <span className={css.flowWire} />
-            <span className={clsx(css.flowNode, css.flowNodeMid)}>
-              <span className={css.nodeBarMed} />
-            </span>
-            <span className={css.flowWireAccent} />
-            <span className={clsx(css.flowNode, css.flowNodeAccent)}>
-              <span className={css.nodeBarAccent} />
-            </span>
-          </div>
-          <div className={css.flowBranches}>
-            <span className={css.flowBranchSpacer} />
-            <span className={css.flowDropCol}>
-              <span className={css.flowDropLine} />
-              <span className={css.flowSubNode}>
-                <span className={css.nodeBarShort} />
-              </span>
-            </span>
-            <span className={css.flowDropCol}>
-              <span className={css.flowDropLineAccent} />
-              <span className={clsx(css.flowSubNode, css.flowSubNodeAccent)}>
-                <span className={css.nodeBarAccent} />
-              </span>
-            </span>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const canLoadLive =
+    artifactId !== undefined &&
+    artifactId.length > 0 &&
+    version !== undefined &&
+    version >= 1 &&
+    entryPath !== undefined &&
+    entryPath.length > 0;
 
-  if (kind === "web") {
-    return (
-      <div className={clsx(css.preview, css.web)} aria-hidden="true">
-        <div className={css.sheet}>
-          <div className={css.webTop}>
-            <span className={css.webHeading}>{title}</span>
-            <span className={css.webMetricPill} />
-          </div>
-          <div className={css.webGaugeTrack}>
-            <span className={css.webGaugeFill} />
-          </div>
-          {lead.length > 0 && <p className={css.webExcerpt}>{lead}</p>}
-          <div className={css.webControlRows}>
-            <div className={css.webSliderRow}>
-              <span className={css.webLabelBar} />
-              <span className={css.webSliderTrack}>
-                <span className={css.webSliderFill} />
-                <span className={css.webSliderThumb} />
-              </span>
-            </div>
-            <div className={css.webPillsRow}>
-              <span className={css.webLabelBarShort} />
-              <div className={css.webSegPills}>
-                <span className={css.webPill} />
-                <span className={clsx(css.webPill, css.webPillActive)} />
-                <span className={css.webPill} />
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+  const syncCached = canLoadLive
+    ? getCachedArtifactThumbnail({ artifactId, version, kind, entryPath, dark })
+    : null;
+
+  const [loaded, setLoaded] = useState<{
+    readonly key: string;
+    readonly payload: ArtifactThumbnailPayload;
+  } | null>(null);
+
+  const currentKey = canLoadLive
+    ? `${artifactId}:v${String(version)}:${kind}:${entryPath}:${dark ? "dark" : "light"}`
+    : "";
+
+  const payload =
+    syncCached ?? (loaded !== null && loaded.key === currentKey ? loaded.payload : null);
+
+  useEffect(() => subscribeIsDarkTheme(setDark), []);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (el === null) return;
+    if (typeof ResizeObserver !== "undefined") {
+      const measure = () => {
+        if (el.clientWidth > 0) setBoxWidth(el.clientWidth);
+      };
+      measure();
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    return undefined;
+  }, []);
+
+  useEffect(() => {
+    const el = rootRef.current;
+    if (el === null || typeof IntersectionObserver === "undefined") {
+      setInView(true);
+      setHasEnteredView(true);
+      return undefined;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        const latest = entries[entries.length - 1];
+        const visible = latest?.isIntersecting ?? false;
+        setInView(visible);
+        if (visible) setHasEnteredView(true);
+      },
+      { rootMargin: "240px 0px" },
     );
-  }
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!canLoadLive || !hasEnteredView || payload !== null) return;
+    let active = true;
+    void loadArtifactThumbnail({ artifactId, version, kind, entryPath, dark }).then((next) => {
+      if (!active || next === null) return;
+      setLoaded({ key: currentKey, payload: next });
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    artifactId,
+    canLoadLive,
+    currentKey,
+    dark,
+    entryPath,
+    hasEnteredView,
+    kind,
+    payload,
+    version,
+  ]);
+
+  const markdownLabels = useMemo(
+    () => (t !== undefined ? buildArtifactMarkdownLabels(t) : FALLBACK_MARKDOWN_LABELS),
+    [t],
+  );
+
+  const fallbackLead = useMemo(() => {
+    const base = kind === "web" ? sanitizeWebExcerpt(excerpt) : excerpt;
+    return stripDuplicateTitlePrefix(base, title);
+  }, [excerpt, kind, title]);
+
+  const docScale = Math.min(1, Math.max(0.2, boxWidth / DOC_VIEWPORT_WIDTH));
+  const webScale = Math.min(1, Math.max(0.15, boxWidth / WEB_VIEWPORT_WIDTH));
+
+  const docCanvasStyle = useMemo(
+    () => ({ "--artifact-thumb-scale": String(docScale) }) as CSSProperties,
+    [docScale],
+  );
+  const webCanvasStyle = useMemo(
+    () => ({ "--artifact-thumb-scale": String(webScale) }) as CSSProperties,
+    [webScale],
+  );
 
   return (
-    <div className={clsx(css.preview, css.doc)} aria-hidden="true">
-      <div className={css.sheet}>
-        <div className={css.docHeading}>{title}</div>
-        {lead.length > 0 ? (
-          <p className={css.docExcerpt}>{lead}</p>
-        ) : (
-          <div className={css.docChecklist}>
-            <div className={css.docCheckItem}>
-              <span className={css.miniBoxDone} />
-              <span className={css.lineLong} />
-            </div>
-            <div className={css.docCheckItem}>
-              <span className={css.miniBoxDone} />
-              <span className={css.lineMed} />
-            </div>
-            <div className={css.docCheckItem}>
-              <span className={css.miniBoxIdle} />
-              <span className={css.lineShort} />
-            </div>
+    <div
+      ref={rootRef}
+      className={clsx(css.preview, kind === "diagram" && css.diagramSurface)}
+      aria-hidden="true"
+    >
+      {payload?.kind === "document" ? (
+        <div className={css.docViewport}>
+          <div className={css.docCanvas} style={docCanvasStyle}>
+            <MarkdownText text={payload.markdown} streaming={false} labels={markdownLabels} />
           </div>
-        )}
-        {codeSnippet !== null ? (
-          <div className={css.miniCode}>{codeSnippet}</div>
-        ) : (
-          <div className={css.docTailRows}>
-            <div className={css.docCheckItem}>
-              <span className={css.miniBoxDone} />
-              <span className={css.lineLong} />
-            </div>
-            <div className={css.docCheckItem}>
-              <span className={css.miniBoxIdle} />
-              <span className={css.lineMed} />
-            </div>
+        </div>
+      ) : payload?.kind === "diagram" ? (
+        <div className={css.diagramViewport}>
+          <img
+            src={payload.image.src}
+            alt=""
+            className={css.diagramImage}
+            width={payload.image.width}
+            height={payload.image.height}
+            decoding="async"
+          />
+        </div>
+      ) : payload?.kind === "web" ? (
+        inView ? (
+          <div className={css.webViewport}>
+            <iframe
+              key={`${artifactId ?? ""}:${String(version ?? 0)}:${dark ? "dark" : "light"}`}
+              className={css.webFrame}
+              style={webCanvasStyle}
+              width={WEB_VIEWPORT_WIDTH}
+              height={WEB_VIEWPORT_HEIGHT}
+              sandbox="allow-scripts"
+              referrerPolicy="no-referrer"
+              srcDoc={payload.srcDoc}
+              title=""
+              tabIndex={-1}
+              scrolling="no"
+            />
           </div>
-        )}
-      </div>
+        ) : (
+          <div className={css.fallbackSheet}>
+            <div className={css.fallbackTitle}>{title}</div>
+          </div>
+        )
+      ) : (
+        <div className={css.fallbackSheet}>
+          <div className={css.fallbackTitle}>{title}</div>
+          {fallbackLead.length > 0 && <p className={css.fallbackExcerpt}>{fallbackLead}</p>}
+        </div>
+      )}
     </div>
   );
 });

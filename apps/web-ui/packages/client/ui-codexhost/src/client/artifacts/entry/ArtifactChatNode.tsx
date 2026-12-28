@@ -1,4 +1,4 @@
-/** Slim single-layer conversation stream card with pure-CSS medium specimen for Artifact events. */
+/** Conversation stream card with compact header and framed real-content ArtifactMiniPaper preview. */
 import {
   memo,
   useCallback,
@@ -17,11 +17,26 @@ import type { ArtifactKind, ArtifactStreamAction } from "@codexhost/shared-contr
 import { remoteSessionHostIdOf } from "../../groups/derive.ts";
 import { restoreDeletedArtifact } from "../artifacts-api.ts";
 import { artifactsStore } from "../artifacts-store.ts";
-import { formatArtifactRelativeTime } from "../artifact-format.ts";
+import { artifactKindIcon, formatArtifactRelativeTime } from "../artifact-format.ts";
+import { ArtifactMiniPaper } from "../library/ArtifactMiniPaper.tsx";
 import type { ArtifactsTranslate } from "../locales.ts";
 import type {} from "../artifact-node.ts";
 import { ArtifactSpecimen } from "./ArtifactSpecimen.tsx";
 import css from "./ArtifactChatNode.module.css";
+
+export function resolveArtifactEntryPath(kind: ArtifactKind, entryPath?: string | null): string {
+  const trimmed = entryPath?.trim();
+  if (trimmed !== undefined && trimmed.length > 0) return trimmed;
+  switch (kind) {
+    case "diagram":
+      return "diagram.mmd";
+    case "web":
+      return "index.html";
+    case "document":
+    default:
+      return "document.md";
+  }
+}
 
 export interface ArtifactEventCardProps {
   readonly artifactId: string;
@@ -48,6 +63,7 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
   action,
   kind,
   title,
+  summary,
   time,
   hostId,
   sessionId,
@@ -73,6 +89,8 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
   const isDeleted = !isPurged && (liveSummary?.deletedAt ?? deletedAt ?? null) !== null;
   const effectiveTitle = liveSummary?.title ?? title;
   const effectiveKind = liveSummary?.kind ?? kind;
+  const effectiveEntryPath = resolveArtifactEntryPath(effectiveKind, liveSummary?.entryPath);
+  const effectiveExcerpt = liveSummary?.excerpt ?? summary ?? "";
   const isActive =
     snapshot.active?.artifactId === artifactId &&
     (snapshot.active.version === undefined || snapshot.active.version === version);
@@ -155,16 +173,17 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
   }
 
   const isUpdatedTransition = action === "updated" && version > 1;
-  const versionText =
+  const actionLabel =
     action === "restored" && restoredFromVersion !== undefined
       ? t("card.restoredFrom", { version: restoredFromVersion })
-      : isUpdatedTransition
-        ? t("card.versionTransition", { from: compareFrom, to: version })
-        : t("version.label", { version });
+      : t(`card.action.${action}`);
+  const versionText = isUpdatedTransition
+    ? t("card.versionTransition", { from: compareFrom, to: version })
+    : t("version.label", { version });
 
   const kindLabel = t(`kind.${effectiveKind}`);
   const timeText = formatArtifactRelativeTime(time, t);
-  const secondaryNote = timeText !== "" ? timeText : t(`card.action.${action}`);
+  const compareTooltip = t("diff.compareLabel", { from: compareFrom, to: version });
 
   const handleCardKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.target !== event.currentTarget) return;
@@ -179,7 +198,7 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
       className={clsx(css.card, isActive && css.cardActive, className)}
       role="button"
       tabIndex={0}
-      aria-label={`${effectiveTitle} (${kindLabel} ${versionText})`}
+      aria-label={`${effectiveTitle} (${kindLabel} · ${actionLabel} · ${versionText})`}
       data-artifact-card={artifactId}
       data-artifact-kind={effectiveKind}
       data-artifact-action={action}
@@ -187,46 +206,83 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
       onClick={handleOpen}
       onKeyDown={handleCardKeyDown}
     >
-      <div className={css.mainLine}>
-        <div className={css.identity}>
-          <ArtifactSpecimen kind={effectiveKind} active={isActive} />
-          <div className={css.textBlock}>
-            <span className={css.titleText} title={effectiveTitle}>
-              {effectiveTitle}
-            </span>
-            <div className={css.metaRow}>
-              <span className={css.metaKind}>{kindLabel}</span>
-              <span className={css.metaSep} aria-hidden="true" />
-              <span className={clsx(css.versionText, isUpdatedTransition && css.versionUpdated)}>
-                {versionText}
+      <div className={css.header}>
+        <div className={css.titleRow}>
+          <span className={css.titleText} title={effectiveTitle}>
+            {effectiveTitle}
+          </span>
+
+          <div
+            className={css.actions}
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            {canCompare && (
+              <Tooltip label={compareTooltip} side="top">
+                <button
+                  type="button"
+                  className={css.compareBtn}
+                  aria-label={compareTooltip}
+                  onClick={handleCompare}
+                >
+                  <UiIcon icon={GitCompareIcon} size={14} />
+                </button>
+              </Tooltip>
+            )}
+            {isActive ? (
+              <span className={css.viewingStatus}>
+                <span className={css.viewingDot} aria-hidden="true" />
+                <span>{t("history.viewing")}</span>
               </span>
-              {secondaryNote !== "" && <span className={css.metaNote}>{secondaryNote}</span>}
-            </div>
+            ) : (
+              <span className={css.openCue} aria-hidden="true">
+                <UiIcon icon={ArrowRight01Icon} size={15} />
+              </span>
+            )}
           </div>
         </div>
 
-        <div
-          className={css.actions}
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => event.stopPropagation()}
-        >
-          {isActive ? (
-            <span className={css.viewingStatus}>
-              <span className={css.viewingDot} aria-hidden="true" />
-              <span>{t("history.viewing")}</span>
-            </span>
-          ) : canCompare ? (
-            <Tooltip label={t("diff.compareLabel", { from: compareFrom, to: version })} side="top">
-              <button type="button" className={css.compareBtn} onClick={handleCompare}>
-                <UiIcon icon={GitCompareIcon} size={13} />
-                <span>{t("action.compare")}</span>
-              </button>
-            </Tooltip>
-          ) : (
-            <span className={css.openCue} aria-hidden="true">
-              <UiIcon icon={ArrowRight01Icon} size={15} />
-            </span>
+        <div className={css.metaRow}>
+          <span className={css.kindMark} data-kind={effectiveKind}>
+            {artifactKindIcon(effectiveKind, 12)}
+            <span>{kindLabel}</span>
+          </span>
+          <span className={css.metaSep} aria-hidden="true">
+            ·
+          </span>
+          <span className={css.metaAction}>{actionLabel}</span>
+          <span className={css.metaSep} aria-hidden="true">
+            ·
+          </span>
+          <span className={clsx(css.versionText, isUpdatedTransition && css.versionUpdated)}>
+            {versionText}
+          </span>
+          {timeText !== "" && (
+            <>
+              <span className={css.metaSep} aria-hidden="true">
+                ·
+              </span>
+              <span className={css.metaTime}>{timeText}</span>
+            </>
           )}
+        </div>
+      </div>
+
+      <div className={css.previewStage}>
+        <div className={css.previewMat}>
+          <div
+            className={clsx(css.previewPaper, effectiveKind !== "diagram" && css.previewPaperFade)}
+          >
+            <ArtifactMiniPaper
+              artifactId={artifactId}
+              version={version}
+              entryPath={effectiveEntryPath}
+              kind={effectiveKind}
+              title={effectiveTitle}
+              excerpt={effectiveExcerpt}
+              t={t}
+            />
+          </div>
         </div>
       </div>
     </div>

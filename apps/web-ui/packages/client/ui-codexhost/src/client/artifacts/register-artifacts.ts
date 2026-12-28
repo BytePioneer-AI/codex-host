@@ -33,7 +33,12 @@ import {
   type ArtifactsChangedEventPayload,
 } from "./artifacts-api.ts";
 import { artifactNodeDefinition } from "./artifact-node.ts";
-import { artifactsStore, type OpenArtifactRequest } from "./artifacts-store.ts";
+import {
+  artifactsStore,
+  type AskAgentDispatchOutcome,
+  type AskAgentDispatchRequest,
+  type OpenArtifactRequest,
+} from "./artifacts-store.ts";
 import { ArtifactChatNode } from "./entry/ArtifactChatNode.tsx";
 import { bindArtifactsLocale } from "./entry/GroupArtifactEvents.tsx";
 import {
@@ -65,6 +70,8 @@ declare module "@deepseek-ai/cordis" {
 
 const NARROW_VIEWPORT_MAX_PX = 460;
 const AUTO_OPEN_MIN_DESKTOP_PX = 1024;
+const ORIGIN_BINDING_POLL_MS = 80;
+const ORIGIN_BINDING_TIMEOUT_MS = 2500;
 
 function isNarrowViewport(): boolean {
   return typeof window !== "undefined" && window.innerWidth < NARROW_VIEWPORT_MAX_PX;
@@ -72,6 +79,143 @@ function isNarrowViewport(): boolean {
 
 function matchesMountedThreadId(mountedSessionId: string, threadId: string): boolean {
   return mountedSessionId === threadId || mountedSessionId.endsWith(`:${threadId}`);
+}
+
+function isArtifactsLibraryOpen(ctx: ClientContext): boolean {
+  try {
+    return ctx.layout.panelInfo.getSnapshot().activePanelId === ARTIFACTS_PANEL_ID;
+  } catch {
+    return false;
+  }
+}
+
+function resolveActiveThreadId(): string | undefined {
+  const scope = artifactCommentsStore.getActiveScope();
+  if (scope?.scopeKind !== "thread" || !scope.threadId) return undefined;
+  return scope.threadId;
+}
+
+function resolveActiveThreadBinding(ctx: ClientContext) {
+  const threadId = resolveActiveThreadId();
+  if (threadId === undefined) return undefined;
+  return ctx.sessions.binding(threadId as SessionId);
+}
+
+function mergeDraftPrompt(existingDraft: string, prompt: string): string {
+  return existingDraft.trim().length > 0 ? `${existingDraft}\n\n${prompt}` : prompt;
+}
+
+function submitPromptToBinding(
+  ctx: ClientContext,
+  binding: NonNullable<ReturnType<ClientContext["sessions"]["binding"]>>,
+  prompt: string,
+): "sent" | "inserted" | "failed" {
+  const conv = ctx.get("conversation");
+  if (conv === undefined) return "failed";
+  try {
+    const input = conv.input.for(binding.ctx);
+    const current = input.state.getSnapshot().draft;
+    input.setDraft(mergeDraftPrompt(current, prompt));
+    try {
+      input.submit("queue", "click");
+      return "sent";
+    } catch {
+      input.focus();
+      return "inserted";
+    }
+  } catch {
+    try {
+      const initialized = conv.input.requestDraftInitialization(binding, { prompt });
+      if (initialized === "applied") return "inserted";
+    } catch {
+      // Fall through to unavailable so caller can degrade safely.
+    }
+    return "failed";
+  }
+}
+
+async function waitForSessionBinding(
+  ctx: ClientContext,
+  sessionId: SessionId,
+): Promise<ReturnType<ClientContext["sessions"]["binding"]>> {
+  let binding = ctx.sessions.binding(sessionId);
+  const deadline = Date.now() + ORIGIN_BINDING_TIMEOUT_MS;
+  while (binding === undefined && Date.now() < deadline) {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, ORIGIN_BINDING_POLL_MS);
+    });
+    binding = ctx.sessions.binding(sessionId);
+  }
+  return binding;
+}
+
+async function handleAskAgentDispatch(
+  ctx: ClientContext,
+  request: AskAgentDispatchRequest,
+): Promise<AskAgentDispatchOutcome> {
+  const prompt = request.prompt.trim();
+  if (prompt.length === 0) return "unavailable";
+
+  if (request.target === "current") {
+    const binding = resolveActiveThreadBinding(ctx);
+    if (binding === undefined) return "unavailable";
+    if (isArtifactsLibraryOpen(ctx)) {
+      artifactsStore.selectLibraryArtifact(null);
+      ctx.layout.selectPanel(null);
+    }
+    const result = submitPromptToBinding(ctx, binding, prompt);
+    if (result === "sent") return "sent_current";
+    if (result === "inserted") return "inserted_draft";
+    return "unavailable";
+  }
+
+  if (request.target === "origin") {
+    const originId = request.originThreadId?.trim();
+    if (!originId) return "unavailable";
+    const originSessionId = originId as SessionId;
+    const inLibrary = isArtifactsLibraryOpen(ctx);
+    const activeThreadId = resolveActiveThreadId();
+    const uiWorkspace = ctx.get("uiWorkspace");
+    let binding = ctx.sessions.binding(originSessionId);
+
+    if (binding !== undefined && !inLibrary) {
+      if (activeThreadId !== originId) {
+        uiWorkspace?.openSession(originSessionId);
+      }
+      const result = submitPromptToBinding(ctx, binding, prompt);
+      if (result === "sent") return "sent_origin";
+      if (result === "inserted") return "inserted_draft";
+      return "unavailable";
+    }
+
+    if (uiWorkspace === undefined) return "unavailable";
+    if (inLibrary) {
+      artifactsStore.selectLibraryArtifact(null);
+      ctx.layout.selectPanel(null);
+    }
+    uiWorkspace.openSession(originSessionId);
+    binding = (await waitForSessionBinding(ctx, originSessionId)) ?? binding;
+    if (binding === undefined) return "unavailable";
+    const result = submitPromptToBinding(ctx, binding, prompt);
+    if (result === "sent") return "sent_origin";
+    if (result === "inserted") return "inserted_draft";
+    return "unavailable";
+  }
+
+  // target === "new"
+  const uiWorkspace = ctx.get("uiWorkspace");
+  if (uiWorkspace === undefined) return "unavailable";
+  if (isArtifactsLibraryOpen(ctx)) {
+    artifactsStore.selectLibraryArtifact(null);
+    ctx.layout.selectPanel(null);
+  }
+  const projectPath = request.projectPath?.trim();
+  if (projectPath && projectPath.length > 0) {
+    await uiWorkspace.startSessionInFolder(projectPath, { prompt });
+  } else {
+    uiWorkspace.startSession(undefined, { prompt });
+  }
+  return "started_new";
 }
 
 export function registerArtifacts(ctx: ClientContext): void {
@@ -174,6 +318,39 @@ export function registerArtifacts(ctx: ClientContext): void {
         }
       }),
     "ui-codexhost: insert artifact error into composer",
+  );
+
+  ctx.effect(
+    () =>
+      artifactsStore.setOpenOriginThreadHandler((threadId) => {
+        const uiWorkspace = ctx.get("uiWorkspace");
+        if (uiWorkspace === undefined) return false;
+        artifactsStore.selectLibraryArtifact(null);
+        ctx.layout.selectPanel(null);
+        uiWorkspace.openSession(threadId as SessionId);
+        return true;
+      }),
+    "ui-codexhost: open artifact origin session",
+  );
+
+  // Wave 4C: Direct-send Ask Agent dispatch across origin / current / new conversations.
+  ctx.effect(
+    () =>
+      artifactsStore.setHasCurrentThreadResolver(
+        () =>
+          ctx.get("conversation") !== undefined && resolveActiveThreadBinding(ctx) !== undefined,
+      ),
+    "ui-codexhost: artifact active thread resolver",
+  );
+
+  ctx.effect(
+    () => artifactsStore.setIsLibraryActiveResolver(() => isArtifactsLibraryOpen(ctx)),
+    "ui-codexhost: artifact library active resolver",
+  );
+
+  ctx.effect(
+    () => artifactsStore.setAskAgentHandler((request) => handleAskAgentDispatch(ctx, request)),
+    "ui-codexhost: artifact ask agent dispatch handler",
   );
 
   // Wave 4: Settings navigation & BYO Cloudflare sharing settings section.
@@ -289,8 +466,8 @@ export function registerArtifacts(ctx: ClientContext): void {
     const hostId = payload.hostId;
     autoOpenedArtifactIds.add(artifactId);
     void getArtifact(artifactId, { hostId })
-      .then((summary) => {
-        if (summary.headVersion !== 1 || summary.deletedAt !== null) return;
+      .then((detail) => {
+        if (detail.artifact.headVersion !== 1 || detail.artifact.deletedAt !== null) return;
         const currentMounted = getMountedSidebarSession?.();
         if (
           currentMounted === undefined ||

@@ -1,0 +1,118 @@
+/* Bottom-centered floating formatting pill for document rich & source editing. */
+
+.pillWrap {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  justify-content: center;
+  max-width: calc(100% - 24px);
+  pointer-events: none;
+}
+
+.pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 4px 6px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-lg);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow: var(--dsw-elevation-prominent-shadow);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+:global(body[data-ds-dark-theme]) .pill {
+  box-shadow: var(--dsw-shadow-lv3);
+}
+
+.group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.divider {
+  width: var(--dsw-hairline-width);
+  height: 16px;
+  margin: 0 3px;
+  background: var(--dsw-alias-border-l2);
+  flex: none;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.btnActive {
+  background: var(--dsw-alias-button-tinted-fill);
+  color: var(--dsw-alias-button-tinted-label);
+}
+
+.btnActive:hover:not(:disabled) {
+  background: var(--dsw-alias-button-tinted-hover);
+  color: var(--dsw-alias-button-tinted-label);
+}
+
+.btn:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+
+.btn:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+@media (max-width: 600px) {
+  .pillWrap {
+    bottom: 12px;
+    max-width: calc(100% - 16px);
+  }
+
+  .pill {
+    padding: 4px;
+  }
+}
+
+@media (pointer: coarse) {
+  .btn {
+    min-width: 44px;
+    min-height: 44px;
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn {
+    transition: none;
+  }
+}

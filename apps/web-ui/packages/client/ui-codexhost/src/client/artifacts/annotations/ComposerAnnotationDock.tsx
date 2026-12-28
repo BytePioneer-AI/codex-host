@@ -50,7 +50,9 @@ export const ComposerAnnotationCapsule = memo(function ComposerAnnotationCapsule
           aria-expanded={expanded}
           onClick={() => setExpanded((prev) => !prev)}
         >
-          <UiIcon icon={Comment01Icon} size={14} className={css.icon} />
+          <span className={css.icon} aria-hidden="true">
+            <UiIcon icon={Comment01Icon} size={14} />
+          </span>
           <span>{t("annotations.capsuleCount", { count: drafts.length })}</span>
           <span className={css.hint}>{t("annotations.capsuleSendHint")}</span>
         </button>

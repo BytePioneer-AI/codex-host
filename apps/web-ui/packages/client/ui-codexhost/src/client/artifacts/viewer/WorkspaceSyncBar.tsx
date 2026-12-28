@@ -1,10 +1,9 @@
-/** Workspace `.md` bind/status/diff/pull/push bar for document artifacts. */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+/** Workspace `.md` bind/status/diff/pull/push controller and restrained bound strip for document artifacts. */
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ArrowDataTransferHorizontalIcon,
   Download01Icon,
   GitCompareIcon,
-  Link01Icon,
   RefreshIcon,
   Unlink01Icon,
   Upload01Icon,
@@ -36,6 +35,8 @@ export interface WorkspaceSyncBarProps {
   readonly title: string;
   readonly headVersion: number;
   readonly workspaceSyncPath: string | null;
+  readonly bindModalOpen: boolean;
+  readonly onBindModalOpenChange: (open: boolean) => void;
   readonly hostId?: string | undefined;
   readonly onSynced: () => void;
   readonly onNotify: (text: string, tone?: "success") => void;
@@ -73,6 +74,8 @@ export function WorkspaceSyncBar({
   title,
   headVersion,
   workspaceSyncPath,
+  bindModalOpen,
+  onBindModalOpenChange,
   hostId,
   onSynced,
   onNotify,
@@ -80,7 +83,6 @@ export function WorkspaceSyncBar({
 }: WorkspaceSyncBarProps): ReactNode {
   const [syncInfo, setSyncInfo] = useState<ArtifactWorkspaceSyncResult | null>(null);
   const [loading, setLoading] = useState(false);
-  const [bindModalOpen, setBindModalOpen] = useState(false);
   const [pathDraft, setPathDraft] = useState(
     () => workspaceSyncPath ?? suggestWorkspaceMdPath(title),
   );
@@ -88,23 +90,51 @@ export function WorkspaceSyncBar({
   const [diffResult, setDiffResult] = useState<ArtifactWorkspaceSyncResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  const activeArtifactIdRef = useRef(artifactId);
+  activeArtifactIdRef.current = artifactId;
+  const prevWorkspaceSyncPathRef = useRef(workspaceSyncPath);
 
   const diffLabels = useMemo(() => buildArtifactDiffLabels(t), [t]);
 
+  useEffect(() => {
+    setSyncInfo(null);
+    setDiffResult(null);
+    setDiffModalOpen(false);
+    setModalError(null);
+  }, [artifactId]);
+
+  useEffect(() => {
+    if (!bindModalOpen) return;
+    setModalError(null);
+    setPathDraft(workspaceSyncPath ?? suggestWorkspaceMdPath(title));
+  }, [bindModalOpen, title, workspaceSyncPath]);
+
   const refreshStatus = useCallback(async () => {
+    const requestedArtifactId = artifactId;
     setLoading(true);
     try {
-      const res = await syncArtifactWorkspace({ artifactId, action: "status", hostId });
+      const res = await syncArtifactWorkspace({
+        artifactId: requestedArtifactId,
+        action: "status",
+        hostId,
+      });
+      if (activeArtifactIdRef.current !== requestedArtifactId) return;
       setSyncInfo(res);
       if (res.boundPath) setPathDraft(res.boundPath);
     } catch {
       // Keep previous state on transient error.
     } finally {
-      setLoading(false);
+      if (activeArtifactIdRef.current === requestedArtifactId) setLoading(false);
     }
   }, [artifactId, hostId]);
 
   useEffect(() => {
+    const prevPath = prevWorkspaceSyncPathRef.current;
+    prevWorkspaceSyncPathRef.current = workspaceSyncPath;
+    if (workspaceSyncPath === null) {
+      if (prevPath !== null) setSyncInfo(null);
+      return;
+    }
     void refreshStatus();
   }, [refreshStatus, headVersion, workspaceSyncPath]);
 
@@ -121,7 +151,7 @@ export function WorkspaceSyncBar({
         hostId,
       });
       setSyncInfo(res);
-      setBindModalOpen(false);
+      onBindModalOpenChange(false);
       artifactsStore.notifyMutation(artifactId, hostId);
       onNotify(t("sync.boundToast"), "success");
     } catch (error: unknown) {
@@ -210,8 +240,9 @@ export function WorkspaceSyncBar({
 
   const state: ArtifactWorkspaceSyncState =
     syncInfo?.state ?? (workspaceSyncPath ? "synced" : "unbound");
-  const boundPath = syncInfo?.boundPath ?? workspaceSyncPath;
+  const boundPath = syncInfo !== null ? syncInfo.boundPath : workspaceSyncPath;
   const needsSync = state !== "unbound" && state !== "synced";
+  const showStrip = boundPath !== null && boundPath.length > 0;
 
   const diffHunks = useMemo<DiffHunk[]>(() => {
     if (diffResult === null) return [];
@@ -229,78 +260,65 @@ export function WorkspaceSyncBar({
 
   return (
     <>
-      <div className={css.bar} data-artifact-workspace-sync={state}>
-        <div className={css.lead}>
-          <UiIcon icon={ArrowDataTransferHorizontalIcon} size={13} />
-          {boundPath ? (
-            <>
-              <span className={css.pathText} title={boundPath}>
-                {boundPath}
-              </span>
-              <Tag tone={stateTone(state)}>{t(`sync.state.${state}`)}</Tag>
-            </>
-          ) : (
-            <span>{t("sync.unboundHint")}</span>
-          )}
-        </div>
+      {showStrip && (
+        <div
+          className={css.bar}
+          data-artifact-workspace-sync={state}
+          data-needs-sync={needsSync ? "true" : undefined}
+        >
+          <div className={css.lead}>
+            <span className={css.leadIcon} aria-hidden="true">
+              <UiIcon icon={ArrowDataTransferHorizontalIcon} size={12} />
+            </span>
+            <span className={css.pathText} title={boundPath}>
+              {boundPath}
+            </span>
+            <Tag tone={stateTone(state)}>{t(`sync.state.${state}`)}</Tag>
+          </div>
 
-        <div className={css.actions}>
-          {boundPath ? (
-            <>
-              <Button
-                variant={needsSync ? "tinted" : "ghost"}
-                size="sm"
-                disabled={busy || loading}
-                icon={<UiIcon icon={GitCompareIcon} size={13} />}
-                onClick={() => void handleOpenDiff()}
-              >
-                {t("sync.compareAndSync")}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={busy || loading}
-                aria-label={t("action.refresh")}
-                icon={<UiIcon icon={RefreshIcon} size={13} />}
-                onClick={() => void refreshStatus()}
-              />
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={busy}
-                aria-label={t("sync.unbind")}
-                icon={<UiIcon icon={Unlink01Icon} size={13} />}
-                onClick={() => void handleUnbind()}
-              />
-            </>
-          ) : (
+          <div className={css.actions}>
+            <Button
+              variant={needsSync ? "tinted" : "ghost"}
+              size="sm"
+              className={css.actionBtn}
+              disabled={busy || loading}
+              icon={<UiIcon icon={GitCompareIcon} size={12} />}
+              onClick={() => void handleOpenDiff()}
+            >
+              {t("sync.compareAndSync")}
+            </Button>
             <Button
               variant="ghost"
               size="sm"
+              className={css.actionBtn}
+              disabled={busy || loading}
+              aria-label={t("action.refresh")}
+              icon={<UiIcon icon={RefreshIcon} size={12} />}
+              onClick={() => void refreshStatus()}
+            />
+            <Button
+              variant="ghost"
+              size="sm"
+              className={css.actionBtn}
               disabled={busy}
-              icon={<UiIcon icon={Link01Icon} size={13} />}
-              onClick={() => {
-                setModalError(null);
-                setPathDraft(suggestWorkspaceMdPath(title));
-                setBindModalOpen(true);
-              }}
-            >
-              {t("sync.bindButton")}
-            </Button>
-          )}
+              aria-label={t("sync.unbind")}
+              icon={<UiIcon icon={Unlink01Icon} size={12} />}
+              onClick={() => void handleUnbind()}
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       <Modal
         open={bindModalOpen}
         title={t("sync.bindModalTitle")}
         closeLabel={t("action.close")}
         onClose={() => {
-          if (!busy) setBindModalOpen(false);
+          if (!busy) onBindModalOpenChange(false);
         }}
         footer={
           <>
-            <Button variant="outline" disabled={busy} onClick={() => setBindModalOpen(false)}>
+            <Button variant="outline" disabled={busy} onClick={() => onBindModalOpenChange(false)}>
               {t("action.cancel")}
             </Button>
             <Button
@@ -319,7 +337,7 @@ export function WorkspaceSyncBar({
             value={pathDraft}
             placeholder="docs/design.md"
             disabled={busy}
-            onChange={setPathDraft}
+            onChange={(event) => setPathDraft(event.currentTarget.value)}
           />
           {modalError !== null && (
             <p className={css.modalError} role="alert">

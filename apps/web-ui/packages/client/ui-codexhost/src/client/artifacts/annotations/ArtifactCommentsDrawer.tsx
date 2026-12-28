@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   CheckmarkCircle02Icon,
+  Comment01Icon,
   Delete02Icon,
   Message01Icon,
   PencilEdit01Icon,
@@ -274,7 +275,12 @@ export function ArtifactCommentsDrawer({
         {loading && comments.length === 0 ? (
           <Skeleton height={84} />
         ) : comments.length === 0 ? (
-          <p className={css.empty}>{t("annotations.empty")}</p>
+          <div className={css.emptyBox}>
+            <span className={css.emptyIcon} aria-hidden="true">
+              <UiIcon icon={Comment01Icon} size={18} />
+            </span>
+            <p className={css.empty}>{t("annotations.empty")}</p>
+          </div>
         ) : (
           <>
             {drafts.length > 0 && (

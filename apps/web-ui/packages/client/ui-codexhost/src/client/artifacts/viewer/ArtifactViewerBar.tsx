@@ -5,12 +5,14 @@ import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight02Icon,
-  Clock02Icon,
   Comment01Icon,
   Download01Icon,
+  GitCompareIcon,
   LeftToRightListBulletIcon,
   MoreHorizontalIcon,
+  PencilEdit01Icon,
   Share01Icon,
+  ViewIcon,
 } from "@hugeicons/core-free-icons";
 import type {
   ArtifactKind,
@@ -28,6 +30,7 @@ import {
 import type { ArtifactViewerMode } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { ArtifactBarTitle } from "./ArtifactBarTitle.tsx";
+import { extractProjectName } from "./document-editorial.ts";
 import {
   buildExportMenuItems,
   buildOverflowMenuItems,
@@ -42,6 +45,7 @@ export interface ArtifactViewerBarProps {
   readonly title: string;
   readonly kind: ArtifactKind;
   readonly entryPath: string;
+  readonly projectPath?: string | null | undefined;
   readonly activeVersion: number;
   readonly headVersion: number;
   readonly compareFromVersion: number;
@@ -60,6 +64,7 @@ export interface ArtifactViewerBarProps {
   readonly commentsCount: number;
   readonly shareOpen: boolean;
   readonly exporting: boolean;
+  readonly showBindWorkspace?: boolean | undefined;
   readonly showBack?: boolean | undefined;
   readonly onBack?: (() => void) | undefined;
   readonly onSwitchArtifact?: ((artifactId: string) => void) | undefined;
@@ -71,6 +76,9 @@ export interface ArtifactViewerBarProps {
   readonly onToggleHistory: () => void;
   readonly onToggleComments: () => void;
   readonly onToggleShare: (anchorEl: HTMLElement | null) => void;
+  readonly onBindWorkspace?: (() => void) | undefined;
+  readonly onExportDocx?: (() => void) | undefined;
+  readonly onExportPdf?: (() => void) | undefined;
   readonly onExportMarkdown: () => void;
   readonly onCopyMarkdown: () => void;
   readonly onExportHtml: () => void;
@@ -87,6 +95,7 @@ export function ArtifactViewerBar({
   title,
   kind,
   entryPath,
+  projectPath,
   activeVersion,
   headVersion,
   compareFromVersion,
@@ -105,6 +114,7 @@ export function ArtifactViewerBar({
   commentsCount,
   shareOpen,
   exporting,
+  showBindWorkspace = false,
   showBack,
   onBack,
   onSwitchArtifact,
@@ -116,6 +126,9 @@ export function ArtifactViewerBar({
   onToggleHistory,
   onToggleComments,
   onToggleShare,
+  onBindWorkspace,
+  onExportDocx,
+  onExportPdf,
   onExportMarkdown,
   onCopyMarkdown,
   onExportHtml,
@@ -134,31 +147,78 @@ export function ArtifactViewerBar({
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
+  const isNarrow = layoutTier === "narrow";
+  const isCompact = surface === "sidebar";
+  const showWordButtons = surface === "main" && layoutTier === "wide";
+  const iconOnlyModes = isCompact && !isNarrow;
+
   const modeOptions = useMemo<readonly SlidingTabOption<ArtifactViewerMode>[]>(() => {
-    const base: SlidingTabOption<ArtifactViewerMode>[] = [
-      { value: "read", label: t("mode.read") },
-      {
-        value: "compare",
-        label: t("mode.compare"),
-        disabled: headVersion < 2 && versions.length < 2,
-      },
-    ];
+    const readOption: SlidingTabOption<ArtifactViewerMode> = iconOnlyModes
+      ? {
+          value: "read",
+          icon: <UiIcon icon={ViewIcon} size={14} />,
+          title: t("mode.read"),
+          ariaLabel: t("mode.read"),
+        }
+      : {
+          value: "read",
+          label: t("mode.read"),
+          ...(showWordButtons ? { icon: <UiIcon icon={ViewIcon} size={13} /> } : {}),
+        };
+    const compareOption: SlidingTabOption<ArtifactViewerMode> = iconOnlyModes
+      ? {
+          value: "compare",
+          icon: <UiIcon icon={GitCompareIcon} size={14} />,
+          title: t("mode.compare"),
+          ariaLabel: t("mode.compare"),
+          disabled: headVersion < 2 && versions.length < 2,
+        }
+      : {
+          value: "compare",
+          label: t("mode.compare"),
+          ...(showWordButtons ? { icon: <UiIcon icon={GitCompareIcon} size={13} /> } : {}),
+          disabled: headVersion < 2 && versions.length < 2,
+        };
+    const base: SlidingTabOption<ArtifactViewerMode>[] = [readOption, compareOption];
     if (kind === "document") {
-      base.push({ value: "edit", label: t("mode.edit"), disabled: !canEdit || isDeleted });
+      base.push(
+        iconOnlyModes
+          ? {
+              value: "edit",
+              icon: <UiIcon icon={PencilEdit01Icon} size={14} />,
+              title: t("mode.edit"),
+              ariaLabel: t("mode.edit"),
+              disabled: !canEdit || isDeleted,
+            }
+          : {
+              value: "edit",
+              label: t("mode.edit"),
+              ...(showWordButtons ? { icon: <UiIcon icon={PencilEdit01Icon} size={13} /> } : {}),
+              disabled: !canEdit || isDeleted,
+            },
+      );
     }
     return base;
-  }, [canEdit, headVersion, isDeleted, kind, t, versions.length]);
+  }, [canEdit, headVersion, iconOnlyModes, isDeleted, kind, showWordButtons, t, versions.length]);
 
   const versionItems = useMemo(
-    () => buildVersionMenuItems(versions, headVersion, t),
+    () => buildVersionMenuItems(versions, headVersion, t, { includeHistoryAction: true }),
     [headVersion, t, versions],
   );
+  const compareVersionItems = useMemo(
+    () => buildVersionMenuItems(versions, headVersion, t, { includeHistoryAction: false }),
+    [headVersion, t, versions],
+  );
+  const projectName = useMemo(() => extractProjectName(projectPath), [projectPath]);
   const exportItems = useMemo(
-    () => buildExportMenuItems(kind, entryPath, exporting, t),
-    [entryPath, exporting, kind, t],
+    () =>
+      buildExportMenuItems(kind, entryPath, exporting, t, {
+        showBindWorkspace: showBindWorkspace && !isDeleted && onBindWorkspace !== undefined,
+        projectName,
+      }),
+    [entryPath, exporting, isDeleted, kind, onBindWorkspace, projectName, showBindWorkspace, t],
   );
 
-  const isNarrow = layoutTier === "narrow";
   const moreItems = useMemo(
     () =>
       buildOverflowMenuItems({
@@ -173,17 +233,17 @@ export function ArtifactViewerBar({
   );
 
   const handleExportSelect = (id: string): void => {
-    if (id === "export-md") onExportMarkdown();
+    if (id === "export-docx") onExportDocx?.();
+    else if (id === "export-pdf") onExportPdf?.();
+    else if (id === "export-md") onExportMarkdown();
     else if (id === "copy-md") onCopyMarkdown();
     else if (id === "export-html") onExportHtml();
     else if (id === "export-zip") onExportZip();
     else if (id === "export-mmd") onExportDiagramMmd();
     else if (id === "export-svg") onExportDiagramSvg();
     else if (id === "export-png") onExportDiagramPng();
+    else if (id === "bind-workspace") onBindWorkspace?.();
   };
-
-  const isCompact = surface === "sidebar";
-  const showWordButtons = surface === "main" && layoutTier === "wide";
 
   return (
     <>
@@ -202,13 +262,25 @@ export function ArtifactViewerBar({
               <Button
                 variant="ghost"
                 size="sm"
-                className={css.barButton}
+                className={clsx(css.barButton, css.iconButton)}
                 aria-label={t("library.backToGallery")}
                 icon={<UiIcon icon={ArrowLeft01Icon} size={15} />}
                 onClick={onBack}
-              >
-                {showWordButtons ? t("action.back") : undefined}
-              </Button>
+              />
+            </Tooltip>
+          )}
+
+          {!isNarrow && showOutlineToggle && (
+            <Tooltip label={t("action.outline")} side="bottom">
+              <Button
+                variant={outlineOpen ? "tinted" : "ghost"}
+                size="sm"
+                className={clsx(css.barButton, css.iconButton)}
+                aria-label={t("action.outline")}
+                aria-pressed={outlineOpen}
+                icon={<UiIcon icon={LeftToRightListBulletIcon} size={15} />}
+                onClick={onToggleOutline}
+              />
             </Tooltip>
           )}
 
@@ -235,11 +307,11 @@ export function ArtifactViewerBar({
               <Menu
                 open={compareFromMenuOpen}
                 onClose={() => setCompareFromMenuOpen(false)}
-                items={versionItems}
+                items={compareVersionItems}
                 selectedId={String(compareFromVersion)}
                 align="start"
                 portal
-                compact
+                dense
                 onSelect={(id) => {
                   const nextFrom = Number.parseInt(id, 10);
                   if (!Number.isInteger(nextFrom) || nextFrom < 1) return;
@@ -269,11 +341,11 @@ export function ArtifactViewerBar({
               <Menu
                 open={compareToMenuOpen}
                 onClose={() => setCompareToMenuOpen(false)}
-                items={versionItems}
+                items={compareVersionItems}
                 selectedId={String(compareToVersion)}
                 align="start"
                 portal
-                compact
+                dense
                 onSelect={(id) => {
                   const nextTo = Number.parseInt(id, 10);
                   if (!Number.isInteger(nextTo) || nextTo < 1) return;
@@ -306,21 +378,29 @@ export function ArtifactViewerBar({
               selectedId={String(activeVersion)}
               align="start"
               portal
-              compact
+              dense
               onSelect={(id) => {
+                if (id === "open-history") {
+                  onToggleHistory();
+                  return;
+                }
                 const next = Number.parseInt(id, 10);
                 if (Number.isInteger(next) && next >= 1) onSelectVersion(next);
               }}
               anchor={
                 <Button
-                  variant="ghost"
+                  variant={historyOpen ? "tinted" : "ghost"}
                   size="sm"
-                  className={clsx(css.barButton, css.versionTrigger)}
+                  className={clsx(
+                    css.barButton,
+                    css.versionTrigger,
+                    historyOpen && css.versionTriggerTarget,
+                  )}
                   aria-label={t("version.menuLabel")}
                   onClick={() => setVersionMenuOpen((prev) => !prev)}
                 >
                   <span>{t("version.label", { version: activeVersion })}</span>
-                  <UiIcon icon={ArrowDown01Icon} size={12} />
+                  <UiIcon icon={ArrowDown01Icon} size={11} />
                 </Button>
               }
             />
@@ -343,63 +423,28 @@ export function ArtifactViewerBar({
         )}
 
         <div className={css.right}>
-          {!isNarrow && showOutlineToggle && (
-            <Tooltip label={t("action.outline")} side="bottom">
-              <Button
-                variant={outlineOpen ? "tinted" : "ghost"}
-                size="sm"
-                className={css.barButton}
-                aria-label={t("action.outline")}
-                aria-pressed={outlineOpen}
-                icon={
-                  showWordButtons ? undefined : (
-                    <UiIcon icon={LeftToRightListBulletIcon} size={15} />
-                  )
-                }
-                onClick={onToggleOutline}
-              >
-                {showWordButtons ? t("action.outline") : undefined}
-              </Button>
-            </Tooltip>
-          )}
-
           {!isNarrow && (
             <Tooltip label={t("annotations.title")} side="bottom">
               <Button
                 variant={commentsOpen ? "tinted" : "ghost"}
                 size="sm"
-                className={css.barButton}
+                className={clsx(
+                  css.barButton,
+                  !showWordButtons && commentsCount === 0 && css.iconButton,
+                )}
                 aria-label={t("annotations.title")}
                 aria-pressed={commentsOpen}
-                icon={<UiIcon icon={Comment01Icon} size={15} />}
+                icon={<UiIcon icon={Comment01Icon} size={14} />}
                 onClick={onToggleComments}
               >
-                {commentsCount > 0
-                  ? String(commentsCount)
-                  : showWordButtons
-                    ? t("annotations.title")
-                    : undefined}
+                {commentsCount > 0 ? (
+                  <span className={css.commentCount}>{commentsCount}</span>
+                ) : showWordButtons ? (
+                  t("annotations.title")
+                ) : undefined}
               </Button>
             </Tooltip>
           )}
-
-          {!isNarrow && (
-            <Tooltip label={t("action.history")} side="bottom">
-              <Button
-                variant={historyOpen ? "tinted" : "ghost"}
-                size="sm"
-                className={css.barButton}
-                aria-label={t("action.history")}
-                aria-pressed={historyOpen}
-                icon={showWordButtons ? undefined : <UiIcon icon={Clock02Icon} size={15} />}
-                onClick={onToggleHistory}
-              >
-                {showWordButtons ? t("action.history") : undefined}
-              </Button>
-            </Tooltip>
-          )}
-
-          {!isNarrow && <span className={css.barDivider} aria-hidden="true" />}
 
           {!isNarrow && !isDeleted && (
             <span ref={shareBtnWrapRef}>
@@ -407,7 +452,7 @@ export function ArtifactViewerBar({
                 <Button
                   variant={shareOpen ? "tinted" : "ghost"}
                   size="sm"
-                  className={css.barButton}
+                  className={clsx(css.barButton, !showWordButtons && css.iconButton)}
                   aria-label={t("share.button")}
                   aria-expanded={shareOpen}
                   icon={<UiIcon icon={Share01Icon} size={14} />}
@@ -426,16 +471,16 @@ export function ArtifactViewerBar({
               items={exportItems}
               align="end"
               portal
-              compact
+              dense
               onSelect={handleExportSelect}
               anchor={
                 <Tooltip label={t("action.export")} side="bottom">
                   <Button
                     variant="ghost"
                     size="sm"
-                    className={css.barButton}
+                    className={clsx(css.barButton, !showWordButtons && css.iconButton)}
                     aria-label={t("action.export")}
-                    icon={showWordButtons ? undefined : <UiIcon icon={Download01Icon} size={15} />}
+                    icon={<UiIcon icon={Download01Icon} size={14} />}
                     onClick={() => setExportMenuOpen((prev) => !prev)}
                   >
                     {showWordButtons ? t("action.export") : undefined}
@@ -452,7 +497,7 @@ export function ArtifactViewerBar({
               items={moreItems}
               align="end"
               portal
-              compact
+              dense
               onSelect={(id) => {
                 if (id === "rename") setRenaming(true);
                 else if (id === "delete") onDelete();
@@ -467,7 +512,7 @@ export function ArtifactViewerBar({
                   <Button
                     variant="ghost"
                     size="sm"
-                    className={css.barButton}
+                    className={clsx(css.barButton, css.iconButton)}
                     aria-label={t("action.more")}
                     icon={<UiIcon icon={MoreHorizontalIcon} size={15} />}
                     onClick={() => setMoreMenuOpen((prev) => !prev)}

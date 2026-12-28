@@ -1,12 +1,21 @@
-/** Single-layer gallery card: clean pure-CSS miniature preview on top, crisp 2-line footer below. */
+// Visual hierarchy & hairline elevation adapted from PickUI affectui-card (MIT License)
+// Source: https://github.com/flohoeller/affectui/blob/24b2e1cf8104923642e807107576aba7c5ae4ce9/components/card-clean.tsx
+/** Gallery card with top-anchored title/metadata header and unobstructed real content thumbnail below. */
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
   ArrowRight01Icon,
+  BrowserIcon,
+  Comment01Icon,
   Delete02Icon,
+  File02Icon,
+  Message01Icon,
   MoreHorizontalIcon,
   PencilEdit01Icon,
   RotateLeft01Icon,
+  Share01Icon,
+  Tick02Icon,
+  WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
 import type { ArtifactKind, ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
 import {
@@ -25,7 +34,12 @@ export interface ArtifactLibraryCardProps {
   readonly item: ArtifactSummary;
   readonly isTrash: boolean;
   readonly isBusy: boolean;
+  readonly isUpdated?: boolean | undefined;
+  readonly multiSelectMode?: boolean | undefined;
+  readonly selected?: boolean | undefined;
+  readonly onToggleSelect?: ((item: ArtifactSummary) => void) | undefined;
   readonly onOpen: (item: ArtifactSummary) => void;
+  readonly onOpenOriginSession?: ((item: ArtifactSummary) => void) | undefined;
   readonly onRename: (item: ArtifactSummary, nextTitle: string) => Promise<void>;
   readonly onDelete: (item: ArtifactSummary) => Promise<void>;
   readonly onRestore: (item: ArtifactSummary) => void;
@@ -45,11 +59,28 @@ function kindLabelKey(kind: ArtifactKind): "kind.document" | "kind.diagram" | "k
   }
 }
 
+function kindIcon(kind: ArtifactKind) {
+  switch (kind) {
+    case "diagram":
+      return WorkflowSquare01Icon;
+    case "web":
+      return BrowserIcon;
+    case "document":
+    default:
+      return File02Icon;
+  }
+}
+
 export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
   item,
   isTrash,
   isBusy,
+  isUpdated = false,
+  multiSelectMode = false,
+  selected = false,
+  onToggleSelect,
   onOpen,
+  onOpenOriginSession,
   onRename,
   onDelete,
   onRestore,
@@ -90,9 +121,23 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
     await onRename(item, trimmed);
   };
 
-  const menuItems = useMemo<readonly MenuEntry[]>(
-    () => [
+  const hasOriginThread =
+    item.originThreadId !== null &&
+    item.originThreadId.trim().length > 0 &&
+    onOpenOriginSession !== undefined;
+
+  const menuItems = useMemo<readonly MenuEntry[]>(() => {
+    const entries: MenuEntry[] = [
       { id: "open", label: t("action.open"), icon: <UiIcon icon={ArrowRight01Icon} size={14} /> },
+    ];
+    if (hasOriginThread) {
+      entries.push({
+        id: "open-origin",
+        label: t("library.openOriginSession"),
+        icon: <UiIcon icon={Message01Icon} size={14} />,
+      });
+    }
+    entries.push(
       {
         id: "rename",
         label: t("action.rename"),
@@ -105,22 +150,30 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
         icon: <UiIcon icon={Delete02Icon} size={14} />,
         danger: true,
       },
-    ],
-    [t],
-  );
+    );
+    return entries;
+  }, [hasOriginThread, t]);
 
   const relativeTime = formatArtifactRelativeTime(item.updatedAt, t);
   const kindLabel = t(kindLabelKey(item.kind));
+  const activeShareCount = (item.shares ?? []).length;
+  const sentCommentCount = item.sentCommentCount ?? 0;
 
-  const previewSection = (
-    <div className={css.previewArea}>
-      <ArtifactMiniPaper kind={item.kind} title={item.title} excerpt={item.excerpt} />
-    </div>
-  );
-
-  const footerSection = (
-    <div className={css.footer}>
-      <div className={css.footerTop}>
+  const headerSection = (
+    <div className={css.header}>
+      <div className={clsx(css.titleRow, multiSelectMode && css.titleRowSelecting)}>
+        {multiSelectMode && !isTrash && (
+          <span
+            className={clsx(css.selectBox, selected && css.selectBoxChecked)}
+            aria-hidden="true"
+            data-selected={selected ? "true" : undefined}
+          >
+            {selected && <UiIcon icon={Tick02Icon} size={11} strokeWidth={2.5} />}
+          </span>
+        )}
+        {isUpdated && !isTrash && !renaming && (
+          <span className={css.updatedDot} aria-hidden="true" data-artifact-updated-dot="" />
+        )}
         {renaming ? (
           <input
             ref={inputRef}
@@ -149,53 +202,96 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
             }}
           />
         ) : (
-          <>
-            <span className={css.title} title={item.title}>
-              {item.title}
-            </span>
-            <span className={css.versionText}>
-              {t("version.label", { version: item.headVersion })}
-            </span>
-          </>
+          <span className={css.title} title={item.title}>
+            {item.title}
+          </span>
         )}
       </div>
 
       <div className={css.metaRow}>
-        <span className={css.metaKind}>{kindLabel}</span>
+        <span className={css.kindMark} data-kind={item.kind}>
+          <UiIcon icon={kindIcon(item.kind)} size={12} />
+          <span>{kindLabel}</span>
+        </span>
+        <span className={css.metaSep} aria-hidden="true">
+          ·
+        </span>
+        <span className={css.versionText}>{t("version.label", { version: item.headVersion })}</span>
         {relativeTime.length > 0 && (
           <>
-            <span className={css.metaSep} aria-hidden="true" />
+            <span className={css.metaSep} aria-hidden="true">
+              ·
+            </span>
             <span className={css.time}>{relativeTime}</span>
           </>
         )}
+        {activeShareCount > 0 && (
+          <span className={css.statusBadge} title={t("share.title")}>
+            <UiIcon icon={Share01Icon} size={11} />
+          </span>
+        )}
+        {sentCommentCount > 0 && (
+          <span className={css.commentBadge} title={t("annotations.title")}>
+            <UiIcon icon={Comment01Icon} size={11} />
+            <span>{sentCommentCount}</span>
+          </span>
+        )}
+      </div>
+    </div>
+  );
+
+  const previewSection = (
+    <div className={css.previewStage}>
+      <div className={css.previewMat}>
+        <div className={css.previewPaper}>
+          <ArtifactMiniPaper
+            artifactId={item.id}
+            version={item.headVersion}
+            entryPath={item.entryPath}
+            kind={item.kind}
+            title={item.title}
+            excerpt={item.excerpt}
+            t={t}
+          />
+        </div>
       </div>
     </div>
   );
 
   return (
     <article
-      className={clsx(css.card, isTrash && css.cardTrashed)}
+      className={clsx(
+        css.card,
+        isTrash && css.cardTrashed,
+        multiSelectMode && !isTrash && css.cardSelecting,
+        multiSelectMode && !isTrash && selected && css.cardSelected,
+      )}
       data-artifact-kind={item.kind}
       data-artifact-library-item={item.id}
       data-menu-open={menuOpen ? "true" : undefined}
+      data-selected={multiSelectMode && selected ? "true" : undefined}
     >
       {isTrash || renaming ? (
         <div className={css.cardBody}>
+          {headerSection}
           {previewSection}
-          {footerSection}
         </div>
       ) : (
         <button
           type="button"
           className={clsx(css.cardBody, css.cardInteractive)}
-          onClick={() => onOpen(item)}
+          aria-pressed={multiSelectMode ? selected : undefined}
+          onClick={() => {
+            if (multiSelectMode) onToggleSelect?.(item);
+            else onOpen(item);
+          }}
         >
+          {headerSection}
           {previewSection}
-          {footerSection}
         </button>
       )}
 
-      {!isTrash && !renaming && (
+      {!isTrash && !renaming && !multiSelectMode && (
         <div className={css.moreWrap}>
           <Menu
             open={menuOpen}
@@ -206,6 +302,7 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
             compact
             onSelect={(id) => {
               if (id === "open") onOpen(item);
+              else if (id === "open-origin") onOpenOriginSession?.(item);
               else if (id === "rename") setRenaming(true);
               else if (id === "delete") void onDelete(item);
             }}

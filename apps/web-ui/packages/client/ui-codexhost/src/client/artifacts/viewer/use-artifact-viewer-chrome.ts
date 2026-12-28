@@ -1,5 +1,5 @@
 /** Responsive layout tier, drawer toggling, and shortcut wiring for ArtifactViewer. */
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useState, type RefObject } from "react";
 import type { ArtifactViewerMode } from "../artifacts-store.ts";
 import type { ViewerLayoutTier } from "./ArtifactViewerBar.tsx";
 
@@ -15,13 +15,10 @@ export function useArtifactViewerChrome(options: {
   readonly artifactId: string;
   readonly requestSeq: number;
   readonly mode: ArtifactViewerMode;
-  readonly headingsCount: number;
   readonly canEdit: boolean;
   readonly onEnterEdit: () => void;
 }) {
-  const { rootRef, surface, artifactId, requestSeq, mode, headingsCount, canEdit, onEnterEdit } =
-    options;
-  const autoOpenedTocRef = useRef(false);
+  const { rootRef, surface, artifactId, requestSeq, mode, canEdit, onEnterEdit } = options;
   const [containerWidth, setContainerWidth] = useState(
     surface === "sheet" ? 390 : surface === "main" ? 1120 : 600,
   );
@@ -48,22 +45,10 @@ export function useArtifactViewerChrome(options: {
   }, [rootRef]);
 
   useEffect(() => {
-    autoOpenedTocRef.current = false;
+    setOutlineOpen(false);
     setSelectedCommentId(null);
     setShareOpen(false);
   }, [artifactId, requestSeq]);
-
-  useEffect(() => {
-    if (
-      !autoOpenedTocRef.current &&
-      layoutTier === "wide" &&
-      mode === "read" &&
-      headingsCount >= 2
-    ) {
-      autoOpenedTocRef.current = true;
-      setOutlineOpen(true);
-    }
-  }, [headingsCount, layoutTier, mode]);
 
   useEffect(() => {
     if (!canEdit || mode !== "read") return;

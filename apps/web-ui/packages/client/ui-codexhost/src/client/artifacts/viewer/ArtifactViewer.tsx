@@ -59,6 +59,7 @@ export function ArtifactViewer({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const toastSeqRef = useRef(1);
   const [diagramImage, setDiagramImage] = useState<MermaidImage | null>(null);
+  const [bindWorkspaceOpen, setBindWorkspaceOpen] = useState(false);
   const [pendingLeaveAction, setPendingLeaveAction] = useState<(() => void) | null>(null);
   const [leaveAck, setLeaveAck] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -84,6 +85,7 @@ export function ArtifactViewer({
 
   useEffect(() => {
     setDiagramImage(null);
+    setBindWorkspaceOpen(false);
   }, [artifactId, requestSeq]);
 
   const headings = useMemo(
@@ -150,7 +152,6 @@ export function ArtifactViewer({
     artifactId,
     requestSeq,
     mode: state.mode,
-    headingsCount: headings.length,
     canEdit,
     onEnterEdit: () => handleModeChange("edit"),
   });
@@ -239,6 +240,7 @@ export function ArtifactViewer({
           title={state.detail.artifact.title}
           kind={state.detail.artifact.kind}
           entryPath={state.detail.artifact.entryPath}
+          projectPath={state.detail.artifact.projectPath}
           activeVersion={activeVersion}
           headVersion={headVersion}
           compareFromVersion={state.compareFrom}
@@ -257,6 +259,10 @@ export function ArtifactViewer({
           commentsCount={comments.filter((c) => c.status !== "resolved").length}
           shareOpen={chrome.shareOpen}
           exporting={exportApi.exporting}
+          showBindWorkspace={
+            state.detail.artifact.kind === "document" &&
+            state.detail.artifact.workspaceSyncPath === null
+          }
           showBack={onBack !== undefined}
           onBack={onBack !== undefined ? () => guardUnsaved(onBack) : undefined}
           onSwitchArtifact={
@@ -278,6 +284,9 @@ export function ArtifactViewer({
             chrome.setShareAnchorEl(el);
             chrome.setShareOpen((prev) => !prev);
           }}
+          onBindWorkspace={() => setBindWorkspaceOpen(true)}
+          onExportDocx={() => void exportApi.exportDocx()}
+          onExportPdf={() => void exportApi.exportPdf()}
           onExportMarkdown={() => void exportApi.exportMarkdown()}
           onCopyMarkdown={() => void exportApi.copyMarkdown()}
           onExportHtml={() => void exportApi.exportHtml()}
@@ -323,6 +332,8 @@ export function ArtifactViewer({
           title={state.detail.artifact.title}
           headVersion={headVersion}
           workspaceSyncPath={state.detail.artifact.workspaceSyncPath}
+          bindModalOpen={bindWorkspaceOpen}
+          onBindModalOpenChange={setBindWorkspaceOpen}
           hostId={hostId}
           onSynced={() => artifactsStore.notifyMutation(artifactId, hostId)}
           onNotify={notify}

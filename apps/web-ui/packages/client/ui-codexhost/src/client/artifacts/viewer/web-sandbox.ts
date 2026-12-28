@@ -350,7 +350,14 @@ export async function buildArtifactWebSrcDoc(options: {
       throw new Error(`Unsafe web artifact relative path: ${reference}`);
     }
     const data = await options.readRelativeFile(resolved, signal);
-    return { absolutePath: resolved, data };
+    return {
+      absolutePath: resolved,
+      version: String(options.mountGeneration),
+      bytes: data.byteLength,
+      offset: 0,
+      data,
+      eof: true,
+    };
   };
 
   const bundle = await packHtml(preparedBytes, readRelative, options.signal);

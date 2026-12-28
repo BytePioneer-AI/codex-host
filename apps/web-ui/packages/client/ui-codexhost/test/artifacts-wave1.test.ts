@@ -16,10 +16,37 @@ import {
 } from "../src/client/artifacts/artifacts-api.ts";
 import { ArtifactsStore } from "../src/client/artifacts/artifacts-store.ts";
 import {
+  clearArtifactThumbnailCache,
+  getCachedArtifactThumbnail,
+  loadArtifactThumbnail,
+} from "../src/client/artifacts/library/artifact-thumbnail-cache.ts";
+import {
+  appendLibraryCachePage,
+  applyDeleteToLibraryCache,
+  applyPurgeToLibraryCache,
+  applyRenameToLibraryCache,
+  applyRestoreToLibraryCache,
+  createEmptyLibraryCacheState,
+  resolveLibraryView,
+  upsertLibraryCachePage,
+} from "../src/client/artifacts/library/library-cache.ts";
+import {
+  ARTIFACTS_LAST_VISIT_STORAGE_KEY,
+  countActiveLibraryFilters,
+  EMPTY_LIBRARY_FILTERS,
+  extractLibraryProjects,
+  filterLibraryItems,
+  isArtifactUpdatedSince,
+  projectDisplayName,
+  readLastVisitAt,
+  writeLastVisitAt,
+} from "../src/client/artifacts/library/library-filters.ts";
+import {
   composeArtifactLinkResolver,
   resolveArtifactHref,
 } from "../src/client/artifacts/artifact-link-resolver.ts";
 import { parseArtifactEventSource } from "../src/client/artifacts/artifact-node.ts";
+import { resolveArtifactEntryPath } from "../src/client/artifacts/entry/ArtifactChatNode.tsx";
 
 const VALID_ID = "art_01JXYZ1234567890ABCDEFGHJK";
 
@@ -44,6 +71,8 @@ const SAMPLE_SUMMARY: ArtifactSummary = {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  clearArtifactThumbnailCache();
 });
 
 describe("artifacts-api", () => {
@@ -203,6 +232,289 @@ describe("ArtifactsStore", () => {
     expect(store.getSnapshot().active).toBeNull();
     expect(store.getSnapshot().librarySelectedId).toBeNull();
   });
+
+  it("batches multiple summary updates into a single listener notification", () => {
+    const store = new ArtifactsStore();
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    const second: ArtifactSummary = {
+      ...SAMPLE_SUMMARY,
+      id: "art_01JXYZ1234567890ABCDEFGHJM",
+      kind: "web",
+      title: "Interactive Dashboard",
+    };
+
+    store.recordSummaries([SAMPLE_SUMMARY, second]);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(store.getCachedSummary(VALID_ID)?.summary?.title).toBe("Order State Machine");
+    expect(store.getCachedSummary(second.id)?.summary?.title).toBe("Interactive Dashboard");
+
+    // Recording identical summaries again is a no-op.
+    store.recordSummaries([SAMPLE_SUMMARY, second]);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("dispatches openOriginThread to the registered handler and trims whitespace", () => {
+    const store = new ArtifactsStore();
+    const openedThreads: string[] = [];
+
+    expect(store.openOriginThread("thr_1")).toBe(false);
+
+    const off = store.setOpenOriginThreadHandler((threadId) => {
+      openedThreads.push(threadId);
+      return true;
+    });
+
+    expect(store.openOriginThread("  thr_origin_42  ")).toBe(true);
+    expect(store.openOriginThread("   ")).toBe(false);
+    expect(openedThreads).toEqual(["thr_origin_42"]);
+
+    off();
+    expect(store.openOriginThread("thr_origin_42")).toBe(false);
+  });
+});
+
+describe("artifacts library-filters & visit tracking", () => {
+  const SHARED_ITEM: ArtifactSummary = {
+    ...SAMPLE_SUMMARY,
+    id: "art_01JXYZ1234567890ABCDEFGHJM",
+    projectPath: "/Users/dev/codex-host/",
+    sentCommentCount: 2,
+    updatedAt: "2026-12-28T06:00:00.000Z",
+  };
+  const OTHER_PROJECT_ITEM: ArtifactSummary = {
+    ...SAMPLE_SUMMARY,
+    id: "art_01JXYZ1234567890ABCDEFGHJN",
+    projectPath: "C:\\work\\alpha-app\\",
+    sentCommentCount: 0,
+    updatedAt: "2026-12-26T12:00:00.000Z",
+  };
+  const NO_PROJECT_ITEM: ArtifactSummary = {
+    ...SAMPLE_SUMMARY,
+    id: "art_01JXYZ1234567890ABCDEFGHJP",
+    projectPath: null,
+    sentCommentCount: 1,
+    updatedAt: "2026-12-28T07:30:00.000Z",
+  };
+
+  it("extracts sorted project display names and filters by project, status, and changed set", () => {
+    expect(projectDisplayName("/Users/dev/codex-host/")).toBe("codex-host");
+    expect(projectDisplayName("C:\\work\\alpha-app\\")).toBe("alpha-app");
+
+    const items = [SHARED_ITEM, OTHER_PROJECT_ITEM, NO_PROJECT_ITEM];
+    expect(extractLibraryProjects(items)).toEqual([
+      { path: "C:\\work\\alpha-app\\", label: "alpha-app" },
+      { path: "/Users/dev/codex-host/", label: "codex-host" },
+    ]);
+
+    expect(countActiveLibraryFilters(EMPTY_LIBRARY_FILTERS)).toBe(0);
+    expect(
+      countActiveLibraryFilters({
+        projects: ["/Users/dev/codex-host/"],
+        hasComments: true,
+        hasShares: true,
+      }),
+    ).toBe(3);
+
+    const activeShareIds = new Set([SHARED_ITEM.id]);
+    expect(
+      filterLibraryItems(items, {
+        filters: {
+          projects: ["/Users/dev/codex-host/"],
+          hasComments: true,
+          hasShares: true,
+        },
+        activeShareArtifactIds: activeShareIds,
+      }).map((item) => item.id),
+    ).toEqual([SHARED_ITEM.id]);
+
+    expect(
+      filterLibraryItems(items, {
+        filters: { projects: [], hasComments: true, hasShares: false },
+        showChangedOnly: true,
+        changedIds: new Set([NO_PROJECT_ITEM.id]),
+      }).map((item) => item.id),
+    ).toEqual([NO_PROJECT_ITEM.id]);
+  });
+
+  it("persists and compares last-visit timestamps defensively", () => {
+    const backing = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        backing.set(key, value);
+      },
+    };
+
+    expect(readLastVisitAt(storage)).toBeNull();
+    expect(isArtifactUpdatedSince(SHARED_ITEM.updatedAt, null)).toBe(false);
+
+    const visitMs = Date.parse("2026-12-28T05:00:00.000Z");
+    writeLastVisitAt(visitMs, storage);
+    expect(backing.get(ARTIFACTS_LAST_VISIT_STORAGE_KEY)).toBe("2026-12-28T05:00:00.000Z");
+
+    const readBack = readLastVisitAt(storage);
+    expect(readBack).toBe(visitMs);
+    expect(isArtifactUpdatedSince(SHARED_ITEM.updatedAt, readBack)).toBe(true);
+    expect(isArtifactUpdatedSince(OTHER_PROJECT_ITEM.updatedAt, readBack)).toBe(false);
+
+    backing.set(ARTIFACTS_LAST_VISIT_STORAGE_KEY, "not-a-timestamp");
+    expect(readLastVisitAt(storage)).toBeNull();
+  });
+});
+
+describe("artifacts library-cache", () => {
+  const DOC_ITEM: ArtifactSummary = SAMPLE_SUMMARY;
+  const WEB_ITEM: ArtifactSummary = {
+    ...SAMPLE_SUMMARY,
+    id: "art_01JXYZ1234567890ABCDEFGHJM",
+    kind: "web",
+    title: "Pricing Page",
+  };
+  const DIAGRAM_ITEM: ArtifactSummary = {
+    ...SAMPLE_SUMMARY,
+    id: "art_01JXYZ1234567890ABCDEFGHJN",
+    kind: "diagram",
+    title: "Auth Flow",
+  };
+
+  it("derives kind tabs synchronously from a complete all-tab cache without refetching", () => {
+    let state = createEmptyLibraryCacheState();
+    expect(resolveLibraryView(state, { tab: "all", query: "", currentRevision: 0 })).toEqual({
+      status: "miss",
+      items: [],
+      nextCursor: null,
+      needsFetch: true,
+    });
+
+    state = upsertLibraryCachePage(state, "all", "", {
+      items: [DOC_ITEM, WEB_ITEM],
+      nextCursor: null,
+      revision: 0,
+    });
+
+    // Matching kind tab hits synchronously with exact items and no extra fetch.
+    expect(resolveLibraryView(state, { tab: "document", query: "", currentRevision: 0 })).toEqual({
+      status: "hit",
+      items: [DOC_ITEM],
+      nextCursor: null,
+      needsFetch: false,
+    });
+
+    // Empty kind tab also hits synchronously (prevents skeleton flash when switching to empty tab).
+    expect(resolveLibraryView(state, { tab: "diagram", query: "", currentRevision: 0 })).toEqual({
+      status: "hit",
+      items: [],
+      nextCursor: null,
+      needsFetch: false,
+    });
+
+    // Typing a search query on a derived kind tab preserves current tab items while fetching.
+    expect(
+      resolveLibraryView(state, { tab: "document", query: "Order", currentRevision: 0 }),
+    ).toEqual({
+      status: "hit",
+      items: [DOC_ITEM],
+      nextCursor: null,
+      needsFetch: true,
+    });
+
+    // Trash never reuses non-trash items.
+    expect(resolveLibraryView(state, { tab: "trash", query: "", currentRevision: 0 })).toEqual({
+      status: "miss",
+      items: [],
+      nextCursor: null,
+      needsFetch: true,
+    });
+  });
+
+  it("avoids false empty states for paginated all-tab caches and revalidates on revision bump", () => {
+    let state = createEmptyLibraryCacheState();
+    state = upsertLibraryCachePage(state, "all", "", {
+      items: [DOC_ITEM],
+      nextCursor: "cursor-page-2",
+      revision: 1,
+    });
+
+    // Non-empty derived slice renders immediately and revalidates in the background.
+    expect(resolveLibraryView(state, { tab: "document", query: "", currentRevision: 1 })).toEqual({
+      status: "hit",
+      items: [DOC_ITEM],
+      nextCursor: null,
+      needsFetch: true,
+    });
+
+    // Empty derived slice under pagination stays miss so it won't falsely flash empty state.
+    expect(resolveLibraryView(state, { tab: "diagram", query: "", currentRevision: 1 })).toEqual({
+      status: "miss",
+      items: [],
+      nextCursor: null,
+      needsFetch: true,
+    });
+
+    // Once revision increments, cached view remains visible while triggering background refresh.
+    expect(resolveLibraryView(state, { tab: "all", query: "", currentRevision: 2 })).toEqual({
+      status: "hit",
+      items: [DOC_ITEM],
+      nextCursor: "cursor-page-2",
+      needsFetch: true,
+    });
+  });
+
+  it("updates cached pages consistently across load-more and card mutations", () => {
+    let state = createEmptyLibraryCacheState();
+    state = upsertLibraryCachePage(state, "all", "", {
+      items: [DOC_ITEM],
+      nextCursor: "cursor-2",
+      revision: 0,
+    });
+    state = appendLibraryCachePage(state, "all", "", [DOC_ITEM, DIAGRAM_ITEM], null, 0);
+    expect(
+      resolveLibraryView(state, { tab: "all", query: "", currentRevision: 0 }).items.map(
+        (item) => item.id,
+      ),
+    ).toEqual([DOC_ITEM.id, DIAGRAM_ITEM.id]);
+
+    const renamed = { ...DOC_ITEM, title: "Updated Order Machine" };
+    state = applyRenameToLibraryCache(state, renamed);
+    expect(
+      resolveLibraryView(state, { tab: "document", query: "", currentRevision: 0 }).items[0]?.title,
+    ).toBe("Updated Order Machine");
+
+    state = upsertLibraryCachePage(state, "trash", "", {
+      items: [WEB_ITEM],
+      nextCursor: null,
+      revision: 0,
+    });
+    state = applyDeleteToLibraryCache(state, DOC_ITEM.id);
+    expect(
+      resolveLibraryView(state, { tab: "all", query: "", currentRevision: 0 }).items.map(
+        (item) => item.id,
+      ),
+    ).toEqual([DIAGRAM_ITEM.id]);
+    // Deleting invalidates stale trash cache so switching to Trash fetches freshly deleted item.
+    expect(resolveLibraryView(state, { tab: "trash", query: "", currentRevision: 0 }).status).toBe(
+      "miss",
+    );
+
+    state = upsertLibraryCachePage(state, "trash", "", {
+      items: [DOC_ITEM, WEB_ITEM],
+      nextCursor: null,
+      revision: 1,
+    });
+    state = applyRestoreToLibraryCache(state, DOC_ITEM.id);
+    expect(
+      resolveLibraryView(state, { tab: "trash", query: "", currentRevision: 1 }).items.map(
+        (item) => item.id,
+      ),
+    ).toEqual([WEB_ITEM.id]);
+
+    state = applyPurgeToLibraryCache(state, WEB_ITEM.id);
+    expect(
+      resolveLibraryView(state, { tab: "trash", query: "", currentRevision: 1 }).items,
+    ).toEqual([]);
+  });
 });
 
 describe("artifact-link-resolver & artifact-node", () => {
@@ -268,5 +580,149 @@ describe("artifact-link-resolver & artifact-node", () => {
       summary: "Added conflict handling",
     });
     expect(parseArtifactEventSource({ kind: "other" })).toBeNull();
+  });
+
+  it("resolves chat preview entryPath from live summary or falls back by artifact kind", () => {
+    expect(resolveArtifactEntryPath("document", "notes/spec.md")).toBe("notes/spec.md");
+    expect(resolveArtifactEntryPath("diagram", "  arch.svg  ")).toBe("arch.svg");
+    expect(resolveArtifactEntryPath("document", undefined)).toBe("document.md");
+    expect(resolveArtifactEntryPath("diagram", null)).toBe("diagram.mmd");
+    expect(resolveArtifactEntryPath("web", "   ")).toBe("index.html");
+  });
+});
+
+describe("artifact-thumbnail-cache", () => {
+  function stubTemplateDocument(
+    elements: ReadonlyArray<{
+      readonly localName: "script" | "link";
+      readonly attrs: Readonly<Record<string, string>>;
+    }> = [],
+  ) {
+    vi.stubGlobal("document", {
+      createElement(tag: string) {
+        if (tag !== "template") throw new Error(`Unexpected tag: ${tag}`);
+        return {
+          innerHTML: "",
+          content: {
+            querySelector: () => null,
+            querySelectorAll: () =>
+              elements.map((entry) => ({
+                localName: entry.localName,
+                getAttribute: (name: string) => entry.attrs[name] ?? null,
+              })),
+          },
+        };
+      },
+    });
+  }
+
+  it("packs web artifact HTML and relative assets with a valid AbortSignal into a cached srcDoc", async () => {
+    stubTemplateDocument([
+      { localName: "link", attrs: { rel: "stylesheet", href: "./styles.css" } },
+    ]);
+
+    const html =
+      '<!doctype html><html><head><link rel="stylesheet" href="./styles.css"></head><body><h1>Dashboard</h1></body></html>';
+    const cssText = "body { margin: 0; }";
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        payload: { args: { path?: string } };
+      };
+      const filePath = body.payload.args.path ?? "index.html";
+      const content = filePath === "styles.css" ? cssText : html;
+      const mediaType = filePath === "styles.css" ? "text/css" : "text/html";
+      return new Response(
+        JSON.stringify({
+          result: {
+            ok: true,
+            value: {
+              path: filePath,
+              mediaType,
+              encoding: "utf-8",
+              content,
+              byteLength: content.length,
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    const lightPayload = await loadArtifactThumbnail({
+      artifactId: VALID_ID,
+      version: 3,
+      kind: "web",
+      entryPath: "index.html",
+      dark: false,
+    });
+
+    expect(lightPayload).not.toBeNull();
+    expect(lightPayload?.kind).toBe("web");
+    if (lightPayload?.kind === "web") {
+      expect(lightPayload.srcDoc).toContain("<!doctype html>");
+      expect(lightPayload.srcDoc).toContain("document.write(html)");
+    }
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(
+      getCachedArtifactThumbnail({
+        artifactId: VALID_ID,
+        version: 3,
+        kind: "web",
+        entryPath: "index.html",
+        dark: false,
+      }),
+    ).toEqual(lightPayload);
+
+    // Dark theme uses a distinct cache entry and injects dark color-scheme.
+    const darkPayload = await loadArtifactThumbnail({
+      artifactId: VALID_ID,
+      version: 3,
+      kind: "web",
+      entryPath: "index.html",
+      dark: true,
+    });
+    expect(darkPayload?.kind).toBe("web");
+    if (darkPayload?.kind === "web" && lightPayload?.kind === "web") {
+      expect(darkPayload.srcDoc).not.toBe(lightPayload.srcDoc);
+    }
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+  });
+
+  it("loads SVG diagram thumbnails using MermaidImage.src", async () => {
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200"><rect width="320" height="200"/></svg>';
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          result: {
+            ok: true,
+            value: {
+              path: "arch.svg",
+              mediaType: "image/svg+xml",
+              encoding: "utf-8",
+              content: svg,
+              byteLength: svg.length,
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    const payload = await loadArtifactThumbnail({
+      artifactId: VALID_ID,
+      version: 1,
+      kind: "diagram",
+      entryPath: "arch.svg",
+      dark: false,
+    });
+
+    expect(payload?.kind).toBe("diagram");
+    if (payload?.kind === "diagram") {
+      expect(payload.image.src).toContain("data:image/svg+xml");
+      expect(payload.image.width).toBe(320);
+      expect(payload.image.height).toBe(200);
+    }
   });
 });

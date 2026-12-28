@@ -64,6 +64,7 @@ export function useArtifactViewer({
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [loadGen, setLoadGen] = useState(0);
   const loadGenRef = useRef(0);
+  const diffKeyRef = useRef<string | null>(null);
   const prevArtifactKeyRef = useRef(`${hostId ?? ""}:${artifactId}`);
   const contentRef = useRef(content);
   contentRef.current = content;
@@ -85,6 +86,7 @@ export function useArtifactViewer({
       setContent("");
       setDraft("");
       setDiff(null);
+      diffKeyRef.current = null;
       setVersions([]);
       setLoadError(null);
     }
@@ -165,33 +167,56 @@ export function useArtifactViewer({
   }, [artifactId, hostId, artifactRevision, detail?.artifact.headVersion]);
 
   useEffect(() => {
-    if (mode !== "compare") return;
+    if (mode === "edit") return;
     if (detail !== null && detail.artifact.kind !== "document") {
       setDiff(null);
+      diffKeyRef.current = null;
       setDiffLoading(false);
       return;
     }
-    if (compareFrom === compareTo || compareFrom < 1 || compareTo < 1) {
+
+    const isReadMode = mode === "read";
+    if (isReadMode && detail === null) return;
+
+    const targetTo = isReadMode ? detail!.version.version : compareTo;
+    const targetFrom = isReadMode ? targetTo - 1 : compareFrom;
+
+    if (targetFrom === targetTo || targetFrom < 1 || targetTo < 1) {
       setDiff(null);
+      diffKeyRef.current = null;
+      setDiffLoading(false);
       return;
     }
+
+    const requestKey = `${hostId ?? ""}:${artifactId}:${artifactRevision}:${targetFrom}:${targetTo}`;
+    if (diffKeyRef.current === requestKey) {
+      setDiffLoading(false);
+      return;
+    }
+
     const controller = new AbortController();
-    setDiffLoading(true);
-    void diffArtifactVersions(artifactId, compareFrom, compareTo, {
+    if (!isReadMode) setDiffLoading(true);
+    void diffArtifactVersions(artifactId, targetFrom, targetTo, {
       hostId,
       signal: controller.signal,
     })
       .then((result) => {
-        if (!controller.signal.aborted) setDiff(result);
+        if (!controller.signal.aborted) {
+          diffKeyRef.current = requestKey;
+          setDiff(result);
+        }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setDiff(null);
+        if (!controller.signal.aborted && !isReadMode) {
+          diffKeyRef.current = null;
+          setDiff(null);
+        }
       })
       .finally(() => {
-        if (!controller.signal.aborted) setDiffLoading(false);
+        if (!controller.signal.aborted && !isReadMode) setDiffLoading(false);
       });
     return () => controller.abort();
-  }, [artifactId, compareFrom, compareTo, detail, hostId, mode]);
+  }, [artifactId, artifactRevision, compareFrom, compareTo, detail, hostId, mode]);
 
   const handleSave = useCallback(
     async (overrideBaseVersion?: number) => {

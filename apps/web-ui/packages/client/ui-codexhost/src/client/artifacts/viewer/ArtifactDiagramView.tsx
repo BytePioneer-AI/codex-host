@@ -35,6 +35,7 @@ import {
   type PendingPinComposer,
 } from "../annotations/ArtifactAnnotationPins.tsx";
 import type { ArtifactsTranslate } from "../locales.ts";
+import { ArtifactAskAgentPill } from "./ArtifactAskAgentPill.tsx";
 import {
   ArtifactVisualCompareStage,
   type VisualCompareLayout,
@@ -50,6 +51,7 @@ import css from "./ArtifactDiagramView.module.css";
 
 export interface ArtifactDiagramViewProps {
   readonly artifactId: string;
+  readonly title?: string | undefined;
   readonly version: number;
   readonly entryPath: string;
   readonly mediaType?: string | undefined;
@@ -65,6 +67,7 @@ export interface ArtifactDiagramViewProps {
   readonly onCreateComment?:
     ((anchor: ArtifactCommentAnchor, body: string) => Promise<void>) | undefined;
   readonly onRenderedImageChange?: ((image: MermaidImage | null) => void) | undefined;
+  readonly onNotify?: ((text: string, tone?: "success") => void) | undefined;
   readonly t: ArtifactsTranslate;
 }
 
@@ -82,6 +85,7 @@ async function renderDiagramImage(
 
 export function ArtifactDiagramView({
   artifactId,
+  title,
   version,
   entryPath,
   mediaType,
@@ -96,6 +100,7 @@ export function ArtifactDiagramView({
   onSelectComment,
   onCreateComment,
   onRenderedImageChange,
+  onNotify,
   t,
 }: ArtifactDiagramViewProps): ReactNode {
   const [dark, setDark] = useState(readIsDarkTheme);
@@ -518,6 +523,19 @@ export function ArtifactDiagramView({
             >
               {t("annotations.mode")}
             </Button>
+          </>
+        )}
+        {!isDeleted && onNotify !== undefined && (
+          <>
+            <span className={css.dockDivider} aria-hidden="true" />
+            <ArtifactAskAgentPill
+              artifactId={artifactId}
+              title={title ?? artifactId}
+              version={version}
+              variant="dock"
+              onNotify={onNotify}
+              t={t}
+            />
           </>
         )}
       </div>

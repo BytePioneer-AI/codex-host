@@ -51,6 +51,44 @@ export interface ArtifactsStoreSnapshot {
 
 export type ArtifactOpenPresenter = (request: OpenArtifactRequest) => boolean;
 
+export type ArtifactAskTarget = "origin" | "current" | "new";
+
+export interface AskAgentDispatchRequest {
+  readonly target: ArtifactAskTarget;
+  readonly prompt: string;
+  readonly originThreadId?: string | null | undefined;
+  readonly projectPath?: string | null | undefined;
+}
+
+export type AskAgentDispatchOutcome =
+  "sent_current" | "sent_origin" | "started_new" | "inserted_draft" | "unavailable";
+
+export type AskAgentDispatchHandler = (
+  request: AskAgentDispatchRequest,
+) => Promise<AskAgentDispatchOutcome> | AskAgentDispatchOutcome;
+
+export interface AskAgentTargetContext {
+  readonly hasOriginThread: boolean;
+  readonly hasCurrentThread: boolean;
+  readonly inLibrary: boolean;
+}
+
+export function resolveAvailableAskTargets(
+  context: Pick<AskAgentTargetContext, "hasOriginThread" | "hasCurrentThread">,
+): readonly ArtifactAskTarget[] {
+  const targets: ArtifactAskTarget[] = [];
+  if (context.hasOriginThread) targets.push("origin");
+  if (context.hasCurrentThread) targets.push("current");
+  targets.push("new");
+  return targets;
+}
+
+export function resolveDefaultAskTarget(context: AskAgentTargetContext): ArtifactAskTarget {
+  if (!context.inLibrary && context.hasCurrentThread) return "current";
+  if (context.inLibrary && context.hasOriginThread) return "origin";
+  return "new";
+}
+
 const INITIAL_SNAPSHOT: ArtifactsStoreSnapshot = {
   active: null,
   mobileSheetOpen: false,
@@ -72,6 +110,10 @@ export class ArtifactsStore {
   private openLibraryHandler: ((artifactId?: string) => void) | undefined;
   private openSettingsHandler: ((sectionId: string) => void) | undefined;
   private insertComposerTextHandler: ((text: string) => boolean) | undefined;
+  private openOriginThreadHandler: ((threadId: string) => boolean) | undefined;
+  private askAgentHandler: AskAgentDispatchHandler | undefined;
+  private hasCurrentThreadResolver: (() => boolean) | undefined;
+  private isLibraryActiveResolver: (() => boolean) | undefined;
   private inFlightSummaries = new Map<string, Promise<void>>();
   private nextRequestSeq = 1;
 
@@ -131,6 +173,70 @@ export class ArtifactsStore {
     return this.insertComposerTextHandler?.(text) === true;
   }
 
+  setOpenOriginThreadHandler(handler: ((threadId: string) => boolean) | undefined): () => void {
+    this.openOriginThreadHandler = handler;
+    return () => {
+      if (this.openOriginThreadHandler === handler) this.openOriginThreadHandler = undefined;
+    };
+  }
+
+  openOriginThread(threadId: string): boolean {
+    const trimmed = threadId.trim();
+    if (trimmed.length === 0) return false;
+    return this.openOriginThreadHandler?.(trimmed) === true;
+  }
+
+  setAskAgentHandler(handler: AskAgentDispatchHandler | undefined): () => void {
+    this.askAgentHandler = handler;
+    return () => {
+      if (this.askAgentHandler === handler) this.askAgentHandler = undefined;
+    };
+  }
+
+  async dispatchAskAgent(request: AskAgentDispatchRequest): Promise<AskAgentDispatchOutcome> {
+    if (request.prompt.trim().length === 0) return "unavailable";
+    const handler = this.askAgentHandler;
+    if (handler === undefined) return "unavailable";
+    try {
+      return await handler(request);
+    } catch {
+      return "unavailable";
+    }
+  }
+
+  setHasCurrentThreadResolver(resolver: (() => boolean) | undefined): () => void {
+    this.hasCurrentThreadResolver = resolver;
+    return () => {
+      if (this.hasCurrentThreadResolver === resolver) this.hasCurrentThreadResolver = undefined;
+    };
+  }
+
+  hasCurrentThread(): boolean {
+    try {
+      return this.hasCurrentThreadResolver?.() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  setIsLibraryActiveResolver(resolver: (() => boolean) | undefined): () => void {
+    this.isLibraryActiveResolver = resolver;
+    return () => {
+      if (this.isLibraryActiveResolver === resolver) this.isLibraryActiveResolver = undefined;
+    };
+  }
+
+  isLibraryActive(): boolean {
+    if (this.isLibraryActiveResolver !== undefined) {
+      try {
+        return this.isLibraryActiveResolver() === true;
+      } catch {
+        return false;
+      }
+    }
+    return this.snapshot.librarySelectedId !== null;
+  }
+
   openLibrary(artifactId?: string): void {
     if (artifactId !== undefined) {
       this.emit({ ...this.snapshot, librarySelectedId: artifactId });
@@ -178,23 +284,33 @@ export class ArtifactsStore {
   }
 
   recordSummary(summary: ArtifactSummary, hostId?: string): void {
-    const key = cacheKeyOf(summary.id, hostId);
-    const existing = this.snapshot.summaries[key];
-    if (
-      existing?.status === "ready" &&
-      existing.summary?.headVersion === summary.headVersion &&
-      existing.summary.updatedAt === summary.updatedAt &&
-      existing.summary.deletedAt === summary.deletedAt &&
-      existing.summary.title === summary.title
-    ) {
-      return;
+    this.recordSummaries([summary], hostId);
+  }
+
+  recordSummaries(summaries: readonly ArtifactSummary[], hostId?: string): void {
+    if (summaries.length === 0) return;
+    let nextSummaries: Record<string, CachedArtifactSummary> | null = null;
+    for (const summary of summaries) {
+      const key = cacheKeyOf(summary.id, hostId);
+      const existing = (nextSummaries ?? this.snapshot.summaries)[key];
+      if (
+        existing?.status === "ready" &&
+        existing.summary?.headVersion === summary.headVersion &&
+        existing.summary.updatedAt === summary.updatedAt &&
+        existing.summary.deletedAt === summary.deletedAt &&
+        existing.summary.title === summary.title
+      ) {
+        continue;
+      }
+      if (nextSummaries === null) {
+        nextSummaries = { ...this.snapshot.summaries };
+      }
+      nextSummaries[key] = { status: "ready", summary };
     }
+    if (nextSummaries === null) return;
     this.emit({
       ...this.snapshot,
-      summaries: {
-        ...this.snapshot.summaries,
-        [key]: { status: "ready", summary },
-      },
+      summaries: nextSummaries,
     });
   }
 
@@ -219,6 +335,18 @@ export class ArtifactsStore {
 
   getCachedSummary(artifactId: string, hostId?: string): CachedArtifactSummary | undefined {
     return this.snapshot.summaries[cacheKeyOf(artifactId, hostId)];
+  }
+
+  findCachedSummary(artifactId: string): CachedArtifactSummary | undefined {
+    const activeHostId =
+      this.snapshot.active?.artifactId === artifactId ? this.snapshot.active.hostId : undefined;
+    const direct =
+      this.getCachedSummary(artifactId, activeHostId) ?? this.getCachedSummary(artifactId);
+    if (direct !== undefined) return direct;
+    for (const entry of Object.values(this.snapshot.summaries)) {
+      if (entry.summary?.id === artifactId) return entry;
+    }
+    return undefined;
   }
 
   ensureSummary(artifactId: string, hostId?: string, force = false): void {

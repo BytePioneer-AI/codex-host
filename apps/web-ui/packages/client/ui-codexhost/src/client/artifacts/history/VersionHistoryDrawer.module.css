@@ -166,7 +166,59 @@
   padding: 12px;
 }
 
+.burstGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.burstToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin: 0 0 2px 12px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.burstToggle:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.burstToggle:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+.burstList {
+  margin: 0 0 4px 16px;
+  padding: 2px 0 2px 8px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-left: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+}
+
+.nestedItem {
+  padding: 8px 10px;
+}
+
 @media (pointer: coarse) {
+  .burstToggle {
+    min-height: 44px;
+  }
+
   .actions :global(button) {
     min-height: 44px;
   }
@@ -177,6 +229,7 @@
     animation: none;
   }
 
+  .burstToggle,
   .item {
     transition: none;
   }

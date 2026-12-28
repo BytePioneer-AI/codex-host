@@ -28,6 +28,7 @@ import {
   type PendingPinComposer,
 } from "../annotations/ArtifactAnnotationPins.tsx";
 import type { ArtifactsTranslate } from "../locales.ts";
+import { ArtifactAskAgentPill } from "./ArtifactAskAgentPill.tsx";
 import { ArtifactVisualCompareStage } from "./ArtifactVisualCompareStage.tsx";
 import { useArtifactWebSandbox } from "./use-artifact-web-sandbox.ts";
 import type { ArtifactWebPickPayload } from "./web-sandbox.ts";
@@ -423,6 +424,19 @@ export function ArtifactWebView({
             >
               {t("annotations.pickMode")}
             </Button>
+          </>
+        )}
+        {!isDeleted && (
+          <>
+            <span className={css.dockDivider} aria-hidden="true" />
+            <ArtifactAskAgentPill
+              artifactId={artifactId}
+              title={title}
+              version={version}
+              variant="dock"
+              onNotify={onNotify}
+              t={t}
+            />
           </>
         )}
       </div>

@@ -1,11 +1,13 @@
 /** Group chat timeline projection for ArtifactStreamEvents and locale bridge. */
 import { memo, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import clsx from "clsx";
 import type { ArtifactStreamEvent } from "@codexhost/shared-contracts/artifacts";
 import enDict from "../locales/en.json";
 import { listArtifactEventsForScope } from "../artifacts-api.ts";
 import { artifactsStore } from "../artifacts-store.ts";
 import type { ArtifactsLocaleKey, ArtifactsTranslate } from "../locales.ts";
 import { ArtifactEventCard } from "./ArtifactChatNode.tsx";
+import css from "./ArtifactChatNode.module.css";
 
 interface ArtifactsLocaleBridge {
   readonly translate: ArtifactsTranslate;
@@ -114,7 +116,7 @@ export const GroupArtifactEventCards = memo(function GroupArtifactEventCards({
   if (events.length === 0) return null;
 
   return (
-    <>
+    <div className={clsx(css.groupStack, className)}>
       {events.map((event) => (
         <ArtifactEventCard
           key={event.id}
@@ -127,11 +129,10 @@ export const GroupArtifactEventCards = memo(function GroupArtifactEventCards({
           time={event.createdAt}
           deletedAt={event.deletedAt}
           hostId={hostId}
-          className={className}
           t={t}
         />
       ))}
-    </>
+    </div>
   );
 });
 

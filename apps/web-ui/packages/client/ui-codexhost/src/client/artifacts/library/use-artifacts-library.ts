@@ -1,8 +1,7 @@
 /** Data loading and mutation handlers for the global Artifacts library gallery. */
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   ARTIFACT_DEFAULT_LIST_LIMIT,
-  type ArtifactKind,
   type ArtifactShareRecord,
   type ArtifactSummary,
 } from "@codexhost/shared-contracts/artifacts";
@@ -16,9 +15,25 @@ import {
 import { listArtifactShares, revokeArtifactShare } from "../artifacts-api-extra.ts";
 import { artifactsStore } from "../artifacts-store.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
+import {
+  appendLibraryCachePage,
+  applyDeleteToLibraryCache,
+  applyPurgeToLibraryCache,
+  applyRenameToLibraryCache,
+  applyRestoreToLibraryCache,
+  createEmptyLibraryCacheState,
+  libraryCacheKey,
+  normalizeLibraryQuery,
+  resolveLibraryView,
+  upsertLibraryCachePage,
+  type LibraryKindTab,
+  type LibraryTab,
+} from "./library-cache.ts";
 
-export type LibraryKindTab = "all" | ArtifactKind;
-export type LibraryTab = LibraryKindTab | "trash";
+export type { LibraryKindTab, LibraryTab };
+
+const SEARCH_DEBOUNCE_MS = 150;
+const SKELETON_DELAY_MS = 120;
 
 export interface UseArtifactsLibraryOptions {
   readonly tab: LibraryTab;
@@ -28,18 +43,37 @@ export interface UseArtifactsLibraryOptions {
 }
 
 export function useArtifactsLibrary({ tab, query, onNotify, t }: UseArtifactsLibraryOptions) {
-  const [items, setItems] = useState<readonly ArtifactSummary[]>([]);
+  const [cacheState, setCacheState] = useState(createEmptyLibraryCacheState);
+  const [failedRequestKey, setFailedRequestKey] = useState<string | null>(null);
+  const [skeletonRequestKey, setSkeletonRequestKey] = useState<string | null>(null);
   const [activeShares, setActiveShares] = useState<readonly ArtifactShareRecord[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [batchDeleting, setBatchDeleting] = useState(false);
+  const loadMoreControllerRef = useRef<AbortController | null>(null);
 
   const storeSnap = useSyncExternalStore(
     artifactsStore.subscribe,
     artifactsStore.getSnapshot,
     artifactsStore.getSnapshot,
   );
+
+  const normalizedQuery = normalizeLibraryQuery(query);
+  const requestKey = `${libraryCacheKey(tab, normalizedQuery)}\0${storeSnap.revision}`;
+
+  const resolved = useMemo(
+    () =>
+      resolveLibraryView(cacheState, {
+        tab,
+        query: normalizedQuery,
+        currentRevision: storeSnap.revision,
+      }),
+    [cacheState, normalizedQuery, storeSnap.revision, tab],
+  );
+
+  const loading = resolved.status === "miss" && failedRequestKey !== requestKey;
+  const refreshing = resolved.status === "hit" && resolved.needsFetch;
+  const showSkeleton = loading && skeletonRequestKey === requestKey;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -48,69 +82,121 @@ export function useArtifactsLibrary({ tab, query, onNotify, t }: UseArtifactsLib
         if (!controller.signal.aborted) setActiveShares(res.shares);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setActiveShares([]);
+        // Keep previously loaded shares on transient failure.
       });
     return () => controller.abort();
-  }, [tab, storeSnap.revision]);
+  }, [storeSnap.revision]);
 
   useEffect(() => {
+    loadMoreControllerRef.current?.abort();
+    loadMoreControllerRef.current = null;
+    setLoadingMore(false);
+  }, [tab, normalizedQuery, storeSnap.revision]);
+
+  useEffect(() => {
+    if (!resolved.needsFetch) return;
+
     const controller = new AbortController();
-    setLoading(true);
-    const timer = window.setTimeout(
-      () => {
-        void listArtifacts(
-          {
-            kind: tab === "all" || tab === "trash" ? undefined : tab,
-            deletedOnly: tab === "trash",
-            query,
-            limit: ARTIFACT_DEFAULT_LIST_LIMIT,
-          },
-          controller.signal,
-        )
-          .then((result) => {
-            if (controller.signal.aborted) return;
-            setItems(result.items);
-            setNextCursor(result.nextCursor);
-            for (const item of result.items) artifactsStore.recordSummary(item);
-          })
-          .catch(() => {
-            if (!controller.signal.aborted) {
-              setItems([]);
-              setNextCursor(null);
-            }
-          })
-          .finally(() => {
-            if (!controller.signal.aborted) setLoading(false);
-          });
-      },
-      query.length > 0 ? 150 : 0,
-    );
+    let skeletonTimer: number | null = null;
+    if (resolved.status === "miss") {
+      skeletonTimer = window.setTimeout(() => {
+        if (!controller.signal.aborted) setSkeletonRequestKey(requestKey);
+      }, SKELETON_DELAY_MS);
+    }
+
+    const fetchPage = () => {
+      void listArtifacts(
+        {
+          kind: tab === "all" || tab === "trash" ? undefined : tab,
+          deletedOnly: tab === "trash",
+          query: normalizedQuery,
+          limit: ARTIFACT_DEFAULT_LIST_LIMIT,
+        },
+        controller.signal,
+      )
+        .then((result) => {
+          if (controller.signal.aborted) return;
+          setFailedRequestKey((prev) => (prev === requestKey ? null : prev));
+          setCacheState((prev) =>
+            upsertLibraryCachePage(prev, tab, normalizedQuery, {
+              items: result.items,
+              nextCursor: result.nextCursor,
+              revision: storeSnap.revision,
+            }),
+          );
+          artifactsStore.recordSummaries(result.items);
+        })
+        .catch(() => {
+          if (controller.signal.aborted) return;
+          if (resolved.status === "miss") {
+            setFailedRequestKey(requestKey);
+          }
+        })
+        .finally(() => {
+          if (skeletonTimer !== null) {
+            window.clearTimeout(skeletonTimer);
+            skeletonTimer = null;
+          }
+          if (!controller.signal.aborted) {
+            setSkeletonRequestKey((prev) => (prev === requestKey ? null : prev));
+          }
+        });
+    };
+
+    let debounceTimer: number | null = null;
+    if (normalizedQuery.length > 0) {
+      debounceTimer = window.setTimeout(fetchPage, SEARCH_DEBOUNCE_MS);
+    } else {
+      fetchPage();
+    }
 
     return () => {
-      window.clearTimeout(timer);
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      if (skeletonTimer !== null) window.clearTimeout(skeletonTimer);
       controller.abort();
     };
-  }, [tab, query, storeSnap.revision]);
+  }, [tab, normalizedQuery, storeSnap.revision, requestKey, resolved.needsFetch, resolved.status]);
 
   const handleLoadMore = useCallback(async () => {
-    if (nextCursor === null || loadingMore) return;
+    const cursor = resolved.nextCursor;
+    if (cursor === null || loadingMore) return;
+    loadMoreControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreControllerRef.current = controller;
+    const loadRevision = storeSnap.revision;
     setLoadingMore(true);
     try {
-      const result = await listArtifacts({
-        kind: tab === "all" || tab === "trash" ? undefined : tab,
-        deletedOnly: tab === "trash",
-        query,
-        cursor: nextCursor,
-        limit: ARTIFACT_DEFAULT_LIST_LIMIT,
-      });
-      setItems((prev) => [...prev, ...result.items]);
-      setNextCursor(result.nextCursor);
+      const result = await listArtifacts(
+        {
+          kind: tab === "all" || tab === "trash" ? undefined : tab,
+          deletedOnly: tab === "trash",
+          query: normalizedQuery,
+          cursor,
+          limit: ARTIFACT_DEFAULT_LIST_LIMIT,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      setCacheState((prev) =>
+        appendLibraryCachePage(
+          prev,
+          tab,
+          normalizedQuery,
+          result.items,
+          result.nextCursor,
+          loadRevision,
+        ),
+      );
+      artifactsStore.recordSummaries(result.items);
     } catch {
       // Keep current page on transient load-more failure.
     } finally {
-      setLoadingMore(false);
+      if (loadMoreControllerRef.current === controller) {
+        loadMoreControllerRef.current = null;
+        setLoadingMore(false);
+      }
     }
-  }, [loadingMore, nextCursor, query, tab]);
+  }, [loadingMore, normalizedQuery, resolved.nextCursor, storeSnap.revision, tab]);
 
   const handleRenameCard = useCallback(
     async (item: ArtifactSummary, nextTitle: string) => {
@@ -119,7 +205,7 @@ export function useArtifactsLibrary({ tab, query, onNotify, t }: UseArtifactsLib
         const updated = await renameArtifact(item.id, nextTitle);
         artifactsStore.recordSummary(updated);
         artifactsStore.notifyMutation(item.id);
-        setItems((prev) => prev.map((c) => (c.id === item.id ? updated : c)));
+        setCacheState((prev) => applyRenameToLibraryCache(prev, updated));
         onNotify(t("toast.renamed"), "success");
       } catch {
         onNotify(t("error.renameFailed"));
@@ -137,13 +223,55 @@ export function useArtifactsLibrary({ tab, query, onNotify, t }: UseArtifactsLib
         const deleted = await deleteArtifact(item.id);
         artifactsStore.recordSummary(deleted);
         artifactsStore.notifyMutation(item.id);
-        setItems((prev) => prev.filter((c) => c.id !== item.id));
+        setCacheState((prev) => applyDeleteToLibraryCache(prev, item.id));
         if (storeSnap.librarySelectedId === item.id) artifactsStore.selectLibraryArtifact(null);
         onNotify(t("toast.deleted"), "success");
       } catch {
         onNotify(t("error.saveFailed"));
       } finally {
         setBusyId(null);
+      }
+    },
+    [onNotify, storeSnap.librarySelectedId, t],
+  );
+
+  const handleBatchDelete = useCallback(
+    async (targets: readonly ArtifactSummary[]): Promise<readonly string[]> => {
+      if (targets.length === 0) return [];
+      setBatchDeleting(true);
+      const deletedIds: string[] = [];
+      const deletedSummaries: ArtifactSummary[] = [];
+      try {
+        for (const item of targets) {
+          try {
+            const deleted = await deleteArtifact(item.id);
+            deletedSummaries.push(deleted);
+            deletedIds.push(item.id);
+          } catch {
+            // Continue deleting remaining selected items; surface partial/full error below.
+          }
+        }
+        if (deletedSummaries.length > 0) {
+          artifactsStore.recordSummaries(deletedSummaries);
+          setCacheState((prev) => {
+            let next = prev;
+            for (const id of deletedIds) next = applyDeleteToLibraryCache(next, id);
+            return next;
+          });
+          if (
+            storeSnap.librarySelectedId !== null &&
+            deletedIds.includes(storeSnap.librarySelectedId)
+          ) {
+            artifactsStore.selectLibraryArtifact(null);
+          }
+          artifactsStore.notifyMutation();
+          onNotify(t("library.batchDeleteDone", { count: deletedIds.length }), "success");
+        } else {
+          onNotify(t("error.saveFailed"));
+        }
+        return deletedIds;
+      } finally {
+        setBatchDeleting(false);
       }
     },
     [onNotify, storeSnap.librarySelectedId, t],
@@ -156,7 +284,7 @@ export function useArtifactsLibrary({ tab, query, onNotify, t }: UseArtifactsLib
         const restored = await restoreDeletedArtifact(item.id);
         artifactsStore.recordSummary(restored);
         artifactsStore.notifyMutation(item.id);
-        setItems((prev) => prev.filter((c) => c.id !== item.id));
+        setCacheState((prev) => applyRestoreToLibraryCache(prev, item.id));
         onNotify(t("toast.restoredDeleted"), "success");
       } catch {
         onNotify(t("error.restoreFailed"));
@@ -173,7 +301,7 @@ export function useArtifactsLibrary({ tab, query, onNotify, t }: UseArtifactsLib
       try {
         await purgeDeletedArtifact(target.id);
         artifactsStore.markPurged(target.id);
-        setItems((prev) => prev.filter((c) => c.id !== target.id));
+        setCacheState((prev) => applyPurgeToLibraryCache(prev, target.id));
         onNotify(t("toast.purged"), "success");
         return true;
       } catch {
@@ -207,16 +335,20 @@ export function useArtifactsLibrary({ tab, query, onNotify, t }: UseArtifactsLib
   );
 
   return {
-    items,
+    items: resolved.items,
     activeShares,
-    nextCursor,
+    nextCursor: resolved.nextCursor,
     loading,
+    showSkeleton,
+    refreshing,
     loadingMore,
     busyId,
+    batchDeleting,
     selectedId: storeSnap.librarySelectedId,
     handleLoadMore,
     handleRenameCard,
     handleDeleteCard,
+    handleBatchDelete,
     handleRestore,
     handlePurge,
     handleRevokeShare,

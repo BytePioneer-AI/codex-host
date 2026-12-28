@@ -1,4 +1,4 @@
-/** Export and copy actions for local artifacts (Markdown, HTML, Diagram .mmd/.svg/.png, Web .zip). */
+/** Export and copy actions for local artifacts (Word .docx, PDF, Markdown, HTML, Diagram .mmd/.svg/.png, Web .zip). */
 import { useCallback, useState } from "react";
 import {
   diagramPng,
@@ -8,6 +8,11 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { buildArtifactExportUrl } from "../artifacts-api.ts";
 import { readIsDarkTheme } from "../viewer/diagram-utils.ts";
+import {
+  DOCX_MIME_TYPE,
+  buildMarkdownDocxBlob,
+  printMarkdownAsPdf,
+} from "./document-office-export.ts";
 
 export interface UseArtifactExportOptions {
   readonly artifactId: string;
@@ -185,9 +190,48 @@ export function useArtifactExport({
     }
   }, [diagramImage, labels.exportFailed, labels.exported, onNotify, title]);
 
+  const exportDocx = useCallback(async () => {
+    if (content === null) {
+      onNotify(labels.exportFailed);
+      return;
+    }
+    setExporting(true);
+    try {
+      const blob = buildMarkdownDocxBlob({ title, markdown: content });
+      await saveExportedBlob({
+        blob,
+        fileName: sanitizeExportFilename(title, "docx"),
+        mimeType: DOCX_MIME_TYPE,
+      });
+      onNotify(labels.exported, "success");
+    } catch {
+      onNotify(labels.exportFailed);
+    } finally {
+      setExporting(false);
+    }
+  }, [content, labels.exportFailed, labels.exported, onNotify, title]);
+
+  const exportPdf = useCallback(async () => {
+    if (content === null) {
+      onNotify(labels.exportFailed);
+      return;
+    }
+    setExporting(true);
+    try {
+      await printMarkdownAsPdf({ title, markdown: content });
+      onNotify(labels.exported, "success");
+    } catch {
+      onNotify(labels.exportFailed);
+    } finally {
+      setExporting(false);
+    }
+  }, [content, labels.exportFailed, labels.exported, onNotify, title]);
+
   return {
     exporting,
     copyMarkdown,
+    exportDocx,
+    exportPdf,
     exportMarkdown: () => exportFormat("md"),
     exportHtml: () => exportFormat("html"),
     exportZip: () => exportFormat("zip"),

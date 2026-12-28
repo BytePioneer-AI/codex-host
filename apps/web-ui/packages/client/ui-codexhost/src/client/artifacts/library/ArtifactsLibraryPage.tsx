@@ -1,6 +1,19 @@
-/** Centered wide-canvas Artifacts gallery that transitions seamlessly into a 100% full-bleed ArtifactViewer stage. */
+// Toolbar & hairline card layout informed by PickUI affectui-card and coss-ui-toolbar (MIT License)
+/** Centered wide-canvas Artifacts workbench that transitions seamlessly into a full-bleed ArtifactViewer stage. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Alert02Icon, ArrowLeft01Icon, Delete02Icon } from "@hugeicons/core-free-icons";
+import clsx from "clsx";
+import {
+  Alert02Icon,
+  ArrowDown01Icon,
+  ArrowLeft01Icon,
+  BrowserIcon,
+  CheckmarkSquare02Icon,
+  Delete02Icon,
+  File02Icon,
+  Layers01Icon,
+  Sorting05Icon,
+  WorkflowSquare01Icon,
+} from "@hugeicons/core-free-icons";
 import {
   ARTIFACT_TRASH_RETENTION_DAYS,
   type ArtifactSummary,
@@ -9,19 +22,35 @@ import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   BottomSheet,
   Button,
+  Menu,
   RiskConfirmation,
   SearchField,
   Skeleton,
   SlidingTabs,
   Toast,
   UiIcon,
+  type MenuEntry,
   type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { PanelCloseButton } from "../../PanelCloseButton.tsx";
 import { artifactsStore } from "../artifacts-store.ts";
 import { ArtifactViewer } from "../viewer/ArtifactViewer.tsx";
 import { ActiveSharesPanel } from "./ActiveSharesPanel.tsx";
+import { ArtifactCreateDeck } from "./ArtifactCreateDeck.tsx";
 import { ArtifactLibraryCard } from "./ArtifactLibraryCard.tsx";
+import { ArtifactLibraryFilterPopover } from "./ArtifactLibraryFilterPopover.tsx";
+import { ArtifactRollingNumber } from "./ArtifactRollingNumber.tsx";
+import {
+  countActiveLibraryFilters,
+  EMPTY_LIBRARY_FILTERS,
+  extractLibraryProjects,
+  filterLibraryItems,
+  hasArtifactActiveShares,
+  isArtifactUpdatedSince,
+  readLastVisitAt,
+  writeLastVisitAt,
+  type ArtifactLibraryFilters,
+} from "./library-filters.ts";
 import {
   useArtifactsLibrary,
   type LibraryKindTab,
@@ -36,10 +65,17 @@ export interface ArtifactsLibraryPageFace {
 export type ArtifactsLibraryPageProps = ArtifactsLibraryPageFace &
   PropsLocale<"codexhostArtifacts">;
 
+type LibrarySortMode = "recent" | "title";
+
 interface ToastState {
   readonly id: number;
   readonly text: string;
   readonly tone?: "success" | undefined;
+}
+
+interface PendingSharedDelete {
+  readonly items: readonly ArtifactSummary[];
+  readonly batch: boolean;
 }
 
 export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps): ReactNode {
@@ -48,9 +84,17 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
   const [pageWidth, setPageWidth] = useState(1120);
   const [tab, setTab] = useState<LibraryTab>("all");
   const [query, setQuery] = useState("");
+  const [sortMode, setSortMode] = useState<LibrarySortMode>("recent");
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const [filters, setFilters] = useState<ArtifactLibraryFilters>(EMPTY_LIBRARY_FILTERS);
+  const [lastVisitAtMs] = useState<number | null>(() => readLastVisitAt());
+  const [seenIds, setSeenIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [showChangedOnly, setShowChangedOnly] = useState(false);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [purgeTarget, setPurgeTarget] = useState<ArtifactSummary | null>(null);
   const [purgeAck, setPurgeAck] = useState(false);
-  const [deleteSharedTarget, setDeleteSharedTarget] = useState<ArtifactSummary | null>(null);
+  const [pendingSharedDelete, setPendingSharedDelete] = useState<PendingSharedDelete | null>(null);
   const [deleteSharedAck, setDeleteSharedAck] = useState(false);
   const [narrowViewerId, setNarrowViewerId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -61,6 +105,17 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
   }, []);
 
   const lib = useArtifactsLibrary({ tab, query, onNotify: notify, t });
+
+  useEffect(() => {
+    const recordVisit = (): void => {
+      writeLastVisitAt(Date.now());
+    };
+    window.addEventListener("pagehide", recordVisit);
+    return () => {
+      window.removeEventListener("pagehide", recordVisit);
+      recordVisit();
+    };
+  }, []);
 
   useEffect(() => {
     const el = pageRef.current;
@@ -77,6 +132,31 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
   const isCompactViewport = pageWidth < 640;
   const isTrash = tab === "trash";
 
+  const exitMultiSelect = useCallback(() => {
+    setMultiSelectMode(false);
+    setSelectedIds(new Set());
+  }, []);
+
+  useEffect(() => {
+    if (!isTrash) return;
+    setMultiSelectMode(false);
+    setSelectedIds(new Set());
+    setShowChangedOnly(false);
+  }, [isTrash]);
+
+  useEffect(() => {
+    if (!multiSelectMode || pendingSharedDelete !== null || purgeTarget !== null) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      exitMultiSelect();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [exitMultiSelect, multiSelectMode, pendingSharedDelete, purgeTarget]);
+
   const kindTabs = useMemo<readonly SlidingTabOption<LibraryKindTab>[]>(
     () => [
       { value: "all", label: t("kind.all"), controls: "artifacts-gallery-panel" },
@@ -87,37 +167,144 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
     [t],
   );
 
+  const sortMenuItems = useMemo<readonly MenuEntry[]>(
+    () => [
+      { id: "recent", label: t("library.sortRecent"), checked: sortMode === "recent" },
+      { id: "title", label: t("library.sortTitle"), checked: sortMode === "title" },
+    ],
+    [sortMode, t],
+  );
+
+  const activeShareArtifactIds = useMemo(
+    () => new Set(lib.activeShares.map((share) => share.artifactId)),
+    [lib.activeShares],
+  );
+
+  const availableProjects = useMemo(() => extractLibraryProjects(lib.items), [lib.items]);
+
+  const changedIds = useMemo(() => {
+    if (isTrash || lastVisitAtMs === null) return new Set<string>();
+    const ids = new Set<string>();
+    for (const item of lib.items) {
+      if (!seenIds.has(item.id) && isArtifactUpdatedSince(item.updatedAt, lastVisitAtMs)) {
+        ids.add(item.id);
+      }
+    }
+    return ids;
+  }, [isTrash, lastVisitAtMs, lib.items, seenIds]);
+
+  const filteredItems = useMemo(
+    () =>
+      isTrash
+        ? lib.items
+        : filterLibraryItems(lib.items, {
+            filters,
+            activeShareArtifactIds,
+            showChangedOnly,
+            changedIds,
+          }),
+    [activeShareArtifactIds, changedIds, filters, isTrash, lib.items, showChangedOnly],
+  );
+
+  const sortedItems = useMemo(() => {
+    if (sortMode === "recent" || filteredItems.length <= 1) return filteredItems;
+    return [...filteredItems].sort((a, b) => a.title.localeCompare(b.title));
+  }, [filteredItems, sortMode]);
+
+  const visibleSelectedItems = useMemo(
+    () => sortedItems.filter((item) => selectedIds.has(item.id)),
+    [selectedIds, sortedItems],
+  );
+
+  const allVisibleSelected =
+    sortedItems.length > 0 && visibleSelectedItems.length === sortedItems.length;
+
+  const handleQuickCreate = useCallback(
+    (prompt: string) => {
+      onClose?.();
+      artifactsStore.insertTextIntoActiveComposer(prompt);
+    },
+    [onClose],
+  );
+
   const handleOpenCard = useCallback(
     (item: ArtifactSummary) => {
       if (isTrash) return;
+      if (changedIds.has(item.id)) {
+        setSeenIds((prev) => {
+          if (prev.has(item.id)) return prev;
+          const next = new Set(prev);
+          next.add(item.id);
+          return next;
+        });
+      }
       if (isCompactViewport) setNarrowViewerId(item.id);
       else artifactsStore.selectLibraryArtifact(item.id);
     },
-    [isCompactViewport, isTrash],
+    [changedIds, isCompactViewport, isTrash],
   );
+
+  const handleOpenOriginSession = useCallback((item: ArtifactSummary) => {
+    if (!item.originThreadId) return;
+    artifactsStore.openOriginThread(item.originThreadId);
+  }, []);
+
+  const handleToggleSelectCard = useCallback((item: ArtifactSummary) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(item.id)) next.delete(item.id);
+      else next.add(item.id);
+      return next;
+    });
+  }, []);
+
+  const handleToggleSelectAllVisible = useCallback(() => {
+    if (allVisibleSelected) {
+      setSelectedIds(new Set());
+      return;
+    }
+    setSelectedIds(new Set(sortedItems.map((item) => item.id)));
+  }, [allVisibleSelected, sortedItems]);
 
   const handleRequestDeleteCard = useCallback(
     async (item: ArtifactSummary) => {
-      const hasShares =
-        (item.shares?.length ?? 0) > 0 ||
-        lib.activeShares.some((share) => share.artifactId === item.id);
-      if (hasShares) {
+      if (hasArtifactActiveShares(item, activeShareArtifactIds)) {
         setDeleteSharedAck(false);
-        setDeleteSharedTarget(item);
+        setPendingSharedDelete({ items: [item], batch: false });
         return;
       }
       await lib.handleDeleteCard(item);
     },
-    [lib],
+    [activeShareArtifactIds, lib],
   );
 
+  const handleRequestBatchDelete = useCallback(async () => {
+    if (visibleSelectedItems.length === 0 || lib.batchDeleting) return;
+    const hasShared = visibleSelectedItems.some((item) =>
+      hasArtifactActiveShares(item, activeShareArtifactIds),
+    );
+    if (hasShared) {
+      setDeleteSharedAck(false);
+      setPendingSharedDelete({ items: visibleSelectedItems, batch: true });
+      return;
+    }
+    const deletedIds = await lib.handleBatchDelete(visibleSelectedItems);
+    if (deletedIds.length > 0) exitMultiSelect();
+  }, [activeShareArtifactIds, exitMultiSelect, lib, visibleSelectedItems]);
+
   const handleConfirmDeleteShared = useCallback(async () => {
-    if (deleteSharedTarget === null) return;
-    const target = deleteSharedTarget;
-    setDeleteSharedTarget(null);
+    if (pendingSharedDelete === null) return;
+    const pending = pendingSharedDelete;
+    setPendingSharedDelete(null);
     setDeleteSharedAck(false);
-    await lib.handleDeleteCard(target);
-  }, [deleteSharedTarget, lib]);
+    if (pending.batch) {
+      const deletedIds = await lib.handleBatchDelete(pending.items);
+      if (deletedIds.length > 0) exitMultiSelect();
+      return;
+    }
+    const target = pending.items[0];
+    if (target !== undefined) await lib.handleDeleteCard(target);
+  }, [exitMultiSelect, lib, pendingSharedDelete]);
 
   const handleConfirmPurge = useCallback(async () => {
     if (purgeTarget === null) return;
@@ -129,19 +316,47 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
   }, [lib, purgeTarget]);
 
   const activeStageId = !isTrash && !isCompactViewport ? lib.selectedId : null;
-  const switcherItems = useMemo(() => (isTrash ? [] : lib.items), [isTrash, lib.items]);
-  const emptyTitle =
-    query.trim().length > 0
-      ? t("library.noMatch")
-      : isTrash
-        ? t("library.emptyTrash")
-        : t("library.empty");
-  const emptyHint =
-    query.trim().length > 0
-      ? t("library.noMatchHint")
-      : isTrash
-        ? t("library.emptyTrashHint", { days: ARTIFACT_TRASH_RETENTION_DAYS })
-        : t("library.emptyHint");
+  const switcherItems = useMemo(() => (isTrash ? [] : sortedItems), [isTrash, sortedItems]);
+  const hasSearchQuery = query.trim().length > 0;
+  const activeFilterCount = countActiveLibraryFilters(filters);
+  const hasExtraFilters = activeFilterCount > 0 || showChangedOnly;
+  const isEmptyShowcase =
+    tab === "all" && !hasSearchQuery && !hasExtraFilters && !lib.loading && lib.items.length === 0;
+
+  const emptyIcon = useMemo(() => {
+    if (isTrash) return Delete02Icon;
+    if (tab === "document") return File02Icon;
+    if (tab === "diagram") return WorkflowSquare01Icon;
+    if (tab === "web") return BrowserIcon;
+    return Layers01Icon;
+  }, [isTrash, tab]);
+
+  const hasAnyActiveFilter = hasSearchQuery || hasExtraFilters;
+  const emptyTitle = hasAnyActiveFilter
+    ? t("library.noMatch")
+    : isTrash
+      ? t("library.emptyTrash")
+      : t("library.empty");
+  const emptyHint = hasAnyActiveFilter
+    ? t("library.noMatchHint")
+    : isTrash
+      ? t("library.emptyTrashHint", { days: ARTIFACT_TRASH_RETENTION_DAYS })
+      : t("library.emptyHint");
+
+  const sharedDeleteDescription = useMemo(() => {
+    if (pendingSharedDelete === null) return "";
+    const sharedItems = pendingSharedDelete.items.filter((item) =>
+      hasArtifactActiveShares(item, activeShareArtifactIds),
+    );
+    const first = sharedItems[0] ?? pendingSharedDelete.items[0];
+    if (first === undefined) return "";
+    const label =
+      sharedItems.length > 1 ? `${first.title} (+${sharedItems.length - 1})` : first.title;
+    return t("share.deleteWithShareDescription", { title: label });
+  }, [activeShareArtifactIds, pendingSharedDelete, t]);
+
+  const showChangedBanner =
+    !isTrash && !isEmptyShowcase && (changedIds.size > 0 || showChangedOnly);
 
   return (
     <div ref={pageRef} className={css.page} data-artifacts-library="">
@@ -164,13 +379,14 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
         <div className={css.scroller}>
           <div className={css.container}>
             <header className={css.header}>
-              <div className={css.headerTitle}>
-                <h1 className={css.title}>{isTrash ? t("kind.trash") : t("library.title")}</h1>
-                {!lib.loading && lib.items.length > 0 && (
-                  <span className={css.count}>
-                    {t("library.count", { count: lib.items.length })}
+              <div className={css.headerLead}>
+                <div className={css.headerTitle}>
+                  <span className={css.headerIcon} aria-hidden="true">
+                    <UiIcon icon={isTrash ? Delete02Icon : Layers01Icon} size={18} />
                   </span>
-                )}
+                  <h1 className={css.title}>{isTrash ? t("kind.trash") : t("library.title")}</h1>
+                </div>
+                {!isTrash && <p className={css.subtitle}>{t("library.subtitle")}</p>}
               </div>
               <div className={css.headerActions}>
                 <Button
@@ -192,110 +408,296 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
               </div>
             </header>
 
-            <div className={css.toolbar}>
-              {isTrash ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className={css.backFromTrash}
-                  icon={<UiIcon icon={ArrowLeft01Icon} size={14} />}
-                  onClick={() => {
-                    setTab("all");
-                    setNarrowViewerId(null);
-                  }}
-                >
-                  {t("library.backToGallery")}
-                </Button>
-              ) : (
-                <SlidingTabs
-                  kind="tabs"
-                  variant="tray"
-                  size="sm"
-                  options={kindTabs}
-                  value={tab}
-                  aria-label={t("library.filterAria")}
-                  onChange={(next) => {
-                    setTab(next);
-                    setNarrowViewerId(null);
-                  }}
-                  className={css.kindTabs}
-                />
-              )}
-
-              <SearchField
-                className={css.searchField}
-                value={query}
-                onChange={setQuery}
-                onClear={() => setQuery("")}
-                placeholder={t("library.searchPlaceholder")}
-                clearLabel={t("library.searchClear")}
-                aria-label={t("library.searchPlaceholder")}
+            {!isTrash && (
+              <ArtifactCreateDeck
+                mode={isEmptyShowcase ? "showcase" : "compact"}
+                onCreate={handleQuickCreate}
+                t={t}
               />
-            </div>
-
-            {isTrash && (
-              <>
-                <div className={css.trashBanner} role="status">
-                  <UiIcon icon={Alert02Icon} size={14} />
-                  <span>{t("library.trashNotice", { days: ARTIFACT_TRASH_RETENTION_DAYS })}</span>
-                </div>
-                <ActiveSharesPanel
-                  shares={lib.activeShares}
-                  onRevoke={lib.handleRevokeShare}
-                  t={t}
-                />
-              </>
             )}
 
-            <section id="artifacts-gallery-panel" aria-label={t("library.title")}>
-              {lib.loading ? (
-                <div className={css.grid}>
-                  <Skeleton height={228} className={css.skeletonCard} />
-                  <Skeleton height={228} className={css.skeletonCard} />
-                  <Skeleton height={228} className={css.skeletonCard} />
-                </div>
-              ) : lib.items.length === 0 ? (
-                <div className={css.emptyPane}>
-                  <p className={css.emptyTitle}>{emptyTitle}</p>
-                  <p className={css.emptyHint}>{emptyHint}</p>
-                </div>
-              ) : (
-                <>
-                  <div className={css.grid} data-artifacts-gallery-grid="">
-                    {lib.items.map((item) => (
-                      <ArtifactLibraryCard
-                        key={item.id}
-                        item={item}
-                        isTrash={isTrash}
-                        isBusy={lib.busyId === item.id}
-                        onOpen={handleOpenCard}
-                        onRename={lib.handleRenameCard}
-                        onDelete={handleRequestDeleteCard}
-                        onRestore={(candidate) => void lib.handleRestore(candidate)}
-                        onRequestPurge={(candidate) => {
-                          setPurgeAck(false);
-                          setPurgeTarget(candidate);
-                        }}
-                        t={t}
-                      />
-                    ))}
+            {!isEmptyShowcase && (
+              <>
+                <div className={css.listHeader}>
+                  <div className={css.listCountRow}>
+                    <span className={css.sectionCaption}>
+                      {isTrash ? t("kind.trash") : t("library.title")}
+                    </span>
+                    {!lib.loading && (
+                      <ArtifactRollingNumber value={sortedItems.length} className={css.countNum} />
+                    )}
                   </div>
 
-                  {lib.nextCursor !== null && (
-                    <div className={css.loadMoreRow}>
+                  <div className={css.toolbar}>
+                    {isTrash ? (
                       <Button
-                        variant="outline"
                         size="sm"
-                        disabled={lib.loadingMore}
-                        onClick={() => void lib.handleLoadMore()}
+                        variant="ghost"
+                        className={css.backFromTrash}
+                        icon={<UiIcon icon={ArrowLeft01Icon} size={14} />}
+                        onClick={() => {
+                          setTab("all");
+                          setNarrowViewerId(null);
+                        }}
                       >
-                        {t("action.loadMore")}
+                        {t("library.backToGallery")}
                       </Button>
+                    ) : (
+                      <SlidingTabs
+                        kind="tabs"
+                        variant="ghost"
+                        size="lg"
+                        options={kindTabs}
+                        value={tab}
+                        aria-label={t("library.filterAria")}
+                        onChange={(next) => {
+                          setTab(next);
+                          setNarrowViewerId(null);
+                        }}
+                        className={css.kindTabs}
+                      />
+                    )}
+
+                    <div className={css.toolbarRight}>
+                      {!isTrash && (
+                        <>
+                          <ArtifactLibraryFilterPopover
+                            filters={filters}
+                            projects={availableProjects}
+                            onChange={setFilters}
+                            t={t}
+                          />
+                          <Menu
+                            open={sortMenuOpen}
+                            onClose={() => setSortMenuOpen(false)}
+                            items={sortMenuItems}
+                            align="end"
+                            portal
+                            compact
+                            onSelect={(id) => {
+                              if (id === "recent" || id === "title") setSortMode(id);
+                            }}
+                            anchor={
+                              <button
+                                type="button"
+                                className={css.toolbarButton}
+                                aria-expanded={sortMenuOpen}
+                                onClick={() => setSortMenuOpen((prev) => !prev)}
+                              >
+                                <UiIcon icon={Sorting05Icon} size={13} />
+                                <span>
+                                  {sortMode === "recent"
+                                    ? t("library.sortRecent")
+                                    : t("library.sortTitle")}
+                                </span>
+                                <UiIcon icon={ArrowDown01Icon} size={12} />
+                              </button>
+                            }
+                          />
+                        </>
+                      )}
+
+                      <SearchField
+                        className={css.searchField}
+                        value={query}
+                        onChange={setQuery}
+                        onClear={() => setQuery("")}
+                        placeholder={t("library.searchPlaceholder")}
+                        clearLabel={t("library.searchClear")}
+                        aria-label={t("library.searchPlaceholder")}
+                      />
+
+                      {!isTrash && (
+                        <button
+                          type="button"
+                          className={clsx(
+                            css.toolbarButton,
+                            multiSelectMode && css.toolbarButtonActive,
+                          )}
+                          aria-pressed={multiSelectMode}
+                          data-artifacts-multiselect-toggle=""
+                          onClick={() => {
+                            if (multiSelectMode) exitMultiSelect();
+                            else setMultiSelectMode(true);
+                          }}
+                        >
+                          <UiIcon icon={CheckmarkSquare02Icon} size={13} />
+                          <span>{t("library.multiSelect")}</span>
+                        </button>
+                      )}
                     </div>
+                  </div>
+                </div>
+
+                {multiSelectMode && !isTrash && (
+                  <div
+                    className={css.multiSelectBar}
+                    role="region"
+                    data-artifacts-multiselect-bar=""
+                  >
+                    <span className={css.multiSelectHint}>{t("library.multiSelectHint")}</span>
+                    <button
+                      type="button"
+                      className={css.inlineBrandAction}
+                      disabled={sortedItems.length === 0 || lib.batchDeleting}
+                      onClick={handleToggleSelectAllVisible}
+                    >
+                      {t("library.multiSelectAll", { count: sortedItems.length })}
+                    </button>
+                    {visibleSelectedItems.length > 0 && (
+                      <button
+                        type="button"
+                        className={css.batchDeleteButton}
+                        disabled={lib.batchDeleting}
+                        onClick={() => void handleRequestBatchDelete()}
+                      >
+                        <UiIcon icon={Delete02Icon} size={13} />
+                        <span>
+                          {t("library.batchDelete", { count: visibleSelectedItems.length })}
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={css.inlineMutedAction}
+                      disabled={lib.batchDeleting}
+                      onClick={exitMultiSelect}
+                    >
+                      {t("action.cancel")}
+                    </button>
+                  </div>
+                )}
+
+                {showChangedBanner && (
+                  <div className={css.changedBanner} role="status" data-artifacts-changed-banner="">
+                    <span className={css.changedDot} aria-hidden="true" />
+                    <span className={css.changedText}>
+                      {t("library.changedBanner", { count: changedIds.size })}
+                    </span>
+                    <button
+                      type="button"
+                      className={css.inlineBrandAction}
+                      onClick={() => setShowChangedOnly((prev) => !prev)}
+                    >
+                      {showChangedOnly ? t("library.changedShowAll") : t("library.changedShowOnly")}
+                    </button>
+                  </div>
+                )}
+
+                {isTrash && (
+                  <>
+                    <div className={css.trashBanner} role="status">
+                      <UiIcon icon={Alert02Icon} size={14} />
+                      <span>
+                        {t("library.trashNotice", { days: ARTIFACT_TRASH_RETENTION_DAYS })}
+                      </span>
+                    </div>
+                    <ActiveSharesPanel
+                      shares={lib.activeShares}
+                      onRevoke={lib.handleRevokeShare}
+                      t={t}
+                    />
+                  </>
+                )}
+
+                <section
+                  id="artifacts-gallery-panel"
+                  aria-label={t("library.title")}
+                  aria-busy={lib.loading || lib.refreshing || undefined}
+                >
+                  {lib.loading ? (
+                    lib.showSkeleton ? (
+                      <div className={css.grid}>
+                        <Skeleton height={236} className={css.skeletonCard} />
+                        <Skeleton height={236} className={css.skeletonCard} />
+                        <Skeleton height={236} className={css.skeletonCard} />
+                        <Skeleton height={236} className={css.skeletonCard} />
+                      </div>
+                    ) : null
+                  ) : sortedItems.length === 0 ? (
+                    <div className={css.emptyPane}>
+                      <span className={css.emptyIconTile} aria-hidden="true">
+                        <UiIcon icon={emptyIcon} size={20} />
+                      </span>
+                      <p className={css.emptyTitle}>{emptyTitle}</p>
+                      <p className={css.emptyHint}>{emptyHint}</p>
+                      {(hasAnyActiveFilter || (tab !== "all" && !isTrash)) && (
+                        <div className={css.emptyActions}>
+                          {hasSearchQuery && (
+                            <Button size="sm" variant="outline" onClick={() => setQuery("")}>
+                              {t("library.searchClear")}
+                            </Button>
+                          )}
+                          {activeFilterCount > 0 && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setFilters(EMPTY_LIBRARY_FILTERS)}
+                            >
+                              {t("library.filterClearAll")}
+                            </Button>
+                          )}
+                          {showChangedOnly && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setShowChangedOnly(false)}
+                            >
+                              {t("library.changedShowAll")}
+                            </Button>
+                          )}
+                          {tab !== "all" && !isTrash && (
+                            <Button size="sm" variant="ghost" onClick={() => setTab("all")}>
+                              {t("kind.all")}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <div className={css.grid} data-artifacts-gallery-grid="">
+                        {sortedItems.map((item) => (
+                          <ArtifactLibraryCard
+                            key={item.id}
+                            item={item}
+                            isTrash={isTrash}
+                            isBusy={lib.busyId === item.id || lib.batchDeleting}
+                            isUpdated={changedIds.has(item.id)}
+                            multiSelectMode={multiSelectMode}
+                            selected={selectedIds.has(item.id)}
+                            onToggleSelect={handleToggleSelectCard}
+                            onOpen={handleOpenCard}
+                            onOpenOriginSession={handleOpenOriginSession}
+                            onRename={lib.handleRenameCard}
+                            onDelete={handleRequestDeleteCard}
+                            onRestore={(candidate) => void lib.handleRestore(candidate)}
+                            onRequestPurge={(candidate) => {
+                              setPurgeAck(false);
+                              setPurgeTarget(candidate);
+                            }}
+                            t={t}
+                          />
+                        ))}
+                      </div>
+
+                      {lib.nextCursor !== null && (
+                        <div className={css.loadMoreRow}>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={lib.loadingMore}
+                            onClick={() => void lib.handleLoadMore()}
+                          >
+                            {t("action.loadMore")}
+                          </Button>
+                        </div>
+                      )}
+                    </>
                   )}
-                </>
-              )}
-            </section>
+                </section>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -325,22 +727,18 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
       )}
 
       <RiskConfirmation
-        open={deleteSharedTarget !== null}
+        open={pendingSharedDelete !== null}
         title={t("share.deleteWithShareTitle")}
-        description={
-          deleteSharedTarget !== null
-            ? t("share.deleteWithShareDescription", { title: deleteSharedTarget.title })
-            : ""
-        }
+        description={sharedDeleteDescription}
         acknowledgeLabel={t("share.deleteWithShareAcknowledge")}
         cancelLabel={t("action.cancel")}
         closeLabel={t("action.close")}
         confirmLabel={t("action.delete")}
         acknowledged={deleteSharedAck}
-        disabled={lib.busyId !== null}
+        disabled={lib.busyId !== null || lib.batchDeleting}
         onAcknowledgedChange={setDeleteSharedAck}
         onCancel={() => {
-          setDeleteSharedTarget(null);
+          setPendingSharedDelete(null);
           setDeleteSharedAck(false);
         }}
         onConfirm={() => void handleConfirmDeleteShared()}

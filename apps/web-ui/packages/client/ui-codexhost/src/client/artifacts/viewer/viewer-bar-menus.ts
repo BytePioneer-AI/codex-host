@@ -1,14 +1,22 @@
 /** Menu entry builders for ArtifactViewerBar (versions, kind-aware export, and overflow menu). */
 import { createElement } from "react";
 import {
+  BrowserIcon,
   Clock02Icon,
   Comment01Icon,
   Copy01Icon,
   Delete02Icon,
-  Download01Icon,
+  Doc01Icon,
+  File02Icon,
+  FileZipIcon,
+  FolderLinksIcon,
+  Image01Icon,
+  Image02Icon,
   LeftToRightListBulletIcon,
+  Pdf01Icon,
   PencilEdit01Icon,
   Share01Icon,
+  WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
 import type { ArtifactKind, ArtifactVersionSummary } from "@codexhost/shared-contracts/artifacts";
 import { UiIcon, type MenuEntry } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -19,18 +27,30 @@ export function buildVersionMenuItems(
   versions: readonly ArtifactVersionSummary[],
   headVersion: number,
   t: ArtifactsTranslate,
+  options?: {
+    readonly includeHistoryAction?: boolean | undefined;
+  },
 ): readonly MenuEntry[] {
   const ordered =
     versions.length > 0
       ? [...versions].sort((a, b) => b.version - a.version)
       : [{ version: headVersion }];
-  return ordered.map((item) => ({
+  const items: MenuEntry[] = ordered.map((item) => ({
     id: String(item.version),
-    label:
-      item.version === headVersion
-        ? `${t("version.label", { version: item.version })} · ${t("history.current")}`
-        : t("version.label", { version: item.version }),
+    label: t("version.label", { version: item.version }),
+    ...(item.version === headVersion ? { value: t("history.current") } : {}),
   }));
+  if (options?.includeHistoryAction !== false) {
+    items.push(
+      { type: "separator", id: "sep-version-history" },
+      {
+        id: "open-history",
+        label: t("history.title"),
+        icon: createElement(UiIcon, { icon: Clock02Icon, size: 14 }),
+      },
+    );
+  }
+  return items;
 }
 
 export function buildExportMenuItems(
@@ -38,14 +58,25 @@ export function buildExportMenuItems(
   entryPath: string,
   exporting: boolean,
   t: ArtifactsTranslate,
+  options?: {
+    readonly showBindWorkspace?: boolean | undefined;
+    readonly projectName?: string | null | undefined;
+  },
 ): readonly MenuEntry[] {
+  const heading: MenuEntry = {
+    type: "label",
+    id: "export-heading",
+    text: t("action.exportAs"),
+  };
+
   if (kind === "diagram") {
-    const items: MenuEntry[] = [];
+    const items: MenuEntry[] = [heading];
     if (!isSvgDiagramPath(entryPath)) {
       items.push({
         id: "export-mmd",
         label: t("action.exportMmd"),
-        icon: createElement(UiIcon, { icon: Download01Icon, size: 14 }),
+        value: ".mmd",
+        icon: createElement(UiIcon, { icon: WorkflowSquare01Icon, size: 14 }),
         disabled: exporting,
       });
     }
@@ -53,47 +84,82 @@ export function buildExportMenuItems(
       {
         id: "export-svg",
         label: t("action.exportSvg"),
-        icon: createElement(UiIcon, { icon: Download01Icon, size: 14 }),
+        value: ".svg",
+        icon: createElement(UiIcon, { icon: Image01Icon, size: 14 }),
         disabled: exporting,
       },
       {
         id: "export-png",
         label: t("action.exportPng"),
-        icon: createElement(UiIcon, { icon: Download01Icon, size: 14 }),
+        value: ".png",
+        icon: createElement(UiIcon, { icon: Image02Icon, size: 14 }),
         disabled: exporting,
       },
     );
     return items;
   }
+
   if (kind === "web") {
     return [
+      heading,
       {
         id: "export-zip",
         label: t("action.exportZip"),
-        icon: createElement(UiIcon, { icon: Download01Icon, size: 14 }),
+        value: ".zip",
+        icon: createElement(UiIcon, { icon: FileZipIcon, size: 14 }),
         disabled: exporting,
       },
     ];
   }
-  return [
+
+  const items: MenuEntry[] = [
+    heading,
+    {
+      id: "export-docx",
+      label: t("action.exportDocx"),
+      value: ".docx",
+      icon: createElement(UiIcon, { icon: Doc01Icon, size: 14 }),
+      disabled: exporting,
+    },
+    {
+      id: "export-pdf",
+      label: t("action.exportPdf"),
+      value: ".pdf",
+      icon: createElement(UiIcon, { icon: Pdf01Icon, size: 14 }),
+      disabled: exporting,
+    },
     {
       id: "export-md",
       label: t("action.exportMd"),
-      icon: createElement(UiIcon, { icon: Download01Icon, size: 14 }),
+      value: ".md",
+      icon: createElement(UiIcon, { icon: File02Icon, size: 14 }),
       disabled: exporting,
     },
+    {
+      id: "export-html",
+      label: t("action.exportHtml"),
+      value: ".html",
+      icon: createElement(UiIcon, { icon: BrowserIcon, size: 14 }),
+      disabled: exporting,
+    },
+    { type: "separator", id: "sep-export-actions" },
+    ...(options?.showBindWorkspace
+      ? [
+          {
+            id: "bind-workspace",
+            label: t("sync.bindButton"),
+            ...(options.projectName ? { value: options.projectName } : {}),
+            icon: createElement(UiIcon, { icon: FolderLinksIcon, size: 14 }),
+          } satisfies MenuEntry,
+        ]
+      : []),
     {
       id: "copy-md",
       label: t("action.copyMarkdown"),
       icon: createElement(UiIcon, { icon: Copy01Icon, size: 14 }),
     },
-    {
-      id: "export-html",
-      label: t("action.exportHtml"),
-      icon: createElement(UiIcon, { icon: Download01Icon, size: 14 }),
-      disabled: exporting,
-    },
   ];
+  return items;
 }
 
 export function buildOverflowMenuItems(options: {
@@ -132,12 +198,19 @@ export function buildOverflowMenuItems(options: {
       },
       {
         id: "history",
-        label: t("action.history"),
+        label: t("history.title"),
         icon: createElement(UiIcon, { icon: Clock02Icon, size: 14 }),
       },
+      { type: "separator", id: "sep-narrow-export" },
       ...exportItems,
       { type: "separator", id: "sep-narrow" },
     );
+  } else {
+    items.push({
+      id: "history",
+      label: t("history.title"),
+      icon: createElement(UiIcon, { icon: Clock02Icon, size: 14 }),
+    });
   }
   if (!isDeleted) {
     items.push(

@@ -12,11 +12,11 @@
   max-width: calc(100vw - 24px);
   max-height: calc(100vh - 24px);
   overflow-y: auto;
-  padding: 14px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  border-radius: var(--dsw-radius-md);
+  gap: 14px;
+  border-radius: var(--dsw-radius-lg);
   background: var(--dsw-alias-bg-layer-2);
   border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
   box-shadow: var(--dsw-elevation-prominent-shadow);
@@ -27,16 +27,16 @@
 }
 
 .sheetBody {
-  padding: 14px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }
 
 .section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
 
@@ -49,7 +49,7 @@
 
 .title {
   margin: 0;
-  font: var(--dsw-font-xs-strong-13);
+  font: var(--dsw-font-s-strong-14);
   color: var(--dsw-alias-label-primary);
 }
 
@@ -57,7 +57,7 @@
   margin: 0;
   font: var(--dsw-font-xxs-12);
   color: var(--dsw-alias-label-secondary);
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 .helperText {
@@ -69,7 +69,7 @@
 .fieldRow {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -81,7 +81,7 @@
 .customAddressBox {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
 }
 
@@ -162,19 +162,18 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 10px;
-  border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-specific-sidebar-fill);
+  padding-top: 10px;
+  border-top: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
   font: var(--dsw-font-xxs-12);
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
   font-variant-numeric: tabular-nums;
 }
 
 .urlBox {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 9px;
+  gap: 4px;
+  padding: 6px 6px 6px 10px;
   border-radius: var(--dsw-radius-sm);
   border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-base);
@@ -218,7 +217,7 @@
 .actionStack {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .actionRow {
@@ -235,7 +234,7 @@
 .manageLink {
   width: 100%;
   justify-content: center;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .errorText {

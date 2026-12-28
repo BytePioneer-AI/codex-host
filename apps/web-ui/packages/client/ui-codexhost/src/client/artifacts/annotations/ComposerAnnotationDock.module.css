@@ -43,6 +43,8 @@
 }
 
 .icon {
+  display: inline-flex;
+  align-items: center;
   flex: none;
   color: var(--dsw-alias-brand-primary);
 }

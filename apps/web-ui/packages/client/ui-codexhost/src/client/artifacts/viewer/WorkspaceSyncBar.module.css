@@ -1,4 +1,4 @@
-/* Slim secondary workspace .md sync bar and diff comparison modal. */
+/* Restrained inline workspace .md sync strip (rendered only when bound) and diff modal. */
 
 .bar {
   display: flex;
@@ -6,27 +6,40 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  min-height: 34px;
-  padding: 4px 14px;
-  background: var(--dsw-specific-sidebar-fill);
-  box-shadow: inset 0 calc(var(--dsw-hairline-width) * -1) 0 var(--dsw-alias-border-l1);
+  min-height: 30px;
+  padding: 3px 16px;
+  background: var(--dsw-alias-bg-base);
+  box-shadow: inset 0 calc(var(--dsw-hairline-width) * -1) 0
+    color-mix(in srgb, var(--dsw-alias-border-l1) 70%, transparent);
   font: var(--dsw-font-xxs-12);
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
   flex: none;
+}
+
+.bar[data-needs-sync="true"] {
+  background: var(--dsw-specific-sidebar-fill);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .lead {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
   flex: 1 1 auto;
 }
 
+.leadIcon {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
 .pathText {
   font-family: var(--dsw-font-mono);
-  font-size: var(--dsw-font-xxs-12-font-size);
-  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  color: var(--dsw-alias-label-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -35,8 +48,12 @@
 .actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex: none;
+}
+
+.actionBtn {
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .modalBody {

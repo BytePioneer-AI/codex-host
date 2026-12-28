@@ -32,6 +32,10 @@ import {
   roomRemoteHostSummaries,
 } from "./derive.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
+import {
+  openCreateModalFromRoom,
+  openTemplateSaveFromRoom,
+} from "./group-room-template-actions.ts";
 import css from "./GroupSidebar.module.css";
 
 export interface GroupSidebarRowFace {
@@ -355,15 +359,32 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
               {t("row.rename")}
             </MenuItemButton>
             {canCopyGroupConfiguration(room) && (
-              <MenuItemButton
-                icon={<IconCopyOutlineRegular size={14} />}
-                onSelect={() => {
-                  setMenuOpen(false);
-                  groupStore.openCreateModal(room);
-                }}
-              >
-                {t("row.copyConfiguration")}
-              </MenuItemButton>
+              <>
+                <MenuItemButton
+                  icon={<IconCopyOutlineRegular size={14} />}
+                  onSelect={() => {
+                    setMenuOpen(false);
+                    void openCreateModalFromRoom(groupStore, room.roomId).then((result) => {
+                      if (result.opened && result.memoryFailed)
+                        groupStore.showNotice(t("template.memoryReadFailed"));
+                    });
+                  }}
+                >
+                  {t("row.copyConfiguration")}
+                </MenuItemButton>
+                <MenuItemButton
+                  icon={<IconCopyOutlineRegular size={14} />}
+                  onSelect={() => {
+                    setMenuOpen(false);
+                    void openTemplateSaveFromRoom(groupStore, room.roomId).then((result) => {
+                      if (result.opened && result.memoryFailed)
+                        groupStore.showNotice(t("template.memoryReadFailed"));
+                    });
+                  }}
+                >
+                  {t("row.saveAsTemplate")}
+                </MenuItemButton>
+              </>
             )}
             <MenuItemButton
               separatorBefore

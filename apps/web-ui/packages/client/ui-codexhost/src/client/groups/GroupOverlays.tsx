@@ -15,6 +15,7 @@ import type { HostObservable, PropsLocale, TranslateNS } from "@deepseek-ai/dsh-
 import { Button, Checkbox, Input, Modal, Tag, Toast } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
+import { GroupTemplateSaveModal } from "./GroupTemplateSaveModal.tsx";
 import overlayCss from "./GroupOverlays.module.css";
 import { useImeGuard } from "./ime-guard.ts";
 import type { GroupStore, GroupStoreState } from "./store.ts";
@@ -22,6 +23,7 @@ import type { GroupStore, GroupStoreState } from "./store.ts";
 interface GroupOverlaySnapshot {
   readonly createModalOpen: boolean;
   readonly createSeed: GroupStoreState["createSeed"];
+  readonly templateSave: GroupStoreState["templateSave"];
   readonly renameRoom: GroupRoom | undefined;
   readonly deleteRoom: GroupRoom | undefined;
   readonly rooms: readonly GroupRoom[];
@@ -239,6 +241,7 @@ export function GroupOverlays({
       prev !== null &&
       prev.createModalOpen === raw.createModalOpen &&
       prev.createSeed === raw.createSeed &&
+      prev.templateSave === raw.templateSave &&
       prev.renameRoom === renameRoom &&
       prev.deleteRoom === deleteRoom &&
       prev.rooms === raw.rooms &&
@@ -250,6 +253,7 @@ export function GroupOverlays({
     const next: GroupOverlaySnapshot = {
       createModalOpen: raw.createModalOpen,
       createSeed: raw.createSeed,
+      templateSave: raw.templateSave,
       renameRoom,
       deleteRoom,
       rooms: raw.rooms,
@@ -271,7 +275,7 @@ export function GroupOverlays({
     getSessionsSnapshot,
     getSessionsSnapshot,
   );
-  const { renameRoom, deleteRoom } = state;
+  const { renameRoom, deleteRoom, templateSave } = state;
 
   const [renameDraft, setRenameDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
@@ -308,6 +312,12 @@ export function GroupOverlays({
     workspacesSnapshot.archivedSessionIds,
     sessionsSnapshot.byId,
   ]);
+
+  useEffect(() => {
+    if (templateSave !== null && !state.rooms.some((room) => room.roomId === templateSave.roomId)) {
+      groupStore.closeTemplateSaveModal();
+    }
+  }, [groupStore, state.rooms, templateSave]);
 
   useEffect(() => {
     if (renameRoom) {
@@ -502,7 +512,18 @@ export function GroupOverlays({
         searchSessions={searchSessions}
         loadSessionSummary={loadSessionSummary}
         loadMoreSessions={loadMoreSessions}
-        onCreateRoom={(input) => groupStore.createRoom(input)}
+        onCreateRoom={async (input, options) => {
+          const room = await groupStore.createRoom(input);
+          const memory = options?.initialMemory;
+          if (memory !== undefined && memory.trim().length > 0) {
+            try {
+              await groupStore.updateMemory({ roomId: room.roomId, content: memory });
+            } catch {
+              groupStore.showNotice(t("template.memoryWriteFailed"));
+            }
+          }
+          return room;
+        }}
         onClose={() => groupStore.closeCreateModal()}
         t={t}
       />
@@ -720,6 +741,21 @@ export function GroupOverlays({
           )}
         </div>
       </Modal>
+      <GroupTemplateSaveModal
+        room={
+          templateSave === null
+            ? undefined
+            : state.rooms.find((room) => room.roomId === templateSave.roomId)
+        }
+        initialMemory={templateSave?.memory ?? ""}
+        memberConfig={templateSave?.memberConfig}
+        onClose={() => groupStore.closeTemplateSaveModal()}
+        onSaved={(name) => {
+          groupStore.closeTemplateSaveModal();
+          groupStore.showNotice(t("template.savedNamed", { name }));
+        }}
+        t={t}
+      />
       {state.hideToastSeq !== null && (
         <Toast
           key={state.hideToastSeq}

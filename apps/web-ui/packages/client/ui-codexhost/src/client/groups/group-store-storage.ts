@@ -22,3 +22,25 @@ export function clearPersistedRoomComposerDraft(roomId: string): void {
     /* ignore storage quota or private mode errors */
   }
 }
+
+const SHOW_IN_SIDEBAR_STORAGE_KEY = "codexhost.groups.showInSidebar.v1";
+
+export function readPersistedShowInSidebar(): boolean {
+  try {
+    if (typeof window === "undefined") return true;
+    const raw = window.localStorage.getItem(SHOW_IN_SIDEBAR_STORAGE_KEY);
+    if (raw === "false" || raw === "0") return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function writePersistedShowInSidebar(visible: boolean): void {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(SHOW_IN_SIDEBAR_STORAGE_KEY, visible ? "true" : "false");
+  } catch {
+    /* ignore storage quota or private mode errors */
+  }
+}

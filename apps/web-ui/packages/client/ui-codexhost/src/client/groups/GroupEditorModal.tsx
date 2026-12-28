@@ -68,9 +68,17 @@ import {
 } from "./group-editor-permissions.ts";
 import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
 import { resolveCopiedDefaultMemberIndex, type GroupCreateSeed } from "./group-create-seed.ts";
+import { createSeedDrafts, useGroupTemplateEditor } from "./use-group-template-editor.tsx";
 import {
+  cwdInspectionKey,
+  defaultLocalCwd,
   harnessDisplayName,
+  hostStateLabelKey,
+  nextUniqueDisplayName,
   roleModelDisplayName,
+  resolveDraftModelSubmit,
+  resolveRoleDraftModelLabel,
+  resolveRoleSubmitModelFields,
   resolveThinkingEfforts,
   resolveHarnessDefaultModelLabel,
   type DraftMember,
@@ -111,32 +119,6 @@ interface RemoteRolesCacheEntry {
   readonly roles: readonly AgentRole[];
 }
 
-function cwdInspectionKey(hostId: string | undefined, cwd: string): string {
-  return `${hostId ?? "local"}\0${cwd}`;
-}
-
-function hostStateLabelKey(
-  state: string,
-):
-  | "host.state.connected"
-  | "host.state.connecting"
-  | "host.state.auth-error"
-  | "host.state.disabled"
-  | "host.state.offline" {
-  switch (state) {
-    case "connected":
-      return "host.state.connected";
-    case "connecting":
-      return "host.state.connecting";
-    case "auth-error":
-      return "host.state.auth-error";
-    case "disabled":
-      return "host.state.disabled";
-    default:
-      return "host.state.offline";
-  }
-}
-
 export interface GroupEditorMemberManagementProps {
   readonly memberOrder: MemberOrder;
   readonly groupStore: GroupStore;
@@ -171,7 +153,12 @@ export interface GroupEditorModalProps {
     | undefined;
   readonly loadSessionSummary?: ((sessionId: SessionId) => Promise<void>) | undefined;
   readonly loadMoreSessions?: (() => Promise<void>) | undefined;
-  readonly onCreateRoom?: ((input: GroupsCreateParams) => Promise<unknown>) | undefined;
+  readonly onCreateRoom?:
+    | ((
+        input: GroupsCreateParams,
+        options?: { readonly initialMemory?: string | undefined },
+      ) => Promise<unknown>)
+    | undefined;
   readonly onAddMembers?:
     | ((
         entries: ReadonlyArray<{ readonly key: string; readonly input: GroupCreateMemberInput }>,
@@ -180,39 +167,6 @@ export interface GroupEditorModalProps {
     | undefined;
   readonly onClose: () => void;
   readonly t: TranslateNS<"codexhostGroups">;
-}
-
-function defaultLocalCwd(workspaces: WorkspaceSnapshot, sessions: SessionListState): string {
-  const localWorkspaces = workspaces.items.filter(
-    (item) => !item.remote && !String(item.workspaceId).startsWith("web-remote:") && item.path,
-  );
-  const activeSessionId = Object.values(sessions.byId).find(
-    (item) => (item.retainedBy.mainView ?? 0) > 0,
-  )?.id;
-  const activeWorkspace =
-    activeSessionId === undefined
-      ? undefined
-      : localWorkspaces.find((item) => item.sessionIds.includes(activeSessionId));
-  return activeWorkspace?.path ?? localWorkspaces[0]?.path ?? "";
-}
-
-function nextUniqueDisplayName(
-  baseName: string,
-  existingDrafts: readonly DraftMember[],
-  roomMemberNames: ReadonlySet<string>,
-): string {
-  const used = new Set<string>(roomMemberNames);
-  for (const item of existingDrafts) {
-    const normalized = (item.displayName.trim() || item.defaultName).toLowerCase();
-    if (normalized.length > 0) used.add(normalized);
-  }
-  const trimmedBase = baseName.trim() || baseName;
-  if (!used.has(trimmedBase.toLowerCase())) return trimmedBase;
-  let seq = 2;
-  while (used.has(`${trimmedBase} ${String(seq)}`.toLowerCase())) {
-    seq += 1;
-  }
-  return `${trimmedBase} ${String(seq)}`;
 }
 
 let draftSeq = 0;
@@ -442,6 +396,44 @@ function GroupEditorModalContent({
     [workspacesSnapshot.items],
   );
 
+  const localOnlyDrafts = selected.every((item) => draftHostIdFor(item) === undefined);
+  const existingRoleUnresolved = selected.some(
+    (item) => item.kind === "existing" && !item.roleSlug,
+  );
+  const templateEditor = useGroupTemplateEditor({
+    open,
+    createSeed,
+    modalResetKey,
+    selected,
+    title,
+    defaultCwd,
+    leaderKey:
+      mode === "create" && leaderModeEnabled && selected.length > 0
+        ? leaderDraftKey !== null && selected.some((item) => item.key === leaderDraftKey)
+          ? leaderDraftKey
+          : (selected[0]?.key ?? null)
+        : null,
+    lightweightModeEnabled,
+    submitting,
+    localOnlyDrafts,
+    existingRoleUnresolved,
+    setters: {
+      setSelected,
+      setTitle,
+      setDefaultCwd,
+      setLeaderModeEnabled,
+      setLeaderDraftKey,
+      setLightweightModeEnabled,
+      setError,
+      setReviewedRemoteTargets,
+      markWorkspaceTouched: () => {
+        userTouchedWorkspaceRef.current = true;
+      },
+      nextDraftKey: () => `draft-${String(++draftSeq)}`,
+    },
+    t,
+  });
+
   // Reset form each time modal opens or target room changes.
   useEffect(() => {
     if (!open) return;
@@ -466,21 +458,10 @@ function GroupEditorModalContent({
     );
     setTab(isRemoteRoom ? "roles" : roleState.roles.length > 0 ? "roles" : "harnesses");
     setSearch("");
-    const members: DraftMember[] =
-      createSeed?.members.map(({ roleSlug, roleSnapshot, displayName, harnessId }, copyIndex) => ({
-        key: `draft-${String(++draftSeq)}`,
-        copyIndex,
-        kind: roleSlug ? "role" : "harness",
-        roleSlug,
-        roleAvatar: roleSnapshot?.avatar,
-        roleAccent: roleSnapshot?.accentColor,
-        harnessId,
-        defaultName: displayName,
-        displayName,
-        // A copy must not inherit a prior Session's permissions or worktree.
-        permissionTouched: true,
-        worktree: false,
-      })) ?? [];
+    const members: DraftMember[] = createSeedDrafts(
+      createSeed,
+      () => `draft-${String(++draftSeq)}`,
+    );
     const leaderKey = createSeed ? members[createSeed.leaderIndex]?.key : undefined;
     setSelected(members);
     setLeaderModeEnabled(leaderKey !== undefined);
@@ -498,7 +479,7 @@ function GroupEditorModalContent({
   }, [open, modalResetKey, createSeed]);
 
   useEffect(() => {
-    if (createSeed == null || roleState.status !== "ready") return;
+    if (templateEditor.effectiveSeed == null || roleState.status !== "ready") return;
     setSelected((prev) => {
       let changed = false;
       const next = prev.map((item) => {
@@ -509,13 +490,15 @@ function GroupEditorModalContent({
         return {
           ...item,
           harnessId: role.harnessId,
+          model: undefined,
+          thinkingOptionId: undefined,
           permissionModeId: undefined,
           permissionTouched: true,
         };
       });
       return changed ? next : prev;
     });
-  }, [createSeed, roleState.status, roleState.roles]);
+  }, [templateEditor.effectiveSeed, roleState.status, roleState.roles]);
 
   const activeRemoteReloadSeq =
     activeRemoteHostId !== undefined ? (remoteCatalogReloadByHost[activeRemoteHostId] ?? 0) : 0;
@@ -1191,6 +1174,12 @@ function GroupEditorModalContent({
           kind: "role",
           ...remoteFields,
           roleSlug: role.slug,
+          roleSnapshot: {
+            slug: role.slug,
+            name: role.name,
+            avatar: role.avatar,
+            accentColor: role.accentColor,
+          },
           roleAvatar: role.avatar,
           roleAccent: role.accentColor,
           roleModelLabel: roleModelDisplayName(effectiveCatalog, role.harnessId, role.model),
@@ -1266,6 +1255,8 @@ function GroupEditorModalContent({
           harnessId: thread.harnessId,
           harnessLabel: thread.harnessLabel,
           workspaceLabel: thread.workspaceLabel || undefined,
+          roleSlug: thread.roleSnapshot?.slug,
+          roleSnapshot: thread.roleSnapshot,
           roleAvatar: thread.roleSnapshot?.avatar,
           roleAccent: thread.roleSnapshot?.accentColor,
           defaultName: displayName,
@@ -1311,12 +1302,24 @@ function GroupEditorModalContent({
       const mixedRemoteFields = remoteDraftTarget(item);
 
       if (item.kind === "role" && item.roleSlug !== undefined) {
+        const currentRole =
+          roleState.status === "ready"
+            ? roleState.roles.find((role) => role.slug === item.roleSlug)
+            : undefined;
+        const roleModelFields = resolveRoleSubmitModelFields(
+          item,
+          currentRole,
+          roleState.status === "ready",
+          item.harnessId,
+          harnessGroupFor(itemHostId, item.harnessId),
+        );
         return {
           kind: "role",
           roleSlug: item.roleSlug,
           displayName,
           ...mixedRemoteFields,
           ...(item.permissionModeId ? { permissionModeId: item.permissionModeId } : {}),
+          ...roleModelFields,
           ...(itemWorktreeAllowed && item.worktree ? { worktree: true } : {}),
         };
       }
@@ -1328,24 +1331,13 @@ function GroupEditorModalContent({
           ...(!isRemoteRoom && item.hostId !== undefined ? { hostId: item.hostId } : {}),
         };
       }
-      const model = item.model ?? "";
-      const group = harnessGroupFor(itemHostId, item.harnessId);
-      const validEfforts = group ? resolveThinkingEfforts(group, model) : [];
-      const rawThinking = item.thinkingOptionId ?? "";
-      const thinkingOptionId =
-        rawThinking.trim().length > 0 && validEfforts.some((effort) => effort.id === rawThinking)
-          ? rawThinking
-          : "";
       return {
         kind: "harness",
         harnessId: item.harnessId ?? "codex",
         displayName,
         ...mixedRemoteFields,
         ...(item.permissionModeId ? { permissionModeId: item.permissionModeId } : {}),
-        ...(model.trim().length > 0 ? { model: selectionKeyToRoleModel(model) } : {}),
-        ...(thinkingOptionId.length > 0
-          ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(thinkingOptionId) }
-          : {}),
+        ...resolveDraftModelSubmit(item, harnessGroupFor(itemHostId, item.harnessId)),
         ...(itemWorktreeAllowed && item.worktree ? { worktree: true } : {}),
       };
     });
@@ -1453,31 +1445,52 @@ function GroupEditorModalContent({
       return;
     }
 
+    const memoryCheck = templateEditor.validateSubmitMemory();
+    if (memoryCheck.error !== undefined) {
+      setError(memoryCheck.error);
+      return;
+    }
+    const memoryMaxBytes = memoryCheck.memoryMaxBytes;
+
     setSubmitting(true);
     setError(null);
     try {
       const memberInputs = buildInputs();
+      let createdRoom = false;
       if (mode === "create" && onCreateRoom) {
+        createdRoom = true;
         const trimmedTitle = title.trim();
         const trimmedCwd = defaultCwd.trim();
         const leaderIndex =
           effectiveLeaderKey !== null
             ? selected.findIndex((item) => item.key === effectiveLeaderKey)
             : -1;
-        const defaultIndex = resolveCopiedDefaultMemberIndex(createSeed, selected);
-        await onCreateRoom({
-          ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
-          ...(trimmedCwd.length > 0 ? { defaultCwd: trimmedCwd } : {}),
-          unmentionedPolicy: createSeed?.unmentionedPolicy ?? "none",
-          ...(defaultIndex === undefined || (defaultIndex === null && leaderIndex < 0)
-            ? {}
-            : { unmentionedMemberIndex: defaultIndex }),
-          allowAgentMentions: createSeed?.allowAgentMentions ?? true,
-          maxAgentHops: createSeed?.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS,
-          ...(leaderIndex >= 0 ? { leaderMemberIndex: leaderIndex } : {}),
-          ...(leaderIndex >= 0 && lightweightModeEnabled ? { lightweightMode: true } : {}),
-          members: memberInputs,
-        });
+        const defaultIndex = resolveCopiedDefaultMemberIndex(
+          templateEditor.effectiveSeed,
+          selected,
+        );
+        await onCreateRoom(
+          {
+            ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
+            ...(trimmedCwd.length > 0 ? { defaultCwd: trimmedCwd } : {}),
+            unmentionedPolicy: templateEditor.effectiveSeed?.unmentionedPolicy ?? "none",
+            ...(defaultIndex === undefined || (defaultIndex === null && leaderIndex < 0)
+              ? {}
+              : { unmentionedMemberIndex: defaultIndex }),
+            allowAgentMentions: templateEditor.effectiveSeed?.allowAgentMentions ?? true,
+            maxAgentHops:
+              templateEditor.effectiveSeed?.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS,
+            ...(memoryMaxBytes !== undefined ? { memoryMaxBytes } : {}),
+            ...(leaderIndex >= 0 ? { leaderMemberIndex: leaderIndex } : {}),
+            ...(leaderIndex >= 0 && lightweightModeEnabled ? { lightweightMode: true } : {}),
+            members: memberInputs,
+          },
+          {
+            ...(templateEditor.initialMemory.trim().length > 0
+              ? { initialMemory: templateEditor.initialMemory }
+              : {}),
+          },
+        );
       } else if (mode === "add-member" && onAddMembers) {
         const entries = selected.map((item, idx) => ({
           key: item.key,
@@ -1487,7 +1500,7 @@ function GroupEditorModalContent({
           setSelected((prev) => prev.filter((item) => item.key !== addedKey));
         });
       }
-      onClose();
+      if (!createdRoom) onClose();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(t("editor.submitFailed", { message: msg }));
@@ -1558,6 +1571,7 @@ function GroupEditorModalContent({
       title={modalTitle}
       className={css.modal}
       onKeyDownCapture={(e) => {
+        if (!(e.target instanceof Node) || !(e.currentTarget as Node).contains(e.target)) return;
         if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !ime.isComposing(e) && canSubmit) {
           e.preventDefault();
           if (!e.repeat) void handleSubmit();
@@ -1589,6 +1603,8 @@ function GroupEditorModalContent({
           <IconCloseOutlineRegular size={14} />
         </button>
       </div>
+
+      {mode === "create" && templateEditor.bar}
 
       {/* Flat Top Metadata Strip (Create mode only) */}
       {mode === "create" && (
@@ -2473,19 +2489,19 @@ function GroupEditorModalContent({
                   (!showDraftHostPill ||
                     item.workspaceLabel!.trim().toLowerCase() !== normalizedHostName);
                 const currentCopiedRole =
-                  item.copyIndex !== undefined && item.kind === "role"
+                  item.copyIndex !== undefined &&
+                  item.kind === "role" &&
+                  roleState.status === "ready"
                     ? roleState.roles.find((role) => role.slug === item.roleSlug)
                     : undefined;
                 const harnessLabel =
                   item.harnessLabel ??
                   harnessDisplayName(catalogForHost(itemHostId), item.harnessId ?? "codex");
-                const modelLabel = currentCopiedRole
-                  ? roleModelDisplayName(
-                      catalogForHost(itemHostId),
-                      currentCopiedRole.harnessId,
-                      currentCopiedRole.model,
-                    )
-                  : item.roleModelLabel;
+                const modelLabel = resolveRoleDraftModelLabel(
+                  catalogForHost(itemHostId),
+                  item,
+                  currentCopiedRole,
+                );
                 const showDraftMetaRow =
                   showDraftHostPill || item.kind !== "harness" || showDraftWorkspaceTag;
                 const hasSecondaryRow = paramEntries.length > 0;

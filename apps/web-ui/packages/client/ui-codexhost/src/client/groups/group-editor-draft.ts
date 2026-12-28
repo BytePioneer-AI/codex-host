@@ -1,11 +1,17 @@
 import {
+  harnessThinkingOptionIdSchema,
   isKnownHarnessDefaultModel,
   roleModelToSelectionKey,
+  selectionKeyToRoleModel,
+  type HarnessThinkingOptionId,
+  type GroupRoom,
   type HarnessPermissionModeId,
   type RoleAccentColor,
   type RoleAvatar as RoleAvatarRef,
 } from "@codexhost/shared-contracts";
 import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
+import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { roleModelDisplayLabel } from "../roles/role-model-speed.ts";
 
 export interface DraftMember {
@@ -17,6 +23,7 @@ export interface DraftMember {
   readonly hostColor?: string | undefined;
   readonly cwd?: string | undefined;
   readonly roleSlug?: string | undefined;
+  readonly roleSnapshot?: GroupRoom["members"][number]["roleSnapshot"] | undefined;
   readonly roleAvatar?: RoleAvatarRef | undefined;
   readonly roleAccent?: RoleAccentColor | undefined;
   readonly roleModelLabel?: string | undefined;
@@ -59,9 +66,13 @@ export function roleModelDisplayName(
 }
 
 export function resolveThinkingEfforts(group: ModelProviderGroup, chosenModel: string) {
-  const target =
-    chosenModel.length > 0 ? group.models.find((m) => m.id === chosenModel) : group.models[0];
-  return target?.reasoning?.efforts ?? [];
+  if (chosenModel.length === 0) return group.models[0]?.reasoning?.efforts ?? [];
+  const direct = group.models.find((m) => m.id === chosenModel);
+  if (direct) return direct.reasoning?.efforts ?? [];
+  const owner = group.models.find(
+    (m) => m.fastModel === chosenModel || m.ultrafastModel === chosenModel,
+  );
+  return owner?.reasoning?.efforts ?? [];
 }
 
 export function resolveHarnessDefaultModelLabel(group: ModelProviderGroup): string | undefined {
@@ -70,4 +81,116 @@ export function resolveHarnessDefaultModelLabel(group: ModelProviderGroup): stri
   if (explicitLabel) return explicitLabel;
   const matched = group.models.find((m) => m.id === group.defaultModelId);
   return matched?.name.trim() || group.defaultModelId || undefined;
+}
+
+export function cwdInspectionKey(hostId: string | undefined, cwd: string): string {
+  return `${hostId ?? "local"}\0${cwd}`;
+}
+
+export function hostStateLabelKey(
+  state: string,
+):
+  | "host.state.connected"
+  | "host.state.connecting"
+  | "host.state.auth-error"
+  | "host.state.disabled"
+  | "host.state.offline" {
+  switch (state) {
+    case "connected":
+      return "host.state.connected";
+    case "connecting":
+      return "host.state.connecting";
+    case "auth-error":
+      return "host.state.auth-error";
+    case "disabled":
+      return "host.state.disabled";
+    default:
+      return "host.state.offline";
+  }
+}
+
+export function defaultLocalCwd(workspaces: WorkspaceSnapshot, sessions: SessionListState): string {
+  const localWorkspaces = workspaces.items.filter(
+    (item) => !item.remote && !String(item.workspaceId).startsWith("web-remote:") && item.path,
+  );
+  const activeSessionId = Object.values(sessions.byId).find(
+    (item) => (item.retainedBy.mainView ?? 0) > 0,
+  )?.id;
+  const activeWorkspace =
+    activeSessionId === undefined
+      ? undefined
+      : localWorkspaces.find((item) => item.sessionIds.includes(activeSessionId));
+  return activeWorkspace?.path ?? localWorkspaces[0]?.path ?? "";
+}
+
+export function resolveDraftModelSubmit(
+  item: {
+    readonly model?: string | undefined;
+    readonly thinkingOptionId?: string | undefined;
+  },
+  group: ModelProviderGroup | undefined,
+): { readonly model?: string; readonly thinkingOptionId?: HarnessThinkingOptionId } {
+  const model = item.model ?? "";
+  const validEfforts = group ? resolveThinkingEfforts(group, model) : [];
+  const rawThinking = item.thinkingOptionId ?? "";
+  const catalogReady = group !== undefined && group.models.length > 0;
+  const thinking = !catalogReady
+    ? rawThinking
+    : validEfforts.some((effort) => effort.id === rawThinking)
+      ? rawThinking
+      : "";
+  return {
+    ...(model.trim().length > 0 ? { model: selectionKeyToRoleModel(model) } : {}),
+    ...(thinking.length > 0
+      ? { thinkingOptionId: harnessThinkingOptionIdSchema.parse(thinking) }
+      : {}),
+  };
+}
+
+export function resolveRoleSubmitModelFields(
+  item: { readonly model?: string | undefined; readonly thinkingOptionId?: string | undefined },
+  currentRole: { readonly harnessId: string } | undefined,
+  rolesReady: boolean,
+  itemHarnessId: string | undefined,
+  group: ModelProviderGroup | undefined,
+): { readonly model?: string; readonly thinkingOptionId?: HarnessThinkingOptionId } {
+  const matches =
+    rolesReady && currentRole !== undefined && currentRole.harnessId === itemHarnessId;
+  return matches ? resolveDraftModelSubmit(item, group) : {};
+}
+
+export function resolveRoleDraftModelLabel(
+  catalog: ModelCatalog | null,
+  item: {
+    readonly model?: string | undefined;
+    readonly harnessId?: string | undefined;
+    readonly roleModelLabel?: string | undefined;
+  },
+  currentRole: { readonly harnessId: string; readonly model?: string | undefined } | undefined,
+): string | undefined {
+  if (currentRole === undefined) return item.roleModelLabel;
+  const harnessMatches = currentRole.harnessId === item.harnessId;
+  const displayModel = harnessMatches ? (item.model ?? currentRole.model) : currentRole.model;
+  return displayModel
+    ? roleModelDisplayName(catalog, currentRole.harnessId, displayModel)
+    : item.roleModelLabel;
+}
+
+export function nextUniqueDisplayName(
+  baseName: string,
+  existingDrafts: readonly DraftMember[],
+  roomMemberNames: ReadonlySet<string>,
+): string {
+  const used = new Set<string>(roomMemberNames);
+  for (const item of existingDrafts) {
+    const normalized = (item.displayName.trim() || item.defaultName).toLowerCase();
+    if (normalized.length > 0) used.add(normalized);
+  }
+  const trimmedBase = baseName.trim() || baseName;
+  if (!used.has(trimmedBase.toLowerCase())) return trimmedBase;
+  let seq = 2;
+  while (used.has(`${trimmedBase} ${String(seq)}`.toLowerCase())) {
+    seq += 1;
+  }
+  return `${trimmedBase} ${String(seq)}`;
 }

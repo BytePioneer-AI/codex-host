@@ -23,6 +23,7 @@ export function LazyGroupOverlays(props: LazyGroupOverlaysProps): ReactNode {
     const snap = groupStore.store.getSnapshot();
     return (
       snap.createModalOpen ||
+      snap.templateSave !== null ||
       snap.renameRoomId !== null ||
       snap.deleteRoomId !== null ||
       snap.deleteArchiving ||

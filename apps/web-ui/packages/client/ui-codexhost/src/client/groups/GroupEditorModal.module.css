@@ -1334,6 +1334,8 @@
     height: auto;
     max-height: min(90dvh, calc(100dvh - 20px));
     border-radius: var(--dsw-radius-lg);
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .header {
@@ -1358,8 +1360,8 @@
   .splitBody {
     display: flex;
     flex-direction: column;
-    overflow-y: auto;
-    overscroll-behavior: contain;
+    flex: none;
+    overflow: visible;
   }
 
   .pickerColumn {

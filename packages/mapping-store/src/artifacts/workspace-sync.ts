@@ -44,13 +44,13 @@ export interface WorkspaceSyncStoreContext {
 const WORKSPACE_SYNC_EXTENSION_BY_KIND: Readonly<Record<ArtifactKind, RegExp>> = {
   document: /\.(?:md|markdown)$/iu,
   diagram: /\.(?:mmd|mermaid|svg)$/iu,
-  web: /\.(?:html|htm)$/iu,
+  web: /\.(?:html|htm|jsx|tsx)$/iu,
 };
 
 const WORKSPACE_SYNC_EXTENSIONS_LABEL_BY_KIND: Readonly<Record<ArtifactKind, string>> = {
   document: ".md/.markdown",
   diagram: ".mmd/.mermaid/.svg",
-  web: ".html/.htm",
+  web: ".html/.htm/.jsx/.tsx",
 };
 
 function sha256Hex(buffer: Buffer): string {

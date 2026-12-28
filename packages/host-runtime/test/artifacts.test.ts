@@ -847,6 +847,58 @@ describe("ArtifactsService, RPC, CLI, and Control Routes", () => {
       expect(boundSvg.artifact.entryPath).toBe("diagram.svg");
       expect(boundSvg.artifact.workspaceSyncPath).toBe("docs/arch.svg");
 
+      // 3b. --kind web with --file *.tsx / *.jsx infers entryPath automatically and supports --bind-workspace
+      const tsxPath = path.join(workspaceDir, "reports", "Dashboard.tsx");
+      await mkdir(path.join(workspaceDir, "reports"), { recursive: true });
+      await writeFile(
+        tsxPath,
+        'import React from "react";\nexport default function App() { return <h1>KPI</h1>; }\n',
+        "utf8",
+      );
+      const boundTsx = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "KPI Dashboard",
+            "--kind",
+            "web",
+            "--file",
+            "reports/Dashboard.tsx",
+            "--bind-workspace",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as { artifact: { id: string; entryPath: string; workspaceSyncPath: string } };
+      expect(boundTsx.artifact.entryPath).toBe("Dashboard.tsx");
+      expect(boundTsx.artifact.workspaceSyncPath).toBe("reports/Dashboard.tsx");
+
+      const jsxPath = path.join(workspaceDir, "reports", "App.jsx");
+      await writeFile(
+        jsxPath,
+        "export default function App() { return <main>Hi</main>; }\n",
+        "utf8",
+      );
+      const createdJsx = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "JSX Widget",
+            "--kind",
+            "web",
+            "--file",
+            "reports/App.jsx",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as { artifact: { id: string; entryPath: string } };
+      expect(createdJsx.artifact.entryPath).toBe("App.jsx");
+
       // 4. Invalid extension or outside file rejects cleanly BEFORE creating an orphan artifact
       const countBeforeInvalid = (await service.list()).items.length;
       await expect(
@@ -983,7 +1035,7 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     const first = await ensureArtifactsSkill({ dataDirectory: dataDir });
     expect(first.status).toBe("installed");
     expect(first.version).toBe(ARTIFACTS_SKILL_VERSION);
-    expect(ARTIFACTS_SKILL_VERSION).toBe(4);
+    expect(ARTIFACTS_SKILL_VERSION).toBe(5);
     expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
       "d0197d667ce107c07a5668e9ac57e5a3ecb2f7708a33945165f20eb8b15943c4",
     );
@@ -993,6 +1045,9 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
       "16d24f31a15bfe973bb1f800f8e7e9a4f1e50fc838f9c4d882a55ed380cc4a91",
     );
+    expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
+      "bd2c56452126c8d960f5290c60af721fa6caff58359af79e8f6657b64c9d0a8a",
+    );
     expect(first.path).toBe(path.join(dataDir, "skills", "codexhost-artifacts", "SKILL.md"));
     const content = await readFile(first.path, "utf8");
     expect(content).toContain("codexhost artifact");
@@ -1000,6 +1055,9 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     expect(content).toContain("connect-src 'none'");
     expect(content).toContain("about:srcdoc");
     expect(content).toContain("diagram.mmd");
+    expect(content).toContain("App.tsx");
+    expect(content).toContain("React / JSX / TSX");
+    expect(content).toContain("export default function App()");
     expect(content).toContain("artifact comments <artifactId> list");
     expect(content).toContain("--bind-workspace");
     expect(content).toContain("Workspace-Bound Project Deliverables");

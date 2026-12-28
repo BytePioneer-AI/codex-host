@@ -322,12 +322,52 @@ function defaultEntryForKind(kind: string): string {
   return "document.md";
 }
 
+function inferReactEntryName(rawPath: string): string {
+  const base = path.basename(rawPath.replaceAll("\\", "/"));
+  if (
+    base.length > 0 &&
+    !base.startsWith(".") &&
+    !base.includes(":") &&
+    /\.(?:tsx|jsx)$/iu.test(base)
+  ) {
+    return base;
+  }
+  return /\.jsx$/iu.test(rawPath) ? "App.jsx" : "App.tsx";
+}
+
 function inferDefaultEntryForCreate(kind: string, fileSpecs: readonly string[]): string {
   if (kind === "diagram" && fileSpecs.length === 1) {
     const spec = fileSpecs[0]!;
     const eqIndex = spec.indexOf("=");
     if (eqIndex <= 0 && /\.svg$/iu.test(spec)) {
       return "diagram.svg";
+    }
+  }
+  if (kind === "web" && fileSpecs.length > 0) {
+    if (fileSpecs.length === 1) {
+      const spec = fileSpecs[0]!;
+      const eqIndex = spec.indexOf("=");
+      if (eqIndex > 0) {
+        const relPath = spec.slice(0, eqIndex);
+        if (/\.(?:tsx|jsx)$/iu.test(relPath)) return relPath;
+      } else if (/\.(?:tsx|jsx)$/iu.test(spec)) {
+        return inferReactEntryName(spec);
+      }
+    } else {
+      for (const spec of fileSpecs) {
+        const eqIndex = spec.indexOf("=");
+        if (eqIndex > 0) {
+          const relPath = spec.slice(0, eqIndex);
+          if (/(?:^|\/)App\.(?:tsx|jsx)$/iu.test(relPath)) return relPath;
+        }
+      }
+      for (const spec of fileSpecs) {
+        const eqIndex = spec.indexOf("=");
+        if (eqIndex > 0) {
+          const relPath = spec.slice(0, eqIndex);
+          if (/\.(?:tsx|jsx)$/iu.test(relPath)) return relPath;
+        }
+      }
     }
   }
   return defaultEntryForKind(kind);

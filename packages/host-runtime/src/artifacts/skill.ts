@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { codexhostDataDirectory } from "../external-clients.js";
 
-export const ARTIFACTS_SKILL_VERSION = 4;
+export const ARTIFACTS_SKILL_VERSION = 5;
 export const ARTIFACTS_SKILL_NAME = "codexhost-artifacts";
 const ARTIFACTS_SKILL_RELATIVE_PATH = path.join("skills", ARTIFACTS_SKILL_NAME, "SKILL.md");
 
@@ -12,6 +12,7 @@ export const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "d0197d667ce107c07a5668e9ac57e5a3ecb2f7708a33945165f20eb8b15943c4",
   "d1d341459d4af4b547e1cfa8537d9ebd2e7802927d9901bad736fcf2e8746aaf",
   "16d24f31a15bfe973bb1f800f8e7e9a4f1e50fc838f9c4d882a55ed380cc4a91",
+  "bd2c56452126c8d960f5290c60af721fa6caff58359af79e8f6657b64c9d0a8a",
 ];
 
 export const CODEXHOST_ARTIFACTS_SKILL = `---
@@ -38,13 +39,14 @@ Use this CLI only inside a CodexHost-managed session (where \`CODEXHOST_CLI_PATH
     proposals, audit reports, runbooks, and long-form writing.
   - \`--kind diagram\` (entry \`diagram.mmd\` or \`diagram.svg\`): standalone Mermaid or pure-SVG
     architecture, sequence, state, and data-flow diagrams.
-  - \`--kind web\` (entry \`index.html\`): self-contained offline interactive HTML/CSS/JS bundles,
-    dashboards, prototypes, and visual reports.
+  - \`--kind web\` (entry \`index.html\`, \`App.tsx\`, or \`App.jsx\`): self-contained offline interactive
+    HTML/CSS/JS or React/JSX/TSX bundles, dashboards, prototypes, and visual reports.
 - **Workspace-Bound Project Deliverables**:
   - When the user asks in a project workspace to write or generate a complete standalone document
     (design doc, proposal, spec, PRD, research/evaluation/audit report, checklist, etc. as
     \`.md\`/\`.markdown\`), standalone architecture/flow diagram (\`.mmd\`/\`.mermaid\`/\`.svg\`),
-    or standalone previewable interactive web page/report/prototype (self-contained \`.html\`/\`.htm\`)
+    or standalone previewable interactive web page/report/prototype (self-contained
+    \`.html\`/\`.htm\`/\`.jsx\`/\`.tsx\`)
     — **even when the user specifies a destination path inside the project** (e.g.
     \`docs/design.md\`, \`docs/arch.svg\`, \`reports/dashboard.html\`) — first write the local project
     file, then immediately register and bind it via:
@@ -82,6 +84,18 @@ Use this CLI only inside a CodexHost-managed session (where \`CODEXHOST_CLI_PATH
   - Rendered inside an offline opaque-origin \`about:srcdoc\` sandbox (\`origin === "null"\`, no
     \`allow-same-origin\`) with **\`connect-src 'none'\`**: all network requests (\`fetch\`, \`XHR\`,
     \`WebSocket\`, external CDNs, remote fonts, remote images) are blocked.
+  - Supports **both** classic static \`index.html\` bundles **and** direct single-file or multi-file
+    **React / JSX / TSX components** (e.g. \`--kind web --entry App.tsx --file App.tsx\` or
+    \`App.jsx\`; omitting \`--entry\` with \`--file *.tsx|*.jsx\` auto-infers the entry filename), as
+    well as HTML containing inline \`<script type="text/jsx|text/tsx|text/babel">\`.
+  - In React/JSX/TSX artifacts, import directly from \`"react"\` (e.g.
+    \`import React, { useState, useMemo } from "react"\`), export a root component via
+    \`export default function App()\` (or \`export function App()\`), and split optional local modules
+    using relative paths (\`./Card.tsx\`, \`./data.ts\`, \`./data.json\`, \`./styles.css\`). The
+    sandbox bundles an offline React 19 runtime, automatically inherits host \`--dsw-*\` light/dark
+    theme variables (\`html[data-theme="dark"]\`), and wraps rendering in an \`ErrorBoundary\`.
+    Never import external npm packages or external CDN scripts/styles (no Tailwind CDN, no esm.sh,
+    no unpkg).
   - Keep UI/slide/route state in JS memory rather than relying on \`history.pushState\`/\`replaceState\`
     URL changes, \`localStorage\`/\`sessionStorage\`, or \`document.cookie\`, and guard optional
     browser APIs (\`requestFullscreen()\`, \`window.print()\`, clipboard) with \`try/catch\` or

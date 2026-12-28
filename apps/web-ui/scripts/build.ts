@@ -21,6 +21,7 @@ import { extname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
+import { build as buildEsbuild } from "esbuild";
 import { build as buildShell } from "vite";
 import { build as buildTsdown } from "tsdown";
 import type { TsdownBundle, UserConfig } from "tsdown";
@@ -95,18 +96,56 @@ if (!watch || values["legacy-plugins"]) {
   }
 }
 
-/** Update `dist/asset-integrity.json` with `codexhost-settings.js` after copying it in. */
-function appendSettingsIntegrity(targetDist: string): void {
-  const settingsPath = join(targetDist, "codexhost-settings.js");
+/** Update `dist/asset-integrity.json` with a static asset placed directly into `targetDist`. */
+function appendDistAssetIntegrity(targetDist: string, fileName: string): void {
+  const assetPath = join(targetDist, fileName);
   const manifestPath = join(targetDist, "asset-integrity.json");
-  if (!existsSync(settingsPath) || !existsSync(manifestPath)) return;
+  if (!existsSync(assetPath) || !existsSync(manifestPath)) return;
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, string>;
-  const digest = createHash("sha256").update(readFileSync(settingsPath)).digest("base64");
-  manifest["/codexhost-settings.js"] = `sha256-${digest}`;
+  const digest = createHash("sha256").update(readFileSync(assetPath)).digest("base64");
+  manifest[`/${fileName}`] = `sha256-${digest}`;
   const sorted = Object.fromEntries(
     Object.entries(manifest).sort(([left], [right]) => left.localeCompare(right)),
   );
   writeFileSync(manifestPath, `${JSON.stringify(sorted, null, 2)}\n`);
+}
+
+/**
+ * Bundle an offline React 19 + ReactDOMClient + JSX runtime IIFE into `dist/artifact-react-runtime.js`
+ * so React/JSX/TSX Web Artifacts run with zero external CDN requests and zero main-bundle bloat.
+ */
+async function buildArtifactReactRuntime(targetDist: string): Promise<void> {
+  const outfile = join(targetDist, "artifact-react-runtime.js");
+  const entrySource = [
+    'import * as React from "react";',
+    'import * as ReactDOMClient from "react-dom/client";',
+    'import * as ReactJsxRuntime from "react/jsx-runtime";',
+    "globalThis.__CODEXHOST_REACT__ = Object.freeze({",
+    "  React,",
+    "  ReactDOMClient,",
+    "  ReactJsxRuntime,",
+    "});",
+  ].join("\n");
+  await buildEsbuild({
+    stdin: {
+      contents: entrySource,
+      resolveDir: root,
+      sourcefile: "artifact-react-runtime-entry.js",
+      loader: "js",
+    },
+    bundle: true,
+    format: "iife",
+    platform: "browser",
+    target: ["es2020"],
+    minify: true,
+    legalComments: "none",
+    define: {
+      "process.env.NODE_ENV": '"production"',
+    },
+    outfile,
+    logLevel: "warning",
+  });
+  appendDistAssetIntegrity(targetDist, "artifact-react-runtime.js");
 }
 
 /** Pre-compress eligible static assets into sibling `.br` (q11) and `.gz` (level 9) files. */
@@ -165,8 +204,9 @@ if (!watch) {
   });
   if (existsSync(settingsPage)) {
     copyFileSync(settingsPage, settingsTarget);
-    appendSettingsIntegrity(distDir);
+    appendDistAssetIntegrity(distDir, "codexhost-settings.js");
   }
+  await buildArtifactReactRuntime(distDir);
   const compressedCount = await precompressDistAssets(distDir);
   console.log(
     `codexhost web: pre-compressed ${String(compressedCount)} static asset(s) (.br + .gz)`,
@@ -178,6 +218,7 @@ if (!watch) {
     build: { outDir: distDir, watch: {}, emptyOutDir: false },
   });
   if (existsSync(settingsPage)) copyFileSync(settingsPage, settingsTarget);
+  await buildArtifactReactRuntime(distDir);
   console.log("codexhost web: watching unified browser bundle");
   const stop = async (): Promise<void> => {
     if ("close" in shell) await shell.close();

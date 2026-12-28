@@ -532,7 +532,8 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.groupOpenSessionBtn {
+.groupOpenSessionBtn,
+.groupOpenBookBtn {
   flex: none;
   color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
@@ -695,6 +696,7 @@
   .toolbarButton,
   .toolbarRight .searchField,
   .groupOpenSessionBtn,
+  .groupOpenBookBtn,
   .groupToggle {
     min-height: 44px;
     height: 44px;

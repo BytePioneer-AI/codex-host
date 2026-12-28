@@ -15,6 +15,7 @@ import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowUpRight01Icon,
+  BookOpen01Icon,
   BrowserIcon,
   CheckmarkSquare02Icon,
   Delete02Icon,
@@ -55,7 +56,13 @@ import { ActiveSharesPanel } from "./ActiveSharesPanel.tsx";
 import { ArtifactCreateDeck } from "./ArtifactCreateDeck.tsx";
 import { ArtifactLibraryCard } from "./ArtifactLibraryCard.tsx";
 import { ArtifactLibraryFilterPopover } from "./ArtifactLibraryFilterPopover.tsx";
+import { ArtifactProjectBookView } from "./ArtifactProjectBookView.tsx";
 import { ArtifactRollingNumber } from "./ArtifactRollingNumber.tsx";
+import {
+  PROJECT_BOOK_ALL_KEY,
+  PROJECT_BOOK_UNLINKED_KEY,
+  normalizeBookProjectKey,
+} from "./project-book-tree.ts";
 import {
   countActiveLibraryFilters,
   EMPTY_LIBRARY_FILTERS,
@@ -105,11 +112,15 @@ const noopSubscribe = (): (() => void) => () => {};
 const getEmptySessions = (): SessionListState => EMPTY_SESSIONS_STATE;
 const GROUP_COLLAPSE_EXIT_MS = 140;
 
+type LibraryViewMode = LibraryGroupBy | "book";
+
 interface ArtifactGroupSectionProps {
   readonly group: ArtifactLibraryGroup;
   readonly collapsed: boolean;
   readonly onToggleCollapse: (groupKey: string) => void;
   readonly onOpenSession?: ((sessionId: string) => void) | undefined;
+  readonly onOpenProjectBook?:
+    ((projectKey: string, firstArtifactId: string | null) => void) | undefined;
   readonly renderCard: (item: ArtifactSummary) => ReactNode;
   readonly t: ArtifactsLibraryPageProps["t"];
 }
@@ -119,6 +130,7 @@ function ArtifactGroupSection({
   collapsed,
   onToggleCollapse,
   onOpenSession,
+  onOpenProjectBook,
   renderCard,
   t,
 }: ArtifactGroupSectionProps): ReactNode {
@@ -184,6 +196,23 @@ function ArtifactGroupSection({
               {t("library.openSession")}
             </Button>
           )}
+
+        {group.kind === "project" && onOpenProjectBook !== undefined && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className={css.groupOpenBookBtn}
+            icon={<UiIcon icon={BookOpen01Icon} size={13} />}
+            onClick={() => {
+              const targetProjectKey = group.isUnlinked
+                ? PROJECT_BOOK_UNLINKED_KEY
+                : normalizeBookProjectKey(group.subtitle ?? group.items[0]?.projectPath);
+              onOpenProjectBook(targetProjectKey, group.items[0]?.id ?? null);
+            }}
+          >
+            {t("library.openProjectBook")}
+          </Button>
+        )}
       </div>
 
       {mounted && (
@@ -207,7 +236,10 @@ export function ArtifactsLibraryPage({
   const toastSeqRef = useRef(1);
   const [pageWidth, setPageWidth] = useState(1120);
   const [tab, setTab] = useState<LibraryTab>("all");
-  const [groupBy, setGroupBy] = useState<LibraryGroupBy>("flat");
+  const [viewMode, setViewMode] = useState<LibraryViewMode>("flat");
+  const [lastGridMode, setLastGridMode] = useState<LibraryGroupBy>("flat");
+  const [bookProjectKey, setBookProjectKey] = useState<string>(PROJECT_BOOK_ALL_KEY);
+  const [bookActiveId, setBookActiveId] = useState<string | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<ArtifactLibraryFilters>(EMPTY_LIBRARY_FILTERS);
@@ -234,7 +266,15 @@ export function ArtifactsLibraryPage({
     setToast({ id: toastSeqRef.current, text, ...(tone !== undefined ? { tone } : {}) });
   }, []);
 
-  const lib = useArtifactsLibrary({ tab, query, onNotify: notify, t });
+  const isTrash = tab === "trash";
+  const isBookView = !isTrash && viewMode === "book";
+
+  const lib = useArtifactsLibrary({
+    tab: isBookView ? "all" : tab,
+    query: isBookView ? "" : query,
+    onNotify: notify,
+    t,
+  });
 
   useEffect(() => {
     const recordVisit = (): void => {
@@ -260,7 +300,6 @@ export function ArtifactsLibraryPage({
   }, []);
 
   const isCompactViewport = pageWidth < 640;
-  const isTrash = tab === "trash";
 
   const exitMultiSelect = useCallback(() => {
     setMultiSelectMode(false);
@@ -297,11 +336,12 @@ export function ArtifactsLibraryPage({
     [t],
   );
 
-  const groupTabs = useMemo<readonly SlidingTabOption<LibraryGroupBy>[]>(
+  const groupTabs = useMemo<readonly SlidingTabOption<LibraryViewMode>[]>(
     () => [
       { value: "flat", label: t("library.groupByFlat") },
       { value: "session", label: t("library.groupBySession") },
       { value: "project", label: t("library.groupByProject") },
+      { value: "book", label: t("library.groupByBook") },
     ],
     [t],
   );
@@ -339,9 +379,9 @@ export function ArtifactsLibraryPage({
 
   const groups = useMemo(
     () =>
-      isTrash || groupBy === "flat"
+      isTrash || viewMode === "flat" || viewMode === "book"
         ? []
-        : groupArtifactsForLibrary(filteredItems, groupBy, {
+        : groupArtifactsForLibrary(filteredItems, viewMode, {
             sessionsById: sessionsState.byId,
             labels: {
               deletedSession: t("library.deletedSession"),
@@ -350,7 +390,58 @@ export function ArtifactsLibraryPage({
               untitledSession: t("library.untitledSession"),
             },
           }),
-    [filteredItems, groupBy, isTrash, sessionsState.byId, t],
+    [filteredItems, isTrash, sessionsState.byId, t, viewMode],
+  );
+
+  const handleViewModeChange = useCallback(
+    (nextMode: LibraryViewMode) => {
+      if (nextMode === "book") {
+        if (viewMode !== "book") setLastGridMode(viewMode);
+        exitMultiSelect();
+        setBookProjectKey(
+          filters.projects.length === 1
+            ? normalizeBookProjectKey(filters.projects[0])
+            : PROJECT_BOOK_ALL_KEY,
+        );
+        setBookActiveId(null);
+        setViewMode("book");
+        return;
+      }
+      setLastGridMode(nextMode);
+      setViewMode(nextMode);
+    },
+    [exitMultiSelect, filters.projects, viewMode],
+  );
+
+  const handleOpenProjectBook = useCallback(
+    (projectKey: string, firstArtifactId: string | null) => {
+      if (viewMode !== "book") setLastGridMode(viewMode);
+      exitMultiSelect();
+      setBookProjectKey(projectKey);
+      setBookActiveId(firstArtifactId);
+      setViewMode("book");
+    },
+    [exitMultiSelect, viewMode],
+  );
+
+  const handleBookProjectKeyChange = useCallback((nextProjectKey: string) => {
+    setBookProjectKey(nextProjectKey);
+    setBookActiveId(null);
+  }, []);
+
+  const handleSelectBookArtifact = useCallback(
+    (artifactId: string | null) => {
+      setBookActiveId(artifactId);
+      if (artifactId !== null && changedIds.has(artifactId)) {
+        setSeenIds((prev) => {
+          if (prev.has(artifactId)) return prev;
+          const next = new Set(prev);
+          next.add(artifactId);
+          return next;
+        });
+      }
+    },
+    [changedIds],
   );
 
   const toggleGroupCollapsed = useCallback((groupKey: string) => {
@@ -584,6 +675,22 @@ export function ArtifactsLibraryPage({
             t={t}
           />
         </main>
+      ) : isBookView ? (
+        <ArtifactProjectBookView
+          items={lib.items}
+          projectKey={bookProjectKey}
+          activeArtifactId={bookActiveId}
+          changedIds={changedIds}
+          sessionsById={sessionsState.byId}
+          onProjectKeyChange={handleBookProjectKeyChange}
+          onSelectArtifact={handleSelectBookArtifact}
+          onOpenOriginSession={onOpenSession}
+          onBackToGrid={() => setViewMode(lastGridMode)}
+          onDeleted={() => {
+            artifactsStore.notifyMutation();
+          }}
+          t={t}
+        />
       ) : (
         <div className={css.scroller}>
           <div className={css.container}>
@@ -646,9 +753,9 @@ export function ArtifactsLibraryPage({
                         variant="tray"
                         size="sm"
                         options={groupTabs}
-                        value={groupBy}
+                        value={viewMode}
                         aria-label={t("library.groupByAria")}
-                        onChange={setGroupBy}
+                        onChange={handleViewModeChange}
                         className={css.groupTabs}
                       />
                     )}
@@ -851,9 +958,9 @@ export function ArtifactsLibraryPage({
                         </div>
                       )}
                     </div>
-                  ) : !isTrash && groupBy !== "flat" ? (
+                  ) : !isTrash && viewMode !== "flat" && viewMode !== "book" ? (
                     <>
-                      <div className={css.groupList} data-artifacts-group-list={groupBy}>
+                      <div className={css.groupList} data-artifacts-group-list={viewMode}>
                         {groups.map((group) => (
                           <ArtifactGroupSection
                             key={group.key}
@@ -861,6 +968,7 @@ export function ArtifactsLibraryPage({
                             collapsed={collapsedGroups.has(group.key)}
                             onToggleCollapse={toggleGroupCollapsed}
                             onOpenSession={onOpenSession}
+                            onOpenProjectBook={handleOpenProjectBook}
                             renderCard={renderCard}
                             t={t}
                           />

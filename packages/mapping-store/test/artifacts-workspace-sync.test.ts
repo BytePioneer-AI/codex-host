@@ -36,20 +36,26 @@ describe("Workspace sync allowlist, auto two-way sync, backup protection, and de
       "reports/dashboard.html",
     );
     expect(validateWorkspaceSyncRelPath("reports/page.htm", "web")).toBe("reports/page.htm");
+    expect(validateWorkspaceSyncRelPath("reports/App.tsx", "web")).toBe("reports/App.tsx");
+    expect(validateWorkspaceSyncRelPath("reports/Widget.jsx", "web")).toBe("reports/Widget.jsx");
 
     const invalidCases: Array<readonly [string, "document" | "diagram" | "web" | undefined]> = [
       ["docs/page.html", "document"],
       ["docs/arch.svg", "document"],
       ["docs/app.ts", "document"],
+      ["docs/App.tsx", "document"],
       ["docs/spec.md", "diagram"],
       ["docs/page.html", "diagram"],
+      ["docs/Widget.jsx", "diagram"],
       ["docs/spec.md", "web"],
       ["docs/arch.svg", "web"],
       ["docs/app.js", "web"],
+      ["docs/app.ts", "web"],
       ["../escape.html", "web"],
       ["/abs/arch.svg", "diagram"],
       [".hidden/arch.svg", "diagram"],
       ["reports/.secret.html", "web"],
+      ["reports/.secret.tsx", "web"],
     ];
     for (const [badPath, kind] of invalidCases) {
       expect(() => validateWorkspaceSyncRelPath(badPath, kind)).toThrowError(
@@ -156,6 +162,39 @@ describe("Workspace sync allowlist, auto two-way sync, backup protection, and de
       });
       expect(pulledHtml.state).toBe("synced");
       expect(pulledHtml.detail!.files[0]!.mediaType).toBe("text/html");
+
+      // Bind & push/pull React .tsx web artifact preserves application/typescript mediaType
+      const tsxArt = await store.create({
+        kind: "web",
+        title: "Interactive KPI Board",
+        entryPath: "App.tsx",
+        files: [{ path: "App.tsx", data: "export default function App() { return <h1>v1</h1>; }" }],
+        projectPath: projectDir,
+      });
+      await store.workspaceSync({
+        artifactId: tsxArt.artifact.id,
+        action: "bind",
+        relPath: "reports/App.tsx",
+      });
+      await store.workspaceSync({
+        artifactId: tsxArt.artifact.id,
+        action: "push",
+        baseVersion: 1,
+        expectedDiskSha256: null,
+      });
+      await writeFile(
+        path.join(projectDir, "reports/App.tsx"),
+        "export default function App() { return <h1>v2</h1>; }",
+        "utf8",
+      );
+      const pulledTsx = await store.workspaceSync({
+        artifactId: tsxArt.artifact.id,
+        action: "pull",
+        baseVersion: 1,
+      });
+      expect(pulledTsx.state).toBe("synced");
+      expect(pulledTsx.headVersion).toBe(2);
+      expect(pulledTsx.detail!.files[0]!.mediaType).toBe("application/typescript");
     } finally {
       store.close();
     }

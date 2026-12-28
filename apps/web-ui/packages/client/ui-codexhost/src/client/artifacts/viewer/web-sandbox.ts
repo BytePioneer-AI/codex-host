@@ -12,6 +12,14 @@ import {
   type ReadHtmlRelative,
 } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/html-sandbox";
 import type { ArtifactReadFileResult } from "@codexhost/shared-contracts/artifacts";
+import { hasInlineJsxScript, isReactWebEntryPath } from "./web-jsx-transpiler.ts";
+import {
+  buildArtifactReactHtml,
+  resolveArtifactRelativePath,
+  transformInlineJsxHtml,
+} from "./web-react-sandbox.ts";
+
+export { resolveArtifactRelativePath };
 
 export const ARTIFACT_WEB_HOST_CHANNEL = "codexhost-artifact-host";
 export const ARTIFACT_WEB_FRAME_CHANNEL = "codexhost-artifact-frame";
@@ -90,30 +98,6 @@ export function decodeArtifactFileBytes(result: ArtifactReadFileResult): Uint8Ar
   const copy = new Uint8Array(new ArrayBuffer(encoded.byteLength));
   copy.set(encoded);
   return copy;
-}
-
-export function resolveArtifactRelativePath(entryPath: string, reference: string): string | null {
-  const cleanRef = reference.split(/[?#]/u)[0]?.trim() ?? "";
-  if (
-    cleanRef.length === 0 ||
-    /^(?:[a-z][a-z\d+.-]*:|[/\\])/iu.test(cleanRef) ||
-    cleanRef.includes("\0")
-  ) {
-    return null;
-  }
-  const baseSegments = entryPath.split("/").slice(0, -1);
-  const refSegments = cleanRef.split("/");
-  const stack = [...baseSegments];
-  for (const seg of refSegments) {
-    if (seg === "" || seg === ".") continue;
-    if (seg === "..") {
-      if (stack.length === 0) return null;
-      stack.pop();
-    } else {
-      stack.push(seg);
-    }
-  }
-  return stack.length > 0 ? stack.join("/") : null;
 }
 
 function escapeInlineJson(value: unknown): string {
@@ -245,6 +229,9 @@ function buildSelector(el){
   }
   return parts.join(" > ");
 }
+window.__codexhostReportError=function(msg){
+  post("error",{message:String(msg||"Runtime error").slice(0,400)});
+};
 window.addEventListener("error",function(e){
   post("error",{message:String(e.message||"Script error").slice(0,400),line:typeof e.lineno==="number"?e.lineno:undefined});
 });
@@ -322,7 +309,7 @@ export function injectArtifactWebHead(
   return `<!doctype html><html><head>${headBlock}</head><body>${rawHtml}</body></html>`;
 }
 
-/** Bundle a multi-file Web Artifact into an offline srcdoc using the shared html-sandbox packer. */
+/** Bundle a multi-file Web Artifact (HTML or offline React JSX/TSX) into an offline srcdoc. */
 export async function buildArtifactWebSrcDoc(options: {
   readonly entryHtmlBytes: Uint8Array<ArrayBuffer>;
   readonly entryPath: string;
@@ -334,7 +321,23 @@ export async function buildArtifactWebSrcDoc(options: {
   ) => Promise<Uint8Array<ArrayBuffer>>;
   readonly signal: AbortSignal;
 }): Promise<string> {
-  const rawHtml = decodeText(options.entryHtmlBytes);
+  const decodedEntry = decodeText(options.entryHtmlBytes);
+  let rawHtml = decodedEntry;
+  if (isReactWebEntryPath(options.entryPath)) {
+    rawHtml = await buildArtifactReactHtml({
+      entryCode: decodedEntry,
+      entryPath: options.entryPath,
+      readRelativeFile: options.readRelativeFile,
+      signal: options.signal,
+    });
+  } else if (hasInlineJsxScript(decodedEntry)) {
+    rawHtml = await transformInlineJsxHtml({
+      html: decodedEntry,
+      entryPath: options.entryPath,
+      readRelativeFile: options.readRelativeFile,
+      signal: options.signal,
+    });
+  }
   const preparedHtml = injectArtifactWebHead(
     rawHtml,
     options.mountGeneration,

@@ -38,7 +38,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal class HostListActivity : NativeActivity() {
+internal class ComputersActivity : NativeActivity() {
     private val accountStore by lazy { AccountStore.getInstance(applicationContext) }
     private val adapter = ComputerRows()
     private lateinit var accountSignInButton: MaterialButton
@@ -93,8 +93,8 @@ internal class HostListActivity : NativeActivity() {
         bottomCtaContainer = findViewById(R.id.bottomCtaContainer)
 
         recyclerView = findViewById<RecyclerView>(R.id.hostRecyclerView).apply {
-            layoutManager = LinearLayoutManager(this@HostListActivity)
-            adapter = this@HostListActivity.adapter
+            layoutManager = LinearLayoutManager(this@ComputersActivity)
+            adapter = this@ComputersActivity.adapter
         }
 
         val openPair = { if (!deleting) startActivity(PairHostActivity.intent(this)) }
@@ -127,13 +127,15 @@ internal class HostListActivity : NativeActivity() {
         PopupMenu(this, anchor).apply {
             menu.add(0, MENU_SETTINGS, 0, R.string.settings_title)
             menu.add(0, MENU_NOTIFICATIONS, 1, R.string.notify_settings)
-            menu.add(0, MENU_CHECK_UPDATE, 2, R.string.check_update)
+            menu.add(0, MENU_LAUNCHER_ICON, 2, R.string.launcher_icon_title)
+            menu.add(0, MENU_CHECK_UPDATE, 3, R.string.check_update)
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
-                    MENU_SETTINGS -> AppSettingsDialog.show(this@HostListActivity)
+                    MENU_SETTINGS -> AppSettingsDialog.show(this@ComputersActivity)
                     MENU_NOTIFICATIONS -> showNotificationSettings()
+                    MENU_LAUNCHER_ICON -> launcherIconPicker.show()
                     MENU_CHECK_UPDATE -> HostActions.checkForUpdates(
-                        this@HostListActivity,
+                        this@ComputersActivity,
                         { checking },
                         { checking = it },
                         ::openInBrowser,
@@ -251,7 +253,7 @@ internal class HostListActivity : NativeActivity() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: AccountAuthExpiredException) {
-                AccountDialogs.clearAccountCachedHostsAndProfiles(this@HostListActivity, keepUserId = null)
+                AccountDialogs.clearAccountCachedHostsAndProfiles(this@ComputersActivity, keepUserId = null)
                 cachedAccountDevices = emptyList()
                 updateAccountUi()
                 refresh()
@@ -422,7 +424,7 @@ internal class HostListActivity : NativeActivity() {
 
         private fun showRowMenu() {
             val current = currentItem?.localProfile ?: return
-            PopupMenu(this@HostListActivity, moreButton).apply {
+            PopupMenu(this@ComputersActivity, moreButton).apply {
                 menu.add(0, MENU_RENAME, 0, R.string.rename)
                 menu.add(0, MENU_DELETE, 1, R.string.delete)
                 setOnMenuItemClickListener { item ->
@@ -468,7 +470,7 @@ internal class HostListActivity : NativeActivity() {
             val isDirect = !isRelay && (device.hasDirectOriginEntry || local != null)
             when {
                 isRelay -> {
-                    val accent = ContextCompat.getColor(this@HostListActivity, R.color.brand_emerald_text)
+                    val accent = ContextCompat.getColor(this@ComputersActivity, R.color.brand_emerald_text)
                     iconTile.setBackgroundResource(R.drawable.bg_card_icon_secure)
                     hostIcon.setColorFilter(accent)
                     transportBadge.isVisible = true
@@ -479,7 +481,7 @@ internal class HostListActivity : NativeActivity() {
                     transportText.setText(R.string.account_reachability_relay)
                 }
                 isDirect -> {
-                    val accent = ContextCompat.getColor(this@HostListActivity, R.color.warn_amber)
+                    val accent = ContextCompat.getColor(this@ComputersActivity, R.color.warn_amber)
                     iconTile.setBackgroundResource(R.drawable.bg_card_icon_local)
                     hostIcon.setColorFilter(accent)
                     transportBadge.isVisible = true
@@ -490,7 +492,7 @@ internal class HostListActivity : NativeActivity() {
                     transportText.setText(R.string.account_reachability_lan)
                 }
                 else -> {
-                    val muted = ContextCompat.getColor(this@HostListActivity, R.color.text_secondary)
+                    val muted = ContextCompat.getColor(this@ComputersActivity, R.color.text_secondary)
                     iconTile.setBackgroundResource(R.drawable.bg_card_icon_offline)
                     hostIcon.setColorFilter(muted)
                     transportBadge.isVisible = false
@@ -525,7 +527,7 @@ internal class HostListActivity : NativeActivity() {
                 NetworkSecurityPolicy.isPrivateOrLoopback(parsedOrigin) &&
                 (parsedRelayOrigin == null || parsedRelayOrigin.secure || NetworkSecurityPolicy.isPrivateOrLoopback(parsedRelayOrigin))
             val accent = ContextCompat.getColor(
-                this@HostListActivity,
+                this@ComputersActivity,
                 if (secure) R.color.brand_emerald_text else R.color.warn_amber,
             )
             iconTile.setBackgroundResource(if (secure) R.drawable.bg_card_icon_secure else R.drawable.bg_card_icon_local)
@@ -557,5 +559,6 @@ internal class HostListActivity : NativeActivity() {
         private const val MENU_SETTINGS = 3
         private const val MENU_NOTIFICATIONS = 4
         private const val MENU_CHECK_UPDATE = 5
+        private const val MENU_LAUNCHER_ICON = 6
     }
 }

@@ -21,6 +21,14 @@ Inside a session, the WebView runs full-bleed with zero swipe-gesture conflicts;
 
 With no saved computers, the app shows a two-step guide on first launch. It introduces local agents and encrypted relay, then offers optional task alerts and a choice of QR scanning or manual link entry. Only scanning requests camera access. No account is required. Skipping, backing out of the welcome screen, or choosing a pairing method completes the guide. Devices with saved computers skip it automatically. Removing the last computer exposes **View Guide** on the empty list without restarting onboarding.
 
+## Home screen icon
+
+Open **Your computers → More options → Home screen icon**, select one of the four bundled icons and tap **Apply**. This works before pairing and with older Web servers. **Check for updates** is also in **More options**.
+
+When the connected Web UI and WebView support the picker, **Settings → Appearance → Home screen icon** opens the same native dialog. The paired, visible main frame can request the dialog through `__codexhostAndroidLauncherIcon`. Only the native confirmation changes the launcher entry. Android stores the choice on this device across computer switches and app updates. **In-app icon** controls the sidebar and tabs for the current connection.
+
+The classic launcher alias retains the original `HostListActivity` component name for upgrades. Each alias starts the same task through a short-lived activity so switching icons can preserve the open session. Some launchers take time to refresh or move the icon.
+
 ## Pairing and security
 
 - Scan the computer’s `<origin>#token=<secret>` QR code or enter its address and token manually. Native login sends `POST /api/auth/login` as JSON without redirects or an `Origin` header. The token never becomes a WebView URL. A successful response must include the expected host-only, HttpOnly sign-in cookie (`__Host-codexhost_token` on HTTPS; `codexhost_token` or instance-scoped `codexhost_token_<12hex>` on plain HTTP). `401` means the token is invalid; `429` prompts the user to wait.

@@ -35,6 +35,7 @@ export interface SuspendedPrewarmDraft {
   readonly requestedModel?: ExternalThread["requestedModel"];
   readonly requestedThinkingOptionId?: ExternalThread["requestedThinkingOptionId"];
   readonly requestedPermissionModeId?: ExternalThread["requestedPermissionModeId"];
+  readonly deferredCreateSelectionInspect?: boolean;
 }
 
 export type PrewarmRestoreResult =
@@ -62,7 +63,10 @@ export class ExternalThreadPrewarms {
   }
 
   /** Record a blueprint while removing an idle-reclaimed unsubmitted prewarm. */
-  suspend(thread: ExternalThread): void {
+  suspend(
+    thread: ExternalThread,
+    options?: { readonly deferredCreateSelectionInspect?: boolean },
+  ): void {
     // A submission already removed its lease; keep the rebuilt draft out of the prewarm registry.
     if (this.#threads.delete(thread.id)) this.#adoptedSuspended.delete(thread.id);
     else this.#adoptedSuspended.add(thread.id);
@@ -80,6 +84,7 @@ export class ExternalThreadPrewarms {
       ...(requestedModel ? { requestedModel } : {}),
       ...(requestedThinkingOptionId ? { requestedThinkingOptionId } : {}),
       ...(requestedPermissionModeId ? { requestedPermissionModeId } : {}),
+      ...(options?.deferredCreateSelectionInspect ? { deferredCreateSelectionInspect: true } : {}),
     });
     if (this.#suspended.size > MAX_SUSPENDED_PREWARMS) {
       const oldest = this.#suspended.keys().next().value;

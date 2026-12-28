@@ -6,11 +6,14 @@ import type { InitializeResponse } from "@agentclientprotocol/sdk";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { encodeExternalTransportSelection, type JsonObject } from "@codexhost/protocol-core";
 import {
+  EXTERNAL_THREAD_PREWARM_PARAM,
+  IDLE_RELEASE_SETTINGS_METHOD,
   ROLES_SAVE_METHOD,
   harnessIdSchema,
   harnessModelRefSchema,
   harnessPermissionModeIdSchema,
   harnessThinkingOptionIdSchema,
+  hostThreadIdSchema,
   rolesSaveResultSchema,
 } from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
@@ -144,12 +147,23 @@ class MockAcpTransport implements AntigravityAcpTransportLike {
 async function createMockAgyCli() {
   const dir = await mkdtemp(path.join(os.tmpdir(), "codexhost-agy-cli-"));
   const logFile = path.join(dir, "calls.log");
+  const modeFile = path.join(dir, "mode.txt");
+  await writeFile(modeFile, "ready");
   const script = `
 const fs = require("node:fs");
 fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }) + "\\n");
 if (process.argv.includes("--version")) {
   process.stdout.write("agy version 1.6.4\\n");
 } else if (process.argv.includes("models")) {
+  const mode = fs.readFileSync(${JSON.stringify(modeFile)}, "utf8").trim();
+  if (mode === "fail") {
+    process.stderr.write("temporary catalog failure\\n");
+    process.exit(1);
+  }
+  if (mode === "empty") {
+    process.stdout.write("");
+    process.exit(0);
+  }
   process.stdout.write([
     "gemini-4-neon-low\\tGemini Neon (Low)",
     "gemini-4-neon-medium\\tGemini Neon (Medium)",
@@ -173,6 +187,9 @@ if (process.argv.includes("--version")) {
   }
   return {
     command,
+    async setModelsMode(next: "ready" | "fail" | "empty"): Promise<void> {
+      await writeFile(modeFile, next);
+    },
     async modelCalls(): Promise<string[]> {
       const content = await readFile(logFile, "utf8").catch(() => "");
       return content
@@ -450,6 +467,226 @@ describe("Antigravity deferred create selection inspect (#3292)", () => {
         }),
       );
     } finally {
+      await stopFixture(fixture);
+      await antigravity.close();
+      await cli.cleanup();
+      await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      await rm(projectDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it("stops pre-Turn config switches on failed or empty deferred inspect without spawning ACP and keeps retryable state", async () => {
+    const cli = await createMockAgyCli();
+    const home = await mkdtemp(path.join(os.tmpdir(), "codexhost-agy-failprobe-home-"));
+    const transports: MockAcpTransport[] = [];
+    const antigravity = new AntigravityAdapter({
+      command: cli.command,
+      environment: { ...process.env, HOME: home, USERPROFILE: home },
+      authSlotsDir: ISOLATED_AUTH_SLOTS_DIR,
+      authDependencies: ISOLATED_AUTH_DEPENDENCIES,
+      createTransport: (options) => {
+        const transport = new MockAcpTransport(options);
+        transports.push(transport);
+        return transport;
+      },
+    });
+    const fixture = createFixture({
+      environment: { ...process.env, HOME: home, USERPROFILE: home },
+      additionalAdapters: new Map([["antigravity", antigravity]]),
+    });
+    const carrier = encodeExternalTransportSelection("antigravity", {
+      model: model("gemini-4-neon"),
+      thinkingOptionId: thinking("xhigh"),
+    });
+    try {
+      await fixture.ready;
+      const started = await fixture.host.handleClientRequest("thread/start", {
+        model: carrier,
+        projectlessWorkspace: { prompt: "failed probe before first turn" },
+      });
+      if ("error" in started) throw new Error(started.error.message);
+      const threadId = ((started.result as JsonObject).thread as JsonObject).id as string;
+
+      // Transient CLI failure rejects pre-Turn config switch without opening ACP and keeps deferred state retryable.
+      await cli.setModelsMode("fail");
+      const permFail = await fixture.host.handleClientRequest(
+        "codexhost/thread/permission-mode/select",
+        { threadId, permissionModeId: mode("plan") },
+      );
+      expect(permFail).toMatchObject({
+        error: { code: -32078, message: expect.stringContaining("catalog") },
+      });
+      expect(transports).toHaveLength(0);
+      expect(await cli.modelCalls()).toHaveLength(1);
+
+      // Empty ready catalog also stops model/thinking switches without spawning ACP.
+      const inspectSpy = vi.spyOn(antigravity, "inspect").mockResolvedValueOnce({
+        status: "ready",
+        catalog: { models: [], thinkingOptions: [] },
+        capabilities: {
+          streaming: true,
+          steer: true,
+          cancel: true,
+          approvals: true,
+          questions: true,
+          configuration: {
+            selectModel: true,
+            selectThinkingOption: true,
+            selectPermissionMode: true,
+          },
+          history: {
+            resume: true,
+            fork: true,
+            rollbackLastTurn: true,
+          },
+        },
+      });
+      const modelEmpty = await fixture.host.handleClientRequest("codexhost/thread/model/select", {
+        threadId,
+        model: model("gemini-4-carbon"),
+      });
+      expect(modelEmpty).toMatchObject({
+        error: { code: -32078, message: expect.stringContaining("catalog") },
+      });
+      expect(transports).toHaveLength(0);
+      inspectSpy.mockRestore();
+
+      const thinkingFail = await fixture.host.handleClientRequest(
+        "codexhost/thread/thinking/select",
+        { threadId, thinkingOptionId: thinking("high") },
+      );
+      expect(thinkingFail).toMatchObject({
+        error: { code: -32078, message: expect.stringContaining("catalog") },
+      });
+      expect(transports).toHaveLength(0);
+      expect(await cli.modelCalls()).toHaveLength(2);
+
+      // Once agy models recovers, retrying the pre-Turn switch succeeds lazily without opening ACP.
+      await cli.setModelsMode("ready");
+      const permRetry = await fixture.host.handleClientRequest(
+        "codexhost/thread/permission-mode/select",
+        { threadId, permissionModeId: mode("plan") },
+      );
+      expect(permRetry).toMatchObject({ result: { effectivePermissionModeId: "plan" } });
+      expect(transports).toHaveLength(0);
+      expect(await cli.modelCalls()).toHaveLength(3);
+
+      // Even if agy models fails, sending Turn 1 directly on a fresh deferred Thread still opens ACP cleanly.
+      await cli.setModelsMode("fail");
+      const started2 = await fixture.host.handleClientRequest("thread/start", {
+        model: carrier,
+        projectlessWorkspace: { prompt: "direct turn despite failed models cli" },
+      });
+      if ("error" in started2) throw new Error(started2.error.message);
+      const threadId2 = ((started2.result as JsonObject).thread as JsonObject).id as string;
+      writeRequest(fixture.desktopInput, {
+        id: 41,
+        method: "turn/start",
+        params: { threadId: threadId2, model: carrier, input: [{ type: "text", text: "go" }] },
+      });
+      const turnStarted = await fixture.collector.waitFor((message) => requestId(message, 41));
+      expect(turnStarted.error).toBeUndefined();
+      const turnId = ((turnStarted.result as JsonObject).turn as JsonObject).id as string;
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+      expect(transports).toHaveLength(1);
+      expect(await cli.modelCalls()).toHaveLength(3);
+    } finally {
+      await stopFixture(fixture);
+      await antigravity.close();
+      await cli.cleanup();
+      await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it("preserves deferred inspect across idle prewarm draft recycle and rebuild before first Turn", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const cli = await createMockAgyCli();
+    const home = await mkdtemp(path.join(os.tmpdir(), "codexhost-agy-prewarm-home-"));
+    const projectDir = await mkdtemp(path.join(os.tmpdir(), "codexhost-agy-prewarm-proj-"));
+    const transports: MockAcpTransport[] = [];
+    const antigravity = new AntigravityAdapter({
+      command: cli.command,
+      environment: { ...process.env, HOME: home, USERPROFILE: home },
+      authSlotsDir: ISOLATED_AUTH_SLOTS_DIR,
+      authDependencies: ISOLATED_AUTH_DEPENDENCIES,
+      createTransport: (options) => {
+        const transport = new MockAcpTransport(options);
+        transports.push(transport);
+        return transport;
+      },
+    });
+    const openSpy = vi.spyOn(antigravity, "open");
+    const fixture = createFixture({
+      environment: { ...process.env, HOME: home, USERPROFILE: home },
+      additionalAdapters: new Map([["antigravity", antigravity]]),
+    });
+    const carrier = encodeExternalTransportSelection("antigravity", {
+      model: model("gemini-4-neon"),
+      thinkingOptionId: thinking("xhigh"),
+    });
+    try {
+      await fixture.ready;
+      writeRequest(fixture.desktopInput, {
+        id: 50,
+        method: IDLE_RELEASE_SETTINGS_METHOD,
+        params: { enabled: true, timeoutMinutes: 5 },
+      });
+      expect(
+        await fixture.collector.waitFor((message) => requestId(message, 50)),
+      ).not.toHaveProperty("error");
+
+      const started = await fixture.host.handleClientRequest("thread/start", {
+        model: carrier,
+        cwd: projectDir,
+        [EXTERNAL_THREAD_PREWARM_PARAM]: true,
+      });
+      if ("error" in started) throw new Error(started.error.message);
+      const threadId = ((started.result as JsonObject).thread as JsonObject).id as string;
+      expect(await cli.modelCalls()).toEqual([]);
+      expect(transports).toHaveLength(0);
+      expect(openSpy).toHaveBeenCalledTimes(1);
+
+      // Advance past the 2-minute unsubmitted prewarm idle timeout so Host recycles and suspends the draft.
+      await vi.advanceTimersByTimeAsync(2 * 60_000 + 1_000);
+      await vi.waitFor(async () =>
+        expect(await fixture.mappingStore.getThread(hostThreadIdSchema.parse(threadId))).toBeNull(),
+      );
+
+      // Switching Permission Mode rebuilds the draft Session and still probes agy models instead of opening ACP.
+      const permRes = await fixture.host.handleClientRequest(
+        "codexhost/thread/permission-mode/select",
+        { threadId, permissionModeId: mode("plan") },
+      );
+      expect(permRes).toMatchObject({ result: { effectivePermissionModeId: "plan" } });
+      expect(openSpy).toHaveBeenCalledTimes(2);
+      expect(await cli.modelCalls()).toHaveLength(1);
+      expect(transports).toHaveLength(0);
+
+      // Submitting Turn 1 opens ACP once with the rebuilt draft's updated configuration.
+      writeRequest(fixture.desktopInput, {
+        id: 51,
+        method: "turn/start",
+        params: {
+          threadId,
+          model: encodeExternalTransportSelection("antigravity", {
+            model: model("gemini-4-neon"),
+            thinkingOptionId: thinking("xhigh"),
+            permissionModeId: mode("plan"),
+          }),
+          input: [{ type: "text", text: "go" }],
+        },
+      });
+      const turnStarted = await fixture.collector.waitFor((message) => requestId(message, 51));
+      expect(turnStarted.error).toBeUndefined();
+      const turnId = ((turnStarted.result as JsonObject).turn as JsonObject).id as string;
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+      expect(transports).toHaveLength(1);
+      expect(transports[0]?.setMode).toHaveBeenCalledWith("plan");
+      expect(transports[0]?.setConfigOption).toHaveBeenCalledWith("model", "gemini-4-neon");
+      expect(transports[0]?.setConfigOption).toHaveBeenCalledWith("thought_level", "xhigh");
+      expect(await cli.modelCalls()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
       await stopFixture(fixture);
       await antigravity.close();
       await cli.cleanup();

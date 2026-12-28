@@ -1884,7 +1884,11 @@ export class AppServerHost {
         removeDraft: async (thread) => {
           await this.#repository.removeThread(thread.id);
           // Keep a blueprint: the client still holds this draft ID and may submit it later.
-          this.#externalPrewarms.suspend(thread);
+          this.#externalPrewarms.suspend(thread, {
+            deferredCreateSelectionInspect: this.#deferredCreateSelectionSessions.has(
+              thread.session,
+            ),
+          });
           this.#externalRuntime.remove(thread.id);
           this.#routeObservationTracker.forgetThread(thread.id);
         },
@@ -10768,21 +10772,31 @@ export class AppServerHost {
 
   async #ensureDeferredCreateSelectionCatalog(
     thread: ExternalThread,
-  ): Promise<{ catalog: HarnessModelCatalog | undefined; deferredProbe: boolean }> {
+  ): Promise<
+    | { readonly ok: true; readonly catalog: HarnessModelCatalog | undefined }
+    | { readonly ok: false; readonly message: string }
+  > {
     if (!this.#deferredCreateSelectionSessions.has(thread.session)) {
-      return { catalog: thread.session.modelCatalog?.(), deferredProbe: false };
+      return { ok: true, catalog: thread.session.modelCatalog?.() };
     }
-    this.#deferredCreateSelectionSessions.delete(thread.session);
     const liveCatalog = thread.session.modelCatalog?.();
     if (liveCatalog || thread.record.nativeSessionRef) {
-      return { catalog: liveCatalog, deferredProbe: false };
+      this.#deferredCreateSelectionSessions.delete(thread.session);
+      return { ok: true, catalog: liveCatalog };
     }
     const adapter = this.#externalAdapters.get(thread.harnessId);
-    if (!adapter) return { catalog: undefined, deferredProbe: true };
-    return {
-      catalog: await storedModelCatalog(adapter, { cwd: thread.record.cwd }),
-      deferredProbe: true,
-    };
+    if (!adapter) {
+      return { ok: false, message: `External Harness '${thread.harnessId}' is unavailable` };
+    }
+    const catalog = await storedModelCatalog(adapter, { cwd: thread.record.cwd });
+    if (!catalog || catalog.models.length === 0) {
+      return {
+        ok: false,
+        message: `External Harness '${thread.harnessId}' Model catalog is unavailable`,
+      };
+    }
+    this.#deferredCreateSelectionSessions.delete(thread.session);
+    return { ok: true, catalog };
   }
 
   async #selectThreadModel(request: JsonRpcRequest): Promise<void> {
@@ -10820,7 +10834,11 @@ export class AppServerHost {
         (beforeRevision > 0 ||
           sameHarnessModelRef(currentModel, thread.session.initialState.effectiveModel));
       if (!unchanged) {
-        await this.#ensureDeferredCreateSelectionCatalog(thread);
+        const catalogCheck = await this.#ensureDeferredCreateSelectionCatalog(thread);
+        if (!catalogCheck.ok) {
+          await this.#writer.json(rpcError(request, -32078, catalogCheck.message));
+          return;
+        }
         const result = await thread.session.execute({
           type: "model.select",
           model: params.data.model,
@@ -10958,19 +10976,20 @@ export class AppServerHost {
       return;
     }
     await this.#withConfigurationSelect(thread.id, async () => {
-      const { catalog, deferredProbe } = await this.#ensureDeferredCreateSelectionCatalog(thread);
-      const selection =
-        deferredProbe && !catalog
-          ? { thinkingOptionId: params.data.thinkingOptionId }
-          : await normalizeAdapterSelection(
-              this.#externalAdapters.get(thread.harnessId),
-              {
-                model: thread.stateObserver.state.effectiveModel ?? thread.requestedModel,
-                thinkingOptionId: params.data.thinkingOptionId,
-              },
-              thread.record.cwd,
-              catalog,
-            );
+      const catalogCheck = await this.#ensureDeferredCreateSelectionCatalog(thread);
+      if (!catalogCheck.ok) {
+        await this.#writer.json(rpcError(request, -32078, catalogCheck.message));
+        return;
+      }
+      const selection = await normalizeAdapterSelection(
+        this.#externalAdapters.get(thread.harnessId),
+        {
+          model: thread.stateObserver.state.effectiveModel ?? thread.requestedModel,
+          thinkingOptionId: params.data.thinkingOptionId,
+        },
+        thread.record.cwd,
+        catalogCheck.catalog,
+      );
       const beforeRevision = thread.stateObserver.revision;
       const thinkingOptionId = selection.thinkingOptionId ?? params.data.thinkingOptionId;
       const unchanged =
@@ -11120,7 +11139,11 @@ export class AppServerHost {
       return;
     }
     await this.#withConfigurationSelect(thread.id, async () => {
-      await this.#ensureDeferredCreateSelectionCatalog(thread);
+      const catalogCheck = await this.#ensureDeferredCreateSelectionCatalog(thread);
+      if (!catalogCheck.ok) {
+        await this.#writer.json(rpcError(request, -32078, catalogCheck.message));
+        return;
+      }
       const beforeRevision = thread.stateObserver.revision;
       const result = await thread.session.execute({
         type: "permissionMode.select",
@@ -11736,7 +11759,7 @@ export class AppServerHost {
         async () => {
           const current = await this.#repository.find(record.hostThreadId);
           if (!current) throw new Error("Missing provisional External Thread");
-          return this.#registerExternalThread({
+          const registered = this.#registerExternalThread({
             openDirectories: additionalDirectoriesParam(adapter, record.cwd, runtimeRoots)
               .additionalDirectories,
             record: current,
@@ -11751,6 +11774,10 @@ export class AppServerHost {
             turns: [],
             ...prewarmRequestedSelectionFields(draft),
           });
+          if (draft.deferredCreateSelectionInspect) {
+            this.#deferredCreateSelectionSessions.add(session);
+          }
+          return registered;
         },
       );
       return { ok: true, thread };

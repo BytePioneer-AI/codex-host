@@ -242,13 +242,18 @@ export function sessionGroupCanExpand(
   hiddenCount: number,
   hasMore: boolean | undefined,
   isRecentGroup: boolean,
-  canLoadMoreRecent = false,
 ): boolean {
-  return (
-    hiddenCount > 0 ||
-    (!isRecentGroup && hasMore === true) ||
-    (isRecentGroup && hasMore === true && canLoadMoreRecent)
-  );
+  return hiddenCount > 0 || (!isRecentGroup && hasMore === true);
+}
+
+/** Request one more catalog page when an expanded Recent window has no hidden row to reveal. */
+export function recentShouldPrefetchPage(
+  hiddenCount: number,
+  hasMore: boolean | undefined,
+  isRecentGroup: boolean,
+  crossesWatermark: boolean,
+): boolean {
+  return isRecentGroup && hiddenCount === 0 && hasMore === true && crossesWatermark;
 }
 
 /**

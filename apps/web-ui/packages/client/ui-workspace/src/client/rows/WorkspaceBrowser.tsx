@@ -167,6 +167,7 @@ import {
   needsWorkspaceHistoryFill,
   recentExpandCrossesWatermark,
   recentPaginatedCatalogWatermark,
+  recentShouldPrefetchPage,
   recentSidebarWindow,
   SIDEBAR_PAGE_ROWS,
   sessionGroupCanExpand,
@@ -1247,6 +1248,69 @@ function SessionTree({
     rowState.pinnedSessionIds,
     rowState.sectionedSessionIds,
   ]);
+  const recentGroup = useMemo(
+    () => groups.find((group) => group.workspaceId === undefined),
+    [groups],
+  );
+  const recentSessionLimit =
+    recentGroup === undefined
+      ? GROUP_INITIAL_ROWS
+      : (sessionLimits[recentGroup.key] ?? GROUP_INITIAL_ROWS);
+  const recentWindow = useMemo(
+    () =>
+      recentGroup?.expanded === true
+        ? recentSidebarWindow(
+            recentGroup.sessions,
+            rowState.archivedFilter === "only" ? [] : recentGroupRooms,
+            recentSessionLimit,
+            current,
+            revealSessionId,
+            hiddenMetadataSessionIds,
+          )
+        : null,
+    [
+      current,
+      hiddenMetadataSessionIds,
+      recentGroup,
+      recentGroupRooms,
+      recentSessionLimit,
+      revealSessionId,
+      rowState.archivedFilter,
+    ],
+  );
+  const recentHasMore =
+    recentGroup?.expanded === true && recentGroup.remote !== true && list.hasMore === true;
+  const recentCrossesWatermark =
+    recentGroup !== undefined &&
+    recentGroup.expanded &&
+    recentExpandCrossesWatermark(
+      recentGroup.sessions,
+      rowState.archivedFilter === "only" ? [] : recentGroupRooms,
+      recentSessionLimit + SIDEBAR_PAGE_ROWS,
+      recentCatalogWatermark,
+      hiddenMetadataSessionIds,
+    );
+  const shouldPrefetchRecent = recentShouldPrefetchPage(
+    recentWindow?.hiddenCount ?? 0,
+    recentHasMore,
+    recentGroup !== undefined,
+    recentCrossesWatermark,
+  );
+  const recentPrefetchKey = shouldPrefetchRecent
+    ? [
+        recentGroup?.key,
+        recentSessionLimit,
+        list.ids.join("\u0000"),
+        list.workspaceOnlyIds?.join("\u0000") ?? "",
+        list.summaryOnlyIds?.join("\u0000") ?? "",
+      ].join("|")
+    : null;
+  const recentPrefetchRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (recentPrefetchKey === null || recentPrefetchRef.current === recentPrefetchKey) return;
+    recentPrefetchRef.current = recentPrefetchKey;
+    loadMoreSessions();
+  }, [loadMoreSessions, recentPrefetchKey]);
   const workspaceById = useMemo(
     () => new Map(allWorkspaces.map((item) => [item.workspaceId, item])),
     [allWorkspaces],
@@ -1389,19 +1453,7 @@ function SessionTree({
         (list.canSearchWorkspaceHistory ? "search" : "done"))
       : undefined;
     const hasMore = history === undefined ? !group.remote && list.hasMore : history !== "done";
-    const canLoadMoreRecent =
-      isRecentGroup &&
-      hasMore === true &&
-      recentExpandCrossesWatermark(
-        group.sessions,
-        rowState.archivedFilter === "only" ? [] : recentGroupRooms,
-        (sessionLimits[group.key] ?? GROUP_INITIAL_ROWS) + SIDEBAR_PAGE_ROWS,
-        recentCatalogWatermark,
-        hiddenMetadataSessionIds,
-      );
-    const canExpand =
-      group.expanded &&
-      sessionGroupCanExpand(hiddenCount, hasMore, isRecentGroup, canLoadMoreRecent);
+    const canExpand = group.expanded && sessionGroupCanExpand(hiddenCount, hasMore, isRecentGroup);
     if (canExpand) keys.push(`overflow:${group.key}`);
     const workspaceMarker =
       workspaceId !== undefined && workspaceDrag?.over?.id === workspaceId

@@ -1,18 +1,23 @@
 /** Right-sidebar session artifacts list pane shown when no specific artifact is selected. */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Layers01Icon } from "@hugeicons/core-free-icons";
+import {
+  ArrowRight01Icon,
+  ArrowUpRight01Icon,
+  Comment01Icon,
+  Layers01Icon,
+  Share01Icon,
+} from "@hugeicons/core-free-icons";
 import type { ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
 import {
   Button,
   SearchField,
   Skeleton,
-  SlidingListHighlight,
   SlidingTabs,
   UiIcon,
   type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { artifactKindIcon, formatArtifactRelativeTime } from "../artifact-format.ts";
-import kindCss from "../artifact-kind.module.css";
+import { sanitizeWebExcerpt, stripDuplicateTitlePrefix } from "../library/ArtifactMiniPaper.tsx";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { filterArtifactsByQuery, type SessionArtifactsScope } from "../session-binding.ts";
 import { useSessionArtifacts } from "../use-session-artifacts.ts";
@@ -105,6 +110,11 @@ export function SessionArtifactsPane({
           onChange={setScope}
           className={css.scopeTabs}
         />
+        {!loading && (
+          <span className={css.countBadge} data-pane-artifacts-count={String(filteredItems.length)}>
+            {String(filteredItems.length)}
+          </span>
+        )}
       </header>
 
       {showSearch && (
@@ -124,54 +134,97 @@ export function SessionArtifactsPane({
       <div className={css.body}>
         {loading ? (
           <div className={css.loadingList}>
-            <Skeleton height={36} className={css.skeletonRow} />
-            <Skeleton height={36} className={css.skeletonRow} />
-            <Skeleton height={36} className={css.skeletonRow} />
+            <Skeleton height={62} className={css.skeletonRow} />
+            <Skeleton height={62} className={css.skeletonRow} />
+            <Skeleton height={62} className={css.skeletonRow} />
           </div>
         ) : filteredItems.length === 0 ? (
           <div className={css.emptyBox}>
             <span className={css.emptyIcon} aria-hidden="true">
-              <UiIcon icon={Layers01Icon} size={20} />
+              <UiIcon icon={Layers01Icon} size={18} />
             </span>
             <p className={css.emptyTitle}>{emptyTitle}</p>
             <p className={css.emptyHint}>{emptyHint}</p>
           </div>
         ) : (
-          <SlidingListHighlight className={css.list} role="list">
+          <div className={css.list} role="list">
             {filteredItems.map((item) => {
+              const kindLabel = t(`kind.${item.kind}`);
               const timeText = formatArtifactRelativeTime(item.updatedAt, t);
+              const rawExcerpt =
+                item.kind === "web" ? sanitizeWebExcerpt(item.excerpt) : item.excerpt;
+              const cleanExcerpt = stripDuplicateTitlePrefix(rawExcerpt, item.title);
+              const activeShareCount = (item.shares ?? []).length;
+              const sentCommentCount = item.sentCommentCount ?? 0;
+
               return (
                 <button
                   key={item.id}
                   type="button"
                   role="listitem"
                   className={css.row}
-                  data-slide-item=""
                   data-pane-artifact-item={item.id}
                   onClick={() => onSelectArtifact(item)}
                 >
-                  <span className={kindCss.mark} data-artifact-kind={item.kind} aria-hidden="true">
-                    {artifactKindIcon(item.kind, 13)}
+                  <span className={css.rowIcon} data-kind={item.kind} aria-hidden="true">
+                    {artifactKindIcon(item.kind, 15)}
                   </span>
-                  <span className={css.rowTitle} title={item.title}>
-                    {item.title}
-                  </span>
-                  <span className={css.rowMeta}>
-                    <span className={css.rowVersion}>
-                      {t("version.label", { version: item.headVersion })}
+                  <span className={css.rowMain}>
+                    <span className={css.rowTitle} title={item.title}>
+                      {item.title}
                     </span>
-                    {timeText.length > 0 && <span className={css.rowTime}>{timeText}</span>}
+                    <span className={css.rowMeta}>
+                      <span className={css.rowKind}>{kindLabel}</span>
+                      <span className={css.metaSep} aria-hidden="true">
+                        ·
+                      </span>
+                      <span className={css.rowVersion}>
+                        {t("version.label", { version: item.headVersion })}
+                      </span>
+                      {timeText.length > 0 && (
+                        <>
+                          <span className={css.metaSep} aria-hidden="true">
+                            ·
+                          </span>
+                          <span className={css.rowTime}>{timeText}</span>
+                        </>
+                      )}
+                      {(activeShareCount > 0 || sentCommentCount > 0) && (
+                        <span className={css.rowBadges}>
+                          {activeShareCount > 0 && (
+                            <span className={css.statusBadge} title={t("share.title")}>
+                              <UiIcon icon={Share01Icon} size={10} />
+                            </span>
+                          )}
+                          {sentCommentCount > 0 && (
+                            <span className={css.commentBadge} title={t("annotations.title")}>
+                              <UiIcon icon={Comment01Icon} size={10} />
+                              <span>{sentCommentCount}</span>
+                            </span>
+                          )}
+                        </span>
+                      )}
+                    </span>
+                    {cleanExcerpt.length > 0 && (
+                      <span className={css.rowExcerpt} title={cleanExcerpt}>
+                        {cleanExcerpt}
+                      </span>
+                    )}
+                  </span>
+                  <span className={css.rowChevron} aria-hidden="true">
+                    <UiIcon icon={ArrowRight01Icon} size={14} />
                   </span>
                 </button>
               );
             })}
-          </SlidingListHighlight>
+          </div>
         )}
       </div>
 
       <footer className={css.footer}>
         <Button variant="ghost" size="sm" className={css.libraryBtn} onClick={onOpenLibrary}>
-          {t("session.openLibrary")}
+          <span>{t("session.openLibrary")}</span>
+          <UiIcon icon={ArrowUpRight01Icon} size={13} />
         </Button>
       </footer>
     </div>

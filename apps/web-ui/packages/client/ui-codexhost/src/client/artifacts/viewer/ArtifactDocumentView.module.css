@@ -504,7 +504,7 @@
 
 @media (max-width: 600px) {
   .readPane {
-    padding: 24px 16px 84px;
+    padding: 24px 16px 104px;
   }
 
   .comparePane {
@@ -518,6 +518,10 @@
 }
 
 @media (pointer: coarse) {
+  .readPane {
+    padding-bottom: 112px;
+  }
+
   .textarea {
     font-size: var(--dsw-font-base-16-font-size);
   }

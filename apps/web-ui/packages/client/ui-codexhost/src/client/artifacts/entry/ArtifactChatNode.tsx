@@ -272,6 +272,8 @@ export const ArtifactEventCard = memo(function ArtifactEventCard({
         <div className={css.previewMat}>
           <div
             className={clsx(css.previewPaper, effectiveKind !== "diagram" && css.previewPaperFade)}
+            aria-hidden="true"
+            inert
           >
             <ArtifactMiniPaper
               artifactId={artifactId}

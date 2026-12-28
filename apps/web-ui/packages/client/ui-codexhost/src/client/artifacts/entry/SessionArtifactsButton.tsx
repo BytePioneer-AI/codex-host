@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { Layers01Icon } from "@hugeicons/core-free-icons";
+import { ArrowRight01Icon, ArrowUpRight01Icon, Layers01Icon } from "@hugeicons/core-free-icons";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -23,7 +23,6 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
 import { artifactKindIcon, formatArtifactRelativeTime } from "../artifact-format.ts";
-import kindCss from "../artifact-kind.module.css";
 import { artifactsStore } from "../artifacts-store.ts";
 import { parseArtifactSessionIdentity } from "../session-binding.ts";
 import { useSessionArtifacts } from "../use-session-artifacts.ts";
@@ -104,11 +103,12 @@ export function SessionArtifactsButton({
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         setOpen(false);
       }
     };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [desktopOpen]);
 
   if (sessionBlank || items.length === 0) {
@@ -138,6 +138,7 @@ export function SessionArtifactsButton({
     <div className={css.panel}>
       <SlidingListHighlight className={css.list} role="list">
         {items.map((item) => {
+          const kindLabel = t(`kind.${item.kind}`);
           const timeText = formatArtifactRelativeTime(item.updatedAt, t);
           return (
             <button
@@ -149,17 +150,33 @@ export function SessionArtifactsButton({
               data-session-artifact-item={item.id}
               onClick={() => handleSelectArtifact(item)}
             >
-              <span className={kindCss.mark} data-artifact-kind={item.kind} aria-hidden="true">
-                {artifactKindIcon(item.kind, 13)}
+              <span className={css.rowIcon} data-kind={item.kind} aria-hidden="true">
+                {artifactKindIcon(item.kind, 14)}
               </span>
-              <span className={css.rowTitle} title={item.title}>
-                {item.title}
-              </span>
-              <span className={css.rowMeta}>
-                <span className={css.rowVersion}>
-                  {t("version.label", { version: item.headVersion })}
+              <span className={css.rowMain}>
+                <span className={css.rowTitle} title={item.title}>
+                  {item.title}
                 </span>
-                {timeText.length > 0 && <span className={css.rowTime}>{timeText}</span>}
+                <span className={css.rowMeta}>
+                  <span className={css.rowKind}>{kindLabel}</span>
+                  <span className={css.metaSep} aria-hidden="true">
+                    ·
+                  </span>
+                  <span className={css.rowVersion}>
+                    {t("version.label", { version: item.headVersion })}
+                  </span>
+                  {timeText.length > 0 && (
+                    <>
+                      <span className={css.metaSep} aria-hidden="true">
+                        ·
+                      </span>
+                      <span className={css.rowTime}>{timeText}</span>
+                    </>
+                  )}
+                </span>
+              </span>
+              <span className={css.rowChevron} aria-hidden="true">
+                <UiIcon icon={ArrowRight01Icon} size={14} />
               </span>
             </button>
           );
@@ -168,7 +185,8 @@ export function SessionArtifactsButton({
 
       <div className={css.footer}>
         <Button variant="ghost" size="sm" className={css.libraryBtn} onClick={handleOpenLibrary}>
-          {t("session.openLibrary")}
+          <span>{t("session.openLibrary")}</span>
+          <UiIcon icon={ArrowUpRight01Icon} size={13} />
         </Button>
       </div>
     </div>
@@ -215,8 +233,10 @@ export function SessionArtifactsButton({
             }}
           >
             <div className={css.popoverHeader}>
-              <span className={css.popoverTitle}>{title}</span>
-              <span className={css.headerCount}>{String(count)}</span>
+              <div className={css.headerLead}>
+                <span className={css.popoverTitle}>{title}</span>
+                <span className={css.headerCount}>{String(count)}</span>
+              </div>
             </div>
             {renderListBody()}
           </MenuSurface>,
@@ -231,8 +251,10 @@ export function SessionArtifactsButton({
           dataSheet="session-artifacts"
           header={
             <div className={css.sheetHeader}>
-              <span className={css.popoverTitle}>{title}</span>
-              <span className={css.headerCount}>{String(count)}</span>
+              <div className={css.headerLead}>
+                <span className={css.popoverTitle}>{title}</span>
+                <span className={css.headerCount}>{String(count)}</span>
+              </div>
             </div>
           }
         >

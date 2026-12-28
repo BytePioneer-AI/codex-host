@@ -165,9 +165,14 @@ function ArtifactGroupSection({
           </span>
           <span className={css.groupCount}>{String(group.count)}</span>
           {group.kind === "session" && group.subtitle !== undefined && (
-            <span className={css.groupSubtitle} title={group.subtitle}>
-              {group.subtitle}
-            </span>
+            <>
+              <span className={css.groupSep} aria-hidden="true">
+                ·
+              </span>
+              <span className={css.groupSubtitle} title={group.subtitle}>
+                {group.subtitle}
+              </span>
+            </>
           )}
         </button>
 

@@ -68,6 +68,8 @@ export type { ConflictState };
 
 type CompareViewMode = "inline" | "lines";
 
+const ZOOM_PILL_MIN_WIDTH = 680;
+
 export interface ArtifactDocumentViewProps {
   readonly artifactId?: string | undefined;
   readonly mode: ArtifactViewerMode;
@@ -109,6 +111,7 @@ export function ArtifactDocumentView({
   artifactId,
   mode,
   layoutTier,
+  containerWidth,
   canSplitEdit,
   title,
   activeVersion,
@@ -600,7 +603,7 @@ export function ArtifactDocumentView({
           />
         )}
 
-        {layoutTier !== "narrow" && (
+        {layoutTier !== "narrow" && containerWidth >= ZOOM_PILL_MIN_WIDTH && (
           <div
             className={css.zoomPill}
             role="group"

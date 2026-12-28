@@ -320,6 +320,8 @@
   min-height: 148px;
   max-height: 204px;
   overflow: hidden;
+  pointer-events: none;
+  user-select: none;
   border-radius: var(--dsw-radius-sm);
   background: var(--dsw-alias-bg-base);
   box-shadow:

@@ -69,14 +69,18 @@
 }
 
 .popover {
-  --dsw-menu-surface-fill: var(--dsw-alias-bg-layer-1);
+  --dsw-menu-surface-fill: var(--dsw-alias-bg-layer-2);
   z-index: 1040;
-  width: min(340px, calc(100vw - 24px));
+  width: min(352px, calc(100vw - 24px));
   border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-panel);
-  background: var(--dsw-alias-bg-layer-1);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-layer-2);
   box-shadow: var(--dsw-elevation-prominent-shadow);
   overflow: hidden;
+}
+
+:global(body[data-ds-dark-theme]) .popover {
+  box-shadow: var(--dsw-shadow-lv3);
 }
 
 .popover[data-leaving="true"] {
@@ -98,16 +102,33 @@
   padding: 6px 16px 10px;
 }
 
+.headerLead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .popoverTitle {
   font: var(--dsw-font-xs-strong-13);
   color: var(--dsw-alias-label-primary);
 }
 
 .headerCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-interactive-bg-hover);
   font: var(--dsw-font-xxxs-11);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-tertiary);
+  line-height: 1;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .sheetBody {
@@ -122,8 +143,9 @@
 .list {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   padding: 6px;
-  max-height: 300px;
+  max-height: 320px;
   overflow-y: auto;
 }
 
@@ -132,10 +154,10 @@
   z-index: 1;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
   min-width: 0;
-  padding: 7px 8px;
+  padding: 8px 9px;
   border: 0;
   border-radius: var(--dsw-radius-sm);
   background: transparent;
@@ -150,8 +172,36 @@
   outline-offset: -1px;
 }
 
-.rowTitle {
+.rowIcon {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: var(--dsw-radius-sm);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 11%, transparent);
+  color: var(--dsw-alias-brand-primary);
+}
+
+.rowIcon[data-kind="diagram"] {
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.rowIcon[data-kind="web"] {
+  background: var(--dsw-alias-state-warn-tertiary);
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.rowMain {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   flex: 1 1 auto;
+  min-width: 0;
+}
+
+.rowTitle {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -162,14 +212,30 @@
 }
 
 .rowMeta {
-  flex: none;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  font: var(--dsw-font-xxxs-11);
+  color: var(--dsw-alias-label-tertiary);
   font-variant-numeric: tabular-nums;
 }
 
+.rowKind {
+  flex: none;
+  white-space: nowrap;
+}
+
+.metaSep {
+  flex: none;
+  color: var(--dsw-alias-label-caption);
+  line-height: 1;
+  user-select: none;
+}
+
 .rowVersion {
+  flex: none;
   font-family: var(--dsw-font-mono);
   font-size: var(--dsw-font-xxxs-11-font-size);
   line-height: 1.2;
@@ -177,9 +243,27 @@
 }
 
 .rowTime {
-  font: var(--dsw-font-xxxs-11);
-  color: var(--dsw-alias-label-tertiary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.rowChevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--dsw-alias-label-caption);
+  transition:
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.row:hover .rowChevron {
+  color: var(--dsw-alias-label-secondary);
+  transform: translateX(1.5px);
 }
 
 .footer {
@@ -191,6 +275,7 @@
 }
 
 .libraryBtn {
+  gap: 4px;
   color: var(--dsw-alias-label-secondary);
 }
 
@@ -212,8 +297,13 @@
 
 @media (prefers-reduced-motion: reduce) {
   .triggerBtn,
+  .rowChevron,
   .popover[data-leaving="true"] {
     transition: none;
     animation: none;
+  }
+
+  .row:hover .rowChevron {
+    transform: none;
   }
 }

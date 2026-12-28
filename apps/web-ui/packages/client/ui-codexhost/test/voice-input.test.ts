@@ -869,7 +869,10 @@ describe("VoiceInput per-session isolation", () => {
 
     await voice.start("session-fallback");
     expect(voice.getSnapshot("session-fallback").phase).toBe("recording");
-    expect(constructCalls).toEqual([{ mimeType: "audio/webm;codecs=opus" }, undefined]);
+    expect(constructCalls).toEqual([
+      { mimeType: "audio/webm;codecs=opus", audioBitsPerSecond: 32_000 },
+      undefined,
+    ]);
 
     voice.stop("session-fallback");
     await flushMicrotasks();

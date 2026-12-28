@@ -21,6 +21,7 @@ import {
   RELEASE_ANNOUNCEMENT_GET_METHOD,
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
+  VOICE_PREPARE_METHOD,
 } from "@codexhost/shared-contracts/constants";
 import type {
   CodexAccountListResult,
@@ -610,6 +611,10 @@ export const voiceApi = {
     return () => {
       voiceStatusListeners.delete(listener);
     };
+  },
+  /** Best effort; transcription works without it. */
+  prepare: (): void => {
+    void call(VOICE_PREPARE_METHOD, {}).catch(() => undefined);
   },
   transcribe: async (audio: Blob, signal: AbortSignal): Promise<VoiceTranscribeResult> => {
     const response = await fetch("api/voice/transcribe", {

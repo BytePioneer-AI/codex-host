@@ -91,6 +91,14 @@
   user-select: none;
 }
 
+/* Square off top corners when TodoPanel docks directly above .topRail. */
+:global([data-slot="conversation.input.dock"]:has([data-todo-dock]))
+  + :global([data-slot="conversation.composer.bar"])
+  .topRail {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
 .card {
   box-sizing: border-box;
   position: relative; /* overlay anchor positioning context */

@@ -66,13 +66,56 @@ function fixture(
   };
   const userSeqs = (p: { records: Array<{ event: WireEvent }> }) =>
     p.records.filter((r) => r.event.type === "user/message").map((r) => r.event.seq);
-  const rewind = (atSeq: number) =>
-    dispatch("codexhost/rewindMessage", { sessionId: source.id, atSeq });
-  return { host, source, sessions, dispatch, page, userSeqs, rewind };
+  const targets = async () => {
+    const result = await dispatch("session/projections", { sessionId: source.id });
+    assert.ok(result.ok);
+    type Target = { seq: number; rangeId: string; turnsToDrop: number; active: boolean };
+    return (result.value as { values: { messageRewind: { targets: Target[] } } }).values
+      .messageRewind.targets;
+  };
+  const rewind = async (atSeq: number, rangeId?: string) =>
+    dispatch("codexhost/rewindMessage", {
+      sessionId: source.id,
+      atSeq,
+      rangeId:
+        rangeId ?? (await targets()).find((item) => item.seq === atSeq)?.rangeId ?? "unavailable",
+    });
+  return { host, source, sessions, dispatch, page, userSeqs, targets, rewind };
 }
 
+it("rejects a stale confirmation before interrupting or removing a newly arrived turn", async (t) => {
+  const { host, source, page, targets, rewind, dispatch } = fixture(t, 2);
+  await page();
+  const previous = defined((await targets()).at(-1));
+  const next = structuredClone(defined(source.turns.at(-1)));
+  next.id = "new-reply";
+  next.status = "inProgress";
+  source.turns.push(next);
+  source.status.type = "active";
+  source.updatedAt++;
+  await page();
+
+  const result = await rewind(previous.seq, previous.rangeId);
+  assert.deepEqual(result, { ok: true, value: { status: "rejected", reason: "rangeChanged" } });
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> =>
+    method === "thread/queue/list"
+      ? ({ data: [{ id: "q1" }], nextCursor: null } as T)
+      : request<T>(method, params);
+  assert.deepEqual(await rewind(previous.seq, previous.rangeId), result);
+  const oldClient = await dispatch("codexhost/rewindMessage", {
+    sessionId: source.id,
+    atSeq: previous.seq,
+  });
+  assert.equal(oldClient.ok, false);
+  assert.deepEqual(
+    host.requests.filter((r) => ["turn/interrupt", "codexhost/thread/rewind"].includes(r.method)),
+    [],
+  );
+});
+
 it("projects messageRewind targets across turns and prepended pages and rewinds multiple turns in place", async (t) => {
-  const { host, source, dispatch, page, userSeqs, rewind } = fixture(t, 8);
+  const { host, source, targets, page, userSeqs, rewind } = fixture(t, 8);
   // Put a native file envelope around turn 3 to confirm clean request body extraction.
   defined(source.turns[3]).items[0]!.content = [
     {
@@ -89,15 +132,7 @@ it("projects messageRewind targets across turns and prepended pages and rewinds 
   ];
   const recent = await page();
   await new Promise<void>((resolve) => setImmediate(resolve));
-  const initialProjections = await dispatch("session/projections", { sessionId: source.id });
-  assert.ok(initialProjections.ok);
-  const recentTargets = (
-    initialProjections.value as {
-      values: {
-        messageRewind: { targets: Array<{ seq: number; turnsToDrop: number; active: boolean }> };
-      };
-    }
-  ).values.messageRewind.targets;
+  const recentTargets = await targets();
   assert.equal(recentTargets.length, 5);
   assert.equal(recentTargets.at(-1)?.turnsToDrop, 1);
   assert.equal(recentTargets[0]?.turnsToDrop, 5);
@@ -110,21 +145,14 @@ it("projects messageRewind targets across turns and prepended pages and rewinds 
   const older = await page(defined(recent.records[0]).event.seq);
   const olderSeqs = userSeqs(older);
   assert.equal(olderSeqs.length, 3);
-  const afterPrepend = await dispatch("session/projections", { sessionId: source.id });
-  assert.ok(afterPrepend.ok);
-  const allTargets = (
-    afterPrepend.value as {
-      values: {
-        messageRewind: { targets: Array<{ seq: number; turnsToDrop: number; active: boolean }> };
-      };
-    }
-  ).values.messageRewind.targets;
+  const allTargets = await targets();
   assert.equal(allTargets.length, 8);
   assert.equal(allTargets[0]?.turnsToDrop, 8);
 
   // Rewind back to turn index 3 (drops 5 turns: 3..7).
-  const targetSeq = defined(recentTargets[0]).seq;
-  const result = await rewind(targetSeq);
+  const { seq, rangeId } = defined(recentTargets[0]);
+  assert.ok(rangeId);
+  const result = await rewind(seq, rangeId);
   assert.deepEqual(result, {
     ok: true,
     value: {
@@ -248,23 +276,11 @@ it("interrupts an active turn and rolls back via codexhost/thread/rewind when th
 });
 
 it("continues rewinding to an earlier turn when the interrupted active turn vanishes uncommitted and still rejects unrelated drift", async (t) => {
-  const { host, source, page, userSeqs } = fixture(t, 3);
+  const { host, source, page, userSeqs, rewind } = fixture(t, 3);
   source.status.type = "active";
   defined(source.turns[2]).status = "inProgress";
   const recent = await page();
   const targetSeq = defined(userSeqs(recent)[1]);
-  const fakeView = {
-    thread: source,
-    ownerSnapshot: { activeTurnId: "native-2" },
-    rewindTargetBySeq: () => ({
-      seq: targetSeq,
-      turnId: "native-1",
-      turnsToDrop: 2,
-      active: false,
-      text: "User prompt 1",
-      rpcId: "rpc-1",
-    }),
-  } as unknown as NonNullable<Parameters<ChThreadRewind["rewind"]>[0]["displayed"]>;
 
   const origRequest = host.request.bind(host);
   let rewindAttempts = 0;
@@ -287,18 +303,9 @@ it("continues rewinding to an earlier turn when the interrupted active turn vani
     return origRequest<T>(method, params);
   };
 
-  const rewinder = new ChThreadRewind();
-  const result = await rewinder.rewind({
-    host,
-    threadId: source.id,
-    seq: targetSeq,
-    displayed: fakeView,
-    read: async () => fakeView,
-    reconcile: async () => {},
-    busyRetryTimeoutMs: 200,
-    busyRetryPollMs: 5,
-  });
-  assert.deepEqual(result, {
+  const result = await rewind(targetSeq);
+  assert.ok(result.ok);
+  assert.deepEqual(result.value, {
     status: "rewound",
     text: "User prompt 1",
     rpcId: "rpc-1",
@@ -313,21 +320,16 @@ it("continues rewinding to an earlier turn when the interrupted active turn vani
   assert.equal(source.turns.length, 1);
 
   // Unrelated history mutation during interrupt must still fail closed.
-  const { host: host2, source: source2, page: page2, userSeqs: userSeqs2 } = fixture(t, 3);
+  const {
+    host: host2,
+    source: source2,
+    page: page2,
+    userSeqs: userSeqs2,
+    rewind: rewind2,
+  } = fixture(t, 3);
   source2.status.type = "active";
   defined(source2.turns[2]).status = "inProgress";
   const targetSeq2 = defined(userSeqs2(await page2())[1]);
-  const fakeView2 = {
-    thread: source2,
-    ownerSnapshot: { activeTurnId: "native-2" },
-    rewindTargetBySeq: () => ({
-      seq: targetSeq2,
-      turnId: "native-1",
-      turnsToDrop: 2,
-      active: false,
-      text: "User prompt 1",
-    }),
-  } as unknown as NonNullable<Parameters<ChThreadRewind["rewind"]>[0]["displayed"]>;
   const orig2 = host2.request.bind(host2);
   host2.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     if (method === "turn/interrupt") {
@@ -338,19 +340,40 @@ it("continues rewinding to an earlier turn when the interrupted active turn vani
     }
     return orig2<T>(method, params);
   };
-  const rejected = await rewinder.rewind({
-    host: host2,
-    threadId: source2.id,
-    seq: targetSeq2,
-    displayed: fakeView2,
-    read: async () => fakeView2,
-    reconcile: async () => {},
-  });
+  const rejection = await rewind2(targetSeq2);
+  assert.ok(rejection.ok);
+  const rejected = rejection.value as { status: string; interrupted: boolean; message?: string };
   assert.equal(rejected.status, "rejected");
   assert.equal(rejected.interrupted, true);
   assert.match(rejected.message ?? "", /Conversation history changed/);
   assert.equal(
     host2.requests.some((r) => r.method === "codexhost/thread/rewind"),
+    false,
+  );
+});
+
+it("keeps history when the Host cannot confirm the range after interrupting", async (t) => {
+  const { host, source, page, userSeqs, rewind } = fixture(t, 2);
+  source.status.type = "active";
+  defined(source.turns[1]).status = "inProgress";
+  const seq = defined(userSeqs(await page())[0]);
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "turn/interrupt") {
+      source.status.type = "idle";
+      defined(source.turns[1]).status = "interrupted";
+    }
+    if (method === "thread/turns/list" && source.status.type === "idle")
+      return { data: [], nextCursor: "repeated" } as T;
+    return request<T>(method, params);
+  };
+  const result = await rewind(seq);
+  assert.ok(result.ok);
+  const receipt = result.value as { status: string; interrupted: boolean };
+  assert.equal(receipt.status, "rejected");
+  assert.equal(receipt.interrupted, true);
+  assert.equal(
+    host.requests.some((r) => r.method === "codexhost/thread/rewind"),
     false,
   );
 });
@@ -510,24 +533,20 @@ it("preserves indexed older history when an explicit -32072 rewind rejection fai
 });
 
 it("fails closed when interrupt times out, capabilities are unsupported, queue is non-empty, or another edit/rewind is busy", async (t) => {
-  const { host, source, dispatch, page, userSeqs, rewind } = fixture(t, 2, {
-    fork: false,
-    rollbackLastTurn: false,
-  });
-  const recent = await page();
-  const seqs = userSeqs(recent);
+  const unsupported = fixture(t, 2, { fork: false, rollbackLastTurn: false });
+  const disabledSeqs = unsupported.userSeqs(await unsupported.page());
   await new Promise<void>((resolve) => setImmediate(resolve));
 
   // Unsupported harness (e.g. fork=false, rollbackLastTurn=false) projects empty targets and rejects.
-  const proj = await dispatch("session/projections", { sessionId: source.id });
-  assert.ok(proj.ok);
-  assert.deepEqual((proj.value as { values: { messageRewind: unknown } }).values.messageRewind, {
-    targets: [],
-  });
-  assert.match(JSON.stringify(await rewind(defined(seqs[1]))), /does not support/);
+  assert.deepEqual(await unsupported.targets(), []);
+  assert.match(
+    JSON.stringify(await unsupported.rewind(defined(disabledSeqs[1]))),
+    /does not support/,
+  );
 
   // Enable rollbackLastTurn only -> earlier turn rejected, queued messages rejected, invalid atSeq rejected.
-  host.inspection.capabilities.history.rollbackLastTurn = true;
+  const { host, source, dispatch, page, userSeqs, rewind } = fixture(t, 2, { fork: false });
+  const seqs = userSeqs(await page());
   assert.match(JSON.stringify(await rewind(defined(seqs[0]))), /can no longer be rewound/);
 
   const origRequest = host.request.bind(host);
@@ -556,7 +575,8 @@ it("fails closed when interrupt times out, capabilities are unsupported, queue i
       seq: defined(seqs[1]),
       turnId: "native-1",
       turnsToDrop: 1,
-      active: true,
+      rangeId: "range",
+      activeTurnId: "native-1",
       text: "User prompt 1",
     }),
   } as unknown as Parameters<ChThreadRewind["rewind"]>[0]["displayed"];
@@ -564,6 +584,7 @@ it("fails closed when interrupt times out, capabilities are unsupported, queue i
     host,
     threadId: source.id,
     seq: defined(seqs[1]),
+    rangeId: "range",
     displayed: fakeView,
     read: async () => fakeView!,
     reconcile: async () => {},
@@ -607,7 +628,8 @@ it("retries transient host -32072 busy rejections after interrupt, classifies pe
       seq: targetSeq,
       turnId: "native-1",
       turnsToDrop: 1,
-      active: true,
+      rangeId: "range",
+      activeTurnId: "native-1",
       text: "User prompt 1",
     }),
   } as unknown as NonNullable<Parameters<ChThreadRewind["rewind"]>[0]["displayed"]>;
@@ -637,6 +659,7 @@ it("retries transient host -32072 busy rejections after interrupt, classifies pe
     host,
     threadId: source.id,
     seq: targetSeq,
+    rangeId: "range",
     displayed: fakeView,
     read: async () => fakeView,
     reconcile: async () => {},
@@ -654,12 +677,12 @@ it("retries transient host -32072 busy rejections after interrupt, classifies pe
   const seq2 = defined(userSeqs2(await page2())[1]);
   const fakeView2 = {
     thread: source2,
-    ownerSnapshot: { activeTurnId: "native-1" },
     rewindTargetBySeq: () => ({
       seq: seq2,
       turnId: "native-1",
       turnsToDrop: 1,
-      active: true,
+      rangeId: "range",
+      activeTurnId: source2.status.type === "active" ? "native-1" : undefined,
       text: "User prompt 1",
     }),
   } as unknown as NonNullable<Parameters<ChThreadRewind["rewind"]>[0]["displayed"]>;
@@ -683,6 +706,7 @@ it("retries transient host -32072 busy rejections after interrupt, classifies pe
     host: host2,
     threadId: source2.id,
     seq: seq2,
+    rangeId: "range",
     displayed: fakeView2,
     read: async () => fakeView2,
     reconcile: async () => {},
@@ -713,6 +737,7 @@ it("retries transient host -32072 busy rejections after interrupt, classifies pe
     host: host2,
     threadId: source2.id,
     seq: seq2,
+    rangeId: "range",
     displayed: fakeView2,
     read: async () => fakeView2,
     reconcile: async () => {},
@@ -742,6 +767,7 @@ it("retries transient host -32072 busy rejections after interrupt, classifies pe
     host: host2,
     threadId: source2.id,
     seq: seq2,
+    rangeId: "range",
     displayed: fakeView2,
     read: async () => fakeView2,
     reconcile: async () => {},
@@ -763,6 +789,7 @@ it("retries transient host -32072 busy rejections after interrupt, classifies pe
     host: host2,
     threadId: source2.id,
     seq: seq2,
+    rangeId: "range",
     displayed: fakeView2,
     read: async () => fakeView2,
     reconcile: async () => {},

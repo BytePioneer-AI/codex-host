@@ -99,7 +99,7 @@ import { ChNativeGoals, goalCommand, goalReceipt, parseGoalArguments } from "./c
 import { WebSkills } from "./skills.ts";
 import { hostThreadIdSchema } from "@codexhost/shared-contracts";
 import { ChThreadEditing, composerSuggestionsParam, suggestionSwitch } from "./ch-thread-edit.ts";
-import { ChThreadRewind } from "./ch-thread-rewind.ts";
+import { ChThreadRewind, type RewindMessageRequest } from "./ch-thread-rewind.ts";
 import { canEditQueuedInput, takeQueuedItemForEdit } from "./ch-queue-edit.ts";
 import { editedNativeInput } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
@@ -3272,7 +3272,7 @@ export class ChSessions {
       });
     });
     rpc.register("codexhost/rewindMessage", async (args) => {
-      const request = requestOf<{ sessionId: string; atSeq: number } | null>(args);
+      const request = requestOf<RewindMessageRequest | null>(args);
       if (
         typeof request !== "object" ||
         request === null ||
@@ -3289,6 +3289,7 @@ export class ChSessions {
         host: this.host,
         threadId: id,
         seq: request.atSeq,
+        rangeId: request.rangeId,
         displayed: this.threads.view(id),
         read: () => this.view(id),
         reconcile: async (confirmedRewind, historyMayHaveChanged = confirmedRewind) => {

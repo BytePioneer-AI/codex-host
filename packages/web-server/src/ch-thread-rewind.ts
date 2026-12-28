@@ -2,11 +2,18 @@
 import type { ChHostClient } from "./ch-host-client.ts";
 import { inspectThreadHistory } from "./ch-thread-fork.ts";
 import type { ChThreadHistory } from "./ch-thread-history.ts";
-import { isFinishedTurnStatus, type ChThread, type ChTurn } from "./ch-thread-view.ts";
+import type { ChThread, ChTurn } from "./ch-thread-view.ts";
 import { RpcError } from "./transport.ts";
+
+export interface RewindMessageRequest {
+  sessionId: string;
+  atSeq: number;
+  rangeId: string;
+}
 
 export interface RewindReceipt {
   status: "rewound" | "rejected" | "unconfirmed";
+  reason?: "rangeChanged";
   text?: string | undefined;
   rpcId?: string | undefined;
   interrupted?: boolean | undefined;
@@ -96,7 +103,7 @@ async function readHostRewindSuffix(
         threadId,
         limit: TURN_CHECK_PAGE_LIMIT,
         sortDirection: "desc",
-        itemsView: "full",
+        itemsView: "notLoaded",
         ...(cursor ? { cursor } : {}),
       });
       for (const turn of page.data) {
@@ -138,6 +145,7 @@ export class ChThreadRewind {
     host: ChHostClient;
     threadId: string;
     seq: number;
+    rangeId: string;
     displayed: ChThreadHistory | undefined;
     read: () => Promise<ChThreadHistory>;
     reconcile: (confirmedRewind: boolean, historyMayHaveChanged?: boolean) => Promise<void>;
@@ -147,6 +155,8 @@ export class ChThreadRewind {
     busyRetryPollMs?: number | undefined;
   }): Promise<RewindReceipt> {
     const { host, threadId, displayed } = input;
+    if (typeof input.rangeId !== "string" || !input.rangeId)
+      throw new RpcError("session/rewind-invalid", "Refresh the page before rewinding messages.");
     if (this.busy.has(threadId))
       throw new RpcError("session/busy", "A sent message edit or rewind is in progress.");
     this.busy.add(threadId);
@@ -177,6 +187,7 @@ export class ChThreadRewind {
       const target = view.rewindTargetBySeq(input.seq, capabilities);
       if (!target)
         throw new Error("This message can no longer be rewound. Refresh conversation history.");
+      if (target.rangeId !== input.rangeId) return { status: "rejected", reason: "rangeChanged" };
       const queue = await host.request<{ data: unknown[]; nextCursor: string | null }>(
         "thread/queue/list",
         { threadId },
@@ -193,28 +204,19 @@ export class ChThreadRewind {
         throw new Error("The rewind boundary changed. Reopen the conversation.");
 
       const targetTurnIndex = view.thread.turns.findIndex((turn) => turn.id === confirmed.turnId);
-      let expectedSuffix =
-        targetTurnIndex < 0
-          ? null
-          : view.thread.turns.slice(targetTurnIndex).map((turn) => turn.id);
+      // The browser confirmed this exact suffix, including any Turn it agreed to stop.
+      const { activeTurnId } = confirmed;
+      if (
+        targetTurnIndex < 0 ||
+        confirmed.rangeId !== input.rangeId ||
+        (view.ownerSnapshot?.activeTurnId && view.ownerSnapshot.activeTurnId !== activeTurnId)
+      )
+        return { status: "rejected", reason: "rangeChanged" };
 
-      const threadActive =
-        view.thread.status.type === "active" ||
-        view.thread.turns.some((turn) => !isFinishedTurnStatus(turn.status));
-      if (threadActive) {
-        let activeTurnId =
-          view.ownerSnapshot?.activeTurnId ??
-          view.thread.turns.findLast((turn) => !isFinishedTurnStatus(turn.status))?.id;
-        if (!activeTurnId) {
-          const { thread } = await host.request<{ thread: ChThread }>("thread/read", {
-            threadId,
-            includeTurns: true,
-          });
-          activeTurnId = thread.turns.findLast((turn) => !isFinishedTurnStatus(turn.status))?.id;
-        }
-        if (!activeTurnId) {
-          throw new Error("Could not identify the active Turn to interrupt.");
-        }
+      let expectedSuffix = view.thread.turns.slice(targetTurnIndex).map((turn) => turn.id);
+      let retryView: ChThreadHistory | undefined = displayed;
+
+      if (activeTurnId) {
         needsReconcile = true;
         dispatched = true;
         await host.request("turn/interrupt", { threadId, turnId: activeTurnId });
@@ -252,17 +254,23 @@ export class ChThreadRewind {
               "The target Turn disappeared while stopping the active Turn. Check current history.",
           };
         }
-        if (
-          currentSuffix.status === "found" &&
-          expectedSuffix &&
-          !sameTurnIds(currentSuffix.turnIds, expectedSuffix)
-        ) {
+        if (currentSuffix.status === "unknown") {
+          return {
+            status: "rejected",
+            interrupted: true,
+            message:
+              "Stopped the reply, but could not verify the rewind range. Review the conversation and try again.",
+          };
+        }
+        if (!sameTurnIds(currentSuffix.turnIds, expectedSuffix)) {
           const droppedUncommittedActiveTurn =
             expectedSuffix.length > 1 &&
             expectedSuffix.at(-1) === activeTurnId &&
             sameTurnIds(currentSuffix.turnIds, expectedSuffix.slice(0, -1));
           if (droppedUncommittedActiveTurn) {
             expectedSuffix = currentSuffix.turnIds;
+            // Dropping the last Turn forces ChSessions to rebuild its append-only view.
+            retryView = undefined;
           } else {
             return {
               status: "rejected",
@@ -289,7 +297,27 @@ export class ChThreadRewind {
         if (attempt > 0) {
           dispatched = false;
           if (Date.now() >= busyDeadline) return busyRejected();
-          if ((await input.read()) !== displayed) {
+          const current = await input.read();
+          // Only this verified disappearance permits rebinding once. The full Host
+          // suffix, idle state and queue must still pass their checks below.
+          if (
+            !retryView &&
+            current.thread.id === threadId &&
+            !current.ownerSnapshot?.activeTurnId
+          ) {
+            const reopened = current
+              .rewindableMessages(capabilities)
+              .find((message) => message.turnId === confirmed.turnId);
+            if (
+              reopened &&
+              !reopened.activeTurnId &&
+              reopened.turnsToDrop === expectedSuffix.length &&
+              reopened.text === confirmed.text &&
+              reopened.rpcId === confirmed.rpcId
+            )
+              retryView = current;
+          }
+          if (current !== retryView) {
             return {
               status: "rejected",
               ...(interrupted ? { interrupted: true } : {}),
@@ -321,7 +349,6 @@ export class ChThreadRewind {
                 "Pending queued messages were added while waiting to rewind. History was not changed; clear the queue and try again.",
             };
           }
-          if (!expectedSuffix) return busyRejected();
           const latestSuffix = await readHostRewindSuffix(host, threadId, confirmed.turnId);
           if (
             latestSuffix.status !== "found" ||
@@ -349,7 +376,6 @@ export class ChThreadRewind {
         } catch (error) {
           if (!isHostSessionBusyError(error)) throw error;
           dispatched = false;
-          if (!expectedSuffix) return busyRejected();
           const delay =
             input.busyRetryPollMs ??
             BUSY_RETRY_DELAYS_MS[Math.min(attempt, BUSY_RETRY_DELAYS_MS.length - 1)] ??

@@ -87,6 +87,7 @@ export function ArchiveSessionRowButton({
       label={t(archived ? "actions.unarchive" : "actions.archive")}
       side="bottom"
       align="end"
+      portal
       delayMs={500}
     >
       <button
@@ -179,7 +180,7 @@ function ArchiveConfirmForm({
             {t("cancel")}
           </Button>
           <Button
-            variant="outline"
+            variant="primary"
             className={browserCss.deleteAction}
             disabled={archiving}
             onClick={confirm}

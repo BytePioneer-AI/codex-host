@@ -96,3 +96,10 @@
     color: var(--terminal-cursor-cell-foreground);
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .screen
+    :global(.xterm .xterm-rows.xterm-focus .xterm-cursor.xterm-cursor-block.xterm-cursor-blink) {
+    animation: none;
+  }
+}

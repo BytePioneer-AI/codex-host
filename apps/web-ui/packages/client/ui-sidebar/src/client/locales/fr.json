@@ -1,0 +1,13 @@
+{
+  "history.back": "Précédent",
+  "history.forward": "Suivant",
+  "panels.customizeHeading": "Afficher dans la barre latérale",
+  "panels.label": "Panneaux globaux",
+  "panels.settings.description": "Choisissez les entrées globales visibles dans la barre latérale. Restaurez les entrées masquées ici ou par clic droit en haut de la barre latérale.",
+  "panels.settings.reset": "Rétablir par défaut",
+  "panels.settings.title": "Entrées de navigation latérale",
+  "session.new": "Nouvelle Session",
+  "session.new.label": "Nouvelle Session",
+  "toggle.collapse": "Réduire la barre latérale",
+  "toggle.open": "Ouvrir la barre latérale"
+}

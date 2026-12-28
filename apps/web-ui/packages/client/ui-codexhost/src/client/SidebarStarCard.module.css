@@ -197,18 +197,11 @@
 }
 
 .spinner {
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  border: 1.6px solid color-mix(in srgb, #f59e0b 28%, transparent);
-  border-top-color: #f59e0b;
-  animation: star-spin 680ms linear infinite;
-}
-
-@keyframes star-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* ui-style-allow: GitHub star amber accent */
+  color: #f59e0b;
 }
 
 .burst {
@@ -228,6 +221,7 @@
   height: var(--s);
   margin: calc(var(--s) / -2);
   border-radius: 50%;
+  corner-shape: round;
   background: #f97316;
   opacity: 0;
   animation: star-fly 680ms cubic-bezier(0.2, 0.7, 0.3, 1) var(--d) forwards;
@@ -261,6 +255,7 @@
   height: 22px;
   margin: -11px;
   border-radius: 50%;
+  corner-shape: round;
   box-shadow: 0 0 0 1.5px #f59e0b;
   opacity: 0;
   animation: star-ring 600ms cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
@@ -307,6 +302,7 @@
   height: 20px;
   padding: 0;
   border-radius: 999px;
+  corner-shape: round;
   border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-tertiary);

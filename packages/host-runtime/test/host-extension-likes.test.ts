@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { releaseHostExtensionCatalog } from "@codexhost/harness-plugin-files";
 import {
   EXTENSION_LIKES_MAX_PER_EXTENSION,
   HOST_EXTENSION_CATALOG_MIRROR_URL,
@@ -65,6 +66,7 @@ describe("HostExtensionManager likes", () => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     for (const dispose of cleanup.splice(0).reverse()) await dispose();
+    await releaseHostExtensionCatalog(dataDir);
     await rm(dataDir, { recursive: true, force: true });
   });
 

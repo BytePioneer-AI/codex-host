@@ -267,6 +267,7 @@ it("keeps shared section members and follower order across incomplete reads and 
         {
           type: "threadSections",
           [THREAD_SECTION_CAPABILITY]: true,
+          threadSectionsComplete: true,
           threadSections: [{ ...section, threadIds: movedOrder }],
         },
       ]);

@@ -4,6 +4,7 @@ import type { WorkspaceId, WorkspaceView } from "@deepseek-ai/dsh-api-workspace-
 import type { RemotePeerListDirsResult } from "@codexhost/shared-contracts";
 import type { RemotePeerSummaryWithSsh } from "../src/client/ssh-peer-contracts.ts";
 import {
+  createLocalMultiRootWorkspace,
   createLocalWorkspaceWithTitle,
   extractErrorMessage,
   folderBasename,
@@ -12,6 +13,7 @@ import {
   normalizeLocalDirectoryListing,
   normalizeRemoteDirectoryListing,
   resolveInitialHostTarget,
+  sameRootPaths,
   splitDirectoryPathSegments,
 } from "../src/client/create-workspace-model.ts";
 
@@ -228,6 +230,28 @@ describe("local custom title creation and conflict detection", () => {
     expect(hasLocalWorkspaceNameConflict(workspaces, "   ", "/work/other")).toBe(false);
   });
 
+  it("merges a new multi-root workspace through the same client model before navigation", async () => {
+    const workspace = makeWorkspace({ id: "many", title: "Pair", path: "/work/a" });
+    const outcome = await createLocalMultiRootWorkspace(
+      {
+        create: async (input) => {
+          expect(input).toEqual({
+            path: "/work/a",
+            rootPaths: ["/work/a", "/work/b"],
+            title: "Pair",
+          });
+          return workspace;
+        },
+        rename: async () => {
+          throw Error("unexpected rename");
+        },
+      },
+      ["/work/a", "/work/b"],
+      "Pair",
+    );
+    expect(outcome.workspace).toBe(workspace);
+  });
+
   it("calls workspace/create with only { path } and skips rename when custom title is blank or unchanged", async () => {
     const calls: string[] = [];
     const created = makeWorkspace({ id: "ws-new", title: "demo", path: "/work/demo" });
@@ -343,5 +367,18 @@ describe("local custom title creation and conflict detection", () => {
     expect(outcome.workspace.workspaceId).toBe("ws-sec");
     expect(outcome.renameError).toBeUndefined();
     expect(outcome.sectionMoveError).toBe("Section removed");
+  });
+
+  it("compares ordered roots with POSIX case-sensitivity and excludes self in edit name conflict checks", () => {
+    expect(sameRootPaths(["/work/API", "/work/web"], ["/work/API", "/work/web"])).toBe(true);
+    expect(sameRootPaths(["/work/API"], ["/work/api"])).toBe(false);
+    expect(sameRootPaths(["C:\\Work\\API"], ["c:/work/api"])).toBe(true);
+
+    const list = [
+      makeWorkspace({ id: "ws-1", title: "Alpha", path: "/work/a" }),
+      makeWorkspace({ id: "ws-2", title: "Beta", path: "/work/b" }),
+    ];
+    expect(hasLocalWorkspaceNameConflict(list, "Alpha", undefined, "ws-1")).toBe(false);
+    expect(hasLocalWorkspaceNameConflict(list, "Beta", undefined, "ws-1")).toBe(true);
   });
 });

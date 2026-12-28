@@ -9,7 +9,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use codexhost_platform::discover_desktop_managed_codex_cli;
 use codexhost_platform::{
     CODEX_CLI_PATH_ENV, STOCK_CODEX_PATH_ENV, canonical_existing_file,
@@ -871,6 +871,12 @@ fn child_command(
     Ok(command)
 }
 
+const DESKTOP_CLI_FALLBACK_SUPPORTED: bool = cfg!(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "linux"
+));
+
 /// Resolve the official CLI for both the launcher-managed process tree and
 /// Desktop helpers that persist only the standard `CODEX_CLI_PATH`
 /// override.
@@ -878,47 +884,69 @@ fn child_command(
 /// The launcher-provided path remains authoritative. Discovery requires the
 /// exact self override, except for Desktop node_repl's top-level `sandbox` call:
 /// it resolves the executable before clearing both CLI overrides from the child.
-fn resolve_stock_codex_path(
+fn resolve_stock_codex_path_with(
     current_executable: &Path,
     arguments: &[OsString],
+    configured_stock_path: Option<OsString>,
+    cli_override: Option<OsString>,
+    fallback_supported: bool,
+    discover_cli: impl FnOnce() -> Result<PathBuf, codexhost_platform::PlatformError>,
 ) -> ShimResult<PathBuf> {
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let _ = arguments;
-    let stock_codex_path = match env::var_os(STOCK_CODEX_PATH_ENV) {
+    let stock_codex_path = match configured_stock_path {
         Some(configured) => PathBuf::from(configured),
         None => {
-            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-            return Err(format!("{STOCK_CODEX_PATH_ENV} is required").into());
-
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
-            {
-                if let Some(cli_override) = env::var_os(CODEX_CLI_PATH_ENV) {
-                    let cli_override = canonical_existing_file(&PathBuf::from(cli_override))?;
-                    let current_executable = canonical_existing_file(current_executable)?;
-                    if cli_override != current_executable {
-                        return Err(format!(
-                            "{STOCK_CODEX_PATH_ENV} is required when {CODEX_CLI_PATH_ENV} does not identify the running Shim"
-                        )
-                        .into());
-                    }
-                } else if arguments
-                    .first()
-                    .is_none_or(|argument| argument != "sandbox")
-                {
-                    return Err(format!("{STOCK_CODEX_PATH_ENV} is required").into());
-                }
-                discover_desktop_managed_codex_cli().map_err(|error| {
-                    format!(
-                        "{STOCK_CODEX_PATH_ENV} is unavailable and the Desktop-managed official Codex CLI could not be discovered: {error}"
-                    )
-                })?
+            if !fallback_supported {
+                return Err(format!("{STOCK_CODEX_PATH_ENV} is required").into());
             }
+            if let Some(cli_override) = cli_override {
+                let cli_override = canonical_existing_file(&PathBuf::from(cli_override))?;
+                let current_executable = canonical_existing_file(current_executable)?;
+                if cli_override != current_executable {
+                    return Err(format!(
+                        "{STOCK_CODEX_PATH_ENV} is required when {CODEX_CLI_PATH_ENV} does not identify the running Shim"
+                    )
+                    .into());
+                }
+            } else if arguments
+                .first()
+                .is_none_or(|argument| argument != "sandbox")
+            {
+                return Err(format!("{STOCK_CODEX_PATH_ENV} is required").into());
+            }
+            discover_cli().map_err(|error| {
+                format!(
+                    "{STOCK_CODEX_PATH_ENV} is unavailable and the Desktop-managed official Codex CLI could not be discovered: {error}"
+                )
+            })?
         }
     };
     Ok(validate_proxy_target(
         current_executable,
         &stock_codex_path,
     )?)
+}
+
+fn resolve_stock_codex_path(
+    current_executable: &Path,
+    arguments: &[OsString],
+) -> ShimResult<PathBuf> {
+    resolve_stock_codex_path_with(
+        current_executable,
+        arguments,
+        env::var_os(STOCK_CODEX_PATH_ENV),
+        env::var_os(CODEX_CLI_PATH_ENV),
+        DESKTOP_CLI_FALLBACK_SUPPORTED,
+        || {
+            #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+            {
+                discover_desktop_managed_codex_cli()
+            }
+            #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+            {
+                unreachable!("desktop CLI discovery is disabled on this platform")
+            }
+        },
+    )
 }
 
 /// Runs the byte-transparent proxy and emits optional lifecycle observations.
@@ -1108,13 +1136,14 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::desktop_invocation::DesktopCaller;
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    use super::{PROCESS_TREE_REFRESH_INTERVAL, ShutdownSignals, process_tree_refresh_due};
     use super::{
-        app_server_subcommand_index, exec_server_subcommand_index, is_default_remote_unix_listener,
+        DESKTOP_CLI_FALLBACK_SUPPORTED, app_server_subcommand_index, exec_server_subcommand_index,
+        is_default_remote_unix_listener, resolve_stock_codex_path_with,
         should_replace_shim_with_stock_codex, should_start_host_runtime,
         should_start_host_runtime_for_originator,
     };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    use super::{PROCESS_TREE_REFRESH_INTERVAL, ShutdownSignals, process_tree_refresh_due};
 
     fn arguments(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -1523,5 +1552,193 @@ mod tests {
         observe_sigterm(&signals);
         child.force_terminate().expect("terminate child");
         let _ = child.wait().expect("wait for child");
+    }
+
+    #[test]
+    fn resolves_stock_codex_path_via_desktop_fallback_rules() {
+        use std::fs;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "codexhost-shim-resolve-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory).expect("create temp dir");
+        let shim = directory.join("codexhost-shim");
+        let stock = directory.join("codex");
+        let other = directory.join("other-codex");
+        fs::write(&shim, b"shim").expect("write shim");
+        fs::write(&stock, b"stock").expect("write stock");
+        fs::write(&other, b"other").expect("write other");
+        let canonical_stock = stock.canonicalize().expect("canonical stock");
+
+        let discoveries = AtomicUsize::new(0);
+        let discover_ok = || {
+            discoveries.fetch_add(1, Ordering::Relaxed);
+            Ok(stock.clone())
+        };
+
+        // Explicit CODEXHOST_STOCK_CODEX_PATH stays authoritative without invoking discovery.
+        assert_eq!(
+            resolve_stock_codex_path_with(
+                &shim,
+                &arguments(&["sandbox", "--", "/usr/bin/printf", "managed-ok"]),
+                Some(stock.clone().into_os_string()),
+                Some(shim.clone().into_os_string()),
+                true,
+                discover_ok,
+            )
+            .expect("explicit stock path"),
+            canonical_stock
+        );
+        assert_eq!(discoveries.load(Ordering::Relaxed), 0);
+
+        // Missing CODEXHOST_STOCK_CODEX_PATH with self-referencing CODEX_CLI_PATH falls back.
+        assert_eq!(
+            resolve_stock_codex_path_with(
+                &shim,
+                &arguments(&["sandbox", "--", "/usr/bin/printf", "managed-ok"]),
+                None,
+                Some(shim.clone().into_os_string()),
+                true,
+                discover_ok,
+            )
+            .expect("self override fallback"),
+            canonical_stock
+        );
+        assert_eq!(discoveries.load(Ordering::Relaxed), 1);
+
+        // Missing both overrides allows only top-level `sandbox`.
+        assert_eq!(
+            resolve_stock_codex_path_with(
+                &shim,
+                &arguments(&["sandbox", "--", "/usr/bin/true"]),
+                None,
+                None,
+                true,
+                discover_ok,
+            )
+            .expect("sandbox fallback"),
+            canonical_stock
+        );
+        assert_eq!(discoveries.load(Ordering::Relaxed), 2);
+
+        // Non-self CODEX_CLI_PATH is rejected without discovery.
+        let non_self_error = resolve_stock_codex_path_with(
+            &shim,
+            &arguments(&["sandbox", "--", "/usr/bin/true"]),
+            None,
+            Some(other.clone().into_os_string()),
+            true,
+            discover_ok,
+        )
+        .expect_err("non-self override must fail");
+        assert!(
+            non_self_error
+                .to_string()
+                .contains("does not identify the running Shim"),
+            "{non_self_error}"
+        );
+        assert_eq!(discoveries.load(Ordering::Relaxed), 2);
+
+        // Unrelated commands without CODEX_CLI_PATH are rejected without discovery.
+        for command in [
+            vec!["app-server", "--listen", "stdio://"],
+            vec!["exec", "sandbox"],
+            vec!["--model", "sandbox"],
+        ] {
+            let error = resolve_stock_codex_path_with(
+                &shim,
+                &arguments(&command),
+                None,
+                None,
+                true,
+                discover_ok,
+            )
+            .expect_err("unrelated command must fail");
+            assert!(
+                error
+                    .to_string()
+                    .contains("CODEXHOST_STOCK_CODEX_PATH is required"),
+                "{command:?}: {error}"
+            );
+        }
+        assert_eq!(discoveries.load(Ordering::Relaxed), 2);
+
+        // Unsupported platforms fail without invoking discovery.
+        let unsupported_error = resolve_stock_codex_path_with(
+            &shim,
+            &arguments(&["sandbox", "--", "/usr/bin/true"]),
+            None,
+            Some(shim.clone().into_os_string()),
+            false,
+            discover_ok,
+        )
+        .expect_err("unsupported platform must fail");
+        assert!(
+            unsupported_error
+                .to_string()
+                .contains("CODEXHOST_STOCK_CODEX_PATH is required"),
+            "{unsupported_error}"
+        );
+        assert_eq!(discoveries.load(Ordering::Relaxed), 2);
+
+        // Discovery failure preserves the standard diagnostic prefix.
+        let discovery_error = resolve_stock_codex_path_with(
+            &shim,
+            &arguments(&["sandbox", "--", "/usr/bin/true"]),
+            None,
+            Some(shim.clone().into_os_string()),
+            true,
+            || {
+                Err(codexhost_platform::PlatformError::NotFound(
+                    "missing".into(),
+                ))
+            },
+        )
+        .expect_err("discovery failure must propagate");
+        assert!(
+            discovery_error
+                .to_string()
+                .contains("Desktop-managed official Codex CLI could not be discovered"),
+            "{discovery_error}"
+        );
+
+        // Discovered path pointing back to the Shim itself is rejected.
+        let recursion_error = resolve_stock_codex_path_with(
+            &shim,
+            &arguments(&["sandbox", "--", "/usr/bin/true"]),
+            None,
+            Some(shim.clone().into_os_string()),
+            true,
+            || Ok(shim.clone()),
+        )
+        .expect_err("self-referencing discovered CLI must fail");
+        assert!(
+            recursion_error.to_string().contains("Shim itself"),
+            "{recursion_error}"
+        );
+
+        assert_eq!(
+            DESKTOP_CLI_FALLBACK_SUPPORTED,
+            cfg!(any(
+                target_os = "windows",
+                target_os = "macos",
+                target_os = "linux"
+            ))
+        );
+
+        fs::remove_dir_all(directory).expect("remove temp dir");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn enables_desktop_cli_fallback_on_linux() {
+        const { assert!(DESKTOP_CLI_FALLBACK_SUPPORTED) };
     }
 }

@@ -59,19 +59,39 @@ function createStarBurst(document: Document): HTMLElement {
   return burst;
 }
 
+export interface GitHubStarControlOptions {
+  readonly includeRepositoryLink?: boolean;
+  readonly inline?: boolean;
+  readonly label?: string;
+  readonly starredLabel?: string;
+}
+
 export function createGitHubStarControl(
   document: Document,
   messages: RendererSettingsMessages,
   client: GitHubStarClient | null,
   signal: AbortSignal,
-  includeRepositoryLink = false,
+  options: boolean | GitHubStarControlOptions = false,
 ): HTMLElement {
-  const actions = document.createElement("div");
-  actions.className = "settings-github-actions";
+  const {
+    includeRepositoryLink = false,
+    inline = false,
+    label: customLabel,
+    starredLabel: customStarredLabel,
+  } = typeof options === "boolean" ? { includeRepositoryLink: options } : options;
+  const starLabelText = customLabel ?? messages.githubStar;
+  const starredLabelText = customStarredLabel ?? messages.githubStarred;
+  const actions = document.createElement(inline ? "span" : "div");
+  actions.className = inline
+    ? "settings-github-actions settings-github-actions--inline"
+    : "settings-github-actions";
+  const pillClassName = inline
+    ? "settings-github-pill settings-github-pill--inline"
+    : "settings-github-pill";
 
   const repoLink = () => {
     const link = document.createElement("a");
-    link.className = "settings-github-pill";
+    link.className = pillClassName;
     link.href = CODEXHOST_GITHUB_REPOSITORY_URL;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
@@ -91,27 +111,39 @@ export function createGitHubStarControl(
   };
   const fallback = repoLink();
   fallback.title = messages.githubStarInBrowserTooltip;
-  fallback.append(starMark(), messages.githubStar, createRendererSettingsIcon("external-link", 13));
+  const fallbackLabel = document.createElement("span");
+  fallbackLabel.textContent = starLabelText;
+  if (inline) {
+    fallback.append(starMark(), fallbackLabel);
+  } else {
+    fallback.append(starMark(), fallbackLabel, createRendererSettingsIcon("external-link", 13));
+  }
   const button = document.createElement("button");
   button.type = "button";
-  button.className = "settings-github-pill";
+  button.className = pillClassName;
   button.title = messages.githubStarWithGhTooltip;
   const buttonMark = starMark();
   const label = document.createElement("span");
-  label.textContent = messages.githubStar;
+  label.textContent = starLabelText;
   button.append(buttonMark, label);
   const showStarred = (celebrate: boolean) => {
-    label.textContent = messages.githubStarred;
+    label.textContent = starredLabelText;
     button.disabled = true;
-    button.removeAttribute("title");
+    if (starredLabelText !== messages.githubStarred) {
+      button.title = messages.githubStarred;
+    } else {
+      button.removeAttribute("title");
+    }
     button.classList.add("is-starred");
     if (celebrate) {
       button.classList.add("is-celebrating");
       buttonMark.append(createStarBurst(document));
     }
   };
-  const control = document.createElement("div");
-  control.className = "settings-github-control";
+  const control = document.createElement(inline ? "span" : "div");
+  control.className = inline
+    ? "settings-github-control settings-github-control--inline"
+    : "settings-github-control";
   control.append(fallback);
   actions.append(control);
 

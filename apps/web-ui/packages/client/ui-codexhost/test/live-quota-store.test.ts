@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  getLiveQuotaEntry,
   publishOrbLiveQuota,
   publishSessionLiveQuota,
   readOrbLiveQuotaCredits,
   resetLiveQuotaStore,
+  subscribeLiveQuota,
 } from "../src/client/live-quota-store.ts";
 
 describe("live-quota-store orb snapshot seeding", () => {
@@ -47,5 +49,39 @@ describe("live-quota-store orb snapshot seeding", () => {
       },
     });
     expect(readOrbLiveQuotaCredits("codex")).toBeUndefined();
+  });
+
+  it("replaces stale unlimited credits with a finite balance and propagates both directions", () => {
+    const unlimited = {
+      periodType: "unknown" as const,
+      creditBalance: { unlimited: true },
+    };
+    const balance = { amount: 355.14, currency: "credits", label: "WorkBuddy" };
+    const seen: Array<string | undefined> = [];
+    const unsubscribe = subscribeLiveQuota((entry) => {
+      seen.push(
+        entry.accountCredits
+          ? `credits:${entry.accountCredits.creditBalance?.unlimited === true ? "unlimited" : "other"}`
+          : entry.accountBalance
+            ? `balance:${entry.accountBalance.amount}`
+            : "empty",
+      );
+    });
+
+    publishOrbLiveQuota({ harnessId: "workbuddy", accountCredits: unlimited });
+    expect(readOrbLiveQuotaCredits("workbuddy")).toEqual(unlimited);
+
+    // A finite balance replaces the old orb credits instead of being hidden behind them.
+    publishOrbLiveQuota({ harnessId: "workbuddy", accountBalance: balance });
+    expect(readOrbLiveQuotaCredits("workbuddy")).toBeUndefined();
+    expect(getLiveQuotaEntry("workbuddy")?.accountBalance).toEqual(balance);
+
+    // A newer session credits snapshot replaces the balance again.
+    publishSessionLiveQuota({ harnessId: "workbuddy", accountCredits: unlimited });
+    expect(getLiveQuotaEntry("workbuddy")?.accountBalance).toBeUndefined();
+    expect(readOrbLiveQuotaCredits("workbuddy")).toBeUndefined();
+
+    expect(seen).toEqual(["credits:unlimited", "balance:355.14", "credits:unlimited"]);
+    unsubscribe();
   });
 });

@@ -18,12 +18,16 @@ import {
   type RelatedThreadProjectedImageLocation,
   type RelatedThreadProjectedTurn,
   type RelatedThreadTurn,
+  type WebFileDiff,
 } from "@codexhost/shared-contracts";
 import { stripDelegationFooter } from "./ch-external-import-history.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import {
   ChThreadView,
   imageViewProjectionKey,
+  selectTurnDiffs,
+  turnFileDiffs,
+  withBrowserAccessHint,
   type ChItem,
   type ChThread,
   type ChTurn,
@@ -681,13 +685,17 @@ export async function projectReadOnlyTurn(
           }
         }
         const outputText = extractToolOutputText(item);
+        const projectedOutput =
+          item.type === "mcpToolCall"
+            ? withBrowserAccessHint(truncateText(outputText))
+            : truncateText(outputText);
         items.push({
           type: "toolExecution",
           itemId,
           toolName,
           ...(namespace ? { namespace } : {}),
           ...(argumentsSummary ? { argumentsSummary } : {}),
-          ...(outputText ? { outputText: truncateText(outputText) } : {}),
+          ...(projectedOutput ? { outputText: projectedOutput } : {}),
           status: nonEmptyString(item.status) ?? "completed",
         });
         break;
@@ -771,17 +779,11 @@ async function projectTurnsSequentially(
   return projected;
 }
 
-/**
- * Paginate backward through a chronological legacy Turn list using a stable Turn ID anchor.
- * Returns chronological turns for the requested window plus the next older Turn ID anchor (if any).
- */
-export async function paginateLegacyTurns(
+function paginateLegacyRawTurns(
   allTurns: readonly ChTurn[],
   cursor: DecodedBoundCursor | null,
   limit: number,
-  resolveImage: RelatedThreadImageResolver = defaultResolveImage,
-  context?: { readonly thread?: ChThread; readonly harnessId?: string },
-): Promise<SafeHistoryPageResult> {
+): { turns: ChTurn[]; nextRawCursor: string | null } {
   if (cursor && cursor.mode !== "legacy") {
     throw new RpcError(
       "related-thread/invalid-cursor",
@@ -798,9 +800,24 @@ export async function paginateLegacyTurns(
   const start = Math.max(0, end - limit);
   const slice = allTurns.slice(start, end);
   const nextRawCursor = start > 0 && slice[0] ? slice[0].id : null;
+  return { turns: slice, nextRawCursor };
+}
+
+/**
+ * Paginate backward through a chronological legacy Turn list using a stable Turn ID anchor.
+ * Returns chronological turns for the requested window plus the next older Turn ID anchor (if any).
+ */
+export async function paginateLegacyTurns(
+  allTurns: readonly ChTurn[],
+  cursor: DecodedBoundCursor | null,
+  limit: number,
+  resolveImage: RelatedThreadImageResolver = defaultResolveImage,
+  context?: { readonly thread?: ChThread; readonly harnessId?: string },
+): Promise<SafeHistoryPageResult> {
+  const raw = paginateLegacyRawTurns(allTurns, cursor, limit);
   return {
-    turns: await projectTurnsSequentially(slice, resolveImage, context),
-    nextRawCursor,
+    turns: await projectTurnsSequentially(raw.turns, resolveImage, context),
+    nextRawCursor: raw.nextRawCursor,
     cursorMode: "legacy",
   };
 }
@@ -834,6 +851,38 @@ function isExternalHistoryTurn(value: unknown): value is ChTurn {
   );
 }
 
+interface SafeHistoryRawPageResult {
+  readonly turns: ChTurn[];
+  readonly nextRawCursor: string | null;
+  readonly cursorMode: "native" | "legacy";
+  readonly bodyUnavailableReason?: RelatedThreadBodyUnavailableReason;
+}
+
+interface SafeHistoryRawInput {
+  host: ChHostClient;
+  thread: ChThread;
+  parentId: string;
+  kind: RelatedThreadKind;
+  owner: "codex" | "external";
+  cursor: DecodedBoundCursor | null;
+  limit: number;
+}
+
+async function readLegacyHistoryTurns(host: ChHostClient, thread: ChThread): Promise<ChTurn[]> {
+  const full = await host.request<{ thread?: ChThread }>("thread/read", {
+    threadId: thread.id,
+    includeTurns: true,
+  });
+  if (!full.thread || full.thread.id !== thread.id) {
+    throw new RpcError("related-thread/history-invalid", "Host returned mismatched Thread turns.");
+  }
+  const allTurns = full.thread.turns ?? [];
+  if (new Set(allTurns.map((turn) => turn.id)).size !== allTurns.length) {
+    throw new RpcError("related-thread/history-invalid", "Host returned duplicate Turn IDs.");
+  }
+  return allTurns;
+}
+
 /**
  * Read one strictly read-only history page for a verified related Thread:
  * - External Threads ALWAYS go through the constrained Host `codexhost/relatedThreads/hostRead`
@@ -842,37 +891,14 @@ function isExternalHistoryTurn(value: unknown): value is ChTurn {
  * - Official Threads use read-only `thread/turns/list` (paginated) or `thread/read(includeTurns: true)`
  *   with turn-ID backward pagination (legacy) — NEVER `thread/resume`.
  */
-export async function readSafeRelatedHistoryPage(input: {
-  host: ChHostClient;
-  thread: ChThread;
-  parentId: string;
-  kind: RelatedThreadKind;
-  owner: "codex" | "external";
-  harnessId?: string;
-  cursor: DecodedBoundCursor | null;
-  limit: number;
-  resolveImage?: RelatedThreadImageResolver;
-}): Promise<SafeHistoryPageResult> {
+async function readSafeRelatedHistoryRawPage(
+  input: SafeHistoryRawInput,
+): Promise<SafeHistoryRawPageResult> {
   const { host, thread, owner, cursor, limit } = input;
-  const resolveImage = input.resolveImage ?? defaultResolveImage;
-  const projectionContext = { thread, harnessId: input.harnessId ?? "codex" };
 
   if (owner === "codex" && thread.historyMode === "legacy") {
-    const full = await host.request<{ thread?: ChThread }>("thread/read", {
-      threadId: thread.id,
-      includeTurns: true,
-    });
-    if (!full.thread || full.thread.id !== thread.id) {
-      throw new RpcError(
-        "related-thread/history-invalid",
-        "Host returned mismatched Thread turns.",
-      );
-    }
-    const allTurns = full.thread.turns ?? [];
-    if (new Set(allTurns.map((turn) => turn.id)).size !== allTurns.length) {
-      throw new RpcError("related-thread/history-invalid", "Host returned duplicate Turn IDs.");
-    }
-    return paginateLegacyTurns(allTurns, cursor, limit, resolveImage, projectionContext);
+    const allTurns = await readLegacyHistoryTurns(host, thread);
+    return { ...paginateLegacyRawTurns(allTurns, cursor, limit), cursorMode: "legacy" };
   }
 
   if (cursor && cursor.mode !== "native") {
@@ -958,9 +984,115 @@ export async function readSafeRelatedHistoryPage(input: {
     );
   }
   return {
-    turns: await projectTurnsSequentially([...data].reverse(), resolveImage, projectionContext),
+    turns: [...data].reverse(),
     nextRawCursor:
       typeof page.nextCursor === "string" && page.nextCursor.length > 0 ? page.nextCursor : null,
     cursorMode: "native",
   };
+}
+
+/** Read and project one strictly read-only history page for a verified related Thread. */
+export async function readSafeRelatedHistoryPage(input: {
+  host: ChHostClient;
+  thread: ChThread;
+  parentId: string;
+  kind: RelatedThreadKind;
+  owner: "codex" | "external";
+  harnessId?: string;
+  cursor: DecodedBoundCursor | null;
+  limit: number;
+  resolveImage?: RelatedThreadImageResolver;
+}): Promise<SafeHistoryPageResult> {
+  const projectionContext = { thread: input.thread, harnessId: input.harnessId ?? "codex" };
+  const raw = await readSafeRelatedHistoryRawPage(input);
+  if (raw.bodyUnavailableReason) {
+    return {
+      turns: [],
+      nextRawCursor: null,
+      cursorMode: raw.cursorMode,
+      bodyUnavailableReason: raw.bodyUnavailableReason,
+    };
+  }
+  return {
+    turns: await projectTurnsSequentially(
+      raw.turns,
+      input.resolveImage ?? defaultResolveImage,
+      projectionContext,
+    ),
+    nextRawCursor: raw.nextRawCursor,
+    cursorMode: raw.cursorMode,
+  };
+}
+
+const TURN_DIFF_PAGE_LIMIT = 20;
+
+/**
+ * Locate one Turn inside a verified related Thread using the same read-only history boundaries
+ * as {@link readSafeRelatedHistoryPage}. Never resumes an external Thread.
+ */
+export async function readSafeRelatedTurnDiffs(input: {
+  host: ChHostClient;
+  thread: ChThread;
+  parentId: string;
+  kind: RelatedThreadKind;
+  owner: "codex" | "external";
+  turnId: string;
+  path?: string;
+}): Promise<WebFileDiff[]> {
+  const { host, thread, owner, turnId } = input;
+  if (owner === "codex" && thread.historyMode === "legacy") {
+    const turn = (await readLegacyHistoryTurns(host, thread)).find((row) => row.id === turnId);
+    if (!turn) {
+      throw new RpcError(
+        "session/diff-not-found",
+        "This Turn is not available in the related Thread.",
+      );
+    }
+    return selectTurnDiffs(turnFileDiffs(turn), input.path);
+  }
+
+  let cursor: DecodedBoundCursor | null = null;
+  const seenCursors = new Set<string>();
+  const seenTurns = new Set<string>();
+  while (true) {
+    const page = await readSafeRelatedHistoryRawPage({
+      host,
+      thread,
+      parentId: input.parentId,
+      kind: input.kind,
+      owner,
+      cursor,
+      limit: TURN_DIFF_PAGE_LIMIT,
+    });
+    if (page.bodyUnavailableReason) {
+      throw new RpcError(
+        "related-thread/body-unavailable",
+        page.bodyUnavailableReason === "unknown-inherited-boundary"
+          ? "This Side Chat's inherited history boundary is unknown, so its file diffs cannot be read safely."
+          : "This related Thread's history is not available in read-only mode.",
+      );
+    }
+    for (const turn of page.turns) {
+      if (seenTurns.has(turn.id)) {
+        throw new RpcError(
+          "related-thread/history-invalid",
+          "Host history repeated a Turn across pages.",
+        );
+      }
+      seenTurns.add(turn.id);
+      if (turn.id === turnId) return selectTurnDiffs(turnFileDiffs(turn), input.path);
+    }
+    const next = page.nextRawCursor;
+    if (next === null) {
+      throw new RpcError(
+        "session/diff-not-found",
+        "This Turn is not available in the related Thread.",
+      );
+    }
+    if (seenCursors.has(next)) {
+      throw new RpcError("related-thread/invalid-cursor", "Host history cursor did not advance.");
+    }
+    seenCursors.add(next);
+    cursor = { mode: "native", rawCursor: next };
+  }
 }

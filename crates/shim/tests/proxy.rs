@@ -44,6 +44,7 @@ fn node_repl_proxy_preserves_stdio_and_explicit_proxy_configuration() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_codexhost-node-repl"))
         .args(["--fixture-option", "two words"])
         .env("NODE_REPL_NODE_PATH", &node)
+        .env("CODEXHOST_SYSTEM_HTTP_PROXY", "parent-marker")
         .env("HTTP_PROXY", "http://explicit.invalid:3128")
         .env("HTTPS_PROXY", "")
         .env("ALL_PROXY", "")
@@ -71,6 +72,7 @@ fn node_repl_proxy_preserves_stdio_and_explicit_proxy_configuration() {
         "{stderr}"
     );
     assert!(stderr.contains("NODE_USE_ENV_PROXY=0"), "{stderr}");
+    assert!(!stderr.contains("CODEXHOST_SYSTEM_HTTP_PROXY="), "{stderr}");
     fs::remove_dir_all(directory).unwrap();
 }
 

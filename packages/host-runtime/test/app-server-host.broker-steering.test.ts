@@ -6,8 +6,9 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { BrokeredHarnessAdapter, startHarnessBrokerServer } from "@codexhost/harness-broker";
-import { harnessIdSchema } from "@codexhost/shared-contracts";
+import { harnessIdSchema, hostTurnIdSchema } from "@codexhost/shared-contracts";
 import type { JsonObject } from "@codexhost/protocol-core";
+import { insertNativeSteer } from "../src/external-turn-steering.js";
 import {
   createFixture,
   requestId,
@@ -76,22 +77,6 @@ it("uses a generic Adapter's current steer capability through the Broker and Hos
 
     session.capabilities.steer = false;
     expect(await inspect(6)).toMatchObject({ result: { delivery: "newTurn" } });
-    // An earlier GUI preflight is not permission to change delivery after native rejection.
-    writeRequest(f.desktopInput, {
-      id: 8,
-      method: "turn/steer",
-      params: {
-        threadId,
-        expectedTurnId: turnId,
-        codexhostSteerDelivery: "activeTurn",
-        input: [{ type: "text", text: "stale preflight" }],
-      },
-    });
-    expect(await f.collector.waitFor((message) => requestId(message, 8))).toMatchObject({
-      error: { code: -32074 },
-    });
-    expect(session.steers).toHaveLength(1);
-    expect(execute).not.toHaveBeenCalledWith(expect.objectContaining({ type: "turn.cancel" }));
 
     // A client without Renderer preflight also reads current remote capabilities before delivery.
     writeRequest(f.desktopInput, {
@@ -114,7 +99,6 @@ it("uses a generic Adapter's current steer capability through the Broker and Hos
     expect(session.steers).toHaveLength(1);
     expect(execute.mock.calls.map(([command]) => command.type)).toEqual([
       "turn.steer",
-      "turn.steer",
       "turn.cancel",
       "turn.start",
     ]);
@@ -126,6 +110,112 @@ it("uses a generic Adapter's current steer capability through the Broker and Hos
     expect(await inspect(9)).toMatchObject({ error: { code: -32081 } });
   } finally {
     await stopFixture(f);
+    await broker.close();
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("waits out a stale presented activeTurn through the Broker instead of cancelling", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cx-steer-"));
+  const descriptorPath = path.join(root, "broker.json");
+  const socketPath =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\cx-steer-${randomUUID()}`
+      : path.join(root, "b.sock");
+  const native = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
+  const broker = new BrokeredHarnessAdapter({ harnessId: "pi", descriptorPath });
+  const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  vi.spyOn(adapter, "open").mockImplementation((input) => broker.open(input));
+  const f = createFixture({ externalAdapters: new Map([["pi", adapter]]) });
+  try {
+    const threadId = await startPiThread(f);
+    const turnId = await startPiTurn(f, threadId);
+    const session = native.sessions[0];
+    if (!session) throw new Error("Native Session was not opened");
+    const execute = vi.spyOn(session, "execute");
+    writeRequest(f.desktopInput, {
+      id: 8,
+      method: "turn/steer",
+      params: {
+        threadId,
+        expectedTurnId: turnId,
+        codexhostSteerDelivery: "activeTurn",
+        input: [{ type: "text", text: "stale preflight" }],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(execute).toHaveBeenCalledWith(expect.objectContaining({ type: "turn.steer" })),
+    );
+    // An earlier GUI preflight is not permission to cancel; the input waits for this Turn to end.
+    expect(execute).not.toHaveBeenCalledWith(expect.objectContaining({ type: "turn.cancel" }));
+    session.succeedTurn();
+    expect(await f.collector.waitFor((message) => requestId(message, 8))).toMatchObject({
+      result: { delivery: "newTurn" },
+    });
+    expect(session.steers).toHaveLength(0);
+    expect(execute.mock.calls.map(([command]) => command.type)).toEqual([
+      "turn.steer",
+      "turn.start",
+    ]);
+  } finally {
+    await stopFixture(f);
+    await broker.close();
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("rechecks group admission after waiting for the Broker to write a steer", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cx-steer-"));
+  const descriptorPath = path.join(root, "broker.json");
+  const socketPath =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\cx-steer-${randomUUID()}`
+      : path.join(root, "b.sock");
+  const native = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  native.supportsSteer = true;
+  const server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
+  const broker = new BrokeredHarnessAdapter({ harnessId: "pi", descriptorPath });
+  const gate = Promise.withResolvers<void>();
+  try {
+    const opened = await broker.open({ kind: "create", cwd: root });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const session = opened.value;
+    const turnId = hostTurnIdSchema.parse("queued-group-correction");
+    await session.execute({ type: "turn.start", turnId, input: [{ type: "text", text: "start" }] });
+    const target = native.sessions[0]!;
+    const entered = Promise.withResolvers<void>();
+    const snapshot = target.readSnapshot.bind(target);
+    vi.spyOn(target, "readSnapshot").mockImplementationOnce(async () => {
+      entered.resolve();
+      await gate.promise;
+      return snapshot();
+    });
+    const read = session.readSnapshot();
+    await entered.promise;
+    let paused = false;
+    const pending = insertNativeSteer(
+      { session, pendingSteerProjections: new Set(), steeredTurnIds: new Set() },
+      {
+        turnId,
+        text: "correction",
+        group: {
+          beforeSend() {
+            if (paused) throw new Error("paused");
+          },
+        },
+      },
+      { project: async () => {}, diagnose: () => {} },
+    );
+    paused = true;
+    gate.resolve();
+    await read;
+    await expect(pending).rejects.toMatchObject({ notStarted: true, message: "paused" });
+    expect(target.steers).toHaveLength(0);
+  } finally {
+    gate.resolve();
     await broker.close();
     await server.close();
     await rm(root, { recursive: true, force: true });

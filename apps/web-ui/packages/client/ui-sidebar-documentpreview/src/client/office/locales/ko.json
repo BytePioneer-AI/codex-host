@@ -1,0 +1,18 @@
+{
+  "busy": "Office 미리보기 작업이 많습니다. 잠시 후 다시 시도하세요.",
+  "changed": "파일을 읽는 동안 변경되었습니다. 미리보기를 다시 여세요.",
+  "closeDetails": "글꼴 세부 정보 닫기",
+  "downloading": "Office 미리보기 컴포넌트를 다운로드하고 있습니다. 완료되면 미리보기가 자동으로 표시됩니다.",
+  "failed": "Office 변환에서 사용 가능한 PDF를 생성하지 못했습니다. 파일을 확인한 뒤 다시 시도하세요.",
+  "invalid": "이 Office 파일은 미리 볼 수 없습니다. 손상되었거나 암호로 보호되어 있거나 확장자가 잘못되었을 수 있습니다.",
+  "loading": "문서 렌더링 중...",
+  "missingFontsCount": "글꼴: {count}개",
+  "missingFontsDescription": "이 미리보기에서 사용할 수 없는 글꼴입니다. 텍스트와 레이아웃이 원본 문서와 다를 수 있습니다.",
+  "missingFontsTitle": "누락된 글꼴",
+  "retry": "다시 시도",
+  "timeout": "Office 변환 시간이 초과되었습니다. 다시 시도하세요.",
+  "title": "Office 문서",
+  "tooLarge": "Office 파일 또는 변환된 PDF가 미리보기 크기 제한을 초과합니다. 파일 크기를 줄이거나 미리보기 구성을 조정하세요.",
+  "unavailable": "Office 미리보기 컴포넌트를 사용할 수 없거나 다운로드에 실패했습니다. Web을 실행 중인 컴퓨터의 네트워크를 확인한 뒤 다시 시도하세요.",
+  "viewMissingFonts": "누락된 글꼴: {count}개. 클릭하여 보기."
+}

@@ -786,7 +786,7 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
     };
   }
 
-  // 1. First failed boot script clears shell cache and reloads once automatically.
+  // 1. First failed boot script clears shell & asset caches and reloads once automatically.
   const sharedSession = new Map<string, string>();
   const desktopGlobals = { __CODEXHOST_DESKTOP_SHELL__: true };
   const first = runHarness({ sessionData: sharedSession, desktopGlobals });
@@ -795,7 +795,7 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
   assert.deepEqual(JSON.parse(JSON.stringify(first.swMessages)), [
     { type: "codexhost/clear-shell-cache" },
   ]);
-  assert.deepEqual(first.deletedCaches, ["codexhost-shell-v1"]);
+  assert.deepEqual(first.deletedCaches, ["codexhost-shell-v1", "codexhost-assets-v1"]);
   assert.equal(first.reloadCount, 1);
   assert.equal(sharedSession.get("codexhost.boot.recovery.v1"), "1");
 
@@ -804,6 +804,8 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
   second.emitScriptError("./assets/index-stale.js");
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(second.reloadCount, 0);
+  assert.deepEqual(second.deletedCaches, ["codexhost-shell-v1", "codexhost-assets-v1"]);
+  second.deletedCaches.length = 0;
   const overlay = findById(second.documentElement, "codexhost-boot-recovery");
   assert.ok(overlay, "fallback recovery overlay must render when auto-reload already fired");
   assert.equal(overlay.style.zIndex, "2147483635");
@@ -811,6 +813,7 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
   assert.ok(button);
   for (const click of button.listeners.get("click") ?? []) click();
   await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(second.deletedCaches, ["codexhost-shell-v1", "codexhost-assets-v1"]);
   assert.equal(second.reloadCount, 1);
 
   // 3. Mounting #root disconnects the watchdog, removes any overlay, and clears the recovery flag.
@@ -846,7 +849,7 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
   assert.ok(reloadButton);
   for (const click of reloadButton.listeners.get("click") ?? []) click();
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(slowDesktop.deletedCaches, ["codexhost-shell-v1"]);
+  assert.deepEqual(slowDesktop.deletedCaches, ["codexhost-shell-v1", "codexhost-assets-v1"]);
   assert.equal(slowDesktop.reloadCount, 1);
   slowDesktop.mountRootChild();
 
@@ -864,7 +867,59 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(cdnMarked.reloadCount, 1);
 
-  // 6. Shells with native recovery skip the web watchdog completely.
+  // 6. Android & iOS native shells (which also set __CODEXHOST_NATIVE_SHELL__ = true)
+  //    keep boot recovery enabled and expose the Switch computer action in the overlay.
+  let switchedHost = 0;
+  for (const mobileBridge of [
+    {
+      name: "android",
+      globals: {
+        __CODEXHOST_NATIVE_SHELL__: true,
+        __codexhostAndroidHostSwitcher: {
+          openHostSwitcher: () => {
+            switchedHost += 1;
+          },
+        },
+      },
+    },
+    {
+      name: "ios",
+      globals: {
+        __CODEXHOST_NATIVE_SHELL__: true,
+        __codexhostMobileHostSwitcher: {
+          openHostSwitcher: () => {
+            switchedHost += 1;
+          },
+        },
+      },
+    },
+  ]) {
+    const prevSwitched = switchedHost;
+    const mobileSession = new Map<string, string>([["codexhost.boot.recovery.v1", "1"]]);
+    const mobileHarness = runHarness({
+      sessionData: mobileSession,
+      desktopGlobals: mobileBridge.globals,
+    });
+    assert.ok(
+      mobileHarness.winListenerCount > 0,
+      `${mobileBridge.name} native shell must keep boot recovery watchdog active`,
+    );
+    mobileHarness.emitScriptError("./assets/index-stale.js");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const mobileOverlay = findById(mobileHarness.documentElement, "codexhost-boot-recovery");
+    assert.ok(mobileOverlay, `${mobileBridge.name} overlay must render on boot script error`);
+    const switchButton = mobileOverlay.children[0]?.children.find(
+      (child) => child.attrs.get("data-boot-recovery-action") === "switch-host",
+    );
+    assert.ok(
+      switchButton,
+      `${mobileBridge.name} WebView overlay must expose a Switch computer action`,
+    );
+    for (const click of switchButton.listeners.get("click") ?? []) click();
+    assert.equal(switchedHost, prevSwitched + 1);
+  }
+
+  // 7. Shells with native recovery skip the web watchdog completely.
   for (const desktopGlobals of [
     { dshDesktop: {} },
     { dshDesktopBoot: {} },
@@ -873,4 +928,51 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
     const desktop = runHarness({ desktopGlobals });
     assert.equal(desktop.winListenerCount, 0);
   }
+});
+
+it("stamps data-dsh-os for Windows without setting data-platform in the inline boot theme script", (t) => {
+  const { options } = fixture(t);
+  const html = new WebAssets(options).index().body.toString("utf8");
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gu)].map(
+    (match) => match[1] ?? "",
+  );
+  const themeScript = scripts.find((scriptText) => scriptText.includes("data-dsh-os"));
+  assert.ok(themeScript, "rendered index.html must include the inline theme script");
+
+  const runForNavigator = (navigator: Record<string, unknown>): Map<string, string> => {
+    const attrs = new Map<string, string>();
+    runInNewContext(themeScript, {
+      localStorage: { getItem: () => null },
+      navigator,
+      document: {
+        documentElement: {
+          dataset: {},
+          style: { setProperty() {} },
+          hasAttribute: (name: string) => attrs.has(name),
+          setAttribute: (name: string, value: string) => {
+            attrs.set(name, value);
+          },
+        },
+        body: {
+          toggleAttribute() {},
+          style: { setProperty() {} },
+        },
+      },
+    });
+    return attrs;
+  };
+
+  const darwinAttrs = runForNavigator({
+    platform: "darwin",
+    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+  });
+  assert.equal(darwinAttrs.get("data-dsh-os"), undefined);
+  assert.equal(darwinAttrs.get("data-platform"), undefined);
+
+  const windowsAttrs = runForNavigator({
+    platform: "Win32",
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+  });
+  assert.equal(windowsAttrs.get("data-dsh-os"), "win32");
+  assert.equal(windowsAttrs.get("data-platform"), undefined);
 });

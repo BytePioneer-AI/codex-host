@@ -86,6 +86,7 @@ export class AgentRoleStore {
    * @returns the current Roles.
    */
   load(retryError = false): Promise<readonly AgentRole[]> {
+    if (this.inflight !== undefined && !this.stale) return this.inflight;
     const state = this.store.getSnapshot();
     if (state.status === "ready" && !this.stale) return Promise.resolve(state.roles);
     if (!retryError && state.status === "error" && !this.stale) return Promise.resolve(state.roles);
@@ -228,10 +229,11 @@ export function roleModelSelection(
             : undefined;
   if (resolved === undefined) return undefined;
   const efforts = resolved.reasoning?.efforts ?? [];
+  // External aliases can only be resolved by the owning Host.
   const roleThinking =
-    role.thinkingOptionId !== undefined &&
-    ((catalogModel === undefined && roleModelKey !== undefined) ||
-      efforts.some((option) => option.id === role.thinkingOptionId))
+    role.harnessId !== "codex" ||
+    (catalogModel === undefined && roleModelKey !== undefined) ||
+    efforts.some((option) => option.id === role.thinkingOptionId)
       ? role.thinkingOptionId
       : undefined;
   const reasoningEffort =

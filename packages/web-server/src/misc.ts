@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 
+import { expandHomePath } from "./data-paths.ts";
 import { requestOf } from "./store.ts";
 import { type EventHub, RpcError, type RpcRegistry } from "./transport.ts";
 
@@ -22,9 +23,7 @@ export function registerMisc(rpc: RpcRegistry, deps: { events: EventHub }): void
   // Browse-style directory picker so remote and mobile browsers can choose Host folders.
   rpc.register("directoryPicker/list", (args) => {
     const requested = typeof args.path === "string" && args.path !== "" ? args.path : homedir();
-    const target = resolve(
-      requested.startsWith("~") ? join(homedir(), requested.slice(1)) : requested,
-    );
+    const target = resolve(expandHomePath(requested));
     const LIMIT = 2000;
     try {
       const all = readdirSync(target, { withFileTypes: true })

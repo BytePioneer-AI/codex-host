@@ -16,6 +16,8 @@ export function createUsageStatisticsAdapter(
     harnessId: harnessIdSchema.parse("codex-usage"),
     sessionUsage: createCodexSessionUsage(context.environment, abort.signal),
     usageStatistics: {
+      readSubagentEdges: (signal) =>
+        reader.readSubagentEdges?.(AbortSignal.any([signal, abort.signal])) ?? Promise.resolve([]),
       listSources: (signal) => reader.listSources(AbortSignal.any([signal, abort.signal])),
       readSource: (id, signal) => reader.readSource(id, AbortSignal.any([signal, abort.signal])),
     },

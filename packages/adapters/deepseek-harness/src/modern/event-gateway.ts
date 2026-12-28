@@ -57,9 +57,19 @@ export interface ModernQuestionWait {
   readonly timed?: boolean;
 }
 
+/**
+ * DSH 0.3.0-rc.3 blocking deadline, such as a computer-use approval's. DSH alone expires the
+ * question, rejecting it with `ASK_TIMED_OUT` and cancelling the event. A Host expiry would answer
+ * `ASK_CANCELLED`, which DSH records as the user dismissing the question.
+ */
+export interface ModernQuestionTimeout {
+  readonly id: string;
+}
+
 export interface ModernQuestionRequest {
   readonly questions: readonly ModernQuestionItem[];
   readonly wait?: ModernQuestionWait;
+  readonly timeout?: ModernQuestionTimeout;
 }
 
 export interface ModernQuestionAnswerItem {
@@ -1018,7 +1028,7 @@ function isApprovalDisplayReason(value: unknown): value is ModernApprovalDisplay
 }
 
 function parseQuestionRequest(value: Readonly<Record<string, unknown>>): ModernQuestionRequest {
-  if (!hasOnlyKeys(value, ["questions"], ["wait"]) || !Array.isArray(value.questions)) {
+  if (!hasOnlyKeys(value, ["questions"], ["wait", "timeout"]) || !Array.isArray(value.questions)) {
     throw invalidFrame();
   }
   assertCollection(value.questions);
@@ -1026,14 +1036,24 @@ function parseQuestionRequest(value: Readonly<Record<string, unknown>>): ModernQ
   const questions = value.questions.map(parseQuestionItem);
   if (new Set(questions.map(({ id }) => id)).size !== questions.length) throw invalidFrame();
   const wait = Object.hasOwn(value, "wait") ? parseQuestionWait(value.wait) : undefined;
-  // DSH asks a permission decision alone and blocks until it is answered.
+  const timeout = Object.hasOwn(value, "timeout") ? parseQuestionTimeout(value.timeout) : undefined;
+  // A question is either a tool call's wait or a blocking request with an optional deadline.
+  if (wait !== undefined && timeout !== undefined) throw invalidFrame();
+  // DSH asks a permission decision alone and blocks until it is answered or its deadline passes.
   if (
     questions.some(({ intent }) => intent?.kind === "approval") &&
     (questions.length !== 1 || wait !== undefined)
   ) {
     throw invalidFrame();
   }
-  return { questions, ...(wait ? { wait } : {}) };
+  return { questions, ...(wait ? { wait } : {}), ...(timeout ? { timeout } : {}) };
+}
+
+function parseQuestionTimeout(value: unknown): ModernQuestionTimeout {
+  if (!isPlainRecord(value) || !hasExactKeys(value, ["id"]) || !validIdentifier(value.id)) {
+    throw invalidFrame();
+  }
+  return { id: value.id };
 }
 
 function parseQuestionWait(value: unknown): ModernQuestionWait {

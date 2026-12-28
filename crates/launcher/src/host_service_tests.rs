@@ -103,6 +103,38 @@ fn restart_existing_leaves_an_absent_owner_and_other_installation_untouched() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn service_clean_drops_only_unchanged_system_proxies() {
+    use sha2::{Digest, Sha256};
+    const TEST: &str = "host_service::tests::service_clean_drops_only_unchanged_system_proxies";
+    const CHILD: &str = "CODEXHOST_TEST_PROXY_CLEAN";
+    if env::var_os(CHILD).is_some() {
+        let mut command = Command::new("unused");
+        super::clean(&mut command);
+        let removed = |name: &str| command.get_envs().any(|(k, v)| k == name && v.is_none());
+        assert!(removed("HTTP_PROXY"));
+        assert!(removed("CODEXHOST_SYSTEM_HTTP_PROXY"));
+        assert!(!removed("HTTPS_PROXY"));
+        assert!(!removed("ALL_PROXY"));
+        return;
+    }
+    let url = "http://127.0.0.1:3128";
+    let marker = format!("{:x}", Sha256::digest(url));
+    let status = Command::new(env::current_exe().unwrap())
+        .args(["--exact", TEST])
+        .env(CHILD, "1")
+        .env("HTTP_PROXY", url)
+        .env("CODEXHOST_SYSTEM_HTTP_PROXY", &marker)
+        .env("HTTPS_PROXY", url)
+        .env_remove("CODEXHOST_SYSTEM_HTTPS_PROXY")
+        .env("ALL_PROXY", "http://localhost:9000")
+        .env("CODEXHOST_SYSTEM_ALL_PROXY", marker)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 #[test]
 fn service_environment_preserves_opt_in_settings() {
     const TEST: &str = "host_service::tests::service_environment_preserves_opt_in_settings";
@@ -234,7 +266,7 @@ fn shutdown_with_a_reused_owner_identity_waits_for_the_supervisor() {
         let result = wait_for_shutdown(
             Some(&stale_owner),
             Some(&supervisor_identity),
-            Duration::from_secs(8),
+            Duration::from_secs(12),
         )
         .map_err(|error| error.to_string());
         sender.send(result).unwrap();
@@ -293,8 +325,9 @@ fn stalled_shutdown_terminates_the_captured_fixture_process() {
         thread::sleep(Duration::from_millis(20));
     }
     let owner = codexhost_platform::process_identity(child.id()).unwrap();
+    assert_eq!(super::SHUTDOWN_ESCALATION_DELAY, Duration::from_secs(8));
     assert!(wait_for_shutdown(Some(&owner), None, Duration::from_millis(1)).is_err());
-    wait_for_shutdown(Some(&owner), None, Duration::from_secs(5)).unwrap();
+    wait_for_shutdown(Some(&owner), None, Duration::from_secs(11)).unwrap();
     assert!(!child.wait().unwrap().success());
     fs::remove_dir_all(root).unwrap();
 }
@@ -314,6 +347,7 @@ fn serve_command_injects_macos_login_shell_path_under_minimal_path() {
             runtime: root.join("host-runtime.mjs"),
             data: root.clone(),
             ready: None,
+            reason: None,
             extras: Vec::new(),
         };
         let command = super::serve_command(&options, &root.join("node.ready")).unwrap();
@@ -356,4 +390,113 @@ fn serve_command_injects_macos_login_shell_path_under_minimal_path() {
         .unwrap();
     fs::remove_dir_all(&root).unwrap();
     assert!(status.success());
+}
+
+#[test]
+fn serve_command_passes_node_runtime_flags_before_entrypoint() {
+    let root = env::temp_dir().join(format!("codexhost-host-args-{}", std::process::id()));
+    let runtime = root.join("host-runtime.mjs");
+    let options = super::Options {
+        node: root.join("node"),
+        runtime: runtime.clone(),
+        data: root.clone(),
+        ready: None,
+        reason: None,
+        extras: Vec::new(),
+    };
+    let command = super::serve_command(&options, &root.join("node.ready")).unwrap();
+    let args: Vec<_> = command.get_args().collect();
+    let expected_entrypoint = codexhost_platform::node_entrypoint_path(&runtime);
+    assert_eq!(
+        &args[..3],
+        [
+            std::ffi::OsStr::new("--disable-warning=UNDICI-EHPA"),
+            std::ffi::OsStr::new("--use-system-ca"),
+            expected_entrypoint.as_os_str(),
+        ]
+    );
+    #[cfg(target_os = "macos")]
+    assert!(command.get_envs().any(|(key, value)| {
+        key == crate::LAUNCHER_EXEC_DISCLAIMED_ENV && value == Some(std::ffi::OsStr::new("1"))
+    }));
+    #[cfg(not(target_os = "macos"))]
+    assert!(
+        !command
+            .get_envs()
+            .any(|(key, _)| key == crate::LAUNCHER_EXEC_DISCLAIMED_ENV)
+    );
+}
+
+#[test]
+fn stop_command_passes_optional_reason_only_when_specified() {
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = env::temp_dir().join(format!(
+        "codexhost-stop-reason-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let node = root.join("node");
+    let runtime = root.join("host-runtime.mjs");
+    fs::write(&node, b"node").unwrap();
+    fs::write(&runtime, b"runtime").unwrap();
+
+    let base_args = vec![
+        "--node".to_owned(),
+        node.to_string_lossy().into_owned(),
+        "--host-runtime".to_owned(),
+        runtime.to_string_lossy().into_owned(),
+        "--data".to_owned(),
+        root.to_string_lossy().into_owned(),
+    ];
+
+    let plain_options = super::options(&base_args).unwrap();
+    assert_eq!(plain_options.reason, None);
+    let plain_cmd = super::stop_command(&plain_options);
+    let plain_args: Vec<_> = plain_cmd.get_args().collect();
+    assert_eq!(
+        plain_args,
+        vec![
+            codexhost_platform::node_entrypoint_path(&runtime).into_os_string(),
+            "--codexhost-shared-host".into(),
+            "--data".into(),
+            root.clone().into_os_string(),
+            "--stop".into(),
+        ]
+    );
+
+    let mut update_args = base_args.clone();
+    update_args.extend(["--reason".to_owned(), "update".to_owned()]);
+    let update_options = super::options(&update_args).unwrap();
+    assert_eq!(update_options.reason.as_deref(), Some("update"));
+    let update_cmd = super::stop_command(&update_options);
+    let update_cmd_args: Vec<_> = update_cmd.get_args().collect();
+    assert_eq!(
+        update_cmd_args,
+        vec![
+            codexhost_platform::node_entrypoint_path(&runtime).into_os_string(),
+            "--codexhost-shared-host".into(),
+            "--data".into(),
+            root.clone().into_os_string(),
+            "--stop".into(),
+            "--reason".into(),
+            "update".into(),
+        ]
+    );
+
+    let mut empty_reason_args = base_args;
+    empty_reason_args.extend(["--reason".to_owned(), String::new()]);
+    assert!(super::options(&empty_reason_args).is_err());
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn shutdown_stop_timeout_covers_escalation_and_tree_cleanup() {
+    assert!(
+        super::SHUTDOWN_STOP_TIMEOUT
+            > super::SHUTDOWN_ESCALATION_DELAY + super::SHUTDOWN_TREE_CLEANUP_TIMEOUT
+    );
 }

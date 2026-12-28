@@ -28,6 +28,14 @@ export function touchWorkspaceDropHalf(
   return clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
 
+/** Keyboard and assistive activations leave a pending pointer-click guard intact. */
+export function shouldSuppressTouchDragClick(
+  event: Pick<MouseEvent, "detail">,
+  consumeSuppressedClick: () => boolean,
+): boolean {
+  return event.detail > 0 && consumeSuppressedClick();
+}
+
 interface TouchWorkspaceDragCallbacks {
   readonly start: () => void;
   readonly move: (clientX: number, clientY: number) => void;
@@ -70,13 +78,17 @@ function scrollContainerFor(element: HTMLElement): HTMLElement | null {
 export function useTouchWorkspaceDrag({
   enabled,
   callbacks,
+  canStart,
 }: {
   readonly enabled: boolean;
   readonly callbacks: TouchWorkspaceDragCallbacks;
+  /** Optional guard for surfaces that only expose a drag handle. */
+  readonly canStart?: (event: ReactPointerEvent<HTMLElement>) => boolean;
 }) {
   const [dragging, setDragging] = useState(false);
   const callbacksRef = useRef(callbacks);
   const enabledRef = useRef(enabled);
+  const canStartRef = useRef(canStart);
   const pressRef = useRef<PendingPress | null>(null);
   const activeRef = useRef<PendingPress | null>(null);
   const timerRef = useRef<number | undefined>(undefined);
@@ -87,6 +99,7 @@ export function useTouchWorkspaceDrag({
   const pointerPointRef = useRef<{ x: number; y: number } | null>(null);
   callbacksRef.current = callbacks;
   enabledRef.current = enabled;
+  canStartRef.current = canStart;
 
   const clearPending = (): void => {
     if (timerRef.current !== undefined) {
@@ -276,14 +289,24 @@ export function useTouchWorkspaceDrag({
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLElement>): void => {
-    if (!event.isPrimary) return;
-    // A swipe may never emit a click. Its suppression expires even on a new menu press.
-    suppressClickRef.current = false;
+    if (event.pointerType === "mouse") {
+      suppressClickRef.current = false;
+      return;
+    }
     if (
-      event.pointerType === "mouse" ||
+      startsNewTouchGesture(event, {
+        active: activeRef.current !== null,
+        pending: pressRef.current !== null,
+      })
+    ) {
+      suppressClickRef.current = false;
+    }
+    if (
       !enabled ||
+      !event.isPrimary ||
       event.button !== 0 ||
-      isInteractiveTarget(event.target)
+      isInteractiveTarget(event.target) ||
+      canStartRef.current?.(event) === false
     ) {
       return;
     }
@@ -334,4 +357,17 @@ export function useTouchWorkspaceDrag({
       onLostPointerCapture,
     },
   };
+}
+
+/**
+ * Whether a pointer press starts a new touch gesture, so a stale click guard
+ * can be dropped. A short swipe can leave the guard set when the browser never
+ * delivers a click; the click of a real drag arrives before any new press, so
+ * a primary press with nothing active or pending is always a new gesture.
+ */
+export function startsNewTouchGesture(
+  pointer: { readonly isPrimary: boolean; readonly button: number },
+  state: { readonly active: boolean; readonly pending: boolean },
+): boolean {
+  return pointer.isPrimary && pointer.button === 0 && !state.active && !state.pending;
 }

@@ -8,6 +8,7 @@ import type {
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import { isReplacementSurfaceEvent } from "@deepseek-ai/dsh-session/surface";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import type { BrowserElementAnnotation } from "@codexhost/shared-contracts/browser-annotation";
 import type { Occurrence } from "../contract/draft-editor.ts";
 import type { DraftResponseAnnotationInput } from "../contract/input.ts";
 
@@ -28,6 +29,7 @@ export interface RecoverableComposerSubmission {
   readonly draft: string;
   readonly occurrences: readonly Occurrence[];
   readonly responseAnnotations: readonly DraftResponseAnnotationInput[];
+  readonly browserAnnotations?: readonly BrowserElementAnnotation[];
   readonly localFiles: readonly File[];
 }
 
@@ -331,6 +333,14 @@ export class CancelledPromptRecovery {
     this.submissions.set(requestId, { sessionId, submission });
     this.trimSubmissionsForSession(sessionId);
     this.trimGlobalSubmissions();
+  }
+
+  /** Consume and return a remembered lossless submission snapshot for one prompt `requestId`. */
+  takeRemembered(requestId: string): RecoverableComposerSubmission | undefined {
+    const entry = this.submissions.get(requestId);
+    if (entry === undefined) return undefined;
+    this.submissions.delete(requestId);
+    return entry.submission;
   }
 
   /** Mark one submission as already restored by failed-send handling so cancel never duplicates it. */

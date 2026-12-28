@@ -1,11 +1,12 @@
 /**
  * Resident plain-text draft buffer for the Hero composer while a New Session is
- * still being created on the Host. Owns one lightweight Lexical editor so typing,
+ * still being created on the Host. Owns one resident editor so typing,
  * multiline breaks, IME composition, undo/redo, and plain-text paste match the
  * live composer without requiring a SessionBinding or enabling submission/uploads.
  */
 import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
-import type { LexicalEditor } from "lexical";
+import type { DraftEditorHandle } from "../contract/draft-editor.ts";
+import type { PasteMarkdownMode } from "../../submission-settings.ts";
 import { DraftEditorRuntime } from "./editor/runtime.ts";
 
 /** Creation lifecycle subset observed by the pending-draft buffer. */
@@ -23,10 +24,9 @@ export interface PendingDraftCapture {
 
 const EMPTY_LEXICON: ReadonlyMap<"/" | "@" | "#", readonly string[]> = new Map();
 
-/** Lightweight Lexical-backed draft buffer used before a new Session exists. */
+/** Lightweight draft buffer used before a new Session exists. */
 export class PendingDraftBuffer {
   private readonly runtime: DraftEditorRuntime;
-  private readonly unregister: () => void;
   private readonly textStore = createSnapshotStore("");
   private activeToken: number | null = null;
   private modified = false;
@@ -35,10 +35,9 @@ export class PendingDraftBuffer {
   /** Live plain-text content for placeholder visibility. */
   readonly text: ObservableSnapshot<string> = this.textStore;
 
-  constructor() {
+  constructor(pasteMarkdownMode?: () => PasteMarkdownMode) {
     this.runtime = new DraftEditorRuntime({
-      onUpdate: () => {
-        const prev = this.runtime.refreshProjection();
+      onUpdate: (prev) => {
         const nextText = this.runtime.projection.clipboardText;
         if (prev.clipboardText !== nextText) {
           if (!this.seeding) this.modified = true;
@@ -49,13 +48,13 @@ export class PendingDraftBuffer {
       activeClaimToken: () => null,
       lexicon: () => EMPTY_LEXICON,
       resolveLexicon: () => undefined,
+      ...(pasteMarkdownMode === undefined ? {} : { pasteMarkdownMode }),
     });
-    this.unregister = this.runtime.register();
   }
 
-  /** Underlying Lexical editor bound to ComposerContentEditable while creating. */
-  get editor(): LexicalEditor {
-    return this.runtime.editor;
+  /** Underlying editor bound to ComposerContentEditable while creating. */
+  get editor(): DraftEditorHandle {
+    return this.runtime;
   }
 
   /**
@@ -87,6 +86,7 @@ export class PendingDraftBuffer {
    */
   take(): PendingDraftCapture | undefined {
     if (this.activeToken === null) return undefined;
+    this.runtime.flush();
     const capture: PendingDraftCapture = {
       text: this.runtime.projection.clipboardText,
       modified: this.modified,
@@ -99,7 +99,7 @@ export class PendingDraftBuffer {
   /** Release the underlying editor listeners. */
   dispose(): void {
     this.activeToken = null;
-    this.unregister();
+    this.runtime.dispose();
   }
 
   private seed(text: string): void {

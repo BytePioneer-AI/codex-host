@@ -1,0 +1,13 @@
+{
+  "history.back": "Zurück",
+  "history.forward": "Vor",
+  "panels.customizeHeading": "In Seitenleiste zeigen",
+  "panels.label": "Globale Panels",
+  "panels.settings.description": "Wählen Sie, welche globalen Einträge in der Seitenleiste sichtbar bleiben. Ausgeblendete Einträge lassen sich hier oder per Rechtsklick auf den oberen Navigationsbereich wiederherstellen.",
+  "panels.settings.reset": "Zurücksetzen",
+  "panels.settings.title": "Navigationseinträge der Seitenleiste",
+  "session.new": "Neue Session",
+  "session.new.label": "Neue Session",
+  "toggle.collapse": "Seitenleiste einklappen",
+  "toggle.open": "Seitenleiste öffnen"
+}

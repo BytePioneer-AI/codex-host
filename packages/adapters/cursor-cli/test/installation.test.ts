@@ -37,7 +37,7 @@ describe("Cursor native version maintenance", () => {
     expect(mocks.run).toHaveBeenCalledWith(
       "/cursor/node.exe",
       ["/cursor/index.js", "update"],
-      environment,
+      { ...environment, NO_OPEN_BROWSER: "1" },
       300_000,
     );
   });

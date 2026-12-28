@@ -1,0 +1,14 @@
+{
+  "command": "指令",
+  "crumbs.aria": "目錄導航",
+  "drill.aria": "進入目錄",
+  "drill.hint": "進入目錄",
+  "drill.key": "Tab",
+  "loading": "正在載入…",
+  "search.aria": "搜尋選單",
+  "search.empty": "沒有匹配結果",
+  "search.placeholder": "搜尋指令、技能、對話或 Agent…",
+  "skill": "技能",
+  "subagent": "子智慧體",
+  "suggestions.aria": "觸發候選建議"
+}

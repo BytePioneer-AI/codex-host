@@ -12,7 +12,7 @@ import clsx from "clsx";
 import { writeClipboard } from "../clipboard.ts";
 import { CodeToolbar, type CodeToolbarLabels } from "../CodeToolbar.tsx";
 import { IconChevronDownOutlineRegular, IconChevronUpOutlineRegular } from "../icons/index.tsx";
-import { isSpatialDiagramCode, splitWideDiagramRuns } from "./diagram-layout.ts";
+import { isSpatialDiagramCode, splitDiagramRuns } from "./diagram-layout.ts";
 import {
   StreamingHighlightSession,
   grammarLoadCount,
@@ -266,10 +266,21 @@ export function CodeBlock({
   const renderPlainText = useCallback(
     (text: string): ReactNode => {
       if (!diagramLayout || wrapped) return text;
-      const runs = splitWideDiagramRuns(text);
+      const runs = splitDiagramRuns(text);
       if (runs === undefined) return text;
       return runs.map((run, index) =>
-        run.wide ? (
+        run.columns !== undefined ? (
+          <span
+            key={index}
+            className={clsx(
+              css.diagramSymbol,
+              /^[\u2500-\u259f]/u.test(run.text) && css.diagramStroke,
+            )}
+            style={{ width: run.columns + "ch" }}
+          >
+            {run.text}
+          </span>
+        ) : run.wide ? (
           <span key={index} className={css.diagramWide}>
             {run.text}
           </span>

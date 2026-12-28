@@ -1,0 +1,14 @@
+{
+  "confirm.acknowledge": "Je comprends les risques et je souhaite continuer",
+  "confirm.cancel": "Annuler",
+  "confirm.description": "L’accès complet permet aux nouvelles Sessions de réduire les étapes de confirmation et d’effectuer directement davantage d’actions, y compris des opérations sensibles, des modifications de fichiers ou des commandes externes. Utilisez-le uniquement lorsque vous faites confiance aux tâches suivantes.",
+  "confirm.enable": "Activer l’accès complet",
+  "confirm.title": "Activer l’accès complet ?",
+  "description": "Choisir le mode de permissions par défaut pour les nouvelles Sessions",
+  "loading": "Chargement",
+  "preset.fullAccess": "Accès complet",
+  "preset.readOnly": "Lecture seule",
+  "preset.workspaceWrite": "Écriture dans l'espace de travail",
+  "title": "Autorisation",
+  "unavailable": "Indisponible"
+}

@@ -5,6 +5,11 @@ import {
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
 import {
+  browserAnnotationLabel,
+  splitBrowserAnnotationsPrompt,
+  type BrowserElementAnnotation,
+} from "@codexhost/shared-contracts/browser-annotation";
+import {
   projectDelegationMentionParts,
   restoreDelegationMentionCarriersForEdit,
   unresolvedDelegationLabels,
@@ -71,48 +76,64 @@ function truncatePreview(text: string): string {
 
 interface QueueRowDisplay {
   readonly annotations: readonly ResponseAnnotation[];
+  readonly browserAnnotations: readonly BrowserElementAnnotation[];
   readonly preview: string;
   readonly fallbackPreview: string;
   readonly annotationTooltip: string;
+  readonly browserTooltip: string;
   readonly ambiguousDelegation: boolean;
   readonly labels: readonly string[];
 }
 
 function buildRowDisplay(
   annotations: readonly ResponseAnnotation[],
+  browserAnnotations: readonly BrowserElementAnnotation[],
   rawPreview: string,
   ambiguousDelegation: boolean,
   labels: readonly string[],
 ): QueueRowDisplay {
   const preview = truncatePreview(rawPreview);
-  if (annotations.length === 0) {
-    return {
-      annotations,
-      preview,
-      fallbackPreview: "",
-      annotationTooltip: "",
-      ambiguousDelegation,
-      labels,
-    };
-  }
-  const first = annotations[0]!;
-  const fallbackPreview = preview === "" ? truncatePreview(first.annotation ?? first.text) : "";
+  const firstAnnotation = annotations[0];
+  const firstBrowser = browserAnnotations[0];
+  const fallbackPreview =
+    preview !== ""
+      ? ""
+      : firstAnnotation !== undefined
+        ? truncatePreview(firstAnnotation.annotation ?? firstAnnotation.text)
+        : firstBrowser !== undefined
+          ? truncatePreview(browserAnnotationLabel(firstBrowser))
+          : "";
   const annotationTooltip = annotations
     .map(
       (entry, index) => `${String(index + 1)}. ${truncatePreview(entry.annotation ?? entry.text)}`,
     )
     .join("\n");
-  return { annotations, preview, fallbackPreview, annotationTooltip, ambiguousDelegation, labels };
+  const browserTooltip = browserAnnotations
+    .map((entry, index) => `${String(index + 1)}. ${browserAnnotationLabel(entry)}`)
+    .join("\n");
+  return {
+    annotations,
+    browserAnnotations,
+    preview,
+    fallbackPreview,
+    annotationTooltip,
+    browserTooltip,
+    ambiguousDelegation,
+    labels,
+  };
 }
 
 function queueDisplayOf(content: InboxState["next-turn"][number]["content"]): QueueRowDisplay {
   const annotations: ResponseAnnotation[] = [];
+  const browserAnnotations: BrowserElementAnnotation[] = [];
   const texts: string[] = [];
   const parts: Array<string | number> = [];
   for (const block of content) {
     if (block.type === "image" || block.type === "file") continue;
     if (block.type === "text") {
-      const split = splitAnnotatedMessage(block.text);
+      const browserSplit = splitBrowserAnnotationsPrompt(block.text);
+      if (browserSplit) browserAnnotations.push(...browserSplit.annotations);
+      const split = splitAnnotatedMessage(browserSplit ? browserSplit.text : block.text);
       annotations.push(...split.annotations);
       parts.push(texts.length);
       texts.push(split.body);
@@ -128,7 +149,7 @@ function queueDisplayOf(content: InboxState["next-turn"][number]["content"]): Qu
   const labels = unresolved ?? unresolvedDelegationLabels(content);
   const ambiguous =
     labels.length > 0 || restoreDelegationMentionCarriersForEdit(texts.join("\n\n")) === null;
-  return buildRowDisplay(annotations, preview, ambiguous, labels);
+  return buildRowDisplay(annotations, browserAnnotations, preview, ambiguous, labels);
 }
 
 function QueueRowPreview({ display, t }: { display: QueueRowDisplay; t: QueueDockProps["t"] }) {
@@ -141,6 +162,15 @@ function QueueRowPreview({ display, t }: { display: QueueRowDisplay; t: QueueDoc
           title={display.annotationTooltip}
         >
           {t("annotation.trayCount", { count: display.annotations.length })}
+        </span>
+      )}
+      {display.browserAnnotations.length > 0 && (
+        <span
+          className={css.annotationBadge}
+          data-queue-browser-annotations={display.browserAnnotations.length}
+          title={display.browserTooltip}
+        >
+          {t("browserAnnotation.trayCount", { count: display.browserAnnotations.length })}
         </span>
       )}
       <span
@@ -167,8 +197,10 @@ function textOf(content: InboxState["next-turn"][number]["content"]): string | n
     if (restoreDelegationMentionCarriersForEdit(joined) !== joined) return null;
   }
   const text = parts.join("");
+  const withoutBrowser = splitBrowserAnnotationsPrompt(text)?.text ?? text;
   // Legacy queues delete first and have no server-side editability check.
-  return restoreDelegationMentionCarriersForEdit(splitAnnotatedMessage(text).body) === null
+  return restoreDelegationMentionCarriersForEdit(splitAnnotatedMessage(withoutBrowser).body) ===
+    null
     ? null
     : text;
 }
@@ -307,6 +339,7 @@ export function QueueDock({
 }: QueueDockProps) {
   const inbox = useProjection("inbox") as unknown as InboxState | undefined;
   const queueState = useProjection("queueState") as unknown as QueueState | undefined;
+  const compacting = useProjection("compacting") === true;
   const pendingSubmissions = useSession((s) => s.pendingSubmissions);
   const rows = inbox?.["next-turn"] ?? EMPTY_QUEUE;
   const queue = useMemo(() => {
@@ -480,7 +513,7 @@ export function QueueDock({
                     <IconTrashOutlineRegular size={14} />
                   </button>
                 </Tooltip>
-                {(!previewOnly || !running) && (
+                {(!previewOnly || !running) && !(running && compacting) && (
                   <Tooltip
                     portal
                     label={t(running ? "queue.steer" : "queue.resume")}

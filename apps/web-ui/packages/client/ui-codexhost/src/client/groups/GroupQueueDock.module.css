@@ -142,7 +142,7 @@
   overflow-x: hidden;
   overflow-y: auto;
   margin: 0;
-  padding: 2px 0 10px;
+  padding: 4px 0 10px;
   list-style: none;
 }
 
@@ -204,6 +204,7 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
   box-shadow: 0 0 0 2.5px
     color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
@@ -424,12 +425,14 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
+  corner-shape: round;
   flex: none;
 }
 
 .waitDotRunning {
   background: var(--dsw-alias-state-business-primary);
   animation: group-queue-pulse 1.5s ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .waitDotNeedsYou {
@@ -441,7 +444,7 @@
 }
 
 .waitDotReady {
-  background: var(--dsw-alias-state-success-primary, #22c55e);
+  background: var(--dsw-alias-state-success-dot);
 }
 
 .waitDotPaused {
@@ -596,6 +599,7 @@
   padding: 0;
   border: none;
   border-radius: 999px;
+  corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
@@ -636,6 +640,7 @@
   padding: 0;
   border: none;
   border-radius: 999px;
+  corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;

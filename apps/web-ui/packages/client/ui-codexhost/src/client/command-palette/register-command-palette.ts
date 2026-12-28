@@ -14,9 +14,10 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import { fileAddressFor } from "@deepseek-ai/dsh-util-workspace-path";
 import { PLUGINS_PANEL_ID } from "../plugins-navigation.ts";
-import { COMMAND_PALETTE_LOCALE_NS, en, zh } from "./locales.ts";
+import { COMMAND_PALETTE_LOCALE_NS, loaders as localeLoaders } from "./locales.ts";
 import {
   COMMAND_PALETTE_MODAL_ID,
+  buildPaletteSettingKeywords,
   shouldTriggerWebModK,
   type PaletteSettingSource,
 } from "./model.ts";
@@ -33,6 +34,7 @@ export const COMMAND_PALETTE_SHORTCUT_ID = "commandPalette.open" as ShortcutComm
 export interface RegisterCommandPaletteOptions {
   readonly rolesPanelId: MainPanelId;
   readonly groupChatPanelId: MainPanelId;
+  readonly schedulesPanelId: MainPanelId;
   readonly importPanelId: MainPanelId;
 }
 
@@ -45,6 +47,19 @@ function resolveSlotLabel(label: string | (() => string) | undefined): string {
     }
   }
   return typeof label === "string" ? label : "";
+}
+
+function resolveSlotKeywords(
+  keywords: readonly string[] | (() => readonly string[]) | undefined,
+): readonly string[] {
+  if (typeof keywords === "function") {
+    try {
+      return keywords();
+    } catch {
+      return [];
+    }
+  }
+  return Array.isArray(keywords) ? keywords : [];
 }
 
 function createSettingsAndPanelsSnapshot(
@@ -77,17 +92,19 @@ function createSettingsAndPanelsSnapshot(
         order: entry.options.order ?? 0,
         label: resolveSlotLabel(entry.options.label),
         group: entry.options.group,
+        keywords: resolveSlotKeywords(entry.options.keywords),
       }))
       .filter((row) => row.id !== "" && row.label !== "")
       .sort((a, b) => a.order - b.order);
 
+    const localizedSettingsLabel = t("scope.settings");
     for (const row of sectionRows) {
       entries.push({
         id: row.id,
         title: row.label,
         category: "settings",
         sectionId: row.id,
-        keywords: [row.id, row.group ?? "", "settings", "设置"],
+        keywords: buildPaletteSettingKeywords(row, localizedSettingsLabel),
       });
     }
 
@@ -108,6 +125,22 @@ function createSettingsAndPanelsSnapshot(
         keywords: ["groups", "group chat", "rooms", "群聊"],
       },
       {
+        id: options.schedulesPanelId,
+        title: t("panel.schedules"),
+        category: "panel",
+        panelId: options.schedulesPanelId,
+        keywords: [
+          "schedules",
+          "cron",
+          "timer",
+          "recurring",
+          "automation",
+          "定时",
+          "定时任务",
+          "计划任务",
+        ],
+      },
+      {
         id: options.importPanelId,
         title: t("panel.import"),
         category: "panel",
@@ -125,6 +158,7 @@ function createSettingsAndPanelsSnapshot(
 
     // 3. Available right sidebar tabs for the active session (Git, Files, Terminal, Browser, etc.)
     if (readySessionId !== "" && guideEntries.length > 0) {
+      const localizedSidebarTabLabel = t("badge.sidebarTab");
       const seenKinds = new Set<string>();
       for (const guide of guideEntries) {
         if (seenKinds.has(guide.kind)) continue;
@@ -138,7 +172,15 @@ function createSettingsAndPanelsSnapshot(
           ...(subtitle ? { subtitle } : {}),
           category: "sidebar-tab",
           tabKind: guide.kind,
-          keywords: [guide.kind, guide.id, "sidebar", "panel", "右栏"],
+          keywords: [
+            guide.kind,
+            guide.id,
+            "sidebar",
+            "panel",
+            ...(localizedSidebarTabLabel && localizedSidebarTabLabel !== "badge.sidebarTab"
+              ? [localizedSidebarTabLabel]
+              : []),
+          ],
         });
       }
     }
@@ -229,7 +271,7 @@ export function registerCommandPalette(
   options: RegisterCommandPaletteOptions,
 ): void {
   ctx.effect(
-    () => ctx.locale.register(COMMAND_PALETTE_LOCALE_NS, { zh, en }),
+    () => ctx.locale.registerLazy(COMMAND_PALETTE_LOCALE_NS, localeLoaders),
     "ui-codexhost: global search dictionaries",
   );
 
@@ -341,7 +383,6 @@ export function registerCommandPalette(
           .unarchiveSession(sessionId)
           .then(() => {
             if (navigation.aborted) return;
-            scope.layout.selectPanel(null, navigation);
             scope.uiWorkspace.openSession(sessionId);
             onNavigated?.();
           })
@@ -352,9 +393,12 @@ export function registerCommandPalette(
           });
         return;
       }
-      scope.layout.selectPanel(null);
       scope.uiWorkspace.openSession(sessionId);
       onNavigated?.();
+    };
+
+    const revealMessage: NonNullable<CommandPaletteFace["revealMessage"]> = (request) => {
+      scope.get("conversation")?.revealMessage?.(request);
     };
 
     const openWorkspaceFile = (
@@ -363,8 +407,10 @@ export function registerCommandPalette(
       kind: "file" | "directory",
     ): void => {
       const sidebar = scope.get("sidebarRight");
-      scope.layout.selectPanel(null);
-      if (sidebar === undefined) return;
+      if (sidebar === undefined) {
+        scope.layout.selectPanel(null);
+        return;
+      }
       const openNow = (): void => {
         const cwd = scope.sessions.list.getSnapshot().byId[sessionId]?.cwd;
         if (kind === "directory") {
@@ -374,6 +420,7 @@ export function registerCommandPalette(
         sidebar.openResourceIn(sessionId, fileAddressFor(sessionId, cwd, path));
       };
       if (sidebar.mounted.getSnapshot() === sessionId) {
+        scope.layout.selectPanel(null);
         openNow();
         return;
       }
@@ -396,7 +443,6 @@ export function registerCommandPalette(
     };
 
     const startSessionInWorkspace = (workspaceId: WorkspaceId): void => {
-      scope.layout.selectPanel(null);
       scope.uiWorkspace.startSession(workspaceId);
     };
 
@@ -434,6 +480,7 @@ export function registerCommandPalette(
             searchMessages,
             searchWorkspaceFiles,
             openSession,
+            revealMessage,
             openWorkspaceFile,
             startSessionInWorkspace,
             openSettingsSection,

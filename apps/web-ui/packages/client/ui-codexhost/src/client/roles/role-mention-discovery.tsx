@@ -113,10 +113,10 @@ export function registerRoleMentionDiscovery(ctx: Context): void {
           return roles
             .filter((role) => {
               if (query.length === 0) return true;
-              const harnessName = harnessLabelOf(role.harnessId);
-              return `${role.name} ${role.slug} ${role.description} ${harnessName}`
-                .toLocaleLowerCase()
-                .includes(query);
+              return (
+                role.name.toLocaleLowerCase().includes(query) ||
+                role.slug.toLocaleLowerCase().includes(query)
+              );
             })
             .map((role) => {
               const harnessName = harnessLabelOf(role.harnessId);

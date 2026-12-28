@@ -47,13 +47,14 @@ describe("shared-contracts browser bundle", () => {
       write: false,
       stdin: {
         contents: [
-          'export { WEB_ACTIVE_TURN_PROJECTION, WEB_FOLLOW_PROJECTION_KEYS, WEB_HANDOFF_PROJECTION, webToolOutputPreviews, localizeHarnessText, formatAccountCreditsCompactCountdown, rankHostExtensionCatalogEntries } from "@codexhost/shared-contracts/constants";',
+          'export { WEB_ACTIVE_TURN_PROJECTION, WEB_FOLLOW_PROJECTION_KEYS, WEB_HANDOFF_PROJECTION, webToolOutputPreviews, localizeHarnessText, formatAccountCreditsCompactCountdown, formatAccountBalance, formatAccountBalanceAmount, rankHostExtensionCatalogEntries } from "@codexhost/shared-contracts/constants";',
           'export { composeAnnotatedMessage, parseAnnotatedMessage, splitAnnotatedMessage, responseAnnotationsOf, responseAnnotationIndex } from "@codexhost/shared-contracts/annotations";',
           'export { formatDelegationMentionLink, stripDelegationMentions, parseDelegationMentionFooter, stripDelegationMentionFooter, restoreDelegationMentionCarriers, harnessCommandReferences, roleDelegationMentionPath } from "@codexhost/shared-contracts/mentions";',
           'export { formatSkillReference, skillReferences, SKILL_REFERENCE_SOURCE } from "@codexhost/shared-contracts/skill-reference";',
           'export { BUILTIN_ROLE_AVATAR_IDS, ROLES_LIST_METHOD, materializedCatalogAvatar } from "@codexhost/shared-contracts/roles";',
           'export { REMOTE_PEER_COLORS, resolveRemotePeerColor, peerIdFromRemoteHostId, formatRemotePeerVersion, RELAY_MIGRATE_TO_V2_METHOD, RELAY_MIGRATION_PROGRESS_EVENT, RELAY_V2_READY_EVENT } from "@codexhost/shared-contracts/remote-peers";',
           'export { parseGroupContextMessage, splitGroupMentionSegments, GROUPS_LIST_METHOD } from "@codexhost/shared-contracts/group-chat";',
+          'export { parseSidebarBrowserClientMessage, parseSidebarBrowserControlState, encodeSidebarBrowserFrameHeader, decodeSidebarBrowserFrameHeader } from "@codexhost/shared-contracts/sidebar-browser";',
         ].join("\n"),
         loader: "ts",
         resolveDir: resolve(import.meta.dirname, "../../.."),

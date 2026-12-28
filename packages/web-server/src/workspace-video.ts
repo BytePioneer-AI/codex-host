@@ -2,8 +2,11 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { extname, resolve } from "node:path";
+import { extname, isAbsolute, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
+
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
+const UNC_OR_DEVICE_PATH_PATTERN = /^[\\/]{2}|^\\[?]{2}[\\/]/u;
 
 const MEDIA_TYPES: Readonly<Record<string, string>> = {
   ".mp4": "video/mp4",
@@ -13,7 +16,29 @@ const MEDIA_TYPES: Readonly<Record<string, string>> = {
   ".ogv": "video/ogg",
   ".mp3": "audio/mpeg",
   ".wav": "audio/wav",
+  ".m4a": "audio/mp4",
+  ".ogg": "audio/ogg",
+  ".opus": "audio/ogg",
+  ".flac": "audio/flac",
+  ".aac": "audio/aac",
 };
+
+function resolveLocalMediaPath(root: string | undefined, path: string | null): string | undefined {
+  if (
+    root === undefined ||
+    !path ||
+    CONTROL_CHAR_PATTERN.test(path) ||
+    UNC_OR_DEVICE_PATH_PATTERN.test(path)
+  ) {
+    return undefined;
+  }
+  // Codex Markdown can spell a Windows drive path as /D:/workspace/clip.mp4.
+  const nativePath = process.platform === "win32" ? path.replace(/^\/(?=[a-z]:[/\\])/iu, "") : path;
+  if (UNC_OR_DEVICE_PATH_PATTERN.test(nativePath)) return undefined;
+  if (isAbsolute(nativePath)) return resolve(nativePath);
+  if (!root) return undefined;
+  return resolve(root, nativePath);
+}
 
 /** Undefined means ignore the Range header; null means a valid but unsatisfiable range. */
 function byteRange(header: string, size: number): readonly [number, number] | null | undefined {
@@ -41,18 +66,16 @@ export async function serveWorkspaceMedia(
   const root = await workspace(url.searchParams.get("sessionId") ?? "");
   if (response.destroyed || response.writableEnded) return;
   const path = url.searchParams.get("path");
-  if (!root || !path || path.includes("\0")) {
+  const target = resolveLocalMediaPath(root, path);
+  if (!target) {
     response.writeHead(404).end();
     return;
   }
-  const mediaType = MEDIA_TYPES[extname(path).toLowerCase()];
+  const mediaType = MEDIA_TYPES[extname(target).toLowerCase()];
   let file;
   try {
     // Use the same Session scope and absolute-path semantics as file previews and downloads.
-    // Codex Markdown can spell a Windows drive path as /D:/workspace/clip.mp4.
-    const nativePath =
-      process.platform === "win32" ? path.replace(/^\/(?=[a-z]:[/\\])/iu, "") : path;
-    file = await open(resolve(root, nativePath), constants.O_RDONLY | constants.O_NONBLOCK);
+    file = await open(target, constants.O_RDONLY | constants.O_NONBLOCK);
     const meta = await file.stat();
     if (!meta.isFile()) throw new Error("not a regular file");
     if (mediaType === undefined) {

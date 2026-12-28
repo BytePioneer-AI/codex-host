@@ -28,13 +28,12 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { ArrowDown01Icon, PencilEdit02Icon, SidebarLeftIcon } from "@hugeicons/core-free-icons";
 import {
-  IconNewChatOutlineMedium,
-  IconNewChatOutlineRegular,
-  IconPanelLeftOutlineRegular,
   isDarwinDesktop,
   ShortcutKeys,
   Tooltip,
+  UiIcon,
   usePhoneSidebar,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { InjectFace, PropsRenderSlots, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
@@ -44,7 +43,8 @@ import type {
   SidebarRootInjected,
   SidebarSectionOwnerProps,
 } from "./contract/slots.ts";
-import { NavigationVisibilityContextMenu } from "./NavigationVisibility.tsx";
+import { HistoryNavigation } from "./HistoryNavigation.tsx";
+import { NavigationVisibilityContextMenu, orderedNavigation } from "./NavigationVisibility.tsx";
 import css from "./SidebarRoot.module.css";
 
 /** Wide-content unmount delay; matches the 150ms wide-content fade-out. */
@@ -102,6 +102,7 @@ function PanelNavigationRow({
   icon: ReactNode;
   onClick: () => void;
 }) {
+  const phoneSidebar = usePhoneSidebar();
   return (
     <Tooltip label={label} delayMs={500} disabled={wide}>
       <button
@@ -110,7 +111,10 @@ function PanelNavigationRow({
         data-sidebar-entry={entryId}
         aria-label={label}
         aria-current={active ? "page" : undefined}
-        onClick={onClick}
+        onClick={() => {
+          phoneSidebar?.close();
+          onClick();
+        }}
       >
         <span className={css.panelGlyph} aria-hidden="true">
           {icon}
@@ -131,7 +135,7 @@ function PanelRow({ id, label, wide, usePanelInfo, selectPanel, renderSlot }: Pa
       wide={wide}
       active={active}
       icon={renderSlot("sidebar.panellist", { size: wide ? 16 : 18, active }, { only: id })}
-      onClick={() => selectPanel(id)}
+      onClick={() => selectPanel(active ? null : id)}
     />
   );
 }
@@ -148,9 +152,13 @@ export function SidebarRoot({
   toggleSidebar,
   selectPanel,
   toggleHiddenEntry,
+  goBack,
+  goForward,
+  useNavigationHistory,
   usePanels,
   usePrimaryActions,
   useHiddenEntries,
+  useEntryOrder,
   useShortcuts,
   usePanelInfo,
   t,
@@ -159,10 +167,9 @@ export function SidebarRoot({
   const panels = usePanels((snapshot) => snapshot);
   const primaryActions = usePrimaryActions((snapshot) => snapshot);
   const hiddenEntries = useHiddenEntries((snapshot) => snapshot);
-  const navigationEntries = [...panels, ...primaryActions];
-  const visiblePanels = panels.filter(({ id }) => !hiddenEntries.has(id));
-  const visiblePrimaryActions = primaryActions.filter(({ id }) => !hiddenEntries.has(id));
-  const hasVisibleNavEntries = visiblePanels.length > 0 || visiblePrimaryActions.length > 0;
+  const order = useEntryOrder((snapshot) => snapshot);
+  const navigationEntries = orderedNavigation(panels, primaryActions, order);
+  const visibleEntries = navigationEntries.filter(({ id }) => !hiddenEntries.has(id));
   const phoneSidebar = usePhoneSidebar();
   const [contextMenuPoint, setContextMenuPoint] = useState<DOMRect | null>(null);
   const closeContextMenu = useCallback((): void => {
@@ -230,6 +237,7 @@ export function SidebarRoot({
   // leaves. A pointer that returns within that window cancels the pending
   // hide rather than restarting from a hidden bar.
   const column = useRef<HTMLDivElement>(null);
+  const columnRect = useRef<DOMRect | null>(null);
   const [pointerInside, setPointerInside] = useState(false);
   const lingerTimer = useRef<number | undefined>(undefined);
   const armLinger = (): void => {
@@ -243,19 +251,46 @@ export function SidebarRoot({
     window.clearTimeout(lingerTimer.current);
     lingerTimer.current = undefined;
   };
+  // Invalidate cached column geometry when sidebar layout props change without
+  // tearing down the active pointermove listener or cancelling a pending linger.
+  useEffect(() => {
+    columnRect.current = null;
+  }, [width, collapsed, wide]);
   // Leaving is decided by the column's BOX, not by DOM containment, and only
   // while the bars are drawn. ui-settings renders its full-viewport panel as a
   // fixed-position DESCENDANT of this column, so a pointer moved onto that
   // panel — or onto the conversation once it closes — fires no `pointerleave`
   // here, and the bars would stay drawn over a column nobody is pointing at.
+  // Cache the column bounding box and invalidate on column/window resize so
+  // pointer sweeps across the sidebar avoid per-move DOM layout reads.
   // The element's own leave stays as the one signal geometry cannot give: a
   // pointer that leaves the window emits no further moves.
   useEffect(() => {
-    if (!pointerInside) return;
+    if (!pointerInside) {
+      columnRect.current = null;
+      return;
+    }
+    const node = column.current;
+    columnRect.current = null;
+    const invalidateRect = (): void => {
+      columnRect.current = null;
+    };
+    const resizeObserver =
+      node !== null && typeof ResizeObserver === "function"
+        ? new ResizeObserver(invalidateRect)
+        : null;
+    if (resizeObserver !== null && node !== null) {
+      resizeObserver.observe(node);
+    }
     const onMove = (event: PointerEvent): void => {
-      const rect = column.current?.getBoundingClientRect();
-      /* v8 ignore next -- the listener only exists while the column is mounted and revealed. */
-      if (rect === undefined) return;
+      if (event.buttons !== 0) return;
+      let rect = columnRect.current;
+      if (rect === null) {
+        rect = column.current?.getBoundingClientRect() ?? null;
+        /* v8 ignore next -- the listener only exists while the column is mounted and revealed. */
+        if (rect === null) return;
+        columnRect.current = rect;
+      }
       const inside =
         event.clientX >= rect.left &&
         event.clientX < rect.right &&
@@ -264,9 +299,13 @@ export function SidebarRoot({
       if (inside) cancelLinger();
       else armLinger();
     };
-    document.addEventListener("pointermove", onMove);
+    window.addEventListener("resize", invalidateRect, { passive: true });
+    document.addEventListener("pointermove", onMove, { passive: true });
     return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener("resize", invalidateRect);
       document.removeEventListener("pointermove", onMove);
+      columnRect.current = null;
       cancelLinger();
     };
   }, [pointerInside]);
@@ -368,12 +407,11 @@ export function SidebarRoot({
 
   useEffect(() => {
     hideNavGlide();
-  }, [wide, panelsExpanded, visiblePanels.length, visiblePrimaryActions.length, hideNavGlide]);
+  }, [wide, panelsExpanded, order, visibleEntries.length, hideNavGlide]);
 
   const buildVersion = localBuildVersion();
 
   const darwinDesktop = isDarwinDesktop();
-  // Expanded keeps the panel toggle at 16px; collapsed rail uses 18px to match the rail icons.
   const toggle = (
     <Tooltip
       label={toggleLabel}
@@ -390,26 +428,97 @@ export function SidebarRoot({
           toggleSidebar();
         }}
       >
-        <IconPanelLeftOutlineRegular
-          className={css.panelIcon}
-          size={wide || windowsTitlebar ? 16 : 18}
-        />
+        <UiIcon icon={SidebarLeftIcon} className={css.panelIcon} size={18} />
         {!wide && renderSlot("sidebar.toggle.badge", {})}
       </button>
     </Tooltip>
   );
 
+  // Back/Forward ride the toggle's row: the macOS strip beside the traffic
+  // lights, the Windows caption row, or the expanded browser logo row. The
+  // browser's collapsed rail and compact (< 180px) sidebar have no room and
+  // keep the shortcuts and mouse buttons; the phone drawer leaves Back to the
+  // system gesture.
+  const history = (className: string) =>
+    phoneSidebar === null && (
+      <HistoryNavigation
+        className={className}
+        goBack={goBack}
+        goForward={goForward}
+        useNavigationHistory={useNavigationHistory}
+        useShortcuts={useShortcuts}
+        t={t}
+        tooltipSide="bottom"
+      />
+    );
+
+  const navigation = visibleEntries.length > 0 && (
+    <nav
+      ref={navRef}
+      className={css.panelList}
+      aria-label={t("panels.label")}
+      onContextMenu={handleNavContextMenu}
+      onPointerMove={handleNavPointerMove}
+      onPointerLeave={hideNavGlide}
+      onFocus={handleNavFocus}
+      onBlur={handleNavBlur}
+    >
+      <div ref={navGlideRef} className={css.navGlidePill} aria-hidden="true" />
+      {visibleEntries.map(({ kind, id, label }) =>
+        kind === "panel" ? (
+          <PanelRow
+            key={id}
+            id={id}
+            label={label}
+            wide={wide}
+            usePanelInfo={usePanelInfo}
+            selectPanel={selectPanel}
+            renderSlot={renderSlot}
+          />
+        ) : (
+          <Fragment key={id}>
+            {renderSlot(
+              "sidebar.primary.action",
+              {
+                size: wide ? 16 : 18,
+                renderAction: ({ label, icon, onClick, active }) => (
+                  <PanelNavigationRow
+                    entryId={id}
+                    label={label}
+                    icon={icon}
+                    onClick={onClick}
+                    active={active}
+                    wide={wide}
+                  />
+                ),
+              },
+              { only: id },
+            )}
+          </Fragment>
+        ),
+      )}
+    </nav>
+  );
+
+  const collapsedRef = useRef(collapsed);
+  collapsedRef.current = collapsed;
+  const expandSidebar = useCallback(() => {
+    if (collapsedRef.current) toggleSidebar();
+  }, [toggleSidebar]);
+  const expandedWidth = collapsed ? lastWideWidth.current : width;
+  const freezeExpandedWidth = collapsed && wide;
   return (
     <div
       ref={column}
       className={clsx(
         css.root,
         !wide && css.collapsed,
+        wide && expandedWidth < 180 && css.compact,
         !wide && everWide.current && css.railIn,
         collapsed && wide && css.fading,
         !pointerInside && css.quietBars,
       )}
-      style={wide ? { width: collapsed ? lastWideWidth.current : width } : undefined}
+      style={freezeExpandedWidth ? { width: expandedWidth } : undefined}
       onPointerEnter={() => {
         cancelLinger();
         setPointerInside(true);
@@ -419,11 +528,15 @@ export function SidebarRoot({
       }}
       data-cx-region="sidebar"
     >
+      <div className={css.hostSwitchProgress} aria-hidden="true">
+        <span className={css.hostSwitchProgressBar} />
+      </div>
       {/* macOS hiddenInset titlebar: the strip shares the row with the
           traffic lights and keeps the toggle at the sidebar's top-right. */}
       {darwinDesktop && (
         <div className={css.topStrip} data-window-drag>
           {toggle}
+          {history(css.topStripHistory)}
         </div>
       )}
       <div className={css.logoRow} data-window-drag>
@@ -471,6 +584,7 @@ export function SidebarRoot({
               </button>
             );
           })()}
+        {!darwinDesktop && (windowsTitlebar || wide) && history(css.logoRowHistory)}
         {!darwinDesktop && toggle}
       </div>
 
@@ -478,7 +592,7 @@ export function SidebarRoot({
       <div
         className={clsx(
           css.newSessionRow,
-          wide && (!panelsExpanded || !hasVisibleNavEntries) && css.newSessionRowCompact,
+          wide && (!panelsExpanded || !navigation) && css.newSessionRowCompact,
         )}
         onContextMenu={handleNavContextMenu}
       >
@@ -501,11 +615,7 @@ export function SidebarRoot({
           >
             <span className={css.newSessionLabelMask}>
               <span className={css.newSessionContent}>
-                {wide ? (
-                  <IconNewChatOutlineMedium size={18} />
-                ) : (
-                  <IconNewChatOutlineRegular size={windowsTitlebar ? 16 : 18} />
-                )}
+                <UiIcon icon={PencilEdit02Icon} size={wide ? 16 : windowsTitlebar ? 15 : 17} />
                 {wide && (
                   <span className={clsx(css.newSessionLabel, css.wide)}>{t("session.new")}</span>
                 )}
@@ -527,130 +637,30 @@ export function SidebarRoot({
               aria-expanded={panelsExpanded}
               onClick={togglePanelsExpanded}
             >
-              <svg
+              <UiIcon
+                icon={ArrowDown01Icon}
                 className={clsx(
                   css.panelToggleChevron,
                   panelsExpanded && css.panelToggleChevronOpen,
                 )}
-                width="14"
-                height="14"
-                viewBox="0 0 14 14"
-                fill="none"
-                aria-hidden="true"
-              >
-                <path
-                  d="M3.75 5.5L7 8.75L10.25 5.5"
-                  stroke="currentColor"
-                  strokeWidth="1.45"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
+                size={13}
+              />
             </button>
           </Tooltip>
         )}
       </div>
 
-      {hasVisibleNavEntries &&
-        (wide ? (
-          <div
-            className={css.panelCollapse}
-            data-open={panelsExpanded ? "true" : "false"}
-            aria-hidden={!panelsExpanded || undefined}
-          >
-            <div className={css.panelCollapseInner}>
-              <nav
-                ref={navRef}
-                className={css.panelList}
-                aria-label={t("panels.label")}
-                onContextMenu={handleNavContextMenu}
-                onPointerMove={handleNavPointerMove}
-                onPointerLeave={hideNavGlide}
-                onFocus={handleNavFocus}
-                onBlur={handleNavBlur}
-              >
-                <div ref={navGlideRef} className={css.navGlidePill} aria-hidden="true" />
-                {visiblePanels.map(({ id, label }) => (
-                  <PanelRow
-                    key={id}
-                    id={id}
-                    label={label}
-                    wide={wide}
-                    usePanelInfo={usePanelInfo}
-                    selectPanel={selectPanel}
-                    renderSlot={renderSlot}
-                  />
-                ))}
-                {visiblePrimaryActions.map(({ id }) => (
-                  <Fragment key={id}>
-                    {renderSlot(
-                      "sidebar.primary.action",
-                      {
-                        size: 16,
-                        renderAction: ({ label, icon, onClick, active }) => (
-                          <PanelNavigationRow
-                            entryId={id}
-                            label={label}
-                            icon={icon}
-                            onClick={onClick}
-                            active={active}
-                            wide={wide}
-                          />
-                        ),
-                      },
-                      { only: id },
-                    )}
-                  </Fragment>
-                ))}
-              </nav>
-            </div>
-          </div>
-        ) : (
-          <nav
-            ref={navRef}
-            className={css.panelList}
-            aria-label={t("panels.label")}
-            onContextMenu={handleNavContextMenu}
-            onPointerMove={handleNavPointerMove}
-            onPointerLeave={hideNavGlide}
-            onFocus={handleNavFocus}
-            onBlur={handleNavBlur}
-          >
-            <div ref={navGlideRef} className={css.navGlidePill} aria-hidden="true" />
-            {visiblePanels.map(({ id, label }) => (
-              <PanelRow
-                key={id}
-                id={id}
-                label={label}
-                wide={wide}
-                usePanelInfo={usePanelInfo}
-                selectPanel={selectPanel}
-                renderSlot={renderSlot}
-              />
-            ))}
-            {visiblePrimaryActions.map(({ id }) => (
-              <Fragment key={id}>
-                {renderSlot(
-                  "sidebar.primary.action",
-                  {
-                    size: 18,
-                    renderAction: ({ label, icon, onClick, active }) => (
-                      <PanelNavigationRow
-                        entryId={id}
-                        label={label}
-                        icon={icon}
-                        onClick={onClick}
-                        active={active}
-                        wide={wide}
-                      />
-                    ),
-                  },
-                  { only: id },
-                )}
-              </Fragment>
-            ))}
-          </nav>
-        ))}
+      {wide && navigation ? (
+        <div
+          className={css.panelCollapse}
+          data-open={panelsExpanded ? "true" : "false"}
+          aria-hidden={!panelsExpanded || undefined}
+        >
+          <div className={css.panelCollapseInner}>{navigation}</div>
+        </div>
+      ) : (
+        navigation
+      )}
       <NavigationVisibilityContextMenu
         point={phoneSidebar === null ? contextMenuPoint : null}
         entries={navigationEntries}
@@ -665,9 +675,7 @@ export function SidebarRoot({
       <div className={css.regionArea}>
         {renderSlot("sidebar.workspaces", {
           wide,
-          expandSidebar: () => {
-            if (collapsed) toggleSidebar();
-          },
+          expandSidebar,
         })}
       </div>
 

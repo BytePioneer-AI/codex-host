@@ -33,12 +33,15 @@ class ReleaseUpdatesTest {
     }
 
     @Test
-    fun restrictsDownloadsToTrustedStaticGithubAndCnbHttpsHosts() {
+    fun restrictsDownloadsToTrustedStaticGithubCnbAndR2HttpsHosts() {
         assertTrue(ReleaseUpdates.isAllowedDownloadUrl("https://github.com/BytePioneer-AI/codex-host/releases/download/v0.25.0/codexhost-0.25.0-android.apk".toHttpUrl()))
         assertTrue(ReleaseUpdates.isAllowedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/123".toHttpUrl()))
         assertTrue(ReleaseUpdates.isAllowedDownloadUrl("https://release-assets.githubusercontent.com/asset.apk".toHttpUrl()))
         assertTrue(ReleaseUpdates.isAllowedDownloadUrl("https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.25.0/codexhost-0.25.0-android.apk".toHttpUrl()))
         assertTrue(ReleaseUpdates.isAllowedDownloadUrl("https://asset.cnb.cool/blobs/asset.apk".toHttpUrl()))
+        assertTrue(ReleaseUpdates.isAllowedDownloadUrl("https://dl.chost.dev/releases/v0.25.0/codexhost-0.25.0-android.apk".toHttpUrl()))
+        assertTrue(ReleaseUpdates.isAllowedR2Url("https://dl.chost.dev/releases/latest/release-manifest.json".toHttpUrl()))
+        assertFalse(ReleaseUpdates.isAllowedR2Url("http://dl.chost.dev/releases/latest/release-manifest.json".toHttpUrl()))
         assertFalse(ReleaseUpdates.isAllowedDownloadUrl("https://api.github.com/repos/BytePioneer-AI/codex-host/releases/latest".toHttpUrl()))
         assertFalse(ReleaseUpdates.isAllowedDownloadUrl("http://github.com/a.apk".toHttpUrl()))
         assertFalse(ReleaseUpdates.isAllowedDownloadUrl("https://evil.example.com/a.apk".toHttpUrl()))
@@ -92,11 +95,14 @@ class ReleaseUpdatesTest {
                     available.apkUrl,
                 )
                 assertEquals(
-                    listOf("https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.25.0/codexhost-0.25.0-android.apk"),
+                    listOf(
+                        "https://dl.chost.dev/releases/v0.25.0/codexhost-0.25.0-android.apk",
+                        "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.25.0/codexhost-0.25.0-android.apk",
+                    ),
                     available.alternateApkUrls,
                 )
 
-                // When GitHub fails and CNB succeeds, CNB becomes primary with GitHub as alternate.
+                // When GitHub fails and CNB succeeds, CNB becomes primary with R2 & GitHub as alternates.
                 githubServer.enqueue(MockResponse().setResponseCode(503))
                 cnbServer.enqueue(MockResponse().setBody(manifestBody))
                 val cnbAvailable = ReleaseUpdates.checkDualManifests(
@@ -114,9 +120,42 @@ class ReleaseUpdatesTest {
                     cnbAvailable!!.apkUrl,
                 )
                 assertEquals(
-                    listOf("https://github.com/BytePioneer-AI/codex-host/releases/download/v0.25.0/codexhost-0.25.0-android.apk"),
+                    listOf(
+                        "https://dl.chost.dev/releases/v0.25.0/codexhost-0.25.0-android.apk",
+                        "https://github.com/BytePioneer-AI/codex-host/releases/download/v0.25.0/codexhost-0.25.0-android.apk",
+                    ),
                     cnbAvailable.alternateApkUrls,
                 )
+
+                // When both GitHub and CNB fail, R2 succeeds as primary with CNB & GitHub as alternates.
+                MockWebServer().use { r2Server ->
+                    githubServer.enqueue(MockResponse().setResponseCode(503))
+                    cnbServer.enqueue(MockResponse().setResponseCode(503))
+                    r2Server.enqueue(MockResponse().setBody(manifestBody))
+                    val r2Available = ReleaseUpdates.checkDualManifests(
+                        installed = "0.24.0",
+                        githubManifestUrl = githubServer.url("/latest/download/release-manifest.json").toString(),
+                        cnbManifestUrl = cnbServer.url("/cnb/release-manifest.json").toString(),
+                        r2ManifestUrl = r2Server.url("/releases/latest/release-manifest.json").toString(),
+                        client = client,
+                        validateGitHubUrl = { true },
+                        validateCnbUrl = { true },
+                        validateR2Url = { true },
+                        freshnessWaitMs = 200,
+                    )
+                    assertNotNull(r2Available)
+                    assertEquals(
+                        "https://dl.chost.dev/releases/v0.25.0/codexhost-0.25.0-android.apk",
+                        r2Available!!.apkUrl,
+                    )
+                    assertEquals(
+                        listOf(
+                            "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.25.0/codexhost-0.25.0-android.apk",
+                            "https://github.com/BytePioneer-AI/codex-host/releases/download/v0.25.0/codexhost-0.25.0-android.apk",
+                        ),
+                        r2Available.alternateApkUrls,
+                    )
+                }
             }
         }
     }

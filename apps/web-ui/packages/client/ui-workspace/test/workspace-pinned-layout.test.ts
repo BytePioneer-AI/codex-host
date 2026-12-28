@@ -3,9 +3,9 @@ import { it } from "node:test";
 import type { WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import { canReorderWorkspaces } from "../src/client/rows/workspace-reorder.ts";
 import {
-  computeWorkspaceParents,
   partitionRootWorkspaceGroups,
   resolveWorkspaceSectionOwners,
+  sortGroupsByActivity,
 } from "../src/client/rows/workspace-sections.ts";
 import { UNGROUPED_KEY } from "../src/client/tree.ts";
 
@@ -86,49 +86,27 @@ it("places pinned workspaces in pinned order, overrides custom sections, and res
   );
 });
 
-it("keeps unpinned nested child workspaces attached to a pinned parent and restores a pinned child on unpin", () => {
-  const workspaces = [
-    { workspaceId: wid("parent"), path: "/repo" },
-    { workspaceId: wid("child"), path: "/repo/packages/app" },
-    { workspaceId: wid("sibling"), path: "/other" },
-  ];
-  const nativeSections = [{ id: "design", workspaceIds: [wid("parent"), wid("child")] }];
+it("blocks drag reorder between pinned and unpinned workspaces", () => {
+  const workspaces = [{ workspaceId: wid("parent") }, { workspaceId: wid("sibling") }];
+  const nativeSections = [{ id: "design", workspaceIds: [wid("parent")] }];
+  const { sectionOf } = resolveWorkspaceSectionOwners(nativeSections, new Set(["parent"]));
+  assert.equal(canReorderWorkspaces(workspaces, "parent", "sibling", { sectionOf }), false);
+});
 
-  // Pinning parent makes parent a top-level pinned root while child stays nested under parent.
-  const parentPinned = new Set(["parent"]);
-  const { nativeSectionOf, sectionOf } = resolveWorkspaceSectionOwners(
-    nativeSections,
-    parentPinned,
-  );
-  const parentsWithParentPinned = computeWorkspaceParents(
-    workspaces,
-    true,
-    nativeSectionOf,
-    parentPinned,
-  );
-  assert.equal(parentsWithParentPinned.get("parent"), undefined);
-  assert.equal(parentsWithParentPinned.get("child"), wid("parent"));
-  assert.equal(parentsWithParentPinned.get("sibling"), undefined);
+it("orders projects by latest activity and keeps projects without known activity last", () => {
+  const day = 86_400_000;
+  const a = { key: "a", lastActivityAt: day };
+  const b = { key: "b", lastActivityAt: 2 * day };
+  const c = { key: "c" };
+  const d = { key: "d", lastActivityAt: day };
 
-  // Drag reorder between pinned workspace and unpinned workspace is blocked.
-  assert.equal(
-    canReorderWorkspaces(workspaces, "parent", "sibling", {
-      sectionOf,
-      parents: parentsWithParentPinned,
-    }),
-    false,
+  assert.deepEqual(
+    sortGroupsByActivity([a, b, c, d]).map((group) => group.key),
+    ["b", "a", "d", "c"],
   );
-
-  // Pinning child promotes child to a top-level pinned root; unpinning returns child under parent.
-  const childPinned = new Set(["child"]);
-  const parentsWithChildPinned = computeWorkspaceParents(
-    workspaces,
-    true,
-    nativeSectionOf,
-    childPinned,
+  // Equal times keep the incoming manual order.
+  assert.deepEqual(
+    sortGroupsByActivity([d, a]).map((group) => group.key),
+    ["d", "a"],
   );
-  assert.equal(parentsWithChildPinned.get("child"), undefined);
-
-  const parentsAfterUnpin = computeWorkspaceParents(workspaces, true, nativeSectionOf, new Set());
-  assert.equal(parentsAfterUnpin.get("child"), wid("parent"));
 });

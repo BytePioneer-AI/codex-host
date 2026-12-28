@@ -22,6 +22,7 @@ export interface InspectDesktop {
   version: string;
   build: string;
   installRoot: string;
+  executableCodexCli?: string;
   processIds: number[];
 }
 

@@ -509,6 +509,7 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
+  corner-shape: round;
   background: var(--dsw-alias-bg-skeleton);
   flex: none;
 }
@@ -536,5 +537,18 @@
   .loadMoreBtn,
   .copyShaBtn {
     min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .commitRow,
+  .copyShaBtn,
+  .fileRow,
+  .loadMoreBtn {
+    transition: none;
+  }
+
+  .skeletonLine {
+    animation: none;
   }
 }

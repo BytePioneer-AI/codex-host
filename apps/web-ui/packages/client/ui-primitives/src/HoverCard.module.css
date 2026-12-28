@@ -7,19 +7,30 @@
 
 /* The preview remains hit-testable so pointer entry cancels the grace close. */
 .card {
-  --dsw-hovercard-bg: #2c2c2e;
   position: fixed;
   z-index: 100;
   box-sizing: border-box;
   width: 244px;
   padding: 12px 16px;
   border-radius: var(--dsw-radius-lg);
-  background: var(--dsw-hovercard-bg);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
+  box-shadow: var(--dsw-elevation-prominent);
+}
+
+:global(body[data-ds-dark-theme]) .card:not(.preview):not(.media) {
+  background: var(--dsw-alias-bg-layer-3);
   box-shadow: var(--dsw-shadow-lv3);
 }
 
 .card:not(.preview) {
   animation: hover-card-in var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.card:not(.preview)[data-closing] {
+  pointer-events: none;
+  animation: hover-card-out var(--dsw-duration-fast) var(--dsw-ease-in) both;
 }
 
 .copyable {
@@ -44,8 +55,8 @@
 }
 
 .copied {
-  color: #ffffff;
-  font-size: 14px;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-s-14-font-size);
   line-height: 20px;
   text-align: center;
   animation: hover-card-copied var(--dsw-duration-fast) var(--dsw-ease-spring);
@@ -101,6 +112,17 @@
   }
 }
 
+@keyframes hover-card-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(var(--dsw-enter-offset)) scale(var(--dsw-enter-scale));
+  }
+}
+
 @keyframes hover-card-copied {
   from {
     opacity: 0;
@@ -114,6 +136,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .card:not(.preview),
+  .card:not(.preview)[data-closing],
   .copied {
     animation: none;
   }

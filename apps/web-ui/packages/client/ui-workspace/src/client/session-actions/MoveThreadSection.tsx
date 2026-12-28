@@ -11,7 +11,7 @@ import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controlle
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { shallowEqual } from "@deepseek-ai/dsh-client-store";
 import type { SessionMenuItemProps } from "../contract/slots.ts";
-import type { ArchivedFilter } from "../tree.ts";
+import type { ArchivedFilter, SessionOrderBy } from "../tree.ts";
 import {
   findSessionCustomSection,
   isManageableCustomSection,
@@ -33,6 +33,7 @@ export interface ThreadSectionMenuInjected {
     sectionSessions: HostObservable<SessionListState>;
     scopedSessionIds: HostObservable<ReadonlySet<SessionId> | null>;
     archivedFilter: HostObservable<ArchivedFilter>;
+    orderBy: HostObservable<SessionOrderBy>;
     movingSectionSessions: HostObservable<ReadonlySet<SessionId>>;
   };
   requestMove: (request: ThreadSectionMoveRequest) => void;
@@ -136,9 +137,10 @@ function MoveThreadSectionStepMenuItem({
     shallowEqual,
   );
   const archivedFilter = props.useArchivedFilter((filter) => filter);
+  const orderBy = props.useOrderBy((value) => value);
   const stepMove = props.useSectionSessions(
     (sessions) => {
-      if (!eligible || !preciseMoves || !currentSection) return null;
+      if (!eligible || !preciseMoves || !currentSection || orderBy !== "manual") return null;
       const visibleIds = visibleCustomSectionThreadIds(currentSection, {
         byId: sessions.byId,
         pinnedSessionIds,
@@ -146,11 +148,12 @@ function MoveThreadSectionStepMenuItem({
         archivedFilter,
         visibleSessionIds: new Set(scopedSessionIds ?? sessions.ids),
       });
-      return resolveSectionStepMove(sessionId, direction, currentSection, visibleIds);
+      return resolveSectionStepMove(sessionId, direction, currentSection, visibleIds, orderBy);
     },
     (a, b) => a?.sectionId === b?.sectionId && a?.beforeSessionId === b?.beforeSessionId,
   );
-  if (!eligible || !preciseMoves || currentSection === undefined) return null;
+  if (!eligible || !preciseMoves || currentSection === undefined || orderBy !== "manual")
+    return null;
   const disabled = moving || stepMove === null;
   return (
     <MenuItemButton

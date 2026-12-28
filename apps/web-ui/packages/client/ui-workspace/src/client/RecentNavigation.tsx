@@ -10,7 +10,11 @@ import type {
   PropsRenderSlots,
   PropsRuntime,
 } from "@deepseek-ai/dsh-client-ui-slots";
-import { IconChevronDownOutlineRegular, Toast } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  createShellResizeDeferrer,
+  IconChevronDownOutlineRegular,
+  Toast,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RecentVisit } from "./recent-visits.ts";
 import type { RecentNavigationSettings } from "./recent-navigation-settings.ts";
 import { RecentShortcut } from "./RecentShortcut.tsx";
@@ -106,13 +110,19 @@ export function RecentShortcuts(
     // The header is Session-scoped: restore before paint, without focusing or revealing a tab.
     node.scrollLeft = viewport.scrollLeft;
     let width = node.clientWidth;
-    const observer = new ResizeObserver(() => {
+    const syncScroll = () => {
       if (node.clientWidth === width) return;
       width = node.clientWidth;
       node.scrollLeft = viewport.scrollLeft;
+    };
+    const deferrer = createShellResizeDeferrer(node, syncScroll);
+    const observer = new ResizeObserver(() => {
+      if (deferrer.defer()) return;
+      syncScroll();
     });
     observer.observe(node);
     return () => {
+      deferrer.dispose();
       rememberScroll(node);
       observer.disconnect();
     };

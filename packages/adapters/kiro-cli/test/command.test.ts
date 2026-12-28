@@ -100,7 +100,7 @@ describe("kiro command discovery and invocation", () => {
   });
 
   it("builds invocation with acp v3 engine and cli auth method", () => {
-    const invocation = kiroInvocation("/usr/bin/kiro-cli", "linux");
+    const invocation = kiroInvocation("/usr/bin/kiro-cli", "linux", { CUSTOM: "1" });
     expect(invocation.command).toBe("/usr/bin/kiro-cli");
     expect(invocation.arguments).toEqual(["acp", "--agent-engine", "v3", "--auth-method", "cli"]);
   });

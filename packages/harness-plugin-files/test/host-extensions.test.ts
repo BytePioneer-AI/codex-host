@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -12,6 +14,7 @@ import {
 import { makeZip } from "../../../tests/fixtures/desktop-extension-zip.js";
 import {
   DEFAULT_HOST_EXTENSION_STATS_URL,
+  clearCatalogIconMemoryCache,
   discoverHostExtensions,
   ExtensionDownloadError,
   fetchCachedCatalogIcon,
@@ -31,6 +34,7 @@ import {
   readHostExtensionConfiguration,
   readHostExtensionSettings,
   readSeededDefaultHostExtensions,
+  releaseHostExtensionCatalog,
   reportHostExtensionInstall,
   resolveHostExtensionStatsUrl,
   rollbackHostExtension,
@@ -39,6 +43,11 @@ import {
   writeHostExtensionSettings,
 } from "../src/index.js";
 import { rewriteLegacyGitHubZipballUrl } from "../src/host-extension-sources.js";
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, rename: vi.fn(fs.rename) };
+});
 
 const label = { en: "Fixture", "zh-CN": "测试" };
 const desktop = { apiVersion: 1, script: "desktop.js" };
@@ -71,6 +80,12 @@ const zipSource = (data: object, files: Record<string, string | Buffer>) => ({
 });
 
 import { downloadExtensionBytes, ExtensionHttpError } from "../src/desktop-extension-download.js";
+import {
+  downloadProxyUrlFor,
+  resolveDownloadProxySlots,
+  resolveUndiciNamespace,
+  type ProxyEnvLookup,
+} from "../src/download-proxy.js";
 import { readExtensionZip } from "../src/extension-zip.js";
 
 it("rejects invalid ZIP entries even outside the selected subtree", async () => {
@@ -96,6 +111,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.unstubAllGlobals();
+  await releaseHostExtensionCatalog(dataDir);
   await rm(dataDir, { force: true, recursive: true });
 });
 
@@ -314,20 +330,66 @@ it("guards local ZIPs and directory copies, rejects unsafe archive content and n
     await installHostExtension({ dataDir, source: input, localZipRoot: upload }),
   ).toMatchObject({ source: { type: "zip" } });
   const localDir = path.join(dataDir, "loose");
-  await mkdir(localDir);
+  await mkdir(path.join(localDir, "assets"), { recursive: true });
   await writeFile(
     path.join(localDir, "manifest.json"),
-    JSON.stringify(manifest("loose", { desktop })),
+    JSON.stringify(manifest("loose", { desktop, backend })),
   );
   await writeFile(path.join(localDir, desktop.script), script);
+  await writeFile(path.join(localDir, backend.entry), script);
   await symlink(upload, path.join(localDir, "link"), "junction");
   await expect(
     prepareHostExtension({ dataDir, source: { type: "localDir", localDir } }),
   ).rejects.toThrow("Symlink");
   await rm(path.join(localDir, "link"));
-  expect(
-    await installHostExtension({ dataDir, source: { type: "localDir", localDir } }),
-  ).toMatchObject({ id: "loose" });
+  // Symlinked metadata names must still be rejected rather than silently skipped.
+  await symlink(upload, path.join(localDir, ".git"), "junction");
+  await expect(
+    prepareHostExtension({ dataDir, source: { type: "localDir", localDir } }),
+  ).rejects.toThrow("Symlink");
+  await rm(path.join(localDir, ".git"));
+  // Real Git metadata and OS junk files are skipped during localDir import and never copied into the store.
+  await mkdir(path.join(localDir, ".git"), { recursive: true });
+  await writeFile(path.join(localDir, ".git", "COMMIT_EDITMSG"), "feat: test\n");
+  await mkdir(path.join(localDir, "__MACOSX"), { recursive: true });
+  await writeFile(path.join(localDir, "__MACOSX", "._manifest.json"), "junk");
+  await writeFile(path.join(localDir, ".DS_Store"), "finder");
+  await writeFile(path.join(localDir, "assets", ".DS_Store"), "finder");
+  await writeFile(path.join(localDir, "assets", "Thumbs.db"), "thumbs");
+  const installedLocal = await installHostExtension({
+    dataDir,
+    source: { type: "localDir", localDir },
+  });
+  expect(installedLocal).toMatchObject({ id: "loose" });
+  expect(existsSync(path.join(installedLocal.directory, ".git"))).toBe(false);
+  expect(existsSync(path.join(installedLocal.directory, "__MACOSX"))).toBe(false);
+  expect(existsSync(path.join(installedLocal.directory, ".DS_Store"))).toBe(false);
+  expect(existsSync(path.join(installedLocal.directory, "assets", ".DS_Store"))).toBe(false);
+  expect(existsSync(path.join(installedLocal.directory, "assets", "Thumbs.db"))).toBe(false);
+  // Unsupported non-metadata files must still fail localDir import.
+  await writeFile(path.join(localDir, "unsafe.exe"), "bin");
+  await expect(
+    prepareHostExtension({ dataDir, source: { type: "localDir", localDir } }),
+  ).rejects.toThrow("Unsupported extension package file: unsafe.exe");
+  await rm(path.join(localDir, "unsafe.exe"));
+  // Also allow git-worktree `.git` pointer files at the local directory root.
+  await rm(path.join(localDir, ".git"), { recursive: true, force: true });
+  await writeFile(path.join(localDir, ".git"), "gitdir: /tmp/example-worktree\n");
+  const worktreeLocal = await installHostExtension({
+    dataDir,
+    source: { type: "localDir", localDir },
+    expectedDigest: installedLocal.digest,
+  });
+  expect(worktreeLocal).toMatchObject({ id: "loose", digest: installedLocal.digest });
+  expect(existsSync(path.join(worktreeLocal.directory, ".git"))).toBe(false);
+  // Installed package verification must remain strict and still reject unexpected metadata files.
+  const currentLocal = await readHostExtension({ dataDir, id: "loose" });
+  expect(currentLocal).toBeDefined();
+  await writeFile(path.join(currentLocal!.directory, ".DS_Store"), "tamper");
+  await expect(readHostExtensionBackend({ dataDir, id: "loose" })).rejects.toThrow(
+    "Unsupported extension package file: .DS_Store",
+  );
+  await rm(path.join(currentLocal!.directory, ".DS_Store"));
   for (const extra of [
     { name: "../escape" },
     { name: "release/link", mode: 0xa000 },
@@ -882,6 +944,63 @@ it("caches catalog icons to disk with signature validation and supports strippin
   );
 });
 
+it("serves catalog icons from disk after memory clear, deduplicates in-flight fetches, and validates keys", async () => {
+  const iconUrl = `https://cdn.example.com/icons/${Date.now()}-dedupe.png`;
+  let fetches = 0;
+  let releaseFetch!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseFetch = resolve;
+  });
+
+  vi.stubGlobal("fetch", async () => {
+    fetches += 1;
+    await gate;
+    return new Response(Uint8Array.from(png));
+  });
+
+  // Concurrent requests for the same (id, version, url) coalesce into a single download.
+  const inflight = [
+    fetchCachedCatalogIcon({ dataDir, iconUrl, id: "sample-ext", version: "1.0.0" }),
+    fetchCachedCatalogIcon({ dataDir, iconUrl, id: "sample-ext", version: "1.0.0" }),
+    fetchCachedCatalogIcon({ dataDir, iconUrl, id: "sample-ext", version: "1.0.0" }),
+  ];
+  releaseFetch();
+  const settled = await Promise.all(inflight);
+  expect(fetches).toBe(1);
+  for (const item of settled) {
+    expect(item.mimeType).toBe("image/png");
+    expect(item.bytes.equals(png)).toBe(true);
+  }
+
+  // Clearing memory simulates a Host restart; next call reads from disk with 0 network fetches.
+  clearCatalogIconMemoryCache(dataDir);
+  const fromDisk = await fetchCachedCatalogIcon({
+    dataDir,
+    iconUrl,
+    id: "sample-ext",
+    version: "1.0.0",
+  });
+  expect(fromDisk.mimeType).toBe("image/png");
+  expect(fromDisk.bytes.equals(png)).toBe(true);
+  expect(fetches).toBe(1);
+
+  // Version bump invalidates the cache key even when the icon URL is unchanged.
+  const bumped = await fetchCachedCatalogIcon({
+    dataDir,
+    iconUrl,
+    id: "sample-ext",
+    version: "1.0.1",
+  });
+  expect(bumped.bytes.equals(png)).toBe(true);
+  expect(fetches).toBe(2);
+
+  // Unsafe extension IDs are rejected before touching disk or network.
+  await expect(
+    fetchCachedCatalogIcon({ dataDir, iconUrl, id: "../evil", version: "1.0.0" }),
+  ).rejects.toThrow("Invalid catalog icon extension id");
+  expect(fetches).toBe(2);
+});
+
 it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and oversized responses", async () => {
   const stamp = Date.now();
   const validUrl = `https://github.com/owner/ext/releases/download/v1.0.0/${stamp}-shot.png`;
@@ -1022,6 +1141,35 @@ it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and ove
   await expect(
     fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: privateRedirectUrl }),
   ).rejects.toThrow("Unsafe download URL");
+});
+
+it("waits for an in-flight catalog rename before releasing the data directory", async () => {
+  const catalog = { schemaVersion: 2, generatedAt: "2026-12-07T00:00:00.000Z", extensions: [] };
+  vi.stubGlobal("fetch", async () => Response.json(catalog));
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  vi.mocked(rename).mockImplementationOnce(async (src, dest) => {
+    started.resolve();
+    await resume.promise;
+    await fs.rename(src, dest);
+  });
+
+  await fetchHostExtensionCatalog({ dataDir, forceRefresh: true });
+  await started.promise;
+  let released = false;
+  const release = releaseHostExtensionCatalog(dataDir).then(() => {
+    released = true;
+  });
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(released).toBe(false);
+  } finally {
+    resume.resolve();
+    await release;
+  }
+  const file = path.join(dataDir, "cache", "host-extension-catalog.v2.json");
+  expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject(catalog);
 });
 
 it("waits for primary when mirror returns stale version, never downgrades fresher cache, and falls back to disk cache with dataDir", async () => {
@@ -1449,4 +1597,203 @@ it("isolates catalog memory cache and monotonic baseline across distinct dataDir
     };
     expect(raw.extensions[0]?.id).toBe("custom-ext");
   });
+});
+
+it("routes extension downloads through the injected proxy environment", async () => {
+  const originPayload = Buffer.from("origin-bytes");
+  const proxyPayload = Buffer.from("proxied-bytes");
+  let originHits = 0;
+  const origin = http.createServer((_request, response) => {
+    originHits += 1;
+    response.setHeader("content-type", "application/octet-stream");
+    response.end(originPayload);
+  });
+  const seenProxyUrls: string[] = [];
+  const proxy = http.createServer((request, response) => {
+    seenProxyUrls.push(request.url ?? "");
+    response.setHeader("content-type", "application/octet-stream");
+    response.end(proxyPayload);
+  });
+  const listening = (server: http.Server) =>
+    new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const close = (server: http.Server) =>
+    new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  await Promise.all([listening(origin), listening(proxy)]);
+  const originPort = (origin.address() as { port: number }).port;
+  const proxyPort = (proxy.address() as { port: number }).port;
+
+  let proxyEnvVars: Record<string, string> = {};
+  const proxyEnv: ProxyEnvLookup = {
+    get: (name) => (name in proxyEnvVars ? { value: proxyEnvVars[name]! } : undefined),
+  };
+  const download = (url: string) =>
+    downloadExtensionBytes(url, 1024, undefined, { allowUrl: () => true, proxyEnv });
+
+  try {
+    // Uppercase-only proxy variables route the download through the proxy stub, which receives
+    // the absolute-form URL of the real target instead of any direct connection. The launcher
+    // also injects NODE_USE_ENV_PROXY=1 whenever a proxy is active.
+    proxyEnvVars = { HTTP_PROXY: `http://127.0.0.1:${proxyPort}`, NODE_USE_ENV_PROXY: "1" };
+    const proxied = await download("http://catalog.example.test/asset.zip");
+    expect(proxied.equals(proxyPayload)).toBe(true);
+    expect(seenProxyUrls).toEqual(["http://catalog.example.test/asset.zip"]);
+    expect(originHits).toBe(0);
+
+    // Loopback targets stay direct even with a proxy configured and the built-in env proxy on:
+    // they fetch through the explicit direct dispatcher, never the proxy stub.
+    const loopback = await download(`http://127.0.0.1:${originPort}/asset.zip`);
+    expect(loopback.equals(originPayload)).toBe(true);
+    expect(originHits).toBe(1);
+    expect(seenProxyUrls).toHaveLength(1);
+
+    // NO_PROXY hits stay direct under NODE_USE_ENV_PROXY=1 for the same reason.
+    proxyEnvVars = {
+      HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+      NO_PROXY: "*",
+      NODE_USE_ENV_PROXY: "1",
+    };
+    const bypassed = await download(`http://127.0.0.1:${originPort}/asset.zip`);
+    expect(bypassed.equals(originPayload)).toBe(true);
+    expect(originHits).toBe(2);
+    expect(seenProxyUrls).toHaveLength(1);
+
+    // Without proxy variables the download keeps the previous direct behavior.
+    proxyEnvVars = {};
+    const direct = await download(`http://127.0.0.1:${originPort}/asset.zip`);
+    expect(direct.equals(originPayload)).toBe(true);
+    expect(originHits).toBe(3);
+    expect(seenProxyUrls).toHaveLength(1);
+  } finally {
+    origin.closeAllConnections();
+    proxy.closeAllConnections();
+    await Promise.all([close(origin), close(proxy)]);
+  }
+});
+
+it("resolves proxy slots with undici precedence and bypasses NO_PROXY and loopback hosts", () => {
+  const env = (vars: Record<string, string>): ProxyEnvLookup => ({
+    get: (name) => (name in vars ? { value: vars[name]! } : undefined),
+  });
+  const proxyFor = (url: string, vars: Record<string, string>) =>
+    downloadProxyUrlFor(new URL(url), resolveDownloadProxySlots(env(vars)));
+
+  // Lowercase wins over uppercase; a blank value counts as unset.
+  expect(
+    proxyFor("http://a.example.test/x", {
+      http_proxy: "http://lower:1",
+      HTTP_PROXY: "http://upper:2",
+    }),
+  ).toBe("http://lower:1");
+  expect(
+    proxyFor("http://a.example.test/x", { http_proxy: "   ", HTTP_PROXY: "http://upper:2" }),
+  ).toBe("http://upper:2");
+
+  // HTTPS falls back to ALL_PROXY and then to the HTTP proxy.
+  expect(proxyFor("https://a.example.test/x", { HTTP_PROXY: "http://http:1" })).toBe(
+    "http://http:1",
+  );
+  expect(
+    proxyFor("https://a.example.test/x", {
+      ALL_PROXY: "http://all:1",
+      HTTP_PROXY: "http://http:1",
+    }),
+  ).toBe("http://all:1");
+  expect(
+    proxyFor("http://a.example.test/x", {
+      ALL_PROXY: "http://all:1",
+      HTTPS_PROXY: "http://https:1",
+    }),
+  ).toBe("http://all:1");
+
+  // A rejected slot keeps its scheme direct and reports a diagnostic naming the variable.
+  const socks = resolveDownloadProxySlots(env({ ALL_PROXY: "socks5://ring:1080" }));
+  expect(socks.httpProxy).toBeUndefined();
+  expect(socks.diagnostics).toEqual([expect.stringContaining("ALL_PROXY")]);
+
+  // A rejected own slot does not fall back to ALL_PROXY.
+  const ownRejected = resolveDownloadProxySlots(
+    env({ HTTPS_PROXY: "socks5://ring:1080", ALL_PROXY: "http://all:1" }),
+  );
+  expect(ownRejected.httpsProxy).toBeUndefined();
+  expect(ownRejected.diagnostics[0]).toContain("HTTPS_PROXY");
+  expect(
+    proxyFor("https://a.example.test/x", {
+      HTTPS_PROXY: "socks5://ring:1080",
+      ALL_PROXY: "http://all:1",
+    }),
+  ).toBeUndefined();
+
+  // NO_PROXY matches hosts, subdomains, optional ports, and the * wildcard.
+  const routed = "http://catalog.example.test/x";
+  expect(proxyFor(routed, { HTTP_PROXY: "http://p:1", NO_PROXY: "example.test" })).toBeUndefined();
+  expect(proxyFor(routed, { HTTP_PROXY: "http://p:1", NO_PROXY: ".example.test" })).toBeUndefined();
+  expect(
+    proxyFor(routed, { HTTP_PROXY: "http://p:1", NO_PROXY: "*.example.test" }),
+  ).toBeUndefined();
+  expect(
+    proxyFor(routed, { HTTP_PROXY: "http://p:1", NO_PROXY: "other.test, catalog.example.test" }),
+  ).toBeUndefined();
+  expect(
+    proxyFor("http://catalog.example.test:8443/x", {
+      HTTP_PROXY: "http://p:1",
+      NO_PROXY: "catalog.example.test:8443",
+    }),
+  ).toBeUndefined();
+  expect(
+    proxyFor("http://catalog.example.test:8443/x", {
+      HTTP_PROXY: "http://p:1",
+      NO_PROXY: "catalog.example.test:80",
+    }),
+  ).toBe("http://p:1");
+  expect(proxyFor(routed, { HTTP_PROXY: "http://p:1", NO_PROXY: "catalog.example" })).toBe(
+    "http://p:1",
+  );
+  expect(proxyFor(routed, { HTTP_PROXY: "http://p:1", NO_PROXY: "*" })).toBeUndefined();
+
+  // Loopback hosts are always direct.
+  expect(proxyFor("http://127.0.0.1:4400/x", { HTTP_PROXY: "http://p:1" })).toBeUndefined();
+  expect(proxyFor("http://localhost:4400/x", { HTTP_PROXY: "http://p:1" })).toBeUndefined();
+  expect(proxyFor("http://[::1]:4400/x", { HTTP_PROXY: "http://p:1" })).toBeUndefined();
+
+  // NODE_USE_ENV_PROXY=0 forces direct and ignores the proxy variables without diagnostics.
+  expect(
+    proxyFor("http://a.example.test/x", {
+      HTTP_PROXY: "http://p:1",
+      NODE_USE_ENV_PROXY: "0",
+    }),
+  ).toBeUndefined();
+  const forcedDirect = resolveDownloadProxySlots(
+    env({ HTTP_PROXY: "http://p:1", ALL_PROXY: "socks5://ring:1080", NODE_USE_ENV_PROXY: " 0 " }),
+  );
+  expect(forcedDirect.httpProxy).toBeUndefined();
+  expect(forcedDirect.httpsProxy).toBeUndefined();
+  expect(forcedDirect.diagnostics).toEqual([]);
+  expect(forcedDirect.envProxyActive).toBe(false);
+
+  // NODE_USE_ENV_PROXY=1 marks the built-in env proxy active; other values leave it off.
+  expect(
+    resolveDownloadProxySlots(env({ HTTP_PROXY: "http://p:1", NODE_USE_ENV_PROXY: "1" }))
+      .envProxyActive,
+  ).toBe(true);
+  expect(resolveDownloadProxySlots(env({ HTTP_PROXY: "http://p:1" })).envProxyActive).toBe(false);
+  expect(resolveDownloadProxySlots(env({ NODE_USE_ENV_PROXY: "true" })).envProxyActive).toBe(false);
+});
+
+it("unwraps default-only undici namespaces emitted by code-split ESM bundles", () => {
+  const fakeRuntime = {
+    Agent: class FakeAgent {},
+    ProxyAgent: class FakeProxyAgent {},
+    fetch: () => undefined,
+  };
+
+  expect(resolveUndiciNamespace(fakeRuntime)).toEqual(fakeRuntime);
+  expect(resolveUndiciNamespace({ default: fakeRuntime })).toEqual(fakeRuntime);
+  expect(() => resolveUndiciNamespace({ default: {} })).toThrow(
+    "Loaded undici module is missing required exports",
+  );
+  expect(() => resolveUndiciNamespace(undefined)).toThrow(
+    "Loaded undici module is missing required exports",
+  );
 });

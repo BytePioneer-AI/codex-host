@@ -1,0 +1,19 @@
+{
+  "chip.exitFailed": "Impossible de quitter le mode plan",
+  "chip.label": "Plan",
+  "chip.on.aria": "Mode plan activé, appuyez pour désactiver",
+  "chip.on.title": "Mode plan activé — cliquer pour désactiver (/plan off)",
+  "preview.action": "Ouvrir",
+  "preview.document": "Plan · Markdown",
+  "preview.expired": "Cet aperçu temporaire du plan a expiré. Rouvrez-le depuis la carte de révision en attente.",
+  "preview.failed": "Impossible de charger le plan",
+  "preview.full": "Voir le plan complet",
+  "preview.historyUnavailable": "L'historique de la Session est indisponible",
+  "preview.invalidAddress": "Adresse du plan invalide",
+  "preview.loading": "Chargement du plan…",
+  "preview.notFound": "Plan introuvable",
+  "preview.open": "Ouvrir le plan dans la barre latérale",
+  "preview.openNamed": "Ouvrir le plan : {title}",
+  "preview.title": "Plan",
+  "preview.unavailable": "Aperçu du plan indisponible"
+}

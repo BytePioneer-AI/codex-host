@@ -25,6 +25,7 @@ export function LazyGroupOverlays(props: LazyGroupOverlaysProps): ReactNode {
       snap.createModalOpen ||
       snap.renameRoomId !== null ||
       snap.deleteRoomId !== null ||
+      snap.deleteArchiving ||
       snap.hideToastSeq !== null ||
       snap.noticeToast !== null
     );

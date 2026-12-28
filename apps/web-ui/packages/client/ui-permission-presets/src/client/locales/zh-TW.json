@@ -1,0 +1,14 @@
+{
+  "confirm.acknowledge": "我已瞭解風險，並願意繼續",
+  "confirm.cancel": "取消",
+  "confirm.description": "啟用完全權限後，新對話將減少確認步驟，並且可以直接執行更多操作，包括敏感操作、檔案修改或外部命令。僅建議在你信任後續任務時使用。",
+  "confirm.enable": "啟用完全權限",
+  "confirm.title": "確認啟用完全權限？",
+  "description": "選擇新對話的預設權限模式",
+  "loading": "載入中",
+  "preset.fullAccess": "完全權限",
+  "preset.readOnly": "僅可檢視",
+  "preset.workspaceWrite": "工作區內修改",
+  "title": "權限",
+  "unavailable": "無法使用"
+}

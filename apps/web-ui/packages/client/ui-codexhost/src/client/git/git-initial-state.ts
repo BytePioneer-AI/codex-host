@@ -31,7 +31,12 @@ export type GitBusyAction =
   | "stashApply"
   | "stashPop"
   | "stashDrop"
+  | "removeWorktree"
   | "abort";
+
+export type RemoveWorktreeOutcome =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly dirty?: boolean; readonly message: string };
 
 export interface GitNotice {
   readonly id: number;

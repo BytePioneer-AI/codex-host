@@ -73,6 +73,38 @@ describe("Devin sessionless availability", () => {
     ]);
   });
 
+  it("reports authenticationRequired for unauthenticated availability and full inspect when authMethods are advertised", async () => {
+    const isolatedEnv: NodeJS.ProcessEnv = {
+      HOME: root,
+      USERPROFILE: root,
+      XDG_DATA_HOME: path.join(root, ".local", "share"),
+      APPDATA: path.join(root, "AppData", "Roaming"),
+    };
+    const value = adapter("unauth-permissive", 2_000, isolatedEnv);
+    const availability = await value.inspect({ cwd: root, purpose: "availability" });
+    expect(harnessInspectionSchema.safeParse(availability).success).toBe(true);
+    expect(availability).toMatchObject({
+      status: "unavailable",
+      error: { code: "authenticationRequired" },
+    });
+    const full = await value.inspect({ cwd: root });
+    expect(harnessInspectionSchema.safeParse(full).success).toBe(true);
+    expect(full).toMatchObject({
+      status: "unavailable",
+      error: { code: "authenticationRequired" },
+    });
+    expect((await requests()).map(({ method }) => method)).toEqual(["initialize", "initialize"]);
+  });
+
+  it("maps authenticate rejections to authenticationRequired", async () => {
+    const value = adapter("auth-reject", 2_000, { WINDSURF_API_KEY: "bad-key" });
+    expect(await value.inspect({ cwd: root, purpose: "availability" })).toMatchObject({
+      status: "unavailable",
+      error: { code: "authenticationRequired" },
+    });
+    expect((await requests()).map(({ method }) => method)).toEqual(["initialize", "authenticate"]);
+  });
+
   it("checks status without creating/loading a Session or prompting, and caches by cwd", async () => {
     const value = adapter();
     const inspection = await value.inspect({ cwd: root, purpose: "availability" });

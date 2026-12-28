@@ -1,4 +1,4 @@
-/** Root-scoped main occupant hosting single or Kettu-style side-by-side split conversations. */
+/** Root-scoped main occupant hosting single or side-by-side split conversations. */
 import {
   Fragment,
   memo,
@@ -24,9 +24,10 @@ import type {
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type {} from "../contract/slots.ts";
 import {
-  THREAD_REFERENCE_MIME,
+  clearThreadReferenceDrag,
+  hasThreadReferenceDrag,
   localThreadId,
-  parseThreadReferenceDrag,
+  readThreadReferenceDrag,
   threadReferenceOf,
   threadReferenceUri,
   type ThreadReference,
@@ -292,7 +293,7 @@ const SplitDragCatalogBridge = memo(function SplitDragCatalogBridge({
 
 /**
  * Render the Conversation workspace: identical to single-pane mode by default,
- * expanding into Kettu-style side-by-side split panes when sessions are dragged in.
+ * expanding into side-by-side split panes when sessions are dragged in.
  */
 export function ConversationPanel({
   SessionProvider,
@@ -310,8 +311,10 @@ export function ConversationPanel({
   >([]);
 
   const workspaceRef = useRef<HTMLDivElement | null>(null);
-  const [containerWidth, setContainerWidth] = useState<number>(
-    () => lastObservedWorkspaceWidth ?? (typeof window === "undefined" ? 1280 : window.innerWidth),
+  const [maxPanes, setMaxPanes] = useState<number>(() =>
+    maxPanesForWidth(
+      lastObservedWorkspaceWidth ?? (typeof window === "undefined" ? 1280 : window.innerWidth),
+    ),
   );
   const [resizing, setResizing] = useState(false);
   const [dropOverlay, setDropOverlay] = useState<ActiveDropOverlay | null>(null);
@@ -324,8 +327,9 @@ export function ConversationPanel({
     const applyWidth = (width: number) => {
       if (width <= 0) return;
       lastObservedWorkspaceWidth = width;
-      setContainerWidth((prev) => (prev === width ? prev : width));
-      splitActions.setMaxPanes(maxPanesForWidth(width));
+      const nextMaxPanes = maxPanesForWidth(width);
+      setMaxPanes((prev) => (prev === nextMaxPanes ? prev : nextMaxPanes));
+      splitActions.setMaxPanes(nextMaxPanes);
     };
     applyWidth(el.clientWidth);
     const observer = new ResizeObserver((entries) => {
@@ -344,7 +348,6 @@ export function ConversationPanel({
     };
   }, [splitActions]);
 
-  const maxPanes = maxPanesForWidth(containerWidth);
   const splitCapable = maxPanes >= 2;
 
   useLayoutEffect(() => {
@@ -359,6 +362,9 @@ export function ConversationPanel({
   );
 
   const isSplit = visiblePanes.length > 1;
+  useEffect(() => {
+    if (!isSplit) setResizing(false);
+  }, [isSplit]);
   const workspaceSnapshotRef = useRef(workspace);
   workspaceSnapshotRef.current = workspace;
   const visiblePanesRef = useRef(visiblePanes);
@@ -381,13 +387,6 @@ export function ConversationPanel({
       clearOverlays();
     };
 
-    const transferOf = (event: DragEvent): DataTransfer | null => {
-      const transfer = event.dataTransfer;
-      return transfer?.types.includes(THREAD_REFERENCE_MIME) && !transfer.types.includes("Files")
-        ? transfer
-        : null;
-    };
-
     const resolveSessionId = (candidate: ThreadReference | undefined): SessionId | undefined => {
       if (candidate === undefined) return undefined;
       const id = localThreadId(threadReferenceUri(candidate)) as SessionId | undefined;
@@ -398,12 +397,9 @@ export function ConversationPanel({
       return id;
     };
 
-    const extractDragged = (transfer: DataTransfer): ThreadReference | undefined => {
-      if (dragged !== undefined) return dragged;
-      const raw = transfer.getData(THREAD_REFERENCE_MIME);
-      if (!raw) return undefined;
-      const parsed = parseThreadReferenceDrag(raw);
-      return resolveSessionId(parsed) !== undefined ? parsed : undefined;
+    const extractDragged = (event: DragEvent): ThreadReference | undefined => {
+      const candidate = readThreadReferenceDrag(event, root.ownerDocument) ?? dragged;
+      return resolveSessionId(candidate) !== undefined ? candidate : undefined;
     };
 
     const paneElementAt = (event: DragEvent): HTMLElement | null => {
@@ -491,17 +487,14 @@ export function ConversationPanel({
 
     const onDragStart = (event: DragEvent) => {
       reset();
-      const transfer = transferOf(event);
-      if (transfer === null) return;
-      const candidate = parseThreadReferenceDrag(transfer.getData(THREAD_REFERENCE_MIME));
+      const candidate = readThreadReferenceDrag(event, root.ownerDocument);
       if (resolveSessionId(candidate) !== undefined) {
         dragged = candidate;
       }
     };
 
     const onDragOver = (event: DragEvent) => {
-      const transfer = transferOf(event);
-      if (transfer === null || maxPanesRef.current < 2) {
+      if (!hasThreadReferenceDrag(event, root.ownerDocument) || maxPanesRef.current < 2) {
         clearOverlays();
         return;
       }
@@ -516,7 +509,7 @@ export function ConversationPanel({
         return;
       }
 
-      const candidate = extractDragged(transfer);
+      const candidate = extractDragged(event);
       const sessionId = resolveSessionId(candidate);
       if (sessionId === undefined) {
         clearOverlays();
@@ -553,7 +546,7 @@ export function ConversationPanel({
         ) {
           event.preventDefault();
           event.stopPropagation();
-          transfer.dropEffect = "copy";
+          if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "copy";
 
           const title = candidate?.title ?? "";
           setEdgeHint(null);
@@ -623,13 +616,11 @@ export function ConversationPanel({
     };
 
     const onDrop = (event: DragEvent) => {
-      const transfer = transferOf(event);
-      if (transfer !== null && maxPanesRef.current >= 2) {
+      if (hasThreadReferenceDrag(event, root.ownerDocument) && maxPanesRef.current >= 2) {
         const paneEl = paneElementAt(event);
         const targetPaneId = paneEl?.dataset.splitPaneId;
         if (paneEl !== null && targetPaneId) {
-          const candidate =
-            parseThreadReferenceDrag(transfer.getData(THREAD_REFERENCE_MIME)) ?? dragged;
+          const candidate = readThreadReferenceDrag(event, root.ownerDocument) ?? dragged;
           const sessionId = resolveSessionId(candidate);
           if (sessionId !== undefined) {
             const info = inspectPaneDrop(event, paneEl, targetPaneId);
@@ -659,7 +650,8 @@ export function ConversationPanel({
               ) {
                 event.preventDefault();
                 event.stopPropagation();
-                transfer.dropEffect = "copy";
+                if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "copy";
+                clearThreadReferenceDrag();
                 suppressAutoFocusUntil.current = performance.now() + 250;
                 splitActions.openInSplit({
                   sessionId,
@@ -756,10 +748,21 @@ export function ConversationPanel({
     return null;
   };
 
-  const solePane = visiblePanes[0];
-  const solePaneId = solePane?.id ?? "pane-1";
+  const renderPanes: readonly SplitPaneView[] =
+    visiblePanes.length > 0
+      ? visiblePanes
+      : [
+          {
+            id: "pane-1",
+            sessionId: undefined,
+            weight: 1,
+            focused: true,
+            reference: undefined,
+          },
+        ];
+  const solePane = renderPanes[0]!;
+  const solePaneId = solePane.id;
   const soleSplitDropActive = dropOverlay !== null && dropOverlay.targetPaneId === solePaneId;
-  const soleEdgeHintActive = edgeHint !== null && edgeHint.targetPaneId === solePaneId;
   const singleContext = useMemo<SplitPaneContextValue>(
     () => ({
       isSplit: false,
@@ -782,88 +785,66 @@ export function ConversationPanel({
     />
   );
 
-  if (!isSplit) {
-    return (
-      <div
-        ref={workspaceRef}
-        className={css.workspace}
-        data-split-workspace=""
-        data-split-count="1"
-      >
-        {catalogBridge}
-        <div
-          className={css.singlePane}
-          style={
-            soleEdgeHintActive
-              ? ({
-                  "--split-edge-hint-width": "116px",
-                  "--split-overlay-bottom": `${edgeHint.bottomOffset}px`,
-                } as CSSProperties)
-              : undefined
-          }
-          data-split-pane-id={solePaneId}
-          data-split-edge-hint-active={soleEdgeHintActive ? "true" : undefined}
-        >
-          <SplitPaneContext.Provider value={singleContext}>
-            {solePane?.reference !== undefined ? (
-              <SplitSessionMount
-                reference={solePane.reference}
-                mountReference={splitActions.mountReference}
-                isReferenceAlive={splitActions.isReferenceAlive}
-                SessionProvider={SessionProvider}
-                renderSlot={renderSlot}
-              />
-            ) : (
-              renderSlot("main.conversation", {})
-            )}
-          </SplitPaneContext.Provider>
-          {renderDropOverlay(solePaneId)}
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div
       ref={workspaceRef}
       className={css.workspace}
       data-split-workspace=""
-      data-split-count={String(visiblePanes.length)}
-      data-resizing={resizing ? "true" : undefined}
+      data-split-count={String(renderPanes.length)}
+      data-resizing={isSplit && resizing ? "true" : undefined}
     >
       {catalogBridge}
-      {visiblePanes.map((pane, index) => {
+      {renderPanes.map((pane, index) => {
         const isFirst = index === 0;
-        const isLast = index === visiblePanes.length - 1;
-        const leftPane = index > 0 ? visiblePanes[index - 1] : undefined;
+        const isLast = index === renderPanes.length - 1;
+        const leftPane = isSplit && index > 0 ? renderPanes[index - 1] : undefined;
         const leftWorkspaceIndex =
           leftPane === undefined
             ? -1
             : workspace.panes.findIndex((entry) => entry.id === leftPane.id);
         const dividerValueNow =
-          index > 0
+          isSplit && index > 0
             ? Math.round(
-                visiblePanes.slice(0, index).reduce((sum, entry) => sum + entry.weight, 0) * 100,
+                renderPanes.slice(0, index).reduce((sum, entry) => sum + entry.weight, 0) * 100,
               )
             : 0;
         const paneSplitDropActive = dropOverlay !== null && dropOverlay.targetPaneId === pane.id;
         const paneEdgeHintActive = edgeHint !== null && edgeHint.targetPaneId === pane.id;
-        const paneReplaceActive = paneSplitDropActive && dropOverlay.intent === "replace";
-        const paneContext: SplitPaneContextValue = {
-          isSplit: true,
-          splitCapable,
-          isFocused: pane.focused,
-          isFirst,
-          isLast,
-          paneId: pane.id,
-          onClosePane: () => {
-            splitActions.closePane(pane.id);
-          },
-          splitDropActive: paneSplitDropActive,
-        };
+        const paneReplaceActive =
+          isSplit && paneSplitDropActive && dropOverlay.intent === "replace";
+        const paneContext: SplitPaneContextValue = isSplit
+          ? {
+              isSplit: true,
+              splitCapable,
+              isFocused: pane.focused,
+              isFirst,
+              isLast,
+              paneId: pane.id,
+              onClosePane: () => {
+                splitActions.closePane(pane.id);
+              },
+              splitDropActive: paneSplitDropActive,
+            }
+          : singleContext;
+        const paneStyle: CSSProperties | undefined = isSplit
+          ? ({
+              flex: `${pane.weight} 1 0%`,
+              ...(paneEdgeHintActive
+                ? {
+                    "--split-edge-hint-width": "96px",
+                    "--split-overlay-bottom": `${edgeHint.bottomOffset}px`,
+                  }
+                : {}),
+            } as CSSProperties)
+          : paneEdgeHintActive
+            ? ({
+                "--split-edge-hint-width": "116px",
+                "--split-overlay-bottom": `${edgeHint.bottomOffset}px`,
+              } as CSSProperties)
+            : undefined;
         return (
           <Fragment key={pane.id}>
-            {index > 0 && leftWorkspaceIndex >= 0 && (
+            {isSplit && index > 0 && leftWorkspaceIndex >= 0 && (
               <SplitDivider
                 leftIndex={leftWorkspaceIndex}
                 valueNow={dividerValueNow}
@@ -882,48 +863,46 @@ export function ConversationPanel({
               />
             )}
             <div
-              className={css.pane}
-              style={
-                {
-                  flex: `${pane.weight} 1 0%`,
-                  ...(paneEdgeHintActive
-                    ? {
-                        "--split-edge-hint-width": "96px",
-                        "--split-overlay-bottom": `${edgeHint.bottomOffset}px`,
-                      }
-                    : {}),
-                } as CSSProperties
-              }
-              data-split-pane="true"
+              className={isSplit ? css.pane : css.singlePane}
+              style={paneStyle}
+              data-split-pane={isSplit ? "true" : undefined}
               data-split-pane-id={pane.id}
-              data-split-session={pane.sessionId}
-              data-split-focused={pane.focused ? "true" : "false"}
-              data-split-first={isFirst ? "true" : undefined}
-              data-split-last={isLast ? "true" : undefined}
+              data-split-session={isSplit ? pane.sessionId : undefined}
+              data-split-focused={isSplit ? (pane.focused ? "true" : "false") : undefined}
+              data-split-first={isSplit && isFirst ? "true" : undefined}
+              data-split-last={isSplit && isLast ? "true" : undefined}
               data-split-edge-hint-active={paneEdgeHintActive ? "true" : undefined}
               data-split-header-drop={paneReplaceActive ? "replace" : undefined}
-              onPointerDownCapture={(event) => {
-                suppressAutoFocusUntil.current = 0;
-                const target =
-                  event.target instanceof Element
-                    ? event.target
-                    : event.target instanceof Node
-                      ? event.target.parentElement
-                      : null;
-                if (target?.closest("[data-sidebar-right-expand]") !== null) return;
-                if (!pane.focused) splitActions.focusPane(pane.id);
-              }}
-              onFocusCapture={(event) => {
-                if (performance.now() < suppressAutoFocusUntil.current) return;
-                const target =
-                  event.target instanceof Element
-                    ? event.target
-                    : event.target instanceof Node
-                      ? event.target.parentElement
-                      : null;
-                if (target?.closest("[data-sidebar-right-expand]") !== null) return;
-                if (!pane.focused) splitActions.focusPane(pane.id);
-              }}
+              onPointerDownCapture={
+                isSplit
+                  ? (event) => {
+                      suppressAutoFocusUntil.current = 0;
+                      const target =
+                        event.target instanceof Element
+                          ? event.target
+                          : event.target instanceof Node
+                            ? event.target.parentElement
+                            : null;
+                      if (target?.closest("[data-sidebar-right-expand]") !== null) return;
+                      if (!pane.focused) splitActions.focusPane(pane.id);
+                    }
+                  : undefined
+              }
+              onFocusCapture={
+                isSplit
+                  ? (event) => {
+                      if (performance.now() < suppressAutoFocusUntil.current) return;
+                      const target =
+                        event.target instanceof Element
+                          ? event.target
+                          : event.target instanceof Node
+                            ? event.target.parentElement
+                            : null;
+                      if (target?.closest("[data-sidebar-right-expand]") !== null) return;
+                      if (!pane.focused) splitActions.focusPane(pane.id);
+                    }
+                  : undefined
+              }
             >
               <div className={css.paneSlot}>
                 <SplitPaneContext.Provider value={paneContext}>

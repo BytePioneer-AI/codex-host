@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
-import { Toast } from "@deepseek-ai/dsh-client-ui-primitives";
+import { SettingsRow, Toast, settingsControlStyles } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   getCodexDesktopBridge,
   type CodexDesktopBridge,
@@ -45,15 +45,15 @@ export function CodexDesktopRow({ bridge, t }: CodexDesktopRowProps): ReactNode 
 
   return (
     <>
-      <div className={css.row} data-codex-desktop-settings>
-        <div className={css.rowText}>
-          <div className={css.title}>{t("codexDesktop.title")}</div>
-          <div className={css.desc}>{t("codexDesktop.description")}</div>
-        </div>
-        <div className={css.actions}>
+      <SettingsRow
+        title={t("codexDesktop.title")}
+        description={t("codexDesktop.description")}
+        data-codex-desktop-settings
+        controlClassName={css.controlSlot}
+        control={
           <button
             type="button"
-            className={css.button}
+            className={settingsControlStyles.button}
             aria-busy={opening}
             disabled={opening}
             data-codex-desktop-open
@@ -61,8 +61,8 @@ export function CodexDesktopRow({ bridge, t }: CodexDesktopRowProps): ReactNode 
           >
             {label}
           </button>
-        </div>
-      </div>
+        }
+      />
       {failure ? (
         <Toast
           key={failure.seq}

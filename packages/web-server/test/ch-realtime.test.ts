@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   NATIVE_CODEX_GOAL_METHOD,
   REASONING_TRANSCRIPT_COMMAND,
+  WEB_REALTIME_TRANSCRIPT_PROJECTION,
   type ClientInteraction,
   type NativeCodexGoal,
   type NativeCodexGoalView,
@@ -21,6 +22,7 @@ import { DataDir } from "../src/store.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import {
   EventHub,
+  RpcError,
   RpcRegistry,
   StreamRegistry,
   type StreamHandler,
@@ -163,6 +165,69 @@ it("retries a failed follow registration on the next reconciliation", async (t) 
   await follow(args, retry.sink);
   assert.equal(attempts, 2);
   assert.ok(retry.frames.some((frame) => (frame as { type: string }).type === "snapshot"));
+});
+
+it("clears a native writer conflict on a fresh projection read after the CLI releases it", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-native-writer-"));
+  const host = nativeCodex(new FakeChChannel());
+  const row = host.add("native-writer", root);
+  row.modelProvider = "openai";
+  const message = `thread ${row.id} already has an active writer. 请先在另一端关闭此会话。`;
+  let occupied = true;
+  const snapshot = host.snapshot.bind(host);
+  host.snapshot = async (id, options) => {
+    const value = await snapshot(id, options);
+    if (occupied) value.thread.nativeSendError = message;
+    return value;
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  const streams = new Streams();
+  const control = sink();
+  const follower = sink();
+  t.after(async () => {
+    follower.sink.end();
+    control.sink.end();
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, streams);
+  await defined(streams.endpoints.get("session/control"))({}, control.sink);
+  await defined(streams.endpoints.get("session/follow"))(
+    { request: { address: { sessionId: row.id } } },
+    follower.sink,
+  );
+  const writerErrors = () =>
+    control.frames
+      .map((frame) => frame as { sessionId?: string; key?: string; value?: unknown })
+      .filter((frame) => frame.sessionId === row.id && frame.key === "nativeInteractionError")
+      .map((frame) => frame.value);
+  assert.deepEqual(writerErrors(), [message]);
+  assert.ok(follower.frames.some((frame) => (frame as { type: string }).type === "snapshot"));
+  const read = () =>
+    rpc.dispatch("session/projections", { args: { request: { sessionId: row.id } } });
+  assert.ok((await read()).ok);
+  assert.deepEqual(writerErrors(), [message]);
+  host.pending = [
+    {
+      requestId: "question",
+      threadId: row.id,
+      kind: "question",
+      interaction: {
+        type: "question",
+        questions: [{ id: "question", type: "text", prompt: "Continue?" }],
+      },
+      request: { method: "request_user_input_async", params: {} },
+    },
+  ];
+  occupied = false;
+  assert.ok((await read()).ok);
+  assert.deepEqual(writerErrors(), [message, null]);
+  assert.ok(!host.requests.some(({ method }) => method === "turn/start"));
 });
 
 it("projects native goals on open, mutation, notification and reconnect without stale-read rollback", async (t) => {
@@ -416,6 +481,88 @@ it("coalesces changes, reconciles a change during snapshot read, and stops readi
   await delay(150);
   assert.equal(host.snapshots, count);
 });
+
+for (const fault of ["snapshot", "timeline"] as const) {
+  it(`recovers final speech after a transient ${fault} error without another voice event`, async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "ch-voice-retry-"));
+    const host = nativeCodex(new FakeChChannel());
+    const row = host.add("native-voice-retry", root);
+    row.modelProvider = "openai";
+    row.turns = [{ id: "turn", status: "completed", items: [] }];
+    const sessions = new ChSessions(
+      host,
+      new Workspaces(new DataDir(root), root),
+      new EventHub(root),
+    );
+    t.after(async () => {
+      await sessions.close();
+      rmSync(root, { recursive: true, force: true });
+    });
+    const rpc = new RpcRegistry();
+    const streams = new Streams();
+    sessions.register(rpc, streams);
+    const speech = (id: string) => ({
+      type: "realtime",
+      item: {
+        id,
+        type: "transcriptSegment",
+        realtimeSessionId: "call",
+        role: "user",
+        text: "Same utterance",
+      },
+    });
+    const entries = [
+      { type: "turnStarted", turnId: "turn" },
+      speech("first"),
+      { type: "turnCompleted", turnId: "turn" },
+    ];
+    let pendingFault: typeof fault | undefined;
+    const failOnce = (attempt: typeof fault) => {
+      if (pendingFault !== attempt) return;
+      pendingFault = undefined;
+      throw new RpcError("host/rejected", `Temporary ${attempt} failure.`);
+    };
+    const snapshot = host.snapshot.bind(host);
+    host.snapshot = async (id, options) => {
+      failOnce("snapshot");
+      return snapshot(id, options);
+    };
+    const request = host.request.bind(host);
+    host.request = async <T>(method: string, params: Record<string, unknown>) => {
+      if (method !== "thread/timeline/list") return request<T>(method, params);
+      failOnce("timeline");
+      return { data: structuredClone(entries), nextCursor: null } as T;
+    };
+    const follower = sink();
+    await defined(streams.endpoints.get("session/follow"))(
+      { request: { address: { sessionId: row.id } } },
+      follower.sink,
+    );
+    t.after(() => follower.sink.end());
+    const speechIds = () =>
+      follower.frames.flatMap((raw) => {
+        const frame = raw as {
+          key?: string;
+          value?: { messages: { id: string }[] };
+          projections?: { values: Record<string, { messages: { id: string }[] }> };
+        };
+        const voice =
+          frame.key === WEB_REALTIME_TRANSCRIPT_PROJECTION
+            ? frame.value
+            : frame.projections?.values[WEB_REALTIME_TRANSCRIPT_PROJECTION];
+        return voice ? [voice.messages.map(({ id }) => id)] : [];
+      });
+    assert.deepEqual(speechIds().at(-1), ["call:first"]);
+    entries.push(speech("last"), speech("last"));
+    pendingFault = fault;
+    host.changed(row.id, "thread/realtime/closed");
+    await wait(() => pendingFault === undefined);
+    assert.deepEqual(speechIds().at(-1), ["call:first"]);
+    await wait(() => speechIds().at(-1)?.includes("call:last") === true);
+    assert.deepEqual(speechIds().at(-1), ["call:first", "call:last"]);
+    assert.ok(speechIds().every((ids) => ids.includes("call:first")));
+  });
+}
 
 it("ignores thread/closed without re-snapshotting a followed Thread or refreshing the catalog", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-realtime-closed-"));
@@ -875,7 +1022,13 @@ it("projects running tool output and individual completion without rebroadcastin
     command: "replacement",
   });
   command.status = "completed";
+  command.commandActions = [{ type: "read", name: "demo.txt", cmd: "ignored" }];
   view.update(structuredClone(row));
+  const result = defined(view.log.events.find((event) => event.type === "tool/result"));
+  assert.deepEqual((result.data as { meta: unknown }).meta, {
+    cwd: "/synthetic",
+    commandActions: [{ kind: "read", target: "demo.txt" }],
+  });
   assert.deepEqual(view.log.projectionBaseline().values.codexhostToolOutput, {});
   assert.equal(view.log.events.filter((event) => event.type === "tool/result").length, 1);
   view.update(structuredClone(row));
@@ -1012,4 +1165,120 @@ it("flushes dirty watched threads queued while offline once connection(true) arr
 
   await wait(() => host.snapshots > readsBefore);
   assert.match(JSON.stringify(follower.frames), /A2/);
+});
+
+it("ends an unreadable first-turn history once, without automatic retries, and recovers on manual reopen", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-first-history-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChChannel());
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  const rpc = new RpcRegistry(),
+    streams = new Streams();
+  t.after(() => sessions.close());
+  sessions.register(rpc, streams);
+  await rpc.dispatch("session/list", { args: {} });
+  const draft = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+  assert.ok(draft.ok);
+  const sessionId = (draft.value as { sessionId: string }).sessionId;
+  const sent = await rpc.dispatch("session/prompt", {
+    args: {
+      request: { sessionId, requestId: "first", content: [{ type: "text", text: "hello" }] },
+    },
+  });
+  assert.ok(sent.ok);
+  const threadId = [...host.threads.keys()].find((id) => id.startsWith("native-created-"));
+  assert.ok(threadId);
+
+  const snapshot = host.snapshot.bind(host);
+  let unreadable = true;
+  let reads = 0;
+  host.snapshot = async (id, options) => {
+    reads++;
+    if (unreadable)
+      throw new RpcError("host/rejected", "failed to read C:\secret\rollout.jsonl", {
+        hostCode: -32603,
+      });
+    return snapshot(id, options);
+  };
+  Object.assign(host.realtime, { snapshot: host.snapshot });
+  const follow = defined(streams.endpoints.get("session/follow"));
+  const args = { request: { address: { sessionId: threadId } } };
+  await assert.rejects(follow(args, sink().sink), { code: "host/initial-history-unavailable" });
+  const failedReads = reads;
+  host.changed(threadId, "item/agentMessage/delta");
+  await delay(1650);
+  assert.equal(reads, failedReads + 1, "only the new change reads; no 1 second retry timer");
+  const projections = (await rpc.dispatch("session/projections", {
+    args: { sessionId: threadId },
+  })) as { ok: boolean; value?: { values: Record<string, unknown> } };
+  assert.equal(projections.value?.values.nativeConnection, undefined);
+
+  unreadable = false;
+  const reopened = sink();
+  await follow(args, reopened.sink);
+  assert.ok(JSON.stringify(reopened.frames).includes("CH response: hello"));
+  assert.equal(host.snapshotOptions.at(-1)?.nativeFirstHistory, "turnSeen");
+  host.changed(threadId, "turn/completed");
+  await wait(() => host.snapshotOptions.length === 2);
+  assert.equal("nativeFirstHistory" in (host.snapshotOptions.at(-1) ?? {}), false);
+});
+
+it("ends every follower and refuses the cached empty page when a background re-read finds the first history unreadable", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-first-history-swr-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChChannel());
+  const gate = Promise.withResolvers<void>();
+  const request = host.request.bind(host);
+  host.request = async <R>(method: string, params: Record<string, unknown>): Promise<R> => {
+    if (method === "turn/start") await gate.promise;
+    return request<R>(method, params);
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  const rpc = new RpcRegistry(),
+    streams = new Streams();
+  t.after(async () => {
+    gate.resolve();
+    await sessions.close();
+  });
+  sessions.register(rpc, streams);
+  await rpc.dispatch("session/list", { args: {} });
+  const draft = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+  assert.ok(draft.ok);
+  const sessionId = (draft.value as { sessionId: string }).sessionId;
+  void rpc.dispatch("session/prompt", {
+    args: { request: { sessionId, requestId: "first", content: [{ type: "text", text: "hi" }] } },
+  });
+  await wait(() => [...host.threads.keys()].some((id) => id.startsWith("native-created-")));
+  const threadId = defined([...host.threads.keys()].find((id) => id.startsWith("native-created-")));
+
+  const follow = defined(streams.endpoints.get("session/follow"));
+  const args = { request: { address: { sessionId: threadId } } };
+  const failures: string[] = [];
+  const quietSink = () => {
+    const base = sink().sink;
+    return { ...base, fail: (code: string) => failures.push(code) } as StreamSink;
+  };
+  await follow(args, quietSink());
+  await follow(args, quietSink());
+
+  const snapshot = host.snapshot.bind(host);
+  host.snapshot = async (id, options) => {
+    if (options?.nativeFirstHistory === "turnSeen")
+      throw new RpcError("host/rejected", "unreadable", { hostCode: -32603 });
+    return snapshot(id, options);
+  };
+  Object.assign(host.realtime, { snapshot: host.snapshot });
+  sessions["noteTurnSeen"](threadId);
+  await follow(args, quietSink());
+  await wait(() => failures.length >= 3);
+  assert.ok(failures.every((code) => code === "host/initial-history-unavailable"));
+  await assert.rejects(follow(args, quietSink()), { code: "host/initial-history-unavailable" });
 });

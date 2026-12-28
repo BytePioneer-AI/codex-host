@@ -118,3 +118,184 @@ it("reports a network failure then retries on the next preview", async (t) => {
   await untilReady(ensure);
   assert.equal(f.requests(), 2);
 });
+
+it("falls back from a failed or corrupt mirror to the verified official archive", async (t) => {
+  const f = await fixture(t);
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const urls: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.startsWith("https://registry.npmmirror.com")) {
+      return new Response("corrupt");
+    }
+    return originalFetch(f.artifact.url, init);
+  };
+  const ensure = f.createOfficeEngine(f.data, [
+    {
+      ...f.artifact,
+      url: "https://registry.npmjs.org/@deepseek-ai/example/-/example.tgz",
+    },
+  ]);
+  assert.equal(ensure(), false);
+  assert.equal(ensure(), false);
+  await untilReady(ensure);
+  assert.deepEqual(urls, [
+    "https://registry.npmmirror.com/@deepseek-ai/example/-/example.tgz",
+    "https://registry.npmjs.org/@deepseek-ai/example/-/example.tgz",
+  ]);
+  assert.equal(f.requests(), 1);
+});
+
+it("uses a valid mirror without contacting the original source", async (t) => {
+  const f = await fixture(t);
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const urls: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    urls.push(String(input));
+    return originalFetch(f.artifact.url, init);
+  };
+  const ensure = f.createOfficeEngine(f.data, [
+    {
+      ...f.artifact,
+      url: "https://registry.npmjs.org/example.tgz",
+    },
+  ]);
+  assert.equal(ensure(), false);
+  await untilReady(ensure);
+  assert.deepEqual(urls, ["https://registry.npmmirror.com/example.tgz"]);
+});
+
+it("reports failure when both sources fail and allows a later retry", async (t) => {
+  const f = await fixture(t);
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const urls: string[] = [];
+  globalThis.fetch = async (input) => {
+    urls.push(String(input));
+    return new Response(null, { status: urls.length === 1 ? 404 : 503 });
+  };
+  const ensure = f.createOfficeEngine(f.data, [
+    {
+      ...f.artifact,
+      url: "https://registry.npmjs.org/example.tgz",
+    },
+  ]);
+  assert.equal(ensure(), false);
+  await assert.rejects(
+    untilReady(ensure),
+    /registry\.npmmirror\.com:.*404.*registry\.npmjs\.org:.*503/u,
+  );
+  assert.equal(urls.length, 2);
+  assert.equal(existsSync(join(f.data, "office-engine", f.artifact.version)), false);
+  globalThis.fetch = (_input, init) => originalFetch(f.artifact.url, init);
+  assert.equal(ensure(), false);
+  await untilReady(ensure);
+});
+
+it("falls back after a stalled mirror times out", async (t) => {
+  const f = await fixture(t);
+  const originalFetch = globalThis.fetch;
+  const originalSetTimeout = globalThis.setTimeout;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    globalThis.setTimeout = originalSetTimeout;
+  });
+  globalThis.setTimeout = ((callback: (...args: any[]) => void, delay?: number, ...args: any[]) =>
+    originalSetTimeout(callback, delay === 30_000 ? 50 : delay, ...args)) as typeof setTimeout;
+  f.respond((_request, response) => {
+    if (f.requests() === 1) {
+      response.writeHead(200);
+      response.write(f.archive.subarray(0, 10));
+    } else {
+      response.end(f.archive);
+    }
+  });
+  globalThis.fetch = async (input, init) => {
+    return originalFetch(f.artifact.url, init);
+  };
+  const ensure = f.createOfficeEngine(f.data, [
+    {
+      ...f.artifact,
+      url: "https://registry.npmjs.org/example.tgz",
+    },
+  ]);
+  assert.equal(ensure(), false);
+  await untilReady(ensure);
+  assert.equal(f.requests(), 2);
+});
+
+it("continues a slow download while bytes keep arriving", async (t) => {
+  const f = await fixture(t);
+  const originalSetTimeout = globalThis.setTimeout;
+  t.after(() => {
+    globalThis.setTimeout = originalSetTimeout;
+  });
+  globalThis.setTimeout = ((callback: (...args: any[]) => void, delay?: number, ...args: any[]) =>
+    originalSetTimeout(callback, delay === 30_000 ? 150 : delay, ...args)) as typeof setTimeout;
+  f.respond((_request, response) => {
+    const parts = 5;
+    let index = 0;
+    const interval = setInterval(() => {
+      const start = Math.floor((index * f.archive.length) / parts);
+      const end = Math.floor(((index + 1) * f.archive.length) / parts);
+      response.write(f.archive.subarray(start, end));
+      if (++index === parts) {
+        clearInterval(interval);
+        response.end();
+      }
+    }, 60);
+    response.on("close", () => clearInterval(interval));
+  });
+  const ensure = f.createOfficeEngine(f.data, [f.artifact]);
+  assert.equal(ensure(), false);
+  await untilReady(ensure);
+  assert.equal(f.requests(), 1);
+});
+
+it("falls back when the mirror does not send response headers", async (t) => {
+  const f = await fixture(t);
+  const originalFetch = globalThis.fetch;
+  const originalSetTimeout = globalThis.setTimeout;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    globalThis.setTimeout = originalSetTimeout;
+  });
+  let shortened = false;
+  globalThis.setTimeout = ((callback: (...args: any[]) => void, delay?: number, ...args: any[]) => {
+    if (delay === 15_000 && !shortened) {
+      shortened = true;
+      return originalSetTimeout(callback, 30, ...args);
+    }
+    return originalSetTimeout(callback, delay, ...args);
+  }) as typeof setTimeout;
+  globalThis.fetch = async (input, init) => {
+    if (String(input).startsWith("https://registry.npmmirror.com")) {
+      return new Promise((_resolve, reject) => {
+        if (init?.signal?.aborted) {
+          reject(init.signal.reason);
+        } else {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        }
+      });
+    }
+    return originalFetch(f.artifact.url, init);
+  };
+  const ensure = f.createOfficeEngine(f.data, [
+    {
+      ...f.artifact,
+      url: "https://registry.npmjs.org/example.tgz",
+    },
+  ]);
+  assert.equal(ensure(), false);
+  await untilReady(ensure);
+  assert.equal(f.requests(), 1);
+});

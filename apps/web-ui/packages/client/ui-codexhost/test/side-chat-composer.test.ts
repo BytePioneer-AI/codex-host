@@ -511,4 +511,42 @@ describe("Independent Side Chat vs read-only Subagents tab navigation", () => {
       mode: "list",
     });
   });
+
+  it("queues in FIFO order, notifies, and guards stale clears for cross-pane Side Chat quotes", () => {
+    const store = new RelatedThreadsStore({
+      list: vi.fn(),
+      read: vi.fn(),
+      follow: () => () => {},
+    });
+    const listener = vi.fn();
+    const unsubscribe = store.subscribePendingSideChatQuote("parent-1", listener);
+
+    expect(store.getPendingSideChatQuote("parent-1")).toBeNull();
+    store.enqueuePendingSideChatQuote("parent-1", {
+      id: "q1",
+      quote: { text: "First snippet", source: "Main chat" },
+    });
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(store.getPendingSideChatQuote("parent-1")?.id).toBe("q1");
+
+    store.enqueuePendingSideChatQuote("parent-1", {
+      id: "q2",
+      quote: { text: "Second snippet", source: "Main chat" },
+    });
+    // Both quotes stay queued in FIFO order until consumed.
+    expect(store.getPendingSideChatQuote("parent-1")?.id).toBe("q1");
+
+    expect(store.claimPendingSideChatQuote("parent-1", "q1")).toBe(true);
+    expect(store.getPendingSideChatQuote("parent-1")?.id).toBe("q2");
+
+    // A second composer or stale retry must not claim an already-consumed id.
+    expect(store.claimPendingSideChatQuote("parent-1", "q1")).toBe(false);
+    expect(store.getPendingSideChatQuote("parent-1")?.id).toBe("q2");
+
+    expect(store.claimPendingSideChatQuote("parent-1", "q2")).toBe(true);
+    expect(store.getPendingSideChatQuote("parent-1")).toBeNull();
+
+    unsubscribe();
+    store.dispose();
+  });
 });

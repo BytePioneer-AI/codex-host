@@ -14,6 +14,7 @@ import {
   readKimiSessionSnapshot,
   readKimiSessionUsage,
 } from "../src/history.js";
+import { parseKimiUsage } from "../src/projection.js";
 
 describe("Kimi Code History & Diff", () => {
   let tempDir: string;
@@ -107,6 +108,45 @@ describe("Kimi Code History & Diff", () => {
       await expect(locateKimiSession(sessionId, { kimiCodeHome: tempDir })).rejects.toThrow(
         /outside KIMI_CODE_HOME/,
       );
+    });
+
+    it("rejects sessionDir equal to KIMI_CODE_HOME itself", async () => {
+      const sessionId = "root-session";
+      const indexContent =
+        JSON.stringify({
+          sessionId,
+          sessionDir: tempDir,
+        }) + "\n";
+      await writeFile(path.join(tempDir, "session_index.jsonl"), indexContent, "utf8");
+      await writeFile(
+        path.join(tempDir, "state.json"),
+        JSON.stringify({ id: sessionId, version: 2 }),
+        "utf8",
+      );
+
+      await expect(locateKimiSession(sessionId, { kimiCodeHome: tempDir })).rejects.toThrow(
+        /outside KIMI_CODE_HOME/,
+      );
+    });
+
+    it("allows ..-prefixed session directories inside KIMI_CODE_HOME", async () => {
+      const sessionId = "dotdot-session";
+      const sessionDir = path.join(tempDir, "..session");
+      await mkdir(sessionDir, { recursive: true });
+      await writeFile(
+        path.join(tempDir, "session_index.jsonl"),
+        JSON.stringify({ sessionId, sessionDir }) + "\n",
+        "utf8",
+      );
+      await writeFile(
+        path.join(sessionDir, "state.json"),
+        JSON.stringify({ id: sessionId, version: 2 }),
+        "utf8",
+      );
+
+      const located = await locateKimiSession(sessionId, { kimiCodeHome: tempDir });
+      expect(located?.sessionDir).toBe(sessionDir);
+      expect(located?.state.id).toBe(sessionId);
     });
   });
 
@@ -428,9 +468,104 @@ describe("Kimi Code History & Diff", () => {
       });
     });
 
+    it("falls back to latest model call input instead of cumulative input when context counts are absent", () => {
+      const calls = [
+        { inputOther: 12_000, output: 100, inputCacheRead: 28_000, inputCacheCreation: 0 },
+        { inputOther: 10_000, output: 120, inputCacheRead: 32_000, inputCacheCreation: 0 },
+        { inputOther: 9_000, output: 80, inputCacheRead: 36_000, inputCacheCreation: 0 },
+        { inputOther: 8_000, output: 150, inputCacheRead: 40_000, inputCacheCreation: 0 },
+        { inputOther: 7_000, output: 110, inputCacheRead: 41_497, inputCacheCreation: 0 },
+        { inputOther: 8_640, output: 140, inputCacheRead: 46_000, inputCacheCreation: 0 },
+      ];
+      const wire = calls
+        .map((usage) => JSON.stringify({ type: "usage.record", turnId: 0, usage }))
+        .join("\n");
+
+      const usage = extractKimiUsageFromWireLog(wire, 262_144);
+      expect(usage).toEqual({
+        inputTokens: 54_640,
+        outputTokens: 700,
+        cachedInputTokens: 223_497,
+        cacheWriteInputTokens: 0,
+        totalTokens: 278_837,
+        contextUsedTokens: 54_640,
+        contextWindowTokens: 262_144,
+        contextUsagePercent: (54_640 / 262_144) * 100,
+        cacheHitRatePercent: (223_497 / 278_137) * 100,
+      });
+    });
+
+    it("prefers explicit token_counting context counts over the latest usage.record input", () => {
+      const wire = [
+        JSON.stringify({
+          type: "usage.record",
+          turnId: 0,
+          usage: { inputOther: 12_000, output: 100, inputCacheRead: 28_000, inputCacheCreation: 0 },
+        }),
+        JSON.stringify({
+          type: "usage.record",
+          turnId: 0,
+          usage: { inputOther: 8_640, output: 140, inputCacheRead: 46_000, inputCacheCreation: 0 },
+        }),
+        JSON.stringify({
+          type: "token_counting.measured",
+          tokens: 55_000,
+        }),
+      ].join("\n");
+
+      const usage = extractKimiUsageFromWireLog(wire, 262_144);
+      expect(usage?.contextUsedTokens).toBe(55_000);
+      expect(usage?.contextUsagePercent).toBe((55_000 / 262_144) * 100);
+      expect(usage?.inputTokens).toBe(20_640);
+      expect(usage?.cachedInputTokens).toBe(74_000);
+      expect(usage?.totalTokens).toBe(94_880);
+    });
+
+    it("keeps last non-zero call input when a later usage.record omits input counts", () => {
+      const wire = [
+        JSON.stringify({
+          type: "usage.record",
+          turnId: 0,
+          usage: { inputOther: 10_000, output: 100, inputCacheRead: 40_000, inputCacheCreation: 0 },
+        }),
+        JSON.stringify({
+          type: "usage.record",
+          turnId: 0,
+          usage: { output: 50 },
+        }),
+      ].join("\n");
+
+      const usage = extractKimiUsageFromWireLog(wire, 262_144);
+      expect(usage?.contextUsedTokens).toBe(50_000);
+      expect(usage?.contextUsagePercent).toBe((50_000 / 262_144) * 100);
+      expect(usage?.outputTokens).toBe(150);
+    });
+
     it("returns null when wire log contains no usage records", () => {
       expect(extractKimiUsageFromWireLog("", 200_000)).toBeNull();
       expect(extractKimiUsageFromWireLog('{"type":"metadata"}', 200_000)).toBeNull();
+    });
+
+    it("omits contextWindowTokens when wire log or usage update has no context token count", () => {
+      const outputOnlyWire = JSON.stringify({
+        type: "usage.record",
+        turnId: 0,
+        usage: { output: 42 },
+      });
+      const wireUsage = extractKimiUsageFromWireLog(outputOnlyWire, 200_000);
+      expect(wireUsage).toEqual({
+        inputTokens: 0,
+        outputTokens: 42,
+        cachedInputTokens: 0,
+        cacheWriteInputTokens: 0,
+        totalTokens: 42,
+      });
+
+      expect(parseKimiUsage({}, 200_000)).toBeNull();
+      expect(parseKimiUsage({ output: 42 }, 200_000)).toEqual({
+        outputTokens: 42,
+        totalTokens: 42,
+      });
     });
 
     it("reads usage for a located session via readKimiSessionUsage", async () => {
@@ -580,6 +715,81 @@ describe("Kimi Code History & Diff", () => {
       expect(turn.startedAtMs).toBe(2000);
       expect(turn.completedAtMs).toBe(5500);
       expect(turn.outcome.status).toBe("cancelled");
+    });
+
+    it("validates event turnId strictly as a non-negative safe integer and falls back cleanly", async () => {
+      const wire = [
+        JSON.stringify({
+          type: "context.append_loop_event",
+          event: {
+            type: "content.part",
+            turnId: "abc",
+            part: { type: "text", text: "empty-fallback" },
+          },
+        }),
+        JSON.stringify({
+          type: "turn.prompt",
+          turnId: 1,
+          input: [{ type: "text", text: "turn one" }],
+        }),
+        ...["abc", "12abc", "-1", "1.5", "", "99999999999999999999", null, -1, 1.5, 1e20].map(
+          (invalidTurnId, index) =>
+            JSON.stringify({
+              type: "context.append_loop_event",
+              event: {
+                type: "content.part",
+                turnId: invalidTurnId,
+                part: { type: "text", text: `bad-${index}` },
+              },
+            }),
+        ),
+        JSON.stringify({
+          type: "context.append_loop_event",
+          event: {
+            type: "content.part",
+            turnId: "2",
+            part: { type: "text", text: "string-two" },
+          },
+        }),
+        JSON.stringify({
+          type: "context.append_loop_event",
+          event: {
+            type: "content.part",
+            turnId: " 3 ",
+            part: { type: "text", text: "trimmed-three" },
+          },
+        }),
+      ].join("\n");
+
+      const snapshots = await parseKimiWireLog(wire, "s-turn-id-validation");
+      expect(snapshots.map((turn) => turn.nativeTurnRef.nativeTurnKey)).toEqual([
+        "turn:0",
+        "turn:1",
+        "turn:2",
+        "turn:3",
+      ]);
+      const turn0Text = snapshots[0]?.items
+        .filter((item) => item.item.type === "agentMessage")
+        .map((item) => (item.item.type === "agentMessage" ? item.item.text : ""))
+        .join(" ");
+      expect(turn0Text).toContain("empty-fallback");
+      const turn1Text = snapshots[1]?.items
+        .filter((item) => item.item.type === "agentMessage")
+        .map((item) => (item.item.type === "agentMessage" ? item.item.text : ""))
+        .join(" ");
+      for (let index = 0; index < 10; index += 1) {
+        expect(turn1Text).toContain(`bad-${index}`);
+      }
+      const turn2Text = snapshots[2]?.items
+        .filter((item) => item.item.type === "agentMessage")
+        .map((item) => (item.item.type === "agentMessage" ? item.item.text : ""))
+        .join(" ");
+      expect(turn2Text).toContain("string-two");
+      const turn3Text = snapshots[3]?.items
+        .filter((item) => item.item.type === "agentMessage")
+        .map((item) => (item.item.type === "agentMessage" ? item.item.text : ""))
+        .join(" ");
+      expect(turn3Text).toContain("trimmed-three");
     });
   });
 });

@@ -7,6 +7,7 @@ import {
   readFile,
   readdir,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { realpathSync } from "node:fs";
@@ -23,6 +24,7 @@ import {
   AcpTransport,
   projectMiniMaxSessionObservation,
 } from "../src/acp-transport.js";
+import { MiniMaxCodeAdapter } from "../src/adapter.js";
 import { Configuration } from "../src/configuration.js";
 import { MiniMaxError, nativeError, supportsCliVersion } from "../src/native.js";
 import { createHarnessAdapter } from "../src/plugin.js";
@@ -401,6 +403,27 @@ test("opens unattended Sessions in native full-access mode", async () => {
     await adapter.open({ kind: "create", cwd, executionPolicy: "unattended-full-access" }),
   );
   expect(session.initialState.effectivePermissionModeId).toBe("bypassPermissions");
+  expect(session.initialState.nativeRef).toMatchObject({
+    harnessId: "minimax-code",
+    nativeSessionId: expect.any(String),
+    locator: { kind: "mcode-data-root-v1", dataRoot: expect.any(String) },
+  });
+  await expect(session.readSnapshot()).resolves.toMatchObject({
+    ok: true,
+    value: { turns: [] },
+  });
+  const nativeRef = session.initialState.nativeRef;
+  if (!nativeRef) throw new Error("Missing native ref");
+  await expect(adapter.readSnapshot({ nativeRef, cwd })).resolves.toMatchObject({
+    ok: true,
+    value: { turns: [] },
+  });
+  await expect(
+    adapter.readSnapshot({
+      nativeRef: { ...nativeRef, nativeSessionId: `mvs_${"2".repeat(32)}` },
+      cwd,
+    }),
+  ).resolves.toMatchObject({ ok: false, error: { code: "sessionNotFound" } });
   const outputs = session.outputs[Symbol.asyncIterator]();
   value(await session.execute(start("usage snapshot")));
   expect((await completed(outputs)).outcome.status).toBe("succeeded");
@@ -935,6 +958,128 @@ test("faults the transport when the prompt RPC times out", async () => {
   }
 });
 
+test.each(["idle progress", "idle tool progress"])(
+  "keeps a Turn alive beyond the idle window while it makes progress (%s)",
+  async (input) => {
+    await adapter.close();
+    adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+      promptIdleTimeoutMs: 500,
+    });
+    const session = value(await adapter.open({ kind: "create", cwd }));
+    const outputs = session.outputs[Symbol.asyncIterator]();
+    const started = performance.now();
+    value(await session.execute(start(input)));
+    const result = await completed(outputs);
+    expect(result.outcome.status).toBe("succeeded");
+    expect(performance.now() - started).toBeGreaterThan(500);
+    await session.close();
+  },
+);
+
+test("fails and faults the transport when a Turn is idle for the timeout window", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 100,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("timeout")));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({
+    status: "failed",
+    error: {
+      code: "unavailable",
+      retryable: true,
+      message: "MiniMax Code ACP request timed out",
+    },
+  });
+  const fault = await nextMatching(
+    outputs,
+    (output) => output.kind === "event" && output.event.type === "session.faulted",
+  );
+  expect(fault).toMatchObject({
+    kind: "event",
+    event: {
+      type: "session.faulted",
+      error: { code: "unavailable", message: "MiniMax Code ACP request timed out" },
+    },
+  });
+  await session.close();
+});
+
+test("does not restart the idle window for non-progress updates", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 500,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("idle noise")));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({
+    status: "failed",
+    error: { code: "unavailable", message: "MiniMax Code ACP request timed out" },
+  });
+  await session.close();
+}, 2_500);
+
+test("does not let a previous Turn's background Subagent updates extend the idle window", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 400,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("spawn children")));
+  expect((await completed(outputs)).outcome).toMatchObject({ status: "succeeded" });
+  const nextTurnId = hostTurnIdSchema.parse("30000000-1111-4222-8333-444444444444");
+  value(await session.execute(start("idle old delegation", nextTurnId)));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({
+    status: "failed",
+    error: { code: "unavailable", message: "MiniMax Code ACP request timed out" },
+  });
+  expect(result.items).toContainEqual(
+    expect.objectContaining({
+      kind: "event",
+      event: expect.objectContaining({
+        type: "subagent.state.changed",
+        nativeSubagentId: `mvs_${"2".repeat(32)}`,
+      }),
+    }),
+  );
+  await session.close();
+}, 3_000);
+
+test("keeps active cancellation independent of the idle timer", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 100,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("idle cancel")));
+  value(await session.execute({ type: "turn.cancel", turnId }));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("cancelled");
+  await session.close();
+}, 3_000);
+
+test("restarts the idle window when progress resumes before the deadline", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 1_500,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  const started = performance.now();
+  value(await session.execute(start("idle resumed")));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("succeeded");
+  expect(performance.now() - started).toBeGreaterThan(1_500);
+  await session.close();
+}, 5_000);
+
 test.each(["owned", "foreign", "ambiguous", "unclaimed"])(
   "retains an output-free failure's identity only with unique current-process ownership (%s)",
   async (ownership) => {
@@ -1168,4 +1313,37 @@ test.each([
     status: "failed",
     error: { code: "sessionBusy", retryable },
   });
+});
+
+test("correlates turns and reads snapshots when MINIMAX_DATA_DIR is a symlink", async () => {
+  const alias = join(root, "data-link");
+  await symlink(data, alias, process.platform === "win32" ? "junction" : "dir");
+  const rel = `2026/01/01/12-00-00-000-session_${Buffer.from(nativeSessionId).toString("base64url")}`;
+  const aliasHistory = join(alias, "v2", "sessions", rel);
+  await writeFile(
+    join(data, "v2", "sessions", rel, "manifest.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      layout: "v2-final-dated-session",
+      sessionId: nativeSessionId,
+      paths: { sessionDir: aliasHistory, messages: join(aliasHistory, "messages.jsonl") },
+    }),
+  );
+  await adapter.close();
+  adapter = await createHarnessAdapter({
+    environment: { ...process.env, MINIMAX_DATA_DIR: alias },
+    platform: process.platform,
+    managedRemoteHost: false,
+    launchCommand: launcher,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("usage snapshot")));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("succeeded");
+  expect(result.nativeTurnRef?.nativeTurnKey).toBe("ordinary-usage snapshot");
+  const nativeRef = session.initialState.nativeRef;
+  if (!nativeRef) throw new Error("Expected durable Session ref");
+  expect(value(await adapter.readSnapshot({ nativeRef, cwd })).turns).toHaveLength(1);
+  await session.close();
 });

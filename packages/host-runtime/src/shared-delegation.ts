@@ -1,8 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { mergeThreadListPages, listSortSeconds } from "./delegation-thread-list-merge.js";
-import { jsonValueSchema } from "@codexhost/shared-contracts";
+import { hostThreadIdSchema, jsonValueSchema } from "@codexhost/shared-contracts";
 import type { JsonObject } from "@codexhost/protocol-core";
+import type { ExternalThreadRepository } from "./external-thread-repository.js";
 import type { SharedThreadBridge } from "./shared-thread-bridge.js";
 import {
   DelegationControlError,
@@ -12,6 +13,46 @@ import {
 } from "./delegation-types.js";
 
 export const SHARED_DELEGATION_METHOD = "codexhost/shared-threads/delegation";
+
+const DELEGATION_ADMISSION_OPERATIONS: ReadonlySet<string> = new Set(["start", "send"]);
+
+/** Returns true when a shared delegation RPC request starts or sends new work. */
+export function isSharedDelegationAdmissionOperation(params: unknown): boolean {
+  if (!params || typeof params !== "object" || Array.isArray(params)) return false;
+  const operation = (params as { operation?: unknown }).operation;
+  return typeof operation === "string" && DELEGATION_ADMISSION_OPERATIONS.has(operation);
+}
+
+/** Repository-backed lineage and idempotency lookup hooks for `DelegationControlRegistration`. */
+export function delegationMetadataLookupHooks(
+  repository: Pick<
+    ExternalThreadRepository,
+    "getDelegationByChild" | "findDelegationByRequest" | "find"
+  >,
+): Pick<DelegationControlRegistration, "delegationParent" | "findDelegationByRequest"> {
+  return {
+    delegationParent: async (threadId) => {
+      const parsed = hostThreadIdSchema.safeParse(threadId);
+      if (!parsed.success) return undefined;
+      const record = await repository.getDelegationByChild(parsed.data);
+      return record?.parentHostThreadId;
+    },
+    findDelegationByRequest: async (requestId) => {
+      const record = await repository.findDelegationByRequest(requestId);
+      if (!record) return null;
+      const thread = await repository.find(record.childHostThreadId);
+      return {
+        delegationId: record.delegationId,
+        parentHostThreadId: record.parentHostThreadId,
+        childHostThreadId: record.childHostThreadId,
+        targetHarnessId: record.targetHarnessId as PersistedDelegationLookup["targetHarnessId"],
+        status: record.status,
+        taskDigest: record.taskDigest,
+        ...(thread ? { cwd: thread.cwd, title: thread.title } : {}),
+      };
+    },
+  };
+}
 const operations = [
   "listHarnesses",
   "inspect",
@@ -20,6 +61,7 @@ const operations = [
   "start",
   "send",
   "cancel",
+  "rename",
   "read",
   "exportThread",
   "wait",
@@ -77,7 +119,9 @@ export function sharedDelegationRegistration(
       );
     return result.value as Awaited<ReturnType<OperationApi[K]>>;
   }
-  async function thread<K extends "send" | "cancel" | "read" | "wait" | "answer" | "exportThread">(
+  async function thread<
+    K extends "send" | "cancel" | "rename" | "read" | "wait" | "answer" | "exportThread",
+  >(
     operation: K,
     input: Parameters<OperationApi[K]>[0],
   ): Promise<Awaited<ReturnType<OperationApi[K]>>> {
@@ -86,7 +130,12 @@ export function sharedDelegationRegistration(
     // Each operation keeps its native/local validation and error contract.
     const handler = local[operation] as
       ((input: Parameters<OperationApi[K]>[0]) => ReturnType<OperationApi[K]>) | undefined;
-    if (!handler) throw new DelegationControlError("UNSUPPORTED", "Thread export is unavailable");
+    if (!handler) {
+      throw new DelegationControlError(
+        "UNSUPPORTED",
+        operation === "rename" ? "Thread renaming is unavailable" : "Thread export is unavailable",
+      );
+    }
     return await handler(input);
   }
   return {
@@ -166,6 +215,7 @@ export function sharedDelegationRegistration(
     },
     send: (input) => thread("send", input),
     cancel: (input) => thread("cancel", input),
+    rename: (input) => thread("rename", input),
     delegationParent: async (threadId) => {
       const localParent = await local.delegationParent?.(threadId);
       if (localParent !== undefined) return localParent;
@@ -211,7 +261,12 @@ export async function dispatchSharedDelegation(
       return { value: jsonValueSchema.parse(found) };
     }
     const handler = api[operation] as ((input: unknown) => Promise<unknown>) | undefined;
-    if (!handler) throw new DelegationControlError("UNSUPPORTED", "Thread export is unavailable");
+    if (!handler) {
+      throw new DelegationControlError(
+        "UNSUPPORTED",
+        operation === "rename" ? "Thread renaming is unavailable" : "Thread export is unavailable",
+      );
+    }
     return { value: jsonValueSchema.parse(await handler(params.input)) };
   } catch (error) {
     return {

@@ -1,6 +1,9 @@
-import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
+import type * as CopilotSdk from "@microsoft/copilot-sdk";
+import type { CopilotClient } from "@microsoft/copilot-sdk";
 import { withNodeRuntimeOnPath } from "@codexhost/harness-discovery";
 import { resolveCopilotExecutable } from "./command.js";
+
+let sdk: Promise<typeof CopilotSdk> | undefined;
 
 export interface CopilotClientInput {
   cwd: string;
@@ -29,7 +32,7 @@ export function copilotEnvironment(
 }
 
 /** Each client owns one explicit local CLI and its complete child environment. */
-export function createCopilotClient(input: CopilotClientInput): CopilotClient {
+export async function createCopilotClient(input: CopilotClientInput): Promise<CopilotClient> {
   const merged = copilotEnvironment(input.environment, input.sessionEnvironment);
   const environment = Object.fromEntries(
     Object.entries(withNodeRuntimeOnPath(merged)).filter(
@@ -40,6 +43,7 @@ export function createCopilotClient(input: CopilotClientInput): CopilotClient {
     environment,
     ...(input.command === undefined ? {} : { command: input.command }),
   });
+  const { CopilotClient, RuntimeConnection } = await (sdk ??= import("@microsoft/copilot-sdk"));
   return new CopilotClient({
     runtime: RuntimeConnection.forSpawnedStdio({
       path: executable,

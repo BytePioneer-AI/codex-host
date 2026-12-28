@@ -43,6 +43,7 @@ describe("ui-primitives lazy loading boundaries", () => {
     vi.doUnmock("../src/markdown/katex.tsx");
     vi.doUnmock("../src/code-file-icon-artwork.ts");
     vi.doUnmock("../src/site-glyph-paths.ts");
+    vi.doUnmock("../src/ImageAnnotator.tsx");
     vi.restoreAllMocks();
   });
 
@@ -315,6 +316,152 @@ describe("ui-primitives lazy loading boundaries", () => {
       for (const pattern of forbiddenStaticImports) {
         expect(source, `${rel} must not match eager import ${pattern}`).not.toMatch(pattern);
       }
+    }
+  });
+
+  it("does not dynamically import ImageAnnotator on ImageLightbox open until the user clicks Annotate", async () => {
+    const actualAnnotator = await vi.importActual<typeof import("../src/ImageAnnotator.tsx")>(
+      "../src/ImageAnnotator.tsx",
+    );
+    const gate = createDeferred<typeof import("../src/ImageAnnotator.tsx")>();
+    let annotatorImports = 0;
+
+    vi.doMock("../src/ImageAnnotator.tsx", () => {
+      annotatorImports += 1;
+      return gate.promise;
+    });
+
+    const originalResizeObserver = globalThis.ResizeObserver;
+    class FakeResizeObserver {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+
+    try {
+      const { ImageLightbox } = await import("../src/ImageLightbox.tsx");
+      const onClose = vi.fn();
+
+      await act(async () => {
+        root.render(
+          createElement(ImageLightbox, {
+            src: "data:image/png;base64,iVBORw0KGgo=",
+            alt: "preview.png",
+            labels: {
+              dialog: "Image preview",
+              close: "Close preview",
+              annotator: { annotate: "标注" },
+            },
+            annotate: { fileName: "preview.png", onInsert: () => true },
+            onClose,
+          }),
+        );
+        await Promise.resolve();
+      });
+
+      // Plain preview renders the image and Annotate button without fetching ImageAnnotator.
+      expect(annotatorImports).toBe(0);
+      expect(document.querySelector('[role="dialog"] img')).not.toBeNull();
+      expect(document.querySelector('[role="toolbar"]')).toBeNull();
+      const trigger = document.querySelector<HTMLButtonElement>("[data-image-annotator-trigger]");
+      expect(trigger?.textContent).toBe("标注");
+
+      // Clicking Annotate triggers the lazy import and mounts the annotator once resolved.
+      await act(async () => {
+        trigger!.click();
+        await Promise.resolve();
+      });
+      expect(annotatorImports).toBe(1);
+
+      await act(async () => {
+        gate.resolve(actualAnnotator);
+        await gate.promise;
+        await Promise.resolve();
+      });
+      expect(document.querySelector('[role="toolbar"]')).not.toBeNull();
+      expect(document.querySelector("[data-image-annotator-canvas]")).not.toBeNull();
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
+
+  it("degrades ImageAnnotator chunk load failure cleanly inside optional preload scope without breaking preview", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const originalResizeObserver = globalThis.ResizeObserver;
+    class FakeResizeObserver {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+
+    let observedOptionalActiveDuringPreloadError = false;
+    let observedPreloadDefaultPrevented = true;
+    const { isOptionalChunkPreloadActive } = await import("../src/optional-chunk-preload.ts");
+    const onPreloadError = (event: Event) => {
+      observedOptionalActiveDuringPreloadError = isOptionalChunkPreloadActive(window);
+      observedPreloadDefaultPrevented = event.defaultPrevented;
+    };
+    window.addEventListener("vite:preloadError", onPreloadError);
+
+    vi.doMock("../src/ImageAnnotator.tsx", () => {
+      const preloadEvent = new Event("vite:preloadError", { cancelable: true });
+      const err = new TypeError("Importing a module script failed.");
+      (preloadEvent as Event & { payload?: unknown }).payload = err;
+      window.dispatchEvent(preloadEvent);
+      return Promise.reject(err);
+    });
+
+    try {
+      const { ImageLightbox } = await import("../src/ImageLightbox.tsx");
+      const onClose = vi.fn();
+
+      await act(async () => {
+        root.render(
+          createElement(ImageLightbox, {
+            src: "data:image/png;base64,iVBORw0KGgo=",
+            alt: "stale-chunk.png",
+            labels: { dialog: "Image preview", close: "Close preview" },
+            annotate: { fileName: "stale-chunk.png", onInsert: () => true },
+            onClose,
+          }),
+        );
+        await Promise.resolve();
+      });
+
+      const trigger = document.querySelector<HTMLButtonElement>("[data-image-annotator-trigger]");
+      expect(trigger).not.toBeNull();
+
+      await act(async () => {
+        trigger!.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      expect(observedOptionalActiveDuringPreloadError).toBe(true);
+      expect(observedPreloadDefaultPrevented).toBe(false);
+      expect(isOptionalChunkPreloadActive(window)).toBe(false);
+
+      // Plain image preview and close button remain intact and usable after degradation.
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+      expect(dialog).not.toBeNull();
+      expect(dialog?.hasAttribute("data-image-annotator-native")).toBe(false);
+      expect(dialog?.querySelector("img")?.getAttribute("src")).toBe(
+        "data:image/png;base64,iVBORw0KGgo=",
+      );
+      expect(document.querySelector('[role="toolbar"]')).toBeNull();
+
+      const closeBtn = dialog?.querySelector<HTMLButtonElement>('[aria-label="Close preview"]');
+      expect(closeBtn).not.toBeNull();
+      await act(async () => {
+        closeBtn!.click();
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("vite:preloadError", onPreloadError);
+      globalThis.ResizeObserver = originalResizeObserver;
+      errorSpy.mockRestore();
     }
   });
 });

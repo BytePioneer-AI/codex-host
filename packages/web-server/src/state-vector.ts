@@ -10,6 +10,8 @@ import {
   type StateVector,
   type StateVectorKey,
 } from "@codexhost/shared-contracts/constants";
+import { GROUPS_CHANGED_EVENT } from "@codexhost/shared-contracts/group-chat";
+import { SCHEDULES_CHANGED_EVENT } from "@codexhost/shared-contracts/schedules";
 
 export type StateVectorListener = (snapshot: StateVector, key: StateVectorKey) => void;
 
@@ -66,6 +68,7 @@ const CATALOG_EVENTS: ReadonlySet<string> = new Set([
   "api-session/activity",
   "codexhost/session-bound",
   "codexhost/remote-peers-changed",
+  SCHEDULES_CHANGED_EVENT,
 ]);
 
 const SETTINGS_EVENTS: ReadonlySet<string> = new Set([
@@ -87,7 +90,7 @@ const MODELS_EVENTS: ReadonlySet<string> = new Set([
 
 const EXTENSIONS_EVENTS: ReadonlySet<string> = new Set(["plugin-manager/changed"]);
 
-const GROUPS_EVENTS: ReadonlySet<string> = new Set(["codexhost/groups-changed"]);
+const GROUPS_EVENTS: ReadonlySet<string> = new Set([GROUPS_CHANGED_EVENT]);
 
 const PERMISSIONS_EVENTS: ReadonlySet<string> = new Set([
   "codexhost/remote-peer-ssh-auth-prompt",
@@ -130,6 +133,7 @@ export function stateVectorKeysForRpcMutation(method: string): readonly StateVec
     return ["extensionsRev"];
   }
   if (method.startsWith("codexhost/groups/")) return ["groupsRev"];
+  if (method.startsWith("codexhost/schedules/")) return ["catalogRev"];
   if (method === "$events/result") return ["permissionsRev"];
   if (
     method === "session/create" ||
@@ -156,6 +160,8 @@ export function stateVectorKeysForRealtimeEvent(event: {
 }): readonly StateVectorKey[] {
   if (event.type === "hello") return STATE_VECTOR_KEYS;
   if (event.type === "extensions-changed") return ["extensionsRev"];
+  if (event.type === "groups-changed") return ["groupsRev"];
+  if (event.type === "schedules-changed") return ["catalogRev"];
   if (
     event.type === "harness-inspection-changed" ||
     event.type === "harness-accounts-changed" ||

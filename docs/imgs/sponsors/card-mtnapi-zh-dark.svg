@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="96" viewBox="0 0 390 96" fill="none" role="img" aria-label="千山算力">
+  <defs>
+    <linearGradient id="bg-mz-d" x1="0" y1="0" x2="0" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#151a23"/>
+      <stop offset="100%" stop-color="#10141c"/>
+    </linearGradient>
+    <radialGradient id="glow-mz-d" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(36 28) rotate(32) scale(165 78)">
+      <stop offset="0%" stop-color="rgba(20,184,166,0.08)"/>
+      <stop offset="100%" stop-color="rgba(20,184,166,0.08)" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="clip-mz-d">
+      <rect x="18.5" y="16.5" width="27" height="27" rx="7.5"/>
+    </clipPath>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="389" height="95" rx="13.5" fill="url(#bg-mz-d)" stroke="#283140"/>
+  <rect x="1" y="1" width="388" height="94" rx="13" fill="url(#glow-mz-d)"/>
+  <path d="M14 1.5 H376" stroke="rgba(255,255,255,0.08)" stroke-width="1" stroke-linecap="round"/>
+
+  <!-- Brand icon well -->
+  <rect x="18" y="16" width="28" height="28" rx="8" fill="#1e293b" stroke="rgba(255,255,255,0.14)"/>
+  <image href="data:image/png;base64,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" x="20" y="18" width="24" height="24" clip-path="url(#clip-mz-d)" preserveAspectRatio="xMidYMid meet"/>
+
+  <!-- Brand name -->
+  <text x="55" y="34.5" fill="#f3f6fc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" letter-spacing="-0.2">千山算力</text>
+
+  <!-- Highlight badge -->
+  <rect x="266" y="19" width="106" height="22" rx="7" fill="rgba(20,184,166,0.15)" stroke="rgba(45,212,191,0.32)"/>
+  <text x="319.0" y="33.8" text-anchor="middle" fill="#5eead4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11" font-weight="600">0.06x · 赠 1.00</text>
+
+  <!-- Primary & secondary copy -->
+  <text x="18" y="61" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500">稳定低价的 ChatGPT 与最新生图模型中转</text>
+  <text x="18" y="80" fill="#7e8ba0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', Helvetica, Arial, sans-serif" font-size="11.2" font-weight="400">每日签到领额度 · 支持开票 · 新人领测试额度</text>
+
+  <!-- Subtle right chevron -->
+  <path d="M366 71.5 L370.5 76 L366 80.5" stroke="#64748b" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

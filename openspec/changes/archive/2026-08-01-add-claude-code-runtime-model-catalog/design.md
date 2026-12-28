@@ -2,7 +2,7 @@
 
 当前 `ClaudeCodeAdapter.inspect()` 只解析用户安装的 executable，返回空 Model Catalog、`selectModel=false` 和 `selectThinkingOption=false`；create input携带Model也会被拒绝。Pi已经通过通用Harness Catalog、opaque Ref、request-local carrier、Idle command和有序Session state实现Model控制，但其原生身份与RPC不能进入Claude实现。
 
-官方`@anthropic-ai/claude-agent-sdk@0.3.220`的初始化响应提供`ModelInfo.value/displayName/description/resolvedModel/supportsEffort/supportedEffortLevels`，`Query.setModel()`提供Session级写入，稳定`Query.getContextUsage()`响应包含当前实际`model`。受控无Prompt探测已确认：当前用户配置可把`default/opus/sonnet/haiku`等selectable alias解析到同一个第三方实际Model；初始化、readback、setter和reset均不创建可恢复Native Session，拥有的Claude进程可有界退出。该证据也说明Paseo式静态manifest或直接读取`settings.json`会把理论Claude模型误报为当前可用模型。
+官方`@anthropic-ai/claude-agent-sdk@0.3.220`的初始化响应提供`ModelInfo.value/displayName/description/resolvedModel/supportsEffort/supportedEffortLevels`，`Query.setModel()`提供Session级写入，稳定`Query.getContextUsage()`响应包含当前实际`model`。受控无Prompt探测已确认：当前用户配置可把`default/opus/sonnet/haiku`等selectable alias解析到同一个第三方实际Model；初始化、readback、setter和reset均不创建可恢复Native Session，拥有的Claude进程可有界退出。该证据也说明静态manifest或直接读取`settings.json`会把理论Claude模型误报为当前可用模型。
 
 本Change跨越Shared Contracts、HarnessAdapter、Claude Adapter、Protocol Core、Host和Renderer。现有Claude生产Session保持lazy；Host composition启动后若Claude Code可用，会后台启动一次无Prompt临时Query预取Catalog，用户主动inspection复用同cwd cache/in-flight；普通create/resume仍不得为未使用Thread启动长期Claude Session。
 
@@ -32,7 +32,7 @@ Claude inspection使用与生产Claude Session相同的用户executable、enviro
 
 Catalog normalization只接受非空有界`value/displayName`和shape合法的可选能力字段；`description`不作为身份或能力解析来源。`supportedEffortLevels`只执行通用非空、长度和transport-safe shape校验，不维护Claude effort语义白名单；运行时返回的合法ID原样保留并按Model关联。未知字段、账户、Provider配置和完整context payload在Claude Adapter第一次正式消费时丢弃。无可用Model、重复冲突、malformed readback或启动失败返回显式normalized error。
 
-替代方案：Paseo式hardcoded manifest加settings补充。拒绝，因为第三方gateway会继续显示不可调用的Claude模型，且无法表达managed policy和动态alias解析。
+替代方案：hardcoded manifest加settings补充。拒绝，因为第三方gateway会继续显示不可调用的Claude模型，且无法表达managed policy和动态alias解析。
 
 替代方案：只解析`settings.json`。拒绝，因为会复制Claude Code的配置级联并遗漏环境、项目、local、managed和未来设置语义。
 

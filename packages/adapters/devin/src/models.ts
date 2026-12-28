@@ -1,8 +1,10 @@
 import {
+  catalogModelForRef,
   harnessModelRefSchema,
   harnessPermissionModeCatalogSchema,
   harnessPermissionModeIdSchema,
   harnessThinkingOptionIdSchema,
+  type HarnessThinkingOptionId,
 } from "@codexhost/shared-contracts";
 import {
   normalizeLegacyBase64ModelRef,
@@ -75,9 +77,101 @@ export function devinModels(info: DevinSessionInfo) {
   return { models, current: option.currentValue, configId: option.id };
 }
 
-/** Values stay opaque to Host, including native values containing transport-unsafe characters. */
-export const devinThinkingOptionId = (value: string) =>
-  harnessThinkingOptionIdSchema.parse(`devin.${Buffer.from(value).toString("base64url")}`);
+const DEVIN_LEGACY_THINKING_PREFIX = "devin.";
+const DEVIN_ESCAPED_THINKING_PREFIX = "devin.raw:";
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/u;
+const UTF8_STRICT_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+function tryDevinThinkingOptionId(value: string): HarnessThinkingOptionId | undefined {
+  if (!harnessThinkingOptionIdSchema.safeParse(value).success) return undefined;
+  const candidate = value.startsWith(DEVIN_LEGACY_THINKING_PREFIX)
+    ? `${DEVIN_ESCAPED_THINKING_PREFIX}${encodeURIComponent(value)}`
+    : value;
+  const parsed = harnessThinkingOptionIdSchema.safeParse(candidate);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function decodeEscapedDevinThinkingValue(id: string): string | undefined {
+  if (!id.startsWith(DEVIN_ESCAPED_THINKING_PREFIX)) return undefined;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(id.slice(DEVIN_ESCAPED_THINKING_PREFIX.length));
+  } catch {
+    return undefined;
+  }
+  return tryDevinThinkingOptionId(decoded) === id ? decoded : undefined;
+}
+
+function decodeLegacyDevinThinkingValue(id: string): string | undefined {
+  if (!id.startsWith(DEVIN_LEGACY_THINKING_PREFIX)) return undefined;
+  const encoded = id.slice(DEVIN_LEGACY_THINKING_PREFIX.length);
+  if (!encoded || !BASE64URL_PATTERN.test(encoded)) return undefined;
+  const bytes = Buffer.from(encoded, "base64url");
+  let decoded: string;
+  try {
+    decoded = UTF8_STRICT_DECODER.decode(bytes);
+  } catch {
+    return undefined;
+  }
+  return Buffer.from(decoded, "utf8").toString("base64url") === encoded ? decoded : undefined;
+}
+
+/**
+ * Normal native ACP `thought_level` values are exposed verbatim. Values in the
+ * reserved `devin.` namespace are escaped reversibly with `devin.raw:` so they
+ * never collide with legacy `devin.<base64url>` IDs.
+ */
+export function devinThinkingOptionId(value: string): HarnessThinkingOptionId {
+  const id = tryDevinThinkingOptionId(value);
+  if (!id) throw new Error("Devin Thinking option value cannot be represented as a Thinking ID");
+  return id;
+}
+
+export function decodeDevinThinkingValue(id: HarnessThinkingOptionId): string | undefined {
+  if (id.startsWith(DEVIN_ESCAPED_THINKING_PREFIX)) {
+    return decodeEscapedDevinThinkingValue(id);
+  }
+  if (id.startsWith(DEVIN_LEGACY_THINKING_PREFIX)) {
+    const legacy = decodeLegacyDevinThinkingValue(id);
+    return legacy !== undefined && tryDevinThinkingOptionId(legacy) ? legacy : undefined;
+  }
+  return tryDevinThinkingOptionId(id) === id ? id : undefined;
+}
+
+export function canonicalDevinThinkingOptionId(
+  id: HarnessThinkingOptionId,
+): HarnessThinkingOptionId | undefined {
+  const nativeValue = decodeDevinThinkingValue(id);
+  return nativeValue === undefined ? undefined : tryDevinThinkingOptionId(nativeValue);
+}
+
+export function normalizeStoredDevinThinkingOptionId(
+  id: HarnessThinkingOptionId,
+  catalog: HarnessModelCatalog,
+  model?: HarnessModelRef,
+): HarnessThinkingOptionId | undefined {
+  const nativeValue = decodeLegacyDevinThinkingValue(id);
+  if (nativeValue === undefined) return undefined;
+  const canonical = tryDevinThinkingOptionId(nativeValue);
+  if (!canonical) return undefined;
+  if (model) {
+    const entry = catalogModelForRef(catalog, model);
+    if (!entry) return undefined;
+    if (entry.supportedThinkingOptionIds) {
+      return entry.supportedThinkingOptionIds.includes(canonical) ? canonical : undefined;
+    }
+    return catalog.thinkingOptionsScope === "activeModel"
+      ? canonical
+      : catalog.thinkingOptions.some((option) => option.id === canonical)
+        ? canonical
+        : undefined;
+  }
+  return catalog.thinkingOptionsScope === "activeModel"
+    ? canonical
+    : catalog.thinkingOptions.some((option) => option.id === canonical)
+      ? canonical
+      : undefined;
+}
 
 export function devinThinking(info: DevinSessionInfo) {
   // ACP ordering resolves ties. Names and IDs are not semantic categories.
@@ -87,19 +181,19 @@ export function devinThinking(info: DevinSessionInfo) {
   );
   const values =
     selector?.options.flatMap((entry) => ("value" in entry ? [entry] : entry.options)) ?? [];
-  const options = values.map(({ value, name }) => ({
-    id: devinThinkingOptionId(value),
-    label: name,
-  }));
-  if (options.length && !values.some(({ value }) => value === selector?.currentValue))
+  const options = values.flatMap(({ value, name }) => {
+    const id = tryDevinThinkingOptionId(value);
+    return id ? [{ id, label: name }] : [];
+  });
+  if (values.length && !values.some(({ value }) => value === selector?.currentValue))
     throw new Error("Devin Thinking current value is absent from its native options");
+  const current =
+    options.length && selector ? tryDevinThinkingOptionId(selector.currentValue) : undefined;
   return {
     selector,
     values,
     options,
-    ...(options.length && selector
-      ? { current: devinThinkingOptionId(selector.currentValue) }
-      : {}),
+    ...(current ? { current } : {}),
   };
 }
 

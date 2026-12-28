@@ -89,6 +89,7 @@ class FakePiRpcProcess extends EventEmitter {
   holdAborts = false;
   holdPrompts = false;
   holdSteers = false;
+  sessionName: string | undefined = undefined;
   nativeStartAfterState: "agent_start" | "compaction_start" | null = null;
   #heldAborts: Record<string, unknown>[] = [];
   #heldStates: Record<string, unknown>[] = [];
@@ -248,6 +249,11 @@ class FakePiRpcProcess extends EventEmitter {
     this.#output(value);
   }
 
+  crash(signal: NodeJS.Signals = "SIGKILL"): void {
+    this.signalCode = signal;
+    this.emit("exit", null, signal);
+  }
+
   emitAutonomousStart(responseId = "autonomous-pending"): void {
     this.#isStreaming = true;
     const message = {
@@ -360,6 +366,7 @@ class FakePiRpcProcess extends EventEmitter {
       this.#respond(command, {
         ...(this.#scenario === "missing-session-id" ? {} : { sessionId: this.#sessionId }),
         sessionFile: this.#sessionFile,
+        ...(this.sessionName === undefined ? {} : { sessionName: this.sessionName }),
         model: {
           provider: this.#provider,
           id:
@@ -518,7 +525,7 @@ class FakePiRpcProcess extends EventEmitter {
       this.#respond(command, {
         levels:
           this.#scenario === "malformed-thinking"
-            ? ["off", "invalid option"]
+            ? ["off", "invalid\noption"]
             : ["off", "low", "high"],
       });
       return;
@@ -1059,6 +1066,41 @@ function session(
     processAdapter,
   );
 }
+
+describe("Pi native session name", () => {
+  it("reads sessionName from get_state and forwards session_info_changed to the title handler", async () => {
+    const fake = new FakePiRpcProcess("manual-run");
+    fake.sessionName = "Refactor auth module";
+    const rpc = new PiRpcSession(
+      { cwd: process.cwd(), commandTimeoutMs: 2_000, closeTimeoutMs: 500 },
+      { spawn: () => fake as unknown as ChildProcessWithoutNullStreams },
+    );
+    const names: Array<string | null> = [];
+    rpc.setSessionTitleHandler((name) => names.push(name));
+    await rpc.start();
+    try {
+      expect(rpc.state.sessionName).toBe("Refactor auth module");
+      fake.emitFrame({ type: "session_info_changed", name: "Renamed session" });
+      fake.emitFrame({ type: "session_info_changed", name: "Renamed again" });
+      fake.emitFrame({ type: "session_info_changed" });
+      await waitFor(() => names.length === 3);
+      expect(names).toEqual(["Renamed session", "Renamed again", null]);
+      expect(rpc.state.sessionName).toBeNull();
+    } finally {
+      await rpc.close();
+    }
+  });
+
+  it("reports an unset sessionName as null rather than an absent state", async () => {
+    const rpc = session("manual-run");
+    await rpc.start();
+    try {
+      expect(rpc.state.sessionName).toBeNull();
+    } finally {
+      await rpc.close();
+    }
+  });
+});
 
 describe("Pi RPC child stdin", () => {
   it("faults the Session instead of throwing when the child closes stdin", async () => {
@@ -3678,6 +3720,54 @@ describe("Pi RPC Turn aggregation", () => {
       expect(native.exitCode).toBe(0);
       expect(onFault).toHaveBeenCalledTimes(1);
       await expect(rpc.runTurn("follow-up", () => undefined)).rejects.toThrow("unavailable");
+    } finally {
+      await rpc.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects a queued Steer when Pi exits unexpectedly", async () => {
+    const native = new FakePiRpcProcess("cancel-no-settle");
+    const rpc = new PiRpcSession(
+      { cwd: process.cwd(), cancelTimeoutMs: 10 },
+      { spawn: () => native as unknown as ChildProcessWithoutNullStreams },
+    );
+    try {
+      await rpc.start();
+      const turn = rpc.runTurn("crash me", () => undefined);
+      void turn.catch(() => undefined);
+      const steering = rpc.steer("queued steer");
+      void steering.catch(() => undefined);
+      await vi.waitFor(() => expect(native.commands).toContain("steer"));
+      native.crash();
+
+      await expect(steering).rejects.toThrow("Pi RPC exited");
+      await expect(turn).rejects.toThrow("Pi RPC exited");
+    } finally {
+      await rpc.close();
+    }
+  });
+
+  it("rejects a queued Steer when cancellation recovery times out", async () => {
+    vi.useFakeTimers();
+    const native = new FakePiRpcProcess("cancel-no-settle");
+    const rpc = new PiRpcSession(
+      { cwd: process.cwd(), cancelTimeoutMs: 10 },
+      { spawn: () => native as unknown as ChildProcessWithoutNullStreams },
+    );
+    try {
+      await rpc.start();
+      const turn = rpc.runTurn("cancel me", () => undefined);
+      void turn.catch(() => undefined);
+      native.holdAborts = true;
+      const steering = rpc.steer("queued steer");
+      void steering.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      void rpc.abort().catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(10);
+
+      await expect(turn).resolves.toEqual({ text: "", cancelled: true });
+      await expect(steering).rejects.toThrow("cancellation did not settle");
     } finally {
       await rpc.close();
       vi.useRealTimers();

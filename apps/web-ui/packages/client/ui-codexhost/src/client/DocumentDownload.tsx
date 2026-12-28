@@ -4,6 +4,7 @@ import {
   IconCheckOutlineRegular,
   IconCloseOutlineRegular,
   IconDownloadOutlineRegular,
+  StateDot,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
@@ -33,9 +34,10 @@ export function useFileDownloadState(
   filePath: string,
 ): { readonly item: DownloadItem | undefined; readonly recentlyDone: boolean } {
   const key = workspaceDownloadKey(sessionId, filePath);
-  const item = useSyncExternalStore(downloads.subscribe, () =>
-    downloads.getSnapshot().items.find((entry) => entry.key === key),
-  );
+  const item = useSyncExternalStore(downloads.subscribe, () => {
+    const items = downloads.getSnapshot().items.filter((entry) => entry.key === key);
+    return items.find((entry) => isActiveDownloadPhase(entry.phase)) ?? items[0];
+  });
   const [recentlyDone, setRecentlyDone] = useState(false);
 
   const isCompleted = item?.phase === "completed";
@@ -67,16 +69,12 @@ function progressPercent(item: DownloadItem): number | null {
 }
 
 function ProgressRing({ percent }: { readonly percent: number | null }): ReactNode {
-  const indeterminate = percent === null;
-  const offset = indeterminate
-    ? RING_CIRCUMFERENCE * 0.72
-    : RING_CIRCUMFERENCE * (1 - percent / 100);
+  if (percent === null) {
+    return <StateDot state="ongoing" size={16} inheritColor />;
+  }
+  const offset = RING_CIRCUMFERENCE * (1 - percent / 100);
   return (
-    <svg
-      className={indeterminate ? `${css.ring} ${css.ringSpin}` : css.ring}
-      viewBox="0 0 16 16"
-      aria-hidden="true"
-    >
+    <svg className={css.ring} viewBox="0 0 16 16" aria-hidden="true">
       <circle className={css.ringTrack} cx="8" cy="8" r={RING_RADIUS} />
       <circle
         className={css.ringArc}

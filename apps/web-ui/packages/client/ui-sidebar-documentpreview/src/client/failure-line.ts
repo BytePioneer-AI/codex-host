@@ -49,6 +49,22 @@ function failureReason(failure: RemoteFailure): string | undefined {
 }
 
 /**
+ * Return the target directory path when a workspace file failure reports that the
+ * path is a directory (`workspace-file/not-regular-file` with `kind: "directory"`).
+ */
+export function directoryPathFromFailure(
+  failure: RemoteFailure | undefined,
+  fallbackPath?: string,
+): string | undefined {
+  if (failure === undefined || failure.code !== "workspace-file/not-regular-file") return undefined;
+  const details = failure.details as
+    { readonly kind?: unknown; readonly path?: unknown } | undefined;
+  if (details?.kind !== "directory") return undefined;
+  if (typeof details.path === "string" && details.path.length > 0) return details.path;
+  return fallbackPath !== undefined && fallbackPath.length > 0 ? fallbackPath : ".";
+}
+
+/**
  * Say what went wrong, in terms of the file rather than of the transport.
  * @param t - namespace-bound translate.
  * @param failure - the settled Remote failure.

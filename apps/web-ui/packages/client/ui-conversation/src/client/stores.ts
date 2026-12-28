@@ -77,11 +77,12 @@ export function readConversationDraft(sessionId: SessionId): DraftSnapshot {
  * view-scoped store is unmounted, preserving saved view preferences.
  * @param sessionId - Session-scoped persistence suffix.
  * @param draft - semantic draft snapshot to store.
+ * @returns true when browser storage accepted the write.
  */
-export function writeConversationDraft(sessionId: SessionId, draft: DraftSnapshot): void {
+export function writeConversationDraft(sessionId: SessionId, draft: DraftSnapshot): boolean {
   const key = conversationStorageKey(sessionId);
   try {
-    if (typeof localStorage === "undefined") return;
+    if (typeof localStorage === "undefined") return false;
     let base: Record<string, unknown> = { view: null, viewRequest: null };
     const raw = localStorage.getItem(key);
     if (raw !== null) {
@@ -95,8 +96,24 @@ export function writeConversationDraft(sessionId: SessionId, draft: DraftSnapsho
       }
     }
     localStorage.setItem(key, JSON.stringify({ ...base, draft }));
+    return true;
   } catch {
     // Unavailable browser storage or quota failures match the store persistence contract.
+    return false;
+  }
+}
+
+/**
+ * Remove a superseded Session's persisted conversation entry (e.g., after a
+ * temporary draft binds to its canonical Host thread).
+ * @param sessionId - Session-scoped persistence suffix.
+ */
+export function clearConversationDraft(sessionId: SessionId): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.removeItem(conversationStorageKey(sessionId));
+  } catch {
+    // Unavailable browser storage matches the store persistence contract.
   }
 }
 
@@ -115,5 +132,31 @@ export function readConversationViewPreference(sessionId: SessionId): string | n
     return typeof stored.view === "string" ? stored.view : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Persist the preferred View id directly when the Session store is not yet mounted,
+ * preserving saved drafts and pending view requests.
+ */
+export function writeConversationViewPreference(sessionId: SessionId, view: string): void {
+  const key = conversationStorageKey(sessionId);
+  try {
+    if (typeof localStorage === "undefined") return;
+    let base: Record<string, unknown> = { draft: "", viewRequest: null };
+    const raw = localStorage.getItem(key);
+    if (raw !== null) {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+          base = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Corrupted or truncated JSON falls back to defaults so the view update still lands.
+      }
+    }
+    localStorage.setItem(key, JSON.stringify({ ...base, view }));
+  } catch {
+    // Unavailable browser storage or quota failures match the store persistence contract.
   }
 }

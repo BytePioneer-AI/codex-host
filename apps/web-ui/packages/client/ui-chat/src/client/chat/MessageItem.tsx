@@ -1,14 +1,24 @@
-import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  createContext,
+  memo,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { ReactNode } from "react";
+import { PencilEdit01Icon } from "@hugeicons/core-free-icons";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
-  parseAnnotatedMessage,
   responseAnnotationsOf,
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
+import {
+  formatBrowserAnnotationsPrompt,
+  type BrowserElementAnnotation,
+} from "@codexhost/shared-contracts/browser-annotation";
 import { unresolvedDelegationLabels } from "@codexhost/shared-contracts/mentions";
-import { parseGroupContextMessage } from "@codexhost/shared-contracts/group-chat";
-import { parseThreadWatchNoticeSections } from "@codexhost/shared-contracts/constants";
 import { ResponseAnnotationChip } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ResponseAnnotationLabels } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
@@ -19,13 +29,15 @@ import type { MessageImageSource } from "@deepseek-ai/dsh-client-ui-conversation
 import {
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
-  IconEditOutlineRegular,
   fileExtension,
   FileTypeIcon,
   JsonBlock,
   projectUserText,
   StateDot,
   TextShimmer,
+  useMarkdownDelegate,
+  useRowRunningFocus,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   SentMessageEditing,
@@ -35,8 +47,16 @@ import type {
   ChatViewSlotProps,
 } from "../contract/slots.ts";
 import { annotationLabels } from "../markdown-labels.ts";
-import type { ModelRetryNode, TurnErrorNode, UserMessageNode } from "../contract/snapshot.ts";
+import type {
+  ChatNodeStore,
+  ModelRetryNode,
+  TurnErrorNode,
+  UserMessageNode,
+} from "../contract/snapshot.ts";
+import { BrowserHandbackNotice } from "./BrowserHandbackNotice.tsx";
 import { GroupContextMessage } from "./GroupContextMessage.tsx";
+import { ScheduledRunNotice } from "./ScheduledRunNotice.tsx";
+import { UiCardReceiptNotice } from "./UiCardReceiptNotice.tsx";
 import { ThreadWatchNotice } from "./ThreadWatchNotice.tsx";
 import { CompactionItem } from "./CompactionItem.tsx";
 import { ContextInjectionRow } from "./ContextInjectionRow.tsx";
@@ -44,9 +64,11 @@ import { MessageIconActions } from "./MessageIconActions.tsx";
 import { clampMultiClickSelection } from "./response-selection.ts";
 import { useTurnMessageTime } from "./turn-message-time.ts";
 import { SentMessageEditor } from "./SentMessageEditor.tsx";
+import { SentBrowserAnnotationChips } from "./SentBrowserAnnotationChips.tsx";
+import { MessageRewindControl } from "./MessageRewindControl.tsx";
 import { fileNativePath, sentFileOpenPath, sentFileSizeLabel } from "./sent-file-open.ts";
 import { useUserBubbleCollapse } from "./use-user-bubble-collapse.ts";
-import { userBubbleText } from "./user-bubble-text.ts";
+import { resolveUserBubbleEnvelope, userBubbleText } from "./user-bubble-text.ts";
 import css from "./MessageItem.module.css";
 
 type UserImage = Extract<UserMessageNode["content"][number], { type: "image" }>;
@@ -56,6 +78,77 @@ type PresentedAttachment = (
   | { readonly type: "image"; readonly image: MessageImageSource }
   | { readonly type: "file"; readonly file: UserFile["attachment"] }
 ) & { readonly upload?: PendingSubmissionAttachment["upload"] };
+
+const UI_CARD_NODE_SOURCE_KIND = "codexhost-ui-card";
+const EMPTY_RENDERED_UI_CARD_IDS: ReadonlySet<string> = new Set();
+
+/** Card IDs currently rendered in the active chat transcript so duplicate 1:1 receipt bubbles stay hidden. */
+export const RenderedUiCardIdsContext = createContext<ReadonlySet<string>>(
+  EMPTY_RENDERED_UI_CARD_IDS,
+);
+
+function uiCardIdOfNode(node: ReturnType<ChatNodeStore["get"]>): string | undefined {
+  if (node === undefined || node.visibility === "hidden") return undefined;
+  if (node.kind === "ui-card") {
+    const data = node.data as { readonly cardId?: unknown } | undefined;
+    return typeof data?.cardId === "string" && data.cardId.length > 0 ? data.cardId : undefined;
+  }
+  if (node.kind === "user") {
+    const data = node.data as {
+      readonly source?: { readonly kind?: unknown; readonly cardId?: unknown };
+    };
+    if (
+      data.source?.kind === UI_CARD_NODE_SOURCE_KIND &&
+      typeof data.source.cardId === "string" &&
+      data.source.cardId.length > 0
+    ) {
+      return data.source.cardId;
+    }
+  }
+  return undefined;
+}
+
+/** Collect all UI Card IDs present in the currently loaded transcript window. */
+export function collectRenderedUiCardIds(
+  order: readonly string[],
+  nodeStore: ChatNodeStore,
+): ReadonlySet<string> {
+  let ids: Set<string> | undefined;
+  for (const key of order) {
+    const cardId = uiCardIdOfNode(nodeStore.get(key));
+    if (cardId !== undefined) {
+      ids ??= new Set();
+      ids.add(cardId);
+    }
+  }
+  return ids ?? EMPTY_RENDERED_UI_CARD_IDS;
+}
+
+/** Whether a transcript node is a plain 1:1 UI Card receipt already represented by a rendered card. */
+export function isSuppressedUiCardReceiptNode(
+  node: ReturnType<ChatNodeStore["get"]>,
+  renderedUiCardIds: ReadonlySet<string>,
+): boolean {
+  if (renderedUiCardIds.size === 0 || node === undefined) return false;
+  if (node.kind !== "user" && node.kind !== "steering") return false;
+  const data = node.data as {
+    readonly content?: readonly unknown[];
+    readonly responseAnnotations?: readonly unknown[];
+  };
+  if (!Array.isArray(data.content)) return false;
+  if (Array.isArray(data.responseAnnotations) && data.responseAnnotations.length > 0) {
+    return false;
+  }
+  const { rawTexts, attachments, rest } = contentParts(data.content);
+  if (attachments.length > 0 || rest.length > 0) return false;
+  const { uiCardReceipts, browserAnnotations } = resolveUserBubbleEnvelope(rawTexts);
+  if (browserAnnotations.length > 0) return false;
+  return (
+    uiCardReceipts !== null &&
+    uiCardReceipts.length > 0 &&
+    uiCardReceipts.every((receipt) => renderedUiCardIds.has(receipt.cardId))
+  );
+}
 
 function subscribeToNothing(): () => void {
   return () => undefined;
@@ -130,26 +223,23 @@ function AttachmentUploadProgress({
 }
 
 function contentParts(content: readonly unknown[]): {
-  text: string;
+  rawTexts: string[];
   attachments: PresentedAttachment[];
   rest: unknown[];
 } {
-  const texts: string[] = [];
+  const rawTexts: string[] = [];
   const attachments: PresentedAttachment[] = [];
   const rest: unknown[] = [];
   for (const block of content) {
     const b = block as { type?: string; text?: string; attachment?: unknown };
-    // The annotation block is context for the model, shown as chips beside
-    // the bubble instead of raw JSON inside it.
-    if (b.type === "text" && typeof b.text === "string")
-      texts.push(parseAnnotatedMessage(b.text).body);
+    if (b.type === "text" && typeof b.text === "string") rawTexts.push(b.text);
     else if (b.type === "image" && b.attachment !== undefined) {
       attachments.push({ type: "image", image: { attachment: (b as UserImage).attachment } });
     } else if (b.type === "file" && b.attachment !== undefined) {
       attachments.push({ type: "file", file: (b as UserFile).attachment });
     } else rest.push(block);
   }
-  return { text: texts.join(""), attachments, rest };
+  return { rawTexts, attachments, rest };
 }
 
 function retrySeconds(milliseconds: number): number {
@@ -218,11 +308,14 @@ function ModelRetryItem({
         : t("message.retry.scheduled");
   const seconds = active ? remainingSeconds : scheduledSeconds;
 
+  const focus = useRowRunningFocus();
+  const shimmer = active && (focus === null ? true : focus.shimmer);
+
   return (
     <details className={css.retryRow} data-active={active || undefined}>
       <summary className={css.retrySummary}>
         <span className={css.retryText} role="status">
-          <TextShimmer active={active}>
+          <TextShimmer active={shimmer}>
             {t("message.retry.status", { label, retry: node.retry, maximum, seconds })}
           </TextShimmer>
         </span>
@@ -275,6 +368,7 @@ function TurnMaxTokensItem({ t }: { t: ChatViewSlotProps["t"] }) {
 /** Right-aligned bubble shared by user and steering rows. */
 function UserStyleBubble({
   content,
+  bubbleKey,
   renderMessageImages,
   actions,
   pending = false,
@@ -291,6 +385,8 @@ function UserStyleBubble({
   t,
 }: {
   content: readonly unknown[];
+  /** Stable node key for preserving manual expand/collapse across virtual row unmount. */
+  bubbleKey?: string | undefined;
   /** Selected passages the message carried, shown above the bubble. */
   responseAnnotations?: readonly ResponseAnnotation[] | undefined;
   links?: ChatLinks | undefined;
@@ -298,7 +394,11 @@ function UserStyleBubble({
   editor?: ReactNode;
   renderMessageImages: ChatNodeOwnerProps["renderMessageImages"];
   /** Copy the displayed text; offer editing only for recoverable input. */
-  actions?: (copyText: string, sourceText: string | null) => ReactNode;
+  actions?: (
+    copyText: string,
+    sourceText: string | null,
+    browserAnnotations: readonly BrowserElementAnnotation[],
+  ) => ReactNode;
   /** Whether this is the Host-authoritative pre-admission steering projection. */
   pending?: boolean;
   /** Whether this is a local submission echo (invisible marker; the echo renders exactly like its durable replacement). */
@@ -314,26 +414,59 @@ function UserStyleBubble({
   onOpenFile?: ((path: string) => void) | undefined;
   t: ChatViewSlotProps["t"];
 }): ReactNode {
-  const { text, attachments: contentAttachments, rest } = contentParts(content);
+  const { rawTexts, attachments: contentAttachments, rest } = contentParts(content);
+  const {
+    text,
+    browserAnnotations,
+    notice,
+    browserHandback,
+    groupContext,
+    scheduleDelivery,
+    uiCardReceipts,
+  } = resolveUserBubbleEnvelope(rawTexts);
+  const renderedUiCardIds = useContext(RenderedUiCardIdsContext);
+  const visibleUiCardReceipts = uiCardReceipts
+    ? uiCardReceipts.filter((receipt) => !renderedUiCardIds.has(receipt.cardId))
+    : null;
+  const { resolveLink } = useMarkdownDelegate();
   const { copyText, editText = text, replies } = userBubbleText(text);
   const attachments = previewAttachments ?? contentAttachments;
   const compactImages = attachments.length > 1;
   const truncated = (total: number): string => t("json.truncated", { total });
   const showBubble = text !== "" || rest.length > 0;
-  const notice = parseThreadWatchNoticeSections(text);
-  const groupContext = notice ? null : parseGroupContextMessage(text);
-  const canCollapse = !notice && !groupContext && !editor && showBubble;
+  const isCenteredNotice = Boolean(notice || browserHandback);
+  const canCollapse =
+    !notice &&
+    !browserHandback &&
+    !groupContext &&
+    !scheduleDelivery &&
+    !uiCardReceipts &&
+    !editor &&
+    showBubble;
   const collapse = useUserBubbleCollapse(
     canCollapse,
     `${editText ?? text}\0${String(rest.length)}`,
+    bubbleKey,
   );
+  if (
+    uiCardReceipts &&
+    visibleUiCardReceipts !== null &&
+    visibleUiCardReceipts.length === 0 &&
+    !editor &&
+    attachments.length === 0 &&
+    rest.length === 0 &&
+    responseAnnotations.length === 0 &&
+    browserAnnotations.length === 0
+  ) {
+    return null;
+  }
   return (
     <div
-      className={notice ? css.noticeRow : css.userRow}
+      className={isCenteredNotice ? css.noticeRow : css.userRow}
       data-pending-steering={pending || undefined}
       data-submission-echo={echo || undefined}
     >
-      <div className={notice ? css.noticeStack : css.userStack}>
+      <div className={isCenteredNotice ? css.noticeStack : css.userStack}>
         {responseAnnotations.length > 0 && (
           <div className={css.annotationRow} data-message-annotations>
             {responseAnnotations.map((annotation, index) => (
@@ -345,6 +478,9 @@ function UserStyleBubble({
               />
             ))}
           </div>
+        )}
+        {browserAnnotations.length > 0 && (
+          <SentBrowserAnnotationChips annotations={browserAnnotations} t={t} />
         )}
         {attachments.length > 0 && (
           <div className={css.attachmentRow} data-message-attachments>
@@ -387,13 +523,67 @@ function UserStyleBubble({
                   />
                 ))}
               </div>
+            ) : browserHandback ? (
+              <div
+                className={css.structuredEnvelope}
+                onClick={(event) => {
+                  if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
+                }}
+              >
+                <BrowserHandbackNotice notice={browserHandback} t={t} />
+                {rest.map((block, i) => (
+                  <JsonBlock
+                    key={i}
+                    label={t("message.extraBlock")}
+                    payload={block}
+                    truncatedLabel={truncated}
+                  />
+                ))}
+              </div>
             ) : groupContext ? (
               <div
+                className={css.structuredEnvelope}
                 onClick={(event) => {
                   if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
                 }}
               >
                 <GroupContextMessage context={groupContext} t={t} />
+                {rest.map((block, i) => (
+                  <JsonBlock
+                    key={i}
+                    label={t("message.extraBlock")}
+                    payload={block}
+                    truncatedLabel={truncated}
+                  />
+                ))}
+              </div>
+            ) : scheduleDelivery ? (
+              <div
+                className={css.structuredEnvelope}
+                onClick={(event) => {
+                  if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
+                }}
+              >
+                <ScheduledRunNotice delivery={scheduleDelivery} t={t} />
+                {rest.map((block, i) => (
+                  <JsonBlock
+                    key={i}
+                    label={t("message.extraBlock")}
+                    payload={block}
+                    truncatedLabel={truncated}
+                  />
+                ))}
+              </div>
+            ) : uiCardReceipts ? (
+              <div
+                className={css.structuredEnvelope}
+                onClick={(event) => {
+                  if (event.detail >= 2) clampMultiClickSelection(event.currentTarget);
+                }}
+              >
+                {(visibleUiCardReceipts ?? uiCardReceipts).map((receipt) => (
+                  <UiCardReceiptNotice key={receipt.cardId} receipt={receipt} t={t} />
+                ))}
                 {rest.map((block, i) => (
                   <JsonBlock
                     key={i}
@@ -438,7 +628,7 @@ function UserStyleBubble({
                         references,
                         true,
                         unresolvedDelegationLabels(content),
-                        links?.resolve.autoLinkPattern,
+                        resolveLink ?? links?.resolve,
                       )}
                   {rest.map((block, i) => (
                     <JsonBlock
@@ -484,7 +674,7 @@ function UserStyleBubble({
           </div>
         )}
       </div>
-      {!notice && actions?.(copyText, editText)}
+      {!isCenteredNotice && actions?.(copyText, editText, browserAnnotations)}
     </div>
   );
 }
@@ -612,6 +802,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
   openFile,
   openSkill,
   messageEditing,
+  messageRewind,
   useProjection,
   links,
   sessionId,
@@ -629,6 +820,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
   return (
     <UserStyleBubble
       content={data.content}
+      bubbleKey={node.key}
       editor={
         messageEditing?.draft?.seq === data.seq ? (
           <SentMessageEditor editing={messageEditing} t={t} />
@@ -643,24 +835,45 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
       {...(data.referenceLabels === undefined ? {} : { referenceLabels: data.referenceLabels })}
       {...(data.skillNames === undefined ? {} : { skillNames: data.skillNames })}
       t={t}
-      actions={(text, sourceText) => (
+      actions={(text, sourceText, browserAnnotations) => (
         <MessageIconActions
           extraActions={
-            node.kind === "user" &&
-            sourceText !== null &&
-            messageEditing?.targetSeq === data.seq &&
-            !messageEditing.draft ? (
-              <button
-                type="button"
-                className={css.editAction}
-                aria-label={t("message.edit")}
-                title={t("message.edit")}
-                onClick={() =>
-                  messageEditing.begin(data.seq, sourceText, data.content, data.responseAnnotations)
-                }
-              >
-                <IconEditOutlineRegular />
-              </button>
+            node.kind === "user" ? (
+              <>
+                {messageRewind?.targets.has(data.seq) && (
+                  <MessageRewindControl
+                    seq={data.seq}
+                    fallbackText={
+                      browserAnnotations.length > 0
+                        ? formatBrowserAnnotationsPrompt(sourceText ?? text, browserAnnotations)
+                        : (sourceText ?? text)
+                    }
+                    rewind={messageRewind}
+                    t={t}
+                  />
+                )}
+                {sourceText !== null &&
+                  messageEditing?.targetSeq === data.seq &&
+                  !messageEditing.draft && (
+                    <button
+                      type="button"
+                      className={css.editAction}
+                      aria-label={t("message.edit")}
+                      title={t("message.edit")}
+                      onClick={() =>
+                        messageEditing.begin(
+                          data.seq,
+                          sourceText,
+                          data.content,
+                          data.responseAnnotations,
+                          browserAnnotations,
+                        )
+                      }
+                    >
+                      <UiIcon icon={PencilEdit01Icon} />
+                    </button>
+                  )}
+              </>
             ) : null
           }
           text={text}

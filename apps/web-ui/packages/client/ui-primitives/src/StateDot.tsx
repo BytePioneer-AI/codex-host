@@ -16,22 +16,39 @@ export type StateDotState = "done" | "warning" | "ongoing" | "error" | "idle";
  * element's own `animationstart` listener pins each restart.
  * @param element - the mounted loader, or null on unmount.
  */
-function syncSpinner(element: SVGSVGElement | null): void {
+function syncSpinner(element: HTMLElement | null): (() => void) | void {
   if (element === null) return;
-  pinSpinner(element);
-  element.addEventListener("animationstart", () => {
+  let frameId: number | null = null;
+  const onAnimationStart = (): void => {
     pinSpinner(element);
-  });
+  };
+  element.addEventListener("animationstart", onAnimationStart);
+  // Defer initial getAnimations() to the next animation frame so mounting a spinner
+  // never forces synchronous style recalc + layout mid-React-commit.
+  if (typeof requestAnimationFrame === "function") {
+    frameId = requestAnimationFrame(() => {
+      frameId = null;
+      if (element.isConnected) pinSpinner(element);
+    });
+  } else {
+    pinSpinner(element);
+  }
+  return () => {
+    if (frameId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(frameId);
+    }
+    element.removeEventListener("animationstart", onAnimationStart);
+  };
 }
 
 /**
- * Set the SVG's spin animation to start at document time zero.
+ * Set the loader's spin animation to start at document time zero.
  * @param element - the mounted loader.
  */
-function pinSpinner(element: SVGSVGElement): void {
+function pinSpinner(element: HTMLElement): void {
   // jsdom (the unit lane) implements no Web Animations despite lib.dom's
   // non-optional typing; the optional call leaves that lane unsynced.
-  const spinner = element as { getAnimations?: SVGSVGElement["getAnimations"] };
+  const spinner = element as { getAnimations?: HTMLElement["getAnimations"] };
   try {
     for (const animation of spinner.getAnimations?.({ subtree: true }) ?? [])
       animation.startTime = 0;
@@ -46,6 +63,7 @@ function pinSpinner(element: SVGSVGElement): void {
  * @param props.size - outer diameter in px; defaults to 14 for ongoing and 10 for solid states.
  * @param props.className - extra class for layout placement.
  * @param props.appearance - compact dot by default; step uses a filled check or hollow pending circle.
+ * @param props.inheritColor - when true on `ongoing`, inherit color from the enclosing control instead of forcing tertiary grey.
  * @returns the dot element (aria-hidden; pair with text for accessibility).
  */
 export function StateDot({
@@ -53,27 +71,36 @@ export function StateDot({
   size,
   className,
   appearance = "dot",
+  inheritColor = false,
 }: {
   state: StateDotState;
   size?: number | undefined;
   className?: string | undefined;
   appearance?: "dot" | "step";
+  inheritColor?: boolean | undefined;
 }) {
   const edge = size ?? (state === "ongoing" ? 14 : 10);
   if (state === "ongoing") {
     return (
-      <svg
+      <span
         ref={syncSpinner}
         className={clsx(css.spinner, className)}
         data-state="ongoing"
-        width={edge}
-        height={edge}
-        viewBox="0 0 24 24"
+        data-inherit-color={inheritColor || undefined}
+        style={{ width: edge, height: edge }}
         aria-hidden="true"
       >
-        <circle className={css.spinnerTrack} cx="12" cy="12" r="9.5" />
-        <circle className={css.spinnerArc} cx="12" cy="12" r="9.5" />
-      </svg>
+        <svg
+          width={edge}
+          height={edge}
+          style={{ width: "100%", height: "100%" }}
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+        >
+          <circle className={css.spinnerTrack} cx="12" cy="12" r="9.5" />
+          <circle className={css.spinnerArc} cx="12" cy="12" r="9.5" />
+        </svg>
+      </span>
     );
   }
   return (

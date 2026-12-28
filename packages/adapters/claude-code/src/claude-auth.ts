@@ -33,7 +33,11 @@ import {
   type ClaudeOAuthCredentials,
   type ClaudeSlotPayload,
 } from "./claude-auth-storage.js";
-import { resolveClaudeCodeExecutable } from "./command.js";
+import {
+  claudeCliInvocation,
+  resolveClaudeCodeExecutable,
+  withNodeRuntimeOnPath,
+} from "./command.js";
 import { closeClaudeProcessGroup } from "./process-fence.js";
 
 const claudeCodeHarnessId = harnessIdSchema.parse("claude-code");
@@ -198,9 +202,10 @@ function defaultSpawnLoginProcess(
   args: readonly string[],
   options: { env: NodeJS.ProcessEnv; cwd: string; detached: boolean },
 ): ChildProcess {
-  return spawn(executable, [...args], {
+  const invocation = claudeCliInvocation(executable, args);
+  return spawn(invocation.command, invocation.args, {
     cwd: options.cwd,
-    env: options.env,
+    env: withNodeRuntimeOnPath(options.env),
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
     detached: options.detached,
@@ -212,12 +217,13 @@ function defaultRunLogoutCommand(
   args: readonly string[],
   options: { env: NodeJS.ProcessEnv; timeoutMs: number },
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const invocation = claudeCliInvocation(executable, args);
   return new Promise((resolve, reject) => {
     execFile(
-      executable,
-      [...args],
+      invocation.command,
+      invocation.args,
       {
-        env: options.env,
+        env: withNodeRuntimeOnPath(options.env),
         timeout: options.timeoutMs,
         windowsHide: true,
         maxBuffer: 1024 * 1024,

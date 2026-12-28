@@ -706,4 +706,43 @@ describe("DevinTurnOutput answer boundaries", () => {
       liveCompleted.filter((item) => item.type === "agentMessage").map((item) => item.text),
     ).toEqual(["Before diff.", "After diff.", "After unknown."]);
   });
+
+  it("bypasses an in-flight inspection when refresh: true is requested", async () => {
+    const gate = Promise.withResolvers<typeof info>();
+    const updatedInfo: typeof info = {
+      ...info,
+      configOptions: [
+        {
+          ...info.configOptions[0]!,
+          options: [
+            ...info.configOptions[0]!.options,
+            { value: "gpt-5-4-pro", name: "GPT-5.4 Pro" },
+          ],
+        },
+        ...info.configOptions.slice(1),
+      ],
+    };
+    const open = vi
+      .spyOn(DevinTransport.prototype, "open")
+      .mockImplementationOnce(() => gate.promise)
+      .mockResolvedValueOnce(updatedInfo);
+    vi.spyOn(DevinTransport.prototype, "close").mockResolvedValue();
+    const adapter = new DevinAdapter();
+    try {
+      const stale = adapter.inspect();
+      const refreshed = await adapter.inspect({ refresh: true });
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(refreshed).toMatchObject({
+        status: "ready",
+        catalog: {
+          models: expect.arrayContaining([expect.objectContaining({ label: "GPT-5.4 Pro" })]),
+        },
+      });
+      gate.resolve(info);
+      await stale;
+      expect(await adapter.inspect()).toEqual(refreshed);
+    } finally {
+      await adapter.close();
+    }
+  });
 });

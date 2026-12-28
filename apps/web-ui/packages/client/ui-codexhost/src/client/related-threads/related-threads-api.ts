@@ -4,10 +4,14 @@ import {
   RELATED_THREADS_LIST_METHOD,
   RELATED_THREADS_READ_METHOD,
   RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
+  RELATED_THREADS_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD,
   RELATED_THREADS_SIDE_CHAT_SEND_METHOD,
+  RELATED_THREADS_TURN_DIFFS_METHOD,
 } from "@codexhost/shared-contracts/constants";
 import type {
+  RelatedSideChatTarget,
+  RelatedSideChatActionResponse,
   RelatedSideChatCreateRequest,
   RelatedSideChatCreateResponse,
   RelatedSideChatInterruptRequest,
@@ -21,6 +25,9 @@ import type {
   RelatedThreadProbeResponse,
   RelatedThreadReadRequest,
   RelatedThreadReadResponse,
+  RelatedThreadTurnDiffsRequest,
+  RelatedThreadTurnDiffsResponse,
+  WebFileDiff,
 } from "@codexhost/shared-contracts";
 
 export const RELATED_PARENT_UNAVAILABLE = "related-thread/parent-unavailable";
@@ -115,6 +122,18 @@ export function readRelatedThread(
   );
 }
 
+export async function readRelatedThreadTurnDiffs(
+  request: RelatedThreadTurnDiffsRequest,
+  signal?: AbortSignal,
+): Promise<WebFileDiff[]> {
+  const response = await callRelatedRpc<RelatedThreadTurnDiffsResponse>(
+    RELATED_THREADS_TURN_DIFFS_METHOD,
+    request as unknown as Record<string, unknown>,
+    signal,
+  );
+  return response.diffs;
+}
+
 export function probeHiddenRelatedThread(
   childId: string,
   signal?: AbortSignal,
@@ -148,6 +167,14 @@ export function sendSideChatMessage(
   );
 }
 
+export function deleteSideChat({
+  hostId,
+  parentId,
+  childId,
+}: RelatedSideChatTarget): Promise<RelatedSideChatActionResponse> {
+  return callRelatedRpc(RELATED_THREADS_SIDE_CHAT_DELETE_METHOD, { hostId, parentId, childId });
+}
+
 export function interruptSideChat(
   request: RelatedSideChatInterruptRequest,
   signal?: AbortSignal,
@@ -178,21 +205,108 @@ export interface SideChatModelCatalog {
   readonly default?: { readonly provider: string; readonly model: string };
 }
 
+const SIDE_CHAT_MODEL_CATALOG_TTL_MS = 30_000;
+let sideChatModelCatalogCache:
+  { readonly value: SideChatModelCatalog; readonly expiresAt: number } | undefined;
+let sideChatModelCatalogFlight:
+  | {
+      readonly controller: AbortController;
+      readonly promise: Promise<SideChatModelCatalog>;
+      callers: number;
+    }
+  | undefined;
+
+let sideChatModelCatalogGeneration = 0;
+
+export function clearSideChatModelCatalogCache(): void {
+  sideChatModelCatalogGeneration += 1;
+  sideChatModelCatalogCache = undefined;
+  sideChatModelCatalogFlight = undefined;
+}
+
 export async function loadSideChatModelCatalog(
   signal?: AbortSignal,
 ): Promise<SideChatModelCatalog> {
-  try {
-    return await callRelatedRpc<SideChatModelCatalog>(
-      "session/modelCatalog",
-      { hostId: "local" },
-      signal,
-    );
-  } catch (error) {
-    if (error instanceof RelatedThreadsApiError && error.code === "host/no-harness") {
-      return { groups: [] };
-    }
-    throw error;
+  if (signal?.aborted) {
+    throw signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
   }
+  if (sideChatModelCatalogCache !== undefined && Date.now() < sideChatModelCatalogCache.expiresAt) {
+    return sideChatModelCatalogCache.value;
+  }
+  if (sideChatModelCatalogFlight === undefined) {
+    const controller = new AbortController();
+    const generation = sideChatModelCatalogGeneration;
+    const created = {
+      controller,
+      promise: Promise.resolve({ groups: [] }) as Promise<SideChatModelCatalog>,
+      callers: 0,
+    };
+    const promise = (async (): Promise<SideChatModelCatalog> => {
+      try {
+        const value = await callRelatedRpc<SideChatModelCatalog>(
+          "session/modelCatalog",
+          { hostId: "local" },
+          controller.signal,
+        );
+        if (
+          generation === sideChatModelCatalogGeneration &&
+          sideChatModelCatalogFlight === created
+        ) {
+          sideChatModelCatalogCache = {
+            value,
+            expiresAt: Date.now() + SIDE_CHAT_MODEL_CATALOG_TTL_MS,
+          };
+        }
+        return value;
+      } catch (error) {
+        if (error instanceof RelatedThreadsApiError && error.code === "host/no-harness") {
+          return { groups: [] };
+        }
+        throw error;
+      }
+    })().finally(() => {
+      if (sideChatModelCatalogFlight === created) {
+        sideChatModelCatalogFlight = undefined;
+      }
+    });
+    created.promise = promise;
+    sideChatModelCatalogFlight = created;
+  }
+  const active = sideChatModelCatalogFlight;
+  active.callers += 1;
+  if (signal === undefined) {
+    return active.promise;
+  }
+  return new Promise<SideChatModelCatalog>((resolve, reject) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      active.callers -= 1;
+      if (active.callers <= 0) {
+        if (sideChatModelCatalogFlight === active) {
+          sideChatModelCatalogFlight = undefined;
+        }
+        active.controller.abort(signal.reason);
+      }
+      reject(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    active.promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 function resolveMuxWebSocketUrl(): string {

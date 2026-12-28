@@ -458,7 +458,7 @@ async function handleRpc(
 
   const workspaceRoot = await deps.resolveWorkspaceRoot(threadId, signal);
   if (signal.aborted || response.destroyed) return;
-  if (!workspaceRoot) {
+  if (workspaceRoot === undefined) {
     sendTypertError(
       response,
       rpcId,
@@ -563,7 +563,7 @@ async function handleDownload(
   }
   const workspaceRoot = await deps.resolveWorkspaceRoot(threadId, signal);
   if (signal.aborted || response.destroyed) return;
-  if (!workspaceRoot) {
+  if (workspaceRoot === undefined) {
     sendPlain(response, 404, "file unavailable", isHead);
     return;
   }

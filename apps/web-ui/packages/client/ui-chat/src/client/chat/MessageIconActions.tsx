@@ -3,9 +3,11 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
-  IconBranchOutlineRegular,
   IconCheckOutlineRegular,
   IconCopyOutlineRegular,
+  IconCornerDownLeftOutlineRegular,
+  IconForkOutlineRegular,
+  StateDot,
   Tooltip,
   writeClipboard,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -16,20 +18,26 @@ import { useCalendarDay } from "./use-calendar-day.ts";
 import css from "./MessageIconActions.module.css";
 
 export interface MessageIconActionsProps {
-  /** Plain text the copy action writes. */
-  text: string;
+  /** Plain text the copy action writes; omission hides the copy button. */
+  text?: string | undefined;
   /** Unix epoch ms for the clock label; omitted for transient messages. */
   time?: number | undefined;
   /** Clock before icons (user) or after (assistant). */
   clock: "start" | "end";
   /** Fork the session at this message; omission hides the branch action. */
   onBranch?: (() => void) | undefined;
+  /** Fork is actively running for this message; replaces the branch glyph with an inline spinner. */
+  branchPending?: boolean | undefined;
+  /** Another message in the same session is currently forking; disables concurrent branch clicks. */
+  branchDisabled?: boolean | undefined;
   /** The message is not a completed transcript tail, so branch stays visible but unavailable. */
   branchUnavailable?: boolean | undefined;
   /** Hand off conversation context from this message; omission hides the handoff action. */
   onHandoff?: (() => void) | undefined;
   /** The message is not a completed transcript tail, so handoff stays visible but unavailable. */
   handoffUnavailable?: boolean | undefined;
+  /** Append this completed reply into the parent main session draft; omission hides the action. */
+  onBringToMain?: (() => boolean) | undefined;
   /** Parent layout class composed onto the actions row. */
   className?: string | undefined;
   /**
@@ -51,9 +59,12 @@ export function MessageIconActions({
   time,
   clock,
   onBranch,
+  branchPending = false,
+  branchDisabled = false,
   branchUnavailable = false,
   onHandoff,
   handoffUnavailable = false,
+  onBringToMain,
   className,
   extraActions,
   t,
@@ -67,16 +78,19 @@ export function MessageIconActions({
   const copyPending = useRef(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyEpoch = useRef(0);
+  const [bringState, setBringState] = useState<"idle" | "added" | "failed">("idle");
+  const bringTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
       copyEpoch.current += 1;
       copyPending.current = false;
       if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+      if (bringTimer.current !== null) clearTimeout(bringTimer.current);
     },
     [],
   );
   const onCopy = useCallback(() => {
-    if (copied || copyPending.current) return;
+    if (text === undefined || copied || copyPending.current) return;
     const epoch = copyEpoch.current;
     copyPending.current = true;
     void writeClipboard(text).then((ok) => {
@@ -90,6 +104,31 @@ export function MessageIconActions({
       }, 1000);
     });
   }, [copied, text]);
+  const handleBringToMain = useCallback(() => {
+    if (onBringToMain === undefined || bringState === "added") return;
+    const ok = onBringToMain();
+    setBringState(ok ? "added" : "failed");
+    if (bringTimer.current !== null) clearTimeout(bringTimer.current);
+    bringTimer.current = window.setTimeout(() => {
+      bringTimer.current = null;
+      setBringState("idle");
+    }, 1000);
+  }, [bringState, onBringToMain]);
+  const bringLabel =
+    bringState === "added"
+      ? t("message.bringToMainAdded")
+      : bringState === "failed"
+        ? t("message.bringToMainFailed")
+        : t("message.bringToMain");
+  const branchBlocked = branchPending || branchDisabled || branchUnavailable;
+  const branchTooltipLabel =
+    branchPending || branchDisabled
+      ? t("message.branching")
+      : branchUnavailable
+        ? t("message.branchUnavailable")
+        : t("message.branch");
+  const branchAriaLabel = branchPending ? t("message.branching") : t("message.branch");
+  const showBranchUnavailableReason = !branchPending && !branchDisabled && branchUnavailable;
   const clockEl =
     time === undefined ? null : (
       <span className={clock === "start" ? css.timeStart : css.timeEnd}>
@@ -100,48 +139,82 @@ export function MessageIconActions({
     <div
       className={className === undefined ? css.actions : `${css.actions} ${className}`}
       data-clock={clock}
+      data-actions-busy={branchPending || undefined}
     >
       {clock === "start" ? clockEl : null}
-      <Tooltip label={copied ? t("copied") : t("copy")} side="bottom" portal>
-        <button
-          type="button"
-          className={css.action}
-          data-copied={copied || undefined}
-          aria-label={copied ? t("copied") : t("copy")}
-          onClick={onCopy}
-        >
-          <span className={css.copyGlyphStack} aria-hidden="true">
-            <span className={css.copyGlyph}>
-              <IconCopyOutlineRegular />
+      {text !== undefined && (
+        <Tooltip label={copied ? t("copied") : t("copy")} side="bottom" portal>
+          <button
+            type="button"
+            className={css.action}
+            data-copied={copied || undefined}
+            aria-label={copied ? t("copied") : t("copy")}
+            onClick={onCopy}
+          >
+            <span className={css.glyphStack} aria-hidden="true">
+              <span className={css.primaryGlyph}>
+                <IconCopyOutlineRegular aria-hidden="true" />
+              </span>
+              <span className={css.secondaryGlyph}>
+                <IconCheckOutlineRegular aria-hidden="true" />
+              </span>
             </span>
-            <span className={css.checkGlyph}>
-              <IconCheckOutlineRegular />
+          </button>
+        </Tooltip>
+      )}
+      {onBringToMain !== undefined && (
+        <Tooltip label={bringLabel} side="bottom" portal>
+          <button
+            type="button"
+            className={css.action}
+            data-copied={bringState === "added" || undefined}
+            data-action-bring-to-main=""
+            aria-label={bringLabel}
+            onClick={handleBringToMain}
+          >
+            <span className={css.glyphStack} aria-hidden="true">
+              <span className={css.primaryGlyph}>
+                <IconCornerDownLeftOutlineRegular aria-hidden="true" />
+              </span>
+              <span className={css.secondaryGlyph}>
+                <IconCheckOutlineRegular aria-hidden="true" />
+              </span>
             </span>
-          </span>
-        </button>
-      </Tooltip>
+          </button>
+        </Tooltip>
+      )}
       {extraActions}
       {onBranch !== undefined && (
-        <Tooltip
-          label={branchUnavailable ? t("message.branchUnavailable") : t("message.branch")}
-          side="bottom"
-          portal
-        >
+        <Tooltip label={branchTooltipLabel} side="bottom" portal>
           {/* Native disabled buttons do not deliver the hover/focus events Tooltip needs. */}
           <button
             type="button"
             className={css.action}
-            aria-label={t("message.branch")}
-            aria-disabled={branchUnavailable || undefined}
-            aria-describedby={branchUnavailable ? reasonId : undefined}
-            data-unavailable={branchUnavailable || undefined}
-            onClick={branchUnavailable ? undefined : onBranch}
+            data-action-branch=""
+            aria-label={branchAriaLabel}
+            aria-busy={branchPending || undefined}
+            aria-disabled={branchBlocked || undefined}
+            aria-describedby={showBranchUnavailableReason ? reasonId : undefined}
+            data-pending={branchPending || undefined}
+            data-unavailable={
+              (!branchPending && (branchUnavailable || branchDisabled)) || undefined
+            }
+            onClick={branchBlocked ? undefined : onBranch}
           >
-            <IconBranchOutlineRegular />
+            <span className={css.glyphStack} aria-hidden="true">
+              <span className={css.primaryGlyph}>
+                <IconForkOutlineRegular aria-hidden="true" />
+              </span>
+              <span className={css.secondaryGlyph}>
+                {branchPending ? (
+                  <StateDot state="ongoing" size={14} inheritColor className={css.branchSpinner} />
+                ) : null}
+              </span>
+            </span>
           </button>
         </Tooltip>
       )}
-      {onBranch !== undefined && branchUnavailable && (
+      {onBranch !== undefined && showBranchUnavailableReason && (
         <span id={reasonId} className={css.visuallyHidden}>
           {t("message.branchUnavailable")}
         </span>
@@ -162,7 +235,9 @@ export function MessageIconActions({
             data-action-handoff=""
             onClick={handoffUnavailable ? undefined : onHandoff}
           >
-            <HandoffSwapIcon />
+            <span className={css.glyph}>
+              <HandoffSwapIcon size={14} />
+            </span>
           </button>
         </Tooltip>
       )}

@@ -136,6 +136,11 @@ describe("DSH V4 journal", () => {
       "0.2.2-rc.4",
       "0.2.2-rc.5",
       "0.3.0-rc.1",
+      "0.3.0-rc.2",
+      "0.3.0-rc.3",
+      "0.3.0-rc.4",
+      "0.3.0-rc.5",
+      "0.4.0-rc.1",
       "1.0.0",
     ]) {
       const profile = deepSeekModernProfile(version);

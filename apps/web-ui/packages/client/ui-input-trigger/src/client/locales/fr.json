@@ -1,0 +1,14 @@
+{
+  "command": "Commandes",
+  "crumbs.aria": "Navigation dans les dossiers",
+  "drill.aria": "Parcourir le dossier",
+  "drill.hint": "Parcourir le dossier",
+  "drill.key": "Tab",
+  "loading": "Chargement…",
+  "search.aria": "Menu de recherche",
+  "search.empty": "Aucune correspondance",
+  "search.placeholder": "Rechercher commandes, compétences, Sessions ou agents…",
+  "skill": "Compétences",
+  "subagent": "Sous-agents",
+  "suggestions.aria": "Déclencher les suggestions"
+}

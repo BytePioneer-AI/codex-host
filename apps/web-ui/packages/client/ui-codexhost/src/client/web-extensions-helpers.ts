@@ -2,6 +2,7 @@
 import {
   HOST_EXTENSION_FEATURED_LIMIT,
   HOST_EXTENSION_MARKETPLACE_SORT_MODES,
+  isHostExtensionArchived,
   isHostExtensionCompatibleWithHost,
   rankHostExtensionCatalogEntries,
   selectFeaturedHostExtensions,
@@ -75,6 +76,7 @@ export const SORT_MODE_ORDER: readonly HostExtensionMarketplaceSortMode[] =
   HOST_EXTENSION_MARKETPLACE_SORT_MODES;
 
 export {
+  isHostExtensionArchived,
   isHostExtensionCompatibleWithHost,
   rankHostExtensionCatalogEntries,
   selectFeaturedHostExtensions,

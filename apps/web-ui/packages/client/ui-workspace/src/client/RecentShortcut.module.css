@@ -104,6 +104,12 @@
   .shortcut:active::before {
     background: color-mix(in srgb, var(--dsw-alias-button-ghost-active-fill) 82%, transparent);
   }
+
+  :global([data-phone-stage-active]) .shortcut::before {
+    background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 92%, transparent);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 .select:focus-visible,

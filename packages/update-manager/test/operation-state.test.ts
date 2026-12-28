@@ -11,6 +11,7 @@ import {
   discoverRecentCompletedUpdateStatus,
   isUpdateOperationActive,
   recoverUpdateOperationLock,
+  type BackgroundUpdateInstallation,
 } from "@codexhost/update-manager";
 
 const roots: string[] = [];
@@ -19,9 +20,10 @@ afterEach(async () => Promise.all(roots.splice(0).map((root) => rm(root, { recur
 async function status(
   root: string,
   name: string,
-  phase: "prepared" | "succeeded" | "failed",
+  phase: "prepared" | "waiting-for-exit" | "installing" | "restarting" | "succeeded" | "failed",
   updatedAt: number,
   serviceStopOutput?: string,
+  installation: BackgroundUpdateInstallation = "npm",
 ): Promise<string> {
   const directory = path.join(root, name);
   await mkdir(directory, { recursive: true });
@@ -31,7 +33,7 @@ async function status(
     JSON.stringify({
       schemaVersion: 1,
       version: "1.2.3",
-      installation: "npm",
+      installation,
       phase,
       updatedAt,
       ...(serviceStopOutput === undefined ? {} : { serviceStopOutput }),
@@ -169,6 +171,103 @@ describe("update operation state", () => {
     if (!recovered) throw new Error("dead owner operation lock was not recovered");
     await recovered.release();
   });
+
+  it.each(["waiting-for-exit", "installing", "restarting"] as const)(
+    "marks an interrupted %s status as failed with updater.log path when its owner is dead",
+    async (phase) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-interrupted-"));
+      roots.push(root);
+      const updatedAt = Math.floor(Date.now() / 1000) - 30;
+      const statusPath = await status(
+        root,
+        "update-interrupted",
+        phase,
+        updatedAt,
+        "Shared Host stopped\n",
+      );
+      const logPath = path.join(path.dirname(statusPath), "updater.log");
+      await writeFile(logPath, "codexhost updater: services stopped; starting installation\n");
+      await writeFile(
+        path.join(root, "active-update-v1.lock"),
+        `${JSON.stringify({ ownerPid: 999_999_999, statusPath })}\n`,
+      );
+
+      await recoverUpdateOperationLock(root);
+
+      expect(await isUpdateOperationActive(root)).toBe(false);
+      await expect(discoverRecentCompletedUpdateStatus(root)).resolves.toMatchObject({
+        statusPath,
+        status: {
+          phase: "failed",
+          updatedAt,
+          serviceStopOutput: "Shared Host stopped\n",
+          error: `Background Updater stopped unexpectedly during ${phase}; retry the update; updater log: ${logPath}`,
+        },
+      });
+      await cleanupTerminalUpdateState(root, {
+        now: (updatedAt + 200) * 1000,
+        retentionSeconds: 100,
+      });
+      await expect(discoverLatestUpdateStatus(root)).resolves.toBeNull();
+    },
+  );
+
+  it("finalizes an orphaned lockless installing status without disturbing a live owner", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-orphan-"));
+    roots.push(root);
+    const liveStatusPath = await status(root, "update-live", "installing", 100);
+    await writeFile(
+      path.join(root, "active-update-v1.lock"),
+      `${JSON.stringify({ ownerPid: process.pid, statusPath: liveStatusPath })}\n`,
+    );
+
+    await recoverUpdateOperationLock(root);
+    expect(await isUpdateOperationActive(root)).toBe(true);
+    expect(JSON.parse(await readFile(liveStatusPath, "utf8"))).toMatchObject({
+      phase: "installing",
+    });
+
+    await rm(path.join(root, "active-update-v1.lock"));
+    await recoverUpdateOperationLock(root);
+    expect(JSON.parse(await readFile(liveStatusPath, "utf8"))).toMatchObject({
+      phase: "failed",
+      updatedAt: 100,
+      error: "Background Updater stopped unexpectedly during installing; retry the update",
+    });
+  });
+
+  it.each([
+    ["windows-installer", "update.exe"],
+    ["macos-dmg", "update.dmg"],
+    ["linux-archive", "update.tar.gz"],
+  ] as const)(
+    "keeps only the latest completed %s package without losing diagnostics",
+    async (kind, file) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-packages-"));
+      roots.push(root);
+      const previous = await status(root, "update-1.2.3-old", "succeeded", 10, undefined, kind);
+      const log = path.join(path.dirname(previous), "updater.log");
+      await writeFile(log, "diagnostics");
+      const retry = await status(root, "update-1.2.3-retry", "failed", 20, undefined, kind);
+      const latest = await status(root, "update-1.2.3-latest", "failed", 30, undefined, kind);
+      const active = await status(root, "update-1.2.3-active", "installing", 5, undefined, kind);
+      await status(root, "update-1.2.3-incomplete", "failed", 40, undefined, kind);
+      const installer = (record: string) => path.join(path.dirname(record), file);
+      for (const record of [previous, retry, latest, active])
+        await writeFile(installer(record), "package");
+
+      await cleanupTerminalUpdateState(root, { now: 50_000 });
+
+      for (const record of [previous, retry]) {
+        await expect(readFile(installer(record))).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(readFile(record, "utf8")).resolves.toContain("1.2.3");
+      }
+      await expect(readFile(log, "utf8")).resolves.toBe("diagnostics");
+      for (const record of [latest, active]) {
+        await expect(readFile(installer(record), "utf8")).resolves.toBe("package");
+      }
+    },
+  );
 
   it("cleans only old terminal operation directories", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-clean-"));

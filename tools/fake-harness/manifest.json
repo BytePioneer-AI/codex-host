@@ -1,0 +1,9 @@
+{
+  "manifestVersion": 1,
+  "id": "fake-smoke",
+  "name": "Fake Smoke",
+  "version": "0.1.0",
+  "adapterApiVersion": 1,
+  "entry": "./plugin.mjs",
+  "icon": "./icon.svg"
+}

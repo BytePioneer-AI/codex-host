@@ -103,6 +103,38 @@
   font-size: 12px;
   line-height: 18px;
   cursor: default;
+  transform-origin: bottom center;
+}
+
+.panel[data-positioned="true"] {
+  animation: usagePanelEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+.panel[data-leaving="true"] {
+  pointer-events: none;
+  animation: usagePanelExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+@keyframes usagePanelEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, var(--dsw-enter-offset), 0) scale(var(--dsw-enter-scale));
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes usagePanelExit {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, var(--dsw-enter-offset), 0) scale(0.98);
+  }
 }
 
 .panel header {
@@ -573,5 +605,16 @@
 @media (max-width: 640px) {
   .anchor {
     max-width: min(280px, 56vw);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panel[data-positioned="true"],
+  .panel[data-leaving="true"] {
+    animation: none;
+  }
+
+  .resetCreditsUseButton {
+    transition: none;
   }
 }

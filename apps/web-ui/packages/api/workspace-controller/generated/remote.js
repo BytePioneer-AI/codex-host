@@ -30,16 +30,19 @@ const _deepseek_ai_dsh_api_workspace_controller_directoryPicker_pick_result$sche
 let _deepseek_ai_dsh_api_workspace_controller_workspace_archiveSession_parameter_0$schema$value
 const _deepseek_ai_dsh_api_workspace_controller_workspace_archiveSession_parameter_0$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_archiveSession_parameter_0$schema$value ??= z.object({
   'sessionId': z.intersection(z.string(), z.unknown()).readonly(),
-  'scope': z.union([z.undefined(), z.literal("single")]).readonly().optional(),
+  'scope': z.union([z.undefined(), z.literal("single"), z.literal("tree")]).readonly().optional(),
   'stopActivity': z.union([z.undefined(), z.literal(false), z.literal(true)]).readonly().optional(),
 }))
 let _deepseek_ai_dsh_api_workspace_controller_workspace_archiveSession_result$schema$value
 const _deepseek_ai_dsh_api_workspace_controller_workspace_archiveSession_result$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_archiveSession_result$schema$value ??= z.object({
   'archivedSessionIds': z.array(z.intersection(z.string(), z.unknown())).readonly(),
+  'failedSessionIds': z.array(z.intersection(z.string(), z.unknown())).readonly().optional(),
 }))
 let _deepseek_ai_dsh_api_workspace_controller_workspace_create_parameter_0$schema$value
 const _deepseek_ai_dsh_api_workspace_controller_workspace_create_parameter_0$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_create_parameter_0$schema$value ??= z.object({
   'path': z.string().readonly(),
+  'rootPaths': z.union([z.undefined(), z.array(z.string()).readonly()]).readonly().optional(),
+  'title': z.union([z.undefined(), z.string()]).readonly().optional(),
 }))
 let _deepseek_ai_dsh_api_workspace_controller_workspace_create_result$schema$value
 const _deepseek_ai_dsh_api_workspace_controller_workspace_create_result$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_create_result$schema$value ??= z.object({
@@ -53,6 +56,7 @@ const _deepseek_ai_dsh_api_workspace_controller_workspace_create_result$schema =
   'workspaceId': z.intersection(z.string(), z.unknown()).readonly(),
   'projectId': z.union([z.undefined(), z.string()]).readonly().optional(),
   'path': z.string().readonly(),
+  'rootPaths': z.union([z.undefined(), z.array(z.string()).readonly()]).readonly().optional(),
   'title': z.string().readonly(),
   'sessionIds': z.array(z.intersection(z.string(), z.unknown())).readonly(),
   'createdAt': z.string().readonly(),
@@ -131,6 +135,7 @@ const _deepseek_ai_dsh_api_workspace_controller_workspace_follow_result$schema =
   'workspaceId': z.intersection(z.string(), z.unknown()).readonly(),
   'projectId': z.union([z.undefined(), z.string()]).readonly().optional(),
   'path': z.string().readonly(),
+  'rootPaths': z.union([z.undefined(), z.array(z.string()).readonly()]).readonly().optional(),
   'title': z.string().readonly(),
   'sessionIds': z.array(z.intersection(z.string(), z.unknown())).readonly(),
   'createdAt': z.string().readonly(),
@@ -150,6 +155,7 @@ const _deepseek_ai_dsh_api_workspace_controller_workspace_follow_result$schema =
   'workspaceIds': z.union([z.undefined(), z.array(z.intersection(z.string(), z.unknown()))]).readonly().optional(),
 }))]).readonly().optional(),
   'threadSectionsV1': z.union([z.undefined(), z.literal(true)]).readonly().optional(),
+  'threadSectionsComplete': z.union([z.undefined(), z.literal(true)]).readonly().optional(),
 }).readonly(),
 }), z.object({
   'type': z.literal("upsert").readonly(),
@@ -163,6 +169,7 @@ const _deepseek_ai_dsh_api_workspace_controller_workspace_follow_result$schema =
   'workspaceId': z.intersection(z.string(), z.unknown()).readonly(),
   'projectId': z.union([z.undefined(), z.string()]).readonly().optional(),
   'path': z.string().readonly(),
+  'rootPaths': z.union([z.undefined(), z.array(z.string()).readonly()]).readonly().optional(),
   'title': z.string().readonly(),
   'sessionIds': z.array(z.intersection(z.string(), z.unknown())).readonly(),
   'createdAt': z.string().readonly(),
@@ -196,6 +203,7 @@ const _deepseek_ai_dsh_api_workspace_controller_workspace_follow_result$schema =
   'workspaceIds': z.union([z.undefined(), z.array(z.intersection(z.string(), z.unknown()))]).readonly().optional(),
 })).readonly(),
   'threadSectionsV1': z.union([z.undefined(), z.literal(true)]).readonly().optional(),
+  'threadSectionsComplete': z.union([z.undefined(), z.literal(true)]).readonly().optional(),
 })]))
 let _deepseek_ai_dsh_api_workspace_controller_workspace_initializeDefault_result$schema$value
 const _deepseek_ai_dsh_api_workspace_controller_workspace_initializeDefault_result$schema = () => (_deepseek_ai_dsh_api_workspace_controller_workspace_initializeDefault_result$schema$value ??= z.union([z.undefined(), z.object({
@@ -209,6 +217,7 @@ const _deepseek_ai_dsh_api_workspace_controller_workspace_initializeDefault_resu
   'workspaceId': z.intersection(z.string(), z.unknown()).readonly(),
   'projectId': z.union([z.undefined(), z.string()]).readonly().optional(),
   'path': z.string().readonly(),
+  'rootPaths': z.union([z.undefined(), z.array(z.string()).readonly()]).readonly().optional(),
   'title': z.string().readonly(),
   'sessionIds': z.array(z.intersection(z.string(), z.unknown())).readonly(),
   'createdAt': z.string().readonly(),
@@ -242,6 +251,7 @@ const _deepseek_ai_dsh_api_workspace_controller_workspace_insertSessionBefore_re
   'workspaceId': z.intersection(z.string(), z.unknown()).readonly(),
   'projectId': z.union([z.undefined(), z.string()]).readonly().optional(),
   'path': z.string().readonly(),
+  'rootPaths': z.union([z.undefined(), z.array(z.string()).readonly()]).readonly().optional(),
   'title': z.string().readonly(),
   'sessionIds': z.array(z.intersection(z.string(), z.unknown())).readonly(),
   'createdAt': z.string().readonly(),
@@ -305,6 +315,7 @@ const _deepseek_ai_dsh_api_workspace_controller_workspace_rename_result$schema =
   'workspaceId': z.intersection(z.string(), z.unknown()).readonly(),
   'projectId': z.union([z.undefined(), z.string()]).readonly().optional(),
   'path': z.string().readonly(),
+  'rootPaths': z.union([z.undefined(), z.array(z.string()).readonly()]).readonly().optional(),
   'title': z.string().readonly(),
   'sessionIds': z.array(z.intersection(z.string(), z.unknown())).readonly(),
   'createdAt': z.string().readonly(),

@@ -59,16 +59,40 @@ export function indexHostPackage(files: Map<string, Buffer>) {
   return { bytes, digest: sha256(bytes) };
 }
 
+const IGNORED_LOCAL_ROOT_DIRS = new Set([".git", "__macosx"]);
+const IGNORED_LOCAL_FILES = new Set([".ds_store", "thumbs.db"]);
+
+function isIgnoredLocalMetadata(
+  prefix: string,
+  entry: {
+    readonly name: string;
+    isDirectory(): boolean;
+    isFile(): boolean;
+    isSymbolicLink(): boolean;
+  },
+): boolean {
+  if (entry.isSymbolicLink()) return false;
+  const lower = entry.name.toLowerCase();
+  if (prefix === "") {
+    // Allow importing directly from a Git repo or git worktree (.git file) without staging VCS data.
+    if (lower === ".git" && (entry.isDirectory() || entry.isFile())) return true;
+    if (IGNORED_LOCAL_ROOT_DIRS.has(lower) && entry.isDirectory()) return true;
+  }
+  return IGNORED_LOCAL_FILES.has(lower) && entry.isFile();
+}
+
 /** Walk without following links; count directory entries as well as files. */
 async function* packageFiles(
   root: string,
   skipIndex = false,
   owned = false,
+  ignoreLocalMetadata = false,
 ): AsyncGenerator<string> {
   let count = 0;
   const canonical = new Set<string>();
   async function* walk(prefix: string): AsyncGenerator<string> {
     for (const entry of await readdir(path.join(root, prefix), { withFileTypes: true })) {
+      if (ignoreLocalMetadata && isIgnoredLocalMetadata(prefix, entry)) continue;
       const resource = hostExtensionResourcePathSchema.parse(
         prefix ? `${prefix}/${entry.name}` : entry.name,
       );
@@ -93,7 +117,7 @@ async function* packageFiles(
 export async function readLocalHostPackage(root: string, { owned = false } = {}) {
   const files = new Map<string, Buffer>();
   let size = 0;
-  for await (const resource of packageFiles(root, false, owned)) {
+  for await (const resource of packageFiles(root, false, owned, !owned)) {
     const bytes = await readHostFile(
       root,
       resource,

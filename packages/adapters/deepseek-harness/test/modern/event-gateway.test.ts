@@ -289,6 +289,43 @@ it("delivers a DSH 0.3.0 approval intent with its saved decisions", async () => 
   await gateway.close();
 });
 
+// DSH 0.3.0-rc.3 computer use gives its notices and approvals a deadline that DSH itself enforces.
+it("delivers a DSH 0.3.0-rc.3 question deadline and leaves its expiry to DSH", async () => {
+  const feed = new EventFeed();
+  const remote = new FakeRemote(feed);
+  const gateway = await startGateway(remote, feed);
+  const sink = sinkProbe();
+  const detach = gateway.attach("session-1", sink);
+  const notice = {
+    id: "cua-first-use",
+    question: "New feature: computer use",
+    detail: "DeepSeek Harness can now operate desktop apps for you.",
+    options: [{ label: "Got it" }],
+  };
+  const timeout = { id: "0b6f7a5e-8d1c-4c1e-9d55-6a0f1f9a2b3c" };
+  feed.push({ ...question("event-notice"), request: { questions: [notice], timeout } });
+  feed.push({
+    ...question("event-consent"),
+    request: { questions: [rememberedApprovalQuestion()], timeout },
+  });
+  await vi.waitFor(() => expect(sink.deliveries).toHaveLength(2));
+  expect(sink.deliveries.map(({ request }) => request)).toMatchObject([
+    { questions: [notice], timeout },
+    { questions: [{ id: "consent" }], timeout },
+  ]);
+
+  // DSH rejects an expired question itself and cancels its event; a late answer is not sent.
+  feed.push({ type: "cancel", eventId: "event-consent" });
+  await vi.waitFor(() => expect(sink.cancelled).toEqual(["event-consent"]));
+  const expired = sink.deliveries[1];
+  if (expired?.type !== "question") throw new Error("expected question delivery");
+  await expired.respond({ answers: [{ id: "consent", selected: ["Allow once"] }] });
+  expect(remote.calls).toEqual([]);
+  expect(sink.faults).toEqual([]);
+  await detach();
+  await gateway.close();
+});
+
 it("delivers a DSH 0.2.2 approval intent as fixed actions", async () => {
   const feed = new EventFeed();
   const remote = new FakeRemote(feed);
@@ -753,6 +790,12 @@ describe("DeepSeek Harness Modern event gateway", () => {
       { questions: [validQuestion], wait: null },
       { questions: [validQuestion], wait: "call-1" },
       { questions: [validQuestion], expiresAt: 1 },
+      { questions: [validQuestion], timeout: {} },
+      { questions: [validQuestion], timeout: { id: "" } },
+      { questions: [validQuestion], timeout: { id: "deadline-1", remainingMs: 30_000 } },
+      { questions: [validQuestion], timeout: "deadline-1" },
+      { questions: [validQuestion], timeout: null },
+      { questions: [validQuestion], wait: { callId: "call-1" }, timeout: { id: "deadline-1" } },
     ];
     const broken = malformedRequests.map((request, index) => {
       const sink = sinkProbe();

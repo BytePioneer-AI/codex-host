@@ -1,4 +1,13 @@
-import { lstat, mkdir, readFile, realpath, stat, unlink, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { isIP } from "node:net";
 import path from "node:path";
 import {
@@ -47,9 +56,11 @@ const ZIP_RETRIES = 2;
 const ICON_TIMEOUT_MS = 12_000;
 const ICON_RETRIES = 1;
 const ICON_MEMORY_LIMIT = 200;
+const ICON_DISK_LIMIT = 256;
 const SCREENSHOT_TIMEOUT_MS = 15_000;
 const SCREENSHOT_RETRIES = 1;
 const SCREENSHOT_MEMORY_LIMIT = 64;
+const SCREENSHOT_DISK_LIMIT = 96;
 const IMAGE_FAIL_BACKOFF_MS = 60_000;
 const STATS_MAX_BYTES = 256 * 1024;
 const STATS_TIMEOUT_MS = 2_000;
@@ -139,9 +150,24 @@ interface CatalogScopeState {
   catalogGeneration: number;
   cacheWrittenGeneration: number;
   diskCatalogWriteQueue: Promise<void>;
+  released?: boolean;
 }
 
 const catalogScopes = new Map<string, CatalogScopeState>();
+
+/** After the last user of this directory closes, drain writes before removing it. */
+export async function releaseHostExtensionCatalog(dataDir: string): Promise<void> {
+  const prefix = `${path.resolve(dataDir)}\0`;
+  const writes: Promise<void>[] = [];
+  for (const [key, scope] of catalogScopes) {
+    if (!key.startsWith(prefix)) continue;
+    // A late primary response or stats backfill can outlive the foreground fetch.
+    scope.released = true;
+    catalogScopes.delete(key);
+    writes.push(scope.diskCatalogWriteQueue);
+  }
+  await Promise.all(writes);
+}
 
 function resolveCatalogScope(
   dataDir: string | undefined,
@@ -220,6 +246,7 @@ function createCatalogImageCache({
   cacheSubdir,
   maxBytes,
   memoryLimit,
+  diskLimit,
   label,
   timeoutMs,
   retries,
@@ -228,6 +255,7 @@ function createCatalogImageCache({
   cacheSubdir: string;
   maxBytes: number;
   memoryLimit: number;
+  diskLimit: number;
   label: "icon" | "screenshot";
   timeoutMs: number;
   retries: number;
@@ -236,10 +264,11 @@ function createCatalogImageCache({
   const memoryCache = new Map<string, CachedCatalogIcon>();
   const pendingDownloads = new Map<string, Promise<CachedCatalogIcon>>();
   const retryAt = new Map<string, number>();
+  const pruneInFlight = new Set<string>();
 
-  const remember = (hash: string, image: CachedCatalogIcon): CachedCatalogIcon => {
-    memoryCache.delete(hash);
-    memoryCache.set(hash, image);
+  const remember = (memKey: string, image: CachedCatalogIcon): CachedCatalogIcon => {
+    memoryCache.delete(memKey);
+    memoryCache.set(memKey, image);
     if (memoryCache.size > memoryLimit) {
       const oldest = memoryCache.keys().next().value;
       if (oldest !== undefined) memoryCache.delete(oldest);
@@ -247,15 +276,52 @@ function createCatalogImageCache({
     return image;
   };
 
-  return async function fetchCachedImage({
+  const pruneDiskCache = (cacheDir: string): void => {
+    if (diskLimit <= 0 || pruneInFlight.has(cacheDir)) return;
+    pruneInFlight.add(cacheDir);
+    void (async () => {
+      try {
+        const names = await readdir(cacheDir);
+        const imgFiles = names.filter((name) => name.endsWith(".img"));
+        if (imgFiles.length <= diskLimit) return;
+        const stats = await Promise.all(
+          imgFiles.map(async (name) => {
+            const fullPath = path.join(cacheDir, name);
+            const info = await stat(fullPath).catch(() => undefined);
+            return info?.isFile() ? { fullPath, mtimeMs: info.mtimeMs } : undefined;
+          }),
+        );
+        const files = stats
+          .filter((entry): entry is { fullPath: string; mtimeMs: number } => entry !== undefined)
+          .sort((a, b) => a.mtimeMs - b.mtimeMs);
+        const excess = files.length - diskLimit;
+        for (let i = 0; i < excess; i += 1) {
+          await unlink(files[i]!.fullPath).catch(() => undefined);
+        }
+      } catch {
+        // Best-effort bounded disk cache eviction.
+      } finally {
+        pruneInFlight.delete(cacheDir);
+      }
+    })();
+  };
+
+  async function fetchCachedImage({
     dataDir,
     url,
+    id,
+    version,
     signal,
   }: {
     dataDir: string;
     url: string;
+    id?: string | undefined;
+    version?: string | undefined;
     signal?: AbortSignal | undefined;
   }): Promise<CachedCatalogIcon> {
+    if (id !== undefined && !hostExtensionIdSchema.safeParse(id).success) {
+      throw new ExtensionDownloadError(`Invalid catalog ${label} extension id`);
+    }
     const parsedUrl = desktopExtensionHttpUrlSchema.safeParse(url);
     if (!parsedUrl.success) {
       throw new ExtensionDownloadError("Expected a credential-free HTTP(S) URL");
@@ -267,30 +333,36 @@ function createCatalogImageCache({
     if (isPrivateOrLoopbackHostname(targetUrl.hostname)) {
       throw new ExtensionDownloadError("Unsafe download URL");
     }
-    const hash = sha256(Buffer.from(targetUrl.href, "utf8"));
-    const memoryHit = memoryCache.get(hash);
+    const normalizedVersion = version?.trim() ?? "";
+    const keyMaterial =
+      id !== undefined ? `${id}\0${normalizedVersion}\0${targetUrl.href}` : targetUrl.href;
+    const hash = sha256(Buffer.from(keyMaterial, "utf8"));
+    const resolvedDataDir = path.resolve(dataDir);
+    const memKey = `${resolvedDataDir}\0${hash}`;
+    const memoryHit = memoryCache.get(memKey);
     if (memoryHit) {
-      return remember(hash, memoryHit);
+      return remember(memKey, memoryHit);
     }
 
-    const diskFile = path.join(dataDir, "cache", cacheSubdir, `${hash}.img`);
+    const cacheDir = path.join(resolvedDataDir, "cache", cacheSubdir);
+    const diskFile = path.join(cacheDir, `${hash}.img`);
     const diskInfo = await stat(diskFile).catch(() => undefined);
     if (diskInfo?.isFile() && diskInfo.size > 0 && diskInfo.size <= maxBytes) {
       const diskBytes = await readFile(diskFile).catch(() => undefined);
       if (diskBytes && diskBytes.length <= maxBytes) {
         const mimeType = detectRasterMimeType(diskBytes);
         if (mimeType) {
-          return remember(hash, { mimeType, bytes: diskBytes });
+          return remember(memKey, { mimeType, bytes: diskBytes });
         }
       }
     }
 
-    const retryUntil = retryAt.get(hash);
+    const retryUntil = retryAt.get(memKey);
     if (retryUntil !== undefined && Date.now() < retryUntil) {
       throw new ExtensionDownloadError(`Catalog ${label} temporarily unavailable`);
     }
 
-    let flight = pendingDownloads.get(hash);
+    let flight = pendingDownloads.get(memKey);
     if (!flight) {
       const created: Promise<CachedCatalogIcon> = (async (): Promise<CachedCatalogIcon> => {
         try {
@@ -309,39 +381,60 @@ function createCatalogImageCache({
           if (!mimeType) {
             throw new ExtensionDownloadError(`Unsupported catalog ${label} image signature`);
           }
-          retryAt.delete(hash);
-          const entry = remember(hash, { mimeType, bytes });
+          retryAt.delete(memKey);
+          const entry = remember(memKey, { mimeType, bytes });
           await atomicWriteFile(diskFile, bytes).catch(() => undefined);
+          pruneDiskCache(cacheDir);
           return entry;
         } catch (error) {
-          retryAt.set(hash, Date.now() + IMAGE_FAIL_BACKOFF_MS);
+          retryAt.set(memKey, Date.now() + IMAGE_FAIL_BACKOFF_MS);
           throw error;
         }
       })().finally(() => {
-        if (pendingDownloads.get(hash) === created) pendingDownloads.delete(hash);
+        if (pendingDownloads.get(memKey) === created) pendingDownloads.delete(memKey);
       });
       created.catch(() => undefined);
-      pendingDownloads.set(hash, created);
+      pendingDownloads.set(memKey, created);
       flight = created;
     }
 
     return raceWithSignal(flight, signal);
+  }
+
+  return {
+    fetch: fetchCachedImage,
+    clearMemory(dataDir?: string): void {
+      if (!dataDir) {
+        memoryCache.clear();
+        retryAt.clear();
+        return;
+      }
+      const prefix = `${path.resolve(dataDir)}\0`;
+      for (const key of [...memoryCache.keys()]) {
+        if (key.startsWith(prefix)) memoryCache.delete(key);
+      }
+      for (const key of [...retryAt.keys()]) {
+        if (key.startsWith(prefix)) retryAt.delete(key);
+      }
+    },
   };
 }
 
-const fetchCatalogIconImage = createCatalogImageCache({
+const catalogIconImageCache = createCatalogImageCache({
   cacheSubdir: "extension-icons",
   maxBytes: DESKTOP_EXTENSION_ICON_MAX_BYTES,
   memoryLimit: ICON_MEMORY_LIMIT,
+  diskLimit: ICON_DISK_LIMIT,
   label: "icon",
   timeoutMs: ICON_TIMEOUT_MS,
   retries: ICON_RETRIES,
 });
 
-const fetchCatalogScreenshotImage = createCatalogImageCache({
+const catalogScreenshotImageCache = createCatalogImageCache({
   cacheSubdir: "extension-screenshots",
   maxBytes: DESKTOP_EXTENSION_SCREENSHOT_MAX_BYTES,
   memoryLimit: SCREENSHOT_MEMORY_LIMIT,
+  diskLimit: SCREENSHOT_DISK_LIMIT,
   label: "screenshot",
   timeoutMs: SCREENSHOT_TIMEOUT_MS,
   retries: SCREENSHOT_RETRIES,
@@ -408,7 +501,7 @@ function enqueueDiskCatalogWrite(
   result: HostExtensionsCatalogResult,
   allowedCatalogUrls: readonly string[],
 ): void {
-  if (!dataDir) return;
+  if (!dataDir || scope.released) return;
   const run = scope.diskCatalogWriteQueue.then(() =>
     writeDiskCatalogCache(dataDir, result, allowedCatalogUrls),
   );
@@ -418,25 +511,37 @@ function enqueueDiskCatalogWrite(
 export async function fetchCachedCatalogIcon({
   dataDir,
   iconUrl,
+  id,
+  version,
   signal,
 }: {
   dataDir: string;
   iconUrl: string;
+  id?: string | undefined;
+  version?: string | undefined;
   signal?: AbortSignal | undefined;
 }): Promise<CachedCatalogIcon> {
-  return fetchCatalogIconImage({ dataDir, url: iconUrl, signal });
+  return catalogIconImageCache.fetch({ dataDir, url: iconUrl, id, version, signal });
+}
+
+export function clearCatalogIconMemoryCache(dataDir?: string): void {
+  catalogIconImageCache.clearMemory(dataDir);
 }
 
 export async function fetchCachedCatalogScreenshot({
   dataDir,
   screenshotUrl,
+  id,
+  version,
   signal,
 }: {
   dataDir: string;
   screenshotUrl: string;
+  id?: string | undefined;
+  version?: string | undefined;
   signal?: AbortSignal | undefined;
 }): Promise<CachedCatalogScreenshot> {
-  return fetchCatalogScreenshotImage({ dataDir, url: screenshotUrl, signal });
+  return catalogScreenshotImageCache.fetch({ dataDir, url: screenshotUrl, id, version, signal });
 }
 
 function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {

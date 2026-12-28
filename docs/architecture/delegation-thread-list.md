@@ -8,6 +8,8 @@
 
 - `--cwd-prefix <dir>` 列出工作区是该目录或其下任意目录的 Thread（POSIX 下给 `/` 即全部工作区；Windows 下按盘符根目录过滤，如 `C:\` 列出该盘符下全部工作区，`/` 会解析为当前盘符根目录）。路径判断要求工作区为绝对路径并按目录段边界匹配（`/work/proj` 包含 `/work/proj/worktrees/a` 和 `/work/proj/..cache`，不包含 `/work/projector`、空串或相对路径）。Registry 不带 cwd 读取全部工作区，底层对前缀外的行跳过详情与历史读取，Registry 再按路径包含关系过滤整页；页内过滤不补足，一页可能少于 `limit` 条甚至为空，仍按 `nextCursor` 继续直到 `null`。分页游标绑定规范化后的 `cwdPrefix`，换前缀或与非前缀查询混用游标时返回 `INVALID_ARGUMENT`。在 Registry 一处过滤，单注册、catalog 和多来源归并都不需要改动续读逻辑；在各来源内过滤会让多来源归并在前缀罕见时撞上每来源 256 页的请求界限。它不能与 `--cwd`、`--parent`、`--client`、`--ref`、`--host` 同时使用。
 - 工作区列表（不带 `--parent`、`--client`、`--ref`）的每一行增加：
+  - `status`：native Codex 行按官方 `thread/list` 的状态映射，`active` 为 `running`，`systemError` 为 `failed`，其余沿用 `completed`。列表不为确认失败而逐行读取历史。查询详情时，已有的最新 Turn 终态优先，无 Turn 时才用 `systemError` 判断失败。
+  - `roleSlug`、`roleName`：Thread 创建时保存的角色标识与名称，取自 `roleSnapshot`（与 `/v1/group/list` 成员项同名字段）；没有角色时省略这两个字段，本机外部记录、官方角色快照与共享行均按此透出。
   - `parentThreadId`：委派记录中的父 Thread；没有委派记录的 native Codex 子 Thread 用 Codex 自己报告的父 Thread。由其他 Host 共享、本机无委派记录的外部委派子 Thread，因共享行只携带 subagent 父关系而不携带委派父关系，不带 `parentThreadId`。跨 Host 列表的 compact/text 输出在渲染 `parent` 链接时携带对应 `hostId`。
   - `model`、`thinking`：native Codex 取官方 `thread/list` 行的 `model`、`reasoningEffort`；本机外部 Harness 取 Thread 当前的传输选择（已加载时用内存中的值，否则用 Mapping Store 记录），由其他 Host 共享的外部 Thread 取共享行携带的 `model`，格式与 `delegate start` 报告的一致。
 - 只有能读取 Turn 详情的 running 行再增加 `turnCount`（含正在跑的一轮）和 `turnStartedAt`（正在跑的一轮的开始时间）：

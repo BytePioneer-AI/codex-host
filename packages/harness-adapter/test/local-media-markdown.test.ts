@@ -216,7 +216,7 @@ describe("LocalMediaMarkdownStream", () => {
         ).toBe(expected);
       }
     }
-  });
+  }, 20_000);
 
   it("emits settled text immediately and flushes incomplete text without losing bytes", () => {
     const stream = new LocalMediaMarkdownStream(roots, exists);

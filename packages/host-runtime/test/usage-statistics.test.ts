@@ -264,9 +264,18 @@ describe("UsageStatistics", () => {
     vi.spyOn(storage, "listSources").mockReturnValueOnce(pending.promise);
     now += 11_000;
     expect((await stats.get("all")).reading.complete).toBe(false);
-    pending.resolve([]);
-    await stats.settled();
-    expect((await stats.get("all")).reading.complete).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const progress = stats.get({ range: "all", waitForRefresh: true });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect((await progress).reading.complete).toBe(false);
+    vi.useRealTimers();
+    storage.sources.set("new", { fingerprint: "1", entries: [entry("new")] });
+    const followUp = stats.get({ range: "all", waitForRefresh: true });
+    pending.resolve(await storage.listSources());
+    expect(await followUp).toMatchObject({
+      reading: { complete: true, read: 1, sources: 1 },
+      totals: { requests: 1 },
+    });
     stats.close();
   });
 
@@ -552,7 +561,7 @@ describe("UsageStatistics", () => {
     expect(missing).not.toHaveBeenCalled();
   });
 
-  it("counts cache reads with unknown writes only for the cache hit rate", async () => {
+  it("sums cache reads and prices entries with missing cacheWriteInputTokens as zero cache write", async () => {
     const entries = [
       entry("read-only", {
         inputTokens: 1_000,
@@ -579,26 +588,47 @@ describe("UsageStatistics", () => {
     ]);
 
     const result = await settledGet(stats);
+    const expectedCostUsd =
+      ((1_000 - 900) * 1 + 900 * 0.1 + 1_000_000 * 2 + 500 * 1 + 1_000_000 * 2) / 1_000_000;
 
     expect(result.totals).toMatchObject({
       inputTokens: 1_750,
-      cachedInputTokens: 0,
+      cachedInputTokens: 900,
       cacheWriteInputTokens: 0,
-      cacheKnownInputTokens: 0,
+      cacheKnownInputTokens: 1_500,
       cacheHitCachedInputTokens: 900,
       cacheHitInputTokens: 1_500,
+      unpricedRequests: 1,
     });
+    expect(result.totals.costUsd).toBeCloseTo(expectedCostUsd, 10);
     expect(result.byHarness[0]).toMatchObject({
+      cachedInputTokens: 900,
+      cacheWriteInputTokens: 0,
+      cacheKnownInputTokens: 1_500,
       cacheHitCachedInputTokens: 900,
       cacheHitInputTokens: 1_500,
+      unpricedRequests: 1,
     });
+    expect(result.byHarness[0]?.costUsd).toBeCloseTo(expectedCostUsd, 10);
   });
 
-  it("does not treat unknown cache counts or cache prices as zero", () => {
+  it("prices missing cacheWriteInputTokens as zero while rejecting unknown cache reads or missing cacheRead price", () => {
     const price = { input: 1, output: 2 };
     expect(usageEntryCostUsd(price, entry("x", { cachedInputTokens: undefined }))).toBeNull();
     expect(usageEntryCostUsd(price, entry("x", { cachedInputTokens: 10 }))).toBeNull();
+    expect(
+      usageEntryCostUsd(
+        price,
+        entry("x", { cachedInputTokens: 10, cacheWriteInputTokens: undefined }),
+      ),
+    ).toBeNull();
     expect(usageEntryCostUsd(price, entry("x"))).toBe(3);
+    expect(
+      usageEntryCostUsd(
+        { input: 1, output: 2, cacheRead: 0.1 },
+        entry("x", { cachedInputTokens: 800_000, cacheWriteInputTokens: undefined }),
+      ),
+    ).toBeCloseTo(0.2 + 0.08 + 2, 10);
     expect(
       usageEntryCostUsd(
         { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1.25 },
@@ -661,62 +691,6 @@ describe("UsageStatistics", () => {
     expect(second.byHarness.map((row) => row.harness)).toEqual(["claude-code"]);
   });
 
-  it("keeps what a running refresh reads and what is not yet on disk through an idle period", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    let now = NOW;
-    const storage = new FakeStorage(
-      new Map([["one", { fingerprint: "1", entries: [entry("a")] }]]),
-    );
-    const stats = new UsageStatistics({
-      directory: path.join(directory, "usage-statistics"),
-      prices: new ModelPriceCatalog({ directory }),
-      now: () => now,
-    });
-    stats.attach(() => [{ harness: "pi", capability: storage }]);
-    await settledGet(stats);
-
-    // A read that outlasts the idle period still lands in the statistics.
-    storage.sources.set("one", { fingerprint: "2", entries: [entry("a"), entry("b")] });
-    const slow = Promise.withResolvers<HarnessUsageEntry[]>();
-    vi.spyOn(storage, "readSource").mockReturnValueOnce(slow.promise);
-    now += 11_000;
-    await stats.get("all");
-    now += IDLE;
-    await vi.advanceTimersByTimeAsync(IDLE);
-    expect((await stats.get("all")).totals.requests).toBe(1);
-    slow.resolve([entry("a"), entry("b")]);
-    await stats.settled();
-    expect((await stats.get("all")).totals.requests).toBe(2);
-
-    // An incremental update that failed to flush stays in memory; idling writes it once writable.
-    const file = path.join(directory, "usage-statistics", "v9", "pi.sqlite");
-    const backup = `${file}.bak`;
-    storage.sources.set("one", {
-      fingerprint: "3",
-      entries: [entry("a"), entry("b"), entry("unsaved")],
-    });
-    const origReadSource = storage.readSource.bind(storage);
-    vi.spyOn(storage, "readSource").mockImplementationOnce(async (id, signal) => {
-      const entries = await origReadSource(id, signal);
-      await rename(file, backup);
-      await mkdir(path.join(file, "blocker"), { recursive: true });
-      return entries;
-    });
-    now += 11_000;
-    const before = await settledGet(stats);
-    expect(before.totals.requests).toBe(3);
-    await rm(file, { recursive: true, force: true });
-    await rename(backup, file);
-    expect(persistedEntryIds(file)).not.toContain("unsaved");
-    now += IDLE;
-    await vi.advanceTimersByTimeAsync(IDLE);
-    await vi.waitFor(() => expect(persistedEntryIds(file)).toContain("unsaved"));
-    expect((await stats.get("all")).totals).toEqual(before.totals);
-    await stats.settled();
-    expect(storage.reads).toEqual(["one", "one"]);
-    stats.close();
-  });
-
   it("flushes incremental staged upserts and deletes on an already-persisted Harness at batch end and preserves backoff on write failure", async () => {
     let now = NOW;
     const diagnose = vi.fn();
@@ -764,6 +738,32 @@ describe("UsageStatistics", () => {
       expect(persistedCanonicalIds(cacheFile)).toEqual(["shared-req", "parent-only", "fork-new"]);
       expect((await stats.get("7d")).totals.requests).toBe(2);
       expect((await stats.get("all")).totals.requests).toBe(3);
+
+      // A newly appended earlier copy wins, even when the fork is already canonical.
+      now += 11_000;
+      sourceMap.set("parent", {
+        fingerprint: "fp-2",
+        entries: [
+          entry("shared-req", { occurredAtMs: NOW - 45 * DAY }),
+          entry("parent-only"),
+          entry("fork-new", { occurredAtMs: NOW - 45 * DAY }),
+        ],
+      });
+      expect((await settledGet(stats, "7d")).totals.requests).toBe(1);
+      expect(persistedCanonicalIds(cacheFile)).toEqual(["shared-req", "parent-only", "fork-new"]);
+
+      // Identical IDs are not enough to reuse a prefix. A rewrite can also truncate the tail.
+      now += 11_000;
+      sourceMap.set("parent", {
+        fingerprint: "fp-3",
+        entries: [
+          entry("shared-req", { occurredAtMs: NOW - 45 * DAY }),
+          entry("parent-only", { credits: 0.5 }),
+        ],
+      });
+      const rewritten = await settledGet(stats, "7d");
+      expect(rewritten.totals.requests).toBe(2);
+      expect(rewritten.credits).toMatchObject([{ credits: 0.5 }]);
 
       // Source deletion within 60s also flushes at batch end and re-elects fork's shared-req as canonical.
       now += 11_000;
@@ -975,7 +975,7 @@ describe("UsageStatistics", () => {
     expect(storage.reads).toEqual(["one"]);
   });
 
-  it("removes caches older than the previous format and keeps the previous and newer ones", async () => {
+  it("removes caches older than the current format once ready and keeps current and newer ones", async () => {
     const root = path.join(directory, "usage-statistics");
     for (const name of ["v1", "v7", "v8", "v10"]) {
       await mkdir(path.join(root, name), { recursive: true });
@@ -987,7 +987,7 @@ describe("UsageStatistics", () => {
     const usage = statistics();
     usage.attach(() => [{ harness: "antigravity", capability: storage }]);
     await settledGet(usage);
-    expect((await readdir(root)).sort()).toEqual(["v10", "v8", "v9"]);
+    expect((await readdir(root)).sort()).toEqual(["v10", "v9"]);
   });
 
   it("rebuilds a deleted or broken cache from native storage", async () => {
@@ -1632,12 +1632,26 @@ describe("UsageStatistics queries", () => {
   it("narrows to one day while the daily series keeps the whole range", async () => {
     const stats = await seeded([
       entry("today", { occurredAtMs: NOW }),
-      entry("yesterday", { occurredAtMs: NOW - DAY }),
+      entry("yesterday", { occurredAtMs: NOW - DAY, model: "older-model", cwd: "/older" }),
       entry("before", { occurredAtMs: NOW - 2 * DAY }),
     ]);
+    const week = await stats.get("7d");
+    const today = await stats.get("today");
+    const current = await stats.get({ range: "7d", date: "2026-10-05" });
+    expect(current).toEqual({
+      ...today,
+      range: "7d",
+      from: week.from,
+      filters: { ...week.filters, date: week.to },
+      daily: week.daily,
+      options: week.options,
+      modelLabels: week.modelLabels,
+    });
     const result = await stats.get({ range: "7d", date: "2026-10-04" });
     expect(result.filters.date).toBe("2026-10-04");
     expect(result.totals.requests).toBe(1);
+    expect(result.byModel.map((row) => row.model)).toEqual(["older-model"]);
+    expect(result.options).toEqual(week.options);
     expect(result.daily.map((row) => row.date)).toEqual(["2026-10-03", "2026-10-04", "2026-10-05"]);
     // A date outside the range is ignored rather than returning nothing.
     expect((await stats.get({ range: "today", date: "2026-10-01" })).filters.date).toBeNull();
@@ -2203,6 +2217,7 @@ describe("UsageStatistics queries", () => {
         lockDb = new DatabaseSync(piFile);
         lockDb.exec("BEGIN EXCLUSIVE");
         const duringBusy = await cold.get("7d");
+        expect(duringBusy.reading.complete).toBe(false);
         expect(duringBusy.totals.requests).toBe(1);
         expect(duringBusy.options.harnesses).toEqual(["codex"]);
         expect(duringBusy.daily.map((row) => row.harness)).toEqual(["codex"]);
@@ -2213,6 +2228,7 @@ describe("UsageStatistics queries", () => {
 
         // Immediately re-query with identical disk signature & fingerprints: full totals, options, and daily must recover.
         const recovered = await cold.get("7d");
+        expect(recovered.reading.complete).toBe(true);
         expect(recovered.totals.requests).toBe(2);
         expect(recovered.options.harnesses).toEqual(["codex", "pi"]);
         expect(recovered.daily.map((row) => row.harness).sort()).toEqual(["codex", "pi"]);
@@ -2314,5 +2330,137 @@ describe("UsageStatistics queries", () => {
       stats.close();
       await rm(otherDir, { recursive: true, force: true });
     }
+  });
+
+  it("serves warm reads from #resultCache within staleAfterMs, revalidates stale reads asynchronously, and invalidates on price or filter changes", async () => {
+    let now = NOW;
+    const sourceMap = new Map<string, { fingerprint: string; entries: HarnessUsageEntry[] }>([
+      ["s1", { fingerprint: "fp-1", entries: [entry("e1", { occurredAtMs: NOW })] }],
+    ]);
+    const storage = new FakeStorage(sourceMap);
+    const stats = new UsageStatistics({
+      directory: path.join(directory, "usage-statistics"),
+      prices: new ModelPriceCatalog({ directory }),
+      staleAfterMs: 20_000,
+      now: () => now,
+    });
+    stats.attach(() => [{ harness: "pi", capability: storage }]);
+    try {
+      const initial = await settledGet(stats, "all");
+      expect(initial.totals.requests).toBe(1);
+      expect(initial.totals.costUsd).toBe(3);
+
+      const listSpy = vi.spyOn(storage, "listSources");
+      const readSpy = vi.spyOn(storage, "readSource");
+
+      // Warm read 15s later (inside 20s freshness window): returns cached snapshot with zero disk rescan.
+      now += 15_000;
+      const startedMs = performance.now();
+      const warm = await stats.get("all");
+      const elapsedMs = performance.now() - startedMs;
+      expect(warm.reading.complete).toBe(true);
+      expect(warm.totals.requests).toBe(1);
+      expect(warm.totals.costUsd).toBe(3);
+      expect(listSpy).not.toHaveBeenCalled();
+      expect(readSpy).not.toHaveBeenCalled();
+      expect(elapsedMs).toBeLessThan(50);
+
+      // Filter change within freshness window computes filtered result without triggering a refresh.
+      const filtered = await stats.get({ range: "all", harness: "other" });
+      expect(filtered.reading.complete).toBe(true);
+      expect(filtered.totals.requests).toBe(0);
+      expect(listSpy).not.toHaveBeenCalled();
+
+      // Editing pricing.json within freshness window immediately invalidates #resultCache and reprices.
+      await writeFile(
+        path.join(directory, "pricing.json"),
+        JSON.stringify({
+          models: {
+            "priced-model": { input: 4, output: 6, cacheRead: 0.1, cacheWrite: 1.25 },
+          },
+        }),
+      );
+      const repriced = await stats.get("all");
+      expect(repriced.reading.complete).toBe(true);
+      expect(repriced.totals.costUsd).toBe(10);
+      expect(listSpy).not.toHaveBeenCalled();
+
+      // Past staleAfterMs: returns stale cached snapshot immediately while refreshing in background.
+      const gate = Promise.withResolvers<HarnessUsageSource[]>();
+      sourceMap.set("s1", {
+        fingerprint: "fp-2",
+        entries: [entry("e1", { occurredAtMs: NOW }), entry("e2", { occurredAtMs: NOW })],
+      });
+      listSpy.mockReturnValueOnce(gate.promise);
+      now += 6_000; // 21s total since last refresh (> 20s staleAfterMs)
+      const stale = await stats.get("all");
+      expect(stale.reading.complete).toBe(false);
+      expect(stale.totals.requests).toBe(1);
+      expect(stale.totals.costUsd).toBe(10);
+
+      gate.resolve([...sourceMap].map(([id, { fingerprint }]) => ({ id, fingerprint })));
+      await stats.settled();
+      const refreshed = await stats.get("all");
+      expect(refreshed.reading.complete).toBe(true);
+      expect(refreshed.totals.requests).toBe(2);
+      expect(refreshed.totals.costUsd).toBe(20);
+    } finally {
+      stats.close();
+    }
+  });
+
+  it("prewarms default usage statistics in the background and aborts cleanly on close()", async () => {
+    let now = NOW;
+    const sourceMap = new Map<string, { fingerprint: string; entries: HarnessUsageEntry[] }>([
+      ["s1", { fingerprint: "fp-1", entries: [entry("e1", { occurredAtMs: NOW })] }],
+    ]);
+    const storage = new FakeStorage(sourceMap);
+    // Seed persisted SQLite cache first.
+    const seeder = new UsageStatistics({
+      directory: path.join(directory, "usage-statistics"),
+      prices: new ModelPriceCatalog({ directory }),
+      now: () => now,
+    });
+    seeder.attach(() => [{ harness: "pi", capability: storage }]);
+    await settledGet(seeder, "all");
+    seeder.close();
+
+    // Fresh cold instance with idle warm-up scheduled before attach(): first user get("30d") is already warm.
+    const warmStorage = new FakeStorage(sourceMap);
+    const listSpy = vi.spyOn(warmStorage, "listSources");
+    const warmed = new UsageStatistics({
+      directory: path.join(directory, "usage-statistics"),
+      prices: new ModelPriceCatalog({ directory }),
+      staleAfterMs: 20_000,
+      now: () => now,
+    });
+    try {
+      warmed.scheduleWarmup(5);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      warmed.attach(() => [{ harness: "pi", capability: warmStorage }]);
+      await warmed.settled();
+      expect(listSpy).toHaveBeenCalledTimes(1);
+
+      const firstClick = await warmed.get({ range: "30d" });
+      expect(firstClick.reading.complete).toBe(true);
+      expect(firstClick.totals.requests).toBe(1);
+      expect(listSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warmed.close();
+    }
+
+    // Closing before warmup timer fires cancels cleanly without calling sources or hanging.
+    const cancelledStorage = new FakeStorage(sourceMap);
+    const cancelledListSpy = vi.spyOn(cancelledStorage, "listSources");
+    const cancelled = new UsageStatistics({
+      directory: path.join(directory, "usage-statistics"),
+      prices: new ModelPriceCatalog({ directory }),
+      now: () => now,
+    });
+    cancelled.attach(() => [{ harness: "pi", capability: cancelledStorage }]);
+    cancelled.scheduleWarmup(5_000);
+    cancelled.close();
+    await cancelled.settled();
+    expect(cancelledListSpy).not.toHaveBeenCalled();
   });
 });

@@ -244,6 +244,51 @@ describe("HarnessAvailabilityCache", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+  it("drops loadTimeout placeholders from memory and disk, including legacy 0.65.0 entries", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "codexhost-avail-cache-"));
+    try {
+      const cachePath = path.join(dir, "cache.json");
+      await writeFile(
+        cachePath,
+        JSON.stringify({
+          schemaVersion: 1,
+          entries: {
+            "slow-agent": {
+              updatedAtMs: 1_000,
+              inspection: {
+                status: "unavailable",
+                error: {
+                  code: "unavailable",
+                  stage: "pluginLoad",
+                  message: "Harness plugin is unavailable (loadTimeout)",
+                  retryable: false,
+                },
+              },
+            },
+          },
+        }),
+        "utf8",
+      );
+      const cache = new HarnessAvailabilityCache(cachePath, { now: () => 1_050, flushDelayMs: 0 });
+      await expect(cache.get("slow-agent")).resolves.toBeUndefined();
+      await cache.set("new-slow", {
+        status: "unavailable",
+        error: {
+          code: "unavailable",
+          stage: "pluginLoad",
+          message: "Harness plugin is unavailable (loadTimeout)",
+          retryable: true,
+        },
+      });
+      await cache.flush();
+      const persisted = JSON.parse(await readFile(cachePath, "utf8")) as {
+        entries: Record<string, unknown>;
+      };
+      expect(persisted.entries).toEqual({});
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("AppServerHost availability SWR & cold history capabilities", () => {

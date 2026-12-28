@@ -458,6 +458,44 @@ describe("background update manager", () => {
     });
   });
 
+  it("persists expanded fetch cause and strips proxy credentials on download failure", async () => {
+    const root = await temporaryDirectory();
+    const common = await commonOptions(root);
+    const manager = createBackgroundUpdateManager({
+      platform: "darwin",
+      randomId: () => "failed-fetch-cause",
+      download: async () => {
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(
+            new Error(
+              "unable to verify the first certificate via http://alice:secret@proxy.corp:8080",
+            ),
+            { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" },
+          ),
+        });
+      },
+    });
+
+    await expect(
+      manager.prepareMacOsDmg({
+        ...common,
+        artifact: {
+          url: "https://downloads.example.test/codexhost.dmg",
+          sha256: "00".repeat(32),
+          size: 10,
+        },
+        appPath: path.join(root, "Applications", "codexhost.app"),
+      }),
+    ).rejects.toThrow("fetch failed");
+
+    const discovered = await discoverLatestUpdateStatus(common.stateDirectory);
+    expect(discovered?.status.phase).toBe("failed");
+    expect(discovered?.status.error).toContain("UNABLE_TO_VERIFY_LEAF_SIGNATURE");
+    expect(discovered?.status.error).toContain("http://proxy.corp:8080");
+    expect(discovered?.status.error).not.toContain("alice");
+    expect(discovered?.status.error).not.toContain("secret");
+  });
+
   it("strictly validates persisted status", async () => {
     const root = await temporaryDirectory();
     const statusPath = path.join(root, "status.json");

@@ -117,18 +117,30 @@ describes model-dependent reasoning levels; wire fields follow
   `configOptions`. Missing/unknown categories, `model_config` speed options,
   selector names/IDs and Model suffixes do not establish Thinking support.
   No usable selector means false capability and typed `unsupported`.
-- Preserve native labels and grouped values. Host IDs are the native values;
-  writes use the advertised selector `id`
-  and original `value` as `session/set_config_option`'s `configId`/`value`.
+- Preserve native labels and grouped values. Normal native `thought_level`
+  values are exposed verbatim as Host Thinking option IDs; native values
+  starting with the reserved `devin.` namespace are encoded reversibly as
+  `devin.raw:<encodeURIComponent(value)>`. Writes decode canonical, escaped,
+  or legacy `devin.<base64url>` IDs to the matching live native `value` and
+  send the advertised selector `id` and original `value` as
+  `session/set_config_option`'s `configId`/`value`.
+- Stored `devin.<base64url>` Thinking IDs are normalized through
+  `normalizeStoredThinkingOptionId` with strict canonical Base64URL and UTF-8
+  checks. Because Devin's catalog declares `thinkingOptionsScope: "activeModel"`,
+  options are verified against `supportedThinkingOptionIds` for the observed
+  active Model and syntactically normalized for other catalog Models until live
+  `thought_level` confirmation after Model selection.
 - Complete responses, `config_option_update` notifications and reloads replace
   effective state and available options. Selector removal clears Thinking;
   Model changes never replay old Thinking. Per-Model restrictions describe only
   the observed active Model. A missing mode selector preserves the latest
   native-confirmed permission mode. Faulted or closed reloads fail snapshot reads.
-- Create/resume hints apply Model first, then validate Thinking against its
-  returned options. Omitted hints preserve native state; stale or unconfirmed
-  hints fail opening and close the transport. Model discovery uses category
-  `model`, with the observed legacy `id: "model"` fallback.
+- Create, resume and rollback apply Model first, then validate Thinking against
+  the session's live `thought_level` options. Omitted hints preserve native
+  state; unavailable, malformed or unconfirmed hints fail opening and close the
+  transport. Rollback compares the final effective Thinking state by canonical
+  ID. Model discovery uses category `model`, with the observed legacy
+  `id: "model"` fallback.
 
 Coverage is hermetic, including synthetic ACP processes, not native Thinking
 acceptance. Actual Devin fields, idle/running selection, Model-dependent options

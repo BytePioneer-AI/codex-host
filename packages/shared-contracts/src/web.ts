@@ -32,6 +32,27 @@ export const webTurnDiffsRequestSchema = z.object({
 });
 export const webTurnDiffsResultSchema = z.object({ diffs: z.array(webFileDiffSchema) });
 
+export const webDeleteSessionSideChatsSchema = z.object({
+  sessionIds: z.array(z.string().min(1)).min(1),
+  confirmed: z
+    .array(
+      z.object({
+        parentId: z.string().min(1),
+        childId: z.string().min(1),
+        external: z.boolean(),
+        archived: z.boolean(),
+      }),
+    )
+    .min(1)
+    .optional(),
+});
+export type WebSessionSideChat = NonNullable<
+  z.infer<typeof webDeleteSessionSideChatsSchema>["confirmed"]
+>[number] & {
+  title: string;
+  running: boolean;
+};
+
 export const webThreadMarkdownRequestSchema = z.object({
   sessionId: z.string().min(1),
 });
@@ -40,6 +61,15 @@ export const webThreadMarkdownResultSchema = z.object({
   turnCount: z.number().int().nonnegative(),
 });
 export type WebThreadMarkdownResult = z.infer<typeof webThreadMarkdownResultSchema>;
+
+export const webThreadTreeDetachRequestSchema = z.object({
+  sessionId: z.string().trim().min(1),
+});
+export const webThreadTreeDetachResultSchema = z.object({
+  detached: z.boolean(),
+  previousParentThreadId: z.string().min(1).nullable(),
+});
+export type WebThreadTreeDetachResult = z.infer<typeof webThreadTreeDetachResultSchema>;
 
 export const webOpenParamsSchema = z.strictObject({
   /** Start or reuse background Web without opening an external browser window. */

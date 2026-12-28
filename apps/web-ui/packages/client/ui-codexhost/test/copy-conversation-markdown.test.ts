@@ -3,7 +3,7 @@ import {
   canCopySessionMarkdown,
   copyConversationMarkdownToClipboard,
 } from "../src/client/copy-conversation-markdown-action.tsx";
-import { en, zh } from "../src/client/locales.ts";
+import { en, zh } from "./locale-test-dicts.ts";
 
 describe("copy conversation as Markdown", () => {
   afterEach(() => {

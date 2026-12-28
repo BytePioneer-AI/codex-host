@@ -1057,3 +1057,107 @@
 .floatResize:hover::after {
   border-color: var(--dsw-alias-label-tertiary);
 }
+
+.float[data-dockkit-float-docking] {
+  opacity: 0.78;
+  box-shadow:
+    0 0 0 1.5px var(--dsw-alias-brand-primary-new-colorprimary-new-color),
+    var(--dsw-elevation-prominent);
+}
+
+.surface[data-dockkit-dragging] {
+  cursor: grabbing;
+}
+
+.dragGhost {
+  position: fixed;
+  z-index: 80;
+  pointer-events: none;
+  user-select: none;
+  box-sizing: border-box;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-label-primary);
+}
+
+.dragGhostPill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 220px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 92%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
+  box-shadow: var(--dsw-elevation-prominent);
+  animation: dockHintIn 120ms ease-out;
+}
+
+.dragGhostFloat {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--dsw-radius-panel);
+  border: 1.5px dashed var(--dsw-alias-brand-primary-new-colorprimary-new-color);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 84%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--dsw-elevation-prominent);
+  animation: dockHintIn 140ms ease-out;
+}
+
+.dragGhostHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 38px;
+  padding: 6px 10px 0 12px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l4);
+}
+
+.dragGhostTitle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.dragGhostBadge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--dsw-alias-brand-primary-new-colorprimary-new-color);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary-new-colorprimary-new-color) 12%,
+    transparent
+  );
+}
+
+.dragGhostBody {
+  flex: 1 1 auto;
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary-new-colorprimary-new-color) 4%,
+    transparent
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dragGhostPill,
+  .dragGhostFloat {
+    animation: none;
+  }
+}

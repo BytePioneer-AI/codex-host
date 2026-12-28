@@ -112,40 +112,49 @@ export function registerThreadReferenceDiscovery(ctx: Context): void {
           if (!supported(sessionId)) return [];
           // A query refinement shares one full catalog refresh, without opening any history.
           let refresh = req.menuEpoch === undefined ? undefined : openings.get(req.menuEpoch);
+          const startedFresh = refresh === undefined;
           if (refresh === undefined) {
             refresh = ctx.sessions.refresh();
             if (req.menuEpoch !== undefined) openings.set(req.menuEpoch, refresh);
           }
+          const buildRows = () => {
+            const list = ctx.sessions.list.getSnapshot();
+            const workspaces = ctx.workspaces.list.getSnapshot();
+            const index = threadIndexOf(list, workspaces);
+            const query = req.query.trim().toLowerCase();
+            const limit = query === "" ? EMPTY_QUERY_THREAD_LIMIT : NON_EMPTY_QUERY_THREAD_LIMIT;
+            const section = t("discovery.sessions");
+            const rows = [];
+            for (const entry of index) {
+              if (entry.id === sessionId) continue;
+              if (
+                query !== "" &&
+                !entry.titleLower.includes(query) &&
+                !entry.workspaceLower.includes(query)
+              )
+                continue;
+              rows.push({
+                name: entry.id,
+                label: entry.title,
+                value: entry.id,
+                showAlias: false,
+                section,
+                description: entry.workspace,
+                icon: "session" as const,
+              });
+              if (rows.length >= limit) break;
+            }
+            return rows;
+          };
+          const immediate = buildRows();
+          if (immediate.length > 0) {
+            if (startedFresh) void refresh.catch(() => undefined);
+            return immediate;
+          }
           await refresh;
           req.signal.throwIfAborted();
           if (!supported(sessionId)) return [];
-          const list = ctx.sessions.list.getSnapshot();
-          const workspaces = ctx.workspaces.list.getSnapshot();
-          const index = threadIndexOf(list, workspaces);
-          const query = req.query.trim().toLowerCase();
-          const limit = query === "" ? EMPTY_QUERY_THREAD_LIMIT : NON_EMPTY_QUERY_THREAD_LIMIT;
-          const section = t("discovery.sessions");
-          const rows = [];
-          for (const entry of index) {
-            if (entry.id === sessionId) continue;
-            if (
-              query !== "" &&
-              !entry.titleLower.includes(query) &&
-              !entry.workspaceLower.includes(query)
-            )
-              continue;
-            rows.push({
-              name: entry.id,
-              label: entry.title,
-              value: entry.id,
-              showAlias: false,
-              section,
-              description: entry.workspace,
-              icon: "session" as const,
-            });
-            if (rows.length >= limit) break;
-          }
-          return rows;
+          return buildRows();
         },
         onPick: (pick) => {
           const id = pick.candidate.value as SessionId | undefined;

@@ -133,12 +133,14 @@ export class SidebarBrowser {
   async syncCookies(
     sites: readonly string[],
     cookies: readonly SidebarBrowserCookieInput[],
+    options?: { readonly replace?: boolean },
   ): Promise<{
     mode: "applied" | "staged";
     appliedCount: number;
     stagedCount: number;
     skippedCount: number;
   }> {
+    const replace = options?.replace === true;
     const bySite = new Map<string, SidebarBrowserCookieInput[]>();
     for (const rawSite of sites) {
       const normalized = normalizeCookieSite(rawSite);
@@ -154,39 +156,43 @@ export class SidebarBrowser {
       list.push(cookie);
     }
 
-    const activeContext = this.context;
-    if (activeContext === undefined) {
+    const stageReplacement = () => {
+      if (replace) {
+        for (const site of bySite.keys()) {
+          this.addPendingClear(site);
+        }
+      }
       const stagedCount = this.stagePendingCookies(bySite);
       return {
-        mode: "staged",
+        mode: "staged" as const,
         appliedCount: 0,
         stagedCount,
         skippedCount: Math.max(0, cookies.length - stagedCount),
       };
+    };
+
+    const activeContext = this.context;
+    if (activeContext === undefined) {
+      return stageReplacement();
     }
 
     let context: BrowserContext;
     try {
       context = await activeContext;
     } catch {
-      const stagedCount = this.stagePendingCookies(bySite);
-      return {
-        mode: "staged",
-        appliedCount: 0,
-        stagedCount,
-        skippedCount: Math.max(0, cookies.length - stagedCount),
-      };
+      return stageReplacement();
     }
 
     const nowSec = Math.floor(this.nowFn() / 1000);
     let appliedCount = 0;
     let skippedCount = 0;
     for (const [site, siteCookies] of bySite) {
-      if (this.pendingClears.has(site)) {
+      if (replace || this.pendingClears.has(site)) {
         try {
           await context.clearCookies({ domain: domainRegExpForSite(site) });
           this.deletePendingClear(site);
         } catch {
+          if (replace) this.addPendingClear(site);
           // Leave pending clear in place to retry on next launch.
         }
       }

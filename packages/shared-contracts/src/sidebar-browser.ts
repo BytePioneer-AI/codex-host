@@ -446,6 +446,7 @@ export type SidebarBrowserCookieSyncRequest =
       readonly action: "sync";
       readonly sites: readonly string[];
       readonly cookies: readonly SidebarBrowserCookieInput[];
+      readonly replace?: boolean;
     }
   | {
       readonly action: "clear";
@@ -570,13 +571,19 @@ export function parseSidebarBrowserCookieSyncRequest(
       sites.push(normalized);
     }
   }
+  if (body.replace !== undefined && typeof body.replace !== "boolean") return undefined;
   const cookies: SidebarBrowserCookieInput[] = [];
   for (const rawCookie of body.cookies) {
     const parsed = parseSidebarBrowserCookieInput(rawCookie);
     if (!parsed || !siteSet.has(parsed.site)) return undefined;
     cookies.push(parsed);
   }
-  return { action: "sync", sites, cookies };
+  return {
+    action: "sync",
+    sites,
+    cookies,
+    ...(body.replace === undefined ? {} : { replace: body.replace }),
+  };
 }
 
 export type SidebarBrowserForwardScope = "local" | "remote";

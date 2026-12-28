@@ -159,10 +159,14 @@ describe("createCollabCookieSyncClient", () => {
         sameSite: "strict",
       };
       expect(await client.syncImportedCookies(["github.com"], [cookie])).toBe(true);
+      expect(await client.syncImportedCookies(["github.com"], [cookie], { replace: true })).toBe(
+        true,
+      );
       expect(await client.clearImportedSite("github.com")).toBe(true);
       expect(warn).not.toHaveBeenCalled();
 
-      expect(received).toHaveLength(2);
+      expect(received).toHaveLength(3);
+      expect((received[0]!.body as Record<string, unknown>).replace).toBeUndefined();
       expect(received[0]).toMatchObject({
         method: "POST",
         url: "/api/sidebar-browser/cookies",
@@ -187,6 +191,17 @@ describe("createCollabCookieSyncClient", () => {
         },
       });
       expect(received[1]).toMatchObject({
+        method: "POST",
+        url: "/api/sidebar-browser/cookies",
+        auth: "Bearer local-secret-tok",
+        origin: undefined,
+        body: {
+          action: "sync",
+          sites: ["github.com"],
+          replace: true,
+        },
+      });
+      expect(received[2]).toMatchObject({
         method: "POST",
         url: "/api/sidebar-browser/cookies",
         auth: "Bearer local-secret-tok",

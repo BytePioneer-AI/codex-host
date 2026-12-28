@@ -17,10 +17,15 @@ import type { ExtractedCookie } from "./types.js";
 
 const DEFAULT_SYNC_TIMEOUT_MS = 5_000;
 
+export interface CollabCookieSyncOptions {
+  readonly replace?: boolean;
+}
+
 export interface CollabCookieSyncClient {
   syncImportedCookies(
     sites: readonly string[],
     cookies: readonly ExtractedCookie[],
+    options?: CollabCookieSyncOptions,
   ): Promise<boolean>;
   clearImportedSite(site: string): Promise<boolean>;
 }
@@ -188,14 +193,20 @@ export function createCollabCookieSyncClient(
   };
 
   return {
-    async syncImportedCookies(sites, cookies) {
+    async syncImportedCookies(sites, cookies, options) {
       if (sites.length === 0) return true;
       const mapped = cookies
         .map(extractedCookieToCollabInput)
         .filter((item): item is SidebarBrowserCookieInput => item !== null);
       if (mapped.length === 0) return true;
+      const replace = options?.replace === true;
       return send(
-        { action: "sync", sites: [...sites], cookies: mapped },
+        {
+          action: "sync",
+          sites: [...sites],
+          cookies: mapped,
+          ...(replace ? { replace: true } : {}),
+        },
         `sync (${String(sites.length)} sites, ${String(mapped.length)} cookies)`,
       );
     },

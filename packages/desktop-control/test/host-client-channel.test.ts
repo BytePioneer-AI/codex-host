@@ -336,8 +336,73 @@ it("retries a read-only snapshot once on a transient socket error while never re
 
   await expect(channel.request("turn/start", { threadId: "thread-1" })).rejects.toMatchObject({
     code: -32093,
+    message: expect.stringContaining("CH connection lost"),
   });
   expect(rpcAttempts).toBe(1);
+
+  controller.close();
+});
+
+it("distinguishes per-request timeout from connection loss while keeping the channel online", async () => {
+  const { channel, hello } = await fixture();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let slowRequestAborted = false;
+
+  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.pathname === "/v1/events") {
+      return new Response(
+        new ReadableStream({
+          start(streamController) {
+            controller = streamController;
+            streamController.enqueue(encode(hello(1)));
+          },
+        }),
+      );
+    }
+    if (url.pathname === "/v1/rpc") {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as { method?: string };
+      if (payload.method === "codexhost/storage/worktrees/list") {
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              slowRequestAborted = true;
+              reject(init.signal?.reason ?? new DOMException("Timed out", "TimeoutError"));
+            },
+            { once: true },
+          );
+        });
+      }
+      if (payload.method === "thread/list") {
+        return Response.json({ result: { threads: [] } });
+      }
+      throw new TypeError("fetch failed: ECONNRESET");
+    }
+    throw new Error(`Unexpected path: ${url.pathname}`);
+  });
+
+  await channel.start();
+
+  // Per-request timeout while event stream stays connected reports timeout, not connection lost.
+  await expect(
+    channel.request("codexhost/storage/worktrees/list", { includeSizes: true }, 40),
+  ).rejects.toMatchObject({
+    code: -32093,
+    message: expect.stringMatching(
+      /CH request timed out.*still connected.*outcome may be unknown/i,
+    ),
+  });
+  expect(slowRequestAborted).toBe(true);
+
+  // Channel remains online and subsequent fast requests succeed immediately.
+  await expect(channel.request("thread/list", {})).resolves.toEqual({ threads: [] });
+
+  // Transport drop without timeout still reports connection lost.
+  await expect(channel.request("turn/start", { threadId: "thread-1" })).rejects.toMatchObject({
+    code: -32093,
+    message: expect.stringContaining("CH connection lost"),
+  });
 
   controller.close();
 });

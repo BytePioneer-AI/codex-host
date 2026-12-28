@@ -367,7 +367,11 @@ export class DesktopControlRequests {
   }
 
   /** Returns false when `request` is not a control request, leaving it to Thread routing. */
-  async handle(request: JsonRpcRequest, origin?: HostRequestOrigin): Promise<boolean> {
+  async handle(
+    request: JsonRpcRequest,
+    origin?: HostRequestOrigin,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
     if (isGroupMethod(request.method)) {
       this.#host.dispatchReply(request, () => this.#host.handleGroupRequest(request, origin));
       return true;
@@ -689,6 +693,7 @@ export class DesktopControlRequests {
         const activeHostBuildDirs = await readRunningSharedHostBuildDirs(this.#host.environment);
         const storageOptions = {
           environment: this.#host.environment,
+          ...(signal ? { signal } : {}),
           ...(activeHostBuildDirs.length > 0 ? { activeHostBuildDirs } : {}),
           ...(this.#host.listActiveWorktreePaths
             ? { activeWorktreePaths: () => this.#host.listActiveWorktreePaths!() }

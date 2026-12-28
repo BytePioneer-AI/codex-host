@@ -40,7 +40,11 @@ import { isNewTaskAdmissionMethod } from "./update-recovery-manifest.js";
 
 export interface ClientChannelTarget {
   readonly clientEvents: ClientChannelEvents;
-  handleClientRequest(method: string, params: unknown): Promise<unknown>;
+  handleClientRequest(
+    method: string,
+    params: unknown,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<unknown>;
   clientSnapshot(threadId: string, options?: ClientSnapshotOptions): Promise<ClientThreadSnapshot>;
   followNativeThread?(threadId: string): (() => void) | undefined;
   respondClient(input: ClientChannelResponse): Promise<{ resolved: boolean }>;
@@ -103,6 +107,7 @@ export async function startClientChannelServer(options: {
     { keepAliveTimeout: CLIENT_CHANNEL_KEEP_ALIVE_TIMEOUT_MS },
     (request, response) => {
       const reply = (status: number, value: unknown) => {
+        if (response.writableEnded || response.destroyed) return;
         response.writeHead(status, {
           "content-type": "application/json",
           "cache-control": "no-store",
@@ -256,7 +261,21 @@ export async function startClientChannelServer(options: {
               reply(200, { error: { code: -32601, message: "Client method is not available" } });
             }
           } else {
-            reply(200, await options.target.handleClientRequest(input.method, input.params));
+            const requestAbort = new AbortController();
+            const onResponseClose = () => {
+              if (!response.writableEnded) requestAbort.abort();
+            };
+            response.once("close", onResponseClose);
+            try {
+              reply(
+                200,
+                await options.target.handleClientRequest(input.method, input.params, {
+                  signal: requestAbort.signal,
+                }),
+              );
+            } finally {
+              response.off("close", onResponseClose);
+            }
           }
         } else if (url.pathname === "/v1/snapshot" && typeof input.threadId === "string") {
           const { threadId, ...snapshotOptions } = clientSnapshotRequestSchema.parse(input);

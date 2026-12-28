@@ -310,6 +310,7 @@ export function createNativeCapabilities(
 
   const cookieImport = createSidebarCookieImportController(ctx, {
     getSidebarSession: () => electron.session.fromPartition(SIDEBAR_BROWSER_PARTITION),
+    ...(ctx.getHomeLogin ? { getHomeLogin: () => ctx.getHomeLogin!() } : {}),
   });
 
   const downloads = createDownloadController(ctx, {

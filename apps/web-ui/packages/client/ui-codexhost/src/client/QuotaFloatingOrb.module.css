@@ -829,13 +829,14 @@
 
 @media (hover: none), (pointer: coarse) {
   .accountDragHandle {
+    width: 44px;
+    min-height: 44px;
+    margin-left: 0;
     opacity: 0.65;
   }
 
-  .accountDragHandle::before {
-    content: "";
-    position: absolute;
-    inset: -12px -14px;
+  .accountHead {
+    gap: 4px;
   }
 }
 
@@ -1055,6 +1056,12 @@
 .muteAction:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-secondary);
+}
+
+@media (pointer: coarse) {
+  .muteAction[data-quota-orb-reset-order] {
+    min-height: 44px;
+  }
 }
 
 /* On a phone the rail steps aside while the composer is in use: its own pop-ups (slash and

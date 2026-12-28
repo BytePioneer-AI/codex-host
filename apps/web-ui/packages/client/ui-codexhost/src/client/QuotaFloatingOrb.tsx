@@ -58,6 +58,7 @@ import {
   type OpsQuotaPeriodLabels,
 } from "./ops-strip-model.ts";
 import {
+  isSortableQuotaAccount,
   orderQuotaOrbAccounts,
   reorderQuotaOrbAccountKeys,
   shouldAvoidRightSidebarEdge,
@@ -1020,12 +1021,13 @@ export function QuotaFloatingOrb({
     activeKey: string,
     overKey: string,
   ): void => {
-    const nextOrder = reorderQuotaOrbAccountKeys(
-      visibleKeys,
-      opsPreferencesStore.getSnapshot().quotaOrbAccountOrder,
-      activeKey,
-      overKey,
-    );
+    const existingOrder = opsPreferencesStore.getSnapshot().quotaOrbAccountOrder;
+    const baseOrder =
+      existingOrder.length > 0
+        ? existingOrder
+        : accounts.filter(isSortableQuotaAccount).map((account) => account.accountKey);
+    const nextOrder = reorderQuotaOrbAccountKeys(visibleKeys, baseOrder, activeKey, overKey);
+    if (nextOrder === baseOrder) return;
     setQuotaOrbAccountOrder(nextOrder);
   };
 

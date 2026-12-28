@@ -24,6 +24,7 @@ import {
 } from "../src/client/ops-preferences-store.ts";
 import {
   harnessReportedAccountKeys,
+  isSortableQuotaAccount,
   orderQuotaOrbAccounts,
   reorderQuotaOrbAccountKeys,
 } from "../src/client/quota-orb-visibility.ts";
@@ -1773,6 +1774,73 @@ describe("quota orb hidden-account preferences", () => {
       "harness:antigravity:default",
       "codex:acct-1",
     ]);
+
+    // First reorder when a hidden account exists preserves its slot from the default order.
+    const firstMoveWithHidden = reorderQuotaOrbAccountKeys(
+      ["codex:acct-1", "harness:deepseek-harness:default", "harness:workbuddy-cn:default"],
+      accounts.map((item) => item.accountKey),
+      "harness:workbuddy-cn:default",
+      "codex:acct-1",
+    );
+    expect(firstMoveWithHidden).toEqual([
+      "harness:workbuddy-cn:default",
+      "harness:antigravity:default",
+      "codex:acct-1",
+      "harness:deepseek-harness:default",
+    ]);
+  });
+
+  it("distinguishes live placeholders by flag and keeps their default slots during ordering", () => {
+    const labels = {
+      fiveHour: "5 小时额度",
+      fiveHourShort: "5 小时",
+      sevenDay: "7 天额度",
+      sevenDayShort: "7 天",
+      daily: "日额度",
+      dailyShort: "日额度",
+      weekly: "周额度",
+      weeklyShort: "周额度",
+      monthly: "月额度",
+      monthlyShort: "月额度",
+      fallback: "额度",
+    };
+
+    const liveMerged = mergeLiveQuotaCredits(
+      [],
+      {
+        harnessId: "codex",
+        harnessName: "Codex",
+        accountCredits: { periodType: "unknown", creditBalance: { balance: 100 } },
+      },
+      "zh-CN",
+      labels,
+    );
+    expect(liveMerged[0]?.isLivePlaceholder).toBe(true);
+    expect(isSortableQuotaAccount(liveMerged[0]!)).toBe(false);
+
+    // A real account whose id happens to end with ":live" remains sortable.
+    const realLiveNamed = {
+      id: "codex:live",
+      accountKey: "codex:live",
+    };
+    expect(isSortableQuotaAccount(realLiveNamed)).toBe(true);
+
+    const mixed = [
+      { id: "codex:a", accountKey: "codex:a" },
+      { id: "pi:live", accountKey: "harness:pi:default", isLivePlaceholder: true },
+      { id: "codex:live", accountKey: "codex:live" },
+      { id: "harness:grok:0", accountKey: "harness:grok:default" },
+    ];
+    // Placeholder stays at index 1 even if its key appears in customOrder;
+    // unordered stable accounts follow ordered ones in their default relative order.
+    expect(
+      orderQuotaOrbAccounts(mixed, ["harness:pi:default", "codex:live", "codex:a"]).map(
+        (item) => item.id,
+      ),
+    ).toEqual(["codex:live", "pi:live", "codex:a", "harness:grok:0"]);
+
+    // When no stable account matches customOrder, input order is returned as-is.
+    expect(orderQuotaOrbAccounts(mixed, ["harness:pi:default"])).toBe(mixed);
   });
 });
 

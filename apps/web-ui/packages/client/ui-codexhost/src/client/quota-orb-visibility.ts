@@ -199,26 +199,28 @@ export function shouldBlockLiveQuotaMerge(
  * Placeholder entries synthesized from a live session carry no stable identity and must neither
  * be hidden nor persisted into the custom ring order.
  */
-export function isSortableQuotaAccount(account: { readonly id: string }): boolean {
-  return !account.id.endsWith(":live");
+export function isSortableQuotaAccount(account: { readonly isLivePlaceholder?: boolean }): boolean {
+  return account.isLivePlaceholder !== true;
 }
 
 /**
- * Applies a user-defined account key order on top of the default quota sort. Accounts listed in
- * `customOrder` appear first in that order; any newly observed accounts follow in their existing
- * default relative order.
+ * Applies a user-defined account key order on top of the default quota sort. Temporary live
+ * placeholders keep their default slots; only stable accounts are reordered into the remaining
+ * stable slots, with newly observed stable accounts following in their default relative order.
  */
-export function orderQuotaOrbAccounts<T extends { readonly accountKey: string }>(
-  accounts: readonly T[],
-  customOrder: readonly string[],
-): readonly T[] {
+export function orderQuotaOrbAccounts<
+  T extends { readonly accountKey: string; readonly isLivePlaceholder?: boolean },
+>(accounts: readonly T[], customOrder: readonly string[]): readonly T[] {
   if (customOrder.length === 0 || accounts.length <= 1) return accounts;
   const rankByKey = new Map<string, number>();
   customOrder.forEach((key, index) => {
     if (!rankByKey.has(key)) rankByKey.set(key, index);
   });
   if (rankByKey.size === 0) return accounts;
-  return [...accounts].sort((left, right) => {
+  const stableAccounts = accounts.filter(isSortableQuotaAccount);
+  if (stableAccounts.length <= 1) return accounts;
+  if (!stableAccounts.some((account) => rankByKey.has(account.accountKey))) return accounts;
+  const sortedStable = [...stableAccounts].sort((left, right) => {
     const leftRank = rankByKey.get(left.accountKey);
     const rightRank = rankByKey.get(right.accountKey);
     if (leftRank !== undefined && rightRank !== undefined) return leftRank - rightRank;
@@ -226,6 +228,10 @@ export function orderQuotaOrbAccounts<T extends { readonly accountKey: string }>
     if (rightRank !== undefined) return 1;
     return 0;
   });
+  let stableCursor = 0;
+  return accounts.map((account) =>
+    isSortableQuotaAccount(account) ? sortedStable[stableCursor++]! : account,
+  );
 }
 
 /**

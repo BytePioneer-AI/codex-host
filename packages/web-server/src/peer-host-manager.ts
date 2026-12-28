@@ -1610,7 +1610,7 @@ export class PeerHostManager {
     const linkOptions = { allowLoopback: this.allowLoopback };
     const bindAccount = createPeerAccountBinding(
       options.accountServices,
-      (id) => this.clients.get(id),
+      (id) => ({ client: this.clients.get(id), ssh: this.tunnels.get(id)?.liveSignal() }),
       (id, signal, activate) => this.enableRelay(id, signal, activate),
     );
     for (const [action, method] of Object.entries(c.REMOTE_PEERS_METHODS))

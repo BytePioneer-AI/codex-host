@@ -23,7 +23,7 @@ type EnableRelay = (
 ) => Promise<{ ok: boolean }>;
 interface Binding {
   readonly connection: AbortSignal;
-  readonly port: number;
+  readonly ssh: AbortSignal;
   readonly requestId: string;
   readonly nodeId: string;
   readonly userId: string;
@@ -37,7 +37,7 @@ interface Binding {
 /** After reconnect, a verified connection to the same node may only cancel the old request. */
 export function createPeerAccountBinding(
   services: PeerHostRegisterOptions["accountServices"],
-  lookup: (peerId: string) => PeerHostClient | undefined,
+  lookup: (peerId: string) => { client: PeerHostClient | undefined; ssh: AbortSignal | undefined },
   enableRelay: EnableRelay,
 ) {
   const requests = new Map<string, Binding>();
@@ -50,11 +50,12 @@ export function createPeerAccountBinding(
       throw new RpcError("auth/required", "Local administrator access required");
     const params = remotePeerBindAccountParamsSchema.parse(input);
     const { peerId, action } = params;
-    const client = lookup(peerId);
+    const { client, ssh } = lookup(peerId);
     const port = client?.outboundFetchOptions().managedLoopbackPort?.();
     const previous = requests.get(peerId);
     if (
       !client ||
+      !ssh ||
       !isSshPeerRecord(client.record) ||
       !client.record.ssh ||
       !port ||
@@ -81,7 +82,7 @@ export function createPeerAccountBinding(
     const detached =
       previous &&
       (previous.connection !== client.closeSignal ||
-        previous.port !== port ||
+        previous.ssh !== ssh ||
         previous.controller.signal.aborted ||
         previous.expiresAt <= Date.now());
     let binding: Binding;
@@ -94,7 +95,7 @@ export function createPeerAccountBinding(
         return { state: "error", code: "unsupported" };
       binding = {
         connection: client.closeSignal,
-        port,
+        ssh,
         requestId: randomUUID(),
         nodeId,
         userId: status.user.id,
@@ -113,7 +114,9 @@ export function createPeerAccountBinding(
     }
 
     const samePeer = () =>
-      lookup(peerId) === client &&
+      !ssh.aborted &&
+      lookup(peerId).client === client &&
+      client.state === "connected" &&
       client.isHttpReady &&
       client.outboundFetchOptions().managedLoopbackPort?.() === port &&
       client.record.nodeId === binding.nodeId &&
@@ -133,9 +136,11 @@ export function createPeerAccountBinding(
         return { state: "error", code: "account-conflict" };
       return undefined;
     };
-    const connection = ctx.signal
-      ? AbortSignal.any([ctx.signal, client.closeSignal])
-      : client.closeSignal;
+    const connection = AbortSignal.any([
+      ssh,
+      client.closeSignal,
+      ...(ctx.signal ? [ctx.signal] : []),
+    ]);
     const signal = AbortSignal.any([connection, binding.controller.signal]);
     const call = async (
       step: BindingRequest["action"],
@@ -219,15 +224,17 @@ export function createPeerAccountBinding(
         if (action === "start") forget(peerId, binding);
         return result;
       }
-      activated = true;
       let failure: Failure | undefined;
       const enabled = await enableRelay(peerId, signal, async (operation) => {
+        failure = check();
+        if (failure) throw new Error("Peer binding is no longer valid");
         const response = await call("enable", operation);
         if (response.state !== "authorized") {
           failure =
             response.state === "error" ? response : { state: "error", code: "relay-failed" };
           throw new Error("Peer Relay activation failed");
         }
+        activated = true;
       });
       if (ctx.signal?.aborted) return { state: "cancelled" };
       const changed = check() ?? failure;

@@ -79,6 +79,10 @@ export function createPeerAccountTarget(
             },
             signal,
           });
+          if (active !== next) {
+            if (account.status().pendingDeviceCode === next.login) account.loginCancel();
+            return { state: "cancelled" };
+          }
           next.expiresAt = Date.parse(next.login.expiresAt);
         } catch {
           if (active === next) active = undefined;
@@ -94,7 +98,7 @@ export function createPeerAccountTarget(
       userId !== attempt.request.userId
     )
       return { state: "error", code: "expired" };
-    const current = account.status();
+    let current = account.status();
     const ownsLogin = attempt.login !== undefined && current.pendingDeviceCode === attempt.login;
     const cancelled = action === "cancel" || signal.aborted;
     if (cancelled || attempt.expiresAt <= Date.now()) {
@@ -107,10 +111,21 @@ export function createPeerAccountTarget(
       return { state: "error", code: "account-conflict" };
     const access = relay.access;
     if (relayConflict(access)) return { state: "error", code: "relay-conflict" };
-    if (current.state !== "signed-in" || !current.user) {
-      if (!ownsLogin || !attempt.login) return { state: "error", code: "expired" };
-      return { state: "pending", userCode: attempt.login.userCode, expiresAt: attempt.expiresAt };
+    if (attempt.login) {
+      if (action === "ready") return { state: "error", code: "expired" };
+      // The hub rechecks its connection and account after status, before sending enable.
+      const approval = account.deviceLoginApproval(
+        attempt.login,
+        action === "enable" ? "commit" : "check",
+      );
+      if (approval === "expired") return { state: "error", code: "expired" };
+      if (approval === "pending")
+        return { state: "pending", userCode: attempt.login.userCode, expiresAt: attempt.expiresAt };
+      if (action !== "enable") return { state: "authorized", userId, serviceUrl };
+      delete attempt.login;
+      current = account.status();
     }
+    if (current.state !== "signed-in" || !current.user) return { state: "error", code: "expired" };
     if (action === "enable") {
       // A restored session may have a user profile but no live Relay token yet.
       const token = await account.ensureValidRelayToken().catch(() => undefined);

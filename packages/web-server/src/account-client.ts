@@ -160,6 +160,7 @@ export class AccountClient {
     | {
         info: PendingDeviceLogin;
         constraint: LoginConstraint | undefined;
+        approved?: z.infer<typeof authRefreshResponseSchema>;
         deviceCode: string;
         expiresAtMs: number;
         intervalMs: number;
@@ -524,6 +525,26 @@ export class AccountClient {
     return !!(this.startingLogin || this.pendingLogin);
   }
 
+  /** Only the owning SSH binding can confirm a staged device login. */
+  deviceLoginApproval(
+    login: PendingDeviceLogin,
+    mode: "check" | "commit",
+  ): "expired" | "pending" | "approved" {
+    const pending = this.pendingLogin;
+    if (!pending?.constraint || pending.info !== login) return "expired";
+    if (this.now() >= pending.expiresAtMs) {
+      this.loginCancel();
+      return "expired";
+    }
+    if (!pending.approved) return "pending";
+    if (mode === "commit") {
+      this.cancelPendingLoginInternal(false);
+      this.applySessionTokens(pending.approved);
+      this.emitAccountChanged();
+    }
+    return "approved";
+  }
+
   async loginStart(constraint?: LoginConstraint): Promise<PendingDeviceLogin> {
     if (this.closed) {
       throw new RpcError("account/closed", "Account client is closed", {});
@@ -711,18 +732,28 @@ export class AccountClient {
         return;
       }
 
-      this.pendingLogin = undefined;
       if (pending.constraint && result.user.id !== pending.constraint.expectedUserId) {
+        this.pendingLogin = undefined;
         pending.constraint.onConflict();
         this.emitAccountChanged();
         return;
       }
-      this.applySessionTokens({
+      const tokens = {
         refreshToken: result.refreshToken,
         accessToken: result.accessToken,
         relayToken: result.relayToken,
         user: result.user,
-      });
+      };
+      if (pending.constraint) {
+        // Polling can finish after SSH disconnects without delivering a cancellation.
+        pending.approved = tokens;
+        pending.timer = setTimeout(() => {
+          if (this.pendingLogin === pending) this.loginCancel();
+        }, pending.expiresAtMs - this.now()).unref();
+        return;
+      }
+      this.pendingLogin = undefined;
+      this.applySessionTokens(tokens);
       this.emitAccountChanged();
     } catch (error) {
       if (pending.abortController.signal.aborted || this.closed || this.pendingLogin !== pending) {

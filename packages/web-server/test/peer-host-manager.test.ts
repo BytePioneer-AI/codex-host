@@ -2602,6 +2602,7 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
   }));
   const refresh = Promise.withResolvers<Response>();
   let approveAs: string | undefined;
+  let expiresIn = 300;
   let elapsed = 0;
   const remote = new AccountClient({
     data: remoteData,
@@ -2615,22 +2616,22 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
           deviceCode: "remote-secret",
           userCode: "ABCD-EFGH",
           interval: 0.01,
-          expiresIn: 300,
+          expiresIn,
           verificationUri: "https://untrusted.invalid",
           verificationUriComplete: "https://untrusted.invalid/code",
         });
-      if (String(url).endsWith("/device/poll"))
-        return Response.json(
-          approveAs
-            ? {
-                status: "approved",
-                user: { ...user, id: approveAs },
-                accessToken: "access",
-                refreshToken: "remote-only",
-                relayToken: "relay",
-              }
-            : { status: "pending" },
-        );
+      if (String(url).endsWith("/device/poll")) {
+        if (!approveAs) return Response.json({ status: "pending" });
+        const id = approveAs;
+        approveAs = undefined;
+        return Response.json({
+          status: "approved",
+          user: { ...user, id },
+          accessToken: "access",
+          refreshToken: "remote-only",
+          relayToken: "relay",
+        });
+      }
       return Response.json({}, { status: 404 });
     },
   });
@@ -2804,10 +2805,21 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
   assert.deepEqual(await bind("cancel", pending.requestId), { state: "cancelled" });
   assert.equal(remote.status().state, "signed-out");
 
-  // A closed dialog no longer knows the old request ID. Starting again must clean it up.
+  const approve = async (id = user.id) => {
+    approveAs = id;
+    await t.waitFor(() => assert.equal(approveAs, undefined));
+  };
+  // SSH dropped before a cancel could be delivered. The old code can still be approved.
   const abandoned = await bind("start");
   assert.equal(abandoned.state, "pending");
   await reconnect();
+  await approve();
+  assert.equal(new AccountSessionStore(remoteData).load().refreshToken, undefined);
+  assert.equal(remote.currentAccessToken(), undefined);
+  assert.equal(remote.currentRelayToken(), undefined);
+  assert.equal(remote.status().state, "signing-in");
+  assert.equal(relay.access.enabled, false);
+  assert.deepEqual(await bind("status", abandoned.requestId), { state: "error", code: "expired" });
   const expiring = await bind("start");
   assert.equal(expiring.state, "pending");
   assert.notEqual(expiring.requestId, abandoned.requestId);
@@ -2818,9 +2830,32 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
   assert.deepEqual(await bind("status", expiring.requestId), { state: "error", code: "expired" });
   elapsed = 0;
 
+  const stale = await bind("start");
+  assert.equal(stale.state, "pending");
+  await approve();
+  assert.deepEqual(await (await requestStart({ action: "enable" })).json(), {
+    state: "error",
+    code: "expired",
+  });
+  elapsed = 301_000;
+  assert.deepEqual(await bind("status", stale.requestId), { state: "error", code: "expired" });
+  assert.equal(remote.status().state, "signed-out");
+  assert.equal(new AccountSessionStore(remoteData).load().refreshToken, undefined);
+  elapsed = 0;
+
+  // With no further hub traffic an approved code must release the login slot on expiry.
+  expiresIn = 0.5;
+  const unattended = await bind("start");
+  assert.equal(unattended.state, "pending");
+  await approve();
+  await t.waitFor(() => assert.equal(remote.status().state, "signed-out"));
+  assert.equal(new AccountSessionStore(remoteData).load().refreshToken, undefined);
+  assert.deepEqual(await bind("status", unattended.requestId), { state: "error", code: "expired" });
+  expiresIn = 300;
+
   const mismatch = await bind("start");
   assert.equal(mismatch.state, "pending");
-  approveAs = "user-b";
+  await approve("user-b");
   await t.waitFor(() => assert.equal(remote.status().state, "signed-out"));
   assert.deepEqual(await bind("status", mismatch.requestId), {
     state: "error",
@@ -2829,12 +2864,14 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
   assert.equal(new AccountSessionStore(remoteData).load().refreshToken, undefined);
   assert.equal(relay.access.enabled, false);
 
-  approveAs = undefined;
   const valid = await bind("start");
   assert.equal(valid.state, "pending");
-  approveAs = user.id;
-  await t.waitFor(() => assert.equal(remote.status().state, "signed-in"));
+  await approve();
+  assert.equal(remote.status().state, "signing-in");
+  assert.equal(new AccountSessionStore(remoteData).load().refreshToken, undefined);
   assert.deepEqual(await bind("status", valid.requestId), { state: "error", code: "relay-failed" });
+  assert.equal(remote.status().state, "signed-in");
+  assert.equal(new AccountSessionStore(remoteData).load().refreshToken, "remote-only");
   assert.equal(remote.status().user?.id, user.id);
   assert.equal(published, false);
   advertise = true;

@@ -518,7 +518,7 @@
 
 .expandSidebarBtn {
   position: absolute;
-  top: calc(52px + var(--dsh-frame-top-clearance, 0px));
+  top: calc(12px + var(--dsh-frame-top-clearance, 0px));
   left: 12px;
   z-index: 6;
   display: inline-grid;

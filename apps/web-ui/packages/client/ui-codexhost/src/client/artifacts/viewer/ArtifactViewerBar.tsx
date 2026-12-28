@@ -70,6 +70,7 @@ export interface ArtifactViewerBarProps {
   readonly exporting: boolean;
   readonly canOpenLocal?: boolean | undefined;
   readonly showBindWorkspace?: boolean | undefined;
+  readonly leadingSlot?: ReactNode | undefined;
   readonly showBack?: boolean | undefined;
   readonly onBack?: (() => void) | undefined;
   readonly originSessionTitle?: string | undefined;
@@ -128,6 +129,7 @@ export function ArtifactViewerBar({
   exporting,
   canOpenLocal = false,
   showBindWorkspace = false,
+  leadingSlot,
   showBack,
   onBack,
   originSessionTitle,
@@ -312,6 +314,7 @@ export function ArtifactViewerBar({
         data-artifact-viewer-bar=""
       >
         <div className={css.left}>
+          {leadingSlot}
           {showBack && onBack !== undefined && (
             <Tooltip label={backLabel} side="bottom">
               <Button

@@ -498,7 +498,7 @@ export function ArtifactProjectBookView({
       </aside>
 
       <main className={css.readerStage}>
-        {!sidebarVisible && (
+        {!sidebarVisible && resolvedActiveId === null && (
           <Tooltip label={t("library.bookToggleSidebar")} side="right">
             <button
               type="button"
@@ -520,6 +520,20 @@ export function ArtifactProjectBookView({
             switcherItems={tree.flatOrder}
             onSwitchArtifact={handleSelectArtifact}
             onDeleted={handleArtifactDeleted}
+            leadingSlot={
+              !sidebarVisible ? (
+                <Tooltip label={t("library.bookToggleSidebar")} side="bottom">
+                  <button
+                    type="button"
+                    className={css.iconButton}
+                    aria-label={t("library.bookToggleSidebar")}
+                    onClick={handleToggleSidebar}
+                  >
+                    <UiIcon icon={SidebarLeft01Icon} size={15} />
+                  </button>
+                </Tooltip>
+              ) : undefined
+            }
             t={t}
           />
         ) : (

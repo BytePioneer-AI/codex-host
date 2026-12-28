@@ -58,6 +58,7 @@ export interface ArtifactViewerProps {
   readonly onOpenOriginSession?: ((sessionId: string) => void) | undefined;
   readonly switcherItems?: readonly ArtifactSummary[] | undefined;
   readonly onSwitchArtifact?: ((artifactId: string) => void) | undefined;
+  readonly leadingSlot?: ReactNode | undefined;
   readonly onBack?: (() => void) | undefined;
   readonly onDeleted?: ((artifactId: string) => void) | undefined;
   readonly t: ArtifactsTranslate;
@@ -97,6 +98,7 @@ export function ArtifactViewer({
   onOpenOriginSession,
   switcherItems,
   onSwitchArtifact,
+  leadingSlot,
   onBack,
   onDeleted,
   t,
@@ -568,6 +570,7 @@ export function ArtifactViewer({
           showBindWorkspace={
             isBindableKind && hasProjectPath && state.detail.artifact.workspaceSyncPath === null
           }
+          leadingSlot={leadingSlot}
           showBack={onBack !== undefined}
           onBack={onBack !== undefined ? () => guardUnsaved(onBack) : undefined}
           originSessionTitle={

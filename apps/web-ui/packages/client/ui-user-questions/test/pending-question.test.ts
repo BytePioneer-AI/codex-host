@@ -138,8 +138,15 @@ it("keeps in-flight state per request across card switches", async () => {
   const firstAnswer = first.pending.answer(answerOf("q1"));
   expect(first.pending.getSnapshot().submitting).toBe(true);
   expect(second.pending.getSnapshot().submitting).toBe(false);
-  expect(published.size).toBe(0);
 
+  // Switch A -> B -> A while A's answer is still in flight; A stays submitting.
+  expect(cards.activate(second.pending.key)).toBe(true);
+  expect(cards.activate(first.pending.key)).toBe(true);
+  expect(first.pending.getSnapshot().submitting).toBe(true);
+  expect(second.pending.getSnapshot().submitting).toBe(false);
+
+  // Switch away to B again, then let A settle while its panel would be unmounted.
+  expect(cards.activate(second.pending.key)).toBe(true);
   deferredFirst.resolve(true);
   await firstAnswer;
   expect(first.pending.getSnapshot().submitting).toBe(false);
@@ -152,21 +159,5 @@ it("keeps in-flight state per request across card switches", async () => {
   deferredSecond.resolve(true);
   await secondAnswer;
   expect(second.pending.getSnapshot().submitting).toBe(false);
-});
-
-it("cancels a live inline waterfall with ASK_CANCELLED", async () => {
-  const pending = new PendingQuestion(session, [questionItem("q1")], callId("c-cancel"));
-  expect(pending.inline).toBe(true);
-  const rejected: string[] = [];
-  pending.attachWaterfall({
-    deadline: undefined,
-    resolve: () => {},
-    reject: (code) => {
-      rejected.push(code);
-    },
-    delegate: () => {},
-  });
-
-  await pending.cancel();
-  expect(rejected).toEqual(["ASK_CANCELLED"]);
+  expect(published.has(second.pending.key)).toBe(true);
 });

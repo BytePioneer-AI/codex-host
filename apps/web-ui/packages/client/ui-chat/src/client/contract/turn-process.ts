@@ -68,10 +68,10 @@ export function isSubagentDelegationTool(name: string): boolean {
 }
 
 /**
- * Context compaction and inline user questions stay visible directly in the
- * conversation stream; file edits surface through the Turn's changes card
- * instead. Ordinary tools fold behind the duration control.
+ * Context compaction stays visible after a Turn settles; file edits surface
+ * through the Turn's changes card instead. Ordinary tools fold behind the
+ * duration control.
  */
 export function isIndependentProcessTool(name: string): boolean {
-  return name === "compact_context" || name === "ask_user_question";
+  return name === "compact_context";
 }

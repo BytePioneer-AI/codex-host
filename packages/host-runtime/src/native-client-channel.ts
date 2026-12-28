@@ -303,7 +303,11 @@ export class NativeClientChannel {
       isRecord(params.status) &&
       params.status.type === "notLoaded";
     if (threadId && this.#ephemeralThreads.has(threadId)) {
-      if (value.method === "thread/deleted" || value.method === "thread/closed" || statusUnloaded) {
+      if (value.method === "thread/deleted") {
+        this.#forgetThread(threadId);
+      } else if (value.method === "thread/closed" || statusUnloaded) {
+        this.#clearLoadedThreadState(threadId);
+        this.#lastConfirmedConfiguration.delete(threadId);
         this.#ephemeralThreads.delete(threadId);
       }
       return;
@@ -364,14 +368,7 @@ export class NativeClientChannel {
         }
       }
       if (value.method === "thread/closed" || statusUnloaded) {
-        this.#collaborationModes.delete(threadId);
-        this.#unconfirmedModes.delete(threadId);
-        this.#resumedThreads.delete(threadId);
-        this.#startedThreads.delete(threadId);
-        this.#configuration.delete(threadId);
-        this.#knownRuntimeStatus.delete(threadId);
-        this.#knownQueueEmpty.delete(threadId);
-        this.#deltaTracker.clearThread(threadId);
+        this.#clearLoadedThreadState(threadId);
       }
       const completedTurn =
         value.method === "turn/completed" && isRecord(params.turn) ? params.turn : undefined;
@@ -539,21 +536,25 @@ export class NativeClientChannel {
     }
   }
 
+  #clearLoadedThreadState(threadId: string): void {
+    this.#collaborationModes.delete(threadId);
+    this.#unconfirmedModes.delete(threadId);
+    this.#resumedThreads.delete(threadId);
+    this.#startedThreads.delete(threadId);
+    this.#configuration.delete(threadId);
+    this.#knownRuntimeStatus.delete(threadId);
+    this.#knownQueueEmpty.delete(threadId);
+    this.#deltaTracker.clearThread(threadId);
+  }
+
   #forgetThread(threadId: string): void {
     this.#suggestions.forget(threadId);
     this.#knownThreads.delete(threadId);
     this.#ephemeralThreads.delete(threadId);
     this.#relatedChildren.delete(threadId);
-    this.#resumedThreads.delete(threadId);
-    this.#startedThreads.delete(threadId);
-    this.#configuration.delete(threadId);
     this.#lastConfirmedConfiguration.delete(threadId);
-    this.#collaborationModes.delete(threadId);
-    this.#unconfirmedModes.delete(threadId);
     this.#interactionErrors.delete(threadId);
-    this.#knownRuntimeStatus.delete(threadId);
-    this.#knownQueueEmpty.delete(threadId);
-    this.#deltaTracker.clearThread(threadId);
+    this.#clearLoadedThreadState(threadId);
     for (const pending of this.#pending.values()) {
       if (pending.threadId === threadId) this.#deletePending(pending.requestId);
     }
@@ -618,7 +619,9 @@ export class NativeClientChannel {
         this.#suggestions.invalidateThread(threadId);
       }
       if (method === "thread/archive" || method === "thread/unsubscribe") {
-        this.#ephemeralThreads.delete(threadId);
+        if (this.#ephemeralThreads.delete(threadId)) {
+          this.#lastConfirmedConfiguration.delete(threadId);
+        }
         this.#resumedThreads.delete(threadId);
         this.#startedThreads.delete(threadId);
         this.#knownRuntimeStatus.delete(threadId);
@@ -1795,15 +1798,10 @@ export class NativeClientChannel {
   observeThreadUnsubscribed(threadId: string): void {
     this.#suggestions.forget(threadId);
     this.#progress.resetTransient(threadId);
-    this.#collaborationModes.delete(threadId);
-    this.#unconfirmedModes.delete(threadId);
-    this.#resumedThreads.delete(threadId);
-    this.#startedThreads.delete(threadId);
-    this.#ephemeralThreads.delete(threadId);
-    this.#configuration.delete(threadId);
-    this.#knownRuntimeStatus.delete(threadId);
-    this.#knownQueueEmpty.delete(threadId);
-    this.#deltaTracker.clearThread(threadId);
+    if (this.#ephemeralThreads.delete(threadId)) {
+      this.#lastConfirmedConfiguration.delete(threadId);
+    }
+    this.#clearLoadedThreadState(threadId);
   }
 
   resetGeneration(): void {

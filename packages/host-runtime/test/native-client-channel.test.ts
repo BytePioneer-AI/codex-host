@@ -2037,3 +2037,78 @@ it("handles ephemeral threads in snapshot without failing on unsupported turns/q
     ephemeralInternalErrChannel.snapshot("eph-cold", {}, { readOnly: true }),
   ).rejects.toMatchObject({ code: -32603, message: "internal storage error" });
 });
+
+it.each([
+  ["thread/closed", { method: "thread/closed", params: { threadId: "eph-cleanup" } }],
+  [
+    "notLoaded",
+    {
+      method: "thread/status/changed",
+      params: { threadId: "eph-cleanup", status: { type: "notLoaded" } },
+    },
+  ],
+  ["thread/deleted", { method: "thread/deleted", params: { threadId: "eph-cleanup" } }],
+] as const)(
+  "clears loaded state when an ephemeral thread terminates via %s without emitting client events",
+  async (_label, closeNotification) => {
+    const events = new ClientChannelEvents();
+    const observed: Array<{ threadId: string; method: string }> = [];
+    events.subscribe((event) => {
+      if (event.type === "changed")
+        observed.push({ threadId: event.threadId, method: event.method });
+    });
+    const ephemeralThread: JsonObject = { ...thread, id: "eph-cleanup", ephemeral: true };
+    const calls: string[] = [];
+    const channel = new NativeClientChannel({
+      events,
+      respond: async () => undefined,
+      async request(method): Promise<NativeClientReply> {
+        calls.push(method);
+        if (method === "thread/start" || method === "thread/resume") {
+          return {
+            result: {
+              thread: ephemeralThread,
+              model: "gpt-5.4",
+              reasoningEffort: "high",
+            },
+          };
+        }
+        if (method === "thread/read") return { result: { thread: ephemeralThread } };
+        if (method === "thread/turns/list") return { error: listTurnsUnsupportedError };
+        throw new Error(`Unexpected native method ${method}`);
+      },
+    });
+
+    await channel.request("thread/start", { ephemeral: true });
+    // Before close, configuration is cached and snapshot skips thread/resume because it is loaded.
+    calls.length = 0;
+    const loaded = await channel.snapshot("eph-cleanup", {});
+    expect(loaded.configuration).toMatchObject({
+      effectiveModel: { id: "gpt-5.4" },
+      effectiveThinkingOptionId: "high",
+      codexCollaborationMode: "default",
+    });
+    expect(calls).toEqual(["thread/read"]);
+
+    // Close / unload / delete must clear all loaded state while suppressing client events.
+    observed.length = 0;
+    channel.observeMessage(closeNotification);
+    expect(observed).toEqual([]);
+
+    // Confirmed configuration (including readOnly fallback) and collaboration mode are gone.
+    const afterCloseReadOnly = await channel.snapshot("eph-cleanup", {}, { readOnly: true });
+    expect(afterCloseReadOnly.configuration).toEqual({});
+
+    // Started-thread retry tracking is gone (no list_turns retry burst).
+    calls.length = 0;
+    await expect(
+      channel.request("thread/turns/list", { threadId: "eph-cleanup" }),
+    ).resolves.toEqual({ error: listTurnsUnsupportedError });
+    expect(calls).toEqual(["thread/turns/list"]);
+
+    // Resumed-thread tracking is gone (non-readOnly snapshot must resume again).
+    calls.length = 0;
+    await channel.snapshot("eph-cleanup", {});
+    expect(calls[0]).toBe("thread/resume");
+  },
+);

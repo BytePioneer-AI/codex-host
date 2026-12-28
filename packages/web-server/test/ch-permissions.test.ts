@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { it, type TestContext } from "node:test";
-import { HarnessPreferencesStore } from "@codexhost/harness-plugin-files";
+import {
+  HarnessPreferenceConflict,
+  HarnessPreferencesStore,
+} from "@codexhost/harness-plugin-files";
 import {
   decodeHarnessPluginRoute,
   harnessPreferencePatchSchema,
@@ -14,10 +17,10 @@ import {
 } from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { nativeProjectRootOwners } from "../src/ch-project-groups.ts";
-import { draftPermissionMode } from "../src/draft-configuration.ts";
+import { draftPermissionMode, runDraftCwdCalibration } from "../src/draft-configuration.ts";
 import { WebHarnessPreferences } from "../src/harness-preferences.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
+import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { nativeProjectWorkspaceId, Workspaces } from "../src/workspaces.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 import { nativeCodex } from "./support/native-codex.ts";
@@ -70,8 +73,15 @@ function setup(t: TestContext, preferencesAvailable = true) {
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     if (preferencesAvailable && method === HARNESS_PREFERENCES_GET_METHOD)
       return (await store.get("external")) as T;
-    if (preferencesAvailable && method === HARNESS_PREFERENCES_PATCH_METHOD)
-      return (await store.patch(harnessPreferencePatchSchema.parse(params))) as T;
+    if (preferencesAvailable && method === HARNESS_PREFERENCES_PATCH_METHOD) {
+      try {
+        return (await store.patch(harnessPreferencePatchSchema.parse(params))) as T;
+      } catch (error) {
+        if (error instanceof HarnessPreferenceConflict)
+          throw new RpcError("host/rejected", error.message, { hostCode: -32091 });
+        throw error;
+      }
+    }
     if (method === "codexhost/harness/plugins/list")
       return {
         plugins: [
@@ -682,6 +692,60 @@ it("keeps a temporarily unavailable Codex reviewer across Harness and Model chan
     assert.equal(saved?.model?.id, "gpt-5.4");
     assert.equal(saved?.thinkingOptionId, reasoningEffort);
   }
+});
+
+it("saves a draft Model with the latest Codex reviewer after a concurrent preference edit", async (t) => {
+  const f = setup(t);
+  await f.preferences.remember("codex", { permissionModeId: ":codexhost-full-access-auto" });
+  await f.sessions.catalog.inspect("codex", f.root);
+  const { sessionId } = await f.call<{ sessionId: string }>("session/create", {
+    request: { cwd: f.root },
+  });
+  const other = new WebHarnessPreferences(f.host, new EventHub(f.root));
+  t.after(() => other.close());
+  await other.remember("codex", { permissionModeId: ":codexhost-full-access-user" });
+  await f.call("session/selectModel", {
+    request: { sessionId, provider: "codex", model: "gpt-5.4", reasoningEffort: "high" },
+  });
+  assert.deepEqual((await f.store.get()).values.newThread?.byHarness.codex, {
+    model: { id: "gpt-5.4" },
+    thinkingOptionId: "high",
+    permissionModeId: ":codexhost-full-access-user",
+  });
+});
+
+it("publishes the updated cwd permission menu even when Codex preferences cannot be read", async (t) => {
+  const f = setup(t, false);
+  const baseline = await f.sessions.catalog.inspect("codex");
+  assert.equal(baseline.status, "ready");
+  const draft = {
+    id: "draft",
+    selection: { provider: "codex", model: "gpt-5.4" },
+    permissionModeId: ":workspace",
+  };
+  const published: string[][] = [];
+  const calibration = runDraftCwdCalibration({
+    draft,
+    provider: "codex",
+    baseline,
+    recalibrate: Promise.resolve({
+      ...baseline,
+      permissionModes: {
+        modes: [{ id: ":workspace", label: "Workspace" }],
+        defaultModeId: ":workspace",
+      },
+    }),
+    savedPermissionModeId: draft.permissionModeId,
+    isStillActive: () => true,
+    readPreferredPermissionModeId: async () =>
+      (await f.preferences.configuration("codex"))?.permissionModeId,
+    publish: async (fresh) => {
+      published.push(fresh.permissionModes?.modes.map(({ id }) => id) ?? []);
+    },
+  });
+  await calibration.settle();
+  assert.deepEqual(published, [[":workspace"]]);
+  assert.equal(draft.permissionModeId, ":workspace");
 });
 
 it("keeps Codex permissions but still validates Thinking if cwd calibration cannot read preferences", async (t) => {

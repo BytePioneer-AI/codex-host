@@ -8,6 +8,8 @@ import {
 import { nativePermissionView } from "@codexhost/session-runtime/session-presentation";
 import type { WebHarnessPreferences } from "./harness-preferences.ts";
 import type { Inspection } from "./harnesses.ts";
+import { isPreferenceRevisionConflict } from "./remote-session-helpers.ts";
+import { isMethodUnavailableError } from "./transport.ts";
 
 /** One in-memory draft selection; never a persisted Thread configuration. */
 export interface DraftConfiguration {
@@ -70,7 +72,7 @@ export function canSkipDraftSelectionNormalization(
 }
 
 export interface DraftCwdCalibrationResult {
-  readonly changed: boolean;
+  readonly permissionsViewChanged: boolean;
   readonly permissionModeId: string | undefined;
   readonly stripReasoningEffort: boolean;
 }
@@ -78,7 +80,6 @@ export interface DraftCwdCalibrationResult {
 export function evaluateDraftCwdCalibration(input: {
   provider: string;
   selection: { provider: string; model: string; reasoningEffort?: string };
-  permissionModeId: string | undefined;
   hasRole: boolean;
   baseline: HarnessInspection | undefined;
   fresh: Extract<HarnessInspection, { status: "ready" }>;
@@ -106,11 +107,7 @@ export function evaluateDraftCwdCalibration(input: {
       nativePermissionView(input.provider, input.baseline as Inspection, false),
       nativePermissionView(input.provider, input.fresh as Inspection, false),
     );
-  const changed =
-    nextPermissionModeId !== input.permissionModeId ||
-    stripReasoningEffort ||
-    permissionsViewChanged;
-  return { changed, permissionModeId: nextPermissionModeId, stripReasoningEffort };
+  return { permissionsViewChanged, permissionModeId: nextPermissionModeId, stripReasoningEffort };
 }
 
 export interface CalibratableDraft {
@@ -222,27 +219,24 @@ export function runDraftCwdCalibration<D extends CalibratableDraft>(options: {
     const diff = evaluateDraftCwdCalibration({
       provider,
       selection: draft.selection,
-      permissionModeId: draft.permissionModeId,
       hasRole: draft.roleSlug !== undefined,
       baseline,
       fresh,
       preferredPermissionModeId,
     });
-    if (canApplyPermission) {
-      calibratedModeId = diff.permissionModeId;
+    const permissionChanged =
+      canApplyPermission && diff.permissionModeId !== draft.permissionModeId;
+    if (canApplyPermission) calibratedModeId = diff.permissionModeId;
+    if (permissionChanged) {
+      if (diff.permissionModeId) draft.permissionModeId = diff.permissionModeId;
+      else delete draft.permissionModeId;
     }
-    if (diff.changed) {
-      if (canApplyPermission) {
-        if (diff.permissionModeId) draft.permissionModeId = diff.permissionModeId;
-        else delete draft.permissionModeId;
-      }
-      if (diff.stripReasoningEffort) {
-        const { reasoningEffort: _unsupported, ...rest } = draft.selection;
-        draft.selection = rest;
-      }
-      if (canApplyPermission || diff.stripReasoningEffort || baseline === undefined) {
-        await publish(fresh);
-      }
+    if (diff.stripReasoningEffort) {
+      const { reasoningEffort: _unsupported, ...rest } = draft.selection;
+      draft.selection = rest;
+    }
+    if (diff.permissionsViewChanged || permissionChanged || diff.stripReasoningEffort) {
+      await publish(fresh);
     }
     if (canApplyPermission) {
       await flushPersistedPermission();
@@ -321,24 +315,34 @@ export async function rememberDraftPreference(
   permissionModeId: string | undefined,
 ): Promise<void> {
   if (!preferences) return;
-  try {
-    // A draft may temporarily follow Codex. Keep the saved reviewer when writing the Model.
-    const saved =
-      provider === "codex" && permissionModeId === undefined
-        ? await preferences.readForWrite(provider)
-        : undefined;
-    await preferences.remember(
-      provider,
-      {
-        model,
-        thinkingOptionId,
-        permissionModeId: permissionModeId ?? saved?.configuration?.permissionModeId,
-      },
-      saved?.revision,
-    );
-  } catch {
-    events.emit("codexhost/preferences-error", "New session defaults could not be saved.");
+  // A draft following Codex must keep the latest saved reviewer on each attempt.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let saved;
+    if (provider === "codex" && permissionModeId === undefined) {
+      try {
+        saved = await preferences.readForWrite(provider, attempt > 0);
+      } catch (error) {
+        if (isMethodUnavailableError(error)) break;
+        continue;
+      }
+    }
+    try {
+      await preferences.remember(
+        provider,
+        {
+          model,
+          thinkingOptionId,
+          permissionModeId: permissionModeId ?? saved?.configuration?.permissionModeId,
+        },
+        saved?.revision,
+      );
+      return;
+    } catch (error) {
+      // A stale revision rejects the write. A lost response can mean it already landed.
+      if (!saved || !isPreferenceRevisionConflict(error)) break;
+    }
   }
+  events.emit("codexhost/preferences-error", "New session defaults could not be saved.");
 }
 
 export function resolveDraftSelectionPermissionState(input: {

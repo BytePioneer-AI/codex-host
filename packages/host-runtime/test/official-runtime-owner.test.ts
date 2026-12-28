@@ -1755,6 +1755,7 @@ describe("single official runtime owner", () => {
       const { client } = f.attach();
       const threadId = "thread-one";
       const turn = { id: "turn-one", status: "inProgress", items: [] };
+      let completedInHistory = false;
       try {
         await f.owner.start();
         await client.initialize(initialization);
@@ -1765,7 +1766,15 @@ describe("single official runtime owner", () => {
           if (method === "thread/read")
             return {
               id: id ?? null,
-              result: { thread: { id: threadId, status: { type: "idle" } } },
+              result: {
+                thread: {
+                  id: threadId,
+                  status: { type: "idle" },
+                  ...(completedInHistory
+                    ? { turns: [{ id: turn.id, status: "completed", completedAt: 10 }] }
+                    : {}),
+                },
+              },
             };
           if (method === "thread/turns/list") {
             connection.emit({ method: "turn/started", params: { threadId, turn } });
@@ -1787,8 +1796,13 @@ describe("single official runtime owner", () => {
         expect(f.owner.activeTurnId(threadId)).toBe(turn.id);
         await client.request("thread/turns/list", { threadId, sortDirection: "desc" });
         expect(f.owner.activeTurnId(threadId)).toBe(turn.id);
-        // A fresh idle read can still reconcile a missed completion.
+        // A lightweight idle read cannot prove that a live Turn completed when it omits history.
         await read();
+        expect(f.owner.activeTurnId(threadId)).toBe(turn.id);
+
+        // A full history snapshot provides the terminal evidence needed to clear it.
+        completedInHistory = true;
+        await client.request("thread/read", { threadId, includeTurns: true });
         expect(f.owner.hasActiveWork).toBe(false);
         expect(f.owner.isTurnCompleted(threadId, turn.id)).toBe(true);
       } finally {
@@ -2381,6 +2395,109 @@ describe("single official runtime owner", () => {
       }
     },
   );
+
+  it("keeps an active Turn when a notLoaded lightweight snapshot omits Turn history", async () => {
+    const f = fixture();
+    const a = f.attach();
+    const b = f.attach();
+    try {
+      await f.owner.start();
+      await a.client.initialize(initialization);
+      await b.client.initialize(initialization);
+      f.gate.initialized();
+
+      f.connection(0, 0).emit({
+        method: "turn/started",
+        params: {
+          threadId: "thread-lightweight",
+          turn: { id: "turn-live", status: "inProgress" },
+        },
+      });
+      await vi.waitFor(() => expect(f.owner.hasActiveTurn("thread-lightweight")).toBe(true));
+      a.client.close();
+
+      f.connection(0, 1).setResponse((request) =>
+        request.method === "thread/read"
+          ? {
+              id: request.id ?? null,
+              result: {
+                thread: {
+                  id: "thread-lightweight",
+                  status: { type: "notLoaded" },
+                  turns: [],
+                },
+              },
+            }
+          : { id: request.id ?? null, result: {} },
+      );
+
+      await b.client.request("thread/read", {
+        threadId: "thread-lightweight",
+        includeTurns: false,
+      });
+      expect(f.owner.activeTurnId("thread-lightweight")).toBe("turn-live");
+      expect(f.owner.hasActiveWork).toBe(true);
+
+      await b.client.request("thread/read", {
+        threadId: "thread-lightweight",
+        includeTurns: true,
+      });
+      expect(f.owner.hasActiveTurn("thread-lightweight")).toBe(false);
+    } finally {
+      await f.owner.stop();
+      b.client.close();
+    }
+  });
+
+  it("does not complete a live Turn before a lightweight idle snapshot's history arrives", async () => {
+    const f = fixture();
+    const { client } = f.attach();
+    const threadId = "thread-live-idle-snapshot";
+    try {
+      await f.owner.start();
+      await client.initialize(initialization);
+      f.gate.initialized();
+
+      await client.request("thread/start", { threadId });
+      f.connection().emit({
+        method: "turn/started",
+        params: { threadId, turn: { id: "turn-live", status: "inProgress" } },
+      });
+      await vi.waitFor(() => expect(f.owner.hasLiveActiveTurn(threadId)).toBe(true));
+
+      f.connection().setResponse((request) => {
+        if (request.method === "thread/read") {
+          return {
+            id: request.id ?? null,
+            result: {
+              thread: { id: threadId, status: { type: "idle" }, turns: [] },
+            },
+          };
+        }
+        if (request.method === "thread/turns/list") {
+          return {
+            id: request.id ?? null,
+            result: { data: [{ id: "turn-live", status: "inProgress" }] },
+          };
+        }
+        return { id: request.id ?? null, result: {} };
+      });
+
+      await client.request("thread/read", { threadId, includeTurns: false });
+      expect(f.owner.hasLiveActiveTurn(threadId)).toBe(true);
+
+      await client.request("thread/turns/list", {
+        threadId,
+        limit: 1,
+        sortDirection: "desc",
+        itemsView: "notLoaded",
+      });
+      expect(f.owner.activeTurnId(threadId)).toBe("turn-live");
+    } finally {
+      await f.owner.stop();
+      client.close();
+    }
+  });
 
   it("reconciles a long Thread snapshot without evicting recent completed Turns of other Threads", async () => {
     const f = fixture();

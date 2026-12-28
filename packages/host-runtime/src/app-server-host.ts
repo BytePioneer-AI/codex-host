@@ -52,7 +52,11 @@ import {
   type DelegatedThreadPendingKind,
 } from "./delegated-thread-activity.js";
 import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
-import { hasCompletedOfficialTurn, isOfficialThreadMissing } from "./official-thread-read.js";
+import {
+  hasCompletedOfficialTurn,
+  isOfficialThreadMissing,
+  readOfficialThreadWithRecentTurns,
+} from "./official-thread-read.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
 import { recoverZeroTurnOfficialHandoffArchive } from "./native-handoff-zero-turn-archive.js";
 import {
@@ -962,10 +966,17 @@ function officialTurnRunning(turn: unknown): boolean {
   return isRecord(turn) && (turn.status === "inProgress" || turn.status === "running");
 }
 
-function officialThreadBusy(thread: Record<string, unknown> | null): boolean {
-  if (thread && isRecord(thread.status) && thread.status.type === "active") return true;
+function officialThreadBusy(
+  thread: Record<string, unknown> | null,
+  knownActiveTurnId?: string,
+): boolean {
+  if (knownActiveTurnId) return true;
   const turns = thread && Array.isArray(thread.turns) ? thread.turns : [];
-  return officialTurnRunning(turns.at(-1));
+  // A recent-turn lookup is more current than the lightweight thread status.
+  // Prefer it when present so a stale `status.type: active` cannot keep a
+  // completed thread busy after the lightweight read merged recent turns.
+  if (turns.length > 0) return officialTurnRunning(turns.at(-1));
+  return thread !== null && isRecord(thread?.status) && thread.status.type === "active";
 }
 
 function officialThreadReadError(error: Record<string, unknown>): DelegationControlError {
@@ -6926,10 +6937,11 @@ export class AppServerHost {
     if (existing) {
       let turnId = this.#liveActiveOfficialTurnId(existing.childHostThreadId);
       if (!turnId && existing.status !== "creating") {
-        const read = await this.#requestOfficial("thread/read", {
-          threadId: existing.childHostThreadId,
-          includeTurns: true,
-        }).catch(() => undefined);
+        const read = await readOfficialThreadWithRecentTurns(
+          (method, params) => this.#requestOfficial(method, params),
+          existing.childHostThreadId,
+          { turnLimit: 1, includeIdleTurns: true },
+        ).catch(() => undefined);
         const readResult = read && isRecord(read.result) ? read.result : null;
         const readThread = readResult && isRecord(readResult.thread) ? readResult.thread : null;
         const readTurns = readThread && Array.isArray(readThread.turns) ? readThread.turns : [];
@@ -7105,24 +7117,45 @@ export class AppServerHost {
     if (!input.message?.trim()) {
       throw new DelegationControlError("INVALID_ARGUMENT", "Message must not be empty");
     }
-    if (!input.steer && this.#hasLiveActiveOfficialTurn(input.threadId)) {
-      throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
-    }
-    const current = await this.#requestOfficial("thread/read", {
-      threadId: input.threadId,
-      includeTurns: true,
-    });
+    const hasLiveActiveTurn = this.#hasLiveActiveOfficialTurn(input.threadId);
+    const liveActiveTurnId = hasLiveActiveTurn
+      ? this.#officialRuntimeScope.owner.activeTurnId(input.threadId)
+      : undefined;
+    const current = await readOfficialThreadWithRecentTurns(
+      (method, params) => this.#requestOfficial(method, params),
+      input.threadId,
+      { turnLimit: 5, includeIdleTurns: hasLiveActiveTurn },
+    );
     if (isRecord(current.error)) throw officialThreadReadError(current.error);
     if (!isRecord(current.result)) {
       throw new DelegationControlError("INTERNAL_ERROR", "Official Thread read returned no result");
     }
     const currentThread = isRecord(current.result.thread) ? current.result.thread : null;
+    const currentTurns =
+      currentThread && Array.isArray(currentThread.turns) ? currentThread.turns : [];
+    // A live local observer is evidence of an active Turn until this read returns
+    // the matching Turn's terminal header. An unrelated completed Turn is not enough.
+    if (!input.steer && hasLiveActiveTurn) {
+      const matchingTurn = liveActiveTurnId
+        ? currentTurns.find((turn) => isRecord(turn) && turn.id === liveActiveTurnId)
+        : undefined;
+      const matchingStatus = isRecord(matchingTurn) ? matchingTurn.status : undefined;
+      if (
+        !isRecord(matchingTurn) ||
+        !["completed", "failed", "interrupted", "cancelled"].includes(matchingStatus as string)
+      ) {
+        throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
+      }
+    }
     const turnInput = {
       threadId: input.threadId,
       input: [{ type: "text", text: input.message }],
       ...(input.sourceHostId ? { [THREAD_REFERENCE_SOURCE_HOST_PARAM]: input.sourceHostId } : {}),
     };
-    if (officialThreadBusy(currentThread)) {
+    const knownActiveTurnId = input.steer
+      ? this.#liveActiveOfficialTurnId(input.threadId)
+      : undefined;
+    if (officialThreadBusy(currentThread, knownActiveTurnId)) {
       const latestTurn =
         currentThread && Array.isArray(currentThread.turns) ? currentThread.turns.at(-1) : null;
       const turnId =
@@ -7130,7 +7163,7 @@ export class AppServerHost {
         typeof latestTurn.id === "string" &&
         (latestTurn.status === "inProgress" || latestTurn.status === "running")
           ? latestTurn.id
-          : this.#activeOfficialTurnId(input.threadId);
+          : (knownActiveTurnId ?? this.#activeOfficialTurnId(input.threadId));
       if (!input.steer || !turnId) {
         throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
       }
@@ -7247,10 +7280,11 @@ export class AppServerHost {
   async #cancelOfficialDelegationThread(input: ThreadCancelInput): Promise<ThreadCancelResult> {
     let turnId = this.#liveActiveOfficialTurnId(input.threadId);
     if (!turnId) {
-      const current = await this.#requestOfficial("thread/read", {
-        threadId: input.threadId,
-        includeTurns: true,
-      });
+      const current = await readOfficialThreadWithRecentTurns(
+        (method, params) => this.#requestOfficial(method, params),
+        input.threadId,
+        { turnLimit: 1, includeIdleTurns: true },
+      );
       if (isRecord(current.error) || !isRecord(current.result)) {
         throw new DelegationControlError("THREAD_NOT_FOUND", "Official Thread was not found");
       }
@@ -7274,10 +7308,11 @@ export class AppServerHost {
       turnId,
     });
     if (isRecord(response.error)) {
-      const rechecked = await this.#requestOfficial("thread/read", {
-        threadId: input.threadId,
-        includeTurns: true,
-      }).catch(() => undefined);
+      const rechecked = await readOfficialThreadWithRecentTurns(
+        (method, params) => this.#requestOfficial(method, params),
+        input.threadId,
+        { turnLimit: 1, includeIdleTurns: true },
+      ).catch(() => undefined);
       const recheckedResult = rechecked && isRecord(rechecked.result) ? rechecked.result : null;
       const recheckedThread =
         recheckedResult && isRecord(recheckedResult.thread) ? recheckedResult.thread : null;

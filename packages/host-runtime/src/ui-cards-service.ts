@@ -1029,6 +1029,15 @@ export class UiCardsService {
     return resolved;
   }
 
+  #notifyExpired(card: UiCardRecord): Promise<void> {
+    // Bulk expiry can commit while waitForCard is still reading a pending snapshot.
+    // Queue the notification behind that read and its waiter registration.
+    return this.#serializeCard(card.cardId, async () => {
+      this.#resolveWaiters(card.cardId, { status: "expired", card });
+      this.#emitChanged(cardScopeEvent(card));
+    });
+  }
+
   async expireForThread(
     threadId: string,
     reason: Extract<UiCardExpiredReason, "thread_archived" | "thread_deleted">,
@@ -1040,10 +1049,7 @@ export class UiCardsService {
       reason,
       this.#now().toISOString(),
     );
-    for (const card of expired) {
-      this.#resolveWaiters(card.cardId, { status: "expired", card });
-      this.#emitChanged({ cardId: card.cardId, threadId: parsedId.data });
-    }
+    await Promise.all(expired.map((card) => this.#notifyExpired(card)));
     return expired;
   }
 
@@ -1076,10 +1082,7 @@ export class UiCardsService {
         });
       }
     }
-    for (const card of settled) {
-      this.#resolveWaiters(card.cardId, { status: "expired", card });
-      this.#emitChanged({ cardId: card.cardId, roomId: parsedId.data });
-    }
+    await Promise.all(settled.map((card) => this.#notifyExpired(card)));
     return settled;
   }
 

@@ -886,6 +886,7 @@ export class OfficialRuntimeOwner {
     threadId: string,
     thread: JsonObject,
     snapshotOrdinal: number,
+    snapshotIncludesTurns: boolean,
   ): void {
     const active = this.#activeTurns.get(threadId);
     const newerStart = (this.#threadStartOrdinal.get(threadId) ?? 0) > snapshotOrdinal;
@@ -955,12 +956,19 @@ export class OfficialRuntimeOwner {
       if (startedAt < confirmedStart) snapshotActiveIds.delete(id);
     }
     const statusType = object(thread.status) ? thread.status.type : undefined;
+    const noActiveTurnsConfirmed = statusType !== "notLoaded" || snapshotIncludesTurns;
     if (
-      (statusType === "idle" || statusType === "notLoaded" || statusType === "systemError") &&
+      (statusType === "idle" ||
+        statusType === "systemError" ||
+        (statusType === "notLoaded" && noActiveTurnsConfirmed)) &&
       snapshotActiveIds.size === 0
     ) {
       // An idle read can still describe the previous Turn just after a start reply.
-      this.#clearThreadActiveTurns(threadId, statusType === "idle");
+      this.#clearThreadActiveTurns(
+        threadId,
+        statusType === "idle",
+        statusType === "idle" && !snapshotIncludesTurns,
+      );
       return;
     }
     if (statusType === "active" && reportedActive) {
@@ -1006,11 +1014,12 @@ export class OfficialRuntimeOwner {
     return this.#startingTurns.has(observers) && this.#hasLiveObserver(observers);
   }
 
-  #clearThreadActiveTurns(threadId: string, keepStarting = false): void {
+  #clearThreadActiveTurns(threadId: string, keepStarting = false, keepLive = false): void {
     const active = this.#activeTurns.get(threadId);
     if (!active) return;
     for (const [existingId, observers] of active) {
       if (keepStarting && this.#isStarting(observers)) continue;
+      if (keepLive && this.#hasLiveObserver(observers)) continue;
       if (existingId !== null) this.#rememberCompletedTurn(threadId, existingId);
       active.delete(existingId);
     }
@@ -1075,6 +1084,7 @@ export class OfficialRuntimeOwner {
           params.threadId,
           response.result.thread,
           snapshotOrdinal,
+          method === "thread/resume" ? params.excludeTurns !== true : params.includeTurns !== false,
         );
       }
       if (
@@ -1090,6 +1100,7 @@ export class OfficialRuntimeOwner {
           params.threadId,
           { status: { type: "active" }, turns: response.result.data },
           snapshotOrdinal,
+          true,
         );
       }
     }

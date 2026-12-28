@@ -1,8 +1,9 @@
-import type {
-  ScheduleRecord,
-  ScheduleRunTriggerKind,
-  ScheduleTarget,
-  ScheduleTrigger,
+import {
+  computeNextScheduleRunAt,
+  type ScheduleRecord,
+  type ScheduleRunTriggerKind,
+  type ScheduleTarget,
+  type ScheduleTrigger,
 } from "@codexhost/shared-contracts";
 
 import { DelegationControlError } from "./delegation-types.js";
@@ -53,6 +54,19 @@ export function completedRunsWhenEnabled(
 ): number {
   const usedUp = maxRuns !== undefined && current.completedRuns >= maxRuns;
   return usedUp && current.status !== "active" ? 0 : current.completedRuns;
+}
+
+/** A pause or a new time set while the missed run was being recorded stays as it is. */
+export function advancePastMissedRun(
+  current: ScheduleRecord,
+  missedAt: number,
+  nowMs: number,
+): ScheduleRecord {
+  if (current.nextRunAt !== missedAt) return current;
+  const advanced = { ...current, checkedThrough: nowMs };
+  return current.trigger.kind === "once"
+    ? { ...advanced, status: "completed", enabled: false, nextRunAt: null }
+    : { ...advanced, nextRunAt: computeNextScheduleRunAt(current.trigger, nowMs) };
 }
 
 export function buildNewThreadTaskName(

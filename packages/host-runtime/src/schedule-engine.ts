@@ -54,6 +54,7 @@ import {
 import type { PostScheduledGroupMessageInput } from "./group-room-schedules.js";
 import {
   abortableDelay,
+  advancePastMissedRun,
   buildNewThreadTaskName,
   completedRunsWhenEnabled,
   errorMessage,
@@ -354,6 +355,9 @@ export class ScheduleEngine {
   }
 
   async update(params: SchedulesUpdateParams): Promise<SchedulesUpdateResult> {
+    if (params.target?.kind === "new_thread") {
+      await this.#validateNewThreadCwd(params.target.cwd);
+    }
     const current = this.#requireSchedule(params.id);
     const nowMs = this.#now();
     const prompt = params.prompt ?? current.prompt;
@@ -365,9 +369,6 @@ export class ScheduleEngine {
     const check = validateScheduleTrigger(trigger, nowMs);
     if (!check.ok) {
       throw new DelegationControlError("INVALID_ARGUMENT", check.message);
-    }
-    if (params.target?.kind === "new_thread") {
-      await this.#validateNewThreadCwd(params.target.cwd);
     }
     const enabled = params.enabled ?? current.enabled;
     const nextStatus = enabled ? "active" : "paused";
@@ -680,18 +681,6 @@ export class ScheduleEngine {
     nowMs: number,
   ): Promise<void> {
     const runNumber = schedule.runNumber + 1;
-    const isOnce = schedule.trigger.kind === "once";
-    const nextRunAt = isOnce ? null : computeNextScheduleRunAt(schedule.trigger, nowMs);
-    const updated: ScheduleRecord = {
-      ...schedule,
-      runNumber,
-      checkedThrough: nowMs,
-      nextRunAt,
-      ...(isOnce ? { status: "completed" as const, enabled: false } : {}),
-      lastRunAt: nowMs,
-      lastRunStatus: "skipped_missed",
-      updatedAt: nowMs,
-    };
     const skipped = await this.#writeRunIfLive(schedule.id, () =>
       this.#options.store.appendOrCoalesceSkipScheduleRun({
         runId: randomUUID(),
@@ -705,8 +694,15 @@ export class ScheduleEngine {
         summary: "Missed scheduled run window",
       }),
     );
-    if (!skipped) return;
-    await this.#persistAndEmit(updated);
+    const current = this.#schedules.get(schedule.id);
+    if (!skipped || !current) return;
+    await this.#persistAndEmit({
+      ...advancePastMissedRun(current, scheduledFor, nowMs),
+      runNumber,
+      lastRunAt: nowMs,
+      lastRunStatus: "skipped_missed",
+      updatedAt: nowMs,
+    });
   }
 
   #launchExecution(scheduleId: string, initialRun: ScheduleRunRecord): void {
@@ -1426,13 +1422,20 @@ export class ScheduleEngine {
 
   async #persistSchedule(record: ScheduleRecord): Promise<ScheduleRecord | null> {
     while (this.#deleting.has(record.id)) await this.#deleting.get(record.id);
-    if (this.#closed || !this.#schedules.has(record.id)) return null;
-    const saved = await this.#trackStoreWrite(record.id, () =>
-      this.#options.store.saveSchedule(record),
-    );
-    if (!this.#schedules.has(record.id)) return null;
-    this.#setInMemory(saved);
-    return saved;
+    const previous = this.#schedules.get(record.id);
+    if (this.#closed || !previous) return null;
+    // Later changes build on the in-memory record, so it must not lag behind the write.
+    this.#setInMemory(record);
+    try {
+      const save = () => this.#options.store.saveSchedule(record);
+      const saved = await this.#trackStoreWrite(record.id, save);
+      if (this.#schedules.get(record.id) === record) this.#setInMemory(saved);
+      return this.#schedules.has(record.id) ? saved : null;
+    } catch (error) {
+      const stored = await this.#options.store.getSchedule(record.id).catch(() => null);
+      if (this.#schedules.get(record.id) === record) this.#setInMemory(stored ?? previous);
+      throw error;
+    }
   }
 
   #setInMemory(record: ScheduleRecord): void {

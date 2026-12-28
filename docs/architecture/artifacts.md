@@ -45,10 +45,13 @@ Artifacts 为 CodexHost 提供独立于会话生命周期的持久化交付物�
 
 ### 1. 官方托管通道（`*.chost.page`）
 
-- **登录与归属**：需登录 CodexHost 账号；`web-server` 按需向 `account.chost.dev/v1/share-token` 换取 15 分钟短效 Ed25519 JWT（`aud: "codexhost-artifacts-share"`，`sub: userId`），云端 D1 绑定 `user_id`，所有列举、原地更新与撤回均严格校验归属。
-- **默认配额与限制**：单包 `<= 10 MiB`、`<= 128` 文件；单账号最多 `50` 条活跃分享、累计 `100 MiB`（更新按差额计，撤回/过期即释放）；有效期必选 `7 / 30 / 90` 天（默认 `30` 天）。
-- **访问控制与隔离**：每条分享分配独立 10 位随机子域 `https://<slug>.chost.page/`，强制 `noindex/nofollow`、`Cache-Control: no-store`、`connect-src 'none'`、`frame-ancestors 'none'`、`worker-src 'none'`。开启访问码时生成 8 位随机码仅展示一次（云端仅存 PBKDF2-SHA256 哈希），访客经无脚本 `POST /__chost_unlock`（按 `slug:IP` 限流）解锁并获得 24 小时 `__Host-chost_share` HttpOnly Secure Cookie。
-- **更新、撤回与清理**：原地更新保持链接不变；撤回或重置访问码立即递增 `auth_epoch` 使旧 Cookie 失效，公网返回 `410`；每日 `03:00 UTC` Cron 自动清理已撤回/过期及被覆盖旧修订的 R2 对象，7 天后清理墓碑行。
+- **登录与归属**：需登录 CodexHost 账号；`web-server` 按需向 `account.chost.dev/v1/share-token` 换取 15 分钟短效 Ed25519 JWT（`aud: "codexhost-artifacts-share"`，`sub: userId`），云端 D1 绑定 `user_id`，所有列举、原地更新、子域管理与撤回均严格校验归属。
+- **默认配额与限制**：单包 `<= 10 MiB`、`<= 128` 文件；单账号最多 `50` 条活跃分享、累计 `100 MiB`（更新按差额计，撤回/过期即释放）、最多认领 `3` 个专属子域；有效期必选 `7 / 30 / 90` 天（默认 `30` 天）。
+- **随机短链与自定义地址**：
+  - 默认分配 10 位随机子域 `https://<slug>.chost.page/`；
+  - 支持在「设置 → 产物分享」第一组认领/释放专属子域（或在分享弹窗首次发布时顺手自动认领，3–32 位 DNS 标签、拦截保留词与跨账号抢注），并在分享弹窗切换「自定义地址」自由组合 `https://<customSubdomain>.chost.page/<customPath>/`（路径留空表示子域根路径，最多 3 段、64 字符；访问无尾斜杠自动 `301` 补齐尾斜杠以保证多文件相对路径正确解析）。
+- **访问控制与隔离**：每条分享（及不同账号的子域）强制 `noindex/nofollow`、`Cache-Control: no-store`、`connect-src 'none'`、`frame-ancestors 'none'`、`worker-src 'none'`。开启访问码时生成 8 位随机码仅展示一次（云端仅存 PBKDF2-SHA256 哈希），访客经无脚本解锁门禁（按 `slug:IP` 限流）获取 24 小时 HttpOnly Secure Cookie：根目录分享使用 `/__chost_unlock` 与 `__Host-chost_share`（`Path=/`），自定义路径分享使用 `/<customPath>/__chost_unlock` 与 `__Secure-chost_share`（`Path=/<customPath>/`）并按 `slug + auth_epoch` 校验，确保同子域下多条路径互不串通。
+- **更新、撤回与清理**：原地更新保持链接不变；撤回或重置访问码立即递增 `auth_epoch` 使旧 Cookie 失效，公网返回 `410` 并释放对应自定义路径；每日 `03:00 UTC` Cron 自动清理已撤回/过期及被覆盖旧修订的 R2 对象，7 天后清理墓碑行。
 
 ### 2. 自带 Cloudflare 通道
 

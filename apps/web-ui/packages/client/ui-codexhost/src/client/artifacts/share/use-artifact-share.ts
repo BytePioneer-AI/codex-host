@@ -118,6 +118,7 @@ export function useArtifactShare({
   const maxSubdomains = officialProfile?.maxSubdomains ?? 1;
 
   useEffect(() => {
+    if (officialProfile === null) return;
     if (claimedSubdomains.length > 0) {
       setSelectedSubdomain((current) => {
         if (current === NEW_SUBDOMAIN_OPTION_VALUE && claimedSubdomains.length < maxSubdomains) {
@@ -131,7 +132,7 @@ export function useArtifactShare({
     } else {
       setSelectedSubdomain(NEW_SUBDOMAIN_OPTION_VALUE);
     }
-  }, [claimedSubdomains, maxSubdomains]);
+  }, [claimedSubdomains, maxSubdomains, officialProfile]);
 
   const customAddress = useMemo(
     () =>

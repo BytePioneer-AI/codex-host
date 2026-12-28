@@ -2,7 +2,7 @@
 "live_activity.fallback.completed" = "Finished";
 "live_activity.fallback.error" = "Needs review";
 "live_activity.fallback.needs_you" = "Waiting for your reply";
-"live_activity.fallback.running" = "Working in progress";
+"live_activity.fallback.running" = "Work in progress";
 "live_activity.status.action" = "Action";
 "live_activity.status.action_count" = "Action %d";
 "live_activity.status.active" = "Active";

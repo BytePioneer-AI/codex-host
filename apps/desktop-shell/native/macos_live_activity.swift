@@ -21,13 +21,21 @@ private func bundleSupportsLiveActivities() -> Bool {
     guard let value = bundle.object(forInfoDictionaryKey: "NSSupportsLiveActivities") else {
         return false
     }
+    let plistEnabled: Bool
     if let flag = value as? Bool {
-        return flag
+        plistEnabled = flag
+    } else if let number = value as? NSNumber {
+        plistEnabled = number.boolValue
+    } else {
+        return false
     }
-    if let number = value as? NSNumber {
-        return number.boolValue
+    guard plistEnabled else { return false }
+    guard let builtInPlugInsURL = bundle.builtInPlugInsURL else {
+        return false
     }
-    return false
+    let appexURL = builtInPlugInsURL.appendingPathComponent("CodexHostLiveActivity.appex")
+    var isDirectory: ObjCBool = false
+    return FileManager.default.fileExists(atPath: appexURL.path, isDirectory: &isDirectory) && isDirectory.boolValue
 }
 
 #if CODEXHOST_MACOS_ACTIVITYKIT && canImport(ActivityKit)
@@ -75,6 +83,8 @@ private final class MacosLiveActivityStore {
         }
 
         let phase = request.phase
+        let normalizedHostId = request.hostId.isEmpty ? "local" : request.hostId
+        let normalizedHostName = request.hostName.isEmpty ? "CodexHost" : request.hostName
         let activeActivities = currentActiveActivities()
 
         if phase == "idle" {
@@ -103,7 +113,7 @@ private final class MacosLiveActivityStore {
             let dismissDate = Date().addingTimeInterval(90)
             let finalContent = ActivityContent(state: contentState, staleDate: dismissDate)
             for activity in activeActivities {
-                let content = activity.attributes.hostId == request.hostId ? finalContent : nil
+                let content = activity.attributes.hostId == normalizedHostId ? finalContent : nil
                 await activity.end(content, dismissalPolicy: .after(dismissDate))
             }
             return nil
@@ -118,7 +128,9 @@ private final class MacosLiveActivityStore {
             relevanceScore: relevanceScore
         )
 
-        if let matching = activeActivities.first(where: { $0.attributes.hostId == request.hostId }) {
+        if let matching = activeActivities.first(where: {
+            $0.attributes.hostId == normalizedHostId && $0.attributes.hostName == normalizedHostName
+        }) {
             lifecycleGeneration &+= 1
             let extras = activeActivities.filter { $0.id != matching.id }
             for extra in extras {
@@ -139,8 +151,8 @@ private final class MacosLiveActivityStore {
         }
 
         let attributes = CodexHostLiveActivityAttributes(
-            hostId: request.hostId.isEmpty ? "local" : request.hostId,
-            hostName: request.hostName.isEmpty ? "CodexHost" : request.hostName
+            hostId: normalizedHostId,
+            hostName: normalizedHostName
         )
 
         do {

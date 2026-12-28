@@ -22,6 +22,16 @@ export interface ShellLiveActivityOptions {
   readonly throttleMs?: number;
 }
 
+export interface RefreshShellLiveActivityOptions {
+  readonly forceResend?: boolean;
+}
+
+interface LastActiveTaskMeta {
+  readonly title?: string;
+  readonly sessionId?: string;
+  readonly roomId?: string;
+}
+
 export class ShellLiveActivityTracker {
   readonly #bridge: Pick<ShellNotificationBridge, "getState" | "updateLiveActivity">;
   readonly #source: MobileForegroundSource;
@@ -30,9 +40,13 @@ export class ShellLiveActivityTracker {
 
   #disposed = false;
   #active: boolean | undefined;
+  #systemEnabled: boolean | undefined;
   #wasTaskActive = false;
+  #lastActiveTask: LastActiveTaskMeta | undefined;
   #lastEmittedAt = 0;
   #lastSerialized: string | undefined;
+  #inFlightSerialized: string | undefined;
+  #emitSeq = 0;
   #throttleTimer: ReturnType<typeof setTimeout> | undefined;
   #settingsRequest = 0;
 
@@ -43,25 +57,40 @@ export class ShellLiveActivityTracker {
     this.#throttleMs = options.throttleMs ?? DEFAULT_THROTTLE_MS;
   }
 
-  async refreshSettings(): Promise<void> {
+  async refreshSettings(options: RefreshShellLiveActivityOptions = {}): Promise<void> {
     if (this.#disposed || this.#bridge.updateLiveActivity === undefined) return;
+    if (options.forceResend === true) {
+      this.#lastSerialized = undefined;
+      this.#inFlightSerialized = undefined;
+    }
     const request = ++this.#settingsRequest;
     const state = await this.#bridge.getState().catch(() => undefined);
     if (this.#disposed || state === undefined || request !== this.#settingsRequest) return;
     const nextActive = state.liveActivitySupported === true && state.liveActivityEnabled !== false;
-    const turnedOn = nextActive && this.#active !== true;
+    const systemEnabled = state.liveActivitySystemEnabled === true;
+    const systemTurnedOn = systemEnabled && this.#systemEnabled !== true;
+    const turnedOn =
+      nextActive &&
+      systemEnabled &&
+      (this.#active !== true || systemTurnedOn || options.forceResend === true);
     this.#active = nextActive;
+    this.#systemEnabled = systemEnabled;
     if (turnedOn) {
       this.#lastSerialized = undefined;
+      this.#inFlightSerialized = undefined;
       this.emitNow();
-    } else if (!nextActive) {
+    } else if (!nextActive || !systemEnabled) {
       this.#lastSerialized = undefined;
-      this.#wasTaskActive = false;
+      this.#inFlightSerialized = undefined;
+      if (!nextActive) {
+        this.#wasTaskActive = false;
+        this.#lastActiveTask = undefined;
+      }
     }
   }
 
   readonly scheduleSync = (): void => {
-    if (this.#disposed || this.#active !== true) return;
+    if (this.#disposed || this.#active !== true || this.#systemEnabled !== true) return;
     const elapsed = Date.now() - this.#lastEmittedAt;
     if (this.#throttleMs <= 0 || elapsed >= this.#throttleMs) {
       this.clearTimer();
@@ -76,7 +105,12 @@ export class ShellLiveActivityTracker {
   };
 
   readonly emitNow = (): void => {
-    if (this.#disposed || this.#active !== true || this.#bridge.updateLiveActivity === undefined) {
+    if (
+      this.#disposed ||
+      this.#active !== true ||
+      this.#systemEnabled !== true ||
+      this.#bridge.updateLiveActivity === undefined
+    ) {
       return;
     }
     const { state, active } = computeMobileForegroundState(
@@ -85,20 +119,47 @@ export class ShellLiveActivityTracker {
       this.#getCopy?.(),
     );
     this.#wasTaskActive = active;
+    if (active) {
+      this.#lastActiveTask = {
+        ...(state.title !== undefined ? { title: state.title } : {}),
+        ...(state.sessionId !== undefined ? { sessionId: state.sessionId } : {}),
+        ...(state.roomId !== undefined ? { roomId: state.roomId } : {}),
+      };
+    }
+
+    const fallback = state.phase === "completed" ? this.#lastActiveTask : undefined;
+    const title = state.title ?? fallback?.title;
+    const sessionId = state.sessionId ?? fallback?.sessionId;
+    const roomId = state.roomId ?? fallback?.roomId;
+    if (state.phase === "idle") {
+      this.#lastActiveTask = undefined;
+    }
+
     const payload: ShellLiveActivityState = {
       phase: state.phase,
       runningCount: state.runningCount,
       pendingCount: state.pendingCount,
-      ...(state.title !== undefined ? { title: state.title } : {}),
+      ...(title !== undefined ? { title } : {}),
       ...(state.subtitle !== undefined ? { subtitle: state.subtitle } : {}),
-      ...(state.sessionId !== undefined ? { sessionId: state.sessionId } : {}),
-      ...(state.roomId !== undefined ? { roomId: state.roomId } : {}),
+      ...(sessionId !== undefined ? { sessionId } : {}),
+      ...(roomId !== undefined ? { roomId } : {}),
     };
     const serialized = JSON.stringify(payload);
-    if (serialized === this.#lastSerialized) return;
-    this.#lastSerialized = serialized;
+    if (serialized === this.#lastSerialized || serialized === this.#inFlightSerialized) return;
+    const seq = ++this.#emitSeq;
+    this.#inFlightSerialized = serialized;
     this.#lastEmittedAt = Date.now();
-    void this.#bridge.updateLiveActivity(payload).catch(() => undefined);
+    void this.#bridge.updateLiveActivity(payload).then(
+      () => {
+        if (this.#disposed || this.#emitSeq !== seq) return;
+        this.#lastSerialized = serialized;
+        this.#inFlightSerialized = undefined;
+      },
+      () => {
+        if (this.#disposed || this.#emitSeq !== seq) return;
+        this.#inFlightSerialized = undefined;
+      },
+    );
   };
 
   dispose(): void {
@@ -131,6 +192,6 @@ export function startShellLiveActivity(options: ShellLiveActivityOptions): () =>
   };
 }
 
-export function refreshShellLiveActivitySettings(): void {
-  void activeTracker?.refreshSettings();
+export function refreshShellLiveActivitySettings(options?: RefreshShellLiveActivityOptions): void {
+  void activeTracker?.refreshSettings(options);
 }

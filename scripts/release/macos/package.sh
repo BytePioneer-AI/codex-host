@@ -286,7 +286,11 @@ if [[ -d "$CONTENTS/Helpers/CodexHost.app" ]]; then
   # 4.5. Embedded app extensions (Contents/PlugIns/*.appex, e.g. macOS 27.3+ Live Activities)
   if [[ -d "$SHELL_APP/Contents/PlugIns" ]]; then
     while IFS= read -r -d '' app_ext; do
-      codesign_executable "$app_ext" "$ENTITLEMENTS_LIVE_ACTIVITY"
+      if [[ "$SIGN_IDENTITY" == "-" ]]; then
+        /usr/bin/codesign --force --entitlements "$ENTITLEMENTS_LIVE_ACTIVITY" --sign - "$app_ext"
+      else
+        codesign_executable "$app_ext" "$ENTITLEMENTS_LIVE_ACTIVITY"
+      fi
     done < <(find "$SHELL_APP/Contents/PlugIns" -maxdepth 1 -type d -name '*.appex' -print0 | LC_ALL=C sort -z)
   fi
 

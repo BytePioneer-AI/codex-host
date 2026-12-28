@@ -14,7 +14,12 @@ import {
   createMacosShellInfoPlist,
   signMacosShellBundle,
   stageMacosShellBundle,
+  syncMacosLiveActivityExtensionVersion,
 } from "../../scripts/release/macos-shell-bundle.mjs";
+import {
+  createLiveActivityExtensionInfoPlist,
+  normalizeMacosBundleVersion,
+} from "../../apps/desktop-shell/scripts/build-macos-live-activity-extension.mjs";
 import { signMacosNpmPackage } from "../../scripts/release/prepare-npm.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -178,6 +183,40 @@ describe("platform packagers", () => {
         args.at(-1).endsWith("CodexHostLiveActivity.appex"),
       );
       expect(appexCall[1]).toContain(MACOS_LIVE_ACTIVITY_ENTITLEMENTS_PATH);
+
+      // Ad-hoc signing must preserve the sandbox entitlement on the Live Activity .appex.
+      const adHocCalls = [];
+      signMacosShellBundle(shellAppPath, {
+        signIdentity: "-",
+        execFile: (command, args) => adHocCalls.push([command, args]),
+      });
+      const adHocAppexCall = adHocCalls.find(([, args]) =>
+        args.at(-1).endsWith("CodexHostLiveActivity.appex"),
+      );
+      expect(adHocAppexCall[1]).toContain("--entitlements");
+      expect(adHocAppexCall[1]).toContain(MACOS_LIVE_ACTIVITY_ENTITLEMENTS_PATH);
+
+      // Extension Info.plist converts prerelease/runtime tags to Apple-valid numeric versions and syncs to product version.
+      expect(normalizeMacosBundleVersion("45.8.2-1")).toEqual({
+        shortVersion: "45.8.2",
+        bundleVersion: "45.8.2.1",
+      });
+      const extPlistPath = path.join(
+        shellAppPath,
+        "Contents/PlugIns/CodexHostLiveActivity.appex/Contents/Info.plist",
+      );
+      await writeFile(extPlistPath, createLiveActivityExtensionInfoPlist("45.8.2-1"), "utf8");
+      const rawExtPlist = await readFile(extPlistPath, "utf8");
+      expect(rawExtPlist).toMatch(
+        /<key>CFBundleShortVersionString<\/key>\s*<string>45\.8\.2<\/string>/u,
+      );
+      expect(rawExtPlist).toMatch(/<key>CFBundleVersion<\/key>\s*<string>45\.8\.2\.1<\/string>/u);
+      expect(await syncMacosLiveActivityExtensionVersion(shellAppPath, "0.66.0")).toBe(true);
+      const syncedExtPlist = await readFile(extPlistPath, "utf8");
+      expect(syncedExtPlist).toMatch(
+        /<key>CFBundleShortVersionString<\/key>\s*<string>0\.66\.0<\/string>/u,
+      );
+      expect(syncedExtPlist).toMatch(/<key>CFBundleVersion<\/key>\s*<string>0\.66\.0<\/string>/u);
       const mainAppCall = shellCalls.find(
         ([, args]) => args.includes("--sign") && args.at(-1) === shellAppPath,
       );

@@ -605,7 +605,7 @@ function StandardNotificationsRow({ t }: NotificationsRowProps): ReactNode {
                       setLiveActivityConfig((current) =>
                         current ? { ...current, enabled: applied } : current,
                       );
-                      refreshShellLiveActivitySettings();
+                      refreshShellLiveActivitySettings({ forceResend: applied });
                     })
                     .catch((reason: unknown) => {
                       console.warn("[notifications] update live activity failed", reason);

@@ -74,8 +74,31 @@ function defaultVersion() {
   }
 }
 
+/**
+ * Normalizes a semver or Electron runtime version tag (e.g. `45.8.2-1` or `0.66.0-rc.1`)
+ * into Apple-valid period-separated numeric bundle version strings.
+ */
+export function normalizeMacosBundleVersion(rawVersion) {
+  const trimmed = String(rawVersion ?? "").trim();
+  const match = /^(\d+(?:\.\d+){0,2})(?:[-.](\d+))?(?:[^0-9].*)?$/u.exec(trimmed);
+  if (!match) {
+    throw new Error(`Invalid macOS bundle version: '${trimmed}'`);
+  }
+  const shortVersion = match[1];
+  const suffix = match[2];
+  const bundleVersion = suffix ? `${shortVersion}.${suffix}` : shortVersion;
+  if (!/^\d+(?:\.\d+){0,2}$/u.test(shortVersion) || !/^\d+(?:\.\d+)*$/u.test(bundleVersion)) {
+    throw new Error(
+      `Normalized macOS bundle version is invalid: '${shortVersion}' / '${bundleVersion}'`,
+    );
+  }
+  return { shortVersion, bundleVersion };
+}
+
 export function createLiveActivityExtensionInfoPlist(version) {
-  const safeVersion = escapeXml(version);
+  const { shortVersion, bundleVersion } = normalizeMacosBundleVersion(version);
+  const safeShortVersion = escapeXml(shortVersion);
+  const safeBundleVersion = escapeXml(bundleVersion);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -100,9 +123,9 @@ export function createLiveActivityExtensionInfoPlist(version) {
   <key>CFBundlePackageType</key>
   <string>XPC!</string>
   <key>CFBundleShortVersionString</key>
-  <string>${safeVersion}</string>
+  <string>${safeShortVersion}</string>
   <key>CFBundleVersion</key>
-  <string>${safeVersion}</string>
+  <string>${safeBundleVersion}</string>
   <key>LSMinimumSystemVersion</key>
   <string>${MIN_LIVE_ACTIVITY_MACOS}</string>
   <key>NSExtension</key>

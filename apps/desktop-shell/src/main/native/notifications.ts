@@ -625,6 +625,26 @@ export function createNotificationController(
     });
   };
 
+  const persistNowOrThrow = async (): Promise<void> => {
+    let writeError: unknown = null;
+    persistChain = persistChain.then(async () => {
+      const record = state.record();
+      const serialized = JSON.stringify(record);
+      if (serialized === lastPersisted) return;
+      try {
+        await persistNotificationRecord(ctx.dataDir, record);
+        lastPersisted = serialized;
+      } catch (error) {
+        writeError = error;
+        console.error("CodexHost: could not save desktop shell notification state", error);
+      }
+    });
+    await persistChain;
+    if (writeError !== null) {
+      throw writeError;
+    }
+  };
+
   const hasUnsavedState = () => JSON.stringify(state.record()) !== lastPersisted;
 
   const isAuthorizedCustomPath = (filePath: string): boolean =>
@@ -808,13 +828,25 @@ export function createNotificationController(
 
     async setLiveActivityEnabled(enabled) {
       const value = enabled === true;
-      if (state.setLiveActivityEnabled(value)) {
-        settingsChanged();
-      } else if (hasUnsavedState()) {
-        schedulePersist();
+      const previousRecord = state.record();
+      const changed = state.setLiveActivityEnabled(value);
+      if (changed || hasUnsavedState()) {
+        try {
+          await persistNowOrThrow();
+        } catch (error) {
+          if (typeof previousRecord.liveActivityEnabled === "boolean") {
+            state.setLiveActivityEnabled(previousRecord.liveActivityEnabled);
+          } else {
+            state.setLiveActivityEnabled(true);
+          }
+          throw error;
+        }
+        if (changed) {
+          deps.onSettingsChanged?.(state.record());
+        }
       }
       if (!value) {
-        await deps.liveActivity?.endAll(true);
+        await deps.liveActivity?.endAll(true).catch(() => {});
       }
       return value;
     },

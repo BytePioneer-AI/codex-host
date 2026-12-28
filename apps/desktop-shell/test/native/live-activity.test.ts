@@ -190,6 +190,10 @@ describe("macOS Live Activity controller", () => {
       runningStartedAt: 0,
     });
 
+    // Subsequent ordinary idle after completed does NOT dismiss the 90s completed card early.
+    await controller.sync({ phase: "idle", runningCount: 0, pendingCount: 0 }, true);
+    expect(endCalls).toEqual([]);
+
     // New needs_you activity starts, then disabling ends all immediately.
     await controller.sync(
       {
@@ -226,6 +230,44 @@ describe("macOS Live Activity controller", () => {
     );
     controller.dispose();
     expect(endCalls).toEqual([true, true]);
+  });
+
+  it("does not commit dedupe state when native sync rejects, allowing identical retry", async () => {
+    let failNext = true;
+    const synced: MacosLiveActivityPayload[] = [];
+    const controller = createLiveActivityController({
+      backend: {
+        supported: true,
+        areSystemActivitiesEnabled: () => true,
+        sync: async (payload) => {
+          if (failNext) {
+            failNext = false;
+            throw new Error("ActivityKit temporarily unavailable");
+          }
+          synced.push(payload);
+        },
+        endAll: async () => {},
+      },
+      defaultHostName: () => "MacBook",
+      nowSeconds: () => 1_700_000_200,
+    });
+
+    const snapshot = {
+      phase: "running" as const,
+      title: "Retryable task",
+      subtitle: "Running",
+      runningCount: 1,
+      pendingCount: 0,
+      sessionId: "s-retry",
+    };
+
+    await expect(controller.sync(snapshot, true)).rejects.toThrow("temporarily unavailable");
+    expect(synced).toHaveLength(0);
+
+    // Retrying the exact same snapshot succeeds after transient failure clears.
+    await controller.sync(snapshot, true);
+    expect(synced).toHaveLength(1);
+    expect(synced[0]).toMatchObject({ title: "Retryable task", sessionId: "s-retry" });
   });
 
   it("degrades safely when the native addon predates Live Activity exports", async () => {
@@ -303,7 +345,7 @@ describe("notification controller Live Activity persistence", () => {
     expect(sync).toHaveBeenCalledTimes(1);
 
     expect(await controller.setLiveActivityEnabled?.(false)).toBe(false);
-    await controller.whenPersisted();
+    // Persisted before setLiveActivityEnabled resolves (no separate whenPersisted wait needed).
     expect(endAll).toHaveBeenCalledWith(true);
     expect(loadNotificationRecord(dir).liveActivityEnabled).toBe(false);
     expect(await controller.getState()).toMatchObject({

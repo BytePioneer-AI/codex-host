@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   MobileForegroundSource,
   MobileSessionStatusEntry,
@@ -43,14 +43,18 @@ function createTestSource(initial: {
   };
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("ShellLiveActivityTracker", () => {
-  it("pushes running, needs_you, and completed snapshots only when supported and enabled", async () => {
+  it("pushes transitions, preserves completion target, and resends on system auth or re-enable", async () => {
     let state: ShellNotificationState = {
       enabled: false,
       permission: "granted",
       liveActivitySupported: true,
       liveActivityEnabled: true,
-      liveActivitySystemEnabled: true,
+      liveActivitySystemEnabled: false,
     };
     const updates: ShellLiveActivityState[] = [];
     const bridge: Pick<ShellNotificationBridge, "getState" | "updateLiveActivity"> = {
@@ -85,6 +89,12 @@ describe("ShellLiveActivityTracker", () => {
       }),
     });
 
+    // While system authorization is disabled, nothing is pushed.
+    await tracker.refreshSettings();
+    expect(updates).toHaveLength(0);
+
+    // Granting macOS system authorization immediately pushes the running snapshot.
+    state = { ...state, liveActivitySystemEnabled: true };
     await tracker.refreshSettings();
     expect(updates).toEqual([
       {
@@ -101,40 +111,118 @@ describe("ShellLiveActivityTracker", () => {
     tracker.scheduleSync();
     expect(updates).toHaveLength(1);
 
+    // Rapid explicit re-enable (forceResend) resends even without observing disabled in between.
+    await tracker.refreshSettings({ forceResend: true });
+    expect(updates).toHaveLength(2);
+
     // Transition to needs_you.
     setStatuses([
       ["s1", { running: true, pendingInteraction: { id: "p1" }, completionUnread: false }],
     ]);
     tracker.scheduleSync();
-    expect(updates).toHaveLength(2);
-    expect(updates[1]).toMatchObject({
+    expect(updates).toHaveLength(3);
+    expect(updates[2]).toMatchObject({
       phase: "needs_you",
       pendingCount: 1,
       runningCount: 1,
       subtitle: "Waiting for you",
     });
 
-    // Transition to completed.
+    // Transition to completed preserves the last active task's title and sessionId.
     setStatuses([
       ["s1", { running: false, pendingInteraction: undefined, completionUnread: true }],
     ]);
     tracker.scheduleSync();
-    expect(updates).toHaveLength(3);
-    expect(updates[2]).toMatchObject({
+    expect(updates).toHaveLength(4);
+    expect(updates[3]).toEqual({
       phase: "completed",
       runningCount: 0,
       pendingCount: 0,
+      title: "Implement macOS Live Activities",
       subtitle: "Completed",
+      sessionId: "s1",
     });
 
-    // Turning off stops updates.
+    // Turning off stops updates; turning back on with an active task resends the snapshot.
     state = { ...state, liveActivityEnabled: false };
     await tracker.refreshSettings();
     setStatuses([
       ["s1", { running: true, pendingInteraction: undefined, completionUnread: false }],
     ]);
     tracker.scheduleSync();
-    expect(updates).toHaveLength(3);
+    expect(updates).toHaveLength(4);
+
+    state = { ...state, liveActivityEnabled: true };
+    await tracker.refreshSettings();
+    expect(updates).toHaveLength(5);
+    expect(updates[4]).toMatchObject({
+      phase: "running",
+      title: "Implement macOS Live Activities",
+      sessionId: "s1",
+    });
+
+    tracker.dispose();
+  });
+
+  it("retries identical snapshots after a rejected bridge update and throttles bursts", async () => {
+    vi.useFakeTimers();
+    let failFirst = true;
+    const updates: ShellLiveActivityState[] = [];
+    const { source, setStatuses } = createTestSource({
+      statuses: [["s1", { running: true, pendingInteraction: undefined, completionUnread: false }]],
+      sessions: {
+        s1: { id: "s1", displayTitle: "Task 1", running: true, updatedAt: 1, retainedBy: {} },
+        s2: { id: "s2", displayTitle: "Task 2", running: false, updatedAt: 2, retainedBy: {} },
+      },
+    });
+
+    const tracker = new ShellLiveActivityTracker({
+      bridge: {
+        getState: async () => ({
+          enabled: true,
+          permission: "granted",
+          liveActivitySupported: true,
+          liveActivityEnabled: true,
+          liveActivitySystemEnabled: true,
+        }),
+        updateLiveActivity: async (payload) => {
+          if (failFirst) {
+            failFirst = false;
+            throw new Error("transient bridge failure");
+          }
+          updates.push(payload);
+        },
+      },
+      source,
+    });
+
+    await tracker.refreshSettings();
+    await Promise.resolve();
+    expect(updates).toHaveLength(0);
+
+    // Retry after default 300ms throttle window succeeds for the identical snapshot.
+    vi.advanceTimersByTime(300);
+    tracker.scheduleSync();
+    await Promise.resolve();
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({ phase: "running", runningCount: 1, sessionId: "s1" });
+
+    // Burst changes inside the 300ms window flush the latest snapshot when the window ends.
+    setStatuses([
+      ["s1", { running: true, pendingInteraction: undefined, completionUnread: false }],
+      ["s2", { running: true, pendingInteraction: undefined, completionUnread: false }],
+    ]);
+    tracker.scheduleSync();
+    setStatuses([
+      ["s2", { running: true, pendingInteraction: { id: "p2" }, completionUnread: false }],
+    ]);
+    tracker.scheduleSync();
+    expect(updates).toHaveLength(1);
+
+    vi.advanceTimersByTime(300);
+    await Promise.resolve();
+    expect(updates).toHaveLength(2);
+    expect(updates[1]).toMatchObject({ phase: "needs_you", pendingCount: 1, sessionId: "s2" });
 
     tracker.dispose();
   });

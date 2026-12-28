@@ -4,6 +4,10 @@
  * Mirrors the iOS `LiveActivityManager` snapshot sanitization, `runningStartedAt`
  * continuity, deduplication, and terminal auto-dismiss semantics while degrading
  * to a no-op on macOS < 27.3 or non-macOS platforms.
+ *
+ * Operations are serialized so concurrent updates never race past deduplication,
+ * and deduplication/active tracking is committed only after native sync succeeds
+ * so transient ActivityKit failures can be retried cleanly.
  */
 
 import os from "node:os";
@@ -146,11 +150,21 @@ export function createLiveActivityController(
   let hasActiveActivity = false;
   let runningContext: RunningContext | null = null;
   let disposed = false;
+  let opChain: Promise<void> = Promise.resolve();
 
   const resetTracking = () => {
     lastSyncedKey = null;
     hasActiveActivity = false;
     runningContext = null;
+  };
+
+  const enqueue = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = opChain.then(work, work);
+    opChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
   };
 
   return {
@@ -163,59 +177,57 @@ export function createLiveActivityController(
       return deps.backend.areSystemActivitiesEnabled();
     },
 
-    async sync(rawState, enabled) {
-      if (disposed || !deps.backend.supported) return;
+    sync(rawState, enabled) {
+      return enqueue(async () => {
+        if (disposed || !deps.backend.supported) return;
 
-      if (!enabled || !deps.backend.areSystemActivitiesEnabled()) {
-        if (hasActiveActivity || lastSyncedKey !== null) {
-          resetTracking();
-          await deps.backend.endAll(true).catch(() => {});
-        }
-        return;
-      }
-
-      const phase = normalizeLiveActivityPhase(rawState?.phase);
-      const hostId = truncate(rawState?.hostId, MAX_ID_CHARS) || "local";
-      const hostName = truncate(rawState?.hostName, MAX_TITLE_CHARS) || resolveHostName();
-      const sessionId = truncate(rawState?.sessionId, MAX_ID_CHARS);
-      const roomId = truncate(rawState?.roomId, MAX_ID_CHARS);
-      const title = truncate(rawState?.title, MAX_TITLE_CHARS) || hostName;
-      const subtitle = truncate(rawState?.subtitle, MAX_SUBTITLE_CHARS);
-      const runningCount = clampNonNegativeInt(rawState?.runningCount);
-      const pendingCount = clampNonNegativeInt(rawState?.pendingCount);
-      const updatedAt = Math.max(1, Math.floor(nowSeconds()));
-
-      if (phase === "idle") {
-        const hadActive = hasActiveActivity || lastSyncedKey !== null;
-        resetTracking();
-        if (hadActive) {
-          await deps.backend.endAll(true).catch(() => {});
-        }
-        return;
-      }
-
-      if (phase === "completed" || phase === "error") {
-        runningContext = null;
-        if (!hasActiveActivity) {
-          lastSyncedKey = null;
+        if (!enabled || !deps.backend.areSystemActivitiesEnabled()) {
+          if (hasActiveActivity || lastSyncedKey !== null) {
+            await deps.backend.endAll(true);
+            resetTracking();
+          }
           return;
         }
-        const terminalKey = [
-          hostId,
-          hostName,
-          phase,
-          title,
-          subtitle,
-          String(runningCount),
-          String(pendingCount),
-          sessionId,
-          roomId,
-        ].join("|");
-        if (lastSyncedKey === terminalKey) return;
-        lastSyncedKey = terminalKey;
-        hasActiveActivity = false;
-        await deps.backend
-          .sync({
+
+        const phase = normalizeLiveActivityPhase(rawState?.phase);
+        const hostId = truncate(rawState?.hostId, MAX_ID_CHARS) || "local";
+        const hostName = truncate(rawState?.hostName, MAX_TITLE_CHARS) || resolveHostName();
+        const sessionId = truncate(rawState?.sessionId, MAX_ID_CHARS);
+        const roomId = truncate(rawState?.roomId, MAX_ID_CHARS);
+        const title = truncate(rawState?.title, MAX_TITLE_CHARS) || hostName;
+        const subtitle = truncate(rawState?.subtitle, MAX_SUBTITLE_CHARS);
+        const runningCount = clampNonNegativeInt(rawState?.runningCount);
+        const pendingCount = clampNonNegativeInt(rawState?.pendingCount);
+        const updatedAt = Math.max(1, Math.floor(nowSeconds()));
+
+        if (phase === "idle") {
+          const shouldEnd = hasActiveActivity;
+          if (shouldEnd) {
+            await deps.backend.endAll(true);
+          }
+          resetTracking();
+          return;
+        }
+
+        if (phase === "completed" || phase === "error") {
+          if (!hasActiveActivity) {
+            runningContext = null;
+            lastSyncedKey = null;
+            return;
+          }
+          const terminalKey = [
+            hostId,
+            hostName,
+            phase,
+            title,
+            subtitle,
+            String(runningCount),
+            String(pendingCount),
+            sessionId,
+            roomId,
+          ].join("|");
+          if (lastSyncedKey === terminalKey) return;
+          await deps.backend.sync({
             hostId,
             hostName,
             phase,
@@ -227,53 +239,44 @@ export function createLiveActivityController(
             roomId,
             updatedAt,
             runningStartedAt: 0,
-          })
-          .catch(() => {});
-        return;
-      }
+          });
+          runningContext = null;
+          lastSyncedKey = terminalKey;
+          hasActiveActivity = false;
+          return;
+        }
 
-      const runningStartedAt = resolveRunningStartedAt({
-        previousHostId: runningContext?.hostId ?? null,
-        previousPhase: runningContext?.phase ?? null,
-        previousSessionId: runningContext?.sessionId ?? null,
-        previousRoomId: runningContext?.roomId ?? null,
-        previousRunningStartedAt: runningContext?.runningStartedAt ?? null,
-        hostId,
-        phase,
-        sessionId,
-        roomId,
-        nowSeconds: updatedAt,
-      });
+        const runningStartedAt = resolveRunningStartedAt({
+          previousHostId: runningContext?.hostId ?? null,
+          previousPhase: runningContext?.phase ?? null,
+          previousSessionId: runningContext?.sessionId ?? null,
+          previousRoomId: runningContext?.roomId ?? null,
+          previousRunningStartedAt: runningContext?.runningStartedAt ?? null,
+          hostId,
+          phase,
+          sessionId,
+          roomId,
+          nowSeconds: updatedAt,
+        });
 
-      const dedupeKey = [
-        hostId,
-        hostName,
-        phase,
-        title,
-        subtitle,
-        String(runningCount),
-        String(pendingCount),
-        sessionId,
-        roomId,
-        String(runningStartedAt),
-      ].join("|");
+        const dedupeKey = [
+          hostId,
+          hostName,
+          phase,
+          title,
+          subtitle,
+          String(runningCount),
+          String(pendingCount),
+          sessionId,
+          roomId,
+          String(runningStartedAt),
+        ].join("|");
 
-      runningContext = {
-        hostId,
-        phase,
-        sessionId,
-        roomId,
-        runningStartedAt,
-      };
+        if (lastSyncedKey === dedupeKey && hasActiveActivity) {
+          return;
+        }
 
-      if (lastSyncedKey === dedupeKey && hasActiveActivity) {
-        return;
-      }
-      lastSyncedKey = dedupeKey;
-      hasActiveActivity = true;
-
-      await deps.backend
-        .sync({
+        await deps.backend.sync({
           hostId,
           hostName,
           phase,
@@ -285,14 +288,29 @@ export function createLiveActivityController(
           roomId,
           updatedAt,
           runningStartedAt,
-        })
-        .catch(() => {});
+        });
+
+        runningContext = {
+          hostId,
+          phase,
+          sessionId,
+          roomId,
+          runningStartedAt,
+        };
+        lastSyncedKey = dedupeKey;
+        hasActiveActivity = true;
+      });
     },
 
-    async endAll(immediate = true) {
-      resetTracking();
-      if (!deps.backend.supported) return;
-      await deps.backend.endAll(immediate).catch(() => {});
+    endAll(immediate = true) {
+      return enqueue(async () => {
+        if (!deps.backend.supported) {
+          resetTracking();
+          return;
+        }
+        await deps.backend.endAll(immediate);
+        resetTracking();
+      });
     },
 
     dispose() {

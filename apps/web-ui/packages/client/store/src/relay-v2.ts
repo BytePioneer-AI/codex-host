@@ -99,3 +99,54 @@ export function scopeRelayV2StoragePrefix(basePrefix: string): string {
     ? `${basePrefix.slice(0, -1)}:${encoded}.`
     : `${basePrefix}:${encoded}`;
 }
+
+/** Non-sensitive active Codex data profile scope injected by the Web server (`"shared"` or 32-hex). */
+export function getCodexHomeScope(): string | undefined {
+  const raw = (globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown })
+    .__CODEXHOST_CODEX_HOME_SCOPE__;
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === "shared" || /^[0-9a-f]{32}$/u.test(trimmed)) return trimmed;
+  return undefined;
+}
+
+const CODEX_HOME_SCOPE_LISTENERS_KEY = Symbol.for("codexhost.codex-home-scope.listeners.v1");
+
+function getCodexHomeScopeListeners(): Set<(scope: string) => void> {
+  const host = globalThis as Record<PropertyKey, unknown>;
+  let listeners = host[CODEX_HOME_SCOPE_LISTENERS_KEY] as Set<(scope: string) => void> | undefined;
+  if (listeners === undefined) {
+    listeners = new Set();
+    host[CODEX_HOME_SCOPE_LISTENERS_KEY] = listeners;
+  }
+  return listeners;
+}
+
+/** Subscribe to late confirmation of `__CODEXHOST_CODEX_HOME_SCOPE__` (e.g. Relay v2 `$events.ready`). */
+export function onCodexHomeScopeConfirmed(listener: (scope: string) => void): () => void {
+  const listeners = getCodexHomeScopeListeners();
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/**
+ * True when the active Codex profile scope has not yet been confirmed:
+ * - server explicitly injected `"unknown"` (or another non-scope string), or
+ * - running in a Relay v2 static shell before `$events.ready` reports the Host's scope.
+ */
+export function isCodexHomeScopeUnconfirmed(): boolean {
+  const raw = (globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown })
+    .__CODEXHOST_CODEX_HOME_SCOPE__;
+  if (typeof raw === "string") return getCodexHomeScope() === undefined;
+  return isRelayV2Active();
+}
+
+/** Scope a Codex profile-sensitive storage key by both Relay v2 host and non-shared Codex profile. */
+export function scopeCodexProfileStorageKey(baseKey: string): string {
+  const relayScoped = scopeRelayV2StorageKey(baseKey);
+  const scope = getCodexHomeScope();
+  if (scope === undefined || scope === "shared") return relayScoped;
+  return `${relayScoped}:codex-profile:${scope}`;
+}

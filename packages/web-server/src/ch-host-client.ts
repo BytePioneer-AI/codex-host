@@ -7,9 +7,14 @@ import {
   CdpClient,
   listCdpTargets,
   HostClientChannel,
+  assertHostMatchesRequestedCodexHome,
+  codexHomeScopeFromPath,
   discoverHostClientChannel,
   ensureHostService,
   isHostClientChannelOnline,
+  normalizeCodexHomeKey,
+  requestedCodexHomeFromLaunch,
+  sameCanonicalCodexHomePath,
   type HostServiceLaunch,
   type HostClientUpdate,
 } from "@codexhost/desktop-control";
@@ -17,6 +22,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   CLIENT_THREAD_SECTION_MUTATIONS,
+  codexIsolationStateSchema,
+  type ClientChannelDescriptor,
   HARNESS_NORMALIZE_SELECTION_METHOD,
   THREAD_TREE_DETACH_METHOD,
   CODEX_INSTALLATION_METHOD,
@@ -68,6 +75,8 @@ import {
   WORKTREE_STORAGE_CLEAN_METHOD,
   WORKTREE_STORAGE_LIST_METHOD,
   WORKTREE_STORAGE_SETTINGS_GET_METHOD,
+  CODEX_ISOLATION_GET_METHOD,
+  CODEX_ISOLATION_SET_METHOD,
   clientThreadPinsSchema,
   type ClientThreadSnapshot,
   type ClientWorkspaceSnapshot,
@@ -86,6 +95,10 @@ export interface ChHostClient {
   projects(threadIds: string[]): Promise<ChProjectSnapshot>;
   /** Shared Host native sections; returns the confirmed official and External pin order. */
   pins(change?: ChPinChange): Promise<string[]>;
+  /** Authoritative active Codex home path reported by the connected local Host, if known. */
+  readonly nativeCodexHome?: string | undefined;
+  /** Non-sensitive active Codex profile scope (`"shared"` or 32-char hex digest). */
+  readonly nativeCodexHomeScope?: string | undefined;
   close(): void;
   readonly realtime?: {
     followThread?:
@@ -235,6 +248,8 @@ const METHODS = new Set([
   WORKTREE_STORAGE_SETTINGS_GET_METHOD,
   WORKTREE_STORAGE_LIST_METHOD,
   WORKTREE_STORAGE_CLEAN_METHOD,
+  CODEX_ISOLATION_GET_METHOD,
+  CODEX_ISOLATION_SET_METHOD,
 ]);
 
 async function requestPins(
@@ -271,12 +286,70 @@ async function desktopEndpoints(explicit?: string): Promise<string[]> {
   return [...endpoints];
 }
 
+interface DesktopCodexScopeGuard {
+  readonly expectedScope?: string | undefined;
+  readonly expectedHome?: string | undefined;
+  readonly onScopeChanged?: ((nextScope: string) => void) | undefined;
+  notified: boolean;
+}
+
 /** Connection loss does not retry a write: its outcome may already have applied. */
 export class DesktopChHostClient implements ChHostClient {
+  readonly nativeCodexHomeScope = undefined;
   private client: CdpClient | undefined;
   private connecting: Promise<CdpClient> | undefined;
   private closed = false;
+  private scopeGuard: DesktopCodexScopeGuard | undefined;
   constructor(private readonly endpoint?: string) {}
+
+  /** Bind a verified Codex home identity so any subsequent CDP (re)discovery refuses a different profile. */
+  bindCodexScope(
+    expectedScope: string | undefined,
+    expectedHome: string | undefined,
+    onScopeChanged?: (nextScope: string) => void,
+  ): void {
+    if (!expectedScope && !expectedHome) return;
+    this.scopeGuard = { expectedScope, expectedHome, onScopeChanged, notified: false };
+  }
+
+  private async verifyConnectedClientScope(client: CdpClient): Promise<void> {
+    const guard = this.scopeGuard;
+    if (!guard) return;
+    const expression = `(async () => { const route = window.__codexhostHostRoutingV1?.forHost('local'); if (!route) return {ok:false}; try { return {ok:true,value:await route.manager.sendRequest(${JSON.stringify(CODEX_ISOLATION_GET_METHOD)},{})}; } catch { return {ok:false}; } })()`;
+    const reply = await client
+      .evaluate<{ ok: boolean; value?: unknown }>(expression)
+      .catch(() => null);
+    const probed = reply?.ok ? codexIsolationStateSchema.safeParse(reply.value) : null;
+    if (!probed?.success) {
+      this.rejectScopeChange(
+        "unknown",
+        "Reconnected Desktop Host did not report its active Codex home; restart Web to reconnect safely.",
+      );
+    }
+    const matchesScope =
+      guard.expectedScope === undefined || probed.data.scopeKey === guard.expectedScope;
+    const matchesHome =
+      guard.expectedHome === undefined ||
+      (await sameCanonicalCodexHomePath(probed.data.effectiveHome, guard.expectedHome).catch(
+        () => false,
+      ));
+    if (!matchesScope || !matchesHome) {
+      this.rejectScopeChange(
+        probed.data.scopeKey,
+        `Reconnected Desktop Host uses a different Codex home (${probed.data.effectiveHome}); restart Web to apply the new profile.`,
+      );
+    }
+  }
+
+  private rejectScopeChange(nextScope: string, message: string): never {
+    const guard = this.scopeGuard;
+    this.close();
+    if (guard && !guard.notified) {
+      guard.notified = true;
+      guard.onScopeChanged?.(nextScope);
+    }
+    throw new RpcError("host/codex-home-mismatch", message);
+  }
 
   private connect(): Promise<CdpClient> {
     if (this.closed)
@@ -301,11 +374,15 @@ export class DesktopChHostClient implements ChHostClient {
             "!!window.__codexhostRendererBindingProbeV1 && (window.__codexhostHostRoutingV1?.knownHostIds?.() ?? []).includes('local')",
           );
           if (ready && !this.closed) {
+            if (this.scopeGuard) await this.verifyConnectedClientScope(client);
             this.client = client;
             return client;
           }
-        } catch {
+        } catch (error) {
+          client.close();
+          if (error instanceof RpcError) throw error;
           /* A detached or unrelated window is not the local Host. */
+          continue;
         }
         client.close();
       }
@@ -390,19 +467,49 @@ export class DesktopChHostClient implements ChHostClient {
   }
 }
 
+/** Derive a confirmed Codex home scope from a verified Host descriptor (including legacy Hosts with nativeCodexHome). */
+export async function resolveDescriptorCodexHomeScope(
+  descriptor: Pick<ClientChannelDescriptor, "nativeCodexHome" | "nativeCodexHomeScope">,
+): Promise<string | undefined> {
+  if (descriptor.nativeCodexHomeScope) return descriptor.nativeCodexHomeScope;
+  if (!descriptor.nativeCodexHome) return undefined;
+  return codexHomeScopeFromPath(descriptor.nativeCodexHome);
+}
+
 /** Prefer the stable owner channel; explicit CDP remains the legacy/test route.
  * Once selected, an event connection never silently falls back after a failure.
  */
 export async function createChHostClient(
-  options: { cdp?: string; directory?: string; launch?: HostServiceLaunch } = {},
+  options: {
+    cdp?: string;
+    directory?: string;
+    launch?: HostServiceLaunch;
+    onScopeChanged?: (nextScope: string) => void;
+  } = {},
 ): Promise<ChHostClient> {
   const desktop = new DesktopChHostClient(options.cdp);
   const directory =
     options.directory ??
     join(options.launch?.dataDirectory ?? join(homedir(), ".codexhost"), "client-hosts");
   const legacy = options.cdp && !options.directory;
+  const requestedCodexHome = requestedCodexHomeFromLaunch(options.launch);
   let endpoint = legacy ? null : await discoverHostClientChannel(directory);
-  if (!legacy && options.launch && (!endpoint || !(await isHostClientChannelOnline(endpoint)))) {
+  const endpointOnline = endpoint !== null && (await isHostClientChannelOnline(endpoint));
+  if (!legacy && endpoint && endpointOnline) {
+    try {
+      await assertHostMatchesRequestedCodexHome(
+        endpoint,
+        requestedCodexHome,
+        options.launch?.codexHomeSource,
+      );
+    } catch (error) {
+      throw new RpcError(
+        "host/codex-home-mismatch",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+  if (!legacy && options.launch && (!endpoint || !endpointOnline)) {
     if (resolve(directory) !== join(options.launch.dataDirectory, "client-hosts"))
       throw new RpcError(
         "host/unavailable",
@@ -416,18 +523,130 @@ export async function createChHostClient(
       "host/unavailable",
       "CH client channel not found; start an updated local Host or check --ch-control-directory.",
     );
-  if (!endpoint) return desktop;
+  if (!endpoint) {
+    // Best-effort probe of active Codex home scope when attaching via legacy CDP.
+    const probed = await desktop
+      .request(CODEX_ISOLATION_GET_METHOD, {})
+      .then((value) => codexIsolationStateSchema.safeParse(value))
+      .catch(() => null);
+    try {
+      await assertHostMatchesRequestedCodexHome(
+        probed?.success
+          ? {
+              nativeCodexHome: probed.data.effectiveHome,
+              nativeCodexHomeScope: probed.data.scopeKey,
+            }
+          : {},
+        requestedCodexHome,
+        options.launch?.codexHomeSource,
+      );
+    } catch (error) {
+      desktop.close();
+      throw new RpcError(
+        "host/codex-home-mismatch",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+    if (probed?.success) {
+      desktop.bindCodexScope(
+        probed.data.scopeKey,
+        probed.data.effectiveHome,
+        options.onScopeChanged,
+      );
+      return {
+        request: desktop.request.bind(desktop),
+        projects: desktop.projects.bind(desktop),
+        pins: desktop.pins.bind(desktop),
+        close: desktop.close.bind(desktop),
+        nativeCodexHome: probed.data.effectiveHome,
+        nativeCodexHomeScope: probed.data.scopeKey,
+      };
+    }
+    return desktop;
+  }
   const launch = endpoint.owner === "service" ? options.launch : undefined;
+  let boundScope: string | undefined;
+  let boundScopeKey: string | undefined;
+  let scopeChangeNotified = false;
   const channel = new HostClientChannel(
     directory,
     endpoint,
     launch ? () => ensureHostService(launch) : undefined,
+    {
+      validateDescriptor: (descriptor) => {
+        const nextKey =
+          descriptor.nativeCodexHomeScope ??
+          (descriptor.nativeCodexHome
+            ? `path:${normalizeCodexHomeKey(descriptor.nativeCodexHome)}`
+            : "unknown");
+        if (boundScopeKey === undefined) {
+          boundScope = descriptor.nativeCodexHomeScope;
+          boundScopeKey = nextKey;
+          return true;
+        }
+        if (nextKey !== boundScopeKey) {
+          if (!scopeChangeNotified) {
+            scopeChangeNotified = true;
+            options.onScopeChanged?.(nextKey);
+          }
+          return false;
+        }
+        return true;
+      },
+    },
   );
   try {
     await channel.start();
   } catch (error) {
     channel.close();
     throw error;
+  }
+  let verifiedCodexHome = channel.nativeCodexHome;
+  let verifiedCodexHomeScope =
+    boundScope ??
+    (await resolveDescriptorCodexHomeScope({
+      nativeCodexHome: verifiedCodexHome,
+      nativeCodexHomeScope: channel.nativeCodexHomeScope,
+    }));
+  if (verifiedCodexHomeScope === undefined) {
+    const probed = await channel
+      .request(CODEX_ISOLATION_GET_METHOD, {}, 2_000)
+      .then((value) => codexIsolationStateSchema.safeParse(value))
+      .catch(() => null);
+    if (probed?.success) {
+      verifiedCodexHome ??= probed.data.effectiveHome;
+      verifiedCodexHomeScope = probed.data.scopeKey;
+    }
+  }
+  try {
+    await assertHostMatchesRequestedCodexHome(
+      {
+        nativeCodexHome: verifiedCodexHome,
+        nativeCodexHomeScope: verifiedCodexHomeScope,
+      },
+      requestedCodexHome,
+      options.launch?.codexHomeSource,
+    );
+  } catch (error) {
+    channel.close();
+    throw new RpcError(
+      "host/codex-home-mismatch",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  if (
+    options.launch?.codexHomeSource === "isolated" &&
+    verifiedCodexHomeScope === undefined &&
+    !verifiedCodexHome
+  ) {
+    channel.close();
+    throw new RpcError(
+      "host/unavailable",
+      "Running Host does not report Codex data isolation status; update and restart CodexHost services first.",
+    );
+  }
+  if (endpoint.owner !== "service") {
+    desktop.bindCodexScope(verifiedCodexHomeScope, verifiedCodexHome, options.onScopeChanged);
   }
   async function hostOperation<T>(operation: Promise<T>): Promise<T> {
     try {
@@ -465,6 +684,8 @@ export async function createChHostClient(
       peerDelegationSupported: () => channel.peerDelegationSupported,
     },
     request,
+    nativeCodexHome: verifiedCodexHome,
+    nativeCodexHomeScope: verifiedCodexHomeScope,
     projects: (ids) =>
       endpoint?.owner === "service"
         ? channel.request<ClientWorkspaceSnapshot>("codexhost/workspace/read", {
@@ -478,5 +699,103 @@ export async function createChHostClient(
       channel.close();
       desktop.close();
     },
+  };
+}
+
+/** Coordinates deferred Host Codex-profile scope changes between startup and Web shutdown. */
+export function createHostScopeChangeController(options: {
+  readonly background: boolean;
+  readonly restartExitCode: number;
+}): {
+  readonly onScopeChanged: (nextScope: string) => void;
+  bindShutdown(shutdown: (exitCode?: number) => Promise<void>): void;
+} {
+  let boundShutdown: ((exitCode?: number) => Promise<void>) | undefined;
+  let pendingScope: string | undefined;
+  const dispatch = (nextScope: string): void => {
+    if (options.background) {
+      console.warn(
+        `[web] Shared Host switched Codex data profile (${nextScope}); restarting Web service.`,
+      );
+      void boundShutdown?.(options.restartExitCode);
+    } else {
+      console.warn(
+        `[web] Shared Host switched Codex data profile (${nextScope}); Host connection closed to prevent cross-profile writes. Restart the Web server to use the new profile.`,
+      );
+    }
+  };
+  return {
+    onScopeChanged(nextScope: string): void {
+      if (boundShutdown) dispatch(nextScope);
+      else pendingScope = nextScope;
+    },
+    bindShutdown(shutdown: (exitCode?: number) => Promise<void>): void {
+      boundShutdown = shutdown;
+      if (pendingScope !== undefined) {
+        const nextScope = pendingScope;
+        pendingScope = undefined;
+        dispatch(nextScope);
+      }
+    },
+  };
+}
+
+/** Bind an active Host `nativeCodexHome` onto remote SSH session calls (`null` skips local default fallback). */
+export function bindCodexHomeToRemoteCall<TOp, TRes>(
+  call: (op: TOp, path?: undefined, opts?: { codexHome?: string | null }) => TRes,
+  codexHome: string | undefined,
+): (op: TOp) => TRes {
+  const bound = codexHome ?? null;
+  return (op) => call(op, undefined, { codexHome: bound });
+}
+
+/** Connect the Web server's Shared Host client, wire scope-change restart handling, and publish scope to `$events`. */
+export async function connectWebChHost(options: {
+  readonly launcher: string;
+  readonly dataDirectory: string;
+  readonly bundledPlugins: string;
+  readonly defaultRuntime: string;
+  readonly values: Readonly<Record<string, unknown>>;
+  readonly environment: NodeJS.ProcessEnv;
+  readonly background: boolean;
+  readonly restartExitCode: number;
+  readonly setEventCodexHomeScope: (scope: string | undefined) => void;
+}): Promise<{
+  readonly chHost: ChHostClient;
+  readonly codexScope: string;
+  readonly bindShutdown: (shutdown: (exitCode?: number) => Promise<void>) => void;
+}> {
+  const str = (key: string): string | undefined =>
+    typeof options.values[key] === "string" ? options.values[key] : undefined;
+  const chNode = str("ch-node");
+  const chRuntime = str("ch-host-runtime");
+  const chCodexHome = str("ch-codex-home");
+  const chData = str("ch-data");
+  const chCdp = str("ch-cdp");
+  const chControlDir = str("ch-control-directory");
+  const directory = chControlDir ?? (chData ? join(resolve(chData), "client-hosts") : undefined);
+  const scopeChange = createHostScopeChangeController({
+    background: options.background,
+    restartExitCode: options.restartExitCode,
+  });
+  const chHost = await createChHostClient({
+    launch: {
+      launcher: options.launcher,
+      ...(chNode ? { node: resolve(chNode) } : {}),
+      runtime: resolve(chRuntime ?? options.defaultRuntime),
+      dataDirectory: options.dataDirectory,
+      bundledPlugins: options.bundledPlugins,
+      ...(chCodexHome ? { codexHome: resolve(chCodexHome) } : {}),
+      environment: options.environment,
+    },
+    ...(directory ? { directory } : {}),
+    ...(chCdp ? { cdp: chCdp } : {}),
+    onScopeChanged: scopeChange.onScopeChanged,
+  });
+  options.setEventCodexHomeScope(chHost.nativeCodexHomeScope);
+  return {
+    chHost,
+    codexScope: chHost.nativeCodexHomeScope ?? "unknown",
+    bindShutdown: scopeChange.bindShutdown,
   };
 }

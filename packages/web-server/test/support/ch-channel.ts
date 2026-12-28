@@ -206,6 +206,7 @@ export async function startFakeChChannel(
   host: FakeChChannel,
   directory: string,
   owner?: "service",
+  extraDescriptor?: Record<string, unknown>,
 ) {
   const token = randomBytes(32).toString("hex");
   const server = createServer((request, response) => {
@@ -264,6 +265,7 @@ export async function startFakeChChannel(
       token,
       startedAt: Date.now(),
       epoch: host.epoch,
+      ...extraDescriptor,
     }),
     { mode: 0o600 },
   );

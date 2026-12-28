@@ -25,6 +25,9 @@ pub(crate) fn forwarded(
     variables
         .into_iter()
         .filter(|(name, value)| {
+            if name == crate::codex_isolation::MANAGED_CODEX_HOME_SOURCE_ENV {
+                return value == "isolated" || value == "shared";
+            }
             PATH_OVERRIDES.iter().any(|expected| name == *expected)
                 && Path::new(value).is_absolute()
         })

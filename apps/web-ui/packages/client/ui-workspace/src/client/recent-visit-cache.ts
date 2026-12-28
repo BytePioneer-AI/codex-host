@@ -1,6 +1,11 @@
 /** Origin-local open-tab identities, never a title/history cache or proof of Host ownership. */
 import type { SessionTarget } from "@deepseek-ai/dsh-api-session-controller/client";
-import { getRelayV2HostId, scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
+import {
+  getCodexHomeScope,
+  getRelayV2HostId,
+  isCodexHomeScopeUnconfirmed,
+  scopeCodexProfileStorageKey,
+} from "@deepseek-ai/dsh-client-store";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 
 export interface RecentVisit {
@@ -129,7 +134,7 @@ export class RecentVisitCache {
     remove?: (entry: RecentVisit) => boolean,
     replacement?: RecentVisitReplacement,
   ): void {
-    if (!this.enabled) return;
+    if (!this.enabled || isCodexHomeScopeUnconfirmed()) return;
     try {
       const latest = this.latest().filter((entry) => remove?.(entry) !== true);
       const entries = replacement ? replaceRecentVisit(latest, replacement) : latest;
@@ -163,9 +168,10 @@ export class RecentVisitCache {
         this.failed();
         return;
       }
-      const cacheKey = scopeRelayV2StorageKey(CACHE_KEY);
+      const cacheKey = scopeCodexProfileStorageKey(CACHE_KEY);
       if (localStorage.getItem(cacheKey) !== next) localStorage.setItem(cacheKey, next);
-      if (getRelayV2HostId() === "") {
+      const scope = getCodexHomeScope();
+      if (getRelayV2HostId() === "" && (scope === undefined || scope === "shared")) {
         localStorage.removeItem(PREVIOUS_CACHE_KEY);
         localStorage.removeItem(LEGACY_CACHE_KEY);
       }
@@ -175,9 +181,11 @@ export class RecentVisitCache {
   }
 
   private latest(): readonly RecentVisit[] {
-    const raw = localStorage.getItem(scopeRelayV2StorageKey(CACHE_KEY));
+    if (isCodexHomeScopeUnconfirmed()) return [];
+    const raw = localStorage.getItem(scopeCodexProfileStorageKey(CACHE_KEY));
     if (raw !== null) return decode(raw, 2);
-    if (getRelayV2HostId() !== "") return [];
+    const scope = getCodexHomeScope();
+    if (getRelayV2HostId() !== "" || (scope !== undefined && scope !== "shared")) return [];
     const previous = localStorage.getItem(PREVIOUS_CACHE_KEY);
     return decode(previous ?? localStorage.getItem(LEGACY_CACHE_KEY), 1);
   }

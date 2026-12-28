@@ -16,6 +16,10 @@ import type { RendererSettingsMessages } from "./localization.js";
 import type { RendererSettingsPageMountContext } from "./core.js";
 import { mountLoadedSessionsTable, type LoadedSessionsClient } from "./loaded-sessions-table.js";
 import {
+  mountCodexIsolationControls,
+  type CodexIsolationClient,
+} from "./codex-isolation-controls.js";
+import {
   mountStorageWorktreesControls,
   type StorageWorktreesClient,
 } from "./storage-worktrees-controls.js";
@@ -37,7 +41,8 @@ export interface MountIdleReleaseControlsOptions {
 export function mountIdleReleaseControls(
   context: RendererSettingsPageMountContext,
   messages: RendererSettingsMessages,
-  getLoadedSessionsClient: () => (LoadedSessionsClient & StorageWorktreesClient) | null,
+  getLoadedSessionsClient: () =>
+    (LoadedSessionsClient & StorageWorktreesClient & CodexIsolationClient) | null,
   options?: MountIdleReleaseControlsOptions,
 ): () => void {
   const { content } = context;
@@ -114,6 +119,11 @@ export function mountIdleReleaseControls(
     messages,
     getLoadedSessionsClient,
   );
+  const disposeCodexIsolation = mountCodexIsolationControls(
+    context,
+    messages,
+    getLoadedSessionsClient,
+  );
   const disposeStorage = mountStorageWorktreesControls(context, messages, getLoadedSessionsClient);
 
   const statusMessages: Record<Exclude<IdleReleaseSyncStatus, "applied">, string> = {
@@ -177,6 +187,7 @@ export function mountIdleReleaseControls(
   showStatus(rendererHarnessPreferenceStatus());
   return () => {
     disposeTable();
+    disposeCodexIsolation();
     disposeStorage();
     owner.removeEventListener(IDLE_RELEASE_CHANGE_EVENT, sync);
     owner.removeEventListener(IDLE_RELEASE_STATUS_EVENT, onStatus);

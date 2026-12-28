@@ -171,6 +171,7 @@ export async function desktopSshConnection(hostId: string) {
 export async function requestRemoteSession(
   operation: RemoteSessionOperation,
   path: string | readonly string[] = remoteSessionDescriptorPaths(),
+  options?: { readonly codexHome?: string | null },
 ): Promise<unknown> {
   const input = remoteSessionOperationSchema.parse(operation);
   if (remoteSessionRequestBytes(input) > REMOTE_CONTROLLER_REQUEST_MAX_BYTES)
@@ -181,7 +182,12 @@ export async function requestRemoteSession(
   if (input.kind === "read" && input.page === undefined) return readHistory(input, request);
   const result = resultOf(await request(input));
   if (input.kind === "hosts" && Array.isArray(result)) {
-    const projects = await readRemoteProjectMetadata().catch(() => []);
+    const projects =
+      options?.codexHome === null
+        ? []
+        : await readRemoteProjectMetadata(
+            options?.codexHome ? join(options.codexHome, ".codex-global-state.json") : undefined,
+          ).catch(() => []);
     return result.map((host) =>
       host && typeof host === "object" && !Array.isArray(host)
         ? { ...host, projects: projects.filter((p) => p.hostId === host.hostId) }

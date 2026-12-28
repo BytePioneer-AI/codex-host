@@ -550,11 +550,16 @@ export class EventHub {
   private readonly sinks = new Map<string, StreamSink>();
   private readonly pending = new Map<string, PendingWaterfall>();
   private readonly clientCountListeners = new Set<(count: number) => void>();
+  private codexHomeScope: string | undefined;
 
   constructor(
     private readonly home: string,
     private readonly stateVector?: StateVectorTracker,
   ) {}
+
+  setCodexHomeScope(scope: string | undefined): void {
+    this.codexHomeScope = scope;
+  }
 
   get clientCount(): number {
     return this.sinks.size;
@@ -578,7 +583,7 @@ export class EventHub {
     }
   }
 
-  handler: StreamHandler = (_args, sink) => {
+  handler: StreamHandler = (args, sink) => {
     const clientId = randomUUID();
     this.sinks.set(clientId, sink);
     this.notifyClientCount();
@@ -590,6 +595,9 @@ export class EventHub {
       clientId,
       host: { home: this.home },
       ...(this.stateVector === undefined ? {} : { stateVector: this.stateVector.snapshot() }),
+      ...(args.codexScopeV1 === 1 && this.codexHomeScope !== undefined
+        ? { codexHomeScope: this.codexHomeScope }
+        : {}),
     });
     for (const waterfall of this.pending.values()) this.deliver(waterfall, sink);
   };

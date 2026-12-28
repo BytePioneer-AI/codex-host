@@ -19,14 +19,23 @@ import type {
   StoreInstance,
   StoreSpec,
 } from "./contract.ts";
-import { scopeRelayV2StorageKey } from "./relay-v2.ts";
+import {
+  isCodexHomeScopeUnconfirmed,
+  onCodexHomeScopeConfirmed,
+  scopeCodexProfileStorageKey,
+  scopeRelayV2StorageKey,
+} from "./relay-v2.ts";
 
 export { allowNativeForegroundHandoff, type CodexhostWindowsBridge } from "./native-foreground.ts";
 export {
+  getCodexHomeScope,
   getRelayV2Global,
   getRelayV2HostId,
+  isCodexHomeScopeUnconfirmed,
   isRelayV2Active,
   isRelayV2NoSw,
+  onCodexHomeScopeConfirmed,
+  scopeCodexProfileStorageKey,
   scopeRelayV2StorageKey,
   scopeRelayV2StoragePrefix,
   type CodexhostRelayV2Global,
@@ -137,13 +146,19 @@ function rafBatch(notify: () => void): () => void {
  */
 export function createSnapshotStore<T>(
   init: T,
-  opts?: { flush?: "raf" | "sync"; persist?: { name: string } },
+  opts?: { flush?: "raf" | "sync"; persist?: { name: string; codexProfile?: boolean } },
 ): SnapshotStore<T> {
   // Immer enters through produce() in update() below (identical semantics to
   // the immer middleware without its setState-signature mutator generics).
   const withSelector = subscribeWithSelector(() => init);
   const api: StoreApi<T> = createStore<T>()(withSelector);
-  if (opts?.persist) attachPersistence(api, opts.persist.name);
+  if (opts?.persist) {
+    if (opts.persist.codexProfile) {
+      attachCodexProfilePersistence(api, opts.persist.name);
+    } else {
+      attachPersistence(api, opts.persist.name);
+    }
+  }
 
   let subscribe = (fn: () => void) =>
     api.subscribe(() => {
@@ -231,6 +246,35 @@ function attachPersistence<T>(api: StoreApi<T>, name: string): void {
     } catch (error) {
       console.error(`snapshot store '${name}' persistence failed:`, error);
     }
+  });
+}
+
+function attachCodexProfilePersistence<T>(api: StoreApi<T>, baseName: string): void {
+  if (!isCodexHomeScopeUnconfirmed()) {
+    attachPersistence(api, scopeCodexProfileStorageKey(baseName));
+    return;
+  }
+  let mutatedBeforeConfirm = false;
+  const stopMutationWatch = api.subscribe(() => {
+    mutatedBeforeConfirm = true;
+    stopMutationWatch();
+  });
+  const unsubscribe = onCodexHomeScopeConfirmed(() => {
+    unsubscribe();
+    stopMutationWatch();
+    if (isCodexHomeScopeUnconfirmed() || typeof localStorage === "undefined") return;
+    const scopedName = scopeCodexProfileStorageKey(baseName);
+    if (!mutatedBeforeConfirm) {
+      attachPersistence(api, scopedName);
+      return;
+    }
+    api.subscribe((state) => {
+      try {
+        localStorage.setItem(scopedName, JSON.stringify(state));
+      } catch (error) {
+        console.error(`snapshot store '${scopedName}' persistence failed:`, error);
+      }
+    });
   });
 }
 

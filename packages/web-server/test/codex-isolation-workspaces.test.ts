@@ -1,0 +1,324 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+
+import {
+  bindCodexHomeToRemoteCall,
+  createChHostClient,
+  createHostScopeChangeController,
+  resolveDescriptorCodexHomeScope,
+} from "../src/ch-host-client.ts";
+import { DataDir } from "../src/store.ts";
+import { EventHub, RpcError, type StreamSink } from "../src/transport.ts";
+import { Workspaces, workspaceStateFile } from "../src/workspaces.ts";
+import { FakeChChannel, startFakeChChannel } from "./support/ch-channel.ts";
+import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
+import { CODEX_ISOLATION_GET_METHOD } from "@codexhost/shared-contracts";
+
+const ISO_SCOPE = "abcdef0123456789abcdef0123456789";
+
+describe("codex isolation scoped Web workspaces", () => {
+  it("keeps shared and isolated workspaces.json completely separated across A -> B -> A -> B", (t) => {
+    const root = mkdtempSync(join(tmpdir(), "codexhost-ws-isolation-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const sharedDir = join(root, "repo-shared");
+    const isoDir = join(root, "repo-isolated");
+    const unknownDir = join(root, "repo-unknown");
+    mkdirSync(sharedDir, { recursive: true });
+    mkdirSync(isoDir, { recursive: true });
+    mkdirSync(unknownDir, { recursive: true });
+    const data = new DataDir(join(root, "web-data"));
+
+    assert.equal(workspaceStateFile("shared"), "workspaces.json");
+    assert.equal(workspaceStateFile(undefined), "workspaces.json");
+    assert.equal(workspaceStateFile(ISO_SCOPE), `workspace-profiles/${ISO_SCOPE}/workspaces.json`);
+    // Reject unknown or non-hex traversal scopes so they stay in-memory and never touch workspaces.json.
+    assert.equal(workspaceStateFile("unknown"), null);
+    assert.equal(workspaceStateFile("../escape"), null);
+
+    // 1. Shared mode creates a shared workspace in workspaces.json.
+    const wsShared = new Workspaces(data, root, true, "shared");
+    wsShared.create(sharedDir, false, { title: "Shared Repo" });
+    assert.equal(existsSync(data.path("workspaces.json")), true);
+    assert.equal(existsSync(data.path(`workspace-profiles/${ISO_SCOPE}/workspaces.json`)), false);
+    const sharedSnapshot = readFileSync(data.path("workspaces.json"), "utf8");
+
+    // 1b. Unknown scope stays purely in-memory: neither reads nor mutates shared workspaces.json.
+    const wsUnknown = new Workspaces(data, root, true, "unknown");
+    assert.equal(wsUnknown.byPath(sharedDir), undefined);
+    wsUnknown.create(unknownDir, false, { title: "Unknown Scope Repo" });
+    assert.equal(wsUnknown.byPath(unknownDir)?.title, "Unknown Scope Repo");
+    assert.equal(readFileSync(data.path("workspaces.json"), "utf8"), sharedSnapshot);
+
+    // 2. Isolated mode starts clean without seeing shared workspace, writes to profile file.
+    const wsIsolated = new Workspaces(data, root, true, ISO_SCOPE);
+    assert.equal(wsIsolated.byPath(sharedDir), undefined);
+    wsIsolated.create(isoDir, false, { title: "Isolated Repo" });
+    assert.equal(existsSync(data.path(`workspace-profiles/${ISO_SCOPE}/workspaces.json`)), true);
+
+    // 3. Re-opening shared mode restores shared workspace with no isolated leak.
+    const wsSharedAgain = new Workspaces(data, root, true, "shared");
+    assert.equal(wsSharedAgain.byPath(sharedDir)?.title, "Shared Repo");
+    assert.equal(wsSharedAgain.byPath(isoDir), undefined);
+
+    // 4. Re-opening isolated mode restores isolated workspace with no shared leak.
+    const wsIsolatedAgain = new Workspaces(data, root, true, ISO_SCOPE);
+    assert.equal(wsIsolatedAgain.byPath(isoDir)?.title, "Isolated Repo");
+    assert.equal(wsIsolatedAgain.byPath(sharedDir), undefined);
+  });
+
+  it("triggers SETTINGS_CHANGED_EXIT_CODE shutdown in background mode only", async () => {
+    const backgroundExits: Array<number | undefined> = [];
+    const bg = createHostScopeChangeController({ background: true, restartExitCode: 42 });
+    bg.onScopeChanged(ISO_SCOPE);
+    bg.bindShutdown(async (code) => {
+      backgroundExits.push(code);
+    });
+    assert.deepEqual(backgroundExits, [42]);
+
+    const foregroundExits: Array<number | undefined> = [];
+    const fg = createHostScopeChangeController({ background: false, restartExitCode: 42 });
+    fg.bindShutdown(async (code) => {
+      foregroundExits.push(code);
+    });
+    fg.onScopeChanged(ISO_SCOPE);
+    assert.deepEqual(foregroundExits, []);
+  });
+
+  it("derives descriptor scope compatibly for modern, legacy nativeCodexHome, and missing fields", async () => {
+    assert.equal(
+      await resolveDescriptorCodexHomeScope({ nativeCodexHomeScope: ISO_SCOPE }),
+      ISO_SCOPE,
+    );
+    assert.equal(await resolveDescriptorCodexHomeScope({}), undefined);
+    const derived = await resolveDescriptorCodexHomeScope({
+      nativeCodexHome: join(tmpdir(), "codex-custom-legacy-dir"),
+    });
+    assert.match(derived ?? "", /^[0-9a-f]{32}$/u);
+  });
+
+  it("rejects createChHostClient when explicit codexHome mismatches an online Shared Host", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "codexhost-ch-mismatch-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const controlDir = join(root, "client-hosts");
+    const activeHome = join(root, "codex-active");
+    const conflictingHome = join(root, "codex-conflict");
+    mkdirSync(activeHome, { recursive: true });
+    mkdirSync(conflictingHome, { recursive: true });
+
+    const fakeHost = new FakeChChannel();
+    const channelServer = await startFakeChChannel(fakeHost, controlDir, "service", {
+      nativeCodexHome: activeHome,
+      nativeCodexHomeSource: "isolated",
+      nativeCodexHomeScope: ISO_SCOPE,
+    });
+    t.after(() => channelServer.close());
+
+    // Without explicit codexHome override, Web follows the online Host cleanly.
+    const followed = await createChHostClient({
+      directory: controlDir,
+      launch: {
+        launcher: join(root, "codexhost"),
+        runtime: join(root, "host-runtime.mjs"),
+        dataDirectory: root,
+        environment: { CODEX_HOME: "" },
+      },
+    });
+    t.after(() => followed.close());
+    assert.equal(followed.nativeCodexHome, activeHome);
+    assert.equal(followed.nativeCodexHomeScope, ISO_SCOPE);
+
+    // With an explicit conflicting codexHome, Web fails fast with host/codex-home-mismatch.
+    await assert.rejects(
+      createChHostClient({
+        directory: controlDir,
+        launch: {
+          launcher: join(root, "codexhost"),
+          runtime: join(root, "host-runtime.mjs"),
+          dataDirectory: root,
+          codexHome: conflictingHome,
+          codexHomeSource: "cli",
+        },
+      }),
+      (error: unknown) =>
+        error instanceof RpcError &&
+        error.code === "host/codex-home-mismatch" &&
+        /does not match requested/u.test(error.message),
+    );
+  });
+
+  it("sends codexHomeScope in $events ready only to clients opting in with codexScopeV1=1", () => {
+    const hub = new EventHub("/home/demo");
+    hub.setCodexHomeScope(ISO_SCOPE);
+
+    const legacyFrames: unknown[] = [];
+    const legacySink: StreamSink = {
+      push: (value) => legacyFrames.push(value),
+      end: () => {},
+      error: () => {},
+      onClose: () => {},
+    };
+    hub.handler({}, legacySink);
+    assert.equal(legacyFrames.length, 1);
+    const legacyReady = legacyFrames[0] as Record<string, unknown>;
+    assert.equal(legacyReady.type, "ready");
+    assert.equal(Object.hasOwn(legacyReady, "codexHomeScope"), false);
+
+    const modernFrames: unknown[] = [];
+    const modernSink: StreamSink = {
+      push: (value) => modernFrames.push(value),
+      end: () => {},
+      error: () => {},
+      onClose: () => {},
+    };
+    hub.handler({ codexScopeV1: 1 }, modernSink);
+    assert.equal(modernFrames.length, 1);
+    const modernReady = modernFrames[0] as Record<string, unknown>;
+    assert.equal(modernReady.type, "ready");
+    assert.equal(modernReady.codexHomeScope, ISO_SCOPE);
+  });
+
+  it("rejects legacy CDP attachment when isolation RPC is unavailable and explicit non-default or isolated mode is requested", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "codexhost-cdp-p1-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const customHome = join(root, "custom-codex");
+    mkdirSync(customHome, { recursive: true });
+    const fakeDesktop = new FakeChHost();
+    const origRequest = fakeDesktop.request.bind(fakeDesktop);
+    t.mock.method(fakeDesktop, "request", (method: string, params: Record<string, unknown>) => {
+      if (method === CODEX_ISOLATION_GET_METHOD) {
+        return Promise.reject(new Error("Method not found"));
+      }
+      return origRequest(method, params);
+    });
+    const dbg = await startFakeChDebugger(fakeDesktop);
+    t.after(() => dbg.close());
+
+    await assert.rejects(
+      createChHostClient({
+        cdp: dbg.endpoint,
+        launch: {
+          launcher: join(root, "codexhost"),
+          runtime: join(root, "host-runtime.mjs"),
+          dataDirectory: root,
+          codexHome: customHome,
+          codexHomeSource: "cli",
+        },
+      }),
+      (error: unknown) => error instanceof RpcError && error.code === "host/codex-home-mismatch",
+    );
+
+    await assert.rejects(
+      createChHostClient({
+        cdp: dbg.endpoint,
+        launch: {
+          launcher: join(root, "codexhost"),
+          runtime: join(root, "host-runtime.mjs"),
+          dataDirectory: root,
+          codexHomeSource: "isolated",
+          environment: { CODEX_HOME: "" },
+        },
+      }),
+      (error: unknown) => error instanceof RpcError && error.code === "host/codex-home-mismatch",
+    );
+  });
+
+  it("re-verifies Codex home identity on legacy CDP reconnect and rejects cross-profile Desktop B", async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "codexhost-cdp-reconnect-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const sharedHome = join(root, "shared-codex");
+    const isoHome = join(root, "isolated-codex");
+    mkdirSync(sharedHome, { recursive: true });
+    mkdirSync(isoHome, { recursive: true });
+
+    let activeProfile: "shared" | "isolated" = "shared";
+    let pinsCallsOnIsolated = 0;
+    const fakeDesktop = new FakeChHost();
+    const origRequest = fakeDesktop.request.bind(fakeDesktop);
+    t.mock.method(fakeDesktop, "request", (method: string, params: Record<string, unknown>) => {
+      if (method === CODEX_ISOLATION_GET_METHOD) {
+        const isIso = activeProfile === "isolated";
+        return Promise.resolve({
+          enabled: isIso,
+          source: isIso ? "isolated" : "shared",
+          effectiveHome: isIso ? isoHome : sharedHome,
+          targetHome: isIso ? isoHome : sharedHome,
+          isolatedHome: isoHome,
+          defaultHome: sharedHome,
+          scopeKey: isIso ? ISO_SCOPE : "shared",
+          restartRequired: false,
+          overridden: false,
+          effectiveIsolated: isIso,
+        });
+      }
+      if (method === "codexhost/thread/pins/list" && activeProfile === "isolated") {
+        pinsCallsOnIsolated += 1;
+      }
+      return origRequest(method, params);
+    });
+    const dbg = await startFakeChDebugger(fakeDesktop);
+    t.after(() => dbg.close());
+
+    const changedScopes: string[] = [];
+    const client = await createChHostClient({
+      cdp: dbg.endpoint,
+      launch: {
+        launcher: join(root, "codexhost"),
+        runtime: join(root, "host-runtime.mjs"),
+        dataDirectory: root,
+        environment: { CODEX_HOME: "" },
+      },
+      onScopeChanged: (nextScope) => changedScopes.push(nextScope),
+    });
+    t.after(() => client.close());
+    assert.equal(client.nativeCodexHomeScope, "shared");
+    assert.equal(client.nativeCodexHome, sharedHome);
+
+    // Desktop A drops and Desktop B starts under the isolated profile on the same CDP endpoint.
+    activeProfile = "isolated";
+    dbg.dropConnections();
+    // Wait a tick for the CDP client socket close to propagate, then trigger a request.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await assert.rejects(client.request("codexhost/thread/pins/list", {}), (error: unknown) => {
+      return (
+        error instanceof RpcError &&
+        (error.code === "host/disconnected" || error.code === "host/codex-home-mismatch")
+      );
+    });
+
+    // Any subsequent request triggers rediscovery (or hits closed state) and must NEVER reach Desktop B.
+    await assert.rejects(
+      client.request("codexhost/thread/pins/list", {}),
+      (error: unknown) =>
+        error instanceof RpcError &&
+        (error.code === "host/codex-home-mismatch" || error.code === "host/offline"),
+    );
+    assert.deepEqual(changedScopes, [ISO_SCOPE]);
+    assert.equal(pinsCallsOnIsolated, 0);
+  });
+
+  it("passes codexHome: null to remote session calls when active Host Codex home is unknown", () => {
+    const seen: Array<{ codexHome?: string | null } | undefined> = [];
+    const wrappedUnknown = bindCodexHomeToRemoteCall(
+      (_op: string, _path?: undefined, opts?: { codexHome?: string | null }) => {
+        seen.push(opts);
+        return "ok";
+      },
+      undefined,
+    );
+    wrappedUnknown("hosts");
+    assert.deepEqual(seen, [{ codexHome: null }]);
+
+    const wrappedKnown = bindCodexHomeToRemoteCall(
+      (_op: string, _path?: undefined, opts?: { codexHome?: string | null }) => {
+        seen.push(opts);
+        return "ok";
+      },
+      "/custom/codex",
+    );
+    wrappedKnown("hosts");
+    assert.deepEqual(seen, [{ codexHome: null }, { codexHome: "/custom/codex" }]);
+  });
+});

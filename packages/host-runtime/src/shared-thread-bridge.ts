@@ -22,6 +22,7 @@ import {
   SESSIONS_RECYCLE_METHOD,
   USAGE_STATISTICS_METHOD,
   SKILLS_LIST_METHOD,
+  isCodexIsolationRpcMethod,
   isStorageRpcMethod,
   THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_HISTORY_METHOD,
@@ -496,6 +497,7 @@ export class SharedThreadBridge {
     return (
       this.options.delegateCreates &&
       (isStorageRpcMethod(method) ||
+        isCodexIsolationRpcMethod(method) ||
         [
           LOADED_SESSIONS_METHOD,
           IDLE_RELEASE_SETTINGS_METHOD,

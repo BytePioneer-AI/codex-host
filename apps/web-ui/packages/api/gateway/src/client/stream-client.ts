@@ -39,6 +39,55 @@ export interface RemoteStreamMuxClientOptions extends StreamHeartbeatOptions {
   readonly connectTimeoutMs?: number;
 }
 
+function parseCodexHomeScope(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed === "shared" || /^[0-9a-f]{32}$/u.test(trimmed) ? trimmed : undefined;
+}
+
+const SHELL_CACHE_NAME = "codexhost-shell-v1";
+const CODEX_HOME_SCOPE_LISTENERS_KEY = Symbol.for("codexhost.codex-home-scope.listeners.v1");
+let codexScopeReloadScheduled = false;
+
+function notifyCodexHomeScopeConfirmed(scope: string): void {
+  const listeners = (globalThis as Record<PropertyKey, unknown>)[CODEX_HOME_SCOPE_LISTENERS_KEY] as
+    Set<(scope: string) => void> | undefined;
+  if (!listeners) return;
+  for (const listener of [...listeners]) {
+    try {
+      listener(scope);
+    } catch {
+      /* Isolate scope listener errors from the stream carrier. */
+    }
+  }
+}
+
+function scheduleCodexScopeReload(): void {
+  if (codexScopeReloadScheduled) return;
+  if (typeof window === "undefined" || typeof window.location?.reload !== "function") return;
+  codexScopeReloadScheduled = true;
+  const reload = (): void => {
+    try {
+      window.location.reload();
+    } catch {
+      /* Ignore reload errors in restricted test environments. */
+    }
+  };
+  try {
+    navigator.serviceWorker?.controller?.postMessage({ type: "codexhost/clear-shell-cache" });
+  } catch {
+    /* Ignore detached worker controllers. */
+  }
+  if (typeof caches !== "undefined" && typeof caches.delete === "function") {
+    void caches
+      .delete(SHELL_CACHE_NAME)
+      .catch(() => undefined)
+      .finally(reload);
+    return;
+  }
+  reload();
+}
+
 const DEFAULT_CONNECT_TIMEOUT_MS = 4_000;
 const PROMOTED_HANDOFF_GRACE_MS = 250;
 /**
@@ -322,7 +371,21 @@ export class RemoteStreamMuxClient {
       signal.throwIfAborted();
       carrier = socket;
       this.streams.set(streamId, stream);
-      this.send(socket, { type: "open", streamId, endpoint, payload });
+      const openPayload =
+        endpoint === REMOTE_EVENT_STREAM_ENDPOINT
+          ? (() => {
+              const base =
+                payload && typeof payload === "object" && !Array.isArray(payload)
+                  ? (payload as Record<string, unknown>)
+                  : {};
+              const baseArgs =
+                base.args && typeof base.args === "object" && !Array.isArray(base.args)
+                  ? (base.args as Record<string, unknown>)
+                  : {};
+              return { ...base, args: { ...baseArgs, codexScopeV1: 1 } };
+            })()
+          : payload;
+      this.send(socket, { type: "open", streamId, endpoint, payload: openPayload });
       opened = true;
       if (uplink !== undefined)
         stream.pump = this.pumpUplink(socket, streamId, uplink, signal, inbox);
@@ -850,7 +913,8 @@ export class RemoteStreamMuxClient {
       if (frame.type === "pong") return;
       const stream = this.streams.get(frame.streamId);
       if (stream === undefined) return;
-      const delivered = this.interceptEventReadyFrame(stream, frame);
+      const delivered = this.interceptEventReadyFrame(socket, stream, frame);
+      if (delivered === null) return;
       stream.inbox.push(delivered);
       // A terminal frame ends the uplink now, not on the consumer's next read.
       if (frame.type !== "item") stream.pump?.stop();
@@ -865,14 +929,16 @@ export class RemoteStreamMuxClient {
   }
 
   /**
-   * Capture optional `stateVector` metadata from the `$events` opening `ready` frame for
-   * Connection's reconnect deduplication and strip it before forwarding to `remote-events.ts`,
-   * which validates exact legacy keys (`["type", "clientId", "host"]`).
+   * Capture optional `stateVector` and `codexHomeScope` metadata from the `$events` opening
+   * `ready` frame, reload cleanly if the server's active Codex profile changed across restart,
+   * and strip both fields before forwarding to `remote-events.ts`, which validates exact legacy
+   * keys (`["type", "clientId", "host"]`).
    */
   private interceptEventReadyFrame(
+    socket: WebSocket,
     stream: LogicalStream,
     frame: RemoteStreamServerMessage,
-  ): RemoteStreamServerMessage {
+  ): RemoteStreamServerMessage | null {
     if (
       stream.readyIntercepted ||
       stream.endpoint !== REMOTE_EVENT_STREAM_ENDPOINT ||
@@ -885,10 +951,33 @@ export class RemoteStreamMuxClient {
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return frame;
     const record = raw as Record<string, unknown>;
     if (record.type !== "ready") return frame;
+    const incomingScope = parseCodexHomeScope(record.codexHomeScope);
+    if (incomingScope !== undefined) {
+      const globalScopeHost = globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown };
+      const loadedRaw = globalScopeHost.__CODEXHOST_CODEX_HOME_SCOPE__;
+      if (loadedRaw === undefined) {
+        // Static shell without server-injected HTML global (for example Relay v2): bind once.
+        globalScopeHost.__CODEXHOST_CODEX_HOME_SCOPE__ = incomingScope;
+        notifyCodexHomeScopeConfirmed(incomingScope);
+      } else if (loadedRaw !== incomingScope) {
+        // Active Codex profile changed across server restart: drop this ready frame so stale-scope
+        // caches are never written, stop the uplink, and reload into fresh HTML for the new profile.
+        void this.close();
+        closeSocketQuietly(socket, 1000, "codex home scope changed");
+        scheduleCodexScopeReload();
+        return null;
+      }
+    }
     const stateVector = parseStateVector(record.stateVector);
     getConnectionSyncBridge().pendingReady = { stateVector };
-    if (!Object.hasOwn(record, "stateVector")) return frame;
-    const { stateVector: _omitted, ...legacyReady } = record;
+    if (!Object.hasOwn(record, "stateVector") && !Object.hasOwn(record, "codexHomeScope")) {
+      return frame;
+    }
+    const {
+      stateVector: _omittedStateVector,
+      codexHomeScope: _omittedScope,
+      ...legacyReady
+    } = record;
     return { type: "item", streamId: frame.streamId, value: legacyReady };
   }
 

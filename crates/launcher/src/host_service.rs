@@ -25,7 +25,7 @@ struct ReadyOwner {
     #[serde(default)]
     version: Option<String>,
 }
-fn owner_snapshot(data: &Path) -> Option<codexhost_platform::ProcessIdentity> {
+pub(crate) fn owner_snapshot(data: &Path) -> Option<codexhost_platform::ProcessIdentity> {
     let record = fs::read(data.join("shared-host-ready.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<ReadyOwner>(&bytes).ok())?;
@@ -104,6 +104,18 @@ fn options(arguments: &[String]) -> Result<Options, Box<dyn Error>> {
             reason = Some(pair[1].clone());
             continue;
         }
+        if pair[0] == "--codex-home-source" {
+            if !matches!(
+                pair[1].as_str(),
+                "cli" | "environment" | "isolated" | "shared"
+            ) {
+                return Err(
+                    "--codex-home-source must be cli, environment, isolated, or shared".into(),
+                );
+            }
+            extras.extend_from_slice(pair);
+            continue;
+        }
         let value = PathBuf::from(&pair[1]);
         if !value.is_absolute() {
             return Err("Host paths must be absolute".into());
@@ -164,6 +176,11 @@ pub(super) fn clean(command: &mut Command) {
         {
             continue;
         }
+        if upper == crate::codex_isolation::MANAGED_CODEX_HOME_SOURCE_ENV
+            && matches!(env::var(&key).ok().as_deref(), Some("isolated" | "shared"))
+        {
+            continue;
+        }
         if upper.starts_with("CODEXHOST_") || upper == "NODE_OPTIONS" || upper == "NODE_PATH" {
             command.env_remove(key);
         }
@@ -206,8 +223,32 @@ pub(super) fn readiness(file: &Path) -> Option<Result<(), Box<dyn Error>>> {
     })
 }
 
+fn extra_option_value<'a>(extras: &'a [String], flag: &str) -> Option<&'a str> {
+    extras
+        .chunks(2)
+        .find(|pair| pair.len() == 2 && pair[0] == flag)
+        .map(|pair| pair[1].as_str())
+}
+
 fn ensure(arguments: &[String], options: Options) -> Result<(), Box<dyn Error>> {
     if owner_ready(&options.data) {
+        let requested_home = extra_option_value(&options.extras, "--codex-home")
+            .map(PathBuf::from)
+            .or_else(|| {
+                env::var_os("CODEX_HOME")
+                    .map(PathBuf::from)
+                    .filter(|path| !path.as_os_str().is_empty())
+            });
+        if let Some(requested_home) = requested_home {
+            let requested_source = extra_option_value(&options.extras, "--codex-home-source")
+                .map(str::to_owned)
+                .or_else(|| env::var(crate::codex_isolation::MANAGED_CODEX_HOME_SOURCE_ENV).ok());
+            crate::codex_isolation::verify_running_host_codex_home(
+                &options.data,
+                &requested_home,
+                requested_source.as_deref(),
+            )?;
+        }
         return Ok(());
     }
     crate::service_update::ensure_start_allowed(&options.data)?;

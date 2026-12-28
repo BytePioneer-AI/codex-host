@@ -34,6 +34,11 @@ import {
   storageWorktreesChinese,
   type StorageWorktreesMessages,
 } from "./storage-worktrees-messages.js";
+import {
+  codexIsolationEnglish,
+  codexIsolationChinese,
+  type CodexIsolationMessages,
+} from "./codex-isolation-messages.js";
 
 export interface AboutContributorsMessages extends ContributorsPoolCopy {
   readonly rosterTitle: string;
@@ -318,6 +323,7 @@ export interface RendererSettingsMessages {
   readonly idleReleaseUnavailable: string;
   readonly idleReleaseFailed: string;
   readonly storageWorktrees: StorageWorktreesMessages;
+  readonly codexIsolation: CodexIsolationMessages;
   readonly reasoningSoftWrapTitle: string;
   readonly reasoningSoftWrapDescription: string;
   readonly showGroupChatsInSidebarTitle: string;
@@ -721,6 +727,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   resourcesDescription:
     "Manage idle background sessions, worktree storage locations, and local cache cleanup.",
   storageWorktrees: storageWorktreesEnglish,
+  codexIsolation: codexIsolationEnglish,
   idleReleaseTitle: "Release idle sessions",
   idleReleaseDescription:
     "Close background instances after the idle timeout; they resume on next use.",
@@ -1259,6 +1266,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   resourcesTitle: "资源管理",
   resourcesDescription: "管理空闲后台会话释放策略、托管 Worktree 存储目录与本地安全缓存。",
   storageWorktrees: storageWorktreesChinese,
+  codexIsolation: codexIsolationChinese,
   idleReleaseTitle: "自动释放空闲会话",
   idleReleaseDescription: "空闲超时后关闭后台实例，再次使用时自动恢复。",
   idleReleaseHelpLabel: "自动释放空闲会话说明",

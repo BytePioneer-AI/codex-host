@@ -22,6 +22,6 @@ Rust 负责后台进程监管与正常退出时的子进程清理。生命周期
 
 ## 使用边界
 
-官方 Codex home 取自 `CODEX_HOME`，未设置时为 `~/.codex`。Host 优先使用 Desktop 自带程序，其次使用本机不低于 0.161.0 的 `codex`。Web 和通过 codexhost 打开的 Desktop 共用后台；被其他后台占用的 Thread 可读历史，发送返回官方占用错误，不绕过锁或自动 Fork。Host 不为独立进程提供原生 home 互斥。
+官方 Codex home 优先级为：显式 `--codex-home` 参数 > 外部 `CODEX_HOME` 环境变量 > 本地持久化隔离开关（`<data>/codex-isolation-v1.json`，默认关闭）> `~/.codex`。开启「与官方 Codex App 隔离数据」开关并在重启本地 Host 及相关服务生效后，CodexHost 将使用 `<data>/codex-isolated` 作为官方 Codex 数据目录，托管启动的官方 Codex Desktop 同步隔离 Electron `userData`（`<data>/codex-isolated-desktop`）；不读写 `~/.codex` 或其 `.codex-global-state.sqlite`，官方 Codex 账号槽位、用量统计 SQLite 缓存、Web 工作区文件及外部 Thread 的 `projectId` 绑定按当前生效目录对应的作用域键独立隔离，历史未切分 `CODEX_HOME` 的工作区仍归属默认共享作用域。切换开关仅改变重启后的生效目录，不删除或覆盖两侧数据，关闭后可无损恢复。该开关仅作用于本机 Host，不传播至 SSH 远端 Host；若配置文件损坏或隔离目录通过符号链接指向 `~/.codex`，启动将显式报错而非静默回退。Host 优先使用 Desktop 自带程序，其次使用本机不低于 0.161.0 的 `codex`。Web 和通过 codexhost 打开的 Desktop 共用后台；被其他后台占用的 Thread 可读历史，发送返回官方占用错误，不绕过锁或自动 Fork。Host 不为独立进程提供原生 home 互斥。
 
 不提供旧 standalone 数据迁移、回滚或交接入口，不检查或清理旧锁及迁移标记，不自动移动用户数据。`<data>/web-codex/` 的旧隔离来源数据不读取、不删除、不迁移，也不出现在 Web 会话列表。未知提交不重发，不恢复不存在的内存队列；Host 失联时 Web 不回退到本地执行。Push 依赖 Web 网关存活。

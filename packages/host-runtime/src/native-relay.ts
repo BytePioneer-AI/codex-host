@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import path from "node:path";
 import {
+  CodexHomeMismatchError,
   discoverHostClientChannel,
   ensureHostService,
   type HostServiceLaunch,
@@ -28,7 +29,7 @@ import {
   PrivateOfficialHandshakeError,
 } from "./remote-official-connection.js";
 import type { RemoteAppServerSession, RemoteAppServerSessionStreams } from "./remote-app-server.js";
-import { canonicalCodexHome } from "./native-account-host.js";
+import { canonicalCodexHome, sameCanonicalCodexHome } from "./codex-isolation.js";
 import { OfficialStartupError } from "./official-process-lifecycle.js";
 import { object, rpcId } from "./shared-thread-peer.js";
 
@@ -136,7 +137,18 @@ export function sharedNativeBackend(launch: HostServiceLaunch): OwnedOfficialBac
     async start() {
       try {
         // SSH can be the first client after a reboot, before Desktop or Web starts the owner.
-        await ensureHostService(launch);
+        try {
+          await ensureHostService(launch);
+        } catch (error) {
+          if (error instanceof CodexHomeMismatchError) {
+            throw new OfficialStartupError(
+              error.reason === "missing"
+                ? "shared Host did not report its Codex home; update and restart it"
+                : "shared Host uses a different Codex home",
+            );
+          }
+          throw error;
+        }
         const candidate = await discoverHostClientChannel(
           path.join(launch.dataDirectory, "client-hosts"),
         );
@@ -148,7 +160,8 @@ export function sharedNativeBackend(launch: HostServiceLaunch): OwnedOfficialBac
             "shared Host did not report its Codex home; update and restart it",
           );
         const home = await canonicalCodexHome(launch.codexHome ?? path.join(homedir(), ".codex"));
-        if (candidate.nativeCodexHome !== home)
+        const candidateHome = await canonicalCodexHome(candidate.nativeCodexHome);
+        if (!sameCanonicalCodexHome(candidateHome, home))
           throw new OfficialStartupError("shared Host uses a different Codex home");
         descriptor = candidate;
         monitor = await connect();

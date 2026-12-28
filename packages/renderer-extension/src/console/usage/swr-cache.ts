@@ -33,6 +33,7 @@ export interface UsageStatisticsSwrKey {
   readonly project: string;
   readonly date: string | null;
   readonly includeSubagents: boolean;
+  readonly codexHomeScope?: string | undefined;
 }
 
 export interface CachedUsageStatisticsSnapshot {
@@ -80,13 +81,27 @@ function relayScope(): string {
   return hostId ? encodeURIComponent(hostId) : "";
 }
 
-function scopedStorageKey(baseKey: string): string {
-  const scope = relayScope();
-  return scope ? `${baseKey}:${scope}` : baseKey;
+function activeCodexHomeScope(explicitScope?: string | null): string | null {
+  const candidate =
+    typeof explicitScope === "string"
+      ? explicitScope
+      : (globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown }).__CODEXHOST_CODEX_HOME_SCOPE__;
+  if (typeof candidate !== "string") return null;
+  const trimmed = candidate.trim();
+  if (trimmed === "shared" || /^[0-9a-f]{32}$/u.test(trimmed)) return trimmed;
+  return null;
 }
 
-export function usageViewStorageKey(): string {
-  return scopedStorageKey(VIEW_STORAGE_KEY);
+function scopedStorageKey(baseKey: string, explicitScope?: string | null): string {
+  const relay = relayScope();
+  const withRelay = relay ? `${baseKey}:${relay}` : baseKey;
+  const codexScope = activeCodexHomeScope(explicitScope);
+  if (!codexScope || codexScope === "shared") return withRelay;
+  return `${withRelay}:codex-profile:${codexScope}`;
+}
+
+export function usageViewStorageKey(codexHomeScope?: string | null): string {
+  return scopedStorageKey(VIEW_STORAGE_KEY, codexHomeScope);
 }
 
 export function readUsageView(): Partial<UsageViewState> {
@@ -146,6 +161,7 @@ function getStore(doc: Document): DocumentSwrStore {
 function serializeSwrKey(key: UsageStatisticsSwrKey): string {
   return JSON.stringify([
     relayScope(),
+    activeCodexHomeScope(key.codexHomeScope) ?? "__unconfirmed__",
     key.hostId,
     key.range,
     key.timeZone,
@@ -173,12 +189,21 @@ function readPersistedSnapshot(
   nowMs: number,
 ): CachedUsageStatisticsSnapshot | null {
   if (!isPersistableDefaultKey(key)) return null;
+  const expectedScope = activeCodexHomeScope(key.codexHomeScope);
+  if (expectedScope === null) return null;
   try {
-    const raw = window.localStorage.getItem(scopedStorageKey(SNAPSHOT_STORAGE_KEY));
+    const raw = window.localStorage.getItem(scopedStorageKey(SNAPSHOT_STORAGE_KEY, expectedScope));
     if (!raw || raw.length > MAX_PERSISTED_SNAPSHOT_BYTES) return null;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return null;
     const record = parsed as Record<string, unknown>;
+    const storedScope =
+      typeof record.codexHomeScope === "string" ? record.codexHomeScope : undefined;
+    if (expectedScope !== "shared") {
+      if (storedScope !== expectedScope) return null;
+    } else if (storedScope !== undefined && storedScope !== "shared") {
+      return null;
+    }
     if (
       record.hostId !== key.hostId ||
       record.range !== key.range ||
@@ -204,9 +229,12 @@ function writePersistedSnapshot(
   if (!isPersistableDefaultKey(key) || !snapshot.result.reading.complete) {
     return;
   }
+  const expectedScope = activeCodexHomeScope(key.codexHomeScope);
+  if (expectedScope === null) return;
+  const storageKey = scopedStorageKey(SNAPSHOT_STORAGE_KEY, expectedScope);
   if (snapshot.result.totals.requests <= 0) {
     try {
-      window.localStorage.removeItem(scopedStorageKey(SNAPSHOT_STORAGE_KEY));
+      window.localStorage.removeItem(storageKey);
     } catch {
       // Ignore unavailable storage.
     }
@@ -214,6 +242,7 @@ function writePersistedSnapshot(
   }
   try {
     const serialized = JSON.stringify({
+      codexHomeScope: expectedScope,
       hostId: key.hostId,
       range: key.range,
       timeZone: key.timeZone,
@@ -221,7 +250,7 @@ function writePersistedSnapshot(
       result: snapshot.result,
     });
     if (serialized.length > MAX_PERSISTED_SNAPSHOT_BYTES) return;
-    window.localStorage.setItem(scopedStorageKey(SNAPSHOT_STORAGE_KEY), serialized);
+    window.localStorage.setItem(storageKey, serialized);
   } catch {
     // Ignore storage quota or privacy-mode errors.
   }
@@ -277,8 +306,8 @@ export function writeUsageSwrSnapshot(
   writePersistedSnapshot(key, snapshot);
 }
 
-function hostPluginKey(hostId: string): string {
-  return `${relayScope()}\u0000${hostId}`;
+function hostPluginKey(hostId: string, codexHomeScope?: string | null): string {
+  return `${relayScope()}\u0000${activeCodexHomeScope(codexHomeScope) ?? "__unconfirmed__"}\u0000${hostId}`;
 }
 
 export function readCachedHostPlugins(

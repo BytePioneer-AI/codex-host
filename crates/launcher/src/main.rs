@@ -4,6 +4,7 @@ mod active_update;
 mod app_launch;
 mod autostart;
 mod cli_help;
+mod codex_isolation;
 mod compatibility;
 mod console;
 mod desktop_attachment;
@@ -1655,19 +1656,17 @@ fn gui_controls(
 ) -> Result<(RuntimeControl, ManagedDesktopEnvironment), Box<dyn Error>> {
     let control = allocate_runtime_control()?;
     let launcher_executable = node_entrypoint_path(&env::current_exe()?.canonicalize()?);
-    let variables = desktop_environment(
+    let data_dir = codex_isolation::process_managed_desktop_data_directory();
+    let mut variables = desktop_environment(
         options,
         &control,
         &launcher_executable,
         descriptor_path,
-        managed_desktop_data_directory(
-            env::var_os(DATA_DIRECTORY_ENV),
-            env::var_os(REMOTE_SSH_MANAGED_ENV),
-        ),
+        data_dir.clone(),
     );
+    variables.extend(codex_isolation::desktop_overrides(data_dir.as_deref())?);
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let variables = {
-        let mut variables = variables;
         variables.extend(codexhost_platform::proxy_environment());
         variables
     };
@@ -1714,6 +1713,7 @@ fn launch_gui(
 
     // An existing controlled Desktop keeps its settings. Validate before any recovery can stop a process.
     let proxy_arguments = desktop_proxy::from_environment()?;
+    codex_isolation::validate_managed_desktop_for_process()?;
     let mut attempt = WindowsLaunchAttempt::new(windows_direct, &installation);
     if attempt == WindowsLaunchAttempt::OwlAppx {
         startup_trace("launching Owl with AppX identity and early package environment release");
@@ -1835,6 +1835,7 @@ fn launch_gui(
     let (options, installation) = prepare_gui(options, installation)?;
     let data = startup_record::data_directory().ok_or("User data directory is unavailable")?;
     service_update::ensure_start_allowed(&data)?;
+    codex_isolation::validate_managed_desktop_for_process()?;
     let (_launcher_guard, operation) =
         match acquire_launcher_ownership(&installation, Duration::from_secs(120), &data)? {
             LauncherOwnership::Acquired(guard, operation) => {
@@ -1853,6 +1854,7 @@ fn launch_gui(
         };
 
     service_update::ensure_start_allowed(&data)?;
+    codex_isolation::validate_managed_desktop_for_process()?;
     let descriptor_path = default_descriptor_path()?;
     let recovered = Lifecycle::open(&descriptor_path, true)?.reconcile(
         &data,

@@ -253,6 +253,29 @@ export function patchLocalWorkspaceAtomically(
   }
 }
 
+export const NATIVE_PROJECT_WORKSPACE_PREFIX = "codex-project:";
+
+export function nativeProjectWorkspaceId(projectId: string): string {
+  return `${NATIVE_PROJECT_WORKSPACE_PREFIX}${projectId}`;
+}
+
+export function insertSessionId(
+  ids: readonly string[],
+  sessionId: string,
+  beforeId?: string,
+): string[] {
+  const rest = ids.filter((id) => id !== sessionId);
+  const index = beforeId === undefined ? rest.length : rest.indexOf(beforeId);
+  rest.splice(index < 0 ? rest.length : index, 0, sessionId);
+  return rest;
+}
+
+/** Resolve the Web workspace state filename for a Codex profile scope, or `null` when unconfirmed. */
+export function workspaceStateFile(scope?: string): string | null {
+  if (scope === undefined || scope === "shared") return "workspaces.json";
+  return /^[0-9a-f]{32}$/u.test(scope) ? `workspace-profiles/${scope}/workspaces.json` : null;
+}
+
 /** Validate inputs and build the canonical path/rootPaths/title for creating a local Web Workspace. */
 export function resolveLocalWorkspaceCreateSpec(options: {
   path: string;

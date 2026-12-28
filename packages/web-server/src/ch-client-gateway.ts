@@ -36,6 +36,7 @@ import {
   EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   STORAGE_OPEN_FOLDER_METHOD,
+  CODEX_ISOLATION_SET_METHOD,
   WATCH_SETS_HOST_LIST_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
@@ -485,6 +486,17 @@ export async function serveChClientGateway(
             message: safeMode
               ? "Update preferences are read-only in safe mode."
               : "Authentication must be enabled to change update preferences.",
+          },
+        });
+        return;
+      }
+      if (input.method === CODEX_ISOLATION_SET_METHOD && (!authenticated || safeMode)) {
+        await reply(403, {
+          error: {
+            code: -32000,
+            message: safeMode
+              ? "Codex data isolation settings are read-only in safe mode."
+              : "Authentication must be enabled to change Codex data isolation settings.",
           },
         });
         return;

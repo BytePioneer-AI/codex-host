@@ -100,6 +100,7 @@ export interface WorktreeStorageOptions {
   readonly findProcessCwds?: (() => Promise<readonly string[]>) | undefined;
   /** Active host-builds directories currently referenced by running processes. */
   readonly activeHostBuildDirs?: readonly string[] | undefined;
+  readonly extraAllowedOpenDirs?: readonly string[] | undefined;
   /** Optional custom `statDir` for deterministic volume mount tests. */
   readonly statDir?: ((dir: string) => Promise<VolumeStatInfo | undefined>) | undefined;
   /** Optional custom OS folder opener for tests. */
@@ -1607,11 +1608,10 @@ export async function openStorageFolder(
     if (!dir) return;
     for (const key of await pathKeyVariants(dir)) exactAllowedKeys.add(key);
   };
-  await addExact(settings.dataDir);
-  await addExact(settings.effectiveDir);
-  await addExact(settings.defaultDir);
-  await addExact(settings.configuredDir);
-  await addExact(settings.legacyDir);
+  const baseDirs = [settings.dataDir, settings.effectiveDir, settings.defaultDir];
+  const extraDirs = [settings.configuredDir, settings.legacyDir];
+  for (const dir of [...baseDirs, ...extraDirs, ...(options.extraAllowedOpenDirs ?? [])])
+    await addExact(dir);
 
   const poolRootKeys: string[] = [];
   for (const pool of poolRoots) {

@@ -14,11 +14,7 @@ import type {
   SessionTarget,
   SessionListState,
 } from "@deepseek-ai/dsh-api-session-controller/client";
-import {
-  createSnapshotStore,
-  scopeRelayV2StorageKey,
-  type ObservableSnapshot,
-} from "@deepseek-ai/dsh-client-store";
+import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { SubagentAddress } from "@deepseek-ai/dsh-subagent/client";
 import type {
   IWorkspaces,
@@ -298,7 +294,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   private globalSearchHandler?: () => void;
   private readonly selection = createSnapshotStore<MainSelection>(
     {},
-    { persist: { name: scopeRelayV2StorageKey("dsh.sessions.current") } },
+    { persist: { name: "dsh.sessions.current", codexProfile: true } },
   );
   private mainReference: SessionReference | undefined;
   private mainIsRemote = false;

@@ -66,13 +66,27 @@ import {
 } from "./ui-cards.js";
 import {
   applyThreadMetadataPatch,
+  effectiveThreadProjectId,
   isUsageSnapshotConsistent,
+  projectThreadForScope,
   sameUsageSnapshotPayload,
   threadMetadataOf,
   withThreadMetadata,
   withoutThreadMetadata,
   provisionalWorkspaceMetadata,
 } from "./thread-metadata-helpers.js";
+import {
+  cloneRecord,
+  deepFreeze,
+  hydrateRecord,
+  isAbandonedProvisionalThread,
+  nativeSessionKey,
+  nativeTurnKey,
+  retainedTurnTimes,
+  sameJson,
+  sameTurns,
+  toThreadSummary,
+} from "./record-helpers.js";
 import { canOverwriteTitleSource } from "./title-source.js";
 import {
   TurnMappingsCache,
@@ -146,6 +160,8 @@ export interface MappingStoreOptions {
   beforeReplace?: (record: StoredThreadRecordV1) => Promise<void> | void;
   diagnose?: (message: string) => void;
   turnMappingsCache?: TurnMappingsCacheOptions;
+  /** Optional non-default Codex scope key (`32-hex`) isolating external `projectId` assignments. */
+  projectScopeKey?: string;
 }
 
 export interface UpsertTurnMappingsMetadataBatch {
@@ -167,92 +183,6 @@ interface GlobalIndexReservation {
   readonly nativeSessionKey: string | null;
   readonly hostTurnIds: HostTurnId[];
   readonly nativeTurnKeys: string[];
-}
-
-function cloneRecord<T>(record: T): T {
-  return structuredClone(record);
-}
-
-/** Freeze stored summary/delegation records once so read-only catalog listings avoid cloning. */
-function deepFreeze<T>(value: T): T {
-  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return value;
-  Object.freeze(value);
-  if (Array.isArray(value)) {
-    for (let index = 0; index < value.length; index += 1) {
-      deepFreeze(value[index]);
-    }
-  } else {
-    for (const key of Object.keys(value)) {
-      deepFreeze((value as Record<string, unknown>)[key]);
-    }
-  }
-  return value;
-}
-
-function toThreadSummary(record: StoredThreadRecordV1): StoredThreadSummaryV1 {
-  const { turnMappings: _turnMappings, ...summary } = record;
-  return deepFreeze(summary);
-}
-
-function hydrateRecord(
-  summary: StoredThreadSummaryV1,
-  turnMappings: StoredTurnMappingV1[],
-): StoredThreadRecordV1 {
-  const { createdAt, updatedAt, ...rest } = summary;
-  return { ...rest, turnMappings, createdAt, updatedAt } as StoredThreadRecordV1;
-}
-
-function isAbandonedProvisionalThread(
-  record: StoredThreadRecordV1,
-  activeGroupThreadIds?: ReadonlySet<HostThreadId>,
-): boolean {
-  return (
-    record.state === "creating" &&
-    !record.nativeSessionRef &&
-    !record.importSourceRef &&
-    (record.pendingInjectedText?.length ?? 0) === 0 &&
-    !activeGroupThreadIds?.has(record.hostThreadId)
-  );
-}
-
-function nativeSessionKey(ref: { harnessId: string; nativeSessionId: string }): string {
-  return `${ref.harnessId}\u0000${ref.nativeSessionId}`;
-}
-
-function nativeTurnKey(mapping: StoredTurnMappingV1): string {
-  const ref = mapping.nativeTurnRef;
-  return `${ref.harnessId}\u0000${ref.nativeSessionId}\u0000${ref.nativeTurnKey}`;
-}
-
-function sameJson(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
-}
-
-/** The same Turns in the same order; what the Harness records about each may differ. */
-function sameTurns(left: StoredTurnMappingV1[], right: StoredTurnMappingV1[]): boolean {
-  return (
-    left.length === right.length &&
-    left.every((mapping, index) => {
-      const other = right[index];
-      return (
-        other !== undefined &&
-        mapping.hostTurnId === other.hostTurnId &&
-        sameJson(mapping.nativeTurnRef, other.nativeTurnRef)
-      );
-    })
-  );
-}
-
-function retainedTurnTimes(
-  turnTimes: StoredThreadRecordV1["turnTimes"],
-  retained: readonly StoredTurnMappingV1[],
-): StoredThreadRecordV1["turnTimes"] {
-  if (!turnTimes) return undefined;
-  const keepIds = new Set<string>(retained.map((mapping) => mapping.hostTurnId));
-  const kept = Object.fromEntries(
-    Object.entries(turnTimes).filter(([turnId]) => keepIds.has(turnId)),
-  ) as Record<HostTurnId, StoredTurnTimingV1>;
-  return Object.keys(kept).length ? kept : undefined;
 }
 
 function systemErrorCode(error: unknown): string | null {
@@ -285,10 +215,12 @@ export class MappingStore {
   readonly #lockPath: string;
   readonly #metadataDirectory: string;
   readonly #now: () => Date;
+  readonly #projectScopeKey: string | undefined;
   readonly #quarantineDirectory: string;
   readonly #sectionsDirectory: string;
   readonly #threadsDirectory: string;
   readonly #records = new Map<HostThreadId, StoredThreadSummaryV1>();
+  readonly #projectedRecords = new Map<HostThreadId, StoredThreadSummaryV1>();
   #summariesSnapshot: StoredThreadSummaryV1[] | null = null;
   readonly #hasTurnMappings = new Set<HostThreadId>();
   readonly #turnMappingsCache: TurnMappingsCache;
@@ -336,6 +268,10 @@ export class MappingStore {
     this.#instanceId = options.instanceId ?? randomUUID();
     this.#beforeReplace = options.beforeReplace;
     this.#diagnose = options.diagnose;
+    this.#projectScopeKey =
+      options.projectScopeKey && options.projectScopeKey !== "shared"
+        ? options.projectScopeKey
+        : undefined;
     this.#turnMappingsCache = new TurnMappingsCache(options.turnMappingsCache);
   }
 
@@ -528,6 +464,7 @@ export class MappingStore {
     } catch (error) {
       // A retry on this instance must reload from disk, not reuse a partial load.
       this.#records.clear();
+      this.#projectedRecords.clear();
       this.#summariesSnapshot = null;
       this.#hasTurnMappings.clear();
       this.#turnMappingsCache.clear();
@@ -548,7 +485,7 @@ export class MappingStore {
   async getThread(hostThreadId: HostThreadId): Promise<StoredThreadRecordV1 | null> {
     this.#requireInitialized();
     const record = await this.#loadRecord(hostThreadId, true, true);
-    return record ? cloneRecord(record) : null;
+    return record ? this.#projectReturnedRecord(record) : null;
   }
 
   /** Fast O(1) in-memory summary lookup without hydrating Turn mappings from disk. */
@@ -557,7 +494,7 @@ export class MappingStore {
     options?: { readonly?: boolean },
   ): StoredThreadSummaryV1 | null {
     this.#requireInitialized();
-    const summary = this.#records.get(hostThreadId);
+    const summary = this.#summaryForRead(hostThreadId);
     if (!summary) return null;
     return options?.readonly ? summary : cloneRecord(summary);
   }
@@ -568,7 +505,7 @@ export class MappingStore {
     const records: StoredThreadRecordV1[] = [];
     for (const id of ids) {
       const record = await this.#loadRecord(id, false, true);
-      if (record) records.push(cloneRecord(record));
+      if (record) records.push(this.#projectReturnedRecord(record));
     }
     return records;
   }
@@ -576,7 +513,12 @@ export class MappingStore {
   /** Every Thread without Turn mappings, which dominate record size and no catalog reads. */
   async listThreadSummaries(options?: { readonly?: boolean }): Promise<StoredThreadSummaryV1[]> {
     this.#requireInitialized();
-    this.#summariesSnapshot ??= [...this.#records.values()];
+    this.#summariesSnapshot ??=
+      this.#projectedRecords.size === 0
+        ? [...this.#records.values()]
+        : [...this.#records.values()].map(
+            (summary) => this.#projectedRecords.get(summary.hostThreadId) ?? summary,
+          );
     return options?.readonly
       ? [...this.#summariesSnapshot]
       : this.#summariesSnapshot.map(cloneRecord);
@@ -592,7 +534,7 @@ export class MappingStore {
     const childIds = this.#subagentsByParent.get(parentHostThreadId);
     if (!childIds) return null;
     for (const childId of childIds) {
-      const candidate = this.#records.get(childId);
+      const candidate = this.#summaryForRead(childId);
       if (!candidate?.subagent) continue;
       if (candidate.subagent.nativeSubagentId !== nativeSubagentId) continue;
       if (
@@ -617,7 +559,7 @@ export class MappingStore {
     for (const childIds of groups) {
       if (!childIds) continue;
       for (const childId of childIds) {
-        const candidate = this.#records.get(childId);
+        const candidate = this.#summaryForRead(childId);
         if (candidate?.subagent) results.push(cloneRecord(candidate));
       }
     }
@@ -796,7 +738,7 @@ export class MappingStore {
         if (existingThreadId) {
           const existing = await this.#loadRecord(existingThreadId);
           if (!existing) throw new MappingStoreError("IO_ERROR", "Create request index is stale");
-          result = cloneRecord(existing);
+          result = this.#projectReturnedRecord(existing);
           return;
         }
         if (this.#records.has(input.hostThreadId)) {
@@ -817,7 +759,7 @@ export class MappingStore {
           transportModelId: input.transportModelId,
           ephemeral: input.ephemeral,
           historyMode: input.historyMode,
-          ...provisionalWorkspaceMetadata(input),
+          ...provisionalWorkspaceMetadata(input, this.#projectScopeKey),
           ...(input.forkSource ? { forkSource: input.forkSource } : {}),
           ...(input.attachedToThreadId ? { attachedToThreadId: input.attachedToThreadId } : {}),
           ...(input.inheritedTurnCount !== undefined
@@ -833,7 +775,7 @@ export class MappingStore {
           updatedAt: timestamp,
         }) as StoredThreadRecordV1;
         await this.#writeNew(record);
-        result = cloneRecord(record);
+        result = this.#projectReturnedRecord(record);
       });
     } finally {
       if (this.#pendingCreateRequests.get(input.createRequestId) === gate.promise) {
@@ -1146,7 +1088,7 @@ export class MappingStore {
       result = next;
     });
     if (!result) throw new MappingStoreError("IO_ERROR", "Measurement update produced no record");
-    return cloneRecord(result);
+    return this.#projectReturnedRecord(result);
   }
 
   /** Optional read-only usage snapshot updates only the metadata sidecar, never activity or identity. */
@@ -1181,7 +1123,7 @@ export class MappingStore {
     });
     if (!result)
       throw new MappingStoreError("IO_ERROR", "Usage snapshot update produced no record");
-    return cloneRecord(result);
+    return this.#projectReturnedRecord(result);
   }
 
   /** Optional turn timestamps update only the metadata sidecar, never core activity or mappings. */
@@ -1209,7 +1151,7 @@ export class MappingStore {
       result = next;
     });
     if (!result) throw new MappingStoreError("IO_ERROR", "Turn timing update produced no record");
-    return cloneRecord(result);
+    return this.#projectReturnedRecord(result);
   }
 
   async #pruneMetadataAfterTurnChangeBestEffort(
@@ -1223,6 +1165,7 @@ export class MappingStore {
     if (sameJson(record.turnTimes, prunedTimes) && !shouldDropSnapshot) return record;
     try {
       let result: StoredThreadRecordV1 = record;
+      let loadedRaw = false;
       await this.#enqueueThread(record.hostThreadId, async () => {
         const current = await this.#loadRecord(record.hostThreadId);
         if (!current) return;
@@ -1232,6 +1175,7 @@ export class MappingStore {
           (options?.clearUsageSnapshot === true || !isUsageSnapshotConsistent(current));
         if (sameJson(current.turnTimes, nextTimes) && !dropCurrentSnapshot) {
           result = current;
+          loadedRaw = true;
           return;
         }
         const next = { ...current };
@@ -1241,8 +1185,9 @@ export class MappingStore {
         await this.#writeMetadataFile(record.hostThreadId, threadMetadataOf(next));
         this.#setSummary(record.hostThreadId, next);
         result = next;
+        loadedRaw = true;
       });
-      return cloneRecord(result);
+      return loadedRaw ? this.#projectReturnedRecord(result) : cloneRecord(result);
     } catch {
       const next = cloneRecord(record);
       if (prunedTimes) next.turnTimes = prunedTimes;
@@ -1346,7 +1291,11 @@ export class MappingStore {
         );
       }
       if (batch.metadataPatch) {
-        withMetadata = applyThreadMetadataPatch(withMetadata, batch.metadataPatch);
+        withMetadata = applyThreadMetadataPatch(
+          withMetadata,
+          batch.metadataPatch,
+          this.#projectScopeKey,
+        );
       }
       const rawMetadata = threadMetadataOf(withMetadata);
       const nextMetadata = rawMetadata ? storedThreadMetadataV1Schema.parse(rawMetadata) : null;
@@ -1354,18 +1303,18 @@ export class MappingStore {
         try {
           await this.#writeMetadataFile(hostThreadId, nextMetadata);
           this.#setSummary(hostThreadId, withMetadata);
-          result = cloneRecord(withMetadata);
+          result = this.#projectReturnedRecord(withMetadata);
           return;
         } catch (error) {
           if (batch.onMetadataError) {
             batch.onMetadataError(error);
-            result = cloneRecord(coreNext);
+            result = this.#projectReturnedRecord(coreNext);
             return;
           }
           throw error;
         }
       }
-      result = cloneRecord(coreNext);
+      result = this.#projectReturnedRecord(coreNext);
     });
     if (!result) throw new MappingStoreError("IO_ERROR", "Thread update produced no result");
     return result;
@@ -1624,13 +1573,16 @@ export class MappingStore {
     return this.#update(
       hostThreadId,
       (current) => {
-        if (options.ifProjectId !== undefined && current.projectId !== options.ifProjectId) {
+        if (
+          options.ifProjectId !== undefined &&
+          effectiveThreadProjectId(current, this.#projectScopeKey) !== options.ifProjectId
+        ) {
           return null;
         }
         if (options.ifCwd !== undefined && current.cwd !== options.ifCwd) {
           return null;
         }
-        const next = applyThreadMetadataPatch(current, patch);
+        const next = applyThreadMetadataPatch(current, patch, this.#projectScopeKey);
         return sameJson(next, current) ? null : next;
       },
       // Backfilling display hints or migrating a renamed cwd is not new conversation activity.
@@ -2295,6 +2247,7 @@ export class MappingStore {
     }
     this.#unindexRecord(current);
     this.#records.delete(hostThreadId);
+    this.#projectedRecords.delete(hostThreadId);
     this.#summariesSnapshot = null;
     this.#hasTurnMappings.delete(hostThreadId);
     this.#turnMappingsCache.delete(hostThreadId);
@@ -2350,7 +2303,7 @@ export class MappingStore {
         throw new MappingStoreError("THREAD_NOT_FOUND", "External Thread was not found");
       const changed = change(cloneRecord(current));
       if (!changed) {
-        result = cloneRecord(current);
+        result = this.#projectReturnedRecord(current);
         return;
       }
       const preserve =
@@ -2393,7 +2346,7 @@ export class MappingStore {
         this.#unindexRecord(current);
         this.#storeRecord(next);
         this.#indexRecord(next);
-        result = cloneRecord(next);
+        result = this.#projectReturnedRecord(next);
       } finally {
         this.#releaseGlobal(reservation);
       }
@@ -2807,8 +2760,23 @@ export class MappingStore {
     }
   }
 
+  #projectReturnedRecord(record: StoredThreadRecordV1): StoredThreadRecordV1 {
+    return cloneRecord(projectThreadForScope(record, this.#projectScopeKey));
+  }
+
+  #summaryForRead(hostThreadId: HostThreadId): StoredThreadSummaryV1 | undefined {
+    return this.#projectedRecords.get(hostThreadId) ?? this.#records.get(hostThreadId);
+  }
+
   #setSummary(hostThreadId: HostThreadId, record: StoredThreadRecordV1): void {
-    this.#records.set(hostThreadId, toThreadSummary(record));
+    const rawSummary = toThreadSummary(record);
+    this.#records.set(hostThreadId, rawSummary);
+    const projected = projectThreadForScope(rawSummary, this.#projectScopeKey);
+    if (projected !== rawSummary) {
+      this.#projectedRecords.set(hostThreadId, deepFreeze(projected));
+    } else {
+      this.#projectedRecords.delete(hostThreadId);
+    }
     this.#summariesSnapshot = null;
   }
 

@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  createSnapshotStore,
   defineStore,
   getRelayV2HostId,
+  isCodexHomeScopeUnconfirmed,
   isRelayV2Active,
   isRelayV2NoSw,
   scopeRelayV2StorageKey,
@@ -48,8 +50,19 @@ function setRelayV2(value: CodexhostRelayV2Global | undefined): void {
   }
 }
 
+function setCodexHomeScope(value: string | undefined): void {
+  if (value === undefined) {
+    delete (globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown })
+      .__CODEXHOST_CODEX_HOME_SCOPE__;
+  } else {
+    (globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown }).__CODEXHOST_CODEX_HOME_SCOPE__ =
+      value;
+  }
+}
+
 afterEach(() => {
   setRelayV2(undefined);
+  setCodexHomeScope(undefined);
   localStorage.clear();
   sessionStorage.clear();
   vi.restoreAllMocks();
@@ -98,8 +111,9 @@ describe("Relay v2 runtime helpers and fixed-origin storage isolation", () => {
     expect(openedDbs[0]).toBe(TAIL_CACHE_DB_NAME);
     localTail.close();
 
-    // Host A -> scoped DB name & isolated storage keys.
+    // Host A -> scoped DB name & isolated storage keys (after $events.ready confirms shared scope).
     setRelayV2({ hostId: "host-a" });
+    setCodexHomeScope("shared");
     const hostATail = new SessionTailCache({ indexedDB: fakeIdb });
     void hostATail.preload();
     expect(openedDbs[1]).toBe(`${TAIL_CACHE_DB_NAME}:host-a`);
@@ -164,6 +178,80 @@ describe("Relay v2 runtime helpers and fixed-origin storage isolation", () => {
     expect(readSidebarLayout(s1)).toBeDefined();
     expect(new TerminalBindings().get(s1, "term-content-1")).toBe("term-a");
     expect(new TerminalCloseRequests().pending().map((r) => r.id)).toEqual(["term-a"]);
+  });
+
+  it("defers profile-scoped reads and writes on Relay v2 static shell until $events.ready confirms codexHomeScope", () => {
+    const sharedSession = SessionId("s-shared");
+    const savedIsolatedSession = SessionId("s-saved-isolated");
+    const userPickedSession = SessionId("s-user-picked");
+    const isoScope = "0123456789abcdef0123456789abcdef";
+    const sharedTabsKey = "codexhost.web.session-tabs.v2:local:host-iso";
+    const sharedSelectionKey = "dsh.sessions.current:host-iso";
+    const isoTabsKey = `${sharedTabsKey}:codex-profile:${isoScope}`;
+    const isoSelectionKey = `${sharedSelectionKey}:codex-profile:${isoScope}`;
+
+    // Pre-populate both shared and isolated Relay v2 host storage.
+    setRelayV2({ hostId: "host-iso" });
+    setCodexHomeScope("shared");
+    new RecentVisitCache(() => {}).update([
+      { sessionId: sharedSession, target: sharedSession, lastVisitedAt: Date.now() },
+    ]);
+    localStorage.setItem(sharedSelectionKey, JSON.stringify({ sessionId: sharedSession }));
+    localStorage.setItem(isoSelectionKey, JSON.stringify({ sessionId: savedIsolatedSession }));
+    const sharedTabsBefore = localStorage.getItem(sharedTabsKey);
+    const sharedSelectionBefore = localStorage.getItem(sharedSelectionKey);
+    expect(sharedTabsBefore).toContain("s-shared");
+
+    // Simulate Relay v2 static shell boot before $events.ready arrives (scope === undefined).
+    setCodexHomeScope(undefined);
+    expect(isCodexHomeScopeUnconfirmed()).toBe(true);
+    const unconfirmedCache = new RecentVisitCache(() => {});
+    expect(unconfirmedCache.read()).toEqual([]);
+    unconfirmedCache.update([
+      { sessionId: userPickedSession, target: userPickedSession, lastVisitedAt: Date.now() },
+    ]);
+    // Store A: untouched before confirmation -> must rehydrate saved isolated selection upon confirmation.
+    const untouchedSelection = createSnapshotStore<{ sessionId?: SessionId }>(
+      {},
+      { persist: { name: "dsh.sessions.current", codexProfile: true } },
+    );
+    expect(untouchedSelection.getSnapshot()).toEqual({});
+
+    // Store B: user actively picked a session before confirmation -> must NOT be overwritten by old stored data.
+    const mutatedSelection = createSnapshotStore<{ sessionId?: SessionId }>(
+      {},
+      { persist: { name: "dsh.sessions.current", codexProfile: true } },
+    );
+    mutatedSelection.set({ sessionId: userPickedSession });
+
+    // Shared Relay v2 storage must remain 100% untouched while scope is unconfirmed.
+    expect(localStorage.getItem(sharedTabsKey)).toBe(sharedTabsBefore);
+    expect(localStorage.getItem(sharedSelectionKey)).toBe(sharedSelectionBefore);
+
+    // Confirm isolated scope (as stream-client.ts does on $events.ready) and notify listeners.
+    setCodexHomeScope(isoScope);
+    const listeners = (globalThis as Record<PropertyKey, unknown>)[
+      Symbol.for("codexhost.codex-home-scope.listeners.v1")
+    ] as Set<(scope: string) => void> | undefined;
+    for (const listener of listeners ?? []) listener(isoScope);
+
+    expect(isCodexHomeScopeUnconfirmed()).toBe(false);
+    // Store A rehydrated the pre-existing isolated selection.
+    expect(untouchedSelection.getSnapshot()).toEqual({ sessionId: savedIsolatedSession });
+    // Store B preserved the user's pre-confirmation choice rather than overwriting it.
+    expect(mutatedSelection.getSnapshot()).toEqual({ sessionId: userPickedSession });
+
+    unconfirmedCache.update([
+      { sessionId: userPickedSession, target: userPickedSession, lastVisitedAt: Date.now() },
+    ]);
+    mutatedSelection.set({ sessionId: userPickedSession });
+
+    expect(localStorage.getItem(isoTabsKey)).toContain("s-user-picked");
+    expect(localStorage.getItem(isoSelectionKey)).toBe(
+      JSON.stringify({ sessionId: userPickedSession }),
+    );
+    expect(localStorage.getItem(sharedTabsKey)).toBe(sharedTabsBefore);
+    expect(localStorage.getItem(sharedSelectionKey)).toBe(sharedSelectionBefore);
   });
 });
 

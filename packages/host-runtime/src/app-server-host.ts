@@ -556,7 +556,6 @@ import {
   type CodexAccountControl,
 } from "./account/codex-account-control.js";
 import { CodexResetCreditsError, consumeCodexResetCredit } from "./account/codex-reset-credits.js";
-
 import {
   createOwnedConnectionBackend,
   OfficialRuntimeClient,
@@ -631,7 +630,7 @@ import {
   createExternalClientCommand,
   createExternalCommandProjection,
 } from "./external-client-command.js";
-import { DesktopControlRequests } from "./desktop-control-requests.js";
+import { DesktopControlRequests, type CodexHomeResolution } from "./desktop-control-requests.js";
 import { DesktopThreadRouting } from "./desktop-thread-routing.js";
 import type { HarnessAvailabilityCache } from "./availability-cache.js";
 import { errorMessage, rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
@@ -804,6 +803,7 @@ export interface AppServerHostOptions {
   stockCodexPath: string;
   arguments: string[];
   environment?: NodeJS.ProcessEnv;
+  codexHomeResolution?: CodexHomeResolution;
   desktopInput?: Readable;
   desktopOutput?: Writable;
   diagnosticOutput?: Writable;
@@ -1042,6 +1042,7 @@ export function officialEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEn
     "CODEXHOST_NPM_CLI_PATH",
     "CODEXHOST_NPM_LAUNCHER_PATH",
     "CODEXHOST_NPM_PACKAGE_ROOT",
+    "CODEXHOST_MANAGED_CODEX_HOME_SOURCE",
   ]);
   // Windows launcher fallbacks are for Host's Node requests. Codex reads the
   // system proxy itself; passing these ports to its offline sandbox triggers UAC.
@@ -1811,6 +1812,7 @@ export class AppServerHost {
       options.mappingStore ??
       createProductionExternalThreadStore(this.#options.environment ?? process.env, {
         diagnose: (message) => this.#diagnose(message),
+        projectScopeKey: options.codexHomeResolution?.scopeKey,
       });
     this.#repository = new ExternalThreadRepository(
       mappingStore,
@@ -2579,6 +2581,7 @@ export class AppServerHost {
         return live?.harnessId === harnessId ? live.session.modelCatalog?.() : undefined;
       },
       ...(this.#options.codexAuth ? { codexAuth: this.#options.codexAuth } : {}),
+      codexHomeResolution: this.#options.codexHomeResolution,
       codexEngine: this.#codexEngine,
       pluginDescriptors: () => this.#pluginDescriptors,
       listLoadedSessions: () => [

@@ -96,6 +96,11 @@ import {
   CODEX_STATUS_METHOD,
 } from "./codex-engine.js";
 import { CODEX_RESET_CREDITS_CONSUME_METHOD } from "./codex-accounts.js";
+import {
+  CODEX_ISOLATION_RPC_METHODS,
+  codexHomeScopeSchema,
+  codexHomeSourceSchema,
+} from "./codex-isolation.js";
 import { HARNESS_AUTH_METHOD } from "./harness-auth.js";
 import {
   SIDEBAR_BROWSER_CONTROL_METHOD,
@@ -406,6 +411,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/sessions/loaded/list",
   SIDEBAR_BROWSER_CONTROL_METHOD,
   ...STORAGE_RPC_METHODS,
+  ...CODEX_ISOLATION_RPC_METHODS,
 ] as const;
 /** Native custom sections in the order returned by the official app-server. */
 export const clientThreadSectionsSchema = z.object({
@@ -1016,6 +1022,10 @@ export const clientChannelDescriptorSchema = z.object({
   owner: z.literal("service").optional(),
   /** Canonical home of the native relay, recorded only in the private local descriptor. */
   nativeCodexHome: z.string().min(1).optional(),
+  /** How the running Host resolved `nativeCodexHome` (`cli`, `environment`, `isolated`, or `shared`). */
+  nativeCodexHomeSource: codexHomeSourceSchema.optional(),
+  /** Non-sensitive active Codex data scope identifier (`"shared"` or 32-hex SHA-256 prefix). */
+  nativeCodexHomeScope: codexHomeScopeSchema.optional(),
   pid: z.number().int().positive(),
   port: z.number().int().min(1).max(65535),
   token: z.string().regex(/^[0-9a-f]{64}$/u),

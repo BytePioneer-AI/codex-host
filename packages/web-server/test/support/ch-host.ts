@@ -482,6 +482,9 @@ export async function startFakeChDebugger(
   );
   return {
     endpoint: `http://127.0.0.1:${port}`,
+    dropConnections: () => {
+      for (const socket of sockets.clients) socket.terminate();
+    },
     close: async () => {
       for (const socket of sockets.clients) socket.close();
       await new Promise<void>((resolve) => sockets.close(() => server.close(() => resolve())));

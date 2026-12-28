@@ -2,6 +2,16 @@ import { WORKSPACE_CONTRACT_VERSION } from "@codexhost/shared-contracts";
 export { readDesktopGlobalState } from "./desktop-global-state.js";
 export { createLocalPageOpener } from "./local-page-control.js";
 export {
+  CodexHomeMismatchError,
+  assertHostMatchesRequestedCodexHome,
+  canonicalCodexHomePath,
+  codexHomeScopeFromPath,
+  normalizeCodexHomeKey,
+  requestedCodexHomeFromLaunch,
+  sameCanonicalCodexHomePath,
+  type RequestedCodexHome,
+} from "./codex-home-match.js";
+export {
   ensureHostService,
   isHostClientChannelOnline,
   isSystemProxyVariable,

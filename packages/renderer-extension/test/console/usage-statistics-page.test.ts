@@ -2333,6 +2333,8 @@ describe("usage statistics 4-zone ledger overhaul", () => {
 
   it("hydrates lightweight localStorage snapshot across reload and keeps waitForRefresh follow-up non-blocking", async () => {
     vi.useFakeTimers();
+    (globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown }).__CODEXHOST_CODEX_HOME_SCOPE__ =
+      "shared";
     clearUsageStatisticsSwrCache(document);
     // Seed persisted localStorage snapshot through a completed default-range mount.
     const seedRequest = vi.fn<RendererUsageStatisticsRequest>((method) => {
@@ -2403,11 +2405,15 @@ describe("usage statistics 4-zone ledger overhaul", () => {
       expect(calls).toHaveLength(2);
     } finally {
       reloaded.dispose();
+      delete (globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown })
+        .__CODEXHOST_CODEX_HOME_SCOPE__;
     }
   });
 
   it("clears persisted localStorage snapshot when the default local view receives a complete empty result", async () => {
     vi.useFakeTimers();
+    (globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown }).__CODEXHOST_CODEX_HOME_SCOPE__ =
+      "shared";
     clearUsageStatisticsSwrCache(document);
     const seed = mountPage(
       vi.fn<RendererUsageStatisticsRequest>((method) => {
@@ -2459,6 +2465,8 @@ describe("usage statistics 4-zone ledger overhaul", () => {
       expect(refreshed.content.querySelector('[data-tile="cost"]')).toBeNull();
     } finally {
       refreshed.dispose();
+      delete (globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown })
+        .__CODEXHOST_CODEX_HOME_SCOPE__;
     }
   });
 });

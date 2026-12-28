@@ -19,12 +19,15 @@ import { RpcError, type RpcRegistry, type StreamRegistry, type StreamSink } from
 import * as workspaceOverrides from "./workspace-overrides.ts";
 import type { PinnedWorkspaceOverride } from "./workspace-overrides.ts";
 import {
+  NATIVE_PROJECT_WORKSPACE_PREFIX,
   assertWorkspaceRootRevision,
   buildWorkspaceCatalogScope,
   createLocalWorkspaceRootIndex,
   findLocalWorkspaceByRootPath,
   findNativeWorkspaceByExactPath,
   findNativeWorkspaceByPath,
+  insertSessionId,
+  nativeProjectWorkspaceId,
   orderSyncedLocalWorkspaces,
   orderedWorkspaceRootPaths,
   parseWorkspaceCreateRequest,
@@ -32,7 +35,9 @@ import {
   projectVisibleLocalWorkspaces,
   resolveAbsoluteWorkspacePath as workspacePath,
   resolveLocalWorkspaceCreateSpec,
+  workspaceStateFile,
 } from "./workspace-roots.ts";
+export { nativeProjectWorkspaceId, workspaceStateFile } from "./workspace-roots.ts";
 
 export interface WorkspaceView {
   remote?: { hostId: string; displayName: string; state: string; color?: string };
@@ -68,19 +73,6 @@ export interface ProjectCommands {
     sessionId: string,
     beforeSessionId?: string,
   ): Promise<{ workspace: WorkspaceView } | undefined>;
-}
-
-const NATIVE_PROJECT_WORKSPACE_PREFIX = "codex-project:";
-
-export function nativeProjectWorkspaceId(projectId: string): string {
-  return `${NATIVE_PROJECT_WORKSPACE_PREFIX}${projectId}`;
-}
-
-function insertSessionId(ids: readonly string[], sessionId: string, beforeId?: string): string[] {
-  const rest = ids.filter((id) => id !== sessionId);
-  const index = beforeId === undefined ? rest.length : rest.indexOf(beforeId);
-  rest.splice(index < 0 ? rest.length : index, 0, sessionId);
-  return rest;
 }
 
 interface ProjectSectionOverride {
@@ -121,8 +113,6 @@ interface WorkspaceState {
   /** Unified sidebar display order across local and remote workspaces (local Hub only). */
   displayOrder?: string[];
 }
-
-const FILE = "workspaces.json";
 
 /**
  * Merge persisted `displayOrder` (retaining offline remote slots) with currently visible workspaces.
@@ -368,26 +358,31 @@ export class Workspaces {
       ...(nextOrder && nextOrder.length > 0 ? { displayOrder: nextOrder } : {}),
       ...(Object.keys(nextPins).length > 0 ? { pinnedWorkspaceOverrides: nextPins } : {}),
     };
-    this.data.writeJson(FILE, state);
+    this.writeState(state);
     this.state = state;
     if (pinsChanged) this.publishPinnedWorkspaces();
   }
 
+  private readonly stateFile: string | null;
   constructor(
     private readonly data: DataDir,
     private readonly defaultDirectory: string,
     private readonly referenceOnlyDefault = false,
+    codexHomeScope?: string,
   ) {
-    this.state = data.readJson<WorkspaceState>(FILE, {
-      items: [],
-      archivedSessionIds: [],
-      pinnedSessionIds: [],
-    });
+    this.stateFile = workspaceStateFile(codexHomeScope);
+    const empty: WorkspaceState = { items: [], archivedSessionIds: [], pinnedSessionIds: [] };
+    this.state =
+      this.stateFile === null ? empty : data.readJson<WorkspaceState>(this.stateFile, empty);
     this.publishedPinnedWorkspaces = this.pinnedWorkspaceIds();
   }
 
+  private writeState(state: WorkspaceState): void {
+    if (this.stateFile !== null) this.data.writeJson(this.stateFile, state);
+  }
+
   private save(): void {
-    this.data.writeJson(FILE, this.state);
+    this.writeState(this.state);
     for (const listener of this.membershipListeners) listener();
   }
 
@@ -485,7 +480,7 @@ export class Workspaces {
       ...this.state,
       displayOrder: [...current, workspaceId],
     };
-    this.data.writeJson(FILE, state);
+    this.writeState(state);
     this.state = state;
   }
 
@@ -496,7 +491,7 @@ export class Workspaces {
     const { displayOrder, ...rest } = this.state;
     void displayOrder;
     const state: WorkspaceState = next.length > 0 ? { ...rest, displayOrder: next } : rest;
-    this.data.writeJson(FILE, state);
+    this.writeState(state);
     this.state = state;
   }
 
@@ -525,7 +520,7 @@ export class Workspaces {
       displayOrder: rest,
       manualOrder: true,
     };
-    this.data.writeJson(FILE, state);
+    this.writeState(state);
     this.state = state;
     const workspaceIds = this.list().map((item) => item.workspaceId);
     this.broadcast({ type: "order", workspaceIds });
@@ -733,7 +728,7 @@ export class Workspaces {
             : entry,
         ),
       };
-      this.data.writeJson(FILE, state);
+      this.writeState(state);
       this.state = state;
     }
     this.referenceGroups = groups;
@@ -978,7 +973,7 @@ export class Workspaces {
     else delete state.projectSectionOverrides;
     if (order && Object.keys(order).length) state.projectSectionOrder = order;
     else delete state.projectSectionOrder;
-    this.data.writeJson(FILE, state);
+    this.writeState(state);
     this.state = state;
   }
 
@@ -1306,7 +1301,7 @@ export class Workspaces {
     const state: WorkspaceState = { ...this.state };
     if (Object.keys(overrides).length > 0) state[key] = overrides;
     else delete state[key];
-    this.data.writeJson(FILE, state);
+    this.writeState(state);
     this.state = state;
   }
 
@@ -1466,7 +1461,7 @@ export class Workspaces {
     const state: WorkspaceState = { ...this.state };
     if (Object.keys(preferences).length > 0) state.harnessPreferences = preferences;
     else delete state.harnessPreferences;
-    this.data.writeJson(FILE, state);
+    this.writeState(state);
     this.state = state;
   }
 
@@ -1617,7 +1612,7 @@ export class Workspaces {
       ),
       ...(displayOrder !== undefined ? { displayOrder } : {}),
     };
-    this.data.writeJson(FILE, state);
+    this.writeState(state);
     this.state = state;
     if (this.referenceProjectRoots.has(absolute)) this.referenceSectionWorkspaceIdsDirty = true;
     this.broadcast({ type: "upsert", workspace });
@@ -1809,7 +1804,7 @@ export class Workspaces {
           ? { displayOrder: [...(currentOrder ?? []), ...appendedIds] }
           : {}),
       };
-      this.data.writeJson(FILE, state);
+      this.writeState(state);
       this.state = state;
     }
     this.legacyAssignments = assignments;
@@ -1939,7 +1934,7 @@ export class Workspaces {
           harnessPreferences: this.harnessPreferencesRecord(),
         },
       );
-      this.data.writeJson(FILE, state);
+      this.writeState(state);
       this.state = state;
       this.broadcast({ type: "remove", workspaceId: request.workspaceId });
       this.publishPinnedWorkspaces();
@@ -2026,7 +2021,7 @@ export class Workspaces {
         }
       }
       const before = this.list().map((item) => ({ ...item }));
-      this.data.writeJson(FILE, {
+      this.writeState({
         ...this.state,
         items: this.state.items.map((item) => updates.get(item) ?? item),
       });

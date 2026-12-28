@@ -47,10 +47,10 @@ fn default_data_directory() -> Option<PathBuf> {
     }
     #[cfg(target_os = "windows")]
     {
-        if let Ok(profile) = env::var("USERPROFILE") {
-            if !profile.trim().is_empty() {
-                return Some(PathBuf::from(profile).join(".codexhost"));
-            }
+        if let Ok(profile) = env::var("USERPROFILE")
+            && !profile.trim().is_empty()
+        {
+            return Some(PathBuf::from(profile).join(".codexhost"));
         }
         None
     }

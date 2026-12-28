@@ -11,7 +11,6 @@
 
 import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
-import { CHROME_EXTENSION_ID } from "@codexhost/shared-contracts/chrome-extension-browser";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
 import { createWebSchedules } from "./schedules.ts";
 import { createWebUiCards } from "./ui-cards-rpc.ts";
@@ -1102,16 +1101,7 @@ const server = createWebServer((request, response) => {
   const pathname = url.split("?")[0] ?? "/";
   void (async () => {
     response.setHeader("X-Content-Type-Options", "nosniff");
-    const isExtensionIframe =
-      !trust.isRelay(request) &&
-      isLocalConnection(request) &&
-      request.headers["sec-fetch-dest"] === "iframe";
-    response.setHeader(
-      "Content-Security-Policy",
-      isExtensionIframe
-        ? `frame-ancestors 'self' chrome-extension://${CHROME_EXTENSION_ID}`
-        : "frame-ancestors 'self'",
-    );
+    response.setHeader("Content-Security-Policy", trust.frameAncestorsCsp(request));
     if (!trust.admitsPeer(request)) {
       response
         .writeHead(403, {

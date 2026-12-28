@@ -8,6 +8,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP, type Socket } from "node:net";
 import type { IncomingMessage } from "node:http";
+import { CHROME_EXTENSION_ID } from "@codexhost/shared-contracts/chrome-extension-browser";
 
 import { isLocalNetworkAddress, isSharedAddressSpace } from "./network-urls.ts";
 
@@ -242,5 +243,17 @@ export class RequestTrust {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Content-Security-Policy `frame-ancestors` directive. Allows the local Chrome extension side
+   * panel iframe to embed the Web UI only on direct local (non-relay) requests.
+   */
+  frameAncestorsCsp(request: IncomingMessage): string {
+    return !this.isRelay(request) &&
+      isLocalConnection(request) &&
+      request.headers["sec-fetch-dest"] === "iframe"
+      ? `frame-ancestors 'self' chrome-extension://${CHROME_EXTENSION_ID}`
+      : "frame-ancestors 'self'";
   }
 }

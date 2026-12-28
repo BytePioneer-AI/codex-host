@@ -16,6 +16,7 @@ import { isSshPeerRecord } from "./peer-host-store.ts";
 import { RpcError, type RpcContext } from "./transport.ts";
 
 type Failure = Extract<RemotePeerBindAccountResult, { state: "error" }>;
+const FIRST_STATUS_TIMEOUT_MS = 60_000;
 const relayUnconfirmed: Failure = { state: "error", code: "relay-unconfirmed" };
 type EnableRelay = (
   peerId: string,
@@ -32,6 +33,7 @@ interface Binding {
   readonly serviceUrl: string;
   readonly controller: AbortController;
   timer?: NodeJS.Timeout;
+  firstStatusTimer?: NodeJS.Timeout;
   expiresAt: number;
   running: boolean;
 }
@@ -45,6 +47,7 @@ export function createPeerAccountBinding(
   const requests = new Map<string, Binding>();
   function forget(peerId: string, binding: Binding) {
     clearTimeout(binding.timer);
+    clearTimeout(binding.firstStatusTimer);
     if (requests.get(peerId) === binding) requests.delete(peerId);
   }
   return async (input: unknown, ctx: RpcContext): Promise<RemotePeerBindAccountResult> => {
@@ -98,7 +101,7 @@ export function createPeerAccountBinding(
       binding = {
         connection: client.closeSignal,
         ssh,
-        requestId: randomUUID(),
+        requestId: params.requestId ?? randomUUID(),
         remoteRequestId: randomUUID(),
         nodeId,
         userId: status.user.id,
@@ -114,6 +117,7 @@ export function createPeerAccountBinding(
       if (detached && action !== "cancel") return { state: "error", code: "expired" };
       if (previous.running && action !== "cancel") return { state: "error", code: "busy" };
       binding = previous;
+      clearTimeout(binding.firstStatusTimer);
     }
 
     const samePeer = () =>
@@ -217,6 +221,18 @@ export function createPeerAccountBinding(
         if (binding.expiresAt <= Date.now()) return { state: "error", code: "expired" };
         const url = new URL("/device", binding.serviceUrl);
         url.searchParams.set("user_code", result.userCode);
+        if (action === "start") {
+          // A first poll acknowledges delivery. A lost start and cancel must not block retries.
+          binding.firstStatusTimer = setTimeout(() => {
+            if (
+              requests.get(peerId) !== binding ||
+              binding.running ||
+              binding.controller.signal.aborted
+            )
+              return;
+            void cancel(binding, AbortSignal.timeout(5000));
+          }, FIRST_STATUS_TIMEOUT_MS).unref();
+        }
         retain = true;
         return {
           state: "pending",

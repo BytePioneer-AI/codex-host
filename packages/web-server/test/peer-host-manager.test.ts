@@ -2798,8 +2798,27 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
   assert.equal(relay.access.enabled, false);
   assert.equal(remote.status().state, "signed-in");
   await remote.logout();
-  const pending = await bind("start");
+  await t.test("cancels a lost start response using the caller's request ID", async () => {
+    const requestId = randomUUID();
+    await bind("start", requestId);
+    assert.equal(remote.status().state, "signing-in");
+    assert.deepEqual(await bind("start", randomUUID()), { state: "error", code: "busy" });
+    assert.deepEqual(await bind("cancel", requestId), { state: "cancelled" });
+    assert.equal(remote.status().state, "signed-out");
+  });
+  await t.test("releases a pending login when neither status nor cancel arrives", async (clock) => {
+    clock.mock.timers.enable({ apis: ["setTimeout"] });
+    const orphan = await bind("start");
+    assert.equal(orphan.state, "pending");
+    clock.mock.timers.tick(65_000);
+    clock.mock.timers.reset();
+    await t.waitFor(() => assert.equal(remote.status().state, "signed-out"));
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const initialId = randomUUID();
+  const pending = await bind("start", initialId);
   assert.equal(pending.state, "pending");
+  assert.equal(pending.requestId, initialId);
   assert.equal(pending.verificationUriComplete, serviceUrl + "/device?user_code=ABCD-EFGH");
   await t.test("keeps SSH device codes out of ordinary account status and events", () => {
     assert.equal(remote.status().pendingDeviceCode, undefined);
@@ -2807,6 +2826,9 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
   });
   assert.deepEqual(await bind("start"), { state: "error", code: "busy" });
   assert.deepEqual(await bind("cancel", randomUUID()), { state: "error", code: "expired" });
+  assert.deepEqual(await bind("status", pending.requestId), pending);
+  t.mock.timers.tick(65_000);
+  t.mock.timers.reset();
   assert.deepEqual(await bind("status", pending.requestId), pending);
   const reconnect = async () => {
     const result = await hub.rpc.dispatch(methods.reconnect, { args: { peerId } }, pairingAuth);
@@ -2934,6 +2956,9 @@ it("binds only a local administrator's SSH peer and verifies device authorizatio
   assert.deepEqual(await bind("start"), { state: "error", code: "relay-unconfirmed" });
   assert.equal(relay.access.enabled, true);
   failAfterSave = false;
+  assert.equal(relay.access.state.status, "off");
+  assert.deepEqual(await bind("start"), { state: "connected" });
+  assert.equal(relay.access.state.status, "connected");
   relay.setEnabled(false);
   relay.setEnabled(false, undefined, {
     kind: "self-hosted",

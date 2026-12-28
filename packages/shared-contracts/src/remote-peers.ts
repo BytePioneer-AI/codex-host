@@ -499,7 +499,11 @@ export const remotePeerEnableRelayResultSchema = z.object({
 export type RemotePeerEnableRelayResult = z.infer<typeof remotePeerEnableRelayResultSchema>;
 
 export const remotePeerBindAccountParamsSchema = z.discriminatedUnion("action", [
-  z.strictObject({ peerId: remotePeerIdSchema, action: z.literal("start") }),
+  z.strictObject({
+    peerId: remotePeerIdSchema,
+    action: z.literal("start"),
+    requestId: z.uuid().optional(),
+  }),
   z.strictObject({
     peerId: remotePeerIdSchema,
     action: z.enum(["status", "cancel"]),

@@ -145,7 +145,7 @@ export function createPeerAccountTarget(
       if (!token) return { state: "error", code: "relay-failed" };
       const latest = relay.access;
       if (relayConflict(latest)) return { state: "error", code: "relay-conflict" };
-      if (!latest.enabled || latest.state.status === "stopped") {
+      if (!latest.enabled || latest.state.status === "stopped" || latest.state.status === "off") {
         try {
           relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
         } catch {

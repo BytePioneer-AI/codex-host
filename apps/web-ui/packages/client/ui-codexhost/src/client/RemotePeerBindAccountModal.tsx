@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Button, Modal, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
+import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { RemotePeerBindAccountResult } from "@codexhost/shared-contracts";
-import { remotePeersApi } from "./api.ts";
+import { ApiError, remotePeersApi } from "./api.ts";
 import { dispatchRemotePeersUpdated } from "./remote-peers-events.ts";
 import type { RemotePeersTranslate } from "./RemotePeerPairing.tsx";
 import type { RemotePeerSummaryWithSsh } from "./ssh-peer-contracts.ts";
@@ -24,15 +25,16 @@ const errors: Record<Failure["code"], Parameters<RemotePeersTranslate>[0]> = {
   failed: "remotePeers.bind.failed",
 };
 
-function verifiedPending(serviceUrl: string, pending: Pending): Pending {
+function verifiedPending(serviceUrl: string, requestId: string, pending: Pending): Pending {
   const url = new URL("/device", serviceUrl);
   url.searchParams.set("user_code", pending.userCode);
   if (
+    pending.requestId !== requestId ||
     url.protocol !== "https:" ||
     url.origin !== serviceUrl ||
     url.href !== pending.verificationUriComplete
   ) {
-    throw new Error("Invalid verification page");
+    throw new Error("Invalid device authorization");
   }
   return { ...pending, verificationUriComplete: url.href };
 }
@@ -55,56 +57,64 @@ export function RemotePeerBindAccountModal({
   useEffect(() => {
     if (!attempt) return;
     const { signal } = attempt;
-    let requestId: string | undefined;
+    // A lost start response must not leave us without the ID needed to cancel.
+    const requestId = randomUUID();
+    let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     function cancel(): void {
-      if (!requestId) return;
+      if (!active) return;
+      active = false;
       void remotePeersApi
         .bindAccount({ peerId, action: "cancel", requestId })
         .catch(() => undefined);
-      requestId = undefined;
     }
 
-    async function advance(): Promise<void> {
+    async function advance(action: "start" | "status"): Promise<void> {
+      if (signal.aborted) return;
+      let next: RemotePeerBindAccountResult;
       try {
-        const previousId = requestId;
-        const next = await remotePeersApi.bindAccount(
-          requestId ? { peerId, action: "status", requestId } : { peerId, action: "start" },
-          signal,
-        );
-        if (next.state === "connected") dispatchRemotePeersUpdated();
-        if (signal.aborted) {
-          // A closed dialog may receive its first request ID after unmount.
-          if (next.state === "pending" && !previousId) {
-            requestId = next.requestId;
-            cancel();
-          }
-          return;
-        }
-        if (next.state === "pending") {
-          if (previousId && previousId !== next.requestId) throw new Error("Unexpected request ID");
-          requestId = next.requestId;
-          const remaining = next.expiresAt - Date.now();
-          if (remaining <= 0) {
-            cancel();
-            setResult({ state: "error", code: "expired" });
-            return;
-          }
-          setResult(verifiedPending(serviceUrl, next));
-          timer = setTimeout(() => void advance(), Math.min(2_000, remaining));
-          return;
-        }
-        requestId = undefined;
-        setResult(next);
-      } catch {
+        next = await remotePeersApi.bindAccount({ peerId, action, requestId }, signal);
+        if (!next?.state) throw new Error("Missing binding result");
+      } catch (cause) {
         if (signal.aborted) return;
         cancel();
-        setResult({ state: "error", code: "failed" });
+        setResult({
+          state: "error",
+          code: cause instanceof ApiError ? "failed" : "relay-unconfirmed",
+        });
+        return;
       }
+      if (next.state === "connected") dispatchRemotePeersUpdated();
+      if (signal.aborted) return;
+      if (next.state !== "pending") {
+        active = false;
+        setResult(next);
+        return;
+      }
+      const remaining = next.expiresAt - Date.now();
+      if (remaining <= 0) {
+        cancel();
+        setResult({ state: "error", code: "expired" });
+        return;
+      }
+      try {
+        const pending = verifiedPending(serviceUrl, requestId, next);
+        // Confirm receipt before opening a browser can suspend this tab.
+        if (action === "start") {
+          void advance("status");
+          return;
+        }
+        setResult(pending);
+      } catch {
+        cancel();
+        setResult({ state: "error", code: "failed" });
+        return;
+      }
+      timer = setTimeout(() => void advance("status"), Math.min(2_000, remaining));
     }
 
-    void advance();
+    void advance("start");
     return () => {
       attempt.abort();
       clearTimeout(timer);

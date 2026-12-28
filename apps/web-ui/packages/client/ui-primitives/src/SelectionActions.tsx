@@ -19,7 +19,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { isMobileDevice } from "./focus.ts";
+import { observeComposition } from "./keyboard-composition.ts";
 import { isShellResizing } from "./shell-resize.ts";
+import { topModal } from "./useModalLayer.ts";
 import { highlightResponseRanges, lastSelectionRect } from "./ResponseAnnotationMarks.tsx";
 import {
   captureResponseAnnotationAnchor,
@@ -368,6 +370,7 @@ export function SelectionActions({
 
   useEffect(() => {
     syncLiveSelectionPresence();
+    const composition = observeComposition(document);
     const clearDragSuppression = (): void => {
       if (!suppressRef.current) return;
       suppressRef.current = false;
@@ -479,15 +482,15 @@ export function SelectionActions({
     const onKeyDown = (event: KeyboardEvent): void => {
       mobileTouchRef.current = false;
       clearDragSuppression();
-      const visible = visibleSelectionRef.current;
-      if (
-        event.key !== "Escape" ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        composingRef.current ||
-        visible === null
-      )
+      if (event.key !== "Escape" || event.defaultPrevented || composition.guards(event)) return;
+      if (composingRef.current) {
+        if (topModal(document) !== undefined) return;
+        event.preventDefault();
+        closeComposing();
         return;
+      }
+      const visible = visibleSelectionRef.current;
+      if (visible === null) return;
       event.preventDefault();
       dismissedRef.current = { host: visible.host, text: visible.text };
       updateSelection(null);
@@ -515,6 +518,7 @@ export function SelectionActions({
       document.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("scroll", onScroll, true);
+      composition.dispose();
       if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
       frameRef.current = null;
     };

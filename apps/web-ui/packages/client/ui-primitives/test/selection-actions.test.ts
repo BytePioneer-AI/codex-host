@@ -713,5 +713,35 @@ describe("SelectionActions resilience", () => {
       cancelBtn!.click();
     });
     expect(document.querySelector("[data-selection-actions]")).toBeNull();
+
+    // 5. After an outside click blurs the card, Escape still closes it (unless prevented or composing).
+    const unfocusedDraftField = await openCommentCard();
+    await act(async () => {
+      setTextareaValue(unfocusedDraftField, "Keep until Escape");
+    });
+    await act(async () => {
+      document.body.dispatchEvent(
+        new PointerEventCtor("pointerdown", { button: 0, bubbles: true } as PointerEventInit),
+      );
+      unfocusedDraftField.blur();
+      window.dispatchEvent(
+        new PointerEventCtor("pointerup", { bubbles: true } as PointerEventInit),
+      );
+    });
+    expect(document.querySelector("[data-selection-actions] textarea")).not.toBeNull();
+
+    // Escape during IME composition does not close the card.
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true }),
+      );
+    });
+    expect(document.querySelector("[data-selection-actions] textarea")).not.toBeNull();
+
+    // Plain Escape outside the card closes it.
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(document.querySelector("[data-selection-actions]")).toBeNull();
   });
 });

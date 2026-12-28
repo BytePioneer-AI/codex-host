@@ -60,6 +60,8 @@ export type BakedActions<T, A extends ActionsDecl<T>> = {
 export interface StoreSpec<T, A extends ActionsDecl<T>> {
   init: () => T;
   persist?: string;
+  /** Partition persisted state by Codex home, with optional Host-wide view preferences. */
+  codexProfile?: { sharedKeys: readonly (keyof T)[] };
   actions: A;
 }
 

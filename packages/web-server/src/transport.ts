@@ -595,9 +595,7 @@ export class EventHub {
       clientId,
       host: { home: this.home },
       ...(this.stateVector === undefined ? {} : { stateVector: this.stateVector.snapshot() }),
-      ...(args.codexScopeV1 === 1 && this.codexHomeScope !== undefined
-        ? { codexHomeScope: this.codexHomeScope }
-        : {}),
+      ...(args.codexScopeV1 === 1 ? { codexHomeScope: this.codexHomeScope ?? "unknown" } : {}),
     });
     for (const waterfall of this.pending.values()) this.deliver(waterfall, sink);
   };

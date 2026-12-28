@@ -267,6 +267,9 @@ describe("codex isolation scoped Web workspaces", () => {
     const modernReady = modernFrames[0] as Record<string, unknown>;
     assert.equal(modernReady.type, "ready");
     assert.equal(modernReady.codexHomeScope, ISO_SCOPE);
+    hub.setCodexHomeScope(undefined);
+    hub.handler({ codexScopeV1: 1 }, modernSink);
+    assert.equal((modernFrames[1] as Record<string, unknown>).codexHomeScope, "unknown");
   });
 
   it("rejects legacy CDP attachment when isolation RPC is unavailable and explicit non-default or isolated mode is requested", async (t) => {
@@ -323,11 +326,16 @@ describe("codex isolation scoped Web workspaces", () => {
     mkdirSync(isoHome, { recursive: true });
 
     let activeProfile: "shared" | "isolated" = "shared";
+    let warmingUp = true;
     let pinsCallsOnIsolated = 0;
     const fakeDesktop = new FakeChHost();
     const origRequest = fakeDesktop.request.bind(fakeDesktop);
     t.mock.method(fakeDesktop, "request", (method: string, params: Record<string, unknown>) => {
       if (method === CODEX_ISOLATION_GET_METHOD) {
+        if (warmingUp) {
+          warmingUp = false;
+          return Promise.reject(new Error("Desktop warming up"));
+        }
         const isIso = activeProfile === "isolated";
         return Promise.resolve({
           enabled: isIso,

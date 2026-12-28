@@ -155,6 +155,15 @@ export function createWorkspaceViewStore(): EngineStoreHandle<
       archivedFilter: "default",
     }),
     persist: "dsh.workspace.view.v5",
+    codexProfile: {
+      sharedKeys: [
+        "projectOrderBy",
+        "unassignedRecentsOnly",
+        "sectionExpansion",
+        "sectionOrder",
+        "archivedFilter",
+      ],
+    },
     actions: {
       setOrderBy: (d, mode: SessionOrderBy, initialOrders, source) => {
         if (mode === d.orderBy) return;

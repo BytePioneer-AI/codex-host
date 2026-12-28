@@ -146,18 +146,40 @@ function rafBatch(notify: () => void): () => void {
  */
 export function createSnapshotStore<T>(
   init: T,
-  opts?: { flush?: "raf" | "sync"; persist?: { name: string; codexProfile?: boolean } },
-): SnapshotStore<T> {
+  opts?: {
+    flush?: "raf" | "sync";
+    persist?: { name: string; codexProfile?: boolean | { sharedKeys: readonly (keyof T)[] } };
+  },
+): SnapshotStore<T> & { clearPersisted(): void } {
   // Immer enters through produce() in update() below (identical semantics to
   // the immer middleware without its setState-signature mutator generics).
   const withSelector = subscribeWithSelector(() => init);
   const api: StoreApi<T> = createStore<T>()(withSelector);
+  let clearPersisted: (() => void) | undefined;
   if (opts?.persist) {
-    if (opts.persist.codexProfile) {
-      attachCodexProfilePersistence(api, opts.persist.name);
-    } else {
-      attachPersistence(api, opts.persist.name);
-    }
+    const { name, codexProfile } = opts.persist;
+    const bind = (saveCurrent: boolean) => {
+      const key = codexProfile ? scopeCodexProfileStorageKey(name) : name;
+      const current = () =>
+        !codexProfile ||
+        (!isCodexHomeScopeUnconfirmed() && key === scopeCodexProfileStorageKey(name));
+      const shared =
+        typeof codexProfile === "object"
+          ? { name: scopeRelayV2StorageKey(`${name}:preferences`), keys: codexProfile.sharedKeys }
+          : undefined;
+      attachPersistence(api, key, saveCurrent, current, shared);
+      clearPersisted = () => {
+        if (!current() || typeof localStorage === "undefined") return;
+        try {
+          localStorage.removeItem(key);
+          if (shared) localStorage.removeItem(shared.name);
+        } catch {
+          // Storage failures only skip cleanup.
+        }
+      };
+    };
+    if (codexProfile && isCodexHomeScopeUnconfirmed()) bindOnConfirmation(api, bind);
+    else bind(false);
   }
 
   let subscribe = (fn: () => void) =>
@@ -179,6 +201,7 @@ export function createSnapshotStore<T>(
   }
 
   return {
+    clearPersisted: () => clearPersisted?.(),
     getSnapshot: () => api.getState(),
     subscribe: (fn) => subscribe(fn),
     update: (mutator) => {
@@ -220,14 +243,28 @@ function isPersistedShapeCompatible(init: unknown, parsed: unknown): boolean {
  * because the corruption happens before serialization. Storage failures
  * (quota, private mode) only disable persistence, never break the store.
  */
-function attachPersistence<T>(api: StoreApi<T>, name: string, saveCurrent = false): void {
+function attachPersistence<T>(
+  api: StoreApi<T>,
+  name: string,
+  saveCurrent: boolean,
+  current: () => boolean,
+  shared?: { name: string; keys: readonly (keyof T)[] },
+): void {
   // Non-browser runs (node e2e booting the client tree) have no localStorage:
   // persistence silently disables — same contract as a storage failure, minus
   // the per-store console noise a ReferenceError would produce.
   if (typeof localStorage === "undefined") return;
+  const preferences = (value: T) =>
+    Object.fromEntries(
+      (shared?.keys ?? [])
+        .filter((key) => Object.hasOwn(value as object, key))
+        .map((key) => [key, value[key]]),
+    );
   const persist = (state: T): void => {
+    if (!current()) return;
     try {
       localStorage.setItem(name, JSON.stringify(state));
+      if (shared) localStorage.setItem(shared.name, JSON.stringify(preferences(state)));
     } catch (error) {
       console.error(`snapshot store '${name}' persistence failed:`, error);
     }
@@ -249,27 +286,28 @@ function attachPersistence<T>(api: StoreApi<T>, name: string, saveCurrent = fals
         api.setState(devFreeze(parsed as T), true);
       }
     }
+    if (shared) {
+      const saved: unknown = JSON.parse(localStorage.getItem(shared.name) ?? "null");
+      if (isPlainObject(saved))
+        api.setState(devFreeze({ ...api.getState(), ...preferences(saved as T) }), true);
+    }
   } catch (error) {
     console.error(`snapshot store '${name}' rehydration failed:`, error);
   }
   api.subscribe(persist);
 }
 
-function attachCodexProfilePersistence<T>(api: StoreApi<T>, baseName: string): void {
-  if (!isCodexHomeScopeUnconfirmed()) {
-    attachPersistence(api, scopeCodexProfileStorageKey(baseName));
-    return;
-  }
+function bindOnConfirmation<T>(api: StoreApi<T>, bind: (saveCurrent: boolean) => void): void {
   let mutatedBeforeConfirm = false;
   const stopMutationWatch = api.subscribe(() => {
     mutatedBeforeConfirm = true;
     stopMutationWatch();
   });
   const unsubscribe = onCodexHomeScopeConfirmed(() => {
+    if (isCodexHomeScopeUnconfirmed()) return;
     unsubscribe();
     stopMutationWatch();
-    if (isCodexHomeScopeUnconfirmed()) return;
-    attachPersistence(api, scopeCodexProfileStorageKey(baseName), mutatedBeforeConfirm);
+    bind(mutatedBeforeConfirm);
   });
 }
 
@@ -329,7 +367,9 @@ export function defineStore<T, A extends ActionsDecl<T>>(
     spec: decl,
     create(scopeKey?: string): EngineStoreInstance<T, A> {
       const basePersist =
-        decl.persist === undefined ? undefined : scopeRelayV2StorageKey(decl.persist);
+        decl.persist === undefined || decl.codexProfile
+          ? decl.persist
+          : scopeRelayV2StorageKey(decl.persist);
       const persistKey =
         basePersist === undefined
           ? undefined
@@ -338,7 +378,14 @@ export function defineStore<T, A extends ActionsDecl<T>>(
             : `${basePersist}.${scopeKey}`;
       const store = createSnapshotStore<T>(
         decl.init(),
-        persistKey !== undefined ? { persist: { name: persistKey } } : undefined,
+        persistKey !== undefined
+          ? {
+              persist: {
+                name: persistKey,
+                ...(decl.codexProfile && { codexProfile: decl.codexProfile }),
+              },
+            }
+          : undefined,
       );
       const actions = {} as Record<string, (...params: unknown[]) => void>;
       for (const key of Object.keys(decl.actions)) {
@@ -354,15 +401,7 @@ export function defineStore<T, A extends ActionsDecl<T>>(
         getSnapshot: () => store.getSnapshot(),
         subscribe: (fn) => store.subscribe(fn),
         store,
-        clearPersisted: () => {
-          if (persistKey === undefined || typeof localStorage === "undefined") return;
-          try {
-            localStorage.removeItem(persistKey);
-          } catch {
-            // Storage failures (private mode, quota teardown races) only skip
-            // cleanup — the same non-fatal contract as attachPersistence.
-          }
-        },
+        clearPersisted: store.clearPersisted,
       };
     },
   };

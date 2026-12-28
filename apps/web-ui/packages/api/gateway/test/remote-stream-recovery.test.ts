@@ -509,6 +509,32 @@ it("skips parallel standby race under Relay v2 while keeping primary alive throu
   );
 });
 
+it("retires a known scope on an unconfirmed ready and accepts repeated unknowns", async (t) => {
+  installFakeBrowser(t);
+  const host = globalThis as Record<string, unknown>;
+  const previous = host.__CODEXHOST_CODEX_HOME_SCOPE__;
+  t.after(() => {
+    if (previous === undefined) delete host.__CODEXHOST_CODEX_HOME_SCOPE__;
+    else host.__CODEXHOST_CODEX_HOME_SCOPE__ = previous;
+  });
+  host.__CODEXHOST_CODEX_HOME_SCOPE__ = "shared";
+  for (const changed of [true, false]) {
+    const client = new RemoteStreamMuxClient();
+    t.after(() => client.close());
+    client.start();
+    const ws = FakeWebSocket.instances.at(-1)!;
+    ws.open();
+    const read = client.open("$events", {}, new AbortController().signal).next();
+    await Promise.resolve();
+    await Promise.resolve();
+    const { streamId } = JSON.parse(ws.sent[0]!);
+    ws.receive({ type: "item", streamId, value: { type: "ready", codexHomeScope: "unknown" } });
+    if (changed) await assert.rejects(read);
+    else assert.deepEqual((await read).value, { type: "ready" });
+    assert.equal(host.__CODEXHOST_CODEX_HOME_SCOPE__, "unknown");
+  }
+});
+
 it("negotiates codexScopeV1 on $events, strips codexHomeScope from ready, and clears only codexhost-shell-v1 on scope change", async (t) => {
   installFakeBrowser(t);
   const scopeHost = globalThis as Record<PropertyKey, unknown>;

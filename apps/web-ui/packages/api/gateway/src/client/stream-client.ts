@@ -49,7 +49,7 @@ const SHELL_CACHE_NAME = "codexhost-shell-v1";
 const CODEX_HOME_SCOPE_LISTENERS_KEY = Symbol.for("codexhost.codex-home-scope.listeners.v1");
 let codexScopeReloadScheduled = false;
 
-function notifyCodexHomeScopeConfirmed(scope: string): void {
+function notifyCodexHomeScopeChanged(scope: string): void {
   const listeners = (globalThis as Record<PropertyKey, unknown>)[CODEX_HOME_SCOPE_LISTENERS_KEY] as
     Set<(scope: string) => void> | undefined;
   if (!listeners) return;
@@ -952,21 +952,23 @@ export class RemoteStreamMuxClient {
     const record = raw as Record<string, unknown>;
     if (record.type !== "ready") return frame;
     const incomingScope = parseCodexHomeScope(record.codexHomeScope);
-    if (incomingScope !== undefined) {
-      const globalScopeHost = globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown };
-      const loadedRaw = globalScopeHost.__CODEXHOST_CODEX_HOME_SCOPE__;
-      if (loadedRaw === undefined) {
-        // Static shell without server-injected HTML global (for example Relay v2): bind once.
-        globalScopeHost.__CODEXHOST_CODEX_HOME_SCOPE__ = incomingScope;
-        notifyCodexHomeScopeConfirmed(incomingScope);
-      } else if (loadedRaw !== incomingScope) {
-        // Active Codex profile changed across server restart: drop this ready frame so stale-scope
-        // caches are never written, stop the uplink, and reload into fresh HTML for the new profile.
-        void this.close();
-        closeSocketQuietly(socket, 1000, "codex home scope changed");
-        scheduleCodexScopeReload();
-        return null;
+    const globalScopeHost = globalThis as { __CODEXHOST_CODEX_HOME_SCOPE__?: unknown };
+    const loadedRaw = globalScopeHost.__CODEXHOST_CODEX_HOME_SCOPE__;
+    if (loadedRaw === undefined) {
+      // Static shells bind on first confirmation. Older servers omit the extension.
+      if (Object.hasOwn(record, "codexHomeScope")) {
+        globalScopeHost.__CODEXHOST_CODEX_HOME_SCOPE__ = incomingScope ?? "unknown";
+        if (incomingScope) notifyCodexHomeScopeChanged(incomingScope);
       }
+    } else if (parseCodexHomeScope(loadedRaw) !== incomingScope) {
+      // Even an older server omitting the field cannot inherit a confirmed scope.
+      // Suspend writes synchronously, before closing the socket or awaiting cache cleanup.
+      globalScopeHost.__CODEXHOST_CODEX_HOME_SCOPE__ = "unknown";
+      notifyCodexHomeScopeChanged("unknown");
+      void this.close();
+      closeSocketQuietly(socket, 1000, "codex home scope changed");
+      scheduleCodexScopeReload();
+      return null;
     }
     const stateVector = parseStateVector(record.stateVector);
     getConnectionSyncBridge().pendingReady = { stateVector };

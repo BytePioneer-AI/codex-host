@@ -300,7 +300,25 @@ export class DesktopChHostClient implements ChHostClient {
   private connecting: Promise<CdpClient> | undefined;
   private closed = false;
   private scopeGuard: DesktopCodexScopeGuard | undefined;
+  private onScopeRecovered: ((scope: string) => void) | undefined;
   constructor(private readonly endpoint?: string) {}
+
+  /** Only retry the read-only identity probe. Never replay a user operation. */
+  async probeCodexScope(onRecovered?: (scope: string) => void) {
+    const read = () => this.request(CODEX_ISOLATION_GET_METHOD, {});
+    const value = await read().catch((error: unknown) => {
+      if (
+        error instanceof RpcError &&
+        (("hostCode" in error.details && error.details.hostCode === -32601) ||
+          /method not found/iu.test(error.message))
+      )
+        return null;
+      return read().catch(() => null);
+    });
+    const probed = codexIsolationStateSchema.safeParse(value);
+    if (!probed.success) this.onScopeRecovered = onRecovered;
+    return probed;
+  }
 
   /** Bind a verified Codex home identity so any subsequent CDP (re)discovery refuses a different profile. */
   bindCodexScope(
@@ -412,6 +430,15 @@ export class DesktopChHostClient implements ChHostClient {
           reply.error ?? "CH rejected the operation.",
           reply.code === undefined ? {} : { hostCode: reply.code },
         );
+      if (method === CODEX_ISOLATION_GET_METHOD && this.onScopeRecovered && !this.closed) {
+        const recovered = codexIsolationStateSchema.safeParse(reply.value);
+        if (recovered.success) {
+          // Workspaces and search were initialized as unconfirmed. Only a new
+          // Web service can bind them all to the newly verified profile.
+          this.close();
+          this.onScopeRecovered(recovered.data.scopeKey);
+        }
+      }
       return reply.value as T;
     } catch (error) {
       if (!(error instanceof RpcError)) {
@@ -525,13 +552,10 @@ export async function createChHostClient(
     );
   if (!endpoint) {
     // Best-effort probe of active Codex home scope when attaching via legacy CDP.
-    const probed = await desktop
-      .request(CODEX_ISOLATION_GET_METHOD, {})
-      .then((value) => codexIsolationStateSchema.safeParse(value))
-      .catch(() => null);
+    const probed = await desktop.probeCodexScope(options.onScopeChanged);
     try {
       await assertHostMatchesRequestedCodexHome(
-        probed?.success
+        probed.success
           ? {
               nativeCodexHome: probed.data.effectiveHome,
               nativeCodexHomeScope: probed.data.scopeKey,
@@ -547,7 +571,7 @@ export async function createChHostClient(
         error instanceof Error ? error.message : String(error),
       );
     }
-    if (probed?.success) {
+    if (probed.success) {
       desktop.bindCodexScope(
         probed.data.scopeKey,
         probed.data.effectiveHome,

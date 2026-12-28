@@ -122,7 +122,7 @@ function getCodexHomeScopeListeners(): Set<(scope: string) => void> {
   return listeners;
 }
 
-/** Subscribe to late confirmation of `__CODEXHOST_CODEX_HOME_SCOPE__` (e.g. Relay v2 `$events.ready`). */
+/** Receives late Relay confirmation, or "unknown" when a connection is retired before reload. */
 export function onCodexHomeScopeConfirmed(listener: (scope: string) => void): () => void {
   const listeners = getCodexHomeScopeListeners();
   listeners.add(listener);

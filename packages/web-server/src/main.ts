@@ -143,7 +143,7 @@ import { SHELL_NOTIFICATION_STREAM_PATH } from "./shell-notification-stream.ts";
 import { relayIdentity } from "./remote-relay/identity.ts";
 import { CLIENT_GLOBALS, CLIENT_PLUGINS, HMR_CLIENT_PLUGIN } from "./plugins.ts";
 import { ChSessions } from "./ch-sessions.ts";
-import { SEARCH_INDEX_FILENAME } from "./session-message-search.ts";
+import { sessionSearchIndexPath } from "./session-message-search.ts";
 import { registerWatchSets } from "./watch-sets.ts";
 import { RelatedThreadsService } from "./related-threads.ts";
 import { WebHarnessDisplaySettings } from "./harness-display-settings.ts";
@@ -486,7 +486,7 @@ const sessions = new ChSessions(
   openLocalWorkspacePath,
   sharedWorkspaceSearchCache,
   (path) => listWorkspaceFileApplications(launcher, path),
-  data.path("cache", SEARCH_INDEX_FILENAME),
+  sessionSearchIndexPath(data, codexScope),
 );
 const localTerminalWorkspace = createLocalTerminalWorkspaceResolver({
   listLocalWorkspaces: () => workspaces.list(),

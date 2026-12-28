@@ -24,6 +24,7 @@ import {
   writeConversationDraft,
 } from "@deepseek-ai/dsh-client-ui-conversation/src/client/stores.ts";
 import { RecentVisitCache } from "@deepseek-ai/dsh-client-ui-workspace/src/client/recent-visit-cache.ts";
+import { createWorkspaceViewStore } from "@deepseek-ai/dsh-client-ui-workspace/src/client/stores.ts";
 import {
   readSidebarLayout,
   writeSidebarLayout,
@@ -105,9 +106,15 @@ describe("Relay v2 runtime helpers and fixed-origin storage isolation", () => {
       }),
     } as unknown as IDBFactory;
 
-    // Outside Relay v2 -> default unscoped DB name.
+    // A static shell must not open shared history before the first ready frame.
     const localTail = new SessionTailCache({ indexedDB: fakeIdb });
     void localTail.preload();
+    expect(openedDbs).toEqual([]);
+    setCodexHomeScope("shared");
+    const listeners = (globalThis as Record<PropertyKey, unknown>)[
+      Symbol.for("codexhost.codex-home-scope.listeners.v1")
+    ] as Set<(scope: string) => void>;
+    for (const listener of listeners) listener("shared");
     expect(openedDbs[0]).toBe(TAIL_CACHE_DB_NAME);
     localTail.close();
 
@@ -178,6 +185,38 @@ describe("Relay v2 runtime helpers and fixed-origin storage isolation", () => {
     expect(readSidebarLayout(s1)).toBeDefined();
     expect(new TerminalBindings().get(s1, "term-content-1")).toBe("term-a");
     expect(new TerminalCloseRequests().pending().map((r) => r.id)).toEqual(["term-a"]);
+  });
+
+  it("retains per-profile Workspace order and folds while sharing view preferences", () => {
+    const handle = createWorkspaceViewStore();
+    setRelayV2({ hostId: "desktop" });
+    setCodexHomeScope("shared");
+    const a = handle.create();
+    a.actions.setGroupExpanded("A", true);
+    a.actions.setThreadsExpanded(["a1"], true);
+    a.actions.setOrderBy(
+      "manual",
+      { A: ["a2", "a1"] },
+      {
+        members: { A: [SessionId("a1"), SessionId("a2")] },
+        summaries: {},
+        rowState: { pinnedSessionIds: [], archivedSessionIds: [] },
+      },
+    );
+    a.actions.setProjectOrderBy("activity");
+    setCodexHomeScope("b".repeat(32));
+    const b = handle.create();
+    expect(b.getSnapshot().groupExpansion).toEqual({});
+    expect(b.getSnapshot().threadExpansion).toEqual({});
+    expect(b.getSnapshot().sessionOrderByAccount).toEqual({});
+    expect(b.getSnapshot().projectOrderBy).toBe("activity");
+    b.actions.retainAccountKeys(["B"]);
+    b.actions.setGroupExpanded("B", true);
+    a.clearPersisted();
+    setCodexHomeScope("shared");
+    const restored = handle.create().getSnapshot();
+    expect(restored.groupExpansion).toEqual({ A: true });
+    expect(restored.sessionOrderByAccount).toEqual({ A: ["a2", "a1"] });
   });
 
   it("defers profile-scoped reads and writes on Relay v2 static shell until $events.ready confirms codexHomeScope", () => {
@@ -255,6 +294,13 @@ describe("Relay v2 runtime helpers and fixed-origin storage isolation", () => {
     );
     expect(localStorage.getItem(sharedTabsKey)).toBe(sharedTabsBefore);
     expect(localStorage.getItem(sharedSelectionKey)).toBe(sharedSelectionBefore);
+
+    // A new Host can reject the ready handshake while the old document is unloading.
+    setCodexHomeScope("unknown");
+    mutatedSelection.set({ sessionId: userPickedSession });
+    expect(localStorage.getItem(isoSelectionKey)).toBe(
+      JSON.stringify({ sessionId: savedIsolatedSession }),
+    );
   });
 });
 

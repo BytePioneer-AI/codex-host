@@ -618,4 +618,130 @@ describe("SelectionActions resilience", () => {
     expect(getSelectionSpy).not.toHaveBeenCalled();
     expect(closestSpy).not.toHaveBeenCalled();
   });
+
+  it("keeps the comment card open on outside pointerdown when a draft is typed, and closes on empty draft or explicit cancel", async () => {
+    transcriptEl.innerHTML = `<div data-selection-answer='["a1",null]'><p>Draft protection passage</p></div>`;
+    const containerRef: RefObject<Element | null> = { current: transcriptEl };
+    const onAdd = vi.fn(() => true);
+    const PointerEventCtor = window.PointerEvent ?? MouseEvent;
+
+    await act(async () => {
+      root.render(
+        createElement(SelectionActions, { labels: LABELS, onAdd, container: containerRef }),
+      );
+    });
+
+    const openCommentCard = async (): Promise<HTMLTextAreaElement> => {
+      const text = transcriptEl.querySelector("p")!.firstChild as Text;
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, 16);
+      await act(async () => {
+        selectRange(range);
+      });
+      const buttons = document.querySelectorAll<HTMLButtonElement>(
+        "[data-selection-actions] button",
+      );
+      await act(async () => {
+        buttons[1]!.click();
+      });
+      const field = document.querySelector<HTMLTextAreaElement>(
+        "[data-selection-actions] textarea",
+      );
+      expect(field).not.toBeNull();
+      return field!;
+    };
+
+    const setTextareaValue = (field: HTMLTextAreaElement, nextValue: string): void => {
+      const descriptor = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value");
+      descriptor!.set!.call(field, nextValue);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    // 1. Empty draft closes on outside pointerdown.
+    await openCommentCard();
+    await act(async () => {
+      document.body.dispatchEvent(
+        new PointerEventCtor("pointerdown", { button: 0, bubbles: true } as PointerEventInit),
+      );
+      window.dispatchEvent(
+        new PointerEventCtor("pointerup", { bubbles: true } as PointerEventInit),
+      );
+    });
+    expect(document.querySelector("[data-selection-actions] textarea")).toBeNull();
+
+    // 2. Whitespace-only draft still closes on outside pointerdown.
+    const whitespaceField = await openCommentCard();
+    await act(async () => {
+      setTextareaValue(whitespaceField, "   \n  ");
+    });
+    await act(async () => {
+      document.body.dispatchEvent(
+        new PointerEventCtor("pointerdown", { button: 0, bubbles: true } as PointerEventInit),
+      );
+      window.dispatchEvent(
+        new PointerEventCtor("pointerup", { bubbles: true } as PointerEventInit),
+      );
+    });
+    expect(document.querySelector("[data-selection-actions] textarea")).toBeNull();
+
+    // 3. Non-empty draft stays open on outside pointerdown and preserves its content.
+    const draftField = await openCommentCard();
+    await act(async () => {
+      setTextareaValue(draftField, "Important note");
+    });
+    await act(async () => {
+      document.body.dispatchEvent(
+        new PointerEventCtor("pointerdown", { button: 0, bubbles: true } as PointerEventInit),
+      );
+      window.dispatchEvent(
+        new PointerEventCtor("pointerup", { bubbles: true } as PointerEventInit),
+      );
+    });
+    const stillOpenField = document.querySelector<HTMLTextAreaElement>(
+      "[data-selection-actions] textarea",
+    );
+    expect(stillOpenField).not.toBeNull();
+    expect(stillOpenField!.value).toBe("Important note");
+
+    // 4. Explicit close button still closes the card even with a non-empty draft.
+    const cancelBtn = document.querySelector<HTMLButtonElement>(
+      `[data-selection-actions] button[aria-label="${LABELS.cancel}"]`,
+    );
+    expect(cancelBtn).not.toBeNull();
+    await act(async () => {
+      cancelBtn!.click();
+    });
+    expect(document.querySelector("[data-selection-actions]")).toBeNull();
+
+    // 5. After an outside click blurs the card, Escape still closes it (unless prevented or composing).
+    const unfocusedDraftField = await openCommentCard();
+    await act(async () => {
+      setTextareaValue(unfocusedDraftField, "Keep until Escape");
+    });
+    await act(async () => {
+      document.body.dispatchEvent(
+        new PointerEventCtor("pointerdown", { button: 0, bubbles: true } as PointerEventInit),
+      );
+      unfocusedDraftField.blur();
+      window.dispatchEvent(
+        new PointerEventCtor("pointerup", { bubbles: true } as PointerEventInit),
+      );
+    });
+    expect(document.querySelector("[data-selection-actions] textarea")).not.toBeNull();
+
+    // Escape during IME composition does not close the card.
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true }),
+      );
+    });
+    expect(document.querySelector("[data-selection-actions] textarea")).not.toBeNull();
+
+    // Plain Escape outside the card closes it.
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(document.querySelector("[data-selection-actions]")).toBeNull();
+  });
 });

@@ -1,8 +1,4 @@
-/*
- * In-page blank-artifact AI drafting composer.
- * Layout rhythm referenced from PickUI curated MIT composers (kibo-ai-input-group + kansho-compose-box):
- * borderless top input field paired with a block-end hairline action toolbar and circular ink submit button.
- */
+/* In-page blank-artifact AI drafting composer: borderless input field paired with a block-end toolbar. */
 
 @keyframes blankAiBarEnter {
   from {

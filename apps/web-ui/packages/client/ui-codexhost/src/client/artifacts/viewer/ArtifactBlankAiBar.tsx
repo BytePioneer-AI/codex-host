@@ -1,9 +1,4 @@
-/**
- * Restrained monochrome in-page AI drafting composer for blank Markdown documents and Excalidraw whiteboards.
- * Visual & interaction structure referenced from PickUI curated MIT composers:
- * - kibo-ai-input-group (https://github.com/shadcnblocks/kibo/blob/main/packages/patterns/input-group/ai/input-group-ai-1.tsx, MIT)
- * - kansho-compose-box (MIT)
- */
+/** Restrained monochrome in-page AI drafting composer for blank Markdown documents and Excalidraw whiteboards. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { ArrowUp02Icon, Cancel01Icon } from "@hugeicons/core-free-icons";

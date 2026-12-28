@@ -206,6 +206,17 @@ html[data-platform="darwin"]
   -webkit-app-region: no-drag;
 }
 
+/* Windows desktop: the shell subtracts every interactive element from the drag
+   rows, and overflow does not clip those boxes. Transcript content sits below its
+   header row, so its controls need no subtraction; dropping it keeps the ones
+   scrolled out of view from punching holes in the header above. `initial`, because
+   Chromium computes an authored `none` to `no-drag`. */
+html[data-windows-titlebar]
+  :is([data-conversation-scroll], [data-group-timeline-scroll])
+  :is(button, a, input, select, textarea, summary, [contenteditable="true"], [tabindex], [role]) {
+  -webkit-app-region: initial;
+}
+
 code,
 pre,
 [data-diff],

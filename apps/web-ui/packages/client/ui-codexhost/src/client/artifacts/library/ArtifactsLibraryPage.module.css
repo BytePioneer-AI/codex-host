@@ -111,6 +111,14 @@
 
 .listCountRow {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.listCountLead {
+  display: inline-flex;
   align-items: baseline;
   gap: 7px;
 }
@@ -128,7 +136,24 @@
   gap: 10px 14px;
 }
 
-.kindTabs {
+.toolbarLeft {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.toolbarRight {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.kindTabs,
+.groupTabs {
   flex: 0 1 auto;
   min-width: 0;
   white-space: nowrap;
@@ -362,6 +387,148 @@
   margin-top: 16px;
 }
 
+.groupList {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  margin-top: 20px;
+}
+
+.groupSection {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.groupHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding-bottom: 8px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+}
+
+.groupToggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 6px 4px 2px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.groupToggle:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.groupToggle:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+.groupChevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  transform: rotate(0deg);
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.groupChevronCollapsed {
+  transform: rotate(-90deg);
+}
+
+.groupIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.groupTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--dsw-font-xs-strong-13);
+  color: var(--dsw-alias-label-primary);
+}
+
+.groupTitleMuted {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.groupCount {
+  flex: none;
+  font: var(--dsw-font-xxxs-11);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.groupSubtitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.groupOpenSessionBtn {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
+@keyframes groupGridEnter {
+  from {
+    opacity: 0;
+    transform: translateY(calc(var(--dsw-enter-offset) * -1));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes groupGridExit {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(calc(var(--dsw-enter-offset) * -1));
+  }
+}
+
+.groupGridWrap {
+  animation: groupGridEnter var(--dsw-duration-fast) var(--dsw-ease-out) both;
+}
+
+.groupGridWrap[data-leaving="true"] {
+  pointer-events: none;
+  animation: groupGridExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+.groupGridWrap .grid {
+  margin-top: 14px;
+}
+
 .skeletonCard {
   border-radius: var(--dsw-radius-xl);
 }
@@ -454,6 +621,7 @@
     padding-left: 40px;
   }
 
+  .toolbarLeft,
   .toolbarRight {
     width: 100%;
     flex: 1 1 100%;
@@ -471,12 +639,18 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 14px;
   }
+
+  .groupSubtitle {
+    display: none;
+  }
 }
 
 @media (pointer: coarse) {
   .trashButton,
   .toolbarButton,
-  .toolbarRight .searchField {
+  .toolbarRight .searchField,
+  .groupOpenSessionBtn,
+  .groupToggle {
     min-height: 44px;
     height: 44px;
   }
@@ -495,5 +669,15 @@
   .inlineMutedAction,
   .batchDeleteButton {
     transition: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .groupToggle,
+  .groupChevron,
+  .groupGridWrap,
+  .groupGridWrap[data-leaving="true"] {
+    transition: none;
+    animation: none;
   }
 }

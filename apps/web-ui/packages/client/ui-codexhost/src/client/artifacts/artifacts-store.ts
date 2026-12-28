@@ -49,7 +49,7 @@ export interface ArtifactsStoreSnapshot {
   readonly summaries: Readonly<Record<string, CachedArtifactSummary>>;
 }
 
-export type ArtifactOpenPresenter = (request: OpenArtifactRequest) => boolean;
+export type ArtifactOpenPresenter = (request: OpenArtifactRequest, requestSeq: number) => boolean;
 
 export type ArtifactAskTarget = "origin" | "current" | "new";
 
@@ -264,7 +264,7 @@ export class ArtifactsStore {
         : {}),
       requestSeq: this.nextRequestSeq++,
     };
-    const openedInSidebar = this.presenter?.(request) === true;
+    const openedInSidebar = this.presenter?.(request, target.requestSeq) === true;
     this.emit({
       ...this.snapshot,
       active: target,

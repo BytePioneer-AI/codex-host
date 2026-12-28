@@ -1,24 +1,36 @@
 // Toolbar & hairline card layout informed by PickUI affectui-card and coss-ui-toolbar (MIT License)
-/** Centered wide-canvas Artifacts workbench that transitions seamlessly into a full-bleed ArtifactViewer stage. */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+/** Centered wide-canvas Artifacts workbench with session/project/flat grouping and full-bleed ArtifactViewer stage. */
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import {
   Alert02Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
+  ArrowUpRight01Icon,
   BrowserIcon,
   CheckmarkSquare02Icon,
   Delete02Icon,
   File02Icon,
+  Folder01Icon,
   Layers01Icon,
+  MessageMultiple02Icon,
   Sorting05Icon,
   WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
+import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import {
   ARTIFACT_TRASH_RETENTION_DAYS,
   type ArtifactSummary,
 } from "@codexhost/shared-contracts/artifacts";
-import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
+import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   BottomSheet,
   Button,
@@ -29,11 +41,18 @@ import {
   SlidingTabs,
   Toast,
   UiIcon,
+  usePresenceExit,
   type MenuEntry,
   type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { PanelCloseButton } from "../../PanelCloseButton.tsx";
 import { artifactsStore } from "../artifacts-store.ts";
+import {
+  groupArtifactsForLibrary,
+  resolveOriginSession,
+  type ArtifactLibraryGroup,
+  type LibraryGroupBy,
+} from "../session-binding.ts";
 import { ArtifactViewer } from "../viewer/ArtifactViewer.tsx";
 import { ActiveSharesPanel } from "./ActiveSharesPanel.tsx";
 import { ArtifactCreateDeck } from "./ArtifactCreateDeck.tsx";
@@ -59,6 +78,8 @@ import {
 import css from "./ArtifactsLibraryPage.module.css";
 
 export interface ArtifactsLibraryPageFace {
+  readonly sessionsList?: HostObservable<SessionListState> | undefined;
+  readonly onOpenSession?: ((sessionId: string) => void) | undefined;
   readonly onClose?: (() => void) | undefined;
 }
 
@@ -78,11 +99,116 @@ interface PendingSharedDelete {
   readonly batch: boolean;
 }
 
-export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps): ReactNode {
+const EMPTY_SESSIONS_STATE: SessionListState = {
+  ids: [],
+  byId: {},
+  phase: "ready",
+  projectionsBySession: {},
+};
+
+const noopSubscribe = (): (() => void) => () => {};
+const getEmptySessions = (): SessionListState => EMPTY_SESSIONS_STATE;
+const GROUP_COLLAPSE_EXIT_MS = 140;
+
+interface ArtifactGroupSectionProps {
+  readonly group: ArtifactLibraryGroup;
+  readonly collapsed: boolean;
+  readonly onToggleCollapse: (groupKey: string) => void;
+  readonly onOpenSession?: ((sessionId: string) => void) | undefined;
+  readonly renderCard: (item: ArtifactSummary) => ReactNode;
+  readonly t: ArtifactsLibraryPageProps["t"];
+}
+
+function ArtifactGroupSection({
+  group,
+  collapsed,
+  onToggleCollapse,
+  onOpenSession,
+  renderCard,
+  t,
+}: ArtifactGroupSectionProps): ReactNode {
+  const { mounted, leaving } = usePresenceExit(!collapsed, GROUP_COLLAPSE_EXIT_MS);
+  const toggleLabel = collapsed ? t("library.groupExpand") : t("library.groupCollapse");
+
+  return (
+    <section
+      className={css.groupSection}
+      data-artifact-group={group.key}
+      data-artifact-group-kind={group.kind}
+      data-collapsed={collapsed ? "true" : undefined}
+    >
+      <div className={css.groupHeader}>
+        <button
+          type="button"
+          className={css.groupToggle}
+          aria-expanded={!collapsed}
+          aria-label={`${toggleLabel}: ${group.title}`}
+          onClick={() => onToggleCollapse(group.key)}
+        >
+          <span className={clsx(css.groupChevron, collapsed && css.groupChevronCollapsed)}>
+            <UiIcon icon={ArrowDown01Icon} size={13} />
+          </span>
+          <span className={css.groupIcon} aria-hidden="true">
+            <UiIcon
+              icon={group.kind === "session" ? MessageMultiple02Icon : Folder01Icon}
+              size={14}
+            />
+          </span>
+          <span
+            className={clsx(
+              css.groupTitle,
+              (group.isDeletedSession || group.isUnlinked) && css.groupTitleMuted,
+            )}
+            title={group.subtitle && group.kind === "project" ? group.subtitle : group.title}
+          >
+            {group.title}
+          </span>
+          <span className={css.groupCount}>{String(group.count)}</span>
+          {group.kind === "session" && group.subtitle !== undefined && (
+            <span className={css.groupSubtitle} title={group.subtitle}>
+              {group.subtitle}
+            </span>
+          )}
+        </button>
+
+        {group.kind === "session" &&
+          group.sessionId !== undefined &&
+          onOpenSession !== undefined && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className={css.groupOpenSessionBtn}
+              icon={<UiIcon icon={ArrowUpRight01Icon} size={13} />}
+              onClick={() => onOpenSession(group.sessionId!)}
+            >
+              {t("library.openSession")}
+            </Button>
+          )}
+      </div>
+
+      {mounted && (
+        <div className={css.groupGridWrap} data-leaving={leaving ? "true" : undefined}>
+          <div className={css.grid} data-artifacts-gallery-grid="">
+            {group.items.map(renderCard)}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function ArtifactsLibraryPage({
+  sessionsList,
+  onOpenSession,
+  onClose,
+  t,
+}: ArtifactsLibraryPageProps): ReactNode {
   const pageRef = useRef<HTMLDivElement | null>(null);
   const toastSeqRef = useRef(1);
   const [pageWidth, setPageWidth] = useState(1120);
   const [tab, setTab] = useState<LibraryTab>("all");
+  const [groupBy, setGroupBy] = useState<LibraryGroupBy>("flat");
+  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const [query, setQuery] = useState("");
   const [sortMode, setSortMode] = useState<LibrarySortMode>("recent");
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
@@ -98,6 +224,12 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
   const [deleteSharedAck, setDeleteSharedAck] = useState(false);
   const [narrowViewerId, setNarrowViewerId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
+
+  const sessionsState = useSyncExternalStore(
+    sessionsList ? sessionsList.subscribe : noopSubscribe,
+    sessionsList ? sessionsList.getSnapshot : getEmptySessions,
+    sessionsList ? sessionsList.getSnapshot : getEmptySessions,
+  );
 
   const notify = useCallback((text: string, tone?: "success") => {
     toastSeqRef.current += 1;
@@ -175,6 +307,15 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
     [sortMode, t],
   );
 
+  const groupTabs = useMemo<readonly SlidingTabOption<LibraryGroupBy>[]>(
+    () => [
+      { value: "flat", label: t("library.groupByFlat") },
+      { value: "session", label: t("library.groupBySession") },
+      { value: "project", label: t("library.groupByProject") },
+    ],
+    [t],
+  );
+
   const activeShareArtifactIds = useMemo(
     () => new Set(lib.activeShares.map((share) => share.artifactId)),
     [lib.activeShares],
@@ -210,6 +351,31 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
     if (sortMode === "recent" || filteredItems.length <= 1) return filteredItems;
     return [...filteredItems].sort((a, b) => a.title.localeCompare(b.title));
   }, [filteredItems, sortMode]);
+
+  const groups = useMemo(
+    () =>
+      isTrash || groupBy === "flat"
+        ? []
+        : groupArtifactsForLibrary(sortedItems, groupBy, {
+            sessionsById: sessionsState.byId,
+            labels: {
+              deletedSession: t("library.deletedSession"),
+              unlinkedSession: t("library.unlinkedSession"),
+              unlinkedProject: t("library.unlinkedProject"),
+              untitledSession: t("library.untitledSession"),
+            },
+          }),
+    [groupBy, isTrash, sessionsState.byId, sortedItems, t],
+  );
+
+  const toggleGroupCollapsed = useCallback((groupKey: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  }, []);
 
   const visibleSelectedItems = useMemo(
     () => sortedItems.filter((item) => selectedIds.has(item.id)),
@@ -315,6 +481,73 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
     }
   }, [lib, purgeTarget]);
 
+  const renderCard = useCallback(
+    (item: ArtifactSummary): ReactNode => {
+      const resolvedOrigin = !isTrash
+        ? resolveOriginSession(item.originThreadId, sessionsState.byId)
+        : null;
+      const showFooterOrigin = !isTrash && (groupBy === "flat" || groupBy === "project");
+      let originSessionLabel: string | undefined;
+      let originSessionMuted = false;
+
+      if (showFooterOrigin && resolvedOrigin !== null) {
+        if (resolvedOrigin.status === "alive") {
+          originSessionLabel = resolvedOrigin.title || t("library.untitledSession");
+        } else if (resolvedOrigin.status === "deleted") {
+          originSessionLabel = t("library.deletedSession");
+          originSessionMuted = true;
+        }
+      }
+
+      const cardOpenOrigin =
+        resolvedOrigin !== null && resolvedOrigin.status === "alive" && onOpenSession !== undefined
+          ? () => onOpenSession(resolvedOrigin.sessionId)
+          : item.originThreadId !== null && item.originThreadId.trim().length > 0
+            ? () => handleOpenOriginSession(item)
+            : undefined;
+
+      return (
+        <ArtifactLibraryCard
+          key={item.id}
+          item={item}
+          isTrash={isTrash}
+          isBusy={lib.busyId === item.id || lib.batchDeleting}
+          isUpdated={changedIds.has(item.id)}
+          multiSelectMode={multiSelectMode}
+          selected={selectedIds.has(item.id)}
+          onToggleSelect={handleToggleSelectCard}
+          originSessionLabel={originSessionLabel}
+          originSessionMuted={originSessionMuted}
+          onOpenOriginSession={cardOpenOrigin}
+          onOpen={handleOpenCard}
+          onRename={lib.handleRenameCard}
+          onDelete={handleRequestDeleteCard}
+          onRestore={(candidate) => void lib.handleRestore(candidate)}
+          onRequestPurge={(candidate) => {
+            setPurgeAck(false);
+            setPurgeTarget(candidate);
+          }}
+          t={t}
+        />
+      );
+    },
+    [
+      changedIds,
+      groupBy,
+      handleOpenCard,
+      handleOpenOriginSession,
+      handleRequestDeleteCard,
+      handleToggleSelectCard,
+      isTrash,
+      lib,
+      multiSelectMode,
+      onOpenSession,
+      selectedIds,
+      sessionsState.byId,
+      t,
+    ],
+  );
+
   const activeStageId = !isTrash && !isCompactViewport ? lib.selectedId : null;
   const switcherItems = useMemo(() => (isTrash ? [] : sortedItems), [isTrash, sortedItems]);
   const hasSearchQuery = query.trim().length > 0;
@@ -365,6 +598,8 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
           <ArtifactViewer
             artifactId={activeStageId}
             surface="main"
+            sessionsById={sessionsState.byId}
+            onOpenOriginSession={onOpenSession}
             switcherItems={switcherItems}
             onSwitchArtifact={(nextId) => artifactsStore.selectLibraryArtifact(nextId)}
             onBack={() => artifactsStore.selectLibraryArtifact(null)}
@@ -420,11 +655,28 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
               <>
                 <div className={css.listHeader}>
                   <div className={css.listCountRow}>
-                    <span className={css.sectionCaption}>
-                      {isTrash ? t("kind.trash") : t("library.title")}
-                    </span>
-                    {!lib.loading && (
-                      <ArtifactRollingNumber value={sortedItems.length} className={css.countNum} />
+                    <div className={css.listCountLead}>
+                      <span className={css.sectionCaption}>
+                        {isTrash ? t("kind.trash") : t("library.title")}
+                      </span>
+                      {!lib.loading && (
+                        <ArtifactRollingNumber
+                          value={sortedItems.length}
+                          className={css.countNum}
+                        />
+                      )}
+                    </div>
+                    {!isTrash && (
+                      <SlidingTabs
+                        kind="tabs"
+                        variant="tray"
+                        size="sm"
+                        options={groupTabs}
+                        value={groupBy}
+                        aria-label={t("library.groupByAria")}
+                        onChange={setGroupBy}
+                        className={css.groupTabs}
+                      />
                     )}
                   </div>
 
@@ -654,31 +906,39 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
                         </div>
                       )}
                     </div>
-                  ) : (
+                  ) : !isTrash && groupBy !== "flat" ? (
                     <>
-                      <div className={css.grid} data-artifacts-gallery-grid="">
-                        {sortedItems.map((item) => (
-                          <ArtifactLibraryCard
-                            key={item.id}
-                            item={item}
-                            isTrash={isTrash}
-                            isBusy={lib.busyId === item.id || lib.batchDeleting}
-                            isUpdated={changedIds.has(item.id)}
-                            multiSelectMode={multiSelectMode}
-                            selected={selectedIds.has(item.id)}
-                            onToggleSelect={handleToggleSelectCard}
-                            onOpen={handleOpenCard}
-                            onOpenOriginSession={handleOpenOriginSession}
-                            onRename={lib.handleRenameCard}
-                            onDelete={handleRequestDeleteCard}
-                            onRestore={(candidate) => void lib.handleRestore(candidate)}
-                            onRequestPurge={(candidate) => {
-                              setPurgeAck(false);
-                              setPurgeTarget(candidate);
-                            }}
+                      <div className={css.groupList} data-artifacts-group-list={groupBy}>
+                        {groups.map((group) => (
+                          <ArtifactGroupSection
+                            key={group.key}
+                            group={group}
+                            collapsed={collapsedGroups.has(group.key)}
+                            onToggleCollapse={toggleGroupCollapsed}
+                            onOpenSession={onOpenSession}
+                            renderCard={renderCard}
                             t={t}
                           />
                         ))}
+                      </div>
+
+                      {lib.nextCursor !== null && (
+                        <div className={css.loadMoreRow}>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={lib.loadingMore}
+                            onClick={() => void lib.handleLoadMore()}
+                          >
+                            {t("action.loadMore")}
+                          </Button>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div className={css.grid} data-artifacts-gallery-grid="">
+                        {sortedItems.map(renderCard)}
                       </div>
 
                       {lib.nextCursor !== null && (
@@ -715,6 +975,15 @@ export function ArtifactsLibraryPage({ onClose, t }: ArtifactsLibraryPageProps):
             <ArtifactViewer
               artifactId={narrowViewerId}
               surface="sheet"
+              sessionsById={sessionsState.byId}
+              onOpenOriginSession={
+                onOpenSession !== undefined
+                  ? (sessionId) => {
+                      setNarrowViewerId(null);
+                      onOpenSession(sessionId);
+                    }
+                  : undefined
+              }
               onBack={() => setNarrowViewerId(null)}
               onDeleted={() => {
                 setNarrowViewerId(null);

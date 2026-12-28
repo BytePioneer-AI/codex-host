@@ -1,6 +1,7 @@
 /** Menu entry builders for ArtifactViewerBar (versions, kind-aware export, and overflow menu). */
 import { createElement } from "react";
 import {
+  ArrowUpRight01Icon,
   BrowserIcon,
   Clock02Icon,
   Comment01Icon,
@@ -166,13 +167,29 @@ export function buildOverflowMenuItems(options: {
   readonly isNarrow: boolean;
   readonly isDeleted: boolean;
   readonly showOutlineToggle: boolean;
+  readonly canOpenOriginSession?: boolean | undefined;
   readonly commentsCount: number;
   readonly exportItems: readonly MenuEntry[];
   readonly t: ArtifactsTranslate;
 }): readonly MenuEntry[] {
-  const { isNarrow, isDeleted, showOutlineToggle, commentsCount, exportItems, t } = options;
+  const {
+    isNarrow,
+    isDeleted,
+    showOutlineToggle,
+    canOpenOriginSession = false,
+    commentsCount,
+    exportItems,
+    t,
+  } = options;
   const items: MenuEntry[] = [];
   if (isNarrow) {
+    if (canOpenOriginSession) {
+      items.push({
+        id: "open-origin-session",
+        label: t("action.goToOriginSession"),
+        icon: createElement(UiIcon, { icon: ArrowUpRight01Icon, size: 14 }),
+      });
+    }
     if (showOutlineToggle) {
       items.push({
         id: "outline",

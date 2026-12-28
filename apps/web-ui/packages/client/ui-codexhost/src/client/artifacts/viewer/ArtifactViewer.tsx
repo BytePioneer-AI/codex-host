@@ -1,6 +1,7 @@
 /** Unified full-bleed ArtifactViewer shell for document, diagram, and web artifacts. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { RotateLeft01Icon } from "@hugeicons/core-free-icons";
+import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { ArtifactCommentAnchor, ArtifactSummary } from "@codexhost/shared-contracts/artifacts";
 import { Button, Toast, UiIcon, type MermaidImage } from "@deepseek-ai/dsh-client-ui-primitives";
 import { extractMarkdownHeadings } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/markdown-toc";
@@ -9,6 +10,7 @@ import {
   artifactCommentsStore,
   useArtifactComments,
 } from "../annotations/artifact-comments-store.ts";
+import { matchesSessionId, resolveOriginSession } from "../session-binding.ts";
 import { useArtifactExport } from "../share/use-artifact-export.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import { ArtifactViewerBar } from "./ArtifactViewerBar.tsx";
@@ -28,6 +30,9 @@ export interface ArtifactViewerProps {
   readonly requestSeq?: number | undefined;
   readonly hostId?: string | undefined;
   readonly surface: "sidebar" | "main" | "sheet";
+  readonly currentSessionId?: string | undefined;
+  readonly sessionsById?: SessionListState["byId"] | undefined;
+  readonly onOpenOriginSession?: ((sessionId: string) => void) | undefined;
   readonly switcherItems?: readonly ArtifactSummary[] | undefined;
   readonly onSwitchArtifact?: ((artifactId: string) => void) | undefined;
   readonly onBack?: (() => void) | undefined;
@@ -50,6 +55,9 @@ export function ArtifactViewer({
   requestSeq = 0,
   hostId,
   surface,
+  currentSessionId,
+  sessionsById,
+  onOpenOriginSession,
   switcherItems,
   onSwitchArtifact,
   onBack,
@@ -226,6 +234,30 @@ export function ArtifactViewer({
           : null
       : null;
 
+  const originSession = useMemo(() => {
+    const originThreadId = state.detail?.artifact.originThreadId;
+    if (!originThreadId || sessionsById === undefined || onOpenOriginSession === undefined) {
+      return null;
+    }
+    const resolved = resolveOriginSession(originThreadId, sessionsById, hostId);
+    if (resolved.status !== "alive") return null;
+    if (
+      surface === "sidebar" &&
+      currentSessionId !== undefined &&
+      matchesSessionId(currentSessionId, originThreadId, hostId)
+    ) {
+      return null;
+    }
+    return resolved;
+  }, [
+    currentSessionId,
+    hostId,
+    onOpenOriginSession,
+    sessionsById,
+    state.detail?.artifact.originThreadId,
+    surface,
+  ]);
+
   return (
     <div
       ref={rootRef}
@@ -265,6 +297,14 @@ export function ArtifactViewer({
           }
           showBack={onBack !== undefined}
           onBack={onBack !== undefined ? () => guardUnsaved(onBack) : undefined}
+          originSessionTitle={
+            originSession !== null ? originSession.title || t("library.untitledSession") : undefined
+          }
+          onOpenOriginSession={
+            originSession !== null && onOpenOriginSession !== undefined
+              ? () => guardUnsaved(() => onOpenOriginSession(originSession.sessionId))
+              : undefined
+          }
           onSwitchArtifact={
             onSwitchArtifact !== undefined
               ? (nextId) => guardUnsaved(() => onSwitchArtifact(nextId))

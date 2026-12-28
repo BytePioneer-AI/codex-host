@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ARTIFACT_ERROR_CODES,
   ARTIFACT_EVENT_SOURCE_KIND,
+  ARTIFACTS_RESTORE_VERSION_METHOD,
   ARTIFACTS_UPDATE_USER_EDIT_METHOD,
   type ArtifactSummary,
 } from "@codexhost/shared-contracts/artifacts";
@@ -10,6 +11,7 @@ import {
   buildArtifactExportUrl,
   isArtifactsVersionConflict,
   parseArtifactsChangedEvent,
+  restoreArtifactVersion,
   updateArtifactUserEdit,
 } from "../src/client/artifacts/artifacts-api.ts";
 import { ArtifactsStore } from "../src/client/artifacts/artifacts-store.ts";
@@ -79,6 +81,50 @@ describe("artifacts-api", () => {
       `api/${ARTIFACTS_UPDATE_USER_EDIT_METHOD}`,
       expect.objectContaining({ method: "POST" }),
     );
+  });
+
+  it("includes required baseVersion when restoring a historical artifact version", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          result: {
+            ok: true,
+            value: {
+              artifact: { ...SAMPLE_SUMMARY, headVersion: 3 },
+              version: {
+                version: 3,
+                entryPath: "document.md",
+                authorKind: "user",
+                authorId: null,
+                note: null,
+                restoredFromVersion: 1,
+                fileCount: 1,
+                totalBytes: 512,
+                createdAt: "2026-12-27T02:00:00.000Z",
+              },
+              files: [],
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    const restored = await restoreArtifactVersion(VALID_ID, 1, 2, { hostId: "peer-1" });
+    expect(restored.version.version).toBe(3);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `api/${ARTIFACTS_RESTORE_VERSION_METHOD}`,
+      expect.objectContaining({ method: "POST" }),
+    );
+    const body = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body)) as {
+      payload: { args: Record<string, unknown> };
+    };
+    expect(body.payload.args).toEqual({
+      artifactId: VALID_ID,
+      targetVersion: 1,
+      baseVersion: 2,
+      hostId: "peer-1",
+    });
   });
 
   it("builds export URLs with version, format, and optional remote hostId", () => {

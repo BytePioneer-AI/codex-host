@@ -21,6 +21,7 @@ import { buildArtifactExportUrl } from "../src/client/artifacts/artifacts-api.ts
 import {
   claimOfficialShareSubdomain,
   getOfficialShareProfile,
+  listArtifactComments,
   publishArtifactShare,
   releaseOfficialShareSubdomain,
   setShareProviderConfig,
@@ -312,23 +313,27 @@ describe("Wave 3 annotations batching & workspace sync", () => {
     );
   });
 
-  it("calls workspaceSync RPC with optimistic lock parameters", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      okRpcResponse({
-        artifactId: ARTIFACT_ID,
-        boundPath: "docs/plan.md",
-        state: "synced",
-        headVersion: 3,
-        artifactSha256: "abc",
-        diskSha256: "abc",
-        lastSyncedSha256: "abc",
-        diskExists: true,
-      }),
-    );
+  it("calls workspaceSync RPC with relPath and optimistic lock parameters", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        okRpcResponse({
+          artifactId: ARTIFACT_ID,
+          boundPath: "docs/plan.md",
+          state: "synced",
+          headVersion: 3,
+          artifactSha256: "abc",
+          diskSha256: "abc",
+          lastSyncedSha256: "abc",
+          diskExists: true,
+        }),
+      )
+      .mockResolvedValueOnce(okRpcResponse({ comments: [] }));
 
     const res = await syncArtifactWorkspace({
       artifactId: ARTIFACT_ID,
-      action: "push",
+      action: "bind",
+      path: "docs/plan.md",
       baseVersion: 2,
       expectedDiskSha256: "oldsha",
     });
@@ -337,6 +342,29 @@ describe("Wave 3 annotations batching & workspace sync", () => {
       `api/${ARTIFACTS_WORKSPACE_SYNC_METHOD}`,
       expect.objectContaining({ method: "POST" }),
     );
+    const syncBody = JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body)) as {
+      payload: { args: Record<string, unknown> };
+    };
+    expect(syncBody.payload.args).toEqual({
+      artifactId: ARTIFACT_ID,
+      action: "bind",
+      relPath: "docs/plan.md",
+      baseVersion: 2,
+      expectedDiskSha256: "oldsha",
+    });
+
+    await listArtifactComments({
+      status: "draft",
+      targetScope: { hostId: "local", scopeKind: "thread", threadId: "thr_9" },
+    });
+    const listBody = JSON.parse(String(fetchSpy.mock.calls[1]?.[1]?.body)) as {
+      payload: { args: Record<string, unknown> };
+    };
+    expect(listBody.payload.args).toEqual({
+      status: "draft",
+      scopeKind: "thread",
+      threadId: "thr_9",
+    });
   });
 });
 
@@ -397,6 +425,15 @@ describe("Wave 4 online sharing & Cloudflare BYO settings", () => {
       `api/${ARTIFACTS_SHARE_PROVIDER_CONFIG_SET_METHOD}`,
       expect.objectContaining({ method: "POST" }),
     );
+    const configBody = JSON.parse(String(fetchSpy.mock.calls[1]?.[1]?.body)) as {
+      payload: { args: Record<string, unknown> };
+    };
+    expect(configBody.payload.args).toEqual({
+      provider: "cloudflare_byo",
+      accountId: "cf_123456789",
+      apiToken: "secret_token_xyz",
+      subdomain: "art.example.com",
+    });
   });
 
   it("calls official profile, subdomain claim/release, and custom publish/update RPCs", async () => {

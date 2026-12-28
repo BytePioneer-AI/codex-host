@@ -258,10 +258,15 @@ export function useArtifactViewer({
 
   const handleRestoreVersion = useCallback(
     async (targetVersion: number) => {
-      if (restoringVersion !== null) return false;
+      if (detail === null || restoringVersion !== null) return false;
       setRestoringVersion(targetVersion);
       try {
-        const restored = await restoreArtifactVersion(artifactId, targetVersion, { hostId });
+        const restored = await restoreArtifactVersion(
+          artifactId,
+          targetVersion,
+          detail.artifact.headVersion,
+          { hostId },
+        );
         let restoredContent = "";
         if (restored.artifact.kind === "document" || restored.artifact.kind === "diagram") {
           const fileResult = await readArtifactFile(artifactId, {
@@ -280,14 +285,17 @@ export function useArtifactViewer({
         artifactsStore.notifyMutation(artifactId, hostId);
         onNotify(t("toast.restored", { version: restored.version.version }), "success");
         return true;
-      } catch {
+      } catch (error: unknown) {
+        if (isArtifactsVersionConflict(error)) {
+          artifactsStore.notifyMutation(artifactId, hostId);
+        }
         onNotify(t("error.restoreFailed"));
         return false;
       } finally {
         setRestoringVersion(null);
       }
     },
-    [artifactId, hostId, onNotify, restoringVersion, t],
+    [artifactId, detail, hostId, onNotify, restoringVersion, t],
   );
 
   const handleDelete = useCallback(async () => {

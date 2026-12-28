@@ -88,17 +88,29 @@ export async function listArtifactComments(
     readonly artifactId?: string | undefined;
     readonly status?: ArtifactCommentStatus | undefined;
     readonly targetScope?: ArtifactCommentTargetScope | undefined;
+    readonly includeResolved?: boolean | undefined;
     readonly hostId?: string | undefined;
   },
   signal?: AbortSignal,
 ): Promise<ArtifactCommentsListResult> {
-  const hostId = normalizeHostId(params.hostId);
+  const hostId = normalizeHostId(params.hostId ?? params.targetScope?.hostId);
   return callArtifactsRpc<ArtifactCommentsListResult>(
     ARTIFACTS_COMMENTS_LIST_METHOD,
     {
       ...(params.artifactId !== undefined ? { artifactId: params.artifactId } : {}),
       ...(params.status !== undefined ? { status: params.status } : {}),
-      ...(params.targetScope !== undefined ? { targetScope: params.targetScope } : {}),
+      ...(params.targetScope !== undefined
+        ? {
+            scopeKind: params.targetScope.scopeKind,
+            ...(params.targetScope.threadId !== undefined
+              ? { threadId: params.targetScope.threadId }
+              : {}),
+            ...(params.targetScope.roomId !== undefined
+              ? { roomId: params.targetScope.roomId }
+              : {}),
+          }
+        : {}),
+      ...(params.includeResolved !== undefined ? { includeResolved: params.includeResolved } : {}),
       ...(hostId !== undefined ? { hostId } : {}),
     },
     signal,
@@ -246,6 +258,7 @@ export async function syncArtifactWorkspace(
     readonly artifactId: string;
     readonly action: ArtifactWorkspaceSyncAction;
     readonly path?: string | undefined;
+    readonly relPath?: string | undefined;
     readonly baseVersion?: number | undefined;
     readonly expectedDiskSha256?: string | null | undefined;
     readonly hostId?: string | undefined;
@@ -253,12 +266,13 @@ export async function syncArtifactWorkspace(
   signal?: AbortSignal,
 ): Promise<ArtifactWorkspaceSyncResult> {
   const hostId = normalizeHostId(params.hostId);
+  const relPath = params.relPath ?? params.path;
   return callArtifactsRpc<ArtifactWorkspaceSyncResult>(
     ARTIFACTS_WORKSPACE_SYNC_METHOD,
     {
       artifactId: params.artifactId,
       action: params.action,
-      ...(params.path !== undefined ? { path: params.path } : {}),
+      ...(relPath !== undefined ? { relPath } : {}),
       ...(params.baseVersion !== undefined ? { baseVersion: params.baseVersion } : {}),
       ...(params.expectedDiskSha256 !== undefined
         ? { expectedDiskSha256: params.expectedDiskSha256 }
@@ -471,6 +485,7 @@ export async function setShareProviderConfig(
   return callArtifactsRpc<ArtifactShareProviderConfigSummary>(
     ARTIFACTS_SHARE_PROVIDER_CONFIG_SET_METHOD,
     {
+      provider: "cloudflare_byo",
       accountId: params.accountId.trim(),
       apiToken: params.apiToken.trim(),
       ...(params.subdomain !== undefined && params.subdomain.trim().length > 0

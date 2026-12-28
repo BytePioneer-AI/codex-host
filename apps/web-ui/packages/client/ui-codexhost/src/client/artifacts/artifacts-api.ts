@@ -312,6 +312,7 @@ export async function renameArtifact(
 export async function restoreArtifactVersion(
   artifactId: string,
   targetVersion: number,
+  baseVersion: number,
   options?: {
     readonly note?: string | undefined;
     readonly hostId?: string | undefined;
@@ -324,6 +325,7 @@ export async function restoreArtifactVersion(
     {
       artifactId,
       targetVersion,
+      baseVersion,
       ...(options?.note !== undefined && options.note.trim().length > 0
         ? { note: options.note.trim() }
         : {}),

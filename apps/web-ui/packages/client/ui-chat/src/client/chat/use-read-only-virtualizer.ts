@@ -149,6 +149,15 @@ export interface UseReadOnlyVirtualizerInput {
     ((target: number, cause: "follow" | "navigate" | "reflow") => void) | undefined;
 }
 
+export function resolveReadOnlyScrollWriteCause(
+  options: { readonly adjustments?: number; readonly behavior?: "auto" | "smooth" | "instant" },
+  activeCause: "follow" | "navigate" | null,
+  isFollowing: boolean | undefined,
+): "follow" | "navigate" | "reflow" {
+  if (options.adjustments !== undefined) return "reflow";
+  return activeCause ?? (isFollowing ? "follow" : "navigate");
+}
+
 export function useReadOnlyVirtualizer({
   readOnlyId,
   rows,
@@ -259,10 +268,11 @@ export function useReadOnlyVirtualizer({
       instance: Virtualizer<HTMLDivElement, HTMLDivElement>,
     ): void => {
       const target = Math.max(0, offset + (options.adjustments ?? 0));
-      const cause: "follow" | "navigate" | "reflow" =
-        options.adjustments !== undefined || options.behavior === undefined
-          ? "reflow"
-          : (activeWriteCauseRef.current ?? (isFollowingTailRef?.current ? "follow" : "navigate"));
+      const cause = resolveReadOnlyScrollWriteCause(
+        options,
+        activeWriteCauseRef.current,
+        isFollowingTailRef?.current,
+      );
       onScrollWriteRef.current?.(target, cause);
       elementScroll(offset, options, instance);
       const landedTop = instance.scrollElement?.scrollTop ?? target;

@@ -217,6 +217,7 @@ export function attachPreviewScroll(params: {
   let internalAligning = false;
   let previousTop = 0;
   let previousFloor = Math.max(0, list.scrollHeight - list.clientHeight);
+  let pendingReaderUpward = 0;
   const marks = new ProgrammaticScrollMarks();
   let pendingPrepend: PendingPrependAnchor | undefined;
   let restore: PreviewScrollAnchor | undefined;
@@ -270,6 +271,7 @@ export function attachPreviewScroll(params: {
     }
     previousTop = landedTop;
     previousFloor = Math.max(0, list.scrollHeight - list.clientHeight);
+    pendingReaderUpward = 0;
   };
 
   const align = () => {
@@ -295,6 +297,7 @@ export function attachPreviewScroll(params: {
             currentRowCount !== pendingPrepend.previousRowCount ||
             (nextAnchorIdx >= 0 && nextAnchorIdx !== pendingPrepend.previousAnchorIndex);
           if (!rowsCommitted) {
+            pendingReaderUpward = 0;
             previousTop = Math.max(0, list.scrollTop);
             previousFloor = Math.max(0, list.scrollHeight - list.clientHeight);
             return;
@@ -331,6 +334,7 @@ export function attachPreviewScroll(params: {
           writeScrollTop(Math.max(0, list.scrollHeight - list.clientHeight), "follow");
         }
       }
+      pendingReaderUpward = 0;
       previousTop = Math.max(0, list.scrollTop);
       previousFloor = Math.max(0, list.scrollHeight - list.clientHeight);
     } finally {
@@ -343,30 +347,45 @@ export function attachPreviewScroll(params: {
     const floor = Math.max(0, list.scrollHeight - list.clientHeight);
     const prevTop = previousTop;
     const prevFloor = previousFloor;
+
+    // Consume a completed write before the equal-position fast path. The browser can
+    // echo a write after align() has already refreshed previousTop, and leaving that
+    // mark alive can swallow a later reader scroll near the same position.
+    if (marks.consume(top, floor) !== null) {
+      pendingReaderUpward = 0;
+      previousTop = top;
+      previousFloor = floor;
+      return;
+    }
     if (top === prevTop) {
       previousFloor = floor;
       return;
     }
     if (restore || programmaticScroll) {
+      pendingReaderUpward = 0;
       previousTop = top;
       previousFloor = floor;
       return;
     }
-    if (marks.consume(top, floor) !== null) {
-      previousTop = top;
-      previousFloor = floor;
-      return;
-    }
-    if (top < prevTop - 0.5) {
+    if (top < prevTop) {
       // A shrinking scrollHeight clamps scrollTop downward while staying at the floor;
       // never mistake that passive clamp for an upward reader scroll.
-      const passiveShrinkClamp = floor < prevFloor - 0.5 && floor - top <= 4;
-      if (!passiveShrinkClamp) {
-        marks.clearFollowMarks();
-        setFollowing(false);
+      const passiveShrinkClamp = floor < prevFloor - 0.5 && Math.abs(floor - top) <= 0.5;
+      if (passiveShrinkClamp) {
+        pendingReaderUpward = 0;
+      } else {
+        pendingReaderUpward += prevTop - top;
+        if (pendingReaderUpward > 0.5) {
+          marks.clearFollowMarks();
+          setFollowing(false);
+          pendingReaderUpward = 0;
+        }
       }
-    } else if (!following && floor - top <= 4) {
-      setFollowing(true);
+    } else {
+      pendingReaderUpward = 0;
+      if (!following && floor - top <= 4) {
+        setFollowing(true);
+      }
     }
     if (!following && top < prevTop && top <= 16 && autoLoad) void runLoadEarlier();
     previousTop = top;
@@ -384,9 +403,10 @@ export function attachPreviewScroll(params: {
     cancelRestore();
     pendingPrepend = undefined;
     currentController()?.cancelPendingAlign();
+    marks.clear();
+    pendingReaderUpward = 0;
     if (event && "deltaY" in event && typeof (event as WheelEvent).deltaY === "number") {
       if ((event as WheelEvent).deltaY < 0) {
-        marks.clearFollowMarks();
         setFollowing(false);
       }
     }
@@ -499,12 +519,14 @@ export function attachPreviewScroll(params: {
       pendingPrepend = undefined;
       programmaticScroll = true;
       marks.clearFollowMarks();
+      pendingReaderUpward = 0;
       setFollowing(false);
       previousTop = Math.max(0, list.scrollTop);
       previousFloor = Math.max(0, list.scrollHeight - list.clientHeight);
     },
     endProgrammaticScroll() {
       programmaticScroll = false;
+      pendingReaderUpward = 0;
       previousTop = Math.max(0, list.scrollTop);
       previousFloor = Math.max(0, list.scrollHeight - list.clientHeight);
     },

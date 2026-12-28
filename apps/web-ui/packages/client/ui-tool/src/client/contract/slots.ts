@@ -1,5 +1,4 @@
 /** Tool UI slot declarations and their composed component props. */
-import type { ReactNode } from "react";
 import type { WebToolOutputReference } from "@codexhost/shared-contracts";
 import type {
   HostObservable,
@@ -58,27 +57,7 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
      * slot.
      */
     "tool.call.images": { kind: "single"; scope: "session"; owner: ToolImagesOwnerProps };
-    /**
-     * Inline interactive question card for an active `ask_user_question` tool
-     * call. Declared by `askQuestionToolview` and filled by the user-questions
-     * plugin so `ui-tool` stays decoupled from question state and submission.
-     */
-    "tool.call.ask-question": {
-      kind: "single";
-      scope: "session";
-      owner: ToolAskQuestionOwnerProps;
-    };
   }
-}
-
-/** Owner currency of the inline ask-user-question card slot. */
-export interface ToolAskQuestionOwnerProps {
-  /** Tool call identity anchored to this message-stream row. */
-  readonly callId: string;
-  /** View rendered when no interactive inline question card is active for this call. */
-  readonly fallback: ReactNode;
-  /** Inspect this call in the trajectory view when available. */
-  readonly inspect?: (() => void) | undefined;
 }
 
 /** Owner currency of the Tool image gallery slot: references plus the loader. */

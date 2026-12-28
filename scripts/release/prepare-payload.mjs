@@ -310,7 +310,7 @@ export async function writeThirdPartyNotices(root, payloadRoot) {
   const notices = [
     "codexhost third-party notices",
     "",
-    "Node.js 24.22.1",
+    "Node.js 24.24.0",
     "License: see licenses/Node.js-LICENSE.txt",
     "",
   ];

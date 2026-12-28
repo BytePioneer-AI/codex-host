@@ -303,7 +303,7 @@ if [[ "$SIGN_IDENTITY" != "-" ]]; then
     exit 1
   fi
 fi
-"$RESOURCES/runtime/node" -e 'if (process.version !== "v24.22.1") process.exit(1)'
+"$RESOURCES/runtime/node" -e 'if (process.version !== "v24.24.0") process.exit(1)'
 
 mkdir -p "$DMG_STAGE"
 /usr/bin/ditto "$APP_PATH" "$DMG_STAGE/codexhost.app"

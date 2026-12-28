@@ -82,6 +82,12 @@ function CenterColumn(props: { children?: ReactNode }) {
   );
 }
 
+/** Expand the collapsed icon rail track by horizontal safe-area clearance so controls stay unclipped. */
+function sidebarTrackWidth(width: number, collapsed: boolean): string {
+  if (width === 0) return "0px";
+  return collapsed ? `calc(${width}px + env(safe-area-inset-left, 0px))` : `${width}px`;
+}
+
 /** Subscribe to the main key without subscribing the column frame to each panel id. */
 function MainPanel({
   usePanelInfo,
@@ -522,7 +528,7 @@ export function AppFrame({
     rightbarWidth.current = liveNormal.rightbar;
     const liveGridSidebar = env.phone ? 0 : liveCols.sidebar;
     const liveGridRightbar = env.phone ? 0 : liveCols.rightbar;
-    const nextGridTemplate = `${liveGridSidebar}px minmax(0, 1fr) ${liveGridRightbar}px`;
+    const nextGridTemplate = `${sidebarTrackWidth(liveGridSidebar, env.sidebarCollapsed)} minmax(0, 1fr) ${liveGridRightbar}px`;
     if (lastLiveGridTemplate.current !== nextGridTemplate) {
       lastLiveGridTemplate.current = nextGridTemplate;
       frame.style.gridTemplateColumns = nextGridTemplate;
@@ -598,7 +604,7 @@ export function AppFrame({
         ? 0
         : clampWidth(env.rightbarPreference, RIGHTBAR_MIN, env.viewport * RIGHTBAR_MAX_RATIO);
     const restoredGridSidebar = env.phone ? 0 : restoredCols.sidebar;
-    frame.style.gridTemplateColumns = `${restoredGridSidebar}px minmax(${restoredCols.rightbar === 0 || env.phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${env.phone ? 0 : restoredRightbarMax}px)`;
+    frame.style.gridTemplateColumns = `${sidebarTrackWidth(restoredGridSidebar, env.sidebarCollapsed)} minmax(${restoredCols.rightbar === 0 || env.phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${env.phone ? 0 : restoredRightbarMax}px)`;
     frame.toggleAttribute(
       "data-sidebar-compact",
       !env.phone && !env.sidebarCollapsed && restoredCols.sidebar < 180,
@@ -653,7 +659,7 @@ export function AppFrame({
           ? 0
           : clampWidth(env.rightbarPreference, RIGHTBAR_MIN, env.viewport * RIGHTBAR_MAX_RATIO);
       if (frameRef.current !== null) {
-        frameRef.current.style.gridTemplateColumns = `${env.phone ? 0 : finalCols.sidebar}px minmax(${finalCols.rightbar === 0 || env.phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${env.phone ? 0 : finalRightbarMax}px)`;
+        frameRef.current.style.gridTemplateColumns = `${sidebarTrackWidth(env.phone ? 0 : finalCols.sidebar, env.sidebarCollapsed)} minmax(${finalCols.rightbar === 0 || env.phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${env.phone ? 0 : finalRightbarMax}px)`;
       }
       clearLiveDragStyles(false);
       actions.setSidebar(width);
@@ -691,7 +697,7 @@ export function AppFrame({
           ? 0
           : clampWidth(width, RIGHTBAR_MIN, env.viewport * RIGHTBAR_MAX_RATIO);
       if (frameRef.current !== null) {
-        frameRef.current.style.gridTemplateColumns = `${env.phone ? 0 : finalCols.sidebar}px minmax(${finalCols.rightbar === 0 || env.phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${env.phone ? 0 : finalRightbarMax}px)`;
+        frameRef.current.style.gridTemplateColumns = `${sidebarTrackWidth(env.phone ? 0 : finalCols.sidebar, env.sidebarCollapsed)} minmax(${finalCols.rightbar === 0 || env.phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${env.phone ? 0 : finalRightbarMax}px)`;
       }
       clearLiveDragStyles(false);
       actions.setRightbar(width, rightbarDragSlot.current);
@@ -774,7 +780,7 @@ export function AppFrame({
       ref={frameRef}
       className={css.frame}
       style={{
-        gridTemplateColumns: `${gridSidebar}px minmax(${cols.rightbar === 0 || phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${phone ? 0 : rightbarMax}px)`,
+        gridTemplateColumns: `${sidebarTrackWidth(gridSidebar, sidebarCollapsed)} minmax(${cols.rightbar === 0 || phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${phone ? 0 : rightbarMax}px)`,
       }}
       data-phone={phone || undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}

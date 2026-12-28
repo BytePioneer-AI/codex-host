@@ -2898,6 +2898,7 @@ export class AntigravityAdapter implements HarnessAdapter {
   readonly commandCatalog = ANTIGRAVITY_COMMAND_CATALOG;
   readonly liveCommandCatalog = true;
   readonly supportsAdditionalDirectories = true;
+  readonly deferCreateSelectionInspect = true;
   readonly normalizeStoredModelRef = normalizeAntigravityStoredModelRef;
   readonly recoverStoredThinkingOption = recoverAntigravityStoredThinkingOption;
   readonly sessionImport: AntigravitySessionImport;

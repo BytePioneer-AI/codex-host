@@ -100,6 +100,19 @@ export async function normalizeStoredSelection(
   };
 }
 
+/** True when an Adapter can skip create-time catalog probing for an explicit Model and Thinking selection. */
+export function canDeferCreateSelectionInspect(
+  adapter: HarnessAdapter | undefined,
+  selection: Selection,
+  stored: boolean,
+): boolean {
+  return (
+    !stored &&
+    adapter?.deferCreateSelectionInspect === true &&
+    Boolean(selection.model && selection.thinkingOptionId)
+  );
+}
+
 /** Do not start a catalog probe for Harnesses without applicable conversion hooks. */
 export async function normalizeAdapterSelection(
   adapter: HarnessAdapter | undefined,

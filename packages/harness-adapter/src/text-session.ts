@@ -888,6 +888,13 @@ export interface HarnessAdapter {
   readonly liveCommandCatalog?: boolean;
   /** True when `open()` natively forwards `additionalDirectories` to the Harness runtime. */
   readonly supportsAdditionalDirectories?: boolean;
+  /**
+   * True when creating a normal Thread with an explicit Model and Thinking selection can skip the
+   * upfront `inspect()` catalog probe and let the native Session validate the selection on first
+   * open. Host still probes on demand before pre-Turn configuration switches and for stored or
+   * inherited selections.
+   */
+  readonly deferCreateSelectionInspect?: boolean;
   readonly sessionImport?: HarnessSessionImportCapability;
   /** Read-only local usage for the machine-wide statistics; never starts a native process. */
   readonly usageStatistics?: HarnessUsageStatisticsCapability;

@@ -95,6 +95,8 @@ describe("Antigravity plugin environment", () => {
       },
     });
     try {
+      expect(native.deferCreateSelectionInspect).toBe(true);
+      expect(client.deferCreateSelectionInspect).toBe(true);
       const result = await client.inspect({ cwd: fixture.cwd, refresh: true });
       expect(result.status).toBe("ready");
       expect(await fixture.recorded()).toBe("true");

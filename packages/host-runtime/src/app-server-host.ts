@@ -1,4 +1,8 @@
-import { normalizeAdapterSelection } from "./stored-model-ref.js";
+import {
+  canDeferCreateSelectionInspect,
+  normalizeAdapterSelection,
+  storedModelCatalog,
+} from "./stored-model-ref.js";
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import { handleHostUpdateRequest } from "./update-rpc.js";
 import { HarnessEnablement } from "./harness-enablement.js";
@@ -271,6 +275,7 @@ import type { Readable, Writable } from "node:stream";
 import type {
   HarnessAdapter,
   HarnessAuthCapability,
+  HarnessModelCatalog,
   HarnessOutput,
   HarnessSession,
   HarnessSessionCapabilities,
@@ -1294,6 +1299,7 @@ export class AppServerHost {
   #accountControl: CodexAccountControl;
   #nativeAccountObserver: NativeAccountObserver | undefined;
   #externalAdapters: Map<ExternalHarnessId, HarnessAdapter>;
+  readonly #deferredCreateSelectionSessions = new WeakSet<HarnessSession>();
   #pluginDescriptors: HarnessPluginDescriptor[] = [];
   #usageOnlyAdapters: HarnessUsageStatisticsAdapter[] = [];
   #plugins: HarnessPluginRegistry | undefined;
@@ -10760,6 +10766,25 @@ export class AppServerHost {
     }
   }
 
+  async #ensureDeferredCreateSelectionCatalog(
+    thread: ExternalThread,
+  ): Promise<{ catalog: HarnessModelCatalog | undefined; deferredProbe: boolean }> {
+    if (!this.#deferredCreateSelectionSessions.has(thread.session)) {
+      return { catalog: thread.session.modelCatalog?.(), deferredProbe: false };
+    }
+    this.#deferredCreateSelectionSessions.delete(thread.session);
+    const liveCatalog = thread.session.modelCatalog?.();
+    if (liveCatalog || thread.record.nativeSessionRef) {
+      return { catalog: liveCatalog, deferredProbe: false };
+    }
+    const adapter = this.#externalAdapters.get(thread.harnessId);
+    if (!adapter) return { catalog: undefined, deferredProbe: true };
+    return {
+      catalog: await storedModelCatalog(adapter, { cwd: thread.record.cwd }),
+      deferredProbe: true,
+    };
+  }
+
   async #selectThreadModel(request: JsonRpcRequest): Promise<void> {
     const params = threadModelSelectParamsSchema.safeParse(request.params);
     if (!params.success) {
@@ -10795,6 +10820,7 @@ export class AppServerHost {
         (beforeRevision > 0 ||
           sameHarnessModelRef(currentModel, thread.session.initialState.effectiveModel));
       if (!unchanged) {
+        await this.#ensureDeferredCreateSelectionCatalog(thread);
         const result = await thread.session.execute({
           type: "model.select",
           model: params.data.model,
@@ -10932,15 +10958,19 @@ export class AppServerHost {
       return;
     }
     await this.#withConfigurationSelect(thread.id, async () => {
-      const selection = await normalizeAdapterSelection(
-        this.#externalAdapters.get(thread.harnessId),
-        {
-          model: thread.stateObserver.state.effectiveModel ?? thread.requestedModel,
-          thinkingOptionId: params.data.thinkingOptionId,
-        },
-        thread.record.cwd,
-        thread.session.modelCatalog?.(),
-      );
+      const { catalog, deferredProbe } = await this.#ensureDeferredCreateSelectionCatalog(thread);
+      const selection =
+        deferredProbe && !catalog
+          ? { thinkingOptionId: params.data.thinkingOptionId }
+          : await normalizeAdapterSelection(
+              this.#externalAdapters.get(thread.harnessId),
+              {
+                model: thread.stateObserver.state.effectiveModel ?? thread.requestedModel,
+                thinkingOptionId: params.data.thinkingOptionId,
+              },
+              thread.record.cwd,
+              catalog,
+            );
       const beforeRevision = thread.stateObserver.revision;
       const thinkingOptionId = selection.thinkingOptionId ?? params.data.thinkingOptionId;
       const unchanged =
@@ -11090,6 +11120,7 @@ export class AppServerHost {
       return;
     }
     await this.#withConfigurationSelect(thread.id, async () => {
+      await this.#ensureDeferredCreateSelectionCatalog(thread);
       const beforeRevision = thread.stateObserver.revision;
       const result = await thread.session.execute({
         type: "permissionMode.select",
@@ -11424,8 +11455,10 @@ export class AppServerHost {
     const requestedPermissionModeId = external?.permissionModeId;
     // Direct Model commands may encode session parameters that only the native Adapter can apply.
     const stored = group ? group.storedModel : inheritedRoleModel;
+    const deferSelectionInspect =
+      !group && !role && canDeferCreateSelectionInspect(adapter, external ?? {}, stored);
     const selection =
-      stored || external?.thinkingOptionId
+      (stored || external?.thinkingOptionId) && !deferSelectionInspect
         ? await normalizeAdapterSelection(adapter, external ?? {}, cwd, undefined, stored)
         : external;
     const requestedModel = stored ? selection?.model : external?.model;
@@ -11518,6 +11551,9 @@ export class AppServerHost {
           ...(requestedThinkingOptionId ? { requestedThinkingOptionId } : {}),
           ...(requestedPermissionModeId ? { requestedPermissionModeId } : {}),
         });
+        if (deferSelectionInspect) {
+          this.#deferredCreateSelectionSessions.add(session);
+        }
         if (prewarm) {
           this.#externalPrewarms.register(externalThread);
         }

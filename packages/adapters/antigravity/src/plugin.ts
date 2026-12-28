@@ -78,6 +78,7 @@ export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdap
           commandCatalog: ANTIGRAVITY_COMMAND_CATALOG,
           liveCommandCatalog: true,
           supportsAdditionalDirectories: true,
+          deferCreateSelectionInspect: true,
           environment,
           prepareMissingLaunchAgent: true,
           isInstalled: () => Boolean(resolveAntigravityExecutable({ environment })),

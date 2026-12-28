@@ -165,6 +165,7 @@ import {
   buildLocalThreadCountNodes,
   catalogOwnership,
   globalProjectionValues,
+  ownerModelSelection,
   type Draft,
   type OwnerConfigurationSnapshot,
   type WorkspaceCatalog,
@@ -1896,13 +1897,7 @@ export class ChSessions {
     view.log.setProjection("permissions", {
       currentValue: owner.effectivePermissionModeId ?? "",
     });
-    const selection = {
-      provider: harnessId,
-      model: owner.effectiveModel ? harnessModelRefKey(owner.effectiveModel) : "harness",
-      ...(owner.effectiveThinkingOptionId
-        ? { reasoningEffort: owner.effectiveThinkingOptionId }
-        : {}),
-    };
+    const selection = ownerModelSelection(harnessId, owner);
     view.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
   }
   private loadControls(
@@ -4022,6 +4017,7 @@ export class ChSessions {
         );
       const id = this.id(request.sessionId);
       const hostEpoch = this.hostEpoch;
+      let confirmedSelection: ModelSelection | undefined;
       const publish = (value: unknown) => {
         const configuration = harnessModelSelectionStateSchema.parse(value);
         if (!configuration.effectiveModel)
@@ -4030,19 +4026,14 @@ export class ChSessions {
         const state = this.threads.ensure(id);
         // Reads started before this acknowledgement cannot replace its confirmed state.
         state.configurationRevision = (state.configurationRevision ?? 0) + 1;
-        const selection = {
-          provider: owner.harnessId,
-          model: harnessModelRefKey(configuration.effectiveModel),
-          ...(configuration.effectiveThinkingOptionId
-            ? { reasoningEffort: configuration.effectiveThinkingOptionId }
-            : {}),
-        };
+        const selection = ownerModelSelection(owner.harnessId, configuration);
         const previousConfig = this.ownerConfigurations.get(id);
         this.ownerConfigurations.set(id, {
           effectiveModel: configuration.effectiveModel,
           effectiveThinkingOptionId: configuration.effectiveThinkingOptionId,
           effectivePermissionModeId: previousConfig?.effectivePermissionModeId,
         });
+        confirmedSelection = selection;
         state.view?.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
         return configuration;
       };
@@ -4071,7 +4062,9 @@ export class ChSessions {
             }),
           ),
         });
-      return {};
+      return !this.closed && this.hostEpoch === hostEpoch && confirmedSelection
+        ? { selected: confirmedSelection }
+        : {};
     });
     rpc.register("session/prompt", async (args, context) => {
       const request = requestOf<{

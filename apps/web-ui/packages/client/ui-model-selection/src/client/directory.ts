@@ -89,6 +89,7 @@ export class ModelDirectory {
   private generation = 0;
   private disposed = false;
   private projectedVersion = 0;
+  private acknowledgedEffort?: { selection: ModelSelection; projection: unknown };
   private optimisticSelection: ModelSelection | null = null;
   private pendingSource: "harness" | "model" | null = null;
   private draftInFlight: Promise<RemoteResult<void>> | undefined;
@@ -248,6 +249,12 @@ export class ModelDirectory {
     nextEffort,
   }: Omit<PendingDraftSubmission, "resolve">): Promise<RemoteResult<void>> {
     const startProjectedVersion = this.projectedVersion;
+    const effortOnly =
+      !this.isBlank() &&
+      roleSlug === undefined &&
+      previous?.provider === selection.provider &&
+      previous.model === selection.model;
+    const startProjection = this.projected.getSnapshot();
     const result = await this.sessions.selectModel({
       sessionId: this.sessionId,
       provider: selection.provider,
@@ -299,14 +306,18 @@ export class ModelDirectory {
     if (this.projectedVersion !== startProjectedVersion) {
       this.optimisticSelection = null;
     }
-    this.store.update((s) => {
-      s.status = "ready";
-      s.pending = null;
-      s.optimistic = false;
-      s.pendingSource = null;
-      s.error = null;
-    });
-    this.syncInputs();
+    const confirmed = result.value?.selected;
+    if (
+      effortOnly &&
+      !this.isBlank() &&
+      confirmed?.provider === selection.provider &&
+      confirmed.model === selection.model &&
+      this.projected.getSnapshot() === startProjection
+    ) {
+      // The unary acknowledgement can arrive before its matching follow frame.
+      this.acknowledgedEffort = { selection: confirmed, projection: startProjection };
+    }
+    this.syncInputs(true);
     if (!this.isBlank() && previous?.model !== selection.model) {
       this.catalog.refresh?.();
     }
@@ -319,6 +330,7 @@ export class ModelDirectory {
   resetConnected(): void {
     if (this.disposed) return;
     ++this.generation;
+    this.acknowledgedEffort = undefined;
     this.optimisticSelection = null;
     this.pendingSource = null;
     this.queuedDraftSubmission?.resolve({ ok: true, value: undefined });
@@ -350,10 +362,12 @@ export class ModelDirectory {
     }
   }
 
-  private syncInputs(): void {
+  private syncInputs(selectionSettled = false): void {
     if (this.disposed) return;
     const catalog = this.catalog.store.getSnapshot();
-    const projected = modelSelectionProjection(this.projected.getSnapshot());
+    const rawProjection = this.projected.getSnapshot();
+    const projected = modelSelectionProjection(rawProjection);
+    if (this.acknowledgedEffort?.projection !== rawProjection) this.acknowledgedEffort = undefined;
     const blank = this.isBlank();
     if (!blank) {
       this.optimisticSelection = null;
@@ -366,7 +380,10 @@ export class ModelDirectory {
     const optimistic = blank ? this.optimisticSelection : null;
     const intended = unresolvedProjected
       ? undefined
-      : (optimistic ?? projected.next ?? catalog.value?.default);
+      : (optimistic ??
+        this.acknowledgedEffort?.selection ??
+        projected.next ??
+        catalog.value?.default);
     const boundHarnessId = projected?.lastUsed?.provider ?? null;
     const harnesses = catalog.value?.groups ?? [];
     const groups = harnesses.filter((group) => group.id === (boundHarnessId ?? intended?.provider));
@@ -377,6 +394,7 @@ export class ModelDirectory {
         ? undefined
         : (reasoning?.efforts.find((level) => level.id === effort)?.name ?? effort);
     const currentSnapshot = this.store.getSnapshot();
+    const pending = selectionSettled ? null : currentSnapshot.pending;
     if (catalog.status !== "ready" || catalog.value === null || unresolvedProjected) {
       this.store.set({
         current:
@@ -397,14 +415,14 @@ export class ModelDirectory {
         modelFavorites: catalog.value?.modelFavorites ?? {},
         preferencesAvailable: catalog.value?.preferencesAvailable ?? false,
         status: catalog.status === "error" ? "error" : "loading",
-        pending: currentSnapshot.pending,
+        pending,
         optimistic: false,
         pendingSource: this.pendingSource,
         error: catalog.error,
       });
       return;
     }
-    const selection = optimistic ?? projected.next ?? catalog.value.default;
+    const selection = intended;
     // Provider is the legacy wire field for Harness identity. Native history fixes it;
     // before the first Turn, the Harness picker may change it through the same selection RPC.
     const routable =
@@ -429,9 +447,9 @@ export class ModelDirectory {
       rememberedSelections: catalog.value.rememberedSelections ?? {},
       modelFavorites: catalog.value.modelFavorites ?? {},
       preferencesAvailable: catalog.value.preferencesAvailable ?? false,
-      status: currentSnapshot.pending !== null ? "selecting" : "ready",
-      pending: currentSnapshot.pending,
-      optimistic: optimistic !== null && currentSnapshot.pending !== null,
+      status: pending !== null ? "selecting" : "ready",
+      pending,
+      optimistic: optimistic !== null && pending !== null,
       pendingSource: this.pendingSource,
       error: null,
     });

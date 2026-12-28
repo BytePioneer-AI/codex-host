@@ -4,12 +4,13 @@ import path from "node:path";
 
 import { codexhostDataDirectory } from "../external-clients.js";
 
-export const ARTIFACTS_SKILL_VERSION = 2;
+export const ARTIFACTS_SKILL_VERSION = 3;
 export const ARTIFACTS_SKILL_NAME = "codexhost-artifacts";
 const ARTIFACTS_SKILL_RELATIVE_PATH = path.join("skills", ARTIFACTS_SKILL_NAME, "SKILL.md");
 
 export const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "d0197d667ce107c07a5668e9ac57e5a3ecb2f7708a33945165f20eb8b15943c4",
+  "d1d341459d4af4b547e1cfa8537d9ebd2e7802927d9901bad736fcf2e8746aaf",
 ];
 
 export const CODEXHOST_ARTIFACTS_SKILL = `---
@@ -55,8 +56,13 @@ Use this CLI only inside a CodexHost-managed session (where \`CODEXHOST_CLI_PATH
     inline \`<script>\`, no external fonts/images/URLs).
   - Pass \`--entry diagram.svg\` when creating an SVG diagram (default entry is \`diagram.mmd\`).
 - **Offline static web bundles (\`--kind web\`)**:
-  - Rendered inside an offline sandbox with **\`connect-src 'none'\`**: all network requests
-    (\`fetch\`, \`XHR\`, \`WebSocket\`, external CDNs, remote fonts, remote images) are blocked.
+  - Rendered inside an offline opaque-origin \`about:srcdoc\` sandbox (\`origin === "null"\`, no
+    \`allow-same-origin\`) with **\`connect-src 'none'\`**: all network requests (\`fetch\`, \`XHR\`,
+    \`WebSocket\`, external CDNs, remote fonts, remote images) are blocked.
+  - Keep UI/slide/route state in JS memory rather than relying on \`history.pushState\`/\`replaceState\`
+    URL changes, \`localStorage\`/\`sessionStorage\`, or \`document.cookie\`, and guard optional
+    browser APIs (\`requestFullscreen()\`, \`window.print()\`, clipboard) with \`try/catch\` or
+    \`.catch()\` so bundles run cleanly both in preview and when exported or shared.
   - Bundle every script, stylesheet, image, and dataset inside the artifact using **relative
     paths** (e.g. \`./app.js\`, \`./styles.css\`, \`./assets/chart.png\`, \`./data.json\`) via
     \`--files-dir <dir>\` or \`--file relPath=localPath\`, or embed data inline as JSON/inline

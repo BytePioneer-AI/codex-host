@@ -715,15 +715,19 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     const first = await ensureArtifactsSkill({ dataDirectory: dataDir });
     expect(first.status).toBe("installed");
     expect(first.version).toBe(ARTIFACTS_SKILL_VERSION);
-    expect(ARTIFACTS_SKILL_VERSION).toBe(2);
+    expect(ARTIFACTS_SKILL_VERSION).toBe(3);
     expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
       "d0197d667ce107c07a5668e9ac57e5a3ecb2f7708a33945165f20eb8b15943c4",
+    );
+    expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
+      "d1d341459d4af4b547e1cfa8537d9ebd2e7802927d9901bad736fcf2e8746aaf",
     );
     expect(first.path).toBe(path.join(dataDir, "skills", "codexhost-artifacts", "SKILL.md"));
     const content = await readFile(first.path, "utf8");
     expect(content).toContain("codexhost artifact");
     expect(content).toContain("codexhost://artifact/<artifactId>");
     expect(content).toContain("connect-src 'none'");
+    expect(content).toContain("about:srcdoc");
     expect(content).toContain("diagram.mmd");
     expect(content).toContain("artifact comments <artifactId> list");
 

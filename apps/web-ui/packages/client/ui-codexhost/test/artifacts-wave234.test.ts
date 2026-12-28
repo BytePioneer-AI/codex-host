@@ -105,6 +105,10 @@ describe("Wave 1 polish & Wave 2 sandbox / diagram / promote", () => {
     expect(injected).toContain("form-action 'none'");
     expect(injected).toContain("--dsw-alias-bg-base:#111111;");
     expect(injected).toContain('"mountGeneration":7');
+    expect(injected).toContain("installOpaqueSandboxShims");
+    expect(injected).toContain("replaceState");
+    expect(injected).toContain("localStorage");
+    expect(injected).toContain('document,"cookie"');
   });
 
   it("resolves safe relative paths and rejects traversal or external URLs", () => {

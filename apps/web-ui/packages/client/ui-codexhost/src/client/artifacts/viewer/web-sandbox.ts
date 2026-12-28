@@ -146,6 +146,59 @@ function buildArtifactBridgeScript(
 var cfg=${cfg};
 var pickMode=false;
 var hoverBox=null;
+(function installOpaqueSandboxShims(){
+  try{
+    var hp=window.History&&window.History.prototype;
+    ["pushState","replaceState"].forEach(function(m){
+      var orig=hp&&hp[m];
+      if(typeof orig!=="function")return;
+      hp[m]=function(state,title){
+        try{return orig.apply(this,arguments);}
+        catch(err){
+          if(err&&err.name==="SecurityError"){
+            try{return orig.call(this,state,title);}catch(_){}
+            return;
+          }
+          throw err;
+        }
+      };
+    });
+  }catch(_){}
+  function makeMemStorage(){
+    var map=Object.create(null);
+    return {
+      get length(){return Object.keys(map).length;},
+      key:function(i){var ks=Object.keys(map);return i>=0&&i<ks.length?ks[i]:null;},
+      getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(map,k)?map[k]:null;},
+      setItem:function(k,v){map[String(k)]=String(v);},
+      removeItem:function(k){delete map[String(k)];},
+      clear:function(){map=Object.create(null);}
+    };
+  }
+  ["localStorage","sessionStorage"].forEach(function(name){
+    try{void window[name];}
+    catch(_){
+      try{Object.defineProperty(window,name,{configurable:true,enumerable:true,value:makeMemStorage()});}
+      catch(__){}
+    }
+  });
+  try{void document.cookie;}
+  catch(_){
+    try{
+      var cookies=Object.create(null);
+      Object.defineProperty(document,"cookie",{
+        configurable:true,
+        enumerable:true,
+        get:function(){return Object.keys(cookies).map(function(k){return k+"="+cookies[k];}).join("; ");},
+        set:function(v){
+          var pair=String(v||"").split(";")[0]||"";
+          var eq=pair.indexOf("=");
+          if(eq>0){cookies[pair.slice(0,eq).trim()]=pair.slice(eq+1).trim();}
+        }
+      });
+    }catch(__){}
+  }
+})();
 function post(type,extra){
   try{
     var msg={channel:cfg.frameChannel,mountGeneration:cfg.mountGeneration,type:type};

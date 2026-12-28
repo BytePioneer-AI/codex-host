@@ -352,6 +352,8 @@ export function ArtifactWebView({
               title={title}
               srcDoc={sandbox.srcDoc}
               sandbox="allow-scripts"
+              allow="fullscreen"
+              allowFullScreen
               referrerPolicy="no-referrer"
               style={{
                 width: iframeWidth,

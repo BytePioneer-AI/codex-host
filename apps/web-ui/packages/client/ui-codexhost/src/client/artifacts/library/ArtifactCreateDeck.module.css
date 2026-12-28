@@ -3,13 +3,13 @@
 .section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 20px;
+  gap: 8px;
+  margin-top: 16px;
 }
 
 .sectionShowcase {
   gap: 16px;
-  margin-top: 28px;
+  margin-top: 24px;
 }
 
 .headingGroup {
@@ -40,11 +40,11 @@
 .grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
 .gridShowcase {
-  gap: 16px;
+  gap: 14px;
 }
 
 /* ---- Compact mode (when library has artifacts) ---- */
@@ -52,9 +52,9 @@
 .compactCard {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
-  padding: 11px 14px;
+  padding: 9px 12px;
   border: none;
   border-radius: var(--dsw-radius-xl);
   background: var(--dsw-alias-bg-base);
@@ -112,9 +112,9 @@
 }
 
 .iconTileCompact {
-  width: 34px;
-  height: 34px;
-  border-radius: var(--dsw-radius-md);
+  width: 32px;
+  height: 32px;
+  border-radius: var(--dsw-radius-sm);
 }
 
 .iconTile {
@@ -128,10 +128,55 @@
   color: var(--dsw-alias-state-success-primary);
 }
 
+.iconTileCompact[data-kind="whiteboard"],
+.iconTile[data-kind="whiteboard"] {
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-blue-500) 68%, var(--dsw-static-red-500)) 12%,
+    transparent
+  );
+  color: color-mix(in srgb, var(--dsw-static-blue-600) 70%, var(--dsw-static-red-500));
+}
+
+:global(body[data-ds-dark-theme]) .iconTileCompact[data-kind="whiteboard"],
+:global(body[data-ds-dark-theme]) .iconTile[data-kind="whiteboard"] {
+  color: color-mix(in srgb, var(--dsw-static-blue-400) 68%, var(--dsw-static-red-400));
+}
+
 .iconTileCompact[data-kind="web"],
 .iconTile[data-kind="web"] {
   background: var(--dsw-alias-state-warn-tertiary);
   color: var(--dsw-alias-state-warn-label);
+}
+
+.iconTileCompact[data-kind="data"],
+.iconTile[data-kind="data"] {
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-green-500) 55%, var(--dsw-static-blue-500)) 12%,
+    transparent
+  );
+  color: color-mix(in srgb, var(--dsw-static-green-600) 56%, var(--dsw-static-blue-600));
+}
+
+:global(body[data-ds-dark-theme]) .iconTileCompact[data-kind="data"],
+:global(body[data-ds-dark-theme]) .iconTile[data-kind="data"] {
+  color: color-mix(in srgb, var(--dsw-static-green-400) 58%, var(--dsw-static-blue-400));
+}
+
+.iconTileCompact[data-kind="image"],
+.iconTile[data-kind="image"] {
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-red-500) 52%, var(--dsw-static-deepseek-500)) 12%,
+    transparent
+  );
+  color: color-mix(in srgb, var(--dsw-static-red-500) 52%, var(--dsw-static-deepseek-500));
+}
+
+:global(body[data-ds-dark-theme]) .iconTileCompact[data-kind="image"],
+:global(body[data-ds-dark-theme]) .iconTile[data-kind="image"] {
+  color: color-mix(in srgb, var(--dsw-static-red-400) 52%, var(--dsw-static-deepseek-400));
 }
 
 .compactText {
@@ -274,6 +319,25 @@
     color-mix(in srgb, var(--dsw-alias-bg-module-platform) 78%, var(--dsw-alias-bg-base));
 }
 
+.showcaseStage[data-kind="whiteboard"] {
+  background:
+    radial-gradient(
+      92% 76% at 14% 96%,
+      color-mix(
+        in srgb,
+        color-mix(in srgb, var(--dsw-static-blue-500) 64%, var(--dsw-static-red-400)) 24%,
+        transparent
+      ),
+      transparent 72%
+    ),
+    radial-gradient(
+      84% 72% at 92% 84%,
+      color-mix(in srgb, var(--dsw-static-deepseek-300) 24%, transparent),
+      transparent 70%
+    ),
+    color-mix(in srgb, var(--dsw-alias-bg-module-platform) 78%, var(--dsw-alias-bg-base));
+}
+
 .showcaseStage[data-kind="web"] {
   background:
     radial-gradient(
@@ -284,6 +348,40 @@
     radial-gradient(
       84% 72% at 92% 84%,
       color-mix(in srgb, var(--dsw-static-blue-400) 20%, transparent),
+      transparent 70%
+    ),
+    color-mix(in srgb, var(--dsw-alias-bg-module-platform) 78%, var(--dsw-alias-bg-base));
+}
+
+.showcaseStage[data-kind="data"] {
+  background:
+    radial-gradient(
+      92% 76% at 14% 96%,
+      color-mix(
+        in srgb,
+        color-mix(in srgb, var(--dsw-static-green-450) 56%, var(--dsw-static-blue-400)) 24%,
+        transparent
+      ),
+      transparent 72%
+    ),
+    radial-gradient(
+      84% 72% at 92% 84%,
+      color-mix(in srgb, var(--dsw-static-blue-400) 20%, transparent),
+      transparent 70%
+    ),
+    color-mix(in srgb, var(--dsw-alias-bg-module-platform) 78%, var(--dsw-alias-bg-base));
+}
+
+.showcaseStage[data-kind="image"] {
+  background:
+    radial-gradient(
+      92% 76% at 14% 96%,
+      color-mix(in srgb, var(--dsw-static-red-400) 22%, transparent),
+      transparent 72%
+    ),
+    radial-gradient(
+      84% 72% at 92% 84%,
+      color-mix(in srgb, var(--dsw-static-amber-400) 22%, transparent),
       transparent 70%
     ),
     color-mix(in srgb, var(--dsw-alias-bg-module-platform) 78%, var(--dsw-alias-bg-base));
@@ -319,6 +417,25 @@
     color-mix(in srgb, var(--dsw-alias-bg-base) 82%, var(--dsw-alias-bg-layer-1));
 }
 
+:global(body[data-ds-dark-theme]) .showcaseStage[data-kind="whiteboard"] {
+  background:
+    radial-gradient(
+      92% 76% at 14% 96%,
+      color-mix(
+        in srgb,
+        color-mix(in srgb, var(--dsw-static-blue-400) 64%, var(--dsw-static-red-400)) 22%,
+        transparent
+      ),
+      transparent 74%
+    ),
+    radial-gradient(
+      84% 72% at 92% 84%,
+      color-mix(in srgb, var(--dsw-static-deepseek-400) 18%, transparent),
+      transparent 72%
+    ),
+    color-mix(in srgb, var(--dsw-alias-bg-base) 82%, var(--dsw-alias-bg-layer-1));
+}
+
 :global(body[data-ds-dark-theme]) .showcaseStage[data-kind="web"] {
   background:
     radial-gradient(
@@ -329,6 +446,40 @@
     radial-gradient(
       84% 72% at 92% 84%,
       color-mix(in srgb, var(--dsw-static-blue-400) 18%, transparent),
+      transparent 72%
+    ),
+    color-mix(in srgb, var(--dsw-alias-bg-base) 82%, var(--dsw-alias-bg-layer-1));
+}
+
+:global(body[data-ds-dark-theme]) .showcaseStage[data-kind="data"] {
+  background:
+    radial-gradient(
+      92% 76% at 14% 96%,
+      color-mix(
+        in srgb,
+        color-mix(in srgb, var(--dsw-static-green-400) 56%, var(--dsw-static-blue-400)) 22%,
+        transparent
+      ),
+      transparent 74%
+    ),
+    radial-gradient(
+      84% 72% at 92% 84%,
+      color-mix(in srgb, var(--dsw-static-blue-400) 18%, transparent),
+      transparent 72%
+    ),
+    color-mix(in srgb, var(--dsw-alias-bg-base) 82%, var(--dsw-alias-bg-layer-1));
+}
+
+:global(body[data-ds-dark-theme]) .showcaseStage[data-kind="image"] {
+  background:
+    radial-gradient(
+      92% 76% at 14% 96%,
+      color-mix(in srgb, var(--dsw-static-red-400) 20%, transparent),
+      transparent 74%
+    ),
+    radial-gradient(
+      84% 72% at 92% 84%,
+      color-mix(in srgb, var(--dsw-static-amber-400) 18%, transparent),
       transparent 72%
     ),
     color-mix(in srgb, var(--dsw-alias-bg-base) 82%, var(--dsw-alias-bg-layer-1));
@@ -577,7 +728,367 @@
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
 }
 
-@media (max-width: 820px) {
+/* ---- Pure-CSS miniature: Whiteboard canvas ---- */
+
+.whiteboardBoard {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 12px 14px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-sm);
+  background-color: var(--dsw-alias-bg-base);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--dsw-alias-label-primary) 13%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 10px 10px;
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--dsw-alias-border-l2) 72%, transparent),
+    var(--dsw-shadow-lv1);
+}
+
+:global(body[data-ds-dark-theme]) .whiteboardBoard {
+  background-color: var(--dsw-alias-bg-layer-2);
+}
+
+.whiteboardRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+}
+
+.whiteboardBlock {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  width: 68px;
+  height: 44px;
+  padding: 8px 10px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-sm);
+  box-shadow: var(--dsw-shadow-lv1);
+}
+
+.whiteboardBlockPrimary {
+  transform: translateY(-6px) rotate(-2deg);
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-blue-500) 68%, var(--dsw-static-red-400)) 16%,
+    var(--dsw-alias-bg-base)
+  );
+  border: 1px solid
+    color-mix(
+      in srgb,
+      color-mix(in srgb, var(--dsw-static-blue-600) 68%, var(--dsw-static-red-500)) 46%,
+      transparent
+    );
+}
+
+:global(body[data-ds-dark-theme]) .whiteboardBlockPrimary {
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-blue-400) 66%, var(--dsw-static-red-400)) 18%,
+    var(--dsw-alias-bg-layer-1)
+  );
+}
+
+.whiteboardBlockSecondary {
+  transform: translateY(7px) rotate(1.5deg);
+  background: color-mix(in srgb, var(--dsw-static-amber-400) 16%, var(--dsw-alias-bg-base));
+  border: 1px solid color-mix(in srgb, var(--dsw-static-amber-500) 48%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .whiteboardBlockSecondary {
+  background: color-mix(in srgb, var(--dsw-static-amber-400) 16%, var(--dsw-alias-bg-layer-1));
+}
+
+.whiteboardStroke {
+  width: 78%;
+  height: 4px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-blue-600) 68%, var(--dsw-static-red-500)) 56%,
+    transparent
+  );
+}
+
+.whiteboardBlockSecondary .whiteboardStroke {
+  background: color-mix(in srgb, var(--dsw-static-amber-600) 62%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .whiteboardStroke {
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-blue-400) 68%, var(--dsw-static-red-400)) 68%,
+    transparent
+  );
+}
+
+:global(body[data-ds-dark-theme]) .whiteboardBlockSecondary .whiteboardStroke {
+  background: color-mix(in srgb, var(--dsw-static-amber-400) 68%, transparent);
+}
+
+.whiteboardStrokeShort {
+  width: 50%;
+  height: 3px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 16%, transparent);
+}
+
+.whiteboardSketchLink {
+  position: relative;
+  width: 34px;
+  height: 0;
+  margin: 0 -2px;
+  border-top: 2px dashed
+    color-mix(
+      in srgb,
+      color-mix(in srgb, var(--dsw-static-blue-500) 64%, var(--dsw-static-red-400)) 58%,
+      transparent
+    );
+  transform: rotate(18deg);
+}
+
+.whiteboardSketchDot {
+  position: absolute;
+  right: -3px;
+  top: -4px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-static-blue-500) 64%, var(--dsw-static-red-400));
+}
+
+/* ---- Pure-CSS miniature: Data table ---- */
+
+.dataSheet {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding: 9px 10px;
+  box-sizing: border-box;
+  gap: 7px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-base);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--dsw-alias-border-l2) 72%, transparent),
+    var(--dsw-shadow-lv1);
+}
+
+:global(body[data-ds-dark-theme]) .dataSheet {
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.dataToolbar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dataPill {
+  width: 24px;
+  height: 7px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+}
+
+.dataPillActive {
+  width: 32px;
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-green-500) 56%, var(--dsw-static-blue-500)) 34%,
+    transparent
+  );
+}
+
+.dataPillMuted {
+  margin-left: auto;
+  width: 16px;
+  height: 7px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+}
+
+.dataHeaderRow {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: var(--dsw-radius-xs);
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-green-500) 54%, var(--dsw-static-blue-500)) 10%,
+    transparent
+  );
+}
+
+.dataHeaderCell {
+  width: 72%;
+  height: 4px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-green-600) 56%, var(--dsw-static-blue-600)) 52%,
+    transparent
+  );
+}
+
+:global(body[data-ds-dark-theme]) .dataHeaderCell {
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-green-400) 56%, var(--dsw-static-blue-400)) 58%,
+    transparent
+  );
+}
+
+.dataBody {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 auto;
+}
+
+.dataRow {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 0;
+  padding: 0 6px;
+  border-radius: var(--dsw-radius-xs);
+}
+
+.dataRowStripe {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
+}
+
+.dataCell {
+  width: 82%;
+  height: 4px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 13%, transparent);
+}
+
+.dataCellShort {
+  width: 54%;
+  height: 4px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+}
+
+.dataCellAccent {
+  width: 66%;
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-green-500) 56%, var(--dsw-static-blue-500)) 44%,
+    transparent
+  );
+}
+
+/* ---- Pure-CSS miniature: Visual image frame ---- */
+
+.imageFrame {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  width: 86%;
+  height: 92%;
+  padding: 6px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-base);
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width)
+      color-mix(in srgb, var(--dsw-alias-border-l2) 72%, transparent),
+    var(--dsw-shadow-lv1);
+}
+
+:global(body[data-ds-dark-theme]) .imageFrame {
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.imageArt {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: var(--dsw-radius-xs);
+  background: linear-gradient(
+    165deg,
+    color-mix(in srgb, var(--dsw-static-amber-400) 24%, var(--dsw-alias-bg-base)) 0%,
+    color-mix(in srgb, var(--dsw-static-red-400) 24%, var(--dsw-alias-bg-base)) 58%,
+    color-mix(in srgb, var(--dsw-static-deepseek-400) 22%, var(--dsw-alias-bg-base)) 100%
+  );
+}
+
+:global(body[data-ds-dark-theme]) .imageArt {
+  background: linear-gradient(
+    165deg,
+    color-mix(in srgb, var(--dsw-static-amber-400) 22%, var(--dsw-alias-bg-layer-1)) 0%,
+    color-mix(in srgb, var(--dsw-static-red-400) 22%, var(--dsw-alias-bg-layer-1)) 58%,
+    color-mix(in srgb, var(--dsw-static-deepseek-400) 24%, var(--dsw-alias-bg-layer-1)) 100%
+  );
+}
+
+.imageSun {
+  position: absolute;
+  top: 14%;
+  right: 18%;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--dsw-radius-pill);
+  background: radial-gradient(
+    circle at 38% 38%,
+    color-mix(in srgb, var(--dsw-static-amber-100) 88%, var(--dsw-static-amber-400)),
+    color-mix(in srgb, var(--dsw-static-amber-400) 84%, var(--dsw-static-red-400))
+  );
+  box-shadow: var(--dsw-shadow-lv1);
+}
+
+.imagePeakBack {
+  position: absolute;
+  left: -8%;
+  right: 16%;
+  bottom: 0;
+  height: 54%;
+  clip-path: polygon(0% 100%, 42% 16%, 100% 100%);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--dsw-static-red-400) 44%, var(--dsw-static-deepseek-400)),
+    color-mix(in srgb, var(--dsw-static-deepseek-500) 48%, transparent)
+  );
+}
+
+.imagePeakFront {
+  position: absolute;
+  left: 24%;
+  right: -10%;
+  bottom: 0;
+  height: 46%;
+  clip-path: polygon(0% 100%, 54% 10%, 100% 100%);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--dsw-static-red-500) 50%, var(--dsw-static-deepseek-500)),
+    color-mix(in srgb, var(--dsw-static-deepseek-600) 68%, transparent)
+  );
+}
+
+@media (max-width: 900px) {
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
   .grid {
     grid-template-columns: minmax(0, 1fr);
   }

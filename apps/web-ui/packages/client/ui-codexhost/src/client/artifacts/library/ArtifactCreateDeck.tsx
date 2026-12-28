@@ -1,11 +1,19 @@
 /** Adaptive quick-create deck: lush showcase cards when the library is empty, compact horizontal tiles once populated. */
 import { useMemo, type ReactNode } from "react";
 import clsx from "clsx";
-import { BrowserIcon, File02Icon, WorkflowSquare01Icon } from "@hugeicons/core-free-icons";
-import type { ArtifactKind } from "@codexhost/shared-contracts/artifacts";
+import {
+  BrowserIcon,
+  File02Icon,
+  Image01Icon,
+  PencilEdit02Icon,
+  Table01Icon,
+  WorkflowSquare01Icon,
+} from "@hugeicons/core-free-icons";
 import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ArtifactsTranslate } from "../locales.ts";
 import css from "./ArtifactCreateDeck.module.css";
+
+type CreateDeckCardId = "document" | "diagram" | "whiteboard" | "web" | "data" | "image";
 
 export interface ArtifactCreateDeckProps {
   readonly mode: "compact" | "showcase";
@@ -17,7 +25,7 @@ function ShowcaseMockup({
   kind,
   label,
 }: {
-  readonly kind: ArtifactKind;
+  readonly kind: CreateDeckCardId;
   readonly label: string;
 }): ReactNode {
   if (kind === "document") {
@@ -58,6 +66,72 @@ function ShowcaseMockup({
     );
   }
 
+  if (kind === "whiteboard") {
+    return (
+      <div className={css.whiteboardBoard} aria-hidden="true">
+        <div className={css.whiteboardRow}>
+          <span className={clsx(css.whiteboardBlock, css.whiteboardBlockPrimary)}>
+            <span className={css.whiteboardStroke} />
+            <span className={css.whiteboardStrokeShort} />
+          </span>
+          <span className={css.whiteboardSketchLink}>
+            <span className={css.whiteboardSketchDot} />
+          </span>
+          <span className={clsx(css.whiteboardBlock, css.whiteboardBlockSecondary)}>
+            <span className={css.whiteboardStroke} />
+            <span className={css.whiteboardStrokeShort} />
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (kind === "data") {
+    return (
+      <div className={css.dataSheet} aria-hidden="true">
+        <div className={css.dataToolbar}>
+          <span className={clsx(css.dataPill, css.dataPillActive)} />
+          <span className={css.dataPill} />
+          <span className={css.dataPillMuted} />
+        </div>
+        <div className={css.dataHeaderRow}>
+          <span className={css.dataHeaderCell} />
+          <span className={css.dataHeaderCell} />
+          <span className={css.dataHeaderCell} />
+        </div>
+        <div className={css.dataBody}>
+          <div className={css.dataRow}>
+            <span className={css.dataCell} />
+            <span className={clsx(css.dataCell, css.dataCellAccent)} />
+            <span className={css.dataCellShort} />
+          </div>
+          <div className={clsx(css.dataRow, css.dataRowStripe)}>
+            <span className={css.dataCell} />
+            <span className={css.dataCellShort} />
+            <span className={css.dataCell} />
+          </div>
+          <div className={css.dataRow}>
+            <span className={css.dataCellShort} />
+            <span className={css.dataCell} />
+            <span className={clsx(css.dataCell, css.dataCellAccent)} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (kind === "image") {
+    return (
+      <div className={css.imageFrame} aria-hidden="true">
+        <div className={css.imageArt}>
+          <span className={css.imageSun} />
+          <span className={css.imagePeakBack} />
+          <span className={css.imagePeakFront} />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={css.webFrame} aria-hidden="true">
       <div className={css.webChrome}>
@@ -85,25 +159,46 @@ export function ArtifactCreateDeck({ mode, onCreate, t }: ArtifactCreateDeckProp
     () =>
       [
         {
-          kind: "document" as ArtifactKind,
+          id: "document" as CreateDeckCardId,
           icon: File02Icon,
-          title: t("kind.document"),
+          title: t("library.createDocTitle"),
           desc: t("library.createDocDesc"),
           prompt: t("library.createDocPrompt"),
         },
         {
-          kind: "diagram" as ArtifactKind,
+          id: "diagram" as CreateDeckCardId,
           icon: WorkflowSquare01Icon,
-          title: t("kind.diagram"),
+          title: t("library.createDiagramTitle"),
           desc: t("library.createDiagramDesc"),
           prompt: t("library.createDiagramPrompt"),
         },
         {
-          kind: "web" as ArtifactKind,
+          id: "whiteboard" as CreateDeckCardId,
+          icon: PencilEdit02Icon,
+          title: t("library.createWhiteboardTitle"),
+          desc: t("library.createWhiteboardDesc"),
+          prompt: t("library.createWhiteboardPrompt"),
+        },
+        {
+          id: "web" as CreateDeckCardId,
           icon: BrowserIcon,
-          title: t("kind.web"),
+          title: t("library.createWebTitle"),
           desc: t("library.createWebDesc"),
           prompt: t("library.createWebPrompt"),
+        },
+        {
+          id: "data" as CreateDeckCardId,
+          icon: Table01Icon,
+          title: t("library.createDataTitle"),
+          desc: t("library.createDataDesc"),
+          prompt: t("library.createDataPrompt"),
+        },
+        {
+          id: "image" as CreateDeckCardId,
+          icon: Image01Icon,
+          title: t("library.createImageTitle"),
+          desc: t("library.createImageDesc"),
+          prompt: t("library.createImagePrompt"),
         },
       ] as const,
     [t],
@@ -126,15 +221,15 @@ export function ArtifactCreateDeck({ mode, onCreate, t }: ArtifactCreateDeckProp
         {entries.map((entry) =>
           isShowcase ? (
             <button
-              key={entry.kind}
+              key={entry.id}
               type="button"
               className={css.showcaseCard}
-              data-kind={entry.kind}
+              data-kind={entry.id}
               onClick={() => onCreate(entry.prompt)}
             >
               <div className={css.showcaseHeader}>
                 <div className={css.showcaseTitleRow}>
-                  <span className={css.iconTile} data-kind={entry.kind} aria-hidden="true">
+                  <span className={css.iconTile} data-kind={entry.id} aria-hidden="true">
                     <UiIcon icon={entry.icon} size={15} />
                   </span>
                   <span className={css.showcaseTitle}>{entry.title}</span>
@@ -142,22 +237,22 @@ export function ArtifactCreateDeck({ mode, onCreate, t }: ArtifactCreateDeckProp
                 <span className={css.showcaseDesc}>{entry.desc}</span>
               </div>
 
-              <div className={css.showcaseStage} data-kind={entry.kind}>
+              <div className={css.showcaseStage} data-kind={entry.id}>
                 <div className={css.showcaseCanvas}>
-                  <ShowcaseMockup kind={entry.kind} label={entry.title} />
+                  <ShowcaseMockup kind={entry.id} label={entry.title} />
                 </div>
               </div>
             </button>
           ) : (
             <button
-              key={entry.kind}
+              key={entry.id}
               type="button"
               className={css.compactCard}
-              data-kind={entry.kind}
+              data-kind={entry.id}
               onClick={() => onCreate(entry.prompt)}
             >
-              <span className={css.iconTileCompact} data-kind={entry.kind} aria-hidden="true">
-                <UiIcon icon={entry.icon} size={16} />
+              <span className={css.iconTileCompact} data-kind={entry.id} aria-hidden="true">
+                <UiIcon icon={entry.icon} size={15} />
               </span>
               <span className={css.compactText}>
                 <span className={css.compactTitle}>{entry.title}</span>

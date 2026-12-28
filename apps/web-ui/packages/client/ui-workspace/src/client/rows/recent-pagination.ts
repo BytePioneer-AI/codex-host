@@ -1,5 +1,5 @@
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceBrowserProps } from "../contract/slots.ts";
 import type { GroupNode } from "../tree.ts";
 import {
@@ -49,8 +49,9 @@ export function catalogPaginationKey(list: CatalogPaginationSnapshot): string {
 export function recentCanContinue(
   pagesRequested: number,
   listErrorPage: SessionListState["listErrorPage"],
+  stalled = false,
 ): boolean {
-  return pagesRequested >= RECENT_AUTO_PREFETCH_PAGE_LIMIT || listErrorPage === "more";
+  return stalled || pagesRequested >= RECENT_AUTO_PREFETCH_PAGE_LIMIT || listErrorPage === "more";
 }
 
 export function useRecentPagination({
@@ -108,15 +109,15 @@ export function useRecentPagination({
   );
   const recentPrefetchKey = shouldPrefetchRecent ? catalogPaginationKey(catalogList) : null;
   const recentPrefetchRef = useRef<string | null>(null);
-  const recentAutoPageCountRef = useRef(0);
-  const recentAutoDisabledRef = useRef(false);
+  const [recentAutoPageCount, setRecentAutoPageCount] = useState(0);
+  const [recentAutoDisabled, setRecentAutoDisabled] = useState(false);
   const recentExpanded = recentGroup?.expanded === true;
 
   useEffect(() => {
     if (!recentExpanded) {
       recentPrefetchRef.current = null;
-      recentAutoPageCountRef.current = 0;
-      recentAutoDisabledRef.current = false;
+      setRecentAutoPageCount((count) => (count === 0 ? count : 0));
+      setRecentAutoDisabled((disabled) => (disabled ? false : disabled));
       return;
     }
     if (
@@ -124,26 +125,40 @@ export function useRecentPagination({
       recentPrefetchRef.current === recentPrefetchKey ||
       list.loading ||
       (list.listError !== null && list.listError !== undefined) ||
-      recentAutoDisabledRef.current ||
-      recentAutoPageCountRef.current >= RECENT_AUTO_PREFETCH_PAGE_LIMIT
+      recentAutoDisabled ||
+      recentAutoPageCount >= RECENT_AUTO_PREFETCH_PAGE_LIMIT
     ) {
       return;
     }
     recentPrefetchRef.current = recentPrefetchKey;
-    recentAutoPageCountRef.current += 1;
+    setRecentAutoPageCount((count) => count + 1);
     loadMoreSessions();
-  }, [list.listError, list.loading, loadMoreSessions, recentExpanded, recentPrefetchKey]);
+  }, [
+    list.listError,
+    list.loading,
+    loadMoreSessions,
+    recentAutoDisabled,
+    recentAutoPageCount,
+    recentExpanded,
+    recentPrefetchKey,
+  ]);
 
   const continueRecent = useCallback(() => {
-    recentAutoDisabledRef.current = true;
+    setRecentAutoDisabled(true);
   }, []);
+  const recentPrefetchStalled =
+    recentPrefetchKey !== null &&
+    recentPrefetchRef.current === recentPrefetchKey &&
+    recentAutoPageCount > 0 &&
+    !list.loading &&
+    (list.listError === null || list.listError === undefined);
   const canContinue =
     recentExpanded &&
     recentWindow?.hiddenCount === 0 &&
     recentHasMore &&
     recentCrossesWatermark &&
-    (recentAutoDisabledRef.current ||
-      recentCanContinue(recentAutoPageCountRef.current, list.listErrorPage));
+    (recentAutoDisabled ||
+      recentCanContinue(recentAutoPageCount, list.listErrorPage, recentPrefetchStalled));
 
   return { canContinue, continueRecent };
 }

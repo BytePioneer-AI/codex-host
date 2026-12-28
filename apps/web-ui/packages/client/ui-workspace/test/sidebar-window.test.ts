@@ -124,6 +124,7 @@ it("keeps a manual Recent continuation after the automatic page budget", () => {
   assert.equal(recentCanContinue(RECENT_AUTO_PREFETCH_PAGE_LIMIT - 1, null), false);
   assert.equal(recentCanContinue(RECENT_AUTO_PREFETCH_PAGE_LIMIT, null), true);
   assert.equal(recentCanContinue(0, "more"), true);
+  assert.equal(recentCanContinue(1, null, true), true);
 });
 
 it("does not request workspace auto-fill when active conversations keep 5 loaded rows full", () => {

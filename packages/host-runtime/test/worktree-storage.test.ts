@@ -51,7 +51,36 @@ import {
   setWorktreeStorageSettings,
   type WorktreeStorageOptions,
 } from "../src/worktree-storage.js";
-import { measureDirectoryBytes, WORKTREE_SIZE_CACHE_FILE } from "../src/worktree-storage-sizing.js";
+import {
+  measureDirectoryBytes,
+  measureDirectoryBytesUncached,
+  WORKTREE_SIZE_CACHE_FILE,
+} from "../src/worktree-storage-sizing.js";
+
+const mockState = vi.hoisted(() => ({
+  execDu: null as null | typeof execFile,
+}));
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const { promisify: nodePromisify } = await import("node:util");
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const execFileWrapper = ((...args: Parameters<typeof actual.execFile>) => {
+    if (args[0] === "du" && mockState.execDu) {
+      return mockState.execDu(...args);
+    }
+    return actual.execFile(...args);
+  }) as typeof actual.execFile;
+  const customPromisify = (actual.execFile as unknown as Record<symbol, unknown>)[
+    nodePromisify.custom
+  ];
+  if (customPromisify) {
+    Object.defineProperty(execFileWrapper, nodePromisify.custom, { value: customPromisify });
+  }
+  return {
+    ...actual,
+    execFile: execFileWrapper,
+  };
+});
 
 const execFileAsync = promisify(execFile);
 const TWO_DAYS_MS = 48 * 60 * 60 * 1000;
@@ -103,6 +132,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  mockState.execDu = null;
   await rm(tempRoot, { recursive: true, force: true });
 });
 
@@ -942,5 +972,61 @@ describe("storage summary, safe cache cleanup, and controlled folder open", () =
     for (const entry of res.entries) {
       expect(entry.sizeBytes).toBeGreaterThanOrEqual(10_100);
     }
+  });
+
+  it("chunks large du target lists within ARG_MAX bounds and turns synchronous spawn errors into null without JS fallback", async () => {
+    const wtDir = path.join(tempRoot, "many-siblings-wt");
+    await mkdir(path.join(wtDir, "apps", "web", "node_modules"), { recursive: true });
+    await writeFile(path.join(wtDir, "apps", "web", "node_modules", "skip.bin"), "s".repeat(4096));
+    const fileCount = 1200;
+    const fileNamePrefix = "sibling-entry-name-with-padding-";
+    await Promise.all(
+      Array.from({ length: fileCount }, (_, index) =>
+        writeFile(path.join(wtDir, `${fileNamePrefix}${index}.txt`), "x"),
+      ),
+    );
+
+    const batches: string[][] = [];
+    mockState.execDu = ((_cmd: unknown, args: unknown, _opts: unknown, cb: unknown) => {
+      const argList = args as readonly string[];
+      const sepIndex = argList.indexOf("--");
+      const targetArgs = sepIndex >= 0 ? argList.slice(sepIndex + 1) : [...argList];
+      batches.push(targetArgs);
+      const callback = cb as (error: Error | null, stdout: string, stderr: string) => void;
+      queueMicrotask(() => {
+        const output = targetArgs.map((target) => `1\t${target}`).join("\n");
+        callback(null, output, "");
+      });
+      return undefined;
+    }) as unknown as typeof execFile;
+
+    const totalBytes = await measureDirectoryBytesUncached(wtDir, {
+      excludeRelativePaths: ["apps/web/node_modules"],
+      platform: "darwin",
+    });
+
+    expect(batches.length).toBeGreaterThan(1);
+    for (const batch of batches) {
+      expect(batch.length).toBeLessThanOrEqual(512);
+      const batchBytes = batch.reduce((sum, item) => sum + Buffer.byteLength(item, "utf8") + 16, 0);
+      expect(batchBytes).toBeLessThanOrEqual(64 * 1024);
+    }
+    const seenTargets = batches.flat();
+    expect(seenTargets).toHaveLength(fileCount);
+    expect(seenTargets.some((target) => target.endsWith("node_modules"))).toBe(false);
+    expect(totalBytes).toBe(fileCount * 1024);
+
+    // Synchronous spawn E2BIG must be converted to a failed measurement (null), not thrown or JS-traversed.
+    mockState.execDu = (() => {
+      const err = new Error("spawn E2BIG") as NodeJS.ErrnoException;
+      err.code = "E2BIG";
+      throw err;
+    }) as unknown as typeof execFile;
+
+    const failedBytes = await measureDirectoryBytesUncached(wtDir, {
+      excludeRelativePaths: ["apps/web/node_modules"],
+      platform: "darwin",
+    });
+    expect(failedBytes).toBeNull();
   });
 });

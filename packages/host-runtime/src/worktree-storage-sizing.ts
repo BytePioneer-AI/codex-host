@@ -17,6 +17,10 @@ const DISK_SIZE_CACHE_MAX_ENTRIES = 500;
 const DU_SINGLE_TIMEOUT_MS = 20_000;
 const DU_LIGHTWEIGHT_TIMEOUT_MS = 15_000;
 const DU_HEAVY_SAMPLE_TIMEOUT_MS = 15_000;
+const DU_MAX_TARGETS_PER_BATCH = 512;
+const DU_MAX_ARGS_BYTES = 64 * 1024;
+const DU_MAX_ARGS_BYTES_WIN32 = 16 * 1024;
+const DU_ARG_OVERHEAD_BYTES = 16;
 const HEAVY_DIR_SCAN_MAX_DEPTH = 2;
 const WORKTREE_FINGERPRINT_CHILDREN = ["node_modules", "target", ".git"] as const;
 
@@ -233,7 +237,126 @@ function buildDuExcludeArgs(excludeNames: readonly string[], platform: NodeJS.Pl
   return excludeNames.map((name) => `--exclude=${name}`);
 }
 
-export function runDuSkBytes(
+function classifyDuError(error: unknown, aborted: boolean): DuOutcome {
+  if (aborted) return { status: "aborted" };
+  const err = (error && typeof error === "object" ? error : {}) as NodeJS.ErrnoException & {
+    killed?: boolean;
+    signal?: NodeJS.Signals | null;
+  };
+  if (err.name === "AbortError" || err.code === "ABORT_ERR") {
+    return { status: "aborted" };
+  }
+  if (
+    err.killed === true ||
+    err.code === "ETIMEDOUT" ||
+    err.signal === "SIGTERM" ||
+    err.signal === "SIGKILL"
+  ) {
+    return { status: "timeout" };
+  }
+  if (err.code === "ENOENT") {
+    return { status: "unavailable" };
+  }
+  return { status: "error" };
+}
+
+function chunkDuTargets(
+  targets: readonly string[],
+  options: {
+    readonly baseBytes: number;
+    readonly maxBytes: number;
+    readonly maxTargets: number;
+  },
+): string[][] {
+  const maxTargets = Math.max(1, options.maxTargets);
+  const batches: string[][] = [];
+  let current: string[] = [];
+  let currentBytes = options.baseBytes;
+
+  for (const target of targets) {
+    const targetBytes = Buffer.byteLength(target, "utf8") + DU_ARG_OVERHEAD_BYTES;
+    if (
+      current.length > 0 &&
+      (current.length >= maxTargets || currentBytes + targetBytes > options.maxBytes)
+    ) {
+      batches.push(current);
+      current = [];
+      currentBytes = options.baseBytes;
+    }
+    current.push(target);
+    currentBytes += targetBytes;
+  }
+
+  if (current.length > 0) {
+    batches.push(current);
+  }
+  return batches;
+}
+
+function runDuSkBytesBatch(
+  targets: readonly string[],
+  options: {
+    readonly excludeArgs: readonly string[];
+    readonly timeoutMs: number;
+    readonly signal?: AbortSignal;
+  },
+): Promise<DuOutcome> {
+  if (targets.length === 0) return Promise.resolve({ status: "ok", bytes: 0 });
+  if (options.signal?.aborted) return Promise.resolve({ status: "aborted" });
+  const args = ["-sk", ...options.excludeArgs, "--", ...targets];
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (outcome: DuOutcome): void => {
+      if (settled) return;
+      settled = true;
+      resolve(outcome);
+    };
+
+    try {
+      const child = execFile(
+        "du",
+        args,
+        {
+          timeout: options.timeoutMs,
+          maxBuffer: 4 * 1024 * 1024,
+          windowsHide: true,
+          ...(options.signal ? { signal: options.signal } : {}),
+        },
+        (error, stdout) => {
+          if (options.signal?.aborted) {
+            finish({ status: "aborted" });
+            return;
+          }
+          if (error) {
+            const classified = classifyDuError(error, false);
+            if (classified.status !== "error" || !stdout) {
+              finish(classified);
+              return;
+            }
+          }
+          let totalKib = 0;
+          let parsedAny = false;
+          for (const line of stdout.split(/\r?\n/u)) {
+            const match = /^\s*(\d+)\s+/u.exec(line);
+            if (match?.[1]) {
+              totalKib += Number(match[1]);
+              parsedAny = true;
+            }
+          }
+          finish(parsedAny ? { status: "ok", bytes: totalKib * 1024 } : { status: "error" });
+        },
+      );
+      child?.once?.("error", (error) => {
+        finish(classifyDuError(error, Boolean(options.signal?.aborted)));
+      });
+    } catch (error) {
+      finish(classifyDuError(error, Boolean(options.signal?.aborted)));
+    }
+  });
+}
+
+export async function runDuSkBytes(
   targets: readonly string[],
   options?: {
     readonly excludeNames?: readonly string[];
@@ -242,70 +365,46 @@ export function runDuSkBytes(
     readonly platform?: NodeJS.Platform;
   },
 ): Promise<DuOutcome> {
-  if (targets.length === 0) return Promise.resolve({ status: "ok", bytes: 0 });
-  if (options?.signal?.aborted) return Promise.resolve({ status: "aborted" });
+  if (targets.length === 0) return { status: "ok", bytes: 0 };
+  if (options?.signal?.aborted) return { status: "aborted" };
   const platform = options?.platform ?? process.platform;
   const timeoutMs = options?.timeoutMs ?? DU_SINGLE_TIMEOUT_MS;
   const excludeArgs = options?.excludeNames
     ? buildDuExcludeArgs(options.excludeNames, platform)
     : [];
-  const args = ["-sk", ...excludeArgs, "--", ...targets];
-
-  return new Promise((resolve) => {
-    execFile(
-      "du",
-      args,
-      {
-        timeout: timeoutMs,
-        maxBuffer: 4 * 1024 * 1024,
-        windowsHide: true,
-        ...(options?.signal ? { signal: options.signal } : {}),
-      },
-      (error, stdout) => {
-        if (options?.signal?.aborted) {
-          resolve({ status: "aborted" });
-          return;
-        }
-        if (error) {
-          const err = error as NodeJS.ErrnoException & {
-            killed?: boolean;
-            signal?: NodeJS.Signals | null;
-          };
-          if (err.name === "AbortError" || err.code === "ABORT_ERR") {
-            resolve({ status: "aborted" });
-            return;
-          }
-          if (
-            err.killed === true ||
-            err.code === "ETIMEDOUT" ||
-            err.signal === "SIGTERM" ||
-            err.signal === "SIGKILL"
-          ) {
-            resolve({ status: "timeout" });
-            return;
-          }
-          if (err.code === "ENOENT") {
-            resolve({ status: "unavailable" });
-            return;
-          }
-          if (!stdout) {
-            resolve({ status: "error" });
-            return;
-          }
-        }
-        let totalKib = 0;
-        let parsedAny = false;
-        for (const line of stdout.split(/\r?\n/u)) {
-          const match = /^\s*(\d+)\s+/u.exec(line);
-          if (match?.[1]) {
-            totalKib += Number(match[1]);
-            parsedAny = true;
-          }
-        }
-        resolve(parsedAny ? { status: "ok", bytes: totalKib * 1024 } : { status: "error" });
-      },
+  const baseBytes =
+    Buffer.byteLength("du", "utf8") +
+    DU_ARG_OVERHEAD_BYTES +
+    Buffer.byteLength("-sk", "utf8") +
+    DU_ARG_OVERHEAD_BYTES +
+    Buffer.byteLength("--", "utf8") +
+    DU_ARG_OVERHEAD_BYTES +
+    excludeArgs.reduce(
+      (sum, arg) => sum + Buffer.byteLength(arg, "utf8") + DU_ARG_OVERHEAD_BYTES,
+      0,
     );
+  const maxBytes = platform === "win32" ? DU_MAX_ARGS_BYTES_WIN32 : DU_MAX_ARGS_BYTES;
+  const batches = chunkDuTargets(targets, {
+    baseBytes,
+    maxBytes,
+    maxTargets: DU_MAX_TARGETS_PER_BATCH,
   });
+
+  const deadlineMs = Date.now() + timeoutMs;
+  let totalBytes = 0;
+  for (const batch of batches) {
+    if (options?.signal?.aborted) return { status: "aborted" };
+    const remainingMs = deadlineMs - Date.now();
+    if (remainingMs <= 0) return { status: "timeout" };
+    const outcome = await runDuSkBytesBatch(batch, {
+      excludeArgs,
+      timeoutMs: remainingMs,
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
+    if (outcome.status !== "ok") return outcome;
+    totalBytes += outcome.bytes;
+  }
+  return { status: "ok", bytes: totalBytes };
 }
 
 async function calculateDirectoryBytes(

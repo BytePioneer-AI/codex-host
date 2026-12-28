@@ -264,6 +264,7 @@ export function AppFrame({
   const sidebarCollapsed = resolveEffectiveSidebarCollapsed(layoutInfo);
   const drawerRef = useRef<HTMLDivElement>(null);
   const drawerBodyRef = useRef<HTMLDivElement>(null);
+  const drawerContentRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLButtonElement>(null);
   const stageCoordinatorRef = useRef<PhoneStageCoordinator | null>(null);
@@ -313,7 +314,8 @@ export function AppFrame({
   );
   const leftDrawerOpen = phone && !sidebarCollapsed;
   useLayoutEffect(() => {
-    if (drawerBodyRef.current) drawerBodyRef.current.inert = !leftDrawerOpen;
+    if (drawerBodyRef.current) drawerBodyRef.current.inert = phone && !leftDrawerOpen;
+    if (!phone && drawerContentRef.current) drawerContentRef.current.inert = false;
   }, [leftDrawerOpen, phone]);
   useModalLayer(drawerRef, leftDrawerOpen && phoneViewCount === 0, closePhoneSidebar, false);
   const activeMainPanelId = usePanelInfo((info) => info.activePanelId);
@@ -788,41 +790,41 @@ export function AppFrame({
       data-cx-region="app"
     >
       <DocumentTitle productTitle={productTitle} />
-      {phone ? (
-        <>
-          <div className={css.phoneSidebarTrack} />
+      {phone && <div className={css.phoneSidebarTrack} />}
+      <div
+        ref={drawerRef}
+        className={phone ? css.phoneDrawer : css.sidebarCol}
+        data-phone-drawer={phone || undefined}
+        data-open={(phone && drawerPresent) || undefined}
+        role={phone && phoneViewCount === 0 ? "dialog" : undefined}
+        aria-modal={phone && drawerPresent && phoneViewCount === 0 ? true : undefined}
+        aria-label={phone ? productTitle : undefined}
+        aria-hidden={(phone && !drawerPresent) || undefined}
+        tabIndex={phone ? -1 : undefined}
+        style={phone ? { width: drawerWidth } : undefined}
+      >
+        <div ref={drawerBodyRef} className={css.phoneDrawerBody}>
           <div
-            ref={drawerRef}
-            className={css.phoneDrawer}
-            data-phone-drawer
-            data-open={drawerPresent || undefined}
-            role={phoneViewCount === 0 ? "dialog" : undefined}
-            aria-modal={drawerPresent && phoneViewCount === 0 ? true : undefined}
-            aria-label={productTitle}
-            aria-hidden={!drawerPresent || undefined}
-            tabIndex={-1}
-            style={{ width: drawerWidth }}
+            ref={drawerContentRef}
+            className={css.phoneDrawerContent}
+            data-phone-sidebar-content={phone || undefined}
           >
-            <div ref={drawerBodyRef} className={css.phoneDrawerBody}>
-              <div className={css.phoneDrawerContent} data-phone-sidebar-content>
-                {sidebar}
-              </div>
-              <div ref={setPhoneViewTarget} className={css.phoneViews} />
-            </div>
-            <div
-              className={css.phoneDrawerEdge}
-              data-phone-drawer-edge
-              aria-hidden="true"
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-              }}
-            />
+            {sidebar}
           </div>
-        </>
-      ) : (
-        <div className={css.sidebarCol}>{sidebar}</div>
-      )}
+          {phone && <div ref={setPhoneViewTarget} className={css.phoneViews} />}
+        </div>
+        {phone && (
+          <div
+            className={css.phoneDrawerEdge}
+            data-phone-drawer-edge
+            aria-hidden="true"
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+          />
+        )}
+      </div>
       <div ref={stageRef} className={css.phoneStage} data-phone-stage>
         <CenterColumn>{main}</CenterColumn>
         {leadingMounted && (

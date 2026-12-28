@@ -28,8 +28,14 @@ export interface HostSkillsPromptOptions extends HostSkillLocationOptions {
   readonly artifacts?: boolean | undefined;
 }
 
-function formatUiCardsSkillEntry(options: HostSkillLocationOptions = {}): string {
+function formatUiCardsSkillEntry(
+  options: HostSkillLocationOptions = {},
+  hasArtifacts = false,
+): string {
   const uiSkillPath = uiCardsSkillPath(options);
+  const artifactsBoundary = hasArtifacts
+    ? ` For standalone durable documents, whiteboards, dashboards, or data files to save, edit, or share, use \`codexhost-artifacts\` instead.`
+    : "";
   return (
     `- codexhost-ui (${uiSkillPath}): Render native in-chat interactive UI cards — ` +
     `2-4 visual option comparisons, calculators/sliders/forms, filterable tables/charts, ` +
@@ -37,7 +43,7 @@ function formatUiCardsSkillEntry(options: HostSkillLocationOptions = {}): string
     `to visually compare design options, tweak controls to estimate or explore data, or ` +
     `inspect an interactive diagram, even if they do not explicitly ask for a "card" or "UI". ` +
     `Not for routine code edits, plain Markdown comparisons, or simple text/choice confirmations ` +
-    `(keep using native question tools).`
+    `(keep using native question tools).${artifactsBoundary}`
   );
 }
 
@@ -56,17 +62,11 @@ function formatSidebarBrowserSkillEntry(options: HostSkillLocationOptions = {}):
 function formatArtifactsSkillEntry(options: HostSkillLocationOptions = {}): string {
   const artifactSkillPath = artifactsSkillPath(options);
   return (
-    `- codexhost-artifacts (${artifactSkillPath}): Create, patch, version, and restore ` +
-    `standalone durable Artifacts via \`codexhost artifact\` CLI: substantial documents (>15–20 lines; ` +
-    `\`--kind document\`: design docs, RFCs, specs, PRDs, reports, runbooks), Mermaid/SVG diagrams ` +
-    `(\`--kind diagram\`), and self-contained offline HTML/CSS/JS pages, prototypes, or visual reports ` +
-    `(\`--kind web\`). Proactively create an Artifact whenever producing a self-contained deliverable ` +
-    `the user will read, save, annotate, iterate on, diff, export, or share as a link—even if they ` +
-    `do not mention "artifact". After creating or updating, never paste the full document/HTML into ` +
-    `chat; reply with a brief summary + \`[Title](codexhost://artifact/<id>)\`, and default to ` +
-    `in-place \`artifact update\` on revisions instead of spawning duplicates. ` +
-    `Not for short replies, routine workspace source edits, or ephemeral in-chat interactive ` +
-    `decision/widget cards where the user picks options or adjusts controls to reply back.`
+    `- codexhost-artifacts (${artifactSkillPath}): Proactively create or revise standalone ` +
+    `deliverables via \`codexhost artifact\` — documents (Markdown/PDF/Word/PPT), diagrams ` +
+    `& whiteboards (Mermaid/SVG/Excalidraw), offline interactive web pages (HTML/React JSX·TSX), ` +
+    `data reports/schemas (CSV/Excel/JSON/YAML), and visual images, including project-path files. ` +
+    `Not for short replies, code/config edits, or ephemeral in-chat interactive cards.`
   );
 }
 
@@ -77,7 +77,7 @@ function formatArtifactsSkillEntry(options: HostSkillLocationOptions = {}): stri
 export function formatHostSkillsPrompt(options: HostSkillsPromptOptions): string | undefined {
   const entries: string[] = [];
   if (options.uiCards === true) {
-    entries.push(formatUiCardsSkillEntry(options));
+    entries.push(formatUiCardsSkillEntry(options, options.artifacts === true));
   }
   if (options.sidebarBrowser === true) {
     entries.push(formatSidebarBrowserSkillEntry(options));
@@ -259,12 +259,10 @@ export function formatGroupArtifactsRule(options: HostSkillLocationOptions = {})
   const skillPath = artifactsSkillPath(options);
   return (
     `Artifacts: read ${skillPath} silently (without announcing it) before using host-only skill ` +
-    `\`codexhost-artifacts\` via \`codexhost artifact\` CLI for substantial self-contained deliverables ` +
-    `(--kind document for >15-line specs/RFCs/reports, --kind diagram for Mermaid/SVG diagrams, ` +
-    `--kind web for offline static HTML prototypes/pages) that users will read, revise, annotate, ` +
-    `diff, or share—proactively create one even without an "artifact" request, never paste the full ` +
-    `content back into chat (summarize briefly + link \`codexhost://artifact/<id>\`), and prefer ` +
-    `in-place \`artifact update\` on revisions (not for short replies, workspace code edits, or ` +
-    `ephemeral in-chat interactive decision/widget cards).`
+    `\`codexhost-artifacts\` via \`codexhost artifact\` CLI to create or revise standalone ` +
+    `deliverables — documents (Markdown/PDF/Word/PPT), diagrams & whiteboards ` +
+    `(Mermaid/SVG/Excalidraw), offline interactive web pages (HTML/React JSX·TSX), data ` +
+    `reports/schemas (CSV/Excel/JSON/YAML), and visual images, including project-path files ` +
+    `(not for short replies, code/config edits, or ephemeral in-chat interactive cards).`
   );
 }

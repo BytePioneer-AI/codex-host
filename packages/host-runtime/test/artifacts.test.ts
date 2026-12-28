@@ -38,9 +38,11 @@ import {
 } from "../src/index.js";
 import { prepareClientNativeThreadStart } from "../src/client-channel-host.js";
 import {
+  formatGroupArtifactsRule,
   formatHostSkillsPrompt,
   mergeDeveloperInstructionsWithHostSkills,
 } from "../src/host-skills-prompt.js";
+import { CODEXHOST_ARTIFACTS_SKILL_REFERENCES } from "../src/artifacts/skill.js";
 import {
   markGroupClientChannelRoom,
   packGroupContextWithSidebarBrowserPrompt,
@@ -1249,73 +1251,116 @@ describe("ArtifactsService, RPC, CLI, and Control Routes", () => {
 });
 
 describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel Compat", () => {
-  it("installs managed private SKILL.md under dataDir idempotently and upgrades v1 cleanly", async () => {
+  it("installs concise v7 SKILL.md plus references idempotently, upgrades cleanly, and protects user edits", async () => {
     const dataDir = await makeTempDir("codexhost-artifacts-skill-");
     const first = await ensureArtifactsSkill({ dataDirectory: dataDir });
     expect(first.status).toBe("installed");
     expect(first.version).toBe(ARTIFACTS_SKILL_VERSION);
-    expect(ARTIFACTS_SKILL_VERSION).toBe(6);
-    expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
+    expect(ARTIFACTS_SKILL_VERSION).toBe(7);
+    expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toEqual([
       "d0197d667ce107c07a5668e9ac57e5a3ecb2f7708a33945165f20eb8b15943c4",
-    );
-    expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
       "d1d341459d4af4b547e1cfa8537d9ebd2e7802927d9901bad736fcf2e8746aaf",
-    );
-    expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
       "16d24f31a15bfe973bb1f800f8e7e9a4f1e50fc838f9c4d882a55ed380cc4a91",
-    );
-    expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
       "bd2c56452126c8d960f5290c60af721fa6caff58359af79e8f6657b64c9d0a8a",
-    );
-    expect(ARTIFACTS_SKILL_PREVIOUS_MANAGED_DIGESTS).toContain(
       "c88830fa223fa032e5a1a431542aa49dc023ae1057de08d8402298b20e382652",
-    );
-    expect(first.path).toBe(path.join(dataDir, "skills", "codexhost-artifacts", "SKILL.md"));
+      "cf4052aa5221362cc50c7a9df2dd722d70d11860ca169ce9c853a6bb027ebaba",
+    ]);
+    const skillDir = path.join(dataDir, "skills", "codexhost-artifacts");
+    expect(first.path).toBe(path.join(skillDir, "SKILL.md"));
+
+    // Main SKILL.md stays concise (progressive disclosure) and links all 3 reference docs
     const content = await readFile(first.path, "utf8");
+    expect(content.trimEnd().split("\n").length).toBeLessThanOrEqual(80);
+    expect(content).toContain("version: 7");
     expect(content).toContain("codexhost artifact");
-    expect(content).toContain("codexhost://artifact/<artifactId>");
-    expect(content).toContain("connect-src 'none'");
-    expect(content).toContain("about:srcdoc");
-    expect(content).toContain("diagram.mmd");
-    expect(content).toContain(".excalidraw");
+    expect(content).toContain("codexhost://artifact/<id>");
     expect(content).toContain(".pdf");
     expect(content).toContain(".docx");
     expect(content).toContain(".pptx");
-    expect(content).toContain("--kind data");
-    expect(content).toContain("--kind image");
+    expect(content).toContain(".excalidraw");
+    expect(content).toContain("`data`");
+    expect(content).toContain("`image`");
+    expect(content).toContain("--bind-workspace");
     expect(content).toContain("package.json");
     expect(content).toContain("tsconfig.json");
-    expect(content).toContain("App.tsx");
-    expect(content).toContain("React / JSX / TSX");
-    expect(content).toContain("export default function App()");
-    expect(content).toContain("artifact comments <artifactId> list");
-    expect(content).toContain("--bind-workspace");
-    expect(content).toContain("Workspace-Bound Project Deliverables");
-    expect(content).toContain("Strict Anti-Bloat Blacklist");
     expect(content).toContain("README.md");
     expect(content).toContain("CHANGELOG.md");
     expect(content).toContain("AGENTS.md");
+    expect(content).toContain("references/diagrams.md");
+    expect(content).toContain("references/web-offline.md");
+    expect(content).toContain("references/comments-and-revisions.md");
+    expect(content).not.toContain("1.5 MiB");
+
+    // All 3 references/*.md files are installed atomically alongside SKILL.md
+    expect(Object.keys(CODEXHOST_ARTIFACTS_SKILL_REFERENCES).sort()).toEqual([
+      "references/comments-and-revisions.md",
+      "references/diagrams.md",
+      "references/web-offline.md",
+    ]);
+    const diagramsRef = await readFile(path.join(skillDir, "references", "diagrams.md"), "utf8");
+    expect(diagramsRef).toContain("diagram.mmd");
+    expect(diagramsRef).toContain("diagram.svg");
+    expect(diagramsRef).toContain('"type": "excalidraw"');
+    expect(diagramsRef).toContain("fontFamily: 2");
+    expect(diagramsRef).toContain("boundElements");
+    expect(diagramsRef).toContain("artifact read <artifactId> --json");
+
+    const webRef = await readFile(path.join(skillDir, "references", "web-offline.md"), "utf8");
+    expect(webRef).toContain("about:srcdoc");
+    expect(webRef).toContain("connect-src 'none'");
+    expect(webRef).toContain("export default function App()");
+    expect(webRef).toContain("--dsw-*");
+    expect(webRef).toContain("window.codexhostUi");
+
+    const commentsRef = await readFile(
+      path.join(skillDir, "references", "comments-and-revisions.md"),
+      "utf8",
+    );
+    expect(commentsRef).toContain("<artifact-annotations>");
+    expect(commentsRef).toContain("artifact comments <artifactId> list");
+    expect(commentsRef).toContain("ARTIFACT_VERSION_CONFLICT");
+    expect(commentsRef).toContain("artifact restore");
 
     const second = await ensureArtifactsSkill({ dataDirectory: dataDir });
     expect(second.status).toBe("current");
 
-    // User-customized SKILL.md is preserved (conflict) while known prior digest upgrades cleanly
+    // Missing reference is repaired idempotently while user-edited reference is preserved
+    const diagramsRefPath = path.join(skillDir, "references", "diagrams.md");
+    const webRefPath = path.join(skillDir, "references", "web-offline.md");
+    await rm(diagramsRefPath);
+    await writeFile(webRefPath, "# custom web reference\n", "utf8");
+    const repaired = await ensureArtifactsSkill({ dataDirectory: dataDir });
+    expect(repaired.status).toBe("current");
+    expect(await readFile(diagramsRefPath, "utf8")).toBe(
+      CODEXHOST_ARTIFACTS_SKILL_REFERENCES["references/diagrams.md"],
+    );
+    expect(await readFile(webRefPath, "utf8")).toBe("# custom web reference\n");
+
+    // User-customized SKILL.md returns conflict without overwriting SKILL.md or references
     await writeFile(first.path, "# custom user skill\n", "utf8");
+    await rm(diagramsRefPath);
     const conflict = await ensureArtifactsSkill({ dataDirectory: dataDir });
     expect(conflict.status).toBe("conflict");
+    expect(await readFile(first.path, "utf8")).toBe("# custom user skill\n");
+    await expect(stat(diagramsRefPath)).rejects.toMatchObject({ code: "ENOENT" });
 
+    // Known prior managed digest upgrades cleanly to v7 and restores references
     const upgraded = await ensureArtifactsSkill({
       dataDirectory: dataDir,
       previousManagedDigests: [conflict.digest],
     });
     expect(upgraded.status).toBe("updated");
+    expect(upgraded.version).toBe(7);
+    expect(await readFile(diagramsRefPath, "utf8")).toBe(
+      CODEXHOST_ARTIFACTS_SKILL_REFERENCES["references/diagrams.md"],
+    );
   });
 
-  it("folds codexhost-artifacts into <codexhost_skills> and injects ZERO prompt for native Desktop/ephemeral/delegated/schedule origins", async () => {
+  it("folds codexhost-artifacts into <codexhost_skills> with concise 5-kind pointers and injects ZERO prompt for native Desktop/ephemeral/delegated/schedule origins", async () => {
     const dataDir = "/tmp/test-codexhost-data";
     const env = { CODEXHOST_DATA_DIR: dataDir };
 
-    // Single <codexhost_skills> block with deduplication
+    // Single <codexhost_skills> block with deduplication and concise 5-kind coverage
     const initial = formatHostSkillsPrompt({ uiCards: true, dataDirectory: dataDir });
     const merged = mergeDeveloperInstructionsWithHostSkills(initial, {
       artifacts: true,
@@ -1324,6 +1369,48 @@ describe("Artifacts Skill, Native Desktop Zero-Pollution Gate, and ClientChannel
     expect(merged).toContain("- codexhost-ui (");
     expect(merged).toContain("- codexhost-artifacts (");
     expect(merged!.match(/<codexhost_skills>/gu)?.length).toBe(1);
+
+    const artifactsOnlyPrompt = formatHostSkillsPrompt({
+      artifacts: true,
+      dataDirectory: dataDir,
+      platform: "linux",
+    })!;
+    const artifactEntryLine = artifactsOnlyPrompt
+      .split("\n")
+      .find((line) => line.startsWith("- codexhost-artifacts ("))!;
+    const artifactEntryBody = artifactEntryLine.slice(artifactEntryLine.indexOf("): ") + 3);
+    expect(artifactEntryBody.length).toBeGreaterThanOrEqual(320);
+    expect(artifactEntryBody.length).toBeLessThanOrEqual(460);
+    for (const token of [
+      "Markdown/PDF/Word/PPT",
+      "Excalidraw",
+      "React",
+      "CSV/Excel/JSON/YAML",
+      "visual images",
+      "project-path",
+      "ephemeral in-chat interactive cards",
+    ]) {
+      expect(artifactEntryBody).toContain(token);
+    }
+    expect(artifactEntryBody).not.toContain("codexhost-ui");
+    expect(artifactEntryBody).not.toContain("codexhost://artifact/");
+    expect(artifactEntryBody).not.toContain("artifact update");
+
+    const groupRule = formatGroupArtifactsRule({ dataDirectory: dataDir, platform: "linux" });
+    for (const token of [
+      "Markdown/PDF/Word/PPT",
+      "Excalidraw",
+      "React",
+      "CSV/Excel/JSON/YAML",
+      "visual images",
+      "project-path",
+      "ephemeral in-chat interactive cards",
+    ]) {
+      expect(groupRule).toContain(token);
+    }
+    expect(groupRule).not.toContain("codexhost-ui");
+    expect(groupRule).not.toContain("codexhost://artifact/");
+    expect(groupRule).not.toContain("artifact update");
 
     // Client-origin native thread gets artifacts; ephemeral gets none
     const clientStart = await prepareClientNativeThreadStart({}, env);

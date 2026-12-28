@@ -214,12 +214,24 @@ function decodeMode(effect?: string) {
 
 export function v2Usage(session: SessionInfo) {
   const tokens = session.tokens;
-  return parseHostUsage({
+  // Validate the native counters before adding them. Like v2UsageRequest, publish input
+  // including cache and output including reasoning, so the generic meter can split them.
+  const native = parseHostUsage({
     inputTokens: tokens.input,
     outputTokens: tokens.output,
     reasoningOutputTokens: tokens.reasoning,
     cachedInputTokens: tokens.cache.read,
     cacheWriteInputTokens: tokens.cache.write,
     totalCostUsd: session.cost,
+  });
+  const inputTokens = tokens.input + tokens.cache.read + tokens.cache.write;
+  const outputTokens = tokens.output + tokens.reasoning;
+  const totalTokens = inputTokens + outputTokens;
+  return parseHostUsage({
+    ...native,
+    // An unrepresentable derived count must not invalidate otherwise reliable usage.
+    inputTokens: Number.isSafeInteger(inputTokens) ? inputTokens : undefined,
+    outputTokens: Number.isSafeInteger(outputTokens) ? outputTokens : undefined,
+    totalTokens: Number.isSafeInteger(totalTokens) ? totalTokens : undefined,
   });
 }

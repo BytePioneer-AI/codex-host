@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -62,22 +62,38 @@ describe("update operation state", () => {
     expect(await acquireUpdateOperationLock(root)).toBeNull();
     await operation.release();
   });
-  it("recovers a crashed remote updater lock but preserves a live remote updater", async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-remote-"));
+  it.each([{}, { remoteUpdate: true }])(
+    "recovers an unprepared lock only when its owner has exited: %j",
+    async (extra) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-unprepared-"));
+      roots.push(root);
+      const lock = path.join(root, "active-update-v1.lock");
+      await writeFile(lock, JSON.stringify({ ownerPid: process.pid, statusPath: null, ...extra }));
+      await recoverUpdateOperationLock(root);
+      expect(await isUpdateOperationActive(root)).toBe(true);
+
+      await writeFile(lock, JSON.stringify({ ownerPid: 999_999_999, statusPath: null, ...extra }));
+      await recoverUpdateOperationLock(root);
+      expect(await isUpdateOperationActive(root)).toBe(false);
+    },
+  );
+
+  it("preserves a concurrent local recovery claim but removes one left by an exited contender", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-contended-"));
     roots.push(root);
     const lock = path.join(root, "active-update-v1.lock");
-    await writeFile(
-      lock,
-      JSON.stringify({ ownerPid: process.pid, statusPath: null, remoteUpdate: true }),
-    );
+    await writeFile(lock, JSON.stringify({ ownerPid: 999_999_999, statusPath: null }));
+    const peer = `${lock}.recover-${process.pid}-peer`;
+    await link(lock, peer);
     await recoverUpdateOperationLock(root);
-    expect(await isUpdateOperationActive(root)).toBe(true);
-    await writeFile(
-      lock,
-      JSON.stringify({ ownerPid: 999_999_999, statusPath: null, remoteUpdate: true }),
-    );
+    expect(await acquireUpdateOperationLock(root)).toBeNull();
+
+    await rm(peer);
+    await link(lock, `${lock}.recover-999999999-peer`);
     await recoverUpdateOperationLock(root);
-    expect(await isUpdateOperationActive(root)).toBe(false);
+    const next = await acquireUpdateOperationLock(root);
+    expect(next).not.toBeNull();
+    await next?.release();
   });
 
   it("discovers the latest valid status and ignores malformed state", async () => {

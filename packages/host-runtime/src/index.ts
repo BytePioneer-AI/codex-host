@@ -224,6 +224,32 @@ export type {
   UpdateRecoveryThreadSnapshot,
 } from "./update-recovery-manifest.js";
 export {
+  UPDATE_RECOVERY_MAX_CONCURRENCY,
+  UPDATE_RECOVERY_STALE_MANIFEST_MS,
+  UpdateRecoveryRunner,
+  buildAutoResumeTurnInput,
+  createHostUpdateRecoveryRunner,
+} from "./update-recovery-runner.js";
+export type {
+  HostUpdateRecoveryAdapters,
+  UpdateRecoveryPrepareResult,
+  UpdateRecoveryRunnerOptions,
+  UpdateRecoveryThreadResumeOutcome,
+} from "./update-recovery-runner.js";
+export {
+  EXTERNAL_THREAD_QUEUE_DIRNAME,
+  EXTERNAL_THREAD_QUEUE_MAX_BYTES,
+  EXTERNAL_THREAD_QUEUE_STORE_VERSION,
+  FileExternalThreadQueueStore,
+  externalThreadQueueDirectory,
+  externalThreadQueueFilename,
+  externalThreadQueuePath,
+} from "./external-thread-queue-store.js";
+export type {
+  ExternalThreadQueuePersistence,
+  PersistedExternalThreadQueue,
+} from "./external-thread-queue-store.js";
+export {
   DEFAULT_DESKTOP_CATALOG_EXTENSIONS,
   HostExtensionManager,
   type DefaultDesktopCatalogExtension,

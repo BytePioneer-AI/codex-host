@@ -10,6 +10,8 @@ import {
   UPDATE_CANCEL_RESTART_WHEN_IDLE_METHOD,
   UPDATE_PREFERENCES_GET_METHOD,
   UPDATE_PREFERENCES_SET_METHOD,
+  UPDATE_RECOVERY_DISMISS_METHOD,
+  UPDATE_RECOVERY_GET_METHOD,
   UPDATE_RESTART_WHEN_IDLE_METHOD,
   jsonValueSchema,
   remoteSshSetupParamsSchema,
@@ -21,6 +23,8 @@ import {
   updateEmptyParamsSchema,
   updatePreferencesSchema,
   updatePreferencesSetParamsSchema,
+  updateRecoveryDismissResultSchema,
+  updateRecoveryStateSchema,
   updateReleaseHistoryParamsSchema,
   updateReleaseHistoryResultSchema,
   updateRestartWhenIdleParamsSchema,
@@ -29,6 +33,8 @@ import {
   updateStartResultSchema,
   updateStatusResultSchema,
   type HarnessPreferenceSnapshot,
+  type UpdateRecoveryDismissResult,
+  type UpdateRecoveryState,
   type UpdateRunningTask,
 } from "@codexhost/shared-contracts";
 import { formatUpdateError } from "@codexhost/update-manager";
@@ -77,6 +83,11 @@ export async function readUpdateBackgroundStagingPreference(
   return snapshot.values.updateBackgroundStaging !== false;
 }
 
+export interface HostUpdateRecoveryStateSource {
+  getState(): UpdateRecoveryState;
+  dismiss(): UpdateRecoveryDismissResult;
+}
+
 /** Dispatches `codexhost/update/*` RPC requests against the local update coordinator. */
 export async function handleHostUpdateRequest(
   coordinator: HostUpdateCoordinator | undefined,
@@ -85,8 +96,23 @@ export async function handleHostUpdateRequest(
   preferences?: HarnessPreferencesStore,
   onPreferencesSaved?: (snapshot: HarnessPreferenceSnapshot) => void,
   runningTasks?: () => readonly UpdateRunningTask[],
+  recovery?: HostUpdateRecoveryStateSource,
 ): Promise<JsonValue> {
   const rawParams = request.params === undefined ? {} : request.params;
+  if (request.method === UPDATE_RECOVERY_GET_METHOD) {
+    const params = updateEmptyParamsSchema.safeParse(rawParams);
+    if (!params.success) return rpcError(request, -32602, "Update params must be empty");
+    const state = updateRecoveryStateSchema.parse(recovery?.getState() ?? { recovery: null });
+    return rpcEnvelope(request, { result: jsonValueSchema.parse(state) });
+  }
+  if (request.method === UPDATE_RECOVERY_DISMISS_METHOD) {
+    const params = updateEmptyParamsSchema.safeParse(rawParams);
+    if (!params.success) return rpcError(request, -32602, "Update params must be empty");
+    const result = updateRecoveryDismissResultSchema.parse(
+      recovery?.dismiss() ?? { dismissed: false },
+    );
+    return rpcEnvelope(request, { result: jsonValueSchema.parse(result) });
+  }
   if (request.method === UPDATE_PREFERENCES_GET_METHOD) {
     const params = updateEmptyParamsSchema.safeParse(rawParams);
     if (!params.success) return rpcError(request, -32602, "Update params must be empty");

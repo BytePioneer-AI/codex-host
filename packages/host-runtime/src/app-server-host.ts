@@ -13,6 +13,8 @@ import {
   type UpdateRecoveryManifest,
   type UpdateRecoveryThreadSnapshot,
 } from "./update-recovery-manifest.js";
+import { createHostUpdateRecoveryRunner } from "./update-recovery-runner.js";
+import type { ExternalThreadQueuePersistence } from "./external-thread-queue-store.js";
 import { HarnessEnablement } from "./harness-enablement.js";
 import {
   SHARED_DELEGATION_METHOD,
@@ -458,7 +460,8 @@ import {
 } from "./external-turn-steering.js";
 import {
   ExternalQueueError,
-  ExternalThreadQueue,
+  type ExternalThreadQueue,
+  createHostExternalThreadQueue,
   nativeQueuedSubmission,
 } from "./external-thread-queue.js";
 import {
@@ -850,6 +853,8 @@ export interface AppServerHostOptions {
   onCreateRequestRoute?: (observation: CreateRequestRouteObservation) => void;
   onRequestRoute?: (observation: RequestRouteObservation) => void;
   updateCoordinator?: HostUpdateCoordinator;
+  queuePersistence?: ExternalThreadQueuePersistence;
+  enableUpdateRecovery?: boolean;
   releaseAnnouncement?: HostReleaseAnnouncement;
   productTelemetry?: HostProductTelemetry;
   runtimeMaintenance?: RuntimeMaintenance;
@@ -861,7 +866,7 @@ export interface AppServerHostOptions {
     Partial<
       Pick<
         DelegationControlRegistry,
-        "mail" | "isScheduleOriginatedTurn" | "noteThreadTurnCompleted"
+        "mail" | "isScheduleOriginatedTurn" | "noteThreadTurnCompleted" | "setUpdateRecoveryProbe"
       >
     >;
   onDelegationApi?: (api: DelegationControlRegistration) => (() => void) | undefined;
@@ -1467,7 +1472,8 @@ export class AppServerHost {
   >();
   readonly #roleCompactions = new RoleCompactionTracker();
   readonly #activeConfigurationSelects = new Map<string, number>();
-  readonly #externalQueue = new ExternalThreadQueue();
+  readonly #externalQueue: ExternalThreadQueue;
+  #updateRecovery: ReturnType<typeof createHostUpdateRecoveryRunner> | undefined;
   readonly #queuedTurnStarts = new Map<
     string,
     {
@@ -1500,6 +1506,16 @@ export class AppServerHost {
       ...options,
     };
     this.#directDesktopInput = claimDirectDesktopInput(this.#options.desktopInput);
+    this.#externalQueue = createHostExternalThreadQueue({
+      isPrimaryQueueOwner:
+        options.sharedThreads?.options.delegateCreates !== true &&
+        options.remoteControlGroupRooms?.primary !== false,
+      ...(options.environment
+        ? { dataDirectory: codexhostDataDirectory(options.environment) }
+        : {}),
+      ...(options.queuePersistence ? { persistence: options.queuePersistence } : {}),
+      diagnose: (error) => this.#diagnose(error),
+    });
     this.#accountInspections = options.accountInspections ?? new HarnessAccountInspectionCache();
     this.#externalSteering = new ExternalTurnSteering(options.externalSteerTimeoutMs, {
       sharedHarnessDisabled: (thread) => this.#sharedHarnessDisabled(thread.harnessId),
@@ -3228,6 +3244,50 @@ export class AppServerHost {
       this.#options.remoteControlGroupRooms?.primary !== false;
     if (isPrimaryHost && this.#ownsSchedules)
       await this.#schedules.start().catch((error) => this.#diagnose(error));
+    if (
+      isPrimaryHost &&
+      (this.#options.enableUpdateRecovery ?? this.#options.environment !== undefined)
+    ) {
+      this.#updateRecovery = createHostUpdateRecoveryRunner({
+        dataDirectory: codexhostDataDirectory(this.#options.environment ?? process.env),
+        queue: this.#externalQueue,
+        waitForPlugins: () => this.#waitForPlugins(),
+        locateExternalThread: (id) => this.#locateExternalThread(id),
+        resolveExternalThread: (id) => this.#resolveExternalThread(id),
+        startNextQueuedExternalTurn: (thread) => this.#startNextQueuedExternalTurn(thread),
+        publishExternalQueue: (id) => this.#publishExternalQueue(id),
+        handleClientRequest: (method, params) => this.handleClientRequest(method, params),
+        ...(!this.#options.externalOnly
+          ? {
+              handleOfficialRequest: async (method, params) => {
+                const message = await this.#requestOfficial(
+                  method,
+                  isRecord(params) ? (params as JsonObject) : {},
+                );
+                if ("result" in message) return { result: (message.result ?? null) as JsonValue };
+                const error = isRecord(message.error) ? message.error : undefined;
+                return {
+                  error: {
+                    code: typeof error?.code === "number" ? error.code : -32603,
+                    message:
+                      typeof error?.message === "string"
+                        ? error.message
+                        : "Official request failed",
+                  },
+                };
+              },
+            }
+          : {}),
+        registerWatchProbe: (probe) =>
+          this.#options.watchRebindRegistry?.setUpdateRecoveryProbe?.(probe),
+        diagnose: (error, context) => this.#diagnose(error, context),
+      });
+      await this.#updateRecovery.start().catch((error) => this.#diagnose(error));
+    } else if (isPrimaryHost && this.#options.queuePersistence) {
+      await this.#externalQueue
+        .loadFromPersistence({ autoResume: false })
+        .catch((error) => this.#diagnose(error));
+    }
     if (!this.#closeRequested && !this.#options.hostExtensions) void this.hostExtensions?.start();
     this.#options.sharedThreads?.start((message) => {
       handleSharedHostNotification(message, {
@@ -3278,7 +3338,9 @@ export class AppServerHost {
       this.#nativeIdleRelease?.stop();
       await this.#nativeIdleRelease?.drain();
       await this.#pluginLoading;
+      this.#updateRecovery?.close();
       await this.#updateShutdown.flushOnShutdown().catch((error: unknown) => this.#diagnose(error));
+      await this.#externalQueue.flush().catch((error: unknown) => this.#diagnose(error));
       const threads = this.#externalRuntime.values();
       await Promise.allSettled(
         threads.map((thread) => this.#externalRuntime.idleRelease.closeForShutdown(thread)),
@@ -3573,6 +3635,8 @@ export class AppServerHost {
   handleClientRequest(method: string, input: unknown): Promise<ConsoleHostReply> {
     if (this.#updateShutdown.isAdmissionClosed() && isNewTaskAdmissionMethod(method, input))
       return Promise.resolve({ error: { code: -32090, message: "CodexHost is stopping" } });
+    if (method === "turn/start" && isRecord(input) && typeof input.threadId === "string")
+      this.#updateRecovery?.noteExternalTurnStart(input.threadId);
     if (isHostExtensionManagementMethod(method))
       return handleHostExtensionRequest(this.hostExtensions, method, input);
     if (isProductTelemetryMethod(method))
@@ -4750,6 +4814,7 @@ export class AppServerHost {
       if (request.method === "turn/start") {
         this.#options.productTelemetry?.recordHarness("codex");
         if (isRecord(request.params) && typeof request.params.threadId === "string") {
+          this.#updateRecovery?.noteExternalTurnStart(request.params.threadId);
           this.#unmaterializedOfficialRoleThreads.delete(request.params.threadId);
           const currentFrame = parseJsonFrame(frame);
           const currentParams =
@@ -9468,6 +9533,7 @@ export class AppServerHost {
         this.#preferences,
         (snapshot) => this.#applyHarnessPreferences(snapshot),
         () => this.runningTasks(),
+        this.#updateRecovery?.runner,
       ),
     );
   }
@@ -13048,6 +13114,7 @@ export class AppServerHost {
       );
       return;
     }
+    this.#updateRecovery?.noteExternalTurnStart(thread.id);
     try {
       const sourceHostId = threadReferenceSourceHost(params);
       const started =

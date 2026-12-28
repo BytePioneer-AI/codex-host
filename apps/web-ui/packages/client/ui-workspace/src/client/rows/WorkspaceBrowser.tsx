@@ -1389,7 +1389,19 @@ function SessionTree({
         (list.canSearchWorkspaceHistory ? "search" : "done"))
       : undefined;
     const hasMore = history === undefined ? !group.remote && list.hasMore : history !== "done";
-    const canExpand = group.expanded && sessionGroupCanExpand(hiddenCount, hasMore, isRecentGroup);
+    const canLoadMoreRecent =
+      isRecentGroup &&
+      hasMore === true &&
+      recentExpandCrossesWatermark(
+        group.sessions,
+        rowState.archivedFilter === "only" ? [] : recentGroupRooms,
+        (sessionLimits[group.key] ?? GROUP_INITIAL_ROWS) + SIDEBAR_PAGE_ROWS,
+        recentCatalogWatermark,
+        hiddenMetadataSessionIds,
+      );
+    const canExpand =
+      group.expanded &&
+      sessionGroupCanExpand(hiddenCount, hasMore, isRecentGroup, canLoadMoreRecent);
     if (canExpand) keys.push(`overflow:${group.key}`);
     const workspaceMarker =
       workspaceId !== undefined && workspaceDrag?.over?.id === workspaceId

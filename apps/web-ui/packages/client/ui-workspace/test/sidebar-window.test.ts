@@ -89,6 +89,7 @@ it("extends a presentation window by ten without mutating the catalog order", ()
 
 it("does not keep a Recent expand button for catalog pages with no hidden Recent rows", () => {
   assert.equal(sessionGroupCanExpand(0, true, true), false);
+  assert.equal(sessionGroupCanExpand(0, true, true, true), true);
   assert.equal(sessionGroupCanExpand(2, true, true), true);
   assert.equal(sessionGroupCanExpand(0, true, false), true);
   assert.equal(sessionGroupCanExpand(0, false, false), false);

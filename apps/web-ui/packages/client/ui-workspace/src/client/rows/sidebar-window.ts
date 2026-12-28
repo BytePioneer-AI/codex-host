@@ -242,8 +242,13 @@ export function sessionGroupCanExpand(
   hiddenCount: number,
   hasMore: boolean | undefined,
   isRecentGroup: boolean,
+  canLoadMoreRecent = false,
 ): boolean {
-  return hiddenCount > 0 || (!isRecentGroup && hasMore === true);
+  return (
+    hiddenCount > 0 ||
+    (!isRecentGroup && hasMore === true) ||
+    (isRecentGroup && hasMore === true && canLoadMoreRecent)
+  );
 }
 
 /**

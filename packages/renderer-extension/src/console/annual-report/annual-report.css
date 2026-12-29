@@ -63,10 +63,16 @@ dialog.console-annual-dialog::backdrop {
   background: rgb(10 16 26 / 70%);
   -webkit-backdrop-filter: blur(7px);
   backdrop-filter: blur(7px);
+  -webkit-app-region: no-drag;
 }
 
 dialog.console-annual-dialog[open] {
   animation: ar-dialog-enter 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  -webkit-app-region: no-drag;
+}
+
+dialog.console-annual-dialog[open] * {
+  -webkit-app-region: no-drag;
 }
 
 @keyframes ar-dialog-enter {

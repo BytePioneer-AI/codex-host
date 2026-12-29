@@ -973,9 +973,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     const capture = (): void => {
       clearTimeout(timer);
       const v = virtualizerRef.current;
-      if (!v || policyRef.current.mode !== "released" || policyRef.current.inputHeld) {
-        return;
-      }
+      if (!v || policyRef.current.mode !== "released" || policyRef.current.inputHeld) return;
       if (
         (widthResizeSettleTimerRef.current !== null || motion.active) &&
         widthResizeAnchorRef.current

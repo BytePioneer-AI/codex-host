@@ -72,11 +72,7 @@ import type {
   SidebarGroupRoomItem,
   WorkspaceBrowserProps,
 } from "../contract/slots.ts";
-import {
-  ThreadSectionActions,
-  ThreadSectionNewSessionButton,
-  type ThreadSectionManageRequest,
-} from "../session-actions/ManageThreadSection.tsx";
+import type { ThreadSectionManageRequest } from "../session-actions/ManageThreadSection.tsx";
 import type {
   ArchivedFilter,
   GroupNode,
@@ -117,7 +113,9 @@ import {
   navigateSidebar,
   scheduleSidebarTabStop,
 } from "./sidebar-keyboard.ts";
+import { NativeSection } from "./NativeSection.tsx";
 import { PinnedSection, type SectionDragInteraction } from "./PinnedSection.tsx";
+import { RowsOverflowButton } from "./RowsOverflowButton.tsx";
 import {
   isInitialSessionListError,
   PendingSessionSkeleton,
@@ -138,7 +136,6 @@ import {
 import {
   localReorderGapTarget,
   isInsideSectionDropExclusion,
-  isManageableCustomSection,
   orderSectionThreadIds,
   type SectionMoveOutcome,
   type SectionMovePayload,
@@ -1819,15 +1816,12 @@ function SessionTree({
       const overflowKey = `overflow:${section.key}`;
       keys.push(overflowKey);
       rowNodes.push(
-        <button
+        <RowsOverflowButton
           key={overflowKey}
-          type="button"
-          className={css.sessionOverflowButton}
-          data-row-key={overflowKey}
+          rowKey={overflowKey}
+          label={t("workspaces.expand")}
           onClick={() => setSectionsShownFully((shown) => new Set(shown).add(section.key))}
-        >
-          {t("workspaces.expand")}
-        </button>,
+        />,
       );
     }
     sectionGroupRows.set(section.key, rowNodes);
@@ -1870,15 +1864,12 @@ function SessionTree({
     if (!allWorkspacesShown && collapsedWorkspaces.hiddenCount > 0) {
       workspacesKeys.push("overflow:workspaces");
       workspaceRows.push(
-        <button
+        <RowsOverflowButton
           key="overflow:workspaces"
-          type="button"
-          className={css.sessionOverflowButton}
-          data-row-key="overflow:workspaces"
+          rowKey="overflow:workspaces"
+          label={t("workspaces.expand")}
           onClick={() => setAllWorkspacesShown(true)}
-        >
-          {t("workspaces.expand")}
-        </button>,
+        />,
       );
     }
   }
@@ -2288,64 +2279,6 @@ function nativeSectionRowKeys(
     `section:${key}`,
     ...(expanded ? visibleRowKeys(rows, (id) => `session:${id}`) : []),
   ]);
-}
-
-function NativeSection({
-  entry,
-  groupRows,
-  projectSectionDrop,
-  manageThreadSection,
-  onSectionNewSession,
-  onSectionAddProject,
-  setSectionExpanded,
-  ...rowProps
-}: Omit<
-  ComponentProps<typeof PinnedSection>,
-  "rows" | "expanded" | "onToggle" | "customSection" | "headingActions" | "children"
-> & {
-  entry: ReturnType<typeof nativeSectionLayout>[number];
-  manageThreadSection?: SessionTreeProps["manageThreadSection"];
-  onSectionNewSession?: SessionTreeProps["onSectionNewSession"];
-  onSectionAddProject?: SessionTreeProps["onSectionAddProject"];
-  /** Rendered Workspace groups of this expanded section. */
-  groupRows?: ReactNode;
-  projectSectionDrop?: (sectionId: string) => SectionHeadingProps["projectDrop"];
-  setSectionExpanded: SessionTreeProps["setSectionExpanded"];
-}) {
-  const { key, section, rows, expanded } = entry;
-  return (
-    <PinnedSection
-      {...rowProps}
-      rows={rows}
-      customSection={{ key, section, projectDrop: projectSectionDrop?.(section.id) }}
-      headingActions={
-        (manageThreadSection || onSectionNewSession) &&
-        isManageableCustomSection(section) && (
-          <>
-            {manageThreadSection && (
-              <ThreadSectionActions
-                section={section}
-                request={manageThreadSection}
-                onAddProject={onSectionAddProject}
-                t={rowProps.t}
-              />
-            )}
-            {onSectionNewSession && (
-              <ThreadSectionNewSessionButton
-                section={section}
-                onStart={onSectionNewSession}
-                t={rowProps.t}
-              />
-            )}
-          </>
-        )
-      }
-      expanded={expanded}
-      onToggle={() => setSectionExpanded(key, !expanded)}
-    >
-      {groupRows}
-    </PinnedSection>
-  );
 }
 
 interface RemoteSearchState {

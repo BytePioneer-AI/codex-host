@@ -20,11 +20,13 @@ import {
 } from "../src/index.ts";
 import { layoutTextAnnotation } from "../src/image-annotator-core.ts";
 import {
+  ExportCancelledError,
   exportCompositePng,
   isPreOptimizedImageFile,
   markPreOptimizedImageFile,
   resolveAnnotatorExportDimensions,
   resolveComposerAnnotatorDimensions,
+  resolveOriginalExportSource,
 } from "../src/image-annotator-export.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -150,6 +152,85 @@ describe("image-annotator core helpers", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("resolveOriginalExportSource upgrades to full-res original, bounds hung fetches with timeout, and cancels stale navigated exports", async () => {
+    const thumbImg = {
+      src: "blob:thumb-A",
+      currentSrc: "blob:thumb-A",
+      complete: true,
+      naturalWidth: 480,
+      naturalHeight: 270,
+    } as unknown as HTMLImageElement;
+    const originalImg = {
+      src: "blob:orig-A",
+      currentSrc: "blob:orig-A",
+      complete: true,
+      naturalWidth: 2560,
+      naturalHeight: 1440,
+    } as unknown as HTMLImageElement;
+
+    // 1. Waits for ensureOriginalReady and loads full-res image when active.
+    const upgraded = await resolveOriginalExportSource({
+      initialImg: thumbImg,
+      initialSrc: "blob:thumb-A",
+      getCurrentImg: () => thumbImg,
+      isStillActive: () => true,
+      ensureOriginalReady: async () => "blob:orig-A",
+      loadImage: async (url) => (url === "blob:orig-A" ? originalImg : null),
+    });
+    expect(upgraded).toEqual({ img: originalImg, fallbackSrc: "blob:orig-A" });
+
+    // 2. Enforces timeout directly on a hung ensureOriginalReady() Promise and falls back cleanly.
+    const timedOut = await resolveOriginalExportSource({
+      initialImg: thumbImg,
+      initialSrc: "blob:thumb-A",
+      getCurrentImg: () => thumbImg,
+      isStillActive: () => true,
+      ensureOriginalReady: () => new Promise<string | null>(() => {}),
+      timeoutMs: 25,
+    });
+    expect(timedOut).toEqual({ img: thumbImg, fallbackSrc: "blob:thumb-A" });
+
+    // 3. Cancels cleanly when the annotator unmounts / navigates away during await.
+    let active = true;
+    await expect(
+      resolveOriginalExportSource({
+        initialImg: thumbImg,
+        initialSrc: "blob:thumb-A",
+        getCurrentImg: () => thumbImg,
+        isStillActive: () => active,
+        ensureOriginalReady: async () => {
+          active = false;
+          return null;
+        },
+      }),
+    ).rejects.toBeInstanceOf(ExportCancelledError);
+
+    // 4. Cancels cleanly if the mutable DOM <img> switched to image B before fallback runs.
+    const mutableImg = {
+      src: "blob:thumb-A",
+      currentSrc: "blob:thumb-A",
+      complete: true,
+      naturalWidth: 480,
+      naturalHeight: 270,
+    } as unknown as HTMLImageElement;
+    await expect(
+      resolveOriginalExportSource({
+        initialImg: mutableImg,
+        initialSrc: "blob:thumb-A",
+        getCurrentImg: () => mutableImg,
+        isStillActive: () => true,
+        ensureOriginalReady: async () => {
+          mutableImg.src = "blob:image-B";
+          Object.defineProperty(mutableImg, "currentSrc", {
+            configurable: true,
+            value: "blob:image-B",
+          });
+          return null;
+        },
+      }),
+    ).rejects.toBeInstanceOf(ExportCancelledError);
   });
 
   it("scales stroke widths with image natural dimensions and enforces a 2px floor", () => {
@@ -1044,124 +1125,6 @@ describe("ImageLightbox inline annotation integration", () => {
         configurable: true,
         value: originalInnerHeight,
       });
-    }
-  });
-
-  it("waits for ensureOriginalReady before exporting and marks inserted File as pre-optimized", async () => {
-    const onClose = vi.fn();
-    const insertedFiles: File[] = [];
-    let resolveOriginal!: (url: string | null) => void;
-    const originalPromise = new Promise<string | null>((resolve) => {
-      resolveOriginal = resolve;
-    });
-    const drawnSizes: Array<{ w: number; h: number }> = [];
-
-    class FakeOffscreenCanvas {
-      constructor(
-        public width: number,
-        public height: number,
-      ) {}
-      getContext() {
-        return {
-          imageSmoothingEnabled: false,
-          imageSmoothingQuality: "low",
-          drawImage: (_img: unknown, _x: number, _y: number, w: number, h: number) => {
-            drawnSizes.push({ w, h });
-          },
-          save: vi.fn(),
-          restore: vi.fn(),
-        };
-      }
-      async convertToBlob() {
-        return new Blob([new Uint8Array(64)], { type: "image/png" });
-      }
-    }
-
-    const OriginalImage = globalThis.Image;
-    class FakeImage {
-      naturalWidth = 2560;
-      naturalHeight = 1440;
-      complete = true;
-      currentSrc = "";
-      onload: (() => void) | null = null;
-      onerror: (() => void) | null = null;
-      private _src = "";
-      get src(): string {
-        return this._src;
-      }
-      set src(value: string) {
-        this._src = value;
-        this.currentSrc = value;
-        queueMicrotask(() => {
-          this.onload?.();
-        });
-      }
-    }
-
-    vi.stubGlobal("OffscreenCanvas", FakeOffscreenCanvas);
-    vi.stubGlobal("Image", FakeImage);
-    try {
-      await import("../src/ImageAnnotator.tsx");
-      await act(async () => {
-        root.render(
-          createElement(ImageLightbox, {
-            src: "blob:thumb-480",
-            alt: "hd-shot.png",
-            labels: { dialog: "Image preview", close: "Close preview" },
-            onClose,
-            annotate: {
-              fileName: "hd-shot.png",
-              ensureOriginalReady: () => originalPromise,
-              onInsert: (file) => {
-                insertedFiles.push(file);
-                return true;
-              },
-            },
-          }),
-        );
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-
-      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
-      const trigger = dialog.querySelector<HTMLButtonElement>("[data-image-annotator-trigger]");
-      if (trigger !== null) {
-        await act(async () => {
-          trigger.click();
-          await Promise.resolve();
-          await Promise.resolve();
-        });
-      }
-
-      const img = dialog.querySelector<HTMLImageElement>("img")!;
-      Object.defineProperty(img, "naturalWidth", { configurable: true, value: 480 });
-      Object.defineProperty(img, "naturalHeight", { configurable: true, value: 270 });
-      Object.defineProperty(img, "complete", { configurable: true, value: true });
-      await act(async () => {
-        img.dispatchEvent(new Event("load"));
-      });
-
-      const insertBtn = dialog.querySelector<HTMLButtonElement>('[data-tip*="Insert"]')!;
-      expect(insertBtn).not.toBeNull();
-      await act(async () => {
-        insertBtn.click();
-        await Promise.resolve();
-      });
-      expect(insertedFiles).toHaveLength(0);
-      expect(insertBtn.getAttribute("aria-busy")).toBe("true");
-
-      await act(async () => {
-        resolveOriginal("blob:original-2560");
-        await new Promise((r) => setTimeout(r, 20));
-      });
-
-      expect(drawnSizes).toEqual([{ w: 2560, h: 1440 }]);
-      expect(insertedFiles).toHaveLength(1);
-      expect(isPreOptimizedImageFile(insertedFiles[0]!)).toBe(true);
-      expect(onClose).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.stubGlobal("Image", OriginalImage);
-      vi.unstubAllGlobals();
     }
   });
 });

@@ -1225,6 +1225,47 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       vi.unstubAllGlobals();
     }
 
+    // Unmarked high-megapixel photo (< 4 MiB, 4000x3000 = 12 MP) still enforces the 6.6 MP budget in group chat.
+    rpcCalls.length = 0;
+    const drawnGroupSizes: Array<{ w: number; h: number }> = [];
+    const closeBitmap = vi.fn();
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ width: 4000, height: 3000, close: closeBitmap })),
+    );
+    class FakeGroupOffscreenCanvas {
+      constructor(
+        public width: number,
+        public height: number,
+      ) {}
+      getContext() {
+        return {
+          imageSmoothingEnabled: false,
+          imageSmoothingQuality: "low",
+          drawImage: (_img: unknown, _x: number, _y: number, w: number, h: number) => {
+            drawnGroupSizes.push({ w, h });
+          },
+        };
+      }
+      async convertToBlob(opts?: { type?: string }) {
+        return new Blob([new Uint8Array(64)], { type: opts?.type ?? "image/jpeg" });
+      }
+    }
+    vi.stubGlobal("OffscreenCanvas", FakeGroupOffscreenCanvas);
+    try {
+      const highResUnder4MiB = new File([new Uint8Array(512)], "camera-12mp.jpg", {
+        type: "image/jpeg",
+      });
+      await uploadGroupAttachment(roomId, highResUnder4MiB);
+      expect(closeBitmap).toHaveBeenCalledTimes(1);
+      expect(drawnGroupSizes).toHaveLength(1);
+      expect(drawnGroupSizes[0]!.w * drawnGroupSizes[0]!.h).toBeLessThanOrEqual(6_650_000);
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0]?.args.mediaType).toBe("image/jpeg");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
     // Oversized file (> 10 MiB) is rejected before reading or sending RPC.
     rpcCalls.length = 0;
     const oversized = new File(["x"], "huge.bin", { type: "application/octet-stream" });

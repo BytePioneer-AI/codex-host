@@ -40,12 +40,14 @@ import {
   type ImageAnnotatorLabels,
 } from "./image-annotator-core.ts";
 import {
+  ExportCancelledError,
   copyPngPromiseToClipboard,
   downloadPngBlob,
   exportCompositePng,
   markPreOptimizedImageFile,
   probeImagePixelReadable,
   readImagePixels,
+  resolveOriginalExportSource,
   type AnnotatorExportProfile,
 } from "./image-annotator-export.ts";
 import {
@@ -974,55 +976,13 @@ export default function ImageAnnotator({
       const baseNatW = img.naturalWidth;
       const baseNatH = img.naturalHeight;
       let snapshotItems: readonly AnnotationItem[] = [...itemsRef.current];
-      let targetImg: HTMLImageElement = img;
-      let targetFallbackSrc = src;
-
-      if (ensureOriginalReady !== undefined) {
-        try {
-          const originalUrl = await ensureOriginalReady();
-          const currentImg = imageRef.current ?? img;
-          const currentSrc = currentImg.currentSrc || currentImg.src || src;
-          if (originalUrl !== null && originalUrl !== "") {
-            if (
-              originalUrl === currentSrc &&
-              currentImg.complete &&
-              currentImg.naturalWidth > 0 &&
-              currentImg.naturalHeight > 0
-            ) {
-              targetImg = currentImg;
-              targetFallbackSrc = originalUrl;
-            } else {
-              const loadedOriginal = await new Promise<HTMLImageElement | null>((resolve) => {
-                const loader = new Image();
-                const timer = window.setTimeout(() => {
-                  loader.onload = null;
-                  loader.onerror = null;
-                  resolve(null);
-                }, 8000);
-                loader.onload = () => {
-                  window.clearTimeout(timer);
-                  loader.onload = null;
-                  loader.onerror = null;
-                  resolve(loader.naturalWidth > 0 && loader.naturalHeight > 0 ? loader : null);
-                };
-                loader.onerror = () => {
-                  window.clearTimeout(timer);
-                  loader.onload = null;
-                  loader.onerror = null;
-                  resolve(null);
-                };
-                loader.src = originalUrl;
-              });
-              if (loadedOriginal !== null) {
-                targetImg = loadedOriginal;
-                targetFallbackSrc = originalUrl;
-              }
-            }
-          }
-        } catch {
-          // Fall back to the currently displayed image if original wait rejects.
-        }
-      }
+      const { img: targetImg, fallbackSrc: targetFallbackSrc } = await resolveOriginalExportSource({
+        initialImg: img,
+        initialSrc: src,
+        getCurrentImg: () => imageRef.current,
+        isStillActive: () => mountedRef.current,
+        ensureOriginalReady,
+      });
 
       if (
         targetImg.naturalWidth > 0 &&
@@ -1053,6 +1013,7 @@ export default function ImageAnnotator({
 
   const handleExportError = useCallback(
     (error: unknown) => {
+      if (error instanceof ExportCancelledError) return;
       if (error instanceof Error && error.message === "TEXT_TOO_TALL") return;
       const isSecurityError = error instanceof DOMException && error.name === "SecurityError";
       announceStatus(isSecurityError ? labels.toastCorsError : labels.toastExportError);
@@ -1064,9 +1025,10 @@ export default function ImageAnnotator({
     try {
       const blobPromise = renderCompositeBlob().then((res) => res.blob);
       const copied = await copyPngPromiseToClipboard(blobPromise);
+      if (!mountedRef.current) return;
       announceStatus(copied ? labels.toastCopied : labels.toastExportError);
     } catch (error) {
-      handleExportError(error);
+      if (mountedRef.current) handleExportError(error);
     }
   }, [
     announceStatus,
@@ -1079,11 +1041,12 @@ export default function ImageAnnotator({
   const handleSavePng = useCallback(async () => {
     try {
       const { blob } = await renderCompositeBlob();
+      if (!mountedRef.current) return;
       const outputName = buildAnnotatedFilename(fileName);
       await downloadPngBlob(blob, outputName, document);
-      announceStatus(labels.toastSaved);
+      if (mountedRef.current) announceStatus(labels.toastSaved);
     } catch (error) {
-      handleExportError(error);
+      if (mountedRef.current) handleExportError(error);
     }
   }, [announceStatus, fileName, handleExportError, labels.toastSaved, renderCompositeBlob]);
 

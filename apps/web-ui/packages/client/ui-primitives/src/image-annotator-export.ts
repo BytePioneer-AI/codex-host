@@ -117,6 +117,151 @@ export function resolveComposerAnnotatorDimensions(
 /** Upper bound for anonymous CORS image reload during export so commit locks never hang forever. */
 const CORS_RELOAD_TIMEOUT_MS = 15_000;
 
+/** Total deadline covering both `ensureOriginalReady()` and subsequent full-res `Image` decode. */
+export const ORIGINAL_READY_TIMEOUT_MS = 8_000;
+
+/** Thrown when an in-flight export is invalidated by navigation, image change, or unmount. */
+export class ExportCancelledError extends Error {
+  constructor() {
+    super("EXPORT_CANCELLED");
+    this.name = "ExportCancelledError";
+  }
+}
+
+function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
+  if (timeoutMs <= 0) {
+    void promise.catch(() => undefined);
+    return Promise.resolve(null);
+  }
+  return new Promise<T | null>((resolve, reject) => {
+    let settled = false;
+    const timer = globalThis.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(null);
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        globalThis.clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        globalThis.clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+function loadOriginalImageElement(
+  url: string,
+  timeoutMs: number,
+): Promise<HTMLImageElement | null> {
+  if (timeoutMs <= 0) return Promise.resolve(null);
+  return new Promise<HTMLImageElement | null>((resolve) => {
+    const loader = new Image();
+    const cleanup = () => {
+      globalThis.clearTimeout(timer);
+      loader.onload = null;
+      loader.onerror = null;
+    };
+    const timer = globalThis.setTimeout(() => {
+      cleanup();
+      resolve(null);
+    }, timeoutMs);
+    loader.onload = () => {
+      cleanup();
+      resolve(loader.naturalWidth > 0 && loader.naturalHeight > 0 ? loader : null);
+    };
+    loader.onerror = () => {
+      cleanup();
+      resolve(null);
+    };
+    loader.src = url;
+  });
+}
+
+export interface ResolveOriginalExportSourceOptions {
+  readonly initialImg: HTMLImageElement;
+  readonly initialSrc: string;
+  readonly getCurrentImg: () => HTMLImageElement | null;
+  readonly isStillActive: () => boolean;
+  readonly ensureOriginalReady?: (() => Promise<string | null>) | undefined;
+  readonly timeoutMs?: number | undefined;
+  readonly loadImage?:
+    ((url: string, timeoutMs: number) => Promise<HTMLImageElement | null>) | undefined;
+}
+
+/**
+ * Resolve the image element and fallback URL to export, bounding both `ensureOriginalReady()` and
+ * original-image decode under one shared timeout while aborting stale exports if the lightbox
+ * unmounted or switched to a different image while awaiting.
+ */
+export async function resolveOriginalExportSource(
+  options: ResolveOriginalExportSourceOptions,
+): Promise<{ readonly img: HTMLImageElement; readonly fallbackSrc: string }> {
+  const {
+    initialImg,
+    initialSrc,
+    getCurrentImg,
+    isStillActive,
+    ensureOriginalReady,
+    timeoutMs = ORIGINAL_READY_TIMEOUT_MS,
+    loadImage = loadOriginalImageElement,
+  } = options;
+  const expectedSrc = initialImg.currentSrc || initialImg.src || initialSrc;
+  const assertStillActive = () => {
+    if (!isStillActive()) throw new ExportCancelledError();
+  };
+
+  assertStillActive();
+  if (ensureOriginalReady === undefined) {
+    return { img: initialImg, fallbackSrc: initialSrc };
+  }
+
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  let originalUrl: string | null = null;
+  try {
+    originalUrl = await raceWithTimeout(ensureOriginalReady(), Math.max(0, timeoutMs));
+  } catch {
+    originalUrl = null;
+  }
+  assertStillActive();
+
+  if (originalUrl !== null && originalUrl !== "") {
+    const currentImg = getCurrentImg() ?? initialImg;
+    const currentSrc = currentImg.currentSrc || currentImg.src || initialSrc;
+    if (
+      originalUrl === currentSrc &&
+      currentImg.complete &&
+      currentImg.naturalWidth > 0 &&
+      currentImg.naturalHeight > 0
+    ) {
+      return { img: currentImg, fallbackSrc: originalUrl };
+    }
+    const remainingMs = Math.max(0, deadline - Date.now());
+    if (remainingMs > 0) {
+      const loadedOriginal = await loadImage(originalUrl, remainingMs);
+      assertStillActive();
+      if (loadedOriginal !== null) {
+        return { img: loadedOriginal, fallbackSrc: originalUrl };
+      }
+    }
+  }
+
+  assertStillActive();
+  const fallbackImg = getCurrentImg() ?? initialImg;
+  const fallbackCurrentSrc = fallbackImg.currentSrc || fallbackImg.src || initialSrc;
+  if (fallbackCurrentSrc !== expectedSrc) {
+    throw new ExportCancelledError();
+  }
+  return { img: fallbackImg, fallbackSrc: initialSrc };
+}
+
 /**
  * Cheaply probe whether `sourceImg` allows canvas pixel reads using a 1x1 offscreen canvas
  * so opening a large image in the lightbox never allocates a full-resolution RGBA buffer.

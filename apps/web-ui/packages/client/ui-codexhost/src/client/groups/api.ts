@@ -372,10 +372,9 @@ async function prepareImageForUpload(
   }
   const isHeic =
     rawType === "image/heic" || rawType === "image/heif" || /\.(?:heic|heif)$/iu.test(file.name);
-  const isConvertible =
-    isHeic ||
-    ((knownMime === "image/jpeg" || knownMime === "image/png" || knownMime === "image/webp") &&
-      file.size > GROUP_PHOTO_COMPRESS_BYTES);
+  const isPhotoMime =
+    knownMime === "image/jpeg" || knownMime === "image/png" || knownMime === "image/webp";
+  const isConvertible = isHeic || isPhotoMime;
 
   if (!isConvertible || typeof createImageBitmap !== "function") {
     return knownMime ? { file, mime: knownMime } : { file };
@@ -383,7 +382,7 @@ async function prepareImageForUpload(
   let bitmap: ImageBitmap | null = null;
   let canvas: OffscreenCanvas | HTMLCanvasElement | null = null;
   try {
-    bitmap = await createImageBitmap(file);
+    bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
     const longest = Math.max(bitmap.width, bitmap.height, 1);
     const pixels = Math.max(1, bitmap.width * bitmap.height);
     let scale = 1;
@@ -392,6 +391,9 @@ async function prepareImageForUpload(
     }
     if (pixels > GROUP_PHOTO_PIXEL_BUDGET) {
       scale = Math.min(scale, Math.sqrt(GROUP_PHOTO_PIXEL_BUDGET / pixels));
+    }
+    if (!isHeic && scale >= 1 && file.size <= GROUP_PHOTO_COMPRESS_BYTES) {
+      return knownMime ? { file, mime: knownMime } : { file };
     }
     const width = Math.max(1, Math.round(bitmap.width * scale));
     const height = Math.max(1, Math.round(bitmap.height * scale));

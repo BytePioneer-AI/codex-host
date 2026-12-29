@@ -150,6 +150,20 @@ async function callArtifactsAdmin({ env, fetchImpl, path, method = "GET", body, 
     data = { ok: false, error: "artifacts_upstream_invalid_json" };
   }
 
+  // Never forward upstream 401/403 as 401 to the admin browser, which interprets 401 as
+  // browser session expiry and forces logout.
+  if (res.status === 401 || res.status === 403) {
+    return {
+      ok: false,
+      status: 502,
+      data: {
+        ok: false,
+        error: "artifacts_upstream_auth_failed",
+        upstreamStatus: res.status,
+      },
+    };
+  }
+
   return {
     ok: res.ok,
     status: res.status,

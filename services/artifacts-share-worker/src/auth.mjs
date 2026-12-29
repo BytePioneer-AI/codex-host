@@ -302,8 +302,46 @@ export function createShareJwtVerifier({
   let cachedUrl = "";
   let cachedAtMs = 0;
   let cachedKeys = [];
+  let cachedInlineRaw = "";
+  let cachedInlineKeys = [];
 
-  async function loadJwks(jwksUrl, nowMs, forceRefresh = false) {
+  async function loadInlineJwks(rawJson) {
+    if (cachedInlineRaw === rawJson && cachedInlineKeys.length > 0) {
+      return cachedInlineKeys;
+    }
+    let body;
+    try {
+      body = JSON.parse(rawJson);
+    } catch {
+      return [];
+    }
+    const rawKeys = Array.isArray(body?.keys) ? body.keys : body?.kty ? [body] : [];
+    const imported = [];
+    for (const jwk of rawKeys) {
+      const publicKey = await importEd25519Jwk(jwk);
+      if (publicKey) {
+        imported.push({
+          kid: typeof jwk.kid === "string" ? jwk.kid : null,
+          publicKey,
+        });
+      }
+    }
+    cachedInlineRaw = rawJson;
+    cachedInlineKeys = imported;
+    return imported;
+  }
+
+  async function loadJwks(env, jwksUrl, nowMs, forceRefresh = false) {
+    if (!forceRefresh) {
+      const inlineRaw =
+        typeof env?.ACCOUNT_PUBLIC_JWKS_JSON === "string"
+          ? env.ACCOUNT_PUBLIC_JWKS_JSON.trim()
+          : "";
+      if (inlineRaw.length > 0) {
+        const inlineKeys = await loadInlineJwks(inlineRaw);
+        if (inlineKeys.length > 0) return inlineKeys;
+      }
+    }
     if (
       !forceRefresh &&
       cachedUrl === jwksUrl &&
@@ -375,7 +413,7 @@ export function createShareJwtVerifier({
     const jwksUrl = getJwksUrl(env);
     let keys;
     try {
-      keys = await loadJwks(jwksUrl, nowMs, false);
+      keys = await loadJwks(env, jwksUrl, nowMs, false);
     } catch {
       return null;
     }
@@ -388,7 +426,7 @@ export function createShareJwtVerifier({
     let candidates = selectCandidates(keys);
     if (candidates.length === 0 && nowMs - cachedAtMs >= JWKS_UNKNOWN_KID_COOLDOWN_MS) {
       try {
-        keys = await loadJwks(jwksUrl, nowMs, true);
+        keys = await loadJwks(env, jwksUrl, nowMs, true);
         candidates = selectCandidates(keys);
       } catch {
         return null;

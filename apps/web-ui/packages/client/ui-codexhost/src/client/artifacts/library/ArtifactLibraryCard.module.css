@@ -16,24 +16,6 @@
   transition-duration: var(--dsw-duration-instant);
 }
 
-.card:has(.cardInteractive:focus-visible) .previewMat {
-  box-shadow:
-    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-brand-primary),
-    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 20%, transparent);
-}
-
-.cardSelected .previewMat {
-  box-shadow:
-    inset 0 0 0 1.5px var(--dsw-alias-brand-primary),
-    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
-}
-
-:global(body[data-ds-dark-theme]) .cardSelected .previewMat {
-  box-shadow:
-    inset 0 0 0 1.5px var(--dsw-alias-brand-primary),
-    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent);
-}
-
 .cardBody {
   display: flex;
   flex-direction: column;
@@ -81,6 +63,12 @@
 .card:not(.cardTrashed):hover .previewMat,
 .card[data-menu-open="true"] .previewMat {
   background: color-mix(in srgb, var(--dsw-alias-bg-module-platform) 96%, var(--dsw-alias-bg-base));
+}
+
+.card:not(.cardTrashed):not(.cardSelected):not(:has(.cardInteractive:focus-visible)):hover
+  .previewMat,
+.card:not(.cardSelected):not(:has(.cardInteractive:focus-visible))[data-menu-open="true"]
+  .previewMat {
   box-shadow: inset 0 0 0 var(--dsw-hairline-width)
     color-mix(in srgb, var(--dsw-alias-border-l2) 72%, transparent);
 }
@@ -88,7 +76,33 @@
 :global(body[data-ds-dark-theme]) .card:not(.cardTrashed):hover .previewMat,
 :global(body[data-ds-dark-theme]) .card[data-menu-open="true"] .previewMat {
   background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 62%, var(--dsw-alias-bg-layer-1));
+}
+
+:global(body[data-ds-dark-theme])
+  .card:not(.cardTrashed):not(.cardSelected):not(:has(.cardInteractive:focus-visible)):hover
+  .previewMat,
+:global(body[data-ds-dark-theme])
+  .card:not(.cardSelected):not(:has(.cardInteractive:focus-visible))[data-menu-open="true"]
+  .previewMat {
   box-shadow: none;
+}
+
+.cardSelected .previewMat {
+  box-shadow:
+    inset 0 0 0 1.5px var(--dsw-alias-brand-primary),
+    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .cardSelected .previewMat {
+  box-shadow:
+    inset 0 0 0 1.5px var(--dsw-alias-brand-primary),
+    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 22%, transparent);
+}
+
+.card:has(.cardInteractive:focus-visible) .previewMat {
+  box-shadow:
+    inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-brand-primary),
+    0 0 0 2px color-mix(in srgb, var(--dsw-alias-brand-primary) 20%, transparent);
 }
 
 .previewPaper {
@@ -544,6 +558,10 @@
   .renameInput {
     height: 36px;
     font-size: var(--dsw-font-base-16-font-size);
+  }
+
+  .trashFooter :global(button) {
+    min-height: 44px;
   }
 }
 

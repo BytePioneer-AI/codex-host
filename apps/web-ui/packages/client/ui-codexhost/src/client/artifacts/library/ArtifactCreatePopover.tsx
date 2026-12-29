@@ -114,6 +114,7 @@ export function ArtifactCreatePopover({
       if (event.key === "Escape") {
         event.stopPropagation();
         setOpen(false);
+        anchorRef.current?.focus();
       }
     };
     window.addEventListener("keydown", onKeyDown, true);

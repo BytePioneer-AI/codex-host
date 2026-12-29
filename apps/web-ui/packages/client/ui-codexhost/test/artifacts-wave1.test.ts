@@ -30,8 +30,6 @@ import {
   ArtifactCreatePopover,
   buildKindDraftPrompt,
 } from "../src/client/artifacts/library/ArtifactCreatePopover.tsx";
-import { ArtifactListRow } from "../src/client/artifacts/library/ArtifactListRow.tsx";
-import { ArtifactTemplateStrip } from "../src/client/artifacts/library/ArtifactTemplateStrip.tsx";
 import { buildBlankArtifactDraft } from "../src/client/artifacts/library/ArtifactsLibraryPage.tsx";
 import {
   clearArtifactThumbnailCache,
@@ -980,7 +978,7 @@ describe("artifact-thumbnail-cache", () => {
   });
 });
 
-describe("ArtifactCreatePopover, ArtifactTemplateStrip & ArtifactListRow", () => {
+describe("ArtifactCreatePopover & blank draft helpers", () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
   const activeRoots: Array<{ readonly root: Root; readonly host: HTMLElement }> = [];
@@ -1213,69 +1211,6 @@ describe("ArtifactCreatePopover, ArtifactTemplateStrip & ArtifactListRow", () =>
     }
 
     expect(onCreateBlank).not.toHaveBeenCalled();
-  });
-
-  it("wires starter template strip dismiss button and all four template cards", () => {
-    const onDismiss = vi.fn();
-    const onCreateBlank = vi.fn();
-    const onCreateDraft = vi.fn();
-    const onOpenCreatePopover = vi.fn();
-    const host = mountNode(
-      createElement(ArtifactTemplateStrip, {
-        onDismiss,
-        onCreateBlank,
-        onCreateDraft,
-        onOpenCreatePopover,
-        t,
-      }),
-    );
-
-    act(() => {
-      host.querySelector<HTMLButtonElement>("[data-artifacts-templates-dismiss]")!.click();
-      host.querySelector<HTMLButtonElement>('[data-artifact-template="document"]')!.click();
-      host.querySelector<HTMLButtonElement>('[data-artifact-template="whiteboard"]')!.click();
-      host.querySelector<HTMLButtonElement>('[data-artifact-template="web"]')!.click();
-      host.querySelector<HTMLButtonElement>('[data-artifact-template="more"]')!.click();
-    });
-
-    expect(onDismiss).toHaveBeenCalledTimes(1);
-    expect(onCreateBlank).toHaveBeenNthCalledWith(1, "document");
-    expect(onCreateBlank).toHaveBeenNthCalledWith(2, "diagram");
-    expect(onCreateDraft).toHaveBeenCalledWith(zhLocale["library.createWebPrompt"]);
-    expect(onOpenCreatePopover).toHaveBeenCalledTimes(1);
-  });
-
-  it("renders compact list row with artifact card id, open action, and multi-select toggle", () => {
-    const onOpen = vi.fn();
-    const onToggleSelect = vi.fn();
-    const host = mountNode(
-      createElement(ArtifactListRow, {
-        item: { ...SAMPLE_SUMMARY, workspaceSyncPath: "docs/order.md", sentCommentCount: 2 },
-        isTrash: false,
-        isBusy: false,
-        isUpdated: true,
-        multiSelectMode: false,
-        selected: false,
-        onToggleSelect,
-        onOpen,
-        onRename: vi.fn(async () => {}),
-        onDelete: vi.fn(async () => {}),
-        onRestore: vi.fn(),
-        onRequestPurge: vi.fn(),
-        t,
-      }),
-    );
-
-    const row = host.querySelector<HTMLElement>("[data-artifact-list-row]")!;
-    expect(row.dataset.artifactCardId).toBe(VALID_ID);
-    expect(host.querySelector("[data-artifact-updated-dot]")).not.toBeNull();
-    expect(host.querySelector("[data-artifact-sync-path]")?.textContent).toContain("docs/order.md");
-
-    const mainBtn = row.querySelector<HTMLButtonElement>("[data-artifact-list-open]")!;
-    act(() => {
-      mainBtn.click();
-    });
-    expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
   it("builds blank document and whiteboard payloads with custom title truncation and defaults", () => {

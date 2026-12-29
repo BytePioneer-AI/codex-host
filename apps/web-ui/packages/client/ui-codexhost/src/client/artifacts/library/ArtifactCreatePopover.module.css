@@ -344,14 +344,26 @@
   }
 
   .promptBar {
-    height: 44px;
+    min-height: 48px;
+    height: auto;
+    padding: 2px 2px 2px 11px;
   }
 
   .promptInput {
     font: var(--dsw-font-base-16);
+    min-height: 44px;
+  }
+
+  .submitButton {
+    width: 44px;
+    height: 44px;
   }
 
   .actionRow {
+    min-height: 44px;
+  }
+
+  .restoreTemplatesBtn {
     min-height: 44px;
   }
 }

@@ -172,7 +172,6 @@ export function ArtifactsLibraryPage({
   const [templatesDismissed, setTemplatesDismissed] = useState<boolean>(() =>
     readTemplatesDismissed(),
   );
-  const [dismissedInSession, setDismissedInSession] = useState(false);
   const [createPopoverOpen, setCreatePopoverOpen] = useState(false);
   const [bookProjectKey, setBookProjectKey] = useState<string>(PROJECT_BOOK_ALL_KEY);
   const [bookActiveId, setBookActiveId] = useState<string | null>(null);
@@ -273,13 +272,11 @@ export function ArtifactsLibraryPage({
 
   const handleDismissTemplates = useCallback(() => {
     setTemplatesDismissed(true);
-    setDismissedInSession(true);
     writeTemplatesDismissed(true);
   }, []);
 
   const handleShowTemplates = useCallback(() => {
     setTemplatesDismissed(false);
-    setDismissedInSession(false);
     writeTemplatesDismissed(false);
   }, []);
 
@@ -731,11 +728,7 @@ export function ArtifactsLibraryPage({
     tab === "all" && !hasSearchQuery && !hasExtraFilters && !lib.loading && lib.items.length === 0;
 
   const showTemplates =
-    !isTrash &&
-    !hasSearchQuery &&
-    !hasExtraFilters &&
-    tab === "all" &&
-    (!templatesDismissed || (isEmptyShowcase && !dismissedInSession));
+    !isTrash && !hasSearchQuery && !hasExtraFilters && tab === "all" && !templatesDismissed;
 
   const emptyIcon = useMemo(() => {
     if (isTrash) return Delete02Icon;
@@ -811,7 +804,7 @@ export function ArtifactsLibraryPage({
               multiSelectMode={multiSelectMode}
               createPopoverOpen={createPopoverOpen}
               creatingManual={creatingManual}
-              templatesDismissed={templatesDismissed || dismissedInSession}
+              templatesDismissed={templatesDismissed}
               onQueryChange={setQuery}
               onToggleTrash={handleToggleTrash}
               onBackFromTrash={handleBackFromTrash}

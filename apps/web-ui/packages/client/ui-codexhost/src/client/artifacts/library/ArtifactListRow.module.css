@@ -309,6 +309,12 @@
   color: var(--dsw-alias-label-primary);
 }
 
+:global(html[data-dsh-os="win32"]) .title,
+:global(html[data-platform="win32"]) .title,
+:global(html[data-windows-titlebar]) .title {
+  font-weight: 400;
+}
+
 .rowTrashed .title {
   color: var(--dsw-alias-label-secondary);
 }
@@ -464,19 +470,33 @@
 
   .moreButton {
     opacity: 1;
-    width: 36px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
   }
 
   .selectButton {
-    width: 30px;
-    height: 30px;
-    left: 11px;
+    width: 44px;
+    height: 44px;
+    left: 4px;
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+  }
+
+  :global(body[data-ds-dark-theme]) .selectButton {
+    background: transparent;
   }
 
   .renameInput {
     height: 36px;
     font-size: var(--dsw-font-base-16-font-size);
+  }
+}
+
+@media (pointer: coarse) and (max-width: 460px) {
+  .selectButton {
+    left: 0;
   }
 }
 

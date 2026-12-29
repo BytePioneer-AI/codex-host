@@ -160,6 +160,8 @@ dialog.console-annual-dialog[open] * {
 
 /* Streamlined floating top toolbar */
 .ar-toolbar {
+  position: relative;
+  z-index: 20;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3237,43 +3239,109 @@ dialog.console-annual-dialog[open] * {
   display: block;
 }
 
-/* Multi-machine toolbar stack & background remote scan indicators */
-.ar-toolbar-stack {
-  display: flex;
-  flex-direction: column;
+/* Compact multi-machine dropdown next to the year pill */
+.ar-host-picker {
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  width: 100%;
 }
 
-.ar-machine-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  max-width: 100%;
-  padding: 3px 4px;
-  background: rgb(255 253 247 / 90%);
-  border: 1px solid rgb(132 114 90 / 26%);
-  border-radius: 999px;
-  box-shadow: 0 6px 18px rgb(20 14 8 / 12%);
-}
-
-.ar-shell[data-ar-theme="night"] .ar-machine-bar {
-  background: rgb(16 32 54 / 90%);
-  border-color: rgb(138 182 224 / 26%);
-  box-shadow: 0 6px 20px rgb(0 0 0 / 34%);
-}
-
-.ar-host-pill {
+.ar-host-trigger {
   gap: 5px;
-  max-width: 164px;
+  max-width: 132px;
+  color: light-dark(#18181b, #eef4ff);
+  font-weight: 600;
 }
 
-.ar-host-pill > span:last-child {
+.ar-host-trigger__label {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.ar-host-trigger__chevron {
+  flex: none;
+  opacity: 0.72;
+  transition: transform 140ms ease;
+}
+
+.ar-host-picker.is-open .ar-host-trigger__chevron {
+  transform: rotate(180deg);
+}
+
+.ar-host-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 176px;
+  max-width: 240px;
+  padding: 5px;
+  background: light-dark(rgb(255 253 248 / 96%), rgb(20 33 54 / 96%));
+  border: 1px solid light-dark(rgb(132 114 90 / 26%), rgb(138 182 224 / 28%));
+  border-radius: 13px;
+  box-shadow: 0 14px 32px -8px rgb(0 0 0 / 34%);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+.ar-host-menu.is-open {
+  display: flex;
+}
+
+.ar-host-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 10px;
+  color: light-dark(#3b3329, #d5e2f4);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 9px;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.ar-host-menu__item:hover {
+  color: light-dark(#18181b, #ffffff);
+  background: light-dark(rgb(130 114 90 / 12%), rgb(255 255 255 / 10%));
+}
+
+.ar-host-menu__item.is-active {
+  color: light-dark(#18181b, #ffffff);
+  font-weight: 600;
+  background: light-dark(#f2ece0, rgb(255 255 255 / 14%));
+}
+
+.ar-host-menu__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ar-host-menu__check {
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  color: light-dark(#196c5f, #7be0cc);
+}
+
+.ar-host-menu__sep {
+  height: 1px;
+  margin: 3px 6px;
+  background: light-dark(rgb(132 114 90 / 18%), rgb(138 182 224 / 18%));
 }
 
 .ar-host-dot {

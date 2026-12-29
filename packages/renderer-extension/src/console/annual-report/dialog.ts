@@ -124,6 +124,7 @@ export function createAnnualReportDialog(
   let coordinator: AnnualReportMultiHostController | null = null;
   let activeShareOverlay: { dispose(): void } | null = null;
   let prefetchedShareStatus: ArtifactShareStatusResult | null = null;
+  let hostMenuOpen = false;
   let activeShellEl: HTMLElement | null = null;
   let feedbackTimer: number | undefined;
   let toastTimer: number | undefined;
@@ -199,6 +200,7 @@ export function createAnnualReportDialog(
     activeShareOverlay?.dispose();
     activeShareOverlay = null;
     prefetchedShareStatus = null;
+    hostMenuOpen = false;
     coordinator?.dispose();
     coordinator = null;
     sessionAbort?.abort();
@@ -268,6 +270,14 @@ export function createAnnualReportDialog(
   dialog.addEventListener("click", (event) => {
     const startedInside = pointerDownInsideJournal;
     pointerDownInsideJournal = false;
+    if (hostMenuOpen) {
+      const targetEl = event.target instanceof Element ? event.target : null;
+      if (!targetEl?.closest(".ar-host-picker")) {
+        hostMenuOpen = false;
+        render();
+        return;
+      }
+    }
     if (startedInside || activeShareOverlay) return;
     if (isOutsideJournalTarget(event.target)) {
       close();
@@ -280,6 +290,11 @@ export function createAnnualReportDialog(
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();
+      if (hostMenuOpen) {
+        hostMenuOpen = false;
+        render();
+        return;
+      }
       close();
       return;
     }
@@ -467,7 +482,25 @@ export function createAnnualReportDialog(
     return locale.toLowerCase().startsWith("zh") ? `远端主机 ${letter}` : `Remote Host ${letter}`;
   }
 
-  function renderMachineBar(view: AnnualScopeView): HTMLElement | null {
+  function createChevronDownSvg(): SVGSVGElement {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 12 12");
+    svg.setAttribute("width", "11");
+    svg.setAttribute("height", "11");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", "ar-host-trigger__chevron");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M3 4.5L6 7.5L9 4.5");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.5");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    svg.append(path);
+    return svg;
+  }
+
+  function renderHostPicker(view: AnnualScopeView): HTMLElement | null {
     if (view.remoteCount <= 0) return null;
 
     const totalMachines = view.hosts.length;
@@ -479,64 +512,135 @@ export function createAnnualReportDialog(
     const localSlot = view.hosts.find((item) => item.hostId === LOCAL_ANNUAL_HOST_ID);
     const remoteSlots = view.hosts.filter((item) => item.hostId !== LOCAL_ANNUAL_HOST_ID);
 
-    const makeHostPill = (
+    const localLabel = displayHostLabel(
+      LOCAL_ANNUAL_HOST_ID,
+      localSlot?.label || messages.hostLocal,
+      0,
+    );
+    const allLabel = anyScanning
+      ? fill(messages.hostAllProgress, { ready: readyMachines, total: totalMachines })
+      : fill(messages.hostAllCount, { count: readyMachines || totalMachines });
+    const allCompactLabel = anyScanning
+      ? `${messages.hostAll} ${readyMachines}/${totalMachines}`
+      : messages.hostAll;
+
+    let currentTriggerLabel = localLabel;
+    let currentTriggerDot: HTMLElement | null = localSlot ? renderHostStatusDot(localSlot) : null;
+    if (view.selectedScope === ALL_ANNUAL_HOSTS_SCOPE) {
+      currentTriggerLabel = allCompactLabel;
+      currentTriggerDot = h(document, "span", {
+        className: `ar-host-dot ${anyScanning ? "is-scanning" : "is-ready"}`,
+        "data-annual-host-status": anyScanning ? "scanning" : "ready",
+        "aria-hidden": "true",
+      });
+    } else if (view.selectedScope !== LOCAL_ANNUAL_HOST_ID) {
+      const activeIdx = remoteSlots.findIndex((s) => s.hostId === view.selectedScope);
+      if (activeIdx >= 0) {
+        const activeSlot = remoteSlots[activeIdx]!;
+        currentTriggerLabel = displayHostLabel(activeSlot.hostId, activeSlot.label, activeIdx);
+        currentTriggerDot = renderHostStatusDot(activeSlot);
+      }
+    }
+
+    const triggerBtn = h(
+      document,
+      "button",
+      {
+        type: "button",
+        className: "ar-pill-btn ar-host-trigger",
+        "aria-haspopup": "menu",
+        "aria-expanded": hostMenuOpen ? "true" : "false",
+        "data-annual-host-trigger": "true",
+      },
+      currentTriggerDot,
+      h(document, "span", { className: "ar-host-trigger__label" }, currentTriggerLabel),
+      createChevronDownSvg(),
+    );
+    triggerBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      hostMenuOpen = !hostMenuOpen;
+      render();
+    });
+
+    const makeMenuItem = (
       scope: string,
       label: string,
       dot: HTMLElement | null,
       testHostAttr: string,
     ): HTMLButtonElement => {
+      const selected = view.selectedScope === scope;
       const btn = h(
         document,
         "button",
         {
           type: "button",
-          className: "ar-pill-btn ar-host-pill",
-          "aria-pressed": view.selectedScope === scope ? "true" : "false",
+          role: "menuitemradio",
+          className: selected ? "ar-host-menu__item is-active" : "ar-host-menu__item",
+          "aria-checked": selected ? "true" : "false",
+          "aria-pressed": selected ? "true" : "false",
           "data-annual-host": testHostAttr,
         },
         dot,
-        h(document, "span", {}, label),
+        h(document, "span", { className: "ar-host-menu__label" }, label),
+        selected
+          ? h(document, "span", { className: "ar-host-menu__check", "aria-hidden": "true" }, "✓")
+          : null,
       );
-      btn.addEventListener("click", () => {
-        if (view.selectedScope === scope) return;
-        coordinator?.selectScope(scope);
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        hostMenuOpen = false;
+        if (view.selectedScope !== scope) {
+          coordinator?.selectScope(scope);
+        } else {
+          render();
+        }
       });
       return btn;
     };
 
-    const allLabel = anyScanning
-      ? fill(messages.hostAllProgress, { ready: readyMachines, total: totalMachines })
-      : fill(messages.hostAllCount, { count: readyMachines || totalMachines });
     const allDot = h(document, "span", {
       className: `ar-host-dot ${anyScanning ? "is-scanning" : "is-ready"}`,
       "data-annual-host-status": anyScanning ? "scanning" : "ready",
       "aria-hidden": "true",
     });
 
-    return h(
+    const menu = h(
       document,
       "div",
       {
-        className: "ar-machine-bar",
-        role: "group",
+        className: hostMenuOpen ? "ar-host-menu is-open" : "ar-host-menu",
+        role: "menu",
         "aria-label": messages.hostAll,
         "data-annual-machine-bar": "true",
       },
-      makeHostPill(
+      makeMenuItem(
         LOCAL_ANNUAL_HOST_ID,
-        displayHostLabel(LOCAL_ANNUAL_HOST_ID, localSlot?.label || messages.hostLocal, 0),
+        localLabel,
         localSlot ? renderHostStatusDot(localSlot) : null,
         LOCAL_ANNUAL_HOST_ID,
       ),
-      makeHostPill(ALL_ANNUAL_HOSTS_SCOPE, allLabel, allDot, "all"),
+      makeMenuItem(ALL_ANNUAL_HOSTS_SCOPE, allLabel, allDot, "all"),
+      remoteSlots.length > 0
+        ? h(document, "div", { className: "ar-host-menu__sep", role: "separator" })
+        : null,
       ...remoteSlots.map((slot, idx) =>
-        makeHostPill(
+        makeMenuItem(
           slot.hostId,
           displayHostLabel(slot.hostId, slot.label, idx),
           renderHostStatusDot(slot),
           slot.hostId,
         ),
       ),
+    );
+
+    return h(
+      document,
+      "div",
+      {
+        className: hostMenuOpen ? "ar-host-picker is-open" : "ar-host-picker",
+      },
+      h(document, "div", { className: "ar-toolbar__group" }, triggerBtn),
+      menu,
     );
   }
 
@@ -567,6 +671,8 @@ export function createAnnualReportDialog(
       }),
     );
 
+    const hostPicker = renderHostPicker(view);
+
     const themeGroup = h(
       document,
       "div",
@@ -596,23 +702,6 @@ export function createAnnualReportDialog(
         return btn;
       }),
     );
-
-    const hideCostBtn = h(
-      document,
-      "button",
-      {
-        type: "button",
-        className: "ar-pill-btn ar-pill-btn--privacy",
-        "aria-pressed": privacy.hideCost ? "true" : "false",
-        "data-annual-privacy": "hideCost",
-      },
-      createRendererSettingsIcon(privacy.hideCost ? "eye-off" : "eye", 13),
-      h(document, "span", {}, messages.hideCost),
-    );
-    hideCostBtn.addEventListener("click", () => {
-      privacy = { ...privacy, hideCost: !privacy.hideCost };
-      render();
-    });
 
     const maskNamesBtn = h(
       document,
@@ -648,22 +737,17 @@ export function createAnnualReportDialog(
     return h(
       document,
       "div",
-      { className: "ar-toolbar-stack" },
+      { className: "ar-toolbar" },
       h(
         document,
         "div",
-        { className: "ar-toolbar" },
-        h(
-          document,
-          "div",
-          { className: "ar-toolbar__controls" },
-          yearGroup,
-          themeGroup,
-          h(document, "div", { className: "ar-toolbar__group" }, hideCostBtn, maskNamesBtn),
-        ),
-        closeBtn,
+        { className: "ar-toolbar__controls" },
+        yearGroup,
+        hostPicker,
+        themeGroup,
+        h(document, "div", { className: "ar-toolbar__group" }, maskNamesBtn),
       ),
-      renderMachineBar(view),
+      closeBtn,
     );
   }
 

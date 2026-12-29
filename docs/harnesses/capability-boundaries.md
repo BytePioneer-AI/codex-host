@@ -14,6 +14,10 @@
 
 以上实现归各 Harness 插件所有，不在公共 Adapter、Host 或 Renderer 中添加 Harness 专用分支。跨插件参考实现不等于共用原生协议；各自保留配置确认、取消、持久化和权限语义。
 
+## Kiro CLI 后台任务通知
+
+历史回放按 `messages.jsonl` 中 `source: "steer"` 和 `_meta.kiro.notification.kind: "system-notification"` 识别原生通知。执行中收到的通知留在当前 Turn，工具调用和结果仍能配对。原生 `turn_end` 后的通知以自身消息 ID 开启无输入 Turn，保留后续回复和新的 Checkpoint。
+
 ## Kimi 接收委派
 
 委派创建会话时的 `unattended-full-access` 映射到 Kimi ACP 原生 `mode=yolo`，并核对 `set_config_option` 返回的 `currentValue`。原生未确认时关闭 Transport 并返回错误；显式指定其他权限模式时拒绝创建。普通会话未指定权限模式时保留原生默认值。CLI 启动参数与 ACP 模式 ID 分别遵守各自接口，不互相替代。
@@ -35,6 +39,8 @@ Kimi 通过 ACP `configOptions` 提供当前会话、当前 Model 的 Thinking �
 显式选择或持久化恢复的 Thinking 值不在当前原生列表中时返回错误，不将 `medium` 映射为 `on`，也不静默替换用户选择。应重新选择原生支持的值或清除旧选择。`off/on` 是部分 Model 的原生取值，不是所有 Kimi Model 的固定能力。
 
 ## Kimi 后台通知回复
+
+实时观察与历史回放共用 `wire.jsonl` 的输入解析。`turn.prompt` 标记为 `trigger=notify` 或 `origin.kind=task` 时，通知正文不进入用户输入。没有文本输入的 Turn 使用 `input: []`，保留原生身份、工具和后续回复。用户粘贴的相同文本仍按普通输入展示。
 
 Kimi 原生后台任务通知可以在前台 ACP Prompt 返回后，通过 `turn.prompt` 的 `trigger=notify` 启动独立回合。Adapter 观察当前会话的 `wire.jsonl`：打开会话时已有通知回合只通过历史恢复，不重复推送；运行期间新出现的通知回合立即通过公共 `turn.autonomous.started` / `turn.started` 上报运行态，并按原生记录流式投影文本、思考与工具调用。Host 因此显示线程运行中；运行期间群聊中继与显式排队入口等待回合结束后投递，直接 `turn.start` 明确返回忙碌（`sessionBusy`），`turn.cancel` 路由到原生 `session/cancel`。回合结束后以原生终态、`nativeTurnRef` 与文件变更结算 `turn.completed`；普通用户回合仍由前台 ACP 路径负责。前台回合尚未完全结算时，通知回合延后到前台 `turn.completed` 之后启动，避免与 Host 的前台执行位冲突。
 
@@ -83,7 +89,7 @@ Antigravity 通过官方 `agy acp`（要求 `agy >= 1.5.8`，已用本机 `1.5.9
 
 ## Command Code 原生接入
 
-Command Code（`command-code`，`command-code acp`）通过 ACP v1 接入，每个 Session 一个子进程；可用性检查只运行 `--version` 与 `status --json`，完整检查打开临时原生 Session 读取 Model、Effort 与权限模式。Model/Effort 通过 `session/set_config_option` 写入并以回执确认，权限模式通过 `session/set_mode`，`unattended-full-access` 新建后选择并核对 `bypass`。Taste 由原生 `~/.commandcode/taste/taste.md`、项目 `.commandcode/taste/taste.md` 与 `tasteLearning` 设置自动生效，ACP 没有逐 Session Taste 选择器，插件不改写配置也不传 `--skip-onboarding`。Turn 身份取原生 V3 转录中首条可见用户消息的 `meta.messageId`（`u:<id>`），历史直接解析 `~/.commandcode/projects/<project>/<sessionId>.jsonl`；`ask_user_question` 通过 `session/request_permission` 的 `option_<n>` 选项映射为单选 Question。没有 Fork/回滚、会话导入、Subagent 转写、自主 Turn、请求级计量或账号额度；站内登录仅支持 API Key 槽位。详见 [Command Code 接入](command-code/command-code-harness-integration.md)。
+Command Code（`command-code`，`command-code acp`）通过 ACP v1 接入，每个 Session 一个子进程；可用性检查只运行 `--version` 与 `status --json`，完整检查打开临时原生 Session 读取 Model、Effort 与权限模式。Model/Effort 通过 `session/set_config_option` 写入并以回执确认，权限模式通过 `session/set_mode`，`unattended-full-access` 新建后选择并核对 `bypass`。Taste 由原生 `~/.commandcode/taste/taste.md`、项目 `.commandcode/taste/taste.md` 与 `tasteLearning` 设置自动生效，ACP 没有逐 Session Taste 选择器，插件不改写配置也不传 `--skip-onboarding`。Turn 身份取原生 V3 转录中首条可见用户消息的 `meta.messageId`（`u:<id>`），历史直接解析 `~/.commandcode/projects/<project>/<sessionId>.jsonl`；`ask_user_question` 通过 `session/request_permission` 的 `option_<n>` 选项映射为单选 Question。没有 Fork/回滚、会话导入、Subagent 转写、自主 Turn 或请求级计量；账号额度通过活跃账号的只读账单查询展示，站内登录仅支持 API Key 槽位。详见 [Command Code 接入](command-code/command-code-harness-integration.md)。
 
 ## Copilot 原生接入
 

@@ -15,6 +15,7 @@ import { canConfigureGroupSharedMemoryMaxBytes } from "./derive.ts";
 const LoadedGroupSharedMemoryView = lazy(async () => ({
   default: (await import("./GroupSharedMemoryView.tsx")).GroupSharedMemoryView,
 }));
+import type { SessionCatalogLookup } from "../chat-links.ts";
 import type { GroupStore } from "./store.ts";
 
 export const GROUP_MEMORY_TAB_KIND = "codexhost-group-memory";
@@ -29,6 +30,7 @@ declare module "@deepseek-ai/dsh-client-ui-sidebar-right/client" {
 
 export interface GroupMemoryTabInjected {
   readonly groupStore: GroupStore;
+  readonly sessionCatalog?: SessionCatalogLookup | undefined;
 }
 
 type GroupMemoryTabBodyProps = PropsRuntime<"sidebar.right.pane.tab"> &
@@ -47,7 +49,12 @@ function GroupMemoryTabTitle({ t }: GroupMemoryTabTitleProps): ReactNode {
   );
 }
 
-function GroupMemoryTabBody({ useTabInfo, groupStore, t }: GroupMemoryTabBodyProps): ReactNode {
+function GroupMemoryTabBody({
+  useTabInfo,
+  groupStore,
+  sessionCatalog,
+  t,
+}: GroupMemoryTabBodyProps): ReactNode {
   const { navigation, fullscreen } = useTabInfo();
   const subscribeStore = useCallback(
     (listener: () => void) => groupStore.store.subscribe(listener),
@@ -72,9 +79,9 @@ function GroupMemoryTabBody({ useTabInfo, groupStore, t }: GroupMemoryTabBodyPro
   );
 
   const handleJumpThread = useCallback(
-    (threadId: string) => {
+    (threadId: string, fallbackThreadId?: string) => {
       if (room === undefined) return;
-      groupStore.jumpToMemberThread(room.roomId, threadId);
+      groupStore.jumpToMemberThread(room.roomId, threadId, fallbackThreadId);
     },
     [groupStore, room],
   );
@@ -104,6 +111,7 @@ function GroupMemoryTabBody({ useTabInfo, groupStore, t }: GroupMemoryTabBodyPro
         groupStore={groupStore}
         onNotify={handleNotify}
         onJumpThread={handleJumpThread}
+        sessionCatalog={sessionCatalog}
         surface="tab"
         wide={fullscreen}
         t={t}
@@ -116,6 +124,7 @@ export function registerGroupMemorySidebar(
   ctx: ClientContext,
   groupStore: GroupStore,
   localeNamespace: "codexhostGroups",
+  sessionCatalog?: SessionCatalogLookup,
 ): void {
   const t = ctx.locale.bind(localeNamespace);
 
@@ -138,7 +147,7 @@ export function registerGroupMemorySidebar(
             name: "sidebar.right.pane.tab",
             key: GROUP_MEMORY_TAB_ID,
             locale: localeNamespace,
-            inject: (): GroupMemoryTabInjected => ({ groupStore }),
+            inject: (): GroupMemoryTabInjected => ({ groupStore, sessionCatalog }),
           },
           GroupMemoryTabBody,
         ),

@@ -33,8 +33,8 @@ import {
   canWriteFollow,
   computePreSubmitDistanceFromBottom,
   createFollowPolicyState,
+  didVirtualizerAnchorOffsetChange,
   estimateMarkdownVisualLines,
-  hasUnseenScrollWrite,
   installTopOverscanMeasureSync,
   isEditableScrollTarget,
   isIOSWebKitBrowser,
@@ -46,7 +46,8 @@ import {
   reduceFollowPolicy,
   scrollMetrics,
   SessionRowSizeCache,
-  shouldAdjustForRowResize,
+  shouldAdjustVirtualizerItemSizeChange,
+  shouldSuppressVirtualizerAnchorWrite,
   useRetainedKeySequence,
   VIRTUAL_WINDOW_OVERSCAN,
   type FollowMetrics,
@@ -219,6 +220,7 @@ export function useGroupTimelineScroll(
   const virtualizerRef = useRef<Virtualizer<HTMLDivElement, HTMLDivElement> | null>(null);
   const baseMeasureElementRef = useRef<((node: HTMLDivElement | null) => void) | null>(null);
   const syncMeasuringTopOverscanRef = useRef(false);
+  const pendingAnchorCommitRef = useRef(false);
 
   const onFollowingTailChangeRef = useRef(onFollowingTailChange);
   onFollowingTailChangeRef.current = onFollowingTailChange;
@@ -332,6 +334,7 @@ export function useGroupTimelineScroll(
     lastObservedTopRef.current = null;
     baselineMetricsRef.current = null;
     cachedReadingRef.current = null;
+    pendingAnchorCommitRef.current = false;
     reportedFollowingTailRef.current = null;
     marksRef.current.clear();
     const nextSaved = isFilterActive ? undefined : groupStore.getScrollState(roomId);
@@ -425,6 +428,15 @@ export function useGroupTimelineScroll(
       ) {
         return;
       }
+      if (
+        shouldSuppressVirtualizerAnchorWrite(
+          policyRef.current,
+          activeWriteCauseRef.current,
+          options,
+        )
+      ) {
+        return;
+      }
       const target = Math.max(0, offset + (options.adjustments ?? 0));
       const cause: Exclude<ScrollCause, "reader"> =
         options.adjustments !== undefined || options.behavior === undefined
@@ -465,6 +477,8 @@ export function useGroupTimelineScroll(
     [],
   );
 
+  const prevOffset = swappingView ? null : (virtualizerRef.current?.scrollOffset ?? null);
+
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: messages.length,
     getScrollElement,
@@ -488,29 +502,25 @@ export function useGroupTimelineScroll(
     directDomUpdates: false,
   });
 
-  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
-    const offset = instance.scrollOffset ?? 0;
-    if (
-      !shouldAdjustForRowResize(policyRef.current, item, offset, {
-        isFirstMeasure: !instance.itemSizeCache.has(item.key),
-        scrollDirection: instance.scrollDirection,
-      })
-    ) {
-      return false;
-    }
-    const el = scrollRef.current;
-    const iosHoldingGesture =
-      isIOSWebKitBrowser() &&
-      (instance.isScrolling || syncMeasuringTopOverscanRef.current || policyRef.current.inputHeld);
-    if (!iosHoldingGesture) {
-      const elementMax = el === null ? 0 : Math.max(0, el.scrollHeight - el.clientHeight);
-      const holdOffset = el === null ? 0 : instance.getMaxScrollOffset() - elementMax;
-      if (hasUnseenScrollWrite(offset - holdOffset, el)) {
-        return false;
-      }
-    }
-    return true;
-  };
+  if (!swappingView && didVirtualizerAnchorOffsetChange(prevOffset, virtualizer.scrollOffset)) {
+    pendingAnchorCommitRef.current = true;
+  }
+
+  useLayoutEffect(() => {
+    pendingAnchorCommitRef.current = false;
+  });
+
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) =>
+    shouldAdjustVirtualizerItemSizeChange({
+      policy: policyRef.current,
+      item,
+      instance,
+      element: scrollRef.current,
+      isIOSWebKit: isIOSWebKitBrowser(),
+      syncMeasuringTopOverscan: syncMeasuringTopOverscanRef.current,
+      pendingAnchorCommit: pendingAnchorCommitRef.current,
+      lastObservedTop: lastObservedTopRef.current,
+    });
 
   installTopOverscanMeasureSync(
     virtualizer,

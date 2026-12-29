@@ -5,7 +5,7 @@
  * Pre-boot recovery (`boot-recovery.ts`) intentionally disconnects as soon as
  * `#root` renders its first child so normal runtime DOM mutations carry zero
  * pre-boot overhead. Two post-mount failure modes remain:
- * 1. Unhandled dynamic ESM chunk 404 / MIME mismatch after a server upgrade (`vite:preloadError`),
+ * 1. Dynamic ESM chunk 404 / MIME mismatch after a server upgrade (`vite:preloadError`),
  *    which happens when a cached shell tries to lazy-load a retired chunk.
  * 2. Uncaught runtime failures that unmount the entire React tree after mount,
  *    leaving `#root` empty (`childElementCount === 0`) with no visible controls.
@@ -422,8 +422,8 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
   };
 
   const recoverPreload = (event: Event) => {
-    if (disposed || unloading || preloadRecovering) return;
-    event.preventDefault?.();
+    if (disposed || unloading || preloadRecovering || event.defaultPrevented) return;
+    event.preventDefault();
     preloadRecovering = true;
     clearEmptyTimer();
     clearStableTimer();
@@ -447,31 +447,27 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
     });
   };
 
+  // Vite dispatches before rejecting import(). Canceling that event would swallow
+  // the rejection and skip the caller's catch or React error boundary.
   const preloadErrors = new WeakSet<object>();
   const onPreloadError = (event: Event) => {
-    if (disposed || unloading || preloadRecovering) return;
-    const payload = (event as { payload?: unknown }).payload;
+    if (disposed || unloading || preloadRecovering || event.defaultPrevented) return;
+    const payload = (event as Event & { payload?: unknown }).payload;
     console.error("codexhost preload error", payload ?? event);
-    if (isOptionalChunkPreloadActive(win)) return;
-    // Canceling Vite's event swallows the rejection before the importer can fall back.
-    // On a mounted page, escalate only if that same error escapes to the window.
-    if (
-      options.container.childElementCount > 0 &&
-      payload !== null &&
-      typeof payload === "object"
-    ) {
+    if (typeof payload === "object" && payload !== null) {
       preloadErrors.add(payload);
-      return;
+    } else if (!isOptionalChunkPreloadActive(win)) {
+      // Without an object identity, retain the legacy recovery path.
+      recoverPreload(event);
     }
-    recoverPreload(event);
   };
 
   const onUnhandledPreload = (event: Event) => {
-    const error: unknown =
-      event.type === "error"
-        ? (event as ErrorEvent).error
-        : (event as PromiseRejectionEvent).reason;
-    if (error !== null && typeof error === "object" && preloadErrors.delete(error)) {
+    const reason: unknown =
+      event.type === "unhandledrejection"
+        ? (event as PromiseRejectionEvent).reason
+        : (event as ErrorEvent).error;
+    if (typeof reason === "object" && reason !== null && preloadErrors.delete(reason)) {
       recoverPreload(event);
     }
   };
@@ -522,8 +518,8 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
   }
 
   win.addEventListener("vite:preloadError", onPreloadError);
-  win.addEventListener("error", onUnhandledPreload);
   win.addEventListener("unhandledrejection", onUnhandledPreload);
+  win.addEventListener("error", onUnhandledPreload);
   win.addEventListener("pagehide", onPageHide);
   win.addEventListener("pageshow", onPageShow);
   win.addEventListener("beforeunload", onBeforeUnload);
@@ -543,8 +539,8 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
       observer = null;
     }
     win.removeEventListener("vite:preloadError", onPreloadError);
-    win.removeEventListener("error", onUnhandledPreload);
     win.removeEventListener("unhandledrejection", onUnhandledPreload);
+    win.removeEventListener("error", onUnhandledPreload);
     win.removeEventListener("pagehide", onPageHide);
     win.removeEventListener("pageshow", onPageShow);
     win.removeEventListener("beforeunload", onBeforeUnload);

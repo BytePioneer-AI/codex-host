@@ -15,7 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
-import { createShellResizeDeferrer } from "@deepseek-ai/dsh-client-ui-primitives";
+import { createLayoutTask } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   SessionListState,
   SessionSummary,
@@ -626,9 +626,9 @@ export function SessionFloatingSummaryIsland({
       );
     };
     measure();
-    const deferrer = createShellResizeDeferrer(host, measure);
+    const layoutTask = createLayoutTask(host, measure);
     const onGeometryChange = (): void => {
-      if (deferrer.defer()) return;
+      if (layoutTask.deferIfMoving()) return;
       measure();
     };
     let mutationObserver: MutationObserver | undefined;
@@ -639,7 +639,7 @@ export function SessionFloatingSummaryIsland({
     if (typeof ResizeObserver === "undefined") {
       window.addEventListener("resize", onGeometryChange);
       return () => {
-        deferrer.dispose();
+        layoutTask.dispose();
         window.removeEventListener("resize", onGeometryChange);
         mutationObserver?.disconnect();
         controller.clearPaneLayout(sessionId);
@@ -648,7 +648,7 @@ export function SessionFloatingSummaryIsland({
     const observer = new ResizeObserver(onGeometryChange);
     observer.observe(host);
     return () => {
-      deferrer.dispose();
+      layoutTask.dispose();
       observer.disconnect();
       mutationObserver?.disconnect();
       controller.clearPaneLayout(sessionId);

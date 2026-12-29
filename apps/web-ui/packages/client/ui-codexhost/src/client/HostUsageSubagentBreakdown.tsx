@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { ArrowDown01Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons";
+import { AltArrowDownIcon, AltArrowRightIcon } from "@solar-icons/react/linear";
 import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 
@@ -147,7 +147,7 @@ export function HostUsageSubagentBreakdown({
         data-usage-subagents-breakdown-toggle=""
         onClick={onToggleExpand}
       >
-        <UiIcon icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={13} />
+        <UiIcon icon={expanded ? AltArrowDownIcon : AltArrowRightIcon} size={13} />
         <span>{t("usage.subagents.breakdown", { count: String(rollup.subagentCount) })}</span>
       </button>
       {expanded && (

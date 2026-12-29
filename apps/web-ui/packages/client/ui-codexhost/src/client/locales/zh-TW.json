@@ -326,7 +326,6 @@
   "settings.loading": "正在載入設定…",
   "settings.open": "設定",
   "settings.resources": "資源管理",
-  "settings.sponsor": "贊助",
   "settings.unavailable": "無法載入此頁面：{message}",
   "settings.updateAvailable": "設定 · 有新版本可用",
   "settings.updateReady": "設定 · 重新啟動以更新到 v{version}",

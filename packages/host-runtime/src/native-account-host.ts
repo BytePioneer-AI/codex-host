@@ -611,6 +611,7 @@ export async function prepareLocalCodex(input: {
           codexHome: home,
           authSlotsDir: resolvedAuthSlotsDir,
           scope,
+          diagnosticOutput: input.diagnosticOutput,
           environment: () => codexRuntimeControl.currentStartup().environment,
           resolveCodexExecutable: async () => {
             const current = codexRuntimeControl.currentStartup();

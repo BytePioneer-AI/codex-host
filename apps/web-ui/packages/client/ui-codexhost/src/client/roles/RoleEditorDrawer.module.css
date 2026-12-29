@@ -71,7 +71,7 @@
   display: flex;
   justify-content: flex-end;
   align-items: center;
-  padding: 14px;
+  padding: max(14px, var(--dsh-frame-overlay-top, 14px)) 14px 14px;
   box-sizing: border-box;
 }
 
@@ -943,14 +943,14 @@
 /* Mobile full-screen vertical sheet (<= 720px) */
 @media (max-width: 720px) {
   .root {
-    padding: 0;
+    padding: calc(var(--dsh-frame-overlay-top, 20px) - 20px) 0 0;
     align-items: stretch;
   }
 
   .drawer,
   .drawerExpanded {
     width: 100vw;
-    height: 100dvh;
+    height: calc(100dvh - var(--dsh-frame-overlay-top, 20px) + 20px);
     max-height: none;
     border-radius: 0;
     border: 0;

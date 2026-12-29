@@ -111,7 +111,7 @@ import {
   shouldReopenDraftAfterStartError,
 } from "./ch-draft-worktree.ts";
 import { registerThreadSectionRpc } from "./ch-thread-section-rpc.ts";
-import { readSessionWorktreeInfoSync } from "./ch-worktree.ts";
+import { readSessionWorktreeInfo } from "./ch-worktree.ts";
 import { handoffChThread, handoffUnavailable, readHandoffHistory } from "./ch-thread-handoff.ts";
 import { ChPinnedThreads, pinnedMove } from "./ch-pinned-threads.ts";
 import {
@@ -1766,14 +1766,13 @@ export class ChSessions {
         state: this.hostOnline ? "connected" : "reconnecting",
       });
     // Background SWR reconciliation must not extend idle eviction after all followers left.
-    if (!swr || view.log.hasFollowers) {
-      this.threads.ensure(id).historyReadAt = Date.now();
-    }
-    const name = await this.catalog.name(harnessId);
+    if (!swr || view.log.hasFollowers) this.threads.ensure(id).historyReadAt = Date.now();
+    const worktree = readSessionWorktreeInfo(view.thread.cwd);
+    const [name, worktreeInfo] = await Promise.all([this.catalog.name(harnessId), worktree]);
     if (this.threads.view(id) !== view)
       throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
     view.log.setProjection("harnessIdentity", { id: harnessId, name });
-    view.log.setProjection("worktreeInfo", readSessionWorktreeInfoSync(view.thread.cwd));
+    view.log.setProjection("worktreeInfo", worktreeInfo);
     const trigger = options?.trigger;
     const fromRealtime = trigger !== undefined;
     const statusChanged = !wasLoaded || previousStatus !== view.thread.status.type;
@@ -1996,7 +1995,7 @@ export class ChSessions {
       roleSnapshot: this.roleSnapshotOf(row),
       activeFlags: activeFlagsOf(row.status),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
-      worktreeInfo: readSessionWorktreeInfoSync(row.cwd),
+      worktreeInfo: await readSessionWorktreeInfo(row.cwd),
       sessionListMetadata: threadListMeta(
         row,
         false,
@@ -3856,7 +3855,7 @@ export class ChSessions {
       });
       this.handoffs.set(result.sessionId, result.handoff);
       // A failed catalog read must not turn a confirmed handoff into a rejected write.
-      await this.refresh().catch(() => undefined);
+      await this.refreshAfterCurrent().catch(() => undefined);
       return result;
     });
     rpc.register("session/handoff/history", (args) => {
@@ -4094,14 +4093,12 @@ export class ChSessions {
           "Shared CH input currently accepts text only.",
         );
       const draft = this.drafts.get(request.sessionId);
+      const prompt = request.content
+        .filter((part) => part.type === "text")
+        .map((part) => part.text ?? "")
+        .join("\n");
       if (
-        nativeCodexGoalInvocation.test(
-          request.content
-            .filter((part) => part.type === "text")
-            .map((part) => part.text ?? "")
-            .join("\n")
-            .trim(),
-        ) &&
+        nativeCodexGoalInvocation.test(prompt.trim()) &&
         (await this.goalScope(request.sessionId)) !== "other"
       )
         throw new RpcError(
@@ -4149,27 +4146,23 @@ export class ChSessions {
         steerTurnId = activeTurnId;
       }
       // Validate/save before creating a native Thread. Only native path context crosses the Host channel.
-      const prepared = this.fileInputs
+      const {
+        input: preparedInput,
+        presentation,
+        receiptImages,
+      } = this.fileInputs
         ? await this.fileInputs.prepare(this.id(request.sessionId), request.content)
         : {
             input: this.images?.prepare(request.content) ?? request.content,
             presentation: this.images?.presentation(request.content) ?? request.content,
+            receiptImages: [],
           };
-      const { input: preparedInput, presentation } = prepared;
       // Use native text inputs so Desktop can also render queue entries when
       // connected to an older Host that forwards their shape unchanged.
       const input = preparedInput.map((part) =>
         part.type === "text" ? { text_elements: [], ...part } : part,
       );
-      const threadId = draft
-        ? await this.commit(
-            draft,
-            request.content
-              .filter((part) => part.type === "text")
-              .map((part) => part.text ?? "")
-              .join("\n"),
-          )
-        : this.id(request.sessionId);
+      const threadId = draft ? await this.commit(draft, prompt) : this.id(request.sessionId);
       const postCommitHarnessId = this.threads.harnessId(threadId);
       const owner =
         existingOwner ??
@@ -4182,6 +4175,8 @@ export class ChSessions {
           : await this.owner(threadId));
       if (this.planChanges.has(threadId))
         throw new RpcError("session/busy", "Wait for Codex to confirm plan mode before sending.");
+      const isPeerPrompt =
+        (args as Record<PropertyKey, unknown>)[PEER_PROMPT_INCLUDE_TURN_ID] === true;
       let startedTurnId: string | undefined;
       if (steerTurnId) {
         await this.host.request("turn/steer", {
@@ -4194,9 +4189,15 @@ export class ChSessions {
         });
         startedTurnId = steerTurnId;
       } else {
+        // Match local group turns using only image paths resolved from peer upload receipts.
+        const nativeGroupWake =
+          isPeerPrompt &&
+          owner.owner === "codex" &&
+          request.mode === undefined &&
+          request.requestId?.startsWith("group-wake:");
         const startedRaw = await this.host.request("turn/start", {
           threadId,
-          input,
+          input: nativeGroupWake ? [...input, ...receiptImages] : input,
           ...turnStartWorkspaceRootsSpread(owner.owner, this.fileWorkspaceRoots(threadId)),
           ...(request.mode === "queue"
             ? { delivery: "queue", presentationInput: presentation }
@@ -4219,10 +4220,6 @@ export class ChSessions {
         const row = this.rows.get(threadId);
         if (row) {
           this.titleRequests.add(threadId);
-          const prompt = request.content
-            .filter((part) => part.type === "text")
-            .map((part) => part.text ?? "")
-            .join("\n");
           void tryGenerateThreadTitle(
             this.host,
             row,
@@ -4245,9 +4242,7 @@ export class ChSessions {
       } else if (this.threads.view(threadId)) {
         void this.view(threadId).catch(() => undefined);
       }
-      const includeTurnId =
-        (args as Record<PropertyKey, unknown>)[PEER_PROMPT_INCLUDE_TURN_ID] === true;
-      return includeTurnId && startedTurnId !== undefined
+      return isPeerPrompt && startedTurnId !== undefined
         ? { accepted: true, turnId: startedTurnId }
         : { accepted: true };
     });
@@ -5253,18 +5248,12 @@ export class ChSessions {
   async close(): Promise<void> {
     this.stopClientCountWatch?.();
     this.stopClientCountWatch = undefined;
-    this.catalog.close();
-    this.fileReferences.close();
-    this.messageSearch.close();
-    this.skills.close();
+    for (const c of [this.catalog, this.fileReferences, this.messageSearch, this.skills]) c.close();
     this.closed = true;
-    this.archiveOperations.clear();
-    this.queueOperations.clear();
-    this.titleRequests.clear();
+    for (const m of [this.archiveOperations, this.queueOperations, this.titleRequests]) m.clear();
     this.pins.close();
     this.realtime?.close();
-    this.syncedRunningInteractions.clear();
-    this.interactionReads.clear();
+    for (const m of [this.syncedRunningInteractions, this.interactionReads]) m.clear();
     this.cancelAllStatusReads();
     this.interactions?.clear();
     clearInterval(this.timer);

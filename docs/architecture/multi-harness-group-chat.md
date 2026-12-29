@@ -91,9 +91,9 @@ Multi-Harness Group Chat lets users bring multiple independent native Threads—
 
 ## Member display order
 
-Drag a member in the Group Chat header or drag their avatar in **Manage members**. On touch screens, hold before dragging. With keyboard focus on the member or avatar, press Space, move with the arrow keys, then press Space to drop or Escape to cancel.
+Drag a member in the Group Chat header or drag their avatar in the composer's quick mention strip or **Manage members**. In the quick mention strip, drag a name, `@all` or the space between members to scroll horizontally. On touch screens, swipe to scroll or hold a member before dragging to reorder. With keyboard focus on the member or avatar, press Space, move with the arrow keys, then press Space to drop or Escape to cancel.
 
-Both lists share a client-local preference scoped to the Relay host and room. It stores only member IDs. Removed seats are skipped, new seats follow in roster order, and a Thread rebind keeps the same seat. The Host continues to use the original roster for leader selection and message delivery.
+All three lists share a client-local preference scoped to the Relay host and room. It stores only member IDs. The quick mention strip keeps `@all` first and shows only active members. Reordering there leaves muted members in their existing positions in the full list. Clicking a member still inserts a mention. Removed seats are skipped, new seats follow in roster order, and a Thread rebind keeps the same seat. The Host continues to use the original roster for leader selection and message delivery.
 
 ## Official Codex Desktop sidebar
 

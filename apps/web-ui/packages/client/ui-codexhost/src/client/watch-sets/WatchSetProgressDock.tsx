@@ -661,20 +661,23 @@ function WatchSetProgressList({
                 size={allDone ? 14 : undefined}
               />
             </span>
-            <span className={css.summary}>
-              {t("summary.groups", { done: String(done), total: String(watchSets.length) })}
+            <span className={css.groupSummary}>
+              <span className={css.summary}>
+                {t("summary.groups", { done: String(done), total: String(watchSets.length) })}
+              </span>
+              {attention && (
+                <Tag tone={groupState === "error" ? "danger" : "warning"}>
+                  {t("summary.attention")}
+                </Tag>
+              )}
+              {deliveryBadge ? (
+                <Tag tone={deliveryBadge.tone}>{deliveryBadge.label}</Tag>
+              ) : !attention && allDone && (delivering || queued) ? (
+                <Tag tone="info">
+                  {t(delivering ? "delivery.inFlight" : "delivery.pendingDelivery")}
+                </Tag>
+              ) : null}
             </span>
-            {attention ? (
-              <Tag tone={groupState === "error" ? "danger" : "warning"}>
-                {t("summary.attention")}
-              </Tag>
-            ) : deliveryBadge ? (
-              <Tag tone={deliveryBadge.tone}>{deliveryBadge.label}</Tag>
-            ) : allDone && (delivering || queued) ? (
-              <Tag tone="info">
-                {t(delivering ? "delivery.inFlight" : "delivery.pendingDelivery")}
-              </Tag>
-            ) : null}
             <span className={css.chevron} aria-hidden="true">
               {expanded ? (
                 <IconChevronDownOutlineRegular size={14} />

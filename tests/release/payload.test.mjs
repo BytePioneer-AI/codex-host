@@ -173,7 +173,13 @@ describe("release Payload", () => {
         "app/web-modules/node_modules/node-pty/prebuilds/linux-arm64/pty.node",
       );
       expect(linuxPaths.filter((relative) => relative.includes("codexhost-shell"))).toEqual([]);
+      expect(paths).toContain("libexec/codexhost-chrome-host");
       expect(paths).toContain("libexec/codexhost-updater");
+      expect(paths).toContain("app/chrome-extension/manifest.json");
+      expect(expectedPayloadPaths(releaseTarget("windows-x64"))).toContain(
+        "libexec/codexhost-chrome-host.exe",
+      );
+      expect(linuxPaths).toContain("libexec/codexhost-chrome-host");
       expect(paths).toContain("app/codexhost-distribution.json");
       expect(paths).not.toContain("release-manifest.json");
       expect(paths).not.toContain("SHA256SUMS.txt");
@@ -251,6 +257,19 @@ describe("release Payload", () => {
       await expect(
         validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
       ).rejects.toThrow("non-allowlist files: app/host-runtime.js.map");
+      await rm(path.join(root, "app/host-runtime.js.map"));
+      const extRuntimeFile = path.join(root, "app/chrome-extension/background.js");
+      await writeFile(extRuntimeFile, "export {};\n");
+      expect(await validatePayload({ payloadRoot: root, target, root: "/repo/source" })).toContain(
+        "app/chrome-extension/background.js",
+      );
+      const extReadme = path.join(root, "app/chrome-extension/README.md");
+      await writeFile(extReadme, "# readme\n");
+      await expect(
+        validatePayload({ payloadRoot: root, target, root: "/repo/source" }),
+      ).rejects.toThrow("non-allowlist files: app/chrome-extension/README.md");
+      await rm(extReadme);
+      await rm(extRuntimeFile);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -477,6 +496,7 @@ describe("release Payload", () => {
         );
         for (const bin of [
           `codexhost${target.executableSuffix}`,
+          `codexhost-chrome-host${target.executableSuffix}`,
           `codexhost-shim${target.executableSuffix}`,
           `codexhost-updater${target.executableSuffix}`,
           ...(target.hostPlatform === "win32"

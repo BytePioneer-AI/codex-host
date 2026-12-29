@@ -326,7 +326,6 @@
   "settings.loading": "Chargement des paramètres…",
   "settings.open": "Paramètres",
   "settings.resources": "Ressources",
-  "settings.sponsor": "Sponsoriser",
   "settings.unavailable": "Impossible de charger cette page : {message}",
   "settings.updateAvailable": "Paramètres · Nouvelle version disponible",
   "settings.updateReady": "Paramètres · Redémarrer pour mettre à jour vers v{version}",

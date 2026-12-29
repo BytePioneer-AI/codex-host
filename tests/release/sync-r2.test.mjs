@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parse as parseYaml } from "yaml";
 
 import {
+  DEFAULT_R2_KEEP_RELEASES,
   parseSyncR2Arguments,
   pruneR2Prefixes,
   selectR2PrefixesToPrune,
@@ -30,7 +32,12 @@ function sha256(buf) {
 }
 
 describe("scripts/release/sync-r2.mjs", () => {
-  it("selects only old releases/v*/ prefixes beyond keep=5, preserving currentTag, electron-runtime, and non-version prefixes", () => {
+  it("defaults to keeping 2 releases in CLI args and selectR2PrefixesToPrune", () => {
+    expect(DEFAULT_R2_KEEP_RELEASES).toBe(2);
+    expect(parseSyncR2Arguments([], {}).keep).toBe(2);
+  });
+
+  it("selects only old releases/v*/ prefixes beyond default keep=2, preserving currentTag, electron-runtime, and non-version prefixes", () => {
     const prefixes = [
       "releases/latest/",
       "releases/electron-runtime/",
@@ -46,7 +53,10 @@ describe("scripts/release/sync-r2.mjs", () => {
       "relay-v2/",
       "install.sh",
     ];
-    expect(selectR2PrefixesToPrune(prefixes, { keep: 5, currentTag: "v0.45.0" })).toEqual([
+    expect(selectR2PrefixesToPrune(prefixes, { currentTag: "v0.45.0" })).toEqual([
+      "releases/v0.44.0/",
+      "releases/v0.43.0/",
+      "releases/v0.42.0/",
       "releases/v0.41.0/",
       "releases/v0.40.0/",
     ]);
@@ -65,22 +75,18 @@ describe("scripts/release/sync-r2.mjs", () => {
     ).toEqual([]);
 
     // Always preserves currentTag even when backporting an older version.
-    expect(selectR2PrefixesToPrune(prefixes, { keep: 5, currentTag: "v0.40.0" })).toEqual([
+    expect(selectR2PrefixesToPrune(prefixes, { keep: 2, currentTag: "v0.40.0" })).toEqual([
+      "releases/v0.44.0/",
+      "releases/v0.43.0/",
+      "releases/v0.42.0/",
       "releases/v0.41.0/",
     ]);
 
-    // Preserves latestTag when newer prereleases push the formal latest outside keep=5.
+    // Preserves latestTag when newer prereleases push the formal latest outside keep=2.
     expect(
       selectR2PrefixesToPrune(
-        [
-          "releases/v1.5.0/",
-          "releases/v1.6.0-rc.1/",
-          "releases/v1.6.0-rc.2/",
-          "releases/v1.6.0-rc.3/",
-          "releases/v1.6.0-rc.4/",
-          "releases/v1.6.0-rc.5/",
-        ],
-        { keep: 5, currentTag: "v1.6.0-rc.5", latestTag: "v1.5.0" },
+        ["releases/v1.5.0/", "releases/v1.6.0-rc.1/", "releases/v1.6.0-rc.2/"],
+        { keep: 2, currentTag: "v1.6.0-rc.2", latestTag: "v1.5.0" },
       ),
     ).toEqual([]);
   });
@@ -179,7 +185,6 @@ describe("scripts/release/sync-r2.mjs", () => {
       npmTag: "latest",
       bucket: "test-bucket",
       endpoint: "https://r2.example.test",
-      keep: 5,
       runAws,
       log: () => undefined,
     });
@@ -196,7 +201,12 @@ describe("scripts/release/sync-r2.mjs", () => {
         "releases/v0.45.0/release-manifest.json",
         "releases/latest/release-manifest.json",
       ],
-      prunedPrefixes: ["releases/v0.40.0/"],
+      prunedPrefixes: [
+        "releases/v0.43.0/",
+        "releases/v0.42.0/",
+        "releases/v0.41.0/",
+        "releases/v0.40.0/",
+      ],
     });
 
     // Verify immutable cache-control on versioned objects and 60s on latest manifest.
@@ -209,9 +219,33 @@ describe("scripts/release/sync-r2.mjs", () => {
     expect(cpCalls[4]).toContain("s3://test-bucket/releases/latest/release-manifest.json");
     expect(cpCalls[4]).toContain("public, max-age=60");
 
-    // Verify only v0.40.0 was pruned (never releases/latest/).
+    // Verify only versions beyond default keep=2 were pruned (never releases/latest/).
     const rmCalls = awsCalls.filter((args) => args[0] === "s3" && args[1] === "rm");
     expect(rmCalls).toEqual([
+      [
+        "s3",
+        "rm",
+        "s3://test-bucket/releases/v0.43.0/",
+        "--recursive",
+        "--endpoint-url",
+        "https://r2.example.test",
+      ],
+      [
+        "s3",
+        "rm",
+        "s3://test-bucket/releases/v0.42.0/",
+        "--recursive",
+        "--endpoint-url",
+        "https://r2.example.test",
+      ],
+      [
+        "s3",
+        "rm",
+        "s3://test-bucket/releases/v0.41.0/",
+        "--recursive",
+        "--endpoint-url",
+        "https://r2.example.test",
+      ],
       [
         "s3",
         "rm",
@@ -300,9 +334,6 @@ describe("scripts/release/sync-r2.mjs", () => {
             { Prefix: "releases/v1.6.0/" },
             { Prefix: "releases/v1.7.0-rc.1/" },
             { Prefix: "releases/v1.7.0-rc.2/" },
-            { Prefix: "releases/v1.7.0-rc.3/" },
-            { Prefix: "releases/v1.7.0-rc.4/" },
-            { Prefix: "releases/v1.7.0-rc.5/" },
           ],
           IsTruncated: false,
         });
@@ -330,18 +361,17 @@ describe("scripts/release/sync-r2.mjs", () => {
       npmTag: "latest",
       bucket: "test-bucket",
       endpoint: "https://r2.example.test",
-      keep: 5,
       runAws,
       log: () => undefined,
     });
 
     expect(result.updatedLatest).toBe(false);
     expect(result.uploadedKeys).not.toContain("releases/latest/release-manifest.json");
-    // Only v1.4.0 is outside keep=5 and unprotected; both currentTag (v1.5.0) and latestTag (v1.6.0) survive.
+    // Only v1.4.0 is outside default keep=2 and unprotected; both currentTag (v1.5.0) and latestTag (v1.6.0) survive.
     expect(result.prunedPrefixes).toEqual(["releases/v1.4.0/"]);
   });
 
-  it("prunes old relay-v2/v*/ prefixes beyond keep=10 without touching latest.json, install.sh, or releases/", async () => {
+  it("prunes old relay-v2/v*/ prefixes beyond keep=3 without touching latest.json, install.sh, or releases/", async () => {
     const awsCalls = [];
     const runAws = vi.fn(async (args) => {
       awsCalls.push(args);
@@ -354,13 +384,6 @@ describe("scripts/release/sync-r2.mjs", () => {
             { Prefix: "relay-v2/v0.42.0/" },
             { Prefix: "relay-v2/v0.43.0/" },
             { Prefix: "relay-v2/v0.44.0/" },
-            { Prefix: "relay-v2/v0.45.0/" },
-            { Prefix: "relay-v2/v0.46.0/" },
-            { Prefix: "relay-v2/v0.47.0/" },
-            { Prefix: "relay-v2/v0.48.0/" },
-            { Prefix: "relay-v2/v0.49.0/" },
-            { Prefix: "relay-v2/v0.50.0/" },
-            { Prefix: "relay-v2/v0.51.0/" },
             { Prefix: "relay-v2/latest.json" },
             { Prefix: "relay-v2/latest/" },
             { Prefix: "releases/v0.40.0/" },
@@ -378,7 +401,7 @@ describe("scripts/release/sync-r2.mjs", () => {
         "--prefix",
         "relay-v2/",
         "--keep",
-        "10",
+        "3",
         "--current-tag",
         "v0.40.0",
         "--bucket",
@@ -390,7 +413,7 @@ describe("scripts/release/sync-r2.mjs", () => {
     );
     expect(parsed.pruneOnly).toBe(true);
     expect(parsed.prefix).toBe("relay-v2/");
-    expect(parsed.keep).toBe(10);
+    expect(parsed.keep).toBe(3);
     expect(parsed.currentTag).toBe("v0.40.0");
 
     const result = await pruneR2Prefixes({
@@ -399,7 +422,7 @@ describe("scripts/release/sync-r2.mjs", () => {
       log: () => undefined,
     });
 
-    // v0.42.0..v0.51.0 are newest 10; v0.40.0 is protected by currentTag; only v0.41.0 is pruned.
+    // v0.42.0..v0.44.0 are newest 3; v0.40.0 is protected by currentTag; only v0.41.0 is pruned.
     expect(result).toEqual({
       skipped: false,
       prefix: "relay-v2/",
@@ -418,14 +441,14 @@ describe("scripts/release/sync-r2.mjs", () => {
     ]);
   });
 
-  it("protects relay-v2 latestTag across 10 consecutive prereleases when --latest-tag is passed", async () => {
+  it("protects relay-v2 latestTag across consecutive prereleases when --latest-tag is passed", async () => {
     const runAws = vi.fn(async (args) => {
       if (args[0] === "s3api" && args[1] === "list-objects-v2") {
         return JSON.stringify({
           CommonPrefixes: [
             { Prefix: "relay-v2/v0.9.0/" },
             { Prefix: "relay-v2/v1.0.0/" },
-            ...Array.from({ length: 10 }, (_, idx) => ({
+            ...Array.from({ length: 3 }, (_, idx) => ({
               Prefix: `relay-v2/v1.1.0-rc.${idx + 1}/`,
             })),
           ],
@@ -441,9 +464,9 @@ describe("scripts/release/sync-r2.mjs", () => {
         "--prefix",
         "relay-v2/",
         "--keep",
-        "10",
+        "3",
         "--current-tag",
-        "v1.1.0-rc.10",
+        "v1.1.0-rc.3",
         "--latest-tag",
         "v1.0.0",
         "--bucket",
@@ -461,5 +484,32 @@ describe("scripts/release/sync-r2.mjs", () => {
       log: () => undefined,
     });
     expect(result.prunedPrefixes).toEqual(["relay-v2/v0.9.0/"]);
+  });
+});
+
+describe("R2 release workflow retention wiring", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+
+  it("retains newest 2 full releases and 3 relay-v2 builds in release-packages.yml", async () => {
+    const workflow = await readFile(
+      path.join(repoRoot, ".github/workflows/release-packages.yml"),
+      "utf8",
+    );
+    const parsed = parseYaml(workflow);
+
+    const releaseR2Job = parsed.jobs["sync-release-r2"];
+    const releaseR2Step = releaseR2Job.steps.find(
+      (step) => step.name === "Sync release assets and manifest to Cloudflare R2",
+    );
+    expect(releaseR2Step.run).toContain("node scripts/release/sync-r2.mjs");
+    expect(releaseR2Step.run).toContain("--keep 2");
+
+    const relayR2Job = parsed.jobs["sync-relay-v2-r2"];
+    const relayR2Step = relayR2Job.steps.find(
+      (step) => step.name === "Upload Relay v2 binaries and manifest to Cloudflare R2",
+    );
+    expect(relayR2Step.run).toContain("--prune-only");
+    expect(relayR2Step.run).toContain("--prefix relay-v2/");
+    expect(relayR2Step.run).toContain("--keep 3");
   });
 });

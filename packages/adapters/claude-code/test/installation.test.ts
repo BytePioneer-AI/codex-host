@@ -60,7 +60,7 @@ describe("Claude installation", () => {
       ...environment,
       DISABLE_AUTOUPDATER: "1",
     });
-    expect(mocks.run).toHaveBeenCalledWith(executable, ["update"], environment, 300_000);
+    expect(mocks.run).toHaveBeenCalledWith(executable, ["update"], environment, 1_800_000);
   });
 
   it("keeps npm updates on the identified prefix without bypassing native policy checks", async () => {
@@ -73,7 +73,7 @@ describe("Claude installation", () => {
       executable,
       ["update"],
       { ...environment, npm_config_prefix: "/selected/npm", NPM_CONFIG_PREFIX: "/selected/npm" },
-      300_000,
+      1_800_000,
     );
   });
 

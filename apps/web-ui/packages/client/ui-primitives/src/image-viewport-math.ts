@@ -62,11 +62,12 @@ export function computeStageBounds(
   viewportW: number,
   viewportH: number,
   customBottomInset?: number,
+  windowTopInset = 0,
 ): StageBounds {
   const vw = Math.max(1, Number(viewportW) || 1);
   const vh = Math.max(1, Number(viewportH) || 1);
   const compact = vw <= 720;
-  const top = compact ? 62 : 68;
+  const top = (compact ? 62 : 68) + Math.max(0, Number(windowTopInset) || 0);
   const defaultBottomInset = compact ? 112 : 96;
   const bottomInset =
     typeof customBottomInset === "number" && Number.isFinite(customBottomInset)

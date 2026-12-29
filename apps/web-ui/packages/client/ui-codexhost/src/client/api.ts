@@ -12,6 +12,8 @@ import {
   CODEX_RESET_CREDITS_CONSUME_METHOD,
   DROPPED_FOLDER_RESOLVE_METHOD,
   GITHUB_STAR_ADD_METHOD,
+  ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
+  ANNUAL_REPORT_PROMPT_GET_METHOD,
   GITHUB_STAR_PROMPT_ACTION_METHOD,
   GITHUB_STAR_PROMPT_GET_METHOD,
   HARNESS_INSTALLATION_METHOD,
@@ -24,6 +26,8 @@ import {
   VOICE_PREPARE_METHOD,
 } from "@codexhost/shared-contracts/constants";
 import type {
+  AnnualReportPromptGetParams,
+  AnnualReportPromptGetResult,
   CodexAccountListResult,
   CodexAccountUsageResult,
   CodexInstallationState,
@@ -54,6 +58,8 @@ import type {
   RelayMigrateToV2Params,
   RelayMigrateToV2Result,
   RemotePeerAddParams,
+  RemotePeerBindAccountParams,
+  RemotePeerBindAccountResult,
   RemotePeerCreateDirResult,
   RemotePeerCreateWorkspaceParams,
   RemotePeerDeleteWorkspaceParams,
@@ -182,6 +188,7 @@ export class HostRpcError extends Error {
   constructor(
     message: string,
     readonly code?: number,
+    readonly data?: unknown,
   ) {
     super(message);
   }
@@ -253,12 +260,12 @@ async function fetchHostRpc<T>(
   const response = await fetch("api/ch/v1/rpc", init);
   let reply: {
     result?: T;
-    error?: { code?: number; message?: string };
+    error?: { code?: number; message?: string; data?: unknown };
   } | null = null;
   try {
     reply = (await response.json()) as {
       result?: T;
-      error?: { code?: number; message?: string };
+      error?: { code?: number; message?: string; data?: unknown };
     };
   } catch {
     reply = null;
@@ -267,6 +274,7 @@ async function fetchHostRpc<T>(
     throw new HostRpcError(
       reply?.error?.message ?? (response.ok ? failureMessage : `HTTP ${String(response.status)}`),
       typeof reply?.error?.code === "number" ? reply.error.code : undefined,
+      reply?.error?.data,
     );
   }
   return reply.result as T;
@@ -581,6 +589,47 @@ export async function acknowledgeReleaseAnnouncement(version: string) {
     throw new Error(reply.error.message ?? "Release announcement acknowledge failed");
 }
 
+export async function getAnnualReportPrompt(
+  signal: AbortSignal,
+  params: AnnualReportPromptGetParams = {},
+): Promise<AnnualReportPromptGetResult> {
+  const response = await fetch("api/ch/v1/rpc", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      method: ANNUAL_REPORT_PROMPT_GET_METHOD,
+      params,
+    }),
+    signal,
+  });
+  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
+  const reply = (await response.json()) as {
+    result?: AnnualReportPromptGetResult;
+    error?: { message?: string };
+  };
+  if (reply.error) throw new Error(reply.error.message ?? "Annual report prompt check failed");
+  return reply.result as AnnualReportPromptGetResult;
+}
+
+export async function acknowledgeAnnualReportPrompt(year: number): Promise<void> {
+  const response = await fetch("api/ch/v1/rpc", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      method: ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
+      params: { year },
+    }),
+  });
+  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
+  const reply = (await response.json()) as {
+    error?: { message?: string };
+  };
+  if (reply.error)
+    throw new Error(reply.error.message ?? "Annual report prompt acknowledge failed");
+}
+
 const voiceStatusListeners = new Set<() => void>();
 
 function notifyVoiceStatusChanged(): void {
@@ -857,6 +906,9 @@ export const accessTokenApi = {
   revokeProjectLink: async (id: string): Promise<void> => {
     await call("codexhost/projectLinkRevoke", { id });
   },
+  setProjectLinkRoute: async (route: WebAccessRouteKind | null): Promise<void> => {
+    await call("codexhost/projectSharingSet", { route });
+  },
   setProjectSharing: async (enabled: boolean): Promise<void> => {
     await call("codexhost/projectSharingSet", { enabled });
   },
@@ -877,11 +929,14 @@ export const accessTokenApi = {
     call<WebBackgroundState["autostart"]>("codexhost/autostartSet", { enabled }),
   serve: async (enabled: boolean): Promise<{ state: WebTailscaleState; error?: string }> =>
     call<{ state: WebTailscaleState; error?: string }>("codexhost/tailscaleServeSet", { enabled }),
-  get: async (): Promise<WebAccessState> => call<WebAccessState>("codexhost/accessTokenGet", {}),
+  get: async (): Promise<WebAccessState> =>
+    call<WebAccessState>("codexhost/accessTokenGet", { includeProjectLinkRoute: true }),
   activeRoutes: (signal: AbortSignal) =>
     call<WebAccessRouteKind[]>("codexhost/accessRoutesGet", {}, { signal }),
   regenerate: async (): Promise<WebAccessState> => {
-    const next = await call<WebAccessState>("codexhost/accessTokenRegenerate", {});
+    const next = await call<WebAccessState>("codexhost/accessTokenRegenerate", {
+      includeProjectLinkRoute: true,
+    });
     const relayV2 = getRelayV2Global();
     if (
       typeof next.secret === "string" &&
@@ -1180,6 +1235,16 @@ export const remotePeersApi = {
     call<RemotePeerPairingReport>(REMOTE_PEERS_METHODS.syncLinks, input),
   enableRelay: async (input: RemotePeerEnableRelayParams): Promise<RemotePeerEnableRelayResult> =>
     call<RemotePeerEnableRelayResult>(REMOTE_PEERS_METHODS.enableRelay, input),
+  bindAccount: async (
+    input: RemotePeerBindAccountParams,
+    signal?: AbortSignal,
+  ): Promise<RemotePeerBindAccountResult> => {
+    const timeout = AbortSignal.timeout(60_000);
+    return call<RemotePeerBindAccountResult>(REMOTE_PEERS_METHODS.bindAccount, input, {
+      keepalive: input.action === "cancel",
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+  },
   listSshConfigHosts: async () =>
     parseSshListConfigHostsResult(await call<unknown>(REMOTE_PEER_SSH_METHODS.listConfigHosts, {})),
   testSsh: async (input: RemotePeerSshConnectParams) =>

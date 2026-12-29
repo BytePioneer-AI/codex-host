@@ -9,15 +9,17 @@ import {
   type UiCardSpecVisibleWhenCondition,
 } from "./ui-card-spec-expr.js";
 
-export const UI_CARD_MAX_SPEC_BYTES = 128 * 1024;
-export const UI_CARD_SPEC_MAX_NODES = 100;
-export const UI_CARD_SPEC_MAX_DEPTH = 6;
-export const UI_CARD_SPEC_MAX_STATE_KEYS = 64;
-export const UI_CARD_SPEC_MAX_OPTIONS = 50;
-export const UI_CARD_SPEC_MAX_TABLE_COLUMNS = 12;
-export const UI_CARD_SPEC_MAX_TABLE_ROWS = 200;
-export const UI_CARD_SPEC_MAX_CHART_POINTS = 60;
-export { UI_CARD_SPEC_MAX_EXPR_CHARS };
+import { UI_CARD_SPEC_LIMITS } from "./ui-card-spec-limits.js";
+
+export { UI_CARD_SPEC_LIMITS, UI_CARD_SPEC_MAX_EXPR_CHARS };
+export const UI_CARD_MAX_SPEC_BYTES = UI_CARD_SPEC_LIMITS.maxPayloadBytes;
+export const UI_CARD_SPEC_MAX_NODES = UI_CARD_SPEC_LIMITS.maxNodes;
+export const UI_CARD_SPEC_MAX_DEPTH = UI_CARD_SPEC_LIMITS.maxNestingDepth;
+export const UI_CARD_SPEC_MAX_STATE_KEYS = UI_CARD_SPEC_LIMITS.maxStateKeys;
+export const UI_CARD_SPEC_MAX_OPTIONS = UI_CARD_SPEC_LIMITS.maxOptions;
+export const UI_CARD_SPEC_MAX_TABLE_COLUMNS = UI_CARD_SPEC_LIMITS.maxTableColumns;
+export const UI_CARD_SPEC_MAX_TABLE_ROWS = UI_CARD_SPEC_LIMITS.maxTableRows;
+export const UI_CARD_SPEC_MAX_CHART_POINTS = UI_CARD_SPEC_LIMITS.maxChartPoints;
 
 const UI_CARD_SPEC_MAX_SUMMARY_LENGTH = 4_000;
 

@@ -15,6 +15,7 @@ import {
 import {
   LEGACY_SIDEBAR_BROWSER_PROMPT_CLOSE,
   LEGACY_SIDEBAR_BROWSER_PROMPT_OPEN,
+  formatGroupArtifactsRule,
   formatGroupSidebarBrowserRule,
   formatHostSkillsPrompt,
   hasHostSkillPromptEntry,
@@ -159,19 +160,25 @@ export async function prepareExternalTurnInjection(input: {
     input.allowUiCards === true &&
     shouldInjectFirstTurnUiCardsPrompt(input.stored, { hideInput: input.hideInput }) &&
     !pending.some((entry) => hasHostSkillPromptEntry(entry, "uiCards"));
-  const includeSidebarBrowser =
+  const isClientFirstTurnEligible =
     input.origin === "client" &&
     !input.hideInput &&
-    !pending.some((entry) => hasHostSkillPromptEntry(entry, "sidebarBrowser")) &&
     shouldInjectExternalFirstTurnSidebarBrowser({
       origin: input.origin,
       threadTurnsLength: input.threadTurnsLength,
       stored: input.stored,
       isDelegatedChild: await input.hasDelegationParent(input.threadId).catch(() => true),
     });
+  const includeSidebarBrowser =
+    isClientFirstTurnEligible &&
+    !pending.some((entry) => hasHostSkillPromptEntry(entry, "sidebarBrowser"));
+  const includeArtifacts =
+    isClientFirstTurnEligible &&
+    !pending.some((entry) => hasHostSkillPromptEntry(entry, "artifacts"));
   const skillsPrompt = formatHostSkillsPrompt({
     uiCards: includeUiCards,
     sidebarBrowser: includeSidebarBrowser,
+    artifacts: includeArtifacts,
     environment: input.environment,
   });
   const extraPrefixes: string[] = [];
@@ -281,6 +288,12 @@ export async function packGroupContextWithSidebarBrowserPrompt(
     member,
     input.hostOptions,
   );
+  const artifactsPrompt = sidebarBrowserPrompt
+    ? formatGroupArtifactsRule({
+        dataDirectory: input.hostOptions.dataDir,
+        environment: input.hostOptions.environment,
+      })
+    : undefined;
   return packGroupContextWithImages(room, member, messages, {
     ...(input.memoryContent !== undefined
       ? { memory: { version: room.memoryVersion, content: input.memoryContent } }
@@ -292,5 +305,6 @@ export async function packGroupContextWithSidebarBrowserPrompt(
       ? { supersededBySelfSeq: input.supersededBySelfSeq }
       : {}),
     ...(sidebarBrowserPrompt ? { sidebarBrowserPrompt } : {}),
+    ...(artifactsPrompt ? { artifactsPrompt } : {}),
   });
 }

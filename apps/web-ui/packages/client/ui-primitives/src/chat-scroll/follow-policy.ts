@@ -331,6 +331,78 @@ export function shouldAdjustForRowResize(
   return item.end <= offset + 0.5;
 }
 
+export function didVirtualizerAnchorOffsetChange(
+  prevOffset: number | null,
+  nextOffset: number | null,
+): boolean {
+  return prevOffset !== null && nextOffset !== null && Math.abs(nextOffset - prevOffset) > 0.01;
+}
+
+export interface VirtualizerResizeAdjustmentInput {
+  readonly policy: Pick<FollowPolicyState, "mode" | "inputHeld" | "navigationOwnsPosition">;
+  readonly item: {
+    readonly key: string | number | bigint;
+    readonly start?: number;
+    readonly end: number;
+  };
+  readonly instance: {
+    readonly scrollOffset: number | null;
+    readonly isScrolling: boolean;
+    readonly scrollDirection: "forward" | "backward" | null;
+    readonly itemSizeCache: ReadonlyMap<string | number | bigint, number>;
+    getMaxScrollOffset(): number;
+  };
+  readonly element: Pick<HTMLElement, "scrollTop" | "scrollHeight" | "clientHeight"> | null;
+  readonly isIOSWebKit: boolean;
+  readonly syncMeasuringTopOverscan: boolean;
+  readonly pendingAnchorCommit?: boolean;
+  readonly lastObservedTop?: number | null;
+}
+
+/**
+ * Shared `shouldAdjustScrollPositionOnItemSizeChange` predicate for Chat and Group Chat
+ * virtualizers.
+ *
+ * - Skips DOM unseen-scroll checks while iOS WebKit is holding adjustments in `_holdOffset`
+ *   (where `applyScrollAdjustment` never writes `el.scrollTop`).
+ * - Between `setOptions()` pre-writing `scrollOffset` for `anchorTo: "end"` and `_willUpdate()`
+ *   writing it to the DOM, compares `element.scrollTop` against `lastObservedTop` so newly
+ *   mounted top-overscan rows are not misclassified as unseen user scrolls while genuine
+ *   unseen scrolls remain blocked.
+ */
+export function shouldAdjustVirtualizerItemSizeChange(
+  input: VirtualizerResizeAdjustmentInput,
+): boolean {
+  const { instance, element, policy } = input;
+  const offset = instance.scrollOffset ?? 0;
+  if (
+    !shouldAdjustForRowResize(policy, input.item, offset, {
+      isFirstMeasure: !instance.itemSizeCache.has(input.item.key),
+      scrollDirection: instance.scrollDirection,
+    })
+  ) {
+    return false;
+  }
+  const iosHoldingGesture =
+    input.isIOSWebKit &&
+    (instance.isScrolling || input.syncMeasuringTopOverscan || policy.inputHeld);
+  if (!iosHoldingGesture) {
+    let expectedDomTop: number;
+    if (input.pendingAnchorCommit && input.lastObservedTop != null) {
+      expectedDomTop = input.lastObservedTop;
+    } else {
+      const elementMax =
+        element === null ? 0 : Math.max(0, element.scrollHeight - element.clientHeight);
+      const holdOffset = element === null ? 0 : instance.getMaxScrollOffset() - elementMax;
+      expectedDomTop = offset - holdOffset;
+    }
+    if (hasUnseenScrollWrite(expectedDomTop, element)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * While tail-follow owns the scrollport, suppress implicit TanStack Virtual anchor/adjustment
  * writes (`anchorTo: "end"` with `followOnAppend: false`) so folding process rows or replacing

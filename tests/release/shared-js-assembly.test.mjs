@@ -65,6 +65,7 @@ async function createSyntheticSharedJsBundle(sharedJsRoot, targets, version = "0
     "app/console-server.mjs",
     "app/renderer-extension.js",
     "app/console-web.js",
+    "app/chrome-extension/manifest.json",
     "app/web-server.mjs",
     "app/web/index.html",
     "app/web/asset-integrity.json",
@@ -166,6 +167,7 @@ async function populateFakeRustOutputs(root, target) {
   await mkdir(rustDir, { recursive: true });
   const binaries = [
     `codexhost${target.executableSuffix}`,
+    `codexhost-chrome-host${target.executableSuffix}`,
     `codexhost-shim${target.executableSuffix}`,
     `codexhost-updater${target.executableSuffix}`,
     ...(target.hostPlatform === "win32"

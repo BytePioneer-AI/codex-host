@@ -21,6 +21,9 @@ const UPDATER_FILE: &str = "codexhost-updater";
 #[cfg(target_os = "windows")]
 const UPDATER_FILE: &str = "codexhost-updater.exe";
 const MAX_STATE_FILE_BYTES: u64 = 4 * 1024;
+#[cfg(target_os = "windows")]
+const UPDATER_READY_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(not(target_os = "windows"))]
 const UPDATER_READY_TIMEOUT: Duration = Duration::from_secs(10);
 const UPDATER_READY_POLL: Duration = Duration::from_millis(20);
 
@@ -370,22 +373,12 @@ fn transfer_lock_to_updater(pending: &PendingUpdate, updater_pid: u32) -> io::Re
 }
 
 /// The Updater must outlive this Launcher, its terminal, and the Desktop process
-/// tree it stops. The Launcher itself is outside the Shim's kill-on-close Job, so
-/// starting the Updater here (not from the Host Runtime) keeps it out of that Job.
-#[cfg(unix)]
+/// tree it stops. Reusing `configure_detached_service_command` keeps it in its
+/// own session on Unix and breaks away from breakaway-capable Jobs without a
+/// console window or inherited parent stdio handles on Windows.
 fn detach_updater(command: &mut Command) -> io::Result<()> {
     codexhost_platform::configure_detached_service_command(command)
         .map_err(|error| io::Error::other(error.to_string()))
-}
-
-#[cfg(target_os = "windows")]
-fn detach_updater(command: &mut Command) -> io::Result<()> {
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
-    Ok(())
 }
 
 fn updater_log_path(status_path: &Path) -> PathBuf {
@@ -661,6 +654,16 @@ mod tests {
                 .canonicalize()
                 .expect("canonical request fixture"),
         }
+    }
+
+    #[test]
+    fn uses_extended_ready_timeout_on_windows() {
+        let expected = if cfg!(target_os = "windows") {
+            std::time::Duration::from_secs(30)
+        } else {
+            std::time::Duration::from_secs(10)
+        };
+        assert_eq!(super::UPDATER_READY_TIMEOUT, expected);
     }
 
     #[test]

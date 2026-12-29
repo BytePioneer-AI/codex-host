@@ -4,6 +4,7 @@ export {
   computePreSubmitDistanceFromBottom,
   computeShowReturnButton,
   createFollowPolicyState,
+  didVirtualizerAnchorOffsetChange,
   hasUnseenScrollWrite,
   MAX_PROGRAMMATIC_MARKS,
   OWN_INPUT_FOLLOW_THRESHOLD_PX,
@@ -13,6 +14,7 @@ export {
   recordPassiveClampReflow,
   reduceFollowPolicy,
   shouldAdjustForRowResize,
+  shouldAdjustVirtualizerItemSizeChange,
   shouldSuppressVirtualizerAnchorWrite,
   SHOW_RETURN_BUTTON_DISTANCE_PX,
   type FollowMetrics,
@@ -22,4 +24,5 @@ export {
   type ProgrammaticScrollMark,
   type ScrollCause,
   type ScrollDirection,
+  type VirtualizerResizeAdjustmentInput,
 } from "@deepseek-ai/dsh-client-ui-primitives";

@@ -27,6 +27,10 @@ const patches = [
     "node_modules/mdast-util-gfm-autolink-literal",
   ],
   [
+    "patches/mdast-util-gfm-autolink-literal@2.0.1-safari15.patch",
+    "node_modules/mdast-util-gfm-autolink-literal",
+  ],
+  [
     "patches/micromark-extension-gfm-autolink-literal@2.1.0.patch",
     "node_modules/micromark-extension-gfm-autolink-literal",
   ],
@@ -48,7 +52,23 @@ function apply(patch, directory, reverse = false) {
   return result.status === 0;
 }
 
-for (const [patchFile, directory] of patches) {
+/**
+ * A patch stacked on an earlier patch for the same package can share context lines,
+ * so once the later patch is applied the earlier one no longer reverse-applies.
+ * @param {number} index - index of the earlier patch in `patches`.
+ * @returns {boolean} whether a later patch for the same package is applied.
+ */
+function appliedByLaterPatch(index) {
+  const [, directory] = patches[index];
+  for (let later = index + 1; later < patches.length; later += 1) {
+    const [laterPatchFile, laterDirectory] = patches[later];
+    if (laterDirectory !== directory) continue;
+    if (apply(resolve(repositoryRoot, laterPatchFile), directory, true)) return true;
+  }
+  return false;
+}
+
+for (const [index, [patchFile, directory]] of patches.entries()) {
   const patch = resolve(repositoryRoot, patchFile);
   if (!existsSync(resolve(repositoryRoot, directory))) {
     throw new Error(`apply-dependency-patches: ${directory} is not installed`);
@@ -56,10 +76,12 @@ for (const [patchFile, directory] of patches) {
   const content = readFileSync(patch, "utf8");
   if (content.length === 0) throw new Error(`apply-dependency-patches: ${patchFile} is empty`);
   if (apply(patch, directory, true)) continue;
-  if (!apply(patch, directory)) {
-    throw new Error(`apply-dependency-patches: ${patchFile} does not apply to ${directory}`);
+  if (apply(patch, directory)) {
+    console.log(`apply-dependency-patches: ${patchFile}`);
+    continue;
   }
-  console.log(`apply-dependency-patches: ${patchFile}`);
+  if (appliedByLaterPatch(index)) continue;
+  throw new Error(`apply-dependency-patches: ${patchFile} does not apply to ${directory}`);
 }
 
 // npm strips the executable bit from node-pty's prebuilt spawn helper.

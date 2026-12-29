@@ -16,6 +16,7 @@ import {
   REMOTE_PEER_UPLOAD_SCOPE_PATTERN,
 } from "./remote-peers-pure.js";
 import { USAGE_STATISTICS_METHOD } from "./usage-statistics.js";
+import { ANNUAL_REPORT_METHOD } from "./annual-report.js";
 import { webRelayKindSchema, webRelayPinSchema, webRelayUrlSchema } from "./web-access-tokens.js";
 
 export {
@@ -498,6 +499,49 @@ export const remotePeerEnableRelayResultSchema = z.object({
 });
 export type RemotePeerEnableRelayResult = z.infer<typeof remotePeerEnableRelayResultSchema>;
 
+export const remotePeerBindAccountParamsSchema = z.discriminatedUnion("action", [
+  z.strictObject({
+    peerId: remotePeerIdSchema,
+    action: z.literal("start"),
+    requestId: z.uuid().optional(),
+  }),
+  z.strictObject({
+    peerId: remotePeerIdSchema,
+    action: z.enum(["status", "cancel"]),
+    requestId: z.uuid(),
+  }),
+]);
+export type RemotePeerBindAccountParams = z.infer<typeof remotePeerBindAccountParamsSchema>;
+
+export const remotePeerBindAccountErrorSchema = z.object({
+  state: z.literal("error"),
+  code: z.enum([
+    "signed-out",
+    "unavailable",
+    "unsupported",
+    "account-conflict",
+    "relay-conflict",
+    "busy",
+    "expired",
+    "relay-failed",
+    "relay-unconfirmed",
+    "failed",
+  ]),
+});
+export const remotePeerBindAccountResultSchema = z.discriminatedUnion("state", [
+  z.object({
+    state: z.literal("pending"),
+    requestId: z.uuid(),
+    userCode: z.string().min(1).max(64),
+    verificationUriComplete: z.string().min(1).max(2048),
+    expiresAt: z.number().int().positive(),
+  }),
+  z.object({ state: z.literal("connected") }),
+  z.object({ state: z.literal("cancelled") }),
+  remotePeerBindAccountErrorSchema,
+]);
+export type RemotePeerBindAccountResult = z.infer<typeof remotePeerBindAccountResultSchema>;
+
 export const remotePeerUpdateParamsSchema = z.object({
   peerId: remotePeerIdSchema,
   name: z.string().trim().min(1).max(120).optional(),
@@ -614,9 +658,11 @@ export const remotePeerCapabilitiesSchema = z.object({
   projectlessWorkspaces: z.literal(1).optional(),
   /** WS /api/peer/v1/port-forward is available for controlled loopback TCP forwarding. */
   portForward: z.literal(1).optional(),
+  /** WS /api/peer/v1/sidebar-browser is available for remote sidebar browser streaming. */
   sidebarBrowser: z.literal(1).optional(),
   /** Host supports Relay v2 tunneling, Relay v2 shareOrigins, and one-click Relay v2 migration. */
   relayV2: z.literal(1).optional(),
+  sshAccountBinding: z.literal(1).optional(),
 });
 export type RemotePeerCapabilities = z.infer<typeof remotePeerCapabilitiesSchema>;
 
@@ -716,6 +762,7 @@ export type RemotePeerDirectoryEntry = z.infer<typeof remotePeerDirectoryEntrySc
  */
 export const REMOTE_PEER_USAGE_FORWARDED_METHODS = [
   USAGE_STATISTICS_METHOD,
+  ANNUAL_REPORT_METHOD,
   "codexhost/harness/plugins/list",
   MODEL_PRICE_OVERRIDES_GET_METHOD,
   MODEL_PRICE_OVERRIDES_SET_METHOD,

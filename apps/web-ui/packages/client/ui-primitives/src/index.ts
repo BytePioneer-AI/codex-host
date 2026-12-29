@@ -387,6 +387,10 @@ export type {
 export type { MarkdownLinkMenuTarget } from "./markdown/link-context-menu.ts";
 export { MarkdownText } from "./markdown/MarkdownText.tsx";
 export { MarkdownAnchor } from "./markdown/MarkdownAnchor.tsx";
+export { useDiagramZoom } from "./markdown/DiagramViewer.tsx";
+export { diagramPng } from "./markdown/diagram-png.ts";
+export { renderMermaid } from "./markdown/mermaid.ts";
+export type { MermaidImage } from "./markdown/mermaid.ts";
 export type {
   MarkdownCodeLabels,
   MarkdownFileMentions,
@@ -401,6 +405,14 @@ export type { MarkdownPlainTextMode, MarkdownPlainTextOptions } from "./markdown
 
 export { UiIcon, DEFAULT_UI_ICON_STROKE_WIDTH } from "./UiIcon.tsx";
 export type { UiIconData, UiIconProps } from "./UiIcon.tsx";
+export {
+  BrowserWindowIcon,
+  CornerLeftUpIcon,
+  Heading1Icon,
+  Heading2Icon,
+  Heading3Icon,
+  PdfFileIcon,
+} from "./icons/solar-extras.tsx";
 export { FishLogo, FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from "./FishLogo.tsx";
 export { BrandWordmark } from "./BrandWordmark.tsx";
 export type { BrandWordmarkProps } from "./BrandWordmark.tsx";
@@ -445,7 +457,6 @@ export {
   IconSettingsExtensionsOutline,
   IconSettingsRemoteOutline,
   IconSettingsResourcesOutline,
-  IconSettingsSponsorOutline,
   IconSettingsUpdatesOutline,
   IconSettingsUsageOutline,
 } from "./icons/settings-nav.tsx";
@@ -531,6 +542,7 @@ export {
   computePreSubmitDistanceFromBottom,
   computeShowReturnButton,
   createFollowPolicyState,
+  didVirtualizerAnchorOffsetChange,
   hasUnseenScrollWrite,
   MAX_PROGRAMMATIC_MARKS,
   OWN_INPUT_FOLLOW_THRESHOLD_PX,
@@ -540,6 +552,7 @@ export {
   recordPassiveClampReflow,
   reduceFollowPolicy,
   shouldAdjustForRowResize,
+  shouldAdjustVirtualizerItemSizeChange,
   shouldSuppressVirtualizerAnchorWrite,
   SHOW_RETURN_BUTTON_DISTANCE_PX,
 } from "./chat-scroll/follow-policy.ts";
@@ -551,6 +564,7 @@ export type {
   ProgrammaticScrollMark,
   ScrollCause,
   ScrollDirection,
+  VirtualizerResizeAdjustmentInput,
 } from "./chat-scroll/follow-policy.ts";
 export {
   applyMarkedReflowScroll,
@@ -585,11 +599,9 @@ export {
 } from "./chat-scroll/virtual-helpers.ts";
 export type { VirtualRowMeasurerInstance } from "./chat-scroll/virtual-helpers.ts";
 export {
-  createShellResizeDeferrer,
-  isShellResizing,
-  observeShellResize,
-  observeVerticalScrollRect,
-  SHELL_APP_SELECTOR,
-  SHELL_RESIZE_SELECTOR,
-} from "./shell-resize.ts";
-export type { ShellResizeDeferrer } from "./shell-resize.ts";
+  acquireMotionLease,
+  createLayoutTask,
+  createVerticalViewportObserver,
+  layoutMotionFor,
+  replaceMotionLease,
+} from "./layout-motion-gate.ts";

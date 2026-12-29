@@ -19,13 +19,12 @@ import {
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
-  AlertCircleIcon,
-  ArrowDown01Icon,
-  Cancel01Icon,
-  Clock01Icon,
-  Clock04Icon,
-  Tick02Icon,
-} from "@hugeicons/core-free-icons";
+  AltArrowDownIcon,
+  CheckIcon,
+  ClockCircleIcon,
+  CloseIcon,
+  DangerCircleIcon,
+} from "@solar-icons/react/linear";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { HostObservable, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -1120,7 +1119,7 @@ function ScheduleEditorDrawerContent({
                           aria-pressed={active}
                           onClick={() => toggleMember(member.memberId)}
                         >
-                          {active && <UiIcon icon={Tick02Icon} size={13} />}
+                          {active && <UiIcon icon={CheckIcon} size={13} />}
                           <span>@{member.displayName}</span>
                         </button>
                       );
@@ -1281,9 +1280,9 @@ function ScheduleEditorDrawerContent({
         >
           <div className={css.previewHeader}>
             {triggerAnalysis.error ? (
-              <UiIcon icon={AlertCircleIcon} size={14} />
+              <UiIcon icon={DangerCircleIcon} size={14} />
             ) : (
-              <UiIcon icon={Clock04Icon} size={14} />
+              <UiIcon icon={ClockCircleIcon} size={14} />
             )}
             <span>{triggerAnalysis.error ? triggerAnalysis.error : t("editor.previewTitle")}</span>
             {!triggerAnalysis.error && <span className={css.previewTz}>{draft.timezone}</span>}
@@ -1294,7 +1293,7 @@ function ScheduleEditorDrawerContent({
                 {triggerAnalysis.previews.map((ts, index) => (
                   <li key={ts} className={css.previewItem}>
                     <span className={css.previewIndex}>{String(index + 1)}.</span>
-                    <UiIcon icon={Clock01Icon} size={12} />
+                    <UiIcon icon={ClockCircleIcon} size={12} />
                     <span className={css.previewTime}>
                       {formatScheduleTimestamp(ts, {
                         timezone: draft.timezone,
@@ -1321,7 +1320,7 @@ function ScheduleEditorDrawerContent({
         >
           <span>{t("editor.advancedToggle")}</span>
           <UiIcon
-            icon={ArrowDown01Icon}
+            icon={AltArrowDownIcon}
             size={14}
             className={clsx(css.advancedChevron, advancedOpen && css.advancedChevronOpen)}
           />
@@ -1383,7 +1382,7 @@ function ScheduleEditorDrawerContent({
       <Toast
         key={errorToast.id}
         text={errorToast.message}
-        icon={<UiIcon icon={AlertCircleIcon} size={16} />}
+        icon={<UiIcon icon={DangerCircleIcon} size={16} />}
         anchor={isMobile ? null : drawerRef.current}
         holdMs={3500}
         onDone={() => setErrorToast(null)}
@@ -1448,7 +1447,7 @@ function ScheduleEditorDrawerContent({
                   if (!leaving) onClose();
                 }}
               >
-                <UiIcon icon={Cancel01Icon} size={16} />
+                <UiIcon icon={CloseIcon} size={16} />
               </button>
             </header>
             <div className={css.drawerBody}>{renderFormBody()}</div>

@@ -20,6 +20,7 @@ import {
   UI_CARD_MAX_SPEC_BYTES,
   UI_CARD_NODE_SOURCE_KIND,
   UI_CARD_RECEIPT_HEADER,
+  UI_CARD_SPEC_LIMITS,
   UI_CARD_SPEC_MAX_CHART_POINTS,
   UI_CARD_SPEC_MAX_DEPTH,
   UI_CARD_SPEC_MAX_EXPR_CHARS,
@@ -475,15 +476,15 @@ describe("ui-cards shared contracts", () => {
   });
 
   it("validates spec payloads covering all 19 node types and enforces hard resource limits", () => {
-    expect(UI_CARD_MAX_SPEC_BYTES).toBe(128 * 1024);
-    expect(UI_CARD_SPEC_MAX_NODES).toBe(100);
-    expect(UI_CARD_SPEC_MAX_DEPTH).toBe(6);
-    expect(UI_CARD_SPEC_MAX_STATE_KEYS).toBe(64);
-    expect(UI_CARD_SPEC_MAX_OPTIONS).toBe(50);
-    expect(UI_CARD_SPEC_MAX_TABLE_COLUMNS).toBe(12);
-    expect(UI_CARD_SPEC_MAX_TABLE_ROWS).toBe(200);
-    expect(UI_CARD_SPEC_MAX_CHART_POINTS).toBe(60);
-    expect(UI_CARD_SPEC_MAX_EXPR_CHARS).toBe(256);
+    expect(UI_CARD_MAX_SPEC_BYTES).toBe(192 * 1024);
+    expect(UI_CARD_SPEC_MAX_NODES).toBe(120);
+    expect(UI_CARD_SPEC_MAX_DEPTH).toBe(8);
+    expect(UI_CARD_SPEC_MAX_STATE_KEYS).toBe(96);
+    expect(UI_CARD_SPEC_MAX_OPTIONS).toBe(64);
+    expect(UI_CARD_SPEC_MAX_TABLE_COLUMNS).toBe(16);
+    expect(UI_CARD_SPEC_MAX_TABLE_ROWS).toBe(250);
+    expect(UI_CARD_SPEC_MAX_CHART_POINTS).toBe(72);
+    expect(UI_CARD_SPEC_MAX_EXPR_CHARS).toBe(384);
 
     const fullPayload = uiCardSpecPayloadSchema.safeParse({
       kind: "spec",
@@ -614,7 +615,7 @@ describe("ui-cards shared contracts", () => {
     });
     expect(fullPayload.success).toBe(true);
 
-    // Reject > 100 nodes
+    // Node count includes nested children.
     const tooManyNodes = uiCardSpecPayloadSchema.safeParse({
       kind: "spec",
       title: "Too many nodes",
@@ -626,7 +627,6 @@ describe("ui-cards shared contracts", () => {
     });
     expect(tooManyNodes.success).toBe(false);
 
-    // Depth 6 allowed, depth 7 rejected
     const nestStacks = (levels: number): UiCardSpecNode => {
       let current: UiCardSpecNode = { type: "text", content: "leaf" };
       for (let depth = 1; depth < levels; depth += 1) {
@@ -637,7 +637,7 @@ describe("ui-cards shared contracts", () => {
     expect(
       uiCardSpecPayloadSchema.safeParse({
         kind: "spec",
-        title: "Depth 6 OK",
+        title: "Depth at limit",
         interactionMode: "passive",
         nodes: [nestStacks(UI_CARD_SPEC_MAX_DEPTH)],
       }).success,
@@ -645,22 +645,27 @@ describe("ui-cards shared contracts", () => {
     expect(
       uiCardSpecPayloadSchema.safeParse({
         kind: "spec",
-        title: "Depth 7 Rejected",
+        title: "Depth over limit",
         interactionMode: "passive",
         nodes: [nestStacks(UI_CARD_SPEC_MAX_DEPTH + 1)],
       }).success,
     ).toBe(false);
 
-    // Reject > 128 KiB serialized payload
-    const oversizedSpec = uiCardSpecPayloadSchema.safeParse({
+    const payload = {
       kind: "spec",
-      title: "Oversized spec",
+      title: "配额",
       interactionMode: "passive",
-      nodes: [{ type: "text", content: "x".repeat(UI_CARD_MAX_SPEC_BYTES) }],
-    });
-    expect(oversizedSpec.success).toBe(false);
+      nodes: Array.from({ length: UI_CARD_SPEC_LIMITS.maxNodes }, () => ({
+        type: "text",
+        content: "",
+      })),
+    };
+    const overhead = new TextEncoder().encode(JSON.stringify(payload)).length;
+    payload.nodes[0]!.content = "x".repeat(UI_CARD_MAX_SPEC_BYTES - overhead);
+    expect(uiCardSpecPayloadSchema.safeParse(payload).success).toBe(true);
+    payload.nodes[0]!.content += "x";
+    expect(uiCardSpecPayloadSchema.safeParse(payload).success).toBe(false);
 
-    // Reject > 12 table columns, > 200 table rows, > 60 chart points
     expect(
       uiCardSpecPayloadSchema.safeParse({
         kind: "spec",

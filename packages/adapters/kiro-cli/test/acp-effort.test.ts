@@ -8,11 +8,22 @@ import type * as KiroCommand from "../src/command.js";
 const native = vi.hoisted(() => ({
   model: "adjustable",
   effort: "low",
+  autopilot: "on",
   ignoreEffort: false,
   ignoreModel: false,
-  modelReply: "complete" as "complete" | "before" | "after" | "never" | "wrongSession",
+  modelReply: "complete" as
+    | "complete"
+    | "before"
+    | "after"
+    | "never"
+    | "wrongSession"
+    | "placeholderAfter"
+    | "placeholderBefore",
+  sessionOpenCatalog: "complete" as "complete" | "missing" | "placeholder",
   emptyTemplates: 0,
   requests: [] as Array<{ method: string; params: Record<string, unknown> }>,
+  child: null as
+    (EventEmitter & { exitCode: number | null; signalCode: NodeJS.Signals | null }) | null,
 }));
 
 function configOptions() {
@@ -23,6 +34,12 @@ function configOptions() {
       name: "Model",
       currentValue: native.model,
       options: [
+        {
+          value: "auto",
+          name: "auto",
+          description: "Automatic model selection",
+          _meta: { kiro: { hasEffort: false } },
+        },
         {
           value: "adjustable",
           name: "Adjustable",
@@ -47,6 +64,54 @@ function configOptions() {
           },
         ]
       : []),
+    {
+      type: "select",
+      id: "autopilot",
+      name: "Autopilot",
+      currentValue: native.autopilot,
+      options: [
+        { value: "on", name: "Autopilot" },
+        { value: "off", name: "Supervised" },
+      ],
+    },
+  ];
+}
+
+function placeholderModelOption(modelId: string) {
+  return {
+    type: "select",
+    id: "model",
+    name: "Model",
+    category: "model",
+    currentValue: modelId,
+    options: [{ value: modelId, name: modelId === "auto" ? "Auto" : modelId }],
+  };
+}
+
+function placeholderConfigOptions(includeEffortPlaceholder = false) {
+  return [
+    placeholderModelOption(native.model),
+    ...(includeEffortPlaceholder
+      ? [
+          {
+            type: "select",
+            id: "effortLevel",
+            name: "Effort",
+            currentValue: native.effort,
+            options: [{ value: native.effort, name: native.effort }],
+          },
+        ]
+      : []),
+    {
+      type: "select",
+      id: "autopilot",
+      name: "Autopilot",
+      currentValue: native.autopilot,
+      options: [
+        { value: "on", name: "Autopilot" },
+        { value: "off", name: "Supervised" },
+      ],
+    },
   ];
 }
 
@@ -65,6 +130,7 @@ vi.mock("node:child_process", async (original) => ({
       exitCode: null as number | null,
       signalCode: null,
     });
+    native.child = child;
     let pending = "";
     child.stdin.on("data", (chunk: Buffer) => {
       pending += chunk.toString();
@@ -90,30 +156,113 @@ vi.mock("node:child_process", async (original) => ({
                 : configOptions().filter((option) => option.id === "model"),
           };
         if (request.method === "session/fork") result = { sessionId: "native" };
-        if (request.method === "session/new" || request.method === "session/load")
-          result = { sessionId: "native", configOptions: configOptions() };
+        if (request.method === "session/new" || request.method === "session/load") {
+          const initialOptions =
+            native.sessionOpenCatalog === "missing"
+              ? configOptions().filter(
+                  (option) => option.id !== "model" && option.id !== "effortLevel",
+                )
+              : native.sessionOpenCatalog === "placeholder"
+                ? placeholderConfigOptions(request.method === "session/load")
+                : configOptions();
+          result = { sessionId: "native", configOptions: initialOptions };
+          if (native.sessionOpenCatalog !== "complete") {
+            if (native.modelReply === "complete") {
+              setTimeout(() => {
+                native.sessionOpenCatalog = "complete";
+                child.stdout.write(
+                  JSON.stringify({
+                    jsonrpc: "2.0",
+                    method: "session/update",
+                    params: {
+                      sessionId: "native",
+                      update: {
+                        sessionUpdate: "config_option_update",
+                        configOptions: configOptions(),
+                      },
+                    },
+                  }) + "\n",
+                );
+              }, 10);
+            }
+          }
+        }
         if (request.method === "session/set_config_option") {
           if (request.params.configId === "model" && !native.ignoreModel)
             native.model = request.params.value;
           if (request.params.configId === "effortLevel" && !native.ignoreEffort)
             native.effort = request.params.value;
-          result = { configOptions: configOptions() };
+          if (request.params.configId === "autopilot") native.autopilot = request.params.value;
+          const catalogStillPending = native.sessionOpenCatalog !== "complete";
+          result = {
+            configOptions:
+              request.params.configId === "autopilot" && catalogStillPending
+                ? placeholderConfigOptions(false)
+                : configOptions(),
+          };
           if (request.params.configId === "model") {
-            if (native.modelReply !== "complete")
-              result = { configOptions: configOptions().filter((option) => option.id !== "model") };
-            const notification =
-              JSON.stringify({
-                jsonrpc: "2.0",
-                method: "session/update",
-                params: {
-                  sessionId: native.modelReply === "wrongSession" ? "other" : "native",
-                  update: { sessionUpdate: "config_option_update", configOptions: configOptions() },
-                },
-              }) + "\n";
-            if (native.modelReply === "before" || native.modelReply === "complete")
-              child.stdout.write(notification);
-            if (native.modelReply === "after" || native.modelReply === "wrongSession")
-              setTimeout(() => child.stdout.write(notification), 5);
+            if (
+              native.modelReply === "placeholderAfter" ||
+              native.modelReply === "placeholderBefore"
+            ) {
+              const placeholder = placeholderConfigOptions(false);
+              const placeholderNotification =
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  method: "session/update",
+                  params: {
+                    sessionId: "native",
+                    update: {
+                      sessionUpdate: "config_option_update",
+                      configOptions: placeholder,
+                    },
+                  },
+                }) + "\n";
+              const emitFull = () => {
+                native.sessionOpenCatalog = "complete";
+                child.stdout.write(
+                  JSON.stringify({
+                    jsonrpc: "2.0",
+                    method: "session/update",
+                    params: {
+                      sessionId: "native",
+                      update: {
+                        sessionUpdate: "config_option_update",
+                        configOptions: configOptions(),
+                      },
+                    },
+                  }) + "\n",
+                );
+              };
+              result = { configOptions: placeholder };
+              child.stdout.write(placeholderNotification);
+              if (native.modelReply === "placeholderBefore") {
+                emitFull();
+              } else {
+                setTimeout(emitFull, 10);
+              }
+            } else {
+              if (native.modelReply !== "complete")
+                result = {
+                  configOptions: configOptions().filter((option) => option.id !== "model"),
+                };
+              const notification =
+                JSON.stringify({
+                  jsonrpc: "2.0",
+                  method: "session/update",
+                  params: {
+                    sessionId: native.modelReply === "wrongSession" ? "other" : "native",
+                    update: {
+                      sessionUpdate: "config_option_update",
+                      configOptions: configOptions(),
+                    },
+                  },
+                }) + "\n";
+              if (native.modelReply === "before" || native.modelReply === "complete")
+                child.stdout.write(notification);
+              if (native.modelReply === "after" || native.modelReply === "wrongSession")
+                setTimeout(() => child.stdout.write(notification), 5);
+            }
           }
         }
         child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n");
@@ -134,9 +283,11 @@ let transport: KiroAcpTransport;
 beforeEach(() => {
   native.model = "adjustable";
   native.effort = "low";
+  native.autopilot = "on";
   native.ignoreEffort = false;
   native.ignoreModel = false;
   native.modelReply = "complete";
+  native.sessionOpenCatalog = "complete";
   native.emptyTemplates = 0;
   native.requests.length = 0;
   transport = new KiroAcpTransport({ cwd: process.cwd() });
@@ -235,6 +386,7 @@ describe("Kiro native effort configuration", () => {
     await expect(transport.inspect()).resolves.toMatchObject({
       catalog: {
         models: [
+          { ref: { id: "auto" }, supportedThinkingOptionIds: [] },
           { ref: { id: "adjustable" }, supportedThinkingOptionIds: ["low", "high"] },
           { ref: { id: "fixed" }, supportedThinkingOptionIds: [] },
         ],
@@ -298,5 +450,158 @@ describe("Kiro native effort configuration", () => {
     await expect(
       transport.open({ kind: "create", modelId: "adjustable", effortLevel: "high" }),
     ).rejects.toThrow("Failed to set effortLevel");
+  });
+});
+
+describe("Kiro 3.14 synthetic placeholder catalog confirmation", () => {
+  it.each(["placeholderAfter", "placeholderBefore"] as const)(
+    "waits past synthetic single-entry model placeholders (%s) before applying initial effort",
+    async (timing) => {
+      native.sessionOpenCatalog = "missing";
+      native.modelReply = timing;
+      const result = await transport.open({
+        kind: "create",
+        modelId: "adjustable",
+        autopilot: "on",
+        effortLevel: "high",
+      });
+      expect(result.configOptions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: "model",
+            currentValue: "adjustable",
+            options: expect.arrayContaining([
+              expect.objectContaining({ value: "adjustable" }),
+              expect.objectContaining({ value: "fixed" }),
+            ]),
+          }),
+          expect.objectContaining({ id: "effortLevel", currentValue: "high" }),
+          expect.objectContaining({ id: "autopilot", currentValue: "on" }),
+        ]),
+      );
+      expect(
+        native.requests
+          .filter((request) => request.method === "session/set_config_option")
+          .map((request) => request.params),
+      ).toEqual([
+        { sessionId: "native", configId: "model", value: "adjustable" },
+        { sessionId: "native", configId: "autopilot", value: "on" },
+        { sessionId: "native", configId: "effortLevel", value: "high" },
+      ]);
+    },
+  );
+
+  it("still rejects effort with unsupported once the real catalog confirms a fixed model", async () => {
+    native.sessionOpenCatalog = "missing";
+    native.modelReply = "placeholderAfter";
+    await expect(
+      transport.open({ kind: "create", modelId: "fixed", effortLevel: "high" }),
+    ).rejects.toMatchObject({ kind: "unsupported" });
+    expect(native.requests.some((request) => request.params?.configId === "effortLevel")).toBe(
+      false,
+    );
+  });
+
+  it("waits past synthetic auto placeholder and live model.select placeholder", async () => {
+    native.sessionOpenCatalog = "missing";
+    native.modelReply = "placeholderAfter";
+    const created = await transport.open({ kind: "create", modelId: "auto" });
+    const createdModel = created.configOptions?.find(
+      (entry) =>
+        typeof entry === "object" && entry !== null && "id" in entry && entry.id === "model",
+    ) as { options?: unknown[] } | undefined;
+    expect(createdModel?.options).toHaveLength(3);
+
+    const selected = (await transport.setConfigOption("model", "adjustable")) as {
+      configOptions: Array<{ id: string; currentValue?: string; options?: unknown[] }>;
+    };
+    expect(selected.configOptions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "model", currentValue: "adjustable" }),
+        expect.objectContaining({
+          id: "effortLevel",
+          options: expect.arrayContaining([
+            expect.objectContaining({ value: "low" }),
+            expect.objectContaining({ value: "high" }),
+          ]),
+        }),
+      ]),
+    );
+  });
+
+  it("waits for full catalog when session/load returns placeholder options on resume", async () => {
+    native.model = "adjustable";
+    native.effort = "high";
+    native.sessionOpenCatalog = "placeholder";
+    const resumed = await transport.open({
+      kind: "resume",
+      sessionId: "native",
+      autopilot: "off",
+    });
+    expect(resumed.configOptions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "model",
+          currentValue: "adjustable",
+          options: expect.arrayContaining([
+            expect.objectContaining({ value: "adjustable" }),
+            expect.objectContaining({ value: "fixed" }),
+          ]),
+        }),
+        expect.objectContaining({
+          id: "effortLevel",
+          currentValue: "high",
+          options: expect.arrayContaining([
+            expect.objectContaining({ value: "low" }),
+            expect.objectContaining({ value: "high" }),
+          ]),
+        }),
+        expect.objectContaining({ id: "autopilot", currentValue: "off" }),
+      ]),
+    );
+  });
+
+  it("waits for full catalog when initial effort is requested without an explicit modelId", async () => {
+    native.model = "adjustable";
+    native.effort = "low";
+    native.sessionOpenCatalog = "missing";
+    const created = await transport.open({
+      kind: "create",
+      effortLevel: "high",
+    });
+    expect(created.configOptions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "model", currentValue: "adjustable" }),
+        expect.objectContaining({ id: "effortLevel", currentValue: "high" }),
+      ]),
+    );
+  });
+
+  it("still rejects immediately when a synthetic placeholder confirms a different model", async () => {
+    native.model = "adjustable";
+    native.ignoreModel = true;
+    native.modelReply = "placeholderAfter";
+    const started = Date.now();
+    await expect(transport.open({ kind: "create", modelId: "fixed" })).rejects.toThrow(
+      "Failed to set model",
+    );
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it("rejects immediately when the process exits while waiting for the model catalog", async () => {
+    await transport.close();
+    transport = new KiroAcpTransport({ cwd: process.cwd(), commandTimeoutMs: 5_000 });
+    native.model = "adjustable";
+    native.sessionOpenCatalog = "missing";
+    native.modelReply = "never";
+    const started = Date.now();
+    const opening = transport.open({ kind: "create", effortLevel: "high" });
+    await vi.waitFor(() =>
+      expect(native.requests.some((request) => request.method === "session/new")).toBe(true),
+    );
+    if (native.child) native.child.exitCode = 1;
+    native.child?.emit("exit", 1, null);
+    await expect(opening).rejects.toMatchObject({ kind: "processExited" });
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 });

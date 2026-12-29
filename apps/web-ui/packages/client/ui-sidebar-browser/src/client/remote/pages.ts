@@ -1,4 +1,5 @@
 /** Assemble a streamed tab behind the shared BrowserPage interface. */
+import { isSidebarBrowserRemoteSessionId } from "@codexhost/shared-contracts/sidebar-browser";
 import type { BrowserPage, BrowserPageOptions } from "../browser/BrowserPage.ts";
 import type { DirectSession } from "./DirectSession.ts";
 import { RemoteFrame, type RemoteFrameStreamOptions } from "./RemoteFrame.ts";
@@ -22,11 +23,12 @@ export function createRemotePage(
   streamOptions?: RemoteFrameStreamOptions,
 ): BrowserPage {
   let frame!: RemoteFrame;
+  const remoteSession = isSidebarBrowserRemoteSessionId(sessionId);
   const presentation = new RemotePresentation(
     (message) => {
       frame.send(message);
       if (message.type === "visible") {
-        directSession.setViewerVisible(frame, message.visible);
+        if (!remoteSession) directSession.setViewerVisible(frame, message.visible);
         if (!message.visible) frame.dismissSelectPopup();
       }
     },
@@ -34,6 +36,12 @@ export function createRemotePage(
     {
       onStreamMetrics: (metrics) => {
         frame.updateStreamMetrics(metrics);
+      },
+      onMount: () => {
+        frame.handlePresentationMounted();
+      },
+      onUnmount: () => {
+        frame.handlePresentationUnmounted();
       },
     },
   );

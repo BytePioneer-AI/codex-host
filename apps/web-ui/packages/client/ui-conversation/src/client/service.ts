@@ -42,6 +42,10 @@ import type {
 } from "./contract/input.ts";
 import type { InputSubmitMode } from "./contract/composer-submission.ts";
 import type { ConversationMessageRevealRequest } from "./contract/views.ts";
+import {
+  registerComposerExternalDraftProvider,
+  type ComposerExternalDraftProvider,
+} from "./input/composer-submission-pipeline.ts";
 import { isPreparablePhotoType, preparePhoto } from "./prepare-photo.ts";
 
 /** Minimal read-only summary of one visible split conversation pane. */
@@ -134,6 +138,11 @@ export interface IConversation {
     targetId: SessionId,
     options?: { readonly onDeferredComplete?: () => void },
   ): boolean;
+  /**
+   * Register an external draft provider (such as Artifact annotations) for 1:1 session composers.
+   * Optional so minimal test fakes remain compatible.
+   */
+  registerExternalDraftProvider?(provider: ComposerExternalDraftProvider): () => void;
 }
 
 /** Create one browser-only image draft descriptor; only its id enters input state. */
@@ -995,6 +1004,10 @@ export class ConversationController extends Service implements IConversation {
     options?: { readonly onDeferredComplete?: () => void },
   ): boolean {
     return this.onHandoffDraft?.(sourceId, targetId, options) ?? false;
+  }
+
+  registerExternalDraftProvider(provider: ComposerExternalDraftProvider): () => void {
+    return registerComposerExternalDraftProvider(provider);
   }
 
   /** Resolve the caller scope's session face or throw on root contexts. */

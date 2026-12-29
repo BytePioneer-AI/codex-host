@@ -207,6 +207,8 @@ export interface InstanceServerOptions {
   dataDir: string;
   processIdentity: ProcessIdentityProvider;
   onActivation: (action: "onboarding" | "show" | "tray" | { route: string }) => void;
+  /** Optional gate checked before accepting traditional activation requests. Returning false replies "denied". */
+  canAcceptActivation?: () => boolean;
   extensionWindows?: ExtensionWindowManager;
 }
 
@@ -375,6 +377,10 @@ export class InstanceServer {
       }
       const action = req.action;
       if (isTraditionalActivation(action)) {
+        if (this.options.canAcceptActivation && !this.options.canAcceptActivation()) {
+          finish("denied\n");
+          return;
+        }
         try {
           this.options.onActivation(action);
           finish("ok\n");
@@ -594,4 +600,55 @@ export async function forwardActivationToExistingInstance(
   }
   const result = await sendActivationRequest(record, action);
   return result.ok;
+}
+
+const SINGLE_INSTANCE_LOCK_RETRY_TIMEOUT_MS = 5_000;
+const SINGLE_INSTANCE_LOCK_RETRY_INTERVAL_MS = 100;
+
+/**
+ * Acquires the OS single-instance lock or forwards activation to a live peer.
+ * Retries briefly when neither succeeds so a relaunch during a peer's shutdown
+ * (after InstanceServer has closed/denied activation) takes over cleanly once it exits.
+ */
+export async function acquireSingleInstanceLockOrForward(options: {
+  dataDir: string;
+  action: ShellActivationAction;
+  processIdentity: ProcessIdentityProvider;
+  requestLock: () => boolean;
+  retryTimeoutMs?: number;
+  retryIntervalMs?: number;
+}): Promise<boolean> {
+  if (options.requestLock()) {
+    return true;
+  }
+  if (
+    await forwardActivationToExistingInstance(
+      options.dataDir,
+      options.action,
+      options.processIdentity,
+    )
+  ) {
+    return false;
+  }
+  const timeoutMs = options.retryTimeoutMs ?? SINGLE_INSTANCE_LOCK_RETRY_TIMEOUT_MS;
+  const intervalMs = options.retryIntervalMs ?? SINGLE_INSTANCE_LOCK_RETRY_INTERVAL_MS;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await new Promise<void>((resolve) =>
+      setTimeout(resolve, Math.min(intervalMs, Math.max(1, deadline - Date.now()))),
+    );
+    if (options.requestLock()) {
+      return true;
+    }
+    if (
+      await forwardActivationToExistingInstance(
+        options.dataDir,
+        options.action,
+        options.processIdentity,
+      )
+    ) {
+      return false;
+    }
+  }
+  return false;
 }

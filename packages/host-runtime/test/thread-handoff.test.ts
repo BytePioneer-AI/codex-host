@@ -40,6 +40,7 @@ import { SHARED_SECTIONS_WATCH_METHOD } from "../src/external-thread-sections.js
 import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
 import type { SharedThreadPeer } from "../src/shared-thread-peer.js";
 import { SharedThreadOwner } from "../src/shared-thread-owner.js";
+import { reparentDelegationsAfterHandoff } from "../src/handoff-delegation-reparent.js";
 import {
   MAX_HANDOFF_BYTES,
   buildThreadHandoffPackage,
@@ -467,6 +468,24 @@ describe("thread-handoff packer", () => {
     if (autoBoundary.ok) {
       expect(autoBoundary.value.metadata.boundaryTurnNumber).toBe(1);
       expect(autoBoundary.value.metadata.includedTurnNumbers).toEqual([1]);
+    }
+
+    const recovered = buildThreadHandoffPackage({
+      sourceThreadId: "src",
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("codex"),
+      cwd: "/work",
+      turns: [...turns, makeTurn(4, "Try again", "Done")],
+    });
+    expect(recovered.ok).toBe(true);
+    if (recovered.ok) {
+      const { contextText, metadata } = recovered.value;
+      expect(metadata.includedTurnNumbers).toEqual([1, 2, 3, 4]);
+      expect(contextText).not.toContain("Turns: 4 completed");
+      expect(contextText).not.toContain("Recent Completed Turns");
+      expect(contextText).toContain("### Turn 2 [failed]");
+      expect(contextText).toContain("### Turn 3 [interrupted]");
+      expect(contextText).toContain("### Turn 4\n");
     }
 
     for (const badId of ["turn-2", "turn-3"]) {
@@ -3095,7 +3114,13 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       ).result,
     );
 
-    // Neither handoff may detach delegated children from their peer-rooted ancestry.
+    // Neither handoff may detach delegated children from their peer-rooted ancestry or inherit it.
+    await expect(
+      fixture.mappingStore.getDelegationByChild(rootHandoff.threadId),
+    ).resolves.toBeNull();
+    await expect(
+      fixture.mappingStore.getDelegationByChild(childHandoff.threadId),
+    ).resolves.toBeNull();
     await expect(
       fixture.mappingStore.getDelegationByChild(hostThreadIdSchema.parse(remoteChild)),
     ).resolves.toMatchObject({ parentHostThreadId: remoteRoot });
@@ -3266,5 +3291,241 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
         })
       ).threads.map((item) => item.threadId),
     ).toEqual([child]);
+  });
+
+  it("carries over a delegated child's own parent lineage on latest-turn handoff, skips detached/historical/role/peer handoffs", async () => {
+    const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+    const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const registry = new DelegationControlRegistry({ watchOptions: { pollIntervalMs: 25 } });
+    const fixture = createFixture({
+      externalAdapters: new Map([
+        ["pi", piAdapter],
+        ["claude-code", claudeAdapter],
+      ]),
+      onDelegationApi: (api) => registry.register(api),
+      watchRebindRegistry: registry,
+    });
+    cleanups.push(
+      () => stopFixture(fixture),
+      () => registry.close(),
+    );
+
+    const completeAdapterTurn = async (
+      session: FakeHarnessSession | undefined,
+      threadId: string,
+      requestIdValue: number,
+    ) => {
+      if (!session) throw new Error("Expected fake session");
+      const turnId = await startPiTurn(fixture, threadId, requestIdValue);
+      await fixture.collector.waitFor((m) => turnEvent(m, "turn/started", turnId));
+      session.appendText(`answer ${requestIdValue}`);
+      session.succeedTurn();
+      await fixture.collector.waitFor((m) => turnEvent(m, "turn/completed", turnId));
+      return turnId;
+    };
+
+    const parent = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+      cwd: "/lineage-project",
+    });
+    await completeAdapterTurn(piAdapter.sessions[0], parent, 2);
+
+    const source = await startExternalThread(fixture, "codexhost/pi-native", 3, {
+      cwd: "/lineage-project",
+    });
+    const turn1Id = await completeAdapterTurn(piAdapter.sessions[1], source, 4);
+    await completeAdapterTurn(piAdapter.sessions[1], source, 5);
+
+    const grandchild = await startExternalThread(fixture, "codexhost/pi-native", 6, {
+      cwd: "/lineage-project",
+    });
+    await completeAdapterTurn(piAdapter.sessions[2], grandchild, 7);
+
+    await fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-parent-to-source"),
+      parentHostThreadId: hostThreadIdSchema.parse(parent),
+      childHostThreadId: hostThreadIdSchema.parse(source),
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status: "completed",
+      taskDigest: "1".repeat(64),
+    });
+    await fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-source-to-grandchild"),
+      parentHostThreadId: hostThreadIdSchema.parse(source),
+      childHostThreadId: hostThreadIdSchema.parse(grandchild),
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status: "completed",
+      taskDigest: "2".repeat(64),
+    });
+
+    const targetRole = rolesSaveResultSchema.parse(
+      (
+        await callDesktop(fixture, 8, ROLES_SAVE_METHOD, {
+          name: "Claude Reviewer",
+          description: "Reviews changes",
+          avatar: "builtin:reviewer-otter",
+          accentColor: "sage",
+          instructions: "Review carefully.",
+          harnessId: "claude-code",
+        })
+      ).result,
+    ).role;
+
+    // 1. Historical cut-point handoff does NOT attach target under parent.
+    const historicalHandoff = threadHandoffResultSchema.parse(
+      (
+        await callDesktop(fixture, 9, THREAD_HANDOFF_METHOD, {
+          sourceThreadId: source,
+          lastTurnId: turn1Id,
+          targetHarnessId: "claude-code",
+        })
+      ).result,
+    );
+    await expect(
+      fixture.mappingStore.getDelegationByChild(historicalHandoff.threadId),
+    ).resolves.toBeNull();
+
+    // 2. Role handoff does NOT attach target under parent.
+    const roleHandoff = threadHandoffResultSchema.parse(
+      (
+        await callDesktop(fixture, 10, THREAD_HANDOFF_METHOD, {
+          sourceThreadId: source,
+          targetHarnessId: "claude-code",
+          targetRoleSlug: targetRole.slug,
+        })
+      ).result,
+    );
+    await expect(
+      fixture.mappingStore.getDelegationByChild(roleHandoff.threadId),
+    ).resolves.toBeNull();
+
+    // 3. Regular latest-turn handoff attaches target under parent AND reparents grandchild under target.
+    const handedOff = threadHandoffResultSchema.parse(
+      (
+        await callDesktop(fixture, 11, THREAD_HANDOFF_METHOD, {
+          sourceThreadId: source,
+          targetHarnessId: "pi",
+        })
+      ).result,
+    );
+    await expect(
+      fixture.mappingStore.getDelegationByChild(handedOff.threadId),
+    ).resolves.toMatchObject({
+      parentHostThreadId: parent,
+      childHostThreadId: handedOff.threadId,
+      targetHarnessId: "pi",
+      status: "completed",
+    });
+    await expect(
+      fixture.mappingStore.getDelegationByChild(hostThreadIdSchema.parse(grandchild)),
+    ).resolves.toMatchObject({ parentHostThreadId: handedOff.threadId });
+
+    // 4. Chained handoff (parent -> handedOff -> chainedTarget) keeps parent lineage and moves grandchild.
+    const handedOffSession = piAdapter.sessions.at(-1);
+    await completeAdapterTurn(handedOffSession, handedOff.threadId, 12);
+    const chained = threadHandoffResultSchema.parse(
+      (
+        await callDesktop(fixture, 13, THREAD_HANDOFF_METHOD, {
+          sourceThreadId: handedOff.threadId,
+          targetHarnessId: "claude-code",
+        })
+      ).result,
+    );
+    await expect(
+      fixture.mappingStore.getDelegationByChild(chained.threadId),
+    ).resolves.toMatchObject({
+      parentHostThreadId: parent,
+      childHostThreadId: chained.threadId,
+      targetHarnessId: "claude-code",
+      status: "completed",
+    });
+    await expect(
+      fixture.mappingStore.getDelegationByChild(hostThreadIdSchema.parse(grandchild)),
+    ).resolves.toMatchObject({ parentHostThreadId: chained.threadId });
+
+    // 5. Detached child does NOT re-attach under its former parent on subsequent handoff.
+    await fixture.mappingStore.detachDelegation(hostThreadIdSchema.parse("del-parent-to-source"));
+    const afterDetach = threadHandoffResultSchema.parse(
+      (
+        await callDesktop(fixture, 14, THREAD_HANDOFF_METHOD, {
+          sourceThreadId: source,
+          targetHarnessId: "claude-code",
+        })
+      ).result,
+    );
+    await expect(
+      fixture.mappingStore.getDelegationByChild(afterDetach.threadId),
+    ).resolves.toBeNull();
+  });
+
+  it("isolates parent carry-over read and write failures without blocking direct child reparenting", async () => {
+    const parentId = hostThreadIdSchema.parse("parent-root");
+    const sourceId = hostThreadIdSchema.parse("source-child");
+    const targetId = hostThreadIdSchema.parse("target-child");
+    const parentDelegation = {
+      delegationId: hostThreadIdSchema.parse("del-parent"),
+      parentHostThreadId: parentId,
+      childHostThreadId: sourceId,
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status: "completed" as const,
+      taskDigest: "a".repeat(64),
+      createdAt: "2026-12-28T00:00:00.000Z",
+      updatedAt: "2026-12-28T00:00:00.000Z",
+    };
+
+    // Case 1: getDelegationByChild succeeds during peer-ancestor check (source -> parent -> null)
+    // and throws when re-read during parent carry-over; reparentDelegations must still run.
+    let readCount = 0;
+    const readDiagnosed: unknown[] = [];
+    const readReparentCalls: Array<[string, string]> = [];
+    await reparentDelegationsAfterHandoff({
+      repository: {
+        getDelegationByChild: async (childId) => {
+          readCount += 1;
+          if (readCount === 1 && childId === sourceId) return parentDelegation;
+          if (readCount === 2 && childId === parentId) return null;
+          throw new Error("parent read EIO");
+        },
+        createDelegation: async () => {
+          throw new Error("unexpected create");
+        },
+        reparentDelegations: async (from, to) => {
+          readReparentCalls.push([from, to]);
+          return { reparented: [], skipped: [] };
+        },
+      },
+      sourceThreadId: sourceId,
+      targetThreadId: targetId,
+      targetHarnessId: harnessIdSchema.parse("claude-code"),
+      diagnose: (error) => readDiagnosed.push(error),
+    });
+    expect(readDiagnosed).toHaveLength(1);
+    expect(String(readDiagnosed[0])).toContain("parent read EIO");
+    expect(readReparentCalls).toEqual([[sourceId, targetId]]);
+
+    // Case 2: createDelegation throws during parent carry-over; reparentDelegations must still run.
+    const writeDiagnosed: unknown[] = [];
+    const writeReparentCalls: Array<[string, string]> = [];
+    await reparentDelegationsAfterHandoff({
+      repository: {
+        getDelegationByChild: async (childId) => (childId === sourceId ? parentDelegation : null),
+        createDelegation: async () => {
+          throw new Error("delegation write EACCES");
+        },
+        reparentDelegations: async (from, to) => {
+          writeReparentCalls.push([from, to]);
+          return { reparented: [], skipped: [] };
+        },
+      },
+      sourceThreadId: sourceId,
+      targetThreadId: targetId,
+      targetHarnessId: harnessIdSchema.parse("claude-code"),
+      diagnose: (error) => writeDiagnosed.push(error),
+    });
+    expect(writeDiagnosed).toHaveLength(1);
+    expect(String(writeDiagnosed[0])).toContain("delegation write EACCES");
+    expect(writeReparentCalls).toEqual([[sourceId, targetId]]);
   });
 });

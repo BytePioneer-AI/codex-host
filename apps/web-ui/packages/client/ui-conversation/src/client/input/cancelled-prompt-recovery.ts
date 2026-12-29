@@ -30,6 +30,7 @@ export interface RecoverableComposerSubmission {
   readonly occurrences: readonly Occurrence[];
   readonly responseAnnotations: readonly DraftResponseAnnotationInput[];
   readonly browserAnnotations?: readonly BrowserElementAnnotation[];
+  readonly externalBlocks?: readonly string[] | undefined;
   readonly localFiles: readonly File[];
 }
 

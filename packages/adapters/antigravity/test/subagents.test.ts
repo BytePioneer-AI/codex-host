@@ -122,7 +122,12 @@ describe("native ACP Subagent observation", () => {
       "UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE' WHERE conversation_id = ?",
     ).run(f.childId);
     db.close();
-    await writeFile(f.log, transcript("finished"));
+    await writeFile(
+      f.log,
+      transcript(
+        "finished\nCHARACTER_LIMIT_HINT\nuser\n<USER_REQUEST>\nprior task\n</USER_REQUEST>",
+      ),
+    );
     await f.observer.refresh();
     expect(f.observer.running).toBe(false);
     expect(f.events).toContainEqual({

@@ -19,7 +19,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { ArrowDown01Icon, Clock01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { AltArrowDownIcon, CheckIcon, ClockCircleIcon } from "@solar-icons/react/linear";
 import {
   MenuSurface,
   useAnchoredPosition,
@@ -283,7 +283,7 @@ export function ScheduleTimeInput({
   return (
     <div ref={anchorRef} className={clsx(css.root, className)}>
       <div className={clsx(css.box, open && css.boxOpen, disabled && css.boxDisabled)}>
-        <UiIcon icon={Clock01Icon} size={14} className={css.leadingIcon} />
+        <UiIcon icon={ClockCircleIcon} size={14} className={css.leadingIcon} />
         <input
           ref={inputRef}
           id={inputId}
@@ -338,7 +338,7 @@ export function ScheduleTimeInput({
           }}
         >
           <UiIcon
-            icon={ArrowDown01Icon}
+            icon={AltArrowDownIcon}
             size={14}
             className={clsx(css.chevron, open && css.chevronOpen)}
           />
@@ -388,7 +388,7 @@ export function ScheduleTimeInput({
                     }}
                   >
                     <span className={css.optionText}>{label}</span>
-                    {selected && <UiIcon icon={Tick02Icon} size={14} className={css.checkIcon} />}
+                    {selected && <UiIcon icon={CheckIcon} size={14} className={css.checkIcon} />}
                   </button>
                 );
               })}

@@ -5,12 +5,12 @@
 import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import {
-  ArrowDown01Icon,
-  ArrowRight01Icon,
+  AltArrowDownIcon,
+  AltArrowRightIcon,
   CodeSquareIcon,
-  LayoutTwoColumnIcon,
-  SlidersHorizontalIcon,
-} from "@hugeicons/core-free-icons";
+  Columns2Icon,
+  Tuning2Icon,
+} from "@solar-icons/react/linear";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   IconChevronRightOutlineRegular,
@@ -274,9 +274,9 @@ const MAX_VISIBLE_UI_CARDS = 4;
 function uiCardKindIcon(cardKind: SummaryIslandUiCardItem["cardKind"]) {
   switch (cardKind) {
     case "decide":
-      return LayoutTwoColumnIcon;
+      return Columns2Icon;
     case "spec":
-      return SlidersHorizontalIcon;
+      return Tuning2Icon;
     case "html":
       return CodeSquareIcon;
   }
@@ -336,7 +336,7 @@ function UiCardsSection({
           {pendingText !== null && <span className={css.uiCardsPending}>{pendingText}</span>}
           <span className={css.sectionCount}>{section.totalCount}</span>
           <UiIcon
-            icon={collapsed ? ArrowRight01Icon : ArrowDown01Icon}
+            icon={collapsed ? AltArrowRightIcon : AltArrowDownIcon}
             size={13}
             className={css.sectionChevron}
           />

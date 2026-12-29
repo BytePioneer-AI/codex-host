@@ -30,7 +30,12 @@ describe("Qoder native version maintenance", () => {
       command: "/chosen/qoderclicn",
       variant: "cn",
     });
-    expect(mocks.run).toHaveBeenCalledWith("/chosen/qoderclicn", ["update"], environment, 300_000);
+    expect(mocks.run).toHaveBeenCalledWith(
+      "/chosen/qoderclicn",
+      ["update"],
+      environment,
+      1_800_000,
+    );
   });
 
   it("keeps legacy China releases without --check manual", async () => {
@@ -80,7 +85,17 @@ describe("Qoder native version maintenance", () => {
       currentVersion: "1.1.0",
       updateAvailable: false,
     });
-    expect(mocks.run).toHaveBeenCalledWith("/chosen/qoder", ["update"], {}, 300_000);
+    expect(mocks.run).toHaveBeenCalledWith("/chosen/qoder", ["update"], {}, 1_800_000);
+    // Unchanged version surfaces the selected CLI path, never the `qoder` editor launcher.
+    mocks.resolve.mockReturnValue("/chosen/qodercli");
+    mocks.run.mockImplementation(async (_command, args) =>
+      args[0] === "--version" ? "1.0.0" : "Update available: 1.0.0 -> 1.1.0",
+    );
+    const unchanged = await createQoderInstallation({})("update").catch((error) => error);
+    expect(unchanged).toMatchObject({
+      reason: "version_unconfirmed",
+      manualUpdateCommand: "/chosen/qodercli update",
+    });
     mocks.run.mockImplementation(async (_command, args) =>
       args[0] === "--version" ? "1.0.0" : "Login required",
     );

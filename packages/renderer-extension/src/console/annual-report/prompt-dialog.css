@@ -1,0 +1,356 @@
+/*
+ * CodexHost Annual Journal — First-Entry Vintage Boarding Ticket Invitation Dialog.
+ * Shares the scrapbook visual language (Day Cream Graph Paper & Midnight Starlight)
+ * inside an isolated Shadow DOM host so it works identically across Desktop & Web.
+ */
+
+:host {
+  all: initial;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+    "Segoe UI", sans-serif;
+}
+
+@keyframes ar-invite-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ar-invite-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+dialog.ar-invite-dialog {
+  --ar-paper-bg: #f8f3e8;
+  --ar-paper-grid: rgb(138 122 98 / 12%);
+  --ar-ink: #1a2d44;
+  --ar-muted: #5d5346;
+  --ar-card-border: rgb(138 122 98 / 28%);
+  --ar-ticket-bg: #faf3e3;
+  --ar-ticket-frame: #2b6096;
+  --ar-ticket-inner: #e07b39;
+  --ar-btn-primary: #2b6096;
+  --ar-btn-primary-hover: #214e7c;
+  --ar-btn-secondary-bg: rgb(255 252 244 / 92%);
+  --ar-btn-secondary-border: rgb(138 122 98 / 32%);
+  --ar-btn-secondary-hover: #f1e8d6;
+
+  box-sizing: border-box;
+  width: min(412px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  overflow: visible;
+  background: transparent;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  -webkit-app-region: no-drag;
+}
+
+dialog.ar-invite-dialog[data-ar-theme="night"] {
+  --ar-paper-bg: #0f2038;
+  --ar-paper-grid: rgb(164 198 238 / 9%);
+  --ar-ink: #f6efe0;
+  --ar-muted: #9eb7d4;
+  --ar-card-border: rgb(138 182 224 / 28%);
+  --ar-ticket-bg: #f7eedc;
+  --ar-ticket-frame: #f7eedc;
+  --ar-ticket-inner: #e08d47;
+  --ar-btn-primary: #e29542;
+  --ar-btn-primary-hover: #ec9f4c;
+  --ar-btn-secondary-bg: rgb(24 44 74 / 86%);
+  --ar-btn-secondary-border: rgb(138 182 224 / 28%);
+  --ar-btn-secondary-hover: rgb(32 56 92 / 94%);
+}
+
+dialog.ar-invite-dialog:focus,
+dialog.ar-invite-dialog:focus-visible {
+  outline: none;
+}
+
+dialog.ar-invite-dialog::backdrop {
+  background: rgb(10 16 26 / 68%);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  animation: ar-invite-backdrop-in 180ms ease-out;
+}
+
+dialog.ar-invite-dialog[open] {
+  animation: ar-invite-in 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ar-invite-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px 18px;
+  color: var(--ar-ink);
+  background-color: var(--ar-paper-bg);
+  background-image:
+    linear-gradient(to right, var(--ar-paper-grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--ar-paper-grid) 1px, transparent 1px);
+  background-size: 20px 20px;
+  border: 1px solid var(--ar-card-border);
+  border-radius: 18px;
+  box-shadow:
+    0 24px 48px -14px rgb(0 0 0 / 48%),
+    inset 0 1px 0 rgb(255 255 255 / 22%);
+  overflow: hidden;
+}
+
+.ar-invite-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ar-invite-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  opacity: 0.92;
+}
+
+.ar-invite-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ar-invite-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px 3px 8px;
+  color: #1f2e40;
+  font-size: 12px;
+  font-weight: 800;
+  background: #eadbc1;
+  border: 1px solid rgb(164 140 106 / 55%);
+  border-radius: 3px;
+  box-shadow: 0 2px 5px rgb(40 30 16 / 16%);
+  transform: rotate(-3.5deg);
+}
+
+.ar-invite-tab-seam {
+  display: inline-block;
+  width: 0;
+  height: 12px;
+  border-left: 1.5px dashed rgb(96 78 52 / 52%);
+}
+
+.ar-invite-close {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--ar-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.ar-invite-close:hover {
+  color: var(--ar-ink);
+  background: rgb(138 122 98 / 14%);
+}
+
+.ar-invite-close:focus-visible,
+.ar-invite-btn:focus-visible {
+  outline: 2px solid #2b6096;
+  outline-offset: 2px;
+}
+
+.ar-invite-ticket-wrap {
+  position: relative;
+  filter: drop-shadow(0 8px 14px rgb(40 30 18 / 18%)) drop-shadow(0 2px 4px rgb(40 30 18 / 10%));
+  transform: rotate(-1deg);
+}
+
+.ar-invite-tape {
+  position: absolute;
+  width: 58px;
+  height: 15px;
+  pointer-events: none;
+  z-index: 3;
+  opacity: 0.84;
+  border-radius: 1px;
+}
+
+.ar-invite-tape--tl {
+  top: -2px;
+  left: -10px;
+  background: rgb(146 192 226 / 70%);
+  transform: rotate(-30deg);
+}
+
+.ar-invite-tape--br {
+  bottom: -2px;
+  right: -10px;
+  background: rgb(236 202 122 / 74%);
+  transform: rotate(-28deg);
+}
+
+dialog.ar-invite-dialog[data-ar-theme="night"] .ar-invite-tape--tl {
+  background: rgb(140 206 184 / 72%);
+}
+
+.ar-invite-ticket {
+  position: relative;
+  padding: 8px;
+  color: #1a2d44;
+  background: var(--ar-ticket-frame);
+  border-radius: 4px;
+  -webkit-mask-image:
+    radial-gradient(circle at 0 50%, transparent 9px, #000 9.5px),
+    radial-gradient(circle at 100% 50%, transparent 9px, #000 9.5px);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    radial-gradient(circle at 0 50%, transparent 9px, #000 9.5px),
+    radial-gradient(circle at 100% 50%, transparent 9px, #000 9.5px);
+  mask-composite: intersect;
+}
+
+.ar-invite-ticket__inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 14px 10px;
+  background: var(--ar-ticket-bg);
+  border: 2px solid var(--ar-ticket-inner);
+  border-radius: 2px;
+  text-align: center;
+}
+
+.ar-invite-ticket__kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #5a5144;
+  text-transform: uppercase;
+}
+
+.ar-invite-ticket__title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 900;
+  line-height: 1.25;
+  color: #1a2d44;
+}
+
+.ar-invite-ticket__art {
+  width: 100%;
+  margin-top: 2px;
+  overflow: hidden;
+  border-radius: 4px;
+}
+
+.ar-invite-ticket__art svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.ar-invite-desc {
+  margin: 0;
+  color: var(--ar-muted);
+  font-size: 13px;
+  line-height: 1.55;
+  text-align: center;
+}
+
+.ar-invite-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ar-invite-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  border-radius: 10px;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    transform 120ms ease;
+}
+
+.ar-invite-btn--primary {
+  flex: 1 1 auto;
+  color: #ffffff;
+  background: var(--ar-btn-primary);
+  border: 1px solid transparent;
+  box-shadow: 0 6px 16px -6px rgb(20 46 80 / 48%);
+}
+
+dialog.ar-invite-dialog[data-ar-theme="night"] .ar-invite-btn--primary {
+  color: #16243a;
+}
+
+.ar-invite-btn--primary:hover {
+  background: var(--ar-btn-primary-hover);
+}
+
+.ar-invite-btn--secondary {
+  flex: 0 0 auto;
+  color: var(--ar-ink);
+  background: var(--ar-btn-secondary-bg);
+  border: 1px solid var(--ar-btn-secondary-border);
+}
+
+.ar-invite-btn--secondary:hover {
+  background: var(--ar-btn-secondary-hover);
+}
+
+.ar-invite-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin: 0;
+  padding-top: 2px;
+  color: var(--ar-muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+  text-align: center;
+  opacity: 0.92;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.ar-invite-dialog[open],
+  dialog.ar-invite-dialog::backdrop {
+    animation: none;
+  }
+}

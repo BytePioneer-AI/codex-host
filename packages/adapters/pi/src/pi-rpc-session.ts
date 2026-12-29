@@ -1626,9 +1626,9 @@ export class PiRpcSession {
     if (!child) return;
     if (child.stdin.writable) child.stdin.end();
     if (await waitForExit(child, this.#options.closeTimeoutMs)) return;
-    signalProcessTree(child, "SIGTERM");
+    await signalProcessTree(child, "SIGTERM");
     if (await waitForExit(child, this.#options.closeTimeoutMs)) return;
-    signalProcessTree(child, "SIGKILL");
+    await signalProcessTree(child, "SIGKILL");
     if (!(await waitForExit(child, this.#options.closeTimeoutMs))) {
       throw new Error("Pi RPC process tree did not exit within cleanup bounds");
     }

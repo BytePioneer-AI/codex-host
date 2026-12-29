@@ -1,9 +1,9 @@
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { commandInvocation } from "@codexhost/harness-discovery";
+import { commandInvocation, terminateWindowsProcessTree } from "@codexhost/harness-discovery";
 
 import { sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
 import {
@@ -27,8 +27,12 @@ import { KiroExecutableError, kiroInvocation, resolveKiroExecutable } from "./co
 import type { KiroUserInputParams, KiroUserInputResult } from "./projection.js";
 import {
   confirmedKiroConfig,
+  hasIncompleteKiroModelCatalog,
+  hasPlaceholderKiroModelOption,
+  kiroConfigValue,
   parseKiroCliModels,
   parseKiroModelCatalog,
+  preferKiroConfigOptions,
   kiroThinkingState,
 } from "./models.js";
 
@@ -302,12 +306,14 @@ function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): 
   ]);
 }
 
-function signalProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
+async function signalProcessTree(
+  child: ChildProcessWithoutNullStreams,
+  signal: NodeJS.Signals,
+): Promise<void> {
   if (!child.pid) return;
   if (process.platform === "win32") {
-    spawnSync("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], {
-      stdio: "ignore",
-      windowsHide: true,
+    await terminateWindowsProcessTree(child.pid, {
+      hasExited: () => child.exitCode !== null || child.signalCode !== null,
     });
     return;
   }
@@ -350,7 +356,7 @@ export class KiroAcpTransport {
   #stderrTail = "";
   readonly #configUpdates = new Set<{
     update(params: SessionNotification): void;
-    cancel(): void;
+    cancel(error?: KiroTransportError): void;
   }>();
 
   constructor(options: KiroAcpTransportOptions) {
@@ -406,10 +412,11 @@ export class KiroAcpTransport {
             Math.max(1, deadline - Date.now()),
             "Kiro configuration discovery",
           );
-          const catalog = parseKiroModelCatalog(
-            isRecord(template) ? template.configOptions : undefined,
-          );
-          if (catalog.models.length > 0) return { ...initialize, catalog };
+          const templateOptions = isRecord(template) ? template.configOptions : undefined;
+          const catalog = parseKiroModelCatalog(templateOptions);
+          if (!hasIncompleteKiroModelCatalog(templateOptions) && catalog.models.length > 0) {
+            return { ...initialize, catalog };
+          }
           await delay(Math.min(250, Math.max(0, deadline - Date.now())));
         }
         throw new KiroTransportError("unavailable", "Kiro returned no native model catalog");
@@ -481,31 +488,131 @@ export class KiroAcpTransport {
 
       this.#replay = [];
 
+      let openSessionId: string | null = null;
+      let latestOpenConfigOptions: unknown[] | undefined;
+      const bufferedOpenConfigs = new Map<string, unknown[]>();
+      const catalogReady = Promise.withResolvers<unknown[]>();
+      void catalogReady.promise.catch(() => undefined);
+
+      const openConfigListener = {
+        update: (params: SessionNotification) => {
+          if (
+            params.update.sessionUpdate !== "config_option_update" ||
+            !Array.isArray(params.update.configOptions)
+          ) {
+            return;
+          }
+          const options = params.update.configOptions;
+          if (!openSessionId) {
+            bufferedOpenConfigs.set(
+              params.sessionId,
+              preferKiroConfigOptions(bufferedOpenConfigs.get(params.sessionId), options),
+            );
+            return;
+          }
+          if (params.sessionId !== openSessionId) return;
+          latestOpenConfigOptions = preferKiroConfigOptions(latestOpenConfigOptions, options);
+          if (!hasIncompleteKiroModelCatalog(options)) {
+            catalogReady.resolve(options);
+          }
+        },
+        cancel: (error?: KiroTransportError) =>
+          catalogReady.reject(
+            error ??
+              new KiroTransportError("unavailable", "Kiro Session closed during initialization"),
+          ),
+      };
+      this.#configUpdates.add(openConfigListener);
+
+      const bindOpenSession = (
+        id: string,
+        initial: unknown[] | undefined,
+      ): unknown[] | undefined => {
+        openSessionId = id;
+        const observed = latestOpenConfigOptions ?? bufferedOpenConfigs.get(id);
+        bufferedOpenConfigs.clear();
+        if (observed) {
+          latestOpenConfigOptions = observed;
+          if (!hasIncompleteKiroModelCatalog(observed)) {
+            catalogReady.resolve(observed);
+            if (hasIncompleteKiroModelCatalog(initial)) return observed;
+          }
+        }
+        return initial;
+      };
+
       let session: NewSessionResponse | LoadSessionResponse;
       let sessionId: string;
       let configOptions: unknown[] | undefined;
 
-      if (input.kind === "create") {
-        const created = await withTimeout(
-          connection.newSession({
-            cwd: this.#options.cwd,
-            mcpServers: [],
-          }),
-          this.#commandTimeoutMs,
-          "Kiro Session creation",
-        );
-        session = created;
-        sessionId = created.sessionId;
-        configOptions = (created as { configOptions?: unknown[] }).configOptions;
-
-        if (input.modeId) {
-          await withTimeout(
-            connection.setSessionMode({ sessionId, modeId: input.modeId }),
+      try {
+        if (input.kind === "create") {
+          const created = await withTimeout(
+            connection.newSession({
+              cwd: this.#options.cwd,
+              mcpServers: [],
+            }),
             this.#commandTimeoutMs,
-            "Kiro initial mode",
+            "Kiro Session creation",
+          );
+          session = created;
+          sessionId = created.sessionId;
+          configOptions = bindOpenSession(
+            sessionId,
+            (created as { configOptions?: unknown[] }).configOptions,
+          );
+
+          if (input.modeId) {
+            await withTimeout(
+              connection.setSessionMode({ sessionId, modeId: input.modeId }),
+              this.#commandTimeoutMs,
+              "Kiro initial mode",
+            );
+          }
+        } else if (input.kind === "fork" || input.kind === "rollbackLastTurn") {
+          const forked = await this.#forkSession({
+            sourceSessionId: input.sourceSessionId,
+            targetCwd: this.#options.cwd,
+            checkpointMessageId: input.checkpointMessageId,
+          });
+          sessionId = forked.sessionId;
+
+          session = await withTimeout(
+            connection.loadSession({
+              cwd: this.#options.cwd,
+              mcpServers: [],
+              sessionId,
+            }),
+            this.#commandTimeoutMs,
+            "Kiro Fork Session load",
+          );
+          configOptions = bindOpenSession(
+            sessionId,
+            (session as { configOptions?: unknown[] }).configOptions,
+          );
+        } else {
+          session = await withTimeout(
+            connection.loadSession({
+              cwd: this.#options.cwd,
+              mcpServers: [],
+              sessionId: input.sessionId,
+            }),
+            this.#commandTimeoutMs,
+            "Kiro Session load",
+          );
+          sessionId = input.sessionId;
+          configOptions = bindOpenSession(
+            sessionId,
+            (session as { configOptions?: unknown[] }).configOptions,
           );
         }
-        // Apply initial config options if provided
+
+        if (typeof sessionId !== "string" || sessionId.length === 0) {
+          throw new KiroTransportError("protocolError", "Kiro ACP returned no Session identity");
+        }
+
+        // Apply initial model before autopilot and effort; when Kiro's asynchronous catalog
+        // is still loading, #setConfigOptionOnSession("model") waits for the resolved catalog.
         if (input.modelId) {
           configOptions = await this.#setConfigOptionOnSession(
             connection,
@@ -513,7 +620,17 @@ export class KiroAcpTransport {
             "model",
             input.modelId,
           );
+        } else if (
+          hasIncompleteKiroModelCatalog(configOptions) &&
+          (input.effortLevel !== undefined || hasPlaceholderKiroModelOption(configOptions))
+        ) {
+          configOptions = await withTimeout(
+            catalogReady.promise,
+            this.#commandTimeoutMs,
+            "Kiro model catalog discovery",
+          );
         }
+
         if (input.autopilot) {
           configOptions = await this.#setConfigOptionOnSession(
             connection,
@@ -522,91 +639,34 @@ export class KiroAcpTransport {
             input.autopilot,
           );
         }
-      } else if (input.kind === "fork" || input.kind === "rollbackLastTurn") {
-        const forked = await this.#forkSession({
-          sourceSessionId: input.sourceSessionId,
-          targetCwd: this.#options.cwd,
-          checkpointMessageId: input.checkpointMessageId,
-        });
-        sessionId = forked.sessionId;
 
-        session = await withTimeout(
-          connection.loadSession({
-            cwd: this.#options.cwd,
-            mcpServers: [],
-            sessionId,
-          }),
-          this.#commandTimeoutMs,
-          "Kiro Fork Session load",
-        );
-        configOptions = (session as { configOptions?: unknown[] }).configOptions;
-
-        // Crucial: Child session resets config to defaults; restore model and autopilot!
-        if (input.modelId) {
+        if (input.effortLevel !== undefined) {
+          const available = kiroThinkingState(configOptions).availableThinkingOptions ?? [];
+          if (!available.some(({ id }) => id === input.effortLevel)) {
+            throw new KiroTransportError(
+              available.length === 0 ? "unsupported" : "invalidRequest",
+              "The current Kiro model does not support the requested effort level",
+            );
+          }
           configOptions = await this.#setConfigOptionOnSession(
             connection,
             sessionId,
-            "model",
-            input.modelId,
+            "effortLevel",
+            input.effortLevel,
           );
         }
-        if (input.autopilot) {
-          configOptions = await this.#setConfigOptionOnSession(
-            connection,
-            sessionId,
-            "autopilot",
-            input.autopilot,
-          );
-        }
-      } else {
-        session = await withTimeout(
-          connection.loadSession({
-            cwd: this.#options.cwd,
-            mcpServers: [],
-            sessionId: input.sessionId,
-          }),
-          this.#commandTimeoutMs,
-          "Kiro Session load",
-        );
-        sessionId = input.sessionId;
-        configOptions = (session as { configOptions?: unknown[] }).configOptions;
 
-        if (input.modelId) {
-          configOptions = await this.#setConfigOptionOnSession(
-            connection,
-            sessionId,
-            "model",
-            input.modelId,
-          );
+        if (
+          hasIncompleteKiroModelCatalog(configOptions) &&
+          latestOpenConfigOptions &&
+          !hasIncompleteKiroModelCatalog(latestOpenConfigOptions) &&
+          (!input.autopilot ||
+            kiroConfigValue(latestOpenConfigOptions, "autopilot") === input.autopilot)
+        ) {
+          configOptions = latestOpenConfigOptions;
         }
-        if (input.autopilot) {
-          configOptions = await this.#setConfigOptionOnSession(
-            connection,
-            sessionId,
-            "autopilot",
-            input.autopilot,
-          );
-        }
-      }
-
-      if (typeof sessionId !== "string" || sessionId.length === 0) {
-        throw new KiroTransportError("protocolError", "Kiro ACP returned no Session identity");
-      }
-
-      if (input.effortLevel !== undefined) {
-        const available = kiroThinkingState(configOptions).availableThinkingOptions ?? [];
-        if (!available.some(({ id }) => id === input.effortLevel)) {
-          throw new KiroTransportError(
-            available.length === 0 ? "unsupported" : "invalidRequest",
-            "The current Kiro model does not support the requested effort level",
-          );
-        }
-        configOptions = await this.#setConfigOptionOnSession(
-          connection,
-          sessionId,
-          "effortLevel",
-          input.effortLevel,
-        );
+      } finally {
+        this.#configUpdates.delete(openConfigListener);
       }
 
       this.#sessionId = sessionId;
@@ -647,9 +707,11 @@ export class KiroAcpTransport {
     configId: string,
     value: string,
   ): Promise<unknown[]> {
-    // Kiro can apply Model before its asynchronous catalog is ready, omitting
-    // the Model option from the reply. Subscribe before writing: confirmation
-    // may arrive on either side of the RPC response, but never from another Session.
+    // Kiro can apply Model before its asynchronous catalog is ready, either
+    // omitting the Model option (3.13) or returning a synthetic single-entry
+    // placeholder without metadata or effortLevel (3.14+). Subscribe before
+    // writing: confirmation may arrive on either side of the RPC response, but
+    // never from another Session.
     const confirmation = Promise.withResolvers<unknown[]>();
     const listener = {
       update: (params: SessionNotification) => {
@@ -659,14 +721,17 @@ export class KiroAcpTransport {
         )
           return;
         try {
-          confirmation.resolve(confirmedKiroConfig(params.update, configId, value));
+          const options = confirmedKiroConfig(params.update, configId, value);
+          if (configId === "model" && hasIncompleteKiroModelCatalog(options)) return;
+          confirmation.resolve(options);
         } catch {
           // Unrelated or mismatched updates cannot confirm this write.
         }
       },
-      cancel: () =>
+      cancel: (error?: KiroTransportError) =>
         confirmation.reject(
-          new KiroTransportError("unavailable", "Kiro Session closed during configuration"),
+          error ??
+            new KiroTransportError("unavailable", "Kiro Session closed during configuration"),
         ),
     };
     // A rejected RPC may never consume the notification promise.
@@ -676,12 +741,14 @@ export class KiroAcpTransport {
       return await withTimeout(
         (async () => {
           const result = await connection.setSessionConfigOption({ sessionId, configId, value });
-          if (
-            configId === "model" &&
-            Array.isArray(result.configOptions) &&
-            !result.configOptions.some((option) => option.id === "model")
-          ) {
-            return confirmation.promise;
+          if (configId === "model" && Array.isArray(result.configOptions)) {
+            const currentModel = kiroConfigValue(result.configOptions, "model");
+            if (currentModel !== undefined && currentModel !== value) {
+              return confirmedKiroConfig(result, configId, value);
+            }
+            if (hasIncompleteKiroModelCatalog(result.configOptions)) {
+              return confirmation.promise;
+            }
           }
           return confirmedKiroConfig(result, configId, value);
         })(),
@@ -1113,6 +1180,8 @@ export class KiroAcpTransport {
 
   #fault(error: KiroTransportError): void {
     if (this.#closed || this.#closing) return;
+    for (const listener of this.#configUpdates) listener.cancel(error);
+    this.#configUpdates.clear();
     this.#options.onFault?.(error);
   }
 
@@ -1134,7 +1203,7 @@ export class KiroAcpTransport {
 
         const exited = await waitForExit(child, this.#closeTimeoutMs);
         if (!exited) {
-          signalProcessTree(child, "SIGKILL");
+          await signalProcessTree(child, "SIGKILL");
           await waitForExit(child, 1_000);
         }
       }

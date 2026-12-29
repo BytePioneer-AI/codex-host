@@ -1,91 +1,104 @@
-// Chunking and reassembly helpers mirroring packages/web-server/src/chrome-extension-framing.ts.
+// chrome.runtime.Port owns the native length prefix. Count bytes, not UTF-16 code units.
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
+const blockSize = 384 * 1024;
+const messageLimit = 64 * 1024 * 1024;
+const connectionLimit = 96 * 1024 * 1024;
 
-const CHUNK_LIMIT_BYTES = 768 * 1024;
-const CHUNK_SLICE_CHARS = 700 * 1024;
-const MAX_CHUNKS = 2048;
-const CHUNK_TTL_MS = 30_000;
-
-let chunkCounter = 0;
-
-function bytesToBase64(bytes) {
-  const step = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += step) {
-    const slice = bytes.subarray(i, i + step);
-    binary += String.fromCharCode(...slice);
+function base64(bytes) {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 8192) {
+    text += String.fromCharCode(...bytes.subarray(i, i + 8192));
   }
-  return btoa(binary);
+  return btoa(text);
 }
 
-function base64ToBytes(b64) {
-  const binary = atob(b64);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    out[i] = binary.charCodeAt(i);
+export function* packetsFor(message) {
+  const bytes = encoder.encode(JSON.stringify(message));
+  if (bytes.length > messageLimit) throw new RangeError("Chrome bridge message is too large");
+  if (bytes.length <= 600 * 1024) {
+    yield message;
+    return;
   }
-  return out;
+  // Associate progress with just this call, never extend unrelated RPC deadlines.
+  const transferId =
+    typeof message.id === "number" && !message.method
+      ? `reply:${message.id}:${crypto.randomUUID()}`
+      : crypto.randomUUID();
+  const count = Math.ceil(bytes.length / blockSize);
+  for (let index = 0; index < count; index++) {
+    const payload = base64(bytes.subarray(index * blockSize, (index + 1) * blockSize));
+    const packet = {
+      jsonrpc: "2.0",
+      method: "$/part",
+      params: { transferId, index, count, payload, done: index + 1 === count },
+    };
+    if (encoder.encode(JSON.stringify(packet)).length > 1024 * 1024)
+      throw new RangeError("Oversized bridge part");
+    yield packet;
+  }
 }
 
-export function encodeOutgoingFrames(message) {
-  const serialized = new TextEncoder().encode(JSON.stringify(message));
-  if (serialized.byteLength <= CHUNK_LIMIT_BYTES) return [message];
-  const encoded = bytesToBase64(serialized);
-  const id = `e${++chunkCounter}-${Date.now().toString(36)}`;
-  const total = Math.ceil(encoded.length / CHUNK_SLICE_CHARS);
-  const frames = [];
-  for (let seq = 0; seq < total; seq += 1) {
-    frames.push({
-      type: "chunk",
-      id,
-      seq,
-      total,
-      data: encoded.slice(seq * CHUNK_SLICE_CHARS, (seq + 1) * CHUNK_SLICE_CHARS),
-    });
+export function openInbox() {
+  const transfers = new Map();
+  let buffered = 0;
+  function release(key) {
+    const entry = transfers.get(key);
+    clearTimeout(entry.timer);
+    buffered -= entry.size;
+    transfers.delete(key);
   }
-  return frames;
-}
-
-export class IncomingChunkReassembler {
-  constructor() {
-    this.pending = new Map();
-  }
-
-  push(raw) {
-    const now = Date.now();
-    for (const [id, entry] of this.pending) {
-      if (now - entry.updatedAt > CHUNK_TTL_MS) this.pending.delete(id);
-    }
-    if (!raw || typeof raw !== "object" || raw.type !== "chunk") return raw;
-    const { id, seq, total, data } = raw;
-    if (
-      typeof id !== "string" ||
-      !Number.isInteger(total) ||
-      total < 1 ||
-      total > MAX_CHUNKS ||
-      !Number.isInteger(seq) ||
-      seq < 0 ||
-      seq >= total ||
-      typeof data !== "string"
-    ) {
-      return undefined;
-    }
-    let entry = this.pending.get(id);
-    if (!entry) {
-      entry = { total, parts: new Array(total), received: 0, updatedAt: now };
-      this.pending.set(id, entry);
-    }
-    if (entry.parts[seq] === undefined) {
-      entry.parts[seq] = data;
-      entry.received += 1;
-    }
-    entry.updatedAt = now;
-    if (entry.received < entry.total) return undefined;
-    this.pending.delete(id);
-    const decoded = new TextDecoder().decode(base64ToBytes(entry.parts.join("")));
-    return JSON.parse(decoded);
-  }
-
-  clear() {
-    this.pending.clear();
-  }
+  return {
+    dispose() {
+      for (const key of transfers.keys()) release(key);
+    },
+    accept(packet) {
+      if (packet?.jsonrpc !== "2.0") throw new Error("Expected JSON-RPC 2.0");
+      if (packet.method !== "$/part") return packet;
+      const { transferId, index, count, payload, done } = packet.params;
+      const entry = transfers.get(transferId) ?? { blocks: [], count, size: 0 };
+      if (
+        "id" in packet ||
+        typeof transferId !== "string" ||
+        !transferId ||
+        transferId.length > 96 ||
+        !Number.isInteger(count) ||
+        count < 2 ||
+        count > Math.ceil(messageLimit / blockSize) ||
+        count !== entry.count ||
+        index !== entry.blocks.length ||
+        index >= count ||
+        done !== (index === count - 1) ||
+        typeof payload !== "string" ||
+        !payload ||
+        payload.length > 512 * 1024
+      )
+        throw new Error("Invalid bridge part sequence");
+      const binary = atob(payload);
+      if (btoa(binary) !== payload) throw new Error("Invalid part encoding");
+      if (
+        (index === 0 && transfers.size >= 16) ||
+        buffered + binary.length > connectionLimit ||
+        entry.size + binary.length > messageLimit
+      )
+        throw new RangeError("Bridge transfer budget exhausted");
+      const block = new Uint8Array(binary.length);
+      for (let i = 0; i < block.length; i++) block[i] = binary.charCodeAt(i);
+      entry.blocks.push(block);
+      buffered += block.length;
+      entry.size += block.length;
+      clearTimeout(entry.timer);
+      entry.timer = setTimeout(() => release(transferId), 45_000);
+      transfers.set(transferId, entry);
+      if (!done) return;
+      release(transferId);
+      const bytes = new Uint8Array(entry.size);
+      let offset = 0;
+      for (const part of entry.blocks) {
+        bytes.set(part, offset);
+        offset += part.length;
+      }
+      return JSON.parse(decoder.decode(bytes));
+    },
+  };
 }

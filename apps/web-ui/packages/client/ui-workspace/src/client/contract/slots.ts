@@ -42,6 +42,7 @@ import type { WebSessionSideChat } from "@codexhost/shared-contracts";
 import type { ReactNode } from "react";
 import type { ConfigFormSnapshot } from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { WorkspacePreferences, ThreadTreeCollapseStyle } from "../workspace-preferences.ts";
+import type { SessionOpeningState } from "../navigation.ts";
 import type {
   HostObservable,
   InjectFace,
@@ -423,6 +424,8 @@ export type WorkspaceBrowserInjected = {
     groupListStatus: HostObservable<SidebarGroupListStatus>;
     /** Active sidebar host & workspace scope filter state. */
     hostScopeFilter: HostObservable<HostScopeFilterState>;
+    /** Current asynchronous session-open resolution progress or error state. */
+    sessionOpening: HostObservable<SessionOpeningState>;
   };
   /** Persist and publish a host & workspace scope filter update. */
   setHostScopeFilter: (

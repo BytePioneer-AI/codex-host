@@ -12,6 +12,8 @@ export interface WatchReleaseAnnouncementOptions {
   readonly connection: Pick<ConnectionHandle, "state">;
   readonly locale: HostSettingsSource<string>;
   readonly colorScheme: HostSettingsSource<"light" | "dark">;
+  /** Fires once after the announcement check finishes with no dialog, or after the dialog closes. */
+  readonly onSettled?: () => void;
 }
 
 /**
@@ -22,12 +24,20 @@ export function watchReleaseAnnouncement({
   connection,
   locale,
   colorScheme,
+  onSettled,
 }: WatchReleaseAnnouncementOptions): () => void {
   let stopped = false;
   let checked = false;
+  let settled = false;
   let request: AbortController | null = null;
   let activeDialog: WebReleaseAnnouncementControl | null = null;
   let unsubscribeTheme: (() => void) | null = null;
+
+  const notifySettled = (): void => {
+    if (stopped || settled) return;
+    settled = true;
+    onSettled?.();
+  };
 
   const stopThemeSync = (): void => {
     unsubscribeTheme?.();
@@ -43,9 +53,17 @@ export function watchReleaseAnnouncement({
       AbortSignal.any([controller.signal, AbortSignal.timeout(ANNOUNCEMENT_REQUEST_TIMEOUT_MS)]),
     )
       .then(async (result) => {
-        if (stopped || controller.signal.aborted || !result.unread || !result.announcement) return;
+        if (stopped || controller.signal.aborted) return;
+        if (!result.unread || !result.announcement) {
+          notifySettled();
+          return;
+        }
         const pages = await loadHostSettings();
-        if (stopped || controller.signal.aborted || !pages.openReleaseAnnouncement) return;
+        if (stopped || controller.signal.aborted) return;
+        if (!pages.openReleaseAnnouncement) {
+          notifySettled();
+          return;
+        }
         const { announcement } = result;
         activeDialog = pages.openReleaseAnnouncement(announcement, {
           locale: locale.get(),
@@ -54,16 +72,20 @@ export function watchReleaseAnnouncement({
             activeDialog = null;
             stopThemeSync();
             void acknowledgeReleaseAnnouncement(announcement.version).catch(() => undefined);
+            notifySettled();
           },
         });
         if (activeDialog) {
           unsubscribeTheme = colorScheme.subscribe(() => {
             activeDialog?.setColorScheme(colorScheme.get());
           });
+        } else {
+          notifySettled();
         }
       })
       .catch(() => {
         // Missing RPC, offline state, or script failure stays silent and unacknowledged.
+        notifySettled();
       })
       .finally(() => {
         if (request === controller) request = null;

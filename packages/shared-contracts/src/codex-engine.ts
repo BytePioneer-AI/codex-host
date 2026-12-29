@@ -88,6 +88,11 @@ export const codexInstallationStateSchema = z.object({
   status: codexStatusResultSchema,
   reasonCode: codexInstallationReasonCodeSchema.optional(),
   message: z.string().max(2048).optional(),
+  errorReason: z
+    .enum(["timeout", "command_failed", "not_installed", "version_unconfirmed"])
+    .optional(),
+  errorDetail: z.string().min(1).max(1024).optional(),
+  manualUpdateCommand: z.string().min(1).max(512).optional(),
 });
 export type CodexInstallationState = z.infer<typeof codexInstallationStateSchema>;
 
@@ -104,7 +109,15 @@ export const codexInstallationTaskSchema = z.discriminatedUnion("status", [
   z.object({
     taskId: z.string().uuid(),
     status: z.literal("failed"),
-    error: z.object({ code: z.number().int(), message: z.string().min(1).max(2048) }),
+    error: z.object({
+      code: z.number().int(),
+      message: z.string().min(1).max(2048),
+      reason: z
+        .enum(["timeout", "command_failed", "not_installed", "version_unconfirmed"])
+        .optional(),
+      detail: z.string().min(1).max(1024).optional(),
+      manualUpdateCommand: z.string().min(1).max(512).optional(),
+    }),
   }),
 ]);
 export type CodexInstallationTask = z.infer<typeof codexInstallationTaskSchema>;

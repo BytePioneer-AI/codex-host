@@ -294,6 +294,7 @@ export function createFixture(
     /** Adapters without Fake Session state, e.g. a real plugin used by an integration test. */
     additionalAdapters?: ReadonlyMap<ExternalHarnessId, HarnessAdapter>;
     mappingStore?: AppServerHostOptions["mappingStore"];
+    queuePersistence?: AppServerHostOptions["queuePersistence"];
     mappingStoreDirectory?: string;
     closeMappingStoreOnExit?: boolean;
     desktopOutput?: PassThrough;
@@ -313,6 +314,7 @@ export function createFixture(
     onCreateRequestRoute?: AppServerHostOptions["onCreateRequestRoute"];
     modelPrices?: AppServerHostOptions["modelPrices"];
     usageStatistics?: AppServerHostOptions["usageStatistics"];
+    annualReport?: AppServerHostOptions["annualReport"];
     codexResetCreditsFetch?: AppServerHostOptions["codexResetCreditsFetch"];
   } = {},
 ) {
@@ -374,6 +376,7 @@ export function createFixture(
     desktopOutput,
     diagnosticOutput,
     mappingStore,
+    ...(options.queuePersistence ? { queuePersistence: options.queuePersistence } : {}),
     ...(options.closeMappingStoreOnExit !== undefined
       ? { closeMappingStoreOnExit: options.closeMappingStoreOnExit }
       : {}),
@@ -411,6 +414,7 @@ export function createFixture(
     ...(options.webOpener ? { webOpener: options.webOpener } : {}),
     ...(options.modelPrices ? { modelPrices: options.modelPrices } : {}),
     ...(options.usageStatistics ? { usageStatistics: options.usageStatistics } : {}),
+    ...(options.annualReport ? { annualReport: options.annualReport } : {}),
     ...(options.accountControl ? { accountControl: options.accountControl } : {}),
     ...(options.codexAuth ? { codexAuth: options.codexAuth } : {}),
     ...(options.officialRuntimeScope ? { officialRuntimeScope: options.officialRuntimeScope } : {}),

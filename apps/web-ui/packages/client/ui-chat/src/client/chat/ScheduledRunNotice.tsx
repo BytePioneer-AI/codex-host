@@ -4,7 +4,7 @@
  * hairline surface with numbered run badge `#N`. Styled solely with CSS Modules and --dsw-* tokens.
  */
 import { useState, type ReactNode } from "react";
-import { Clock04Icon } from "@hugeicons/core-free-icons";
+import { ClockCircleIcon } from "@solar-icons/react/linear";
 import type { ParsedScheduleDeliveryMessage } from "@codexhost/shared-contracts/schedules";
 import { IconChevronDownOutlineRegular, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps } from "../contract/slots.ts";
@@ -47,7 +47,7 @@ export function ScheduledRunNotice({
         }}
       >
         <span className={css.iconWrap} aria-hidden="true">
-          <UiIcon icon={Clock04Icon} size={14} />
+          <UiIcon icon={ClockCircleIcon} size={14} />
         </span>
         <span className={css.headerMain}>
           <span className={css.titleRow}>

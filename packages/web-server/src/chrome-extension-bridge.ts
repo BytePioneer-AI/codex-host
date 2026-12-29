@@ -80,8 +80,9 @@ export interface ChromeExtensionBridgeOptions {
   readonly serverMode?: "unix" | "tcp" | undefined;
   readonly socketPath?: string | undefined;
   readonly connectFilePath?: string | undefined;
-  readonly heartbeatIntervalMs?: number | undefined;
+  readonly idleMs?: number | undefined;
   readonly initialIdleDetachMode?: ChromeExtensionIdleDetachMode | undefined;
+  readonly launcherExecutable?: string | undefined;
   readonly onQueueSessionMessage?:
     | ((payload: { readonly sessionId: string; readonly text: string }) => Promise<boolean>)
     | undefined;
@@ -106,7 +107,7 @@ export class ChromeExtensionBridge {
       mode: options.serverMode,
       socketPath: options.socketPath,
       connectFilePath: options.connectFilePath,
-      heartbeatIntervalMs: options.heartbeatIntervalMs,
+      idleMs: options.idleMs,
       events: {
         onConnect: (conn) => void this.handleConnect(conn),
         onDisconnect: (conn) => void this.handleDisconnect(conn),
@@ -136,12 +137,15 @@ export class ChromeExtensionBridge {
   }
 
   async start(): Promise<void> {
-    this.extensionDirectory = await resolveChromeExtensionDirectory();
+    this.extensionDirectory = await resolveChromeExtensionDirectory({
+      launcherExecutable: this.options.launcherExecutable,
+    });
     await this.loadPreferences();
     await this.server.start();
     if (this.options.autoRegisterNativeHost !== false) {
       this.lastRegistration = await registerChromeNativeMessagingHost({
         dataDirectory: this.options.dataDirectory,
+        launcherExecutable: this.options.launcherExecutable,
       }).catch((error: unknown) => ({
         ok: false,
         nativeHostPath: null,
@@ -149,6 +153,7 @@ export class ChromeExtensionBridge {
         hostName: CHROME_EXTENSION_NATIVE_HOST_NAME,
         registeredBrowsers: [],
         targets: [],
+        errorCode: "registration_failed" as const,
         error: error instanceof Error ? error.message : String(error),
       }));
     }
@@ -220,16 +225,20 @@ export class ChromeExtensionBridge {
   async registerNativeHost(): Promise<ChromeExtensionRegistrationResult> {
     this.lastRegistration = await registerChromeNativeMessagingHost({
       dataDirectory: this.options.dataDirectory,
+      launcherExecutable: this.options.launcherExecutable,
     });
     this.emitStatusChanged();
     return this.lastRegistration;
   }
 
   async runGuidedSetup(): Promise<ChromeExtensionSetupResult> {
-    this.extensionDirectory ??= await resolveChromeExtensionDirectory();
+    this.extensionDirectory ??= await resolveChromeExtensionDirectory({
+      launcherExecutable: this.options.launcherExecutable,
+    });
     const result = await launchChromeExtensionSetup({
       dataDirectory: this.options.dataDirectory,
       extensionDirectory: this.extensionDirectory,
+      launcherExecutable: this.options.launcherExecutable,
     });
     this.lastRegistration = result.registration;
     this.extensionDirectory = result.extensionDirectory;
@@ -337,7 +346,9 @@ export class ChromeExtensionBridge {
   }
 
   async revealExtensionFolder(): Promise<{ ok: boolean; path: string | null }> {
-    this.extensionDirectory ??= await resolveChromeExtensionDirectory();
+    this.extensionDirectory ??= await resolveChromeExtensionDirectory({
+      launcherExecutable: this.options.launcherExecutable,
+    });
     if (!this.extensionDirectory) return { ok: false, path: null };
     const ok = await revealChromeExtensionDirectory(this.extensionDirectory);
     return { ok, path: this.extensionDirectory };
@@ -603,8 +614,13 @@ export class ChromeExtensionBridge {
       await this.teardownRuntime(previous);
     }
 
+    if (!conn.alive || this.closed) return;
     const relay = new ChromeExtensionCdpRelay(conn);
     await relay.start();
+    if (this.closed || this.server.getConnection(conn.instanceId) !== conn) {
+      await relay.close();
+      return;
+    }
     const runtime: ConnectedExtensionRuntime = {
       conn,
       relay,
@@ -617,7 +633,7 @@ export class ChromeExtensionBridge {
     };
     this.runtimes.set(conn.instanceId, runtime);
     if (this.webAppUrl) {
-      conn.sendStateSync({ webAppUrl: this.webAppUrl });
+      conn.notify("bridge.syncState", { webAppUrl: this.webAppUrl });
     }
     this.emitStatusChanged();
 
@@ -836,6 +852,7 @@ export class ChromeExtensionBridge {
       "collabTab" | "createdByAgent" | "boundThreadId" | "boundAgentLabel" | "originHostId"
     >,
   ): Promise<SidebarBrowserTab | undefined> {
+    if (this.closed || !runtime.conn.alive) return undefined;
     const tabKey = formatChromeExtensionTabKey(runtime.conn.instanceId, tabId);
     const inflight = runtime.mountingByTabKey.get(tabKey);
     if (inflight) return await inflight;
@@ -883,10 +900,12 @@ export class ChromeExtensionBridge {
     for (const timer of runtime.idleDetachTimers.values()) clearTimeout(timer);
     runtime.idleDetachTimers.clear();
     runtime.lastControlModeByTab.clear();
-    for (const [tabKey, overlay] of runtime.overlaysByTabKey) {
+    // Release every old tab key before yielding to a replacement connection.
+    const closing = [...runtime.overlaysByTabKey].map(([tabKey, overlay]) => {
       overlay.dispose();
-      await this.options.browser.closeTab(tabKey).catch(() => undefined);
-    }
+      return this.options.browser.closeTab(tabKey).catch(() => undefined);
+    });
+    await Promise.all(closing);
     runtime.overlaysByTabKey.clear();
     runtime.pagesByTabId.clear();
     await runtime.relay.close().catch(() => undefined);

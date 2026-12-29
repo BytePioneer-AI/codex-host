@@ -1,6 +1,6 @@
 /** Step-1 browser selector, step-2 site picker, and imported-sites management views. */
 import { useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { AlertCircleIcon, ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { AltArrowDownIcon, DangerCircleIcon } from "@solar-icons/react/linear";
 import {
   Button,
   Checkbox,
@@ -125,7 +125,7 @@ export function BrowserSelectStep({
         <div className={`${css.banner} ${css.bannerError}`} role="alert">
           <div className={css.bannerBody}>
             <UiIcon
-              icon={AlertCircleIcon}
+              icon={DangerCircleIcon}
               size={14}
               strokeWidth={ICON_STROKE}
               className={css.bannerIcon}
@@ -313,7 +313,7 @@ export function BrowserSelectStep({
                           >
                             <span className={css.profileTriggerText}>{activeProfile.name}</span>
                             <UiIcon
-                              icon={ArrowDown01Icon}
+                              icon={AltArrowDownIcon}
                               size={12}
                               strokeWidth={ICON_STROKE}
                               className={css.profileTriggerChevron}
@@ -473,7 +473,7 @@ export function SiteSelectStep({
         <div className={`${css.banner} ${css.bannerError}`} role="alert">
           <div className={css.bannerBody}>
             <UiIcon
-              icon={AlertCircleIcon}
+              icon={DangerCircleIcon}
               size={14}
               strokeWidth={ICON_STROKE}
               className={css.bannerIcon}
@@ -571,7 +571,7 @@ export function SiteSelectStep({
                   })}
                 </span>
                 <UiIcon
-                  icon={ArrowDown01Icon}
+                  icon={AltArrowDownIcon}
                   size={13}
                   strokeWidth={ICON_STROKE}
                   className={[css.chevron, showOlderBody ? css.chevronOpen : ""].join(" ")}
@@ -673,7 +673,7 @@ export function ImportedSitesView({
         <div className={`${css.banner} ${css.bannerError}`} role="alert">
           <div className={css.bannerBody}>
             <UiIcon
-              icon={AlertCircleIcon}
+              icon={DangerCircleIcon}
               size={14}
               strokeWidth={ICON_STROKE}
               className={css.bannerIcon}
@@ -690,7 +690,7 @@ export function ImportedSitesView({
         <div className={`${css.banner} ${css.bannerError}`} role="alert">
           <div className={css.bannerBody}>
             <UiIcon
-              icon={AlertCircleIcon}
+              icon={DangerCircleIcon}
               size={14}
               strokeWidth={ICON_STROKE}
               className={css.bannerIcon}

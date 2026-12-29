@@ -1,4 +1,6 @@
 import { ACCOUNT_DEVICE_ONLINE_MS } from "./account-portal.mjs";
+import { handleAdminArtifactsProxy } from "./admin-artifacts-proxy.mjs";
+import { createAdminCfUsageMonitor } from "./admin-cf-usage.mjs";
 import { renderAdminHtml } from "./admin-page.mjs";
 import { constantTimeEqual, sha256Hex, signEd25519Jwt, verifyEd25519Jwt } from "./crypto.mjs";
 import {
@@ -609,6 +611,8 @@ export async function handleAdminRoute({
   db,
   bucket,
   keyInfo,
+  fetchImpl = (input, init) => fetch(input, init),
+  cfUsageMonitor = createAdminCfUsageMonitor(),
   nowMs,
 }) {
   const isAdminPath = pathname === "/admin" || pathname.startsWith("/v1/admin/");
@@ -616,7 +620,10 @@ export async function handleAdminRoute({
 
   const isHttps = url.protocol === "https:";
   const isWrite =
-    request.method === "POST" || request.method === "PATCH" || request.method === "DELETE";
+    request.method === "POST" ||
+    request.method === "PUT" ||
+    request.method === "PATCH" ||
+    request.method === "DELETE";
 
   // Token login endpoint (only active when ADMIN_TOKEN is configured)
   if (pathname === "/v1/admin/auth") {
@@ -727,6 +734,20 @@ export async function handleAdminRoute({
     }
     return handleOverview({ db, nowMs });
   }
+
+  const artifactsProxyRes = await handleAdminArtifactsProxy({
+    request,
+    url,
+    pathname,
+    env,
+    db,
+    keyInfo,
+    auth,
+    fetchImpl,
+    cfUsageMonitor,
+    nowMs,
+  });
+  if (artifactsProxyRes) return artifactsProxyRes;
 
   if (pathname === "/v1/admin/users") {
     if (request.method !== "GET") {

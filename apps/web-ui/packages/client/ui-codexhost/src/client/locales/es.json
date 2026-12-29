@@ -326,7 +326,6 @@
   "settings.loading": "Cargando configuración…",
   "settings.open": "Configuración",
   "settings.resources": "Recursos",
-  "settings.sponsor": "Patrocinar",
   "settings.unavailable": "No se pudo cargar esta página: {message}",
   "settings.updateAvailable": "Configuración · Nueva versión disponible",
   "settings.updateReady": "Configuración · Reinicia para actualizar a v{version}",

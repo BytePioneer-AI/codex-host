@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -14,7 +14,7 @@ import {
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GroupRooms } from "../src/group-rooms.js";
 import { MappingStore } from "../src/index.js";
 
@@ -233,6 +233,48 @@ describe("MappingStore Group Rooms", () => {
       relayHopLimit: 0,
     });
     expect(resolveGroupMaxAgentHops(loaded!)).toBe(0);
+  });
+
+  it("completes a delegation while a group memory write is pending", async () => {
+    const { roomId } = await store.saveGroupRoom(sampleRoom());
+    const delegationId = hostThreadIdSchema.parse(randomUUID());
+    await store.createDelegation({
+      delegationId,
+      parentHostThreadId: hostThreadIdSchema.parse("parent"),
+      childHostThreadId: hostThreadIdSchema.parse("child"),
+      sourceHarnessId: harnessId,
+      targetHarnessId: harnessId,
+      taskDigest: "a".repeat(64),
+      status: "running",
+    });
+
+    // Pause only the first file sync, after the group write has reached the disk boundary.
+    const sample = await open(groupFile(`${roomId}.json`), "r");
+    const io = Object.getPrototypeOf(sample) as FileHandle;
+    await sample.close();
+    const sync = io.sync;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const delay = vi.spyOn(io, "sync").mockImplementationOnce(async function (this: FileHandle) {
+      entered.resolve();
+      await release.promise;
+      await sync.call(this);
+    });
+    const saving = store.writeGroupMemory(roomId, "pending");
+    const update = Promise.race([entered.promise, saving]).then(() =>
+      store.setDelegationStatus(delegationId, "completed"),
+    );
+    try {
+      await expect
+        .poll(async () => (await store.getDelegation(delegationId))?.status)
+        .toBe("completed");
+      await expect(store.readGroupMemory(roomId)).resolves.toBe("");
+    } finally {
+      release.resolve();
+      delay.mockRestore();
+      await Promise.all([saving, update]);
+    }
+    await expect(store.readGroupMemory(roomId)).resolves.toBe("pending");
   });
 
   it("persists, clears, and reloads shared room memory across restart", async () => {

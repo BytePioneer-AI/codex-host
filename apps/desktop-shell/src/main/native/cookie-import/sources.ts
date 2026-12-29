@@ -166,7 +166,10 @@ function readChromiumLocalState(userDataDir: string): ChromiumLocalStateInfo {
 export function discoverChromiumProfiles(
   userDataDir: string,
   keychainService?: string,
+  indexPaths?: Set<string>,
 ): ResolvedBrowserProfile[] {
+  indexPaths?.add(userDataDir);
+  indexPaths?.add(path.join(userDataDir, "Local State"));
   if (!isExistingDir(userDataDir)) {
     return [];
   }
@@ -206,7 +209,12 @@ export function discoverChromiumProfiles(
   const found: ResolvedBrowserProfile[] = [];
   for (const dirName of candidateNames) {
     const profileDir = path.join(userDataDir, dirName);
-    if (!isStrictlyInsideDir(userDataDir, profileDir) || !isExistingDir(profileDir)) {
+    if (!isStrictlyInsideDir(userDataDir, profileDir)) {
+      continue;
+    }
+    indexPaths?.add(path.join(profileDir, "Network", "Cookies"));
+    indexPaths?.add(path.join(profileDir, "Cookies"));
+    if (!isExistingDir(profileDir)) {
       continue;
     }
     const cookieDbPath = findChromiumCookieDb(profileDir);
@@ -284,7 +292,11 @@ function parseIni(content: string): IniSection[] {
   return sections;
 }
 
-export function discoverFirefoxProfiles(firefoxRootDir: string): ResolvedBrowserProfile[] {
+export function discoverFirefoxProfiles(
+  firefoxRootDir: string,
+  indexPaths?: Set<string>,
+): ResolvedBrowserProfile[] {
+  indexPaths?.add(path.join(firefoxRootDir, "profiles.ini"));
   if (!isExistingDir(firefoxRootDir)) {
     return [];
   }
@@ -335,6 +347,7 @@ export function discoverFirefoxProfiles(firefoxRootDir: string): ResolvedBrowser
     }
 
     const cookieDbPath = path.join(profileDir, "cookies.sqlite");
+    indexPaths?.add(cookieDbPath);
     if (!isExistingFile(cookieDbPath)) {
       continue;
     }
@@ -401,6 +414,7 @@ function unavailableSource(
 
 export function discoverBrowserSourcesDetailed(
   envOverrides?: Partial<SourceDiscoveryEnv>,
+  indexPaths?: Set<string>,
 ): ResolvedSourcesResult {
   const defaults = defaultSourceDiscoveryEnv();
   const env: SourceDiscoveryEnv = {
@@ -453,7 +467,7 @@ export function discoverBrowserSourcesDetailed(
     ];
 
     for (const def of chromiumDefs) {
-      const profiles = discoverChromiumProfiles(def.dir, def.keychainService);
+      const profiles = discoverChromiumProfiles(def.dir, def.keychainService, indexPaths);
       if (profiles.length > 0) {
         sources.push({
           browserId: def.browserId,
@@ -466,7 +480,7 @@ export function discoverBrowserSourcesDetailed(
       }
     }
 
-    const firefoxProfiles = discoverFirefoxProfiles(path.join(appSupport, "Firefox"));
+    const firefoxProfiles = discoverFirefoxProfiles(path.join(appSupport, "Firefox"), indexPaths);
     if (firefoxProfiles.length > 0) {
       sources.push({
         browserId: "firefox",
@@ -511,7 +525,10 @@ export function discoverBrowserSourcesDetailed(
       }
     }
 
-    const firefoxProfiles = discoverFirefoxProfiles(path.join(appData, "Mozilla", "Firefox"));
+    const firefoxProfiles = discoverFirefoxProfiles(
+      path.join(appData, "Mozilla", "Firefox"),
+      indexPaths,
+    );
     if (firefoxProfiles.length > 0) {
       sources.push({
         browserId: "firefox",
@@ -555,7 +572,7 @@ export function discoverBrowserSourcesDetailed(
       path.join(env.homeDir, "snap", "firefox", "common", ".mozilla", "firefox"),
     ];
     for (const dir of firefoxCandidates) {
-      const firefoxProfiles = discoverFirefoxProfiles(dir);
+      const firefoxProfiles = discoverFirefoxProfiles(dir, indexPaths);
       if (firefoxProfiles.length > 0) {
         sources.push({
           browserId: "firefox",

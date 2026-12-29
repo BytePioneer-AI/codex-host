@@ -446,34 +446,36 @@ describe("installPostMountRecovery", () => {
     disposeThird();
   });
 
-  it.each([false, true])(
-    "keeps a mounted conversation usable when its importer handles a preload failure (prior reload: %s)",
-    async (reloaded) => {
-      vi.useFakeTimers();
-      const h = createHarness();
-      if (reloaded) h.sessionData.set(PRELOAD_RECOVERY_STORAGE_KEY, "1");
-      const dispose = installPostMountRecovery({
-        container: h.container,
-        document: h.doc,
-        window: h.win,
-      });
-      const payload = new TypeError("Importing a module script failed.");
-      // Vite only rethrows to the importer's catch when the event isn't canceled.
-      const preload = h.emitWindowEvent("vite:preloadError", { payload });
-      const unrelated = h.emitWindowEvent("unhandledrejection", {
-        reason: new TypeError(payload.message),
-      });
-      await vi.advanceTimersByTimeAsync(2000);
+  it("keeps a handled dynamic import local and matches only the original unhandled error", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    const dispose = installPostMountRecovery({ container: h.container, window: h.win });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const handled = new TypeError("Importing a module script failed.");
+    const unhandled = new TypeError(handled.message);
+    try {
+      // Vite rethrows the payload to the caller only if its event is not canceled.
+      expect(h.emitWindowEvent("vite:preloadError", { payload: handled }).prevented).toBe(false);
+      expect(h.emitWindowEvent("unhandledrejection", { reason: unhandled }).prevented).toBe(false);
+      await vi.runAllTimersAsync();
       expect(h.deletedCaches).toEqual([]);
       expect(h.swMessages).toEqual([]);
       expect(h.reloadCount).toBe(0);
+      expect(h.sessionData.has(PRELOAD_RECOVERY_STORAGE_KEY)).toBe(false);
       expect(findById(h.documentElement, POST_MOUNT_RECOVERY_OVERLAY_ID)).toBeNull();
-      expect(h.sessionData.has(PRELOAD_RECOVERY_STORAGE_KEY)).toBe(reloaded);
-      expect(preload.prevented).toBe(false);
-      expect(unrelated.prevented).toBe(false);
+
+      // An unrelated optional import may still be pending when another chunk fails.
+      const release = enterOptionalChunkPreload(h.win);
+      h.emitWindowEvent("vite:preloadError", { payload: unhandled });
+      release();
+      h.emitWindowEvent("unhandledrejection", { reason: unhandled });
+      await vi.runAllTimersAsync();
+      expect(h.reloadCount).toBe(1);
+    } finally {
       dispose();
-    },
-  );
+      errorSpy.mockRestore();
+    }
+  });
 
   it("prefers native hardReload on mobile/android bridges, clears preload flag on manual reload, and logs diagnostic payload", async () => {
     vi.useFakeTimers();
@@ -489,7 +491,7 @@ describe("installPostMountRecovery", () => {
         hardReload: mobileHardReload,
       };
 
-      // An uncaught import rejection invokes native hardReload instead of location.reload().
+      // Auto-recovery on first preload error invokes native hardReload instead of location.reload().
       const first = createHarness({ sessionData: sharedSession, mobileBridge });
       const disposeFirst = installPostMountRecovery({
         container: first.container,
@@ -514,6 +516,15 @@ describe("installPostMountRecovery", () => {
         document: second.doc,
         window: second.win,
       });
+      // After the automatic reload, a handled import must not cover the restored chat.
+      const handled = new TypeError(payload.message);
+      second.emitWindowEvent("vite:preloadError", { payload: handled });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(findById(second.documentElement, POST_MOUNT_RECOVERY_OVERLAY_ID)).toBeNull();
+      expect(sharedSession.get(PRELOAD_RECOVERY_STORAGE_KEY)).toBe("1");
+      expect(second.deletedCaches).toEqual([]);
+      expect(mobileHardReload).toHaveBeenCalledTimes(1);
+
       second.emitWindowEvent("vite:preloadError", { payload });
       second.emitWindowEvent("error", { error: payload });
       await vi.runAllTimersAsync();
@@ -530,16 +541,14 @@ describe("installPostMountRecovery", () => {
 
       // Compatibility alias __codexhostAndroidHostSwitcher.hardReload is also honored.
       const androidHardReload = vi.fn();
-      const third = createHarness({
-        initialChildren: 0,
-        androidBridge: { hardReload: androidHardReload },
-      });
+      const third = createHarness({ androidBridge: { hardReload: androidHardReload } });
       const disposeThird = installPostMountRecovery({
         container: third.container,
         document: third.doc,
         window: third.win,
       });
       third.emitWindowEvent("vite:preloadError", { payload });
+      third.emitWindowEvent("unhandledrejection", { reason: payload });
       await vi.runAllTimersAsync();
       expect(androidHardReload).toHaveBeenCalledTimes(1);
       expect(third.reloadCount).toBe(0);
@@ -584,10 +593,9 @@ describe("installPostMountRecovery", () => {
       release();
 
       // Once outside the optional preload scope, a fatal chunk error still triggers normal recovery.
-      const reason = new Error("fatal chunk");
-      h.emitWindowEvent("vite:preloadError", { payload: reason });
-      const fatal = h.emitWindowEvent("unhandledrejection", { reason });
-      expect(fatal.prevented).toBe(true);
+      const payload = new Error("fatal chunk");
+      expect(h.emitWindowEvent("vite:preloadError", { payload }).prevented).toBe(false);
+      expect(h.emitWindowEvent("unhandledrejection", { reason: payload }).prevented).toBe(true);
       await vi.runAllTimersAsync();
       expect(h.reloadCount).toBe(1);
       dispose();

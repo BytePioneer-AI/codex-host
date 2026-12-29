@@ -2,6 +2,7 @@
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
   SidebarBrowserControlState,
+  SidebarBrowserHostUnavailableReason,
   SidebarBrowserSelectPopup,
   SidebarBrowserTakeoverReason,
 } from "@codexhost/shared-contracts/sidebar-browser";
@@ -22,6 +23,7 @@ export interface BrowserPortForwardInfo {
   readonly remotePort: number;
   readonly remapped: boolean;
   readonly scope?: "local" | "remote";
+  readonly hostName?: string;
   /** False when the active carrier renders natively without a server-side stream fallback. */
   readonly canSwitchToStream?: boolean;
 }
@@ -40,6 +42,22 @@ export interface BrowserStreamMetrics {
 
 /** Underlying rendering carrier for a sidebar browser tab. */
 export type BrowserCarrierKind = "stream" | "forwarded" | "electron" | "tauri";
+
+/** Target Remote Peer host currently executing the streamed browser session. */
+export interface BrowserRemoteHostInfo {
+  readonly hostId?: string;
+  readonly hostName: string;
+}
+
+/** Explicit unavailability state when a remote host cannot serve sidebar browsing. */
+export interface BrowserHostUnavailableState {
+  readonly reason: SidebarBrowserHostUnavailableReason;
+  readonly hostId?: string;
+  readonly hostName?: string;
+  readonly retriable: boolean;
+  /** False when the active carrier requires a manual Retry instead of auto-reconnecting. */
+  readonly autoRetrying?: boolean;
+}
 
 /** State consumed by common browser chrome, without DOM or carrier identifiers. */
 export interface BrowserFrameState {
@@ -71,6 +89,10 @@ export interface BrowserFrameState {
   readonly annotating?: boolean;
   /** True when the active carrier supports interactive DOM element picking. */
   readonly annotateSupported?: boolean;
+  /** Present when the sidebar browser stream is executing on a Remote Peer host. */
+  readonly remoteHost?: BrowserRemoteHostInfo;
+  /** Present when a Remote Peer or remote host cannot serve the sidebar browser. */
+  readonly unavailable?: BrowserHostUnavailableState;
 }
 
 /** Optional iframe policy control, not an Electron process-sandbox switch. */

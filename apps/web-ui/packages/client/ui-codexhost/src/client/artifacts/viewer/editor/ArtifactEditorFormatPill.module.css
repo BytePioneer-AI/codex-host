@@ -1,0 +1,255 @@
+/* Compact bottom-centered floating formatting pill and upward popovers for document rich & source editing. */
+
+@keyframes formatPopoverEnter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--dsw-enter-offset)) scale(var(--dsw-enter-scale));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.pillWrap {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  justify-content: center;
+  max-width: calc(100% - 24px);
+  pointer-events: none;
+}
+
+.pillWrapInline {
+  position: relative;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  z-index: auto;
+  max-width: 100%;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  padding: 4px 6px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-pill);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow: var(--dsw-elevation-prominent-shadow);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+:global(body[data-ds-dark-theme]) .pill,
+:global(body[data-ds-dark-theme]) .popoverMenu {
+  box-shadow: var(--dsw-shadow-lv3);
+}
+
+.group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.divider {
+  width: var(--dsw-hairline-width);
+  height: 16px;
+  margin: 0 3px;
+  background: var(--dsw-alias-border-l2);
+  flex: none;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.dropdownBtn {
+  width: auto;
+  min-width: 38px;
+  padding: 0 5px 0 6px;
+  gap: 2px;
+}
+
+.chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.btnActive {
+  background: var(--dsw-alias-button-tinted-fill);
+  color: var(--dsw-alias-button-tinted-label);
+}
+
+.btnActive .chevron {
+  color: var(--dsw-alias-button-tinted-label);
+}
+
+.btnActive:hover:not(:disabled) {
+  background: var(--dsw-alias-button-tinted-hover);
+  color: var(--dsw-alias-button-tinted-label);
+}
+
+.btn:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+
+.btn:focus-visible,
+.popoverItem:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+
+.popoverMenu {
+  pointer-events: auto;
+  position: absolute;
+  bottom: calc(100% + 8px);
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 148px;
+  padding: 4px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-lg);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  background: var(--dsw-menu-surface-fill);
+  backdrop-filter: var(--dsw-menu-backdrop-filter);
+  box-shadow: var(--dsw-elevation-prominent-shadow);
+  transform-origin: bottom center;
+  animation: formatPopoverEnter var(--dsw-duration-fast) var(--dsw-ease-out) both;
+}
+
+.popoverMenuHeading {
+  left: var(--format-menu-left, 0px);
+}
+
+.popoverMenuInsert {
+  right: 0;
+}
+
+.popoverItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.popoverItem:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.popoverItemActive {
+  background: var(--dsw-alias-button-tinted-fill);
+  color: var(--dsw-alias-button-tinted-label);
+}
+
+.popoverItemActive:hover:not(:disabled) {
+  background: var(--dsw-alias-button-tinted-hover);
+  color: var(--dsw-alias-button-tinted-label);
+}
+
+.popoverItem:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+
+.popoverItemLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 600px) {
+  .pillWrap:not(.pillWrapInline) {
+    bottom: 12px;
+    max-width: calc(100% - 16px);
+  }
+
+  .pill {
+    padding: 4px;
+  }
+}
+
+@media (pointer: coarse) {
+  .btn {
+    min-width: 44px;
+    min-height: 44px;
+    width: 44px;
+    height: 44px;
+  }
+
+  .dropdownBtn {
+    width: auto;
+    min-width: 52px;
+    padding: 0 8px;
+  }
+
+  .popoverItem {
+    min-height: 40px;
+    padding: 0 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .chevron,
+  .popoverItem,
+  .popoverMenu {
+    animation: none;
+    transition: none;
+  }
+}

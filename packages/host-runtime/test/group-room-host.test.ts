@@ -9191,14 +9191,16 @@ it("retries unattributed THREAD_BUSY and confirmed not-started transient failure
     alphaMode = "early_complete_persist_fail";
     const attemptsBeforePersistFail = alphaAttempts;
     const realSave = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
-    let saveCalls = 0;
+    const cursorFailure = new Error("simulated cursor save failure");
+    let injected = false;
     const cursorFailSpy = vi
       .spyOn(fixture.mappingStore, "saveGroupRoom")
       .mockImplementation(async (nextRoom) => {
-        saveCalls += 1;
-        // Call 1 = host.post saving the user message; Call 2 = #drain saving member.lastDeliveredSeq.
-        if (saveCalls === 2) {
-          throw new Error("simulated cursor save failure");
+        // The previous failure notice may still be saving. Target the delivered cursor itself.
+        const member = nextRoom.members.find((entry) => entry.memberId === a!.memberId);
+        if (!injected && delivered.length === 4 && member?.lastDeliveredSeq === nextRoom.lastSeq) {
+          injected = true;
+          throw cursorFailure;
         }
         return realSave(nextRoom);
       });
@@ -9216,6 +9218,7 @@ it("retries unattributed THREAD_BUSY and confirmed not-started transient failure
       });
       await new Promise((resolve) => setTimeout(resolve, 60));
       // Must not have retried the already-started Turn, and thread must stay usable for the next wake.
+      expect(diagnosed).toContain(cursorFailure);
       expect(alphaAttempts).toBe(attemptsBeforePersistFail + 1);
       await host.post({
         roomId: room.roomId,

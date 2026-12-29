@@ -50,6 +50,71 @@
   color: var(--sp-ink);
 }
 
+.sponsor-page--embedded {
+  --sp-panel-bg: var(--settings-panel);
+  --sp-panel-elevated-shadow: var(--settings-card-shadow);
+  --sp-inset-bg: var(--settings-subpanel-fill);
+  --sp-hairline: var(--settings-divider);
+  gap: 16px;
+}
+
+.sponsor-page--embedded .sponsor-shell {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  gap: 10px;
+}
+
+.sponsor-page--embedded .sponsor-panel {
+  border-radius: var(--settings-card-radius);
+  background: var(--sp-panel-bg);
+  box-shadow: var(--sp-panel-elevated-shadow);
+}
+
+.sponsor-page--embedded .sponsor-hero-head {
+  padding: 0 2px 2px;
+}
+
+.sponsor-page--embedded .sponsor-credits-shell {
+  gap: 0;
+  border-radius: var(--settings-card-radius);
+  background: var(--sp-panel-bg);
+  box-shadow: var(--sp-panel-elevated-shadow);
+  overflow: hidden;
+}
+
+.sponsor-page--embedded .sponsor-credits-shell.is-expanded {
+  gap: 0;
+}
+
+.sponsor-page--embedded .sponsor-credits-toggle {
+  border-radius: 0;
+  padding: 12px 16px;
+}
+
+.sponsor-page--embedded .sponsor-credits-panel {
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  border-top: 1px solid color-mix(in srgb, var(--sp-hairline) 65%, transparent);
+}
+
+@media (min-resolution: 2dppx) {
+  .sponsor-page--embedded .sponsor-credits-panel {
+    border-top: 0.5px solid var(--sp-hairline);
+  }
+}
+
+.sponsor-page--embedded .sponsor-commercial-shell {
+  gap: 10px;
+}
+
+.sponsor-page--embedded .sponsor-thanks-foot {
+  justify-content: center;
+  padding: 4px 0 0;
+}
+
 /* ================= Page Header ================= */
 .sponsor-header {
   margin-bottom: 2px;

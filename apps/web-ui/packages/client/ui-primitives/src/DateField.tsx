@@ -13,7 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { Calendar03Icon } from "@hugeicons/core-free-icons";
+import { CalendarIcon } from "@solar-icons/react/linear";
 import clsx from "clsx";
 import {
   IconChevronLeftOutlineRegular,
@@ -419,7 +419,7 @@ export function DateField({
           }}
         >
           <span className={css.leadingIcon} aria-hidden="true">
-            <UiIcon icon={Calendar03Icon} size={15} />
+            <UiIcon icon={CalendarIcon} size={15} />
           </span>
           <span className={clsx(css.value, isPlaceholder && css.placeholder)}>{displayText}</span>
         </button>

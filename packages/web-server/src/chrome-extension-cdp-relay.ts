@@ -8,7 +8,7 @@
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 
@@ -58,10 +58,13 @@ export class ChromeExtensionCdpRelay {
   private port = 0;
 
   constructor(private readonly conn: ChromeExtensionConnection) {
-    this.httpServer = createServer((req, res) => this.handleHttp(req, res));
+    // Holding the random path is the only credential, so no HTTP route may disclose it.
+    // Unlike Chrome's own debugging port, this includes `/json/version` and `/json/list`.
+    this.httpServer = createServer((_req, res) => res.writeHead(404).end());
     this.httpServer.on("upgrade", (req, socket, head) => {
       const pathname = (req.url ?? "").split("?")[0];
-      if (this.closed || pathname !== this.wsPath) {
+      // Browsers always send Origin and are never legitimate clients of this endpoint.
+      if (this.closed || pathname !== this.wsPath || req.headers.origin !== undefined) {
         socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
         return;
       }
@@ -71,10 +74,6 @@ export class ChromeExtensionCdpRelay {
 
   get wsEndpoint(): string {
     return `ws://127.0.0.1:${String(this.port)}${this.wsPath}`;
-  }
-
-  get httpEndpoint(): string {
-    return `http://127.0.0.1:${String(this.port)}`;
   }
 
   getTargetIdForTab(tabId: number): string | undefined {
@@ -191,6 +190,7 @@ export class ChromeExtensionCdpRelay {
     const target = this.targetsByTabId.get(tabId);
     if (!target || !this.client || this.client.readyState !== 1) return;
 
+    if (childSessionId && this.childSessionToTabId.get(childSessionId) !== tabId) return;
     if (method === "Target.attachedToTarget" && params) {
       const nestedSessionId = typeof params.sessionId === "string" ? params.sessionId : undefined;
       if (nestedSessionId) {
@@ -198,10 +198,10 @@ export class ChromeExtensionCdpRelay {
       }
     } else if (method === "Target.detachedFromTarget" && params) {
       const nestedSessionId = typeof params.sessionId === "string" ? params.sessionId : undefined;
-      if (nestedSessionId) {
+      if (nestedSessionId && this.childSessionToTabId.get(nestedSessionId) === tabId) {
         this.childSessionToTabId.delete(nestedSessionId);
       }
-    } else if (method === "Page.frameNavigated" && params) {
+    } else if (!childSessionId && method === "Page.frameNavigated" && params) {
       const frame = params.frame as { parentId?: string; url?: string } | undefined;
       if (frame && !frame.parentId && typeof frame.url === "string") {
         target.url = frame.url;
@@ -272,38 +272,6 @@ export class ChromeExtensionCdpRelay {
       canAccessOpener: false,
       browserContextId: DEFAULT_BROWSER_CONTEXT_ID,
     };
-  }
-
-  private handleHttp(request: IncomingMessage, response: ServerResponse): void {
-    const pathname = (request.url ?? "/").split("?")[0];
-    if (pathname === "/json/version") {
-      const payload = {
-        Browser: this.conn.browserVersion
-          ? `Chrome/${this.conn.browserVersion}`
-          : "Chrome/136.0.0.0",
-        "Protocol-Version": "1.3",
-        "User-Agent": this.conn.userAgent || "Mozilla/5.0 Chrome/136.0.0.0",
-        "V8-Version": "13.0",
-        webSocketDebuggerUrl: this.wsEndpoint,
-      };
-      response.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-      response.end(JSON.stringify(payload));
-      return;
-    }
-    if (pathname === "/json/list" || pathname === "/json") {
-      const list = [...this.targetsByTabId.values()].map((target) => ({
-        id: target.targetId,
-        type: "page",
-        title: target.title,
-        url: target.url || "about:blank",
-        webSocketDebuggerUrl: this.wsEndpoint,
-      }));
-      response.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-      response.end(JSON.stringify(list));
-      return;
-    }
-    response.writeHead(404);
-    response.end();
   }
 
   private handleClient(ws: WebSocket): void {

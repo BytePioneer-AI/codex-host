@@ -148,7 +148,7 @@ describe("DeepSeek installation", () => {
         npx,
         ["--yes", "--prefer-online", "@deepseek-ai/dsh@0.2.1-rc.3", "--version"],
         expectedEnvironment,
-        600_000,
+        1_800_000,
       );
       expect(mocks.run).toHaveBeenNthCalledWith(
         3,

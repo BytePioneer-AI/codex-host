@@ -1,5 +1,8 @@
 /** Shared-service (`externalOnly`) Desktop RPC allowlist and worktree method guard. */
 import {
+  ANNUAL_REPORT_METHOD,
+  ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
+  ANNUAL_REPORT_PROMPT_GET_METHOD,
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
   EXTENSION_STAR_BACKFILL_GET_METHOD,
@@ -26,6 +29,7 @@ import { isGroupMethod } from "./group-room-requests.js";
 import { isModelPriceOverridesMethod } from "./model-price-overrides-file.js";
 import { isRoleMethod } from "./roles-host.js";
 import { isScheduleMethod } from "./schedule-requests.js";
+import { isArtifactsMethod } from "./artifacts/requests.js";
 import { isUiCardsMethod } from "./ui-cards-requests.js";
 
 /** True for single-chat worktree RPC methods routed to `handleClientRequest`. */
@@ -47,6 +51,9 @@ export function isExternalOnlyDesktopMethod(method: string): boolean {
     method === SESSIONS_RECYCLE_METHOD ||
     method === IDLE_RELEASE_SETTINGS_METHOD ||
     method === USAGE_STATISTICS_METHOD ||
+    method === ANNUAL_REPORT_METHOD ||
+    method === ANNUAL_REPORT_PROMPT_GET_METHOD ||
+    method === ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD ||
     // Settings requests from Web clients; the shared service owns these handlers too.
     method.startsWith("codexhost/codex/") ||
     method.startsWith("codexhost/account/") ||
@@ -67,6 +74,7 @@ export function isExternalOnlyDesktopMethod(method: string): boolean {
     isGroupMethod(method) ||
     isScheduleMethod(method) ||
     isUiCardsMethod(method) ||
+    isArtifactsMethod(method) ||
     isHostExtensionManagementMethod(method) ||
     isStorageRpcMethod(method)
   );

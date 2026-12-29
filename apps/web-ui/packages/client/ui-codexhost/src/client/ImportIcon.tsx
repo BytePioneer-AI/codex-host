@@ -1,6 +1,6 @@
 /** Sidebar entry icon for the import panel. */
 import type { ReactNode } from "react";
-import { Download04Icon } from "@hugeicons/core-free-icons";
+import { DownloadSquareIcon } from "@solar-icons/react/linear";
 import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
@@ -11,5 +11,5 @@ import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
  * @returns the icon element.
  */
 export function ImportIcon({ size }: PropsRuntime<"sidebar.panellist">): ReactNode {
-  return <UiIcon icon={Download04Icon} size={size <= 16 ? 16 : 17} />;
+  return <UiIcon icon={DownloadSquareIcon} size={size <= 16 ? 16 : 17} />;
 }

@@ -1,10 +1,10 @@
 [Setup]
 AppId={{8A7B4E80-A650-4D47-9D05-8D4D7F13E67E}
-AppName=codexhost
+AppName=CodexHost
 AppVersion={#ProductVersion}
-AppPublisher=codexhost
+AppPublisher=CodexHost
 DefaultDirName={localappdata}\Programs\codexhost
-DefaultGroupName=codexhost
+DefaultGroupName=CodexHost
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir={#OutputDir}
@@ -15,7 +15,7 @@ WizardStyle=modern
 WizardImageFile=wizard-banner.bmp
 WizardSmallImageFile=wizard-small.bmp
 WizardImageStretch=yes
-UninstallDisplayName=codexhost
+UninstallDisplayName=CodexHost
 SetupIconFile=..\..\..\crates\launcher\assets\codexhost.ico
 UninstallDisplayIcon={app}\bin\codexhost-start.exe
 
@@ -37,11 +37,15 @@ Source: "{#PayloadRoot}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsub
 ; Clean up legacy standalone shell binary and prior Electron shell files before extracting the new tree.
 Type: files; Name: "{app}\libexec\codexhost-shell.exe"
 Type: filesandordirs; Name: "{app}\libexec\codexhost-shell"
+; Remove legacy lowercase shortcuts before [Icons] recreates them so NTFS updates filename casing.
+Type: files; Name: "{userdesktop}\codexhost.lnk"
+Type: files; Name: "{userprograms}\codexhost.lnk"
+Type: files; Name: "{userprograms}\codexhost console.lnk"
 
 [Icons]
-Name: "{userdesktop}\codexhost"; Filename: "{app}\bin\codexhost-start.exe"; WorkingDir: "{app}"
-Name: "{userprograms}\codexhost"; Filename: "{app}\bin\codexhost-start.exe"; WorkingDir: "{app}"; AppUserModelID: "com.codexhost.shell"
-Name: "{userprograms}\codexhost console"; Filename: "{app}\bin\codexhost-start.exe"; Parameters: "--console"; WorkingDir: "{app}"
+Name: "{userdesktop}\CodexHost"; Filename: "{app}\bin\codexhost-start.exe"; WorkingDir: "{app}"
+Name: "{userprograms}\CodexHost"; Filename: "{app}\bin\codexhost-start.exe"; WorkingDir: "{app}"; AppUserModelID: "com.codexhost.shell"
+Name: "{userprograms}\CodexHost Console"; Filename: "{app}\bin\codexhost-start.exe"; Parameters: "--console"; WorkingDir: "{app}"
 
 [Dirs]
 Name: "{app}"

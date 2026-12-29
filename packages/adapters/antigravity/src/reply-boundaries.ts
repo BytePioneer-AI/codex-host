@@ -56,6 +56,7 @@ export class AntigravityReplyBoundaries {
         nativeSessionId: "reply-boundaries",
         cwd: this.cwd,
         events,
+        rawReplyText: true,
       }).flatMap((turn) =>
         turn.items.flatMap(({ item }) =>
           item.type === "agentMessage"

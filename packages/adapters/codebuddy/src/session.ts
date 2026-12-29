@@ -1028,10 +1028,12 @@ export class CodeBuddySession implements HarnessSession {
       );
       if (active.done || this.#closed) return;
       // A drain can persist before this Host terminal read; the prompt response names
-      // the Host input row. Without that identity, accept one new Turn only when no drain overlapped.
+      // the Host input row. An inputless notification cannot identify a Host prompt.
       const drainOverlapped = this.#autonomous.announcements !== drainBefore;
       const userMessageId = text(response.userMessageId);
-      const added = snapshot.turns.filter((turn) => !before.has(turn.nativeTurnRef.nativeTurnKey));
+      const added = snapshot.turns.filter(
+        (turn) => turn.input.length > 0 && !before.has(turn.nativeTurnRef.nativeTurnKey),
+      );
       const persisted = userMessageId
         ? added.find((turn) => turn.nativeTurnRef.nativeTurnKey === userMessageId)
         : !drainOverlapped && added.length === 1

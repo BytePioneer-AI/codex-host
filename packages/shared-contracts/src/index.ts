@@ -40,6 +40,8 @@ export * from "./harness-presentation.js";
 export * from "./account-credits-presentation.js";
 export * from "./model-price-overrides.js";
 export * from "./usage-statistics.js";
+export * from "./annual-report.js";
+export * from "./annual-report-pure.js";
 export * from "./thread-prewarm.js";
 export * from "./thread-questions.js";
 export {
@@ -192,6 +194,7 @@ export * from "./group-chat.js";
 export * from "./schedules-pure.js";
 export * from "./schedules.js";
 export * from "./ui-cards.js";
+export * from "./artifacts.js";
 export * from "./web.js";
 export * from "./web-git.js";
 export * from "./workspace-content-search.js";
@@ -598,6 +601,7 @@ export {
   updateReleaseHistoryEntrySchema,
   updateReleaseHistoryParamsSchema,
   updateReleaseHistoryResultSchema,
+  updateRestartTargetSchema,
   updateRestartWhenIdleParamsSchema,
   updateRestartWhenIdleResultSchema,
   updateRestartWhenIdleStateSchema,
@@ -631,6 +635,7 @@ export type {
   UpdateReleaseHistoryEntry,
   UpdateReleaseHistoryParams,
   UpdateReleaseHistoryResult,
+  UpdateRestartTarget,
   UpdateRestartWhenIdleParams,
   UpdateRestartWhenIdleResult,
   UpdateRestartWhenIdleState,
@@ -804,6 +809,7 @@ export {
   type WebUiExtensionsState,
 } from "./web-ui-extensions.js";
 export {
+  DESKTOP_REMOTE_SESSION_HOST_ID,
   queueReorderItemIdsSchema,
   remoteDeliveryReplySchema,
   remoteQueueSnapshotSchema,
@@ -886,6 +892,9 @@ export {
   remotePeerSyncMeshParamsSchema,
   remotePeerEnableRelayParamsSchema,
   remotePeerEnableRelayResultSchema,
+  remotePeerBindAccountParamsSchema,
+  remotePeerBindAccountResultSchema,
+  remotePeerBindAccountErrorSchema,
   remotePeerUpdateParamsSchema,
   remotePeerIdParamsSchema,
   remotePeerRemoveResultSchema,
@@ -996,6 +1005,8 @@ export {
   type RemotePeerSyncMeshParams,
   type RemotePeerEnableRelayParams,
   type RemotePeerEnableRelayResult,
+  type RemotePeerBindAccountParams,
+  type RemotePeerBindAccountResult,
   type RemotePeerUpdateParams,
   type RemotePeerIdParams,
   type RemotePeerRemoveResult,

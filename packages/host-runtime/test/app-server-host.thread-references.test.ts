@@ -104,7 +104,7 @@ it.each([
       }
       const expectedExecutedText =
         origin === "client" && method === "turn/start"
-          ? `${formatHostSkillsPrompt({ uiCards: true, sidebarBrowser: true, dataDirectory: f.mappingStoreDirectory })}\n\n${reference}`
+          ? `${formatHostSkillsPrompt({ uiCards: true, sidebarBrowser: true, artifacts: true, dataDirectory: f.mappingStoreDirectory })}\n\n${reference}`
           : reference;
       expect(execute).toHaveBeenCalledWith(
         expect.objectContaining({

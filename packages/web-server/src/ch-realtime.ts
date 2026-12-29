@@ -32,6 +32,7 @@ export interface ChRealtimeThreadTrigger {
   goalChanged: boolean;
   realtimeTranscriptChanged?: boolean;
   uiCardsChanged?: boolean;
+  artifactsChanged?: boolean;
 }
 
 export interface ChRealtimeOptions {
@@ -150,6 +151,7 @@ export class ChRealtime {
     if (patch.goalChanged) current.goalChanged = true;
     if (patch.realtimeTranscriptChanged) current.realtimeTranscriptChanged = true;
     if (patch.uiCardsChanged) current.uiCardsChanged = true;
+    if (patch.artifactsChanged) current.artifactsChanged = true;
   }
   invalidate(id: string): void {
     if (this.watched.has(id)) {
@@ -264,6 +266,18 @@ export class ChRealtime {
         for (const id of this.watched.keys()) {
           this.structuralDirty.add(id);
           this.mergeTrigger(id, { uiCardsChanged: true });
+          this.schedule(id, DEFAULT_DEBOUNCE_MS);
+        }
+      }
+    } else if (event.type === "artifacts-changed") {
+      if (event.threadId !== undefined) {
+        if (this.watched.has(event.threadId)) {
+          this.mergeTrigger(event.threadId, { artifactsChanged: true });
+          this.schedule(event.threadId, DEFAULT_DEBOUNCE_MS);
+        }
+      } else if (event.roomId === undefined) {
+        for (const id of this.watched.keys()) {
+          this.mergeTrigger(id, { artifactsChanged: true });
           this.schedule(id, DEFAULT_DEBOUNCE_MS);
         }
       }
@@ -519,7 +533,8 @@ export class ChRealtime {
           trigger.configChanged ||
           trigger.goalChanged ||
           trigger.realtimeTranscriptChanged ||
-          trigger.uiCardsChanged)
+          trigger.uiCardsChanged ||
+          trigger.artifactsChanged)
       ) {
         this.mergeTrigger(id, trigger);
       }

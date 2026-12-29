@@ -41,11 +41,11 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  Add01Icon,
-  FolderAddIcon,
-  PencilEdit02Icon,
-  Search01Icon,
-} from "@hugeicons/core-free-icons";
+  AddIcon,
+  FolderPlusIcon,
+  MagnifierIcon,
+  PenNewSquareIcon,
+} from "@solar-icons/react/linear";
 import {
   Button,
   IconArchiveOutlineRegular,
@@ -72,11 +72,7 @@ import type {
   SidebarGroupRoomItem,
   WorkspaceBrowserProps,
 } from "../contract/slots.ts";
-import {
-  ThreadSectionActions,
-  ThreadSectionNewSessionButton,
-  type ThreadSectionManageRequest,
-} from "../session-actions/ManageThreadSection.tsx";
+import type { ThreadSectionManageRequest } from "../session-actions/ManageThreadSection.tsx";
 import type {
   ArchivedFilter,
   GroupNode,
@@ -117,7 +113,9 @@ import {
   navigateSidebar,
   scheduleSidebarTabStop,
 } from "./sidebar-keyboard.ts";
+import { NativeSection } from "./NativeSection.tsx";
 import { PinnedSection, type SectionDragInteraction } from "./PinnedSection.tsx";
+import { RowsOverflowButton } from "./RowsOverflowButton.tsx";
 import {
   isInitialSessionListError,
   PendingSessionSkeleton,
@@ -138,7 +136,6 @@ import {
 import {
   localReorderGapTarget,
   isInsideSectionDropExclusion,
-  isManageableCustomSection,
   orderSectionThreadIds,
   type SectionMoveOutcome,
   type SectionMovePayload,
@@ -509,6 +506,9 @@ type SessionTreeProps = Pick<
     setSessionLimits: Dispatch<SetStateAction<Readonly<Record<string, number>>>>;
     allWorkspacesShown: boolean;
     setAllWorkspacesShown: (shown: boolean) => void;
+    /** Native sections whose rows the user fully expanded, outliving sidebar view switches. */
+    sectionsShownFully: ReadonlySet<string>;
+    setSectionsShownFully: Dispatch<SetStateAction<ReadonlySet<string>>>;
     /** Project order inside each section; `activity` also locks manual project reordering. */
     projectOrderBy: ProjectOrderBy;
     /** Session order inside workspaces and custom sections (`updated` disables same-section manual reorder). */
@@ -665,6 +665,8 @@ function SessionTree({
   setSessionLimits,
   allWorkspacesShown,
   setAllWorkspacesShown,
+  sectionsShownFully,
+  setSectionsShownFully,
   usePanelInfo,
   onSettingsRequest,
   onDeleteRequest,
@@ -1574,7 +1576,7 @@ function SessionTree({
               canStartProjectless
                 ? {
                     label: t("actions.newSession"),
-                    icon: <UiIcon icon={PencilEdit02Icon} size={14} />,
+                    icon: <UiIcon icon={PenNewSquareIcon} size={14} />,
                     onActivate: () => {
                       setGroupExpanded(group.key, true);
                       phoneSidebar?.close();
@@ -1802,11 +1804,29 @@ function SessionTree({
   for (const section of nativeLayout) {
     const keys = nativeSectionRowKeys([section], threadView.rowKeys);
     nativeSectionKeys.set(section.key, keys);
-    if (section.expanded)
-      sectionGroupRows.set(
-        section.key,
-        (sectionRoots.get(section.id) ?? []).map((group) => renderGroup(group, keys)),
+    if (!section.expanded) continue;
+    const sectionRootGroups = sectionRoots.get(section.id) ?? [];
+    const collapsedSection = workspaceWindow(
+      sectionRootGroups,
+      WORKSPACE_INITIAL_ROWS,
+      keptWorkspaceRoots,
+    );
+    const sectionShownFully = sectionsShownFully.has(section.key);
+    const shownSectionRoots = sectionShownFully ? sectionRootGroups : collapsedSection.rows;
+    const rowNodes = shownSectionRoots.map((group) => renderGroup(group, keys));
+    if (!sectionShownFully && collapsedSection.hiddenCount > 0) {
+      const overflowKey = `overflow:${section.key}`;
+      keys.push(overflowKey);
+      rowNodes.push(
+        <RowsOverflowButton
+          key={overflowKey}
+          rowKey={overflowKey}
+          label={t("workspaces.expand")}
+          onClick={() => setSectionsShownFully((shown) => new Set(shown).add(section.key))}
+        />,
       );
+    }
+    sectionGroupRows.set(section.key, rowNodes);
   }
   const emptyKeys: string[] = [];
   if (
@@ -1846,15 +1866,12 @@ function SessionTree({
     if (!allWorkspacesShown && collapsedWorkspaces.hiddenCount > 0) {
       workspacesKeys.push("overflow:workspaces");
       workspaceRows.push(
-        <button
+        <RowsOverflowButton
           key="overflow:workspaces"
-          type="button"
-          className={css.sessionOverflowButton}
-          data-row-key="overflow:workspaces"
+          rowKey="overflow:workspaces"
+          label={t("workspaces.expand")}
           onClick={() => setAllWorkspacesShown(true)}
-        >
-          {t("workspaces.expand")}
-        </button>,
+        />,
       );
     }
   }
@@ -1965,7 +1982,7 @@ function SessionTree({
             onAddWorkspace !== undefined
               ? {
                   label: t("workspace.add"),
-                  icon: <UiIcon icon={Add01Icon} size={14} />,
+                  icon: <UiIcon icon={AddIcon} size={14} />,
                   onActivate: onAddWorkspace,
                   shortcutKeys: addWorkspaceShortcut?.keys,
                   ariaKeyShortcuts: addWorkspaceShortcut?.aria,
@@ -2226,7 +2243,7 @@ const GroupMemberSessionItem = memo(function GroupMemberSessionItem({
 
 const EMPTY_HIDDEN_MEMBER_IDS: ReadonlySet<string> = new Set();
 
-function nativeSectionLayout(
+export function nativeSectionLayout(
   sections: readonly WorkspaceThreadSection[],
   list: SessionListState,
   rowState: SessionRowState,
@@ -2264,64 +2281,6 @@ function nativeSectionRowKeys(
     `section:${key}`,
     ...(expanded ? visibleRowKeys(rows, (id) => `session:${id}`) : []),
   ]);
-}
-
-function NativeSection({
-  entry,
-  groupRows,
-  projectSectionDrop,
-  manageThreadSection,
-  onSectionNewSession,
-  onSectionAddProject,
-  setSectionExpanded,
-  ...rowProps
-}: Omit<
-  ComponentProps<typeof PinnedSection>,
-  "rows" | "expanded" | "onToggle" | "customSection" | "headingActions" | "children"
-> & {
-  entry: ReturnType<typeof nativeSectionLayout>[number];
-  manageThreadSection?: SessionTreeProps["manageThreadSection"];
-  onSectionNewSession?: SessionTreeProps["onSectionNewSession"];
-  onSectionAddProject?: SessionTreeProps["onSectionAddProject"];
-  /** Rendered Workspace groups of this expanded section. */
-  groupRows?: ReactNode;
-  projectSectionDrop?: (sectionId: string) => SectionHeadingProps["projectDrop"];
-  setSectionExpanded: SessionTreeProps["setSectionExpanded"];
-}) {
-  const { key, section, rows, expanded } = entry;
-  return (
-    <PinnedSection
-      {...rowProps}
-      rows={rows}
-      customSection={{ key, section, projectDrop: projectSectionDrop?.(section.id) }}
-      headingActions={
-        (manageThreadSection || onSectionNewSession) &&
-        isManageableCustomSection(section) && (
-          <>
-            {manageThreadSection && (
-              <ThreadSectionActions
-                section={section}
-                request={manageThreadSection}
-                onAddProject={onSectionAddProject}
-                t={rowProps.t}
-              />
-            )}
-            {onSectionNewSession && (
-              <ThreadSectionNewSessionButton
-                section={section}
-                onStart={onSectionNewSession}
-                t={rowProps.t}
-              />
-            )}
-          </>
-        )
-      }
-      expanded={expanded}
-      onToggle={() => setSectionExpanded(key, !expanded)}
-    >
-      {groupRows}
-    </PinnedSection>
-  );
 }
 
 interface RemoteSearchState {
@@ -2875,6 +2834,9 @@ function WorkspaceBrowserContent({
   const [revealSessionId, setRevealSessionId] = useState<SessionId | undefined>(undefined);
   const [sessionLimits, setSessionLimits] = useState<Readonly<Record<string, number>>>({});
   const [allWorkspacesShown, setAllWorkspacesShown] = useState(false);
+  // Rows-expand per native section, mirroring the default Workspaces section's
+  // allWorkspacesShown: each section starts windowed and can be fully shown once.
+  const [sectionsShownFully, setSectionsShownFully] = useState<ReadonlySet<string>>(new Set());
   const normalizedQuery = sanitizeSearchQuery(query).trim();
   const [remoteSearch, setRemoteSearch] = useState<RemoteSearchState>({
     query: "",
@@ -3641,7 +3603,7 @@ function WorkspaceBrowserContent({
                     requestSearch();
                   }}
                 >
-                  <UiIcon icon={Search01Icon} size={14} />
+                  <UiIcon icon={MagnifierIcon} size={14} />
                 </button>
               </Tooltip>
               <input
@@ -3709,7 +3671,7 @@ function WorkspaceBrowserContent({
                 aria-label={t("section.create.title")}
                 onClick={() => manageThreadSection({ mode: "create" })}
               >
-                <UiIcon icon={Add01Icon} size={14} />
+                <UiIcon icon={AddIcon} size={14} />
               </button>
             </Tooltip>
           )}
@@ -3746,7 +3708,7 @@ function WorkspaceBrowserContent({
                 aria-keyshortcuts={addShortcut?.aria}
                 onClick={openCreateWorkspace}
               >
-                <UiIcon icon={FolderAddIcon} size={wide ? 14 : 17} />
+                <UiIcon icon={FolderPlusIcon} size={wide ? 14 : 17} />
               </button>
             </Tooltip>
           )}
@@ -3800,7 +3762,7 @@ function WorkspaceBrowserContent({
                 requestSearch();
               }}
             >
-              <UiIcon icon={Search01Icon} size={17} />
+              <UiIcon icon={MagnifierIcon} size={17} />
             </button>
           </Tooltip>
         </div>
@@ -3875,6 +3837,8 @@ function WorkspaceBrowserContent({
               setSessionLimits={setSessionLimits}
               allWorkspacesShown={allWorkspacesShown}
               setAllWorkspacesShown={setAllWorkspacesShown}
+              sectionsShownFully={sectionsShownFully}
+              setSectionsShownFully={setSectionsShownFully}
               loadMoreSessions={loadMoreSessions}
               usePanelInfo={usePanelInfo}
               list={scopedList}

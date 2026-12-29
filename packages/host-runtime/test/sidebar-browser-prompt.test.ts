@@ -295,12 +295,14 @@ describe("sidebar-browser-prompt", () => {
     const expectedCombined = `${roleEnvelope}\n\n${formatHostSkillsPrompt({
       uiCards: true,
       sidebarBrowser: true,
+      artifacts: true,
       environment: env,
     })}`;
     expect(instructions).toBe(expectedCombined);
     expect(instructions.match(/<codexhost_skills>/gu)).toHaveLength(1);
     expect(instructions.match(/codexhost-ui \(/gu)).toHaveLength(1);
     expect(instructions.match(/codexhost-browser \(/gu)).toHaveLength(1);
+    expect(instructions.match(/codexhost-artifacts \(/gu)).toHaveLength(1);
     expect(instructions).toContain(expectedUiPath);
     expect(instructions).toContain(expectedBrowserPath);
     expect(instructions).not.toContain("<codexhost_ui>");

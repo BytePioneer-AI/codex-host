@@ -475,6 +475,15 @@ export class WebGroups {
     }
   }
 
+  /** Sensitive reads must not rely on having received every invalidation. */
+  async refreshLocalSidebarVisibility(): Promise<WebGroupsSidebarVisibility | undefined> {
+    const seq = this.visibility.beginRead();
+    const rooms = await this.readLocalRooms();
+    if (rooms === undefined) return undefined;
+    this.visibility.applyLocal(seq, rooms);
+    return this.visibility.snapshot();
+  }
+
   /** Cached sidebar member visibility across local and remote group rooms. */
   sidebarVisibility(): WebGroupsSidebarVisibility {
     return this.visibility.snapshot();

@@ -4316,7 +4316,7 @@ export class RemoteSessions {
 
   install(rpc: RpcRegistry, streams: StreamRegistry): void {
     rpc.routeSessions(async (method, args, next) => {
-      if (method === WATCH_SETS_LIST_METHOD) return next();
+      if (method === WATCH_SETS_LIST_METHOD || method === "codexhost/projectNotes") return next();
       if (method === RELATED_THREADS_LIST_METHOD || method === RELATED_THREADS_READ_METHOD) {
         assertLocalRelatedRoute(args);
         return next();

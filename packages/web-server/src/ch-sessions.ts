@@ -3079,7 +3079,7 @@ export class ChSessions {
     return this.catalog.name(harnessId).catch(() => harnessId);
   }
 
-  private async readThread(id: string) {
+  async readThread(id: string) {
     const [owner, { thread }] = await Promise.all([
       this.readOwnership(id),
       this.host.request<{ thread: ChThread & { archived?: boolean } }>("thread/read", {

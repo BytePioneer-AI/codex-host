@@ -175,6 +175,45 @@ async function call<T>(
   return envelope.result.value;
 }
 
+export interface ProjectNote {
+  readonly id: string;
+  readonly text: string;
+  readonly kind: "decision" | "summary";
+  readonly savedAt: number;
+}
+
+export interface ProjectNotesPage {
+  readonly items: readonly ProjectNote[];
+  readonly before?: string;
+}
+
+export interface NoteSource {
+  readonly workspaceId: string;
+  readonly threadId: string;
+}
+
+const notesMethod = "codexhost/projectNotes";
+export const projectNotesApi = {
+  list: (scope: NoteSource, sourceThreadId: string, signal: AbortSignal, before?: string) =>
+    call<ProjectNotesPage>(
+      notesMethod,
+      { ...scope, op: "list", sourceThreadId, before },
+      { signal },
+    ),
+  save: (scope: NoteSource, note: Omit<ProjectNote, "savedAt">, signal: AbortSignal) =>
+    call<{ saved: boolean }>(
+      notesMethod,
+      { ...scope, ...note, op: "save", confirmed: true },
+      { signal },
+    ),
+  delete: (scope: NoteSource, id: string, signal: AbortSignal) =>
+    call<{ deleted: boolean }>(
+      notesMethod,
+      { ...scope, id, op: "delete", confirmed: true },
+      { signal },
+    ),
+};
+
 export const realtimeVoiceApi = {
   start: (sessionId: string, voiceSessionId: string, sdp: string) =>
     call<{ sdp: string }>("codexhost/realtimeVoice/start", { sessionId, voiceSessionId, sdp }),

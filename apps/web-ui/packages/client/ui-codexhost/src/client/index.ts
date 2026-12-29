@@ -156,6 +156,7 @@ import { chatFileMentions } from "./file-mentions.ts";
 import { registerWorkspaceDownloads } from "./register-workspace-downloads.ts";
 import { RemoteAccessAction, type RemoteAccessActionFace } from "./RemoteAccessAction.tsx";
 import { watchLocalRemoteAccessShortcut } from "./local-web-access.ts";
+import { registerProjectNotes } from "./project-notes.tsx";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
@@ -1899,8 +1900,8 @@ export function apply(ctx: ClientContext): void {
     );
     scope.effect(
       () =>
-        watchLocalRemoteAccessShortcut(() =>
-          scope.slots.inject("sidebar.primary.action", () =>
+        watchLocalRemoteAccessShortcut(() => {
+          const removeShortcut = scope.slots.inject("sidebar.primary.action", () =>
             scope.slots.register(
               {
                 name: "sidebar.primary.action",
@@ -1914,8 +1915,13 @@ export function apply(ctx: ClientContext): void {
               },
               RemoteAccessAction,
             ),
-          ),
-        ),
+          );
+          const removeNotes = registerProjectNotes(scope);
+          return () => {
+            removeNotes();
+            removeShortcut();
+          };
+        }),
       "ui-codexhost: local remote access shortcut",
     );
     scope.effect(

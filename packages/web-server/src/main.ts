@@ -166,6 +166,7 @@ import { WebAssets, type WebAssetOptions } from "./web-assets.ts";
 import { DEV_WEB_UI_ENV, resolveDevWebUi, SHELL_EVENTS_PATH, WebShellReload } from "./web-hmr.ts";
 import { Workspaces } from "./workspaces.ts";
 import { nativeProjectCommands } from "./ch-project-commands.ts";
+import { registerProjectNotes } from "./project-notes.ts";
 import { WebImages } from "./web-images.ts";
 import { WebFiles } from "./web-files.ts";
 import { serveFileUpload } from "./ch-file-upload-http.ts";
@@ -340,15 +341,13 @@ if (values.pair) {
   process.exit();
 }
 
-const dataRoot = resolve(
-  values.data ??
-    defaultWebDataDirectory(
-      values["ch-data"] ??
-        (values["ch-control-directory"]
-          ? dirname(resolve(values["ch-control-directory"]))
-          : undefined),
-    ),
+const displayDirectory = resolve(
+  values["ch-data"] ??
+    (values["ch-control-directory"]
+      ? dirname(resolve(values["ch-control-directory"]))
+      : join(homedir(), ".codexhost")),
 );
+const dataRoot = resolve(values.data ?? defaultWebDataDirectory(displayDirectory));
 const data = new DataDir(dataRoot);
 if (values["save-service-options"]) {
   try {
@@ -410,12 +409,6 @@ const stateVector = new StateVectorTracker();
 const rpc = new RpcRegistry(stateVector);
 const streams = new StreamRegistry();
 const events = new EventHub(homedir(), stateVector);
-const displayDirectory = resolve(
-  values["ch-data"] ??
-    (values["ch-control-directory"]
-      ? dirname(resolve(values["ch-control-directory"]))
-      : join(homedir(), ".codexhost")),
-);
 const displayEntries = () => displaySettings.entries();
 const enabledHarnesses =
   values.harness === undefined || values.harness === "all"
@@ -457,12 +450,7 @@ const chHost = await createChHostClient({
           ? join(packagedHost, "app/host-runtime.mjs")
           : join(REPO_ROOT, "packages/host-runtime/dist/main.js")),
     ),
-    dataDirectory: resolve(
-      values["ch-data"] ??
-        (values["ch-control-directory"]
-          ? dirname(resolve(values["ch-control-directory"]))
-          : join(homedir(), ".codexhost")),
-    ),
+    dataDirectory: displayDirectory,
     bundledPlugins:
       PACKED && pluginSource === resolve(DISTRIBUTION_ROOT, "adapters")
         ? join(packagedHost, "adapters")
@@ -1001,6 +989,17 @@ sessions.setHiddenGroupVisibilityProvider(
   () => groups.ensureSidebarVisibility(),
 );
 remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
+if (auth && !values["ch-cdp"] && !values["safe-mode"])
+  registerProjectNotes(rpc, {
+    dataRoot,
+    displayDirectory,
+    chControlDirectory,
+    codexHome: values["ch-codex-home"],
+    host: chHost,
+    sessions,
+    workspaces,
+    groups,
+  });
 const schedules = createWebSchedules(chHost, events, peerManager);
 const uiCards = createWebUiCards(chHost, events, peerManager);
 for (const r of [groups, schedules, uiCards, displaySettings, settings, notifications])

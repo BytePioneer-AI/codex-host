@@ -175,6 +175,7 @@ import {
   catalogOwnership,
   globalProjectionValues,
   ownerModelSelection,
+  withArchiveState,
   type Draft,
   type OwnerConfigurationSnapshot,
   type WorkspaceCatalog,
@@ -2912,7 +2913,9 @@ export class ChSessions {
       this.publishedCatalog?.delete(id);
     } else {
       ids.delete(id);
-      if (this.rows.has(id)) this.headCatalog?.headIds.add(id);
+      const row = this.rows.get(id);
+      if (row?.archived) this.rows.set(id, { ...row, archived: false });
+      if (row) this.headCatalog?.headIds.add(id);
     }
     this.workspaces.setReferenceArchives([...ids].sort());
     this.messageSearch.updateSessionMetadata(id, { archived });
@@ -3087,7 +3090,7 @@ export class ChSessions {
     ]);
     if (thread.id !== id || (owner.owner === "external" && thread.modelProvider !== "codexhost"))
       throw new RpcError("session/ownership-unconfirmed", "Thread identity was not confirmed.");
-    return { thread, harnessId: owner.harnessId };
+    return { thread: withArchiveState(thread, owner.owner), harnessId: owner.harnessId };
   }
 
   register(rpc: RpcRegistry, streams: StreamRegistry): void {

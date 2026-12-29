@@ -6,11 +6,14 @@ import type { BrowserTabState } from "./BrowserPersistence.ts";
 /** All Browser tabs in one Session-scoped store. */
 export interface BrowserState {
   byTab: Record<TabId, BrowserTabState>;
+  /** Per-tab viewport setting overrides; absent tabs follow the Host default viewport. */
+  viewportByTab?: Record<TabId, string>;
 }
 
 type BrowserActions = {
   replace: (draft: BrowserState, tabId: TabId, state: BrowserTabState) => void;
   forget: (draft: BrowserState, tabId: TabId) => void;
+  setViewport: (draft: BrowserState, tabId: TabId, value: string | undefined) => void;
 };
 
 /** Persisted storage key prefix for per-session Browser tab snapshots. */
@@ -22,7 +25,7 @@ export const BROWSER_STORE_PERSIST_KEY = "dsh.sidebar-browser.v1";
  */
 export function createBrowserStore(): EngineStoreHandle<BrowserState, BrowserActions> {
   return defineStore({
-    init: (): BrowserState => ({ byTab: {} }),
+    init: (): BrowserState => ({ byTab: {}, viewportByTab: {} }),
     persist: BROWSER_STORE_PERSIST_KEY,
     actions: {
       replace: (draft, tabId: TabId, state: BrowserTabState) => {
@@ -34,6 +37,19 @@ export function createBrowserStore(): EngineStoreHandle<BrowserState, BrowserAct
           if (id !== tabId) byTab[id] = state;
         }
         draft.byTab = byTab;
+        if (draft.viewportByTab !== undefined && tabId in draft.viewportByTab) {
+          const viewportByTab: Record<TabId, string> = {};
+          for (const [id, value] of Object.entries(draft.viewportByTab) as [TabId, string][]) {
+            if (id !== tabId) viewportByTab[id] = value;
+          }
+          draft.viewportByTab = viewportByTab;
+        }
+      },
+      setViewport: (draft, tabId: TabId, value: string | undefined) => {
+        const next: Record<TabId, string> = { ...(draft.viewportByTab ?? {}) };
+        if (value === undefined) delete next[tabId];
+        else next[tabId] = value;
+        draft.viewportByTab = next;
       },
     },
   });

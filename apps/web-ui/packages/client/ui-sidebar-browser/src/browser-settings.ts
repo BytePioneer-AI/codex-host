@@ -1,6 +1,13 @@
 /** Sidebar Browser preferences stored in the Host user-settings document. */
 
 import z from "@deepseek-ai/schemastery";
+import {
+  ADAPTIVE_VIEWPORT_VALUE,
+  BROWSER_CUSTOM_VIEWPORT_NAME_MAX,
+  BROWSER_VIEWPORT_MAX,
+  BROWSER_VIEWPORT_MIN,
+  type BrowserCustomViewportTemplate,
+} from "./browser-viewport.ts";
 
 /** Settings namespace owned by the Sidebar Browser. */
 export const BROWSER_SETTINGS_NAMESPACE = "ui-sidebar-browser";
@@ -25,12 +32,19 @@ export type BrowserAddressOpening = "sidebar" | "new-tab";
 /** Keep address-bar entries in the Sidebar for users without an explicit preference. */
 export const DEFAULT_BROWSER_ADDRESS_OPENING: BrowserAddressOpening = "sidebar";
 
+/** Follow the sidebar container width for users without a viewport preference. */
+export const DEFAULT_BROWSER_VIEWPORT = ADAPTIVE_VIEWPORT_VALUE;
+
 /** Durable Sidebar Browser section shared by the Host schema and the client. */
 export interface BrowserSettings {
   /** Engine for address-bar text that names no host. */
   searchEngine: BrowserSearchEngine;
   /** Destination for address-bar entries. */
   addressOpening: BrowserAddressOpening;
+  /** Viewport applied to newly opened Sidebar Browser tabs. */
+  defaultViewport: string;
+  /** Named custom viewport templates referenced by `custom:<id>`. */
+  customViewports: BrowserCustomViewportTemplate[];
 }
 
 /** Durable Sidebar Browser schema; the Web server fixture serializes the same fields. */
@@ -39,4 +53,15 @@ export const BrowserSettingsFields = {
     .union(["bing", "google", "baidu", "duckduckgo"])
     .default(DEFAULT_BROWSER_SEARCH_ENGINE),
   addressOpening: z.union(["sidebar", "new-tab"]).default(DEFAULT_BROWSER_ADDRESS_OPENING),
+  defaultViewport: z.string().default(DEFAULT_BROWSER_VIEWPORT),
+  customViewports: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(64),
+        name: z.string().min(1).max(BROWSER_CUSTOM_VIEWPORT_NAME_MAX),
+        width: z.natural().min(BROWSER_VIEWPORT_MIN).max(BROWSER_VIEWPORT_MAX),
+        height: z.natural().min(BROWSER_VIEWPORT_MIN).max(BROWSER_VIEWPORT_MAX),
+      }),
+    )
+    .default([]),
 };

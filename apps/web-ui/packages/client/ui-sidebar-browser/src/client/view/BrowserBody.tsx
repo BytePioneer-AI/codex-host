@@ -1,5 +1,5 @@
 /** Common browser chrome; a presentation adapter attaches the page inside its content container. */
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import {
   GlobeIcon,
@@ -34,6 +34,17 @@ import type {
   ChromeExtensionStatusSnapshot,
 } from "@codexhost/shared-contracts/chrome-extension-browser";
 import type { BrowserInjected } from "../browser/BrowserController.ts";
+import {
+  decodeBrowserViewportSetting,
+  encodeBrowserViewportSelection,
+  resolveBrowserViewportSelection,
+  type BrowserResolvedViewport,
+} from "../../browser-viewport.ts";
+import type {
+  BrowserViewportBridge,
+  BrowserViewportSettingsSnapshot,
+} from "./BrowserViewportBridge.ts";
+import { BrowserViewportPicker } from "./BrowserViewportPicker.tsx";
 import { emptyBrowserFrame } from "../browser/BrowserFrame.ts";
 import { currentBrowserTarget } from "../browser/BrowserPersistence.ts";
 import type { BrowserStore } from "../browser/store.ts";
@@ -56,6 +67,10 @@ import { extractSiteFromUrl } from "./cookie-import-helpers.ts";
 import css from "./Browser.module.css";
 
 const EMPTY_FRAME = emptyBrowserFrame();
+const EMPTY_VIEWPORT_SETTINGS: BrowserViewportSettingsSnapshot = {
+  defaultViewport: "adaptive",
+  customViewports: [],
+};
 
 function SandboxPolicyIcon({ sandboxed }: { readonly sandboxed: boolean }): ReactNode {
   return (
@@ -98,6 +113,7 @@ export type BrowserBodyProps = PropsRuntime<"sidebar.right.pane.tab"> &
       readonly collabStore?: SidebarBrowserCollabStore;
       readonly toggleFullscreen?: (element?: Element | null) => void;
       readonly chromeExtension?: BrowserChromeExtensionBridge;
+      readonly viewportBridge?: BrowserViewportBridge;
     }
   >;
 
@@ -122,6 +138,8 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     collabStore,
     toggleFullscreen,
     chromeExtension,
+    viewportBridge,
+    setViewport: applyViewport,
     useBrowserState,
     useStore,
     useTabInfo,
@@ -178,6 +196,9 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   );
   const [chromeActionBusy, setChromeActionBusy] = useState(false);
   const [chromeNotified, setChromeNotified] = useState(false);
+  const [viewportSettings, setViewportSettings] = useState<BrowserViewportSettingsSnapshot>(
+    () => viewportBridge?.settings.getSnapshot() ?? EMPTY_VIEWPORT_SETTINGS,
+  );
   useEffect(() => {
     if (chromeExtension === undefined) return;
     setChromeStatus(chromeExtension.status.getSnapshot());
@@ -185,6 +206,32 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       setChromeStatus(chromeExtension.status.getSnapshot());
     });
   }, [chromeExtension]);
+  useEffect(() => {
+    if (viewportBridge === undefined) return;
+    setViewportSettings(viewportBridge.settings.getSnapshot());
+    return viewportBridge.settings.subscribe(() => {
+      setViewportSettings(viewportBridge.settings.getSnapshot());
+    });
+  }, [viewportBridge]);
+  const savedViewportValue = useStore((state) => state.viewportByTab?.[tab.id]);
+  const effectiveViewportValue = savedViewportValue ?? viewportSettings.defaultViewport;
+  const viewportSelection = useMemo(
+    () => decodeBrowserViewportSetting(effectiveViewportValue, viewportSettings.customViewports),
+    [effectiveViewportValue, viewportSettings.customViewports],
+  );
+  const resolvedViewport = useMemo<BrowserResolvedViewport>(
+    () => resolveBrowserViewportSelection(viewportSelection),
+    [viewportSelection],
+  );
+  const viewportKey =
+    resolvedViewport.kind === "adaptive"
+      ? "adaptive"
+      : `${String(resolvedViewport.width)}x${String(resolvedViewport.height)}`;
+  const resolvedViewportRef = useRef(resolvedViewport);
+  resolvedViewportRef.current = resolvedViewport;
+  useEffect(() => {
+    applyViewport?.(tab.id, resolvedViewportRef.current);
+  }, [applyViewport, tab.id, viewportKey]);
   const chromeConnected = (chromeStatus?.instances.length ?? 0) > 0;
   const cookieImportBridge = getSidebarCookieImportBridge();
   const cookieImportAvailability = useCookieImportAvailability(
@@ -229,6 +276,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       ...(initialDisplayUrl.current === undefined
         ? {}
         : { initialDisplayUrl: initialDisplayUrl.current }),
+      viewport: resolvedViewportRef.current,
       openTab: (request) => {
         tab.actions.openTab("browser", {
           params: {
@@ -402,6 +450,37 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             <IconRefreshOutlineRegular />
           </button>
         </Tooltip>
+        {viewportBridge !== undefined && (
+          <BrowserViewportPicker
+            t={t}
+            value={effectiveViewportValue}
+            defaultViewport={viewportSettings.defaultViewport}
+            customViewports={viewportSettings.customViewports}
+            onSelect={(value) => {
+              props.actions.setViewport(tab.id, value);
+            }}
+            onSetDefault={(value) => {
+              viewportBridge.setDefaultViewport(value);
+              props.actions.setViewport(tab.id, undefined);
+            }}
+            onSaveTemplate={(template) => {
+              viewportBridge.saveCustomViewport(template);
+              props.actions.setViewport(
+                tab.id,
+                encodeBrowserViewportSelection({
+                  kind: "custom",
+                  id: template.id,
+                  name: template.name,
+                  width: template.width,
+                  height: template.height,
+                }),
+              );
+            }}
+            onDeleteTemplate={(id) => {
+              viewportBridge.deleteCustomViewport(id);
+            }}
+          />
+        )}
         <div className={css.addressBox}>
           <input
             className={[css.address, unknown ? css.addressUnknown : ""].join(" ")}

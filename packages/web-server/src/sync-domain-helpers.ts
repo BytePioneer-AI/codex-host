@@ -215,6 +215,17 @@ export const whitelistedUiSettingsSchema = z
       .object({
         searchEngine: z.enum(["bing", "google", "baidu", "duckduckgo"]).optional(),
         addressOpening: z.enum(["sidebar", "new-tab"]).optional(),
+        defaultViewport: z.string().optional(),
+        customViewports: z
+          .array(
+            z.object({
+              id: z.string(),
+              name: z.string(),
+              width: z.number(),
+              height: z.number(),
+            }),
+          )
+          .optional(),
       })
       .strip()
       .optional(),

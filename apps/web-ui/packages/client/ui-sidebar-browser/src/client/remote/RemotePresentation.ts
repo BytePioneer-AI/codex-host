@@ -7,6 +7,7 @@ import {
   type SidebarBrowserServerMessage,
 } from "@codexhost/shared-contracts/sidebar-browser";
 import type { BrowserStreamMetrics } from "../browser/BrowserFrame.ts";
+import { computeBrowserViewportFit, type BrowserResolvedViewport } from "../../browser-viewport.ts";
 import type { BrowserPresentation } from "../view/BrowserPresentation.ts";
 import css from "./Remote.module.css";
 import { TouchScroll } from "./TouchScroll.ts";
@@ -176,6 +177,8 @@ export class RemotePresentation implements BrowserPresentation {
       }
     | undefined;
   private viewportMessage: Extract<ViewerMessage, { type: "viewport" }> | undefined;
+  private viewport: BrowserResolvedViewport = { kind: "adaptive" };
+  private iframeResizeObserver: ResizeObserver | undefined;
   private visibleValue = false;
   private touchEnabled = detectCoarsePointer();
   private releasedWhileHidden = false;
@@ -219,6 +222,26 @@ export class RemotePresentation implements BrowserPresentation {
     };
   }
 
+  /** Apply the fixed logical viewport or restore adaptive container measurement. */
+  setViewport(viewport: BrowserResolvedViewport): void {
+    if (
+      this.viewport.kind === viewport.kind &&
+      (viewport.kind === "adaptive" ||
+        (this.viewport.kind === "fixed" &&
+          this.viewport.width === viewport.width &&
+          this.viewport.height === viewport.height))
+    ) {
+      return;
+    }
+    this.viewport = viewport;
+    this.appliedLayoutInput = undefined;
+    if (this.rootElement !== undefined) {
+      this.syncViewportMessage();
+      this.applyCanvasLayout(true);
+    }
+    this.applyIframeViewport();
+  }
+
   /** Switch between native local-forwarded iframe rendering and canvas stream rendering. */
   setNativeIframe(spec: NativeIframeSpec | undefined): void {
     this.nativeIframe = spec;
@@ -241,6 +264,11 @@ export class RemotePresentation implements BrowserPresentation {
   }
 
   private teardownIframe(): void {
+    this.iframeResizeObserver?.disconnect();
+    this.iframeResizeObserver = undefined;
+    if (this.mountedHost?.dataset !== undefined) {
+      delete this.mountedHost.dataset.sidebarBrowserViewport;
+    }
     const iframe = this.iframeElement;
     this.iframeElement = undefined;
     iframe?.remove();
@@ -271,6 +299,47 @@ export class RemotePresentation implements BrowserPresentation {
     iframe.src = spec.localUrl;
     this.iframeElement = iframe;
     host.append(iframe);
+    this.applyIframeViewport();
+    if (typeof ResizeObserver === "function") {
+      this.iframeResizeObserver = new ResizeObserver(() => {
+        this.applyIframeViewport();
+      });
+      this.iframeResizeObserver.observe(host);
+    }
+  }
+
+  private applyIframeViewport(): void {
+    const iframe = this.iframeElement;
+    const host = this.mountedHost;
+    if (iframe === undefined || host === undefined) return;
+    if (this.viewport.kind === "adaptive") {
+      if (host.dataset !== undefined) delete host.dataset.sidebarBrowserViewport;
+      iframe.style.position = "";
+      iframe.style.left = "";
+      iframe.style.top = "";
+      iframe.style.width = "";
+      iframe.style.height = "";
+      iframe.style.transform = "";
+      iframe.style.transformOrigin = "";
+      iframe.style.flex = "";
+      return;
+    }
+    if (host.dataset !== undefined) host.dataset.sidebarBrowserViewport = "fixed";
+    const rect = host.getBoundingClientRect();
+    const fit = computeBrowserViewportFit(
+      this.viewport.width,
+      this.viewport.height,
+      rect.width,
+      rect.height,
+    );
+    iframe.style.position = "absolute";
+    iframe.style.left = `${String(fit.offsetX)}px`;
+    iframe.style.top = `${String(fit.offsetY)}px`;
+    iframe.style.width = `${String(this.viewport.width)}px`;
+    iframe.style.height = `${String(this.viewport.height)}px`;
+    iframe.style.transform = `scale(${String(fit.scale)})`;
+    iframe.style.transformOrigin = "top left";
+    iframe.style.flex = "0 0 auto";
   }
 
   private mountStream(host: HTMLElement): () => void {
@@ -305,13 +374,7 @@ export class RemotePresentation implements BrowserPresentation {
       const width = Math.round(bounds.width);
       const height = Math.round(bounds.height);
       this.containerSize = { width: bounds.width, height: bounds.height };
-      if (width > 0 && height > 0) {
-        const previous = this.viewportMessage;
-        if (previous?.width !== width || previous.height !== height) {
-          this.viewportMessage = { type: "viewport", width, height };
-          this.send(this.viewportMessage);
-        }
-      }
+      this.syncViewportMessage();
       this.applyCanvasLayout(false);
       this.setVisible(
         width > 0 &&
@@ -429,12 +492,30 @@ export class RemotePresentation implements BrowserPresentation {
     else delete this.canvas.dataset.annotating;
   }
 
+  private syncViewportMessage(): void {
+    let width: number;
+    let height: number;
+    if (this.viewport.kind === "fixed") {
+      width = this.viewport.width;
+      height = this.viewport.height;
+    } else {
+      width = Math.round(this.containerSize.width);
+      height = Math.round(this.containerSize.height);
+      if (!(width > 0 && height > 0)) return;
+    }
+    const previous = this.viewportMessage;
+    if (previous?.width === width && previous.height === height) return;
+    this.viewportMessage = { type: "viewport", width, height };
+    this.send(this.viewportMessage);
+  }
+
   /** Forget the canvas and any native iframe; the frame closes the connection. */
   dispose(): void {
     this.annotating = false;
     this.nativeIframe = undefined;
     this.mountedHost = undefined;
     this.rootElement = undefined;
+    this.viewport = { kind: "adaptive" };
     this.teardownIframe();
     this.teardownStream();
     this.canvas = undefined;
@@ -471,7 +552,28 @@ export class RemotePresentation implements BrowserPresentation {
       containerWidth: hostWidth,
       containerHeight: hostHeight,
     };
-    const layout = computeStreamCanvasLayout(header.width, header.height, hostWidth, hostHeight);
+    let layout: BrowserStreamMetrics & { readonly framed: boolean };
+    if (this.viewport.kind === "fixed") {
+      const fit = computeBrowserViewportFit(
+        this.viewport.width,
+        this.viewport.height,
+        hostWidth,
+        hostHeight,
+      );
+      const framed =
+        hostWidth > 0 &&
+        hostHeight > 0 &&
+        (fit.displayWidth < hostWidth - FRAMED_MARGIN_THRESHOLD_PX ||
+          fit.displayHeight < hostHeight - FRAMED_MARGIN_THRESHOLD_PX);
+      layout = {
+        ...fit,
+        sourceWidth: this.viewport.width,
+        sourceHeight: this.viewport.height,
+        framed,
+      };
+    } else {
+      layout = computeStreamCanvasLayout(header.width, header.height, hostWidth, hostHeight);
+    }
     canvas.style.width = `${String(layout.displayWidth)}px`;
     canvas.style.height = `${String(layout.displayHeight)}px`;
     canvas.style.left = `${String(layout.offsetX)}px`;

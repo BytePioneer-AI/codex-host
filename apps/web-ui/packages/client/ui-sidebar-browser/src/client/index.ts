@@ -40,15 +40,26 @@ import {
   BROWSER_SETTINGS_NAMESPACE,
   DEFAULT_BROWSER_ADDRESS_OPENING,
   DEFAULT_BROWSER_SEARCH_ENGINE,
+  DEFAULT_BROWSER_VIEWPORT,
   type BrowserAddressOpening,
   type BrowserSearchEngine,
   type BrowserSettings,
 } from "../browser-settings.ts";
 import {
+  customViewportSettingValue,
+  normalizeCustomViewports,
+  removeCustomViewportTemplate,
+  upsertCustomViewportTemplate,
+} from "../browser-viewport.ts";
+import {
   BrowserBody,
   type BrowserBodyProps,
   type BrowserChromeExtensionBridge,
 } from "./view/BrowserBody.tsx";
+import type {
+  BrowserViewportBridge,
+  BrowserViewportSettingsSnapshot,
+} from "./view/BrowserViewportBridge.ts";
 import { BrowserTitle } from "./view/BrowserTitle.tsx";
 import { SidebarBrowserControlDock } from "./view/SidebarBrowserControlDock.tsx";
 import { createBrowserControllers } from "./browser/BrowserController.ts";
@@ -268,15 +279,60 @@ export function apply(ctx: Context): void {
   const addressOpening = createSnapshotStore<BrowserAddressOpening>(
     settings.getSnapshot().value?.addressOpening ?? DEFAULT_BROWSER_ADDRESS_OPENING,
   );
+  const initialSettings = settings.getSnapshot().value;
+  const viewportSettings = createSnapshotStore<BrowserViewportSettingsSnapshot>({
+    defaultViewport: initialSettings?.defaultViewport ?? DEFAULT_BROWSER_VIEWPORT,
+    customViewports: normalizeCustomViewports(initialSettings?.customViewports),
+  });
   ctx.effect(
     () =>
       settings.subscribe(() => {
         const accepted = settings.getSnapshot().value;
         if (accepted?.searchEngine !== undefined) searchEngine.set(accepted.searchEngine);
         if (accepted?.addressOpening !== undefined) addressOpening.set(accepted.addressOpening);
+        if (accepted !== undefined) {
+          viewportSettings.set({
+            defaultViewport: accepted.defaultViewport ?? DEFAULT_BROWSER_VIEWPORT,
+            customViewports: normalizeCustomViewports(accepted.customViewports),
+          });
+        }
       }),
     "ui-sidebar-browser.settings",
   );
+  const viewportBridge: BrowserViewportBridge = {
+    settings: viewportSettings,
+    setDefaultViewport: (value) => {
+      const current = viewportSettings.getSnapshot();
+      if (current.defaultViewport !== value) {
+        viewportSettings.set({ ...current, defaultViewport: value });
+      }
+      void settings.set("defaultViewport", value).catch(() => {
+        // The local choice remains usable when persistence is unavailable.
+      });
+    },
+    saveCustomViewport: (template) => {
+      const current = viewportSettings.getSnapshot();
+      const customViewports = upsertCustomViewportTemplate(current.customViewports, template);
+      viewportSettings.set({ ...current, customViewports });
+      void settings.set("customViewports", customViewports).catch(() => {
+        // The local choice remains usable when persistence is unavailable.
+      });
+    },
+    deleteCustomViewport: (id) => {
+      const current = viewportSettings.getSnapshot();
+      const customViewports = removeCustomViewportTemplate(current.customViewports, id);
+      const clearingDefault = current.defaultViewport === customViewportSettingValue(id);
+      viewportSettings.set({
+        ...current,
+        customViewports,
+        ...(clearingDefault ? { defaultViewport: DEFAULT_BROWSER_VIEWPORT } : {}),
+      });
+      void settings.set("customViewports", customViewports).catch(() => {});
+      if (clearingDefault) {
+        void settings.set("defaultViewport", DEFAULT_BROWSER_VIEWPORT).catch(() => {});
+      }
+    },
+  };
   const preferences: BrowserPreferences = {
     searchEngine: () => searchEngine.getSnapshot(),
     addressOpening: () => addressOpening.getSnapshot(),
@@ -745,6 +801,7 @@ export function apply(ctx: Context): void {
         readonly collabStore: SidebarBrowserCollabStore;
         readonly toggleFullscreen: (element?: Element | null) => void;
         readonly chromeExtension: BrowserChromeExtensionBridge;
+        readonly viewportBridge: BrowserViewportBridge;
       }
     >();
     scope.effect(
@@ -786,6 +843,7 @@ export function apply(ctx: Context): void {
                   collabStore,
                   toggleFullscreen,
                   chromeExtension: chromeExtensionBridge,
+                  viewportBridge,
                 };
                 controllers.set(sessionId, controller);
                 return controller;

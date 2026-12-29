@@ -247,6 +247,7 @@ import {
 } from "./role-threads.js";
 import { managedDelegationSkillReference } from "./delegation-skill.js";
 import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
+import { OfficialRoleReplay, type RoleInsertion } from "./codex-runtime/official-role-replay.js";
 import { nativeQueuePauseReason } from "./native-queued-input.js";
 import { NativeAccountObserver } from "./native-account-observer.js";
 import { nativeThreadSupportsReferences } from "./native-thread-reference-capability.js";
@@ -1863,6 +1864,7 @@ export class AppServerHost {
       }
     }
     const codexhostHome = codexhostDataDirectory(options.environment ?? process.env);
+    owner.roleReplay ??= new OfficialRoleReplay(codexhostHome, (error) => this.#diagnose(error));
     this.#roleCatalog = new RoleCatalogService({
       codexhostHome,
       diagnose: (message) => this.#diagnose(message),
@@ -3501,6 +3503,7 @@ export class AppServerHost {
   async #forgetDeletedThread(threadId: string): Promise<void> {
     this.#announcedOfficialThreadIds.delete(threadId);
     this.#roleCompactions.delete(threadId);
+    await this.#officialRuntimeScope.owner.roleReplay?.forget(threadId);
     this.#groups.forgetThread(threadId);
     await uiCardsBridge.cleanupDeletedThreadPersistence({
       threadId,
@@ -4756,6 +4759,7 @@ export class AppServerHost {
       const options = isRecord(request.params)
         ? this.#observedSessionUsage.requestOptions(request.method, request.params)
         : null;
+      let roleReceipt: RoleInsertion | undefined;
       let normalizedParams = normalizeDesktopMcp(request.method, request.params);
       if (normalizedParams) {
         const cwd =
@@ -4807,6 +4811,7 @@ export class AppServerHost {
               : (request.params as JsonObject);
           const preparedRole = await this.#prepareOfficialRoleTurn(request.method, currentParams);
           if (preparedRole?.params && isRecord(currentFrame)) {
+            roleReceipt = preparedRole.receipt;
             frame = encodeJsonFrame({ ...currentFrame, params: preparedRole.params });
           }
           if (preparedRole) {
@@ -4857,7 +4862,7 @@ export class AppServerHost {
         this.#unmaterializedOfficialRoleThreads.delete(request.params.threadId);
         this.#pendingOfficialDeletes.set(request.id, request.params.threadId);
       }
-      await this.#officialRuntime.sendFrame(frame);
+      await this.#officialRuntime.sendFrame(frame, roleReceipt);
       this.#markDesktopRequestAnswered(request.id);
     } catch (error) {
       this.#pendingOfficialDeletes.delete(request.id);
@@ -5157,6 +5162,7 @@ export class AppServerHost {
         options ? { ...sentParams, ...options } : sentParams,
         beforeSend,
         onRequestId,
+        preparedRole?.receipt,
       );
       if (preparedRole && !isRecord(response.error)) {
         this.#roleCompactions.clear(preparedRole.threadId, preparedRole.token);

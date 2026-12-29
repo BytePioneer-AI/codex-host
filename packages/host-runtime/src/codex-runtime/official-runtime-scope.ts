@@ -28,6 +28,7 @@ import type { OfficialAppServerConnection } from "../official-app-server-connect
 import { officialStartupReason } from "../official-process-lifecycle.js";
 import { NativeAsyncQuestions } from "../native-async-questions.js";
 import type { CodexRuntimeOutput } from "./codex-runtime.js";
+import type { RoleInsertion } from "./official-role-replay.js";
 import {
   OfficialRuntimeOwner,
   type OfficialClientSession,
@@ -426,13 +427,14 @@ export class OfficialRuntimeClient {
     params: JsonObject,
     beforeSend?: () => void,
     onRequestId?: (id: string) => void,
+    receipt?: RoleInsertion,
   ): Promise<JsonObject> {
     const dispatch = (): Promise<JsonObject> => {
       const probeState = officialStatusProbeContext.getStore();
       if (probeState !== undefined && method === "thread/read" && params.includeTurns === true) {
         return this.#probeOfficialThreadRead(params, probeState, beforeSend, onRequestId);
       }
-      return this.#session.request(method, params, beforeSend, onRequestId);
+      return this.#session.request(method, params, beforeSend, onRequestId, receipt);
     };
     if (this.#refreshBeforeRequests) {
       const refreshing = this.#scope.refreshBeforeRequest();
@@ -501,7 +503,7 @@ export class OfficialRuntimeClient {
     // Thread reached a terminal/interactive state or updated since last sync: fetch full turns.
     return this.#session.request("thread/read", params, beforeSend, onRequestId);
   }
-  send(value: JsonObject): Promise<void> {
+  send(value: JsonObject, receipt?: RoleInsertion): Promise<void> {
     if (this.#closed) return Promise.reject(new Error("Official Codex is unavailable"));
     if (
       this.#refreshBeforeRequests &&
@@ -509,16 +511,16 @@ export class OfficialRuntimeClient {
       (typeof value.id === "number" || typeof value.id === "string")
     ) {
       const refreshing = this.#scope.refreshBeforeRequest();
-      if (refreshing) return refreshing.then(() => this.#session.send(value));
+      if (refreshing) return refreshing.then(() => this.#session.send(value, receipt));
     }
-    return this.#session.send(value);
+    return this.#session.send(value, receipt);
   }
-  async sendFrame(frame: Buffer<ArrayBufferLike>): Promise<void> {
+  async sendFrame(frame: Buffer<ArrayBufferLike>, receipt?: RoleInsertion): Promise<void> {
     if (this.#closed) throw new Error("Official Codex is unavailable");
     const value = parseJsonFrame(frame);
     if (typeof value !== "object" || value === null || Array.isArray(value))
       throw new Error("Official protocol frame must be an object");
-    await this.send(value);
+    await this.send(value, receipt);
   }
   close(): Promise<void> {
     if (!this.#closed) {

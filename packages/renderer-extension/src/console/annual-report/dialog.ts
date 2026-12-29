@@ -1,4 +1,4 @@
-import type { AnnualReportResult } from "@codexhost/shared-contracts";
+import type { AnnualReportResult, ArtifactShareStatusResult } from "@codexhost/shared-contracts";
 
 import { h } from "../dom.js";
 import type { ConsoleMessages } from "../messages.js";
@@ -123,6 +123,7 @@ export function createAnnualReportDialog(
   let sessionAbort: AbortController | null = null;
   let coordinator: AnnualReportMultiHostController | null = null;
   let activeShareOverlay: { dispose(): void } | null = null;
+  let prefetchedShareStatus: ArtifactShareStatusResult | null = null;
   let activeShellEl: HTMLElement | null = null;
   let feedbackTimer: number | undefined;
   let toastTimer: number | undefined;
@@ -197,6 +198,7 @@ export function createAnnualReportDialog(
     clearToast();
     activeShareOverlay?.dispose();
     activeShareOverlay = null;
+    prefetchedShareStatus = null;
     coordinator?.dispose();
     coordinator = null;
     sessionAbort?.abort();
@@ -1027,9 +1029,11 @@ export function createAnnualReportDialog(
           initialPrivacy: privacy,
           ...(scopeLabel ? { scopeLabel } : {}),
           transport: shareTransport,
+          initialStatus: prefetchedShareStatus,
           signal: currentSessionSignal,
           onClose: () => {
             activeShareOverlay = null;
+            prefetchedShareStatus = null;
           },
         });
       });
@@ -1102,6 +1106,16 @@ export function createAnnualReportDialog(
 
       show();
       startYear(year);
+      if (shareTransport) {
+        void shareTransport
+          .getShareStatus(undefined, session.signal)
+          .then((res) => {
+            if (!session.signal.aborted) prefetchedShareStatus = res;
+          })
+          .catch(() => {
+            // Share modal handles its own fetch + timeout + retry on demand.
+          });
+      }
     },
     close,
   };

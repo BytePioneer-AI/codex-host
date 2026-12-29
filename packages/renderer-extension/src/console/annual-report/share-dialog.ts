@@ -109,8 +109,42 @@ export interface OpenAnnualShareOverlayOptions {
   readonly initialPrivacy: AnnualReportPrivacy;
   readonly scopeLabel?: string;
   readonly transport: AnnualReportShareTransport;
+  /** Optional prefetched share status so the modal opens instantaneously without blocking. */
+  readonly initialStatus?: ArtifactShareStatusResult | null;
   readonly signal: AbortSignal;
   readonly onClose?: () => void;
+}
+
+const SHARE_STATUS_TIMEOUT_MS = 8_000;
+
+function withTimeoutSignal(
+  parent: AbortSignal,
+  timeoutMs: number,
+): {
+  readonly signal: AbortSignal;
+  readonly cleanup: () => void;
+  readonly didTimeout: () => boolean;
+} {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onParentAbort = (): void => controller.abort();
+  if (parent.aborted) {
+    controller.abort();
+  } else {
+    parent.addEventListener("abort", onParentAbort, { once: true });
+  }
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      window.clearTimeout(timer);
+      parent.removeEventListener("abort", onParentAbort);
+    },
+  };
 }
 
 /**
@@ -131,6 +165,7 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
     initialPrivacy,
     scopeLabel,
     transport,
+    initialStatus = null,
     signal,
     onClose,
   } = options;
@@ -150,10 +185,11 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
     maskNames: true,
   };
 
-  let loadingStatus = true;
+  let loadingStatus = initialStatus === null;
   let submitting = false;
   let mutating = false;
-  let status: ArtifactShareStatusResult | null = null;
+  let status: ArtifactShareStatusResult | null = initialStatus;
+  let statusLoadFailed = false;
   let subdomainInput = "";
   let subdomainTouched = false;
   let errorText: string | null = null;
@@ -165,6 +201,27 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
   let newlyClaimedDomain: string | null = null;
   let autoCopiedOnPublish = false;
   let disposed = false;
+
+  function applyLoadedStatus(res: ArtifactShareStatusResult): void {
+    status = res;
+    statusLoadFailed = false;
+    if (!getClaimedSubdomain() && !subdomainInput) {
+      subdomainInput = suggestSubdomainFromEmail(res.officialAccountEmail);
+    }
+    if (activeArtifact) {
+      const candidates = res.shares.filter(
+        (item) => item.artifactId === activeArtifact!.artifactId && !item.localArtifactDeleted,
+      );
+      const match =
+        candidates.find((item) => item.provider === "official") ??
+        candidates.find((item) => item.provider === "cloudflare_byo");
+      if (match) activeShare = match;
+    }
+  }
+
+  if (initialStatus) {
+    applyLoadedStatus(initialStatus);
+  }
 
   const backdrop = h(document, "div", {
     className: "ar-share-backdrop",
@@ -1216,6 +1273,21 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
       }
 
       const actions: HTMLElement[] = [];
+      if (statusLoadFailed) {
+        const retryStatusBtn = h(
+          document,
+          "button",
+          {
+            type: "button",
+            className: "ar-share-ghost-btn",
+            disabled: submitting,
+            "data-annual-share-retry-status": "true",
+          },
+          h(document, "span", {}, zh ? "重试检查域名状态" : "Retry Status Check"),
+        );
+        retryStatusBtn.addEventListener("click", () => loadShareStatus(true));
+        actions.push(retryStatusBtn);
+      }
       if (status?.cloudflareConfigured) {
         const cfBtn = h(
           document,
@@ -1277,39 +1349,49 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
     if (existingFireworks) backdrop.append(existingFireworks);
   }
 
+  function loadShareStatus(showLoadingSpinner: boolean): void {
+    if (disposed) return;
+    if (showLoadingSpinner) {
+      loadingStatus = true;
+      errorText = null;
+      statusLoadFailed = false;
+      render();
+    }
+    const req = withTimeoutSignal(modalController.signal, SHARE_STATUS_TIMEOUT_MS);
+    void transport
+      .getShareStatus(activeArtifact?.artifactId, req.signal)
+      .then((res) => {
+        if (disposed) return;
+        applyLoadedStatus(res);
+      })
+      .catch((err) => {
+        if (disposed || modalController.signal.aborted) return;
+        // Only surface failure when we do not already have a prefetched snapshot.
+        if (!status) {
+          statusLoadFailed = true;
+          errorText = req.didTimeout()
+            ? zh
+              ? "检查专属域名状态超时，请点下方重试，或直接存为本地互动网页产物。"
+              : "Checking share domain timed out. Retry below or save locally to Artifacts."
+            : err instanceof Error
+              ? err.message
+              : String(err);
+        }
+      })
+      .finally(() => {
+        req.cleanup();
+        if (!disposed) {
+          loadingStatus = false;
+          render();
+        }
+      });
+  }
+
   container.append(backdrop);
   render();
 
-  // Load share status & prefill suggested subdomain / existing share asynchronously.
-  void transport
-    .getShareStatus(activeArtifact?.artifactId, modalController.signal)
-    .then((res) => {
-      if (disposed) return;
-      status = res;
-      if (!getClaimedSubdomain() && !subdomainInput) {
-        subdomainInput = suggestSubdomainFromEmail(res.officialAccountEmail);
-      }
-      if (activeArtifact) {
-        const candidates = res.shares.filter(
-          (item) => item.artifactId === activeArtifact!.artifactId && !item.localArtifactDeleted,
-        );
-        const match =
-          candidates.find((item) => item.provider === "official") ??
-          candidates.find((item) => item.provider === "cloudflare_byo");
-        if (match) activeShare = match;
-      }
-    })
-    .catch((err) => {
-      if (!disposed) {
-        errorText = err instanceof Error ? err.message : String(err);
-      }
-    })
-    .finally(() => {
-      if (!disposed) {
-        loadingStatus = false;
-        render();
-      }
-    });
+  // If no prefetched status exists, fetch immediately with timeout; if prefetched, refresh quietly.
+  loadShareStatus(initialStatus === null);
 
   return { dispose };
 }

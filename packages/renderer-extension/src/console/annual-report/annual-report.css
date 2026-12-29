@@ -43,10 +43,16 @@
   max-height: calc(100dvh - 20px);
   margin: auto;
   padding: 0;
-  overflow: visible;
+  overflow: hidden;
   color: var(--settings-text);
   background: transparent;
   border: 0;
+  outline: none;
+}
+
+.console-annual-dialog:focus,
+.console-annual-dialog:focus-visible {
+  outline: none;
 }
 
 .console-annual-dialog::backdrop {
@@ -103,6 +109,7 @@
   gap: 10px;
   width: min(560px, calc(100vw - 24px));
   max-height: calc(100dvh - 20px);
+  overflow: hidden;
   font-family:
     -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
     "Segoe UI", sans-serif;
@@ -160,8 +167,10 @@
 
 .ar-toolbar__group {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
+  max-width: 100%;
   padding: 3px;
   background: light-dark(rgb(255 255 255 / 92%), rgb(28 32 42 / 92%));
   border: 1px solid light-dark(rgb(15 23 42 / 12%), rgb(255 255 255 / 14%));
@@ -305,8 +314,11 @@
   justify-content: center;
   gap: 10px;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   min-height: 0;
   flex: 1 1 auto;
+  overflow: hidden;
 }
 
 .ar-nav-btn {
@@ -332,8 +344,10 @@
 .ar-paper-frame {
   position: relative;
   box-sizing: border-box;
+  flex: 0 1 auto;
   width: 100%;
-  max-height: calc(100dvh - 156px);
+  min-width: 0;
+  max-height: 100%;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1929,17 +1943,31 @@
 }
 
 @media (max-width: 560px) {
+  .console-annual-dialog {
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+
   .ar-shell {
     width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+    gap: 8px;
   }
 
   .ar-story-deck {
     gap: 4px;
   }
 
+  .ar-paper-frame--story {
+    flex: 1 1 auto;
+    width: auto;
+  }
+
   .ar-nav-btn {
-    width: 30px;
-    height: 30px;
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
   }
 
   .ar-page {

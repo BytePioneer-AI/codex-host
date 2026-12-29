@@ -42,9 +42,47 @@ export const ACCEPTED_WALLPAPER_MIME_TYPES = [
   "image/webp",
   "image/gif",
   "image/avif",
+  "image/heic",
+  "image/heif",
 ] as const;
 
+export const WALLPAPER_FILE_ACCEPT = [...ACCEPTED_WALLPAPER_MIME_TYPES, ".heic", ".heif"].join(",");
+
 const ACCEPTED_MIME_SET = new Set<string>(ACCEPTED_WALLPAPER_MIME_TYPES);
+
+const ACCEPTED_EXTENSION_MIME: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".avif": "image/avif",
+  ".heic": "image/heic",
+  ".heif": "image/heif",
+};
+
+function extractFileExtension(name: string): string {
+  const trimmed = name.trim();
+  const base = trimmed.slice(Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1);
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return "";
+  return base.slice(dot).toLowerCase();
+}
+
+function resolveAcceptedWallpaperMime(file: Pick<File, "name" | "type">): string | null {
+  const mime = file.type.trim().toLowerCase();
+  if (mime !== "") {
+    if (ACCEPTED_MIME_SET.has(mime)) return mime;
+    if (mime === "application/octet-stream") {
+      const ext = extractFileExtension(file.name);
+      return ext !== "" ? (ACCEPTED_EXTENSION_MIME[ext] ?? null) : null;
+    }
+    return null;
+  }
+  const ext = extractFileExtension(file.name);
+  if (ext === "") return "";
+  return ACCEPTED_EXTENSION_MIME[ext] ?? null;
+}
 
 export type WallpaperErrorCode =
   "unsupported-storage" | "invalid-format" | "file-too-large" | "decode-failed" | "storage-failed";
@@ -267,7 +305,8 @@ export class WallpaperController {
       this.updateSnapshot({ error: "unsupported-storage", loading: false });
       return false;
     }
-    if (!ACCEPTED_MIME_SET.has(file.type)) {
+    const resolvedMime = resolveAcceptedWallpaperMime(file);
+    if (resolvedMime === null) {
       this.updateSnapshot({ error: "invalid-format", loading: false });
       return false;
     }
@@ -282,7 +321,8 @@ export class WallpaperController {
     const seq = ++this.opSeq;
     this.updateSnapshot({ loading: true, error: null });
 
-    const decodes = await verifyImageDecodes(file);
+    const blob = file.slice(0, file.size, resolvedMime);
+    const decodes = await verifyImageDecodes(blob);
     if (this.disposed || seq !== this.opSeq) return false;
     if (!decodes) {
       this.updateSnapshot({ loading: false, error: "decode-failed" });
@@ -292,7 +332,6 @@ export class WallpaperController {
     const nextOpacity =
       this.snapshot.opacity > 0 ? this.snapshot.opacity : DEFAULT_WALLPAPER_OPACITY;
     const updatedAt = this.nextTimestamp();
-    const blob = file.slice(0, file.size, file.type);
     const name = file.name.trim();
 
     try {

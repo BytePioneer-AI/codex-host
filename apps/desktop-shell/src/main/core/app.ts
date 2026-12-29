@@ -978,6 +978,9 @@ export class ShellApplication {
     }
     this.beginWeb(Boolean(existingWin));
     this.mainWindow.syncVisibilityExplicit(true, false);
+    if (!this.mainWindow.getWindow()?.isVisible()) {
+      this.hibernateCoordinator.onMainWindowHidden(pageAcceptsWebEvents(this.page));
+    }
     this.memoryDiagnostics?.syncActiveState();
   }
 

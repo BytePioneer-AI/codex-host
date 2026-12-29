@@ -11,8 +11,10 @@ import {
   OWN_INPUT_FOLLOW_THRESHOLD_PX,
   ProgrammaticScrollMarks,
   REATTACH_DISTANCE_PX,
+  recordPassiveClampReflow,
   reduceFollowPolicy,
   shouldAdjustForRowResize,
+  shouldSuppressVirtualizerAnchorWrite,
   SHOW_RETURN_BUTTON_DISTANCE_PX,
   type FollowMetrics,
 } from "../src/client/chat/follow-policy.ts";
@@ -379,5 +381,74 @@ describe("shouldAdjustForRowResize & TanStack Virtual scrollEndThreshold: -1 con
     expect(scrollWrites[0]).toEqual({ offset: 400, adjustments: 60 });
 
     dispose();
+  });
+
+  it("suppresses implicit TanStack anchorTo:end upward writes while following and prevents false detach after passive floor shrink + growth", () => {
+    const marks = new ProgrammaticScrollMarks();
+    let policy = createFollowPolicyState({ initialMode: "following" });
+
+    // 1. Implicit TanStack anchor/adjustment writes are suppressed while following,
+    //    whereas explicit follow writes and released-mode anchor writes remain allowed.
+    expect(shouldSuppressVirtualizerAnchorWrite(policy, null, { adjustments: -120 })).toBe(true);
+    expect(shouldSuppressVirtualizerAnchorWrite(policy, null, {})).toBe(true);
+    expect(shouldSuppressVirtualizerAnchorWrite(policy, "follow", { behavior: "auto" })).toBe(
+      false,
+    );
+    const released = createFollowPolicyState({ initialMode: "released", distanceFromBottom: 300 });
+    expect(shouldSuppressVirtualizerAnchorWrite(released, null, { adjustments: -120 })).toBe(false);
+
+    // 2. Passive browser floor shrink (e.g. process folding: 4234 -> 4200) followed by
+    //    floor growth (4200 -> 4800) before the async scroll echo fires MUST stay `following`.
+    let lastObservedTop: number | null = 4234;
+    expect(recordPassiveClampReflow(marks, lastObservedTop, 4200, policy.generation)).toBe(true);
+    lastObservedTop = 4200;
+
+    // Delayed scroll event arrives at top=4200 after floor already expanded to 4800.
+    const matched = marks.consume(4200, 4800);
+    expect(matched).toBe("reflow");
+    policy = reduceFollowPolicy(policy, {
+      type: "scroll",
+      cause: matched ?? "reader",
+      direction: "none",
+      metrics: metrics(4200, 4800),
+    });
+    expect(policy.mode).toBe("following");
+
+    // 3. Genuine user upward scroll immediately after still detaches cleanly to `released`.
+    const readerMatched = marks.consume(4400, 4800);
+    expect(readerMatched).toBeNull();
+    policy = reduceFollowPolicy(policy, {
+      type: "scroll",
+      cause: readerMatched ?? "reader",
+      direction: "up",
+      metrics: metrics(4400, 4800),
+    });
+    expect(policy.mode).toBe("released");
+
+    // 4. A stale passive reflow mark from an earlier generation must not swallow a later
+    //    downward reader scroll back to the same floor after detaching to `released`.
+    let genPolicy = createFollowPolicyState({ initialMode: "following" });
+    const genMarks = new ProgrammaticScrollMarks();
+    expect(recordPassiveClampReflow(genMarks, 4234, 4200, genPolicy.generation)).toBe(true);
+    // User scrolls up before the passive shrink echo dispatches.
+    const upMatched = genMarks.consume(4000, 4200, genPolicy.generation);
+    expect(upMatched).toBeNull();
+    genPolicy = reduceFollowPolicy(genPolicy, {
+      type: "scroll",
+      cause: upMatched ?? "reader",
+      direction: "up",
+      metrics: metrics(4000, 4200),
+    });
+    expect(genPolicy.mode).toBe("released");
+    // Returning to 4200 under the new generation ignores the stale reflow mark and re-attaches.
+    const downMatched = genMarks.consume(4200, 4200, genPolicy.generation);
+    expect(downMatched).toBeNull();
+    genPolicy = reduceFollowPolicy(genPolicy, {
+      type: "scroll",
+      cause: downMatched ?? "reader",
+      direction: "down",
+      metrics: metrics(4200, 4200),
+    });
+    expect(genPolicy.mode).toBe("following");
   });
 });

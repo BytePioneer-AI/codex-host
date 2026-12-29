@@ -15,6 +15,17 @@
   --announcement-button-border: light-dark(rgb(13 13 13 / 10%), rgb(255 255 255 / 12%));
   --announcement-shadow: light-dark(0 24px 64px rgb(15 23 42 / 18%), 0 24px 64px rgb(0 0 0 / 56%));
   --announcement-backdrop: light-dark(rgb(15 23 42 / 34%), rgb(0 0 0 / 56%));
+  --announcement-illus-bg: light-dark(#f5f5f6, #2a2a2d);
+  --announcement-illus-border: light-dark(rgb(13 13 13 / 6%), rgb(255 255 255 / 7%));
+  --announcement-mini-surface: light-dark(#ffffff, #1d1d1f);
+  --announcement-mini-border: light-dark(rgb(13 13 13 / 9%), rgb(255 255 255 / 10%));
+  --announcement-mini-solid-bg: light-dark(#171717, #ececec);
+  --announcement-mini-solid-text: light-dark(#ffffff, #171717);
+  --announcement-state-green: light-dark(#16a34a, #34d399);
+  --announcement-state-green-soft: light-dark(rgb(22 163 74 / 11%), rgb(52 211 153 / 15%));
+  --announcement-state-amber: light-dark(#d97706, #f59e0b);
+  --announcement-state-amber-soft: light-dark(rgb(217 119 6 / 14%), rgb(245 158 11 / 16%));
+  --announcement-state-red: light-dark(#dc2626, #e5534b);
   color: var(--settings-text);
   color-scheme: inherit;
   font:
@@ -187,11 +198,63 @@ dialog.release-announcement-dialog:focus {
   gap: 6px;
 }
 
+.release-announcement__theme--with-media {
+  grid-template-columns: 184px minmax(0, 1fr);
+  gap: 22px;
+  align-items: center;
+}
+
+.release-announcement__media {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 108px;
+  padding: 10px;
+  overflow: hidden;
+  background: var(--announcement-illus-bg);
+  border: 1px solid var(--announcement-illus-border);
+  border-radius: 12px;
+}
+
+.release-announcement__media > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.release-announcement__theme-copy {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.release-announcement__theme--with-media .release-announcement__theme-title {
+  font-size: 15.5px;
+  font-weight: 650;
+  line-height: 22px;
+}
+
+.release-announcement__theme--with-media .release-announcement__theme-body {
+  color: var(--settings-muted);
+  font-size: 13.5px;
+  line-height: 1.68;
+}
+
+.release-announcement__theme--with-media .release-announcement__theme-contributors {
+  margin-top: 2px;
+}
+
+.release-announcement__theme--with-media
+  + .release-announcement__theme:not(.release-announcement__theme--with-media) {
+  padding-top: 20px;
+  border-top: 1px solid var(--settings-divider);
+}
+
 .release-announcement__theme-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 2px 20px;
+  gap: 6px 16px;
   flex-wrap: wrap;
 }
 
@@ -218,11 +281,90 @@ dialog.release-announcement-dialog:focus {
 }
 
 .release-announcement__theme-contributors {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.release-announcement__contributor-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 7px 2px 3px;
   color: var(--settings-subtle);
   font-size: 12px;
   line-height: 18px;
-  text-align: left;
-  overflow-wrap: anywhere;
+  text-decoration: none;
+  border-radius: 999px;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+a.release-announcement__contributor-chip:hover {
+  color: var(--settings-text);
+  background: var(--settings-hover);
+}
+
+a.release-announcement__contributor-chip:focus {
+  outline: none;
+}
+
+a.release-announcement__contributor-chip:focus-visible {
+  color: var(--settings-text);
+  background: var(--settings-hover);
+  outline: 1.5px solid var(--settings-focus);
+  outline-offset: 2px;
+}
+
+.release-announcement__contributor-avatar {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  overflow: hidden;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px var(--settings-border);
+}
+
+.release-announcement__contributor-initial {
+  color: #ffffff;
+  font-size: 8px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  user-select: none;
+}
+
+.release-announcement__contributor-avatar-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.release-announcement__contributor-avatar-img.is-loaded {
+  opacity: 1;
+}
+
+.release-announcement__contributor-name {
+  min-width: 0;
+  overflow: hidden;
+  color: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .release-announcement__theme-body {
@@ -330,6 +472,15 @@ dialog.release-announcement-dialog:focus {
     gap: 18px;
   }
 
+  .release-announcement__theme--with-media {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .release-announcement__media {
+    height: 120px;
+  }
+
   .release-announcement__theme-contributors {
     width: 100%;
   }
@@ -348,5 +499,10 @@ dialog.release-announcement-dialog:focus {
   dialog.release-announcement-dialog[open],
   dialog.release-announcement-dialog::backdrop {
     animation: none;
+  }
+
+  .release-announcement__contributor-chip,
+  .release-announcement__contributor-avatar-img {
+    transition: none;
   }
 }

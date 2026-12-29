@@ -65,6 +65,7 @@
   "createWorkspace.startWithoutFolder": "フォルダーなしで開始",
   "createWorkspace.submit": "ワークスペースを作成",
   "createWorkspace.submitProjectless": "チャットを開始",
+  "createWorkspace.switchDrive": "ドライブを切り替え",
   "createWorkspace.switchHost": "Host を切り替え",
   "createWorkspace.switchToLocal": "このコンピューターに切り替え",
   "createWorkspace.thisComputer": "このコンピューター",

@@ -2053,6 +2053,7 @@ export function GroupChatPage({
             <GroupComposer
               key={`composer:${room.roomId}`}
               room={room}
+              memberOrder={memberOrder}
               workspacesSnapshot={workspacesSnapshot}
               peersByHostId={remotePeersByHostId}
               draftStore={groupStore.composerDrafts}

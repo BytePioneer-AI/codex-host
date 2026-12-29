@@ -15,7 +15,11 @@ export const CONNECTING_POLL_INTERVAL_MS = 600;
 export const STEADY_POLL_INTERVAL_MS = 8_000;
 export const RECONNECT_GRACE_WINDOW_MS = 6_000;
 export const READY_TIMEOUT_MS = 45_000;
-const LOOPBACK_PROBE_TIMEOUT_MS = 200;
+export const LOOPBACK_PROBE_TIMEOUT_MS = 1_500;
+
+function monotonicNowMs(): number {
+  return performance.now();
+}
 
 export function watchPollIntervalMs(connected: boolean): number {
   return connected ? STEADY_POLL_INTERVAL_MS : CONNECTING_POLL_INTERVAL_MS;
@@ -368,13 +372,14 @@ export class WebReadinessStateMachine {
 export async function ensureWebReady(
   launcher: LauncherBridge,
   processIdentity: ProcessIdentityProvider,
+  now: () => number = monotonicNowMs,
 ): Promise<WebReadyRecord> {
   const initial = await readLiveWebReady(launcher.dataDir, processIdentity);
   if (initial.ok) {
     return initial.ready;
   }
   await launcher.run(["web", "--background"]);
-  const deadline = Date.now() + READY_TIMEOUT_MS;
+  const deadline = now() + READY_TIMEOUT_MS;
   while (true) {
     const observed = await readLiveWebReady(launcher.dataDir, processIdentity);
     if (observed.ok) {
@@ -383,7 +388,7 @@ export async function ensureWebReady(
     if (launcher.isStopping()) {
       throw new Error("CodexHost is shutting down");
     }
-    if (Date.now() >= deadline) {
+    if (now() >= deadline) {
       throw new Error(`Web service readiness timed out. ${observed.error}`);
     }
     await new Promise((resolve) => setTimeout(resolve, CONNECTING_POLL_INTERVAL_MS));
@@ -402,6 +407,7 @@ export class WebReadinessWatcher {
     private readonly launcher: LauncherBridge,
     private readonly processIdentity: ProcessIdentityProvider,
     private readonly onEvent: (event: WebReadinessEvent) => void,
+    private readonly now: () => number = monotonicNowMs,
   ) {}
 
   triggerEnsure(): void {
@@ -437,7 +443,7 @@ export class WebReadinessWatcher {
         this.ensurePending = false;
         try {
           await this.launcher.run(["web", "--background"]);
-          this.state.resetForEnsure(Date.now() + READY_TIMEOUT_MS);
+          this.state.resetForEnsure(this.now() + READY_TIMEOUT_MS);
         } catch (error) {
           this.state.resetForEnsure(null);
           const message = error instanceof Error ? error.message : String(error);
@@ -451,8 +457,11 @@ export class WebReadinessWatcher {
       if (this.stopped || this.launcher.isStopping()) {
         return;
       }
-      const event = this.state.observe(observed, Date.now());
+      const event = this.state.observe(observed, this.now());
       if (event) {
+        if (event.type === "reconnecting" && !observed.ok) {
+          this.ensurePending = true;
+        }
         this.onEvent(event);
       }
     } finally {

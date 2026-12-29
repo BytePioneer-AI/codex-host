@@ -1,8 +1,9 @@
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   CONNECTING_POLL_INTERVAL_MS,
@@ -11,13 +12,18 @@ import {
   STEADY_POLL_INTERVAL_MS,
   ShellReadyFile,
   WebReadinessStateMachine,
+  WebReadinessWatcher,
   displayWebUrl,
   parseWebReadyRecord,
+  probeLoopbackTcp,
   validateLoginUrl,
   watchPollIntervalMs,
+  type WebReadinessEvent,
   type WebReadyRecord,
 } from "../../src/main/core/readiness.js";
-import { SHELL_READY_FILE } from "../../src/shared/contracts.js";
+import type { LauncherBridge } from "../../src/main/core/launcher-bridge.js";
+import type { ProcessIdentityProvider } from "../../src/main/core/process-identity.js";
+import { SHELL_READY_FILE, WEB_READY_FILE } from "../../src/shared/contracts.js";
 
 const tempDirs: string[] = [];
 
@@ -50,6 +56,8 @@ function makeReady(
 }
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -167,5 +175,179 @@ describe("readiness records, loginUrl validation, and state machine", () => {
       type: "connected",
       ready: upgraded,
     });
+  });
+
+  it("uses a tolerant loopback TCP probe timeout (>= 1500ms) instead of 200ms", async () => {
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const address = server.address() as net.AddressInfo;
+    const timeouts: number[] = [];
+    const origSetTimeout = net.Socket.prototype.setTimeout;
+    vi.spyOn(net.Socket.prototype, "setTimeout").mockImplementation(function (
+      this: net.Socket,
+      msecs: number,
+      callback?: () => void,
+    ) {
+      timeouts.push(msecs);
+      return origSetTimeout.call(this, msecs, callback);
+    });
+    try {
+      const ok = await probeLoopbackTcp(`http://127.0.0.1:${address.port}/?token=fixture`);
+      expect(ok).toBe(true);
+      expect(timeouts).toContain(1_500);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("ignores forward wall-clock jumps during brief outages by using a monotonic clock", async () => {
+    const dir = makeTempDir();
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const address = server.address() as net.AddressInfo;
+    fs.writeFileSync(
+      path.join(dir, WEB_READY_FILE),
+      JSON.stringify({
+        pid: process.pid,
+        started_at_micros: 42,
+        web_pid: process.pid,
+        version: "1.0.0",
+        loginUrl: `http://127.0.0.1:${address.port}/?token=fixture`,
+      }),
+    );
+
+    let alive = true;
+    const launcher = {
+      dataDir: dir,
+      isStopping: () => false,
+      run: vi.fn(async () => {}),
+    } as unknown as LauncherBridge;
+    const processIdentity: ProcessIdentityProvider = {
+      async getIdentity(pid: number) {
+        if (!alive) return null;
+        return { pid, parentPid: 0, startedAtMicros: "42", executable: process.execPath };
+      },
+      async isSameInstance() {
+        return alive;
+      },
+    };
+
+    const events: WebReadinessEvent[] = [];
+    vi.useFakeTimers();
+    const watcher = new WebReadinessWatcher(launcher, processIdentity, (event) => {
+      events.push(event);
+    });
+    try {
+      watcher.triggerEnsure();
+      await vi.waitFor(() => expect(events).toHaveLength(1));
+      expect(events[0]?.type).toBe("connected");
+
+      // Simulate brief outage + 60s forward wall-clock jump (e.g. NTP/sleep wake).
+      // With a monotonic clock, a 600ms elapsed probe failure must NOT trip the 6s grace window.
+      alive = false;
+      await vi.advanceTimersByTimeAsync(STEADY_POLL_INTERVAL_MS);
+      vi.setSystemTime(Date.now() + 60_000);
+      await vi.advanceTimersByTimeAsync(CONNECTING_POLL_INTERVAL_MS);
+      expect(events).toHaveLength(1);
+
+      // Recover within real 6s grace window -> stays connected without reconnecting.
+      alive = true;
+      await vi.advanceTimersByTimeAsync(CONNECTING_POLL_INTERVAL_MS);
+      expect(events).toHaveLength(1);
+    } finally {
+      watcher.stop();
+      vi.useRealTimers();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("triggers launcher ensure immediately when sustained outage enters reconnecting, without relaunching on live version change", async () => {
+    const dir = makeTempDir();
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const address = server.address() as net.AddressInfo;
+    const readyPath = path.join(dir, WEB_READY_FILE);
+    const writeReady = (version = "1.0.0") => {
+      fs.writeFileSync(
+        readyPath,
+        JSON.stringify({
+          pid: process.pid,
+          started_at_micros: 42,
+          web_pid: process.pid,
+          version,
+          loginUrl: `http://127.0.0.1:${address.port}/?token=fixture`,
+        }),
+      );
+    };
+    writeReady();
+
+    let alive = true;
+    const launcherRun = vi.fn(async () => {
+      // Simulate launcher relaunching a stopped web-service when invoked during recovery.
+      alive = true;
+    });
+    const launcher = {
+      dataDir: dir,
+      isStopping: () => false,
+      run: launcherRun,
+    } as unknown as LauncherBridge;
+    const processIdentity: ProcessIdentityProvider = {
+      async getIdentity(pid: number) {
+        if (!alive) return null;
+        return {
+          pid,
+          parentPid: 0,
+          startedAtMicros: "42",
+          executable: process.execPath,
+        };
+      },
+      async isSameInstance() {
+        return alive;
+      },
+    };
+
+    const events: WebReadinessEvent[] = [];
+    vi.useFakeTimers();
+    const watcher = new WebReadinessWatcher(launcher, processIdentity, (event) => {
+      events.push(event);
+    });
+    try {
+      watcher.triggerEnsure();
+      await vi.waitFor(() => expect(events).toHaveLength(1));
+      expect(events[0]?.type).toBe("connected");
+      expect(launcherRun).toHaveBeenCalledTimes(1);
+
+      // Sustained outage reaching the 6s grace window -> emits reconnecting
+      // AND immediately triggers launcher.run(["web", "--background"]) to bring it back.
+      alive = false;
+      await vi.advanceTimersByTimeAsync(STEADY_POLL_INTERVAL_MS);
+      await vi.advanceTimersByTimeAsync(RECONNECT_GRACE_WINDOW_MS);
+
+      await vi.waitFor(() => {
+        expect(events.map((e) => e.type)).toEqual(["connected", "reconnecting", "connected"]);
+      });
+      expect(launcherRun).toHaveBeenCalledTimes(2);
+      expect(launcherRun).toHaveBeenLastCalledWith(["web", "--background"]);
+
+      // A live version change emits reconnecting -> connected without redundantly calling launcher.run.
+      writeReady("1.0.1");
+      await vi.advanceTimersByTimeAsync(STEADY_POLL_INTERVAL_MS);
+      await vi.waitFor(() => expect(events).toHaveLength(4));
+      await vi.advanceTimersByTimeAsync(CONNECTING_POLL_INTERVAL_MS);
+      await vi.waitFor(() => {
+        expect(events.map((e) => e.type)).toEqual([
+          "connected",
+          "reconnecting",
+          "connected",
+          "reconnecting",
+          "connected",
+        ]);
+      });
+      expect(launcherRun).toHaveBeenCalledTimes(2);
+    } finally {
+      watcher.stop();
+      vi.useRealTimers();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

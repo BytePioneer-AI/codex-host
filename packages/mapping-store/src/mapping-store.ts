@@ -201,6 +201,12 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
+// Delegations share indexes with each other, but never with group or UI writes.
+// Symbol keys cannot collide with a Thread ID.
+const DELEGATION_WRITES = Symbol("delegations");
+const SHARED_WRITES = Symbol("shared");
+type WriteKey = HostThreadId | typeof DELEGATION_WRITES | typeof SHARED_WRITES;
+
 export class MappingStore {
   readonly #backupsDirectory: string;
   readonly #delegationsDirectory: string;
@@ -244,8 +250,7 @@ export class MappingStore {
   #sectionDefinitions: StoredThreadSection[] = [];
   #threadHandoffs = new Map<HostThreadId, ThreadHandoffMetadata>();
   #supersededSessions: StoredSupersededSessionV1[] = [];
-  readonly #threadWriteTails = new Map<HostThreadId, Promise<void>>();
-  #globalWriteTail: Promise<void> = Promise.resolve();
+  readonly #writeTails = new Map<WriteKey, Promise<void>>();
   #initialized = false;
 
   constructor(options: MappingStoreOptions) {
@@ -630,7 +635,7 @@ export class MappingStore {
 
   async createDelegation(input: CreateDelegationInput): Promise<StoredDelegationRecordV1> {
     this.#requireInitialized();
-    return this.#enqueue(async () => {
+    return this.#enqueueDelegation(async () => {
       const record = buildCreatedDelegationRecord({
         delegations: this.#delegations,
         delegationChildren: this.#delegationChildren,
@@ -650,7 +655,7 @@ export class MappingStore {
     status: DelegationStatus,
   ): Promise<StoredDelegationRecordV1> {
     this.#requireInitialized();
-    return this.#enqueue(async () => {
+    return this.#enqueueDelegation(async () => {
       const current = this.#delegations.get(delegationId);
       const next = buildUpdatedDelegationStatusRecord(current, status, this.#now());
       if (!next) return cloneRecord(current!);
@@ -671,7 +676,7 @@ export class MappingStore {
     options?: { onError?: (error: unknown, delegationId: HostThreadId) => void },
   ): Promise<StoredDelegationRecordV1[]> {
     this.#requireInitialized();
-    return this.#enqueue(() =>
+    return this.#enqueueDelegation(() =>
       applyReparentDelegations({
         delegations: this.#delegations,
         delegationChildren: this.#delegationChildren,
@@ -687,7 +692,7 @@ export class MappingStore {
   /** Keep the creation receipt for retries and terminal events, but drop the live parent edge. */
   async detachDelegation(delegationId: HostThreadId): Promise<boolean> {
     this.#requireInitialized();
-    return this.#enqueue(async () => {
+    return this.#enqueueDelegation(async () => {
       const current = this.#delegations.get(delegationId);
       if (!current || current.detached || current.status === "creating") return false;
       const next = {
@@ -704,7 +709,7 @@ export class MappingStore {
 
   async removeDelegation(delegationId: HostThreadId): Promise<void> {
     this.#requireInitialized();
-    return this.#enqueue(async () => {
+    return this.#enqueueDelegation(async () => {
       const current = this.#delegations.get(delegationId);
       await rm(this.#delegationPath(delegationId), { force: true });
       if (current) {
@@ -1256,7 +1261,7 @@ export class MappingStore {
         blocker !== undefined;
         blocker = this.#findConflictingInflight(coreNext, hostThreadId)
       ) {
-        const tail = this.#threadWriteTails.get(blocker);
+        const tail = this.#writeTails.get(blocker);
         if (!tail) break;
         await tail;
       }
@@ -2269,14 +2274,9 @@ export class MappingStore {
   }
 
   async close(): Promise<void> {
-    while (true) {
-      const globalTail = this.#globalWriteTail;
-      const pending = [globalTail, ...this.#threadWriteTails.values(), this.#schedules.flush()];
-      await Promise.all(pending);
-      if (this.#threadWriteTails.size === 0 && this.#globalWriteTail === globalTail) {
-        break;
-      }
-    }
+    do {
+      await Promise.all([...this.#writeTails.values(), this.#schedules.flush()]);
+    } while (this.#writeTails.size > 0);
     await this.#schedules.flush();
     this.#initialized = false;
     this.#turnMappingsCache.clear();
@@ -2321,7 +2321,7 @@ export class MappingStore {
         blocker !== undefined;
         blocker = this.#findConflictingInflight(next, hostThreadId, allowOwn)
       ) {
-        const tail = this.#threadWriteTails.get(blocker);
+        const tail = this.#writeTails.get(blocker);
         if (!tail) break;
         await tail;
       }
@@ -2399,7 +2399,7 @@ export class MappingStore {
       blocker !== undefined;
       blocker = this.#findConflictingInflight(record, null)
     ) {
-      const tail = this.#threadWriteTails.get(blocker);
+      const tail = this.#writeTails.get(blocker);
       if (!tail) break;
       await tail;
     }
@@ -2820,7 +2820,7 @@ export class MappingStore {
         return hydrateRecord(summary, cached);
       }
       if (syncWrites) {
-        await this.#threadWriteTails.get(hostThreadId);
+        await this.#writeTails.get(hostThreadId);
         const afterWrite = this.#records.get(hostThreadId);
         if (!afterWrite) return null;
         if (afterWrite !== summary) continue;
@@ -2834,7 +2834,7 @@ export class MappingStore {
         loaded = await this.#readTurnMappingsFromDisk(hostThreadId);
       } catch (error) {
         if (syncWrites && systemErrorCode(error) === "ENOENT") {
-          await this.#threadWriteTails.get(hostThreadId);
+          await this.#writeTails.get(hostThreadId);
           if (!this.#records.has(hostThreadId)) return null;
           if (attempt < 3) continue;
         }
@@ -2845,7 +2845,7 @@ export class MappingStore {
       if (current !== summary) continue;
       if (loaded.revision !== current.revision) {
         if (syncWrites && attempt < 3) {
-          await this.#threadWriteTails.get(hostThreadId);
+          await this.#writeTails.get(hostThreadId);
           continue;
         }
         throw new MappingStoreError(
@@ -2862,7 +2862,7 @@ export class MappingStore {
     const cached = this.#turnMappingsCache.get(hostThreadId);
     if (cached !== undefined) return hydrateRecord(summary, cached);
     if (syncWrites) {
-      await this.#threadWriteTails.get(hostThreadId);
+      await this.#writeTails.get(hostThreadId);
       const afterWrite = this.#records.get(hostThreadId);
       if (!afterWrite) return null;
       const cachedAfterWrite = this.#turnMappingsCache.get(hostThreadId);
@@ -2967,31 +2967,22 @@ export class MappingStore {
     }
   }
 
-  #enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const next = this.#globalWriteTail.then(operation);
-    this.#globalWriteTail = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    return next;
+  #enqueueThread<T>(hostThreadId: HostThreadId, operation: () => Promise<T>): Promise<T> {
+    return this.#enqueue(operation, hostThreadId);
   }
 
-  #enqueueThread<T>(hostThreadId: HostThreadId, operation: () => Promise<T>): Promise<T> {
-    const previous = this.#threadWriteTails.get(hostThreadId) ?? Promise.resolve();
+  #enqueueDelegation<T>(operation: () => Promise<T>): Promise<T> {
+    return this.#enqueue(operation, DELEGATION_WRITES);
+  }
+
+  #enqueue<T>(operation: () => Promise<T>, key: WriteKey = SHARED_WRITES): Promise<T> {
+    const previous = this.#writeTails.get(key) ?? Promise.resolve();
     const next = previous.then(operation);
-    const settled = next.then(
-      () => {
-        if (this.#threadWriteTails.get(hostThreadId) === settled) {
-          this.#threadWriteTails.delete(hostThreadId);
-        }
-      },
-      () => {
-        if (this.#threadWriteTails.get(hostThreadId) === settled) {
-          this.#threadWriteTails.delete(hostThreadId);
-        }
-      },
-    );
-    this.#threadWriteTails.set(hostThreadId, settled);
+    const clear = (): void => {
+      if (this.#writeTails.get(key) === settled) this.#writeTails.delete(key);
+    };
+    const settled = next.then(clear, clear);
+    this.#writeTails.set(key, settled);
     return next;
   }
 

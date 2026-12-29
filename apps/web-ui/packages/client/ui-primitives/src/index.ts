@@ -537,8 +537,10 @@ export {
   PROGRAMMATIC_SCROLL_TOLERANCE_PX,
   ProgrammaticScrollMarks,
   REATTACH_DISTANCE_PX,
+  recordPassiveClampReflow,
   reduceFollowPolicy,
   shouldAdjustForRowResize,
+  shouldSuppressVirtualizerAnchorWrite,
   SHOW_RETURN_BUTTON_DISTANCE_PX,
 } from "./chat-scroll/follow-policy.ts";
 export type {

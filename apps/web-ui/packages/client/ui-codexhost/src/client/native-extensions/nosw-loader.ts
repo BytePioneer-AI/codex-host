@@ -383,11 +383,17 @@ export function mountHostExtensionStyle(
       link.setAttribute(attribute.name, attribute.value);
     }
     link.href = url;
+    // A stylesheet that fails to load does not keep the extension from mounting.
+    const ready = new Promise<void>((resolve) => {
+      link.addEventListener("load", () => resolve());
+      link.addEventListener("error", () => resolve());
+      signal?.addEventListener("abort", () => resolve());
+    });
     if (position === "prepend") target.prepend(link);
     else target.append(link);
     return {
       element: link,
-      ready: Promise.resolve(),
+      ready,
       remove() {
         link.remove();
       },

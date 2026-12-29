@@ -158,6 +158,13 @@ describe("group member display order", () => {
     expect(createMemberOrder("room-a").getSnapshot()).toEqual(["c", "a", "b"]);
   });
 
+  it("keeps muted seats in place when reordering the active mention shortcuts", () => {
+    const order = createMemberOrder("quick-mentions");
+    const roster = ["a", "muted", "b", "c"];
+    order.move(["a", "b", "c"], "c", "a", roster);
+    expect(createMemberOrder("quick-mentions").getSnapshot()).toEqual(["c", "muted", "a", "b"]);
+  });
+
   it("matches saved seats once, skips removals and appends new members without changing the room", () => {
     const room = makeRoom(
       "room-a",

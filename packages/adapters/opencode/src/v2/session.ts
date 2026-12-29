@@ -96,10 +96,10 @@ export function v2Capabilities(catalog: HarnessModelCatalog): HarnessSessionCapa
   };
 }
 
-/** Running v2 compactions project as cancelled in snapshots; only succeeded/failed are terminal live. */
-function isTerminalCompaction(snapshot: HostItemSnapshot): boolean {
+/** Running tools and compactions have a cancelled outcome in cold history. */
+function isSettledDuringTurn(snapshot: HostItemSnapshot): boolean {
   return (
-    snapshot.item.type === "contextCompaction" &&
+    (snapshot.item.type === "contextCompaction" || snapshot.item.type === "toolExecution") &&
     (snapshot.outcome.status === "succeeded" || snapshot.outcome.status === "failed")
   );
 }
@@ -606,13 +606,12 @@ export class V2Session implements HarnessSession {
     if (!old) {
       active.live.set(item.itemId, item);
       this.#emit({ type: "item.started", turnId: active.turnId, item });
-      if (isTerminalCompaction(snapshot)) this.#completeItem(active, snapshot);
-      return;
     }
-    if (isTerminalCompaction(snapshot)) {
+    if (isSettledDuringTurn(snapshot)) {
       this.#completeItem(active, snapshot);
       return;
     }
+    if (!old) return;
     if ((item.type === "agentMessage" || item.type === "reasoning") && "text" in old) {
       if (old.text.startsWith(item.text) && (!durable || !terminal)) return; // Durable text can trail transient deltas.
       if (!item.text.startsWith(old.text)) {
@@ -636,17 +635,6 @@ export class V2Session implements HarnessSession {
           itemId: item.itemId,
           update: { type: "text.append", text: delta },
         });
-    } else if (
-      item.type === "toolExecution" &&
-      item.output &&
-      JSON.stringify(item) !== JSON.stringify(old)
-    ) {
-      this.#emit({
-        type: "item.updated",
-        turnId: active.turnId,
-        itemId: item.itemId,
-        update: { type: "output.replace", output: item.output },
-      });
     }
     active.live.set(item.itemId, item);
   }

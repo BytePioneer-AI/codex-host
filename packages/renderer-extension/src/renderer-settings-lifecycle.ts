@@ -1,4 +1,14 @@
+import {
+  ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
+  ANNUAL_REPORT_PROMPT_GET_METHOD,
+  annualReportPromptGetResultSchema,
+} from "@codexhost/shared-contracts";
 import type { RendererUsageStatisticsRequest } from "./console/pages/usage-statistics.js";
+import {
+  openAnnualReportPromptDialog,
+  openStandaloneAnnualReportDialog,
+  type AnnualReportOverlayControl,
+} from "./console/annual-report/prompt-dialog.js";
 import type { RendererUsageStatisticsHostsProvider } from "./console/usage/usage-hosts.js";
 import type { RemoteConnectionsControl } from "./remote-connections-control.js";
 import type { LoadedSessionsClient } from "./settings/loaded-sessions-table.js";
@@ -47,6 +57,7 @@ import {
 
 const UPDATE_CHECK_TIMEOUT_MS = 5_000;
 const ANNOUNCEMENT_CHECK_TIMEOUT_MS = 20_000;
+const ANNUAL_PROMPT_RETRY_DELAY_MS = 3_500;
 const UPDATE_RETRY_DELAYS_MS = [1_000, 3_000, 10_000, 30_000] as const;
 const UPDATE_PERIODIC_REFRESH_MS = 15 * 60_000;
 const PLUGIN_PAGES_SYNC_INTERVAL_MS = 5_000;
@@ -116,7 +127,13 @@ export function installRendererSettingsLifecycle(
   let updateFallbackBanner: UpdateFallbackBannerControl | null = null;
   let announcementChecked = false;
   let announcementShown = false;
+  let announcementSettled = false;
   let activeAnnouncementDialog: ReleaseAnnouncementDialogHandle | null = null;
+  let annualPromptChecked = false;
+  let annualPromptShown = false;
+  let annualPromptRetryTimer: number | null = null;
+  let activeAnnualPromptDialog: AnnualReportOverlayControl | null = null;
+  let activeAnnualReportDialog: AnnualReportOverlayControl | null = null;
   let settingsOpen = false;
   let pluginPagesSyncTimer: number | null = null;
   let pluginPagesSyncGeneration = 0;
@@ -553,10 +570,19 @@ export function installRendererSettingsLifecycle(
       });
   };
 
+  const settleReleaseAnnouncement = (): void => {
+    if (disposed || announcementSettled) return;
+    announcementSettled = true;
+    checkAnnualReportPrompt();
+  };
+
   const checkReleaseAnnouncement = (): void => {
     if (disposed || announcementChecked || announcementShown) return;
     const client = options.getUpdateClient?.() ?? null;
-    if (!client?.getReleaseAnnouncement) return;
+    if (!client?.getReleaseAnnouncement) {
+      settleReleaseAnnouncement();
+      return;
+    }
     announcementChecked = true;
     const getAnnouncement = client.getReleaseAnnouncement.bind(client);
     const acknowledge = client.acknowledgeReleaseAnnouncement?.bind(client);
@@ -580,7 +606,11 @@ export function installRendererSettingsLifecycle(
     );
     void Promise.all([readWithTimeout, localeRequest?.catch(() => undefined)])
       .then(([result]) => {
-        if (disposed || announcementShown || !result?.unread || !result.announcement) return;
+        if (disposed || announcementShown) return;
+        if (!result?.unread || !result.announcement) {
+          settleReleaseAnnouncement();
+          return;
+        }
         const { announcement } = result;
         announcementShown = true;
         activeAnnouncementDialog = openReleaseAnnouncementDialog({
@@ -590,11 +620,106 @@ export function installRendererSettingsLifecycle(
           onClose() {
             activeAnnouncementDialog = null;
             void acknowledge?.({ version: announcement.version }).catch(() => undefined);
+            settleReleaseAnnouncement();
           },
         });
+        if (!activeAnnouncementDialog) {
+          settleReleaseAnnouncement();
+        }
       })
       .catch(() => {
         // Missing RPC, offline state, or invalid payloads remain silent and unacknowledged.
+        settleReleaseAnnouncement();
+      });
+  };
+
+  const clearAnnualPromptRetry = (): void => {
+    if (annualPromptRetryTimer !== null) {
+      ownerWindow.clearTimeout(annualPromptRetryTimer);
+      annualPromptRetryTimer = null;
+    }
+  };
+
+  const acknowledgeAnnualPrompt = (year: number): void => {
+    const requestUsage = options.requestUsageStatistics;
+    if (!requestUsage) return;
+    void requestUsage(ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD, { year }, "local").catch(
+      () => undefined,
+    );
+  };
+
+  const openAnnualReport = (year?: number): void => {
+    const requestUsage = options.requestUsageStatistics;
+    if (disposed || !requestUsage) return;
+    if (year !== undefined) acknowledgeAnnualPrompt(year);
+    activeAnnualReportDialog?.dispose();
+    activeAnnualReportDialog = openStandaloneAnnualReportDialog({
+      ...(year !== undefined ? { year } : {}),
+      locale,
+      ownerDocument: ownerWindow.document,
+      request: requestUsage,
+      getTargets: () => [{ hostId: "local", label: "Local" }],
+      onClose() {
+        activeAnnualReportDialog = null;
+      },
+    });
+  };
+
+  const presentAnnualReportPrompt = (year: number): void => {
+    if (disposed || annualPromptShown || activeAnnualReportDialog || activeAnnouncementDialog) {
+      return;
+    }
+    annualPromptShown = true;
+    activeAnnualPromptDialog = openAnnualReportPromptDialog({
+      year,
+      locale,
+      ownerDocument: ownerWindow.document,
+      onOpen() {
+        activeAnnualPromptDialog = null;
+        acknowledgeAnnualPrompt(year);
+        openAnnualReport(year);
+      },
+      onDismiss() {
+        activeAnnualPromptDialog = null;
+        acknowledgeAnnualPrompt(year);
+      },
+    });
+  };
+
+  const checkAnnualReportPrompt = (allowPendingRetry = true): void => {
+    if (disposed || annualPromptChecked || annualPromptShown) return;
+    const requestUsage = options.requestUsageStatistics;
+    if (!requestUsage) return;
+    annualPromptChecked = true;
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+    void Promise.all([
+      requestUsage(
+        ANNUAL_REPORT_PROMPT_GET_METHOD,
+        timeZone ? { timeZone } : {},
+        "local",
+        lifecycleController.signal,
+      ),
+      localeRequest?.catch(() => undefined),
+    ])
+      .then(([raw]) => {
+        if (disposed || annualPromptShown) return;
+        const parsed = annualReportPromptGetResultSchema.safeParse(raw);
+        if (!parsed.success) return;
+        if (parsed.data.shouldPrompt) {
+          presentAnnualReportPrompt(parsed.data.year);
+          return;
+        }
+        if (parsed.data.pending && !parsed.data.acknowledged && allowPendingRetry) {
+          clearAnnualPromptRetry();
+          annualPromptRetryTimer = ownerWindow.setTimeout(() => {
+            annualPromptRetryTimer = null;
+            annualPromptChecked = false;
+            checkAnnualReportPrompt(false);
+          }, ANNUAL_PROMPT_RETRY_DELAY_MS);
+        }
+      })
+      .catch(() => {
+        // Older Host without annual report prompt RPC stays silent.
       });
   };
 
@@ -636,6 +761,7 @@ export function installRendererSettingsLifecycle(
       starSidebarCard?.refresh();
       refreshUpdateIndicator();
       checkReleaseAnnouncement();
+      if (announcementSettled) checkAnnualReportPrompt();
       return refreshed;
     },
     dispose() {
@@ -649,8 +775,13 @@ export function installRendererSettingsLifecycle(
       clearPluginPagesSync();
       clearUpdateRetry();
       clearUpdatePeriodicRefresh();
+      clearAnnualPromptRetry();
       activeAnnouncementDialog?.dispose();
       activeAnnouncementDialog = null;
+      activeAnnualPromptDialog?.dispose();
+      activeAnnualPromptDialog = null;
+      activeAnnualReportDialog?.dispose();
+      activeAnnualReportDialog = null;
       updateFallbackBanner?.dispose();
       updateFallbackBanner = null;
       starSidebarCard?.dispose();

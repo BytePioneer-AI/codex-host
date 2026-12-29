@@ -335,9 +335,7 @@ import {
   harnessWebUiOpenParamsSchema,
   harnessWebUiOpenResultSchema,
   harnessModelSelectionStateSchema,
-  HARNESS_MODEL_LABEL_MAX_LENGTH,
   harnessModelRefSchema,
-  harnessThinkingOptionIdSchema,
   hostItemIdSchema,
   hostThreadIdSchema,
   hostTurnIdSchema,
@@ -365,7 +363,6 @@ import {
   THREAD_NAME_AUTO_SOURCE_PARAM,
   THREAD_STEER_STRICT_TARGET_PARAM,
   permissionModeFixedAtCreate,
-  HARNESS_PERMISSION_MODE_CATALOG_MAX_LENGTH,
   sameHarnessModelRef,
   type AccountCreditsSnapshot,
   type HarnessModelRef,
@@ -558,6 +555,10 @@ import {
   OfficialRuntimeScope,
   wasOfficialStatusProbeHistorySkipped,
 } from "./codex-runtime/official-runtime-scope.js";
+import {
+  inspectOfficialCodexTarget,
+  readOfficialCodexPermissionModes,
+} from "./codex-runtime/official-model-inspection.js";
 import { OfficialAdmissionError } from "./codex-runtime/official-work-gate.js";
 import { OfficialStartupError, officialStartupReason } from "./official-process-lifecycle.js";
 import type { HostUpdateCoordinator } from "./update-coordinator.js";
@@ -643,8 +644,6 @@ import {
   projectlessWorkspaceAllocationError,
 } from "./projectless-workspace.js";
 import {
-  canSelectCodexApproveForMe,
-  CODEX_APPROVE_FOR_ME_MODE,
   CODEX_DANGER_FULL_ACCESS_PROFILE,
   CODEX_READ_ONLY_PROFILE,
   CODEX_WORKSPACE_PROFILE,
@@ -671,21 +670,6 @@ export type ConsoleHostReply = { result: JsonValue } | { error: { code: number; 
 
 const SUBAGENT_TERMINAL_REFRESH_DELAYS_MS = [0, 50, 100, 150] as const;
 const THREAD_USAGE_UPDATED_METHOD = "codexhost/thread/usage/updated";
-const OFFICIAL_THINKING_LABELS = new Map([
-  ["none", "None"],
-  ["minimal", "Minimal"],
-  ["low", "Low"],
-  ["medium", "Medium"],
-  ["high", "High"],
-  ["xhigh", "Extra High"],
-  ["max", "Max"],
-  ["ultra", "Ultra"],
-]);
-const OFFICIAL_PERMISSION_LABELS = new Map([
-  [CODEX_READ_ONLY_PROFILE, "Read only"],
-  [CODEX_WORKSPACE_PROFILE, "Workspace write"],
-  [CODEX_DANGER_FULL_ACCESS_PROFILE, "Full access"],
-]);
 // Native Codex account quota is still pulled through its official API; keep
 // that reading briefly cached so concurrent Composer inspections coalesce.
 
@@ -730,6 +714,7 @@ import {
 import { ModelPriceCatalog } from "./model-prices.js";
 import { UsageMeasurementsStore } from "./usage-measurements-store.js";
 import { ObservedSessionUsage } from "./observed-session-usage.js";
+import type { AnnualReportService } from "./annual-report.js";
 import type { UsageStatistics, UsageStatisticsSource } from "./usage-statistics.js";
 import {
   CodexTurnProjector,
@@ -876,6 +861,7 @@ export interface AppServerHostOptions {
   modelPrices?: ModelPriceCatalog;
   /** Machine-wide usage statistics; one per runtime, read from the loaded Harness plugins. */
   usageStatistics?: UsageStatistics;
+  annualReport?: AnnualReportService;
   /** Persistent SWR cache for `purpose: "availability"` Harness inspections. */
   availabilityCache?: HarnessAvailabilityCache;
   /** Shared Harness Account snapshot cache; every Host of one runtime may share it. */
@@ -2566,6 +2552,7 @@ export class AppServerHost {
       launchSettings: this.#launchSettings,
       modelPrices: this.#modelPrices,
       usageStatistics: this.#options.usageStatistics,
+      annualReport: this.#options.annualReport,
       externalAdapters: this.#externalAdapters,
       probeCache: this.#probeCache,
       invalidateAvailability: (harnessId) => {
@@ -6665,208 +6652,10 @@ export class AppServerHost {
   async #inspectOfficialDelegationTarget(
     input: HarnessInspectInput,
   ): Promise<HarnessInspectResult> {
-    const response = await this.#requestOfficial("model/list", {});
-    if (isRecord(response.error)) {
-      throw new DelegationControlError(
-        "DELEGATION_FAILED",
-        typeof response.error.message === "string"
-          ? response.error.message
-          : "Official Model catalog could not be read",
-      );
-    }
-    const result = isRecord(response.result) ? response.result : null;
-    // Ask the official runtime whether an account is present instead of
-    // reading auth.json: credentials may live in a keyring, the
-    // environment, or a provider that needs no OpenAI auth. Only a
-    // server that requires OpenAI auth and reports no account counts as
-    // not logged in; an unimplemented or failing account/read leaves
-    // the previous ready behaviour in place.
-    const accountResponse = await this.#requestOfficial("account/read", {
-      refreshToken: false,
-    }).catch(() => undefined);
-    const account =
-      isRecord(accountResponse) && isRecord(accountResponse.result) ? accountResponse.result : null;
-    if (account?.requiresOpenaiAuth === true && account.account === null) {
-      return {
-        harnessId: input.harnessId,
-        inspection: {
-          status: "unavailable",
-          error: {
-            code: "authenticationRequired",
-            message: "Official Codex is not logged in. Run `codex login`, then try again.",
-            retryable: false,
-          },
-        },
-      };
-    }
-    const data = result && Array.isArray(result.data) ? result.data : [];
-    const thinkingById = new Map<ReturnType<typeof harnessThinkingOptionIdSchema.parse>, string>();
-    const models = data.flatMap((candidate) => {
-      if (
-        !isRecord(candidate) ||
-        typeof candidate.model !== "string" ||
-        candidate.model.length === 0
-      ) {
-        return [];
-      }
-      const supportedThinkingOptionIds = Array.isArray(candidate.supportedReasoningEfforts)
-        ? candidate.supportedReasoningEfforts.flatMap((option) => {
-            if (
-              !isRecord(option) ||
-              typeof option.reasoningEffort !== "string" ||
-              !option.reasoningEffort.trim()
-            ) {
-              return [];
-            }
-            const id = harnessThinkingOptionIdSchema.safeParse(option.reasoningEffort);
-            if (!id.success) return [];
-            thinkingById.set(id.data, OFFICIAL_THINKING_LABELS.get(id.data) ?? id.data);
-            return [id.data];
-          })
-        : [];
-      const serviceTiers = Array.isArray(candidate.serviceTiers)
-        ? candidate.serviceTiers.flatMap((tier) => (isRecord(tier) ? [tier.id] : []))
-        : [];
-      const label =
-        typeof candidate.displayName === "string" && candidate.displayName.trim()
-          ? candidate.displayName
-          : candidate.model;
-      const boundedLabel = label
-        .slice(0, HARNESS_MODEL_LABEL_MAX_LENGTH)
-        .replace(/[\uD800-\uDBFF]$/u, "");
-      const model = {
-        ref: officialCodexModelRef(candidate.model),
-        label: boundedLabel.trim() ? boundedLabel : "Codex",
-        ...(supportedThinkingOptionIds.length > 0 ? { supportedThinkingOptionIds } : {}),
-      };
-      const selections = [
-        {
-          ...model,
-          ...(serviceTiers.includes("priority")
-            ? { fastModel: officialCodexModelRef(candidate.model, "priority") }
-            : {}),
-        },
-      ];
-      if (serviceTiers.includes("ultrafast")) {
-        const suffix = " · Ultrafast";
-        const label = model.label
-          .slice(0, HARNESS_MODEL_LABEL_MAX_LENGTH - suffix.length)
-          .replace(/[\uD800-\uDBFF]$/u, "");
-        selections.push({
-          ...model,
-          ref: officialCodexModelRef(candidate.model, "ultrafast"),
-          label: label + suffix,
-        });
-      }
-      return selections;
+    return inspectOfficialCodexTarget({
+      input,
+      requestOfficial: (method, params) => this.#requestOfficial(method, params),
     });
-    const configResponse = await this.#requestOfficial("config/read", {
-      includeLayers: false,
-      ...(input.cwd ? { cwd: input.cwd } : {}),
-    }).catch(() => undefined);
-    const configResult =
-      isRecord(configResponse) &&
-      !isRecord(configResponse.error) &&
-      isRecord(configResponse.result) &&
-      isRecord(configResponse.result.config)
-        ? configResponse.result.config
-        : undefined;
-    const configuredModelId =
-      typeof configResult?.model === "string" && configResult.model.trim().length > 0
-        ? configResult.model.trim()
-        : undefined;
-    const configuredThinkingRaw =
-      typeof configResult?.model_reasoning_effort === "string" &&
-      configResult.model_reasoning_effort.trim().length > 0
-        ? configResult.model_reasoning_effort.trim()
-        : undefined;
-    const configuredThinkingParsed =
-      configuredThinkingRaw !== undefined
-        ? harnessThinkingOptionIdSchema.safeParse(configuredThinkingRaw)
-        : undefined;
-    const configuredThinking = configuredThinkingParsed?.success
-      ? configuredThinkingParsed.data
-      : undefined;
-    const configuredRefResult =
-      configuredModelId !== undefined
-        ? harnessModelRefSchema.safeParse({ id: configuredModelId })
-        : undefined;
-    const configuredRef = configuredRefResult?.success ? configuredRefResult.data : undefined;
-    if (
-      configuredRef &&
-      !models.some((candidate) => sameHarnessModelRef(candidate.ref, configuredRef))
-    ) {
-      const boundedLabel = configuredRef.id
-        .slice(0, HARNESS_MODEL_LABEL_MAX_LENGTH)
-        .replace(/[\uD800-\uDBFF]$/u, "");
-      models.unshift({
-        ref: configuredRef,
-        label: boundedLabel.trim() ? boundedLabel : "Codex",
-      });
-    }
-    const defaultEntry = data.find(
-      (candidate) => isRecord(candidate) && candidate.isDefault === true,
-    );
-    const defaultModel =
-      configuredRef ??
-      (isRecord(defaultEntry) && typeof defaultEntry.model === "string"
-        ? officialCodexModelRef(defaultEntry.model)
-        : undefined);
-    const defaultModelEntry =
-      (defaultModel
-        ? data.find((candidate) => isRecord(candidate) && candidate.model === defaultModel.id)
-        : undefined) ?? defaultEntry;
-    const modelDefaultThinkingRaw =
-      isRecord(defaultModelEntry) &&
-      typeof defaultModelEntry.defaultReasoningEffort === "string" &&
-      defaultModelEntry.defaultReasoningEffort.trim().length > 0
-        ? defaultModelEntry.defaultReasoningEffort.trim()
-        : undefined;
-    const modelDefaultThinkingParsed =
-      modelDefaultThinkingRaw !== undefined
-        ? harnessThinkingOptionIdSchema.safeParse(modelDefaultThinkingRaw)
-        : undefined;
-    const modelDefaultThinking = modelDefaultThinkingParsed?.success
-      ? modelDefaultThinkingParsed.data
-      : undefined;
-    const defaultCatalogModel = defaultModel
-      ? models.find((candidate) => sameHarnessModelRef(candidate.ref, defaultModel))
-      : undefined;
-    const defaultSupportedThinking = defaultCatalogModel?.supportedThinkingOptionIds;
-    const configuredThinkingSupportedByDefault =
-      configuredThinking !== undefined &&
-      thinkingById.has(configuredThinking) &&
-      (defaultSupportedThinking === undefined ||
-        defaultSupportedThinking.length === 0 ||
-        defaultSupportedThinking.includes(configuredThinking));
-    const defaultThinkingOptionId = configuredThinkingSupportedByDefault
-      ? configuredThinking
-      : modelDefaultThinking !== undefined && thinkingById.has(modelDefaultThinking)
-        ? modelDefaultThinking
-        : configuredThinking !== undefined && thinkingById.has(configuredThinking)
-          ? configuredThinking
-          : undefined;
-    return {
-      harnessId: input.harnessId,
-      inspection: {
-        status: "ready",
-        catalog: {
-          models,
-          ...(defaultModel ? { defaultModel } : {}),
-          thinkingOptions: [...thinkingById].map(([id, label]) => ({ id, label })),
-          ...(defaultThinkingOptionId ? { defaultThinkingOptionId } : {}),
-        },
-        capabilities: {
-          configuration: {
-            selectModel: models.length > 0,
-            selectThinkingOption: thinkingById.size > 0,
-            selectPermissionMode: false,
-            permissionModeScope: "live",
-          },
-          history: { fork: true, forkAcrossCwd: true, rollbackLastTurn: true },
-        },
-      },
-    };
   }
 
   async #startOfficialRoleThread(
@@ -9550,41 +9339,11 @@ export class AppServerHost {
           ...(params.data.cwd ? { cwd: params.data.cwd } : {}),
         });
         if (inspection.status === "ready") {
-          const response = await this.#requestOfficial(
-            "permissionProfile/list",
-            params.data.cwd ? { cwd: params.data.cwd } : {},
-          );
-          if (isRecord(response.error)) throw new Error(String(response.error.message));
-          const profiles =
-            isRecord(response.result) && Array.isArray(response.result.data)
-              ? response.result.data.filter(
-                  (profile): profile is JsonObject => isRecord(profile) && profile.allowed === true,
-                )
-              : [];
-          const modes = profiles.map((profile) => ({
-            id: profile.id,
-            label:
-              typeof profile.id === "string"
-                ? (OFFICIAL_PERMISSION_LABELS.get(profile.id) ?? profile.id.replace(/^:/u, ""))
-                : profile.id,
-            ...(profile.id === CODEX_DANGER_FULL_ACCESS_PROFILE ? { dangerous: true } : {}),
-            ...(typeof profile.description === "string" && profile.description
-              ? { description: profile.description }
-              : {}),
-          }));
-          const workspaceIndex = modes.findIndex((mode) => mode.id === CODEX_WORKSPACE_PROFILE);
-          if (workspaceIndex >= 0 && modes.length < HARNESS_PERMISSION_MODE_CATALOG_MAX_LENGTH) {
-            const requirements = await this.#requestOfficial("configRequirements/read", {}).catch(
-              () => undefined,
-            );
-            if (canSelectCodexApproveForMe(requirements?.result))
-              modes.splice(workspaceIndex + 1, 0, {
-                id: CODEX_APPROVE_FOR_ME_MODE,
-                label: "Approve for me",
-                description:
-                  "Allow workspace edits and automatically review eligible approval requests.",
-              });
-          }
+          const modes = await readOfficialCodexPermissionModes({
+            ...(params.data.cwd ? { cwd: params.data.cwd } : {}),
+            requestOfficial: (method, requestParams) =>
+              this.#requestOfficial(method, requestParams),
+          });
           inspection = harnessInspectionSchema.parse({
             ...inspection,
             capabilities: {
@@ -9601,14 +9360,15 @@ export class AppServerHost {
           rpcEnvelope(request, { result: jsonValueSchema.parse(inspection) }),
         );
       } catch (error) {
+        const notInstalled = error instanceof OfficialAdmissionError;
         await this.#writer.json(
           rpcEnvelope(request, {
             result: {
-              status: error instanceof OfficialAdmissionError ? "notInstalled" : "error",
+              status: notInstalled ? "notInstalled" : "error",
               error: {
                 code: "unavailable",
                 message: errorMessage(error),
-                retryable: false,
+                retryable: !notInstalled,
               },
             },
           }),

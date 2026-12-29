@@ -182,6 +182,7 @@ export function DesktopScreenshotViewer({
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
+      exportOp.current++;
       document.body.style.overflow = previous;
       clearTimeout(blurTimer.current);
     };
@@ -280,8 +281,9 @@ export function DesktopScreenshotViewer({
     const node = canvas.current;
     const context = node?.getContext("2d");
     if (node === null || !context || bitmap === undefined) return;
-    node.width = bitmap.naturalWidth;
-    node.height = bitmap.naturalHeight;
+    if (node.width !== bitmap.naturalWidth) node.width = bitmap.naturalWidth;
+    if (node.height !== bitmap.naturalHeight) node.height = bitmap.naturalHeight;
+    context.clearRect(0, 0, node.width, node.height);
     context.drawImage(bitmap, 0, 0);
     for (const mark of draft === undefined ? marks : [...marks, draft])
       drawAnnotation(context, mark, strokeWidth);

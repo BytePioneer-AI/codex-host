@@ -1,0 +1,999 @@
+// @vitest-environment jsdom
+import {
+  ANNUAL_REPORT_METHOD,
+  classifyAnnualReport,
+  type AnnualReportResult,
+} from "@codexhost/shared-contracts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { createAnnualReportDialog } from "../../src/console/annual-report/dialog.js";
+import {
+  ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE,
+  openAnnualReportPromptDialog,
+} from "../../src/console/annual-report/prompt-dialog.js";
+import {
+  annualReportFileName,
+  renderAnnualReportPngBlob,
+  renderAnnualReportToCanvas,
+} from "../../src/console/annual-report/export-image.js";
+import {
+  buildAnnualPagePlan,
+  type AnnualReportFormatContext,
+} from "../../src/console/annual-report/model.js";
+import { consoleMessages } from "../../src/console/messages.js";
+import {
+  createUsageStatisticsPage,
+  type RendererUsageStatisticsRequest,
+} from "../../src/console/pages/usage-statistics.js";
+import { RendererSettingsPageScope } from "../../src/settings/core.js";
+
+function makeBaseReport(overrides: Partial<AnnualReportResult> = {}): AnnualReportResult {
+  const daily = Array.from({ length: 120 }, (_, i) => {
+    const month = String((i % 12) + 1).padStart(2, "0");
+    const day = String(((i * 3) % 28) + 1).padStart(2, "0");
+    return {
+      date: `2026-${month}-${day}`,
+      requests: 120 + (i % 40),
+      tokens: 4_500_000 + i * 100_000,
+      costUsd: 12.5,
+    };
+  });
+  return {
+    year: 2026,
+    from: "2026-01-01",
+    to: "2026-12-31",
+    timeZone: "Asia/Shanghai",
+    availableYears: [2026, 2025],
+    reading: { complete: true, sources: 4, read: 4 },
+    failures: [],
+    totals: {
+      requests: 34_289,
+      inputTokens: 1_280_000_000,
+      cachedInputTokens: 1_060_000_000,
+      cacheWriteInputTokens: 130_000_000,
+      cacheWrite1hInputTokens: 20_000_000,
+      cacheKnownInputTokens: 1_280_000_000,
+      cacheHitCachedInputTokens: 1_060_000_000,
+      cacheHitInputTokens: 1_186_000_000,
+      outputTokens: 200_000_000,
+      reasoningOutputTokens: 90_000_000,
+      costUsd: 1842,
+      cacheSavedUsd: 642,
+      pricedRequests: 34_000,
+      unpricedRequests: 289,
+      unmeteredRequests: 0,
+      totalSessions: 412,
+      totalTurns: 9_820,
+    },
+    credits: [],
+    daily,
+    monthly: Array.from({ length: 12 }, (_, idx) => ({
+      month: idx + 1,
+      byHarness: [
+        { harness: "codex", requests: 1200, tokens: 50_000_000, costUsd: 65 },
+        { harness: "claude-code", requests: 950, tokens: 42_000_000, costUsd: 55 },
+        { harness: "antigravity", requests: 450, tokens: 20_000_000, costUsd: 24 },
+      ],
+    })),
+    hourly: Array.from({ length: 24 }, (_, hour) => ({
+      hour,
+      requests: hour >= 23 || hour < 3 ? 2200 : 800,
+      tokens: 10_000_000,
+    })),
+    clock: {
+      weekdayRequests: 24_000,
+      weekendRequests: 10_289,
+      lateNightRequests: 9_600,
+      earlyMorningRequests: 1_200,
+      peakHour: 23,
+      latestNightTime: "02:14",
+      latestNightScore: 1574,
+    },
+    streaks: {
+      activeDays: 312,
+      longestStreak: 142,
+      peakDay: {
+        date: "2026-11-14",
+        tokens: 64_200_000,
+        requests: 412,
+        costUsd: 78.5,
+      },
+    },
+    byHarness: [
+      { harness: "codex", requests: 14_000, tokens: 600_000_000, costUsd: 780, sessions: 170 },
+      {
+        harness: "claude-code",
+        requests: 12_000,
+        tokens: 520_000_000,
+        costUsd: 640,
+        sessions: 140,
+      },
+      { harness: "antigravity", requests: 5_400, tokens: 240_000_000, costUsd: 290, sessions: 70 },
+      { harness: "pi", requests: 2_889, tokens: 120_000_000, costUsd: 132, sessions: 32 },
+    ],
+    byModel: [
+      {
+        model: "claude-sonnet-4.5",
+        harness: "claude-code",
+        requests: 13_000,
+        tokens: 560_000_000,
+        reasoningTokens: 42_000_000,
+        costUsd: 720,
+        unpricedRequests: 0,
+      },
+      {
+        model: "gpt-5.3-codex",
+        harness: "codex",
+        requests: 11_000,
+        tokens: 460_000_000,
+        reasoningTokens: 32_000_000,
+        costUsd: 590,
+        unpricedRequests: 0,
+      },
+      {
+        model: "gemini-3-pro",
+        harness: "antigravity",
+        requests: 5_000,
+        tokens: 240_000_000,
+        reasoningTokens: 16_000_000,
+        costUsd: 310,
+        unpricedRequests: 0,
+      },
+    ],
+    totalModels: 14,
+    byProject: [
+      {
+        project: "/work/secret-alpha-repo",
+        requests: 12_000,
+        tokens: 560_000_000,
+        costUsd: 612,
+        topHarness: "codex",
+      },
+      {
+        project: "/work/billing-core",
+        requests: 9_000,
+        tokens: 390_000_000,
+        costUsd: 418,
+        topHarness: "claude-code",
+      },
+      {
+        project: "/work/relay-edge",
+        requests: 6_200,
+        tokens: 280_000_000,
+        costUsd: 305,
+        topHarness: "antigravity",
+      },
+    ],
+    totalProjects: 12,
+    topSessions: [
+      {
+        harness: "codex",
+        sessionId: "epic-1",
+        title: "Confidential Gateway Rewrite",
+        project: "/work/secret-alpha-repo",
+        models: ["gpt-5.3-codex", "claude-sonnet-4.5", "o3-pro"],
+        firstAtMs: 1_760_000_000_000,
+        lastAtMs: 1_760_023_400_000,
+        durationMs: 23_400_000,
+        requests: 148,
+        turns: 92,
+        tokens: 42_000_000,
+        costUsd: 95,
+        contextUsagePercent: 98,
+      },
+    ],
+    performance: {
+      peakTps: 248,
+      avgTps: 112,
+      tpsOutputTokensSum: 1_000_000,
+      tpsDurationMsSum: 9_000_000,
+      avgTtftMs: 1200,
+      ttftSumMs: 120_000,
+      ttftSamples: 100,
+      maxContextUsagePercent: 98,
+      maxContextUsedTokens: 196_000,
+      maxContextWindowTokens: 200_000,
+      measuredSessions: 80,
+    },
+    collaboration: {
+      handoffsTotal: 48,
+      topHandoffPairs: [
+        { sourceHarness: "claude-code", targetHarness: "codex", count: 23 },
+        { sourceHarness: "codex", targetHarness: "antigravity", count: 15 },
+      ],
+      delegationsTotal: 64,
+      maxDelegationTreeSize: 12,
+      forksTotal: 22,
+      sideChatsTotal: 12,
+      subagentsTotal: 32,
+      groupRoomsActive: 19,
+      groupAgentMessages: 642,
+      groupMaxHops: 14,
+      groupTopSpeaker: { name: "Codex", harness: "codex", messages: 280 },
+      scheduleRunsTotal: 128,
+      scheduleSucceededRuns: 123,
+      scheduleNightRuns: 54,
+      topRole: { slug: "code-reviewer", name: "代码审查官", count: 37 },
+      uiCardsTotal: 32,
+      uiCardsSubmitted: 28,
+    },
+    ...overrides,
+  };
+}
+
+function makeCreditsU3Report(): AnnualReportResult {
+  const base = makeBaseReport();
+  return {
+    ...base,
+    totals: {
+      ...base.totals,
+      requests: 18_420,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      cacheWriteInputTokens: 0,
+      cacheWrite1hInputTokens: 0,
+      cacheKnownInputTokens: 0,
+      cacheHitCachedInputTokens: 0,
+      cacheHitInputTokens: 0,
+      outputTokens: 0,
+      reasoningOutputTokens: 0,
+      costUsd: 0,
+      cacheSavedUsd: 0,
+      pricedRequests: 0,
+      unpricedRequests: 0,
+      unmeteredRequests: 18_420,
+      totalSessions: 412,
+    },
+    credits: [
+      {
+        harness: "qoder",
+        model: "Qwen3.8-Flash",
+        credits: 12_840,
+        reportedRequests: 11_000,
+        requests: 11_000,
+      },
+      {
+        harness: "workbuddy",
+        model: "default-model",
+        credits: 4_320,
+        reportedRequests: 7_420,
+        requests: 7_420,
+      },
+    ],
+    byHarness: [
+      { harness: "qoder", requests: 11_000, tokens: 0, costUsd: 0, sessions: 260 },
+      { harness: "workbuddy", requests: 7_420, tokens: 0, costUsd: 0, sessions: 152 },
+    ],
+    byModel: [
+      {
+        model: "Qwen3.8-Flash",
+        harness: "qoder",
+        requests: 11_000,
+        tokens: 0,
+        reasoningTokens: 0,
+        costUsd: 0,
+        unpricedRequests: 0,
+      },
+      {
+        model: "default-model",
+        harness: "workbuddy",
+        requests: 7_420,
+        tokens: 0,
+        reasoningTokens: 0,
+        costUsd: 0,
+        unpricedRequests: 0,
+      },
+    ],
+    byProject: [
+      {
+        project: "/work/internal-erp",
+        requests: 9_500,
+        tokens: 0,
+        costUsd: 0,
+        topHarness: "qoder",
+      },
+    ],
+    daily: base.daily.map((d) => ({ ...d, tokens: 0, costUsd: 0 })),
+    streaks: {
+      activeDays: 245,
+      longestStreak: 68,
+      peakDay: { date: "2026-08-19", tokens: 0, requests: 310, costUsd: 0 },
+    },
+    topSessions: [],
+    performance: {
+      ...base.performance,
+      peakTps: null,
+      avgTps: null,
+      avgTtftMs: null,
+      maxContextUsagePercent: null,
+    },
+    collaboration: {
+      handoffsTotal: 0,
+      topHandoffPairs: [],
+      delegationsTotal: 0,
+      maxDelegationTreeSize: 0,
+      forksTotal: 0,
+      sideChatsTotal: 0,
+      subagentsTotal: 0,
+      groupRoomsActive: 0,
+      groupAgentMessages: 0,
+      groupMaxHops: 0,
+      groupTopSpeaker: null,
+      scheduleRunsTotal: 0,
+      scheduleSucceededRuns: 0,
+      scheduleNightRuns: 0,
+      topRole: null,
+      uiCardsTotal: 0,
+      uiCardsSubmitted: 0,
+    },
+  };
+}
+
+function makeLightU6Report(): AnnualReportResult {
+  const base = makeBaseReport();
+  return {
+    ...base,
+    totals: {
+      ...base.totals,
+      requests: 42,
+      inputTokens: 1_200_000,
+      cachedInputTokens: 700_000,
+      cacheWriteInputTokens: 80_000,
+      cacheHitCachedInputTokens: 700_000,
+      cacheHitInputTokens: 1_100_000,
+      outputTokens: 180_000,
+      reasoningOutputTokens: 10_000,
+      costUsd: 12.4,
+      cacheSavedUsd: 4.2,
+      pricedRequests: 42,
+      unpricedRequests: 0,
+      totalSessions: 6,
+      totalTurns: 42,
+    },
+    daily: base.daily.slice(0, 5),
+    streaks: {
+      activeDays: 5,
+      longestStreak: 3,
+      peakDay: { date: "2026-12-20", tokens: 400_000, requests: 12, costUsd: 3.1 },
+    },
+    byHarness: [
+      { harness: "claude-code", requests: 42, tokens: 1_380_000, costUsd: 12.4, sessions: 6 },
+    ],
+    byModel: [
+      {
+        model: "claude-sonnet-4.5",
+        harness: "claude-code",
+        requests: 42,
+        tokens: 1_380_000,
+        reasoningTokens: 10_000,
+        costUsd: 12.4,
+        unpricedRequests: 0,
+      },
+    ],
+    totalModels: 1,
+    byProject: [
+      { project: "/work/my-side-project", requests: 42, tokens: 1_380_000, costUsd: 12.4 },
+    ],
+    totalProjects: 1,
+    topSessions: [],
+    collaboration: {
+      handoffsTotal: 0,
+      topHandoffPairs: [],
+      delegationsTotal: 0,
+      maxDelegationTreeSize: 0,
+      forksTotal: 0,
+      sideChatsTotal: 0,
+      subagentsTotal: 0,
+      groupRoomsActive: 0,
+      groupAgentMessages: 0,
+      groupMaxHops: 0,
+      groupTopSpeaker: null,
+      scheduleRunsTotal: 0,
+      scheduleSucceededRuns: 0,
+      scheduleNightRuns: 0,
+      topRole: null,
+      uiCardsTotal: 0,
+      uiCardsSubmitted: 0,
+    },
+  };
+}
+
+function makeEmptyU0Report(): AnnualReportResult {
+  const light = makeLightU6Report();
+  return {
+    ...light,
+    totals: {
+      ...light.totals,
+      requests: 0,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      cacheWriteInputTokens: 0,
+      cacheWrite1hInputTokens: 0,
+      cacheKnownInputTokens: 0,
+      cacheHitCachedInputTokens: 0,
+      cacheHitInputTokens: 0,
+      outputTokens: 0,
+      reasoningOutputTokens: 0,
+      costUsd: 0,
+      cacheSavedUsd: 0,
+      pricedRequests: 0,
+      unpricedRequests: 0,
+      unmeteredRequests: 0,
+      totalSessions: 0,
+      totalTurns: 0,
+    },
+    credits: [],
+    daily: [],
+    monthly: Array.from({ length: 12 }, (_, idx) => ({ month: idx + 1, byHarness: [] })),
+    hourly: Array.from({ length: 24 }, (_, hour) => ({ hour, requests: 0, tokens: 0 })),
+    clock: {
+      weekdayRequests: 0,
+      weekendRequests: 0,
+      lateNightRequests: 0,
+      earlyMorningRequests: 0,
+      peakHour: null,
+      latestNightTime: null,
+      latestNightScore: null,
+    },
+    streaks: { activeDays: 0, longestStreak: 0, peakDay: null },
+    byHarness: [],
+    byModel: [],
+    totalModels: 0,
+    byProject: [],
+    totalProjects: 0,
+    topSessions: [],
+  };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+}
+
+describe("Annual Report Journal UI & Canvas 2D Export", () => {
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    if (typeof HTMLDialogElement !== "undefined") {
+      if (typeof HTMLDialogElement.prototype.showModal !== "function") {
+        HTMLDialogElement.prototype.showModal = function showModal() {
+          this.setAttribute("open", "");
+        };
+      }
+      if (typeof HTMLDialogElement.prototype.close !== "function") {
+        HTMLDialogElement.prototype.close = function close() {
+          this.removeAttribute("open");
+        };
+      }
+    }
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("plans dynamic pages per user profile (U1, U3, U6, U0)", () => {
+    const u1 = makeBaseReport();
+    const u1Class = classifyAnnualReport(u1);
+    expect(u1Class.profile).toBe("U1_multi_agent");
+    expect(buildAnnualPagePlan(u1, u1Class)).toEqual([
+      "ticket",
+      "partners",
+      "compute",
+      "calendar",
+      "migration",
+      "reasoning",
+      "group-chat",
+      "collaboration",
+      "poster",
+    ]);
+
+    const u3 = makeCreditsU3Report();
+    const u3Class = classifyAnnualReport(u3);
+    expect(u3Class.profile).toBe("U3_credits_unpriced");
+    expect(buildAnnualPagePlan(u3, u3Class)).not.toContain("group-chat");
+    expect(buildAnnualPagePlan(u3, u3Class)).not.toContain("collaboration");
+    expect(buildAnnualPagePlan(u3, u3Class)).toContain("compute");
+
+    const u6 = makeLightU6Report();
+    const u6Class = classifyAnnualReport(u6);
+    expect(u6Class.profile).toBe("U6_light_newcomer");
+    expect(buildAnnualPagePlan(u6, u6Class)).toEqual(["ticket", "light-partner", "poster"]);
+
+    const u0 = makeEmptyU0Report();
+    const u0Class = classifyAnnualReport(u0);
+    expect(u0Class.profile).toBe("U0_empty");
+    expect(buildAnnualPagePlan(u0, u0Class)).toEqual(["empty"]);
+  });
+
+  it("never renders $ amounts for U3 pure credits users and separates credits per Harness", async () => {
+    const controller = new AbortController();
+    const u3 = makeCreditsU3Report();
+    const dialog = createAnnualReportDialog({
+      document,
+      messages: consoleMessages("zh-CN").usageStatistics,
+      locale: "zh-CN",
+      timeZone: "Asia/Shanghai",
+      signal: controller.signal,
+      request: async () => u3,
+      getTargets: () => [{ hostId: "local", label: "本机" }],
+      harnessName: (id) => (id === "qoder" ? "Qoder" : id === "workbuddy" ? "WorkBuddy" : id),
+    });
+    document.body.append(dialog.element);
+    dialog.open(2026);
+    await flushMicrotasks();
+
+    // Walk every story page and verify zero '$' appears anywhere
+    const dots = [...dialog.element.querySelectorAll<HTMLButtonElement>("[data-annual-dot]")];
+    expect(dots.length).toBeGreaterThanOrEqual(4);
+    let sawCredits = false;
+    for (const dot of dots) {
+      dot.click();
+      const text = dialog.element.textContent ?? "";
+      expect(text).not.toContain("$");
+      if (text.includes("12,840 credits") && text.includes("4,320 credits")) {
+        sawCredits = true;
+      }
+    }
+    expect(sawCredits).toBe(true);
+
+    // Confirm 16:9 spread controls are completely removed
+    expect(dialog.element.querySelector('[data-annual-view-btn="spread"]')).toBeNull();
+    expect(dialog.element.querySelector('[data-annual-export="spread"]')).toBeNull();
+    controller.abort();
+  });
+
+  it("redacts all $ amounts and real project/session/machine names when Privacy Shield is enabled", async () => {
+    const controller = new AbortController();
+    const reportA = makeBaseReport();
+    const reportB = makeBaseReport({
+      totals: { ...reportA.totals, requests: 4000, costUsd: 210 },
+    });
+    const dialog = createAnnualReportDialog({
+      document,
+      messages: consoleMessages("zh-CN").usageStatistics,
+      locale: "zh-CN",
+      timeZone: "Asia/Shanghai",
+      signal: controller.signal,
+      request: async (_method, _params, hostId) => (hostId === "local" ? reportA : reportB),
+      getTargets: () => [
+        { hostId: "local", label: "Alice-MacBook-Pro" },
+        { hostId: "peer-1", label: "Studio-Vault" },
+      ],
+      harnessName: (id) => id,
+    });
+    document.body.append(dialog.element);
+    dialog.open(2026);
+    await flushMicrotasks();
+
+    // Enable both privacy shields
+    dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="hideCost"]')?.click();
+    dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
+
+    const dots = [...dialog.element.querySelectorAll<HTMLButtonElement>("[data-annual-dot]")];
+    expect(dots.length).toBe(9);
+
+    let sawMaskedProject = false;
+    let sawMaskedSession = false;
+    let sawMaskedMachine = false;
+    for (const dot of dots) {
+      dot.click();
+      const text = dialog.element.textContent ?? "";
+      expect(text).not.toContain("$");
+      expect(text).not.toContain("secret-alpha-repo");
+      expect(text).not.toContain("billing-core");
+      expect(text).not.toContain("Confidential Gateway Rewrite");
+      expect(text).not.toContain("Alice-MacBook-Pro");
+      expect(text).not.toContain("Studio-Vault");
+      if (text.includes("核心项目 A")) sawMaskedProject = true;
+      if (text.includes("史诗战役 #1")) sawMaskedSession = true;
+      if (text.includes("工作设备 #1")) sawMaskedMachine = true;
+    }
+    expect(sawMaskedProject).toBe(true);
+    expect(sawMaskedSession).toBe(true);
+    expect(sawMaskedMachine).toBe(true);
+
+    // Poster page renders privacy shield badge, anonymized bars, and triple mini-stubs
+    dialog.element.querySelector<HTMLButtonElement>('[data-annual-dot="poster"]')?.click();
+    expect(dialog.element.querySelector('[data-privacy-shield="active"]')).not.toBeNull();
+    expect(dialog.element.querySelectorAll(".ar-stub-triple .ar-mini-stub").length).toBe(3);
+    expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
+      "金额与项目名已自动隐藏 · 可放心分享",
+    );
+
+    // Toggle to cost-only and names-only to verify footer copy tracks active toggles
+    dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
+    expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
+      "金额已自动隐藏 · 可放心分享",
+    );
+    dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="hideCost"]')?.click();
+    dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
+    expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
+      "项目名已自动脱敏 · 可放心分享",
+    );
+    controller.abort();
+  });
+
+  it("handles U6 light newcomer and U0 empty states gracefully", async () => {
+    const controller = new AbortController();
+    const u6 = makeLightU6Report();
+    const dialog = createAnnualReportDialog({
+      document,
+      messages: consoleMessages("zh-CN").usageStatistics,
+      locale: "zh-CN",
+      timeZone: "Asia/Shanghai",
+      signal: controller.signal,
+      request: async () => u6,
+      getTargets: () => [{ hostId: "local", label: "本机" }],
+      harnessName: (id) => (id === "claude-code" ? "Claude Code" : id),
+    });
+    document.body.append(dialog.element);
+    dialog.open(2026);
+    await flushMicrotasks();
+
+    const dots = dialog.element.querySelectorAll("[data-annual-dot]");
+    expect(dots.length).toBe(3);
+    expect(dialog.element.querySelector('[data-annual-page="ticket"]')).not.toBeNull();
+    dialog.element.querySelector<HTMLButtonElement>('[data-annual-dot="light-partner"]')?.click();
+    expect(dialog.element.textContent).toContain("Claude Code");
+    expect(dialog.element.textContent).toContain("my-side-project");
+    controller.abort();
+
+    // U0 empty state
+    const emptyCtrl = new AbortController();
+    const emptyDialog = createAnnualReportDialog({
+      document,
+      messages: consoleMessages("en").usageStatistics,
+      locale: "en",
+      timeZone: "UTC",
+      signal: emptyCtrl.signal,
+      request: async () => makeEmptyU0Report(),
+      getTargets: () => [{ hostId: "local", label: "Local" }],
+      harnessName: (id) => id,
+    });
+    document.body.append(emptyDialog.element);
+    emptyDialog.open(2026);
+    await flushMicrotasks();
+    expect(emptyDialog.element.querySelector('[data-annual-page="empty"]')).not.toBeNull();
+    expect(emptyDialog.element.querySelector("[data-annual-export]")).toBeNull();
+    emptyCtrl.abort();
+  });
+
+  it("supports Day/Night skin toggle, keyboard Arrow/Esc navigation, and incomplete polling", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    let callCount = 0;
+    const dialog = createAnnualReportDialog({
+      document,
+      messages: consoleMessages("zh-CN").usageStatistics,
+      locale: "zh-CN",
+      timeZone: "Asia/Shanghai",
+      signal: controller.signal,
+      request: async () => {
+        callCount += 1;
+        return makeBaseReport({
+          reading: { complete: callCount >= 2, sources: 4, read: callCount >= 2 ? 4 : 2 },
+        });
+      },
+      getTargets: () => [{ hostId: "local", label: "本机" }],
+      harnessName: (id) => id,
+    });
+    document.body.append(dialog.element);
+    dialog.open(2026);
+    await flushMicrotasks();
+
+    expect(callCount).toBe(1);
+    expect(dialog.element.querySelector(".ar-scanning")).not.toBeNull();
+
+    // Advance timer for automatic follow-up poll
+    await vi.advanceTimersByTimeAsync(1_600);
+    await flushMicrotasks();
+    expect(callCount).toBe(2);
+    expect(dialog.element.querySelector(".ar-scanning")).toBeNull();
+
+    // Toggle Night skin
+    dialog.element.querySelector<HTMLButtonElement>('[data-annual-theme-btn="night"]')?.click();
+    expect(dialog.element.dataset.arTheme).toBe("night");
+
+    // Keyboard ArrowRight / ArrowLeft
+    expect(dialog.element.querySelector('[data-annual-page="ticket"]')).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(dialog.element.querySelector('[data-annual-page="partners"]')).not.toBeNull();
+    expect(dialog.element.querySelectorAll(".ar-robot-card").length).toBe(4);
+    expect(dialog.element.querySelectorAll(".ar-month-chevron").length).toBe(12);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    expect(dialog.element.querySelector('[data-annual-page="ticket"]')).not.toBeNull();
+
+    // Keyboard Escape closes dialog
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(dialog.element.hasAttribute("open")).toBe(false);
+    controller.abort();
+  });
+
+  it("renders 2x PNG vertical poster canvas while honoring privacy redaction and midnight visuals", async () => {
+    const drawnTexts: string[] = [];
+    const fakeCtx = {
+      scale: vi.fn(),
+      fillRect: vi.fn(),
+      strokeRect: vi.fn(),
+      beginPath: vi.fn(),
+      closePath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      arcTo: vi.fn(),
+      arc: vi.fn(),
+      ellipse: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      bezierCurveTo: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      clip: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      setLineDash: vi.fn(),
+      createLinearGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+      measureText: vi.fn((text: string) => ({ width: text.length * 8 })),
+      fillText: vi.fn((text: string) => {
+        drawnTexts.push(String(text));
+      }),
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      font: "",
+      textAlign: "left",
+      textBaseline: "top",
+      shadowColor: "",
+      shadowBlur: 0,
+      shadowOffsetY: 0,
+    };
+
+    const origCreate = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation(((tag: string) => {
+      const el = origCreate(tag);
+      if (tag === "canvas") {
+        Object.defineProperty(el, "getContext", {
+          value: () => fakeCtx,
+        });
+        Object.defineProperty(el, "toBlob", {
+          value: (cb: (b: Blob | null) => void) =>
+            cb(new Blob(["png-bytes"], { type: "image/png" })),
+        });
+      }
+      return el;
+    }) as typeof document.createElement);
+
+    const report = makeBaseReport();
+    const classification = classifyAnnualReport(report);
+    const ctx: AnnualReportFormatContext = {
+      locale: "zh-CN",
+      timeZone: "Asia/Shanghai",
+      messages: consoleMessages("zh-CN").usageStatistics.annualReport,
+      harnessName: (id) => id,
+      modelName: (m) => m,
+      projectName: (p) => p.split("/").at(-1) ?? p,
+    };
+
+    const privacyCanvas = renderAnnualReportToCanvas({
+      report,
+      classification,
+      ctx,
+      theme: "day",
+      privacy: { hideCost: true, maskNames: true },
+      scale: 2,
+      document,
+    });
+    expect(privacyCanvas.width).toBe(1080);
+    expect(privacyCanvas.height).toBe(1920);
+
+    // Assert zero cost or real project leakage in Canvas 2D draw calls
+    const privacyText = drawnTexts.join("\n");
+    expect(privacyText).not.toContain("$");
+    expect(privacyText).not.toContain("secret-alpha-repo");
+    expect(privacyText).not.toContain("billing-core");
+    expect(privacyText).toContain("核心项目 A");
+    expect(privacyText).toContain("多核调度官");
+    expect(privacyText).toContain("金额与项目名已自动隐藏 · 可放心分享");
+
+    drawnTexts.length = 0;
+    renderAnnualReportToCanvas({
+      report,
+      classification,
+      ctx,
+      theme: "day",
+      privacy: { hideCost: true, maskNames: false },
+      scale: 2,
+      document,
+    });
+    expect(drawnTexts.join("\n")).toContain("金额已自动隐藏 · 可放心分享");
+
+    drawnTexts.length = 0;
+    renderAnnualReportToCanvas({
+      report,
+      classification,
+      ctx,
+      theme: "day",
+      privacy: { hideCost: false, maskNames: true },
+      scale: 2,
+      document,
+    });
+    expect(drawnTexts.join("\n")).toContain("项目名已自动脱敏 · 可放心分享");
+
+    // Also render Midnight non-privacy poster
+    const midnightCanvas = renderAnnualReportToCanvas({
+      report,
+      classification,
+      ctx,
+      theme: "night",
+      privacy: { hideCost: false, maskNames: false },
+      scale: 2,
+      document,
+    });
+    expect(midnightCanvas.width).toBe(1080);
+    expect(midnightCanvas.height).toBe(1920);
+
+    const blob = await renderAnnualReportPngBlob({
+      report,
+      classification,
+      ctx,
+      theme: "day",
+      privacy: { hideCost: false, maskNames: false },
+      scale: 2,
+      document,
+    });
+    expect(blob.type).toBe("image/png");
+    expect(annualReportFileName(2026, "night")).toBe("codexhost-annual-journal-2026-night.png");
+  });
+
+  it("mounts Annual Journal trigger button on the Usage Statistics page", async () => {
+    const seenMethods: string[] = [];
+    const request: RendererUsageStatisticsRequest = async (method) => {
+      seenMethods.push(method);
+      if (method === ANNUAL_REPORT_METHOD) return makeBaseReport();
+      return {
+        range: "30d",
+        from: "2026-11-16",
+        to: "2026-12-15",
+        filters: {
+          harness: null,
+          model: null,
+          unknownModel: false,
+          project: null,
+          unknownProject: false,
+          date: null,
+        },
+        reading: { complete: true, sources: 1, read: 1 },
+        failures: [],
+        options: { harnesses: [], models: [], projects: [] },
+        totals: {
+          requests: 0,
+          inputTokens: 0,
+          cachedInputTokens: 0,
+          cacheWriteInputTokens: 0,
+          cacheKnownInputTokens: 0,
+          cacheHitCachedInputTokens: 0,
+          cacheHitInputTokens: 0,
+          outputTokens: 0,
+          reasoningOutputTokens: 0,
+          costUsd: 0,
+          unpricedRequests: 0,
+          unmeteredRequests: 0,
+        },
+        daily: [],
+        hourly: [],
+        byHarness: [],
+        byModel: [],
+        byProject: [],
+        sessions: [],
+        recentSessions: [],
+      };
+    };
+
+    const scope = new RendererSettingsPageScope();
+    const content = document.createElement("div");
+    document.body.append(content);
+    const page = createUsageStatisticsPage(consoleMessages("zh-CN"), request, "zh-CN");
+    const cleanup = page.mount({
+      content,
+      signal: scope.signal,
+      runLatest: (op, handlers) => scope.runLatest(op, handlers),
+    });
+
+    const trigger = content.querySelector<HTMLButtonElement>('[data-usage-annual-trigger="true"]');
+    expect(trigger).not.toBeNull();
+    expect(trigger?.textContent).toContain("年度手账");
+    trigger?.click();
+    await flushMicrotasks();
+    expect(seenMethods).toContain(ANNUAL_REPORT_METHOD);
+
+    cleanup?.();
+    scope.dispose();
+  });
+
+  it("renders the first-entry boarding ticket invitation and fires onOpen / onDismiss once", () => {
+    let opened = 0;
+    let dismissed = 0;
+    const prompt = openAnnualReportPromptDialog({
+      year: 2026,
+      locale: "zh-CN",
+      ownerDocument: document,
+      colorScheme: "light",
+      revisitHint: "之后可随时在头像旁「年终总结」或「设置 → 用量统计」重看",
+      onOpen: () => {
+        opened += 1;
+      },
+      onDismiss: () => {
+        dismissed += 1;
+      },
+    });
+    expect(prompt).not.toBeNull();
+    const host = document.querySelector(`[${ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE}]`);
+    expect(host?.shadowRoot?.textContent).toContain("你的 2026 年度手账已生成");
+    expect(host?.shadowRoot?.textContent).toContain("头像旁「年终总结」");
+    const openBtn = host?.shadowRoot?.querySelector<HTMLButtonElement>(
+      '[data-annual-invite-open="true"]',
+    );
+    openBtn?.click();
+    expect(opened).toBe(1);
+    expect(dismissed).toBe(0);
+    expect(document.querySelector(`[${ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE}]`)).toBeNull();
+
+    let dismissed2 = 0;
+    const prompt2 = openAnnualReportPromptDialog({
+      year: 2026,
+      locale: "en",
+      ownerDocument: document,
+      colorScheme: "dark",
+      onDismiss: () => {
+        dismissed2 += 1;
+      },
+    });
+    const host2 = document.querySelector(`[${ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE}]`);
+    const dialog2 = host2?.shadowRoot?.querySelector("dialog");
+    expect(dialog2?.dataset.arTheme).toBe("night");
+    // Clicking backdrop must NOT close the modal; explicit × / Later / Esc is required
+    dialog2?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(dismissed2).toBe(0);
+    expect(document.querySelector(`[${ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE}]`)).not.toBeNull();
+    host2?.shadowRoot
+      ?.querySelector<HTMLButtonElement>('[data-annual-invite-later="true"]')
+      ?.click();
+    prompt2?.dispose();
+    expect(prompt2).not.toBeNull();
+    expect(dismissed2).toBe(1);
+  });
+
+  it("renders the dedicated Group Chat spotlight page with MVP speaker and max auto-relay", async () => {
+    const controller = new AbortController();
+    const u1 = makeBaseReport();
+    const dialog = createAnnualReportDialog({
+      document,
+      messages: consoleMessages("zh-CN").usageStatistics,
+      locale: "zh-CN",
+      timeZone: "Asia/Shanghai",
+      signal: controller.signal,
+      request: async () => u1,
+      getTargets: () => [{ hostId: "local", label: "本机" }],
+      harnessName: (id) => (id === "codex" ? "Codex" : id),
+    });
+    document.body.append(dialog.element);
+    dialog.open(2026);
+    await flushMicrotasks();
+
+    // Index 6 is the dedicated group-chat spotlight page in U1 (9 pages total)
+    const dots = [...dialog.element.querySelectorAll<HTMLButtonElement>("[data-annual-dot]")];
+    expect(dots).toHaveLength(9);
+    dots[6]?.click();
+    const pageEl = dialog.element.querySelector('[data-annual-page="group-chat"]');
+    expect(pageEl).not.toBeNull();
+    const text = pageEl?.textContent ?? "";
+    expect(text).toContain("多模型群聊名场面");
+    expect(text).toContain("Codex");
+    expect(text).toContain("全年发言 280 次");
+    expect(text).toContain("群聊总导演");
+    expect(pageEl?.querySelector(".ar-gc-roundtable-svg")).not.toBeNull();
+
+    controller.abort();
+    dialog.close();
+  });
+});

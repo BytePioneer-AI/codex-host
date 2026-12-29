@@ -23,6 +23,8 @@ export interface HostExtensionPageViewProps {
   readonly locale: HostSettingsSource<string>;
   readonly colorScheme: HostSettingsSource<HostExtensionPageColorScheme>;
   readonly contentLocale: ExtensionLocale;
+  /** The page finished mounting, or failed to. */
+  readonly onMounted: () => void;
   readonly t: Translate;
 }
 
@@ -32,6 +34,7 @@ export function HostExtensionPageView({
   locale,
   colorScheme,
   contentLocale,
+  onMounted,
   t,
 }: HostExtensionPageViewProps): ReactNode {
   const activeLocale = useSyncExternalStore(locale.subscribe, locale.get);
@@ -42,6 +45,8 @@ export function HostExtensionPageView({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const translate = useRef(t);
   translate.current = t;
+  const mounted = useRef(onMounted);
+  mounted.current = onMounted;
 
   const { id, activationId, digest, manifest } = item;
   const pageEntry = manifest.page?.entry;
@@ -83,13 +88,16 @@ export function HostExtensionPageView({
     };
     void surface.mount().then(
       () => {
-        if (!closed) setPhase("ready");
+        if (closed) return;
+        setPhase("ready");
+        mounted.current();
       },
       (cause: unknown) => {
         if (closed) return;
         close();
         setErrorText(cause instanceof Error ? cause.message : String(cause));
         setPhase("error");
+        mounted.current();
       },
     );
     return close;
@@ -133,12 +141,6 @@ export function HostExtensionPageView({
       </header>
 
       <div className={`${css.stage} ${surfaceCss.theme}`}>
-        {phase === "loading" && (
-          <p className={css.status} role="status">
-            {t("extensions.page.loading")}
-          </p>
-        )}
-
         {phase === "error" && (
           <div className={css.errorBox} role="alert">
             <div className={css.errorCopy}>
@@ -152,6 +154,11 @@ export function HostExtensionPageView({
         )}
 
         <div ref={mountRef} className={css.mountRoot} hidden={phase === "error"} />
+        {phase === "loading" && (
+          <p className={css.status} role="status">
+            {t("extensions.page.loading")}
+          </p>
+        )}
       </div>
     </section>
   );

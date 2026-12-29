@@ -33,13 +33,6 @@
   margin-left: 0;
 }
 
-.standalone {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-}
-
 /* ==================== Header ==================== */
 
 .heroHeader {

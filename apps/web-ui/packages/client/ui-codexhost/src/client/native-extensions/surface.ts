@@ -173,6 +173,7 @@ export function createWebExtensionSurface({
         mountRoot.className = "cx-page-mount";
         shadow.append(mountRoot);
       }
+      let styleReady: Promise<void> | undefined;
       if (spec.style !== undefined) {
         const mountedStyle = mountHostExtensionStyle({
           doc,
@@ -183,8 +184,7 @@ export function createWebExtensionSurface({
           signal,
         });
         removeStyle = mountedStyle.remove;
-        await mountedStyle.ready;
-        guard();
+        styleReady = mountedStyle.ready;
       }
       watchAppearance(
         { ...locale, get: () => api.locale },
@@ -203,10 +203,9 @@ export function createWebExtensionSurface({
         "onColorSchemeChange",
       );
 
-      const mod = (await importModule(
-        resolveAsset(spec.entry),
-      )) as Partial<HostExtensionPageModule> | null;
+      const [loaded] = await Promise.all([importModule(resolveAsset(spec.entry)), styleReady]);
       guard();
+      const mod = loaded as Partial<HostExtensionPageModule> | null;
       if (typeof mod?.mount !== "function") {
         throw new Error(`Extension ${kind} "${id}" must export a mount(root, api) function`);
       }

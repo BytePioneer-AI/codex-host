@@ -354,11 +354,27 @@ ${ADMIN_ARTIFACTS_CSS}
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script>
     const BOOT = ${boot};
+    function readViewFromHash() {
+      return window.location.hash === "#artifacts" ? "artifacts" : "users";
+    }
+
+    function syncHashForView(view) {
+      const targetHash = view === "artifacts" ? "#artifacts" : "";
+      if (window.location.hash === targetHash) return;
+      try {
+        window.history.replaceState(
+          null,
+          "",
+          targetHash || (window.location.pathname + window.location.search),
+        );
+      } catch {}
+    }
+
     const state = {
       authenticated: BOOT.authenticated,
       csrfToken: BOOT.csrfToken || "",
       adminUser: BOOT.adminUser || null,
-      activeView: "users",
+      activeView: readViewFromHash(),
       overview: null,
       users: { items: [], total: 0, page: 1, pageSize: 25, totalPages: 1 },
       q: "",
@@ -564,7 +580,11 @@ ${ADMIN_ARTIFACTS_CLIENT_JS}
           }
           state.authenticated = true;
           state.csrfToken = data.csrfToken || "";
-          await loadAll(1);
+          if (state.activeView === "artifacts") {
+            await Promise.all([loadAll(1), loadArtifactsAll()]);
+          } else {
+            await loadAll(1);
+          }
         } catch (err) {
           state.error = "登录失败：" + (err?.message || err);
           renderLogin();
@@ -860,11 +880,13 @@ ${ADMIN_ARTIFACTS_CLIENT_JS}
       $("tab-view-users")?.addEventListener("click", () => {
         if (state.activeView === "users") return;
         state.activeView = "users";
+        syncHashForView("users");
         renderMain();
       });
       $("tab-view-artifacts")?.addEventListener("click", () => {
         if (state.activeView === "artifacts") return;
         state.activeView = "artifacts";
+        syncHashForView("artifacts");
         renderMain();
         if (!artState.loaded) loadArtifactsAll();
       });
@@ -1035,6 +1057,15 @@ ${ADMIN_ARTIFACTS_CLIENT_JS}
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && state.selectedUserId) closeDrawer();
     });
+    window.addEventListener("hashchange", () => {
+      const nextView = readViewFromHash();
+      if (nextView === state.activeView) return;
+      state.activeView = nextView;
+      if (state.authenticated) {
+        renderMain();
+        if (nextView === "artifacts" && !artState.loaded) loadArtifactsAll();
+      }
+    });
 
     function render() {
       if (!state.authenticated) renderLogin();
@@ -1047,7 +1078,10 @@ ${ADMIN_ARTIFACTS_CLIENT_JS}
     } catch {}
 
     render();
-    if (state.authenticated) loadAll(1);
+    if (state.authenticated) {
+      loadAll(1);
+      if (state.activeView === "artifacts") loadArtifactsAll();
+    }
   </script>
 </body>
 </html>`;

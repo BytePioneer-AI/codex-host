@@ -5,7 +5,7 @@ import {
   resolveRendererSettingsLocale,
   type RendererSettingsLocale,
 } from "../../settings/localization.js";
-import { createTrainTicketIllustration } from "./charts.js";
+import { OTTO_TRAIN_DAY_URI, OTTO_TRAIN_NIGHT_URI, createOttoImage } from "./otto-assets.js";
 import {
   createAnnualReportDialog,
   type AnnualReportHostTarget,
@@ -250,7 +250,13 @@ export function openAnnualReportPromptDialog(
               ownerDocument,
               "div",
               { className: "ar-invite-ticket__art" },
-              createTrainTicketIllustration(ownerDocument, theme),
+              createOttoImage(
+                ownerDocument,
+                theme === "night" ? OTTO_TRAIN_NIGHT_URI : OTTO_TRAIN_DAY_URI,
+                "ar-invite-ticket__img",
+                639,
+                213,
+              ),
             ),
           ),
         ),

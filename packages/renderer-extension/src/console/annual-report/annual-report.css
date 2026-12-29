@@ -691,6 +691,7 @@ dialog.console-annual-dialog[open] * {
 }
 
 .ar-ticket__inner {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -742,14 +743,76 @@ dialog.console-annual-dialog[open] * {
 
 .ar-ticket__art {
   width: 100%;
-  margin-top: 3px;
+  margin-top: 4px;
+  overflow: hidden;
+  border-radius: 9px;
 }
 
-.ar-train-svg {
+.ar-train-svg,
+.ar-otto-train {
   display: block;
   width: 100%;
+  aspect-ratio: 3 / 1;
   height: auto;
-  border-radius: 5px;
+  object-fit: cover;
+  border-radius: 8px;
+}
+
+.ar-otto-postmark {
+  position: absolute;
+  height: auto;
+  pointer-events: none;
+  user-select: none;
+}
+
+.ar-otto-postmark--ticket {
+  top: 4px;
+  right: 4px;
+  width: 78px;
+  opacity: 0.82;
+  transform: rotate(-7deg);
+}
+
+.ar-ticket-wrap--poster {
+  position: relative;
+}
+
+.ar-otto-poster-stamp {
+  position: absolute;
+  top: -12px;
+  right: -8px;
+  z-index: 4;
+  width: 58px;
+  height: auto;
+  transform: rotate(7deg);
+  filter: drop-shadow(0 5px 10px rgb(0 0 0 / 26%));
+  pointer-events: none;
+  user-select: none;
+}
+
+.ar-otto-postmark--poster {
+  bottom: 24px;
+  right: 24px;
+  z-index: 5;
+  width: 84px;
+  opacity: 0.84;
+  transform: rotate(-8deg);
+}
+
+.ar-poster-medal-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.ar-otto-medal {
+  display: block;
+  width: 124px;
+  height: auto;
+  object-fit: contain;
+  filter: drop-shadow(0 6px 12px rgb(24 18 10 / 18%));
 }
 
 /* Twin & Triple Serrated Mini Stubs (01 & 06) */
@@ -2397,10 +2460,13 @@ dialog.console-annual-dialog[open] * {
   border-radius: 2px;
 }
 
-.ar-polaroid__svg {
+.ar-polaroid__svg,
+.ar-otto-polaroid {
   display: block;
   width: 100%;
+  aspect-ratio: 1 / 1;
   height: auto;
+  object-fit: cover;
 }
 
 .ar-polaroid__caption {
@@ -3015,10 +3081,13 @@ dialog.console-annual-dialog[open] * {
   margin-top: 6px;
 }
 
-.ar-gc-roundtable-svg {
+.ar-gc-roundtable-svg,
+.ar-otto-roundtable {
   display: block;
-  width: 100%;
+  width: min(100%, 242px);
   height: auto;
+  margin: 0 auto;
+  object-fit: contain;
 }
 
 .ar-gc-pair {

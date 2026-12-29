@@ -9,9 +9,14 @@ import {
   createHourlyClockChart,
   createPostageStamp,
   createScallopedSticker,
-  createTrainTicketIllustration,
   createWashiTape,
 } from "./charts.js";
+import {
+  OTTO_POSTMARK_DAY_URI,
+  OTTO_TRAIN_DAY_URI,
+  OTTO_TRAIN_NIGHT_URI,
+  createOttoImage,
+} from "./otto-assets.js";
 import { createPadlockSvg, createPaperclipSvg, createRobotSvg } from "./illustrations.js";
 import {
   SCRAPBOOK_HARNESS_COLORS,
@@ -137,7 +142,20 @@ function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElem
           document,
           "div",
           { className: "ar-ticket__art" },
-          createTrainTicketIllustration(document, theme),
+          createOttoImage(
+            document,
+            isNight ? OTTO_TRAIN_NIGHT_URI : OTTO_TRAIN_DAY_URI,
+            "ar-otto-train",
+            639,
+            213,
+          ),
+        ),
+        createOttoImage(
+          document,
+          OTTO_POSTMARK_DAY_URI,
+          "ar-otto-postmark ar-otto-postmark--ticket",
+          380,
+          240,
         ),
       ),
     ),

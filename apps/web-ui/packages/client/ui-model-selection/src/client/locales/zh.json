@@ -57,6 +57,7 @@
   "trigger.aria": "选择模型，当前 {model}",
   "trigger.ariaEffort": "选择模型，当前 {model}，推理等级 {effort}",
   "trigger.fallback": "请选择模型",
+  "trigger.loadFailed": "模型加载失败",
   "trigger.loading": "正在加载模型…",
   "trigger.selectAria": "请选择模型",
   "warning.groupLoad": "{name} 加载失败：{message}"

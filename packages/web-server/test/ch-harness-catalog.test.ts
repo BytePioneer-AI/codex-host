@@ -12,14 +12,22 @@ const failed: HarnessInspection = {
   status: "unavailable",
   error: { code: "authenticationRequired", message: "Please log in", retryable: true },
 };
-function fixture() {
+function fixture(modelInspectTimeoutMs?: number) {
   const host = new FakeChChannel();
   const events = new EventHub("/unused");
   const emitted: string[] = [];
   events.emit = (event) => {
     emitted.push(event);
   };
-  const catalog = new ChHarnessCatalog(host, events);
+  const catalog = new ChHarnessCatalog(
+    host,
+    events,
+    async () => [],
+    undefined,
+    undefined,
+    undefined,
+    modelInspectTimeoutMs,
+  );
   emitted.length = 0; // Initial hello.
   const invalidate = (harnessId = "fake", directoryChanged?: boolean) => {
     for (const listener of host.listeners)
@@ -1179,4 +1187,130 @@ it("deduplicates concurrent non-refresh models() reads while refresh=true still 
 
   await catalog.models(true);
   assert.equal(displayEntryReads, 2);
+});
+
+it("surfaces Codex inspection timeout and RPC failures instead of silently dropping Codex, and avoids an infinite refresh loop", async (t) => {
+  const host = new FakeChChannel();
+  const events = new EventHub("/unused");
+  const emitted: string[] = [];
+  events.emit = (event) => {
+    emitted.push(event);
+  };
+  const catalog = new ChHarnessCatalog(
+    host,
+    events,
+    async () => [],
+    undefined,
+    undefined,
+    undefined,
+    30,
+  );
+  t.after(() => catalog.close());
+  emitted.length = 0;
+
+  let codexCalls = 0;
+  const slowCodex = Promise.withResolvers<HarnessInspection>();
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/inspect" && params.harnessId === "codex") {
+      codexCalls += 1;
+      if (codexCalls === 1) return slowCodex.promise as Promise<T>;
+      throw new RpcError("host/rejected", "Relay endpoint unreachable");
+    }
+    return request<T>(method, params);
+  };
+
+  // First read times out Codex -> Codex failure is surfaced instead of silently omitted.
+  const first = await catalog.models();
+  assert.deepEqual(first.routableProviders, ["fake"]);
+  assert.equal(first.failures.length, 1);
+  assert.equal(first.failures[0]?.id, "codex");
+  assert.match(first.failures[0]?.message ?? "", /timed out/u);
+
+  // When the timed-out probe later settles non-ready, one change event fires and the
+  // immediate non-refresh reread consumes the settled error without starting another probe.
+  slowCodex.resolve({
+    status: "error",
+    error: { code: "unavailable", message: "Upstream /models failed", retryable: true },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+
+  const afterSettle = await catalog.models();
+  assert.equal(codexCalls, 1, "settled failure should be consumed without re-probing");
+  assert.deepEqual(afterSettle.failures, [
+    { id: "codex", name: "Codex", message: "Upstream /models failed" },
+  ]);
+
+  // Explicit refresh probes fresh and surfaces thrown RPC errors in failures as well.
+  const afterRefresh = await catalog.models(true, "codex");
+  assert.equal(codexCalls, 2);
+  assert.deepEqual(afterRefresh.failures, [
+    { id: "codex", name: "Codex", message: "Relay endpoint unreachable" },
+  ]);
+});
+
+it("includes concrete Codex failure details in host/no-harness when no Harness is ready", async (t) => {
+  const { host, catalog } = fixture();
+  t.after(() => catalog.close());
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/plugins/list") return { plugins: [] } as T;
+    if (method === "codexhost/harness/inspect" && params.harnessId === "codex") {
+      throw new RpcError("host/rejected", "Magpie relay timed out");
+    }
+    return request<T>(method, params);
+  };
+  await assert.rejects(catalog.models(), (error: unknown) => {
+    assert.ok(error instanceof RpcError);
+    assert.equal(error.code, "host/no-harness");
+    assert.match(error.message, /Codex: Magpie relay timed out/u);
+    return true;
+  });
+});
+
+it("does not cache stale failure when a timed-out Codex inspection settles after invalidation", async (t) => {
+  const { host, catalog, invalidate } = fixture(30);
+  t.after(() => catalog.close());
+  let codexCalls = 0;
+  const stale = Promise.withResolvers<HarnessInspection>();
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/plugins/list") return { plugins: [] } as T;
+    if (method === "codexhost/harness/inspect" && params.harnessId === "codex") {
+      codexCalls += 1;
+      if (codexCalls === 1) return stale.promise as Promise<T>;
+      return {
+        status: "ready",
+        catalog: {
+          models: [{ ref: { id: "gpt-5.4" }, label: "GPT-5.4" }],
+          defaultModel: { id: "gpt-5.4" },
+          thinkingOptions: [],
+        },
+        capabilities: {
+          configuration: {
+            selectModel: true,
+            selectThinkingOption: false,
+            selectPermissionMode: false,
+            permissionModeScope: "live",
+          },
+          history: { fork: false, forkAcrossCwd: false, rollbackLastTurn: false },
+        },
+      } as T;
+    }
+    return request<T>(method, params);
+  };
+
+  // Initial read times out Codex while no other harness exists.
+  await assert.rejects(catalog.models(), { code: "host/no-harness" });
+  // Invalidate Codex before the timed-out probe settles.
+  invalidate("codex");
+  stale.reject(new RpcError("host/rejected", "Stale timeout error"));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  // Next normal read must re-probe the recovered Host instead of returning the stale failure.
+  const recovered = await catalog.models();
+  assert.equal(codexCalls, 2);
+  assert.deepEqual(recovered.routableProviders, ["codex"]);
+  assert.deepEqual(recovered.failures, []);
 });

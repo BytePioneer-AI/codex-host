@@ -167,6 +167,10 @@ import {
 } from "./thread-tree-counts.ts";
 import {
   activeFlagsOf,
+  applyOwnerConfiguration,
+  applyOwnerLoadFallback,
+  extractOwnerConfiguration,
+  reconcileRecoveredOwnerProjection,
   buildLocalThreadCountNodes,
   catalogOwnership,
   globalProjectionValues,
@@ -1501,17 +1505,8 @@ export class ChSessions {
       await this.host.request("codexhost/thread/inspect", { threadId: resolved }),
     );
     this.handoffs.set(resolved, inspection.handoff ?? null);
-    if (
-      inspection.effectiveModel !== undefined ||
-      inspection.effectiveThinkingOptionId !== undefined ||
-      inspection.effectivePermissionModeId !== undefined
-    ) {
-      this.ownerConfigurations.set(resolved, {
-        effectiveModel: inspection.effectiveModel,
-        effectiveThinkingOptionId: inspection.effectiveThinkingOptionId,
-        effectivePermissionModeId: inspection.effectivePermissionModeId,
-      });
-    }
+    const ownerConfig = extractOwnerConfiguration(inspection);
+    if (ownerConfig) this.ownerConfigurations.set(resolved, ownerConfig);
     if (inspection.roleSnapshot) {
       this.roleSnapshots.set(resolved, inspection.roleSnapshot);
       const view = this.threads.view(resolved);
@@ -1758,7 +1753,7 @@ export class ChSessions {
             effectivePermissionModeId: ownerConfig.effectivePermissionModeId,
           });
         }
-        this.projectOwnerConfiguration(view, harnessId, ownerConfig);
+        applyOwnerConfiguration(view.log, harnessId, ownerConfig);
       }
     }
     if (view.ownerSnapshot && this.hostOnline && !this.closed) {
@@ -1888,17 +1883,6 @@ export class ChSessions {
       }
     })();
   }
-  private projectOwnerConfiguration(
-    view: ChThreadHistory,
-    harnessId: string,
-    owner: OwnerConfigurationSnapshot,
-  ): void {
-    view.log.setProjection("permissions", {
-      currentValue: owner.effectivePermissionModeId ?? "",
-    });
-    const selection = ownerModelSelection(harnessId, owner);
-    view.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
-  }
   private loadControls(
     view: ChThreadHistory,
     harnessId: string,
@@ -1922,11 +1906,17 @@ export class ChSessions {
             .then((owner) => {
               if (!isCurrent()) return;
               view.log.setProjection(WEB_HANDOFF_PROJECTION, owner.handoff ?? null);
-              this.projectOwnerConfiguration(view, harnessId, owner);
+              applyOwnerConfiguration(view.log, harnessId, owner);
             })
-            .catch(() => {
-              // Preserve confirmed configuration on failure; later reads retry.
+            .catch((error: unknown) => {
               this.controlsLoadedGeneration.delete(view);
+              if (isCurrent())
+                applyOwnerLoadFallback(
+                  view.log,
+                  harnessId,
+                  this.ownerConfigurations.get(id),
+                  error,
+                );
             });
       const inspectTask = this.catalog
         .inspect(harnessId, view.thread.cwd)
@@ -3878,7 +3868,19 @@ export class ChSessions {
       if (typeof request?.sessionId === "string" && request.sessionId.length > 0) {
         const draft = this.drafts.get(request.sessionId);
         if (!draft || draft.canonicalId) {
+          const resolvedId = this.id(request.sessionId);
+          const viewBefore = this.threads.view(resolvedId);
+          const revision = this.threads.get(resolvedId)?.configurationRevision ?? 0;
           const owner = await this.owner(request.sessionId).catch(() => undefined);
+          reconcileRecoveredOwnerProjection(
+            viewBefore,
+            owner,
+            WEB_HANDOFF_PROJECTION,
+            () =>
+              !this.closed &&
+              this.threads.view(resolvedId) === viewBefore &&
+              (this.threads.get(resolvedId)?.configurationRevision ?? 0) === revision,
+          );
           const targetHarnessId = request?.harnessId ?? (refresh ? owner?.harnessId : undefined);
           if (owner?.owner === "external" && owner.catalog && owner.catalog.models.length > 0) {
             return this.catalog.sessionModels(
@@ -4047,6 +4049,7 @@ export class ChSessions {
           effectivePermissionModeId: previousConfig?.effectivePermissionModeId,
         });
         confirmedSelection = selection;
+        state.view?.log.setProjection("modelSelectionError", null);
         state.view?.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
         return configuration;
       };

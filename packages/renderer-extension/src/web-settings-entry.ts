@@ -341,74 +341,52 @@ function openAnnualReport(
   });
 
   let disposed = false;
-  let colorScheme = options.colorScheme;
-  let inner: AnnualReportOverlayControl | null = null;
-  const prepController = new AbortController();
-  const prepTimer = window.setTimeout(() => prepController.abort(), 350);
-  const pluginsPromise = modelClient?.listHarnessPlugins
-    ? new Promise<Awaited<ReturnType<NonNullable<typeof modelClient.listHarnessPlugins>>> | null>(
-        (resolve) => {
-          const onAbort = (): void => resolve(null);
-          if (prepController.signal.aborted) {
-            resolve(null);
-            return;
-          }
-          prepController.signal.addEventListener("abort", onAbort, { once: true });
-          void modelClient.listHarnessPlugins!().then(
-            (value) => {
-              prepController.signal.removeEventListener("abort", onAbort);
-              resolve(value);
-            },
-            () => {
-              prepController.signal.removeEventListener("abort", onAbort);
-              resolve(null);
-            },
-          );
-        },
-      )
-    : Promise.resolve(null);
+  const harnessNames = new Map<string, string>();
+  const resolvedLocale = resolveRendererSettingsLocale([options.locale]);
+  const localLabel = resolvedLocale === "zh-CN" ? "本机" : "This Machine";
 
-  void Promise.allSettled([usageStatistics.hosts(prepController.signal), pluginsPromise]).then(
-    ([hostsRes, pluginsRes]) => {
-      window.clearTimeout(prepTimer);
-      if (disposed) return;
-
-      const harnessNames = new Map<string, string>();
-      if (pluginsRes.status === "fulfilled" && pluginsRes.value) {
-        for (const plugin of pluginsRes.value.plugins) {
+  // Populate Harness display names asynchronously without delaying initial journal render.
+  if (modelClient?.listHarnessPlugins) {
+    void modelClient
+      .listHarnessPlugins()
+      .then((value) => {
+        if (disposed || !value) return;
+        for (const plugin of value.plugins) {
           harnessNames.set(plugin.id, plugin.name);
         }
-      }
-
-      const remoteHosts = hostsRes.status === "fulfilled" ? hostsRes.value : [];
-      const targets: { hostId: string; label: string }[] = [
-        { hostId: "local", label: "Local" },
-        ...remoteHosts.map((host) => ({ hostId: host.hostId, label: host.label ?? host.hostId })),
-      ];
-
-      inner = openStandaloneAnnualReportDialog({
-        ...(options.year !== undefined ? { year: options.year } : {}),
-        locale: options.locale,
-        ownerDocument: document,
-        colorScheme,
-        request: usageStatistics.request,
-        getTargets: () => targets,
-        harnessName: (id) => harnessNames.get(id) ?? id,
-        ...(options.onClose ? { onClose: options.onClose } : {}),
+      })
+      .catch(() => {
+        // Fall back to Harness IDs when plugin metadata is unavailable.
       });
+  }
+
+  // Open immediately with local-first scanning, then discover SSH / Official Relay / LAN peers
+  // in the background so slow or offline remote nodes never block viewing local data.
+  let inner: AnnualReportOverlayControl | null = openStandaloneAnnualReportDialog({
+    ...(options.year !== undefined ? { year: options.year } : {}),
+    locale: options.locale,
+    ownerDocument: document,
+    colorScheme: options.colorScheme,
+    request: usageStatistics.request,
+    getTargets: () => [{ hostId: "local", label: localLabel }],
+    discoverTargets: async (signal) => {
+      const remoteHosts = await usageStatistics.hosts(signal);
+      return remoteHosts.map((host) => ({
+        hostId: host.hostId,
+        label: host.label ?? host.hostId,
+      }));
     },
-  );
+    harnessName: (id) => harnessNames.get(id) ?? id,
+    ...(options.onClose ? { onClose: options.onClose } : {}),
+  });
 
   return {
     setColorScheme(next) {
-      colorScheme = next;
       inner?.setColorScheme(next);
     },
     dispose() {
       if (disposed) return;
       disposed = true;
-      window.clearTimeout(prepTimer);
-      prepController.abort();
       inner?.dispose();
       inner = null;
     },

@@ -563,55 +563,61 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       harnessName: (id) => id,
     });
     document.body.append(dialog.element);
-    dialog.open(2026);
-    await flushMicrotasks();
+    try {
+      dialog.open(2026);
+      await flushMicrotasks();
 
-    // Enable both privacy shields
-    dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="hideCost"]')?.click();
-    dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
+      // Switch to combined All Machines scope so multi-machine chips ("工作设备 #1") are rendered
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-host="all"]')?.click();
 
-    const dots = [...dialog.element.querySelectorAll<HTMLButtonElement>("[data-annual-dot]")];
-    expect(dots.length).toBe(9);
+      // Enable both privacy shields
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="hideCost"]')?.click();
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
 
-    let sawMaskedProject = false;
-    let sawMaskedSession = false;
-    let sawMaskedMachine = false;
-    for (const dot of dots) {
-      dot.click();
-      const text = dialog.element.textContent ?? "";
-      expect(text).not.toContain("$");
-      expect(text).not.toContain("secret-alpha-repo");
-      expect(text).not.toContain("billing-core");
-      expect(text).not.toContain("Confidential Gateway Rewrite");
-      expect(text).not.toContain("Alice-MacBook-Pro");
-      expect(text).not.toContain("Studio-Vault");
-      if (text.includes("核心项目 A")) sawMaskedProject = true;
-      if (text.includes("史诗战役 #1")) sawMaskedSession = true;
-      if (text.includes("工作设备 #1")) sawMaskedMachine = true;
+      const dots = [...dialog.element.querySelectorAll<HTMLButtonElement>("[data-annual-dot]")];
+      expect(dots.length).toBe(9);
+
+      let sawMaskedProject = false;
+      let sawMaskedSession = false;
+      let sawMaskedMachine = false;
+      for (const dot of dots) {
+        dot.click();
+        const text = dialog.element.textContent ?? "";
+        expect(text).not.toContain("$");
+        expect(text).not.toContain("secret-alpha-repo");
+        expect(text).not.toContain("billing-core");
+        expect(text).not.toContain("Confidential Gateway Rewrite");
+        expect(text).not.toContain("Alice-MacBook-Pro");
+        expect(text).not.toContain("Studio-Vault");
+        if (text.includes("核心项目 A")) sawMaskedProject = true;
+        if (text.includes("史诗战役 #1")) sawMaskedSession = true;
+        if (text.includes("工作设备 #1")) sawMaskedMachine = true;
+      }
+      expect(sawMaskedProject).toBe(true);
+      expect(sawMaskedSession).toBe(true);
+      expect(sawMaskedMachine).toBe(true);
+
+      // Poster page renders privacy shield badge, anonymized bars, and triple mini-stubs
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-dot="poster"]')?.click();
+      expect(dialog.element.querySelector('[data-privacy-shield="active"]')).not.toBeNull();
+      expect(dialog.element.querySelectorAll(".ar-stub-triple .ar-mini-stub").length).toBe(3);
+      expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
+        "金额与项目名已自动隐藏 · 可放心分享",
+      );
+
+      // Toggle to cost-only and names-only to verify footer copy tracks active toggles
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
+      expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
+        "金额已自动隐藏 · 可放心分享",
+      );
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="hideCost"]')?.click();
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
+      expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
+        "项目名已自动脱敏 · 可放心分享",
+      );
+    } finally {
+      controller.abort();
     }
-    expect(sawMaskedProject).toBe(true);
-    expect(sawMaskedSession).toBe(true);
-    expect(sawMaskedMachine).toBe(true);
-
-    // Poster page renders privacy shield badge, anonymized bars, and triple mini-stubs
-    dialog.element.querySelector<HTMLButtonElement>('[data-annual-dot="poster"]')?.click();
-    expect(dialog.element.querySelector('[data-privacy-shield="active"]')).not.toBeNull();
-    expect(dialog.element.querySelectorAll(".ar-stub-triple .ar-mini-stub").length).toBe(3);
-    expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
-      "金额与项目名已自动隐藏 · 可放心分享",
-    );
-
-    // Toggle to cost-only and names-only to verify footer copy tracks active toggles
-    dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
-    expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
-      "金额已自动隐藏 · 可放心分享",
-    );
-    dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="hideCost"]')?.click();
-    dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
-    expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
-      "项目名已自动脱敏 · 可放心分享",
-    );
-    controller.abort();
   });
 
   it("handles U6 light newcomer and U0 empty states gracefully", async () => {
@@ -1013,6 +1019,109 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       true,
     );
     expect(mobileCss).toContain("@media (max-width: 560px)");
+
+    controller.abort();
+    dialog.close();
+  });
+
+  it("displays local immediately, scans SSH/remote peers in background, shows running state if clicked early, and renders automatically on completion", async () => {
+    const controller = new AbortController();
+    const localReport = makeBaseReport({
+      totals: {
+        ...makeBaseReport().totals,
+        requests: 1200,
+        inputTokens: 100_000_000,
+        outputTokens: 20_000_000,
+      },
+    });
+    const sshReport = makeBaseReport({
+      totals: {
+        ...makeBaseReport().totals,
+        requests: 3456,
+        inputTokens: 300_000_000,
+        outputTokens: 50_000_000,
+      },
+    });
+    const relayReport = makeBaseReport({
+      totals: {
+        ...makeBaseReport().totals,
+        requests: 789,
+        inputTokens: 80_000_000,
+        outputTokens: 10_000_000,
+      },
+    });
+
+    const sshDeferred = Promise.withResolvers<AnnualReportResult>();
+    const relayDeferred = Promise.withResolvers<AnnualReportResult>();
+    const callsByHost = new Map<string, number>();
+
+    const dialog = createAnnualReportDialog({
+      document,
+      messages: consoleMessages("zh-CN").usageStatistics,
+      locale: "zh-CN",
+      timeZone: "Asia/Shanghai",
+      signal: controller.signal,
+      request: async (_method, _params, hostId) => {
+        callsByHost.set(hostId, (callsByHost.get(hostId) ?? 0) + 1);
+        if (hostId === "local") return localReport;
+        if (hostId === "peer:ssh-gpu") return sshDeferred.promise;
+        if (hostId === "peer:relay-mac") return relayDeferred.promise;
+        throw new Error(`Unexpected host ${hostId}`);
+      },
+      getTargets: () => [{ hostId: "local", label: "本机" }],
+      discoverTargets: async () => [
+        { hostId: "peer:ssh-gpu", label: "GPU-SSH" },
+        { hostId: "peer:relay-mac", label: "Mac-Relay" },
+      ],
+      harnessName: (id) => id,
+    });
+
+    document.body.append(dialog.element);
+    dialog.open(2026);
+    await flushMicrotasks();
+
+    // 1. Local renders immediately without waiting for slow SSH / Relay peers.
+    expect(dialog.element.querySelector('[data-annual-page="ticket"]')).not.toBeNull();
+    expect(dialog.element.textContent).toContain("1,200");
+    // Machine switcher appears with local selected and both remote peers scanning in background.
+    expect(dialog.element.querySelector('[data-annual-machine-bar="true"]')).not.toBeNull();
+    expect(
+      dialog.element
+        .querySelector('[data-annual-host="peer:ssh-gpu"] [data-annual-host-status]')
+        ?.getAttribute("data-annual-host-status"),
+    ).toBe("scanning");
+    expect(callsByHost.get("peer:ssh-gpu")).toBe(1);
+    expect(callsByHost.get("peer:relay-mac")).toBe(1);
+
+    // 2. Relay finishes in background while user is still viewing Local -> ready dot lights up.
+    relayDeferred.resolve(relayReport);
+    await flushMicrotasks();
+    expect(
+      dialog.element
+        .querySelector('[data-annual-host="peer:relay-mac"] [data-annual-host-status]')
+        ?.getAttribute("data-annual-host-status"),
+    ).toBe("ready");
+
+    // 3. Clicking already-ready Relay machine renders INSTANTLY with zero extra RPC!
+    dialog.element.querySelector<HTMLButtonElement>('[data-annual-host="peer:relay-mac"]')?.click();
+    expect(dialog.element.textContent).toContain("789");
+    expect(callsByHost.get("peer:relay-mac")).toBe(1);
+
+    // 4. Clicking still-scanning SSH machine does NOT restart its scan; shows background running state.
+    dialog.element.querySelector<HTMLButtonElement>('[data-annual-host="peer:ssh-gpu"]')?.click();
+    expect(callsByHost.get("peer:ssh-gpu")).toBe(1);
+    expect(dialog.element.querySelector('[data-annual-state="remote-scanning"]')).not.toBeNull();
+    expect(dialog.element.textContent).toContain("GPU-SSH");
+
+    // 5. The moment the SSH background scan finishes, it automatically renders SSH's real report!
+    sshDeferred.resolve(sshReport);
+    await flushMicrotasks();
+    expect(dialog.element.querySelector('[data-annual-state="remote-scanning"]')).toBeNull();
+    expect(dialog.element.textContent).toContain("3,456");
+
+    // 6. Clicking "全部机器" merges all 3 ready machines (1200 + 3456 + 789 = 5445 requests).
+    dialog.element.querySelector<HTMLButtonElement>('[data-annual-host="all"]')?.click();
+    expect(dialog.element.textContent).toContain("5,445");
 
     controller.abort();
     dialog.close();

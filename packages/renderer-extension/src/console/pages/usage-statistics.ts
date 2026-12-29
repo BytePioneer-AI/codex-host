@@ -540,11 +540,24 @@ export function createUsageStatisticsPage(
         timeZone,
         signal: mountController.signal,
         request,
-        getTargets: () =>
-          usageHostIds(offeredHosts, view.hostId).map((hostId) => ({
-            hostId,
-            label: hostName(hostId),
+        getTargets: () => [
+          { hostId: LOCAL_USAGE_HOST_ID, label: messages.localHost },
+          ...(offeredHosts ?? []).map((host) => ({
+            hostId: host.hostId,
+            label: host.label ?? host.hostId,
           })),
+        ],
+        ...(usageHosts
+          ? {
+              discoverTargets: async (discoverSignal: AbortSignal) => {
+                const remoteHosts = await usageHosts(discoverSignal);
+                return remoteHosts.map((host) => ({
+                  hostId: host.hostId,
+                  label: host.label ?? host.hostId,
+                }));
+              },
+            }
+          : {}),
         harnessName,
         fallbackModelName: modelName,
       });

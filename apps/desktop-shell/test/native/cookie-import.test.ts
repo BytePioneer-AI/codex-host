@@ -30,7 +30,7 @@ import {
 } from "../../src/main/native/cookie-import/firefox.js";
 import {
   IMPORTED_SITES_METADATA_FILE,
-  SITE_INDEX_TTL_MS,
+  SITE_INDEX_MAX_AGE_MS,
   createSidebarCookieImportController,
   type SidebarCookieSessionLike,
 } from "../../src/main/native/cookie-import/index.js";
@@ -185,6 +185,11 @@ describe("cookie-import domain classification", () => {
       "accounts.google.com",
       ".google.co.jp",
       "google.com.hk",
+      "accounts.google.co.za",
+      ".GOOGLE.IS.",
+      "storage.googleapis.com",
+      "ad.doubleclick.net",
+      "youtu.be",
       "mail.gmail.com",
       "www.youtube.com",
       "lh3.googleusercontent.com",
@@ -193,6 +198,11 @@ describe("cookie-import domain classification", () => {
       expect(isBlockedGoogleSite(host), host).toBe(true);
     }
     expect(isBlockedGoogleSite("github.com")).toBe(false);
+    expect(isBlockedGoogleSite("google.com.example.org")).toBe(false);
+    expect(sensitiveSiteKind("paypal.com.example.org")).toBeUndefined();
+    expect(sensitiveSiteKind("vault.bitwarden.eu")).toBe("sso");
+    expect(sensitiveSiteKind("mail.yahoo.co.jp")).toBe("email");
+    expect(sensitiveSiteKind("login.icbc.com.cn")).toBe("banking");
 
     for (const host of [
       "outlook.com",
@@ -1180,6 +1190,12 @@ describe("createSidebarCookieImportController end-to-end", () => {
         );
       `);
       db.prepare("INSERT INTO meta VALUES ('version', '24')").run();
+      const insert = db.prepare(
+        "INSERT INTO cookies(host_key, name, expires_utc, top_frame_site_key) VALUES (?, 'sid', ?, ?)",
+      );
+      insert.run(".github.com", unixMsToChromiumUtc(nowMs - 1000), "");
+      insert.run(".github.com", 0, "https://example.org");
+      insert.run(".accounts.google.is", 0, "");
     } finally {
       db.close();
     }
@@ -1190,7 +1206,7 @@ describe("createSidebarCookieImportController end-to-end", () => {
         kind: "extractCookies",
         browserId: "chrome",
         profileId: "Default",
-        sites: ["github.com"],
+        sites: ["github.com", "google.is"],
         nowMs,
         env: { platform: "darwin", homeDir },
       },
@@ -1539,7 +1555,7 @@ describe("createSidebarCookieImportController end-to-end", () => {
       site: "github.com",
       browserId: "firefox",
     });
-    // Still within 5-minute TTL -> served from memory cache without rebuilding index
+    // Unchanged disk state and activity window: reuse the index.
     expect(buildIndexCalls).toHaveLength(1);
 
     // Importing github.com writes HttpOnly cookies -> findOffer immediately returns null
@@ -1554,8 +1570,7 @@ describe("createSidebarCookieImportController end-to-end", () => {
       browserId: "firefox",
     });
 
-    // Advance past 5-minute TTL: stale-while-revalidate returns cached result immediately
-    // and refreshes in the background so newly added Firefox sites appear on the next query.
+    // A main database write invalidates the index without advancing the clock.
     const ffDbUpdate = new DatabaseSync(ffDbPath);
     try {
       ffDbUpdate
@@ -1565,17 +1580,15 @@ describe("createSidebarCookieImportController end-to-end", () => {
           "fresh-val",
           ".freshsite.io",
           futureSec,
-          (currentNowMs + SITE_INDEX_TTL_MS) * 1000,
-          (currentNowMs + SITE_INDEX_TTL_MS) * 1000,
+          currentNowMs * 1000,
+          currentNowMs * 1000,
         );
     } finally {
       ffDbUpdate.close();
     }
 
-    currentNowMs += SITE_INDEX_TTL_MS;
     const staleHit = await controller.findOffer("https://linear.app/");
     expect(staleHit?.site).toBe("linear.app");
-    expect(buildIndexCalls).toHaveLength(2);
 
     await vi.waitFor(async () => {
       const freshOffer = await controller.findOffer("https://freshsite.io/app");
@@ -1589,7 +1602,88 @@ describe("createSidebarCookieImportController end-to-end", () => {
         cookieCount: 1,
       });
     });
+    expect(buildIndexCalls).toHaveLength(2);
+    // Natural expiry forces revalidation even when disk metadata is unchanged.
+    currentNowMs += SITE_INDEX_MAX_AGE_MS;
+    expect((await controller.findOffer("https://linear.app/"))?.site).toBe("linear.app");
+    expect(buildIndexCalls).toHaveLength(3);
     expect(readKeychainPassword).not.toHaveBeenCalled();
+    controller.cleanupSync();
+  });
+
+  it("tracks Firefox profiles and WAL commits but ignores shared-memory churn", async () => {
+    const homeDir = makeTempDir();
+    const root = path.join(homeDir, ".mozilla", "firefox");
+    const dir = path.join(root, "work");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "cookies.sqlite");
+    const db = new DatabaseSync(file);
+    const session = createFakeCookieSession();
+    const runner = createCookieImportTaskRunner();
+    let builds = 0;
+    const controller = createSidebarCookieImportController(
+      { dataDir: homeDir },
+      {
+        discoveryEnv: { platform: "linux", homeDir },
+        getSidebarSession: () => session.session,
+        runWorkerTask: (task, signal) => {
+          if (task.kind === "buildSiteIndex") builds++;
+          return runner(task, signal);
+        },
+      },
+    );
+    const offer = () => controller.findOffer("https://example.org");
+    try {
+      db.exec(`
+        PRAGMA journal_mode=WAL;
+        PRAGMA wal_autocheckpoint=0;
+        CREATE TABLE moz_cookies(host TEXT, name TEXT, value TEXT, isHttpOnly INTEGER, lastAccessed INTEGER);
+      `);
+      const insert = db.prepare("INSERT INTO moz_cookies VALUES (?, 'sid', 'test', 1, ?)");
+      for (const host of [
+        "example.org",
+        "google.is",
+        "yahoo.co.jp",
+        "bitwarden.eu",
+        "icbc.com.cn",
+      ]) {
+        insert.run(host, Date.now() * 1000);
+      }
+      expect(await offer()).toBeNull();
+      fs.writeFileSync(path.join(root, "profiles.ini"), "[Profile0]\nPath=work\n");
+      await vi.waitFor(async () => expect(await offer()).toMatchObject({ cookieCount: 1 }));
+      expect(builds).toBe(2);
+
+      fs.utimesSync(`${file}-shm`, 1, 1);
+      expect(await offer()).toMatchObject({ cookieCount: 1 });
+      expect(builds).toBe(2);
+      const before = fs.statSync(file);
+      const walSize = fs.statSync(`${file}-wal`).size;
+      insert.run("example.org", Date.now() * 1000);
+      expect(fs.statSync(file).mtimeMs).toBe(before.mtimeMs);
+      expect(fs.statSync(`${file}-wal`).size).toBeGreaterThan(walSize);
+      const stale = await Promise.all([offer(), offer()]);
+      expect(stale.map((item) => item?.cookieCount)).toEqual([1, 1]);
+      await vi.waitFor(async () => expect(await offer()).toMatchObject({ cookieCount: 2 }));
+      expect(builds).toBe(3);
+
+      const { sites, skippedGoogleCount } = await controller.listSites("firefox", "work");
+      expect(skippedGoogleCount).toBe(1);
+      const manual = ["yahoo.co.jp", "bitwarden.eu", "icbc.com.cn"];
+      for (const [i, site] of manual.entries()) {
+        expect(sites.find((s) => s.site === site)).toMatchObject({
+          group: "sensitive",
+          sensitiveKind: ["email", "sso", "banking"][i],
+        });
+        expect(await controller.findOffer(`https://${site}`)).toBeNull();
+      }
+      expect(await controller.findOffer("https://accounts.google.is")).toBeNull();
+      const result = await controller.importSites("firefox", "work", [...manual, "google.is"]);
+      expect(result.importedSites).toEqual(manual);
+    } finally {
+      controller.cleanupSync();
+      db.close();
+    }
   });
 
   it("listImported prunes logged-out or expired sites from sidebar session and persists cleanup, while staying conservative on session error", async () => {
@@ -1757,6 +1851,7 @@ describe("createSidebarCookieImportController end-to-end", () => {
       // Must NOT be counted in siteCount: expired, blocked Google, non-HttpOnly
       ins.run(pastUtc, ".expired.example", "old", "v", pastUtc, 1, pastUtc);
       ins.run(recentUtc, ".google.com", "SID", "v", futureUtc, 1, recentUtc);
+      ins.run(recentUtc, ".google.is", "SID", "v", futureUtc, 1, recentUtc);
       ins.run(recentUtc, ".themeonly.example", "mode", "dark", futureUtc, 0, recentUtc);
     } finally {
       db.close();
@@ -1811,6 +1906,18 @@ describe("createSidebarCookieImportController end-to-end", () => {
 
     const sitesResult = await controller.listSites("chrome", "Default");
     expect(readKeychainPassword).not.toHaveBeenCalled();
+    expect(sitesResult.skippedGoogleCount).toBe(2);
+    const targets = ["outlook.com", "okta.com", "paypal.com", "google.is"];
+    for (const site of targets) {
+      expect(await controller.findOffer(`https://${site}`)).toBeNull();
+    }
+    const extracted = readChromiumCookiesForSites(
+      path.join(defaultNet, "Cookies"),
+      targets,
+      "",
+      nowMs,
+    );
+    expect(extracted.cookies.map((cookie) => cookie.site)).toEqual(targets.slice(0, 3));
     const bySite = new Map(sitesResult.sites.map((item) => [item.site, item]));
     expect(bySite.get("github.com")).toMatchObject({ group: "recent" });
     expect("sensitiveKind" in bySite.get("github.com")!).toBe(false);

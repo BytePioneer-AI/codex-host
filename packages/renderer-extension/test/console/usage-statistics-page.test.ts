@@ -231,6 +231,47 @@ describe("usage statistics page performance & lifecycle", () => {
     expect(window.localStorage.getItem(usageViewStorageKey("shared")!)).toBeNull();
   });
 
+  it("keeps local filters out of a restored remote view while applying early range edits", async () => {
+    vi.stubGlobal("__CODEXHOST_CODEX_HOME_SCOPE__", "unknown");
+    const isolated = "a".repeat(32);
+    const key = usageViewStorageKey(isolated)!;
+    const saved = {
+      hostId: "remote-peer:studio",
+      harness: "codex",
+      model: "m",
+      project: "/studio",
+    };
+    window.localStorage.setItem(key, JSON.stringify(saved));
+    const queries: unknown[] = [];
+    const page = mountPage(
+      async (method, params, hostId) => {
+        if (method === "codexhost/harness/plugins/list") return { plugins: [] };
+        queries.push({ hostId, ...(params as UsageStatisticsParams) });
+        return makeResult();
+      },
+      async () => [{ hostId: saved.hostId, label: "Studio" }],
+    );
+    try {
+      await flushMicrotasks();
+      page.content.querySelector<HTMLButtonElement>('[data-focus-key="range:7d"]')!.click();
+      await flushMicrotasks();
+      page.content
+        .querySelector<HTMLElement>('[data-focus-key="project:row:/workspace/alpha"]')!
+        .click();
+      await flushMicrotasks();
+      expect(queries.at(-1)).toMatchObject({ hostId: "local", project: "/workspace/alpha" });
+      publishCodexHomeScope(isolated);
+      await flushMicrotasks();
+      expect(queries.at(-1)).toMatchObject({ ...saved, range: "7d" });
+      expect(JSON.parse(window.localStorage.getItem(key)!)).toMatchObject({
+        ...saved,
+        range: "7d",
+      });
+    } finally {
+      page.dispose();
+    }
+  });
+
   it.each([false, true])(
     "waits for scope before restoring filters and respects early edits (%s)",
     async (edited) => {

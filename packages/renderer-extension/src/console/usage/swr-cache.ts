@@ -142,18 +142,16 @@ function initialUsageView(): UsageViewState {
 /** Read the profile only after confirmation. Defaults shown during discovery are not edits. */
 function commitUsageEdits(edits: Partial<UsageViewState>): UsageViewState {
   const view = initialUsageView();
-  // Before a machine is explicitly selected, filters picked on this page belong to the local Host.
-  if (
-    !edits.hostId &&
-    view.hostId !== LOCAL_USAGE_HOST_ID &&
-    (edits.harness || edits.model || edits.project)
-  ) {
-    view.hostId = LOCAL_USAGE_HOST_ID;
-    view.harness = "";
-    view.model = "";
-    view.project = "";
+  const applicable = { ...edits };
+  // Discovery starts on the local Host. Restoring another machine keeps its
+  // filters, including when a filter was cleared on the local machine.
+  if (edits.hostId === undefined && view.hostId !== LOCAL_USAGE_HOST_ID) {
+    delete applicable.harness;
+    delete applicable.model;
+    delete applicable.project;
   }
-  Object.assign(view, edits);
+  if (!Object.keys(applicable).length) return view;
+  Object.assign(view, applicable);
   writeUsageView(view);
   return view;
 }

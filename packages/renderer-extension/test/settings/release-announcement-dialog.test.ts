@@ -2,7 +2,16 @@
 import type { ReleaseAnnouncement } from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { openReleaseAnnouncementDialog } from "../../src/settings/release-announcement-dialog.js";
+import {
+  formatReleaseAnnouncementContributors,
+  openReleaseAnnouncementDialog,
+} from "../../src/settings/release-announcement-dialog.js";
+import {
+  CONTRIBUTORS_DATA_URL,
+  clearRemoteContributorsCache,
+  fetchRemoteContributorsData,
+} from "../../src/settings/contributors-data.js";
+import { getInitials, getMorandiColor } from "../../src/settings/contributors-pool-engine.js";
 import { sanitizeReleaseAnnouncementSvg } from "../../src/settings/release-announcement-svg.js";
 
 function patchJsdomDialog(): void {
@@ -26,6 +35,7 @@ beforeEach(() => {
 
 afterEach(() => {
   document.body.replaceChildren();
+  clearRemoteContributorsCache();
 });
 
 describe("sanitizeReleaseAnnouncementSvg", () => {
@@ -255,8 +265,10 @@ describe("openReleaseAnnouncementDialog visual layout", () => {
       "release-announcement__theme-contributors",
     ]);
     expect(
-      mediaCard1?.querySelector(".release-announcement__theme-contributors")?.textContent,
-    ).toBe("alice · bob");
+      Array.from(mediaCard1?.querySelectorAll(".release-announcement__contributor-name") ?? []).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(["alice", "bob"]);
 
     const clipId1 = mediaCard1?.querySelector("clipPath")?.getAttribute("id");
     const clipId2 = mediaCard2?.querySelector("clipPath")?.getAttribute("id");
@@ -277,5 +289,208 @@ describe("openReleaseAnnouncementDialog visual layout", () => {
     expect(plainCard?.querySelector(".release-announcement__theme-icon")?.textContent).toBe("📝");
 
     handle!.dispose();
+  });
+
+  it("renders circular contributor avatar chips with bundled/fallback URLs, load/error transitions, and safe invalid-handle handling", async () => {
+    expect(formatReleaseAnnouncementContributors(["@BytePioneer-AI", "  octocat  ", ""])).toBe(
+      "BytePioneer-AI · octocat",
+    );
+
+    const announcement: ReleaseAnnouncement = {
+      version: "0.68.0",
+      publishedAt: "2026-12-29T00:00:00Z",
+      url: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v0.68.0",
+      zh: {
+        summary: "测试贡献者头像芯片。",
+        themes: [
+          {
+            icon: "🧩",
+            title: "已知与未知贡献者",
+            body: "检查头像解析、加载与降级行为。",
+            contributors: [
+              "@bytepioneer-ai",
+              "unknown-valid-user",
+              "javascript:alert(1)",
+              "foo/bar",
+              "  ",
+            ],
+          },
+        ],
+      },
+      en: null,
+    };
+
+    const handle = openReleaseAnnouncementDialog({
+      announcement,
+      locale: "zh-CN",
+      ownerDocument: document,
+      colorScheme: "dark",
+    });
+    expect(handle).not.toBeNull();
+
+    const chips = Array.from(
+      handle!.root.shadowRoot!.querySelectorAll<HTMLElement>(
+        ".release-announcement__contributor-chip",
+      ),
+    );
+    expect(chips).toHaveLength(4);
+
+    // 1. Known contributor from bundled snapshot (case-insensitive, stripped leading `@`).
+    const knownChip = chips[0]!;
+    expect(knownChip.tagName).toBe("A");
+    expect(knownChip.getAttribute("href")).toBe("https://github.com/bytepioneer-ai");
+    expect(knownChip.getAttribute("target")).toBe("_blank");
+    expect(knownChip.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(knownChip.querySelector(".release-announcement__contributor-name")?.textContent).toBe(
+      "bytepioneer-ai",
+    );
+
+    const knownAvatar = knownChip.querySelector<HTMLElement>(
+      ".release-announcement__contributor-avatar",
+    );
+    expect(knownAvatar).not.toBeNull();
+    expect(knownAvatar?.style.background).toBeTruthy();
+    expect(knownChip.querySelector(".release-announcement__contributor-initial")?.textContent).toBe(
+      getInitials("bytepioneer-ai"),
+    );
+    expect(
+      knownChip
+        .querySelector(".release-announcement__contributor-initial")
+        ?.getAttribute("aria-hidden"),
+    ).toBe("true");
+
+    const knownImg = knownChip.querySelector<HTMLImageElement>(
+      ".release-announcement__contributor-avatar-img",
+    );
+    expect(knownImg).not.toBeNull();
+    expect(knownImg?.getAttribute("src")).toMatch(
+      /^https:\/\/avatars\.githubusercontent\.com\/u\/\d+\?/u,
+    );
+    expect(knownImg?.getAttribute("alt")).toBe("");
+    expect(knownImg?.getAttribute("loading")).toBe("lazy");
+    expect(knownImg?.getAttribute("decoding")).toBe("async");
+    expect(knownImg?.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect(knownImg?.classList.contains("is-loaded")).toBe(false);
+
+    knownImg?.dispatchEvent(new Event("load"));
+    expect(knownImg?.classList.contains("is-loaded")).toBe(true);
+
+    // 2. Unknown valid GitHub handle falls back to github.com/<login>.png?size=48 and removes <img> on error.
+    const fallbackChip = chips[1]!;
+    expect(fallbackChip.tagName).toBe("A");
+    expect(fallbackChip.getAttribute("href")).toBe("https://github.com/unknown-valid-user");
+    const fallbackImg = fallbackChip.querySelector<HTMLImageElement>(
+      ".release-announcement__contributor-avatar-img",
+    );
+    expect(fallbackImg?.getAttribute("src")).toBe(
+      "https://github.com/unknown-valid-user.png?size=48",
+    );
+
+    fallbackImg?.dispatchEvent(new Event("error"));
+    expect(fallbackChip.querySelector(".release-announcement__contributor-avatar-img")).toBeNull();
+    expect(
+      fallbackChip.querySelector(".release-announcement__contributor-initial")?.textContent,
+    ).toBe(getInitials("unknown-valid-user"));
+
+    // 3. Invalid handles render as plain <span> chips with no external link and no <img>.
+    for (const [chip, expectedName] of [
+      [chips[2]!, "javascript:alert(1)"],
+      [chips[3]!, "foo/bar"],
+    ] as const) {
+      expect(chip.tagName).toBe("SPAN");
+      expect(chip.getAttribute("href")).toBeNull();
+      expect(chip.querySelector("a")).toBeNull();
+      expect(chip.querySelector(".release-announcement__contributor-avatar-img")).toBeNull();
+      expect(chip.querySelector(".release-announcement__contributor-name")?.textContent).toBe(
+        expectedName,
+      );
+      expect(chip.querySelector(".release-announcement__contributor-initial")?.textContent).toBe(
+        getInitials(expectedName),
+      );
+    }
+
+    handle!.dispose();
+
+    // 4. Remote contributor cache takes precedence over bundled snapshot when present (and enforces https:).
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            tags: [
+              {
+                name: "v0.68.0",
+                date: "2026-12-29",
+                newContributors: 2,
+                totalContributors: 2,
+                weight: 10,
+              },
+            ],
+            contributors: [
+              {
+                id: 1,
+                login: "BytePioneer-AI",
+                avatar: "https://avatars.githubusercontent.com/u/999999?v=4&s=96",
+                contributions: 10,
+                prs: 5,
+                firstTagIndex: 0,
+              },
+              {
+                id: 2,
+                login: "http-only-user",
+                avatar: "http://insecure.example/avatar.png",
+                contributions: 1,
+                prs: 1,
+                firstTagIndex: 0,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        )) as typeof fetch;
+
+      await fetchRemoteContributorsData(CONTRIBUTORS_DATA_URL, new AbortController().signal);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    const remoteHandle = openReleaseAnnouncementDialog({
+      announcement: {
+        ...announcement,
+        zh: {
+          summary: "测试远端缓存优先级。",
+          themes: [
+            {
+              icon: "🧩",
+              title: "远端覆盖",
+              body: "优先使用远端安全头像。",
+              contributors: ["BytePioneer-AI", "http-only-user"],
+            },
+          ],
+        },
+      },
+      locale: "zh-CN",
+      ownerDocument: document,
+      colorScheme: "light",
+    });
+
+    const remoteImgs = Array.from(
+      remoteHandle!.root.shadowRoot!.querySelectorAll<HTMLImageElement>(
+        ".release-announcement__contributor-avatar-img",
+      ),
+    );
+    expect(remoteImgs.map((el) => el.getAttribute("src"))).toEqual([
+      "https://avatars.githubusercontent.com/u/999999?v=4&s=96",
+      "https://github.com/http-only-user.png?size=48",
+    ]);
+
+    // Verify deterministic Morandi background matches helper.
+    const probe = document.createElement("span");
+    probe.style.background = getMorandiColor("BytePioneer-AI");
+    const firstRemoteAvatar = remoteHandle!.root.shadowRoot!.querySelector<HTMLElement>(
+      ".release-announcement__contributor-avatar",
+    );
+    expect(firstRemoteAvatar?.style.background).toBe(probe.style.background);
+
+    remoteHandle!.dispose();
   });
 });

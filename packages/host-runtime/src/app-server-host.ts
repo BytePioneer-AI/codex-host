@@ -13254,7 +13254,7 @@ export class AppServerHost {
         const refused =
           (error instanceof ExternalSteerError || error instanceof ExternalCommandError) &&
           error.notStarted;
-        if (!guard.failed(refused)) throw error;
+        if (!(await guard.failed(refused))) throw error;
         this.#externalQueue.pause(thread.id, "outcome-unknown");
         await this.#publishExternalQueue(thread.id).catch((failure) => this.#diagnose(failure));
         throw new ExternalSteerOutcomeUnknownError(error);
@@ -13724,7 +13724,12 @@ export class AppServerHost {
       );
     } catch (error) {
       busyRefusal = isUnacceptedSessionBusyError(error);
-      if (error instanceof ExternalCommandError || error instanceof ExternalSteerError) throw error;
+      if (
+        error instanceof ExternalCommandError ||
+        error instanceof ExternalSteerError ||
+        error instanceof ExternalQueueError
+      )
+        throw error;
       this.#diagnose(error);
       throw new ExternalCommandError(
         -32073,

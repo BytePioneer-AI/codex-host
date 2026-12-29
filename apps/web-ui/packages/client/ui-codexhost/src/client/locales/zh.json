@@ -566,6 +566,7 @@
   "uiCards.group.replyTarget": "提交后回传给 @{name}",
   "uiCards.html.fullscreen": "全屏",
   "uiCards.html.openInStageNotice": "已在宽屏视图中展开",
+  "uiCards.html.reloadPreview": "重新加载交互预览",
   "uiCards.html.reset": "重置",
   "uiCards.loading": "加载预览中…",
   "uiCards.notFound": "该卡片已不可用。",

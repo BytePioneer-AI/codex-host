@@ -157,6 +157,18 @@ describe("ui-card-spec-expr AST engine", () => {
       value: "Alice",
     });
 
+    expect(evaluateSpecExpression('user["name"][0]', nestedState)).toEqual({
+      ok: true,
+      value: "A",
+    });
+    expect(evaluateSpecExpression("tags[i + 1]", { tags: ["a", "b"], i: 0 })).toEqual({
+      ok: true,
+      value: "b",
+    });
+    expect(evaluateSpecExpression("tags[2]", { tags: ["a"] })).toEqual({ ok: true, value: null });
+    expect(evaluateSpecExpression('user["con" + "structor"]', nestedState).ok).toBe(false);
+    expect(evaluateSpecExpression("text[0]()", nestedState).ok).toBe(false);
+
     // Inherited properties on Object.prototype must never leak
     expect(evaluateSpecExpression("toString", nestedState)).toEqual({ ok: true, value: null });
     expect(evaluateSpecExpression("valueOf", nestedState)).toEqual({ ok: true, value: null });
@@ -180,6 +192,7 @@ describe("ui-card-spec-expr AST engine", () => {
       expect(evaluateSpecExpression(`user.${forbidden}`, nestedState).ok).toBe(false);
       expect(validateSpecExpressionSyntax(forbidden).ok).toBe(false);
       expect(validateSpecExpressionSyntax(`user.${forbidden}`).ok).toBe(false);
+      expect(validateSpecExpressionSyntax(`user["${forbidden}"]`).ok).toBe(false);
     }
 
     // Method invocations on values are syntactically rejected
@@ -191,7 +204,9 @@ describe("ui-card-spec-expr AST engine", () => {
     const state: UiCardSpecState = { x: 10, zero: 0 };
 
     // Length ceiling
-    const longExpr = "1+".repeat(130) + "1";
+    const atLimit = "1+".repeat(UI_CARD_SPEC_MAX_EXPR_CHARS / 2 - 1) + "10";
+    expect(evaluateSpecExpression(atLimit, state)).toEqual({ ok: true, value: 201 });
+    const longExpr = atLimit + " ";
     expect(longExpr.length).toBeGreaterThan(UI_CARD_SPEC_MAX_EXPR_CHARS);
     expect(validateSpecExpressionSyntax(longExpr).ok).toBe(false);
     expect(evaluateSpecExpression(longExpr, state).ok).toBe(false);
@@ -200,6 +215,13 @@ describe("ui-card-spec-expr AST engine", () => {
     const deepParens = `${"(".repeat(UI_CARD_SPEC_MAX_AST_DEPTH + 2)}1${")".repeat(UI_CARD_SPEC_MAX_AST_DEPTH + 2)}`;
     expect(validateSpecExpressionSyntax(deepParens).ok).toBe(false);
     expect(evaluateSpecExpression(deepParens, state).ok).toBe(false);
+
+    const conditional = "false ? 1 : true ? 2 : 3";
+    expect(evaluateSpecExpression(conditional, state, { maxSteps: 5 })).toEqual({
+      ok: true,
+      value: 2,
+    });
+    expect(evaluateSpecExpression(conditional, state, { maxSteps: 4 }).ok).toBe(false);
 
     // Step limit ceiling
     const multiStepExpr = "1 + 2 + 3 + 4 + 5 + 6 + 7 + 8";

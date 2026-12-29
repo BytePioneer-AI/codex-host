@@ -43,6 +43,97 @@ export function resolveContentCsp(mediaType) {
 const UNLOCK_PATH = "/__chost_unlock";
 const MAX_FORM_BYTES = 4096;
 
+export const UNLOCK_RATE_LIMIT_MAX_FAILURES = 10;
+export const UNLOCK_RATE_LIMIT_WINDOW_MS = 5 * 60_000;
+export const UNLOCK_RATE_LIMIT_MAX_ENTRIES = 4096;
+
+/**
+ * In-memory sliding-window failure limiter keyed by `clientIp:slug`.
+ * Blocks further attempts once `maxFailures` failed unlocks occur within `windowMs`,
+ * clears the bucket upon successful unlock, and bounds Map size to avoid memory growth.
+ */
+export function createUnlockFailureLimiter({
+  maxFailures = UNLOCK_RATE_LIMIT_MAX_FAILURES,
+  windowMs = UNLOCK_RATE_LIMIT_WINDOW_MS,
+  maxEntries = UNLOCK_RATE_LIMIT_MAX_ENTRIES,
+  now = () => Date.now(),
+} = {}) {
+  const entries = new Map();
+
+  function pruneEntry(key, nowMs) {
+    const timestamps = entries.get(key);
+    if (!timestamps) return null;
+    const cutoff = nowMs - windowMs;
+    let firstValid = 0;
+    while (firstValid < timestamps.length && timestamps[firstValid] <= cutoff) {
+      firstValid += 1;
+    }
+    if (firstValid === timestamps.length) {
+      entries.delete(key);
+      return null;
+    }
+    if (firstValid > 0) {
+      const trimmed = timestamps.slice(firstValid);
+      entries.set(key, trimmed);
+      return trimmed;
+    }
+    return timestamps;
+  }
+
+  function pruneAll(nowMs) {
+    const cutoff = nowMs - windowMs;
+    for (const [k, timestamps] of entries) {
+      let firstValid = 0;
+      while (firstValid < timestamps.length && timestamps[firstValid] <= cutoff) {
+        firstValid += 1;
+      }
+      if (firstValid === timestamps.length) {
+        entries.delete(k);
+      } else if (firstValid > 0) {
+        entries.set(k, timestamps.slice(firstValid));
+      }
+    }
+    while (entries.size >= maxEntries) {
+      const oldestKey = entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      entries.delete(oldestKey);
+    }
+  }
+
+  return {
+    isBlocked(key, nowMs = now()) {
+      const timestamps = pruneEntry(key, nowMs);
+      if (!timestamps || timestamps.length < maxFailures) {
+        return { blocked: false, retryAfterSec: 0 };
+      }
+      const oldest = timestamps[0];
+      const remainingMs = Math.max(1000, oldest + windowMs - nowMs);
+      return { blocked: true, retryAfterSec: Math.ceil(remainingMs / 1000) };
+    },
+    recordFailure(key, nowMs = now()) {
+      let timestamps = pruneEntry(key, nowMs);
+      if (!timestamps) {
+        if (entries.size >= maxEntries) {
+          pruneAll(nowMs);
+        }
+        timestamps = [];
+      }
+      timestamps.push(nowMs);
+      entries.delete(key);
+      entries.set(key, timestamps);
+      return timestamps.length;
+    },
+    clear(key) {
+      entries.delete(key);
+    },
+    size() {
+      return entries.size;
+    },
+  };
+}
+
+const defaultUnlockLimiter = createUnlockFailureLimiter();
+
 function baseSecurityHeaders(csp) {
   return new Headers({
     "cache-control": "no-store",
@@ -141,7 +232,8 @@ function renderUnlockHtml({
   h1 { margin: 0 0 6px; font-size: 18px; }
   .sub { margin: 0 0 20px; color: #52525b; font-size: 14px; }
   label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
-  input[type="password"] { width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 15px;
+  input[name="code"] { width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 15px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     border: 1px solid #d4d4d8; border-radius: 8px; background: inherit; color: inherit;
     letter-spacing: 0.08em; }
   button { margin-top: 14px; width: 100%; padding: 10px 14px; border: 0; border-radius: 8px;
@@ -151,7 +243,7 @@ function renderUnlockHtml({
     body { background: #0f0f12; color: #f4f4f5; }
     main { background: #18181b; border-color: #27272a; }
     .sub { color: #a1a1aa; }
-    input[type="password"] { border-color: #3f3f46; }
+    input[name="code"] { border-color: #3f3f46; }
     button { background: #f4f4f5; color: #18181b; }
     .err { color: #f87171; }
   }
@@ -160,11 +252,11 @@ function renderUnlockHtml({
 <body>
 <main>
   <h1>${safeTitle}</h1>
-  <p class="sub">Enter the access code to view this shared artifact.</p>
+  <p class="sub">Enter the access code (4–16 letters or digits, case-insensitive) to view this shared artifact.</p>
   <form method="POST" action="${safeUnlockAction}">
     <input type="hidden" name="next" value="${safeNext}">
     <label for="code">Access code</label>
-    <input id="code" name="code" type="password" autocomplete="one-time-code" required autofocus>
+    <input id="code" name="code" type="text" inputmode="text" autocomplete="one-time-code" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="e.g. k6sh" maxlength="32" required autofocus>
     ${errorBlock}
     <button type="submit">Continue</button>
   </form>
@@ -322,9 +414,12 @@ export async function handlePublicRequest({
   env,
   db,
   bucket,
-  unlockLimiter,
+  unlockLimiter = defaultUnlockLimiter,
+  now,
   nowMs,
 }) {
+  const effectiveNowMs =
+    typeof nowMs === "number" ? nowMs : typeof now === "function" ? now() : Date.now();
   const label = hostLabel ?? slug;
 
   // 1. Direct random slug lookup (only shares without a custom subdomain)
@@ -379,7 +474,9 @@ export async function handlePublicRequest({
 
   const isRevoked = row.revoked_at !== null && row.revoked_at !== undefined;
   const isExpired =
-    row.expires_at !== null && row.expires_at !== undefined && nowMs >= Number(row.expires_at);
+    row.expires_at !== null &&
+    row.expires_at !== undefined &&
+    effectiveNowMs >= Number(row.expires_at);
   if (isRevoked || isExpired) {
     return gateHtmlResponse(
       410,
@@ -427,17 +524,38 @@ export async function handlePublicRequest({
         request.headers.get("cf-connecting-ip") ||
         request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
         "unknown";
-      if (unlockLimiter && !unlockLimiter.allow(`${row.slug}:${clientIp}`, nowMs)) {
-        return gateHtmlResponse(
-          429,
-          renderUnlockHtml({
-            title: row.title,
-            nextPath: defaultNextPath,
-            unlockPath,
-            defaultNextPath,
-            errorMessage: "Too many attempts. Please wait a moment and try again.",
-          }),
-        );
+      const rateKey = `${clientIp}:${row.slug}`;
+      if (unlockLimiter) {
+        if (typeof unlockLimiter.isBlocked === "function") {
+          const check = unlockLimiter.isBlocked(rateKey, effectiveNowMs);
+          if (check.blocked) {
+            return gateHtmlResponse(
+              429,
+              renderUnlockHtml({
+                title: row.title,
+                nextPath: defaultNextPath,
+                unlockPath,
+                defaultNextPath,
+                errorMessage: "Too many failed attempts. Please wait 5 minutes and try again.",
+              }),
+              check.retryAfterSec > 0 ? { "retry-after": String(check.retryAfterSec) } : undefined,
+            );
+          }
+        } else if (
+          typeof unlockLimiter.allow === "function" &&
+          !unlockLimiter.allow(rateKey, effectiveNowMs)
+        ) {
+          return gateHtmlResponse(
+            429,
+            renderUnlockHtml({
+              title: row.title,
+              nextPath: defaultNextPath,
+              unlockPath,
+              defaultNextPath,
+              errorMessage: "Too many failed attempts. Please wait 5 minutes and try again.",
+            }),
+          );
+        }
       }
 
       const form = await readFormParams(request);
@@ -457,6 +575,9 @@ export async function handlePublicRequest({
       const nextPath = sanitizeNextPath(form.get("next") || defaultNextPath, defaultNextPath);
       const valid = await verifyAccessCode(code, row.code_salt, row.code_hash);
       if (!valid) {
+        if (unlockLimiter && typeof unlockLimiter.recordFailure === "function") {
+          unlockLimiter.recordFailure(rateKey, effectiveNowMs);
+        }
         return gateHtmlResponse(
           403,
           renderUnlockHtml({
@@ -469,7 +590,11 @@ export async function handlePublicRequest({
         );
       }
 
-      const nowSec = Math.floor(nowMs / 1000);
+      if (unlockLimiter && typeof unlockLimiter.clear === "function") {
+        unlockLimiter.clear(rateKey);
+      }
+
+      const nowSec = Math.floor(effectiveNowMs / 1000);
       let expSec = nowSec + SHARE_COOKIE_TTL_SEC;
       if (row.expires_at !== null && row.expires_at !== undefined) {
         expSec = Math.min(expSec, Math.floor(Number(row.expires_at) / 1000));
@@ -496,7 +621,7 @@ export async function handlePublicRequest({
           slug: row.slug,
           authEpoch: Number(row.auth_epoch),
           secret: cookieSecret,
-          nowMs,
+          nowMs: effectiveNowMs,
         })
       ) {
         unlocked = true;

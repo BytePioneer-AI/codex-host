@@ -213,12 +213,35 @@ export function ShareArtifactPopover({
     share.claimedSubdomains.length > 1 ||
     (share.claimedSubdomains.length === 1 && share.customAddress.canClaimMore);
 
+  const canPublishOfficial =
+    share.customAddress.canPublish &&
+    (share.accessMode !== "code" || share.normalizedAccessCode !== null);
+
+  const canApplyPostPublishCode =
+    share.activeShare !== null &&
+    share.provider === "official" &&
+    share.postPublishAccessMode === "code" &&
+    share.normalizedAccessCode !== null &&
+    (share.activeShare.accessMode !== "code" ||
+      share.oneTimeCode === null ||
+      share.normalizedAccessCode !== share.oneTimeCode);
+
+  const isInitialLoading = share.loading && share.status === null;
+
   const handleCustomInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
     if (event.key !== "Enter") return;
     if (compositionRef.current?.guards(event.nativeEvent) || event.nativeEvent.isComposing) return;
-    if (share.busy || share.loading || !share.customAddress.canPublish) return;
+    if (share.busy || isInitialLoading || !canPublishOfficial) return;
     event.preventDefault();
     void share.handlePublish();
+  };
+
+  const handlePostPublishCodeKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    if (event.key !== "Enter") return;
+    if (compositionRef.current?.guards(event.nativeEvent) || event.nativeEvent.isComposing) return;
+    if (share.busy || !canApplyPostPublishCode) return;
+    event.preventDefault();
+    void share.handleUpdateAccess("code");
   };
 
   const copyValue = (text: string, label: string): void => {
@@ -250,7 +273,7 @@ export function ShareArtifactPopover({
         onChange={share.selectProvider}
       />
 
-      {share.loading && share.status === null ? (
+      {isInitialLoading ? (
         <Skeleton height={110} />
       ) : share.provider === "official" &&
         share.status !== null &&
@@ -324,6 +347,66 @@ export function ShareArtifactPopover({
               </div>
               <code className={css.codeValue}>{share.oneTimeCode}</code>
               <p className={css.metaText}>{t("share.accessCodeOnceHint")}</p>
+            </div>
+          )}
+
+          {share.provider === "official" && (
+            <div className={css.fieldRow} data-artifact-share-post-access="">
+              <span className={css.fieldLabel}>{t("share.accessModeLabel")}</span>
+              <SlidingTabs
+                variant="tray"
+                size="sm"
+                fullWidth
+                aria-label={t("share.accessModeLabel")}
+                value={share.postPublishAccessMode}
+                options={accessOptions}
+                onChange={share.selectPostPublishAccessMode}
+              />
+              {share.postPublishAccessMode === "code" && (
+                <>
+                  <div className={css.codeInputRow}>
+                    <span className={css.codePrefix}>{t("share.accessCodeLabel")}</span>
+                    <Input
+                      className={css.codeInput}
+                      value={share.accessCodeInput}
+                      placeholder={t("share.accessCodePlaceholder")}
+                      disabled={share.busy}
+                      invalid={share.accessCodeError !== null}
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      maxLength={32}
+                      aria-label={t("share.accessCodeLabel")}
+                      onChange={(event) => share.setAccessCodeInput(event.target.value)}
+                      onKeyDown={handlePostPublishCodeKeyDown}
+                    />
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={share.busy}
+                      aria-label={t("share.regenerateAccessCode")}
+                      icon={<UiIcon icon={RefreshIcon} size={13} />}
+                      onClick={share.regenerateAccessCode}
+                    />
+                  </div>
+                  {share.accessCodeError !== null ? (
+                    <p className={css.errorText} role="alert">
+                      {share.accessCodeError}
+                    </p>
+                  ) : (
+                    <p className={css.helperText}>{t("share.accessCodeHint")}</p>
+                  )}
+                  <Button
+                    variant="tinted"
+                    size="sm"
+                    className={css.fullButton}
+                    disabled={share.busy || !canApplyPostPublishCode}
+                    onClick={() => void share.handleUpdateAccess("code")}
+                  >
+                    {share.busy ? t("share.updatingAccess") : t("share.applyAccessCode")}
+                  </Button>
+                </>
+              )}
             </div>
           )}
 
@@ -483,6 +566,42 @@ export function ShareArtifactPopover({
                   options={accessOptions}
                   onChange={share.setAccessMode}
                 />
+                {share.accessMode === "code" && (
+                  <>
+                    <div className={css.codeInputRow} data-artifact-share-access-code-input="">
+                      <span className={css.codePrefix}>{t("share.accessCodeLabel")}</span>
+                      <Input
+                        className={css.codeInput}
+                        value={share.accessCodeInput}
+                        placeholder={t("share.accessCodePlaceholder")}
+                        disabled={share.busy}
+                        invalid={share.accessCodeError !== null}
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        maxLength={32}
+                        aria-label={t("share.accessCodeLabel")}
+                        onChange={(event) => share.setAccessCodeInput(event.target.value)}
+                        onKeyDown={handleCustomInputKeyDown}
+                      />
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={share.busy}
+                        aria-label={t("share.regenerateAccessCode")}
+                        icon={<UiIcon icon={RefreshIcon} size={13} />}
+                        onClick={share.regenerateAccessCode}
+                      />
+                    </div>
+                    {share.accessCodeError !== null ? (
+                      <p className={css.errorText} role="alert">
+                        {share.accessCodeError}
+                      </p>
+                    ) : (
+                      <p className={css.helperText}>{t("share.accessCodeHint")}</p>
+                    )}
+                  </>
+                )}
               </div>
               <div className={css.fieldRow}>
                 <span className={css.fieldLabel}>{t("share.ttlLabel")}</span>
@@ -519,8 +638,8 @@ export function ShareArtifactPopover({
             className={css.fullButton}
             disabled={
               share.busy ||
-              share.loading ||
-              (share.provider === "official" && !share.customAddress.canPublish)
+              isInitialLoading ||
+              (share.provider === "official" && !canPublishOfficial)
             }
             icon={<UiIcon icon={Share01Icon} size={14} />}
             onClick={() => void share.handlePublish()}

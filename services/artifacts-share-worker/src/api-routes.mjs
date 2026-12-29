@@ -3,6 +3,7 @@ import {
   generateShareSlug,
   hashAccessCode,
   parseBearerToken,
+  validateUserAccessCode,
 } from "./auth.mjs";
 import {
   buildAtomicClaimSubdomainStatement,
@@ -269,6 +270,19 @@ function parseAccessMode(raw, fallback) {
   return { accessMode: raw };
 }
 
+function parseOptionalAccessCode(raw) {
+  if (raw === undefined || raw === null) return { accessCode: undefined };
+  if (typeof raw !== "string") {
+    return { errorStatus: 400, error: "invalid_access_code" };
+  }
+  if (raw.trim().length === 0) return { accessCode: undefined };
+  const validated = validateUserAccessCode(raw);
+  if (!validated) {
+    return { errorStatus: 400, error: "invalid_access_code" };
+  }
+  return { accessCode: validated };
+}
+
 async function getUserActiveUsage(db, userId, nowMs) {
   const row = await db
     .prepare(
@@ -422,6 +436,13 @@ export async function handleApiRequest({
       if (parsedMode.errorStatus) {
         return jsonResponse(parsedMode.errorStatus, { ok: false, error: parsedMode.error });
       }
+      const parsedCode =
+        parsedMode.accessMode === "code"
+          ? parseOptionalAccessCode(body.data.accessCode)
+          : { accessCode: undefined };
+      if (parsedCode.errorStatus) {
+        return jsonResponse(parsedCode.errorStatus, { ok: false, error: parsedCode.error });
+      }
       const parsedTtl = parseTtlDays(body.data.ttlDays, { required: true });
       if (parsedTtl.errorStatus) {
         return jsonResponse(parsedTtl.errorStatus, { ok: false, error: parsedTtl.error });
@@ -482,7 +503,7 @@ export async function handleApiRequest({
       let codeSalt = null;
       let codeHash = null;
       if (parsedMode.accessMode === "code") {
-        accessCode = generateAccessCode();
+        accessCode = parsedCode.accessCode ?? generateAccessCode();
         const hashed = await hashAccessCode(accessCode);
         codeSalt = hashed.saltHex;
         codeHash = hashed.hashHex;
@@ -674,6 +695,13 @@ export async function handleApiRequest({
     if (parsedMode.errorStatus) {
       return jsonResponse(parsedMode.errorStatus, { ok: false, error: parsedMode.error });
     }
+    const parsedCode =
+      parsedMode.accessMode === "code"
+        ? parseOptionalAccessCode(body.data.accessCode)
+        : { accessCode: undefined };
+    if (parsedCode.errorStatus) {
+      return jsonResponse(parsedCode.errorStatus, { ok: false, error: parsedCode.error });
+    }
     const parsedTtl = parseTtlDays(body.data.ttlDays, { required: false });
     if (parsedTtl.errorStatus) {
       return jsonResponse(parsedTtl.errorStatus, { ok: false, error: parsedTtl.error });
@@ -758,14 +786,24 @@ export async function handleApiRequest({
     let accessCode;
 
     if (nextAccessMode === "code") {
-      if (existing.access_mode !== "code" || resetAccessCode || !existing.code_hash) {
+      if (parsedCode.accessCode !== undefined) {
+        accessCode = parsedCode.accessCode;
+        const hashed = await hashAccessCode(accessCode);
+        nextCodeSalt = hashed.saltHex;
+        nextCodeHash = hashed.hashHex;
+        nextAuthEpoch += 1;
+      } else if (existing.access_mode !== "code" || resetAccessCode || !existing.code_hash) {
         accessCode = generateAccessCode();
         const hashed = await hashAccessCode(accessCode);
         nextCodeSalt = hashed.saltHex;
         nextCodeHash = hashed.hashHex;
         nextAuthEpoch += 1;
       }
-    } else if (existing.access_mode !== "public") {
+    } else if (
+      existing.access_mode !== "public" ||
+      existing.code_hash !== null ||
+      existing.code_salt !== null
+    ) {
       nextCodeSalt = null;
       nextCodeHash = null;
       nextAuthEpoch += 1;

@@ -32,6 +32,7 @@ import {
   artifactShareStatusParamsSchema,
   artifactShareSubdomainParamsSchema,
   artifactShareUpdateParamsSchema,
+  normalizeArtifactShareAccessCode,
   normalizeArtifactShareCustomPath,
   normalizeArtifactShareSubdomain,
   remotePeerHostIdSchema,
@@ -62,6 +63,8 @@ import {
 import type { ArtifactsHostClient, ArtifactsPeerSource } from "./rpc.ts";
 import { SharingCredentialsStore } from "./sharing-credentials.ts";
 
+const OFFICIAL_PROFILE_CACHE_TTL_MS = 5 * 60_000;
+
 const shareListRpcParamsSchema = artifactShareStatusParamsSchema.extend({
   provider: artifactShareProviderSchema.optional(),
 });
@@ -84,6 +87,19 @@ export interface WebArtifactsSharingOptions {
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
   readonly now?: (() => number) | undefined;
+}
+
+function normalizeOptionalOfficialAccessCode(raw: string | undefined): string | undefined {
+  if (raw === undefined || raw.trim().length === 0) return undefined;
+  const normalized = normalizeArtifactShareAccessCode(raw);
+  if (!normalized) {
+    throw new RpcError(
+      ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR,
+      "Access code must be 4–16 letters or digits.",
+      { reason: "invalid_access_code" },
+    );
+  }
+  return normalized;
 }
 
 function assertAuthenticated(context: RpcContext): void {
@@ -161,10 +177,115 @@ function normalizeOfficialCustomRoute(
 export class WebArtifactsSharing {
   private readonly credentials: SharingCredentialsStore;
   private readonly now: () => number;
+  private officialProfileCache: {
+    readonly accountId: string;
+    readonly profile: ArtifactShareOfficialProfile;
+    readonly fetchedAt: number;
+  } | null = null;
+  private officialProfileInFlight: {
+    readonly accountId: string;
+    readonly promise: Promise<ArtifactShareOfficialProfile>;
+  } | null = null;
+  private officialProfileCacheGen = 0;
 
   constructor(private readonly options: WebArtifactsSharingOptions) {
     this.now = options.now ?? (() => Date.now());
     this.credentials = new SharingCredentialsStore(options.data, this.now);
+  }
+
+  private invalidateOfficialProfileCache(): void {
+    this.officialProfileCacheGen += 1;
+    this.officialProfileCache = null;
+    this.officialProfileInFlight = null;
+  }
+
+  private fetchAndCacheOfficialProfile(
+    accountClient: Pick<AccountClient, "status" | "requestShareToken">,
+    accountId: string | null,
+    options?: {
+      readonly signal?: AbortSignal | undefined;
+      readonly bypassDedupe?: boolean | undefined;
+    },
+  ): Promise<ArtifactShareOfficialProfile> {
+    if (
+      !options?.bypassDedupe &&
+      accountId !== null &&
+      this.officialProfileInFlight !== null &&
+      this.officialProfileInFlight.accountId === accountId
+    ) {
+      return this.officialProfileInFlight.promise;
+    }
+    const gen = this.officialProfileCacheGen;
+    const promise = getOfficialShareProfile({
+      accountClient,
+      apiUrl: this.options.officialApiUrl,
+      env: this.options.env,
+      fetchImpl: this.options.fetchImpl,
+      signal: options?.signal,
+    }).then(
+      (profile) => {
+        if (accountId !== null) {
+          const currentStatus = this.options.accountClient?.status();
+          if (
+            this.officialProfileCacheGen === gen &&
+            currentStatus?.state === "signed-in" &&
+            currentStatus.user?.id === accountId
+          ) {
+            this.officialProfileCache = {
+              accountId,
+              profile,
+              fetchedAt: this.now(),
+            };
+          }
+        }
+        if (this.officialProfileInFlight?.promise === promise) {
+          this.officialProfileInFlight = null;
+        }
+        return profile;
+      },
+      (error) => {
+        if (this.officialProfileInFlight?.promise === promise) {
+          this.officialProfileInFlight = null;
+        }
+        throw error;
+      },
+    );
+    if (accountId !== null) {
+      this.officialProfileInFlight = { accountId, promise };
+    }
+    return promise;
+  }
+
+  private async resolveOfficialProfileForStatus(
+    accountClient: Pick<AccountClient, "status" | "requestShareToken"> | undefined,
+    officialLoggedIn: boolean,
+    accountId: string | null,
+    signal?: AbortSignal,
+  ): Promise<ArtifactShareOfficialProfile | null> {
+    if (!officialLoggedIn || !accountClient || accountId === null) {
+      if (this.officialProfileCache !== null || this.officialProfileInFlight !== null) {
+        this.invalidateOfficialProfileCache();
+      }
+      return null;
+    }
+    if (this.officialProfileCache !== null && this.officialProfileCache.accountId !== accountId) {
+      this.invalidateOfficialProfileCache();
+    }
+    const cached = this.officialProfileCache;
+    if (cached !== null && cached.accountId === accountId) {
+      const ageMs = this.now() - cached.fetchedAt;
+      if (ageMs >= 0 && ageMs < OFFICIAL_PROFILE_CACHE_TTL_MS) {
+        return cached.profile;
+      }
+      // Stale-while-revalidate: return cached snapshot immediately and refresh in background
+      void this.fetchAndCacheOfficialProfile(accountClient, accountId).catch(() => {});
+      return cached.profile;
+    }
+    try {
+      return await this.fetchAndCacheOfficialProfile(accountClient, accountId, { signal });
+    } catch {
+      return null;
+    }
   }
 
   private resolveTargetHost(rawHostId?: string): {
@@ -246,20 +367,13 @@ export class WebArtifactsSharing {
     const accountStatus = this.options.accountClient?.status();
     const officialLoggedIn = accountStatus?.state === "signed-in";
     const officialAccountEmail = officialLoggedIn ? (accountStatus.user?.email ?? null) : null;
-    let officialProfile: ArtifactShareOfficialProfile | null = null;
-    if (officialLoggedIn && this.options.accountClient) {
-      try {
-        officialProfile = await getOfficialShareProfile({
-          accountClient: this.options.accountClient,
-          apiUrl: this.options.officialApiUrl,
-          env: this.options.env,
-          fetchImpl: this.options.fetchImpl,
-          signal: context.signal,
-        });
-      } catch {
-        officialProfile = null;
-      }
-    }
+    const officialAccountId = officialLoggedIn ? (accountStatus.user?.id ?? null) : null;
+    const officialProfile = await this.resolveOfficialProfileForStatus(
+      this.options.accountClient,
+      officialLoggedIn,
+      officialAccountId,
+      context.signal,
+    );
     const cloudflareConfig = this.credentials.getCloudflareSummary();
 
     return {
@@ -276,12 +390,19 @@ export class WebArtifactsSharing {
   private async handleOfficialProfile(context: RpcContext): Promise<ArtifactShareOfficialProfile> {
     assertAuthenticated(context);
     const accountClient = this.requireAccountClient();
-    return getOfficialShareProfile({
-      accountClient,
-      apiUrl: this.options.officialApiUrl,
-      env: this.options.env,
-      fetchImpl: this.options.fetchImpl,
+    const accountStatus = accountClient.status();
+    const accountId = accountStatus.state === "signed-in" ? (accountStatus.user?.id ?? null) : null;
+    if (accountId === null) {
+      this.invalidateOfficialProfileCache();
+    } else if (
+      this.officialProfileCache !== null &&
+      this.officialProfileCache.accountId !== accountId
+    ) {
+      this.invalidateOfficialProfileCache();
+    }
+    return this.fetchAndCacheOfficialProfile(accountClient, accountId, {
       signal: context.signal,
+      bypassDedupe: true,
     });
   }
 
@@ -300,7 +421,7 @@ export class WebArtifactsSharing {
       );
     }
     const accountClient = this.requireAccountClient();
-    return claimOfficialSubdomain(
+    const result = await claimOfficialSubdomain(
       {
         accountClient,
         apiUrl: this.options.officialApiUrl,
@@ -310,6 +431,8 @@ export class WebArtifactsSharing {
       },
       { subdomain: normalized },
     );
+    this.invalidateOfficialProfileCache();
+    return result;
   }
 
   private async handleSubdomainRelease(
@@ -325,7 +448,7 @@ export class WebArtifactsSharing {
       });
     }
     const accountClient = this.requireAccountClient();
-    return releaseOfficialSubdomain(
+    const result = await releaseOfficialSubdomain(
       {
         accountClient,
         apiUrl: this.options.officialApiUrl,
@@ -335,6 +458,8 @@ export class WebArtifactsSharing {
       },
       { subdomain: normalized },
     );
+    this.invalidateOfficialProfileCache();
+    return result;
   }
 
   private async handleList(
@@ -360,11 +485,17 @@ export class WebArtifactsSharing {
     if (params.provider === "cloudflare_byo") {
       assertCloudflareV1Options({
         accessMode: params.accessMode,
+        accessCode: params.accessCode,
         ttlDays: params.ttlDays,
         customSubdomain: params.customSubdomain,
         customPath: params.customPath,
       });
     }
+
+    const normalizedAccessCode =
+      params.provider === "official"
+        ? normalizeOptionalOfficialAccessCode(params.accessCode)
+        : undefined;
 
     const { host, targetHostId } = this.resolveTargetHost(params.hostId);
     const existingList = await this.listHostShares(host, {
@@ -400,17 +531,24 @@ export class WebArtifactsSharing {
         fetchImpl: this.options.fetchImpl,
         signal: context.signal,
       };
+      const effectiveAccessMode = params.accessMode ?? existing?.accessMode ?? "public";
+      const accessCodeParam =
+        effectiveAccessMode === "code" && normalizedAccessCode !== undefined
+          ? { accessCode: normalizedAccessCode }
+          : {};
       const result = existing
         ? await updateOfficialShare(officialCtx, {
             remoteRef: existing.remoteRef,
             bundle,
-            accessMode: params.accessMode ?? existing.accessMode,
+            accessMode: effectiveAccessMode,
+            ...accessCodeParam,
             ttlDays: params.ttlDays,
             ...officialRoute,
           })
         : await publishOfficialShare(officialCtx, {
             bundle,
-            accessMode: params.accessMode ?? "public",
+            accessMode: effectiveAccessMode,
+            ...accessCodeParam,
             ttlDays: params.ttlDays,
             ...officialRoute,
           });
@@ -493,6 +631,9 @@ export class WebArtifactsSharing {
       }
       throw upsertErr;
     }
+    if (params.provider === "official") {
+      this.invalidateOfficialProfileCache();
+    }
     this.emitArtifactsChanged(bundle.artifactId, targetHostId);
 
     return {
@@ -510,12 +651,18 @@ export class WebArtifactsSharing {
     if (params.provider === "cloudflare_byo") {
       assertCloudflareV1Options({
         accessMode: params.accessMode,
+        accessCode: params.accessCode,
         resetAccessCode: params.resetAccessCode,
         ttlDays: params.ttlDays,
         customSubdomain: params.customSubdomain,
         customPath: params.customPath,
       });
     }
+
+    const normalizedAccessCode =
+      params.provider === "official"
+        ? normalizeOptionalOfficialAccessCode(params.accessCode)
+        : undefined;
 
     const officialRoute =
       params.provider === "official"
@@ -538,19 +685,27 @@ export class WebArtifactsSharing {
       );
     }
 
-    const bundle = await packArtifactForShare(host, {
-      artifactId: params.artifactId,
-      version: params.version,
-      reactRuntimeDistDir: this.options.reactRuntimeDistDir,
-      reactRuntimeBytes: this.options.reactRuntimeBytes,
-      renderedSvg: params.renderedSvg,
-    });
+    const isOfficialMetadataOnly =
+      params.provider === "official" &&
+      params.version !== undefined &&
+      params.version === existing.publishedVersion &&
+      params.renderedSvg === undefined;
+    const bundle = isOfficialMetadataOnly
+      ? undefined
+      : await packArtifactForShare(host, {
+          artifactId: params.artifactId,
+          version: params.version,
+          reactRuntimeDistDir: this.options.reactRuntimeDistDir,
+          reactRuntimeBytes: this.options.reactRuntimeBytes,
+          renderedSvg: params.renderedSvg,
+        });
     const nowIso = new Date(this.now()).toISOString();
     let shareRecord: ArtifactShareRecord;
     let accessCode: string | undefined;
 
     if (params.provider === "official") {
       const accountClient = this.requireAccountClient();
+      const effectiveAccessMode = params.accessMode ?? existing.accessMode;
       const result = await updateOfficialShare(
         {
           accountClient,
@@ -561,8 +716,11 @@ export class WebArtifactsSharing {
         },
         {
           remoteRef: existing.remoteRef,
-          bundle,
+          ...(bundle !== undefined ? { bundle } : { title: existing.titleSnapshot }),
           accessMode: params.accessMode,
+          ...(effectiveAccessMode === "code" && normalizedAccessCode !== undefined
+            ? { accessCode: normalizedAccessCode }
+            : {}),
           resetAccessCode: params.resetAccessCode,
           ttlDays: params.ttlDays,
           ...officialRoute,
@@ -570,13 +728,13 @@ export class WebArtifactsSharing {
       );
       accessCode = result.accessCode;
       shareRecord = artifactShareRecordSchema.parse({
-        artifactId: bundle.artifactId,
+        artifactId: bundle?.artifactId ?? existing.artifactId,
         provider: "official",
         remoteRef: result.remoteRef,
         shareUrl: result.shareUrl,
         accountId: accountClient.status().user?.id ?? existing.accountId,
-        titleSnapshot: bundle.title,
-        publishedVersion: bundle.version,
+        titleSnapshot: bundle?.title ?? existing.titleSnapshot,
+        publishedVersion: bundle?.version ?? existing.publishedVersion,
         revision: result.revision,
         accessMode: result.accessMode,
         expiresAt: result.expiresAt,
@@ -596,7 +754,7 @@ export class WebArtifactsSharing {
           },
         },
         {
-          bundle,
+          bundle: bundle!,
           existingRemoteRef: existing.remoteRef,
           accessMode: params.accessMode,
           resetAccessCode: params.resetAccessCode,
@@ -604,13 +762,13 @@ export class WebArtifactsSharing {
         },
       );
       shareRecord = artifactShareRecordSchema.parse({
-        artifactId: bundle.artifactId,
+        artifactId: bundle!.artifactId,
         provider: "cloudflare_byo",
         remoteRef: result.remoteRef,
         shareUrl: result.shareUrl,
         accountId: credentials.accountId,
-        titleSnapshot: bundle.title,
-        publishedVersion: bundle.version,
+        titleSnapshot: bundle!.title,
+        publishedVersion: bundle!.version,
         revision: existing.revision + 1,
         accessMode: "public",
         expiresAt: null,
@@ -620,7 +778,10 @@ export class WebArtifactsSharing {
     }
 
     await host.request(ARTIFACTS_SHARES_UPSERT_METHOD, { share: shareRecord });
-    this.emitArtifactsChanged(bundle.artifactId, targetHostId);
+    if (params.provider === "official") {
+      this.invalidateOfficialProfileCache();
+    }
+    this.emitArtifactsChanged(shareRecord.artifactId, targetHostId);
 
     return {
       share: shareRecord,
@@ -687,6 +848,9 @@ export class WebArtifactsSharing {
       artifactId: params.artifactId,
       provider: params.provider,
     });
+    if (params.provider === "official") {
+      this.invalidateOfficialProfileCache();
+    }
     this.emitArtifactsChanged(params.artifactId, targetHostId);
 
     return {

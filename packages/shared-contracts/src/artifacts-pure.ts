@@ -98,6 +98,47 @@ export type ArtifactShareProvider = (typeof ARTIFACT_SHARE_PROVIDERS)[number];
 export const ARTIFACT_SHARE_ACCESS_MODES = ["public", "code"] as const;
 export type ArtifactShareAccessMode = (typeof ARTIFACT_SHARE_ACCESS_MODES)[number];
 
+export const ARTIFACT_SHARE_ACCESS_CODE_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
+export const ARTIFACT_SHARE_ACCESS_CODE_DEFAULT_LENGTH = 4;
+export const ARTIFACT_SHARE_ACCESS_CODE_MIN_LENGTH = 4;
+export const ARTIFACT_SHARE_ACCESS_CODE_MAX_LENGTH = 16;
+
+const ARTIFACT_SHARE_ACCESS_CODE_PATTERN = /^[a-z0-9]{4,16}$/u;
+
+/** Normalize and validate an artifact share access code (4-16 lowercase alphanumeric chars). */
+export function normalizeArtifactShareAccessCode(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  const normalized = raw.replace(/[\s-]+/gu, "").toLowerCase();
+  if (!ARTIFACT_SHARE_ACCESS_CODE_PATTERN.test(normalized)) return null;
+  return normalized;
+}
+
+/** Generate a 4-character unambiguous lowercase access code using unbiased crypto sampling. */
+export function generateArtifactShareAccessCode(): string {
+  const alphabet = ARTIFACT_SHARE_ACCESS_CODE_ALPHABET;
+  const length = ARTIFACT_SHARE_ACCESS_CODE_DEFAULT_LENGTH;
+  const maxUnbiased = Math.floor(256 / alphabet.length) * alphabet.length;
+  const cryptoObj = globalThis.crypto;
+  let out = "";
+  if (cryptoObj && typeof cryptoObj.getRandomValues === "function") {
+    const buf = new Uint8Array(length * 2);
+    while (out.length < length) {
+      cryptoObj.getRandomValues(buf);
+      for (let i = 0; i < buf.length && out.length < length; i += 1) {
+        const byte = buf[i]!;
+        if (byte < maxUnbiased) {
+          out += alphabet[byte % alphabet.length]!;
+        }
+      }
+    }
+    return out;
+  }
+  while (out.length < length) {
+    out += alphabet[Math.floor(Math.random() * alphabet.length)]!;
+  }
+  return out;
+}
+
 export const ARTIFACT_SHARE_TTL_OPTIONS = [7, 30] as const;
 export type ArtifactShareTtlDays = (typeof ARTIFACT_SHARE_TTL_OPTIONS)[number];
 

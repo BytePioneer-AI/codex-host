@@ -981,7 +981,22 @@ describe("WebArtifactsSharing dual-channel public sharing", () => {
         assert.deepEqual(claimRes.value, { subdomain: "chongwen", subdomains: ["chongwen"] });
       }
 
-      // 2. Official profile RPC & status RPC include officialProfile
+      // 2. Cold-start status gracefully degrades officialProfile to null on worker failure
+      failProfile = true;
+      const degradedStatusRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_STATUS_METHOD,
+        { args: {} },
+        auth,
+      );
+      assert.equal(degradedStatusRes.ok, true);
+      if (degradedStatusRes.ok) {
+        const status = degradedStatusRes.value as ArtifactShareStatusResult;
+        assert.equal(status.officialLoggedIn, true);
+        assert.equal(status.officialProfile, null);
+      }
+      failProfile = false;
+
+      // 3. Official profile RPC & status RPC include officialProfile
       const profileRes = await rpc.dispatch(
         ARTIFACTS_SHARE_OFFICIAL_PROFILE_METHOD,
         { args: {} },
@@ -1002,21 +1017,6 @@ describe("WebArtifactsSharing dual-channel public sharing", () => {
         assert.equal(status.officialLoggedIn, true);
         assert.deepEqual(status.officialProfile?.subdomains, ["chongwen"]);
       }
-
-      // 3. Status gracefully degrades officialProfile to null on worker failure
-      failProfile = true;
-      const degradedStatusRes = await rpc.dispatch(
-        ARTIFACTS_SHARE_STATUS_METHOD,
-        { args: {} },
-        auth,
-      );
-      assert.equal(degradedStatusRes.ok, true);
-      if (degradedStatusRes.ok) {
-        const status = degradedStatusRes.value as ArtifactShareStatusResult;
-        assert.equal(status.officialLoggedIn, true);
-        assert.equal(status.officialProfile, null);
-      }
-      failProfile = false;
 
       // 4. 409 subdomain_taken, 429 too_many_subdomains, 409 subdomain_in_use map details.reason
       const takenRes = await rpc.dispatch(
@@ -1339,6 +1339,555 @@ describe("WebArtifactsSharing dual-channel public sharing", () => {
       assert.deepEqual(deletedRefs, ["orphan1234"]);
 
       accountClient.close();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      tmp.cleanup();
+    }
+  });
+
+  it("validates and forwards custom accessCode on official publish/update and rejects accessCode on cloudflare_byo", async () => {
+    const tmp = makeTempDataDir();
+    const officialRequests: Array<{ method: string; url: string; body: Record<string, unknown> }> =
+      [];
+
+    const server = createServer(async (req, res) => {
+      const url = req.url ?? "/";
+      const rawBody = (await readBodyBuffer(req)).toString("utf8");
+      const parsedBody = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+
+      if (req.method === "POST" && url === "/v1/auth/refresh") {
+        const nowSec = Math.floor(Date.now() / 1000);
+        sendJson(res, 200, {
+          accessToken: makeFakeJwt({ sub: "usr_alice", iat: nowSec, exp: nowSec + 900 }),
+          refreshToken: "rt-alice-code",
+          user: {
+            id: "usr_alice",
+            displayName: "Alice",
+            email: "alice@example.test",
+            avatarUrl: null,
+            tier: "free",
+            providers: ["github"],
+          },
+        });
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/share-token") {
+        const nowSec = Math.floor(Date.now() / 1000);
+        sendJson(res, 200, {
+          ok: true,
+          shareToken: makeFakeJwt({
+            iss: "https://account.chost.dev",
+            aud: "codexhost-artifacts-share",
+            sub: "usr_alice",
+            iat: nowSec,
+            exp: nowSec + 900,
+          }),
+          expiresAt: (nowSec + 900) * 1000,
+        });
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/shares") {
+        officialRequests.push({ method: "POST", url, body: parsedBody });
+        sendJson(res, 201, {
+          ok: true,
+          slug: "code1234ab",
+          shareUrl: "https://code1234ab.chost.page/",
+          revision: 1,
+          accessMode: parsedBody.accessMode ?? "code",
+          expiresAt: "2027-01-26T10:00:00.000Z",
+          ...(typeof parsedBody.accessCode === "string"
+            ? { accessCode: parsedBody.accessCode }
+            : {}),
+        });
+        return;
+      }
+      if (req.method === "PUT" && url === "/v1/shares/code1234ab") {
+        officialRequests.push({ method: "PUT", url, body: parsedBody });
+        sendJson(res, 200, {
+          ok: true,
+          slug: "code1234ab",
+          shareUrl: "https://code1234ab.chost.page/",
+          revision: 1,
+          accessMode: parsedBody.accessMode ?? "code",
+          expiresAt: "2027-01-26T10:00:00.000Z",
+          ...(typeof parsedBody.accessCode === "string"
+            ? { accessCode: parsedBody.accessCode }
+            : {}),
+        });
+        return;
+      }
+      sendJson(res, 404, { ok: false, error: "not_found" });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${String(port)}`;
+
+    let accountClient: AccountClient | undefined;
+    try {
+      const sessionStore = new AccountSessionStore(tmp.data);
+      sessionStore.save({
+        version: 1,
+        serviceUrl: baseUrl,
+        refreshToken: "rt-alice-code",
+        user: {
+          id: "usr_alice",
+          displayName: "Alice",
+          email: "alice@example.test",
+          avatarUrl: null,
+          tier: "free",
+          providers: ["github"],
+        },
+        syncConfig: {
+          enabled: false,
+          backend: "official",
+          domains: { preferences: true, roles: true, skills: false },
+        },
+      });
+      accountClient = new AccountClient({ data: tmp.data, serviceUrl: baseUrl });
+      const { host } = createMockHost({
+        [ARTIFACT_DOC_ID]: {
+          kind: "document",
+          title: "Protected Doc",
+          version: 1,
+          entryPath: "doc.md",
+          files: { "doc.md": { mediaType: "text/markdown", content: "# Secret" } },
+        },
+      });
+      const rpc = new RpcRegistry();
+      const sharing = createWebArtifactsSharing({
+        host,
+        events: { emit: () => undefined },
+        data: tmp.data,
+        accountClient,
+        officialApiUrl: baseUrl,
+      });
+      sharing.register(rpc);
+      const auth = makeFakeAuth();
+
+      // 1. Invalid accessCode fails locally before hitting worker
+      const badPub = await rpc.dispatch(
+        ARTIFACTS_SHARE_PUBLISH_METHOD,
+        {
+          args: {
+            artifactId: ARTIFACT_DOC_ID,
+            provider: "official",
+            accessMode: "code",
+            accessCode: "ab",
+          },
+        },
+        auth,
+      );
+      assert.equal(badPub.ok, false);
+      if (!badPub.ok) {
+        assert.equal(badPub.error.code, ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR);
+        assert.equal(badPub.error.details?.reason, "invalid_access_code");
+      }
+      assert.equal(officialRequests.length, 0);
+
+      // 2. Cloudflare BYO rejects accessCode
+      const cfBad = await rpc.dispatch(
+        ARTIFACTS_SHARE_PUBLISH_METHOD,
+        {
+          args: {
+            artifactId: ARTIFACT_DOC_ID,
+            provider: "cloudflare_byo",
+            accessCode: "k6sh",
+          },
+        },
+        auth,
+      );
+      assert.equal(cfBad.ok, false);
+      if (!cfBad.ok) {
+        assert.equal(cfBad.error.code, ARTIFACT_ERROR_CODES.SHARE_UNSUPPORTED_OPTION);
+      }
+
+      // 3. Official publish normalizes and forwards custom accessCode
+      const pubRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_PUBLISH_METHOD,
+        {
+          args: {
+            artifactId: ARTIFACT_DOC_ID,
+            version: 1,
+            provider: "official",
+            accessMode: "code",
+            accessCode: " K6-SH ",
+          },
+        },
+        auth,
+      );
+      assert.equal(pubRes.ok, true);
+      if (pubRes.ok) {
+        const val = pubRes.value as ArtifactSharePublishResult;
+        assert.equal(val.accessCode, "k6sh");
+      }
+      assert.equal(officialRequests[0]?.body.accessCode, "k6sh");
+
+      // 4. Online access update at same publishedVersion skips re-uploading files and forwards accessCode
+      const updCodeRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_UPDATE_METHOD,
+        {
+          args: {
+            artifactId: ARTIFACT_DOC_ID,
+            version: 1,
+            provider: "official",
+            accessMode: "code",
+            accessCode: "M8PQ",
+          },
+        },
+        auth,
+      );
+      assert.equal(updCodeRes.ok, true);
+      if (updCodeRes.ok) {
+        const val = updCodeRes.value as ArtifactSharePublishResult;
+        assert.equal(val.accessCode, "m8pq");
+      }
+      assert.equal(officialRequests[1]?.method, "PUT");
+      assert.equal(officialRequests[1]?.body.accessCode, "m8pq");
+      assert.equal(officialRequests[1]?.body.files, undefined);
+
+      // 5. Switch back to public at same publishedVersion
+      const updPubRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_UPDATE_METHOD,
+        {
+          args: {
+            artifactId: ARTIFACT_DOC_ID,
+            version: 1,
+            provider: "official",
+            accessMode: "public",
+          },
+        },
+        auth,
+      );
+      assert.equal(updPubRes.ok, true);
+      if (updPubRes.ok) {
+        const val = updPubRes.value as ArtifactSharePublishResult;
+        assert.equal(val.share.accessMode, "public");
+        assert.equal(val.accessCode, undefined);
+      }
+      assert.equal(officialRequests[2]?.body.accessMode, "public");
+      assert.equal(officialRequests[2]?.body.accessCode, undefined);
+    } finally {
+      accountClient?.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      tmp.cleanup();
+    }
+  });
+
+  it("caches officialProfile with 5-minute SWR, deduplicates background refresh, invalidates on mutations, and isolates accounts", async () => {
+    const tmp = makeTempDataDir();
+    let nowMs = 1_780_000_000_000;
+    let profileFetchCount = 0;
+    let activeUserId: string | null = "usr_alice";
+    let activeUserEmail: string | null = "alice@example.test";
+    let currentSubdomains = ["alice"];
+    let currentActiveShares = 1;
+    let releaseBackgroundProfile: (() => void) | null = null;
+    let pauseNextProfileFetch = false;
+
+    const server = createServer(async (req, res) => {
+      const url = req.url ?? "/";
+      const rawBody = (await readBodyBuffer(req)).toString("utf8");
+      const parsedBody = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
+
+      if (req.method === "GET" && url === "/v1/profile") {
+        profileFetchCount += 1;
+        if (pauseNextProfileFetch) {
+          pauseNextProfileFetch = false;
+          await new Promise<void>((resolve) => {
+            releaseBackgroundProfile = resolve;
+          });
+        }
+        sendJson(res, 200, {
+          ok: true,
+          subdomains: [...currentSubdomains],
+          maxSubdomains: 3,
+          activeShares: currentActiveShares,
+          maxShares: 50,
+          usedBytes: 1024,
+          quotaBytes: 100 * 1024 * 1024,
+          baseDomain: "chost.page",
+        });
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/subdomains") {
+        const sub = String(parsedBody.subdomain);
+        currentSubdomains = [...currentSubdomains, sub];
+        sendJson(res, 201, { ok: true, subdomain: sub, subdomains: [...currentSubdomains] });
+        return;
+      }
+      if (req.method === "DELETE" && url.startsWith("/v1/subdomains/")) {
+        const sub = decodeURIComponent(url.slice("/v1/subdomains/".length));
+        currentSubdomains = currentSubdomains.filter((s) => s !== sub);
+        sendJson(res, 200, { ok: true, subdomain: sub, subdomains: [...currentSubdomains] });
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/shares") {
+        currentActiveShares += 1;
+        sendJson(res, 201, {
+          ok: true,
+          slug: "swrslug123",
+          shareUrl: "https://alice.chost.page/doc/",
+          revision: 1,
+          accessMode: "public",
+          expiresAt: "2027-01-26T10:00:00.000Z",
+        });
+        return;
+      }
+      if (req.method === "PUT" && url === "/v1/shares/swrslug123") {
+        sendJson(res, 200, {
+          ok: true,
+          slug: "swrslug123",
+          shareUrl: "https://alice.chost.page/doc/",
+          revision: 1,
+          accessMode: parsedBody.accessMode ?? "public",
+          expiresAt: "2027-01-26T10:00:00.000Z",
+        });
+        return;
+      }
+      if (req.method === "DELETE" && url === "/v1/shares/swrslug123") {
+        currentActiveShares = Math.max(0, currentActiveShares - 1);
+        sendJson(res, 200, { ok: true, slug: "swrslug123", revoked: true });
+        return;
+      }
+      sendJson(res, 404, { ok: false, error: "not_found" });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${String(port)}`;
+
+    try {
+      const mockAccountClient: Pick<AccountClient, "status" | "requestShareToken"> = {
+        status: () =>
+          activeUserId !== null
+            ? {
+                state: "signed-in",
+                serviceUrl: baseUrl,
+                user: {
+                  id: activeUserId,
+                  displayName: activeUserId,
+                  email: activeUserEmail,
+                  avatarUrl: null,
+                  tier: "free",
+                  providers: ["github"],
+                },
+                syncConfig: {
+                  enabled: false,
+                  backend: "official",
+                  domains: { preferences: true, roles: true, skills: false },
+                },
+                lastSyncAt: null,
+                lastError: null,
+              }
+            : {
+                state: "signed-out",
+                serviceUrl: baseUrl,
+                user: null,
+                syncConfig: {
+                  enabled: false,
+                  backend: "official",
+                  domains: { preferences: true, roles: true, skills: false },
+                },
+                lastSyncAt: null,
+                lastError: null,
+              },
+        requestShareToken: async () => ({
+          shareToken: makeFakeJwt({ sub: activeUserId ?? "anon" }),
+          expiresAt: nowMs + 900_000,
+        }),
+      };
+
+      const { host } = createMockHost({
+        [ARTIFACT_DOC_ID]: {
+          kind: "document",
+          title: "SWR Doc",
+          version: 1,
+          entryPath: "doc.md",
+          files: { "doc.md": { mediaType: "text/markdown", content: "# SWR" } },
+        },
+      });
+      const rpc = new RpcRegistry();
+      const sharing = createWebArtifactsSharing({
+        host,
+        events: { emit: () => undefined },
+        data: tmp.data,
+        accountClient: mockAccountClient,
+        officialApiUrl: baseUrl,
+        now: () => nowMs,
+      });
+      sharing.register(rpc);
+      const auth = makeFakeAuth();
+
+      // 1. Cold start fetches /v1/profile once and caches it
+      const s1 = await rpc.dispatch(ARTIFACTS_SHARE_STATUS_METHOD, { args: {} }, auth);
+      assert.equal(s1.ok, true);
+      assert.equal(profileFetchCount, 1);
+      if (s1.ok) {
+        assert.equal((s1.value as ArtifactShareStatusResult).officialProfile?.activeShares, 1);
+      }
+
+      // 2. Subsequent call within 5 minutes hits fresh cache with 0 network requests
+      nowMs += 60_000;
+      currentActiveShares = 99;
+      const s2 = await rpc.dispatch(ARTIFACTS_SHARE_STATUS_METHOD, { args: {} }, auth);
+      assert.equal(s2.ok, true);
+      assert.equal(profileFetchCount, 1);
+      if (s2.ok) {
+        assert.equal((s2.value as ArtifactShareStatusResult).officialProfile?.activeShares, 1);
+      }
+
+      // 3. After 5-minute TTL, SWR returns stale value immediately and dedupes background refresh
+      nowMs += 5 * 60_000;
+      pauseNextProfileFetch = true;
+      const [stale1, stale2] = await Promise.all([
+        rpc.dispatch(ARTIFACTS_SHARE_STATUS_METHOD, { args: {} }, auth),
+        rpc.dispatch(ARTIFACTS_SHARE_STATUS_METHOD, { args: {} }, auth),
+      ]);
+      assert.equal(stale1.ok, true);
+      assert.equal(stale2.ok, true);
+      if (stale1.ok) {
+        assert.equal((stale1.value as ArtifactShareStatusResult).officialProfile?.activeShares, 1);
+      }
+      // Wait a tick for the background fetch to reach the mock server gate
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(profileFetchCount, 2);
+      releaseBackgroundProfile?.();
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Next call sees refreshed cache without another fetch
+      const afterSwr = await rpc.dispatch(ARTIFACTS_SHARE_STATUS_METHOD, { args: {} }, auth);
+      assert.equal(afterSwr.ok, true);
+      assert.equal(profileFetchCount, 2);
+      if (afterSwr.ok) {
+        assert.equal(
+          (afterSwr.value as ArtifactShareStatusResult).officialProfile?.activeShares,
+          99,
+        );
+      }
+
+      // 4. handleOfficialProfile always fetches fresh and updates cache
+      currentActiveShares = 5;
+      const explicitProfile = await rpc.dispatch(
+        ARTIFACTS_SHARE_OFFICIAL_PROFILE_METHOD,
+        { args: {} },
+        auth,
+      );
+      assert.equal(explicitProfile.ok, true);
+      assert.equal(profileFetchCount, 3);
+      if (explicitProfile.ok) {
+        assert.equal((explicitProfile.value as ArtifactShareOfficialProfile).activeShares, 5);
+      }
+      const afterExplicit = await rpc.dispatch(ARTIFACTS_SHARE_STATUS_METHOD, { args: {} }, auth);
+      assert.equal(profileFetchCount, 3);
+      if (afterExplicit.ok) {
+        assert.equal(
+          (afterExplicit.value as ArtifactShareStatusResult).officialProfile?.activeShares,
+          5,
+        );
+      }
+
+      // 5. Subdomain claim/release & publish/update/revoke invalidate cache
+      assert.equal(
+        (
+          await rpc.dispatch(
+            ARTIFACTS_SHARE_SUBDOMAIN_CLAIM_METHOD,
+            { args: { subdomain: "studio" } },
+            auth,
+          )
+        ).ok,
+        true,
+      );
+      const afterClaim = await rpc.dispatch(ARTIFACTS_SHARE_STATUS_METHOD, { args: {} }, auth);
+      assert.equal(profileFetchCount, 4);
+      if (afterClaim.ok) {
+        assert.deepEqual(
+          (afterClaim.value as ArtifactShareStatusResult).officialProfile?.subdomains,
+          ["alice", "studio"],
+        );
+      }
+
+      assert.equal(
+        (
+          await rpc.dispatch(
+            ARTIFACTS_SHARE_SUBDOMAIN_RELEASE_METHOD,
+            { args: { subdomain: "studio" } },
+            auth,
+          )
+        ).ok,
+        true,
+      );
+      await rpc.dispatch(ARTIFACTS_SHARE_STATUS_METHOD, { args: {} }, auth);
+      assert.equal(profileFetchCount, 5);
+
+      assert.equal(
+        (
+          await rpc.dispatch(
+            ARTIFACTS_SHARE_PUBLISH_METHOD,
+            { args: { artifactId: ARTIFACT_DOC_ID, version: 1, provider: "official" } },
+            auth,
+          )
+        ).ok,
+        true,
+      );
+      await rpc.dispatch(ARTIFACTS_SHARE_STATUS_METHOD, { args: {} }, auth);
+      assert.equal(profileFetchCount, 6);
+
+      assert.equal(
+        (
+          await rpc.dispatch(
+            ARTIFACTS_SHARE_UPDATE_METHOD,
+            {
+              args: {
+                artifactId: ARTIFACT_DOC_ID,
+                version: 1,
+                provider: "official",
+                accessMode: "public",
+              },
+            },
+            auth,
+          )
+        ).ok,
+        true,
+      );
+      await rpc.dispatch(ARTIFACTS_SHARE_STATUS_METHOD, { args: {} }, auth);
+      assert.equal(profileFetchCount, 7);
+
+      assert.equal(
+        (
+          await rpc.dispatch(
+            ARTIFACTS_SHARE_REVOKE_METHOD,
+            { args: { artifactId: ARTIFACT_DOC_ID, provider: "official" } },
+            auth,
+          )
+        ).ok,
+        true,
+      );
+      await rpc.dispatch(ARTIFACTS_SHARE_STATUS_METHOD, { args: {} }, auth);
+      assert.equal(profileFetchCount, 8);
+
+      // 6. Switching accountId invalidates cache and isolates accounts
+      activeUserId = "usr_bob";
+      activeUserEmail = "bob@example.test";
+      currentSubdomains = ["bob"];
+      const bobStatus = await rpc.dispatch(ARTIFACTS_SHARE_STATUS_METHOD, { args: {} }, auth);
+      assert.equal(profileFetchCount, 9);
+      if (bobStatus.ok) {
+        assert.deepEqual(
+          (bobStatus.value as ArtifactShareStatusResult).officialProfile?.subdomains,
+          ["bob"],
+        );
+      }
+
+      // 7. Signing out clears cache and returns null officialProfile
+      activeUserId = null;
+      activeUserEmail = null;
+      const signedOutStatus = await rpc.dispatch(ARTIFACTS_SHARE_STATUS_METHOD, { args: {} }, auth);
+      assert.equal(profileFetchCount, 9);
+      if (signedOutStatus.ok) {
+        assert.equal((signedOutStatus.value as ArtifactShareStatusResult).officialLoggedIn, false);
+        assert.equal((signedOutStatus.value as ArtifactShareStatusResult).officialProfile, null);
+      }
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       tmp.cleanup();

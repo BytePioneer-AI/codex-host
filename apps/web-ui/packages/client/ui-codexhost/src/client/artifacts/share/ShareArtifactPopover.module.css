@@ -128,6 +128,27 @@
   user-select: none;
 }
 
+.codeInputRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.codePrefix {
+  flex: none;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.codeInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--dsw-font-mono);
+}
+
 .previewBox {
   display: flex;
   align-items: center;

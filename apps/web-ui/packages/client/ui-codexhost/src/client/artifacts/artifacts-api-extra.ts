@@ -376,6 +376,7 @@ export async function publishArtifactShare(
     readonly version: number;
     readonly provider: ArtifactShareProvider;
     readonly accessMode?: ArtifactShareAccessMode | undefined;
+    readonly accessCode?: string | undefined;
     readonly ttlDays?: ArtifactShareTtlDays | undefined;
     readonly customSubdomain?: string | null | undefined;
     readonly customPath?: string | null | undefined;
@@ -392,6 +393,7 @@ export async function publishArtifactShare(
       version: params.version,
       provider: params.provider,
       ...(params.accessMode !== undefined ? { accessMode: params.accessMode } : {}),
+      ...(params.accessCode !== undefined ? { accessCode: params.accessCode } : {}),
       ...(params.ttlDays !== undefined ? { ttlDays: params.ttlDays } : {}),
       ...(params.customSubdomain !== undefined ? { customSubdomain: params.customSubdomain } : {}),
       ...(params.customPath !== undefined ? { customPath: params.customPath } : {}),
@@ -409,6 +411,7 @@ export async function updateArtifactShare(
     readonly provider: ArtifactShareProvider;
     readonly remoteRef: string;
     readonly accessMode?: ArtifactShareAccessMode | undefined;
+    readonly accessCode?: string | undefined;
     readonly ttlDays?: ArtifactShareTtlDays | undefined;
     readonly resetAccessCode?: boolean | undefined;
     readonly customSubdomain?: string | null | undefined;
@@ -427,6 +430,7 @@ export async function updateArtifactShare(
       provider: params.provider,
       remoteRef: params.remoteRef,
       ...(params.accessMode !== undefined ? { accessMode: params.accessMode } : {}),
+      ...(params.accessCode !== undefined ? { accessCode: params.accessCode } : {}),
       ...(params.ttlDays !== undefined ? { ttlDays: params.ttlDays } : {}),
       ...(params.resetAccessCode !== undefined ? { resetAccessCode: params.resetAccessCode } : {}),
       ...(params.customSubdomain !== undefined ? { customSubdomain: params.customSubdomain } : {}),

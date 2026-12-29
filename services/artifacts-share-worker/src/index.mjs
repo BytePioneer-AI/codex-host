@@ -2,50 +2,14 @@ import { handleAdminApiRequest } from "./admin-routes.mjs";
 import { handleApiRequest, jsonResponse } from "./api-routes.mjs";
 import { createShareJwtVerifier, SHARE_ADMIN_TOKEN_AUDIENCE } from "./auth.mjs";
 import { runCleanupCron } from "./cleanup-cron.mjs";
-import { extractPublicHostLabel, handlePublicRequest } from "./public-router.mjs";
+import {
+  createUnlockFailureLimiter,
+  extractPublicHostLabel,
+  handlePublicRequest,
+} from "./public-router.mjs";
 
 const SERVICE_NAME = "codexhost-artifacts-share";
 const SERVICE_VERSION = "0.1.0";
-
-const MAX_RATE_BUCKETS = 4096;
-const BUCKET_IDLE_MS = 10 * 60_000;
-
-class KeyedRateLimiter {
-  constructor(burst, ratePerSec) {
-    this.burst = burst;
-    this.ratePerSec = ratePerSec;
-    this.entries = new Map();
-    this.lastCleanup = 0;
-  }
-
-  allow(key, nowMs) {
-    if (
-      this.entries.size >= MAX_RATE_BUCKETS ||
-      (this.lastCleanup > 0 && nowMs - this.lastCleanup >= BUCKET_IDLE_MS)
-    ) {
-      for (const [k, entry] of this.entries) {
-        if (nowMs - entry.lastTick >= BUCKET_IDLE_MS) this.entries.delete(k);
-      }
-      if (this.entries.size >= MAX_RATE_BUCKETS) this.entries.clear();
-      this.lastCleanup = nowMs;
-    }
-    if (this.lastCleanup === 0) this.lastCleanup = nowMs;
-
-    const entry = this.entries.get(key);
-    if (!entry) {
-      this.entries.set(key, { tokens: this.burst - 1, lastTick: nowMs });
-      return true;
-    }
-    const elapsedSec = (nowMs - entry.lastTick) / 1000;
-    if (elapsedSec > 0) {
-      entry.tokens = Math.min(this.burst, entry.tokens + elapsedSec * this.ratePerSec);
-      entry.lastTick = nowMs;
-    }
-    if (entry.tokens < 1) return false;
-    entry.tokens -= 1;
-    return true;
-  }
-}
 
 export function createArtifactsShareWorkerHandler(options = {}) {
   const now = options.now ?? (() => Date.now());
@@ -59,7 +23,7 @@ export function createArtifactsShareWorkerHandler(options = {}) {
         audience: SHARE_ADMIN_TOKEN_AUDIENCE,
         requireAdminRole: true,
       }));
-  const unlockLimiter = new KeyedRateLimiter(10, 0.2);
+  const unlockLimiter = createUnlockFailureLimiter({ now });
 
   async function fetch(request, env = {}) {
     const url = new URL(request.url);

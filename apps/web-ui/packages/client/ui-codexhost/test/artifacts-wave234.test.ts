@@ -13,6 +13,8 @@ import {
   ARTIFACTS_SHARE_SUBDOMAIN_RELEASE_METHOD,
   ARTIFACTS_SHARE_UPDATE_METHOD,
   ARTIFACTS_WORKSPACE_SYNC_METHOD,
+  generateArtifactShareAccessCode,
+  normalizeArtifactShareAccessCode,
   type ArtifactCommentRecord,
   type ArtifactShareOfficialProfile,
   type ArtifactSummary,
@@ -912,7 +914,8 @@ describe("Wave 4 online sharing & Cloudflare BYO settings", () => {
       artifactId: ARTIFACT_ID,
       version: 1,
       provider: "official",
-      accessMode: "public",
+      accessMode: "code",
+      accessCode: "k6sh",
       ttlDays: 30,
       customSubdomain: "alice",
       customPath: "pricing-calc",
@@ -923,7 +926,7 @@ describe("Wave 4 online sharing & Cloudflare BYO settings", () => {
       `api/${ARTIFACTS_SHARE_PUBLISH_METHOD}`,
       expect.objectContaining({
         method: "POST",
-        body: expect.stringContaining('"customSubdomain":"alice"'),
+        body: expect.stringContaining('"accessCode":"k6sh"'),
       }),
     );
 
@@ -932,6 +935,8 @@ describe("Wave 4 online sharing & Cloudflare BYO settings", () => {
       version: 2,
       provider: "official",
       remoteRef: "shr_custom",
+      accessMode: "code",
+      accessCode: "m8pq",
       customSubdomain: "alice",
       customPath: "",
     });
@@ -941,9 +946,17 @@ describe("Wave 4 online sharing & Cloudflare BYO settings", () => {
       `api/${ARTIFACTS_SHARE_UPDATE_METHOD}`,
       expect.objectContaining({
         method: "POST",
-        body: expect.stringContaining('"customPath":""'),
+        body: expect.stringContaining('"accessCode":"m8pq"'),
       }),
     );
+
+    const generated = generateArtifactShareAccessCode();
+    expect(generated).toMatch(/^[2-9a-hjkmnp-z]{4}$/u);
+    expect(normalizeArtifactShareAccessCode(" K6-SH ")).toBe("k6sh");
+    expect(normalizeArtifactShareAccessCode("team2026")).toBe("team2026");
+    expect(normalizeArtifactShareAccessCode("ab")).toBeNull();
+    expect(normalizeArtifactShareAccessCode("bad!code")).toBeNull();
+    expect(normalizeArtifactShareAccessCode("12345678901234567")).toBeNull();
   });
 
   it("validates custom subdomains, paths, title slugs, and URL previews", () => {

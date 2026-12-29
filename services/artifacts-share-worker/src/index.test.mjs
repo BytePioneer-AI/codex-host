@@ -10,6 +10,7 @@ import {
   SHARE_TOKEN_AUDIENCE,
   base64UrlEncodeBytes,
   base64UrlEncodeString,
+  hashAccessCode,
 } from "./auth.mjs";
 import { runCleanupCron } from "./cleanup-cron.mjs";
 import { createArtifactsShareWorkerHandler } from "./index.mjs";
@@ -402,7 +403,7 @@ test("code-protected share gates content, unlocks via __Host-chost_share cookie,
   });
   assert.equal(publishRes.status, 201);
   const published = await publishRes.json();
-  assert.match(published.accessCode, /^[2-9A-HJ-NP-Z]{6}$/);
+  assert.match(published.accessCode, /^[2-9a-hjkmnp-z]{4}$/);
 
   // Unauthenticated visitor gets clean no-script gate page on both / and sub-resource
   const lockedRoot = await h.publicReq(published.slug, "/");
@@ -1789,4 +1790,224 @@ test("enforces atomic SQL subdomain quota under concurrent claims and auto-claim
     const loser = r1.status === 409 ? await r1.json() : await r2.json();
     assert.equal(loser.error, "subdomain_taken");
   }
+});
+
+test("supports custom 4-16 char access codes, online public/code toggling, legacy 6/8-char hashes, and 5-minute unlock rate limiting", async () => {
+  const h = await createTestHarness();
+  const aliceToken = await h.issueToken("user_alice");
+
+  // 1. Invalid custom access codes are rejected with 400 invalid_access_code
+  for (const badCode of ["abc", "toolongcode1234567", "ab!d", "测试码1"]) {
+    const badRes = await h.apiReq("/v1/shares", {
+      method: "POST",
+      token: aliceToken,
+      body: {
+        title: "Bad Code",
+        accessMode: "code",
+        accessCode: badCode,
+        files: [
+          { path: "index.html", mediaType: "text/html", content: encodeBase64("<h1>No</h1>") },
+        ],
+      },
+    });
+    assert.equal(badRes.status, 400, `expected 400 for ${badCode}`);
+    assert.equal((await badRes.json()).error, "invalid_access_code");
+  }
+
+  // 2. Publish with custom code (normalized to lowercase, stripping whitespace/hyphens)
+  const pubRes = await h.apiReq("/v1/shares", {
+    method: "POST",
+    token: aliceToken,
+    body: {
+      title: "Custom Code Share",
+      accessMode: "code",
+      accessCode: " K6-SH ",
+      ttlDays: 30,
+      files: [
+        {
+          path: "index.html",
+          mediaType: "text/html; charset=utf-8",
+          content: encodeBase64("<h1>Secret v1</h1>"),
+        },
+      ],
+    },
+  });
+  assert.equal(pubRes.status, 201);
+  const pub = await pubRes.json();
+  assert.equal(pub.accessCode, "k6sh");
+
+  // Gate HTML shows case-insensitive 4-16 char hint & placeholder
+  const gateRes = await h.publicReq(pub.slug, "/");
+  assert.equal(gateRes.status, 401);
+  const gateHtml = await gateRes.text();
+  assert.ok(gateHtml.includes('placeholder="e.g. k6sh"'));
+
+  // Unlock works case-insensitively (uppercase input matches lowercase code)
+  const unlock1 = await h.publicReq(pub.slug, "/__chost_unlock", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ code: "K6SH", next: "/" }).toString(),
+  });
+  assert.equal(unlock1.status, 303);
+  const cookie1 = (unlock1.headers.get("set-cookie") || "").split(";")[0];
+  assert.equal((await h.publicReq(pub.slug, "/", { headers: { cookie: cookie1 } })).status, 200);
+
+  // 3. Online PUT with new custom accessCode (metadata-only, no files) invalidates old cookie immediately
+  const changeCodeRes = await h.apiReq(`/v1/shares/${pub.slug}`, {
+    method: "PUT",
+    token: aliceToken,
+    body: { accessMode: "code", accessCode: "Team-2026" },
+  });
+  assert.equal(changeCodeRes.status, 200);
+  const changed = await changeCodeRes.json();
+  assert.equal(changed.accessCode, "team2026");
+  assert.equal(changed.revision, 1);
+
+  assert.equal((await h.publicReq(pub.slug, "/", { headers: { cookie: cookie1 } })).status, 401);
+  // Old code no longer works
+  const oldCodeAttempt = await h.publicReq(pub.slug, "/__chost_unlock", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ code: "k6sh", next: "/" }).toString(),
+  });
+  assert.equal(oldCodeAttempt.status, 403);
+
+  // New code unlocks
+  const unlock2 = await h.publicReq(pub.slug, "/__chost_unlock", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ code: "team2026", next: "/" }).toString(),
+  });
+  assert.equal(unlock2.status, 303);
+  const cookie2 = (unlock2.headers.get("set-cookie") || "").split(";")[0];
+  assert.equal(
+    await (await h.publicReq(pub.slug, "/", { headers: { cookie: cookie2 } })).text(),
+    "<h1>Secret v1</h1>",
+  );
+
+  // 4. Online PUT switching code -> public clears code hash/salt & serves publicly without cookie
+  const toPublicRes = await h.apiReq(`/v1/shares/${pub.slug}`, {
+    method: "PUT",
+    token: aliceToken,
+    body: { accessMode: "public" },
+  });
+  assert.equal(toPublicRes.status, 200);
+  const toPublic = await toPublicRes.json();
+  assert.equal(toPublic.accessMode, "public");
+  assert.equal(toPublic.accessCode, undefined);
+  assert.equal((await h.publicReq(pub.slug, "/")).status, 200);
+
+  const dbRowPublic = h.db.sqlite
+    .prepare("SELECT code_salt, code_hash FROM published_shares WHERE slug = ?")
+    .get(pub.slug);
+  assert.equal(dbRowPublic.code_salt, null);
+  assert.equal(dbRowPublic.code_hash, null);
+
+  // 5. Online PUT switching public -> code without accessCode auto-generates 4-char lowercase code
+  const backToCodeRes = await h.apiReq(`/v1/shares/${pub.slug}`, {
+    method: "PUT",
+    token: aliceToken,
+    body: { accessMode: "code" },
+  });
+  assert.equal(backToCodeRes.status, 200);
+  const backToCode = await backToCodeRes.json();
+  assert.equal(backToCode.accessMode, "code");
+  assert.match(backToCode.accessCode, /^[2-9a-hjkmnp-z]{4}$/);
+  // Previous cookie from earlier epoch stays invalid
+  assert.equal((await h.publicReq(pub.slug, "/", { headers: { cookie: cookie2 } })).status, 401);
+
+  // 6. Legacy 6-char & 8-char uppercase hashed codes remain 100% compatible (case-insensitive)
+  for (const [legacySlug, legacyUpperCode] of [
+    ["leg6code01", "A3K7M9"],
+    ["leg8code02", "A3K7M9P2"],
+  ]) {
+    const { saltHex, hashHex } = await hashAccessCode(legacyUpperCode);
+    const now = h.getNow();
+    h.db.sqlite
+      .prepare(
+        `INSERT INTO published_shares
+         (slug, user_id, title, current_rev, access_mode, code_salt, code_hash, auth_epoch,
+          total_bytes, file_count, expires_at, revoked_at, created_at, updated_at)
+         VALUES (?, ?, ?, 1, 'code', ?, ?, 1, 16, 1, NULL, NULL, ?, ?)`,
+      )
+      .run(legacySlug, "user_alice", "Legacy Code", saltHex, hashHex, now, now);
+    h.db.sqlite
+      .prepare(
+        `INSERT INTO share_files (slug, rev, rel_path, r2_key, media_type, byte_length)
+         VALUES (?, 1, 'index.html', ?, 'text/html; charset=utf-8', 16)`,
+      )
+      .run(legacySlug, `shares/${legacySlug}/r1/index.html`);
+    await h.bucket.put(`shares/${legacySlug}/r1/index.html`, "<h1>Legacy OK</h1>");
+
+    const legUnlock = await h.publicReq(legacySlug, "/__chost_unlock", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ code: legacyUpperCode.toLowerCase(), next: "/" }).toString(),
+    });
+    assert.equal(legUnlock.status, 303);
+  }
+
+  // 7. Anti-brute-force sliding window: 10 failures -> 403; 11th -> 429; other IP unaffected;
+  //    expires after 5 minutes; successful unlock resets counter.
+  const attackerIp = "203.0.113.42";
+  const otherIp = "203.0.113.99";
+
+  for (let i = 0; i < 10; i += 1) {
+    const failRes = await h.publicReq(pub.slug, "/__chost_unlock", {
+      method: "POST",
+      headers: {
+        "cf-connecting-ip": attackerIp,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({ code: "0000", next: "/" }).toString(),
+    });
+    assert.equal(failRes.status, 403, `attempt ${i + 1} should return 403`);
+  }
+
+  // 11th attempt within 5-minute window returns 429 even with correct code
+  const blockedRes = await h.publicReq(pub.slug, "/__chost_unlock", {
+    method: "POST",
+    headers: {
+      "cf-connecting-ip": attackerIp,
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ code: backToCode.accessCode, next: "/" }).toString(),
+  });
+  assert.equal(blockedRes.status, 429);
+  assert.ok(Number(blockedRes.headers.get("retry-after")) > 0);
+  assert.ok((await blockedRes.text()).includes("Too many failed attempts"));
+
+  // Different IP is unaffected and can unlock immediately
+  const otherUnlock = await h.publicReq(pub.slug, "/__chost_unlock", {
+    method: "POST",
+    headers: {
+      "cf-connecting-ip": otherIp,
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ code: backToCode.accessCode, next: "/" }).toString(),
+  });
+  assert.equal(otherUnlock.status, 303);
+
+  // Advance past 5-minute window: attacker IP can unlock again, and success clears its counter
+  h.advanceTime(5 * 60_000 + 1000);
+  const recoveredUnlock = await h.publicReq(pub.slug, "/__chost_unlock", {
+    method: "POST",
+    headers: {
+      "cf-connecting-ip": attackerIp,
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ code: backToCode.accessCode, next: "/" }).toString(),
+  });
+  assert.equal(recoveredUnlock.status, 303);
+
+  // After clearing counter on success, another failure returns 403 (not 429)
+  const freshFail = await h.publicReq(pub.slug, "/__chost_unlock", {
+    method: "POST",
+    headers: {
+      "cf-connecting-ip": attackerIp,
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({ code: "9999", next: "/" }).toString(),
+  });
+  assert.equal(freshFail.status, 403);
 });

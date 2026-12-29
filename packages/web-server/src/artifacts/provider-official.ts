@@ -125,6 +125,13 @@ async function parseErrorDetail(response: Response): Promise<string> {
 }
 
 function throwMappedHttpError(status: number, detail: string): never {
+  if (status === 400 && detail === "invalid_access_code") {
+    throw new RpcError(
+      ARTIFACT_ERROR_CODES.SHARE_PROVIDER_ERROR,
+      "Access code must be 4–16 letters or digits.",
+      { status, reason: detail },
+    );
+  }
   if (status === 401 || status === 403) {
     throw new RpcError(
       ARTIFACT_ERROR_CODES.SHARE_AUTH_REQUIRED,
@@ -292,6 +299,7 @@ export async function publishOfficialShare(
   params: {
     readonly bundle: PackedArtifactBundle;
     readonly accessMode: ArtifactShareAccessMode;
+    readonly accessCode?: string | undefined;
     readonly ttlDays?: ArtifactShareTtlDays | undefined;
     readonly customSubdomain?: string | null | undefined;
     readonly customPath?: string | null | undefined;
@@ -310,6 +318,7 @@ export async function publishOfficialShare(
     body: JSON.stringify({
       title: params.bundle.title,
       accessMode: params.accessMode,
+      ...(params.accessCode !== undefined ? { accessCode: params.accessCode } : {}),
       ...(params.ttlDays !== undefined ? { ttlDays: params.ttlDays } : {}),
       ...(params.customSubdomain !== undefined ? { customSubdomain: params.customSubdomain } : {}),
       ...(params.customPath !== undefined ? { customPath: params.customPath } : {}),
@@ -348,8 +357,10 @@ export async function updateOfficialShare(
   ctx: OfficialShareCallContext,
   params: {
     readonly remoteRef: string;
-    readonly bundle: PackedArtifactBundle;
+    readonly bundle?: PackedArtifactBundle | undefined;
+    readonly title?: string | undefined;
     readonly accessMode?: ArtifactShareAccessMode | undefined;
+    readonly accessCode?: string | undefined;
     readonly resetAccessCode?: boolean | undefined;
     readonly ttlDays?: ArtifactShareTtlDays | undefined;
     readonly customSubdomain?: string | null | undefined;
@@ -359,6 +370,7 @@ export async function updateOfficialShare(
   const shareToken = await acquireShareToken(ctx);
   const baseUrl = resolveOfficialShareApiUrl(ctx.apiUrl, ctx.env);
   const fetchImpl = ctx.fetchImpl ?? globalThis.fetch;
+  const title = params.bundle?.title ?? params.title;
 
   const response = await fetchImpl(`${baseUrl}/v1/shares/${encodeURIComponent(params.remoteRef)}`, {
     method: "PUT",
@@ -367,13 +379,14 @@ export async function updateOfficialShare(
       "content-type": "application/json",
     },
     body: JSON.stringify({
-      title: params.bundle.title,
+      ...(title !== undefined ? { title } : {}),
       ...(params.accessMode !== undefined ? { accessMode: params.accessMode } : {}),
+      ...(params.accessCode !== undefined ? { accessCode: params.accessCode } : {}),
       ...(params.resetAccessCode !== undefined ? { resetAccessCode: params.resetAccessCode } : {}),
       ...(params.ttlDays !== undefined ? { ttlDays: params.ttlDays } : {}),
       ...(params.customSubdomain !== undefined ? { customSubdomain: params.customSubdomain } : {}),
       ...(params.customPath !== undefined ? { customPath: params.customPath } : {}),
-      files: serializeBundleFiles(params.bundle),
+      ...(params.bundle !== undefined ? { files: serializeBundleFiles(params.bundle) } : {}),
     }),
     ...(ctx.signal ? { signal: ctx.signal } : {}),
   });

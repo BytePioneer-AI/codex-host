@@ -11,8 +11,9 @@ export const SHARE_COOKIE_TTL_SEC = 24 * 60 * 60;
 const SLUG_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
 const SLUG_LENGTH = 10;
 
-const ACCESS_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-const ACCESS_CODE_LENGTH = 6;
+const ACCESS_CODE_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
+const ACCESS_CODE_LENGTH = 4;
+const USER_ACCESS_CODE_PATTERN = /^[a-z0-9]{4,16}$/i;
 
 const PBKDF2_ITERATIONS = 100_000;
 const JWKS_CACHE_TTL_MS = 5 * 60_000;
@@ -107,6 +108,14 @@ export function generateAccessCode() {
 export function normalizeAccessCode(raw) {
   if (typeof raw !== "string") return "";
   return raw.replace(/[\s-]+/g, "").toUpperCase();
+}
+
+/** Validate a user-supplied access code (4-16 ASCII alphanumeric chars, ignoring whitespace/hyphens). */
+export function validateUserAccessCode(raw) {
+  if (typeof raw !== "string") return null;
+  const stripped = raw.replace(/[\s-]+/g, "");
+  if (!USER_ACCESS_CODE_PATTERN.test(stripped)) return null;
+  return stripped.toLowerCase();
 }
 
 export async function hashAccessCode(code, existingSaltHex = null) {

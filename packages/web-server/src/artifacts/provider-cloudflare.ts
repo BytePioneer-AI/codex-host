@@ -122,12 +122,17 @@ export function generateCloudflareScriptName(): string {
 
 export function assertCloudflareV1Options(params: {
   readonly accessMode?: ArtifactShareAccessMode | undefined;
+  readonly accessCode?: string | undefined;
   readonly resetAccessCode?: boolean | undefined;
   readonly ttlDays?: ArtifactShareTtlDays | undefined;
   readonly customSubdomain?: string | null | undefined;
   readonly customPath?: string | null | undefined;
 }): void {
-  if (params.accessMode === "code" || params.resetAccessCode === true) {
+  if (
+    params.accessMode === "code" ||
+    params.resetAccessCode === true ||
+    (typeof params.accessCode === "string" && params.accessCode.trim().length > 0)
+  ) {
     throw new RpcError(
       ARTIFACT_ERROR_CODES.SHARE_UNSUPPORTED_OPTION,
       "Cloudflare BYO sharing only supports public access in V1.",

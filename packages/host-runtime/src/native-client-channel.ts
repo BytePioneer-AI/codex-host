@@ -42,9 +42,11 @@ import { ComposerSuggestions } from "./codex-runtime/composer-suggestions.js";
 import { sendNativeQueuedMessage } from "./native-queued-steering.js";
 import { submitNativeQueuedInput } from "./native-queued-input.js";
 import {
+  EPHEMERAL_TURNS_UNSUPPORTED_ERROR,
   FIRST_HISTORY_NOT_READY_MESSAGE,
   NativeFirstHistoryRead,
   firstHistoryPending,
+  isUnmaterializedTurnsError,
 } from "./native-first-history.js";
 import { NativeClientItems } from "./native-client-items.js";
 import { CHANGED_METHODS, RESUME_BEFORE } from "./native-client-request-policy.js";
@@ -205,7 +207,6 @@ interface NativeReadOptions {
 const EMPTY_ROLLOUT_ERROR =
   /^failed to (?:read thread|load thread history for thread ([^\s:]+)): thread-store internal error: failed to read session metadata ([\s\S]+): rollout at \2 is empty$/u;
 const LIST_TURNS_UNSUPPORTED_ERROR = "list_turns is not supported yet";
-const EPHEMERAL_TURNS_UNSUPPORTED_ERROR = "ephemeral threads do not support thread/turns/list";
 const EPHEMERAL_QUEUE_UNSUPPORTED_ERROR = (threadId: string) =>
   `ephemeral thread does not support queued submissions: ${threadId}`;
 const HISTORY_MATERIALIZATION_UNSUPPORTED_ERRORS = new Set([
@@ -1077,9 +1078,7 @@ export class NativeClientChannel {
       initialTurnsPage &&
       threadId &&
       "error" in reply &&
-      reply.error.code === -32600 &&
-      reply.error.message ===
-        `thread ${threadId} is not materialized yet; thread/turns/list is unavailable before first user message`
+      isUnmaterializedTurnsError(threadId, reply.error)
     )
       reply = { result: { data: [], nextCursor: null } };
     if (

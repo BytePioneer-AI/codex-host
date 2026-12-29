@@ -10,7 +10,7 @@
 
 import type { AnnualReportClassification, AnnualReportResult } from "@codexhost/shared-contracts";
 
-import { RECEIPT_GITHUB_LABEL } from "../receipt-image.js";
+import { RECEIPT_GITHUB_LABEL, RECEIPT_GITHUB_OCTOCAT_PATH } from "../receipt-image.js";
 import { fill } from "../usage/format.js";
 import {
   SCRAPBOOK_HARNESS_COLORS,
@@ -1231,14 +1231,13 @@ function renderVerticalPosterCanvas(
     ctx.fillText(truncate(ctx, archetype.title, 232, font(28, 900)), 0, -14);
     ctx.restore();
 
-    // Bottom privacy footer
-    ctx.fillStyle = palette.muted;
-    ctx.font = font(12, 700);
-    ctx.textAlign = "center";
-    ctx.fillText(
-      `${resolvePrivacyFooter(privacy, fmt.messages)} · ${RECEIPT_GITHUB_LABEL}`,
-      W / 2,
+    // Bottom privacy footer with GitHub Octocat icon
+    drawGithubAttributionFooter(
+      ctx,
+      W,
       H - 34,
+      palette,
+      resolvePrivacyFooter(privacy, fmt.messages),
     );
     return;
   }
@@ -1377,11 +1376,50 @@ function renderVerticalPosterCanvas(
   ctx.font = font(12, 500);
   ctx.fillText(truncate(ctx, archetype.reason, W - 186, font(12, 500)), W / 2, crestY + 174);
 
-  // Bottom attribution
+  // Bottom attribution with GitHub Octocat icon
+  drawGithubAttributionFooter(ctx, W, H - 34, palette, fmt.messages.localSeal);
+}
+
+function drawGithubAttributionFooter(
+  ctx: CanvasRenderingContext2D,
+  canvasWidth: number,
+  y: number,
+  palette: ExportPalette,
+  prefixText: string,
+): void {
+  ctx.save();
+  const labelFont = font(11.5, 600);
+  ctx.font = labelFont;
+  const prefix = `${prefixText} · `;
+  const prefixW = ctx.measureText(prefix).width;
+  const repoW = ctx.measureText(RECEIPT_GITHUB_LABEL).width;
+  const iconSize = 13;
+  const iconGap = 5;
+  const totalW = prefixW + iconSize + iconGap + repoW;
+  const startX = (canvasWidth - totalW) / 2;
+
   ctx.fillStyle = palette.muted;
-  ctx.font = font(11.5, 600);
-  ctx.textAlign = "center";
-  ctx.fillText(`${fmt.messages.localSeal} · ${RECEIPT_GITHUB_LABEL}`, W / 2, H - 34);
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.fillText(prefix, startX, y);
+
+  ctx.save();
+  ctx.fillStyle = palette.muted;
+  ctx.translate(startX + prefixW, y - 0.5);
+  ctx.scale(iconSize / 24, iconSize / 24);
+  if (typeof Path2D === "function") {
+    ctx.fill(new Path2D(RECEIPT_GITHUB_OCTOCAT_PATH));
+  } else {
+    ctx.beginPath();
+    ctx.arc(12, 12, 10, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  ctx.fillStyle = palette.muted;
+  ctx.font = labelFont;
+  ctx.fillText(RECEIPT_GITHUB_LABEL, startX + prefixW + iconSize + iconGap, y);
+  ctx.restore();
 }
 
 /** Renders the vertical annual journal poster (9:16) onto a 2x DPR Canvas (1080×1920). */

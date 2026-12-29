@@ -312,6 +312,7 @@ export function ArtifactViewerBar({
           surface === "main" && css.barMain,
         )}
         data-artifact-viewer-bar=""
+        data-window-drag={surface === "main" || undefined}
       >
         <div className={css.left}>
           {leadingSlot}

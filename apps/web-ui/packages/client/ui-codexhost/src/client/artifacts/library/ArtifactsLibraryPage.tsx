@@ -895,7 +895,7 @@ export function ArtifactsLibraryPage({
           aria-hidden={isStageOpen || undefined}
         >
           <div className={css.container}>
-            <header className={css.header}>
+            <header className={css.header} data-window-drag>
               <div className={css.headerLead}>
                 <div className={css.headerTitle}>
                   <span className={css.headerIcon} aria-hidden="true">

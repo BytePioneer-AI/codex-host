@@ -1608,7 +1608,7 @@ describe("createSidebarCookieImportController end-to-end", () => {
     expect((await controller.findOffer("https://linear.app/"))?.site).toBe("linear.app");
     expect(buildIndexCalls).toHaveLength(3);
     expect(readKeychainPassword).not.toHaveBeenCalled();
-    controller.cleanupSync();
+    controller.cleanupSync?.();
   });
 
   it("tracks Firefox profiles and WAL commits but ignores shared-memory churn", async () => {
@@ -1681,10 +1681,108 @@ describe("createSidebarCookieImportController end-to-end", () => {
       const result = await controller.importSites("firefox", "work", [...manual, "google.is"]);
       expect(result.importedSites).toEqual(manual);
     } finally {
-      controller.cleanupSync();
+      controller.cleanupSync?.();
       db.close();
     }
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "isolates per-path permission errors during site index fingerprinting and retries once accessible",
+    async () => {
+      const dataDir = makeTempDir();
+      const homeDir = makeTempDir();
+      const appSupport = path.join(homeDir, "Library", "Application Support");
+      const chromeDir = path.join(appSupport, "Google", "Chrome");
+      const chromeProfile = path.join(chromeDir, "Default");
+      fs.mkdirSync(chromeProfile, { recursive: true });
+      const currentNowMs = Date.UTC(2026, 11, 20, 12, 0, 0);
+      const futureUtc = unixMsToChromiumUtc(currentNowMs + 7 * 24 * 60 * 60 * 1000);
+      const chromeDb = new DatabaseSync(path.join(chromeProfile, "Cookies"));
+      try {
+        chromeDb.exec(`
+          CREATE TABLE cookies (
+            creation_utc INTEGER NOT NULL DEFAULT 0,
+            host_key TEXT NOT NULL,
+            name TEXT NOT NULL,
+            value TEXT NOT NULL DEFAULT '',
+            encrypted_value BLOB NOT NULL DEFAULT X'',
+            path TEXT NOT NULL DEFAULT '/',
+            expires_utc INTEGER NOT NULL DEFAULT 0,
+            is_secure INTEGER NOT NULL DEFAULT 0,
+            is_httponly INTEGER NOT NULL DEFAULT 0,
+            last_access_utc INTEGER NOT NULL DEFAULT 0,
+            samesite INTEGER NOT NULL DEFAULT -1
+          );
+        `);
+        chromeDb
+          .prepare(
+            "INSERT INTO cookies (creation_utc, host_key, name, value, expires_utc, is_secure, is_httponly, last_access_utc, samesite) VALUES (?, '.chromeonly.example', 'sid', 'val', ?, 1, 1, ?, 1)",
+          )
+          .run(unixMsToChromiumUtc(currentNowMs), futureUtc, unixMsToChromiumUtc(currentNowMs));
+      } finally {
+        chromeDb.close();
+      }
+
+      const ffRoot = path.join(appSupport, "Firefox");
+      const ffProfile = path.join(ffRoot, "work");
+      fs.mkdirSync(ffProfile, { recursive: true });
+      fs.writeFileSync(path.join(ffRoot, "profiles.ini"), "[Profile0]\nPath=work\n");
+      const ffDb = new DatabaseSync(path.join(ffProfile, "cookies.sqlite"));
+      try {
+        ffDb.exec(
+          "CREATE TABLE moz_cookies(host TEXT, name TEXT, value TEXT, isHttpOnly INTEGER, lastAccessed INTEGER);",
+        );
+        ffDb
+          .prepare("INSERT INTO moz_cookies VALUES ('healthy.example', 'sid', 'val', 1, ?)")
+          .run(currentNowMs * 1000);
+      } finally {
+        ffDb.close();
+      }
+
+      const session = createFakeCookieSession();
+      const baseRunner = createCookieImportTaskRunner();
+      let builds = 0;
+      const controller = createSidebarCookieImportController(
+        { dataDir },
+        {
+          now: () => currentNowMs,
+          discoveryEnv: { platform: "darwin", homeDir },
+          getSidebarSession: () => session.session,
+          runWorkerTask: (task, signal) => {
+            if (task.kind === "buildSiteIndex") builds++;
+            return baseRunner(task, signal);
+          },
+        },
+      );
+
+      fs.chmodSync(chromeDir, 0o000);
+      try {
+        expect(await controller.findOffer("https://healthy.example/")).toMatchObject({
+          site: "healthy.example",
+          browserId: "firefox",
+          cookieCount: 1,
+        });
+        expect(builds).toBe(1);
+        expect(await controller.findOffer("https://chromeonly.example/")).toBeNull();
+        expect(builds).toBe(1);
+
+        // Restoring access flips Chrome's missing Local State from error:EACCES to ENOENT (null),
+        // invalidating the cached index even though chromeDir mtimeMs did not change.
+        fs.chmodSync(chromeDir, 0o700);
+        await vi.waitFor(async () => {
+          expect(await controller.findOffer("https://chromeonly.example/")).toMatchObject({
+            site: "chromeonly.example",
+            browserId: "chrome",
+            cookieCount: 1,
+          });
+        });
+        expect(builds).toBe(2);
+      } finally {
+        fs.chmodSync(chromeDir, 0o700);
+        controller.cleanupSync?.();
+      }
+    },
+  );
 
   it("listImported prunes logged-out or expired sites from sidebar session and persists cleanup, while staying conservative on session error", async () => {
     const dataDir = makeTempDir();

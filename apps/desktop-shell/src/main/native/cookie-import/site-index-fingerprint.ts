@@ -14,6 +14,9 @@ async function stamp(file: string): Promise<string | null> {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return null;
+    if (code === "EACCES" || code === "EPERM" || code === "ELOOP" || code === "ENAMETOOLONG") {
+      return `error:${code}`;
+    }
     throw error;
   }
 }

@@ -116,6 +116,62 @@ it("readSessionWorktreeInfo detects linked worktrees without spawning git and sk
   assert.equal(subWtInfo?.branch, "sub-feat");
 });
 
+it("readSessionWorktreeInfo deduplicates concurrent async lookups, reuses 30s TTL cache, and invalidates subpaths", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-wt-cache-"));
+  t.after(() => {
+    invalidateSessionWorktreeCache();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const repoDir = join(root, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  git(repoDir, "init", "-b", "main");
+  git(repoDir, "config", "user.name", "Test User");
+  git(repoDir, "config", "user.email", "test@example.com");
+  writeFileSync(join(repoDir, "a.txt"), "hello\n", "utf8");
+  git(repoDir, "add", "a.txt");
+  git(repoDir, "commit", "-m", "init");
+
+  const wtA = join(root, "wt-a");
+  const wtB = join(root, "wt-b");
+  git(repoDir, "worktree", "add", "-b", "feat/alpha", wtA, "HEAD");
+  git(repoDir, "worktree", "add", "-b", "feat/beta", wtB, "HEAD");
+  const nestedInA = join(wtA, "packages", "sub");
+  mkdirSync(nestedInA, { recursive: true });
+
+  invalidateSessionWorktreeCache();
+
+  // 1. Concurrent reads for the same cwd share the exact same in-flight promise.
+  const p1 = readSessionWorktreeInfo(wtA);
+  const p2 = readSessionWorktreeInfo(wtA);
+  assert.equal(
+    p1,
+    p2,
+    "concurrent async lookups for the same cwd must share one in-flight promise",
+  );
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1?.branch, "feat/alpha");
+  assert.deepEqual(r1, r2);
+
+  // 2. Concurrent lookups across duplicates, undefined entries, and subdirectories stay bounded and cached.
+  await Promise.all(
+    [undefined, wtA, wtB, wtB, nestedInA, repoDir].map((cwd) => readSessionWorktreeInfo(cwd)),
+  );
+  assert.equal((await readSessionWorktreeInfo(wtB))?.branch, "feat/beta");
+  assert.equal((await readSessionWorktreeInfo(nestedInA))?.branch, "feat/alpha");
+  assert.equal(await readSessionWorktreeInfo(repoDir), null);
+
+  // 3. Cached value is reused within TTL (30s) until explicitly invalidated; invalidating the
+  //    worktree root also invalidates cached nested subdirectories inside that worktree.
+  git(wtA, "checkout", "-b", "feat/alpha-v2");
+  assert.equal((await readSessionWorktreeInfo(wtA))?.branch, "feat/alpha");
+  assert.equal((await readSessionWorktreeInfo(nestedInA))?.branch, "feat/alpha");
+
+  invalidateSessionWorktreeCache(wtA);
+  assert.equal((await readSessionWorktreeInfo(wtA))?.branch, "feat/alpha-v2");
+  assert.equal((await readSessionWorktreeInfo(nestedInA))?.branch, "feat/alpha-v2");
+});
+
 it("shouldReopenDraftAfterStartError retains draft lock on unknown worktree disconnect", () => {
   const draft = { worktree: { mode: "worktree" as const } };
   assert.equal(

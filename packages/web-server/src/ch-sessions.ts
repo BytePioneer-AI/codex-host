@@ -111,7 +111,7 @@ import {
   shouldReopenDraftAfterStartError,
 } from "./ch-draft-worktree.ts";
 import { registerThreadSectionRpc } from "./ch-thread-section-rpc.ts";
-import { readSessionWorktreeInfoSync } from "./ch-worktree.ts";
+import { readSessionWorktreeInfo } from "./ch-worktree.ts";
 import { handoffChThread, handoffUnavailable, readHandoffHistory } from "./ch-thread-handoff.ts";
 import { ChPinnedThreads, pinnedMove } from "./ch-pinned-threads.ts";
 import {
@@ -1773,7 +1773,7 @@ export class ChSessions {
     if (this.threads.view(id) !== view)
       throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
     view.log.setProjection("harnessIdentity", { id: harnessId, name });
-    view.log.setProjection("worktreeInfo", readSessionWorktreeInfoSync(view.thread.cwd));
+    view.log.setProjection("worktreeInfo", await readSessionWorktreeInfo(view.thread.cwd));
     const trigger = options?.trigger;
     const fromRealtime = trigger !== undefined;
     const statusChanged = !wasLoaded || previousStatus !== view.thread.status.type;
@@ -1996,7 +1996,7 @@ export class ChSessions {
       roleSnapshot: this.roleSnapshotOf(row),
       activeFlags: activeFlagsOf(row.status),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
-      worktreeInfo: readSessionWorktreeInfoSync(row.cwd),
+      worktreeInfo: await readSessionWorktreeInfo(row.cwd),
       sessionListMetadata: threadListMeta(
         row,
         false,

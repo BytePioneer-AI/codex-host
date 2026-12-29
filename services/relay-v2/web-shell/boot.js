@@ -75,6 +75,7 @@ const BASE64URL_DECODE = (() => {
 })();
 const STREAM_BODY_THRESHOLD = 32 * 1024;
 const MAX_NO_SW_REDIRECT_HOPS = 10;
+const DEFAULT_NO_SW_HEAD_TIMEOUT_MS = 30_000;
 const MAX_IMAGE_CACHE_BYTES = 8 * 1024 * 1024;
 const MAX_AV_MEDIA_BYTES = 64 * 1024 * 1024;
 export const RECONNECT_BANNER_GRACE_MS = 3500;
@@ -2908,10 +2909,25 @@ export async function registerAndBindServiceWorker(
     }
   };
   const onWorkerMessage = (event) => {
-    if (unbound || !event.data || event.data.type !== "SW_NEED_BIND") return;
-    const target = event.source || sw.controller || activeWorker || worker;
-    if (target) {
-      void bindToWorker(target);
+    if (unbound || !event.data) return;
+    if (event.data.type === "SW_NEED_BIND") {
+      const target = event.source || sw.controller || activeWorker || worker;
+      if (target) {
+        void bindToWorker(target);
+      }
+      return;
+    }
+    if (event.data.type === "SW_PROBE_TUNNEL") {
+      if (!currentPort) {
+        const target = event.source || sw.controller || activeWorker || worker;
+        if (target) {
+          void bindToWorker(target);
+        }
+        return;
+      }
+      if (typeof session.probeLiveness === "function") {
+        void session.probeLiveness();
+      }
     }
   };
   sw.addEventListener("controllerchange", onControllerChange);
@@ -3296,6 +3312,13 @@ function resolveNoSwTunnelPath(urlObj) {
       : `${rawPathname}${urlObj.search}`;
 }
 
+function getNoSwHeadTimeoutMs() {
+  return typeof globalThis.__CODEXHOST_NO_SW_HEAD_TIMEOUT_MS__ === "number" &&
+    globalThis.__CODEXHOST_NO_SW_HEAD_TIMEOUT_MS__ > 0
+    ? globalThis.__CODEXHOST_NO_SW_HEAD_TIMEOUT_MS__
+    : DEFAULT_NO_SW_HEAD_TIMEOUT_MS;
+}
+
 function fetchSingleHopOverSessionNoSw(session, urlObj, method, reqHeaders, bodyBytes, signal) {
   const rawPathname = urlObj.pathname;
   const path = resolveNoSwTunnelPath(urlObj);
@@ -3317,6 +3340,41 @@ function fetchSingleHopOverSessionNoSw(session, urlObj, method, reqHeaders, body
     let settled = false;
     let streamController = null;
     let cancelStream = () => {};
+    let headTimer = null;
+
+    const cleanupHeadWait = () => {
+      if (headTimer !== null) {
+        clearTimeout(headTimer);
+        headTimer = null;
+      }
+      if (signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
+    };
+    const onAbort = () => {
+      cleanupHeadWait();
+    };
+    if (signal) {
+      if (signal.aborted) {
+        reject(new DOMException("Aborted", "AbortError"));
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    if (!isEventStream) {
+      headTimer = setTimeout(() => {
+        headTimer = null;
+        if (settled) return;
+        settled = true;
+        cleanupHeadWait();
+        try {
+          cancelStream();
+        } catch {
+          // ignore
+        }
+        reject(new Error("Tunnel response head timed out"));
+      }, getNoSwHeadTimeoutMs());
+    }
 
     cancelStream = session.openHttpStream({
       method,
@@ -3327,6 +3385,7 @@ function fetchSingleHopOverSessionNoSw(session, urlObj, method, reqHeaders, body
       onHead(head) {
         if (settled) return;
         settled = true;
+        cleanupHeadWait();
         const status = typeof head.status === "number" ? head.status : 200;
         const rawHeaders = head.headers && typeof head.headers === "object" ? head.headers : {};
         const isNullBody = NO_SW_NULL_BODY_STATUSES.has(status) || method === "HEAD";
@@ -3388,6 +3447,7 @@ function fetchSingleHopOverSessionNoSw(session, urlObj, method, reqHeaders, body
       onError(err) {
         if (!settled) {
           settled = true;
+          cleanupHeadWait();
           reject(err);
           return;
         }

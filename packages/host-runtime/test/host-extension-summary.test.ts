@@ -219,9 +219,9 @@ describe("writeExtensionsSummary", () => {
       join(dataDir, "cache", "host-extension-catalog.v2.json"),
       JSON.stringify({
         schemaVersion: 2,
-        generatedAt: "2026-12-29T00:00:00.000Z",
+        generatedAt: new Date().toISOString(),
         catalogUrl: HOST_EXTENSION_CATALOG_URL,
-        fetchedAt: "2026-12-29T00:00:00.000Z",
+        fetchedAt: new Date().toISOString(),
         cached: false,
         extensions: [
           {
@@ -229,9 +229,14 @@ describe("writeExtensionsSummary", () => {
             format: "codexhost",
             name: { en: "Disk Only", "zh-CN": "缓存插件" },
             description: { en: "From disk cache", "zh-CN": "来自磁盘缓存" },
+            author: "tester",
+            repository: "https://example.invalid/repo",
             categories: ["tools"],
             targets: ["web"],
+            apis: { web: 1 },
             version: "1.0.0",
+            downloadUrl: "https://example.invalid/disk-only.zip",
+            sha256: "a".repeat(64),
           },
         ],
       }),

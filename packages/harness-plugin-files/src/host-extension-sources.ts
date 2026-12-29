@@ -883,6 +883,15 @@ function startCatalogFetch(
   return created;
 }
 
+/** Latest in-memory catalog for the given dataDir and current catalog sources, if present. */
+export function peekHostExtensionCatalogMemory(
+  dataDir: string,
+): HostExtensionsCatalogResult | undefined {
+  const urls = resolveCatalogUrls();
+  const key = `${path.resolve(dataDir)}\0${urls.primaryUrl}\0${urls.mirrorUrl ?? ""}`;
+  return catalogScopes.get(key)?.cache?.result;
+}
+
 /** Read the on-disk catalog cache only when it matches the currently configured catalog sources. */
 export async function readHostExtensionCatalogDiskCache(
   dataDir: string,

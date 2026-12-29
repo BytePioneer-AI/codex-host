@@ -12,6 +12,7 @@ import {
   HostExtensionRevisionConflict,
   markDefaultHostExtensionSeeded,
   migrateLegacyDesktopExtensionsOnce,
+  peekHostExtensionCatalogMemory,
   prepareHostExtension,
   readHostExtension,
   readHostExtensionAsset,
@@ -193,7 +194,6 @@ export class HostExtensionManager {
   #activeLifecycleOps = 0;
   #closing: Promise<void> | undefined;
   #revision = 0;
-  #lastCatalog: HostExtensionsCatalogResult | undefined;
 
   constructor(
     readonly dataDir: string,
@@ -419,11 +419,9 @@ export class HostExtensionManager {
       staleWhileRevalidate: input.staleWhileRevalidate ?? !forceRefresh,
       fallbackToCache: true,
       onCatalogRefreshed: (fresh) => {
-        this.#lastCatalog = fresh;
         void this.#refreshSummary(fresh);
       },
     });
-    this.#lastCatalog = result;
     if (!result.cached || result.stale) await this.#refreshSummary(result);
     return this.#likes.attachToCatalog(result);
   }
@@ -1170,7 +1168,7 @@ export class HostExtensionManager {
   async #refreshSummary(catalog?: HostExtensionsCatalogResult): Promise<void> {
     await writeExtensionsSummary(
       this.dataDir,
-      catalog?.extensions ?? this.#lastCatalog?.extensions,
+      catalog?.extensions ?? peekHostExtensionCatalogMemory(this.dataDir)?.extensions,
       (error: unknown) => this.diagnose(`Extensions summary: ${errorMessage(error)}`),
     );
   }

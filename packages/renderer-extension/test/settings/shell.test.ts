@@ -180,4 +180,36 @@ describe("Renderer settings centered modal shell", () => {
       shell.dispose();
     }
   });
+
+  it("redirects legacy sponsor deep-links to the About page without error", () => {
+    const scrollIntoView = vi.fn();
+    const shell = mountRendererSettingsShell(
+      createRendererSettingsPageRegistry([
+        createTestPage("connections"),
+        createTestPage("about", ({ content }) => {
+          const section = document.createElement("section");
+          section.dataset.aboutSponsorSection = "true";
+          section.scrollIntoView = scrollIntoView;
+          content.append(section);
+          return undefined;
+        }),
+      ]),
+      document,
+      rendererSettingsMessages("zh-CN"),
+    );
+
+    try {
+      expect(shell.openSettings(undefined, "sponsor")).toBe(true);
+      expect(shell.activePageId).toBe("about");
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      expect(shell.navigateToPage("connections")).toBe(true);
+      expect(shell.activePageId).toBe("connections");
+      expect(shell.navigateToPage("sponsor")).toBe(true);
+      expect(shell.activePageId).toBe("about");
+      expect(scrollIntoView).toHaveBeenCalledTimes(2);
+    } finally {
+      shell.dispose();
+    }
+  });
 });

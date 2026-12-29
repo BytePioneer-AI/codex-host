@@ -445,7 +445,6 @@ export {
   IconSettingsExtensionsOutline,
   IconSettingsRemoteOutline,
   IconSettingsResourcesOutline,
-  IconSettingsSponsorOutline,
   IconSettingsUpdatesOutline,
   IconSettingsUsageOutline,
 } from "./icons/settings-nav.tsx";

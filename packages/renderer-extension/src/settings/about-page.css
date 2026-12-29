@@ -1510,6 +1510,16 @@
   border-top: 0;
 }
 
+/* ================= Embedded Sponsor Section ================= */
+.about-sponsor-section {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding-top: 24px;
+  border-top: 0.5px solid var(--ab-hairline);
+  scroll-margin-top: 12px;
+}
+
 /* ================= Responsive ================= */
 @container (max-width: 580px) {
   .about-roster-grid {

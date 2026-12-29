@@ -91,7 +91,7 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
 .settings-page__content[data-page="usage-statistics"],
 .settings-page__content[data-page="resources"],
 .settings-page__content[data-page="delegation"],
-.settings-page__content[data-page="sponsor"] {
+.settings-page__content[data-page="about"] {
   max-width: 820px;
 }
 
@@ -99,7 +99,6 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
 .settings-account-header .settings-section-label,
 .settings-delegation__head .settings-section-label,
 .about-header .settings-section-label,
-.sponsor-header .settings-section-label,
 .console-usage-header .settings-section-label {
   margin: 0;
   padding: 0;
@@ -112,8 +111,7 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
 .settings-page-description,
 .settings-account-header .settings-page-description,
 .settings-delegation__head .settings-page-description,
-.about-header .settings-page-description,
-.sponsor-header .settings-page-description {
+.about-header .settings-page-description {
   margin: 6px 0 28px;
   font-size: var(--dsw-font-xs-13-font-size, 13px);
   line-height: var(--dsw-font-xs-13-line-height, 20px);
@@ -132,8 +130,7 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   margin-bottom: 28px;
 }
 
-.about-header,
-.sponsor-header {
+.about-header {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -151,8 +148,7 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
 .settings-update-header .settings-page-description,
 .settings-about-header .settings-page-description,
 .settings-resources-header .settings-page-description,
-.about-header .settings-page-description,
-.sponsor-header .settings-page-description {
+.about-header .settings-page-description {
   margin: 6px 0 0;
 }
 
@@ -181,7 +177,6 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   .settings-account-header .settings-section-label,
   .settings-delegation__head .settings-section-label,
   .about-header .settings-section-label,
-  .sponsor-header .settings-section-label,
   .console-usage-header .settings-section-label {
     display: none;
   }
@@ -189,8 +184,7 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   .settings-page-description,
   .settings-account-header .settings-page-description,
   .settings-delegation__head .settings-page-description,
-  .about-header .settings-page-description,
-  .sponsor-header .settings-page-description {
+  .about-header .settings-page-description {
     margin: 0 0 16px;
   }
 
@@ -203,8 +197,7 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
     margin-bottom: 16px;
   }
 
-  .about-header,
-  .sponsor-header {
+  .about-header {
     margin-bottom: 0;
   }
 
@@ -214,8 +207,7 @@ const WEB_SETTINGS_THEME_BRIDGE_CSS = `:host {
   .settings-update-header .settings-page-description,
   .settings-about-header .settings-page-description,
   .settings-resources-header .settings-page-description,
-  .about-header .settings-page-description,
-  .sponsor-header .settings-page-description {
+  .about-header .settings-page-description {
     margin: 0;
   }
 }

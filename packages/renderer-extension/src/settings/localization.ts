@@ -1200,7 +1200,6 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
     "usage-statistics": "Usage statistics",
     updates: "Updates",
     about: "About",
-    sponsor: "Sponsor",
   }),
 });
 
@@ -1704,7 +1703,6 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
     "usage-statistics": "用量统计",
     updates: "更新",
     about: "关于",
-    sponsor: "赞助",
   }),
 });
 

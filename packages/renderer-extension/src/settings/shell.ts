@@ -28,7 +28,11 @@ import {
   DEFAULT_RENDERER_SETTINGS_MESSAGES,
   type RendererSettingsMessages,
 } from "./localization.js";
-import { CODEXHOST_GITHUB_REPOSITORY_URL, createDefaultRendererSettingsRegistry } from "./pages.js";
+import {
+  CODEXHOST_GITHUB_REPOSITORY_URL,
+  createDefaultRendererSettingsRegistry,
+  resolveLegacyRendererSettingsPageId,
+} from "./pages.js";
 import { RELEASE_ANNOUNCEMENT_DIALOG_ATTRIBUTE } from "./release-announcement-dialog.js";
 
 export const SETTINGS_SHELL_ATTRIBUTE = "data-codexhost-settings-shell";
@@ -189,6 +193,15 @@ export function mountRendererSettingsShell(
   let lifecycleGeneration = 0;
   let disposed = false;
 
+  const resolveTargetPageId = (pageId: string): string | undefined => {
+    if (resolvedRegistry.getPage(pageId) || dynamicPagesById.has(pageId)) return pageId;
+    const mapped = resolveLegacyRendererSettingsPageId(pageId);
+    if (mapped !== pageId && (resolvedRegistry.getPage(mapped) || dynamicPagesById.has(mapped))) {
+      return mapped;
+    }
+    return undefined;
+  };
+
   const resolvePage = (pageId: string): RendererSettingsPageDefinition | undefined =>
     resolvedRegistry.getPage(pageId) ?? dynamicPagesById.get(pageId)?.definition;
 
@@ -216,8 +229,15 @@ export function mountRendererSettingsShell(
   };
 
   const navigateToPage = (pageId: string): boolean => {
-    if (disposed || !resolvePage(pageId)) return false;
-    activatePage(pageId);
+    if (disposed) return false;
+    const targetPageId = resolveTargetPageId(pageId);
+    if (!targetPageId) return false;
+    activatePage(targetPageId);
+    if (pageId === "sponsor" && targetPageId === "about") {
+      pageContent
+        .querySelector<HTMLElement>("[data-about-sponsor-section]")
+        ?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    }
     if (!surface.hidden) focusActiveNavigation();
     return true;
   };
@@ -500,7 +520,8 @@ export function mountRendererSettingsShell(
     openSettings(nextOpener, pageId = resolvedRegistry.defaultPageId) {
       if (disposed || !supported) return false;
       renderNavigation();
-      if (!resolvePage(pageId)) return false;
+      const targetPageId = resolveTargetPageId(pageId);
+      if (!targetPageId) return false;
       lifecycleGeneration += 1;
       const wasHidden = surface.hidden;
       if (wasHidden) {
@@ -521,7 +542,12 @@ export function mountRendererSettingsShell(
       } else if (nextOpener?.isConnected) {
         opener = nextOpener;
       }
-      activatePage(pageId);
+      activatePage(targetPageId);
+      if (pageId === "sponsor" && targetPageId === "about") {
+        pageContent
+          .querySelector<HTMLElement>("[data-about-sponsor-section]")
+          ?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      }
       if (wasHidden) {
         surface.hidden = false;
         onOpenChange?.(true);

@@ -481,7 +481,6 @@
   "settings.searchKeywords.sponsor": "sponsor, donate, donation, support, tip, coffee, funding",
   "settings.searchKeywords.updates": "update, updates, upgrade, version, changelog, release, release notes, channel, preview, beta, download, install, restart",
   "settings.searchKeywords.usage": "usage, statistics, stats, token, tokens, cost, spend, quota, chart, analytics, billing, model",
-  "settings.sponsor": "Sponsor",
   "settings.unavailable": "Could not load this page: {message}",
   "settings.updateAvailable": "Settings · A new version is available",
   "settings.updateReady": "Settings · Restart to update to v{version}",

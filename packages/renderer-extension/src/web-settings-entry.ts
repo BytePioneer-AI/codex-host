@@ -29,7 +29,10 @@ import {
   rendererSettingsMessages,
   type RendererSettingsMessages,
 } from "./settings/localization.js";
-import { createDefaultRendererSettingsPages } from "./settings/pages.js";
+import {
+  createDefaultRendererSettingsPages,
+  resolveLegacyRendererSettingsPageId,
+} from "./settings/pages.js";
 import {
   openReleaseAnnouncementDialog,
   type ReleaseAnnouncementDialogHandle,
@@ -189,6 +192,7 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
     local: (method, params, _hostId, signal) => manager.sendRequest(method, params, signal),
     call: webServerCall,
   });
+  const resolvedPageId = resolveLegacyRendererSettingsPageId(pageId);
   const page = [
     ...createDefaultRendererSettingsPages(
       messages,
@@ -210,7 +214,7 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
       sharedUpdatePageCache,
     ),
     resourcesPage(messages, modelClient),
-  ].find((candidate) => candidate.id === pageId);
+  ].find((candidate) => candidate.id === resolvedPageId);
   if (!page) throw new Error(`Settings page ${pageId} is unavailable`);
 
   host.style.colorScheme = options.colorScheme;
@@ -218,7 +222,7 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
   shadow.adoptedStyleSheets = [getWebSettingsStyleSheet()];
   const content = document.createElement("div");
   content.className = "settings-page__content";
-  content.dataset.page = pageId;
+  content.dataset.page = resolvedPageId;
   const root = document.createElement("div");
   root.className = "settings-page";
   root.append(content);
@@ -233,6 +237,11 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
       runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
       ...(options.navigateToPage ? { navigateToPage: options.navigateToPage } : {}),
     });
+    if (pageId === "sponsor" && resolvedPageId === "about") {
+      content
+        .querySelector<HTMLElement>("[data-about-sponsor-section]")
+        ?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    }
   } catch {
     content.textContent = messages.pageUnavailable;
   }

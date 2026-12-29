@@ -2200,7 +2200,8 @@ export function apply(ctx: ClientContext): void {
             colorScheme,
             navigateToPage: (targetPageId) => {
               if (!openHostSettingsSection) return false;
-              openHostSettingsSection(`codexhost-${targetPageId}`);
+              const resolvedPageId = targetPageId === "sponsor" ? "about" : targetPageId;
+              openHostSettingsSection(`codexhost-${resolvedPageId}`);
               return true;
             },
           }),

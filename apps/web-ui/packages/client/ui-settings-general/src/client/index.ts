@@ -234,13 +234,14 @@ export function apply(ctx: ClientContext): void {
     const sectionRedirects = new Map<string, () => void>();
     const disposeNavigation = ctx.reflect.provide("settingsNavigation", {
       openSection: (id: string) => {
-        const redirect = sectionRedirects.get(id);
+        const resolvedId = id === "codexhost-sponsor" || id === "sponsor" ? "codexhost-about" : id;
+        const redirect = sectionRedirects.get(resolvedId);
         if (redirect) {
           shellInstance.actions.close();
           redirect();
           return;
         }
-        shellInstance.actions.openSection(id);
+        shellInstance.actions.openSection(resolvedId);
       },
       registerSectionRedirect: (id: string, handler: () => void) => {
         sectionRedirects.set(id, handler);

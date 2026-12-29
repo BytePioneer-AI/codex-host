@@ -36,7 +36,6 @@ import {
   CENTER_MIN,
   clampWidth,
   computeColumns,
-  PHONE_BREAKPOINT,
   RIGHTBAR_MAX_RATIO,
   RIGHTBAR_MIN,
   SIDEBAR_AUTO_COLLAPSE,
@@ -44,6 +43,7 @@ import {
   SIDEBAR_MAX,
   SIDEBAR_MIN,
 } from "./columns.ts";
+import { shouldUsePhoneDrawer, useTouchDrawerEnvironment } from "./phone-mode.ts";
 import { DocumentTitle } from "./DocumentTitle.tsx";
 import type { RightbarOwnerProps } from "./index.ts";
 import { bindPhoneRightbarMotion } from "./phone-rightbar-motion.ts";
@@ -279,8 +279,10 @@ export function AppFrame({
   }, [actions]);
 
   const narrow = viewport < SIDEBAR_AUTO_COLLAPSE;
-  // Phone frames keep no icon rail: the sidebar opens as a drawer over the conversation.
-  const phone = viewport < PHONE_BREAKPOINT;
+  // Narrow frames keep no icon rail below 640px, and below 1024px on touch / mobile shells
+  // (such as unfolded foldables) so the sidebar opens smoothly as an overlay drawer.
+  const touchDrawerEnv = useTouchDrawerEnvironment();
+  const phone = shouldUsePhoneDrawer(viewport, touchDrawerEnv);
   const sidebarCollapsed = resolveEffectiveSidebarCollapsed(layoutInfo);
   const drawerRef = useRef<HTMLDivElement>(null);
   const drawerBodyRef = useRef<HTMLDivElement>(null);
@@ -772,8 +774,9 @@ export function AppFrame({
         bindSwipeNavigation,
         canShow: normal.rightbar > 0,
         trackedCenterWidth: normal.center,
+        phone,
       }),
-    [renderSlot, normal.rightbar, viewport, bindSwipeNavigation, normal.center],
+    [renderSlot, normal.rightbar, viewport, bindSwipeNavigation, normal.center, phone],
   );
   const bottom = useMemo(() => renderSlot("shell.bottom", {}), [renderSlot]);
   const overlays = useMemo(() => renderSlot("shell.overlay", {}), [renderSlot]);

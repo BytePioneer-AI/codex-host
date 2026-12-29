@@ -25,4 +25,16 @@ describe("AppFrame macOS top clearance", () => {
       /--dsh-frame-overlay-top:\s*calc\(var\(--dsh-frame-top-clearance\)\s*\+\s*20px\);/u,
     );
   });
+
+  it("offsets phone leading seat and leading clearance by horizontal safe-area-inset-left", () => {
+    expect(appFrameCss).toMatch(
+      /\.frame\[data-phone\]\s+\.leadingSeat\s*\{[^}]*left:\s*calc\(var\(--dsh-mac-lights-end,\s*-8px\)\s*\+\s*20px\s*\+\s*env\(safe-area-inset-left,\s*0px\)\);/u,
+    );
+    expect(appFrameCss).toMatch(
+      /\.frame\[data-phone\]:has\(\[data-group-chat-page\]\)\s+\.leadingSeat\s*\{[^}]*left:\s*calc\(var\(--dsh-mac-lights-end,\s*0px\)\s*\+\s*8px\s*\+\s*env\(safe-area-inset-left,\s*0px\)\);/u,
+    );
+    expect(appFrameCss).toMatch(
+      /\.frame\[data-phone\]\s*\{\s*--dsh-frame-leading-clearance:\s*calc\(\s*var\(--dsh-mac-lights-end,\s*0px\)\s*\+\s*env\(safe-area-inset-left,\s*0px\)\s*\+\s*58px\s*\);/u,
+    );
+  });
 });

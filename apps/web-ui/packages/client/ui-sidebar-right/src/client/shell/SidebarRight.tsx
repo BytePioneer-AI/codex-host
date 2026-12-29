@@ -624,6 +624,7 @@ export function RightbarSeat({
   viewportWidth,
   canShow,
   trackedCenterWidth,
+  phone,
   bindSwipeNavigation,
   setExpandedFromSwipe,
   useStore,
@@ -651,7 +652,7 @@ export function RightbarSeat({
   const splitWorkspace = useSplitWorkspace((snapshot) => snapshot);
   const surface = useStore((state) => state.bySession[sessionId]);
   const shown = active && surface !== undefined && surface.layout.expanded;
-  const autoFullscreen = viewportWidth < 768;
+  const autoFullscreen = phone === true || viewportWidth < 768;
   const fullscreen = autoFullscreen || surface?.layout.mode === "fullscreen";
   const visiblePaneCount = splitWorkspace.panes.length;
   const effectiveTrackedCenterWidth = trackedCenterWidth ?? Math.max(0, viewportWidth - width);

@@ -1,0 +1,11 @@
+[
+  {
+    "id": "sample-request-1",
+    "occurredAtMs": 1735689600000,
+    "model": "sample-text-v1",
+    "inputTokens": 12,
+    "outputTokens": 3,
+    "cachedInputTokens": 2,
+    "cacheWriteInputTokens": 0
+  }
+]

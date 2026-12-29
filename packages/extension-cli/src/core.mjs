@@ -231,13 +231,6 @@ export async function hostRpc(method, params = {}) {
     const err = payload.error || {};
     const code = typeof err.code === "string" ? err.code : `HTTP_${response.status}`;
     const message = err.message || "Host request failed";
-    if (/conflict|changed|revision|activation/i.test(message)) {
-      throw new CliError(
-        "CONFLICT",
-        1,
-        `${message}. State changed after confirmation; re-run to confirm again.`,
-      );
-    }
     throw new CliError(code, 1, message);
   }
   return payload.result;

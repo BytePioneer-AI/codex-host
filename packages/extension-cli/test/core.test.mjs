@@ -195,3 +195,40 @@ test("loadState keeps fetchedAt when falling back to the disk catalog cache", as
     [["cached", true]],
   );
 });
+
+test("hostRpc preserves the Host error code and message on read-only failures", async (t) => {
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      response.setHeader("content-type", "application/json");
+      response.statusCode = 500;
+      response.end(
+        JSON.stringify({
+          error: { code: "REVISION_CHANGED", message: "catalog revision changed" },
+        }),
+      );
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const dir = mkdtempSync(path.join(tmpdir(), "ch-ext-cli-error-"));
+  mkdirSync(path.join(dir, "web"), { recursive: true });
+  writeFileSync(path.join(dir, "web", "auth.json"), JSON.stringify({ token: "test-token" }));
+  writeFileSync(
+    path.join(dir, "web", "service.json"),
+    JSON.stringify({ host: "127.0.0.1", port: server.address().port }),
+  );
+  process.env.CODEXHOST_DATA_DIR = dir;
+  t.after(() => {
+    delete process.env.CODEXHOST_DATA_DIR;
+    rmSync(dir, { recursive: true, force: true });
+    server.close();
+  });
+
+  await assert.rejects(
+    () => hostRpc("codexhost/extensions/catalog", {}),
+    (err) =>
+      err instanceof CliError &&
+      err.code === "REVISION_CHANGED" &&
+      err.message === "catalog revision changed",
+  );
+});

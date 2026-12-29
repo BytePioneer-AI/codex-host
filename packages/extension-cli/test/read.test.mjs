@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { CliError } from "../src/core.mjs";
 import { run } from "../src/index.mjs";
 import { runRead } from "../src/read.mjs";
@@ -168,5 +172,54 @@ test("run rejects unknown commands and missing arguments before contacting Host"
   await assert.rejects(
     () => run(["extension", "info", "--json"]),
     (err) => err instanceof CliError && err.code === "INVALID_ARGUMENT" && err.exitCode === 2,
+  );
+});
+
+test("list --installed succeeds when the catalog is unavailable and no cache exists", async (t) => {
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      const { method } = JSON.parse(body);
+      response.setHeader("content-type", "application/json");
+      if (method === "codexhost/extensions/list") {
+        response.end(
+          JSON.stringify({
+            result: {
+              revision: 8,
+              extensions: [{ id: "demo", enabled: true, manifest: { version: "1.0.0" } }],
+            },
+          }),
+        );
+      } else {
+        response.statusCode = 500;
+        response.end(JSON.stringify({ error: { code: "INTERNAL", message: "catalog offline" } }));
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const dir = mkdtempSync(path.join(tmpdir(), "ch-ext-cli-offline-"));
+  mkdirSync(path.join(dir, "web"), { recursive: true });
+  writeFileSync(path.join(dir, "web", "auth.json"), JSON.stringify({ token: "test-token" }));
+  writeFileSync(
+    path.join(dir, "web", "service.json"),
+    JSON.stringify({ host: "127.0.0.1", port: server.address().port }),
+  );
+  process.env.CODEXHOST_DATA_DIR = dir;
+  t.after(() => {
+    delete process.env.CODEXHOST_DATA_DIR;
+    rmSync(dir, { recursive: true, force: true });
+    server.close();
+  });
+
+  const result = await capture(() => run(["extension", "list", "--installed", "--json"]));
+  assert.equal(result.code, 0);
+  assert.deepEqual(outputIds(result.stdout), ["demo"]);
+
+  await assert.rejects(
+    () => run(["extension", "search", "demo", "--json"]),
+    (err) => err instanceof CliError && err.code === "CATALOG_UNAVAILABLE" && err.exitCode === 1,
   );
 });

@@ -17,7 +17,9 @@ export async function run(argv = process.argv.slice(2)) {
   }
   validateReadCommand(command, positionals);
   const state = await loadState();
-  if (!state.catalogOk) {
+  // `list --installed` only needs Host's installed-extension state; a catalog
+  // failure (with no cache) must not hide extensions that are already installed.
+  if (!state.catalogOk && !(command === "list" && flags.installed)) {
     throw new CliError(
       "CATALOG_UNAVAILABLE",
       1,

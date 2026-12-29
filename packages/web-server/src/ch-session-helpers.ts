@@ -2,6 +2,7 @@
 import {
   WEB_FOLLOW_PROJECTION_KEYS,
   harnessModelRefKey,
+  isArchivedOfficialThread,
   type DraftWorktreeSelection,
   type HarnessModelRef,
   type ThreadCatalogReadParams,
@@ -11,6 +12,13 @@ import type { ModelSelection } from "./ch-harness-catalog.ts";
 import type { CatalogPage } from "./ch-session-page.ts";
 import type { ChThread } from "./ch-thread-view.ts";
 import type { ThreadTreeCountNode } from "./thread-tree-counts.ts";
+
+// Native thread/read can report archive state only through the rollout path.
+export function withArchiveState(thread: ChThread, owner: "codex" | "external"): ChThread {
+  return owner === "codex" && thread.archived === undefined && isArchivedOfficialThread(thread)
+    ? { ...thread, archived: true }
+    : thread;
+}
 
 export type CatalogScope = NonNullable<ThreadCatalogReadParams["scope"]>;
 export type WorkspaceCatalog = { workspaceId: string; scope: CatalogScope };

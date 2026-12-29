@@ -822,6 +822,31 @@ it("keeps path-only Codex archives out of cold and cached child pages without lo
   );
 });
 
+it("restores an off-page archived child and its count after an unarchive notification", async (t) => {
+  const { host, add, list, workspaces } = fixture(t);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const child = add("native-child");
+  host.parents[child.id] = parent.id;
+  host.pageIds = new Set([parent.id]);
+  host.pathOnlyArchives.add(child.id);
+  await list();
+  const query = { parentSessionId: parent.id };
+  await list(query);
+  assert.ok(workspaces.archivedSessionIds().includes(child.id));
+
+  host.pathOnlyArchives.delete(child.id);
+  host.changed(child.id, "thread/unarchived");
+  const head = await list();
+  const restored = await list(query);
+  assert.ok(restored.items.some((item) => item.sessionId === child.id));
+  assert.equal(
+    head.items.find((item) => item.sessionId === parent.id)?.projections.values
+      .threadTreeDescendantCount,
+    1,
+  );
+});
+
 it("paginates local descendants stably across archived discoveries without skipping live rows and propagates transient read errors", async (t) => {
   const { host, call, dispatch, add } = fixture(t);
   nativeCodex(host);

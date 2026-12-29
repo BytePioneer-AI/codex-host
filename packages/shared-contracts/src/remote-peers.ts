@@ -16,6 +16,7 @@ import {
   REMOTE_PEER_UPLOAD_SCOPE_PATTERN,
 } from "./remote-peers-pure.js";
 import { USAGE_STATISTICS_METHOD } from "./usage-statistics.js";
+import { ANNUAL_REPORT_METHOD } from "./annual-report.js";
 import { webRelayKindSchema, webRelayPinSchema, webRelayUrlSchema } from "./web-access-tokens.js";
 
 export {
@@ -711,6 +712,7 @@ export type RemotePeerDirectoryEntry = z.infer<typeof remotePeerDirectoryEntrySc
  */
 export const REMOTE_PEER_USAGE_FORWARDED_METHODS = [
   USAGE_STATISTICS_METHOD,
+  ANNUAL_REPORT_METHOD,
   "codexhost/harness/plugins/list",
   MODEL_PRICE_OVERRIDES_GET_METHOD,
   MODEL_PRICE_OVERRIDES_SET_METHOD,

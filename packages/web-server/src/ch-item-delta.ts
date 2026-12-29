@@ -9,6 +9,8 @@ export interface ChApplyItemDeltaOptions {
   readonly allowStart?: boolean;
   /** Skip or trim prefix bytes already reflected in the local item (e.g. post-snapshot replay or held-back Markdown tokens). */
   readonly allowOverlap?: boolean;
+  /** Invoked only when this call registers a previously unseen item via `allowStart`. */
+  readonly onAutoStart?: () => void;
 }
 
 /** Create an initial HostItem when an announced `item/started` text/reasoning stream begins at offset 0. */

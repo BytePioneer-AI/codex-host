@@ -390,11 +390,20 @@ export class ProgrammaticScrollMarks {
 
   /**
    * Match an observed `scrollTop` against recorded targets within tolerance.
+   * When `generation` is provided, skips marks recorded under a different follow generation
+   * so stale passive reflow marks cannot swallow later reader scrolls.
    * Consumes the matching mark and any older stale marks preceding it.
    */
-  consume(observedTop: number, floor: number): Exclude<ScrollCause, "reader"> | null {
+  consume(
+    observedTop: number,
+    floor: number,
+    generation?: number,
+  ): Exclude<ScrollCause, "reader"> | null {
     for (let i = this.marks.length - 1; i >= 0; i -= 1) {
       const mark = this.marks[i]!;
+      if (generation !== undefined && mark.generation !== generation) {
+        continue;
+      }
       const clampedTarget = Math.max(0, Math.min(floor, mark.target));
       if (
         Math.abs(observedTop - mark.target) <= PROGRAMMATIC_SCROLL_TOLERANCE_PX ||

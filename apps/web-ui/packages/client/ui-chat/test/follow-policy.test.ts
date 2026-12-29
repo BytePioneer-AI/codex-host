@@ -424,5 +424,31 @@ describe("shouldAdjustForRowResize & TanStack Virtual scrollEndThreshold: -1 con
       metrics: metrics(4400, 4800),
     });
     expect(policy.mode).toBe("released");
+
+    // 4. A stale passive reflow mark from an earlier generation must not swallow a later
+    //    downward reader scroll back to the same floor after detaching to `released`.
+    let genPolicy = createFollowPolicyState({ initialMode: "following" });
+    const genMarks = new ProgrammaticScrollMarks();
+    expect(recordPassiveClampReflow(genMarks, 4234, 4200, genPolicy.generation)).toBe(true);
+    // User scrolls up before the passive shrink echo dispatches.
+    const upMatched = genMarks.consume(4000, 4200, genPolicy.generation);
+    expect(upMatched).toBeNull();
+    genPolicy = reduceFollowPolicy(genPolicy, {
+      type: "scroll",
+      cause: upMatched ?? "reader",
+      direction: "up",
+      metrics: metrics(4000, 4200),
+    });
+    expect(genPolicy.mode).toBe("released");
+    // Returning to 4200 under the new generation ignores the stale reflow mark and re-attaches.
+    const downMatched = genMarks.consume(4200, 4200, genPolicy.generation);
+    expect(downMatched).toBeNull();
+    genPolicy = reduceFollowPolicy(genPolicy, {
+      type: "scroll",
+      cause: downMatched ?? "reader",
+      direction: "down",
+      metrics: metrics(4200, 4200),
+    });
+    expect(genPolicy.mode).toBe("following");
   });
 });

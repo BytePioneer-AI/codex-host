@@ -1214,9 +1214,9 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       const prevTop = lastObservedTopRef.current;
       lastObservedTopRef.current = metrics.top;
       baselineMetricsRef.current = metrics;
-
-      const matched = marksRef.current.consume(metrics.top, metrics.floor);
-      const cause: ScrollCause = matched ?? "reader";
+      const cause: ScrollCause =
+        marksRef.current.consume(metrics.top, metrics.floor, policyRef.current.generation) ??
+        "reader";
       let direction: ScrollDirection = "none";
       if (prevTop !== null) {
         if (metrics.top < prevTop - 0.5) direction = "up";

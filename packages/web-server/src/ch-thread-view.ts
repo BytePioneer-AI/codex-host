@@ -1015,6 +1015,7 @@ export class ChThreadView {
         view.itemSeqs.set(event.itemId, this.log.lastSeq);
       }
       view.started.add(event.itemId);
+      options?.onAutoStart?.();
     }
     const existing = view.items.get(event.itemId);
     if (!existing || !canApplyDeltaToItem(event, existing, deltaContext)) {

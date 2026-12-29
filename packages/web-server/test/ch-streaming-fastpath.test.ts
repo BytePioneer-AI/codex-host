@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import { NATIVE_CODEX_GOAL_METHOD, type ClientSnapshotOptions } from "@codexhost/shared-contracts";
+import { ChRealtime, type ChRealtimeThreadTrigger } from "../src/ch-realtime.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import type { ChThread, ChTurn } from "../src/ch-thread-view.ts";
 import { PeerChHostClient, type PeerChTransport } from "../src/peer-ch-host-client.ts";
@@ -1208,16 +1209,16 @@ it("auto-registers item/started agentMessage on offset 0 and buffers in-flight d
   // 2. Deltas arriving while a structural snapshot is in flight are buffered and replayed by offset
   //    (with overlap trimming) instead of triggering a follow-up snapshot loop.
   const gate = Promise.withResolvers<void>();
-  const snapStarted = Promise.withResolvers<void>();
+  let snapHasStarted = false;
   t.after(() => gate.resolve());
   host.delaySnapshot = async () => {
-    snapStarted.resolve();
+    snapHasStarted = true;
     await gate.promise;
   };
   const snapsBeforeStructural = host.snapshots;
   // Trigger a structural reconcile (e.g. a prior tool completed)
   host.changed(row.id, "item/completed");
-  await snapStarted.promise;
+  await waitFor(() => snapHasStarted);
 
   // Snapshot captures text up through " Fifth", while " Sixth" arrives after snapshot started.
   const fifth = " Fifth";
@@ -1304,4 +1305,168 @@ it("auto-registers item/started agentMessage on offset 0 and buffers in-flight d
     .map((c) => c.text)
     .join("");
   assert.equal(streamedFinal, "First second third fourth. Fifth Sixth `code`");
+});
+
+it("preserves non-delta refreshes and sibling item/started snapshots when accepting item-delta, and bounds buffered deltas by UTF-8 bytes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const host = new DeltaFakeChChannel();
+  const threadId = "thread-realtime-scope";
+  const reconciles: Array<ChRealtimeThreadTrigger | undefined> = [];
+  let releaseReconcile: (() => void) | undefined;
+  const startedItems = new Set<string>();
+  const realtime = new ChRealtime(host.realtime, {
+    thread: async (_id, trigger) => {
+      reconciles.push(trigger);
+      if (releaseReconcile) {
+        const wait = new Promise<void>((resolve) => {
+          releaseReconcile = resolve;
+        });
+        await wait;
+      }
+    },
+    delta: (event, options) => {
+      if (options?.allowStart && event.offset === 0 && !startedItems.has(event.itemId)) {
+        startedItems.add(event.itemId);
+        options.onAutoStart?.();
+      }
+      return true;
+    },
+    usage: () => {},
+    catalog: async () => {},
+    connection: () => {},
+    reset: () => {},
+    error: (_id, error) => {
+      throw error;
+    },
+  });
+  t.after(() => realtime.close());
+  realtime.follow(threadId);
+  t.mock.timers.tick(100);
+  await settle();
+  reconciles.length = 0;
+
+  // 1. ui-cards-changed must survive an accepted item-delta before the debounce fires.
+  for (const listener of host.listeners) {
+    listener({
+      type: "ui-cards-changed",
+      cursor: { epoch: host.epoch, sequence: ++host.sequence },
+      cardId: "card-1",
+      threadId,
+    });
+  }
+  host.emitDelta({
+    threadId,
+    turnId: "turn-1",
+    itemId: "a-1",
+    kind: "text",
+    offset: 0,
+    delta: "hello",
+  });
+  t.mock.timers.tick(100);
+  await settle();
+  assert.equal(reconciles.length, 1);
+  assert.equal(reconciles[0]?.uiCardsChanged, true);
+  reconciles.length = 0;
+
+  // 2. invalidate() must survive an accepted item-delta before the debounce fires.
+  realtime.invalidate(threadId);
+  host.emitDelta({
+    threadId,
+    turnId: "turn-1",
+    itemId: "a-1",
+    kind: "text",
+    offset: 5,
+    delta: " world",
+  });
+  t.mock.timers.tick(100);
+  await settle();
+  assert.equal(reconciles.length, 1);
+  reconciles.length = 0;
+
+  // 3. Text item A + tool item B both announce item/started: A's offset-0 delta must not cancel B's reconcile.
+  host.changed(threadId, "item/started");
+  host.changed(threadId, "item/started");
+  host.emitDelta({
+    threadId,
+    turnId: "turn-1",
+    itemId: "a-new-1",
+    kind: "text",
+    offset: 0,
+    delta: "token",
+  });
+  t.mock.timers.tick(100);
+  await settle();
+  assert.equal(reconciles.length, 1, "sibling item/started B must still reconcile");
+  reconciles.length = 0;
+
+  // 4. Already-started item A emitting offset 0 must not consume tool item B's pending item/started.
+  startedItems.add("a-existing");
+  host.changed(threadId, "item/started");
+  host.emitDelta({
+    threadId,
+    turnId: "turn-1",
+    itemId: "a-existing",
+    kind: "text",
+    offset: 0,
+    delta: "more",
+  });
+  t.mock.timers.tick(100);
+  await settle();
+  assert.equal(reconciles.length, 1, "existing item delta must not cancel pending item/started");
+  reconciles.length = 0;
+
+  // 5. ui-cards-changed arriving during an in-flight reconcile survives buffered delta replay,
+  //    and UTF-8 byte length (>256 KiB) overflows even when UTF-16 .length is under 256 KiB.
+  let hold = () => {};
+  releaseReconcile = () => {};
+  host.changed(threadId, "item/completed");
+  t.mock.timers.tick(100);
+  await settle();
+  hold = releaseReconcile;
+  releaseReconcile = undefined;
+  assert.equal(reconciles.length, 1);
+  for (const listener of host.listeners) {
+    listener({
+      type: "ui-cards-changed",
+      cursor: { epoch: host.epoch, sequence: ++host.sequence },
+      cardId: "card-2",
+      threadId,
+    });
+  }
+  host.emitDelta({
+    threadId,
+    turnId: "turn-1",
+    itemId: "a-existing",
+    kind: "text",
+    offset: 4,
+    delta: " buffered",
+  });
+  hold();
+  await settle();
+  t.mock.timers.tick(100);
+  await settle();
+  assert.equal(reconciles.length, 2);
+  assert.equal(reconciles[1]?.uiCardsChanged, true);
+  reconciles.length = 0;
+
+  releaseReconcile = () => {};
+  host.changed(threadId, "item/completed");
+  t.mock.timers.tick(100);
+  await settle();
+  hold = releaseReconcile;
+  releaseReconcile = undefined;
+  // 100,000 CJK chars = 100,000 UTF-16 code units (<256 KiB), but 300,000 UTF-8 bytes (>256 KiB).
+  host.emitDelta({
+    threadId,
+    turnId: "turn-1",
+    itemId: "a-existing",
+    kind: "text",
+    offset: 13,
+    delta: "汉".repeat(100_000),
+  });
+  hold();
+  await settle();
+  t.mock.timers.tick(0);
+  await settle();
+  assert.equal(reconciles.length, 2, "UTF-8 byte overflow must schedule immediate reconcile");
 });

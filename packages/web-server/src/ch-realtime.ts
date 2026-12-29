@@ -20,6 +20,7 @@ export type ChRealtimeItemDelta = Extract<HostClientUpdate, { type: "item-delta"
 export interface ChRealtimeDeltaOptions {
   readonly allowStart?: boolean;
   readonly allowOverlap?: boolean;
+  readonly onAutoStart?: () => void;
 }
 
 export interface ChRealtimeThreadTrigger {
@@ -86,7 +87,7 @@ export class ChRealtime {
   private triggers = new Map<string, ChRealtimeThreadTrigger>();
   private liveDeltaActive = new Set<string>();
   private structuralDirty = new Set<string>();
-  private pendingItemStart = new Set<string>();
+  private pendingItemStarts = new Map<string, { count: number; startedItems: Set<string> }>();
   private bufferedDeltas = new Map<string, { events: ChRealtimeItemDelta[]; bytes: number }>();
   private timers = new Map<string, { handle: ReturnType<typeof setTimeout>; fireAt: number }>();
   private catalogReason: "hello" | "changed" | undefined;
@@ -151,7 +152,10 @@ export class ChRealtime {
     if (patch.uiCardsChanged) current.uiCardsChanged = true;
   }
   invalidate(id: string): void {
-    if (this.watched.has(id)) this.schedule(id, DEFAULT_DEBOUNCE_MS);
+    if (this.watched.has(id)) {
+      this.structuralDirty.add(id);
+      this.schedule(id, DEFAULT_DEBOUNCE_MS);
+    }
   }
   follow(id: string): () => void {
     let watched = this.watched.get(id);
@@ -166,7 +170,7 @@ export class ChRealtime {
         this.watched.delete(id);
         this.liveDeltaActive.delete(id);
         this.structuralDirty.delete(id);
-        this.pendingItemStart.delete(id);
+        this.pendingItemStarts.delete(id);
         this.bufferedDeltas.delete(id);
         this.triggers.delete(id);
         this.immediate.delete(id);
@@ -185,7 +189,10 @@ export class ChRealtime {
       const ready = this.host
         .followThread(id, watched.controller.signal, () => {
           // A live view must not stay unregistered until some unrelated change re-reads it.
-          if (invalidate()) this.schedule(id, FOLLOW_RETRY_MS);
+          if (invalidate()) {
+            this.structuralDirty.add(id);
+            this.schedule(id, FOLLOW_RETRY_MS);
+          }
         })
         .catch((error: unknown) => {
           invalidate();
@@ -207,7 +214,7 @@ export class ChRealtime {
         this.immediate.clear();
         this.liveDeltaActive.clear();
         this.structuralDirty.clear();
-        this.pendingItemStart.clear();
+        this.pendingItemStarts.clear();
         this.bufferedDeltas.clear();
         for (const watched of this.watched.values()) delete watched.ready;
       } else if (this.dirty.size > 0) {
@@ -216,6 +223,7 @@ export class ChRealtime {
             this.dirty.delete(id);
             continue;
           }
+          if (id) this.structuralDirty.add(id);
           this.schedule(id, DEFAULT_DEBOUNCE_MS);
         }
       }
@@ -224,11 +232,12 @@ export class ChRealtime {
     if (event.type === "hello") {
       this.liveDeltaActive.clear();
       this.structuralDirty.clear();
-      this.pendingItemStart.clear();
+      this.pendingItemStarts.clear();
       this.bufferedDeltas.clear();
       this.callbacks.reset(event.cursor.epoch, event.reset);
       this.callbacks.catalogInvalidated?.();
       for (const id of this.watched.keys()) {
+        this.structuralDirty.add(id);
         this.mergeTrigger(id, { reset: true });
         this.schedule(id, DEFAULT_DEBOUNCE_MS);
       }
@@ -247,11 +256,13 @@ export class ChRealtime {
     } else if (event.type === "ui-cards-changed") {
       if (event.threadId !== undefined) {
         if (this.watched.has(event.threadId)) {
+          this.structuralDirty.add(event.threadId);
           this.mergeTrigger(event.threadId, { uiCardsChanged: true });
           this.schedule(event.threadId, DEFAULT_DEBOUNCE_MS);
         }
       } else if (event.roomId === undefined) {
         for (const id of this.watched.keys()) {
+          this.structuralDirty.add(id);
           this.mergeTrigger(id, { uiCardsChanged: true });
           this.schedule(id, DEFAULT_DEBOUNCE_MS);
         }
@@ -262,7 +273,7 @@ export class ChRealtime {
         // Buffer deltas arriving while an authoritative snapshot is in flight so they can be
         // replayed by offset once the snapshot lands instead of starving the fast path.
         const bucket = this.bufferedDeltas.get(event.threadId) ?? { events: [], bytes: 0 };
-        const nextBytes = bucket.bytes + event.delta.length;
+        const nextBytes = bucket.bytes + Buffer.byteLength(event.delta, "utf8");
         if (
           bucket.events.length >= MAX_BUFFERED_DELTAS_PER_THREAD ||
           nextBytes > MAX_BUFFERED_DELTA_BYTES_PER_THREAD
@@ -279,21 +290,30 @@ export class ChRealtime {
         this.bufferedDeltas.set(event.threadId, bucket);
         return;
       }
-      const allowStart = this.pendingItemStart.has(event.threadId);
-      if (this.callbacks.delta?.(event, { allowStart, allowOverlap: true }) === true) {
+      const allowStart = this.hasPendingItemStart(event.threadId);
+      let autoStarted = false;
+      if (
+        this.callbacks.delta?.(event, {
+          allowStart,
+          allowOverlap: true,
+          onAutoStart: () => {
+            autoStarted = true;
+          },
+        }) === true
+      ) {
         this.liveDeltaActive.add(event.threadId);
-        if (allowStart && event.offset === 0) {
-          this.pendingItemStart.delete(event.threadId);
+        if (allowStart && autoStarted) {
+          this.consumePendingItemStart(event.threadId, event);
         }
         if (
           !this.structuralDirty.has(event.threadId) &&
-          !this.pendingItemStart.has(event.threadId)
+          !this.hasPendingItemStart(event.threadId)
         ) {
           this.cancelPendingDeltaTimer(event.threadId);
         }
       } else {
         this.liveDeltaActive.delete(event.threadId);
-        this.pendingItemStart.delete(event.threadId);
+        this.pendingItemStarts.delete(event.threadId);
         this.structuralDirty.add(event.threadId);
         this.schedule(event.threadId, 0);
       }
@@ -320,7 +340,7 @@ export class ChRealtime {
         this.triggers.delete(event.threadId);
         this.liveDeltaActive.delete(event.threadId);
         this.structuralDirty.delete(event.threadId);
-        this.pendingItemStart.delete(event.threadId);
+        this.pendingItemStarts.delete(event.threadId);
         this.bufferedDeltas.delete(event.threadId);
         const timer = this.timers.get(event.threadId);
         if (timer) {
@@ -338,11 +358,11 @@ export class ChRealtime {
           this.mergeTrigger(event.threadId, { turnStarted: true });
         } else if (event.method === "turn/completed") {
           this.liveDeltaActive.delete(event.threadId);
-          this.pendingItemStart.delete(event.threadId);
+          this.pendingItemStarts.delete(event.threadId);
           this.bufferedDeltas.delete(event.threadId);
           this.mergeTrigger(event.threadId, { turnCompleted: true });
         } else if (event.method === "item/started") {
-          this.pendingItemStart.add(event.threadId);
+          this.recordPendingItemStart(event.threadId);
         } else if (event.method === "thread/status/changed") {
           this.mergeTrigger(event.threadId, { statusChanged: true });
         } else if (
@@ -392,6 +412,28 @@ export class ChRealtime {
       }
     }
   }
+  private recordPendingItemStart(id: string): void {
+    const entry = this.pendingItemStarts.get(id);
+    if (entry) {
+      entry.count += 1;
+    } else {
+      this.pendingItemStarts.set(id, { count: 1, startedItems: new Set() });
+    }
+  }
+  private hasPendingItemStart(id: string): boolean {
+    return (this.pendingItemStarts.get(id)?.count ?? 0) > 0;
+  }
+  private consumePendingItemStart(id: string, event: ChRealtimeItemDelta): void {
+    const entry = this.pendingItemStarts.get(id);
+    if (!entry || entry.count <= 0) return;
+    const itemKey = `${event.turnId}\0${event.itemId}`;
+    if (entry.startedItems.has(itemKey)) return;
+    entry.startedItems.add(itemKey);
+    entry.count -= 1;
+    if (entry.count <= 0) {
+      this.pendingItemStarts.delete(id);
+    }
+  }
   private cancelPendingDeltaTimer(id: string): void {
     const timer = this.timers.get(id);
     if (timer) {
@@ -435,7 +477,7 @@ export class ChRealtime {
     if (id) {
       this.triggers.delete(id);
       this.structuralDirty.delete(id);
-      this.pendingItemStart.delete(id);
+      this.pendingItemStarts.delete(id);
     }
     this.dirty.delete(id);
     this.urgent.delete(id);
@@ -460,12 +502,13 @@ export class ChRealtime {
         this.urgent.delete(id);
         this.immediate.delete(id);
         this.structuralDirty.delete(id);
-        this.pendingItemStart.delete(id);
+        this.pendingItemStarts.delete(id);
         this.bufferedDeltas.delete(id);
         this.triggers.delete(id);
         return;
       }
       if (sections) this.sectionsDirty = true;
+      if (id) this.structuralDirty.add(id);
       if (
         id &&
         trigger &&
@@ -499,10 +542,19 @@ export class ChRealtime {
         ) {
           let allApplied = true;
           for (const deltaEvent of queued.events) {
-            const allowStart = this.pendingItemStart.has(id);
-            if (this.callbacks.delta?.(deltaEvent, { allowStart, allowOverlap: true }) === true) {
-              if (allowStart && deltaEvent.offset === 0) {
-                this.pendingItemStart.delete(id);
+            const allowStart = this.hasPendingItemStart(id);
+            let autoStarted = false;
+            if (
+              this.callbacks.delta?.(deltaEvent, {
+                allowStart,
+                allowOverlap: true,
+                onAutoStart: () => {
+                  autoStarted = true;
+                },
+              }) === true
+            ) {
+              if (allowStart && autoStarted) {
+                this.consumePendingItemStart(id, deltaEvent);
               }
             } else {
               allApplied = false;
@@ -511,14 +563,15 @@ export class ChRealtime {
           }
           if (allApplied) {
             this.liveDeltaActive.add(id);
-            if (!this.structuralDirty.has(id) && !this.pendingItemStart.has(id)) {
+            if (!this.structuralDirty.has(id) && !this.hasPendingItemStart(id)) {
               this.dirty.delete(id);
               this.urgent.delete(id);
               this.immediate.delete(id);
             }
           } else {
             this.liveDeltaActive.delete(id);
-            this.pendingItemStart.delete(id);
+            this.pendingItemStarts.delete(id);
+            this.structuralDirty.add(id);
             this.dirty.add(id);
             this.immediate.add(id);
           }
@@ -551,7 +604,7 @@ export class ChRealtime {
     this.triggers.clear();
     this.liveDeltaActive.clear();
     this.structuralDirty.clear();
-    this.pendingItemStart.clear();
+    this.pendingItemStarts.clear();
     this.bufferedDeltas.clear();
   }
 }

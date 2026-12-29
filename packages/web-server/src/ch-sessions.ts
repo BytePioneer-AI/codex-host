@@ -132,7 +132,11 @@ import { registerWorkspaceFileWrite } from "./workspace-file-write.ts";
 import { WebFileReferences, type RemoteFileReferencesSearch } from "./file-references.ts";
 import type { WorkspaceFileSearchCache } from "./workspace-file-search.ts";
 import { type WebFiles, WEB_FILE_INPUT } from "./web-files.ts";
-import { ChRealtime, type ChRealtimeThreadTrigger } from "./ch-realtime.ts";
+import {
+  ChRealtime,
+  type ChRealtimeDeltaOptions,
+  type ChRealtimeThreadTrigger,
+} from "./ch-realtime.ts";
 import { ChInteractions } from "./ch-interactions.ts";
 import { normalizeWebSelection, type WebHarnessPreferences } from "./harness-preferences.ts";
 import { requestOf } from "./store.ts";
@@ -454,10 +458,7 @@ export class ChSessions {
     state.view?.log.invalidate(String(error.code), error.message);
   }
 
-  private applyRealtimeDelta(
-    event: ChItemDeltaEvent,
-    options?: { readonly allowStart?: boolean; readonly allowOverlap?: boolean },
-  ): boolean {
+  private applyRealtimeDelta(event: ChItemDeltaEvent, options?: ChRealtimeDeltaOptions): boolean {
     if (this.closed || !this.hostOnline) return false;
     if (this.hostEpoch && event.cursor.epoch !== this.hostEpoch) return false;
     const state = this.threads.get(event.threadId);

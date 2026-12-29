@@ -66,7 +66,7 @@ export function isRemoteCatalogIconUrl(url: string | null | undefined): boolean 
   return true;
 }
 
-/** Covers the first screens of the list; the Host caps a catalog icon at 128 KiB. */
+/** Covers the first screens of the list; the Host serves no icon above 128 KiB. */
 const MAX_KEPT_ICONS = 32;
 const keptIcons = new Map<string, HTMLImageElement>();
 

@@ -15,21 +15,25 @@ import {
   type Translate,
 } from "./web-extensions-helpers.ts";
 import { ExtensionIcon } from "./WebExtensionCard.tsx";
+import type { PluginPageIdentity } from "./use-plugin-page-switch.ts";
 import css from "./HostExtensionPageView.module.css";
 
 export interface HostExtensionPageViewProps {
   readonly item: HostExtensionInstallation;
+  /** Mounts out of sight, behind the view shown until this page is ready. */
+  readonly pending: boolean;
   readonly catalogIcon?: string | undefined;
   readonly locale: HostSettingsSource<string>;
   readonly colorScheme: HostSettingsSource<HostExtensionPageColorScheme>;
   readonly contentLocale: ExtensionLocale;
   /** The page finished mounting, or failed to. */
-  readonly onMounted: () => void;
+  readonly onMounted: (page: PluginPageIdentity) => void;
   readonly t: Translate;
 }
 
 export function HostExtensionPageView({
   item,
+  pending,
   catalogIcon,
   locale,
   colorScheme,
@@ -45,8 +49,6 @@ export function HostExtensionPageView({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const translate = useRef(t);
   translate.current = t;
-  const mounted = useRef(onMounted);
-  mounted.current = onMounted;
 
   const { id, activationId, digest, manifest } = item;
   const pageEntry = manifest.page?.entry;
@@ -63,9 +65,10 @@ export function HostExtensionPageView({
     setPhase("loading");
     setErrorText(null);
     let closed = false;
+    const identity = { id, activationId, digest };
     const surface = createWebExtensionSurface({
       container,
-      identity: { id, activationId, digest },
+      identity,
       kind: "page",
       spec: { apiVersion: 1, entry: pageEntry, style: pageStyle },
       appearance: { locale, colorScheme },
@@ -90,14 +93,14 @@ export function HostExtensionPageView({
       () => {
         if (closed) return;
         setPhase("ready");
-        mounted.current();
+        onMounted(identity);
       },
       (cause: unknown) => {
         if (closed) return;
         close();
         setErrorText(cause instanceof Error ? cause.message : String(cause));
         setPhase("error");
-        mounted.current();
+        onMounted(identity);
       },
     );
     return close;
@@ -110,6 +113,7 @@ export function HostExtensionPageView({
     hasBackend,
     locale,
     colorScheme,
+    onMounted,
     reloadNonce,
   ]);
 
@@ -120,13 +124,19 @@ export function HostExtensionPageView({
       data-locale={activeLocale}
       data-color-scheme={activeScheme}
     >
-      <header className={css.header}>
+      {/* Only the header: a page may focus its own field while it mounts. */}
+      <header className={css.header} inert={pending}>
         <div className={css.identity}>
           <ExtensionIcon src={iconUrl} size="sidebar" />
           <h2 className={css.title} title={pageTitle}>
             {pageTitle}
           </h2>
           <span className={css.version}>v{version}</span>
+          {phase === "loading" && (
+            <span className={css.status} role="status">
+              {t("extensions.page.loading")}
+            </span>
+          )}
         </div>
         <button
           type="button"
@@ -154,11 +164,6 @@ export function HostExtensionPageView({
         )}
 
         <div ref={mountRef} className={css.mountRoot} hidden={phase === "error"} />
-        {phase === "loading" && (
-          <p className={css.status} role="status">
-            {t("extensions.page.loading")}
-          </p>
-        )}
       </div>
     </section>
   );

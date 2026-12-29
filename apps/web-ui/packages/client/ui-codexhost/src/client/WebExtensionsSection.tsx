@@ -1566,7 +1566,7 @@ export function WebExtensionsSection({
   const withPages = (center: ReactNode) => (
     <>
       {center}
-      {renderStandalonePages?.((id) => catalogById.get(id)?.icon)}
+      {renderStandalonePages?.((id) => media.resolveIconSync(undefined, catalogById.get(id)))}
     </>
   );
   if (selectedPage !== null && renderStandalonePages) return withPages(null);

@@ -99,7 +99,7 @@ TypeScript 类型与 Zod 校验以 [`packages/shared-contracts/src/host-extensio
 声明 `page` 的插件只需编写一份标准 ESM 前端代码。Desktop 在设置中以 Shadow DOM 打开；Web 左侧一级导航只有一行「插件」入口，进入主工作区后可在顶部切页栏切换「插件中心」与已启用的独立页。没有可打开的独立页时，主工作区直接展示插件中心。
 
 - 入口模块导出 `mount(root: HTMLElement, api: HostExtensionPageApi)`，可返回同步或异步清理函数。
-- Web 切换页面时保留当前画面，直到新页面的样式表和 `mount()` 都完成再换上，最多等 500 毫秒；超时后直接显示新页面已画出的内容，还没画出内容时显示宿主的加载提示。首屏需要的数据在 `mount()` 里等到再返回，切换时就不会先闪出占位内容。
+- Web 切换页面时保留当前画面，直到新页面的样式表和 `mount()` 都完成再换上，最多等 500 毫秒；等待期间新页面已在后面挂载，但还看不见。超时后直接显示它已画出的内容，页眉的加载提示保留到 `mount()` 完成。首屏需要的数据在 `mount()` 里等到再返回，切换时就不会先闪出占位内容。
 - 宿主在容器上暴露统一的主题 CSS 变量（`HOST_EXTENSION_PAGE_CSS_VARIABLES`）：
   `--cx-page-bg`、`--cx-page-surface`、`--cx-page-text`、`--cx-page-text-muted`、`--cx-page-border`、`--cx-page-accent`、`--cx-page-danger`、`--cx-page-radius`。
 - `HostExtensionPageApi` 契约：

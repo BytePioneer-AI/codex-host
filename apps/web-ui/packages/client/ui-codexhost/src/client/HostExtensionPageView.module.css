@@ -41,6 +41,25 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* In the header it neither pushes nor covers the page, whose progress only the page knows. A quick
+   page is done before it appears. */
+.status {
+  min-width: 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  animation: statusIn 0s var(--dsw-duration-normal) backwards;
+}
+
+@keyframes statusIn {
+  from {
+    opacity: 0;
+  }
+}
+
 .reloadButton {
   display: inline-flex;
   flex: none;
@@ -90,30 +109,6 @@
   flex: 1 0 0;
   min-width: 0;
   min-height: min-content;
-}
-
-/* Out of the flow, so it never pushes the page down, and only for a slow page that has not drawn
-   anything yet: one that has shows its own progress. */
-.status {
-  position: absolute;
-  inset: 16px 16px auto;
-  margin: 0;
-  padding: 48px 16px;
-  animation: statusIn 0s var(--dsw-duration-normal) backwards;
-  text-align: center;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: var(--dsw-font-xs-13-font-size);
-  line-height: var(--dsw-font-xs-13-line-height);
-}
-
-.mountRoot:not(:empty) + .status {
-  display: none;
-}
-
-@keyframes statusIn {
-  from {
-    opacity: 0;
-  }
 }
 
 .errorBox {

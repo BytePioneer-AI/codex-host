@@ -18,7 +18,7 @@ import {
   writeStoredContentLocalePreference,
 } from "./extensions-host-adapter.ts";
 import type { PluginsNavigation } from "./plugins-navigation.ts";
-import { usePluginPageSwitch } from "./use-plugin-page-switch.ts";
+import { pluginPageKey, usePluginPageSwitch } from "./use-plugin-page-switch.ts";
 import {
   extensionPageIconUrl,
   extensionPageTitle,
@@ -158,7 +158,7 @@ export function PluginsSection({
                 (page) =>
                   page && (
                     <div
-                      key={`${page.id}:${page.activationId}:${page.digest}`}
+                      key={pluginPageKey(page)}
                       className={css.standalone}
                       data-web-extensions
                       data-page-open={page.id}
@@ -166,11 +166,12 @@ export function PluginsSection({
                     >
                       <HostExtensionPageView
                         item={page}
+                        pending={page === pendingPage}
                         catalogIcon={catalogIcon(page.id)}
                         locale={locale}
                         colorScheme={colorScheme}
                         contentLocale={contentLocale}
-                        onMounted={() => showPage(page)}
+                        onMounted={showPage}
                         t={t}
                       />
                     </div>

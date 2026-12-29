@@ -240,6 +240,25 @@ const recentRow = (
   ...overrides,
 });
 
+it("keeps the same Recent slots while prioritizing active conversations", () => {
+  const sessions = Array.from({ length: 7 }, (_, i) => recentRow(String(i), 100 - i));
+  const visible = () =>
+    recentSidebarWindow(sessions, [], GROUP_INITIAL_ROWS, "0").entries.map((entry) =>
+      entry.kind === "session" ? entry.node.id : entry.room.roomId,
+    );
+  const initial = ["0", "1", "2", "3", "4"];
+  assert.deepEqual(visible(), initial);
+  sessions[0]!.running = true;
+  assert.deepEqual(visible(), initial);
+  sessions[3]!.pendingInteraction = "approval";
+  sessions[6]!.runningSubagentCount = 1;
+  assert.deepEqual(visible(), ["3", "0", "6", "1", "2", "4"]);
+  sessions[0]!.running = false;
+  delete sessions[3]!.pendingInteraction;
+  sessions[6]!.runningSubagentCount = 0;
+  assert.deepEqual(visible(), initial);
+});
+
 it("orders pending and running Recents before ordinary rows, including group members and descendants", () => {
   const child = recentRow("child", 20, { running: true });
   const sessions = [
@@ -687,7 +706,7 @@ it("triggers server pagination when expanding Recents crosses the paginated Code
   assert.equal(recentExpandCrossesWatermark(rowsForWindow, [], 15, undefined), true);
 });
 
-it("counts idle group chats toward the Recents watermark but skips rooms with an active member", () => {
+it("keeps the Recents watermark stable when a room inside the window becomes active", () => {
   // Recency order: solo-0 (1000), room-1 (950), solo-1 (900), solo-2 (800), solo-3 (200).
   // With limit 2 the room is inside the window in every case below and solo-3 stays hidden.
   const rooms = [
@@ -717,15 +736,16 @@ it("counts idle group chats toward the Recents watermark but skips rooms with an
   // An idle room is an ordinary entry: its own recency (950) decides whether the window crosses.
   assert.equal(crosses({}, {}, 940), false);
   assert.equal(crosses({}, {}, 960), true);
-  // A room with an active member takes no ordinary slot, so solo-1 (900) bounds the window instead.
-  assert.equal(crosses({ running: true }, {}, 940), true);
+  // A running room still occupies the second slot even when sorted ahead of solo-0.
+  assert.equal(crosses({ running: true }, {}, 940), false);
   for (const activity of [
     { running: true },
     { runningSubagentCount: 1 },
     { pendingInteraction: "approval" },
     { blank: true },
   ]) {
-    assert.equal(crosses({}, activity, 940), true);
+    assert.equal(crosses({}, activity, 940), false);
+    assert.equal(crosses({}, activity, 960), true);
   }
 });
 

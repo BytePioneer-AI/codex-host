@@ -7,6 +7,9 @@
     "outDir": "dist",
     "tsBuildInfoFile": "dist/tsconfig.tsbuildinfo"
   },
-  "references": [{ "path": "../shared-contracts/tsconfig.json" }],
+  "references": [
+    { "path": "../harness-discovery/tsconfig.json" },
+    { "path": "../shared-contracts/tsconfig.json" }
+  ],
   "include": ["src/**/*.ts"]
 }

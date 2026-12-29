@@ -1,9 +1,9 @@
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { Readable, Writable } from "node:stream";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { commandInvocation } from "@codexhost/harness-discovery";
+import { commandInvocation, terminateWindowsProcessTree } from "@codexhost/harness-discovery";
 
 import { sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
 import {
@@ -302,12 +302,14 @@ function waitForExit(child: ChildProcessWithoutNullStreams, timeoutMs: number): 
   ]);
 }
 
-function signalProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
+async function signalProcessTree(
+  child: ChildProcessWithoutNullStreams,
+  signal: NodeJS.Signals,
+): Promise<void> {
   if (!child.pid) return;
   if (process.platform === "win32") {
-    spawnSync("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], {
-      stdio: "ignore",
-      windowsHide: true,
+    await terminateWindowsProcessTree(child.pid, {
+      hasExited: () => child.exitCode !== null || child.signalCode !== null,
     });
     return;
   }
@@ -1134,7 +1136,7 @@ export class KiroAcpTransport {
 
         const exited = await waitForExit(child, this.#closeTimeoutMs);
         if (!exited) {
-          signalProcessTree(child, "SIGKILL");
+          await signalProcessTree(child, "SIGKILL");
           await waitForExit(child, 1_000);
         }
       }

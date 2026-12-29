@@ -65,11 +65,9 @@ export function listOmpModels(input: OmpModelListInput): Promise<OmpModelListRes
       child.stdout.removeAllListeners("data");
       if (stop) {
         child.stdout.destroy();
-        try {
-          signalProcessTree(child, "SIGKILL");
-        } catch {
+        void signalProcessTree(child, "SIGKILL").catch(() => {
           // The tree may already be gone; the result does not depend on it.
-        }
+        });
       }
       resolve(result);
     };

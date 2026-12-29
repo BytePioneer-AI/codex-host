@@ -16,6 +16,8 @@ const execFileAsync = promisify(execFile);
 const MAX_CAPTURED_STDERR_BYTES = 16 * 1024;
 const STDERR_DRAIN_GRACE_MS = 250;
 const CODEX_LAUNCH_TIMEOUT_MS = 150_000;
+// Aligns with serial backend shutdown: web_service::STOP_WAIT (60s) + host_service::SHUTDOWN_STOP_TIMEOUT (20s) + margin.
+export const LAUNCHER_STOP_TIMEOUT_MS = 90_000;
 
 function isSameExecutable(
   candidate: string,
@@ -260,7 +262,7 @@ export class LauncherBridge {
 
   async run(args: readonly string[]): Promise<void> {
     if (this.isStopCommand(args)) {
-      await this.execute(args);
+      await this.execute(args, LAUNCHER_STOP_TIMEOUT_MS);
       return;
     }
     await this.enqueue(() => this.execute(args));

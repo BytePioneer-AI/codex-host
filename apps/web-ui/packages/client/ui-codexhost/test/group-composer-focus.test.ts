@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import { GroupComposerDraftStore } from "../src/client/groups/composer-drafts.ts";
+import { createMemberOrder } from "../src/client/groups/group-members.ts";
 import {
   GroupComposer,
   type GroupComposerSendPayload,
@@ -177,6 +178,7 @@ describe("GroupComposer focus preservation", () => {
         createElement(GroupComposer, {
           ...(options.useRoomKey === false ? {} : { key: options.room.roomId }),
           room: options.room,
+          memberOrder: createMemberOrder(options.room.roomId),
           draftStore: options.draftStore,
           onClearReply: () => options.draftStore.setReplyTarget(options.room.roomId, null),
           onSend: options.onSend,
@@ -685,6 +687,7 @@ describe("GroupComposer focus preservation", () => {
           createElement(GroupComposer, {
             key: room.roomId,
             room,
+            memberOrder: createMemberOrder(room.roomId),
             draftStore,
             onClearReply: () => draftStore.setReplyTarget(room.roomId, null),
             onSend,

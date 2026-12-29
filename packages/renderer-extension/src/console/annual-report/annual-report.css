@@ -1152,7 +1152,7 @@ dialog.console-annual-dialog[open] {
   font-weight: 600;
 }
 
-/* 12-Month 4-Color Interlocking Chevron Ribbon (02-partners.png) */
+/* 12-Month 4-Color Interlocking Chevron Ribbon */
 .ar-month-chevrons {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
@@ -1188,7 +1188,7 @@ dialog.console-annual-dialog[open] {
 }
 
 /* ============================================================================
- * 8-LOBED SCALLOPED DIE-CUT STICKER (02-partners, 04-midnight, 07-night-data)
+ * 8-LOBED SCALLOPED DIE-CUT STICKER
  * ============================================================================ */
 .ar-scallop {
   position: relative;
@@ -1275,7 +1275,7 @@ dialog.console-annual-dialog[open] {
   margin-top: 2px;
 }
 
-/* Laurel-flanked glowing emerald sticker row (07-night-data bottom) */
+/* Laurel-flanked glowing emerald sticker row */
 .ar-scallop-laurel-row {
   display: flex;
   align-items: center;
@@ -1291,7 +1291,7 @@ dialog.console-annual-dialog[open] {
 }
 
 /* ============================================================================
- * COMPUTE LEDGER TICKET & 5-BUCKET BAR (Day + 07-night-data)
+ * COMPUTE LEDGER TICKET & 5-BUCKET BAR (Day +)
  * ============================================================================ */
 .ar-ledger-ticket {
   position: relative;
@@ -1518,7 +1518,7 @@ dialog.console-annual-dialog[open] {
 }
 
 /* ============================================================================
- * PAGE 04: HEATMAP WALL (Day Loose-Leaf + 07-night-data Warm Perforated Ticket)
+ * PAGE 04: HEATMAP WALL (Day Loose-Leaf + Warm Perforated Ticket)
  * ============================================================================ */
 .ar-looseleaf {
   position: relative;
@@ -1704,7 +1704,7 @@ dialog.console-annual-dialog[open] {
 }
 
 /* ============================================================================
- * PAGE 05: 12-MONTH MIGRATION (Day Serrated + 07-night-data Glowing Navy Card)
+ * PAGE 05: 12-MONTH MIGRATION (Day Serrated + Glowing Navy Card)
  * ============================================================================ */
 .ar-serrated-card {
   position: relative;
@@ -1912,7 +1912,7 @@ dialog.console-annual-dialog[open] {
 }
 
 /* ============================================================================
- * PAGE 06: DEEP REASONING & EPICS (1:1 05-reasoning.png)
+ * PAGE 06: DEEP REASONING & EPICS
  * Punched lab card + Brain-bulb stamp + 3 torn washi tags + Tri-fold kraft sheet
  * ============================================================================ */
 .ar-reasoning-top {
@@ -2067,7 +2067,7 @@ dialog.console-annual-dialog[open] {
   transform: rotate(-0.9deg);
 }
 
-/* Tri-fold creased kraft paper sheet (05-reasoning.png) */
+/* Tri-fold creased kraft paper sheet */
 .ar-creased-kraft {
   position: relative;
   padding: 18px 18px 14px;
@@ -2191,7 +2191,7 @@ dialog.console-annual-dialog[open] {
 }
 
 /* ============================================================================
- * PAGE 07: OUR RELAY DIARY (1:1 03-relay.png)
+ * PAGE 07: OUR RELAY DIARY
  * Yellow sticky + torn ribbons + perforated inspection slip + cozy Polaroid
  * ============================================================================ */
 .ar-relay-hero {
@@ -2356,7 +2356,7 @@ dialog.console-annual-dialog[open] {
   border-color: transparent;
 }
 
-/* Cozy Late-Night Dual-Screen Polaroid (03-relay.png) */
+/* Cozy Late-Night Dual-Screen Polaroid */
 .ar-polaroid-wrap {
   position: relative;
   padding: 0 6px;
@@ -2414,7 +2414,7 @@ dialog.console-annual-dialog[open] {
   gap: 12px;
 }
 
-/* Warm Cream Flip Calendar Card (04-midnight.png) */
+/* Warm Cream Flip Calendar Card */
 .ar-flip-cal {
   position: relative;
   display: flex;
@@ -2501,7 +2501,7 @@ dialog.console-annual-dialog[open] {
   background: #df6b35;
 }
 
-/* Privacy Project Distribution Punched Card (06-private-share.png) */
+/* Privacy Project Distribution Punched Card */
 .ar-privacy-dist {
   border-color: rgb(166 148 118 / 50%);
 }
@@ -2574,7 +2574,7 @@ dialog.console-annual-dialog[open] {
   border-radius: 5px;
 }
 
-/* Grand Hexagonal / Arched Gilded Laurel Crest (04-midnight.png) */
+/* Grand Hexagonal / Arched Gilded Laurel Crest */
 .ar-crest {
   position: relative;
   display: flex;

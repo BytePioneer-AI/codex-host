@@ -203,7 +203,7 @@ export function createTrainTicketIllustration(
     return svg;
   }
 
-  // --- DAY MODE: Vintage Woodcut Steam Express (1:1 01-ticket.png) ---
+  // --- DAY MODE: Vintage Woodcut Steam Express ---
   svg.append(
     svgEl(document, "rect", { x: 0, y: 0, width: 360, height: 116, rx: 6, fill: "#faf3e3" }),
   );
@@ -445,7 +445,7 @@ export function createTrainTicketIllustration(
 export { createGroupChatRoundtableSvg, createRobotSvg } from "./illustrations-robots.js";
 
 /**
- * Brain-circuit glowing lightbulb postage stamp art matching 05-reasoning.png.
+ * Brain-circuit glowing lightbulb postage stamp art.
  */
 export function createBrainBulbStampSvg(document: Document): SVGSVGElement {
   const svg = svgEl(document, "svg", {
@@ -522,7 +522,7 @@ export function createBrainBulbStampSvg(document: Document): SVGSVGElement {
 }
 
 /**
- * Cozy late-night dual-screen coding Polaroid scene matching 03-relay.png:
+ * Cozy late-night dual-screen coding Polaroid scene:
  * Starry moonlit window, curtains, warm desk lamp, laptop + monitor with `>_`, coffee mug, potted plant.
  */
 export function createLateNightPolaroidSvg(document: Document): SVGSVGElement {
@@ -908,7 +908,7 @@ export function createMiniPostageStampSvg(
     return svg;
   }
 
-  // night-mountain (04-midnight / 07-night-data)
+  // night-mountain
   svg.append(
     svgEl(document, "rect", { x: 2, y: 2, width: 44, height: 44, fill: "#183150" }),
     svgEl(document, "circle", { cx: 33, cy: 14, r: 5, fill: "#f8df8c" }),
@@ -944,7 +944,7 @@ export function createPaperclipSvg(document: Document): SVGSVGElement {
   );
 }
 
-/** Stacked coins icon for the scalloped cache-savings sticker (02-partners & 04-midnight). */
+/** Stacked coins icon for the scalloped cache-savings sticker. */
 export function createStackedCoinsSvg(document: Document): SVGSVGElement {
   const svg = svgEl(document, "svg", {
     class: "ar-coins-svg",
@@ -1018,7 +1018,7 @@ export function createStackedCoinsSvg(document: Document): SVGSVGElement {
   return svg;
 }
 
-/** 8-lobed scalloped die-cut sticker background SVG (02-partners, 04-midnight, 07-night-data). */
+/** 8-lobed scalloped die-cut sticker background SVG. */
 export function createScallopBgSvg(
   document: Document,
   variant: "wide" | "round",
@@ -1055,7 +1055,7 @@ export function createScallopBgSvg(
     return svg;
   }
 
-  // Round 8-lobed flower sticker (04-midnight)
+  // Round 8-lobed flower sticker
   const svg = svgEl(document, "svg", {
     class: "ar-scallop__bg",
     viewBox: "0 0 180 180",
@@ -1082,7 +1082,7 @@ export function createScallopBgSvg(
   return svg;
 }
 
-/** Decorative golden laurel branch SVG (left or right side) for 04-midnight & 07-night-data. */
+/** Decorative golden laurel branch SVG (left or right side). */
 export function createLaurelBranchSvg(
   document: Document,
   side: "left" | "right",
@@ -1194,7 +1194,7 @@ export function createPadlockSvg(document: Document, size = 14): SVGSVGElement {
   );
 }
 
-/** Wavy postal cancellation lines next to the round red seal (05-reasoning). */
+/** Wavy postal cancellation lines next to the round red seal. */
 export function createPostalWavesSvg(document: Document): SVGSVGElement {
   const svg = svgEl(document, "svg", {
     class: "ar-postal-waves",

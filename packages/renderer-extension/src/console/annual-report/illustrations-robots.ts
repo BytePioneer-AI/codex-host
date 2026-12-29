@@ -1,11 +1,11 @@
 import { svgEl } from "./illustrations.js";
 
 /**
- * 4 distinct vintage line-art robot mascots matching 02-partners.png:
- * 0 = Deep Blue round-visor bot (Codex)
- * 1 = Warm Orange satellite-goggle bot (Claude Code)
- * 2 = Vintage Teal happy-helmet scarf bot (Antigravity)
- * 3 = Soft Purple winking-monitor twin-antenna bot (Pi)
+ * 4 distinct vintage line-art robot mascots:
+ * 0 = Deep Blue round-visor bot
+ * 1 = Warm Orange satellite-goggle bot
+ * 2 = Vintage Teal happy-helmet scarf bot
+ * 3 = Soft Purple winking-monitor twin-antenna bot
  */
 export function createRobotSvg(document: Document, variant: 0 | 1 | 2 | 3): SVGSVGElement {
   const palettes = [
@@ -486,11 +486,11 @@ export function createGroupChatRoundtableSvg(document: Document, isNight: boolea
     }),
   );
 
-  // Three speech bubbles with @ tags
+  // Three speech bubbles with @ workflow tags
   const bubbles: readonly { x: number; y: number; w: number; tag: string; accent: string }[] = [
-    { x: 52, y: 20, w: 54, tag: "@codex", accent: "#2b6096" },
-    { x: 152, y: 12, w: 56, tag: "@claude", accent: "#dc7038" },
-    { x: 254, y: 20, w: 54, tag: "@agy", accent: "#34847b" },
+    { x: 52, y: 20, w: 54, tag: "@plan", accent: "#2b6096" },
+    { x: 152, y: 12, w: 56, tag: "@code", accent: "#dc7038" },
+    { x: 254, y: 20, w: 54, tag: "@review", accent: "#34847b" },
   ];
   for (const b of bubbles) {
     const g = svgEl(document, "g", {});

@@ -83,7 +83,7 @@ export function renderEmptyPage(document: Document, opts: RenderPageOptions): HT
   );
 }
 
-/** Page 01: Compute Express Boarding Ticket (1:1 01-ticket.png). */
+/** Page 01: Compute Express Boarding Ticket. */
 function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElement {
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
   const isNight = theme === "night";
@@ -257,7 +257,7 @@ function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElem
   );
 }
 
-/** Page 02: My AI Partners — 4 Vintage Robot Cards + 12-Month Chevron Ribbon + Scalloped Cache Sticker (1:1 02-partners.png). */
+/** Page 02: My AI Partners — 4 Vintage Robot Cards + 12-Month Chevron Ribbon + Scalloped Cache Sticker. */
 function renderPartnersPage(document: Document, opts: RenderPageOptions): HTMLElement {
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
   const isNight = theme === "night";
@@ -571,7 +571,7 @@ function renderCreditsComputePage(document: Document, opts: RenderPageOptions): 
   );
 }
 
-/** Page 03: Five-Bucket Compute Ledger & Peak Performance (Day scrapbook + 07-night-data warm ticket & laurel emerald sticker). */
+/** Page 03: Five-Bucket Compute Ledger & Peak Performance (Day scrapbook + warm ticket & laurel emerald sticker). */
 function renderComputePage(document: Document, opts: RenderPageOptions): HTMLElement {
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
   const isNight = theme === "night";
@@ -951,7 +951,7 @@ function renderLightPartnerPage(document: Document, opts: RenderPageOptions): HT
   );
 }
 
-/** Page 04: 365-Day Heatmap Wall & 24h Coding Clock (07-night-data warm serrated ticket in Night). */
+/** Page 04: 365-Day Heatmap Wall & 24h Coding Clock. */
 function renderCalendarPage(document: Document, opts: RenderPageOptions): HTMLElement {
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
   const isNight = theme === "night";

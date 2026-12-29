@@ -220,7 +220,7 @@ function drawGraphPaper(
   ctx.stroke();
 
   if (isNight) {
-    // Glowing crescent moon top-left (04-midnight)
+    // Glowing crescent moon top-left
     ctx.save();
     ctx.shadowColor = "rgba(247, 220, 132, 0.55)";
     ctx.shadowBlur = 12;
@@ -597,7 +597,7 @@ function drawDetailedTrain(
   ctx.restore();
 }
 
-/** Draws an 8-lobed scalloped die-cut sticker (04-midnight / 02-partners). */
+/** Draws an 8-lobed scalloped die-cut sticker. */
 function drawScallopedMedallion(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -672,7 +672,7 @@ function drawScallopedMedallion(
   }
 }
 
-/** Draws the warm cream flip calendar card with twin binder rings and 2×7 grid (04-midnight). */
+/** Draws the warm cream flip calendar card with twin binder rings and 2×7 grid. */
 function drawFlipCalendarCard(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -1000,7 +1000,7 @@ function renderVerticalPosterCanvas(
   );
 
   // ============================================================================
-  // PRIVACY-SHIELD SHARE LAYOUT (1:1 06-private-share.png)
+  // PRIVACY-SHIELD SHARE LAYOUT
   // ============================================================================
   if (privacyActive) {
     // Twin serrated mini stubs (Active Days + Cache Hit / Streak)
@@ -1240,7 +1240,7 @@ function renderVerticalPosterCanvas(
   }
 
   // ============================================================================
-  // MIDNIGHT STARLIGHT & DAY ULTIMATE POSTER LAYOUT (1:1 04-midnight.png)
+  // MIDNIGHT STARLIGHT & DAY ULTIMATE POSTER LAYOUT
   // ============================================================================
   const midY = 486;
   // Left: 8-lobed scalloped emerald sticker (Annual API Spend, or Longest Streak when USD hidden)
@@ -1316,7 +1316,7 @@ function renderVerticalPosterCanvas(
     }
   }
 
-  // Grand Hexagonal / Arched Gilded Laurel Crest (1:1 04-midnight.png)
+  // Grand Hexagonal / Arched Gilded Laurel Crest
   ctx.save();
   ctx.shadowColor = isNight ? "rgba(240, 202, 114, 0.28)" : palette.shadow;
   ctx.shadowBlur = 22;

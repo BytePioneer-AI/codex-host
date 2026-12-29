@@ -107,7 +107,7 @@ export function renderScrapbookPageHeader(
   );
 }
 
-/** Page 05: 12-Month Stacked Migration & Top 5 Models / Projects (07-night-data glowing card in Night). */
+/** Page 05: 12-Month Stacked Migration & Top 5 Models / Projects. */
 export function renderMigrationPage(document: Document, opts: RenderPageOptions): HTMLElement {
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
   const isNight = theme === "night";
@@ -271,7 +271,7 @@ export function renderMigrationPage(document: Document, opts: RenderPageOptions)
   );
 }
 
-/** Page 06: Deep Reasoning & Epic Battles (1:1 05-reasoning.png). */
+/** Page 06: Deep Reasoning & Epic Battles. */
 export function renderReasoningPage(document: Document, opts: RenderPageOptions): HTMLElement {
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
   const isNight = theme === "night";
@@ -676,7 +676,7 @@ export function renderGroupChatPage(document: Document, opts: RenderPageOptions)
   );
 }
 
-/** Page 07: Our Relay Diary / Collaboration HQ (1:1 03-relay.png + high-density collab details). */
+/** Page 07: Our Relay Diary / Collaboration HQ. */
 export function renderCollaborationPage(document: Document, opts: RenderPageOptions): HTMLElement {
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
   const isNight = theme === "night";
@@ -885,7 +885,7 @@ export function renderCollaborationPage(document: Document, opts: RenderPageOpti
   const chipsRow =
     chips.length > 0 ? h(document, "div", { className: "ar-relay-chips" }, ...chips) : null;
 
-  // Bottom cozy late-night dual-screen Polaroid (1:1 03-relay.png)
+  // Bottom cozy late-night dual-screen Polaroid
   const polaroidLine1 = report.clock.latestNightTime
     ? fill(ctx.messages.polaroidLateCommit, {
         time: formatAnnualNightClock(report.clock.latestNightTime, ctx.locale),
@@ -948,7 +948,7 @@ export function renderCollaborationPage(document: Document, opts: RenderPageOpti
   );
 }
 
-/** Page 08: Ultimate Share Poster — 1:1 04-midnight.png (Night) & 06-private-share.png (Day / Privacy). */
+/** Page 08: Ultimate Share Poster. */
 export function renderPosterPage(document: Document, opts: RenderPageOptions): HTMLElement {
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
   const isNight = theme === "night";
@@ -965,7 +965,7 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
     resolveArchetypeDisplay(id, report, classification, ctx),
   );
 
-  // Hero train ticket (Warm cream perforated in Night 04-midnight; Blue-orange perforated in Day/Privacy 06-private-share)
+  // Hero train ticket (Warm cream perforated in Night; Blue-orange perforated in Day/Privacy)
   const heroTicket = h(
     document,
     "div",
@@ -1003,7 +1003,7 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
     ),
   );
 
-  // --- PRIVACY-SHIELD SHARE POSTER (1:1 06-private-share.png) ---
+  // --- PRIVACY-SHIELD SHARE POSTER ---
   if (privacyActive) {
     const twinStubs = h(
       document,
@@ -1263,7 +1263,7 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
     );
   }
 
-  // --- STANDARD / MIDNIGHT ULTIMATE POSTER (1:1 04-midnight.png) ---
+  // --- STANDARD / MIDNIGHT ULTIMATE POSTER ---
   const leftSticker =
     showUsd && report.totals.costUsd > 0
       ? createScallopedSticker(document, {

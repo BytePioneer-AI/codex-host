@@ -86,7 +86,7 @@ export interface ScallopedStickerOptions {
 }
 
 /**
- * 8-lobed scalloped die-cut emerald/teal sticker (02-partners, 04-midnight, 07-night-data).
+ * 8-lobed scalloped die-cut emerald/teal sticker.
  */
 export function createScallopedSticker(
   document: Document,
@@ -137,7 +137,7 @@ export function createScallopedSticker(
 }
 
 /**
- * Warm cream flip calendar card with twin rings, orange header & 2x7 mini calendar grid (04-midnight).
+ * Warm cream flip calendar card with twin rings, orange header & 2x7 mini calendar grid.
  */
 export function createFlipCalendarCard(
   document: Document,
@@ -399,7 +399,7 @@ export function createHourlyClockChart(
   return svg;
 }
 
-/** 12-month stacked Harness bar chart (07-night-data glowing rounded stacked style in Night). */
+/** 12-month stacked Harness bar chart. */
 export function createMonthlyMigrationChart(
   document: Document,
   report: AnnualReportResult,
@@ -499,7 +499,7 @@ export function createMonthlyMigrationChart(
 }
 
 /**
- * Grand hexagonal/arched gilded laurel annual archetype crest (1:1 04-midnight.png).
+ * Grand hexagonal/arched gilded laurel annual archetype crest.
  */
 export function createArchetypeCrest(
   document: Document,

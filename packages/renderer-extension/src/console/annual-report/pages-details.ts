@@ -1,14 +1,26 @@
 import type { AnnualReportClassification, AnnualReportResult } from "@codexhost/shared-contracts";
 
 import { h } from "../dom.js";
-import { createRendererSettingsIcon } from "../../settings/icons.js";
 import { fill } from "../usage/format.js";
 import {
   createArchetypeCrest,
+  createCornerStampPair,
+  createFlipCalendarCard,
   createMonthlyMigrationChart,
+  createPostageStamp,
+  createScallopedSticker,
   createTrainTicketIllustration,
   createWashiTape,
 } from "./charts.js";
+import {
+  createBrainBulbStampSvg,
+  createLateNightPolaroidSvg,
+  createMapTrailSvg,
+  createNightSkyOrnaments,
+  createPadlockSvg,
+  createPaperclipSvg,
+  createPostalWavesSvg,
+} from "./illustrations.js";
 import {
   SCRAPBOOK_HARNESS_COLORS,
   canDisplayCacheSavedUsd,
@@ -18,6 +30,7 @@ import {
   displaySessionTitle,
   formatAnnualDuration,
   formatAnnualInteger,
+  formatAnnualNightClock,
   formatAnnualPercent,
   formatAnnualTokens,
   formatAnnualUsd,
@@ -46,7 +59,11 @@ export function renderScrapbookPageHeader(
   badgeText: string,
   privacyActive: boolean,
   privacyBadgeText: string,
+  theme: AnnualReportTheme = "day",
 ): HTMLElement {
+  const isNight = theme === "night";
+  const nightSky = isNight ? createNightSkyOrnaments(document) : null;
+
   return h(
     document,
     "header",
@@ -55,23 +72,44 @@ export function renderScrapbookPageHeader(
       document,
       "div",
       { className: "ar-page__top-row" },
-      h(document, "span", { className: "ar-page__eyebrow" }, eyebrow),
+      h(
+        document,
+        "span",
+        { className: "ar-page__eyebrow-wrap" },
+        nightSky ? nightSky.moon : null,
+        h(document, "span", { className: "ar-page__eyebrow" }, eyebrow),
+      ),
       privacyActive
         ? h(
             document,
             "span",
             { className: "ar-privacy-pill", "data-privacy-shield": "active" },
-            createRendererSettingsIcon("shield-check", 12),
+            createPadlockSvg(document, 12),
             h(document, "span", {}, privacyBadgeText),
           )
-        : h(document, "span", { className: "ar-page__tab" }, badgeText),
+        : h(
+            document,
+            "span",
+            { className: "ar-page__tab" },
+            h(document, "span", { className: "ar-page__tab-seam", "aria-hidden": "true" }),
+            h(document, "span", {}, badgeText),
+          ),
     ),
-    h(document, "h2", { className: "ar-page__title" }, title),
+    h(
+      document,
+      "div",
+      { className: "ar-page__title-wrap" },
+      h(document, "h2", { className: "ar-page__title" }, title),
+      nightSky ? nightSky.constellation : null,
+    ),
+    h(document, "div", { className: "ar-page__trail" }, createMapTrailSvg(document, isNight)),
   );
 }
 
+/** Page 05: 12-Month Stacked Migration & Top 5 Models / Projects (07-night-data glowing card in Night). */
 export function renderMigrationPage(document: Document, opts: RenderPageOptions): HTMLElement {
-  const { report, classification, ctx, privacy, pageNumber } = opts;
+  const { report, classification, ctx, theme, privacy, pageNumber } = opts;
+  const isNight = theme === "night";
   const showUsd = canDisplayUsd(classification, privacy);
   const privacyActive = privacy.hideCost || privacy.maskNames;
 
@@ -86,10 +124,21 @@ export function renderMigrationPage(document: Document, opts: RenderPageOptions)
   const migrationCard = h(
     document,
     "div",
-    { className: "ar-serrated-card" },
-    createWashiTape(document, "blue", "ar-tape--top-left"),
-    createWashiTape(document, "blue", "ar-tape--top-right"),
-    h(document, "h3", { className: "ar-card-title" }, chartTitle),
+    { className: isNight ? "ar-serrated-card is-night-glow" : "ar-serrated-card" },
+    createWashiTape(document, isNight ? "gold" : "blue", "ar-tape--top-left"),
+    !isNight ? createWashiTape(document, "blue", "ar-tape--top-right") : null,
+    h(
+      document,
+      "div",
+      { className: "ar-card-title-row" },
+      isNight
+        ? h(document, "span", { className: "ar-sparkle-mark", "aria-hidden": "true" }, "✦")
+        : null,
+      h(document, "h3", { className: "ar-card-title" }, chartTitle),
+      isNight
+        ? h(document, "span", { className: "ar-sparkle-mark", "aria-hidden": "true" }, "✦")
+        : null,
+    ),
     createMonthlyMigrationChart(document, report, ctx),
   );
 
@@ -209,9 +258,10 @@ export function renderMigrationPage(document: Document, opts: RenderPageOptions)
       document,
       ctx.messages.eyebrow,
       ctx.messages.migrationPageTitle,
-      String(pageNumber).padStart(2, "0"),
+      isNight ? ctx.messages.nightDataTab : String(pageNumber).padStart(2, "0"),
       privacyActive,
       ctx.messages.privacyOnBadge,
+      theme,
     ),
     migrationCard,
     modelsCard || projectsCard
@@ -220,13 +270,16 @@ export function renderMigrationPage(document: Document, opts: RenderPageOptions)
   );
 }
 
+/** Page 06: Deep Reasoning & Epic Battles (1:1 05-reasoning.png). */
 export function renderReasoningPage(document: Document, opts: RenderPageOptions): HTMLElement {
-  const { report, classification, ctx, privacy, pageNumber } = opts;
+  const { report, classification, ctx, theme, privacy, pageNumber } = opts;
+  const isNight = theme === "night";
   const privacyActive = privacy.hideCost || privacy.maskNames;
   const reasoningModels = report.byModel
     .filter((m) => m.reasoningTokens > 0)
     .sort((a, b) => b.reasoningTokens - a.reasoningTokens)
     .slice(0, 3);
+  const tagModels = reasoningModels.length > 0 ? reasoningModels : report.byModel.slice(0, 3);
   const epics = report.topSessions.slice(0, 3);
   const archetype = resolveArchetypeDisplay(
     classification.primaryArchetype,
@@ -235,65 +288,104 @@ export function renderReasoningPage(document: Document, opts: RenderPageOptions)
     ctx,
   );
 
-  const heroCard =
+  // Left binder-punched lab card + Right brain-circuit lightbulb postage stamp
+  const topSpotlight =
     report.totals.reasoningOutputTokens > 0
       ? h(
           document,
           "div",
-          { className: "ar-reasoning-hero" },
-          createWashiTape(document, "gold", "ar-tape--top-center"),
+          { className: "ar-reasoning-top" },
           h(
             document,
             "div",
-            { className: "ar-reasoning-hero__big" },
-            fill(ctx.messages.reasoningHero, {
-              tokens: formatAnnualTokens(report.totals.reasoningOutputTokens, ctx.locale),
-            }),
-          ),
-          classification.reasoningRatioPercent !== null
-            ? h(
+            { className: "ar-punched-card ar-reasoning-hero" },
+            createWashiTape(document, "gold", "ar-tape--top-center"),
+            h(
+              document,
+              "div",
+              { className: "ar-punch-holes", "aria-hidden": "true" },
+              ...Array.from({ length: 5 }, () =>
+                h(document, "span", { className: "ar-punch-hole" }),
+              ),
+            ),
+            h(
+              document,
+              "div",
+              { className: "ar-reasoning-hero__body" },
+              h(
                 document,
                 "div",
-                { className: "ar-reasoning-hero__ribbon" },
-                fill(ctx.messages.reasoningShare, {
-                  ratio: formatAnnualPercent(classification.reasoningRatioPercent, 0),
+                { className: "ar-reasoning-hero__big" },
+                fill(ctx.messages.reasoningHero, {
+                  tokens: formatAnnualTokens(report.totals.reasoningOutputTokens, ctx.locale),
                 }),
-              )
-            : null,
+              ),
+              classification.reasoningRatioPercent !== null
+                ? h(
+                    document,
+                    "div",
+                    { className: "ar-reasoning-hero__ribbon" },
+                    fill(ctx.messages.reasoningShare, {
+                      ratio: formatAnnualPercent(classification.reasoningRatioPercent, 0),
+                    }),
+                  )
+                : null,
+            ),
+          ),
+          h(
+            document,
+            "div",
+            { className: "ar-brain-stamp", "aria-hidden": "true" },
+            createBrainBulbStampSvg(document),
+          ),
         )
       : null;
 
+  // 3 torn-edge serrated washi-tape model tags
   const modelPills =
-    reasoningModels.length > 0
+    tagModels.length > 0
       ? h(
           document,
           "div",
           { className: "ar-washi-tags" },
-          ...reasoningModels.map((m, idx) =>
+          ...tagModels.map((m, idx) =>
             h(
               document,
               "span",
               { className: `ar-washi-tag is-c${idx % 3}` },
-              ctx.modelName(m.model, m.harness),
+              h(document, "span", { className: "ar-washi-tag__tape", "aria-hidden": "true" }),
+              h(
+                document,
+                "span",
+                { className: "ar-washi-tag__text" },
+                ctx.modelName(m.model, m.harness),
+              ),
             ),
           ),
         )
       : null;
 
+  // Tri-fold creased kraft sheet with metallic paperclip + corner stamps + wavy postal red seal
   const epicsCard =
     epics.length > 0
       ? h(
           document,
           "div",
-          { className: "ar-epics-sheet" },
+          { className: "ar-creased-kraft" },
           createWashiTape(document, "gold", "ar-tape--top-center"),
-          h(document, "span", { className: "ar-paperclip", "aria-hidden": "true" }),
+          h(
+            document,
+            "span",
+            { className: "ar-paperclip-pin", "aria-hidden": "true" },
+            createPaperclipSvg(document),
+          ),
           h(
             document,
             "h3",
-            { className: "ar-epics-sheet__title" },
+            { className: "ar-creased-kraft__title" },
             fill(ctx.messages.topEpicsTitle, { count: epics.length }),
           ),
+          h(document, "div", { className: "ar-creased-kraft__underline", "aria-hidden": "true" }),
           h(
             document,
             "ol",
@@ -329,9 +421,38 @@ export function renderReasoningPage(document: Document, opts: RenderPageOptions)
           h(
             document,
             "div",
-            { className: "ar-round-stamp ar-round-stamp--corner" },
-            h(document, "span", {}, archetype.title),
-            h(document, "small", {}, String(report.year)),
+            { className: "ar-creased-kraft__footer" },
+            createCornerStampPair(
+              document,
+              isNight ? "night-mountain" : "moon-mountain",
+              "pines-orange",
+              "ar-stamp-pair--inline",
+            ),
+            h(
+              document,
+              "div",
+              { className: "ar-postal-cancel-wrap" },
+              createPostalWavesSvg(document),
+              h(
+                document,
+                "div",
+                { className: "ar-round-stamp" },
+                h(
+                  document,
+                  "span",
+                  { className: "ar-round-stamp__star", "aria-hidden": "true" },
+                  "★",
+                ),
+                h(document, "span", { className: "ar-round-stamp__title" }, archetype.title),
+                h(document, "small", {}, String(report.year)),
+                h(
+                  document,
+                  "span",
+                  { className: "ar-round-stamp__star", "aria-hidden": "true" },
+                  "★",
+                ),
+              ),
+            ),
           ),
         )
       : null;
@@ -347,274 +468,252 @@ export function renderReasoningPage(document: Document, opts: RenderPageOptions)
       String(pageNumber).padStart(2, "0"),
       privacyActive,
       ctx.messages.privacyOnBadge,
+      theme,
     ),
-    heroCard,
+    topSpotlight,
     modelPills,
     epicsCard,
   );
 }
 
+/** Page 07: Our Relay Diary / Collaboration HQ (1:1 03-relay.png + high-density collab details). */
 export function renderCollaborationPage(document: Document, opts: RenderPageOptions): HTMLElement {
-  const { report, classification, ctx, privacy, pageNumber } = opts;
+  const { report, classification, ctx, theme, privacy, pageNumber } = opts;
+  const isNight = theme === "night";
   const c = report.collaboration;
   const v = classification.visibility;
   const privacyActive = privacy.hideCost || privacy.maskNames;
 
-  const handoffsCard =
+  // Top yellow sticky note: Best Relay Duo + handoff count (or group/delegation fallback)
+  const topPair = c.topHandoffPairs[0];
+  const stickyTitle =
+    v.showHandoffs && topPair ? ctx.messages.bestRelayPartner : ctx.messages.collabPageTitle;
+  const stickyPairText =
+    v.showHandoffs && topPair
+      ? `${ctx.harnessName(topPair.sourceHarness)} ⇄ ${ctx.harnessName(topPair.targetHarness)}`
+      : c.groupTopSpeaker
+        ? fill(ctx.messages.groupTopSpeaker, {
+            name: c.groupTopSpeaker.harness
+              ? ctx.harnessName(c.groupTopSpeaker.harness)
+              : c.groupTopSpeaker.name,
+          })
+        : fill(ctx.messages.delegationSpawned, {
+            count: formatAnnualInteger(c.delegationsTotal + c.subagentsTotal, ctx.locale),
+          });
+  const stickyCountText =
     v.showHandoffs && c.handoffsTotal > 0
+      ? fill(ctx.messages.handoffPairCount, {
+          count: formatAnnualInteger(c.handoffsTotal, ctx.locale),
+        })
+      : c.groupAgentMessages > 0
+        ? fill(ctx.messages.groupMessages, {
+            count: formatAnnualInteger(c.groupAgentMessages, ctx.locale),
+          })
+        : null;
+
+  const topHeroRow = h(
+    document,
+    "div",
+    { className: "ar-relay-hero" },
+    h(
+      document,
+      "div",
+      { className: "ar-relay-sticky" },
+      createWashiTape(document, "gold", "ar-tape--top-center"),
+      h(document, "div", { className: "ar-relay-sticky__kicker" }, stickyTitle),
+      h(document, "strong", { className: "ar-relay-sticky__pair" }, stickyPairText),
+      stickyCountText
+        ? h(document, "div", { className: "ar-relay-sticky__count" }, stickyCountText)
+        : null,
+    ),
+    createCornerStampPair(
+      document,
+      isNight ? "night-mountain" : "moon-mountain",
+      "pines-orange",
+      "ar-stamp-pair--relay",
+    ),
+  );
+
+  // Two torn-edge ribbons (teal left + warm orange right)
+  const leftRibbonText = v.showGroupChats
+    ? `${fill(ctx.messages.groupRooms, {
+        count: formatAnnualInteger(c.groupRoomsActive, ctx.locale),
+      })}${c.groupAgentMessages > 0 ? ` · ${formatAnnualInteger(c.groupAgentMessages, ctx.locale)}` : ""}`
+    : c.delegationsTotal + c.subagentsTotal > 0
+      ? fill(ctx.messages.delegationSpawned, {
+          count: formatAnnualInteger(c.delegationsTotal + c.subagentsTotal, ctx.locale),
+        })
+      : null;
+
+  const rightRibbonText =
+    v.showGroupChats && c.groupMaxHops > 0
+      ? fill(ctx.messages.groupMaxHops, { count: c.groupMaxHops })
+      : c.maxDelegationTreeSize > 1
+        ? fill(ctx.messages.delegationTree, { count: c.maxDelegationTreeSize })
+        : c.forksTotal + c.sideChatsTotal > 0
+          ? fill(ctx.messages.delegationForks, {
+              count: formatAnnualInteger(c.forksTotal + c.sideChatsTotal, ctx.locale),
+            })
+          : null;
+
+  const ribbonRow =
+    leftRibbonText || rightRibbonText
       ? h(
           document,
           "div",
-          { className: "ar-note ar-note--paper ar-note--wide" },
-          createWashiTape(document, "gold", "ar-tape--top-left"),
-          createWashiTape(document, "gold", "ar-tape--top-right"),
-          h(
-            document,
-            "h3",
-            { className: "ar-note__title" },
-            fill(ctx.messages.handoffsTitle, {
-              count: formatAnnualInteger(c.handoffsTotal, ctx.locale),
-            }),
-          ),
-          h(
-            document,
-            "ul",
-            { className: "ar-handoff-list" },
-            ...c.topHandoffPairs.slice(0, 3).map((pair) =>
-              h(
+          { className: "ar-relay-ribbons" },
+          leftRibbonText
+            ? h(
                 document,
-                "li",
-                { className: "ar-handoff-row" },
-                h(
-                  document,
-                  "span",
-                  { className: "ar-pill-outline" },
-                  ctx.harnessName(pair.sourceHarness),
-                ),
-                h(document, "span", { className: "ar-handoff-arrow", "aria-hidden": "true" }, "→"),
-                h(
-                  document,
-                  "span",
-                  { className: "ar-pill-outline" },
-                  ctx.harnessName(pair.targetHarness),
-                ),
-                h(
-                  document,
-                  "strong",
-                  { className: "ar-handoff-count" },
-                  fill(ctx.messages.handoffTimes, {
-                    count: formatAnnualInteger(pair.count, ctx.locale),
-                  }),
-                ),
-              ),
-            ),
-          ),
+                "div",
+                { className: "ar-torn-ribbon ar-torn-ribbon--teal" },
+                createWashiTape(document, "blue", "ar-tape--ribbon-tl"),
+                h(document, "span", {}, leftRibbonText),
+              )
+            : null,
+          rightRibbonText
+            ? h(
+                document,
+                "div",
+                { className: "ar-torn-ribbon ar-torn-ribbon--orange" },
+                createWashiTape(document, "peach", "ar-tape--ribbon-tr"),
+                h(document, "span", {}, rightRibbonText),
+              )
+            : null,
         )
       : null;
 
-  const cards: HTMLElement[] = [];
+  // Perforated white inspection slip with checkbox + metallic paperclip
+  const scheduleSuccess =
+    c.scheduleRunsTotal > 0 ? (c.scheduleSucceededRuns / c.scheduleRunsTotal) * 100 : 100;
+  const slipText = v.showSchedules
+    ? fill(ctx.messages.scheduleSleptRuns, {
+        count: formatAnnualInteger(c.scheduleRunsTotal, ctx.locale),
+        rate: formatAnnualPercent(scheduleSuccess, 0),
+      })
+    : c.uiCardsTotal > 0
+      ? fill(ctx.messages.delegationCards, {
+          count: formatAnnualInteger(c.uiCardsSubmitted || c.uiCardsTotal, ctx.locale),
+        })
+      : c.topRole
+        ? fill(ctx.messages.topRoleStamp, {
+            name: c.topRole.name,
+            count: formatAnnualInteger(c.topRole.count, ctx.locale),
+          })
+        : null;
 
-  if (v.showGroupChats) {
-    cards.push(
-      h(
+  const inspectionSlip = slipText
+    ? h(
         document,
         "div",
-        { className: "ar-note ar-note--mint" },
-        createWashiTape(document, "blue", "ar-tape--top-center"),
-        h(document, "h3", { className: "ar-note__title" }, ctx.messages.groupChatTitle),
+        { className: "ar-relay-slip-wrap" },
         h(
           document,
-          "ul",
-          { className: "ar-bullet-list" },
+          "div",
+          { className: "ar-relay-slip" },
           h(
             document,
-            "li",
-            {},
-            fill(ctx.messages.groupRooms, {
-              count: formatAnnualInteger(c.groupRoomsActive, ctx.locale),
-            }),
+            "div",
+            { className: "ar-relay-slip__inner" },
+            h(document, "span", { className: "ar-relay-slip__check", "aria-hidden": "true" }, "✓"),
+            h(document, "span", { className: "ar-relay-slip__text" }, slipText),
           ),
-          h(
-            document,
-            "li",
-            {},
-            fill(ctx.messages.groupMessages, {
-              count: formatAnnualInteger(c.groupAgentMessages, ctx.locale),
-            }),
-          ),
-          c.groupMaxHops > 0
-            ? h(document, "li", {}, fill(ctx.messages.groupMaxHops, { count: c.groupMaxHops }))
-            : null,
-          c.groupTopSpeaker
-            ? h(
-                document,
-                "li",
-                {},
-                fill(ctx.messages.groupTopSpeaker, {
-                  name: c.groupTopSpeaker.harness
-                    ? ctx.harnessName(c.groupTopSpeaker.harness)
-                    : c.groupTopSpeaker.name,
-                }),
-              )
-            : null,
         ),
+        h(
+          document,
+          "span",
+          { className: "ar-relay-slip__clip", "aria-hidden": "true" },
+          createPaperclipSvg(document),
+        ),
+      )
+    : null;
+
+  // Compact high-density capsules for remaining collaboration metrics & multi-machine Peer Hub
+  const chips: HTMLElement[] = [];
+  const spawned = c.delegationsTotal + c.subagentsTotal;
+  if (spawned > 0) {
+    chips.push(
+      h(
+        document,
+        "span",
+        { className: "ar-relay-chip" },
+        fill(ctx.messages.delegationSpawned, { count: formatAnnualInteger(spawned, ctx.locale) }),
       ),
     );
   }
-
-  if (v.showDelegations || v.showUiCards) {
-    const spawned = c.delegationsTotal + c.subagentsTotal;
-    const forksAndSides = c.forksTotal + c.sideChatsTotal;
-    cards.push(
+  if (v.showTopRole && c.topRole) {
+    chips.push(
       h(
         document,
-        "div",
-        { className: "ar-note ar-note--lined" },
-        h(document, "span", { className: "ar-paperclip", "aria-hidden": "true" }),
-        h(document, "h3", { className: "ar-note__title" }, ctx.messages.delegationTitle),
-        h(
-          document,
-          "ul",
-          { className: "ar-bullet-list" },
-          spawned > 0
-            ? h(
-                document,
-                "li",
-                {},
-                fill(ctx.messages.delegationSpawned, {
-                  count: formatAnnualInteger(spawned, ctx.locale),
-                }),
-              )
-            : null,
-          c.maxDelegationTreeSize > 1
-            ? h(
-                document,
-                "li",
-                {},
-                fill(ctx.messages.delegationTree, { count: c.maxDelegationTreeSize }),
-              )
-            : null,
-          forksAndSides > 0
-            ? h(
-                document,
-                "li",
-                {},
-                fill(ctx.messages.delegationForks, {
-                  count: formatAnnualInteger(forksAndSides, ctx.locale),
-                }),
-              )
-            : null,
-          c.uiCardsTotal > 0
-            ? h(
-                document,
-                "li",
-                {},
-                fill(ctx.messages.delegationCards, {
-                  count: formatAnnualInteger(c.uiCardsSubmitted || c.uiCardsTotal, ctx.locale),
-                }),
-              )
-            : null,
-        ),
+        "span",
+        { className: "ar-relay-chip is-accent" },
+        fill(ctx.messages.topRoleStamp, {
+          name: c.topRole.name,
+          count: formatAnnualInteger(c.topRole.count, ctx.locale),
+        }),
       ),
     );
   }
-
-  if (v.showSchedules) {
-    const successRate =
-      c.scheduleRunsTotal > 0 ? (c.scheduleSucceededRuns / c.scheduleRunsTotal) * 100 : 100;
-    cards.push(
-      h(
-        document,
-        "div",
-        { className: "ar-note ar-note--paper" },
-        h(document, "h3", { className: "ar-note__title" }, ctx.messages.schedulesTitle),
-        h(
-          document,
-          "ul",
-          { className: "ar-bullet-list" },
-          h(
-            document,
-            "li",
-            {},
-            fill(ctx.messages.schedulesRuns, {
-              count: formatAnnualInteger(c.scheduleRunsTotal, ctx.locale),
-              rate: formatAnnualPercent(successRate, 0),
-            }),
-          ),
-          c.scheduleNightRuns > 0
-            ? h(
-                document,
-                "li",
-                {},
-                fill(ctx.messages.schedulesNight, {
-                  count: formatAnnualInteger(c.scheduleNightRuns, ctx.locale),
-                }),
-              )
-            : null,
-        ),
-      ),
-    );
-  }
-
   const activeMachines = (report.machines ?? []).filter((m) => m.requests > 0 || m.tokens > 0);
   if (v.showMachines && activeMachines.length >= 2) {
     const sum = activeMachines.reduce((acc, m) => acc + (m.tokens || m.requests), 0);
-    cards.push(
+    for (let idx = 0; idx < Math.min(3, activeMachines.length); idx++) {
+      const m = activeMachines[idx]!;
+      const share = sum > 0 ? ((m.tokens || m.requests) / sum) * 100 : 0;
+      chips.push(
+        h(
+          document,
+          "span",
+          { className: "ar-relay-chip is-machine" },
+          `${displayMachineLabel(m.label, idx, privacy, ctx)} · ${formatAnnualPercent(share, 0)}`,
+        ),
+      );
+    }
+  }
+  const chipsRow =
+    chips.length > 0 ? h(document, "div", { className: "ar-relay-chips" }, ...chips) : null;
+
+  // Bottom cozy late-night dual-screen Polaroid (1:1 03-relay.png)
+  const polaroidLine1 = report.clock.latestNightTime
+    ? fill(ctx.messages.polaroidLateCommit, {
+        time: formatAnnualNightClock(report.clock.latestNightTime, ctx.locale),
+      })
+    : fill(ctx.messages.polaroidWeekend, {
+        rate: formatAnnualPercent(classification.weekendRatioPercent, 0),
+      });
+  const polaroidLine2 =
+    activeMachines.length >= 2
+      ? fill(ctx.messages.polaroidMachines, { count: activeMachines.length })
+      : fill(ctx.messages.polaroidWeekend, {
+          rate: formatAnnualPercent(classification.weekendRatioPercent, 0),
+        });
+
+  const polaroid = h(
+    document,
+    "div",
+    { className: "ar-polaroid-wrap" },
+    h(
+      document,
+      "div",
+      { className: "ar-polaroid" },
+      createWashiTape(document, "gold", "ar-tape--top-center"),
+      h(document, "div", { className: "ar-polaroid__photo" }, createLateNightPolaroidSvg(document)),
       h(
         document,
         "div",
-        { className: "ar-machines-card" },
-        h(document, "div", { className: "ar-machines-card__head" }, ctx.messages.machinesTitle),
-        h(
-          document,
-          "ul",
-          { className: "ar-rank-list" },
-          ...activeMachines.slice(0, 4).map((m, idx) => {
-            const share = sum > 0 ? ((m.tokens || m.requests) / sum) * 100 : 0;
-            const bar = h(document, "span", { className: "ar-rank-bar__fill" });
-            bar.style.width = `${Math.max(8, Math.round(share))}%`;
-            bar.style.backgroundColor = idx === 0 ? "#df9c4c" : "#6ea8c9";
-            return h(
-              document,
-              "li",
-              { className: "ar-rank-row" },
-              h(
-                document,
-                "div",
-                { className: "ar-rank-row__top" },
-                h(
-                  document,
-                  "span",
-                  { className: "ar-rank-row__name" },
-                  displayMachineLabel(m.label, idx, privacy, ctx),
-                ),
-                h(
-                  document,
-                  "strong",
-                  { className: "ar-rank-row__val" },
-                  formatAnnualPercent(share, 0),
-                ),
-              ),
-              h(document, "div", { className: "ar-rank-bar" }, bar),
-            );
-          }),
-        ),
+        { className: "ar-polaroid__caption" },
+        h(document, "div", { className: "ar-polaroid__line" }, polaroidLine1),
+        polaroidLine2 !== polaroidLine1
+          ? h(document, "div", { className: "ar-polaroid__line" }, polaroidLine2)
+          : null,
       ),
-    );
-  }
-
-  const roleStamp =
-    v.showTopRole && c.topRole
-      ? h(
-          document,
-          "div",
-          { className: "ar-role-stamp" },
-          fill(ctx.messages.topRoleStamp, {
-            name: c.topRole.name,
-            count: formatAnnualInteger(c.topRole.count, ctx.locale),
-          }),
-        )
-      : null;
+    ),
+    createPostageStamp(
+      document,
+      isNight ? "night-mountain" : "mountain-blue",
+      "ar-stamp-tile--polaroid-bl",
+    ),
+  );
 
   return h(
     document,
@@ -623,19 +722,24 @@ export function renderCollaborationPage(document: Document, opts: RenderPageOpti
     renderScrapbookPageHeader(
       document,
       ctx.messages.eyebrow,
-      ctx.messages.collabPageTitle,
+      ctx.messages.relayPageTitle,
       String(pageNumber).padStart(2, "0"),
       privacyActive,
       ctx.messages.privacyOnBadge,
+      theme,
     ),
-    handoffsCard,
-    cards.length > 0 ? h(document, "div", { className: "ar-two-col" }, ...cards) : null,
-    roleStamp,
+    topHeroRow,
+    ribbonRow,
+    inspectionSlip,
+    chipsRow,
+    polaroid,
   );
 }
 
+/** Page 08: Ultimate Share Poster — 1:1 04-midnight.png (Night) & 06-private-share.png (Day / Privacy). */
 export function renderPosterPage(document: Document, opts: RenderPageOptions): HTMLElement {
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
+  const isNight = theme === "night";
   const showSaved = canDisplayCacheSavedUsd(classification, privacy);
   const privacyActive = privacy.hideCost || privacy.maskNames;
   const hero = formatHeroVolume(report, classification, ctx);
@@ -649,142 +753,341 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
     resolveArchetypeDisplay(id, report, classification, ctx),
   );
 
+  // Hero train ticket (Warm cream perforated in Night 04-midnight; Blue-orange perforated in Day/Privacy 06-private-share)
   const heroTicket = h(
     document,
     "div",
-    { className: "ar-ticket ar-ticket--poster" },
-    createWashiTape(document, "mint", "ar-tape--top-left"),
-    createWashiTape(document, "gold", "ar-tape--bottom-right"),
+    { className: "ar-ticket-wrap ar-ticket-wrap--tilted" },
+    createWashiTape(document, isNight ? "mint" : "blue", "ar-tape--ticket-tl"),
+    createWashiTape(document, "gold", "ar-tape--ticket-br"),
+    isNight ? createPostageStamp(document, "night-mountain", "ar-stamp-tile--ticket-right") : null,
     h(
       document,
       "div",
-      { className: "ar-ticket__inner" },
-      h(document, "div", { className: "ar-ticket__hero" }, hero.primary),
-      hero.secondary ? h(document, "div", { className: "ar-ticket__sub" }, hero.secondary) : null,
+      { className: isNight ? "ar-ticket ar-ticket--night-cream" : "ar-ticket ar-ticket--blue" },
       h(
         document,
         "div",
-        { className: "ar-ticket__art" },
-        createTrainTicketIllustration(document, theme),
+        { className: "ar-ticket__inner" },
+        h(document, "div", { className: "ar-ticket__hero" }, hero.primary),
+        hero.secondary
+          ? h(document, "div", { className: "ar-ticket__rule", "aria-hidden": "true" })
+          : null,
+        hero.secondary
+          ? h(
+              document,
+              "div",
+              { className: "ar-ticket__sub ar-ticket__sub--strong" },
+              hero.secondary,
+            )
+          : null,
+        h(
+          document,
+          "div",
+          { className: "ar-ticket__art" },
+          createTrainTicketIllustration(document, theme),
+        ),
       ),
     ),
   );
 
-  const leftBadge = showSaved
-    ? h(
-        document,
-        "div",
-        { className: "ar-medallion ar-medallion--compact" },
-        createWashiTape(document, "gold", "ar-tape--top-center"),
-        h(document, "div", { className: "ar-medallion__ribbon" }, ctx.messages.cacheBadgeTitle),
-        h(
-          document,
-          "strong",
-          { className: "ar-medallion__big" },
-          fill(ctx.messages.cacheSavedLabel, {
-            saved: formatAnnualUsd(report.totals.cacheSavedUsd),
-          }),
-        ),
-      )
-    : classification.cacheHitRatePercent !== null
-      ? h(
-          document,
-          "div",
-          { className: "ar-mini-stub ar-mini-stub--sky" },
-          createWashiTape(document, "gold", "ar-tape--top-center"),
-          h(document, "span", { className: "ar-mini-stub__label" }, ctx.messages.cacheBadgeTitle),
-          h(
-            document,
-            "strong",
-            { className: "ar-mini-stub__val" },
-            formatAnnualPercent(classification.cacheHitRatePercent, 1),
-          ),
-        )
-      : h(
-          document,
-          "div",
-          { className: "ar-mini-stub ar-mini-stub--sky" },
-          createWashiTape(document, "blue", "ar-tape--top-center"),
-          h(document, "span", { className: "ar-mini-stub__label" }, ctx.messages.streakLabel),
-          h(
-            document,
-            "strong",
-            { className: "ar-mini-stub__val" },
-            fill(ctx.messages.streakUnit, {
-              count: formatAnnualInteger(report.streaks.longestStreak, ctx.locale),
-            }),
-          ),
-        );
-
-  const rightBadge = h(
-    document,
-    "div",
-    { className: "ar-calendar-badge" },
-    createWashiTape(document, "mint", "ar-tape--top-center"),
-    h(document, "div", { className: "ar-calendar-badge__head" }, ctx.messages.activeDaysLabel),
-    h(
-      document,
-      "strong",
-      { className: "ar-calendar-badge__val" },
-      fill(ctx.messages.activeDaysUnit, {
-        count: formatAnnualInteger(report.streaks.activeDays, ctx.locale),
-      }),
-    ),
-  );
-
-  let privacyProjectsStrip: HTMLElement | null = null;
-  if (privacyActive && report.byProject.length > 0) {
-    const projectSum = report.byProject.reduce((acc, p) => acc + (p.tokens || p.requests), 0);
-    const top3 = report.byProject.slice(0, 3);
-    const top3Sum = top3.reduce((acc, p) => acc + (p.tokens || p.requests), 0);
-    const rows = top3.map((row, idx) => ({
-      label: displayProjectLabel(row.project, idx, privacy, ctx),
-      share: projectSum > 0 ? ((row.tokens || row.requests) / projectSum) * 100 : 0,
-      color: SCRAPBOOK_HARNESS_COLORS[idx % SCRAPBOOK_HARNESS_COLORS.length]!,
-    }));
-    const rest = Math.max(0, projectSum - top3Sum);
-    if (rest > 0 && report.byProject.length > 3) {
-      rows.push({
-        label: ctx.messages.posterOtherProjects,
-        share: projectSum > 0 ? (rest / projectSum) * 100 : 0,
-        color: SCRAPBOOK_HARNESS_COLORS[3],
-      });
-    }
-    privacyProjectsStrip = h(
+  // --- PRIVACY-SHIELD SHARE POSTER (1:1 06-private-share.png) ---
+  if (privacyActive) {
+    const twinStubs = h(
       document,
       "div",
-      { className: "ar-note ar-note--paper ar-note--punched-left" },
-      h(document, "h3", { className: "ar-note__title" }, ctx.messages.posterShareDistTitle),
+      { className: "ar-stub-pair" },
       h(
         document,
-        "ul",
-        { className: "ar-rank-list" },
-        ...rows.map((entry) => {
-          const bar = h(document, "span", { className: "ar-rank-bar__fill" });
-          bar.style.width = `${Math.max(8, Math.round(entry.share))}%`;
-          bar.style.backgroundColor = entry.color;
-          return h(
+        "div",
+        { className: "ar-mini-stub-wrap ar-mini-stub-wrap--left" },
+        createWashiTape(document, "gold", "ar-tape--top-center"),
+        h(
+          document,
+          "div",
+          { className: "ar-mini-stub ar-mini-stub--yellow" },
+          h(
             document,
-            "li",
-            { className: "ar-rank-row" },
+            "div",
+            { className: "ar-mini-stub__inner" },
+            h(document, "span", { className: "ar-mini-stub__label" }, ctx.messages.activeDaysLabel),
+            h(
+              document,
+              "strong",
+              { className: "ar-mini-stub__val" },
+              fill(ctx.messages.activeDaysUnit, {
+                count: formatAnnualInteger(report.streaks.activeDays, ctx.locale),
+              }),
+            ),
+          ),
+        ),
+      ),
+      h(
+        document,
+        "div",
+        { className: "ar-mini-stub-wrap ar-mini-stub-wrap--right" },
+        createWashiTape(document, "blue", "ar-tape--top-center"),
+        h(
+          document,
+          "div",
+          { className: "ar-mini-stub ar-mini-stub--sky" },
+          h(
+            document,
+            "div",
+            { className: "ar-mini-stub__inner" },
+            h(
+              document,
+              "span",
+              { className: "ar-mini-stub__label" },
+              classification.cacheHitRatePercent !== null
+                ? ctx.messages.cacheBadgeTitle
+                : ctx.messages.streakLabel,
+            ),
+            h(
+              document,
+              "strong",
+              { className: "ar-mini-stub__val" },
+              classification.cacheHitRatePercent !== null
+                ? formatAnnualPercent(classification.cacheHitRatePercent, 1)
+                : fill(ctx.messages.streakUnit, {
+                    count: formatAnnualInteger(report.streaks.longestStreak, ctx.locale),
+                  }),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    let privacyProjectsStrip: HTMLElement | null = null;
+    if (report.byProject.length > 0) {
+      const projectSum = report.byProject.reduce((acc, p) => acc + (p.tokens || p.requests), 0);
+      const top3 = report.byProject.slice(0, 3);
+      const top3Sum = top3.reduce((acc, p) => acc + (p.tokens || p.requests), 0);
+      const rows = top3.map((row, idx) => ({
+        label: displayProjectLabel(row.project, idx, privacy, ctx),
+        share: projectSum > 0 ? ((row.tokens || row.requests) / projectSum) * 100 : 0,
+        color: SCRAPBOOK_HARNESS_COLORS[idx % SCRAPBOOK_HARNESS_COLORS.length]!,
+      }));
+      const rest = Math.max(0, projectSum - top3Sum);
+      if (rest > 0 && report.byProject.length > 3) {
+        rows.push({
+          label: ctx.messages.posterOtherProjects,
+          share: projectSum > 0 ? (rest / projectSum) * 100 : 0,
+          color: SCRAPBOOK_HARNESS_COLORS[3],
+        });
+      }
+      privacyProjectsStrip = h(
+        document,
+        "div",
+        { className: "ar-punched-card ar-privacy-dist" },
+        createWashiTape(document, "gold", "ar-tape--top-center"),
+        h(
+          document,
+          "div",
+          { className: "ar-punch-holes", "aria-hidden": "true" },
+          ...Array.from({ length: 5 }, () => h(document, "span", { className: "ar-punch-hole" })),
+        ),
+        h(
+          document,
+          "div",
+          { className: "ar-privacy-dist__body" },
+          h(
+            document,
+            "div",
+            { className: "ar-privacy-dist__head" },
+            h(document, "span", { className: "ar-privacy-dist__rule", "aria-hidden": "true" }),
+            h(
+              document,
+              "h3",
+              { className: "ar-privacy-dist__title" },
+              ctx.messages.posterShareDistTitle,
+            ),
+            h(document, "span", { className: "ar-privacy-dist__rule", "aria-hidden": "true" }),
+          ),
+          h(
+            document,
+            "ul",
+            { className: "ar-privacy-bars" },
+            ...rows.map((entry) => {
+              const fillEl = h(document, "span", { className: "ar-privacy-bars__fill" });
+              fillEl.style.width = `${Math.max(10, Math.round(entry.share))}%`;
+              fillEl.style.backgroundColor = entry.color;
+              return h(
+                document,
+                "li",
+                { className: "ar-privacy-bars__row" },
+                h(
+                  document,
+                  "span",
+                  { className: "ar-privacy-bars__label" },
+                  `${entry.label} (${formatAnnualPercent(entry.share, 0)})`,
+                ),
+                h(document, "span", { className: "ar-privacy-bars__track" }, fillEl),
+              );
+            }),
+          ),
+        ),
+      );
+    }
+
+    // Triple colorful serrated mini-stubs (Partners / Handoffs / Schedules, with graceful fallbacks)
+    const c = report.collaboration;
+    const tripleItems = [
+      {
+        tone: "yellow",
+        val: fill(ctx.messages.countUnitPeople, {
+          count: formatAnnualInteger(Math.max(1, classification.activeHarnessesCount), ctx.locale),
+        }),
+        label: ctx.messages.triplePartners,
+      },
+      c.handoffsTotal > 0
+        ? {
+            tone: "sky",
+            val: fill(ctx.messages.countUnitTimes, {
+              count: formatAnnualInteger(c.handoffsTotal, ctx.locale),
+            }),
+            label: ctx.messages.tripleHandoffs,
+          }
+        : {
+            tone: "sky",
+            val: formatAnnualInteger(
+              Math.max(1, report.totalModels || report.byModel.length),
+              ctx.locale,
+            ),
+            label: ctx.messages.tripleModels,
+          },
+      c.scheduleRunsTotal > 0
+        ? {
+            tone: "lavender",
+            val: fill(ctx.messages.countUnitTimes, {
+              count: formatAnnualInteger(c.scheduleRunsTotal, ctx.locale),
+            }),
+            label: ctx.messages.tripleSchedules,
+          }
+        : {
+            tone: "lavender",
+            val: fill(ctx.messages.streakUnit, {
+              count: formatAnnualInteger(report.streaks.longestStreak, ctx.locale),
+            }),
+            label: ctx.messages.tripleStreak,
+          },
+    ] as const;
+
+    const tripleStubs = h(
+      document,
+      "div",
+      { className: "ar-stub-triple" },
+      ...tripleItems.map((item) =>
+        h(
+          document,
+          "div",
+          { className: `ar-mini-stub-wrap ar-mini-stub-wrap--triple` },
+          h(
+            document,
+            "div",
+            { className: `ar-mini-stub ar-mini-stub--${item.tone} ar-mini-stub--compact` },
             h(
               document,
               "div",
-              { className: "ar-rank-row__top" },
-              h(document, "span", { className: "ar-rank-row__name" }, entry.label),
-              h(
-                document,
-                "strong",
-                { className: "ar-rank-row__val" },
-                formatAnnualPercent(entry.share, 0),
-              ),
+              { className: "ar-mini-stub__inner" },
+              h(document, "strong", { className: "ar-mini-stub__val" }, item.val),
+              h(document, "span", { className: "ar-mini-stub__label" }, item.label),
             ),
-            h(document, "div", { className: "ar-rank-bar" }, bar),
-          );
-        }),
+          ),
+        ),
+      ),
+    );
+
+    const padlockArchetypeSeal = h(
+      document,
+      "div",
+      { className: "ar-ticket-footer", "data-annual-archetype": primary.id },
+      createCornerStampPair(
+        document,
+        isNight ? "night-mountain" : "mountain-blue",
+        "pines-orange",
+        "ar-stamp-pair--inline",
+      ),
+      h(
+        document,
+        "div",
+        { className: "ar-seal-stamp ar-seal-stamp--hero" },
+        createPadlockSvg(document, 18),
+        h(document, "span", {}, primary.title),
+      ),
+      h(
+        document,
+        "span",
+        { className: "ar-clip-ornament", "aria-hidden": "true" },
+        createPaperclipSvg(document),
+      ),
+    );
+
+    return h(
+      document,
+      "section",
+      { className: "ar-page ar-page--poster is-privacy", "data-annual-page": "poster" },
+      renderScrapbookPageHeader(
+        document,
+        ctx.messages.eyebrow,
+        resolveJournalTitle(report, classification, ctx.messages),
+        String(pageNumber).padStart(2, "0"),
+        true,
+        ctx.messages.privacyOnBadge,
+        theme,
+      ),
+      heroTicket,
+      twinStubs,
+      privacyProjectsStrip,
+      tripleStubs,
+      padlockArchetypeSeal,
+      h(
+        document,
+        "div",
+        { className: "ar-privacy-footer" },
+        createPadlockSvg(document, 13),
+        h(document, "span", {}, ctx.messages.privacyFooter),
       ),
     );
   }
+
+  // --- STANDARD / MIDNIGHT ULTIMATE POSTER (1:1 04-midnight.png) ---
+  const leftSticker = showSaved
+    ? createScallopedSticker(document, {
+        variant: "round",
+        theme,
+        kicker: ctx.messages.cacheSavedShort,
+        primary: formatAnnualUsd(report.totals.cacheSavedUsd),
+        showCoins: true,
+        tapeVariant: "gold",
+      })
+    : classification.cacheHitRatePercent !== null
+      ? createScallopedSticker(document, {
+          variant: "round",
+          theme,
+          kicker: ctx.messages.cacheBadgeTitle,
+          primary: formatAnnualPercent(classification.cacheHitRatePercent, 1),
+          showCoins: true,
+          tapeVariant: "gold",
+        })
+      : createScallopedSticker(document, {
+          variant: "round",
+          theme,
+          kicker: ctx.messages.streakLabel,
+          primary: fill(ctx.messages.streakUnit, {
+            count: formatAnnualInteger(report.streaks.longestStreak, ctx.locale),
+          }),
+          showCoins: false,
+          tapeVariant: "gold",
+        });
+
+  const rightCalendar = createFlipCalendarCard(
+    document,
+    ctx.messages.activeDaysLabel,
+    fill(ctx.messages.activeDaysUnit, {
+      count: formatAnnualInteger(report.streaks.activeDays, ctx.locale),
+    }),
+  );
 
   return h(
     document,
@@ -795,21 +1098,24 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
       ctx.messages.eyebrow,
       resolveJournalTitle(report, classification, ctx.messages),
       String(pageNumber).padStart(2, "0"),
-      privacyActive,
+      false,
       ctx.messages.privacyOnBadge,
+      theme,
     ),
     heroTicket,
-    h(document, "div", { className: "ar-poster-mid" }, leftBadge, rightBadge),
-    privacyProjectsStrip,
+    h(
+      document,
+      "div",
+      { className: "ar-poster-mid" },
+      leftSticker,
+      rightCalendar,
+      h(
+        document,
+        "span",
+        { className: "ar-clip-ornament ar-clip-ornament--poster", "aria-hidden": "true" },
+        createPaperclipSvg(document),
+      ),
+    ),
     createArchetypeCrest(document, primary, secondary, ctx.messages.posterArchetypeLabel, theme),
-    privacyActive
-      ? h(
-          document,
-          "div",
-          { className: "ar-privacy-footer" },
-          createRendererSettingsIcon("shield-check", 13),
-          h(document, "span", {}, ctx.messages.privacyFooter),
-        )
-      : null,
   );
 }

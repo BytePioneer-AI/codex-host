@@ -12,7 +12,6 @@ import { fill } from "../usage/format.js";
 
 export type AnnualReportMessages = ConsoleMessages["usageStatistics"]["annualReport"];
 export type AnnualReportTheme = "day" | "night";
-export type AnnualReportViewMode = "story" | "spread";
 
 export interface AnnualReportPrivacy {
   readonly hideCost: boolean;
@@ -22,6 +21,7 @@ export interface AnnualReportPrivacy {
 export type AnnualReportPageId =
   | "empty"
   | "ticket"
+  | "partners"
   | "compute"
   | "light-partner"
   | "calendar"
@@ -399,6 +399,7 @@ export function buildAnnualPagePlan(
   if (profile === "U6_light_newcomer") return ["ticket", "light-partner", "poster"];
 
   const pages: AnnualReportPageId[] = ["ticket"];
+  if (report.byHarness.length > 0) pages.push("partners");
   if (visibility.showComputePage) pages.push("compute");
   if (visibility.showCalendarPage) pages.push("calendar");
   if (visibility.showMigrationPage) pages.push("migration");
@@ -579,6 +580,71 @@ export function buildMonthlyChartModel(
   });
 
   return { series, columns, maxTotal };
+}
+
+export interface PartnerCardItem {
+  readonly harness: string;
+  readonly label: string;
+  readonly share: number;
+  readonly variant: 0 | 1 | 2 | 3;
+  readonly color: string;
+}
+
+export interface MonthlyDominantChevron {
+  readonly month: number;
+  readonly color: string | null;
+  readonly harnessLabel: string | null;
+}
+
+/** Builds up to 4 ranked AI partner cards with fixed vintage robot variants and colors. */
+export function buildPartnerCardsModel(
+  report: AnnualReportResult,
+  harnessName: (id: string) => string,
+): readonly PartnerCardItem[] {
+  const useTokens = annualTotalTokens(report.totals) > 0;
+  const metric = (row: AnnualReportResult["byHarness"][number]): number =>
+    useTokens ? row.tokens || row.requests || row.sessions : row.requests || row.sessions;
+  const sorted = [...report.byHarness]
+    .filter((row) => metric(row) > 0)
+    .sort((a, b) => metric(b) - metric(a));
+  const total = sorted.reduce((acc, row) => acc + metric(row), 0);
+  return sorted.slice(0, 4).map((row, idx) => ({
+    harness: row.harness,
+    label: harnessName(row.harness),
+    share: total > 0 ? (metric(row) / total) * 100 : 0,
+    variant: (idx % 4) as 0 | 1 | 2 | 3,
+    color: SCRAPBOOK_HARNESS_COLORS[idx % SCRAPBOOK_HARNESS_COLORS.length]!,
+  }));
+}
+
+/** Computes each month's dominant Harness color for the 12-month chevron ribbon. */
+export function buildMonthlyDominantChevrons(
+  report: AnnualReportResult,
+  partners: readonly PartnerCardItem[],
+  harnessName: (id: string) => string,
+): readonly MonthlyDominantChevron[] {
+  const useTokens = annualTotalTokens(report.totals) > 0;
+  const colorByHarness = new Map(partners.map((p) => [p.harness, p.color] as const));
+  const byMonth = new Map(report.monthly.map((m) => [m.month, m.byHarness] as const));
+
+  return Array.from({ length: 12 }, (_, idx) => {
+    const month = idx + 1;
+    const buckets = byMonth.get(month) ?? [];
+    let bestHarness: string | null = null;
+    let bestVal = 0;
+    for (const b of buckets) {
+      const v = useTokens ? b.tokens || b.requests : b.requests;
+      if (v > bestVal) {
+        bestVal = v;
+        bestHarness = b.harness;
+      }
+    }
+    if (!bestHarness) {
+      return { month, color: null, harnessLabel: null };
+    }
+    const color = colorByHarness.get(bestHarness) ?? SCRAPBOOK_HARNESS_COLORS[0];
+    return { month, color, harnessLabel: harnessName(bestHarness) };
+  });
 }
 
 /** Formats hero metric for a ticket: Tokens when metered, else Requests (e.g. pure Qoder U3). */

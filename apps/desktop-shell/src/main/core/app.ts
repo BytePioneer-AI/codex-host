@@ -1001,7 +1001,15 @@ export class ShellApplication {
     this.mainWindow.navigate(url, switchAttemptId, options);
   }
 
+  private endLocalLiveActivities(): void {
+    void this.notifications.endLiveActivities?.().catch((error) => {
+      console.warn("CodexHost: could not end Live Activities after leaving the local page", error);
+    });
+  }
+
   private navigateLoading(status: ShellStatus): void {
+    // A fast reconnect can supersede the loading navigation before it commits.
+    this.endLocalLiveActivities();
     this.navigateMain(embeddedUrl(LOADING_PATH, `status=${status}&zoom=${this.zoom.getPercent()}`));
   }
 
@@ -1181,12 +1189,7 @@ export class ShellApplication {
         isRemoteHostNavigationActive(this.activeOrigin, this.pendingSwitch))
     ) {
       this.hibernateCoordinator.onLeftLocalWebPage();
-      void this.notifications.endLiveActivities?.().catch((error) => {
-        console.warn(
-          "CodexHost: could not end Live Activities after leaving the local page",
-          error,
-        );
-      });
+      this.endLocalLiveActivities();
     }
   }
 

@@ -341,7 +341,7 @@ describe("notification controller", () => {
       },
     });
     const { controller } = create("granted", { liveActivity });
-    await controller.setLiveActivityEnabled!(false);
+    expect(await controller.setLiveActivityEnabled!(false)).toBe(false);
     const running = { phase: "running", runningCount: 1, pendingCount: 0 } as const;
     const rename = vi.spyOn(fsp, "rename");
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -358,11 +358,13 @@ describe("notification controller", () => {
       });
       const enabling = controller.setLiveActivityEnabled!(true);
       await saving;
+      const secondEnable = controller.setLiveActivityEnabled!(true);
       const pendingState = await controller.getState();
       await controller.updateLiveActivity!(running);
       await controller.setMode("both");
       failSave();
       await expect(enabling).rejects.toThrow("save failed");
+      await expect(secondEnable).resolves.toBe(false);
       await controller.whenPersisted();
       expect(await controller.getState()).toMatchObject({ liveActivityEnabled: false });
       expect(pendingState.liveActivityEnabled).toBe(false);
@@ -376,11 +378,40 @@ describe("notification controller", () => {
       log.mockRestore();
     }
 
-    await controller.setLiveActivityEnabled!(true);
+    expect(await controller.setLiveActivityEnabled!(true)).toBe(true);
     expect(loadNotificationRecord(dir).liveActivityEnabled).toBe(true);
     await controller.updateLiveActivity!(running);
     expect(sync).toHaveBeenCalledWith(expect.objectContaining({ phase: "running" }));
     controller.dispose();
+  });
+
+  it("keeps Live Activities enabled when overlapping disables roll back", async () => {
+    const endAll = vi.fn(async () => {});
+    const liveActivity = createLiveActivityController({
+      backend: {
+        supported: true,
+        areSystemActivitiesEnabled: () => true,
+        sync: async () => {},
+        endAll,
+      },
+    });
+    const { controller } = create("granted", { liveActivity });
+    await controller.setLiveActivityEnabled!(true);
+    const rename = vi.spyOn(fsp, "rename").mockRejectedValueOnce(new Error("save failed"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const first = controller.setLiveActivityEnabled!(false);
+      const second = controller.setLiveActivityEnabled!(false);
+      await expect(first).rejects.toThrow("save failed");
+      await expect(second).resolves.toBe(true);
+      expect((await controller.getState()).liveActivityEnabled).toBe(true);
+      expect(loadNotificationRecord(dir).liveActivityEnabled).toBe(true);
+      expect(endAll).not.toHaveBeenCalled();
+    } finally {
+      rename.mockRestore();
+      log.mockRestore();
+      controller.dispose();
+    }
   });
 
   it("reports real permission and persists enabled/mode/sound across restarts", async () => {

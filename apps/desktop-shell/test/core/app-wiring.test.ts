@@ -509,6 +509,7 @@ vi.mock("../../src/main/core/process-identity.js", async (importOriginal) => {
 import { IPC_CMD_PREFIX } from "../../src/main/core/ipc-router.js";
 import { LauncherBridge } from "../../src/main/core/launcher-bridge.js";
 import { PreviewWindowManager } from "../../src/main/core/preview-window.js";
+import { STEADY_POLL_INTERVAL_MS } from "../../src/main/core/readiness.js";
 import { startDesktopShell } from "../../src/main/index.js";
 
 const tempDirs: string[] = [];
@@ -586,6 +587,35 @@ afterEach(async () => {
 });
 
 describe("startDesktopShell / ShellApplication real wiring", () => {
+  it("ends Live Activities on disconnect even when loading commits after reconnect", async () => {
+    const dataDir = makeTempDir();
+    const fakeLauncher = path.join(dataDir, "codexhost");
+    fs.writeFileSync(fakeLauncher, "#!/bin/sh\n", { mode: 0o755 });
+    process.env[ENV_LAUNCHER_EXECUTABLE] = fakeLauncher;
+    process.argv = [process.execPath, "--data-dir", dataDir];
+    const port = await startDummyLoopbackServer();
+    const login = writeLiveWebReadyFile(dataDir, port);
+    vi.useFakeTimers();
+    const application = await startDesktopShell({ version: "0.57.0" });
+    startedApps.push(application as unknown as { cleanupSync(): void });
+    const win = mockEnv.windows[0]!;
+    await vi.waitFor(() => expect(win.loadedUrls.at(-1)).toBe(login));
+    win.webContents.emit("did-navigate", {}, login, 200, "OK");
+    expect(mockEnv.endLiveActivitiesSpy).not.toHaveBeenCalled();
+
+    const nextLogin = writeLiveWebReadyFile(dataDir, port, "new-session");
+    await vi.advanceTimersByTimeAsync(STEADY_POLL_INTERVAL_MS);
+    await vi.waitFor(() => expect(win.loadedUrls.at(-1)).toContain("status=reconnecting"));
+    const loading = win.loadedUrls.at(-1)!;
+    expect(mockEnv.endLiveActivitiesSpy).toHaveBeenCalledOnce();
+    win.webContents.emit("did-navigate", {}, login, 200, "OK");
+
+    await vi.waitFor(() => expect(win.loadedUrls.at(-1)).toBe(nextLogin));
+    win.webContents.emit("did-navigate", {}, nextLogin, 200, "OK");
+    win.webContents.emit("did-navigate", {}, loading, 200, "OK");
+    expect(mockEnv.endLiveActivitiesSpy).toHaveBeenCalledOnce();
+  });
+
   it("wires index.ts menuActions (returnHome, openWebBrowser with token, openOfficialDesktop via openCodex) and onNotificationSettingsChanged", async () => {
     const dataDir = makeTempDir();
     const fakeLauncher = path.join(dataDir, "codexhost");

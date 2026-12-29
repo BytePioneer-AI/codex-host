@@ -3,6 +3,14 @@ import type { AnnualReportHourlyRow, AnnualReportResult } from "@codexhost/share
 import { h } from "../dom.js";
 import { fill } from "../usage/format.js";
 import {
+  createLaurelBranchSvg,
+  createMiniPostageStampSvg,
+  createScallopBgSvg,
+  createStackedCoinsSvg,
+  createTrainTicketIllustration,
+  svgEl,
+} from "./illustrations.js";
+import {
   buildAnnualFiveBuckets,
   buildHeatmapGrid,
   buildMonthlyChartModel,
@@ -16,27 +24,12 @@ import {
   type ArchetypeDisplay,
 } from "./model.js";
 
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-function svgEl<K extends keyof SVGElementTagNameMap>(
-  document: Document,
-  tag: K,
-  attrs: Record<string, string | number>,
-  ...children: (SVGElement | string)[]
-): SVGElementTagNameMap[K] {
-  const el = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-  for (const child of children) {
-    if (typeof child === "string") el.append(document.createTextNode(child));
-    else el.append(child);
-  }
-  return el;
-}
+export { createTrainTicketIllustration };
 
 /** Decorative translucent washi tape strip pinned to cards and tickets. */
 export function createWashiTape(
   document: Document,
-  variant: "blue" | "gold" | "peach" | "mint" | "stripe",
+  variant: "blue" | "gold" | "peach" | "mint" | "purple" | "stripe",
   posClass: string,
 ): HTMLElement {
   return h(document, "span", {
@@ -45,152 +38,132 @@ export function createWashiTape(
   });
 }
 
-/**
- * Vintage Compute Express train & mountain vector illustration for the boarding ticket.
- * Adapts palette between Day Cream (terracotta hills & train) and Midnight Starlight (starry sky & headlight).
- */
-export function createTrainTicketIllustration(
+/** Decorative tilted postage stamp frame with authentic perforated white border. */
+export function createPostageStamp(
   document: Document,
-  theme: AnnualReportTheme,
-): SVGSVGElement {
-  const isNight = theme === "night";
-  const sky = isNight ? "#162a45" : "#faf4e6";
-  const farHill = isNight ? "#213c5c" : "#3a6994";
-  const nearHill = isNight ? "#2c4c70" : "#df7d44";
-  const trainBody = isNight ? "#df723b" : "#1c3654";
-  const trainTrim = isNight ? "#f5cf76" : "#f7eedb";
-  const track = isNight ? "#8aaad0" : "#253d59";
+  kind: "mountain-blue" | "pines-orange" | "moon-mountain" | "night-mountain",
+  extraClass = "",
+): HTMLElement {
+  return h(
+    document,
+    "span",
+    {
+      className: extraClass ? `ar-stamp-tile ${extraClass}` : "ar-stamp-tile",
+      "aria-hidden": "true",
+    },
+    createMiniPostageStampSvg(document, kind),
+  );
+}
 
-  const svg = svgEl(document, "svg", {
-    class: "ar-train-svg",
-    viewBox: "0 0 320 92",
-    role: "img",
-    "aria-hidden": "true",
-  });
+/** Overlapping pair of miniature vintage stamps pinned to page corners (01, 02, 03, 05, 06). */
+export function createCornerStampPair(
+  document: Document,
+  first: "mountain-blue" | "pines-orange" | "moon-mountain" | "night-mountain",
+  second: "mountain-blue" | "pines-orange" | "moon-mountain" | "night-mountain",
+  extraClass = "",
+): HTMLElement {
+  return h(
+    document,
+    "span",
+    {
+      className: extraClass ? `ar-stamp-pair ${extraClass}` : "ar-stamp-pair",
+      "aria-hidden": "true",
+    },
+    createPostageStamp(document, first, "ar-stamp-tile--back"),
+    createPostageStamp(document, second, "ar-stamp-tile--front"),
+  );
+}
 
-  svg.append(svgEl(document, "rect", { x: 0, y: 0, width: 320, height: 92, rx: 6, fill: sky }));
+export interface ScallopedStickerOptions {
+  readonly variant: "wide" | "round";
+  readonly theme: AnnualReportTheme;
+  readonly kicker?: string | null;
+  readonly primary: string;
+  readonly secondary?: string | null;
+  readonly showCoins?: boolean;
+  readonly withLaurels?: boolean;
+  readonly tapeVariant?: "blue" | "gold" | "mint" | null;
+}
 
-  if (isNight) {
-    for (const [cx, cy, r] of [
-      [28, 18, 1.4],
-      [62, 12, 1.1],
-      [112, 20, 1.6],
-      [158, 14, 1.2],
-      [212, 22, 1.5],
-      [268, 15, 1.3],
-      [296, 26, 1.1],
-    ] as const) {
-      svg.append(svgEl(document, "circle", { cx, cy, r, fill: "#f6d98a", opacity: 0.9 }));
-    }
-    svg.append(
-      svgEl(document, "path", {
-        d: "M 42 54 Q 142 18 242 42",
-        fill: "none",
-        stroke: "#f4d284",
-        "stroke-width": 1.2,
-        "stroke-dasharray": "3 4",
-        opacity: 0.45,
-      }),
-    );
-  } else {
-    svg.append(
-      svgEl(document, "path", {
-        d: "M108 32c0-6 6-10 13-9 3-6 12-9 19-5 5-5 15-4 19 2 7-1 13 4 13 10 0 5-5 9-11 9h-43c-6 0-10-3-10-7Z",
-        fill: "none",
-        stroke: "#e07b42",
-        "stroke-width": 2,
-        "stroke-linecap": "round",
-      }),
-    );
-    for (const [x, y] of [
-      [234, 22],
-      [252, 30],
-      [266, 18],
-    ] as const) {
-      svg.append(
-        svgEl(document, "path", {
-          d: `M${x} ${y - 4}v8M${x - 4} ${y}h8`,
-          stroke: "#df783c",
-          "stroke-width": 1.8,
-          "stroke-linecap": "round",
-        }),
-      );
-    }
-  }
-
-  // Mountains
-  svg.append(
-    svgEl(document, "path", {
-      d: "M0 72 L46 34 L94 64 L138 42 L188 72 Z",
-      fill: farHill,
-      opacity: isNight ? 0.95 : 0.9,
-    }),
-    svgEl(document, "path", {
-      d: "M0 78 Q58 52 126 70 T250 66 L320 76 L320 92 L0 92 Z",
-      fill: nearHill,
-      opacity: isNight ? 0.72 : 0.88,
-    }),
+/**
+ * 8-lobed scalloped die-cut emerald/teal sticker (02-partners, 04-midnight, 07-night-data).
+ */
+export function createScallopedSticker(
+  document: Document,
+  opts: ScallopedStickerOptions,
+): HTMLElement {
+  const isNight = opts.theme === "night";
+  const body = h(
+    document,
+    "div",
+    {
+      className: `ar-scallop ar-scallop--${opts.variant}${isNight ? " is-night" : ""}`,
+    },
+    opts.tapeVariant ? createWashiTape(document, opts.tapeVariant, "ar-tape--top-center") : null,
+    createScallopBgSvg(document, opts.variant, isNight),
+    h(
+      document,
+      "div",
+      { className: "ar-scallop__content" },
+      opts.kicker ? h(document, "div", { className: "ar-scallop__kicker" }, opts.kicker) : null,
+      h(document, "strong", { className: "ar-scallop__primary" }, opts.primary),
+      opts.secondary
+        ? h(document, "div", { className: "ar-scallop__divider", "aria-hidden": "true" })
+        : null,
+      opts.secondary
+        ? h(document, "div", { className: "ar-scallop__secondary" }, opts.secondary)
+        : null,
+      opts.showCoins !== false ? createStackedCoinsSvg(document) : null,
+    ),
   );
 
-  // Railway tracks
-  svg.append(
-    svgEl(document, "path", {
-      d: "M18 82 Q158 72 308 84",
-      fill: "none",
-      stroke: track,
-      "stroke-width": 2.4,
-    }),
-    svgEl(document, "path", {
-      d: "M10 88 Q158 79 314 90",
-      fill: "none",
-      stroke: track,
-      "stroke-width": 1.6,
-      "stroke-dasharray": "6 5",
+  if (!opts.withLaurels) return body;
+  return h(
+    document,
+    "div",
+    { className: "ar-scallop-laurel-row" },
+    createLaurelBranchSvg(document, "left", "#f0c96a"),
+    body,
+    createLaurelBranchSvg(document, "right", "#f0c96a"),
+  );
+}
+
+/**
+ * Warm cream flip calendar card with twin rings, orange header & 2x7 mini calendar grid (04-midnight).
+ */
+export function createFlipCalendarCard(
+  document: Document,
+  label: string,
+  value: string,
+): HTMLElement {
+  const cells = Array.from({ length: 14 }, (_, idx) =>
+    h(document, "span", {
+      className: idx === 6 ? "ar-flip-cal__cell is-accent" : "ar-flip-cal__cell",
+      "aria-hidden": "true",
     }),
   );
-
-  // Express train cars + locomotive
-  svg.append(
-    svgEl(document, "rect", { x: 46, y: 63, width: 42, height: 15, rx: 3, fill: trainBody }),
-    svgEl(document, "rect", { x: 92, y: 61, width: 48, height: 17, rx: 3, fill: trainBody }),
-    svgEl(document, "rect", { x: 144, y: 58, width: 52, height: 20, rx: 3, fill: trainBody }),
-    // Locomotive nose
-    svgEl(document, "path", {
-      d: "M200 54 h46 c9 0 18 7 22 16 l4 8 h-72 Z",
-      fill: trainBody,
-    }),
-    // Cabin stripe & windows
-    svgEl(document, "rect", { x: 52, y: 67, width: 10, height: 5, rx: 1, fill: trainTrim }),
-    svgEl(document, "rect", { x: 68, y: 67, width: 10, height: 5, rx: 1, fill: trainTrim }),
-    svgEl(document, "rect", { x: 99, y: 65, width: 11, height: 6, rx: 1, fill: trainTrim }),
-    svgEl(document, "rect", { x: 116, y: 65, width: 11, height: 6, rx: 1, fill: trainTrim }),
-    svgEl(document, "rect", { x: 151, y: 63, width: 12, height: 6, rx: 1, fill: trainTrim }),
-    svgEl(document, "rect", { x: 169, y: 63, width: 12, height: 6, rx: 1, fill: trainTrim }),
-    svgEl(document, "rect", { x: 208, y: 59, width: 16, height: 7, rx: 1.5, fill: trainTrim }),
-    svgEl(document, "rect", { x: 230, y: 60, width: 14, height: 6, rx: 1.5, fill: trainTrim }),
-    svgEl(document, "rect", {
-      x: 46,
-      y: 74,
-      width: 222,
-      height: 2.5,
-      fill: trainTrim,
-      opacity: 0.75,
-    }),
+  return h(
+    document,
+    "div",
+    { className: "ar-flip-cal" },
+    createWashiTape(document, "mint", "ar-tape--top-right-cal"),
+    h(
+      document,
+      "div",
+      { className: "ar-flip-cal__rings", "aria-hidden": "true" },
+      h(document, "span", { className: "ar-flip-cal__ring" }),
+      h(document, "span", { className: "ar-flip-cal__ring" }),
+    ),
+    h(document, "div", { className: "ar-flip-cal__head" }, ""),
+    h(
+      document,
+      "div",
+      { className: "ar-flip-cal__body" },
+      h(document, "span", { className: "ar-flip-cal__label" }, label),
+      h(document, "strong", { className: "ar-flip-cal__val" }, value),
+      h(document, "div", { className: "ar-flip-cal__grid", "aria-hidden": "true" }, ...cells),
+    ),
   );
-
-  // Night headlight beam
-  if (isNight) {
-    svg.append(
-      svgEl(document, "path", {
-        d: "M269 68 L318 58 L318 82 Z",
-        fill: "#f8dc8c",
-        opacity: 0.28,
-      }),
-      svgEl(document, "circle", { cx: 267, cy: 69, r: 3.2, fill: "#fff2bf" }),
-    );
-  }
-
-  return svg;
 }
 
 /** 5-bucket segmented Token composition bar with color-coded legend dots. */
@@ -198,12 +171,12 @@ export function createFiveBucketBar(
   document: Document,
   totals: AnnualReportResult["totals"],
   ctx: AnnualReportFormatContext,
-  options: { compact?: boolean } = {},
+  options: { compact?: boolean; showShare?: boolean } = {},
 ): HTMLElement {
   const buckets = buildAnnualFiveBuckets(totals, ctx.messages);
   const track = h(document, "div", { className: "ar-buckets__track" });
   for (const bucket of buckets) {
-    const pct = Math.max(1.5, bucket.share * 100);
+    const pct = Math.max(2, bucket.share * 100);
     const seg = h(document, "span", {
       className: "ar-buckets__seg",
       title: `${bucket.label}: ${formatAnnualTokens(bucket.tokens, ctx.locale)} (${formatAnnualPercent(bucket.share * 100, 1)})`,
@@ -220,9 +193,10 @@ export function createFiveBucketBar(
     ...buckets.map((bucket) => {
       const dot = h(document, "span", { className: "ar-dot", "aria-hidden": "true" });
       dot.style.backgroundColor = bucket.color;
-      const val = options.compact
-        ? formatAnnualPercent(bucket.share * 100, 0)
-        : formatAnnualTokens(bucket.tokens, ctx.locale);
+      const val =
+        options.showShare || options.compact
+          ? formatAnnualPercent(bucket.share * 100, 0)
+          : `${formatAnnualPercent(bucket.share * 100, 0)} · ${formatAnnualTokens(bucket.tokens, ctx.locale)}`;
       return h(
         document,
         "span",
@@ -245,7 +219,7 @@ export function createFiveBucketBar(
   );
 }
 
-/** Interactive 365-day loose-leaf punched heatmap wall with hover/focus tooltip. */
+/** Interactive 365-day punched / perforated heatmap wall with hover tooltip. */
 export function createHeatmapCalendar(
   document: Document,
   report: AnnualReportResult,
@@ -254,9 +228,9 @@ export function createHeatmapCalendar(
 ): HTMLElement {
   const grid = buildHeatmapGrid(report.year, report.daily);
   const cellSize = options.compact ? 7 : 9;
-  const gap = options.compact ? 2 : 2.5;
+  const gap = options.compact ? 2 : 2.4;
   const step = cellSize + gap;
-  const topLabelH = 14;
+  const topLabelH = 15;
   const svgW = grid.weeks * step;
   const svgH = topLabelH + 7 * step;
 
@@ -267,7 +241,6 @@ export function createHeatmapCalendar(
     "aria-label": fill(ctx.messages.heatmapTitle, { year: report.year }),
   });
 
-  // Month labels along top
   for (const ms of grid.monthStarts) {
     const label = ctx.messages.monthLabels[ms.month] ?? String(ms.month + 1);
     svg.append(
@@ -367,7 +340,6 @@ export function createHourlyClockChart(
     "aria-hidden": "true",
   });
 
-  // Baseline
   svg.append(
     svgEl(document, "line", {
       class: "ar-clock-svg__axis",
@@ -419,7 +391,7 @@ export function createHourlyClockChart(
   return svg;
 }
 
-/** 12-month stacked Harness bar chart (gracefully renders single-series trend for U2). */
+/** 12-month stacked Harness bar chart (07-night-data glowing rounded stacked style in Night). */
 export function createMonthlyMigrationChart(
   document: Document,
   report: AnnualReportResult,
@@ -430,11 +402,11 @@ export function createMonthlyMigrationChart(
   const model = buildMonthlyChartModel(report, ctx.harnessName, otherLabel);
 
   const w = 360;
-  const hPx = options.compact ? 112 : 138;
+  const hPx = options.compact ? 114 : 142;
   const plotTop = 10;
-  const plotH = options.compact ? 82 : 104;
+  const plotH = options.compact ? 84 : 106;
   const colW = w / 12;
-  const barW = options.compact ? 16 : 19;
+  const barW = options.compact ? 17 : 20;
 
   const svg = svgEl(document, "svg", {
     class: "ar-monthly-svg",
@@ -443,7 +415,6 @@ export function createMonthlyMigrationChart(
     "aria-label": fill(ctx.messages.migrationChartTitle, { count: report.byHarness.length }),
   });
 
-  // Subtle horizontal notebook guide lines
   for (let i = 0; i < 4; i++) {
     const gy = plotTop + (plotH / 3) * i;
     svg.append(
@@ -466,7 +437,7 @@ export function createMonthlyMigrationChart(
     let yCursor = plotTop + plotH;
     for (let sIdx = 0; sIdx < col.segments.length; sIdx++) {
       const seg = col.segments[sIdx]!;
-      const segH = col.total > 0 ? Math.max(2, (seg.value / col.total) * totalH) : 0;
+      const segH = col.total > 0 ? Math.max(2.5, (seg.value / col.total) * totalH) : 0;
       yCursor -= segH;
       const isTop = sIdx === col.segments.length - 1;
       svg.append(
@@ -475,7 +446,7 @@ export function createMonthlyMigrationChart(
           y: Math.max(plotTop, yCursor),
           width: barW,
           height: segH,
-          rx: isTop ? 3 : 0,
+          rx: isTop ? 3.5 : 0,
           fill: seg.color,
         }),
       );
@@ -501,7 +472,10 @@ export function createMonthlyMigrationChart(
     "div",
     { className: "ar-monthly__legend" },
     ...model.series.map((item) => {
-      const dot = h(document, "span", { className: "ar-dot", "aria-hidden": "true" });
+      const dot = h(document, "span", {
+        className: "ar-dot ar-dot--square",
+        "aria-hidden": "true",
+      });
       dot.style.backgroundColor = item.color;
       return h(
         document,
@@ -516,7 +490,9 @@ export function createMonthlyMigrationChart(
   return h(document, "div", { className: "ar-monthly" }, svg, legend);
 }
 
-/** Deterministic annual archetype crest (gold laurel in Night skin, crimson rubber stamp in Day skin). */
+/**
+ * Grand hexagonal/arched gilded laurel annual archetype crest (1:1 04-midnight.png).
+ */
 export function createArchetypeCrest(
   document: Document,
   primary: ArchetypeDisplay,
@@ -524,6 +500,9 @@ export function createArchetypeCrest(
   labelText: string,
   theme: AnnualReportTheme,
 ): HTMLElement {
+  const isNight = theme === "night";
+  const laurelColor = isNight ? "#f0ca72" : "#c64c38";
+
   const secondaryRow =
     secondary.length > 0
       ? h(
@@ -540,13 +519,41 @@ export function createArchetypeCrest(
     document,
     "div",
     {
-      className: theme === "night" ? "ar-crest is-night" : "ar-crest is-day",
+      className: isNight ? "ar-crest is-night" : "ar-crest is-day",
       "data-annual-archetype": primary.id,
     },
-    h(document, "div", { className: "ar-crest__label" }, labelText),
-    h(document, "div", { className: "ar-crest__title" }, primary.title),
-    h(document, "div", { className: "ar-crest__subtitle" }, primary.subtitle),
-    h(document, "div", { className: "ar-crest__reason" }, primary.reason),
-    secondaryRow,
+    h(
+      document,
+      "div",
+      { className: "ar-crest__star-row", "aria-hidden": "true" },
+      h(document, "span", { className: "ar-crest__rule" }),
+      h(document, "span", { className: "ar-crest__star" }, "★"),
+      h(document, "span", { className: "ar-crest__rule" }),
+    ),
+    h(
+      document,
+      "div",
+      { className: "ar-crest__body" },
+      createLaurelBranchSvg(document, "left", laurelColor),
+      h(
+        document,
+        "div",
+        { className: "ar-crest__center" },
+        h(document, "div", { className: "ar-crest__label" }, labelText),
+        h(document, "div", { className: "ar-crest__title" }, primary.title),
+        h(document, "div", { className: "ar-crest__subtitle" }, primary.subtitle),
+        h(document, "div", { className: "ar-crest__reason" }, primary.reason),
+        secondaryRow,
+      ),
+      createLaurelBranchSvg(document, "right", laurelColor),
+    ),
+    h(
+      document,
+      "div",
+      { className: "ar-crest__star-row ar-crest__star-row--bottom", "aria-hidden": "true" },
+      h(document, "span", { className: "ar-crest__rule" }),
+      h(document, "span", { className: "ar-crest__star" }, "★"),
+      h(document, "span", { className: "ar-crest__rule" }),
+    ),
   );
 }

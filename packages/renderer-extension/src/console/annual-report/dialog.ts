@@ -14,21 +14,15 @@ import { downloadBlob } from "../receipt-image.js";
 import { createUsageModelLabelLookup } from "../usage/model-labels.js";
 import { baseName, fill, projectNames } from "../usage/format.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
-import {
-  annualReportFileName,
-  renderAnnualReportPngBlob,
-  type AnnualReportExportFormat,
-} from "./export-image.js";
+import { annualReportFileName, renderAnnualReportPngBlob } from "./export-image.js";
 import {
   buildAnnualPagePlan,
   type AnnualReportFormatContext,
   type AnnualReportPageId,
   type AnnualReportPrivacy,
   type AnnualReportTheme,
-  type AnnualReportViewMode,
 } from "./model.js";
 import { renderAnnualReportStoryPage } from "./pages.js";
-import { renderAnnualReportSpread } from "./spread.js";
 
 export type AnnualReportRequestFn = (
   method: string,
@@ -101,8 +95,8 @@ function currentYearInTimeZone(timeZone: string): number {
 }
 
 /**
- * Interactive CodexHost Annual Journal modal dialog with Peer Hub multi-machine merging,
- * progressive polling, Day/Night skins, Story/16:9 Spread views, Privacy Shield, and 2x PNG export.
+ * Interactive CodexHost Annual Journal modal dialog — unified vertical scrapbook experience
+ * across Desktop & Mobile with Peer Hub merging, Day/Night skins, Privacy Shield & 2x PNG export.
  */
 export function createAnnualReportDialog(
   options: AnnualReportDialogOptions,
@@ -113,11 +107,11 @@ export function createAnnualReportDialog(
   const dialog = h(document, "dialog", {
     className: "console-annual-dialog",
     "aria-label": messages.eyebrow,
+    tabindex: "-1",
   });
 
   let year = currentYearInTimeZone(timeZone);
   let theme: AnnualReportTheme = "day";
-  let viewMode: AnnualReportViewMode = "story";
   let privacy: AnnualReportPrivacy = { hideCost: false, maskNames: false };
   let pageIndex = 0;
 
@@ -169,6 +163,15 @@ export function createAnnualReportDialog(
     } else {
       dialog.setAttribute("open", "");
     }
+    // Keep keyboard focus on the dialog container (outline suppressed in CSS) rather than
+    // triggering a visible focus ring on the first toolbar pill button upon opening.
+    if (typeof dialog.focus === "function") {
+      try {
+        dialog.focus({ preventScroll: true });
+      } catch {
+        dialog.focus();
+      }
+    }
   };
 
   dialog.addEventListener("cancel", (event) => {
@@ -189,7 +192,7 @@ export function createAnnualReportDialog(
       close();
       return;
     }
-    if (viewMode !== "story" || pages.length <= 1) return;
+    if (pages.length <= 1) return;
     const target = event.target as HTMLElement | null;
     if (target && /^(INPUT|TEXTAREA|SELECT)$/u.test(target.tagName)) return;
     if (event.key === "ArrowRight") {
@@ -311,11 +314,7 @@ export function createAnnualReportDialog(
     }
   }
 
-  function exportPng(
-    format: AnnualReportExportFormat,
-    triggerBtn: HTMLButtonElement,
-    originalLabel: string,
-  ): void {
+  function exportPng(triggerBtn: HTMLButtonElement, originalLabel: string): void {
     if (!report || !classification) return;
     const ctx = buildFormatContext(report);
     void renderAnnualReportPngBlob({
@@ -324,12 +323,11 @@ export function createAnnualReportDialog(
       ctx,
       theme,
       privacy,
-      format,
       scale: 2,
       document,
     })
       .then((blob) => {
-        downloadBlob(document, annualReportFileName(report!.year, format, theme), blob);
+        downloadBlob(document, annualReportFileName(report!.year, theme), blob);
         if (feedbackTimer !== undefined) window.clearTimeout(feedbackTimer);
         triggerBtn.replaceChildren(
           createRendererSettingsIcon("check-mark", 14),
@@ -353,7 +351,6 @@ export function createAnnualReportDialog(
     const clipboard = document.defaultView?.navigator?.clipboard ?? globalThis.navigator?.clipboard;
     if (!clipboard?.write || typeof globalThis.ClipboardItem !== "function") return;
 
-    const format: AnnualReportExportFormat = viewMode === "spread" ? "spread" : "poster";
     const ctx = buildFormatContext(report);
     const blobPromise = renderAnnualReportPngBlob({
       report,
@@ -361,7 +358,6 @@ export function createAnnualReportDialog(
       ctx,
       theme,
       privacy,
-      format,
       scale: 2,
       document,
     });
@@ -424,36 +420,6 @@ export function createAnnualReportDialog(
           if (candidate === year) return;
           year = candidate;
           void fetchYear(year);
-        });
-        return btn;
-      }),
-    );
-
-    const viewGroup = h(
-      document,
-      "div",
-      { className: "ar-toolbar__group", role: "group" },
-      ...(
-        [
-          { value: "story", label: messages.viewStory },
-          { value: "spread", label: messages.viewSpread },
-        ] as const
-      ).map((item) => {
-        const btn = h(
-          document,
-          "button",
-          {
-            type: "button",
-            className: "ar-pill-btn",
-            "aria-pressed": viewMode === item.value ? "true" : "false",
-            "data-annual-view-btn": item.value,
-          },
-          item.label,
-        );
-        btn.addEventListener("click", () => {
-          if (viewMode === item.value) return;
-          viewMode = item.value;
-          render();
         });
         return btn;
       }),
@@ -546,7 +512,6 @@ export function createAnnualReportDialog(
         "div",
         { className: "ar-toolbar__controls" },
         yearGroup,
-        viewGroup,
         themeGroup,
         h(document, "div", { className: "ar-toolbar__group" }, hideCostBtn, maskNamesBtn),
       ),
@@ -609,27 +574,6 @@ export function createAnnualReportDialog(
           ),
         )
       : null;
-
-    if (viewMode === "spread") {
-      return h(
-        document,
-        "div",
-        { className: "ar-stage ar-stage--spread" },
-        scanningBanner,
-        h(
-          document,
-          "div",
-          { className: "ar-paper-frame ar-paper-frame--spread" },
-          renderAnnualReportSpread(document, {
-            report,
-            classification,
-            ctx,
-            theme,
-            privacy,
-          }),
-        ),
-      );
-    }
 
     const currentPageId = pages[pageIndex] ?? "empty";
     const pageEl = renderAnnualReportStoryPage(document, currentPageId, {
@@ -747,22 +691,7 @@ export function createAnnualReportDialog(
       h(document, "span", {}, messages.exportPoster),
     );
     savePosterBtn.addEventListener("click", () => {
-      exportPng("poster", savePosterBtn, messages.exportPoster);
-    });
-
-    const saveSpreadBtn = h(
-      document,
-      "button",
-      {
-        type: "button",
-        className: "ar-action-btn",
-        "data-annual-export": "spread",
-      },
-      createRendererSettingsIcon("download", 14),
-      h(document, "span", {}, messages.exportSpread),
-    );
-    saveSpreadBtn.addEventListener("click", () => {
-      exportPng("spread", saveSpreadBtn, messages.exportSpread);
+      exportPng(savePosterBtn, messages.exportPoster);
     });
 
     let copyBtn: HTMLButtonElement | null = null;
@@ -783,24 +712,16 @@ export function createAnnualReportDialog(
       });
     }
 
-    return h(
-      document,
-      "div",
-      { className: "ar-footer-actions" },
-      savePosterBtn,
-      saveSpreadBtn,
-      copyBtn,
-    );
+    return h(document, "div", { className: "ar-footer-actions" }, savePosterBtn, copyBtn);
   }
 
   function render(): void {
     dialog.dataset.arTheme = theme;
-    dialog.dataset.arView = viewMode;
     const shell = h(
       document,
       "div",
       {
-        className: viewMode === "spread" ? "ar-shell is-spread" : "ar-shell is-story",
+        className: "ar-shell is-story",
         "data-ar-theme": theme,
         "data-ar-profile": classification?.profile ?? "",
       },

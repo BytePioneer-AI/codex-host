@@ -2,14 +2,20 @@ import { h } from "../dom.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
 import { fill } from "../usage/format.js";
 import {
+  createCornerStampPair,
   createFiveBucketBar,
   createHeatmapCalendar,
   createHourlyClockChart,
+  createPostageStamp,
+  createScallopedSticker,
   createTrainTicketIllustration,
   createWashiTape,
 } from "./charts.js";
+import { createPadlockSvg, createPaperclipSvg, createRobotSvg } from "./illustrations.js";
 import {
   SCRAPBOOK_HARNESS_COLORS,
+  buildMonthlyDominantChevrons,
+  buildPartnerCardsModel,
   canDisplayCacheSavedUsd,
   canDisplayUsd,
   displayProjectLabel,
@@ -70,15 +76,17 @@ export function renderEmptyPage(document: Document, opts: RenderPageOptions): HT
         document,
         "div",
         { className: "ar-seal-stamp" },
-        createRendererSettingsIcon("shield-check", 14),
+        createPadlockSvg(document, 14),
         h(document, "span", {}, ctx.messages.emptyHint),
       ),
     ),
   );
 }
 
+/** Page 01: Compute Express Boarding Ticket (1:1 01-ticket.png). */
 function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElement {
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
+  const isNight = theme === "night";
   const showUsd = canDisplayUsd(classification, privacy);
   const hero = formatHeroVolume(report, classification, ctx);
   const privacyActive = privacy.hideCost || privacy.maskNames;
@@ -98,31 +106,38 @@ function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElem
     );
   }
 
+  const ticketColorClass = isNight
+    ? "ar-ticket--night-cream"
+    : classification.profile === "U3_credits_unpriced"
+      ? "ar-ticket--teal"
+      : "ar-ticket--blue";
+
   const ticket = h(
     document,
     "div",
-    {
-      className:
-        classification.profile === "U3_credits_unpriced"
-          ? "ar-ticket ar-ticket--teal"
-          : "ar-ticket ar-ticket--blue",
-    },
-    createWashiTape(document, "blue", "ar-tape--top-left"),
-    createWashiTape(document, "gold", "ar-tape--bottom-right"),
+    { className: "ar-ticket-wrap ar-ticket-wrap--tilted" },
+    createWashiTape(document, isNight ? "mint" : "blue", "ar-tape--ticket-tl"),
+    createWashiTape(document, "gold", "ar-tape--ticket-br"),
     h(
       document,
       "div",
-      { className: "ar-ticket__inner" },
-      h(document, "div", { className: "ar-ticket__kicker" }, ticketHeader),
-      h(document, "div", { className: "ar-ticket__hero" }, hero.primary),
-      subParts.length > 0
-        ? h(document, "div", { className: "ar-ticket__sub" }, subParts.join(" · "))
-        : null,
+      { className: `ar-ticket ${ticketColorClass}` },
       h(
         document,
         "div",
-        { className: "ar-ticket__art" },
-        createTrainTicketIllustration(document, theme),
+        { className: "ar-ticket__inner" },
+        h(document, "div", { className: "ar-ticket__kicker" }, ticketHeader),
+        h(document, "div", { className: "ar-ticket__rule", "aria-hidden": "true" }),
+        h(document, "div", { className: "ar-ticket__hero" }, hero.primary),
+        subParts.length > 0
+          ? h(document, "div", { className: "ar-ticket__sub" }, subParts.join(" · "))
+          : null,
+        h(
+          document,
+          "div",
+          { className: "ar-ticket__art" },
+          createTrainTicketIllustration(document, theme),
+        ),
       ),
     ),
   );
@@ -134,31 +149,51 @@ function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElem
     h(
       document,
       "div",
-      { className: "ar-mini-stub ar-mini-stub--yellow" },
+      { className: "ar-mini-stub-wrap ar-mini-stub-wrap--left" },
       createWashiTape(document, "gold", "ar-tape--top-center"),
-      h(document, "span", { className: "ar-mini-stub__label" }, ctx.messages.activeDaysLabel),
       h(
         document,
-        "strong",
-        { className: "ar-mini-stub__val" },
-        fill(ctx.messages.activeDaysUnit, {
-          count: formatAnnualInteger(report.streaks.activeDays, ctx.locale),
-        }),
+        "div",
+        { className: "ar-mini-stub ar-mini-stub--yellow" },
+        h(
+          document,
+          "div",
+          { className: "ar-mini-stub__inner" },
+          h(document, "span", { className: "ar-mini-stub__label" }, ctx.messages.activeDaysLabel),
+          h(
+            document,
+            "strong",
+            { className: "ar-mini-stub__val" },
+            fill(ctx.messages.activeDaysUnit, {
+              count: formatAnnualInteger(report.streaks.activeDays, ctx.locale),
+            }),
+          ),
+        ),
       ),
     ),
     h(
       document,
       "div",
-      { className: "ar-mini-stub ar-mini-stub--sky" },
+      { className: "ar-mini-stub-wrap ar-mini-stub-wrap--right" },
       createWashiTape(document, "blue", "ar-tape--top-center"),
-      h(document, "span", { className: "ar-mini-stub__label" }, ctx.messages.streakLabel),
       h(
         document,
-        "strong",
-        { className: "ar-mini-stub__val" },
-        fill(ctx.messages.streakUnit, {
-          count: formatAnnualInteger(report.streaks.longestStreak, ctx.locale),
-        }),
+        "div",
+        { className: "ar-mini-stub ar-mini-stub--sky" },
+        h(
+          document,
+          "div",
+          { className: "ar-mini-stub__inner" },
+          h(document, "span", { className: "ar-mini-stub__label" }, ctx.messages.streakLabel),
+          h(
+            document,
+            "strong",
+            { className: "ar-mini-stub__val" },
+            fill(ctx.messages.streakUnit, {
+              count: formatAnnualInteger(report.streaks.longestStreak, ctx.locale),
+            }),
+          ),
+        ),
       ),
     ),
   );
@@ -185,6 +220,7 @@ function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElem
       String(pageNumber).padStart(2, "0"),
       privacyActive,
       ctx.messages.privacyOnBadge,
+      theme,
     ),
     ticket,
     statRow,
@@ -192,20 +228,191 @@ function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElem
       document,
       "div",
       { className: "ar-ticket-footer" },
-      machineStamp,
+      createCornerStampPair(
+        document,
+        isNight ? "night-mountain" : "mountain-blue",
+        "pines-orange",
+        "ar-stamp-pair--inline",
+      ),
       h(
         document,
         "div",
-        { className: "ar-seal-stamp" },
-        createRendererSettingsIcon("shield-check", 14),
-        h(document, "span", {}, ctx.messages.localSeal),
+        { className: "ar-ticket-footer__center" },
+        machineStamp,
+        h(
+          document,
+          "div",
+          { className: "ar-seal-stamp" },
+          createPadlockSvg(document, 14),
+          h(document, "span", {}, ctx.messages.localSeal),
+        ),
+      ),
+      h(
+        document,
+        "span",
+        { className: "ar-clip-ornament", "aria-hidden": "true" },
+        createPaperclipSvg(document),
+      ),
+    ),
+  );
+}
+
+/** Page 02: My AI Partners — 4 Vintage Robot Cards + 12-Month Chevron Ribbon + Scalloped Cache Sticker (1:1 02-partners.png). */
+function renderPartnersPage(document: Document, opts: RenderPageOptions): HTMLElement {
+  const { report, classification, ctx, theme, privacy, pageNumber } = opts;
+  const isNight = theme === "night";
+  const privacyActive = privacy.hideCost || privacy.maskNames;
+  const showSaved = canDisplayCacheSavedUsd(classification, privacy);
+  const partners = buildPartnerCardsModel(report, ctx.harnessName);
+  const chevrons = buildMonthlyDominantChevrons(report, partners, ctx.harnessName);
+
+  const tapeByVariant = ["blue", "gold", "mint", "purple"] as const;
+  const isSolo = partners.length === 1;
+
+  const robotGrid = h(
+    document,
+    "div",
+    { className: isSolo ? "ar-robot-grid is-solo" : "ar-robot-grid" },
+    ...partners.map((item) => {
+      const card = h(
+        document,
+        "div",
+        { className: `ar-robot-card is-v${item.variant}${isSolo ? " ar-robot-card--solo" : ""}` },
+        createWashiTape(document, tapeByVariant[item.variant], "ar-tape--top-center"),
+        h(
+          document,
+          "div",
+          { className: "ar-robot-card__frame" },
+          h(
+            document,
+            "div",
+            { className: "ar-robot-card__art" },
+            createRobotSvg(document, item.variant),
+          ),
+          h(
+            document,
+            "div",
+            { className: "ar-robot-card__meta" },
+            h(document, "div", { className: "ar-robot-card__name" }, item.label),
+            h(document, "span", { className: "ar-robot-card__rule", "aria-hidden": "true" }),
+            h(
+              document,
+              "strong",
+              { className: "ar-robot-card__pct" },
+              formatAnnualPercent(item.share, 0),
+            ),
+            isSolo
+              ? h(
+                  document,
+                  "div",
+                  { className: "ar-robot-card__solo-sub" },
+                  ctx.messages.partnersSoloSubtitle,
+                )
+              : null,
+          ),
+        ),
+      );
+      return card;
+    }),
+  );
+
+  // 12-month interlocking chevron ribbon colored by each month's dominant Harness
+  const chevronRibbon = h(
+    document,
+    "div",
+    {
+      className: "ar-month-chevrons",
+      role: "list",
+      "aria-label": fill(ctx.messages.migrationChartTitle, { count: Math.max(1, partners.length) }),
+    },
+    ...chevrons.map((entry) => {
+      const el = h(
+        document,
+        "span",
+        {
+          className: entry.color ? "ar-month-chevron" : "ar-month-chevron is-empty",
+          role: "listitem",
+          title: entry.harnessLabel ? `${entry.month}: ${entry.harnessLabel}` : String(entry.month),
+        },
+        String(entry.month),
+      );
+      if (entry.color) el.style.backgroundColor = entry.color;
+      return el;
+    }),
+  );
+
+  // Bottom 8-lobed scalloped teal "Cache Alchemist" sticker (or streak/requests for U3)
+  let bottomSticker: HTMLElement;
+  if (classification.visibility.showCacheHitRate && classification.cacheHitRatePercent !== null) {
+    bottomSticker = createScallopedSticker(document, {
+      variant: "wide",
+      theme,
+      kicker: ctx.messages.cacheBadgeTitle,
+      primary: fill(ctx.messages.cacheHitLabel, {
+        rate: formatAnnualPercent(classification.cacheHitRatePercent, 1),
+      }),
+      secondary: showSaved
+        ? fill(ctx.messages.cacheSavedLabel, {
+            saved: formatAnnualUsd(report.totals.cacheSavedUsd),
+          })
+        : null,
+      showCoins: true,
+      tapeVariant: "blue",
+    });
+  } else {
+    bottomSticker = createScallopedSticker(document, {
+      variant: "wide",
+      theme,
+      kicker: ctx.messages.streakLabel,
+      primary: fill(ctx.messages.streakUnit, {
+        count: formatAnnualInteger(report.streaks.longestStreak, ctx.locale),
+      }),
+      secondary: fill(ctx.messages.requestsUnit, {
+        count: formatAnnualInteger(report.totals.requests, ctx.locale),
+      }),
+      showCoins: false,
+      tapeVariant: "gold",
+    });
+  }
+
+  return h(
+    document,
+    "section",
+    { className: "ar-page ar-page--partners", "data-annual-page": "partners" },
+    renderScrapbookPageHeader(
+      document,
+      ctx.messages.eyebrow,
+      ctx.messages.partnersPageTitle,
+      String(pageNumber).padStart(2, "0"),
+      privacyActive,
+      ctx.messages.privacyOnBadge,
+      theme,
+    ),
+    robotGrid,
+    chevronRibbon,
+    h(
+      document,
+      "div",
+      { className: "ar-partners-bottom" },
+      createCornerStampPair(
+        document,
+        isNight ? "night-mountain" : "moon-mountain",
+        "pines-orange",
+        "ar-stamp-pair--inline",
+      ),
+      bottomSticker,
+      h(
+        document,
+        "span",
+        { className: "ar-clip-ornament", "aria-hidden": "true" },
+        createPaperclipSvg(document),
       ),
     ),
   );
 }
 
 function renderCreditsComputePage(document: Document, opts: RenderPageOptions): HTMLElement {
-  const { report, classification, ctx, privacy, pageNumber } = opts;
+  const { report, classification, ctx, theme, privacy, pageNumber } = opts;
   const credits = groupAnnualCreditsByHarness(report.credits, ctx);
   const topModels = report.byModel.slice(0, 4);
   const modelSum = topModels.reduce((acc, m) => acc + (m.requests || m.tokens), 0);
@@ -257,7 +464,7 @@ function renderCreditsComputePage(document: Document, opts: RenderPageOptions): 
       ? h(
           document,
           "div",
-          { className: "ar-note ar-note--yellow ar-note--punched-top" },
+          { className: "ar-note ar-note--yellow" },
           createWashiTape(document, "stripe", "ar-tape--top-center"),
           h(
             document,
@@ -361,14 +568,17 @@ function renderCreditsComputePage(document: Document, opts: RenderPageOptions): 
       String(pageNumber).padStart(2, "0"),
       privacyActive,
       ctx.messages.privacyOnBadge,
+      theme,
     ),
     h(document, "div", { className: "ar-two-col" }, creditsCard, modelsCard),
     folderFooter,
   );
 }
 
+/** Page 03: Five-Bucket Compute Ledger & Peak Performance (Day scrapbook + 07-night-data warm ticket & laurel emerald sticker). */
 function renderComputePage(document: Document, opts: RenderPageOptions): HTMLElement {
-  const { report, classification, ctx, privacy, pageNumber } = opts;
+  const { report, classification, ctx, theme, privacy, pageNumber } = opts;
+  const isNight = theme === "night";
   if (
     classification.profile === "U3_credits_unpriced" &&
     classification.visibility.showCredits &&
@@ -399,95 +609,86 @@ function renderComputePage(document: Document, opts: RenderPageOptions): HTMLEle
   const ledgerCard = h(
     document,
     "div",
-    { className: "ar-ledger-ticket" },
-    createWashiTape(document, "gold", "ar-tape--top-left"),
-    createWashiTape(document, "peach", "ar-tape--top-right"),
+    { className: "ar-ticket-wrap" },
+    createWashiTape(document, isNight ? "mint" : "gold", "ar-tape--ticket-tl"),
+    createWashiTape(document, isNight ? "gold" : "peach", "ar-tape--ticket-tr"),
     h(
       document,
       "div",
-      { className: "ar-ledger-ticket__kicker" },
-      fill(ctx.messages.computeTicketHeader, {
-        requests: formatAnnualInteger(report.totals.requests, ctx.locale),
-      }),
-    ),
-    h(
-      document,
-      "div",
-      { className: "ar-ledger-ticket__hero-row" },
-      h(document, "strong", { className: "ar-ledger-ticket__hero" }, heroLeft),
-      heroRight ? h(document, "span", { className: "ar-ledger-ticket__divider" }, "") : null,
-      heroRight ? h(document, "strong", { className: "ar-ledger-ticket__hero" }, heroRight) : null,
-    ),
-    classification.visibility.showFiveBuckets
-      ? createFiveBucketBar(document, report.totals, ctx)
-      : null,
-    classification.visibility.showCredits && credits.length > 0
-      ? h(
+      { className: "ar-ledger-ticket" },
+      h(
+        document,
+        "div",
+        { className: "ar-ledger-ticket__inner" },
+        h(
           document,
           "div",
-          { className: "ar-credits-inline" },
-          h(
-            document,
-            "div",
-            { className: "ar-credits-inline__title" },
-            ctx.messages.creditsCardTitle,
-          ),
-          ...credits.map((c) =>
-            h(
+          { className: "ar-ledger-ticket__kicker" },
+          fill(ctx.messages.computeTicketHeader, {
+            requests: formatAnnualInteger(report.totals.requests, ctx.locale),
+          }),
+        ),
+        h(
+          document,
+          "div",
+          { className: "ar-ledger-ticket__hero-row" },
+          h(document, "strong", { className: "ar-ledger-ticket__hero" }, heroLeft),
+          heroRight ? h(document, "span", { className: "ar-ledger-ticket__dot" }, "·") : null,
+          heroRight
+            ? h(document, "strong", { className: "ar-ledger-ticket__hero" }, heroRight)
+            : null,
+        ),
+        classification.visibility.showFiveBuckets
+          ? createFiveBucketBar(document, report.totals, ctx, { showShare: true })
+          : null,
+        classification.visibility.showCredits && credits.length > 0
+          ? h(
               document,
               "div",
-              { className: "ar-credits-inline__row" },
-              h(document, "span", {}, c.label),
-              h(document, "strong", {}, c.formatted),
-            ),
-          ),
-        )
-      : null,
+              { className: "ar-credits-inline" },
+              h(
+                document,
+                "div",
+                { className: "ar-credits-inline__title" },
+                ctx.messages.creditsCardTitle,
+              ),
+              ...credits.map((c) =>
+                h(
+                  document,
+                  "div",
+                  { className: "ar-credits-inline__row" },
+                  h(document, "span", {}, c.label),
+                  h(document, "strong", {}, c.formatted),
+                ),
+              ),
+            )
+          : null,
+      ),
+    ),
   );
 
-  const cacheCard =
+  const cacheSticker =
     classification.visibility.showCacheHitRate && classification.cacheHitRatePercent !== null
-      ? h(
-          document,
-          "div",
-          { className: "ar-medallion" },
-          createWashiTape(document, "blue", "ar-tape--top-center"),
-          h(document, "div", { className: "ar-medallion__ribbon" }, ctx.messages.cacheBadgeTitle),
-          h(
-            document,
-            "strong",
-            { className: "ar-medallion__big" },
-            fill(ctx.messages.cacheHitLabel, {
-              rate: formatAnnualPercent(classification.cacheHitRatePercent, 1),
-            }),
-          ),
-          showSaved
-            ? h(
-                document,
-                "div",
-                { className: "ar-medallion__sub" },
-                fill(ctx.messages.cacheOriginalVsActual, {
-                  orig: formatAnnualUsd(report.totals.costUsd + report.totals.cacheSavedUsd),
-                  actual: formatAnnualUsd(report.totals.costUsd),
-                }),
-              )
-            : h(
-                document,
-                "div",
-                { className: "ar-medallion__sub" },
-                fill(ctx.messages.cacheHitOnlySub, { year: report.year }),
-              ),
-          showSaved
-            ? h(
-                document,
-                "div",
-                { className: "ar-medallion__pill" },
-                fill(ctx.messages.cacheSavedLabel, {
-                  saved: formatAnnualUsd(report.totals.cacheSavedUsd),
-                }),
-              )
-            : null,
-        )
+      ? createScallopedSticker(document, {
+          variant: "wide",
+          theme,
+          kicker: isNight ? null : ctx.messages.cacheBadgeTitle,
+          primary: showSaved
+            ? fill(ctx.messages.cacheSavedLabel, {
+                saved: formatAnnualUsd(report.totals.cacheSavedUsd),
+              })
+            : fill(ctx.messages.cacheHitLabel, {
+                rate: formatAnnualPercent(classification.cacheHitRatePercent, 1),
+              }),
+          secondary: showSaved
+            ? fill(ctx.messages.cacheHitLabel, {
+                rate: formatAnnualPercent(classification.cacheHitRatePercent, 1),
+              })
+            : fill(ctx.messages.cacheHitOnlySub, { year: report.year }),
+          showCoins: !isNight,
+          withLaurels: isNight,
+          tapeVariant: isNight ? null : "blue",
+        })
       : null;
 
   const perf = report.performance;
@@ -553,7 +754,12 @@ function renderComputePage(document: Document, opts: RenderPageOptions): HTMLEle
           document,
           "div",
           { className: "ar-kraft-note" },
-          h(document, "span", { className: "ar-paperclip", "aria-hidden": "true" }),
+          h(
+            document,
+            "span",
+            { className: "ar-paperclip-pin", "aria-hidden": "true" },
+            createPaperclipSvg(document),
+          ),
           h(document, "h3", { className: "ar-kraft-note__title" }, ctx.messages.perfTitle),
           h(
             document,
@@ -572,19 +778,29 @@ function renderComputePage(document: Document, opts: RenderPageOptions): HTMLEle
       document,
       ctx.messages.eyebrow,
       fill(ctx.messages.computePageTitle, { year: report.year }),
-      String(pageNumber).padStart(2, "0"),
+      isNight ? ctx.messages.nightDataTab : String(pageNumber).padStart(2, "0"),
       privacyActive,
       ctx.messages.privacyOnBadge,
+      theme,
     ),
     ledgerCard,
-    cacheCard || perfCard
-      ? h(document, "div", { className: "ar-two-col ar-two-col--balanced" }, cacheCard, perfCard)
-      : null,
+    isNight
+      ? h(document, "div", { className: "ar-night-compute-bottom" }, perfCard, cacheSticker)
+      : cacheSticker || perfCard
+        ? h(
+            document,
+            "div",
+            { className: "ar-two-col ar-two-col--balanced" },
+            cacheSticker,
+            perfCard,
+          )
+        : null,
   );
 }
 
+/** Light newcomer partner page (U6) upgraded with vintage robot mascot card. */
 function renderLightPartnerPage(document: Document, opts: RenderPageOptions): HTMLElement {
-  const { report, classification, ctx, privacy, pageNumber } = opts;
+  const { report, classification, ctx, theme, privacy, pageNumber } = opts;
   const showSaved = canDisplayCacheSavedUsd(classification, privacy);
   const privacyActive = privacy.hideCost || privacy.maskNames;
   const topHarness = report.byHarness[0];
@@ -608,47 +824,57 @@ function renderLightPartnerPage(document: Document, opts: RenderPageOptions): HT
     ? h(
         document,
         "div",
-        { className: "ar-partner-card" },
-        createWashiTape(document, "gold", "ar-tape--top-left"),
-        createWashiTape(document, "gold", "ar-tape--top-right"),
+        { className: "ar-robot-card is-v0 ar-robot-card--solo" },
+        createWashiTape(document, "gold", "ar-tape--top-center"),
         h(
           document,
           "div",
-          { className: "ar-partner-card__kicker" },
-          ctx.messages.lightPartnerTitle,
-        ),
-        h(
-          document,
-          "div",
-          { className: "ar-partner-card__hero" },
-          `${ctx.harnessName(topHarness.harness)} · ${formatAnnualPercent(topHarnessShare, 0)}`,
-        ),
-        topModel
-          ? h(
+          { className: "ar-robot-card__frame" },
+          h(document, "div", { className: "ar-robot-card__art" }, createRobotSvg(document, 0)),
+          h(
+            document,
+            "div",
+            { className: "ar-robot-card__meta" },
+            h(
               document,
               "div",
-              { className: "ar-partner-card__line" },
-              fill(ctx.messages.lightFavoriteModel, {
-                model: ctx.modelName(topModel.model, topModel.harness),
-              }),
-            )
-          : null,
-        classification.cacheHitRatePercent !== null
-          ? h(
+              { className: "ar-partner-card__kicker" },
+              ctx.messages.lightPartnerTitle,
+            ),
+            h(
               document,
               "div",
-              { className: "ar-partner-card__line" },
-              `${fill(ctx.messages.lightCacheLine, {
-                rate: formatAnnualPercent(classification.cacheHitRatePercent, 1),
-              })}${
-                showSaved
-                  ? ` (${fill(ctx.messages.cacheSavedLabel, {
-                      saved: formatAnnualUsd(report.totals.cacheSavedUsd),
-                    })})`
-                  : ""
-              }`,
-            )
-          : null,
+              { className: "ar-robot-card__name" },
+              `${ctx.harnessName(topHarness.harness)} · ${formatAnnualPercent(topHarnessShare, 0)}`,
+            ),
+            topModel
+              ? h(
+                  document,
+                  "div",
+                  { className: "ar-partner-card__line" },
+                  fill(ctx.messages.lightFavoriteModel, {
+                    model: ctx.modelName(topModel.model, topModel.harness),
+                  }),
+                )
+              : null,
+            classification.cacheHitRatePercent !== null
+              ? h(
+                  document,
+                  "div",
+                  { className: "ar-partner-card__line" },
+                  `${fill(ctx.messages.lightCacheLine, {
+                    rate: formatAnnualPercent(classification.cacheHitRatePercent, 1),
+                  })}${
+                    showSaved
+                      ? ` (${fill(ctx.messages.cacheSavedLabel, {
+                          saved: formatAnnualUsd(report.totals.cacheSavedUsd),
+                        })})`
+                      : ""
+                  }`,
+                )
+              : null,
+          ),
+        ),
       )
     : null;
 
@@ -718,14 +944,17 @@ function renderLightPartnerPage(document: Document, opts: RenderPageOptions): HT
       String(pageNumber).padStart(2, "0"),
       privacyActive,
       ctx.messages.privacyOnBadge,
+      theme,
     ),
     partnerCard,
     h(document, "div", { className: "ar-two-col" }, projectSticky, rhythmSticky),
   );
 }
 
+/** Page 04: 365-Day Heatmap Wall & 24h Coding Clock (07-night-data warm serrated ticket in Night). */
 function renderCalendarPage(document: Document, opts: RenderPageOptions): HTMLElement {
-  const { report, classification, ctx, privacy, pageNumber } = opts;
+  const { report, classification, ctx, theme, privacy, pageNumber } = opts;
+  const isNight = theme === "night";
   const showUsd = canDisplayUsd(classification, privacy);
   const privacyActive = privacy.hideCost || privacy.maskNames;
   const archetype = resolveArchetypeDisplay(
@@ -738,30 +967,41 @@ function renderCalendarPage(document: Document, opts: RenderPageOptions): HTMLEl
   const heatmapCard = h(
     document,
     "div",
-    { className: "ar-looseleaf" },
-    createWashiTape(document, "gold", "ar-tape--top-left"),
-    createWashiTape(document, "blue", "ar-tape--top-right"),
+    { className: "ar-ticket-wrap" },
+    createWashiTape(document, isNight ? "mint" : "gold", "ar-tape--ticket-tl"),
+    createWashiTape(document, isNight ? "gold" : "blue", "ar-tape--ticket-br"),
+    isNight ? createPostageStamp(document, "night-mountain", "ar-stamp-tile--floating-tr") : null,
     h(
       document,
       "div",
-      { className: "ar-looseleaf__header" },
+      { className: "ar-looseleaf" },
       h(
         document,
-        "h3",
-        { className: "ar-looseleaf__title" },
-        fill(ctx.messages.heatmapTitle, { year: report.year }),
-      ),
-      h(
-        document,
-        "span",
-        { className: "ar-pill-coral" },
-        fill(ctx.messages.heatmapSummary, {
-          active: formatAnnualInteger(report.streaks.activeDays, ctx.locale),
-          streak: formatAnnualInteger(report.streaks.longestStreak, ctx.locale),
-        }),
+        "div",
+        { className: "ar-looseleaf__inner" },
+        h(
+          document,
+          "div",
+          { className: "ar-looseleaf__header" },
+          h(
+            document,
+            "h3",
+            { className: "ar-looseleaf__title" },
+            fill(ctx.messages.heatmapTitle, { year: report.year }),
+          ),
+          h(
+            document,
+            "span",
+            { className: "ar-pill-coral" },
+            fill(ctx.messages.heatmapSummary, {
+              active: formatAnnualInteger(report.streaks.activeDays, ctx.locale),
+              streak: formatAnnualInteger(report.streaks.longestStreak, ctx.locale),
+            }),
+          ),
+        ),
+        createHeatmapCalendar(document, report, ctx, { showUsd }),
       ),
     ),
-    createHeatmapCalendar(document, report, ctx, { showUsd }),
   );
 
   const peakDay = report.streaks.peakDay;
@@ -842,9 +1082,10 @@ function renderCalendarPage(document: Document, opts: RenderPageOptions): HTMLEl
       document,
       ctx.messages.eyebrow,
       ctx.messages.calendarPageTitle,
-      String(pageNumber).padStart(2, "0"),
+      isNight ? ctx.messages.nightDataTab : String(pageNumber).padStart(2, "0"),
       privacyActive,
       ctx.messages.privacyOnBadge,
+      theme,
     ),
     heatmapCard,
     peakCard || clockCard
@@ -854,7 +1095,7 @@ function renderCalendarPage(document: Document, opts: RenderPageOptions): HTMLEl
   );
 }
 
-/** Renders one dynamic story page matching `pageId`. */
+/** Renders one dynamic vertical scrapbook story page matching `pageId`. */
 export function renderAnnualReportStoryPage(
   document: Document,
   pageId: AnnualReportPageId,
@@ -865,6 +1106,8 @@ export function renderAnnualReportStoryPage(
       return renderEmptyPage(document, opts);
     case "ticket":
       return renderTicketPage(document, opts);
+    case "partners":
+      return renderPartnersPage(document, opts);
     case "compute":
       return renderComputePage(document, opts);
     case "light-partner":

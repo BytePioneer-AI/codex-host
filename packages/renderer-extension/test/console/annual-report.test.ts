@@ -473,6 +473,7 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     expect(u1Class.profile).toBe("U1_multi_agent");
     expect(buildAnnualPagePlan(u1, u1Class)).toEqual([
       "ticket",
+      "partners",
       "compute",
       "calendar",
       "migration",
@@ -517,7 +518,7 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
 
     // Walk every story page and verify zero '$' appears anywhere
     const dots = [...dialog.element.querySelectorAll<HTMLButtonElement>("[data-annual-dot]")];
-    expect(dots.length).toBeGreaterThanOrEqual(3);
+    expect(dots.length).toBeGreaterThanOrEqual(4);
     let sawCredits = false;
     for (const dot of dots) {
       dot.click();
@@ -529,10 +530,9 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     }
     expect(sawCredits).toBe(true);
 
-    // Also verify 16:9 spread view contains zero '$'
-    dialog.element.querySelector<HTMLButtonElement>('[data-annual-view-btn="spread"]')?.click();
-    expect(dialog.element.querySelector('[data-annual-view="spread"]')).not.toBeNull();
-    expect(dialog.element.textContent ?? "").not.toContain("$");
+    // Confirm 16:9 spread controls are completely removed
+    expect(dialog.element.querySelector('[data-annual-view-btn="spread"]')).toBeNull();
+    expect(dialog.element.querySelector('[data-annual-export="spread"]')).toBeNull();
     controller.abort();
   });
 
@@ -564,7 +564,7 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
 
     const dots = [...dialog.element.querySelectorAll<HTMLButtonElement>("[data-annual-dot]")];
-    expect(dots.length).toBe(7);
+    expect(dots.length).toBe(8);
 
     let sawMaskedProject = false;
     let sawMaskedSession = false;
@@ -586,12 +586,10 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     expect(sawMaskedSession).toBe(true);
     expect(sawMaskedMachine).toBe(true);
 
-    // Verify 16:9 spread view respects privacy redaction as well
-    dialog.element.querySelector<HTMLButtonElement>('[data-annual-view-btn="spread"]')?.click();
-    const spreadText = dialog.element.textContent ?? "";
-    expect(spreadText).not.toContain("$");
-    expect(spreadText).not.toContain("secret-alpha-repo");
-    expect(spreadText).toContain("核心项目 A");
+    // Poster page renders privacy shield badge, anonymized bars, and triple mini-stubs
+    dialog.element.querySelector<HTMLButtonElement>('[data-annual-dot="poster"]')?.click();
+    expect(dialog.element.querySelector('[data-privacy-shield="active"]')).not.toBeNull();
+    expect(dialog.element.querySelectorAll(".ar-stub-triple .ar-mini-stub").length).toBe(3);
     controller.abort();
   });
 
@@ -679,7 +677,9 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     // Keyboard ArrowRight / ArrowLeft
     expect(dialog.element.querySelector('[data-annual-page="ticket"]')).not.toBeNull();
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-    expect(dialog.element.querySelector('[data-annual-page="compute"]')).not.toBeNull();
+    expect(dialog.element.querySelector('[data-annual-page="partners"]')).not.toBeNull();
+    expect(dialog.element.querySelectorAll(".ar-robot-card").length).toBe(4);
+    expect(dialog.element.querySelectorAll(".ar-month-chevron").length).toBe(12);
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
     expect(dialog.element.querySelector('[data-annual-page="ticket"]')).not.toBeNull();
 
@@ -689,7 +689,7 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     controller.abort();
   });
 
-  it("renders 2x PNG canvases for 9:16 poster and 16:9 spread while honoring privacy redaction", async () => {
+  it("renders 2x PNG vertical poster canvas while honoring privacy redaction and midnight visuals", async () => {
     const drawnTexts: string[] = [];
     const fakeCtx = {
       scale: vi.fn(),
@@ -701,7 +701,9 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       lineTo: vi.fn(),
       arcTo: vi.fn(),
       arc: vi.fn(),
+      ellipse: vi.fn(),
       quadraticCurveTo: vi.fn(),
+      bezierCurveTo: vi.fn(),
       fill: vi.fn(),
       stroke: vi.fn(),
       clip: vi.fn(),
@@ -752,39 +754,38 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       projectName: (p) => p.split("/").at(-1) ?? p,
     };
 
-    const posterCanvas = renderAnnualReportToCanvas({
-      report,
-      classification,
-      ctx,
-      theme: "night",
-      privacy: { hideCost: true, maskNames: true },
-      format: "poster",
-      scale: 2,
-      document,
-    });
-    expect(posterCanvas.width).toBe(1080);
-    expect(posterCanvas.height).toBe(1920);
-
-    const spreadCanvas = renderAnnualReportToCanvas({
+    const privacyCanvas = renderAnnualReportToCanvas({
       report,
       classification,
       ctx,
       theme: "day",
       privacy: { hideCost: true, maskNames: true },
-      format: "spread",
       scale: 2,
       document,
     });
-    expect(spreadCanvas.width).toBe(2560);
-    expect(spreadCanvas.height).toBe(1440);
+    expect(privacyCanvas.width).toBe(1080);
+    expect(privacyCanvas.height).toBe(1920);
 
     // Assert zero cost or real project leakage in Canvas 2D draw calls
-    const allCanvasText = drawnTexts.join("\n");
-    expect(allCanvasText).not.toContain("$");
-    expect(allCanvasText).not.toContain("secret-alpha-repo");
-    expect(allCanvasText).not.toContain("billing-core");
-    expect(allCanvasText).toContain("核心项目 A");
-    expect(allCanvasText).toContain("多核调度官");
+    const privacyText = drawnTexts.join("\n");
+    expect(privacyText).not.toContain("$");
+    expect(privacyText).not.toContain("secret-alpha-repo");
+    expect(privacyText).not.toContain("billing-core");
+    expect(privacyText).toContain("核心项目 A");
+    expect(privacyText).toContain("多核调度官");
+
+    // Also render Midnight non-privacy poster
+    const midnightCanvas = renderAnnualReportToCanvas({
+      report,
+      classification,
+      ctx,
+      theme: "night",
+      privacy: { hideCost: false, maskNames: false },
+      scale: 2,
+      document,
+    });
+    expect(midnightCanvas.width).toBe(1080);
+    expect(midnightCanvas.height).toBe(1920);
 
     const blob = await renderAnnualReportPngBlob({
       report,
@@ -792,14 +793,11 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       ctx,
       theme: "day",
       privacy: { hideCost: false, maskNames: false },
-      format: "poster",
       scale: 2,
       document,
     });
     expect(blob.type).toBe("image/png");
-    expect(annualReportFileName(2026, "poster", "night")).toBe(
-      "codexhost-annual-journal-2026-poster-night.png",
-    );
+    expect(annualReportFileName(2026, "night")).toBe("codexhost-annual-journal-2026-night.png");
   });
 
   it("mounts Annual Journal trigger button on the Usage Statistics page", async () => {

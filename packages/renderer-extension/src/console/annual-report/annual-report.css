@@ -1,7 +1,7 @@
 /*
- * CodexHost Annual Journal — Tactile Scrapbook & Ticket Collage Stylesheet.
+ * CodexHost Annual Journal — Unified Vertical Scrapbook & Ticket Collage Stylesheet.
  * Dual skins: Day Cream Graph Paper ([data-ar-theme="day"]) & Midnight Starlight ([data-ar-theme="night"]).
- * Compatible with Shadow DOM (Desktop Settings, Standalone Web, Local Console) & 390px mobile viewports.
+ * Single vertical portrait experience across Desktop (centered) & Mobile (390px full-width).
  */
 
 /* Usage page entry trigger button */
@@ -36,11 +36,11 @@
   outline-offset: 2px;
 }
 
-/* Modal container */
-.console-annual-dialog {
+/* Modal container — suppress UA blue/yellow focus outline on <dialog> itself */
+dialog.console-annual-dialog {
   box-sizing: border-box;
   max-width: calc(100vw - 24px);
-  max-height: calc(100dvh - 20px);
+  max-height: calc(100dvh - 18px);
   margin: auto;
   padding: 0;
   overflow: hidden;
@@ -48,20 +48,23 @@
   background: transparent;
   border: 0;
   outline: none;
+  box-shadow: none;
 }
 
-.console-annual-dialog:focus,
-.console-annual-dialog:focus-visible {
+dialog.console-annual-dialog:focus,
+dialog.console-annual-dialog:focus-visible {
   outline: none;
+  border: 0;
+  box-shadow: none;
 }
 
-.console-annual-dialog::backdrop {
-  background: rgb(12 18 28 / 68%);
+dialog.console-annual-dialog::backdrop {
+  background: rgb(10 16 26 / 70%);
   -webkit-backdrop-filter: blur(7px);
   backdrop-filter: blur(7px);
 }
 
-.console-annual-dialog[open] {
+dialog.console-annual-dialog[open] {
   animation: ar-dialog-enter 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -78,37 +81,40 @@
 }
 
 .ar-shell {
-  --ar-paper-bg: #f8f4ea;
-  --ar-paper-grid: rgb(130 114 90 / 12%);
-  --ar-ink: #1c2d42;
-  --ar-muted: #6c6152;
-  --ar-card-bg: #fffdf7;
-  --ar-card-border: rgb(130 114 90 / 24%);
-  --ar-yellow-bg: #fbf0be;
-  --ar-mint-bg: #dff2e5;
-  --ar-folder-bg: #e4ceb0;
-  --ar-folder-border: #c5a983;
-  --ar-ticket-bg: #fcf6e8;
-  --ar-ticket-ink: #1c2d42;
-  --ar-ticket-muted: #5d5346;
+  --ar-paper-bg: #f8f3e8;
+  --ar-paper-grid: rgb(138 122 98 / 12%);
+  --ar-ink: #1a2d44;
+  --ar-muted: #665c4e;
+  --ar-card-bg: #fffcf4;
+  --ar-card-border: rgb(138 122 98 / 26%);
+  --ar-yellow-bg: #fceea8;
+  --ar-mint-bg: #dcf1e6;
+  --ar-folder-bg: #e7d4b7;
+  --ar-folder-border: #c5a882;
+  --ar-ticket-bg: #faf3e3;
+  --ar-ticket-ink: #1a2d44;
+  --ar-ticket-muted: #5a5144;
   --ar-accent-blue: #2b6096;
-  --ar-accent-teal: #3a9488;
+  --ar-accent-teal: #34847b;
   --ar-accent-orange: #dc7038;
-  --ar-accent-crimson: #b83b2e;
-  --ar-accent-gold: #d59f35;
-  --ar-shadow: 0 10px 24px -8px rgb(42 34 24 / 16%), 0 2px 6px rgb(42 34 24 / 8%);
-  --ar-heat-0: #ebe6da;
-  --ar-heat-1: #bfd6e7;
-  --ar-heat-2: #76a6cc;
-  --ar-heat-3: #eb9a74;
-  --ar-heat-4: #dc6140;
+  --ar-accent-purple: #8464b3;
+  --ar-accent-crimson: #b8372c;
+  --ar-accent-gold: #d49f35;
+  --ar-shadow: 0 10px 22px -8px rgb(42 32 20 / 18%), 0 2px 6px rgb(42 32 20 / 8%);
+  --ar-drop-shadow: drop-shadow(0 8px 14px rgb(40 30 18 / 18%))
+    drop-shadow(0 2px 3px rgb(40 30 18 / 10%));
+  --ar-heat-0: #eae4d6;
+  --ar-heat-1: #5a9bc4;
+  --ar-heat-2: #52b09c;
+  --ar-heat-3: #e8a44d;
+  --ar-heat-4: #dd643c;
 
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
-  width: min(560px, calc(100vw - 24px));
-  max-height: calc(100dvh - 20px);
+  gap: 9px;
+  width: min(544px, calc(100vw - 24px));
+  max-height: calc(100dvh - 18px);
   overflow: hidden;
   font-family:
     -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
@@ -116,38 +122,37 @@
   font-variant-numeric: tabular-nums;
 }
 
-.ar-shell.is-spread {
-  width: min(1140px, calc(100vw - 28px));
-}
-
 .ar-shell[data-ar-theme="night"] {
-  --ar-paper-bg: #101e33;
-  --ar-paper-grid: rgb(166 196 232 / 9%);
-  --ar-ink: #f5efe0;
-  --ar-muted: #9eb5d1;
-  --ar-card-bg: #162a46;
-  --ar-card-border: rgb(132 174 218 / 26%);
-  --ar-yellow-bg: #263954;
-  --ar-mint-bg: #1a3a42;
-  --ar-folder-bg: #1e334f;
-  --ar-folder-border: #4d7096;
-  --ar-ticket-bg: #f6eedc;
-  --ar-ticket-ink: #1c2d42;
-  --ar-ticket-muted: #5d5346;
-  --ar-accent-blue: #5c9ce0;
-  --ar-accent-teal: #4ab9a6;
-  --ar-accent-orange: #eb8549;
-  --ar-accent-crimson: #e77164;
-  --ar-accent-gold: #f0ca72;
-  --ar-shadow: 0 14px 30px -8px rgb(0 0 0 / 52%), 0 2px 8px rgb(0 0 0 / 32%);
-  --ar-heat-0: #1c324e;
-  --ar-heat-1: #2f6c8a;
-  --ar-heat-2: #4ab09c;
-  --ar-heat-3: #e6a74c;
-  --ar-heat-4: #e46b47;
+  --ar-paper-bg: #0f2038;
+  --ar-paper-grid: rgb(164 198 238 / 9%);
+  --ar-ink: #f6efe0;
+  --ar-muted: #9eb7d4;
+  --ar-card-bg: #142945;
+  --ar-card-border: rgb(138 182 224 / 28%);
+  --ar-yellow-bg: #263c59;
+  --ar-mint-bg: #173a42;
+  --ar-folder-bg: #1d324e;
+  --ar-folder-border: #4d7098;
+  --ar-ticket-bg: #f7eedc;
+  --ar-ticket-ink: #1a2d44;
+  --ar-ticket-muted: #5a5144;
+  --ar-accent-blue: #5294da;
+  --ar-accent-teal: #49bca8;
+  --ar-accent-orange: #ea8447;
+  --ar-accent-purple: #9e7fd4;
+  --ar-accent-crimson: #e76c5e;
+  --ar-accent-gold: #f1cc72;
+  --ar-shadow: 0 14px 30px -8px rgb(0 0 0 / 54%), 0 2px 8px rgb(0 0 0 / 32%);
+  --ar-drop-shadow: drop-shadow(0 10px 18px rgb(0 0 0 / 46%))
+    drop-shadow(0 2px 4px rgb(0 0 0 / 28%));
+  --ar-heat-0: #e7dfd0;
+  --ar-heat-1: #3e87c4;
+  --ar-heat-2: #52b89a;
+  --ar-heat-3: #eca445;
+  --ar-heat-4: #df6135;
 }
 
-/* Floating top toolbar */
+/* Streamlined floating top toolbar */
 .ar-toolbar {
   display: flex;
   align-items: center;
@@ -172,7 +177,7 @@
   gap: 2px;
   max-width: 100%;
   padding: 3px;
-  background: light-dark(rgb(255 255 255 / 92%), rgb(28 32 42 / 92%));
+  background: light-dark(rgb(255 255 255 / 92%), rgb(26 32 44 / 92%));
   border: 1px solid light-dark(rgb(15 23 42 / 12%), rgb(255 255 255 / 14%));
   border-radius: 999px;
   box-shadow: 0 4px 14px -4px rgb(0 0 0 / 22%);
@@ -205,8 +210,8 @@
 .ar-pill-btn[aria-pressed="true"] {
   color: light-dark(#18181b, #ffffff);
   font-weight: 600;
-  background: light-dark(#f2ece0, rgb(255 255 255 / 14%));
-  border-color: light-dark(rgb(130 114 90 / 28%), rgb(255 255 255 / 20%));
+  background: light-dark(#f2ece0, rgb(255 255 255 / 15%));
+  border-color: light-dark(rgb(130 114 90 / 28%), rgb(255 255 255 / 22%));
 }
 
 .ar-pill-btn--privacy[aria-pressed="true"] {
@@ -223,7 +228,7 @@
   height: 32px;
   padding: 0;
   color: light-dark(#52525b, #c5cedc);
-  background: light-dark(rgb(255 255 255 / 92%), rgb(28 32 42 / 92%));
+  background: light-dark(rgb(255 255 255 / 92%), rgb(26 32 44 / 92%));
   border: 1px solid light-dark(rgb(15 23 42 / 12%), rgb(255 255 255 / 14%));
   border-radius: 999px;
   box-shadow: 0 4px 14px -4px rgb(0 0 0 / 22%);
@@ -239,7 +244,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   width: 100%;
   min-height: 0;
   flex: 1 1 auto;
@@ -255,7 +260,7 @@
   background-image:
     linear-gradient(to right, var(--ar-paper-grid) 1px, transparent 1px),
     linear-gradient(to bottom, var(--ar-paper-grid) 1px, transparent 1px);
-  background-size: 22px 22px;
+  background-size: 20px 20px;
   border-radius: 16px;
   box-shadow: var(--ar-shadow);
 }
@@ -284,7 +289,7 @@
   border-radius: 999px;
 }
 
-/* HTML span pulse dot (never attached to <svg>, paused when window hidden via --dsh-anim-play-state) */
+/* HTML span pulse dot (never attached to <svg>, paused when hidden via --dsh-anim-play-state) */
 .ar-pulse-dot {
   display: inline-block;
   width: 8px;
@@ -346,6 +351,7 @@
   box-sizing: border-box;
   flex: 0 1 auto;
   width: 100%;
+  max-width: 452px;
   min-width: 0;
   max-height: 100%;
   overflow-x: hidden;
@@ -356,51 +362,30 @@
   background-image:
     linear-gradient(to right, var(--ar-paper-grid) 1px, transparent 1px),
     linear-gradient(to bottom, var(--ar-paper-grid) 1px, transparent 1px);
-  background-size: 22px 22px;
+  background-size: 20px 20px;
   border: 1px solid var(--ar-card-border);
-  border-radius: 16px;
+  border-radius: 18px;
   box-shadow:
-    0 22px 46px -14px rgb(0 0 0 / 42%),
+    0 22px 46px -14px rgb(0 0 0 / 44%),
     inset 0 1px 0 rgb(255 255 255 / 22%);
 }
 
-.ar-paper-frame--story {
-  max-width: 472px;
-}
-
-.ar-paper-frame--spread {
-  max-width: 1120px;
-  background-image:
-    linear-gradient(
-      90deg,
-      transparent 0%,
-      transparent 48.2%,
-      rgb(56 42 26 / 9%) 49.8%,
-      rgb(255 255 255 / 20%) 50.4%,
-      transparent 52%,
-      transparent 100%
-    ),
-    linear-gradient(to right, var(--ar-paper-grid) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--ar-paper-grid) 1px, transparent 1px);
-  background-size:
-    100% 100%,
-    22px 22px,
-    22px 22px;
-}
-
-/* Individual story page */
+/* Individual vertical scrapbook page */
 .ar-page {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 20px 20px 22px;
+  gap: 13px;
+  padding: 18px 20px 20px;
   min-width: 0;
 }
 
+/* Unified Journal Header + Kraft Ticket Tab + Dotted Map Trail */
 .ar-page__header {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   text-align: center;
 }
 
@@ -411,76 +396,142 @@
   gap: 8px;
 }
 
+.ar-page__eyebrow-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .ar-page__eyebrow {
-  color: var(--ar-muted);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-}
-
-.ar-page__tab {
-  padding: 3px 10px;
-  color: light-dark(#523d23, #f5efe0);
-  font-size: 12px;
-  font-weight: 700;
-  background: var(--ar-folder-bg);
-  border: 1px dashed var(--ar-folder-border);
-  border-radius: 5px;
-}
-
-.ar-page__title {
-  margin: 0;
   color: var(--ar-ink);
-  font-size: 22px;
+  font-size: 13px;
   font-weight: 800;
-  line-height: 1.25;
-  letter-spacing: -0.015em;
+  letter-spacing: 0.02em;
+  opacity: 0.9;
+}
+
+.ar-night-moon {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  filter: drop-shadow(0 0 6px rgb(247 220 132 / 55%));
+}
+
+.ar-night-constellation {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 44px;
+  height: 36px;
+  pointer-events: none;
+  opacity: 0.85;
+}
+
+/* Tilted kraft paper page-number tab with perforated vertical seam */
+.ar-page__tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px 4px 10px;
+  color: #1f2e40;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  background: #eadbc1;
+  border: 1px solid rgb(164 140 106 / 55%);
+  border-radius: 3px;
+  box-shadow: 0 3px 6px rgb(40 30 16 / 16%);
+  transform: rotate(-4deg);
+}
+
+.ar-page__tab-seam {
+  display: inline-block;
+  width: 0;
+  height: 14px;
+  border-left: 1.5px dashed rgb(96 78 52 / 52%);
 }
 
 .ar-privacy-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 9px;
-  color: var(--ar-accent-teal);
-  font-size: 11px;
-  font-weight: 700;
-  background: color-mix(in srgb, var(--ar-accent-teal) 15%, var(--ar-card-bg));
-  border: 1px solid color-mix(in srgb, var(--ar-accent-teal) 45%, transparent);
+  gap: 5px;
+  padding: 4px 11px;
+  color: #184e43;
+  font-size: 11.5px;
+  font-weight: 800;
+  background: #b8e4c9;
+  border: 1.5px solid #59a47e;
   border-radius: 999px;
+  box-shadow: 0 3px 8px rgb(24 78 67 / 14%);
+}
+
+.ar-page__title-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 18px;
+}
+
+.ar-page__title {
+  margin: 0;
+  color: var(--ar-ink);
+  font-size: 24px;
+  font-weight: 900;
+  line-height: 1.22;
+  letter-spacing: -0.015em;
+}
+
+.ar-page__trail {
+  display: flex;
+  justify-content: center;
+  margin-top: -2px;
+  pointer-events: none;
+}
+
+.ar-map-trail {
+  display: block;
+  width: 196px;
+  height: 22px;
 }
 
 /* Washi tape strips */
 .ar-tape {
   position: absolute;
-  width: 64px;
+  width: 66px;
   height: 16px;
   pointer-events: none;
-  z-index: 2;
-  opacity: 0.82;
+  z-index: 4;
+  opacity: 0.85;
+  border-radius: 1px;
 }
 
 .ar-tape--blue {
-  background: rgb(142 188 224 / 62%);
+  background: rgb(146 192 226 / 68%);
 }
 
 .ar-tape--gold {
-  background: rgb(232 198 124 / 64%);
+  background: rgb(236 202 122 / 72%);
 }
 
 .ar-tape--peach {
-  background: rgb(236 168 134 / 60%);
+  background: rgb(240 176 140 / 68%);
 }
 
 .ar-tape--mint {
-  background: rgb(146 206 184 / 62%);
+  background: rgb(140 206 184 / 70%);
+}
+
+.ar-tape--purple {
+  background: rgb(184 166 218 / 70%);
 }
 
 .ar-tape--stripe {
   background: repeating-linear-gradient(
     -45deg,
-    rgb(220 198 158 / 68%) 0 5px,
-    rgb(250 244 232 / 72%) 5px 10px
+    rgb(224 202 162 / 72%) 0 5px,
+    rgb(252 246 234 / 76%) 5px 10px
   );
 }
 
@@ -492,57 +543,141 @@
 
 .ar-tape--top-left {
   top: -6px;
-  left: -12px;
+  left: -10px;
   transform: rotate(-28deg);
 }
 
 .ar-tape--top-right {
   top: -6px;
-  right: -12px;
+  right: -10px;
   transform: rotate(28deg);
 }
 
-.ar-tape--bottom-right {
-  bottom: -6px;
-  right: -10px;
-  transform: rotate(-22deg);
+.ar-tape--ticket-tl {
+  top: 2px;
+  left: -14px;
+  width: 76px;
+  height: 18px;
+  transform: rotate(-32deg);
+}
+
+.ar-tape--ticket-tr {
+  top: 0;
+  right: -12px;
+  width: 72px;
+  height: 17px;
+  transform: rotate(26deg);
+}
+
+.ar-tape--ticket-br {
+  bottom: 0;
+  right: -12px;
+  width: 74px;
+  height: 17px;
+  transform: rotate(-30deg);
+}
+
+.ar-tape--top-right-cal {
+  top: -6px;
+  right: 8px;
+  width: 48px;
+  height: 14px;
+  transform: rotate(24deg);
+}
+
+.ar-tape--ribbon-tl {
+  top: -6px;
+  left: 4px;
+  width: 42px;
+  height: 12px;
+  transform: rotate(-18deg);
+}
+
+.ar-tape--ribbon-tr {
+  top: -6px;
+  right: 6px;
+  width: 42px;
+  height: 12px;
+  transform: rotate(22deg);
 }
 
 .ar-tape--strip-left {
   top: 50%;
-  left: -14px;
-  width: 28px;
-  height: 36px;
+  left: -12px;
+  width: 24px;
+  height: 34px;
   transform: translateY(-50%) rotate(4deg);
 }
 
 .ar-tape--strip-right {
   top: 50%;
-  right: -14px;
-  width: 28px;
-  height: 36px;
+  right: -12px;
+  width: 24px;
+  height: 34px;
   transform: translateY(-50%) rotate(-4deg);
 }
 
-/* Boarding Train Ticket */
+/* ============================================================================
+ * AUTHENTIC PERFORATED / SERRATED TICKET EDGES (01, 04, 06, 07)
+ * Parent .ar-ticket-wrap applies drop-shadow along the real perforated contour.
+ * ============================================================================ */
+.ar-ticket-wrap {
+  position: relative;
+  filter: var(--ar-drop-shadow);
+}
+
+.ar-ticket-wrap--tilted {
+  transform: rotate(-1.3deg);
+}
+
+.ar-ticket,
+.ar-ledger-ticket,
+.ar-mini-stub,
+.ar-relay-slip,
+.ar-shell[data-ar-theme="night"] .ar-looseleaf {
+  -webkit-mask-image:
+    radial-gradient(circle at 0 7px, transparent 3.8px, #000 4.1px),
+    radial-gradient(circle at 100% 7px, transparent 3.8px, #000 4.1px),
+    radial-gradient(circle at 0 50%, transparent 10.5px, #000 10.9px),
+    radial-gradient(circle at 100% 50%, transparent 10.5px, #000 10.9px);
+  -webkit-mask-size:
+    100% 14px,
+    100% 14px,
+    100% 100%,
+    100% 100%;
+  -webkit-mask-repeat: repeat-y, repeat-y, no-repeat, no-repeat;
+  -webkit-mask-composite: source-in, source-in, source-in;
+  mask-image:
+    radial-gradient(circle at 0 7px, transparent 3.8px, #000 4.1px),
+    radial-gradient(circle at 100% 7px, transparent 3.8px, #000 4.1px),
+    radial-gradient(circle at 0 50%, transparent 10.5px, #000 10.9px),
+    radial-gradient(circle at 100% 50%, transparent 10.5px, #000 10.9px);
+  mask-size:
+    100% 14px,
+    100% 14px,
+    100% 100%,
+    100% 100%;
+  mask-repeat: repeat-y, repeat-y, no-repeat, no-repeat;
+  mask-composite: intersect;
+}
+
 .ar-ticket {
   position: relative;
-  padding: 9px;
-  border-radius: 12px;
-  box-shadow: var(--ar-shadow);
-  transform: rotate(-0.8deg);
+  padding: 10px 14px;
+  border-radius: 6px;
 }
 
 .ar-ticket--blue {
-  background: #2b6096;
+  background: #2f659c;
 }
 
 .ar-ticket--teal {
-  background: #3f8f85;
+  background: #37877d;
 }
 
-.ar-ticket--poster {
-  background: #d89648;
+.ar-ticket--night-cream {
+  background: #f7eedc;
+  padding: 9px 14px;
 }
 
 .ar-ticket__inner {
@@ -550,147 +685,628 @@
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  padding: 14px 16px 12px;
+  padding: 12px 14px 10px;
   color: var(--ar-ticket-ink);
   text-align: center;
   background: var(--ar-ticket-bg);
-  border: 1.5px dashed rgb(43 96 150 / 45%);
-  border-radius: 7px;
+  border: 2px solid #dc733b;
+  border-radius: 5px;
+  box-shadow:
+    inset 0 0 0 3px var(--ar-ticket-bg),
+    inset 0 0 0 4.2px rgb(220 115 59 / 50%);
 }
 
 .ar-ticket__kicker {
-  color: var(--ar-ticket-muted);
-  font-size: 12.5px;
-  font-weight: 700;
+  color: #1c3654;
+  font-size: 13.5px;
+  font-weight: 800;
   letter-spacing: 0.04em;
 }
 
+.ar-ticket__rule {
+  width: 78%;
+  height: 1.5px;
+  background: #2f659c;
+  opacity: 0.55;
+}
+
 .ar-ticket__hero {
-  color: var(--ar-ticket-ink);
-  font-size: 26px;
-  font-weight: 800;
-  line-height: 1.15;
+  color: #162e49;
+  font-size: 27px;
+  font-weight: 900;
+  line-height: 1.12;
   letter-spacing: -0.02em;
 }
 
 .ar-ticket__sub {
   color: var(--ar-ticket-muted);
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: 700;
+}
+
+.ar-ticket__sub--strong {
+  color: #1a3350;
+  font-size: 15px;
+  font-weight: 800;
 }
 
 .ar-ticket__art {
   width: 100%;
-  margin-top: 4px;
+  margin-top: 3px;
 }
 
 .ar-train-svg {
   display: block;
   width: 100%;
   height: auto;
-  border-radius: 6px;
+  border-radius: 5px;
 }
 
-/* Twin mini stubs */
+/* Twin & Triple Serrated Mini Stubs (01 & 06) */
 .ar-stub-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
-.ar-mini-stub {
+.ar-stub-triple {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ar-mini-stub-wrap {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 14px 12px;
-  text-align: center;
-  border-radius: 10px;
-  box-shadow: var(--ar-shadow);
+  filter: var(--ar-drop-shadow);
+}
+
+.ar-mini-stub-wrap--left {
+  transform: rotate(-1.5deg);
+}
+
+.ar-mini-stub-wrap--right {
+  transform: rotate(1.3deg);
+}
+
+.ar-mini-stub-wrap--triple:nth-child(1) {
+  transform: rotate(-1.1deg);
+}
+
+.ar-mini-stub-wrap--triple:nth-child(3) {
+  transform: rotate(1.1deg);
+}
+
+.ar-mini-stub {
+  padding: 6px 10px;
+  border-radius: 4px;
 }
 
 .ar-mini-stub--yellow {
-  color: #1c2d42;
+  color: #1a2d44;
   background: #fbf0be;
-  border: 1.5px dashed rgb(196 154 58 / 55%);
-  transform: rotate(-1.2deg);
 }
 
 .ar-mini-stub--sky {
-  color: #1c2d42;
-  background: #dcebf5;
-  border: 1.5px dashed rgb(62 122 172 / 48%);
-  transform: rotate(1.1deg);
+  color: #1a2d44;
+  background: #d9eaf6;
+}
+
+.ar-mini-stub--lavender {
+  color: #1a2d44;
+  background: #e9e0f6;
+}
+
+.ar-mini-stub__inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 8px 8px;
+  text-align: center;
+  border: 1.5px solid rgb(28 45 66 / 22%);
+  border-radius: 4px;
+}
+
+.ar-mini-stub--yellow .ar-mini-stub__inner {
+  border-color: rgb(206 154 46 / 55%);
+}
+
+.ar-mini-stub--sky .ar-mini-stub__inner {
+  border-color: rgb(56 120 174 / 48%);
+}
+
+.ar-mini-stub--lavender .ar-mini-stub__inner {
+  border-color: rgb(132 100 179 / 48%);
 }
 
 .ar-mini-stub__label {
   font-size: 12px;
-  font-weight: 600;
-  opacity: 0.78;
+  font-weight: 700;
+  opacity: 0.85;
 }
 
 .ar-mini-stub__val {
   font-size: 22px;
-  font-weight: 800;
+  font-weight: 900;
   line-height: 1.1;
 }
 
+.ar-mini-stub--compact .ar-mini-stub__inner {
+  padding: 7px 4px;
+}
+
+.ar-mini-stub--compact .ar-mini-stub__val {
+  font-size: 16px;
+}
+
+.ar-mini-stub--compact .ar-mini-stub__label {
+  font-size: 11px;
+}
+
+/* Postage Stamps & Paperclips */
+.ar-stamp-tile {
+  display: inline-block;
+  padding: 4px;
+  background: #fffdf6;
+  border: 1.5px dashed rgb(154 138 114 / 52%);
+  border-radius: 2px;
+  box-shadow: 0 4px 10px rgb(34 26 16 / 22%);
+}
+
+.ar-stamp-art {
+  display: block;
+  width: 36px;
+  height: 36px;
+}
+
+.ar-stamp-tile--floating-tr {
+  position: absolute;
+  top: -12px;
+  right: -6px;
+  z-index: 5;
+  transform: rotate(11deg);
+}
+
+.ar-stamp-tile--ticket-right {
+  position: absolute;
+  top: 26px;
+  right: -12px;
+  z-index: 5;
+  transform: rotate(10deg);
+}
+
+.ar-stamp-tile--polaroid-bl {
+  position: absolute;
+  left: -6px;
+  bottom: -6px;
+  z-index: 5;
+  transform: rotate(-10deg);
+}
+
+.ar-stamp-pair {
+  position: relative;
+  display: inline-flex;
+  align-items: flex-end;
+  width: 66px;
+  height: 58px;
+  flex: none;
+}
+
+.ar-stamp-pair .ar-stamp-tile--back {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform: rotate(-11deg);
+}
+
+.ar-stamp-pair .ar-stamp-tile--front {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  transform: rotate(8deg);
+}
+
+.ar-stamp-pair--inline .ar-stamp-art {
+  width: 30px;
+  height: 30px;
+}
+
+.ar-stamp-pair--relay {
+  width: 72px;
+  height: 70px;
+}
+
+.ar-clip-ornament {
+  display: inline-flex;
+  flex: none;
+  transform: rotate(22deg);
+  filter: drop-shadow(0 3px 4px rgb(0 0 0 / 24%));
+}
+
+.ar-clip-ornament--poster {
+  position: absolute;
+  right: -8px;
+  bottom: -8px;
+  transform: rotate(30deg);
+}
+
+.ar-paperclip-svg {
+  display: block;
+  width: 22px;
+  height: 40px;
+}
+
+.ar-paperclip-pin {
+  position: absolute;
+  top: -14px;
+  right: 12px;
+  z-index: 5;
+  transform: rotate(16deg);
+  pointer-events: none;
+  filter: drop-shadow(0 3px 4px rgb(0 0 0 / 25%));
+}
+
+/* Ticket / Poster Bottom Row + Crimson Padlock Seal */
 .ar-ticket-footer {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 8px;
   margin-top: 2px;
+}
+
+.ar-ticket-footer__center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .ar-seal-stamp {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 6px 14px;
+  padding: 6px 13px;
   color: var(--ar-accent-crimson);
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: 800;
   letter-spacing: 0.04em;
   border: 2px solid var(--ar-accent-crimson);
-  border-radius: 6px;
+  border-radius: 7px;
   box-shadow:
     inset 0 0 0 2px var(--ar-paper-bg),
-    inset 0 0 0 3px color-mix(in srgb, var(--ar-accent-crimson) 45%, transparent);
-  transform: rotate(-1deg);
+    inset 0 0 0 3.2px color-mix(in srgb, var(--ar-accent-crimson) 48%, transparent);
+  transform: rotate(-1.5deg);
+}
+
+.ar-seal-stamp--hero {
+  padding: 7px 18px;
+  font-size: 18px;
+  letter-spacing: 0.05em;
 }
 
 .ar-postal-stamp {
   display: inline-flex;
   align-items: center;
-  padding: 5px 10px;
+  padding: 4px 10px;
   color: var(--ar-ink);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   background: var(--ar-folder-bg);
   border: 1.5px dashed var(--ar-folder-border);
   border-radius: 5px;
 }
 
-/* Compute Ledger Ticket */
-.ar-ledger-ticket {
+/* ============================================================================
+ * PAGE 02: MY AI PARTNERS — 4 VINTAGE ROBOT CARDS + 12-MONTH CHEVRON RIBBON
+ * ============================================================================ */
+.ar-robot-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 11px;
+}
+
+.ar-robot-grid.is-solo {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ar-robot-card {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px 18px;
-  color: var(--ar-ink);
-  background: var(--ar-card-bg);
-  border: 1.5px dashed var(--ar-card-border);
-  border-radius: 12px;
+  padding: 6px;
+  color: #1a2d44;
+  background: #fffcf4;
+  border-radius: 8px;
   box-shadow: var(--ar-shadow);
 }
 
+.ar-robot-card.is-v0 {
+  transform: rotate(-1.2deg);
+}
+
+.ar-robot-card.is-v1 {
+  transform: rotate(1.1deg);
+}
+
+.ar-robot-card.is-v2 {
+  transform: rotate(-0.8deg);
+}
+
+.ar-robot-card.is-v3 {
+  transform: rotate(1deg);
+}
+
+.ar-robot-card--solo {
+  max-width: 340px;
+  width: 100%;
+  margin: 0 auto;
+  transform: rotate(-0.6deg);
+}
+
+.ar-robot-card__frame {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  padding: 8px 9px 4px 4px;
+  border: 1.6px solid #2b6096;
+  border-radius: 5px;
+}
+
+.ar-robot-card.is-v1 .ar-robot-card__frame {
+  border-color: #d96c35;
+}
+
+.ar-robot-card.is-v2 .ar-robot-card__frame {
+  border-color: #2e847b;
+}
+
+.ar-robot-card.is-v3 .ar-robot-card__frame {
+  border-color: #7d5eb0;
+}
+
+.ar-robot-card--solo .ar-robot-card__frame {
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px 14px 8px 8px;
+}
+
+.ar-robot-card__art {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.ar-robot-svg {
+  display: block;
+  width: 72px;
+  height: 72px;
+}
+
+.ar-robot-card--solo .ar-robot-svg {
+  width: 92px;
+  height: 92px;
+}
+
+.ar-robot-card__meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  text-align: center;
+}
+
+.ar-robot-card__name {
+  max-width: 100%;
+  overflow: hidden;
+  color: #1a2d44;
+  font-size: 13.5px;
+  font-weight: 800;
+  line-height: 1.15;
+  text-overflow: ellipsis;
+}
+
+.ar-robot-card__rule {
+  display: block;
+  width: 82%;
+  height: 1.5px;
+  background: #2b6096;
+  opacity: 0.65;
+}
+
+.ar-robot-card.is-v1 .ar-robot-card__rule {
+  background: #d96c35;
+}
+
+.ar-robot-card.is-v2 .ar-robot-card__rule {
+  background: #2e847b;
+}
+
+.ar-robot-card.is-v3 .ar-robot-card__rule {
+  background: #7d5eb0;
+}
+
+.ar-robot-card__pct {
+  color: #162a42;
+  font-size: 26px;
+  font-weight: 900;
+  line-height: 1.05;
+}
+
+.ar-robot-card--solo .ar-robot-card__pct {
+  font-size: 32px;
+}
+
+.ar-robot-card__solo-sub {
+  color: #5c5346;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* 12-Month 4-Color Interlocking Chevron Ribbon (02-partners.png) */
+.ar-month-chevrons {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 0;
+  padding: 4px 5px;
+  background: #fffdf6;
+  border: 1px solid rgb(138 122 98 / 25%);
+  border-radius: 5px;
+  box-shadow: 0 4px 10px -4px rgb(40 30 18 / 16%);
+}
+
+.ar-month-chevron {
+  display: grid;
+  place-items: center;
+  height: 24px;
+  padding-left: 3px;
+  color: #fffdf8;
+  font-size: 10.5px;
+  font-weight: 800;
+  clip-path: polygon(0 0, calc(100% - 5px) 0, 100% 50%, calc(100% - 5px) 100%, 0 100%, 5px 50%);
+}
+
+.ar-month-chevron.is-empty {
+  color: #8c8274;
+  background: #e9e1d2;
+}
+
+.ar-partners-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+/* ============================================================================
+ * 8-LOBED SCALLOPED DIE-CUT STICKER (02-partners, 04-midnight, 07-night-data)
+ * ============================================================================ */
+.ar-scallop {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  color: #f9f3e2;
+  filter: var(--ar-drop-shadow);
+}
+
+.ar-scallop.is-night {
+  filter: drop-shadow(0 0 12px rgb(92 222 180 / 52%)) drop-shadow(0 8px 16px rgb(0 0 0 / 48%));
+}
+
+.ar-scallop--wide {
+  max-width: 248px;
+  min-height: 126px;
+  margin: 0 auto;
+}
+
+.ar-scallop--round {
+  width: 100%;
+  max-width: 176px;
+  min-height: 156px;
+  margin: 0 auto;
+}
+
+.ar-scallop__bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.ar-scallop__content {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 16px 24px 12px;
+  text-align: center;
+}
+
+.ar-scallop__kicker {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  opacity: 0.96;
+}
+
+.ar-scallop__primary {
+  font-size: 22px;
+  font-weight: 900;
+  line-height: 1.1;
+}
+
+.ar-scallop--round .ar-scallop__primary {
+  font-size: 26px;
+}
+
+.ar-scallop__divider {
+  width: 72%;
+  height: 1.5px;
+  margin: 2px 0;
+  background: rgb(249 243 226 / 65%);
+}
+
+.ar-scallop__secondary {
+  font-size: 15.5px;
+  font-weight: 800;
+  line-height: 1.15;
+}
+
+.ar-coins-svg {
+  display: block;
+  width: 56px;
+  height: 24px;
+  margin-top: 2px;
+}
+
+/* Laurel-flanked glowing emerald sticker row (07-night-data bottom) */
+.ar-scallop-laurel-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.ar-laurel-branch {
+  display: block;
+  width: 34px;
+  height: 64px;
+  flex: none;
+}
+
+/* ============================================================================
+ * COMPUTE LEDGER TICKET & 5-BUCKET BAR (Day + 07-night-data)
+ * ============================================================================ */
+.ar-ledger-ticket {
+  position: relative;
+  padding: 8px 13px;
+  color: var(--ar-ticket-ink);
+  background: var(--ar-ticket-bg);
+  border-radius: 5px;
+}
+
+.ar-ledger-ticket__inner {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px;
+  border: 1.8px solid #dc733b;
+  border-radius: 4px;
+}
+
 .ar-ledger-ticket__kicker {
-  color: var(--ar-muted);
-  font-size: 12px;
+  color: var(--ar-ticket-muted);
+  font-size: 11.5px;
   font-weight: 700;
   text-align: center;
 }
@@ -700,20 +1316,24 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  padding-bottom: 10px;
-  border-bottom: 1px dashed var(--ar-card-border);
+  gap: 8px;
 }
 
 .ar-ledger-ticket__hero {
-  font-size: 21px;
-  font-weight: 800;
+  color: #162d47;
+  font-size: 20px;
+  font-weight: 900;
 }
 
-.ar-ledger-ticket__divider {
-  width: 1px;
-  height: 22px;
-  background: var(--ar-card-border);
+.ar-ledger-ticket__dot {
+  color: #dc733b;
+  font-weight: 900;
+}
+
+.ar-night-compute-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 /* 5-Bucket bar */
@@ -724,20 +1344,20 @@
 }
 
 .ar-buckets__title {
-  color: var(--ar-muted);
-  font-size: 12px;
+  color: var(--ar-ticket-muted);
+  font-size: 11.5px;
   font-weight: 700;
   text-align: center;
 }
 
 .ar-buckets__track {
   display: flex;
-  gap: 2px;
+  gap: 1.5px;
   width: 100%;
-  height: 16px;
+  height: 18px;
   overflow: hidden;
-  background: color-mix(in srgb, var(--ar-ink) 8%, transparent);
-  border-radius: 999px;
+  background: rgb(28 45 66 / 10%);
+  border-radius: 7px;
 }
 
 .ar-buckets__seg {
@@ -750,19 +1370,16 @@
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 6px 12px;
-  font-size: 11.5px;
-}
-
-.ar-buckets__legend.is-compact {
-  justify-content: flex-start;
+  gap: 5px 10px;
+  color: #1a2d44;
   font-size: 11px;
+  font-weight: 700;
 }
 
 .ar-buckets__item {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .ar-dot {
@@ -773,62 +1390,17 @@
   border-radius: 999px;
 }
 
-/* Scalloped Cache Medallion */
-.ar-medallion {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 18px 14px;
-  color: #f8f4e8;
-  text-align: center;
-  background: linear-gradient(145deg, #4b9c92, #2f756d);
-  border: 3px double rgb(255 255 255 / 55%);
-  border-radius: 26px;
-  box-shadow: var(--ar-shadow);
+.ar-dot--square {
+  width: 10px;
+  height: 9px;
+  border-radius: 2.5px;
 }
 
-.ar-medallion--compact {
-  padding: 14px 12px;
-  border-radius: 22px;
-}
-
-.ar-medallion__ribbon {
-  padding: 2px 10px;
-  color: #1c4c47;
-  font-size: 11.5px;
-  font-weight: 700;
-  background: #e6f4ef;
-  border-radius: 999px;
-}
-
-.ar-medallion__big {
-  font-size: 22px;
-  font-weight: 800;
-  line-height: 1.15;
-}
-
-.ar-medallion__sub {
-  font-size: 11px;
-  opacity: 0.9;
-}
-
-.ar-medallion__pill {
-  padding: 3px 12px;
-  color: #21372f;
-  font-size: 13px;
-  font-weight: 800;
-  background: #f5df96;
-  border-radius: 999px;
-}
-
-/* Kraft Note & Paperclip */
+/* Kraft Performance Note */
 .ar-kraft-note {
   position: relative;
-  padding: 16px 15px 14px;
-  color: light-dark(#2e2214, #f5efe0);
+  padding: 15px 15px 13px;
+  color: var(--ar-ink);
   background: var(--ar-folder-bg);
   border: 1px solid var(--ar-folder-border);
   border-radius: 10px;
@@ -846,7 +1418,7 @@
 .ar-kraft-note__list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   margin: 0;
   padding: 0;
   font-size: 12.5px;
@@ -854,23 +1426,11 @@
   list-style: none;
 }
 
-.ar-paperclip {
-  position: absolute;
-  top: -10px;
-  right: 16px;
-  width: 14px;
-  height: 28px;
-  border: 2.5px solid #7d7468;
-  border-radius: 8px;
-  transform: rotate(12deg);
-  pointer-events: none;
-}
-
 /* Two-column adaptive grid */
 .ar-two-col {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 11px;
   align-items: stretch;
 }
 
@@ -883,7 +1443,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   padding: 14px 14px 13px;
   min-width: 0;
   color: var(--ar-ink);
@@ -913,15 +1473,6 @@
   );
 }
 
-.ar-note--punched-left {
-  padding-left: 22px;
-  border-left: 4px dotted var(--ar-card-border);
-}
-
-.ar-note--compact {
-  padding: 11px 12px;
-}
-
 .ar-note__kicker {
   color: var(--ar-muted);
   font-size: 11.5px;
@@ -942,8 +1493,8 @@
 }
 
 .ar-note__huge {
-  font-size: 22px;
-  font-weight: 800;
+  font-size: 21px;
+  font-weight: 900;
   line-height: 1.2;
 }
 
@@ -960,22 +1511,36 @@
   font-weight: 600;
 }
 
-/* Loose-leaf Heatmap Wall */
+/* ============================================================================
+ * PAGE 04: HEATMAP WALL (Day Loose-Leaf + 07-night-data Warm Perforated Ticket)
+ * ============================================================================ */
 .ar-looseleaf {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 18px 14px 12px;
+  padding: 16px 14px 12px;
   background: var(--ar-card-bg);
   border: 1px solid var(--ar-card-border);
   border-top: 6px dotted var(--ar-paper-bg);
   border-radius: 12px;
-  box-shadow: var(--ar-shadow);
 }
 
-.ar-looseleaf--compact {
-  padding: 14px 12px 10px;
+.ar-shell[data-ar-theme="night"] .ar-looseleaf {
+  padding: 8px 13px;
+  color: var(--ar-ticket-ink);
+  background: var(--ar-ticket-bg);
+  border: 0;
+  border-radius: 5px;
+}
+
+.ar-looseleaf__inner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ar-shell[data-ar-theme="night"] .ar-looseleaf__inner {
+  padding: 12px 12px 10px;
+  border: 1.8px solid #dc733b;
+  border-radius: 4px;
 }
 
 .ar-looseleaf__header {
@@ -988,8 +1553,8 @@
 
 .ar-looseleaf__title {
   margin: 0;
-  font-size: 14px;
-  font-weight: 800;
+  font-size: 14.5px;
+  font-weight: 900;
 }
 
 .ar-pill-coral {
@@ -997,7 +1562,7 @@
   color: #fffdf8;
   font-size: 11px;
   font-weight: 700;
-  background: #e07d57;
+  background: #dc6c3d;
   border-radius: 999px;
 }
 
@@ -1015,14 +1580,20 @@
 .ar-heatmap__svg {
   display: block;
   width: 100%;
-  min-width: 310px;
+  min-width: 300px;
   height: auto;
 }
 
 .ar-heatmap__month {
   fill: var(--ar-muted);
   font-size: 8.5px;
-  font-weight: 600;
+  font-weight: 700;
+}
+
+.ar-shell[data-ar-theme="night"] .ar-looseleaf .ar-heatmap__month,
+.ar-shell[data-ar-theme="night"] .ar-looseleaf .ar-heatmap__footer {
+  fill: #4f463a;
+  color: #2e3e52;
 }
 
 .ar-heatmap__cell {
@@ -1071,7 +1642,7 @@
 
 .ar-heatmap__tooltip {
   min-width: 0;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .ar-heatmap__legend {
@@ -1126,7 +1697,9 @@
   border-radius: 6px;
 }
 
-/* 12-Month stacked chart & serrated sheet */
+/* ============================================================================
+ * PAGE 05: 12-MONTH MIGRATION (Day Serrated + 07-night-data Glowing Navy Card)
+ * ============================================================================ */
 .ar-serrated-card {
   position: relative;
   display: flex;
@@ -1135,14 +1708,35 @@
   padding: 14px 14px 12px;
   background: var(--ar-card-bg);
   border: 1.5px dashed var(--ar-card-border);
-  border-radius: 12px;
+  border-radius: 14px;
   box-shadow: var(--ar-shadow);
+}
+
+.ar-serrated-card.is-night-glow {
+  background: linear-gradient(180deg, #10253f, #0d1f36);
+  border: 2px solid rgb(186 232 214 / 72%);
+  box-shadow:
+    0 0 18px rgb(98 214 180 / 26%),
+    inset 0 0 0 3px #0e2038,
+    inset 0 0 0 4px rgb(186 232 214 / 30%);
+}
+
+.ar-card-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.ar-sparkle-mark {
+  color: #f4d37e;
+  font-size: 14px;
 }
 
 .ar-card-title {
   margin: 0;
-  font-size: 14px;
-  font-weight: 800;
+  font-size: 15px;
+  font-weight: 900;
 }
 
 .ar-monthly-svg {
@@ -1159,17 +1753,18 @@
 .ar-monthly-svg__tick {
   fill: var(--ar-muted);
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .ar-monthly__legend {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 6px 12px;
-  margin-top: 4px;
+  gap: 6px 14px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--ar-ink) 14%, transparent);
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 .ar-monthly__item {
@@ -1213,7 +1808,7 @@
 
 .ar-rank-row__val {
   flex: none;
-  font-weight: 700;
+  font-weight: 800;
 }
 
 .ar-rank-bar {
@@ -1310,35 +1905,112 @@
   transform: rotate(-1.5deg);
 }
 
-/* Reasoning & Epics */
-.ar-reasoning-hero {
-  position: relative;
-  display: flex;
-  flex-direction: column;
+/* ============================================================================
+ * PAGE 06: DEEP REASONING & EPICS (1:1 05-reasoning.png)
+ * Punched lab card + Brain-bulb stamp + 3 torn washi tags + Tri-fold kraft sheet
+ * ============================================================================ */
+.ar-reasoning-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 86px;
   align-items: center;
-  gap: 8px;
-  padding: 16px;
-  background: var(--ar-card-bg);
-  border: 2px solid var(--ar-accent-blue);
-  border-left: 6px dotted var(--ar-accent-blue);
-  border-radius: 10px;
+  gap: 10px;
+}
+
+.ar-punched-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: stretch;
+  color: #1a2d44;
+  background: #faf3e3;
+  border: 2px solid #447cb0;
+  border-radius: 8px;
   box-shadow: var(--ar-shadow);
 }
 
+.ar-punch-holes {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-evenly;
+  padding: 6px 0;
+  border-right: 1px dashed rgb(68 124 176 / 35%);
+}
+
+.ar-punch-hole {
+  width: 8px;
+  height: 8px;
+  background: var(--ar-paper-bg);
+  border: 1px solid rgb(120 106 86 / 38%);
+  border-radius: 999px;
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 22%);
+}
+
+.ar-reasoning-hero {
+  transform: rotate(-0.7deg);
+}
+
+.ar-reasoning-hero__body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 13px 10px 12px;
+  text-align: center;
+}
+
 .ar-reasoning-hero__big {
-  font-size: 22px;
-  font-weight: 800;
+  color: #162a42;
+  font-size: 19px;
+  font-weight: 900;
+  line-height: 1.15;
 }
 
 .ar-reasoning-hero__ribbon {
-  padding: 5px 16px;
+  padding: 5px 14px;
   color: #fffdf8;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 800;
-  background: #2b6096;
-  border-radius: 6px;
+  background: #23659c;
+  border-radius: 3px;
+  -webkit-mask-image:
+    radial-gradient(circle at 0 6px, transparent 2.8px, #000 3.1px),
+    radial-gradient(circle at 100% 6px, transparent 2.8px, #000 3.1px);
+  -webkit-mask-size:
+    100% 10px,
+    100% 10px;
+  -webkit-mask-repeat: repeat-y, repeat-y;
+  -webkit-mask-composite: source-in;
+  mask-image:
+    radial-gradient(circle at 0 6px, transparent 2.8px, #000 3.1px),
+    radial-gradient(circle at 100% 6px, transparent 2.8px, #000 3.1px);
+  mask-size:
+    100% 10px,
+    100% 10px;
+  mask-repeat: repeat-y, repeat-y;
+  mask-composite: intersect;
 }
 
+.ar-brain-stamp {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  background: #fbf4e4;
+  border: 2px dashed rgb(164 146 118 / 55%);
+  border-radius: 3px;
+  box-shadow: var(--ar-shadow);
+  transform: rotate(3.5deg);
+}
+
+.ar-brain-stamp__svg {
+  display: block;
+  width: 70px;
+  height: 78px;
+}
+
+/* 3 Torn-edge serrated washi-tape model tags */
 .ar-washi-tags {
   display: flex;
   flex-wrap: wrap;
@@ -1347,45 +2019,90 @@
 }
 
 .ar-washi-tag {
-  padding: 4px 12px;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 14px;
   color: #fffdf8;
   font-size: 12px;
-  font-weight: 700;
-  border-radius: 4px;
+  font-weight: 800;
+  border-radius: 2px;
+  box-shadow: 0 4px 10px -4px rgb(40 30 18 / 26%);
+  -webkit-mask-image:
+    radial-gradient(circle at 0 5px, transparent 2.4px, #000 2.7px),
+    radial-gradient(circle at 100% 5px, transparent 2.4px, #000 2.7px);
+  -webkit-mask-size:
+    100% 9px,
+    100% 9px;
+  -webkit-mask-repeat: repeat-y, repeat-y;
+  -webkit-mask-composite: source-in;
+  mask-image:
+    radial-gradient(circle at 0 5px, transparent 2.4px, #000 2.7px),
+    radial-gradient(circle at 100% 5px, transparent 2.4px, #000 2.7px);
+  mask-size:
+    100% 9px,
+    100% 9px;
+  mask-repeat: repeat-y, repeat-y;
+  mask-composite: intersect;
 }
 
 .ar-washi-tag.is-c0 {
-  background: #3b8d94;
+  background: #378791;
+  transform: rotate(-1.2deg);
 }
 
 .ar-washi-tag.is-c1 {
-  background: #df7b3c;
+  background: #e1823c;
+  transform: rotate(0.8deg);
 }
 
 .ar-washi-tag.is-c2 {
-  background: #376d9e;
+  background: #33778e;
+  transform: rotate(-0.9deg);
 }
 
-.ar-epics-sheet {
+/* Tri-fold creased kraft paper sheet (05-reasoning.png) */
+.ar-creased-kraft {
   position: relative;
-  padding: 16px 16px 14px;
-  background: var(--ar-card-bg);
-  border: 1px solid var(--ar-card-border);
-  border-radius: 10px;
+  padding: 18px 18px 14px;
+  color: #1c2c3e;
+  background-color: #f3e4c6;
+  background-image: linear-gradient(
+    to bottom,
+    rgb(255 252 242 / 34%) 0%,
+    rgb(186 156 112 / 14%) 31%,
+    rgb(138 106 66 / 24%) 33%,
+    rgb(255 252 242 / 42%) 35%,
+    rgb(186 156 112 / 10%) 64%,
+    rgb(138 106 66 / 24%) 66%,
+    rgb(255 252 242 / 36%) 68%,
+    rgb(186 156 112 / 14%) 100%
+  );
+  border: 1px solid rgb(190 162 122 / 60%);
+  border-radius: 6px;
   box-shadow: var(--ar-shadow);
 }
 
-.ar-epics-sheet__title {
-  margin: 0 0 10px;
-  font-size: 15px;
-  font-weight: 800;
+.ar-creased-kraft__title {
+  margin: 0;
+  color: #182c44;
+  font-size: 18px;
+  font-weight: 900;
   text-align: center;
+}
+
+.ar-creased-kraft__underline {
+  width: 58%;
+  height: 3px;
+  margin: 4px auto 12px;
+  background: linear-gradient(90deg, transparent, #dc7438 15%, #dc7438 85%, transparent);
+  border-radius: 999px;
 }
 
 .ar-epics-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 11px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1394,155 +2111,71 @@
 .ar-epics-item {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding-bottom: 8px;
-  border-bottom: 1px dashed var(--ar-card-border);
+  gap: 3px;
 }
 
 .ar-epics-item__name {
-  font-size: 13.5px;
-  font-weight: 800;
+  color: #162a42;
+  font-size: 14.5px;
+  font-weight: 900;
 }
 
 .ar-epics-item__meta {
-  color: var(--ar-muted);
-  font-size: 12px;
-}
-
-/* Collaboration HQ */
-.ar-handoff-list,
-.ar-bullet-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  font-size: 12.5px;
-  list-style: none;
-}
-
-.ar-handoff-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.ar-pill-outline {
-  padding: 2px 9px;
-  font-size: 12px;
-  font-weight: 700;
-  border: 1px solid var(--ar-card-border);
-  border-radius: 999px;
-}
-
-.ar-handoff-arrow {
-  color: var(--ar-muted);
-}
-
-.ar-handoff-count {
-  margin-left: auto;
-  font-weight: 800;
-}
-
-.ar-machines-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 13px;
-  background: var(--ar-card-bg);
-  border: 1px solid var(--ar-card-border);
-  border-radius: 10px;
-  box-shadow: var(--ar-shadow);
-}
-
-.ar-machines-card__head {
-  margin: -12px -13px 2px;
-  padding: 8px 13px;
-  color: #f6eedc;
-  font-size: 12.5px;
-  font-weight: 800;
-  background: #1b2f49;
-  border-radius: 9px 9px 0 0;
-}
-
-.ar-role-stamp {
-  align-self: center;
-  padding: 5px 14px;
-  color: var(--ar-accent-crimson);
-  font-size: 12px;
-  font-weight: 700;
-  border: 1.5px dashed var(--ar-accent-crimson);
-  border-radius: 999px;
-}
-
-/* Light partner card */
-.ar-partner-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 16px 18px;
-  background: var(--ar-card-bg);
-  border: 2px solid color-mix(in srgb, var(--ar-accent-orange) 45%, var(--ar-card-border));
-  border-radius: 12px;
-  box-shadow: var(--ar-shadow);
-}
-
-.ar-partner-card__kicker {
-  color: var(--ar-muted);
+  color: #3a4654;
   font-size: 12px;
   font-weight: 700;
 }
 
-.ar-partner-card__hero {
-  font-size: 20px;
-  font-weight: 800;
-}
-
-.ar-partner-card__line {
-  color: var(--ar-muted);
-  font-size: 12.5px;
-}
-
-.ar-credits-inline {
+.ar-creased-kraft__footer {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--ar-card-border);
-  font-size: 12px;
-}
-
-.ar-credits-inline__title {
-  color: var(--ar-muted);
-  font-weight: 700;
-}
-
-.ar-credits-inline__row {
-  display: flex;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 8px;
+  margin-top: 12px;
 }
 
-/* Round stamp */
+.ar-postal-cancel-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: #b8372c;
+}
+
+.ar-postal-waves {
+  width: 44px;
+  height: 22px;
+  opacity: 0.85;
+}
+
 .ar-round-stamp {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 1px;
   width: 78px;
   height: 78px;
-  padding: 6px;
-  color: var(--ar-accent-crimson);
+  padding: 5px;
+  color: #b8372c;
   font-size: 11px;
-  font-weight: 800;
+  font-weight: 900;
   text-align: center;
-  border: 2px solid var(--ar-accent-crimson);
+  background: rgb(255 250 240 / 45%);
+  border: 2.2px solid #b8372c;
   border-radius: 999px;
   box-shadow:
-    inset 0 0 0 2px var(--ar-paper-bg),
-    inset 0 0 0 3px var(--ar-accent-crimson);
-  transform: rotate(-10deg);
+    inset 0 0 0 2.5px rgb(243 228 198 / 90%),
+    inset 0 0 0 4px #b8372c;
+  transform: rotate(-8deg);
+}
+
+.ar-round-stamp__star {
+  font-size: 8px;
+  line-height: 1;
+}
+
+.ar-round-stamp__title {
+  line-height: 1.15;
 }
 
 .ar-round-stamp--inline {
@@ -1551,127 +2184,505 @@
   height: 68px;
 }
 
-.ar-round-stamp--corner {
-  position: absolute;
-  right: 12px;
-  bottom: 10px;
-  width: 68px;
-  height: 68px;
-}
-
-/* Poster page & Archetype Crest */
-.ar-poster-mid {
+/* ============================================================================
+ * PAGE 07: OUR RELAY DIARY (1:1 03-relay.png)
+ * Yellow sticky + torn ribbons + perforated inspection slip + cozy Polaroid
+ * ============================================================================ */
+.ar-relay-hero {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
 }
 
-.ar-calendar-badge {
+.ar-relay-sticky {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   gap: 4px;
-  padding: 0 12px 14px;
-  color: #1c2d42;
-  background: #fdf6e4;
-  border: 1.5px solid #e1a86f;
-  border-radius: 14px;
-  box-shadow: var(--ar-shadow);
-}
-
-.ar-calendar-badge__head {
-  width: calc(100% + 24px);
-  padding: 6px 0;
-  color: #fffdf8;
-  font-size: 12px;
-  font-weight: 700;
+  padding: 16px 14px 14px;
+  color: #192a3e;
   text-align: center;
-  background: #d86e3b;
-  border-radius: 12px 12px 0 0;
+  background: #fcefad;
+  border: 1px solid rgb(212 184 96 / 55%);
+  border-radius: 3px;
+  box-shadow: var(--ar-shadow);
+  transform: rotate(-2.2deg);
 }
 
-.ar-calendar-badge__val {
-  margin-top: 6px;
-  font-size: 24px;
+.ar-relay-sticky__kicker {
+  font-size: 13px;
+  font-weight: 800;
+  opacity: 0.85;
+}
+
+.ar-relay-sticky__pair {
+  font-size: 18px;
+  font-weight: 900;
+  line-height: 1.2;
+}
+
+.ar-relay-sticky__count {
+  font-size: 16px;
+  font-weight: 900;
+}
+
+.ar-relay-ribbons {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ar-torn-ribbon {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 9px 12px;
+  color: #fffdf8;
+  font-size: 12.5px;
+  font-weight: 800;
+  text-align: center;
+  box-shadow: 0 6px 14px -6px rgb(40 30 18 / 32%);
+  -webkit-mask-image:
+    radial-gradient(circle at 0 5px, transparent 2.5px, #000 2.8px),
+    radial-gradient(circle at 100% 5px, transparent 2.5px, #000 2.8px);
+  -webkit-mask-size:
+    100% 9px,
+    100% 9px;
+  -webkit-mask-repeat: repeat-y, repeat-y;
+  -webkit-mask-composite: source-in;
+  mask-image:
+    radial-gradient(circle at 0 5px, transparent 2.5px, #000 2.8px),
+    radial-gradient(circle at 100% 5px, transparent 2.5px, #000 2.8px);
+  mask-size:
+    100% 9px,
+    100% 9px;
+  mask-repeat: repeat-y, repeat-y;
+  mask-composite: intersect;
+}
+
+.ar-torn-ribbon--teal {
+  background: #4b9496;
+  transform: rotate(-1.6deg);
+}
+
+.ar-torn-ribbon--orange {
+  background: #e18442;
+  transform: rotate(1.4deg);
+}
+
+.ar-relay-slip-wrap {
+  position: relative;
+  filter: var(--ar-drop-shadow);
+}
+
+.ar-relay-slip {
+  padding: 6px 12px;
+  color: #1a2d44;
+  background: #fcf6e8;
+  border-radius: 3px;
+  transform: rotate(-0.8deg);
+}
+
+.ar-relay-slip__inner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border: 1.5px solid #d79658;
+  border-radius: 3px;
+}
+
+.ar-relay-slip__check {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  color: #df6b2c;
+  font-size: 14px;
+  font-weight: 900;
+  border: 2px solid #1e3148;
+  border-radius: 4px;
+}
+
+.ar-relay-slip__text {
+  font-size: 13px;
   font-weight: 800;
 }
 
+.ar-relay-slip__clip {
+  position: absolute;
+  top: -10px;
+  right: 8px;
+  z-index: 5;
+  transform: rotate(22deg);
+}
+
+.ar-relay-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.ar-relay-chip {
+  padding: 3px 10px;
+  color: var(--ar-ink);
+  font-size: 11px;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--ar-card-bg) 88%, var(--ar-folder-bg));
+  border: 1px dashed var(--ar-card-border);
+  border-radius: 999px;
+}
+
+.ar-relay-chip.is-accent {
+  color: var(--ar-accent-crimson);
+  border-color: color-mix(in srgb, var(--ar-accent-crimson) 45%, transparent);
+}
+
+.ar-relay-chip.is-machine {
+  color: #fffdf8;
+  background: #223c5b;
+  border-color: transparent;
+}
+
+/* Cozy Late-Night Dual-Screen Polaroid (03-relay.png) */
+.ar-polaroid-wrap {
+  position: relative;
+  padding: 0 6px;
+}
+
+.ar-polaroid {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 10px 14px;
+  color: #192a3e;
+  background: #fbf7ed;
+  border: 1px solid rgb(154 138 114 / 36%);
+  border-radius: 3px;
+  box-shadow: 0 12px 24px -8px rgb(30 22 14 / 32%);
+  transform: rotate(-1.2deg);
+}
+
+.ar-polaroid__photo {
+  overflow: hidden;
+  border: 1px solid rgb(30 48 70 / 16%);
+  border-radius: 2px;
+}
+
+.ar-polaroid__svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.ar-polaroid__caption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding-top: 10px;
+  text-align: center;
+}
+
+.ar-polaroid__line {
+  color: #182b42;
+  font-size: 16px;
+  font-weight: 900;
+  line-height: 1.28;
+}
+
+/* ============================================================================
+ * PAGE 08: POSTER — FLIP CALENDAR, PRIVACY DISTRIBUTION & GILDED LAUREL CREST
+ * ============================================================================ */
+.ar-poster-mid {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
+  gap: 12px;
+}
+
+/* Warm Cream Flip Calendar Card (04-midnight.png) */
+.ar-flip-cal {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 176px;
+  margin: 0 auto;
+  color: #1a2d44;
+  background: #faf3e3;
+  border: 2px solid #f0d7a8;
+  border-radius: 16px;
+  box-shadow: var(--ar-shadow);
+  transform: rotate(3deg);
+}
+
+.ar-shell[data-ar-theme="night"] .ar-flip-cal {
+  box-shadow:
+    0 0 14px rgb(246 218 156 / 34%),
+    0 12px 24px -6px rgb(0 0 0 / 50%);
+}
+
+.ar-flip-cal__rings {
+  position: absolute;
+  top: -10px;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: space-between;
+  padding: 0 28px;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.ar-flip-cal__ring {
+  width: 10px;
+  height: 22px;
+  background: #faf3e3;
+  border: 3px solid #2b3f57;
+  border-radius: 999px;
+}
+
+.ar-flip-cal__head {
+  height: 26px;
+  background: #dc7239;
+  border-radius: 13px 13px 0 0;
+}
+
+.ar-flip-cal__body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 12px 12px;
+  text-align: center;
+}
+
+.ar-flip-cal__label {
+  font-size: 13px;
+  font-weight: 800;
+  opacity: 0.85;
+}
+
+.ar-flip-cal__val {
+  font-size: 25px;
+  font-weight: 900;
+  line-height: 1.08;
+}
+
+.ar-flip-cal__grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+  width: 100%;
+  margin-top: 8px;
+}
+
+.ar-flip-cal__cell {
+  height: 10px;
+  background: #f0c29a;
+  border-radius: 2px;
+}
+
+.ar-flip-cal__cell.is-accent {
+  background: #df6b35;
+}
+
+/* Privacy Project Distribution Punched Card (06-private-share.png) */
+.ar-privacy-dist {
+  border-color: rgb(166 148 118 / 50%);
+}
+
+.ar-privacy-dist__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px 12px 12px;
+}
+
+.ar-privacy-dist__head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.ar-privacy-dist__rule {
+  flex: 1 1 auto;
+  height: 1.5px;
+  background: #3673ad;
+  opacity: 0.55;
+}
+
+.ar-privacy-dist__title {
+  margin: 0;
+  color: #162b44;
+  font-size: 14px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
+.ar-privacy-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ar-privacy-bars__row {
+  display: grid;
+  grid-template-columns: 124px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.ar-privacy-bars__label {
+  overflow: hidden;
+  color: #1c2e44;
+  font-size: 11.5px;
+  font-weight: 800;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ar-privacy-bars__track {
+  display: block;
+  height: 13px;
+  overflow: hidden;
+  background: rgb(28 45 66 / 8%);
+  border-radius: 5px;
+}
+
+.ar-privacy-bars__fill {
+  display: block;
+  height: 100%;
+  border-radius: 5px;
+}
+
+/* Grand Hexagonal / Arched Gilded Laurel Crest (04-midnight.png) */
 .ar-crest {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 5px;
-  padding: 16px 18px;
+  padding: 12px 14px;
   text-align: center;
-  border-radius: 16px;
+  border-radius: 22px 22px 26px 26px / 14px 14px 20px 20px;
   box-shadow: var(--ar-shadow);
 }
 
 .ar-crest.is-day {
   color: var(--ar-ink);
   background: #fffcf3;
-  border: 2px solid var(--ar-accent-crimson);
+  border: 2.5px solid var(--ar-accent-crimson);
   box-shadow:
     inset 0 0 0 4px #fffcf3,
-    inset 0 0 0 5.5px rgb(184 59 46 / 45%),
+    inset 0 0 0 5.5px rgb(184 55 44 / 45%),
     var(--ar-shadow);
 }
 
 .ar-crest.is-night {
   color: #f6eedc;
-  background: linear-gradient(155deg, #162a46, #0d1a2e);
-  border: 2px solid #f0ca72;
+  background: linear-gradient(160deg, #162c4a, #0b182c);
+  border: 2.5px solid #f0ca72;
   box-shadow:
-    inset 0 0 0 4px #102037,
-    inset 0 0 0 5.5px rgb(240 202 114 / 45%),
+    inset 0 0 0 4px #10223a,
+    inset 0 0 0 5.5px rgb(240 202 114 / 52%),
+    0 0 22px rgb(240 202 114 / 22%),
     var(--ar-shadow);
 }
 
+.ar-crest__star-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 68%;
+  color: var(--ar-accent-crimson);
+  font-size: 13px;
+}
+
+.ar-crest.is-night .ar-crest__star-row {
+  color: #f4d37e;
+}
+
+.ar-crest__rule {
+  flex: 1 1 auto;
+  height: 1.5px;
+  background: currentColor;
+  opacity: 0.55;
+}
+
+.ar-crest__body {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 32px;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.ar-crest__center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
 .ar-crest__label {
-  font-size: 11px;
-  font-weight: 700;
+  font-size: 11.5px;
+  font-weight: 800;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  opacity: 0.85;
+  opacity: 0.9;
 }
 
 .ar-crest__title {
   color: var(--ar-accent-crimson);
-  font-size: 25px;
-  font-weight: 800;
-  line-height: 1.15;
+  font-size: 26px;
+  font-weight: 900;
+  line-height: 1.12;
 }
 
 .ar-crest.is-night .ar-crest__title {
-  color: #f6d784;
+  color: #f6d57c;
+  text-shadow: 0 2px 10px rgb(246 213 124 / 28%);
 }
 
 .ar-crest__subtitle {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
 }
 
 .ar-crest__reason {
   color: var(--ar-muted);
-  font-size: 11.5px;
+  font-size: 11px;
 }
 
 .ar-crest__badges {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 6px;
-  margin-top: 4px;
+  gap: 5px;
+  margin-top: 3px;
 }
 
 .ar-crest__badge {
-  padding: 2px 9px;
-  font-size: 11px;
+  padding: 2px 8px;
+  font-size: 10.5px;
   font-weight: 700;
   background: color-mix(in srgb, var(--ar-accent-gold) 22%, transparent);
-  border: 1px solid color-mix(in srgb, var(--ar-accent-gold) 50%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ar-accent-gold) 52%, transparent);
   border-radius: 999px;
 }
 
@@ -1682,7 +2693,40 @@
   gap: 6px;
   color: var(--ar-muted);
   font-size: 11.5px;
+  font-weight: 700;
+}
+
+/* Light partner extras & inline credits */
+.ar-partner-card__kicker {
+  color: #6b6154;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.ar-partner-card__line {
+  color: #4f473c;
+  font-size: 12px;
   font-weight: 600;
+}
+
+.ar-credits-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px dashed rgb(28 45 66 / 24%);
+  font-size: 12px;
+}
+
+.ar-credits-inline__title {
+  color: var(--ar-ticket-muted);
+  font-weight: 700;
+}
+
+.ar-credits-inline__row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 /* Empty state card */
@@ -1724,131 +2768,6 @@
   line-height: 1.55;
 }
 
-/* 16:9 Open-Notebook Spread */
-.ar-spread {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 20px 22px 22px;
-}
-
-.ar-spread__header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.ar-spread__title {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 800;
-  letter-spacing: -0.015em;
-}
-
-.ar-spread__sub {
-  margin: 2px 0 0;
-  color: var(--ar-muted);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.ar-spread__stamps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.ar-spread__grid {
-  display: grid;
-  grid-template-columns: minmax(220px, 0.9fr) minmax(300px, 1.45fr) minmax(220px, 0.95fr);
-  gap: 14px;
-  align-items: start;
-}
-
-.ar-spread__col {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-
-.ar-spread-ticket {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  padding: 14px 14px;
-  color: var(--ar-ticket-ink);
-  background: var(--ar-ticket-bg);
-  border: 2px solid var(--ar-accent-blue);
-  border-radius: 10px;
-  box-shadow: var(--ar-shadow);
-}
-
-.ar-spread-ticket__hero {
-  font-size: 20px;
-  font-weight: 800;
-  line-height: 1.2;
-}
-
-.ar-spread-ticket__side {
-  padding-left: 10px;
-  text-align: right;
-  border-left: 1.5px dashed rgb(43 96 150 / 35%);
-}
-
-.ar-spread-ticket__usd {
-  font-size: 14px;
-  font-weight: 800;
-}
-
-.ar-spread-ticket__req {
-  color: var(--ar-ticket-muted);
-  font-size: 11.5px;
-  font-weight: 600;
-}
-
-.ar-wax-seal {
-  align-self: flex-end;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  width: 112px;
-  height: 112px;
-  padding: 10px;
-  color: #f6d784;
-  text-align: center;
-  background: radial-gradient(circle at 35% 30%, #274870, #142842);
-  border: 2px solid #f0ca72;
-  border-radius: 999px;
-  box-shadow:
-    inset 0 0 0 4px #18304d,
-    inset 0 0 0 5px rgb(240 202 114 / 45%),
-    var(--ar-shadow);
-}
-
-.ar-wax-seal__label {
-  font-size: 9.5px;
-  font-weight: 700;
-  opacity: 0.85;
-}
-
-.ar-wax-seal__title {
-  font-size: 13.5px;
-  font-weight: 800;
-  line-height: 1.2;
-}
-
-.ar-wax-seal__meta {
-  font-size: 10px;
-  color: #c8daef;
-}
-
 /* Story pager */
 .ar-pager {
   display: inline-flex;
@@ -1885,7 +2804,7 @@
   font-weight: 600;
 }
 
-/* Export footer actions */
+/* Streamlined Export footer actions */
 .ar-footer-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1902,7 +2821,7 @@
   justify-content: center;
   gap: 6px;
   min-height: 32px;
-  padding: 0 14px;
+  padding: 0 15px;
   color: light-dark(#18181b, #f5efe0);
   font: inherit;
   font-size: 12.5px;
@@ -1935,70 +2854,114 @@
   outline-offset: 2px;
 }
 
-/* Responsive: collapse 16:9 spread & narrow 390px mobile cleanly with zero horizontal overflow */
-@media (max-width: 860px) {
-  .ar-spread__grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
+/* 390px mobile zero-overflow responsive tuning */
 @media (max-width: 560px) {
-  .console-annual-dialog {
-    max-width: calc(100vw - 16px);
-    max-height: calc(100dvh - 16px);
+  dialog.console-annual-dialog {
+    max-width: calc(100vw - 12px);
+    max-height: calc(100dvh - 14px);
   }
 
   .ar-shell {
-    width: calc(100vw - 16px);
-    max-height: calc(100dvh - 16px);
-    gap: 8px;
+    width: calc(100vw - 12px);
+    max-height: calc(100dvh - 14px);
+    gap: 7px;
   }
 
   .ar-story-deck {
     gap: 4px;
   }
 
-  .ar-paper-frame--story {
+  .ar-paper-frame {
     flex: 1 1 auto;
-    width: auto;
+    max-width: none;
   }
 
   .ar-nav-btn {
-    width: 32px;
-    height: 32px;
-    min-width: 32px;
-    min-height: 32px;
+    width: 30px;
+    height: 30px;
+    min-width: 30px;
+    min-height: 30px;
   }
 
   .ar-page {
-    padding: 15px 14px 18px;
+    gap: 11px;
+    padding: 14px 13px 16px;
   }
 
   .ar-page__title {
-    font-size: 19px;
+    font-size: 20px;
   }
 
   .ar-ticket__hero {
+    font-size: 22px;
+  }
+
+  .ar-robot-card__frame {
+    grid-template-columns: 56px minmax(0, 1fr);
+    padding: 6px 6px 4px 2px;
+  }
+
+  .ar-robot-svg {
+    width: 56px;
+    height: 56px;
+  }
+
+  .ar-robot-card__name {
+    font-size: 12px;
+  }
+
+  .ar-robot-card__pct {
     font-size: 21px;
   }
 
-  .ar-two-col,
-  .ar-poster-mid {
+  .ar-month-chevron {
+    font-size: 9px;
+    height: 21px;
+  }
+
+  .ar-reasoning-top {
+    grid-template-columns: minmax(0, 1fr) 72px;
+    gap: 7px;
+  }
+
+  .ar-brain-stamp__svg {
+    width: 56px;
+    height: 64px;
+  }
+
+  .ar-privacy-bars__row {
+    grid-template-columns: 102px minmax(0, 1fr);
+  }
+
+  .ar-two-col {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ar-relay-ribbons {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ar-stamp-pair--inline,
+  .ar-clip-ornament {
+    transform: scale(0.84);
+  }
+
+  .ar-crest__title {
+    font-size: 22px;
   }
 }
 
 @media (pointer: coarse) {
   .ar-pill-btn {
-    min-height: 36px;
-    padding: 4px 12px;
+    min-height: 34px;
+    padding: 4px 11px;
   }
 
   .ar-action-btn,
   .ar-dismiss-btn,
   .ar-nav-btn {
-    min-height: 44px;
-    min-width: 44px;
+    min-height: 40px;
+    min-width: 40px;
   }
 
   .console-usage-annual-trigger {
@@ -2007,7 +2970,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .console-annual-dialog[open],
+  dialog.console-annual-dialog[open],
   .ar-pulse-dot {
     animation: none;
   }

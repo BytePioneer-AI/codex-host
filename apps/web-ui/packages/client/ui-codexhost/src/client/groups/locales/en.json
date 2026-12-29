@@ -804,6 +804,7 @@
   "template.localOnly": "Only local members can be saved. Remove remote members or re-host them locally first.",
   "template.manage": "Manage templates",
   "template.manageTitle": "Group templates",
+  "template.memberConfigReadFailed": "Couldn’t read member model settings. Continuing with defaults; try again to retry.",
   "template.memberSummary": "{count} members · Leader: {leader}",
   "template.membersRequired": "Add at least one member before saving.",
   "template.memoryLimitInvalid": "Enter a number between 1 and 256 KB (up to 3 decimals).",

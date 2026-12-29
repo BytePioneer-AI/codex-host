@@ -10,7 +10,19 @@ import type { GroupCreateSeed } from "../src/client/groups/group-create-seed.ts"
 import {
   resolveDraftModelSubmit,
   resolveRoleDraftModelLabel,
+  resolveRoleSubmitModelFields,
+  resolveRoleSubmitPermissionModeId,
+  rolePermissionReady,
 } from "../src/client/groups/group-editor-draft.ts";
+import {
+  openCreateModalFromRoom,
+  openTemplateSaveFromRoom,
+} from "../src/client/groups/group-room-template-actions.ts";
+
+const inspectMock = vi.hoisted(() => vi.fn());
+vi.mock("../src/client/groups/member-config-cache.ts", () => ({
+  getRoomMemberConfigCache: () => ({ inspect: inspectMock }),
+}));
 import {
   applyMemberConfigToSeed,
   buildRoomCreateSeed,
@@ -636,5 +648,85 @@ describe("template validation and live member config", () => {
       vi.unstubAllGlobals();
       resetGroupTemplatesCache();
     }
+  });
+});
+
+describe("room template actions member config failures", () => {
+  const room = {
+    roomId: "room-1",
+    title: "Room",
+    defaultCwd: "/workspace/demo",
+    members: [
+      {
+        memberId: "m1",
+        threadId: "t1",
+        handle: "m1",
+        displayName: "Dev",
+        harnessId: "codex",
+        status: "active",
+      },
+    ],
+  } as never;
+
+  function makeStore() {
+    const openCreateModal = vi.fn();
+    const openTemplateSaveModal = vi.fn();
+    const store = {
+      store: { getSnapshot: () => ({ rooms: [room] }) },
+      readMemory: async () => ({ content: "notes", memoryVersion: 1 }),
+      openCreateModal,
+      openTemplateSaveModal,
+    } as never;
+    return { store, openCreateModal, openTemplateSaveModal };
+  }
+
+  it("reports configFailed when member config inspect rejects while still opening", async () => {
+    inspectMock.mockRejectedValueOnce(new Error("inspect failed"));
+    const { store, openCreateModal } = makeStore();
+    const result = await openCreateModalFromRoom(store, "room-1");
+    expect(result).toEqual({ opened: true, memoryFailed: false, configFailed: true });
+    expect(openCreateModal).toHaveBeenCalledTimes(1);
+
+    inspectMock.mockResolvedValueOnce({ status: "ready", snapshots: {} });
+    const ok = await openCreateModalFromRoom(store, "room-1");
+    expect(ok).toEqual({ opened: true, memoryFailed: false, configFailed: false });
+
+    inspectMock.mockRejectedValueOnce(new Error("inspect failed"));
+    const { store: saveStore, openTemplateSaveModal } = makeStore();
+    const saved = await openTemplateSaveFromRoom(saveStore, "room-1");
+    expect(saved).toEqual({ opened: true, memoryFailed: false, configFailed: true });
+    expect(openTemplateSaveModal).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("role permission and model submit guards", () => {
+  const item = {
+    roleSlug: "lead",
+    harnessId: "codex",
+    permissionModeId: "full-access" as never,
+    model: "gpt-5",
+    thinkingOptionId: "high",
+  };
+  const loading = { status: "loading", roles: [] };
+  const ready = { status: "ready", roles: [{ slug: "lead", harnessId: "codex" }] };
+  const mismatch = { status: "ready", roles: [{ slug: "lead", harnessId: "claude-code" }] };
+
+  it("omits stale role permission and model overrides until roles are ready and harness matches", () => {
+    expect(rolePermissionReady(item, loading)).toBe(false);
+    expect(rolePermissionReady(item, mismatch)).toBe(false);
+    expect(resolveRoleSubmitPermissionModeId(item.permissionModeId, item, loading)).toBeUndefined();
+    expect(
+      resolveRoleSubmitPermissionModeId(item.permissionModeId, item, mismatch),
+    ).toBeUndefined();
+    expect(resolveRoleSubmitModelFields(item, loading, undefined)).toEqual({});
+    expect(resolveRoleSubmitModelFields(item, mismatch, undefined)).toEqual({});
+    expect(rolePermissionReady(item, ready)).toBe(true);
+    expect(resolveRoleSubmitPermissionModeId(item.permissionModeId, item, ready)).toBe(
+      "full-access",
+    );
+    expect(resolveRoleSubmitModelFields(item, ready, undefined)).toEqual({
+      model: "gpt-5",
+      thinkingOptionId: "high",
+    });
   });
 });

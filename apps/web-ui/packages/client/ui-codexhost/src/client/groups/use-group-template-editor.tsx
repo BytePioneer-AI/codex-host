@@ -40,7 +40,6 @@ export interface GroupTemplateEditorOptions {
   readonly lightweightModeEnabled: boolean;
   readonly submitting: boolean;
   readonly localOnlyDrafts: boolean;
-  readonly existingRoleUnresolved: boolean;
   readonly setters: GroupTemplateDraftSetters;
   readonly t: TranslateNS<"codexhostGroups">;
 }
@@ -114,7 +113,6 @@ export function useGroupTemplateEditor({
   lightweightModeEnabled,
   submitting,
   localOnlyDrafts,
-  existingRoleUnresolved,
   setters,
   t,
 }: GroupTemplateEditorOptions): GroupTemplateEditorState {
@@ -123,6 +121,9 @@ export function useGroupTemplateEditor({
   const [memoryMaxKbDraft, setMemoryMaxKbDraft] = useState("");
   const [initialMemoryMaxBytes, setInitialMemoryMaxBytes] = useState<number | undefined>(undefined);
   const [initialMemoryMaxKb, setInitialMemoryMaxKb] = useState("");
+  const existingRoleUnresolved = selected.some(
+    (item) => item.kind === "existing" && !item.roleSlug,
+  );
 
   useEffect(() => {
     if (!open) return;

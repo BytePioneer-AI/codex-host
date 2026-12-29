@@ -147,16 +147,31 @@ export function resolveDraftModelSubmit(
   };
 }
 
+export interface RoleListState {
+  readonly status: string;
+  readonly roles: readonly { readonly slug: string; readonly harnessId: string }[];
+}
+
+export function rolePermissionReady(
+  item: { readonly roleSlug?: string | undefined; readonly harnessId?: string | undefined },
+  roleState: RoleListState,
+): boolean {
+  if (roleState.status !== "ready") return false;
+  const currentRole = roleState.roles.find((role) => role.slug === item.roleSlug);
+  return currentRole !== undefined && currentRole.harnessId === item.harnessId;
+}
+
 export function resolveRoleSubmitModelFields(
-  item: { readonly model?: string | undefined; readonly thinkingOptionId?: string | undefined },
-  currentRole: { readonly harnessId: string } | undefined,
-  rolesReady: boolean,
-  itemHarnessId: string | undefined,
+  item: {
+    readonly model?: string | undefined;
+    readonly thinkingOptionId?: string | undefined;
+    readonly roleSlug?: string | undefined;
+    readonly harnessId?: string | undefined;
+  },
+  roleState: RoleListState,
   group: ModelProviderGroup | undefined,
 ): { readonly model?: string; readonly thinkingOptionId?: HarnessThinkingOptionId } {
-  const matches =
-    rolesReady && currentRole !== undefined && currentRole.harnessId === itemHarnessId;
-  return matches ? resolveDraftModelSubmit(item, group) : {};
+  return rolePermissionReady(item, roleState) ? resolveDraftModelSubmit(item, group) : {};
 }
 
 export function resolveRoleDraftModelLabel(
@@ -193,4 +208,12 @@ export function nextUniqueDisplayName(
     seq += 1;
   }
   return `${trimmedBase} ${String(seq)}`;
+}
+
+export function resolveRoleSubmitPermissionModeId(
+  permissionModeId: HarnessPermissionModeId | undefined,
+  item: { readonly roleSlug?: string | undefined; readonly harnessId?: string | undefined },
+  roleState: RoleListState,
+): HarnessPermissionModeId | undefined {
+  return rolePermissionReady(item, roleState) ? permissionModeId : undefined;
 }

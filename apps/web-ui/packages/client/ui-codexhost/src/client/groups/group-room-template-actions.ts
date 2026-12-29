@@ -17,6 +17,7 @@ export function bumpGroupRoomActionSeq(): void {
 export interface RoomTemplateActionResult {
   readonly opened: boolean;
   readonly memoryFailed: boolean;
+  readonly configFailed: boolean;
 }
 
 async function readRoomMemory(
@@ -34,12 +35,12 @@ async function readRoomMemory(
 async function readRoomMemberConfig(
   store: GroupStore,
   roomId: string,
-): Promise<TemplateMemberConfigMap | undefined> {
+): Promise<{ readonly config?: TemplateMemberConfigMap; readonly failed: boolean }> {
   try {
     const snapshot = await getRoomMemberConfigCache(store).inspect(roomId);
-    return templateMemberConfigFromSnapshots(snapshot.snapshots);
+    return { config: templateMemberConfigFromSnapshots(snapshot.snapshots), failed: false };
   } catch {
-    return undefined;
+    return { failed: true };
   }
 }
 
@@ -50,19 +51,23 @@ export async function openCreateModalFromRoom(
 ): Promise<RoomTemplateActionResult> {
   const findRoom = () => store.store.getSnapshot().rooms.find((room) => room.roomId === roomId);
   const room = findRoom();
-  if (!room || !canCopyGroupConfiguration(room)) return { opened: false, memoryFailed: false };
+  if (!room || !canCopyGroupConfiguration(room)) {
+    return { opened: false, memoryFailed: false, configFailed: false };
+  }
   const seq = ++roomActionSeq;
-  const [memory, memberConfig] = await Promise.all([
+  const [memory, config] = await Promise.all([
     readRoomMemory(store, roomId),
     readRoomMemberConfig(store, roomId),
   ]);
-  if (roomActionSeq !== seq) return { opened: false, memoryFailed: memory.failed };
+  if (roomActionSeq !== seq) {
+    return { opened: false, memoryFailed: memory.failed, configFailed: config.failed };
+  }
   const current = findRoom();
   if (!current || !canCopyGroupConfiguration(current)) {
-    return { opened: false, memoryFailed: memory.failed };
+    return { opened: false, memoryFailed: memory.failed, configFailed: config.failed };
   }
-  store.openCreateModal(current, { initialMemory: memory.content, memberConfig });
-  return { opened: true, memoryFailed: memory.failed };
+  store.openCreateModal(current, { initialMemory: memory.content, memberConfig: config.config });
+  return { opened: true, memoryFailed: memory.failed, configFailed: config.failed };
 }
 
 /** Open the save-as-template modal after loading the room's current shared memory and member config. */
@@ -72,17 +77,21 @@ export async function openTemplateSaveFromRoom(
 ): Promise<RoomTemplateActionResult> {
   const findRoom = () => store.store.getSnapshot().rooms.find((room) => room.roomId === roomId);
   const room = findRoom();
-  if (!room || !canCopyGroupConfiguration(room)) return { opened: false, memoryFailed: false };
+  if (!room || !canCopyGroupConfiguration(room)) {
+    return { opened: false, memoryFailed: false, configFailed: false };
+  }
   const seq = ++roomActionSeq;
-  const [memory, memberConfig] = await Promise.all([
+  const [memory, config] = await Promise.all([
     readRoomMemory(store, roomId),
     readRoomMemberConfig(store, roomId),
   ]);
-  if (roomActionSeq !== seq) return { opened: false, memoryFailed: memory.failed };
+  if (roomActionSeq !== seq) {
+    return { opened: false, memoryFailed: memory.failed, configFailed: config.failed };
+  }
   const current = findRoom();
   if (!current || !canCopyGroupConfiguration(current)) {
-    return { opened: false, memoryFailed: memory.failed };
+    return { opened: false, memoryFailed: memory.failed, configFailed: config.failed };
   }
-  store.openTemplateSaveModal(roomId, memory.content, memberConfig);
-  return { opened: true, memoryFailed: memory.failed };
+  store.openTemplateSaveModal(roomId, memory.content, config.config);
+  return { opened: true, memoryFailed: memory.failed, configFailed: config.failed };
 }

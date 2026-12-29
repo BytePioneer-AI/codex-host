@@ -804,6 +804,7 @@
   "template.localOnly": "仅支持保存本机成员，请先移除远程成员或改为本机成员。",
   "template.manage": "管理模板",
   "template.manageTitle": "群聊模板",
+  "template.memberConfigReadFailed": "成员模型配置读取失败，已按默认配置继续，可重试。",
   "template.memberSummary": "{count} 位成员 · 领队：{leader}",
   "template.membersRequired": "至少添加一位成员后再保存。",
   "template.memoryLimitInvalid": "请输入 1–256 之间的数字（最多 3 位小数）。",

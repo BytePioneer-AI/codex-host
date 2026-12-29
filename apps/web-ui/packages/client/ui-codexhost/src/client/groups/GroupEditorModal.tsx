@@ -79,7 +79,9 @@ import {
   resolveDraftModelSubmit,
   resolveRoleDraftModelLabel,
   resolveRoleSubmitModelFields,
+  resolveRoleSubmitPermissionModeId,
   resolveThinkingEfforts,
+  rolePermissionReady,
   resolveHarnessDefaultModelLabel,
   type DraftMember,
 } from "./group-editor-draft.ts";
@@ -397,9 +399,6 @@ function GroupEditorModalContent({
   );
 
   const localOnlyDrafts = selected.every((item) => draftHostIdFor(item) === undefined);
-  const existingRoleUnresolved = selected.some(
-    (item) => item.kind === "existing" && !item.roleSlug,
-  );
   const templateEditor = useGroupTemplateEditor({
     open,
     createSeed,
@@ -416,7 +415,6 @@ function GroupEditorModalContent({
     lightweightModeEnabled,
     submitting,
     localOnlyDrafts,
-    existingRoleUnresolved,
     setters: {
       setSelected,
       setTitle,
@@ -1302,23 +1300,22 @@ function GroupEditorModalContent({
       const mixedRemoteFields = remoteDraftTarget(item);
 
       if (item.kind === "role" && item.roleSlug !== undefined) {
-        const currentRole =
-          roleState.status === "ready"
-            ? roleState.roles.find((role) => role.slug === item.roleSlug)
-            : undefined;
         const roleModelFields = resolveRoleSubmitModelFields(
           item,
-          currentRole,
-          roleState.status === "ready",
-          item.harnessId,
+          roleState,
           harnessGroupFor(itemHostId, item.harnessId),
+        );
+        const rolePermissionModeId = resolveRoleSubmitPermissionModeId(
+          item.permissionModeId,
+          item,
+          roleState,
         );
         return {
           kind: "role",
           roleSlug: item.roleSlug,
           displayName,
           ...mixedRemoteFields,
-          ...(item.permissionModeId ? { permissionModeId: item.permissionModeId } : {}),
+          ...(rolePermissionModeId ? { permissionModeId: rolePermissionModeId } : {}),
           ...roleModelFields,
           ...(itemWorktreeAllowed && item.worktree ? { worktree: true } : {}),
         };
@@ -1422,6 +1419,7 @@ function GroupEditorModalContent({
 
     const invalidMember = selected.find((item) => {
       if (item.kind === "existing" || item.permissionModeId === undefined) return false;
+      if (item.kind === "role" && !rolePermissionReady(item, roleState)) return false;
       const permKey = groupMemberPermissionKey(
         item.harnessId ?? "",
         draftCwdFor(item),

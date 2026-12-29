@@ -367,6 +367,8 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
                     void openCreateModalFromRoom(groupStore, room.roomId).then((result) => {
                       if (result.opened && result.memoryFailed)
                         groupStore.showNotice(t("template.memoryReadFailed"));
+                      if (result.opened && result.configFailed)
+                        groupStore.showNotice(t("template.memberConfigReadFailed"));
                     });
                   }}
                 >
@@ -379,6 +381,8 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
                     void openTemplateSaveFromRoom(groupStore, room.roomId).then((result) => {
                       if (result.opened && result.memoryFailed)
                         groupStore.showNotice(t("template.memoryReadFailed"));
+                      if (result.opened && result.configFailed)
+                        groupStore.showNotice(t("template.memberConfigReadFailed"));
                     });
                   }}
                 >

@@ -7,6 +7,7 @@ import type { ReleaseAnnouncement } from "@codexhost/shared-contracts";
 import { createConsoleConnectionDiagnostics } from "./console/connection-diagnostics.js";
 import consoleComponentsCss from "./console/components.css";
 import receiptCss from "./console/receipt.css";
+import annualReportCss from "./console/annual-report/annual-report.css";
 import usageCss from "./console/usage/usage.css";
 import { startAgentGroupSync } from "./agent-group-sync.js";
 import { getAgentGroupPreferenceStore } from "./agent-group-preference.js";
@@ -119,7 +120,7 @@ function getWebSettingsStyleSheet(): CSSStyleSheet {
   if (!cachedSettingsSheet) {
     cachedSettingsSheet = new CSSStyleSheet();
     cachedSettingsSheet.replaceSync(
-      `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${delegationCss}\n${sponsorEffectsCss}\n${aboutPageCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${coloredBrandCss}\n${WEB_LAYOUT_CSS}`,
+      `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${delegationCss}\n${sponsorEffectsCss}\n${aboutPageCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${annualReportCss}\n${coloredBrandCss}\n${WEB_LAYOUT_CSS}`,
     );
   }
   return cachedSettingsSheet;

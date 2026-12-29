@@ -35,9 +35,11 @@ import {
   type UsageColdLoadingView,
 } from "../usage/loading.js";
 import { summaryTiles } from "../usage/summary.js";
+import { sameNameMap, sleepAbortable, usageViewStorageKey } from "../usage/view-helpers.js";
 import type { ConsoleMessages } from "../messages.js";
 import { createModelPricesDialog } from "../model-prices.js";
 import { createUsageReceiptDialog } from "../receipt.js";
+import { createAnnualReportEntry } from "../annual-report/dialog.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
 import type {
   RendererSettingsPageDefinition,
@@ -112,32 +114,6 @@ interface QuerySession {
   hasPublished: boolean;
 }
 
-function sleepAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
-  if (signal.aborted) return Promise.resolve(false);
-  return new Promise((resolve) => {
-    const onAbort = (): void => {
-      window.clearTimeout(timer);
-      resolve(false);
-    };
-    const timer = window.setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve(!signal.aborted);
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-function sameNameMap(
-  left: ReadonlyMap<string, string>,
-  right: ReadonlyMap<string, string>,
-): boolean {
-  if (left.size !== right.size) return false;
-  for (const [key, value] of left) {
-    if (right.get(key) !== value) return false;
-  }
-  return true;
-}
-
 /** Console Host method that names the installed Harness plugins. */
 const HARNESS_PLUGIN_LIST_METHOD = "codexhost/harness/plugins/list";
 const POLL_MS = 2_000;
@@ -149,27 +125,6 @@ const HOST_DISCOVERY_TIMEOUT_MS = 10_000;
 /** Filter key of the requests whose record names no Model or project; never a real value. */
 const UNKNOWN = "\u0000unknown";
 const OTHERS = "\u0000others";
-/** Per-viewer view state: range, measure, filters and refresh survive leaving the page. */
-const VIEW_STORAGE_KEY = "codexhost.console.usageStatistics.view.v2";
-
-function usageViewStorageKey(): string {
-  const g = (
-    globalThis as {
-      __CODEXHOST_RELAY_V2__?: { hostId?: unknown; getState?: () => { hostId?: unknown } };
-    }
-  ).__CODEXHOST_RELAY_V2__;
-  if (typeof g !== "object" || g === null) return VIEW_STORAGE_KEY;
-  let hostId = typeof g.hostId === "string" ? g.hostId.trim() : "";
-  if (!hostId) {
-    try {
-      const fromState = g.getState?.()?.hostId;
-      hostId = typeof fromState === "string" ? fromState.trim() : "";
-    } catch {
-      hostId = "";
-    }
-  }
-  return hostId ? `${VIEW_STORAGE_KEY}:${encodeURIComponent(hostId)}` : VIEW_STORAGE_KEY;
-}
 const AUTO_REFRESH_CHOICES = [0, 30_000, 60_000, 300_000] as const;
 const TABLE_LIMIT = 6;
 const PROJECT_INITIAL_LIMIT = 10;
@@ -580,9 +535,24 @@ export function createUsageStatisticsPage(
           creditsIndex,
         });
       });
-      function updateReceiptState(): void {
+      const updateReceiptState = (): void => {
         receiptButton.disabled = !canOpenPeriodReceipt();
-      }
+      };
+      const annualReport = createAnnualReportEntry({
+        document,
+        messages,
+        locale,
+        timeZone,
+        signal: mountController.signal,
+        request,
+        getTargets: () =>
+          usageHostIds(offeredHosts, view.hostId).map((hostId) => ({
+            hostId,
+            label: hostName(hostId),
+          })),
+        harnessName,
+        fallbackModelName: modelName,
+      });
       const header = h(
         document,
         "div",
@@ -596,6 +566,7 @@ export function createUsageStatisticsPage(
           updated,
           refresh,
           auto.element,
+          annualReport.button,
           receiptButton,
         ),
       );
@@ -2407,6 +2378,7 @@ export function createUsageStatisticsPage(
         header,
         prices.element,
         receiptDialog.element,
+        annualReport.dialog.element,
         filters,
         notices,
         body,

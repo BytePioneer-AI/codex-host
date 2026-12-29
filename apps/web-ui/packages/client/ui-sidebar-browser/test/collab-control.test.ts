@@ -140,7 +140,6 @@ describe("collaborative attach-only RemoteFrame & BrowserController", () => {
     const controller = new BrowserController({
       tabId: "tab-collab-1" as TabId,
       signal: abort.signal,
-      applicationOrigin: "http://127.0.0.1:4400",
       initial: undefined,
       actions: actions as never,
       remoteTabKey: "collab:thread-42:1",
@@ -273,7 +272,6 @@ describe("collaborative attach-only RemoteFrame & BrowserController", () => {
     const openerController = new BrowserController({
       tabId: "tab-opener" as TabId,
       signal: openerAbort.signal,
-      applicationOrigin: "http://127.0.0.1:4400",
       initial: undefined,
       actions: { replace: vi.fn(), forget: vi.fn() } as never,
       remoteTabKey: "collab:thread-9:1",
@@ -346,7 +344,6 @@ describe("collaborative attach-only RemoteFrame & BrowserController", () => {
     const popupController = new BrowserController({
       tabId: "tab-popup-1" as TabId,
       signal: popupAbort.signal,
-      applicationOrigin: "http://127.0.0.1:4400",
       initial: undefined,
       actions: { replace: vi.fn(), forget: vi.fn() } as never,
       remoteTabKey: String(firstReq.tabKey),
@@ -548,7 +545,6 @@ describe("collaborative attach-only RemoteFrame & BrowserController", () => {
     const controller = new BrowserController({
       tabId: "tab-popup-persist" as TabId,
       signal: abort.signal,
-      applicationOrigin: "http://127.0.0.1:4400",
       initial: undefined,
       actions: {
         replace: (_tabId: string, state: Record<string, unknown>) => {
@@ -609,7 +605,6 @@ describe("collaborative attach-only RemoteFrame & BrowserController", () => {
     const restoredController = new BrowserController({
       tabId: "tab-popup-persist" as TabId,
       signal: restoredAbort.signal,
-      applicationOrigin: "http://127.0.0.1:4400",
       initial: persisted.at(-1) as never,
       actions: { replace: vi.fn(), forget: vi.fn() } as never,
       remoteTabKey: "popup:oauth-1",

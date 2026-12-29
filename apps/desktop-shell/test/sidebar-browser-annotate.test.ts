@@ -110,7 +110,7 @@ async function setup() {
   };
   let time = 0;
   const sidebar = createSidebarBrowserController(
-    { getHomeOrigin: () => home, emitToMainRenderer() {} },
+    { emitToMainRenderer() {} },
     {
       getMainWindow: () => host as never,
       createView: () => {
@@ -246,7 +246,7 @@ describe("native sidebar element picker", () => {
     wc.loading = true;
     expect(await sidebar.setAnnotate("a", true)).toBe(false);
     wc.loading = false;
-    for (const url of ["about:blank", home, "https://user:pw@example.org/"]) {
+    for (const url of ["about:blank", "file:///etc/passwd", "https://user:pw@example.org/"]) {
       wc.url = url;
       expect(await sidebar.setAnnotate("a", true)).toBe(false);
     }

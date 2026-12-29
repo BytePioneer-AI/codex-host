@@ -436,7 +436,7 @@ export function serializeMentionDraft(
   }
   tokens.sort((a, b) => b.length - a.length);
   const pattern = new RegExp(
-    `(?<![A-Za-z0-9_+./@-])@(!?)(${tokens.map(escapeRegex).join("|")})`,
+    `(^|[^A-Za-z0-9_+./@-])@(!?)(${tokens.map(escapeRegex).join("|")})`,
     "giu",
   );
 
@@ -449,9 +449,11 @@ export function serializeMentionDraft(
       continue;
     }
     for (const match of maskGroupMentionLinks(segment.text).matchAll(pattern)) {
-      const steer = match[1] === "!";
-      if (steer && isEscapedGroupMention(segment.text, match.index)) continue;
-      const label = match[2]!;
+      const prefix = match[1] ?? "";
+      const mentionStart = match.index + prefix.length;
+      const steer = match[2] === "!";
+      if (steer && isEscapedGroupMention(segment.text, mentionStart)) continue;
+      const label = match[3]!;
       const end = match.index + match[0].length;
       const nextChar = segment.text[end];
       if (
@@ -463,7 +465,7 @@ export function serializeMentionDraft(
       }
       const target = targets.get(label.toLowerCase());
       if (target === undefined || (steer && target === GROUP_MEMBER_MENTION_ALL_TARGET)) continue;
-      output += message.slice(cursor, offset + match.index);
+      output += message.slice(cursor, offset + mentionStart);
       output += formatGroupMemberMentionLink((steer ? "!" : "") + label, target);
       cursor = offset + end;
     }

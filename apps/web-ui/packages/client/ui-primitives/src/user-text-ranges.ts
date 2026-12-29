@@ -84,12 +84,15 @@ function webLinkRanges(text: string, resolveLink?: MarkdownLinkResolver): Ranked
       const end = node.position?.end.offset;
       if (start !== undefined && end !== undefined) {
         for (const match of text.slice(start, end).matchAll(applicationLinks)) {
+          const href = match[1] ?? match[0];
+          if (!href) continue;
+          const matchStart = start + match.index + (match[0].length - href.length);
           ranges.push({
-            start: start + match.index,
-            end: start + match.index + match[0].length,
-            label: match[0],
+            start: matchStart,
+            end: matchStart + href.length,
+            label: href,
             kind: "web",
-            href: match[0],
+            href,
             priority: 2,
           });
         }

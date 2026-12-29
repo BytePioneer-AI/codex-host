@@ -49,11 +49,23 @@ export function stripInlineMarkdown(raw: string): string {
       .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
       .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
       .replace(/\[([^\]]+)\]\[[^\]]*\]/gu, "$1")
-      .replace(/(?<!\\)\*\*(?=\S)(.*?[^\s\\])\*\*/gu, "$1")
-      .replace(/(?<!\\)\*(?=\S)(.*?[^\s\\])\*/gu, "$1")
+      .replace(
+        /(^|[^\\])\*\*(?=\S)(.*?[^\s\\])\*\*/gu,
+        (_: string, prefix: string, text: string) => prefix + text,
+      )
+      .replace(
+        /(^|[^\\])\*(?=\S)(.*?[^\s\\])\*/gu,
+        (_: string, prefix: string, text: string) => prefix + text,
+      )
       // Underscores inside a word, as in `foo_bar_baz`, are not emphasis.
-      .replace(/(?<![\p{L}\p{N}_\\])__(?=\S)(.*?[^\s\\])__(?![\p{L}\p{N}])/gu, "$1")
-      .replace(/(?<![\p{L}\p{N}_\\])_(?=\S)(.*?[^\s\\])_(?![\p{L}\p{N}_])/gu, "$1")
+      .replace(
+        /(^|[^\p{L}\p{N}_\\])__(?=\S)(.*?[^\s\\])__(?![\p{L}\p{N}])/gu,
+        (_: string, prefix: string, text: string) => prefix + text,
+      )
+      .replace(
+        /(^|[^\p{L}\p{N}_\\])_(?=\S)(.*?[^\s\\])_(?![\p{L}\p{N}_])/gu,
+        (_: string, prefix: string, text: string) => prefix + text,
+      )
       .replace(/~~(.*?)~~/gu, "$1")
       .replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/gu, "$1")
       .replace(/\u0000(\d+)\u0000/gu, (_, index: string) => code[Number(index)] ?? "")

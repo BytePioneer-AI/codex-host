@@ -1,14 +1,46 @@
 diff --git a/lib/index.js b/lib/index.js
-index c5ca771c24dd914e342f791716a822431ee32b3a..b6fb7f576043878d53d449f8bb6036566ecf89d2 100644
+index c5ca771..afee4f9 100644
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -131,7 +131,8 @@ function transformGfmAutolinkLiterals(tree) {
+@@ -131,8 +131,9 @@ function transformGfmAutolinkLiterals(tree) {
    findAndReplace(
      tree,
      [
 -      [/(https?:\/\/|www(?=\.))([-.\w]+)([^ \t\r\n]*)/gi, findUrl],
+-      [/(?<=^|\s|\p{P}|\p{S})([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/gu, findEmail]
 +      // Non-ASCII punctuation, symbols, and whitespace, such as `。`, `，`, or `　`, end the path in CJK prose.
 +      [/(https?:\/\/|www(?=\.))([-.\w]+)((?:[!-~]|(?![\p{P}\p{S}\s])[^ \t\r\n])*)/giu, findUrl],
-       [/(?<=^|\s|\p{P}|\p{S})([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/gu, findEmail]
++      [/(^|\s|\p{P}|\p{S})([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/gu, findEmail]
      ],
      {ignore: ['link', 'linkReference']}
+   )
+@@ -194,22 +195,25 @@ function findUrl(_, protocol, domain, path, match) {
+  * @param {RegExpMatchObject} match
+  * @returns {Link | false}
+  */
+-function findEmail(_, atext, label, match) {
++function findEmail(_, boundary, atext, label, match) {
+   if (
+-    // Not an expected previous character.
+-    !previous(match, true) ||
++    // Not an expected previous character (skip the captured boundary character).
++    !previous({index: match.index + boundary.length, input: match.input}, true) ||
+     // Label ends in not allowed character.
+     /[-\d_]$/.test(label)
+   ) {
+     return false
+   }
+ 
+-  return {
++  /** @type {Link} */
++  const link = {
+     type: 'link',
+     title: null,
+     url: 'mailto:' + atext + '@' + label,
+     children: [{type: 'text', value: atext + '@' + label}]
+   }
++
++  return boundary ? [{type: 'text', value: boundary}, link] : link
+ }
+ 
+ /**

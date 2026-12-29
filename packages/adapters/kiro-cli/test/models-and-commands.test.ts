@@ -5,9 +5,13 @@ import { KIRO_COMMANDS, KIRO_COMMAND_CATALOG, formatKiroCommandResult } from "..
 import {
   KIRO_DEFAULT_MODELS,
   KIRO_DEFAULT_MODEL_CATALOG,
+  hasIncompleteKiroModelCatalog,
+  hasPlaceholderKiroModelOption,
+  mergeKiroConfigOptions,
   parseKiroModelCatalog,
   parseKiroCliModels,
   kiroThinkingState,
+  readKiroConfigOptions,
 } from "../src/models.js";
 import {
   KIRO_DEFAULT_PERMISSION_MODE_ID,
@@ -133,6 +137,123 @@ describe("kiro models catalog", () => {
     expect(parseKiroModelCatalog(undefined)).toBe(KIRO_DEFAULT_MODEL_CATALOG);
     expect(parseKiroModelCatalog([])).toBe(KIRO_DEFAULT_MODEL_CATALOG);
     expect(parseKiroModelCatalog([{ id: "other-config" }])).toBe(KIRO_DEFAULT_MODEL_CATALOG);
+  });
+
+  it("distinguishes Kiro 3.14 synthetic single-entry placeholders from resolved model catalogs", () => {
+    const barePlaceholder = [
+      {
+        id: "model",
+        currentValue: "claude-sonnet-5.6",
+        options: [{ value: "claude-sonnet-5.6", name: "claude-sonnet-5.6" }],
+      },
+    ];
+    const autoPlaceholder = [
+      {
+        id: "model",
+        currentValue: "auto",
+        options: [{ value: "auto", name: "Auto" }],
+      },
+    ];
+    const singleRealWithMeta = [
+      {
+        id: "model",
+        currentValue: "claude-sonnet-5.6",
+        options: [
+          {
+            value: "claude-sonnet-5.6",
+            name: "claude-sonnet-5.6",
+            _meta: { kiro: { hasEffort: true } },
+          },
+        ],
+      },
+    ];
+    const singleRealWithDescription = [
+      {
+        id: "model",
+        currentValue: "claude-sonnet-5.6",
+        options: [
+          {
+            value: "claude-sonnet-5.6",
+            name: "claude-sonnet-5.6",
+            description: "Claude Sonnet 5.6",
+          },
+        ],
+      },
+    ];
+    const multiWithoutMeta = [
+      {
+        id: "model",
+        currentValue: "adjustable",
+        options: [
+          { value: "adjustable", name: "Adjustable" },
+          { value: "other", name: "Other" },
+        ],
+      },
+    ];
+
+    expect(hasPlaceholderKiroModelOption(undefined)).toBe(false);
+    expect(hasPlaceholderKiroModelOption([{ id: "autopilot", currentValue: "on" }])).toBe(false);
+    expect(hasPlaceholderKiroModelOption(barePlaceholder)).toBe(true);
+    expect(hasPlaceholderKiroModelOption(autoPlaceholder)).toBe(true);
+    expect(hasPlaceholderKiroModelOption(singleRealWithMeta)).toBe(false);
+    expect(hasPlaceholderKiroModelOption(singleRealWithDescription)).toBe(false);
+    expect(hasPlaceholderKiroModelOption(multiWithoutMeta)).toBe(false);
+
+    expect(hasIncompleteKiroModelCatalog(undefined)).toBe(true);
+    expect(hasIncompleteKiroModelCatalog([{ id: "autopilot", currentValue: "on" }])).toBe(true);
+    expect(hasIncompleteKiroModelCatalog(barePlaceholder)).toBe(true);
+    expect(hasIncompleteKiroModelCatalog(autoPlaceholder)).toBe(true);
+    expect(hasIncompleteKiroModelCatalog(singleRealWithMeta)).toBe(false);
+    expect(hasIncompleteKiroModelCatalog(singleRealWithDescription)).toBe(false);
+    expect(hasIncompleteKiroModelCatalog(multiWithoutMeta)).toBe(false);
+  });
+
+  it("clears stale thinking when a placeholder update switches to a different model", () => {
+    const current = readKiroConfigOptions([
+      {
+        id: "model",
+        currentValue: "adjustable",
+        options: [
+          {
+            value: "adjustable",
+            name: "Adjustable",
+            _meta: {
+              kiro: { hasEffort: true, effortLevels: ["low", "high"], defaultEffortLevel: "high" },
+            },
+          },
+          { value: "auto", name: "Auto", description: "Automatic model selection" },
+        ],
+      },
+      {
+        id: "effortLevel",
+        currentValue: "high",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ]);
+
+    const sameModelPlaceholder = mergeKiroConfigOptions(current, [
+      {
+        id: "model",
+        currentValue: "adjustable",
+        options: [{ value: "adjustable", name: "adjustable" }],
+      },
+    ]);
+    expect(sameModelPlaceholder.thinking).toEqual(current.thinking);
+    expect(sameModelPlaceholder.modelCatalog.models).toHaveLength(2);
+
+    const autoPlaceholder = mergeKiroConfigOptions(current, [
+      {
+        id: "model",
+        currentValue: "auto",
+        options: [{ value: "auto", name: "Auto" }],
+      },
+    ]);
+    expect(autoPlaceholder.model?.id).toBe("auto");
+    expect(autoPlaceholder.modelCatalog.models).toHaveLength(2);
+    expect(autoPlaceholder.thinking).toEqual({ availableThinkingOptions: [] });
   });
 });
 

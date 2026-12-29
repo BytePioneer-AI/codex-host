@@ -18,6 +18,7 @@
   background: rgb(15 20 30 / 48%);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+  -webkit-app-region: no-drag;
   animation: ar-share-fade-in 160ms ease both;
 }
 

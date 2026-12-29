@@ -49,6 +49,7 @@ dialog.console-annual-dialog {
   border: 0;
   outline: none;
   box-shadow: none;
+  -webkit-app-region: no-drag;
 }
 
 dialog.console-annual-dialog:focus,

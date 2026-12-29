@@ -369,7 +369,7 @@
   "opsStrip.cliError.manualChannel": "请用原包管理器更新",
   "opsStrip.cliError.notInstalled": "未检测到已安装的 CLI",
   "opsStrip.cliError.npmUnavailable": "未找到可用的 npm",
-  "opsStrip.cliError.timeout": "更新超过 30 分钟仍未完成，已中止",
+  "opsStrip.cliError.timeout": "更新相关命令执行超时",
   "opsStrip.cliError.unsupported": "当前 Host 暂不支持自动更新",
   "opsStrip.cliError.versionUnconfirmed": "更新后未检测到新版本，请检查本机安装",
   "opsStrip.cliManualUpdateHint": "也可以在终端手动运行以下命令更新：",

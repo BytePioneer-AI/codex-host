@@ -931,7 +931,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
     "Update verified. New sessions that reuse a running Harness process may still use the old version until that process restarts.",
   harnessVersionFailed:
     "Could not complete the operation. Check the network connection or native installation.",
-  harnessVersionErrorTimeout: "Update timed out after 30 minutes and was stopped.",
+  harnessVersionErrorTimeout: "An update command timed out.",
   harnessVersionErrorCommandFailed: "Update command failed.",
   harnessVersionErrorNotInstalled: "CLI not installed.",
   harnessVersionErrorVersionUnconfirmed: "New version could not be confirmed after update.",
@@ -1459,7 +1459,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   harnessVersionUpdated:
     "已确认更新成功。若新会话复用运行中的 Harness 进程，可能要等该进程重启后才能使用新版本。",
   harnessVersionFailed: "操作未完成，请检查网络连接或原生安装。",
-  harnessVersionErrorTimeout: "更新超过 30 分钟仍未完成，已中止。",
+  harnessVersionErrorTimeout: "更新相关命令执行超时。",
   harnessVersionErrorCommandFailed: "更新命令执行失败。",
   harnessVersionErrorNotInstalled: "未检测到已安装的 CLI。",
   harnessVersionErrorVersionUnconfirmed: "更新后未检测到新版本，请检查本机安装。",

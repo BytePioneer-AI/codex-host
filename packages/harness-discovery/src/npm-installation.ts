@@ -6,6 +6,7 @@ import {
   DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   fetchInstallationText,
   installationVersion,
+  quoteManualCommandArg,
   runInstallationCommand,
 } from "./installation.js";
 
@@ -121,9 +122,14 @@ export async function npmInstallation(
       }
       const canUpdate = globalInstall && !!npm;
       const migrating = tracked !== name;
-      const manualUpdateCommand = migrating
-        ? `npm uninstall -g ${name} && npm install -g ${tracked}@latest`
-        : `npm install -g ${tracked}@latest`;
+      const prefixFlag = /[\r\n]/u.test(prefix)
+        ? undefined
+        : `--prefix ${quoteManualCommandArg(prefix)}`;
+      const manualUpdateCommand = prefixFlag
+        ? migrating
+          ? `npm uninstall -g ${prefixFlag} ${name} && npm install -g ${prefixFlag} ${tracked}@latest`
+          : `npm install -g ${prefixFlag} ${tracked}@latest`
+        : undefined;
       return {
         prefix,
         currentVersion,
@@ -150,7 +156,7 @@ export async function npmInstallation(
               env,
               DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
               undefined,
-              { displayCommand: manualUpdateCommand },
+              { displayCommand: manualUpdateCommand ?? null },
             );
           try {
             await runInstallationCommand(
@@ -159,7 +165,7 @@ export async function npmInstallation(
               withAllowedScripts(env, options.allowScripts),
               DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
               undefined,
-              { displayCommand: manualUpdateCommand },
+              { displayCommand: manualUpdateCommand ?? null },
             );
           } catch (error) {
             if (migrating)
@@ -169,7 +175,7 @@ export async function npmInstallation(
                 env,
                 DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
                 undefined,
-                { displayCommand: manualUpdateCommand },
+                { displayCommand: manualUpdateCommand ?? null },
               ).catch(() => undefined);
             throw error;
           }

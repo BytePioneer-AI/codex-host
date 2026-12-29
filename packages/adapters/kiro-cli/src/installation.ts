@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   createInstallationManager,
   DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+  formatManualUpdateCommand,
   installationVersion,
   newerInstallationVersion,
   runInstallationCommand,
@@ -205,7 +206,8 @@ export function createKiroInstallation(
           : {}),
       };
     },
-    manualUpdateCommand: "kiro-cli update",
+    manualUpdateCommand: () =>
+      formatManualUpdateCommand(resolvedExecutable ?? resolveExec(), ["update"]),
     async update(): Promise<void> {
       const executable = resolvedExecutable ?? resolveExec();
       await run(executable, ["update"], DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS);

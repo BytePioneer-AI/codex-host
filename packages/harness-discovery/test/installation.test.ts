@@ -168,37 +168,65 @@ describe("Harness installation versions", () => {
     },
   );
 
-  it("redacts tokens, proxy credentials, and ANSI codes from stderr summaries", () => {
+  it("redacts tokens, proxy credentials, JSON keys, and ANSI codes from stderr summaries", () => {
     const raw = [
       "\u001b[31mnpm ERR!\u001b[0m proxy https://alice:s3cr3t@proxy.internal:8080 failed",
       "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk",
       "//registry.npmjs.org/:_authToken=npm_1234567890abcdef1234567890",
       "api_key=sk-proj-1234567890abcdef1234567890",
+      '{"api_key":"json-canary-secret","token": "json-token-canary"}',
+      "{'password':'single-quoted-canary'}",
+      '{\\"api_key\\":\\"escaped-json-canary\\"}',
+      '{"authorization":"Bearer opaque-json-auth-canary"}',
       "npm ERR! EACCES: permission denied, rename '/usr/local/lib/node_modules/@opencode/cli'",
     ].join("\n");
-    const sanitized = sanitizeInstallationOutput(raw, { maxLines: 5, maxChars: 600 });
+    const sanitized = sanitizeInstallationOutput(raw, { maxLines: 10, maxChars: 1200 });
     expect(sanitized).toBeDefined();
     expect(sanitized).not.toContain("\u001b");
     expect(sanitized).not.toContain("s3cr3t");
     expect(sanitized).not.toContain("eyJhbGciOiJIUzI1NiJ9");
     expect(sanitized).not.toContain("npm_1234567890abcdef");
     expect(sanitized).not.toContain("sk-proj-1234567890");
+    expect(sanitized).not.toContain("json-canary-secret");
+    expect(sanitized).not.toContain("json-token-canary");
+    expect(sanitized).not.toContain("single-quoted-canary");
+    expect(sanitized).not.toContain("escaped-json-canary");
+    expect(sanitized).not.toContain("opaque-json-auth-canary");
     expect(sanitized).toContain("https://***:***@proxy.internal:8080");
     expect(sanitized).toContain("EACCES: permission denied");
   });
 
-  it("formats safe manual commands and attaches manualUpdateCommand on version_unconfirmed", async () => {
-    expect(formatManualUpdateCommand("/opt/homebrew/bin/omp", ["update"])).toBe("omp update");
+  it("formats safe manual commands preserving full paths and attaches manualUpdateCommand on version_unconfirmed", async () => {
+    expect(formatManualUpdateCommand("/opt/homebrew/bin/omp", ["update"])).toBe(
+      "/opt/homebrew/bin/omp update",
+    );
+    expect(formatManualUpdateCommand("/Users/Jane Doe/bin/omp", ["update"])).toBe(
+      process.platform === "win32"
+        ? '"/Users/Jane Doe/bin/omp" update'
+        : "'/Users/Jane Doe/bin/omp' update",
+    );
     expect(formatManualUpdateCommand("/usr/local/bin/node", ["script.js"])).toBeUndefined();
     const check = vi.fn(async () => state());
     const installation = createInstallationManager({
       check,
       update: async () => undefined,
-      manualUpdateCommand: "omp update",
+      manualUpdateCommand: "/opt/homebrew/bin/omp update",
     });
     const error = await installation("update").catch((err) => err);
     expect(error).toBeInstanceOf(InstallationDiagnosticError);
     expect((error as InstallationDiagnosticError).reason).toBe("version_unconfirmed");
-    expect((error as InstallationDiagnosticError).manualUpdateCommand).toBe("omp update");
+    expect((error as InstallationDiagnosticError).manualUpdateCommand).toBe(
+      "/opt/homebrew/bin/omp update",
+    );
+  });
+
+  it("omits commandText when displayCommand is not explicitly specified", async () => {
+    const failed = await runInstallationCommand(
+      process.execPath,
+      ["-e", "process.exit(1)"],
+      process.env,
+    ).catch((error) => error);
+    expect(failed).toBeInstanceOf(InstallationCommandError);
+    expect((failed as InstallationCommandError).commandText).toBeUndefined();
   });
 });

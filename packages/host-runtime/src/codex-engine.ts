@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import {
   createHarnessInstaller,
   fetchInstallationText,
-  InstallationCommandError,
-  InstallationDiagnosticError,
   installationVersion,
   newerInstallationVersion,
+  readInstallationCommandError,
+  readInstallationDiagnosticError,
   resolveHarnessExecutable,
   sanitizeInstallationOutput,
   VERSION_MANAGER_ROOTS,
@@ -114,50 +114,59 @@ function classifyCodexMutationError(
   readonly manualUpdateCommand: string;
   readonly logPayload: Record<string, unknown>;
 } {
-  if (error instanceof InstallationCommandError) {
-    const errorReason: HarnessInstallationErrorKind = error.timedOut
+  const commandError = readInstallationCommandError(error);
+  if (commandError) {
+    const errorReason: HarnessInstallationErrorKind = commandError.timedOut
       ? "timeout"
-      : error.spawnErrorCode === "ENOENT"
+      : commandError.spawnErrorCode === "ENOENT"
         ? "not_installed"
         : "command_failed";
     const parts: string[] = [];
-    if (error.timedOut) {
-      const mins = Math.max(1, Math.round(error.timeoutMs / 60_000));
-      parts.push(`Timed out after ${String(mins)}m${error.signal ? ` (${error.signal})` : ""}`);
-    } else if (error.spawnErrorCode === "ENOENT") {
+    if (commandError.timedOut) {
+      const duration =
+        commandError.timeoutMs >= 60_000 && commandError.timeoutMs % 60_000 === 0
+          ? `${String(commandError.timeoutMs / 60_000)}m`
+          : `${String(Math.max(1, Math.round(commandError.timeoutMs / 1_000)))}s`;
+      parts.push(
+        `Timed out after ${duration}${commandError.signal ? ` (${commandError.signal})` : ""}`,
+      );
+    } else if (commandError.spawnErrorCode === "ENOENT") {
       parts.push("Executable not found (ENOENT)");
-    } else if (error.exitCode !== null) {
-      parts.push(`Exit code ${String(error.exitCode)}`);
-    } else if (error.signal) {
-      parts.push(`Terminated by ${error.signal}`);
+    } else if (commandError.exitCode !== null) {
+      parts.push(`Exit code ${String(commandError.exitCode)}`);
+    } else if (commandError.signal) {
+      parts.push(`Terminated by ${commandError.signal}`);
     }
-    const snippet = error.stderrSummary ?? error.stdoutSummary;
+    const snippet = commandError.stderrSummary ?? commandError.stdoutSummary;
     if (snippet) parts.push(snippet);
     return {
       errorReason,
       ...(parts.length > 0 ? { errorDetail: parts.join(": ").slice(0, 1024) } : {}),
-      manualUpdateCommand: error.commandText ?? fallbackCommand,
+      manualUpdateCommand: commandError.commandText ?? fallbackCommand,
       logPayload: {
         action,
         reason: errorReason,
-        durationMs: error.durationMs,
-        exitCode: error.exitCode,
-        signal: error.signal,
-        command: error.commandText ?? fallbackCommand,
-        ...(error.stderrLog ? { stderr: error.stderrLog } : {}),
+        durationMs: commandError.durationMs,
+        exitCode: commandError.exitCode,
+        signal: commandError.signal,
+        command: commandError.commandText ?? fallbackCommand,
+        ...(commandError.stderrLog ? { stderr: commandError.stderrLog } : {}),
       },
     };
   }
-  if (error instanceof InstallationDiagnosticError) {
-    const errorDetail = error.detail ? sanitizeInstallationOutput(error.detail) : undefined;
+  const diagnosticError = readInstallationDiagnosticError(error);
+  if (diagnosticError) {
+    const errorDetail = diagnosticError.detail
+      ? sanitizeInstallationOutput(diagnosticError.detail)
+      : undefined;
     return {
-      errorReason: error.reason,
+      errorReason: diagnosticError.reason,
       ...(errorDetail ? { errorDetail } : {}),
-      manualUpdateCommand: error.manualUpdateCommand ?? fallbackCommand,
+      manualUpdateCommand: diagnosticError.manualUpdateCommand ?? fallbackCommand,
       logPayload: {
         action,
-        reason: error.reason,
-        command: error.manualUpdateCommand ?? fallbackCommand,
+        reason: diagnosticError.reason,
+        command: diagnosticError.manualUpdateCommand ?? fallbackCommand,
       },
     };
   }

@@ -39,6 +39,7 @@ interface CodexEngineSession {
   readonly updating: boolean;
   readonly installing: boolean;
   readonly actionError: string | null;
+  readonly actionErrorDetail: string | null;
   prepareMount(): boolean;
   invalidate(): void;
   check(options?: { readonly force?: boolean }): Promise<void>;
@@ -83,7 +84,6 @@ function localizedCodexReason(
   fallback: string | undefined,
   messages: RendererSettingsMessages,
   errorReason?: CodexInstallationState["errorReason"],
-  errorDetail?: string,
 ): string | null {
   if (!reasonCode || reasonCode === "ok") return null;
   if (reasonCode === "activeWork") return messages.codexEngine.activeWorkBlocked;
@@ -91,17 +91,15 @@ function localizedCodexReason(
   if (reasonCode === "npmUnavailable") return messages.codexEngine.npmUnavailable;
   if (reasonCode === "manualChannel") return messages.codexEngine.otherManualNote;
   if (reasonCode === "failed") {
-    const title =
-      errorReason === "timeout"
-        ? messages.harnessVersionErrorTimeout
-        : errorReason === "command_failed"
-          ? messages.harnessVersionErrorCommandFailed
-          : errorReason === "not_installed"
-            ? messages.harnessVersionErrorNotInstalled
-            : errorReason === "version_unconfirmed"
-              ? messages.harnessVersionErrorVersionUnconfirmed
-              : (fallback ?? messages.harnessVersionFailed);
-    return errorDetail ? `${title} ${errorDetail}` : title;
+    return errorReason === "timeout"
+      ? messages.harnessVersionErrorTimeout
+      : errorReason === "command_failed"
+        ? messages.harnessVersionErrorCommandFailed
+        : errorReason === "not_installed"
+          ? messages.harnessVersionErrorNotInstalled
+          : errorReason === "version_unconfirmed"
+            ? messages.harnessVersionErrorVersionUnconfirmed
+            : (fallback ?? messages.harnessVersionFailed);
   }
   return fallback ?? null;
 }
@@ -132,6 +130,7 @@ function createCodexEngineSession(
   let checkedAt: number | null = null;
   let statusKind: CodexEngineSessionStatus = "checking";
   let actionError: string | null = null;
+  let actionErrorDetail: string | null = null;
   let checkPromise: Promise<void> | null = null;
   let mutationPromise: Promise<boolean> | null = null;
   let checkGeneration = 0;
@@ -173,6 +172,7 @@ function createCodexEngineSession(
         checkedAt = now();
         statusKind = "idle";
         actionError = null;
+        actionErrorDetail = null;
         options?.onStateChange?.(result, checkedAt);
       } catch (error) {
         if (mutationPromise || generation !== checkGeneration) return;
@@ -193,6 +193,7 @@ function createCodexEngineSession(
     if (mutationPromise) return mutationPromise;
     mutationPromise = (async () => {
       actionError = null;
+      actionErrorDetail = null;
       statusKind = "installing";
       notify(true);
       try {
@@ -206,8 +207,8 @@ function createCodexEngineSession(
             result.message,
             messages,
             result.errorReason,
-            result.errorDetail,
           );
+          actionErrorDetail = result.reasonCode === "failed" ? (result.errorDetail ?? null) : null;
           statusKind = "failed";
           return false;
         }
@@ -221,6 +222,7 @@ function createCodexEngineSession(
           error instanceof Error && error.message.trim()
             ? error.message
             : messages.harnessVersionFailed;
+        actionErrorDetail = null;
         return false;
       } finally {
         mutationPromise = null;
@@ -239,6 +241,7 @@ function createCodexEngineSession(
         return false;
       }
       actionError = null;
+      actionErrorDetail = null;
       statusKind = "updating";
       notify(true);
       try {
@@ -252,8 +255,8 @@ function createCodexEngineSession(
             result.message,
             messages,
             result.errorReason,
-            result.errorDetail,
           );
+          actionErrorDetail = result.reasonCode === "failed" ? (result.errorDetail ?? null) : null;
           statusKind = "failed";
           return false;
         }
@@ -267,6 +270,7 @@ function createCodexEngineSession(
           error instanceof Error && error.message.trim()
             ? error.message
             : messages.harnessVersionFailed;
+        actionErrorDetail = null;
         if (codexState) codexState = { ...codexState, canUpdate: false };
         return false;
       } finally {
@@ -293,6 +297,9 @@ function createCodexEngineSession(
     get actionError() {
       return actionError;
     },
+    get actionErrorDetail() {
+      return actionErrorDetail;
+    },
     prepareMount() {
       if (mutationPromise || checkPromise) return false;
       const current = now();
@@ -306,6 +313,7 @@ function createCodexEngineSession(
         checkedAt = cached.checkedAt;
         statusKind = "idle";
         actionError = null;
+        actionErrorDetail = null;
         return false;
       }
       if (
@@ -460,6 +468,10 @@ export function createCodexEngineVersions(
       const statusText = document.createElement("p");
       statusText.setAttribute("role", "status");
 
+      const errorDetailText = document.createElement("p");
+      errorDetailText.className = "settings-harness-version__error-detail";
+      errorDetailText.hidden = true;
+
       const actions = document.createElement("div");
       actions.className = "settings-connection-error-actions";
 
@@ -491,7 +503,7 @@ export function createCodexEngineVersions(
       const note = document.createElement("p");
       note.className = "settings-connection-issue-note";
 
-      card.append(heading, values, statusText, actions, manualContainer, note);
+      card.append(heading, values, statusText, errorDetailText, actions, manualContainer, note);
 
       const renderCard = (): void => {
         const state = session.codexState;
@@ -534,6 +546,13 @@ export function createCodexEngineVersions(
           statusText.textContent = "";
         }
         statusText.hidden = statusText.textContent.length === 0;
+        if (kind === "failed" && session.actionErrorDetail) {
+          errorDetailText.textContent = session.actionErrorDetail;
+          errorDetailText.hidden = false;
+        } else {
+          errorDetailText.textContent = "";
+          errorDetailText.hidden = true;
+        }
 
         const nextActions: HTMLElement[] = [];
         if (isNpmCli && state?.canUpdate) {

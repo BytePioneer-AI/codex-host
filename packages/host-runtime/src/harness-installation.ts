@@ -1,7 +1,7 @@
 import type { HarnessAdapter } from "@codexhost/harness-adapter";
 import {
-  InstallationCommandError,
-  InstallationDiagnosticError,
+  readInstallationCommandError,
+  readInstallationDiagnosticError,
   sanitizeInstallationOutput,
 } from "@codexhost/harness-discovery";
 import {
@@ -60,27 +60,28 @@ function classifyInstallationFailure(
   readonly details?: HarnessInstallationErrorDetails;
   readonly logPayload: Record<string, unknown>;
 } {
-  if (error instanceof InstallationCommandError) {
-    const reason: HarnessInstallationErrorKind = error.timedOut
+  const commandError = readInstallationCommandError(error);
+  if (commandError) {
+    const reason: HarnessInstallationErrorKind = commandError.timedOut
       ? "timeout"
-      : error.spawnErrorCode === "ENOENT"
+      : commandError.spawnErrorCode === "ENOENT"
         ? "not_installed"
         : "command_failed";
     const summaryParts: string[] = [];
-    if (error.timedOut) {
+    if (commandError.timedOut) {
       summaryParts.push(
-        `Timed out after ${formatTimeoutDuration(error.timeoutMs)}${error.signal ? ` (${error.signal})` : ""}`,
+        `Timed out after ${formatTimeoutDuration(commandError.timeoutMs)}${commandError.signal ? ` (${commandError.signal})` : ""}`,
       );
-    } else if (error.spawnErrorCode === "ENOENT") {
+    } else if (commandError.spawnErrorCode === "ENOENT") {
       summaryParts.push("Executable not found (ENOENT)");
-    } else if (error.exitCode !== null) {
-      summaryParts.push(`Exit code ${String(error.exitCode)}`);
-    } else if (error.signal) {
-      summaryParts.push(`Terminated by ${error.signal}`);
-    } else if (error.spawnErrorCode) {
-      summaryParts.push(`Spawn error (${error.spawnErrorCode})`);
+    } else if (commandError.exitCode !== null) {
+      summaryParts.push(`Exit code ${String(commandError.exitCode)}`);
+    } else if (commandError.signal) {
+      summaryParts.push(`Terminated by ${commandError.signal}`);
+    } else if (commandError.spawnErrorCode) {
+      summaryParts.push(`Spawn error (${commandError.spawnErrorCode})`);
     }
-    const outputSnippet = error.stderrSummary ?? error.stdoutSummary;
+    const outputSnippet = commandError.stderrSummary ?? commandError.stdoutSummary;
     if (outputSnippet) {
       summaryParts.push(outputSnippet);
     }
@@ -88,39 +89,46 @@ function classifyInstallationFailure(
     const details: HarnessInstallationErrorDetails = {
       reason,
       ...(detail ? { detail } : {}),
-      ...(error.commandText ? { manualUpdateCommand: error.commandText.slice(0, 512) } : {}),
-    };
-    return {
-      details,
-      logPayload: {
-        reason,
-        durationMs: error.durationMs || durationMs,
-        timedOut: error.timedOut,
-        timeoutMs: error.timeoutMs,
-        exitCode: error.exitCode,
-        signal: error.signal,
-        ...(error.spawnErrorCode ? { spawnErrorCode: error.spawnErrorCode } : {}),
-        ...(error.commandText ? { command: error.commandText } : {}),
-        ...(error.stderrLog ? { stderr: error.stderrLog } : {}),
-      },
-    };
-  }
-
-  if (error instanceof InstallationDiagnosticError) {
-    const detail = error.detail ? sanitizeInstallationOutput(error.detail) : undefined;
-    const details: HarnessInstallationErrorDetails = {
-      reason: error.reason,
-      ...(detail ? { detail } : {}),
-      ...(error.manualUpdateCommand
-        ? { manualUpdateCommand: error.manualUpdateCommand.slice(0, 512) }
+      ...(commandError.commandText
+        ? { manualUpdateCommand: commandError.commandText.slice(0, 512) }
         : {}),
     };
     return {
       details,
       logPayload: {
-        reason: error.reason,
+        reason,
+        durationMs: commandError.durationMs || durationMs,
+        timedOut: commandError.timedOut,
+        timeoutMs: commandError.timeoutMs,
+        exitCode: commandError.exitCode,
+        signal: commandError.signal,
+        ...(commandError.spawnErrorCode ? { spawnErrorCode: commandError.spawnErrorCode } : {}),
+        ...(commandError.commandText ? { command: commandError.commandText } : {}),
+        ...(commandError.stderrLog ? { stderr: commandError.stderrLog } : {}),
+      },
+    };
+  }
+
+  const diagnosticError = readInstallationDiagnosticError(error);
+  if (diagnosticError) {
+    const detail = diagnosticError.detail
+      ? sanitizeInstallationOutput(diagnosticError.detail)
+      : undefined;
+    const details: HarnessInstallationErrorDetails = {
+      reason: diagnosticError.reason,
+      ...(detail ? { detail } : {}),
+      ...(diagnosticError.manualUpdateCommand
+        ? { manualUpdateCommand: diagnosticError.manualUpdateCommand.slice(0, 512) }
+        : {}),
+    };
+    return {
+      details,
+      logPayload: {
+        reason: diagnosticError.reason,
         durationMs,
-        ...(error.manualUpdateCommand ? { command: error.manualUpdateCommand } : {}),
+        ...(diagnosticError.manualUpdateCommand
+          ? { command: diagnosticError.manualUpdateCommand }
+          : {}),
         ...(detail ? { detail } : {}),
       },
     };
@@ -357,7 +365,7 @@ export async function handleHarnessInstallation(
         ? "Harness installation failed or its CLI version could not be confirmed. Check network access, prerequisites and installation permissions in the official guide, then diagnose the connection before retrying."
         : action === "update"
           ? details?.reason === "timeout"
-            ? "Harness update timed out after 30 minutes and was terminated. You can update manually in your terminal."
+            ? "An update command timed out. Check the native installation or update manually in your terminal."
             : details?.reason === "not_installed"
               ? "Harness CLI is not installed or could not be found."
               : details?.reason === "version_unconfirmed"

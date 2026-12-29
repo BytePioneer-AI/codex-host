@@ -52,7 +52,24 @@ export interface InstallationCommandErrorDetails {
   readonly spawnErrorCode?: string;
 }
 
+export const INSTALLATION_COMMAND_ERROR_BRAND = Symbol.for("codexhost.InstallationCommandError.v1");
+export const INSTALLATION_DIAGNOSTIC_ERROR_BRAND = Symbol.for(
+  "codexhost.InstallationDiagnosticError.v1",
+);
+
+const VALID_INSTALLATION_ERROR_REASONS = new Set<string>([
+  "timeout",
+  "command_failed",
+  "not_installed",
+  "version_unconfirmed",
+]);
+
+function isInstallationErrorReason(value: unknown): value is InstallationErrorReason {
+  return typeof value === "string" && VALID_INSTALLATION_ERROR_REASONS.has(value);
+}
+
 export class InstallationCommandError extends Error {
+  readonly [INSTALLATION_COMMAND_ERROR_BRAND] = true as const;
   readonly timedOut: boolean;
   readonly timeoutMs: number;
   readonly durationMs: number;
@@ -81,6 +98,7 @@ export class InstallationCommandError extends Error {
 }
 
 export class InstallationDiagnosticError extends Error {
+  readonly [INSTALLATION_DIAGNOSTIC_ERROR_BRAND] = true as const;
   readonly reason: InstallationErrorReason;
   readonly detail?: string;
   readonly manualUpdateCommand?: string;
@@ -100,8 +118,116 @@ export class InstallationDiagnosticError extends Error {
   }
 }
 
+function readOptionalString(value: unknown, maxLength: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, maxLength) : undefined;
+}
+
+function readOptionalManualCommand(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 512 || /[\r\n]/u.test(trimmed)) return undefined;
+  if (hasEmbeddedCredentials(trimmed)) return undefined;
+  return trimmed;
+}
+
+/** Reads and validates an {@link InstallationCommandError} across separately bundled plugin boundaries. */
+export function readInstallationCommandError(
+  error: unknown,
+): InstallationCommandErrorDetails | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const record = error as Record<PropertyKey, unknown>;
+  if (
+    !(error instanceof InstallationCommandError) &&
+    record[INSTALLATION_COMMAND_ERROR_BRAND] !== true
+  ) {
+    return undefined;
+  }
+  if (
+    typeof record.timedOut !== "boolean" ||
+    typeof record.timeoutMs !== "number" ||
+    !Number.isFinite(record.timeoutMs) ||
+    record.timeoutMs < 0 ||
+    typeof record.durationMs !== "number" ||
+    !Number.isFinite(record.durationMs) ||
+    record.durationMs < 0
+  ) {
+    return undefined;
+  }
+  const exitCode =
+    record.exitCode === null ||
+    (typeof record.exitCode === "number" && Number.isInteger(record.exitCode))
+      ? record.exitCode
+      : null;
+  const signal =
+    typeof record.signal === "string" && record.signal.length > 0 && record.signal.length <= 32
+      ? (record.signal as NodeJS.Signals)
+      : null;
+  const commandText = readOptionalManualCommand(record.commandText);
+  const stderrSummary =
+    typeof record.stderrSummary === "string"
+      ? sanitizeInstallationOutput(record.stderrSummary, { maxLines: 4, maxChars: 360 })
+      : undefined;
+  const stdoutSummary =
+    typeof record.stdoutSummary === "string"
+      ? sanitizeInstallationOutput(record.stdoutSummary, { maxLines: 4, maxChars: 360 })
+      : undefined;
+  const stderrLog =
+    typeof record.stderrLog === "string"
+      ? sanitizeInstallationOutput(record.stderrLog, { maxLines: 40, maxChars: 2000 })
+      : undefined;
+  const spawnErrorCode = readOptionalString(record.spawnErrorCode, 64);
+  return {
+    timedOut: record.timedOut,
+    timeoutMs: record.timeoutMs,
+    durationMs: record.durationMs,
+    exitCode,
+    signal,
+    ...(commandText ? { commandText } : {}),
+    ...(stderrSummary ? { stderrSummary } : {}),
+    ...(stdoutSummary ? { stdoutSummary } : {}),
+    ...(stderrLog ? { stderrLog } : {}),
+    ...(spawnErrorCode ? { spawnErrorCode } : {}),
+  };
+}
+
+/** Reads and validates an {@link InstallationDiagnosticError} across separately bundled plugin boundaries. */
+export function readInstallationDiagnosticError(error: unknown):
+  | {
+      readonly reason: InstallationErrorReason;
+      readonly detail?: string;
+      readonly manualUpdateCommand?: string;
+    }
+  | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const record = error as Record<PropertyKey, unknown>;
+  if (
+    !(error instanceof InstallationDiagnosticError) &&
+    record[INSTALLATION_DIAGNOSTIC_ERROR_BRAND] !== true
+  ) {
+    return undefined;
+  }
+  if (!isInstallationErrorReason(record.reason)) return undefined;
+  const detail =
+    typeof record.detail === "string" ? sanitizeInstallationOutput(record.detail) : undefined;
+  const manualUpdateCommand = readOptionalManualCommand(record.manualUpdateCommand);
+  return {
+    reason: record.reason,
+    ...(detail ? { detail } : {}),
+    ...(manualUpdateCommand ? { manualUpdateCommand } : {}),
+  };
+}
+
 const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/gu;
 const CONTROL_CHAR_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu;
+
+const EMBEDDED_CREDENTIAL_RE =
+  /\b(?:[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{12,}|npm_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/iu;
+
+function hasEmbeddedCredentials(value: string): boolean {
+  return EMBEDDED_CREDENTIAL_RE.test(value);
+}
 
 /** Strips ANSI codes and redacts credentials, tokens, and proxy passwords from CLI output. */
 export function sanitizeInstallationOutput(
@@ -128,9 +254,19 @@ export function sanitizeInstallationOutput(
       /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|npm_[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/gu,
       "[REDACTED]",
     )
-    // Redact key=value or key: value pairs with sensitive names.
+    // Redact backslash-escaped JSON key/value pairs with sensitive names.
     .replace(
-      /\b([A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|credential|cookie|private[_-]?key)[A-Za-z0-9_.-]*\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu,
+      /(\\"[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|credential|cookie|private[_-]?key|authorization)[A-Za-z0-9_.-]*\\"\s*[:=]\s*)(?:\\"(?:\\\\.|[^"\\])*\\"|[^\s,;}]+)/giu,
+      "$1[REDACTED]",
+    )
+    // Redact quoted JSON/object key/value pairs with sensitive names.
+    .replace(
+      /((["'])[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|credential|cookie|private[_-]?key|authorization)[A-Za-z0-9_.-]*\2\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/giu,
+      "$1[REDACTED]",
+    )
+    // Redact unquoted key=value or key: value pairs with sensitive names.
+    .replace(
+      /\b([A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|credential|cookie|private[_-]?key)[A-Za-z0-9_.-]*\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/giu,
       "$1[REDACTED]",
     );
 
@@ -145,30 +281,50 @@ export function sanitizeInstallationOutput(
   return `…${tail.slice(tail.length - (maxChars - 1))}`;
 }
 
-function quoteManualArg(arg: string): string {
+/** Quotes a single command or argument token safely for copy-paste terminal execution. */
+export function quoteManualCommandArg(arg: string): string {
   if (/^[A-Za-z0-9@._/:=+-]+$/u.test(arg)) return arg;
-  return `"${arg.replace(/(["\\])/gu, "\\$1")}"`;
+  if (process.platform === "win32") {
+    return `"${arg.replace(/"/gu, '\\"')}"`;
+  }
+  return `'${arg.replace(/'/gu, "'\\''")}'`;
 }
 
-/** Formats a safe, credential-free CLI command for manual terminal execution. */
+/** Formats a safe, credential-free CLI command preserving the selected executable path. */
 export function formatManualUpdateCommand(
   command: string,
   args: readonly string[],
+  env?: Readonly<Record<string, string>>,
 ): string | undefined {
   const trimmed = command.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed || /[\r\n]/u.test(trimmed)) return undefined;
   const rawName = path.basename(trimmed).replace(/\.(?:exe|cmd|bat)$/iu, "");
   if (!rawName || /^(?:node|powershell|pwsh|bash|sh|cmd)$/iu.test(rawName)) return undefined;
   if (args.some((arg) => /[\r\n]/u.test(arg))) return undefined;
-  const combined = [rawName, ...args.map(quoteManualArg)].join(" ").trim();
-  if (!combined || combined.length > 512) return undefined;
+  const envEntries = env
+    ? Object.entries(env).filter(([key, value]) => key.length > 0 && value.length > 0)
+    : [];
   if (
-    /\b(?:[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@|sk-[A-Za-z0-9_-]{12,}|npm_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{16,})\b/iu.test(
-      combined,
+    envEntries.some(
+      ([key, value]) => !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) || /[\r\n]/u.test(value),
     )
   ) {
     return undefined;
   }
+  const base = [quoteManualCommandArg(trimmed), ...args.map(quoteManualCommandArg)]
+    .join(" ")
+    .trim();
+  const combined =
+    envEntries.length === 0
+      ? base
+      : process.platform === "win32"
+        ? [
+            ...envEntries.map(([key, value]) => `set "${key}=${value.replace(/"/gu, '\\"')}"`),
+            base,
+          ].join(" && ")
+        : `${envEntries.map(([key, value]) => `${key}=${quoteManualCommandArg(value)}`).join(" ")} ${base}`;
+  if (!combined || combined.length > 512) return undefined;
+  if (hasEmbeddedCredentials(combined)) return undefined;
   return combined;
 }
 
@@ -230,7 +386,7 @@ export function runInstallationCommand(
   const commandText =
     options?.displayCommand === null
       ? undefined
-      : options?.displayCommand?.trim() || formatManualUpdateCommand(command, args);
+      : readOptionalManualCommand(options?.displayCommand);
   const startedAt = Date.now();
 
   return new Promise((resolve, reject) => {
@@ -452,21 +608,17 @@ export function createInstallationManager(options: {
       try {
         await options.update(before);
       } catch (error) {
-        if (error instanceof InstallationCommandError && !error.commandText) {
+        const commandError = readInstallationCommandError(error);
+        if (commandError && !commandError.commandText) {
           const fallback = resolveManualCommand(before);
           if (fallback) {
-            throw new InstallationCommandError(error.message, {
-              timedOut: error.timedOut,
-              timeoutMs: error.timeoutMs,
-              durationMs: error.durationMs,
-              exitCode: error.exitCode,
-              signal: error.signal,
-              commandText: fallback,
-              ...(error.stderrSummary ? { stderrSummary: error.stderrSummary } : {}),
-              ...(error.stdoutSummary ? { stdoutSummary: error.stdoutSummary } : {}),
-              ...(error.stderrLog ? { stderrLog: error.stderrLog } : {}),
-              ...(error.spawnErrorCode ? { spawnErrorCode: error.spawnErrorCode } : {}),
-            });
+            throw new InstallationCommandError(
+              error instanceof Error ? error.message : "Harness command failed",
+              {
+                ...commandError,
+                commandText: fallback,
+              },
+            );
           }
         }
         throw error;

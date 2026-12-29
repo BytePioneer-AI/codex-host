@@ -3,8 +3,10 @@ import path from "node:path";
 import {
   createInstallationManager,
   DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+  formatManualUpdateCommand,
   installationVersion,
   newerInstallationVersion,
+  quoteManualCommandArg,
   resolveHarnessExecutable,
   runInstallationCommand,
   versionFromOutput,
@@ -52,7 +54,18 @@ export function createOmpInstallation(environment: NodeJS.ProcessEnv, command?: 
           : {}),
       };
     },
-    manualUpdateCommand: "omp update",
+    manualUpdateCommand: () => {
+      if (!executable) return undefined;
+      const commandText = formatManualUpdateCommand(executable, ["update"]);
+      if (!commandText) return undefined;
+      const directory = path.dirname(executable);
+      if (/[\r\n]/u.test(directory)) return undefined;
+      const withPath =
+        process.platform === "win32"
+          ? `set "PATH=${directory.replace(/"/gu, '\\"')};%PATH%" && ${commandText}`
+          : `PATH=${quoteManualCommandArg(directory)}${path.delimiter}"$PATH" ${commandText}`;
+      return withPath.length <= 512 ? withPath : undefined;
+    },
     async update() {
       await runInstallationCommand(
         executable,

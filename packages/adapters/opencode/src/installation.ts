@@ -5,6 +5,7 @@ import {
   createInstallationManager,
   DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   fetchInstallationText,
+  formatManualUpdateCommand,
   installationVersion,
   newerInstallationVersion,
   npmInstallation,
@@ -65,7 +66,7 @@ export function createOpenCodeInstallation(environment: NodeJS.ProcessEnv, comma
       const nativeMajorUpgrade = !npm && canUpdate && updateAvailable && majorV1ToV2;
       if (nativeMajorUpgrade) canUpdate = false;
       if (!npm && canUpdate) {
-        manualUpdateCommand = "opencode upgrade";
+        manualUpdateCommand = formatManualUpdateCommand(executable, ["upgrade"]);
         // Unknown/package-managed installs must not enter upgrade's interactive fallback.
         update = async (version) => {
           await runInstallationCommand(

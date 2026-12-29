@@ -1,6 +1,8 @@
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import {
   DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+  INSTALLATION_COMMAND_ERROR_BRAND,
+  INSTALLATION_DIAGNOSTIC_ERROR_BRAND,
   InstallationCommandError,
   InstallationDiagnosticError,
 } from "@codexhost/harness-discovery";
@@ -299,5 +301,64 @@ describe("Harness installation background tasks", () => {
         },
       }),
     );
+  });
+
+  it("recognizes cross-bundle branded installation errors, sanitizes JSON secrets, and avoids hardcoded 30-minute timeout text", async () => {
+    const crossBundleTimeout = Object.assign(new Error("Harness command timed out"), {
+      [INSTALLATION_COMMAND_ERROR_BRAND]: true,
+      timedOut: true,
+      timeoutMs: 30_000,
+      durationMs: 30_010,
+      exitCode: null,
+      signal: "SIGTERM",
+      commandText: "/opt/homebrew/bin/pi update",
+      stderrSummary: '{"api_key":"cross-bundle-secret"}',
+    });
+    const crossBundleDiagnostic = Object.assign(new Error("Version unchanged"), {
+      [INSTALLATION_DIAGNOSTIC_ERROR_BRAND]: true,
+      reason: "version_unconfirmed",
+      detail: '{"token":"diag-secret"}',
+      manualUpdateCommand: "/chosen/qodercli update",
+    });
+    const adapters = new Map([
+      [
+        "pi",
+        Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("pi")), {
+          installation: vi.fn(async () => {
+            throw crossBundleTimeout;
+          }),
+        }),
+      ],
+      [
+        "qoder",
+        Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("qoder")), {
+          installation: vi.fn(async () => {
+            throw crossBundleDiagnostic;
+          }),
+        }),
+      ],
+    ]);
+
+    const timeoutErr = (await handleHarnessInstallation(
+      { harnessId: "pi", action: "update" },
+      adapters,
+      { log: () => undefined },
+    ).catch((error) => error)) as HarnessInstallationError;
+    expect(timeoutErr).toBeInstanceOf(HarnessInstallationError);
+    expect(timeoutErr.message).not.toContain("30 minutes");
+    expect(timeoutErr.details?.reason).toBe("timeout");
+    expect(timeoutErr.details?.detail).toContain("Timed out after 30s");
+    expect(timeoutErr.details?.detail).not.toContain("cross-bundle-secret");
+    expect(timeoutErr.details?.manualUpdateCommand).toBe("/opt/homebrew/bin/pi update");
+
+    const diagErr = (await handleHarnessInstallation(
+      { harnessId: "qoder", action: "update" },
+      adapters,
+      { log: () => undefined },
+    ).catch((error) => error)) as HarnessInstallationError;
+    expect(diagErr).toBeInstanceOf(HarnessInstallationError);
+    expect(diagErr.details?.reason).toBe("version_unconfirmed");
+    expect(diagErr.details?.detail).not.toContain("diag-secret");
+    expect(diagErr.details?.manualUpdateCommand).toBe("/chosen/qodercli update");
   });
 });

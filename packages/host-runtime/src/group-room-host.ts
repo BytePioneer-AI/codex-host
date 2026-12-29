@@ -12,10 +12,8 @@ import {
   hasGroupNoReplyDirective,
   isGroupMessageVisibleToMember,
   isGroupNoReply,
-  maskGroupMentionCode,
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
-  splitGroupMentionSegments,
   type ClientInteraction,
   type GroupCliAddMemberParams,
   type GroupCliCreateParams,
@@ -151,14 +149,26 @@ import {
 export { sanitizeGroupFailureReason };
 import { type ThreadSummaryReader, withThreadSummaries } from "./group-thread-summaries.js";
 import {
+  applyConfirmedSteerToFlight,
   deliveryWake,
+  memberThreadKey,
   mergeWakes,
   nextWake,
+  normalizeComparableGroupText,
   preferWake,
+  recordCliAwakenedMembers,
+  recordWakeDelivery,
+  relayBudgetKey,
+  resolveCliSuppressedMemberIds,
   retainWakes,
+  roomMemberKey,
+  roomThreadKey,
+  roomThreadTurnKey,
+  threadTurnKey,
+  wakeKey,
   wakeMessages,
   wakeTriggers,
-  recordWakeDelivery,
+  type CliAwakenedMember,
   type Wake,
 } from "./group-wakes.js";
 import { INTERRUPT_STOP_TIMEOUT_MS } from "./delegation-interrupt-send.js";
@@ -299,11 +309,12 @@ interface Flight {
   steered?: boolean;
   steering?: GroupSteerReceipts;
   pendingSteerTurnIds?: Set<string>;
+  lastSteerSeq?: number;
   early: Map<string, EarlyTurnCompletion>;
   completing?: boolean;
   cliAppended?: boolean;
   cliPostedContents: string[];
-  cliAwakenedMemberIds: Set<string>;
+  cliAwakenedMembers: Map<string, CliAwakenedMember>;
   isPrivate?: boolean;
   scheduleOriginated?: boolean;
 }
@@ -439,55 +450,6 @@ function replaceSeatThread(
   }
   member.lastRosterVersion = 0;
   member.lastMemoryVersion = 0;
-}
-
-const memberThreadKey = (member: Pick<GroupMember, "hostId" | "threadId">) =>
-  groupMemberThreadKey(member.hostId, member.threadId);
-const roomMemberKey = (roomId: string, memberId: string) => `${roomId}:${memberId}`;
-const roomThreadKey = (roomId: string, threadId: string) => `${roomId}\0${threadId}`;
-const threadTurnKey = (threadId: string, turnId: string) => `${threadId}\0${turnId}`;
-const roomThreadTurnKey = (roomId: string, threadId: string, turnId: string) =>
-  `${roomId}\0${threadId}\0${turnId}`;
-const relayBudgetKey = (roomId: string, relayGeneration: number, epoch: number) =>
-  `${roomId}:${relayGeneration}:${epoch}`;
-const wakeKey = (wake: Wake) =>
-  roomMemberKey(wake.roomId, wake.memberId) + (wake.priority ? ":" + wake.triggerSeq : "");
-function normalizeComparableGroupText(
-  text: string,
-  members: readonly GroupMember[],
-  senderMemberId?: string,
-): string {
-  const canonical = canonicalizeAgentGroupMentions(text, members, senderMemberId);
-  const byMemberId = new Set<string>();
-  const byHandle = new Map<string, string>();
-  for (const member of members) {
-    if (member.status === "removed") continue;
-    byMemberId.add(member.memberId);
-    const handle = member.handle.trim().toLowerCase();
-    if (handle.length > 0) byHandle.set(handle, member.memberId);
-  }
-  for (const member of members) {
-    if (member.status !== "removed") continue;
-    byMemberId.add(member.memberId);
-    const handle = member.handle.trim().toLowerCase();
-    if (handle.length > 0 && !byHandle.has(handle)) byHandle.set(handle, member.memberId);
-  }
-  let normalized = "";
-  let offset = 0;
-  for (const segment of splitGroupMentionSegments(maskGroupMentionCode(canonical))) {
-    if (segment.kind === "mention") {
-      const target = segment.target.trim();
-      const resolved = byMemberId.has(target)
-        ? target
-        : (byHandle.get(target.toLowerCase()) ?? target);
-      normalized += `\0mention:${resolved}\0`;
-      offset += segment.raw.length;
-    } else {
-      normalized += canonical.slice(offset, offset + segment.text.length);
-      offset += segment.text.length;
-    }
-  }
-  return normalized.replace(/\r\n?/gu, "\n").trim();
 }
 
 export class GroupRoomHost {
@@ -2130,7 +2092,10 @@ export class GroupRoomHost {
         () => this.#restoreRefusedSteer(memberThreadKey(member), flight, wake, message.seq),
         this.options.diagnose,
       );
-      if (result === true) return "inserted";
+      if (result === true) {
+        applyConfirmedSteerToFlight(flight, wake, message.seq);
+        return "inserted";
+      }
       if (result === "unconfirmed") {
         try {
           await this.#append(room, unconfirmedSteerNotice(member, message.seq));
@@ -4039,9 +4004,12 @@ export class GroupRoomHost {
       matchingFlight.cliPostedContents.push(
         normalizeComparableGroupText(content, room.members, sender?.memberId),
       );
-      for (const member of targets) {
-        matchingFlight.cliAwakenedMemberIds.add(member.memberId);
-      }
+      recordCliAwakenedMembers(
+        matchingFlight.cliAwakenedMembers,
+        targets,
+        message.seq,
+        this.#nowMs(),
+      );
     }
     const scheduleOriginated =
       publishOptions?.schedule !== undefined || Boolean(matchingFlight?.scheduleOriginated);
@@ -4433,7 +4401,7 @@ export class GroupRoomHost {
         startedWallMs,
         early: new Map(),
         cliPostedContents: [],
-        cliAwakenedMemberIds: new Set(),
+        cliAwakenedMembers: new Map(),
         ...(prepared.isPrivate ? { isPrivate: true } : {}),
         ...(wakeIsScheduleOriginated ? { scheduleOriginated: true } : {}),
       };
@@ -5377,11 +5345,16 @@ export class GroupRoomHost {
       ) {
         return true;
       }
+      const suppressMemberIds = resolveCliSuppressedMemberIds(
+        room,
+        flight,
+        this.#nowMs(),
+        this.#flights,
+        this.#pending,
+      );
       await this.#publish(room, { roomId, content }, sender, flight, turnId, {
         ...(flight.isPrivate ? { privateReply: true } : {}),
-        ...(flight.cliAwakenedMemberIds.size > 0
-          ? { suppressMemberIds: flight.cliAwakenedMemberIds }
-          : {}),
+        ...(suppressMemberIds.size > 0 ? { suppressMemberIds } : {}),
         onAppended: markPublished,
       });
       return true;

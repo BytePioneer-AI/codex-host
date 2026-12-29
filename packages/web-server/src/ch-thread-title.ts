@@ -1,5 +1,6 @@
 import { basename, win32 } from "node:path";
 import { parseDelegationMentionFooter, stripDelegationMentions } from "@codexhost/shared-contracts";
+import { realtimePreviewText } from "./codex-realtime-voice/native-realtime-input.ts";
 import { nativePreviewText } from "./native-user-input.ts";
 
 /** Old Host previews folded every run of whitespace to one space. Restore only
@@ -27,7 +28,9 @@ export function threadListTitle(row: {
 }): string {
   const name = row.name?.trim();
   if (name) return name;
-  const preview = stripDelegationMentions(previewRequest(nativePreviewText(row.preview ?? "")))
+  const preview = stripDelegationMentions(
+    previewRequest(nativePreviewText(realtimePreviewText(row.preview ?? ""))),
+  )
     .text.replace(/\s+/gu, " ")
     .trim();
   if (preview) {

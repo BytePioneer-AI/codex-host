@@ -13,6 +13,21 @@ function decodeText(text: string): string {
   });
 }
 
+// A list preview carries no clientId, may have its whitespace folded, and may be cut short.
+const PREVIEW =
+  /^<realtime_delegation>\s+(?:<source>([a-z_]+)<\/source>\s+)?<input>([^<>]*)<\/input>(?:\s+<transcript_delta>([^<>]*))?/u;
+
+/** Replace a voice handoff preview with the speech it carries, or "" when it has none. */
+export function realtimePreviewText(preview: string): string {
+  const envelope = PREVIEW.exec(preview);
+  if (!envelope) return preview;
+  const [, source, input = "", transcript = ""] = envelope;
+  const text = decodeText(input).trim();
+  const speech = decodeText(transcript);
+  if (text && !source && (!speech || speech.includes(`user: ${text}`))) return text;
+  return /^user: (.+)$/mu.exec(speech)?.[1]?.trim() ?? "";
+}
+
 type RealtimeInput =
   { kind: "ordinary" } | { kind: "internal" } | { kind: "transcript"; text: string };
 const ordinary = { kind: "ordinary" } as const;

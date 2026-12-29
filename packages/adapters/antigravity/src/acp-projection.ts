@@ -1160,17 +1160,13 @@ export function projectReplayedEventsToTurns(params: {
       observeTurnTime(turn, event, eventIndex);
       userRun = false;
       const type = event.type === "agent.text" ? "agentMessage" : "reasoning";
-      const text =
-        type === "agentMessage" && !params.rawReplyText
-          ? visiblePlannerText(event.text)
-          : event.text;
-      if (textItem?.item.type === type) textItem.item.text += text;
+      if (textItem?.item.type === type) textItem.item.text += event.text;
       else {
         textItem = {
           item: {
             type,
             itemId: hostItemIdSchema.parse(`${turnId}-item-${sequence++}`),
-            text,
+            text: event.text,
           },
           outcome: succeeded,
         };
@@ -1197,6 +1193,16 @@ export function projectReplayedEventsToTurns(params: {
     status: "cancelled",
     reason: "No terminal tool status in native history",
   });
+  // Only assembled replies have the complete Markdown fences and context headers.
+  if (!params.rawReplyText) {
+    for (const turn of turns) {
+      for (const { item } of turn.items) {
+        if (item.type !== "agentMessage") continue;
+        item.text = visiblePlannerText(item.text);
+        if (!item.text.trim()) delete item.phase;
+      }
+    }
+  }
   return turns;
 }
 

@@ -4892,6 +4892,48 @@ describe("Antigravity idle wake Turns", () => {
     }
   });
 
+  it.each(["immediate", "after reasoning", "first line", "first line CRLF"])(
+    "keeps replies separate after a context-only response (%s)",
+    async (scenario) => {
+      const { outputs, transport, db } = await setup();
+      try {
+        const handler = required(transport.handler);
+        handler.onEvent({ type: "agent.text", text: "hello there" });
+        const prefix = scenario.startsWith("first line") ? "" : "\n";
+        const echo = (
+          prefix + "CHARACTER_LIMIT_HINT\nuser\n<USER_REQUEST>\ntask\n</USER_REQUEST>"
+        ).replaceAll("\n", scenario.endsWith("CRLF") ? "\r\n" : "\n");
+        for (const text of [echo.slice(0, 4), echo.slice(4)]) {
+          handler.onEvent({ type: "agent.text", text });
+        }
+        if (scenario === "after reasoning") {
+          handler.onEvent({ type: "agent.thought", text: "moving on" });
+        }
+        answerStep(db, 2, echo, "prompt");
+        answerStep(db, 3, "Second.", "prompt");
+        handler.onEvent({ type: "agent.text", text: "Second." });
+        answerStep(db, 4, "Third.", "prompt");
+        handler.onEvent({ type: "agent.text", text: "Third." });
+        transport.result.resolve({ stopReason: "end_turn" });
+        await completed(outputs);
+        expectOneTerminalPerItem(outputs);
+        const replies = events(outputs).flatMap((event) =>
+          event.type === "item.completed" && event.snapshot.item.type === "agentMessage"
+            ? [[event.snapshot.item.text, event.snapshot.item.phase]]
+            : [],
+        );
+        expect(replies).toEqual([
+          ["hello there", "final_answer"],
+          ["", undefined],
+          ["Second.", "final_answer"],
+          ["Third.", "final_answer"],
+        ]);
+      } finally {
+        db.close();
+      }
+    },
+  );
+
   it("steps past a closed whitespace planner reply instead of merging later replies", async () => {
     const { session, outputs, transport, db } = await setup();
     try {

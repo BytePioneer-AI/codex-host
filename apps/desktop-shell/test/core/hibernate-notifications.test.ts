@@ -1165,7 +1165,17 @@ describe("ShellApplication Phase 1 banner-only hibernation takeover & wake route
     const recoveredWin = mockEnv.windows[1]!;
     expect(recoveredWin.show).not.toHaveBeenCalled();
     expect(recoveredWin.isVisible()).toBe(false);
-    expect(appWithDiag.getHibernateDiagnostics().state).not.toBe("hibernated");
+    expect(appWithDiag.getHibernateDiagnostics().state).toBe("armed");
+
+    // Once auth recovers and the hidden window stays unused for 5 minutes, it re-enters hibernation
+    // and destroys the hidden renderer instead of leaking permanently.
+    await vi.waitFor(() =>
+      expect(recoveredWin.loadedUrls).toContain(`http://127.0.0.1:${port}/?token=tok-v2`),
+    );
+    rejectAllAuth = false;
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 50);
+    await vi.waitFor(() => expect(recoveredWin.isDestroyed()).toBe(true));
+    expect(appWithDiag.getHibernateDiagnostics().state).toBe("hibernated");
   });
 
   it("keeps SSE alive beyond 15s during slow wake, filters viewed target on handoff, delivers other sessions, and flushes after 2.5s timeout", async () => {

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SIDEBAR_BROWSER_FRAME_HEADER_BYTES } from "@codexhost/shared-contracts/sidebar-browser";
 import type { BrowserStreamMetrics } from "../src/client/browser/BrowserFrame.ts";
@@ -370,5 +372,83 @@ describe("RemotePresentation centered frame metrics and pointer coordinate align
     expect(canvas.width).toBe(0);
     expect(canvas.height).toBe(0);
     presentation.dispose();
+  });
+
+  it("decodes frames via a zero-copy typed view without ArrayBuffer.slice and zeroes canvas on direct dispose()", async () => {
+    class FakeResizeObserver {
+      observe(): void {}
+      disconnect(): void {}
+    }
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      value: FakeResizeObserver,
+      configurable: true,
+      writable: true,
+    });
+
+    const receivedBlobs: Blob[] = [];
+    Object.defineProperty(globalThis, "createImageBitmap", {
+      value: vi.fn(async (source: ImageBitmapSource) => {
+        if (source instanceof Blob) receivedBlobs.push(source);
+        return {
+          width: 640,
+          height: 360,
+          close: vi.fn(),
+        };
+      }),
+      configurable: true,
+      writable: true,
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage: vi.fn(),
+    } as unknown as CanvasRenderingContext2D);
+
+    const host = document.createElement("div");
+    host.id = "remote-zero-copy-test";
+    document.body.appendChild(host);
+
+    const presentation = new RemotePresentation(() => {}, "Remote page");
+    presentation.mount(host.id);
+    const canvas = host.querySelector("canvas") as HTMLCanvasElement;
+
+    const frameBuffer = new ArrayBuffer(SIDEBAR_BROWSER_FRAME_HEADER_BYTES + 4);
+    const bytes = new Uint8Array(frameBuffer);
+    bytes.set([0x89, 0x50, 0x4e, 0x47], SIDEBAR_BROWSER_FRAME_HEADER_BYTES);
+    const sliceSpy = vi.spyOn(frameBuffer, "slice");
+
+    await presentation.draw(
+      frameBuffer,
+      {
+        sequence: 1,
+        generation: 1,
+        width: 640,
+        height: 360,
+        format: "png",
+      },
+      () => true,
+    );
+
+    expect(sliceSpy).not.toHaveBeenCalled();
+    expect(receivedBlobs).toHaveLength(1);
+    expect(receivedBlobs[0]?.type).toBe("image/png");
+    expect(receivedBlobs[0]?.size).toBe(4);
+    expect(canvas.width).toBe(640);
+    expect(canvas.height).toBe(360);
+
+    // Direct dispose() without calling unmount() still zeroes the canvas backing store.
+    presentation.dispose();
+    expect(canvas.width).toBe(0);
+    expect(canvas.height).toBe(0);
+  });
+
+  it("gates infinite overlay animations in BrowserAgentOverlay.module.css with --dsh-anim-play-state", () => {
+    const cssText = readFileSync(
+      path.resolve(import.meta.dirname, "../src/client/view/BrowserAgentOverlay.module.css"),
+      "utf8",
+    );
+    const auraBlock = cssText.match(/\.auraBloom\[data-active="true"\]\s*\{[^}]*\}/u)?.[0] ?? "";
+    const degradedBlock = cssText.match(/\.degradedBeam::after\s*\{[^}]*\}/u)?.[0] ?? "";
+
+    expect(auraBlock).toContain("animation-play-state: var(--dsh-anim-play-state, running);");
+    expect(degradedBlock).toContain("animation-play-state: var(--dsh-anim-play-state, running);");
   });
 });

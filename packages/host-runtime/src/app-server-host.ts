@@ -13256,12 +13256,23 @@ export class AppServerHost {
       await this.#writer.json(rpcError(request, -32072, "Queued message not found"));
       return;
     }
+    let queued: ReturnType<ExternalThreadQueue["takeSteered"]>;
+    const restore = () => {
+      if (!queued) return false;
+      this.#externalQueue.restore(thread.id, queued);
+      queued = undefined;
+      return true;
+    };
     try {
       this.#assertQueuedExternalItemUnclaimed(thread.id, itemId);
       if (thread.admittingTurnId !== null) {
         throw new ExternalQueueError(-32072, "External Thread is already starting a Turn");
       }
-      const started = this.#externalThreadBusy(thread)
+      if (this.#externalThreadBusy(thread)) {
+        queued = this.#externalQueue.takeSteered(thread.id, item.clientUserMessageId, item.input);
+        if (!queued) throw new ExternalQueueError(-32072, "Queued message not found");
+      }
+      const started = queued
         ? await this.#externalSteering.run(
             thread,
             {
@@ -13279,12 +13290,18 @@ export class AppServerHost {
                 item.sourceHostId ?? this.#executionHosts.get(thread),
               ),
             (input) => this.#insertExternalInput(thread, input),
+            () => {
+              if (restore())
+                void this.#publishExternalQueue(thread.id).catch((error) => this.#diagnose(error));
+            },
+            () => this.#externalQueue.flush(thread.id),
           )
         : await this.#startQueuedExternalTurn(thread, item.id);
-      if (this.#externalQueue.find(thread.id, item.id)) {
+      if (queued) {
+        this.#externalQueue.acceptSteered(thread.id, queued);
+        queued = undefined;
         this.#externalQueue.resume(thread.id);
-        this.#externalQueue.delete(thread.id, item.id);
-        await this.#publishExternalQueue(thread.id);
+        await this.#publishExternalQueue(thread.id).catch((error) => this.#diagnose(error));
       }
       try {
         await this.#writer.json(
@@ -13295,17 +13312,20 @@ export class AppServerHost {
       }
     } catch (error) {
       if (error instanceof ExternalSteerOutcomeUnknownError) {
-        this.#externalQueue.preventAutomaticStart(thread.id, item.id);
-        if (this.#externalQueue.pause(thread.id, "outcome-unknown"))
-          await this.#publishExternalQueue(thread.id);
-      } else if (
-        !(error instanceof ExternalQueueError) &&
-        !thread.running &&
-        !thread.activeTurnId &&
-        !thread.admittingTurnId &&
-        this.#externalQueue.pause(thread.id, "failed")
-      )
-        await this.#publishExternalQueue(thread.id);
+        if (queued) queued.automaticStartAllowed = false;
+        else this.#externalQueue.preventAutomaticStart(thread.id, item.id);
+      }
+      const restored = restore();
+      const paused =
+        error instanceof ExternalSteerOutcomeUnknownError
+          ? this.#externalQueue.pause(thread.id, "outcome-unknown")
+          : !(error instanceof ExternalQueueError) &&
+            !thread.running &&
+            !thread.activeTurnId &&
+            !thread.admittingTurnId &&
+            this.#externalQueue.pause(thread.id, "failed");
+      if (restored || paused)
+        await this.#publishExternalQueue(thread.id).catch((failure) => this.#diagnose(failure));
       await this.#writer.json(
         rpcError(
           request,

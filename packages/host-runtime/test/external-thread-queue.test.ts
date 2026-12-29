@@ -192,9 +192,16 @@ it("does not block entries restored after a definite rejection", () => {
 it("rejects an ambiguous client identity after its add receipt expires", () => {
   const queue = new ExternalThreadQueue();
   const input = [{ type: "text", text: "same" }];
+  const pending = queue.add("other", input, "same-message");
   queue.add("thread", input, "same-message");
+  // Only the reserved submission has left the pending list while the receipts expire.
+  const taken = queue.takeSteered("thread", "same-message", input);
+  if (!taken) throw new Error("Missing reserved entry");
   for (let i = 0; i < 256; i++) queue.add(`other-thread-${i}`, input, `message-${i}`);
+  expect(queue.add("other", input, "same-message").id).toBe(pending.id);
   queue.add("thread", input, "same-message");
+  queue.restore("thread", taken);
+  expect(() => queue.add("thread", input, "same-message")).toThrow("ambiguous");
   expect(() => queue.takeSteered("thread", "same-message", input)).toThrow("changed");
   expect(queue.list("thread", {}).data).toHaveLength(2);
 });

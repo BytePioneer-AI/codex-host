@@ -1,5 +1,5 @@
 /** Application-icon badge for native shells: sessions needing acknowledgement, counted once per session. */
-import type { ShellNotificationBridge } from "./shell-notifications.ts";
+import type { ShellBadgeSession, ShellNotificationBridge } from "./shell-notifications.ts";
 
 export interface BadgeSessionStatus {
   readonly completionUnread: boolean;
@@ -11,6 +11,8 @@ export interface ShellBadgeSource {
   readonly statuses: () => Iterable<readonly [string, BadgeSessionStatus]>;
   readonly session: (sessionId: string) =>
     | {
+        readonly displayTitle: string;
+        readonly updatedAt: number;
         readonly blank?: boolean;
         readonly retainedBy: { readonly mainView?: number; readonly splitPane?: number };
       }
@@ -51,29 +53,39 @@ function isMainView(session: ReturnType<ShellBadgeSource["session"]>): boolean {
 }
 
 /**
- * Counts sessions with an unread completion, a pending interaction, or a notification that
+ * Lists sessions with an unread completion, a pending interaction, or a notification that
  * arrived while they were out of view. Archived, blank, and currently viewed sessions do not count.
+ * Sessions waiting for the user come first, then the most recently updated.
  */
-export function countBadgeSessions(
+export function listBadgeSessions(
   source: ShellBadgeSource,
   notified: ReadonlySet<string>,
-): number {
+): ShellBadgeSession[] {
   const ids = new Set(notified);
+  const waiting = new Set<string>();
   const viewing = isViewingMainView(source);
   const visibleSplitPaneSessions = viewing ? source.visibleSplitPaneSessions?.() : undefined;
   for (const [sessionId, status] of source.statuses()) {
     if (status.completionUnread || status.pendingInteraction !== undefined) {
       ids.add(sessionId);
     }
+    if (status.pendingInteraction !== undefined) waiting.add(sessionId);
   }
-  let count = 0;
+  const listed: (ShellBadgeSession & { readonly updatedAt: number })[] = [];
   for (const sessionId of ids) {
     const session = source.session(sessionId);
     if (!session || session.blank === true || source.isArchived(sessionId)) continue;
     if (viewing && (isMainView(session) || visibleSplitPaneSessions?.has(sessionId))) continue;
-    count += 1;
+    listed.push({
+      sessionId,
+      title: session.displayTitle,
+      waiting: waiting.has(sessionId),
+      updatedAt: session.updatedAt,
+    });
   }
-  return count;
+  return listed
+    .sort((a, b) => Number(b.waiting) - Number(a.waiting) || b.updatedAt - a.updatedAt)
+    .map(({ sessionId, title, waiting }) => ({ sessionId, title, waiting }));
 }
 
 export class ShellBadgeTracker {
@@ -82,7 +94,7 @@ export class ShellBadgeTracker {
   // uiSession marks the selected session read even when the window is in the background.
   // For every other session, rely on uiSession so explicit mark-as-read takes effect.
   readonly #notified = new Set<string>();
-  #lastCount: number | undefined;
+  #lastPushed: string | undefined;
   #active: boolean | undefined;
   #settingsRequest = 0;
 
@@ -119,7 +131,7 @@ export class ShellBadgeTracker {
 
   /** Restores the current count after a preview. */
   refresh(): void {
-    this.#lastCount = undefined;
+    this.#lastPushed = undefined;
     this.sync();
   }
 
@@ -147,10 +159,11 @@ export class ShellBadgeTracker {
       }
     }
     if (this.#active === undefined) return;
-    const count = this.#active ? countBadgeSessions(this.#source, this.#notified) : 0;
-    if (count === this.#lastCount) return;
-    this.#lastCount = count;
-    void this.#bridge.setBadgeCount?.(count).catch(() => undefined);
+    const sessions = this.#active ? listBadgeSessions(this.#source, this.#notified) : [];
+    const pushed = JSON.stringify(sessions);
+    if (pushed === this.#lastPushed) return;
+    this.#lastPushed = pushed;
+    void this.#bridge.setBadgeCount?.(sessions.length, sessions).catch(() => undefined);
   };
 }
 

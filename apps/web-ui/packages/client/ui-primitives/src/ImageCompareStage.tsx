@@ -37,6 +37,8 @@ export interface ImageCompareItem {
   readonly badge?: string | undefined;
   readonly role?: "current" | undefined;
   readonly summary?: string | undefined;
+  readonly adopted?: boolean | undefined;
+  readonly adoptedLabel?: string | undefined;
   readonly recommended?: boolean | undefined;
   readonly recommendedLabel?: string | undefined;
   readonly currentLabel?: string | undefined;
@@ -61,6 +63,7 @@ export interface ImageCompareStageProps {
   readonly items: readonly ImageCompareItem[];
   readonly mode: ImageCompareMode;
   readonly selectedId?: string | undefined;
+  readonly readonlyPreview?: boolean | undefined;
   readonly onSelect?: ((id: string) => void) | undefined;
   readonly hoveredId?: string | null | undefined;
   readonly onHoverChange?: ((id: string | null) => void) | undefined;
@@ -111,6 +114,7 @@ export function ImageCompareStage({
   items,
   mode,
   selectedId,
+  readonlyPreview = false,
   onSelect,
   hoveredId,
   onHoverChange,
@@ -639,6 +643,8 @@ export function ImageCompareStage({
           <div className={css.sideGrid} style={gridStyle}>
             {items.map((item, index) => {
               const isSelected = item.id === activeSelectedId;
+              const isAdopted = Boolean(item.adopted);
+              const showBadgeCheck = readonlyPreview ? isAdopted : isSelected;
               const isHovered = item.id === activeHoveredId;
               const isMobileActive = index === mobileActiveIndex;
               const hasSummary = Boolean(item.summary && item.summary.trim().length > 0);
@@ -647,6 +653,7 @@ export function ImageCompareStage({
                   key={item.id}
                   className={css.sideCell}
                   data-selected={isSelected ? "true" : undefined}
+                  data-adopted={isAdopted ? "true" : undefined}
                   data-hovered={isHovered ? "true" : undefined}
                   data-interactive={isInteractive ? "true" : undefined}
                   data-mobile-active={isMobileActive ? "true" : "false"}
@@ -690,18 +697,27 @@ export function ImageCompareStage({
                       {item.badge !== undefined && (
                         <span
                           className={css.sideCellBadge}
-                          data-selected={isSelected ? "true" : undefined}
+                          data-selected={!readonlyPreview && isSelected ? "true" : undefined}
+                          data-preview={
+                            readonlyPreview && isSelected && !isAdopted ? "true" : undefined
+                          }
+                          data-adopted={isAdopted ? "true" : undefined}
                         >
-                          <span className={css.sideBadgeLetter} aria-hidden={isSelected}>
+                          <span className={css.sideBadgeLetter} aria-hidden={showBadgeCheck}>
                             {item.badge}
                           </span>
-                          <span className={css.sideBadgeCheck} aria-hidden={!isSelected}>
+                          <span className={css.sideBadgeCheck} aria-hidden={!showBadgeCheck}>
                             <UiIcon icon={Tick02Icon} size={12} strokeWidth={2.3} />
                           </span>
                         </span>
                       )}
                       <span className={css.sideCellTitleWrap}>
                         <span className={css.sideCellLabel}>{item.label}</span>
+                        {isAdopted && item.adoptedLabel && (
+                          <Tag tone="success" className={css.sideCellTag}>
+                            {item.adoptedLabel}
+                          </Tag>
+                        )}
                         {item.recommended && item.recommendedLabel && (
                           <Tag tone="info" className={css.sideCellTag}>
                             {item.recommendedLabel}

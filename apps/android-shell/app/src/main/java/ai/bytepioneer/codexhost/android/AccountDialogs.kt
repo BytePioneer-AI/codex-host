@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
+import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import ai.bytepioneer.codexhost.android.core.AccountApiException
@@ -19,7 +20,6 @@ import ai.bytepioneer.codexhost.android.core.DeviceLoginPollResult
 import ai.bytepioneer.codexhost.android.core.DevicePairErrorCode
 import ai.bytepioneer.codexhost.android.core.DevicePairException
 import ai.bytepioneer.codexhost.android.core.HostProfile
-import ai.bytepioneer.codexhost.android.core.PairProgress
 import ai.bytepioneer.codexhost.android.core.formatAndroidClientName
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -33,6 +33,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal object AccountDialogs {
+    suspend fun clearAccountCachedHostsAndProfiles(
+        activity: NativeActivity,
+        keepUserId: String? = null,
+    ) {
+        val hostStore = HostStore.getInstance(activity.applicationContext)
+        val removedIds = withContext(Dispatchers.IO) {
+            runCatching { hostStore.clearAccountCachedHosts(keepUserId = keepUserId) }
+                .getOrDefault(emptyList())
+        }
+        if (removedIds.isEmpty()) return
+        if (!BrowserBoundary.supported()) return
+        runCatching {
+            BrowserBoundary.initialize(ContextCompat.getMainExecutor(activity))
+            for (targetId in removedIds) {
+                BrowserBoundary.deleteProfileData(activity.applicationContext, targetId)
+            }
+        }
+    }
+
     fun showDeviceLoginDialog(
         activity: NativeActivity,
         openUrl: (String) -> Unit,
@@ -136,6 +155,11 @@ internal object AccountDialogs {
                                 return@launch
                             }
                             is DeviceLoginPollResult.Approved -> {
+                                // Clear any stale auto-cached credentials from a previous account.
+                                clearAccountCachedHostsAndProfiles(
+                                    activity = activity,
+                                    keepUserId = result.session.user.id,
+                                )
                                 OnboardingPrefs.markCompleted(activity)
                                 dialog.dismiss()
                                 onSignedIn(result.session)
@@ -216,6 +240,8 @@ internal object AccountDialogs {
                 withContext(Dispatchers.IO) {
                     runCatching { accountStore.apiClient.logout() }
                 }
+                // Always clear account-auto-cached credentials on sign-out while preserving manual QR hosts.
+                clearAccountCachedHostsAndProfiles(activity = activity, keepUserId = null)
                 if (dialog.isShowing) dialog.dismiss()
                 if (!activity.isFinishing && !activity.isDestroyed) {
                     activity.tell(R.string.account_signed_out_toast)
@@ -227,11 +253,12 @@ internal object AccountDialogs {
         dialog.show()
     }
 
-    fun startAutoPairAndOpen(
+    fun startDirectConnectAndOpen(
         activity: NativeActivity,
         targetDevice: AccountDevice,
         onAuthExpired: () -> Unit,
-        onPaired: (HostProfile) -> Unit,
+        onConnected: (HostProfile) -> Unit,
+        onScanQrFallback: (() -> Unit)? = null,
     ): Job {
         val accountStore = AccountStore.getInstance(activity)
         val hostStore = HostStore.getInstance(activity)
@@ -243,50 +270,42 @@ internal object AccountDialogs {
         )
         val messageText: TextView = view.findViewById(R.id.pairingProgressMessage)
         val sasContainer: View = view.findViewById(R.id.pairingSasContainer)
-        val sasCodeText: TextView = view.findViewById(R.id.pairingSasCode)
 
-        messageText.text = activity.getString(R.string.account_pairing_connecting)
+        messageText.setText(R.string.account_pairing_connecting)
         sasContainer.isVisible = false
 
-        var pairJob: Job? = null
+        var connectJob: Job? = null
         val dialog = MaterialAlertDialogBuilder(activity)
             .setTitle(targetDevice.name)
             .setView(view)
             .setCancelable(false)
             .setNegativeButton(android.R.string.cancel) { _, _ ->
-                pairJob?.cancel()
+                connectJob?.cancel()
             }
             .create()
-        dialog.setOnCancelListener { pairJob?.cancel() }
+        dialog.setOnCancelListener { connectJob?.cancel() }
         dialog.show()
 
-        pairJob = activity.lifecycleScope.launch {
+        connectJob = activity.lifecycleScope.launch {
             try {
-                val fromName = formatAndroidClientName(Build.MANUFACTURER, Build.MODEL)
-                val result = accountStore.pairer.pairWithDevice(
-                    targetDeviceId = targetDevice.deviceId,
-                    fromName = fromName,
-                    targetRelayHostId = targetDevice.relayHostId,
-                    targetRelayUrl = targetDevice.relayUrl,
-                    supportsRelayAccountPair = targetDevice.supportsAccountPair,
-                    onProgress = { progress ->
-                        if (progress is PairProgress.Verifying && dialog.isShowing) {
-                            sasCodeText.text = progress.sasCode
-                            sasContainer.isVisible = true
-                            messageText.setText(R.string.account_pairing_verifying_sas)
-                        }
-                    },
+                val currentUserId = runCatching { accountStore.loadSession()?.user?.id }.getOrNull()
+                val clientName = formatAndroidClientName(Build.MANUFACTURER, Build.MODEL)
+                val result = accountStore.directConnector.connect(
+                    device = targetDevice,
+                    clientName = clientName,
                 )
 
                 val savedProfile = withContext(Dispatchers.IO) {
                     val existing = ComputerListMerger.findExistingProfileForPairing(
                         localHosts = hostStore.listStored(),
                         accountDeviceId = targetDevice.deviceId,
+                        accountUserId = currentUserId,
                         payload = result.payload,
                     )
                     val (profile, token) = result.payload.toHostProfileAndToken(
                         existingProfile = existing,
                         accountDeviceId = targetDevice.deviceId,
+                        accountUserId = currentUserId,
                         shareFingerprint = targetDevice.shareFingerprint,
                     )
                     hostStore.save(profile, token, pruneDistinctKeyOfficialDuplicates = true)
@@ -295,34 +314,114 @@ internal object AccountDialogs {
 
                 if (dialog.isShowing) dialog.dismiss()
                 if (!activity.isFinishing && !activity.isDestroyed) {
-                    onPaired(savedProfile)
+                    onConnected(savedProfile)
                 }
             } catch (cancelled: CancellationException) {
                 if (dialog.isShowing) dialog.dismiss()
                 throw cancelled
             } catch (error: DevicePairException) {
                 if (dialog.isShowing) dialog.dismiss()
-                if (!activity.isFinishing && !activity.isDestroyed) {
-                    when (error.code) {
-                        DevicePairErrorCode.AUTH_EXPIRED -> {
-                            activity.tell(R.string.account_session_expired)
-                            onAuthExpired()
+                if (activity.isFinishing || activity.isDestroyed) return@launch
+                when (error.code) {
+                    DevicePairErrorCode.AUTH_EXPIRED -> {
+                        clearAccountCachedHostsAndProfiles(activity = activity, keepUserId = null)
+                        activity.tell(R.string.account_session_expired)
+                        onAuthExpired()
+                    }
+                    DevicePairErrorCode.HOST_SIGNATURE_INVALID -> {
+                        MaterialAlertDialogBuilder(activity)
+                            .setTitle(targetDevice.name)
+                            .setMessage(R.string.account_direct_sig_invalid)
+                            .setPositiveButton(android.R.string.ok, null)
+                            .show()
+                    }
+                    DevicePairErrorCode.HOST_KEY_MISSING -> {
+                        showFallbackDialog(
+                            activity = activity,
+                            title = targetDevice.name,
+                            messageRes = R.string.account_direct_host_key_missing,
+                            onScanQrFallback = onScanQrFallback,
+                        )
+                    }
+                    DevicePairErrorCode.NO_ENTRY -> {
+                        showFallbackDialog(
+                            activity = activity,
+                            title = targetDevice.name,
+                            messageRes = R.string.account_computer_not_shareable_toast,
+                            onScanQrFallback = onScanQrFallback,
+                        )
+                    }
+                    DevicePairErrorCode.REJECTED -> {
+                        showFallbackDialog(
+                            activity = activity,
+                            title = targetDevice.name,
+                            messageRes = R.string.account_pairing_rejected,
+                            onScanQrFallback = onScanQrFallback,
+                        )
+                    }
+                    DevicePairErrorCode.HOST_UNREACHABLE,
+                    DevicePairErrorCode.TICKET_INVALID,
+                    DevicePairErrorCode.NETWORK,
+                    DevicePairErrorCode.FAILED,
+                    -> {
+                        val messageRes = if (error.code == DevicePairErrorCode.HOST_UNREACHABLE) {
+                            R.string.account_direct_unreachable
+                        } else {
+                            R.string.account_pairing_failed
                         }
-                        DevicePairErrorCode.REJECTED -> activity.tell(R.string.account_pairing_rejected)
-                        DevicePairErrorCode.EXPIRED -> activity.tell(R.string.account_pairing_timeout)
-                        DevicePairErrorCode.NETWORK,
-                        DevicePairErrorCode.FAILED,
-                        -> activity.tell(R.string.account_pairing_failed)
+                        MaterialAlertDialogBuilder(activity)
+                            .setTitle(targetDevice.name)
+                            .setMessage(messageRes)
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .setPositiveButton(R.string.retry) { _, _ ->
+                                startDirectConnectAndOpen(
+                                    activity = activity,
+                                    targetDevice = targetDevice,
+                                    onAuthExpired = onAuthExpired,
+                                    onConnected = onConnected,
+                                    onScanQrFallback = onScanQrFallback,
+                                )
+                            }
+                            .show()
                     }
                 }
             } catch (_: Exception) {
                 if (dialog.isShowing) dialog.dismiss()
                 if (!activity.isFinishing && !activity.isDestroyed) {
-                    activity.tell(R.string.account_pairing_failed)
+                    MaterialAlertDialogBuilder(activity)
+                        .setTitle(targetDevice.name)
+                        .setMessage(R.string.account_pairing_failed)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.retry) { _, _ ->
+                            startDirectConnectAndOpen(
+                                activity = activity,
+                                targetDevice = targetDevice,
+                                onAuthExpired = onAuthExpired,
+                                onConnected = onConnected,
+                                onScanQrFallback = onScanQrFallback,
+                            )
+                        }
+                        .show()
                 }
             }
         }
-        return pairJob
+        return connectJob
+    }
+
+    fun showFallbackDialog(
+        activity: NativeActivity,
+        title: String,
+        messageRes: Int,
+        onScanQrFallback: (() -> Unit)? = null,
+    ) {
+        val builder = MaterialAlertDialogBuilder(activity)
+            .setTitle(title)
+            .setMessage(messageRes)
+            .setNegativeButton(android.R.string.ok, null)
+        if (onScanQrFallback != null) {
+            builder.setPositiveButton(R.string.add_host) { _, _ -> onScanQrFallback() }
+        }
+        builder.show()
     }
 
     private fun formatProviderName(raw: String): String = when (raw.trim().lowercase(Locale.ROOT)) {

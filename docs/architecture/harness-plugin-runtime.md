@@ -8,7 +8,7 @@
 
 预装 Adapter 通过同样的 `manifest.json` 和 `createHarnessAdapter` 工厂加载；`adapter-composition.ts` 已删除，Host 源码、包依赖和 TypeScript references 不再直接引用具体 Adapter 包。预装集合仅由发行清单 [`scripts/release/harness-plugins.json`](../../scripts/release/harness-plugins.json) 决定。原生构造参数、预取和 Claude Code 的直接/Broker 选择仍由相应插件负责。
 
-本地会话导入已使用公共 `sessionImport` 契约、Host 映射事务与动态设置页；Claude Code、Pi、Hermes 和 DSH 已提供实际实现。DSH 通过本机托管 Web 接入，只对接 V4；`0.1.7-rc.1` / `0.1.7-rc.2` / `0.2.0-rc.1` / `0.2.0-rc.2` / `0.2.1-rc.1` / `0.2.1-rc.2` / `0.2.1-rc.3` / `0.2.1-rc.4` / `0.2.1-rc.5` / `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` / `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3` 已通过对应验证，低于 `0.1.7-rc.1` 的版本明确拒绝，其他 SemVer 版本可尝试连接，但仍须通过原生协议校验。Legacy 协议与 V0/V3 已移除。完整原生引用只在 Adapter 与 Host 间流转，详见[会话导入](harness-session-import.md)。普通 Agent Picker、Sidebar 和连接设置也读取同一 Host 的插件描述，不再内置外部 Harness 名单或图标。
+本地会话导入已使用公共 `sessionImport` 契约、Host 映射事务与动态设置页；Claude Code、Pi、Hermes 和 DSH 已提供实际实现。DSH 通过本机托管 Web 接入，只对接 V4；`0.1.7-rc.1` / `0.1.7-rc.2` / `0.2.0-rc.1` / `0.2.0-rc.2` / `0.2.1-rc.1` / `0.2.1-rc.2` / `0.2.1-rc.3` / `0.2.1-rc.4` / `0.2.1-rc.5` / `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` / `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4` / `0.3.0-rc.5` / `0.4.0-rc.1` 已通过对应验证，低于 `0.1.7-rc.1` 的版本明确拒绝，其他 SemVer 版本可尝试连接，但仍须通过原生协议校验。Legacy 协议与 V0/V3 已移除。完整原生引用只在 Adapter 与 Host 间流转，详见[会话导入](harness-session-import.md)。普通 Agent Picker、Sidebar 和连接设置也读取同一 Host 的插件描述，不再内置外部 Harness 名单或图标。
 
 尚未实现的目标包括：
 
@@ -248,7 +248,8 @@ Windows Shim 在启动本地 Host Runtime 前也会检查旧租约和 `store.loc
 - 诊断仅包含稳定错误码和公开 ID，不透传插件抛出的路径、环境值或异常正文。
 - Manifest 最大 32 KiB，图标最大 128 KiB，总候选插件最多 128；加载器 API 最多接受 8 个根目录，当前启动组合使用预装和用户两个根目录。
 - 最多 4 个加载 worker；每个插件的异步导入和工厂有独立的默认 10 秒超时，后加载的插件不会分到前一个插件剩下的时间。文件系统发现、同步代码和关闭操作不保证可被超时中断。
-- 插件模块导入在同步求值，worker 之间逐个执行导入，每次导入前先让出一次事件循环，使后台加载期间最长停顿限于单个插件，Host 端点仍能响应健康检查；工厂与预取仍并发。排队时间计入该插件的超时，超时或取消的插件轮到时不再执行其模块。客户端健康检查的 5 秒上限与事件通道连接期限一致：已停止的 Host 会立即拒绝连接，上限只约束仍在启动的繁忙 Host。
+- 插件模块导入在同步求值，worker 之间逐个执行导入，每次导入前先让出一次事件循环，使后台加载期间最长停顿限于单个插件，Host 端点仍能响应健康检查；工厂与预取仍并发。超时计时在取得导入槽位并让出一次事件循环之后才启动，排队时间不计入该插件的 10 秒预算；超时或取消会幂等释放槽位，使挂起的顶层 `await` 不会阻塞后续插件。超时/取消后迟到的 `import()` 不调用工厂，迟到的工厂实例由原尝试关闭一次；排队中被取消的插件不再执行模块。同一 Host 连接的批量加载可共享外部传入的串行导入槽位。客户端健康检查的 5 秒上限与事件通道连接期限一致：已停止的 Host 会立即拒绝连接，上限只约束仍在启动的繁忙 Host。
+- `loadTimeout` 占位 Adapter 标记为 `retryable: true`，其他加载失败仍为不可重试；超时插件需重启 Host 重新加载。连接级 `loadTimeout` 占位在 `purpose: "availability"` 检查时绕过共享可用性缓存，避免污染其他连接；可用性缓存不会读写 `loadTimeout` 条目，并会淘汰 0.65.0 旧版落盘的此类缓存项。
 - Host 先初始化官方 app-server，再后台整体加载已启用插件。涉及外部 Harness 的查询、创建、恢复及委派等待同一批加载完成，不采用按需加载或按 Harness 独立等待，原有同步 Adapter 注册表保持不变。
 - Desktop 请求在读取循环之外派发，同 Thread 的请求路由和 Session 打开按接收顺序执行；不同 Thread 及无 Thread 的请求独立处理。命令列表、创建或恢复等待插件时，不阻塞后续官方请求。官方初始化仍在读取循环内完成；运行中 Turn、命令及中断维持原有异步处理方式，不把整个 Turn 串行排队。
 - 关闭或 Desktop 输入 EOF 时先取消插件加载，再等待已接收的路由和 Session 打开任务完成，最后取 Session 快照并关闭资源，避免遗漏迟到的 Session。取消后迟到的 Adapter 仍会关闭；未加载或不可用的外部 Harness 不回退到官方 Codex。
@@ -341,11 +342,11 @@ Desktop 使用同一浏览器安全的解析函数展示菜单、当前选择和
 
 `HarnessSession.readAccountCredits?()` 是会话级可选接口，用于按当前 Session 实际归属账号读取额度。当 Session 实现该接口时，`thread/usage/inspect` 优先使用它而非 `Adapter.credits()`，不触发 `Adapter.refreshCredits()`，并将 `accountCreditsSupported` 标为 `true`。Session 可在 `outputs` 发出 `session.accountCredits.changed` 事件以失效额度投影而不改动 Token 用量；Host 收到后发出 `thread/usage/updated` 通知并广播客户端失效事件。
 
-`HarnessAdapter.balance?()` / `refreshBalance?()` 是同样语义的预付费余额缓存，用于只报告金额、没有百分比额度的 Billing Source（当前为 DeepSeek Harness）。只在 `credits()` 没有有效快照时读取；Host 用 `accountBalanceSnapshotSchema` 校验并以可选 `accountBalance` 返回，异常与刷新拒绝同样隔离。
+`HarnessAdapter.balance?()` / `refreshBalance?()` 是同样语义的预付费余额缓存，用于只报告金额、没有百分比额度的 Billing Source（当前为 DeepSeek Harness 与 WorkBuddy 国际版/国内版）。只在 `credits()` 没有有效快照时读取；Host 用 `accountBalanceSnapshotSchema` 校验并以可选 `accountBalance` 返回，异常与刷新拒绝同样隔离。`accountBalanceSnapshotSchema` 以 `currency: "credits"` 表示原生积分数而非法币（不新增协议字段，旧版严格 schema 仍可解析），展示层使用 `formatAccountBalance` / `formatAccountBalanceAmount` 输出 `355.14 积分` / `355.14 credits` 而不带货币符号；WorkBuddy 企业版无限额度仍通过 `credits()` 的 `creditBalance.unlimited` 投影。
 
 `thread/usage/inspect` 的结果通过可选 `accountCreditsSupported` 告诉客户端是否应在会话用量已到达后继续等待额度（百分比额度或预付费余额任一到达即停止等待；会话用量已到达而两者都没有返回时，只按退避节奏重试一轮，不持续轮询）；无需 Harness 名单。停止定时重试不影响用量更新通知触发的读取。旧 Host 未给此字段时不额外等待账号额度。Broker 插件通过构造选项 `accountCredits` 声明是否暴露缓存能力，不支持的 CodeBuddy/WorkBuddy/Cursor 路径不会假报可用；为兼容既有调用方该选项默认 true。Broker 的 Credits 转发保留刷新合并、无数据清空、失败保留最近值的既有行为，不等于其他可选能力已经全部转发。
 
-Codex Desktop 按 Host 订阅用量通知。只有该 Host 仍有挂载的输入框对应目标 Thread 时，才会因通知读取用量。切换 Thread 后，旧请求的迟到结果和排队的补查都要重新核对归属。隐藏但仍挂载的输入框继续接收更新，最后一个输入框移除后释放该 Host 的用量订阅。用量、额度和余额都未变化时，保留当前控件，只刷新已打开额度浮窗的倒计时，原有的额度重试仍然生效。权限模式控件暂时移除时，保留最近一次待展示的额度或余额，重新定位后恢复显示。若暂时无法识别输入框归属，待确认为 Codex 输入框后再显示最新状态，期间已清空的额度不会重新出现。带角色的草稿转为 Thread 后，即使首次或恢复后的归属查询失败，也会独立读取新 Thread 的用量，发送仍受归属检查约束。
+Codex Desktop 按 Host 订阅用量通知。只有该 Host 仍有挂载的输入框对应目标 Thread 时，才会因通知读取用量。切换 Thread 后，旧请求的迟到结果和排队的补查都要重新核对归属。窗口可见时，隐藏但仍挂载的输入框继续接收更新。整个窗口隐藏时，通知触发的读取按 Host 和 Thread 合并，恢复可见后只为仍挂载且收到过通知的 Thread 补查。显式打开浮窗和初始加载不经过此队列。最后一个输入框移除后释放该 Host 的订阅和待补查记录。用量、额度和余额都未变化时，保留当前控件，只刷新已打开额度浮窗的倒计时，原有的额度重试仍然生效。权限模式控件暂时移除时，保留最近一次待展示的额度或余额，重新定位后恢复显示。若暂时无法识别输入框归属，待确认为 Codex 输入框后再显示最新状态，期间已清空的额度不会重新出现。带角色的草稿转为 Thread 后，即使首次或恢复后的归属查询失败，也会独立读取新 Thread 的用量，发送仍受归属检查约束。
 
 以上字段对新 Host 是可选扩展，旧插件仍可加载。新增元数据须配合同版本 Host/客户端共享 schema 部署；旧版严格 schema 不保证接受新字段。本阶段没有引入 API 版本范围协商、插件热替换或原生会话迁移。安装未知 ID 的插件，经真实 Loader、Host RPC 和共享展示函数的测试覆盖权限、命令、更新说明、额度，以及缺失/失败能力；模拟验收不等于所有 Harness 的原生或 GUI 验收。
 
@@ -364,6 +365,14 @@ Host 按 Thread 串行处理配置 RPC（包括观察确认状态和写入映射
 ## 运行中调整方向
 
 外部 Thread 的「调整方向」使用公共 `turn.cancel` → 等待旧轮终态 → `turn.start`，不要求插件新增 steer 命令。Host 负责替换协调，Renderer 复用正常发送展示；官方 Codex Thread 保留原生 steer。执行、版本化绑定、输入限制和验证边界见[外部 Thread 调整方向](external-thread-steering.md)。
+
+## 输入框下一步建议
+
+能自行预测用户下一条消息的 Harness，在 Session 能力中声明 `composerSuggestions: true`。Host 只向声明了该能力的 Session 在 `turn.start` 和命令调用中传入可选的 `composerSuggestions`：`true` 表示发送消息的页面会显示建议，`false` 表示不要生成；省略表示沿用上次的选择。Adapter 在 Turn 成功结束后发送 `turn.suggestion`，携带该 Turn 的 ID 和文本。Host 仅在线程空闲、没有排队消息且仍有页面订阅时转发，不写入历史。
+
+自身不做预测的 Harness 可以改为实现 `HarnessSession.sample(request)`：用 Session 的账号和模型单独回答一次请求，不使用工具，不改变也不显示在原生会话中，`request.signal` 取消或 Session 关闭时停止原生请求并拒绝，Session 关闭时等清理完成。提示词、触发时机、取消、超时和结果解析由 Host 负责。Broker 不转发此方法。
+
+产品行为见[下一步建议](../product/standalone-web.md#下一步建议)。
 
 ## 无状态冷读历史
 

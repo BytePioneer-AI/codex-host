@@ -1,4 +1,7 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import type { MenuItemConstructorOptions } from "electron";
 import { describe, expect, it, vi } from "vitest";
@@ -10,6 +13,7 @@ import {
   createTrayAndMenuController,
   type ShellMenuActions,
 } from "../../src/main/native/tray-menu.js";
+import { createDefaultMenuActions } from "../../src/main/native/index.js";
 import {
   createSystemFontLister,
   listSystemFonts,
@@ -72,7 +76,8 @@ function setup(
     EventEmitter & Record<string, ReturnType<typeof vi.fn>> & { initialImage?: unknown }
   > = [];
   const overlay = vi.fn();
-  const dock = { setBadge: vi.fn() };
+  const dock = { setBadge: vi.fn(), setMenu: vi.fn() };
+  const openSession = vi.fn();
   const commands: string[] = [];
   const createdBitmaps: Array<{
     buffer: Buffer;
@@ -115,6 +120,8 @@ function setup(
   const window = {
     isDestroyed: () => false,
     isVisible: () => true,
+    isMinimized: () => false,
+    setSkipTaskbar: vi.fn(),
     setOverlayIcon: overlay,
     webContents: { getZoomFactor: () => 1.5, reload: vi.fn() },
   };
@@ -129,6 +136,7 @@ function setup(
       actions,
       getMainWindow: () => window as never,
       getWindowById: (id) => (id === "main" ? (window as never) : null),
+      openSession,
       schedule: (callback) => {
         callback();
         return noop;
@@ -137,11 +145,13 @@ function setup(
   );
   return {
     controller,
+    electron,
     appMenus,
     popups,
     trays,
     overlay,
     dock,
+    openSession,
     commands,
     actions,
     window,
@@ -240,8 +250,136 @@ describe("tray and menu controller", () => {
     expect(dock.setBadge).toHaveBeenLastCalledWith("");
   });
 
+  it("lists the sessions behind the Dock badge and opens the clicked one", async () => {
+    const { controller, dock, openSession, actions } = setup("darwin");
+    const dockMenu = (): MenuItemConstructorOptions[] => dock.setMenu.mock.lastCall?.[0].template;
+    controller.setBadgeCount(23, [
+      { sessionId: "asks", title: "x".repeat(60), waiting: true },
+      { sessionId: "done", title: "R&D notes", waiting: false },
+    ]);
+    expect(dockMenu().map((item) => item.label ?? item.type)).toEqual([
+      "Waiting for You",
+      `\u2003${"x".repeat(31)}…`,
+      "separator",
+      "Completed",
+      "\u2003R&&D notes",
+      "21 More",
+    ]);
+    const click = (index: number) =>
+      dockMenu()[index]!.click!(undefined as never, undefined as never, undefined as never);
+    click(4);
+    expect(openSession.mock.calls).toEqual([["done"]]);
+
+    // The Dock draws disabled items in faint gray, so the headings must stay enabled.
+    const disabled = dockMenu().filter((item) => item.enabled === false);
+    expect(disabled.map((item) => item.label)).toEqual(["21 More"]);
+    click(0);
+    await vi.waitFor(() => expect(actions.showMain).toHaveBeenCalledTimes(1));
+
+    controller.setBadgeCount(0);
+    expect(dockMenu()).toEqual([]);
+  });
+
+  it("syncs the installed shell's taskbar icon without taking over other or customized shortcuts", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ch-icon-"));
+    try {
+      const { controller, electron, window } = setup("win32");
+      const exe = path.join(root, "libexec", "codexhost-shell", "codexhost-shell.exe");
+      const icons = path.join(path.dirname(exe), "resources", "app", "shell", "icons");
+      const link = path.join(
+        root,
+        "Microsoft",
+        "Windows",
+        "Start Menu",
+        "Programs",
+        "codexhost.lnk",
+      );
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      fs.mkdirSync(icons, { recursive: true });
+      const wave = path.join(icons, "otter-wave.ico");
+      fs.writeFileSync(wave, "");
+      const original = {
+        target: exe,
+        appUserModelId: "com.codexhost.shell",
+        args: "",
+        icon: "",
+        iconIndex: 0,
+      };
+      const replacement = path.join(root, "replacement.lnk");
+      const readShortcutLink = (file: string) =>
+        JSON.parse(fs.readFileSync(file, "utf8")) as typeof original;
+      const save = (file: string, shortcut: typeof original) =>
+        fs.writeFileSync(file, JSON.stringify(shortcut));
+      save(link, original);
+      Object.assign(electron.app, {
+        isPackaged: true,
+        getPath: (key: string) => (key === "exe" ? exe : root),
+      });
+      Object.assign(electron, {
+        shell: {
+          readShortcutLink,
+          writeShortcutLink: (file: string, op: string, update: object) => {
+            if (op !== "update") return false;
+            // An installer can replace the Start menu entry as Electron opens it for writing.
+            if (fs.existsSync(replacement)) fs.renameSync(replacement, link);
+            save(file, { ...readShortcutLink(file), ...update });
+            return true;
+          },
+        },
+      });
+      controller.setTrayVisible(false);
+      // A busy temporary link must not suppress the refresh or block the next change.
+      const busy = vi.spyOn(fs, "unlinkSync").mockImplementationOnce(() => {
+        throw new Error("sharing violation");
+      });
+      try {
+        controller.setAppIcon?.("otter-wave");
+      } finally {
+        busy.mockRestore();
+      }
+      expect(readShortcutLink(link)).toEqual({ ...original, icon: wave });
+      expect(window.setSkipTaskbar).toHaveBeenLastCalledWith(false);
+      save(link, {
+        ...original,
+        target: path.join(root, "bin", "codexhost-start.exe"),
+        icon: wave,
+      });
+      controller.setAppIcon?.("obsidian");
+      expect(readShortcutLink(link).icon).toBe("");
+      expect(fs.statSync(link).nlink).toBe(1);
+
+      const userLink = path.join(root, "personal.lnk");
+      fs.linkSync(link, userLink);
+      controller.setAppIcon?.("otter-wave");
+      expect(readShortcutLink(userLink).icon).toBe("");
+      fs.unlinkSync(userLink);
+      controller.setAppIcon?.("obsidian");
+
+      for (const change of [
+        { target: path.join(root, "another-install", "codexhost-shell.exe") },
+        { appUserModelId: "another.app" },
+        { args: "--custom" },
+        { icon: "custom.ico" },
+        { iconIndex: 1 },
+      ]) {
+        save(link, { ...original, ...change });
+        controller.setAppIcon?.("otter-wave");
+        expect(readShortcutLink(link)).toEqual({ ...original, ...change });
+        controller.setAppIcon?.("obsidian");
+      }
+
+      const other = { ...original, target: path.join(root, "other", "codexhost-shell.exe") };
+      save(link, original);
+      save(replacement, other);
+      controller.setAppIcon?.("otter-wave");
+      expect(readShortcutLink(link)).toEqual(other);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("clears the default application menu on Windows/Linux and applies Windows overlay and tray badges", () => {
-    const { controller, trays, overlay, appMenus } = setup("win32");
+    const { controller, trays, overlay, appMenus, dock } = setup("win32");
     controller.ensureTray();
     expect(appMenus).toEqual([null]);
     controller.updateTrayMenu();
@@ -257,6 +395,7 @@ describe("tray and menu controller", () => {
     controller.setBadgeCount(0);
     expect(overlay).toHaveBeenLastCalledWith(null, "");
     expect(trays[0]!.setToolTip).toHaveBeenLastCalledWith("CodexHost");
+    expect(dock.setMenu).not.toHaveBeenCalled();
 
     const linux = setup("linux");
     linux.controller.ensureTray();
@@ -302,6 +441,38 @@ describe("tray and menu controller", () => {
     controller.showPageMenu("main", 10, 20);
     expect(popups).toEqual([{ window, x: 15, y: 30 }]);
     expect(() => controller.showPageMenu("missing")).toThrow(/not available/);
+  });
+
+  it("routes tray checkForUpdates to the main window Settings -> Updates view instead of bypassing confirmation", async () => {
+    const activateMainWindow = vi.fn();
+    const showMessageBox = vi.fn();
+    const actions = createDefaultMenuActions(
+      {
+        dataDir: "/tmp/codexhost-test",
+        version: "0.65.1",
+        platform: "darwin",
+        getHomeOrigin: () => "http://127.0.0.1:4100",
+        getLauncherExecutable: () => "/bin/codexhost",
+        emitToMainRenderer: vi.fn(),
+        dispatchMenuCommand: vi.fn(),
+        activateMainWindow,
+        quitApp: vi.fn(),
+      },
+      {
+        BrowserWindow: { getFocusedWindow: () => null },
+        dialog: { showMessageBox },
+        shell: { openExternal: vi.fn() },
+        app: { showAboutPanel: vi.fn() },
+        Menu: {},
+      } as never,
+      () => null,
+      "zh-CN",
+    );
+
+    await actions.checkForUpdates();
+
+    expect(activateMainWindow).toHaveBeenCalledWith({ route: "/#updates" });
+    expect(showMessageBox).not.toHaveBeenCalled();
   });
 });
 

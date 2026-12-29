@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@codexhost/shared-contracts": "*",
+    "@deepseek-ai/dsh-api-session-controller": "*",
     "@deepseek-ai/dsh-client-store": "*",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

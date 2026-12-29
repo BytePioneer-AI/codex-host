@@ -52,7 +52,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to codexhost computers on your local network or VPN.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Allow voice input inside your paired codexhost computer session.</string>
+	<string>Use the microphone for voice input and live conversations with your paired computer. An ongoing call can continue in the background or with the screen locked.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Attach images and files from your photo library to your codexhost session.</string>
 	<key>NSSupportsLiveActivities</key>
@@ -64,6 +64,7 @@
 	</dict>
 	<key>UIBackgroundModes</key>
 	<array>
+		<string>audio</string>
 		<string>remote-notification</string>
 	</array>
 	<key>UILaunchScreen</key>

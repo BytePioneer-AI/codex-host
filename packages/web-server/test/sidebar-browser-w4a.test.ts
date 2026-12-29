@@ -7,7 +7,10 @@ import { describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { BrowserContext } from "playwright-core";
 import type { WebSocket } from "ws";
-import { SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE } from "@codexhost/shared-contracts";
+import {
+  SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE,
+  SIDEBAR_BROWSER_BRIDGE_DIR,
+} from "@codexhost/shared-contracts";
 import type {
   SidebarBrowserControlState,
   SidebarBrowserServerMessage,
@@ -25,7 +28,11 @@ import { executeTolerantCheck } from "../src/sidebar-browser-checkable.ts";
 import { SidebarBrowserCollabController } from "../src/sidebar-browser-collab.ts";
 import { SidebarBrowserTabControlState } from "../src/sidebar-browser-control-state.ts";
 import { SidebarBrowserDialogManager } from "../src/sidebar-browser-dialog.ts";
-import { executeInBrowserSandbox } from "../src/sidebar-browser-sandbox.ts";
+import { captureTabScreenshotViaCdp } from "../src/sidebar-browser-popup.ts";
+import {
+  DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+  executeInBrowserSandbox,
+} from "../src/sidebar-browser-sandbox.ts";
 import { executeSidebarBrowserStep } from "../src/sidebar-browser-steps.ts";
 import {
   DEFAULT_SIDEBAR_BROWSER_QUALITY,
@@ -55,7 +62,11 @@ function createFakeTab(options: { collabTab?: boolean; thinkingHoldMs?: number }
           if (command === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
           if (command === "Page.getNavigationHistory") return { entries: [], currentIndex: 0 };
           if (command === "Emulation.setDeviceMetricsOverride") cdpOverrides.push(params);
-          if (command === "Page.captureScreenshot") return { data: "" };
+          if (command === "Page.captureScreenshot") {
+            return {
+              data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+X8sAAAAASUVORK5CYII=",
+            };
+          }
         },
         detach: async () => undefined,
       }),
@@ -69,6 +80,7 @@ function createFakeTab(options: { collabTab?: boolean; thinkingHoldMs?: number }
     mainFrame: () => undefined,
     exposeBinding: async () => undefined,
     goto: async () => undefined,
+    evaluate: async () => undefined,
     url: () => "https://example.test/",
     title: async () => "Example",
     mouse: {
@@ -168,6 +180,92 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
     }
   });
 
+  it("keeps surviving bridge discoverable after a second shared-dataDir bridge exits cleanly and prunes stale dead-PID descriptors", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-multi-"));
+    const legacyPath = join(dir, SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE);
+    const bridgeDir = join(dir, SIDEBAR_BROWSER_BRIDGE_DIR);
+    const makeController = (label: string) =>
+      ({
+        execute: async () => ({ ok: true, value: { from: label } }),
+      }) as unknown as SidebarBrowserCollabController;
+
+    const resident = await startSidebarBrowserBridge({
+      controller: makeController("resident"),
+      dataDirectory: dir,
+    });
+    const transient = await startSidebarBrowserBridge({
+      controller: makeController("transient"),
+      dataDirectory: dir,
+    });
+
+    try {
+      // Both instances publish distinct 0600 per-instance descriptors under sidebar-browser-bridges/.
+      assert.notEqual(resident.descriptorPath, transient.descriptorPath);
+      if (process.platform !== "win32") {
+        assert.equal((await stat(resident.descriptorPath)).mode & 0o777, 0o600);
+        assert.equal((await stat(transient.descriptorPath)).mode & 0o777, 0o600);
+      }
+
+      // Closing the newer transient instance must keep the resident's per-instance file
+      // and restore the legacy single-file pointer to the surviving resident instance.
+      await transient.close();
+      await assert.rejects(() => stat(transient.descriptorPath));
+      const residentOnDisk = JSON.parse(await readFile(resident.descriptorPath, "utf8")) as {
+        instanceId: string;
+        endpoint: string;
+      };
+      assert.equal(residentOnDisk.instanceId, resident.descriptor.instanceId);
+
+      const healedLegacy = JSON.parse(await readFile(legacyPath, "utf8")) as {
+        instanceId: string;
+        endpoint: string;
+      };
+      assert.equal(healedLegacy.instanceId, resident.descriptor.instanceId);
+      assert.equal(healedLegacy.endpoint, resident.descriptor.endpoint);
+
+      // Plant a stale dead-PID descriptor in sidebar-browser-bridges/ and start a new bridge:
+      // the dead-PID file is pruned while the live resident descriptor stays intact.
+      const deadPath = join(bridgeDir, "bridge-999999-dead-inst.json");
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(
+        deadPath,
+        JSON.stringify({
+          version: 1,
+          instanceId: "dead-inst",
+          pid: 999999,
+          endpoint: "http://127.0.0.1:43210",
+          token: "a".repeat(64),
+          startedAt: Date.now() - 60_000,
+        }),
+        { mode: 0o600 },
+      );
+
+      const third = await startSidebarBrowserBridge({
+        controller: makeController("third"),
+        dataDirectory: dir,
+        isProcessAlive: (pid) => pid === process.pid,
+      });
+      try {
+        await assert.rejects(() => stat(deadPath));
+        assert.ok(await stat(resident.descriptorPath));
+        assert.ok(await stat(third.descriptorPath));
+      } finally {
+        await third.close();
+      }
+
+      // After third exits, legacy pointer still heals back to resident.
+      const healedAgain = JSON.parse(await readFile(legacyPath, "utf8")) as {
+        instanceId: string;
+      };
+      assert.equal(healedAgain.instanceId, resident.descriptor.instanceId);
+    } finally {
+      await transient.close();
+      await resident.close();
+      await assert.rejects(() => stat(legacyPath));
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("computes fill-height desktop viewports in auto mode, locks fixed viewports, and restores auto", async () => {
     assert.deepEqual(computeCollabAutoViewport({ width: 700, height: 820 }), {
       width: 1280,
@@ -192,13 +290,22 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       const viewer = attachViewer();
       viewer.receive({ type: "visible", visible: true });
 
-      // Auto mode on narrow sidebar (700x820) expands to 1280x1499 to fill height without mobile collapse.
+      // Collaborative tabs default to a fixed 1280x800 desktop viewport unaffected by viewer resize.
+      assert.equal(tab.viewportMode, "fixed");
+      assert.deepEqual(tab.currentViewport(), { width: 1280, height: 800 });
+
       viewer.receive({ type: "viewport", width: 700, height: 820 });
       await setImmediate();
+      assert.equal(tab.viewportMode, "fixed");
+      assert.deepEqual(tab.currentViewport(), { width: 1280, height: 800 });
+
+      // Calling `--viewport auto` opts into fill-height using the latest viewer dimensions.
+      await tab.applyAgentViewport({ viewportMode: "auto" });
       assert.equal(tab.viewportMode, "auto");
+      assert.equal(tab.devicePreset, "desktop");
       assert.deepEqual(tab.currentViewport(), { width: 1280, height: 1499 });
 
-      // Dragging the sidebar recalculates height dynamically.
+      // Dragging the sidebar recalculates height dynamically while in auto mode.
       viewer.receive({ type: "viewport", width: 640, height: 800 });
       await setImmediate();
       assert.deepEqual(tab.currentViewport(), { width: 1280, height: 1600 });
@@ -211,12 +318,6 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       viewer.receive({ type: "viewport", width: 700, height: 820 });
       await setImmediate();
       assert.deepEqual(tab.currentViewport(), { width: 1280, height: 800 });
-
-      // Calling `--viewport auto` immediately restores auto fill-height using the latest viewer dimensions.
-      await tab.applyAgentViewport({ viewportMode: "auto" });
-      assert.equal(tab.viewportMode, "auto");
-      assert.equal(tab.devicePreset, "desktop");
-      assert.deepEqual(tab.currentViewport(), { width: 1280, height: 1499 });
 
       // Switching to phone locks 390x844, and `--viewport auto` switches back to desktop fill-height.
       await tab.applyAgentViewport({ device: "phone" });
@@ -233,7 +334,7 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
     }
   });
 
-  it("holds gentle thinking state between commands, expires to idle, settles on turn completion, and yields immediately to takeover", async () => {
+  it("holds gentle thinking state between commands, expires to idle, settles on turn completion, and yields immediately to takeover", async (t) => {
     const broadcasts: SidebarBrowserControlState[] = [];
     const control = new SidebarBrowserTabControlState({
       tabKey: "collab:think",
@@ -309,6 +410,7 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
 
     // 4. Turn settlement via SidebarBrowser.notifyThreadTurnSettled & realtime subscription immediately returns to idle.
     const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-settle-"));
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
     const browser = new SidebarBrowser({
       profileDirectory: join(dir, "profile"),
       artifactsDirectory: join(dir, "artifacts"),
@@ -350,6 +452,17 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       });
       assert.equal(tab.controlMode, "agent_driving");
 
+      const delta = { type: "item-delta", threadId: "thread-settle" };
+      t.mock.timers.tick(8_000);
+      const revision = tab.currentControlState().revision;
+      realtimeListener?.(delta);
+      t.mock.timers.tick(8_000);
+      assert.equal(tab.controlMode, "agent_driving");
+      realtimeListener?.({ ...delta, type: "changed", method: "item/started" });
+      t.mock.timers.tick(8_000);
+      assert.equal(tab.controlMode, "agent_driving");
+      assert.equal(tab.currentControlState().revision, revision);
+
       // Matching thread turn completion immediately settles thinking hold to idle.
       realtimeListener?.({
         type: "changed",
@@ -358,9 +471,79 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
         method: "turn/completed",
       });
       assert.equal(tab.controlMode, "idle");
+      realtimeListener?.(delta);
+      assert.equal(tab.controlMode, "idle");
+
+      const startHold = async () => {
+        const run = await tab.beginAgentRun({ threadId: delta.threadId, agentLabel: "Agent" });
+        run.finish();
+      };
+      await startHold();
+      t.mock.timers.tick(8_000);
+      realtimeListener?.({ ...delta, threadId: "thread-other" });
+      t.mock.timers.tick(4_000);
+      assert.equal(tab.controlMode, "idle");
+      const inFlight = await tab.beginAgentRun({ threadId: delta.threadId, agentLabel: "Agent" });
+      realtimeListener?.({ ...delta, type: "changed", method: "thread/closed" });
+      assert.equal(tab.controlMode, "idle");
+      inFlight.finish();
+      assert.equal(tab.controlMode, "idle");
+
+      await startHold();
+      tab.takeover("pointer_input");
+      realtimeListener?.(delta);
+      realtimeListener?.({ ...delta, type: "changed", method: "turn/completed" });
+      t.mock.timers.tick(12_000);
+      assert.equal(tab.controlMode, "user_control");
     } finally {
       stopSub();
       await browser.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("holds thread screenshots across observations but keeps standalone client holds short", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-shot-"));
+    const { tab } = createFakeTab();
+    const controller = new SidebarBrowserCollabController({
+      browser: { getTab: () => tab } as unknown as SidebarBrowser,
+    });
+    const callerThreadId = "thread-shot";
+    const params = { tabKey: tab.key, out: join(dir, "shot.png") };
+    const screenshot = () => controller.execute({ callerThreadId, command: "screenshot", params });
+    try {
+      await tab.ensurePage();
+      tab.bindCollab({ threadId: callerThreadId });
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+      assert.equal((await screenshot()).ok, true);
+      const state = tab.currentControlState();
+      assert.equal(state.mode, "agent_driving");
+      assert.equal(state.actionKind, "snapshot");
+      t.mock.timers.tick(80_000);
+      for (const command of ["console", "network", "status"] as const) {
+        const result = await controller.execute({
+          callerThreadId,
+          command,
+          params: { tabKey: tab.key },
+        });
+        assert.equal(result.ok, true);
+        t.mock.timers.tick(80_000);
+        assert.equal(tab.controlMode, "agent_driving", command);
+      }
+      t.mock.timers.tick(40_000);
+      assert.equal(tab.controlMode, "idle");
+      tab.takeover("manual_button");
+      assert.equal((await screenshot()).ok, true);
+      assert.equal(tab.controlMode, "user_control");
+      tab.handback();
+      const run = await tab.beginAgentRun({ threadId: "client:cli", agentLabel: "CLI" });
+      run.finish();
+      t.mock.timers.tick(11_999);
+      assert.equal(tab.controlMode, "agent_driving");
+      t.mock.timers.tick(1);
+      assert.equal(tab.controlMode, "idle");
+    } finally {
+      await tab.close();
       await rm(dir, { recursive: true, force: true });
     }
   });
@@ -452,6 +635,52 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
     assert.equal(run5.isFinished, false);
     run5.finish();
     assert.equal(run5.isFinished, true);
+  });
+
+  it("cancels only the settled thread's waiters on settleThinkingHold and wakes other queued threads", async () => {
+    const control = new SidebarBrowserTabControlState({
+      tabKey: "collab:cross-thread-settle",
+      collabTab: true,
+      now: () => Date.now(),
+      thinkingHoldMs: 120,
+      onBroadcast: () => {},
+      onCollabChange: () => {},
+    });
+
+    const runA = await control.beginAgentRun(
+      { threadId: "thread-a", agentLabel: "A" },
+      () => "http://localhost:3000",
+    );
+    const queuedA = control.beginAgentRun(
+      { threadId: "thread-a", agentLabel: "A" },
+      () => "http://localhost:3000",
+    );
+    const queuedB = control.beginAgentRun(
+      { threadId: "thread-b", agentLabel: "B" },
+      () => "http://localhost:3000",
+    );
+    const queuedC = control.beginAgentRun(
+      { threadId: "thread-c", agentLabel: "C" },
+      () => "http://localhost:3000",
+    );
+
+    // Settling queued thread-c while thread-a is active rejects only thread-c.
+    assert.equal(control.settleThinkingHold("thread-c", "http://localhost:3000"), true);
+    await assert.rejects(() => queuedC);
+    assert.equal(runA.signal.aborted, false);
+    assert.equal(control.controlMode, "agent_driving");
+
+    // Settling active thread-a aborts runA and thread-a's queued waiter, while preserving thread-b.
+    assert.equal(control.settleThinkingHold("thread-a", "http://localhost:3000"), true);
+    assert.equal(runA.signal.aborted, true);
+    await assert.rejects(() => queuedA);
+
+    // When runA finishes, thread-b wakes cleanly instead of receiving ACTION_FAILED.
+    runA.finish();
+    const runB = await queuedB;
+    assert.equal(control.controlMode, "agent_driving");
+    assert.equal(runB.isFinished, false);
+    runB.finish();
   });
 
   it("handles named helper declarations in run-code without miswrapping them as function expressions", async () => {
@@ -1069,6 +1298,1370 @@ describe("SidebarBrowser Wave 4A backend improvements", () => {
       session.finish();
     } finally {
       await tab.close();
+    }
+  });
+
+  it("supports sandbox page.screenshot, page.setViewport, page.waitForFunction (no JSHandle leak), and locator.or/and/all/allInnerTexts/allTextContents", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-sandbox-ext-"));
+    try {
+      // 1. Direct sandbox checks: waitForFunction JSHandle disposal, locator.or/and/all/allInnerTexts/allTextContents
+      let handleDisposed = false;
+      let badHandleDisposed = false;
+      let waitCallArgs: unknown[] = [];
+
+      const createFakeRawLocator = (label: string): Record<string, unknown> => ({
+        __label: label,
+        or(other: { __label?: string }) {
+          return createFakeRawLocator(`${label}|${other.__label ?? "?"}`);
+        },
+        and(other: { __label?: string }) {
+          return createFakeRawLocator(`${label}&${other.__label ?? "?"}`);
+        },
+        async all() {
+          return [createFakeRawLocator(`${label}[0]`), createFakeRawLocator(`${label}[1]`)];
+        },
+        async innerText() {
+          return `text:${label}`;
+        },
+        async allInnerTexts(...extra: unknown[]) {
+          assert.equal(extra.length, 0, "allInnerTexts must not receive forged option args");
+          return [`inner:${label}:a`, `inner:${label}:b`];
+        },
+        async allTextContents(...extra: unknown[]) {
+          assert.equal(extra.length, 0, "allTextContents must not receive forged option args");
+          return [`content:${label}:a`, `content:${label}:b`];
+        },
+      });
+
+      const fakePageA = {
+        url: () => "https://example.test/",
+        viewportSize: () => ({ width: 1280, height: 800 }),
+        locator: (sel: string) => createFakeRawLocator(sel),
+        waitForFunction: async (fn: unknown, arg: unknown, opts: unknown) => {
+          waitCallArgs = [fn, arg, opts];
+          if (arg === "unserializable") {
+            return {
+              jsonValue: async () => {
+                throw new Error("Circular structure");
+              },
+              dispose: async () => {
+                badHandleDisposed = true;
+              },
+            };
+          }
+          return {
+            jsonValue: async () => ({ ready: true, seenArg: arg }),
+            dispose: async () => {
+              handleDisposed = true;
+            },
+            evaluate: () => "MUST_NOT_LEAK",
+          };
+        },
+        keyboard: {},
+        mouse: {},
+      };
+
+      const sandboxRes = await executeInBrowserSandbox({
+        code: `
+          const a = page.locator('.a');
+          const b = page.locator('.b');
+          const combinedOr = await a.or(b).innerText();
+          const combinedAnd = await a.and(b).innerText();
+          const list = await a.all();
+          const listIsVmArray = Array.isArray(list) && (list instanceof Array) && list.constructor === Array;
+          const itemTexts = [];
+          for (const item of list) {
+            itemTexts.push(await item.innerText());
+          }
+          const allInner = await a.allInnerTexts();
+          const allText = await a.allTextContents();
+          const waitVal = await page.waitForFunction((x) => x, { n: 3 }, { polling: 50 });
+          const waitLeaksHandle = typeof waitVal.dispose === 'function' || typeof waitVal.evaluate === 'function';
+          const waitUnserializable = await page.waitForFunction('true', 'unserializable');
+          return {
+            combinedOr,
+            combinedAnd,
+            listIsVmArray,
+            itemTexts,
+            allInner,
+            allText,
+            waitVal,
+            waitLeaksHandle,
+            waitUnserializableDefined: waitUnserializable !== undefined,
+          };
+        `,
+        page: fakePageA as never,
+        signal: new AbortController().signal,
+        timeoutMs: 15_000,
+        assertActive: () => {},
+      });
+
+      assert.deepEqual(sandboxRes.value, {
+        combinedOr: "text:.a|.b",
+        combinedAnd: "text:.a&.b",
+        listIsVmArray: true,
+        itemTexts: ["text:.a[0]", "text:.a[1]"],
+        allInner: ["inner:.a:a", "inner:.a:b"],
+        allText: ["content:.a:a", "content:.a:b"],
+        waitVal: { ready: true, seenArg: { n: 3 } },
+        waitLeaksHandle: false,
+        waitUnserializableDefined: false,
+      });
+      assert.equal(handleDisposed, true);
+      assert.equal(badHandleDisposed, true);
+      assert.equal((waitCallArgs[2] as { timeout?: number })?.timeout, undefined);
+
+      // 2. locator.or / locator.and reject forged objects and cross-page locators
+      await assert.rejects(
+        () =>
+          executeInBrowserSandbox({
+            code: `page.locator('.a').or({ click: () => {} });`,
+            page: fakePageA as never,
+            signal: new AbortController().signal,
+            timeoutMs: 5_000,
+            assertActive: () => {},
+          }),
+        /same sandbox page/,
+      );
+      await assert.rejects(
+        () =>
+          executeInBrowserSandbox({
+            code: `page.locator('.a').and({ click: () => {} });`,
+            page: fakePageA as never,
+            signal: new AbortController().signal,
+            timeoutMs: 5_000,
+            assertActive: () => {},
+          }),
+        /same sandbox page/,
+      );
+
+      // Cross-page locator proxy created in another sandbox must be rejected by locatorRegistry.
+      let locatorProxyA:
+        { or: (other: unknown) => unknown; and: (other: unknown) => unknown } | undefined;
+      let locatorProxyB: unknown;
+      await executeInBrowserSandbox({
+        code: `await page.evaluate(page.locator('.a'));`,
+        page: {
+          ...fakePageA,
+          evaluate: async (arg: unknown) => {
+            locatorProxyA = arg as typeof locatorProxyA;
+            return null;
+          },
+        } as never,
+        signal: new AbortController().signal,
+        timeoutMs: 5_000,
+        assertActive: () => {},
+      });
+      await executeInBrowserSandbox({
+        code: `await page.evaluate(page.locator('.foreign'));`,
+        page: {
+          ...fakePageA,
+          evaluate: async (arg: unknown) => {
+            locatorProxyB = arg;
+            return null;
+          },
+        } as never,
+        signal: new AbortController().signal,
+        timeoutMs: 5_000,
+        assertActive: () => {},
+      });
+      assert.ok(locatorProxyA && locatorProxyB);
+      assert.throws(() => locatorProxyA!.or(locatorProxyB), /same sandbox page/);
+      assert.throws(() => locatorProxyA!.and(locatorProxyB), /same sandbox page/);
+
+      const controllerTab = createFakeTab({ collabTab: true });
+      try {
+        const { page } = await controllerTab.tab.ensurePage();
+        const pageAny = page as unknown as Record<string, unknown>;
+        pageAny.locator = (sel: string) => createFakeRawLocator(sel);
+        pageAny.viewportSize = () => controllerTab.tab.currentViewport();
+        pageAny.ariaSnapshotJSON = async () => ({ role: "document", children: [] });
+
+        const fakeBrowser = {
+          getTab: (key: string) => (key === controllerTab.tab.key ? controllerTab.tab : undefined),
+          listAllTabSummaries: () => [controllerTab.tab.summary()],
+        } as unknown as SidebarBrowser;
+        const controller = new SidebarBrowserCollabController({ browser: fakeBrowser });
+
+        // 3. page.setViewport + page.screenshot (local custom out & Playwright path alias + remote peer confined to artifactsDirectory)
+        const localOut = join(dir, "custom", "phone.png");
+        const localPathOut = join(dir, "custom", "desktop-path.png");
+        const localSameOut = join(dir, "custom", "same.png");
+        const localRun = await controller.execute({
+          callerThreadId: "thread-vp-shot",
+          originHostId: "local",
+          command: "run-code",
+          params: {
+            tabKey: controllerTab.tab.key,
+            noSnapshot: true,
+            code: `
+              const phone = await page.setViewport("phone");
+              const phoneShot = await page.screenshot({ out: ${JSON.stringify(localOut)} });
+              const pathShot = await page.screenshot({ path: ${JSON.stringify(localPathOut)}, fullPage: false });
+              const sameShot = await page.screenshot({ out: ${JSON.stringify(localSameOut)}, path: ${JSON.stringify(localSameOut)} });
+              const custom = await page.setViewport({ width: 1024, height: 700 });
+              const desktop = await page.setViewport("desktop");
+              const autoVp = await page.setViewport("auto");
+              return { phone, phoneShot, pathShot, sameShot, custom, desktop, autoVp };
+            `,
+          },
+        });
+        assert.equal(localRun.ok, true);
+        const val = localRun.value as {
+          result: {
+            phone: Record<string, unknown>;
+            phoneShot: Record<string, unknown>;
+            pathShot: Record<string, unknown>;
+            sameShot: Record<string, unknown>;
+            custom: Record<string, unknown>;
+            desktop: Record<string, unknown>;
+            autoVp: Record<string, unknown>;
+          };
+          observation: Record<string, unknown>;
+        };
+        assert.deepEqual(val.result.phone, {
+          width: 390,
+          height: 844,
+          device: "phone",
+          viewportMode: "fixed",
+        });
+        assert.equal(val.result.phoneShot.file, localOut);
+        assert.equal(val.result.phoneShot.device, "phone");
+        assert.equal(val.result.phoneShot.width, 1);
+        assert.equal(val.result.phoneShot.height, 1);
+        assert.ok((await readFile(localOut)).byteLength > 0);
+        assert.equal(val.result.pathShot.file, localPathOut);
+        assert.ok((await readFile(localPathOut)).byteLength > 0);
+        assert.equal(val.result.sameShot.file, localSameOut);
+        assert.ok((await readFile(localSameOut)).byteLength > 0);
+        assert.deepEqual(val.result.custom, {
+          width: 1024,
+          height: 700,
+          device: "phone",
+          viewportMode: "fixed",
+        });
+        assert.equal(val.result.desktop.device, "desktop");
+        assert.equal(val.result.autoVp.viewportMode, "auto");
+        assert.equal(val.observation.snapshot, undefined);
+
+        // Conflicting { out, path } or empty { path } must reject with a clear error
+        const conflictingShot = await controller.execute({
+          callerThreadId: "thread-vp-shot",
+          originHostId: "local",
+          command: "run-code",
+          params: {
+            tabKey: controllerTab.tab.key,
+            noSnapshot: true,
+            code: `return await page.screenshot({ out: "/tmp/a.png", path: "/tmp/b.png" });`,
+          },
+        });
+        assert.equal(conflictingShot.ok, false);
+        assert.match(conflictingShot.error.message, /conflicting/i);
+
+        const invalidPathShot = await controller.execute({
+          callerThreadId: "thread-vp-shot",
+          originHostId: "local",
+          command: "run-code",
+          params: {
+            tabKey: controllerTab.tab.key,
+            noSnapshot: true,
+            code: `return await page.screenshot({ path: "   " });`,
+          },
+        });
+        assert.equal(invalidPathShot.ok, false);
+        assert.match(invalidPathShot.error.message, /path/i);
+
+        // Remote peer screenshot MUST ignore external `out` and `path` and stay strictly under tab.artifactsDirectory
+        const escapedOut = join(dir, "must-not-write.png");
+        const escapedPath = join(dir, "must-not-write-path.png");
+        const remoteRun = await controller.execute({
+          callerThreadId: "thread-vp-shot",
+          originHostId: "remote-peer:peer-1",
+          command: "run-code",
+          params: {
+            tabKey: controllerTab.tab.key,
+            noSnapshot: true,
+            code: `return {
+              byOut: await page.screenshot({ out: ${JSON.stringify(escapedOut)} }),
+              byPath: await page.screenshot({ path: ${JSON.stringify(escapedPath)} }),
+            };`,
+          },
+        });
+        assert.equal(remoteRun.ok, true);
+        const remoteShots = (
+          remoteRun.value as { result: { byOut: { file: string }; byPath: { file: string } } }
+        ).result;
+        assert.ok(remoteShots.byOut.file.startsWith(controllerTab.tab.artifactsDirectory));
+        assert.ok(remoteShots.byPath.file.startsWith(controllerTab.tab.artifactsDirectory));
+        await assert.rejects(() => stat(escapedOut));
+        await assert.rejects(() => stat(escapedPath));
+
+        // Invalid setViewport arguments throw clear Error
+        for (const badExpr of [
+          `await page.setViewport("tablet")`,
+          `await page.setViewport({ width: 0, height: 800 })`,
+          `await page.setViewport({ width: 12.5, height: 800 })`,
+          `await page.setViewport({ width: 5000, height: 800 })`,
+        ]) {
+          const badRes = await controller.execute({
+            callerThreadId: "thread-vp-shot",
+            originHostId: "local",
+            command: "run-code",
+            params: { tabKey: controllerTab.tab.key, noSnapshot: true, code: badExpr },
+          });
+          assert.equal(badRes.ok, false, `Expected failure for ${badExpr}`);
+        }
+      } finally {
+        await controllerTab.tab.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("applies 6000ms fast-fail default timeout to sandbox actions & reads while preserving explicit overrides and long waits", async () => {
+    const recorded: Array<{ method: string; args: unknown[] }> = [];
+    const record = (method: string, ret: unknown = undefined) => {
+      return async (...args: unknown[]) => {
+        recorded.push({ method, args });
+        return ret;
+      };
+    };
+
+    const fakeLocator = {
+      click: record("locator.click"),
+      innerText: record("locator.innerText", "hello"),
+      getAttribute: record("locator.getAttribute", "val"),
+      boundingBox: record("locator.boundingBox", { x: 1, y: 2, width: 3, height: 4 }),
+      isVisible: record("locator.isVisible", true),
+      dragTo: record("locator.dragTo"),
+      waitFor: record("locator.waitFor"),
+      count: record("locator.count", 2),
+      allInnerTexts: record("locator.allInnerTexts", ["a"]),
+      allTextContents: record("locator.allTextContents", ["a"]),
+      first() {
+        return fakeLocator;
+      },
+    };
+
+    const fakePage = {
+      url: () => "https://example.test/",
+      viewportSize: () => ({ width: 1280, height: 800 }),
+      locator: () => fakeLocator,
+      click: record("page.click"),
+      innerText: record("page.innerText", "hi"),
+      getAttribute: record("page.getAttribute", "attr"),
+      goto: record("page.goto"),
+      reload: record("page.reload"),
+      goBack: record("page.goBack"),
+      goForward: record("page.goForward"),
+      waitForLoadState: record("page.waitForLoadState"),
+      waitForURL: record("page.waitForURL"),
+      waitForFunction: record("page.waitForFunction", {
+        jsonValue: async () => true,
+        dispose: async () => {},
+      }),
+      keyboard: {},
+      mouse: {},
+    };
+
+    await executeInBrowserSandbox({
+      code: `
+        const loc = page.locator('#x');
+        const dst = page.locator('#y');
+        await page.click('#a');
+        await page.click('#a', { timeout: 11000 });
+        await page.innerText('#a');
+        await page.getAttribute('#a', 'href');
+        await page.getAttribute('#a', 'href', { timeout: 9500 });
+        await loc.click();
+        await loc.click({ timeout: 9000 });
+        await loc.dragTo(dst);
+        await loc.dragTo(dst, { timeout: 12000 });
+        await loc.innerText();
+        await loc.getAttribute('data-id');
+        await loc.boundingBox();
+        await loc.isVisible();
+        await loc.count();
+        await loc.allInnerTexts();
+        await loc.allTextContents();
+        await loc.waitFor();
+        await page.goto('https://example.test/next');
+        await page.reload();
+        await page.goBack();
+        await page.goForward();
+        await page.waitForLoadState('networkidle');
+        await page.waitForURL('**/next');
+        await page.waitForSelector('#ready');
+        await page.waitForFunction(() => true);
+      `,
+      page: fakePage as never,
+      signal: new AbortController().signal,
+      timeoutMs: 15_000,
+      assertActive: () => {},
+    });
+
+    const byMethod = (method: string) => recorded.filter((entry) => entry.method === method);
+    assert.equal(
+      (byMethod("page.click")[0]!.args[1] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal((byMethod("page.click")[1]!.args[1] as { timeout?: number }).timeout, 11_000);
+    assert.equal(
+      (byMethod("page.innerText")[0]!.args[1] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal(
+      (byMethod("page.getAttribute")[0]!.args[2] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal(
+      (byMethod("page.getAttribute")[1]!.args[2] as { timeout?: number }).timeout,
+      9_500,
+    );
+    assert.equal(
+      (byMethod("locator.click")[0]!.args[0] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal((byMethod("locator.click")[1]!.args[0] as { timeout?: number }).timeout, 9_000);
+    assert.equal(
+      (byMethod("locator.dragTo")[0]!.args[1] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal((byMethod("locator.dragTo")[1]!.args[1] as { timeout?: number }).timeout, 12_000);
+    assert.equal(
+      (byMethod("locator.innerText")[0]!.args[0] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal(
+      (byMethod("locator.getAttribute")[0]!.args[1] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal(
+      (byMethod("locator.boundingBox")[0]!.args[0] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+    assert.equal(
+      (byMethod("locator.isVisible")[0]!.args[0] as { timeout?: number }).timeout,
+      DEFAULT_SANDBOX_ACTION_TIMEOUT_MS,
+    );
+
+    // Zero-option read methods must never receive forged options arguments
+    assert.equal(byMethod("locator.count")[0]!.args.length, 0);
+    assert.equal(byMethod("locator.allInnerTexts")[0]!.args.length, 0);
+    assert.equal(byMethod("locator.allTextContents")[0]!.args.length, 0);
+
+    // Navigation & explicit waits must NOT be shrunk to 6s
+    assert.equal(
+      (byMethod("locator.waitFor")[0]!.args[0] as { timeout?: number }).timeout,
+      undefined,
+    );
+    assert.equal(
+      (byMethod("locator.waitFor")[1]!.args[0] as { timeout?: number }).timeout,
+      undefined,
+    );
+    assert.equal((byMethod("page.goto")[0]!.args[1] as { timeout?: number }).timeout, undefined);
+    assert.equal((byMethod("page.reload")[0]!.args[0] as { timeout?: number }).timeout, undefined);
+    assert.equal((byMethod("page.goBack")[0]!.args[0] as { timeout?: number }).timeout, undefined);
+    assert.equal(
+      (byMethod("page.goForward")[0]!.args[0] as { timeout?: number }).timeout,
+      undefined,
+    );
+    assert.equal(
+      (byMethod("page.waitForLoadState")[0]!.args[1] as { timeout?: number }).timeout,
+      undefined,
+    );
+    assert.equal(
+      (byMethod("page.waitForURL")[0]!.args[1] as { timeout?: number }).timeout,
+      undefined,
+    );
+    assert.equal(
+      (byMethod("page.waitForFunction")[0]!.args[2] as { timeout?: number }).timeout,
+      undefined,
+    );
+  });
+
+  it("skips snapshot capture on run-code --no-snapshot while preserving error diagnostics radar", async () => {
+    const { tab } = createFakeTab({ collabTab: true });
+    try {
+      const { page } = await tab.ensurePage();
+      const pageAny = page as unknown as Record<string, unknown>;
+      let snapshotCalls = 0;
+      pageAny.ariaSnapshotJSON = async () => {
+        snapshotCalls += 1;
+        return { role: "document", children: [{ role: "heading", name: "Demo" }] };
+      };
+      pageAny.viewportSize = () => ({ width: 1280, height: 800 });
+
+      const fakeBrowser = {
+        getTab: (key: string) => (key === tab.key ? tab : undefined),
+        listAllTabSummaries: () => [tab.summary()],
+      } as unknown as SidebarBrowser;
+      const controller = new SidebarBrowserCollabController({ browser: fakeBrowser });
+
+      // Trigger a real console error and uncaught pageerror inside run-code with noSnapshot: true
+      pageAny.evaluate = async () => {
+        page.emit("console", {
+          type: () => "error",
+          text: () => "boom-console-error",
+          location: () => ({ url: "https://example.test/", lineNumber: 1, columnNumber: 1 }),
+        });
+        page.emit("pageerror", new Error("boom-page-error"));
+        return "done";
+      };
+
+      const noSnapRes = await controller.execute({
+        callerThreadId: "thread-nosnap",
+        command: "run-code",
+        params: {
+          tabKey: tab.key,
+          noSnapshot: true,
+          code: `return await page.evaluate(() => 'done');`,
+        },
+      });
+      assert.equal(noSnapRes.ok, true);
+      assert.equal(
+        snapshotCalls,
+        0,
+        "noSnapshot: true must not call captureSidebarBrowserSnapshot",
+      );
+      const val = noSnapRes.value as {
+        result: unknown;
+        observation: {
+          hasErrors: boolean;
+          consoleErrors: string[];
+          pageErrors: string[];
+          snapshot?: unknown;
+        };
+      };
+      assert.equal(val.result, "done");
+      assert.equal(val.observation.snapshot, undefined);
+      assert.equal(val.observation.hasErrors, true);
+      assert.ok(val.observation.consoleErrors.some((msg) => msg.includes("boom-console-error")));
+      assert.ok(val.observation.pageErrors.some((msg) => msg.includes("boom-page-error")));
+
+      // Default (without noSnapshot) still captures snapshot normally
+      const defaultRes = await controller.execute({
+        callerThreadId: "thread-nosnap",
+        command: "run-code",
+        params: {
+          tabKey: tab.key,
+          code: `return 123;`,
+        },
+      });
+      assert.equal(defaultRes.ok, true);
+      assert.equal(snapshotCalls, 1);
+      assert.ok((defaultRes.value as { observation: { snapshot?: unknown } }).observation.snapshot);
+
+      // run-code forwards settleMs: 0 so a pending request does not trigger the 1500ms settle wait
+      const settledCalls: number[] = [];
+      const origWaitForSettle = tab.diagnostics!.waitForSettle.bind(tab.diagnostics!);
+      tab.diagnostics!.waitForSettle = async (win, settleMs, sig) => {
+        settledCalls.push(settleMs);
+        return origWaitForSettle(win, settleMs, sig);
+      };
+      const settleZeroRes = await controller.execute({
+        callerThreadId: "thread-nosnap",
+        command: "run-code",
+        params: {
+          tabKey: tab.key,
+          noSnapshot: true,
+          settleMs: 0,
+          code: `return "fast";`,
+        },
+      });
+      assert.equal(settleZeroRes.ok, true);
+      assert.deepEqual(settledCalls, [0]);
+    } finally {
+      await tab.close();
+    }
+  });
+
+  it("skips initial snapshot on open --no-snapshot while preserving navigation, settle, and error diagnostics", async () => {
+    const { tab } = createFakeTab({ collabTab: true });
+    try {
+      const { page } = await tab.ensurePage();
+      const pageAny = page as unknown as Record<string, unknown>;
+      let gotoCalls = 0;
+      let snapshotCalls = 0;
+      pageAny.goto = async () => {
+        gotoCalls += 1;
+        page.emit("console", {
+          type: () => "error",
+          text: () => "open-console-error",
+          location: () => ({ url: "https://example.test/", lineNumber: 1, columnNumber: 1 }),
+        });
+        page.emit("pageerror", new Error("open-page-error"));
+      };
+      pageAny.ariaSnapshotJSON = async () => {
+        snapshotCalls += 1;
+        return { role: "document", children: [{ role: "heading", name: "Home" }] };
+      };
+      pageAny.evaluate = async () => ({ hasVisibleModal: false, names: [] });
+      pageAny.viewportSize = () => ({ width: 1280, height: 800 });
+
+      const fakeBrowser = {
+        getTab: (key: string) => (key === tab.key ? tab : undefined),
+        createOrGetTab: () => tab,
+        listAllTabSummaries: () => [tab.summary()],
+      } as unknown as SidebarBrowser;
+      const controller = new SidebarBrowserCollabController({ browser: fakeBrowser });
+
+      const noSnapOpen = await controller.execute({
+        callerThreadId: "thread-open-nosnap",
+        command: "open",
+        params: {
+          tabKey: tab.key,
+          url: "https://example.test/app",
+          settleMs: 0,
+          noSnapshot: true,
+        },
+      });
+      assert.equal(noSnapOpen.ok, true);
+      assert.equal(gotoCalls, 1);
+      assert.equal(snapshotCalls, 0);
+      const val = noSnapOpen.value as {
+        observation: {
+          hasErrors: boolean;
+          consoleErrors: string[];
+          pageErrors: string[];
+          snapshot?: unknown;
+        };
+      };
+      assert.equal(val.observation.snapshot, undefined);
+      assert.equal(val.observation.hasErrors, true);
+      assert.ok(val.observation.consoleErrors.some((msg) => msg.includes("open-console-error")));
+      assert.ok(val.observation.pageErrors.some((msg) => msg.includes("open-page-error")));
+
+      // Default open still captures the initial snapshot
+      const defaultOpen = await controller.execute({
+        callerThreadId: "thread-open-nosnap",
+        command: "open",
+        params: {
+          tabKey: tab.key,
+          url: "https://example.test/app",
+          settleMs: 0,
+        },
+      });
+      assert.equal(defaultOpen.ok, true);
+      assert.equal(gotoCalls, 2);
+      assert.equal(snapshotCalls, 1);
+      assert.ok(
+        (defaultOpen.value as { observation: { snapshot?: unknown } }).observation.snapshot,
+      );
+    } finally {
+      await tab.close();
+    }
+  });
+
+  it("filters wait.for=text by visibility only when waiting for visible state", async () => {
+    const events: string[] = [];
+    const createFakeLocator = (path: string) => ({
+      filter(opts?: { visible?: boolean }) {
+        return createFakeLocator(`${path}.filter(${JSON.stringify(opts)})`);
+      },
+      first() {
+        return createFakeLocator(`${path}.first()`);
+      },
+      async waitFor(opts?: { state?: string }) {
+        events.push(`${path}.waitFor(${opts?.state ?? "undefined"})`);
+      },
+    });
+    const fakePage = {
+      getByText(text: string) {
+        return createFakeLocator(`getByText(${text})`);
+      },
+    };
+    const { tab } = createFakeTab({ collabTab: true });
+    const session = await tab.beginAgentRun({ threadId: "t-wait-text", agentLabel: "Agent" });
+    try {
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Ready" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Loading", state: "hidden" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Toast", state: "detached" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      await executeSidebarBrowserStep({
+        tab,
+        page: fakePage as never,
+        step: { action: "wait", for: "text", text: "Mounted", state: "attached" },
+        session,
+        timeoutMs: 3_000,
+        assertActive: () => undefined,
+        createActionError: (msg) => new Error(msg),
+      });
+      assert.deepEqual(events, [
+        'getByText(Ready).filter({"visible":true}).first().waitFor(visible)',
+        "getByText(Loading).first().waitFor(hidden)",
+        "getByText(Toast).first().waitFor(detached)",
+        "getByText(Mounted).first().waitFor(attached)",
+      ]);
+    } finally {
+      session.finish();
+      await tab.close();
+    }
+  });
+
+  it("omits captureBeyondViewport for viewport screenshots while preserving it for fullPage", async () => {
+    const cdpCalls: Array<{ command: string; params?: Record<string, unknown> }> = [];
+    const fakeCdp = {
+      send: async (command: string, params?: Record<string, unknown>) => {
+        cdpCalls.push({ command, ...(params === undefined ? {} : { params }) });
+        if (command === "Page.getLayoutMetrics") {
+          return {
+            cssVisualViewport: { pageX: 0, pageY: 0, clientWidth: 1280, clientHeight: 800 },
+            cssContentSize: { width: 1280, height: 2400 },
+          };
+        }
+        if (command === "Page.captureScreenshot") {
+          return { data: Buffer.from("png").toString("base64") };
+        }
+        return {};
+      },
+    };
+    const fakePage = {
+      isClosed: () => false,
+      evaluate: async () => undefined,
+    };
+
+    const viewportPng = await captureTabScreenshotViaCdp({
+      cdp: fakeCdp as never,
+      page: fakePage as never,
+      fullPage: false,
+    });
+    assert.equal(viewportPng.toString("utf8"), "png");
+    assert.deepEqual(cdpCalls, [{ command: "Page.captureScreenshot", params: { format: "png" } }]);
+
+    cdpCalls.length = 0;
+    const fullPng = await captureTabScreenshotViaCdp({
+      cdp: fakeCdp as never,
+      page: fakePage as never,
+      fullPage: true,
+    });
+    assert.equal(fullPng.toString("utf8"), "png");
+    assert.deepEqual(cdpCalls, [
+      { command: "Page.getLayoutMetrics" },
+      {
+        command: "Page.captureScreenshot",
+        params: {
+          format: "png",
+          captureBeyondViewport: true,
+          clip: { x: 0, y: 0, width: 1280, height: 2400, scale: 1 },
+        },
+      },
+    ]);
+  });
+
+  it("reports best-effort virtual cursor target rects for sandbox locator, page, and mouse actions", async () => {
+    const reported: Array<{ kind: string; text: string; targetRect?: unknown }> = [];
+    const makeLocator = (
+      box: { x: number; y: number; width: number; height: number } | null | "throw",
+    ): Record<string, unknown> => {
+      const loc: Record<string, unknown> = {
+        first: () => loc,
+        boundingBox: async () => {
+          if (box === "throw") throw new Error("not attached");
+          return box;
+        },
+        click: async () => undefined,
+        fill: async () => undefined,
+        dragTo: async () => undefined,
+      };
+      return loc;
+    };
+
+    const locators: Record<string, Record<string, unknown>> = {
+      "#btn": makeLocator({ x: 100, y: 200, width: 80, height: 36 }),
+      "#input": makeLocator({ x: 120, y: 260, width: 240, height: 32 }),
+      "#broken": makeLocator("throw"),
+      "#dst": makeLocator({ x: 400, y: 300, width: 90, height: 40 }),
+    };
+    const fakePage = {
+      viewportSize: () => ({ width: 1280, height: 800 }),
+      locator: (sel: string) => locators[sel] ?? makeLocator(null),
+      click: async () => undefined,
+      mouse: {
+        move: async () => undefined,
+        click: async () => undefined,
+        wheel: async () => undefined,
+      },
+      keyboard: {},
+    };
+
+    await executeInBrowserSandbox({
+      code: `
+        await page.locator('#btn').click();
+        await page.locator('#input').fill('hello');
+        await page.locator('#broken').click();
+        await page.locator('#btn').dragTo(page.locator('#dst'));
+        await page.click('#btn');
+        await page.mouse.move(320, 180);
+        await page.mouse.click(320, 180);
+        await page.mouse.wheel(0, 120);
+      `,
+      page: fakePage as never,
+      signal: new AbortController().signal,
+      timeoutMs: 10_000,
+      assertActive: () => {},
+      reportAction: (kind, text, targetRect) => {
+        reported.push({ kind, text, ...(targetRect === undefined ? {} : { targetRect }) });
+      },
+    });
+
+    assert.deepEqual(reported, [
+      {
+        kind: "click",
+        text: "Click element",
+        targetRect: {
+          x: 100,
+          y: 200,
+          width: 80,
+          height: 36,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "fill",
+        text: "Fill input",
+        targetRect: {
+          x: 120,
+          y: 260,
+          width: 240,
+          height: 32,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "click",
+        text: "Click element",
+      },
+      {
+        kind: "drag",
+        text: "Drag element",
+        targetRect: {
+          x: 100,
+          y: 200,
+          width: 80,
+          height: 36,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "drag",
+        text: "Drop element",
+        targetRect: {
+          x: 400,
+          y: 300,
+          width: 90,
+          height: 40,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "click",
+        text: "Click element",
+        targetRect: {
+          x: 100,
+          y: 200,
+          width: 80,
+          height: 36,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "hover",
+        text: "Move pointer",
+        targetRect: {
+          x: 320,
+          y: 180,
+          width: 1,
+          height: 1,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "click",
+        text: "Click point",
+        targetRect: {
+          x: 320,
+          y: 180,
+          width: 1,
+          height: 1,
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+      {
+        kind: "scroll",
+        text: "Scroll page",
+      },
+    ]);
+  });
+
+  it("uses getViewport over null page.viewportSize for run-code target rects and falls back when invalid", async () => {
+    const reported: Array<{ kind: string; text: string; targetRect?: unknown }> = [];
+    const btnLocator: Record<string, unknown> = {
+      first: () => btnLocator,
+      boundingBox: async () => ({ x: 10, y: 20, width: 60, height: 30 }),
+      click: async () => undefined,
+    };
+    const fakePage = {
+      viewportSize: () => null,
+      locator: () => btnLocator,
+      click: async () => undefined,
+      mouse: {
+        move: async () => undefined,
+        click: async () => undefined,
+      },
+      keyboard: {},
+    };
+
+    await executeInBrowserSandbox({
+      code: `
+        await page.locator('#btn').click();
+        await page.click('#btn');
+        await page.mouse.move(100, 200);
+        await page.mouse.click(100, 200);
+      `,
+      page: fakePage as never,
+      signal: new AbortController().signal,
+      timeoutMs: 5_000,
+      assertActive: () => {},
+      getViewport: () => ({ width: 390, height: 844 }),
+      reportAction: (kind, text, targetRect) => {
+        reported.push({ kind, text, ...(targetRect === undefined ? {} : { targetRect }) });
+      },
+    });
+
+    assert.deepEqual(reported, [
+      {
+        kind: "click",
+        text: "Click element",
+        targetRect: {
+          x: 10,
+          y: 20,
+          width: 60,
+          height: 30,
+          viewportWidth: 390,
+          viewportHeight: 844,
+        },
+      },
+      {
+        kind: "click",
+        text: "Click element",
+        targetRect: {
+          x: 10,
+          y: 20,
+          width: 60,
+          height: 30,
+          viewportWidth: 390,
+          viewportHeight: 844,
+        },
+      },
+      {
+        kind: "hover",
+        text: "Move pointer",
+        targetRect: {
+          x: 100,
+          y: 200,
+          width: 1,
+          height: 1,
+          viewportWidth: 390,
+          viewportHeight: 844,
+        },
+      },
+      {
+        kind: "click",
+        text: "Click point",
+        targetRect: {
+          x: 100,
+          y: 200,
+          width: 1,
+          height: 1,
+          viewportWidth: 390,
+          viewportHeight: 844,
+        },
+      },
+    ]);
+
+    // Invalid getViewport falls back to valid page.viewportSize(), then 1280x800.
+    reported.length = 0;
+    await executeInBrowserSandbox({
+      code: `await page.mouse.click(12, 34);`,
+      page: { ...fakePage, viewportSize: () => ({ width: 1000, height: 800 }) } as never,
+      signal: new AbortController().signal,
+      timeoutMs: 5_000,
+      assertActive: () => {},
+      getViewport: () => ({ width: 0, height: Number.NaN }),
+      reportAction: (kind, text, targetRect) => {
+        reported.push({ kind, text, ...(targetRect === undefined ? {} : { targetRect }) });
+      },
+    });
+    assert.deepEqual(reported[0]?.targetRect, {
+      x: 12,
+      y: 34,
+      width: 1,
+      height: 1,
+      viewportWidth: 1000,
+      viewportHeight: 800,
+    });
+
+    // Collab controller wires tab.currentViewport() into run-code sandbox.
+    const { tab, attachViewer } = createFakeTab({ collabTab: true });
+    try {
+      const { page } = await tab.ensurePage();
+      await tab.applyAgentViewport({ device: "phone" });
+      const pageAny = page as unknown as Record<string, unknown>;
+      pageAny.viewportSize = () => null;
+      pageAny.locator = () => btnLocator;
+      pageAny.click = async () => undefined;
+      pageAny.mouse = {
+        move: async () => undefined,
+        click: async () => undefined,
+      };
+      const viewer = attachViewer();
+      const controller = new SidebarBrowserCollabController({
+        browser: {
+          getTab: (key: string) => (key === tab.key ? tab : undefined),
+          listAllTabSummaries: () => [tab.summary()],
+        } as unknown as SidebarBrowser,
+      });
+      const res = await controller.execute({
+        callerThreadId: "thread-vp",
+        command: "run-code",
+        params: {
+          tabKey: tab.key,
+          noSnapshot: true,
+          code: `await page.locator('#btn').click(); await page.mouse.click(25, 35);`,
+        },
+      });
+      assert.equal(res.ok, true);
+      const rects = viewer.messages
+        .map((m) => ("targetRect" in m ? m.targetRect : undefined))
+        .filter((r): r is NonNullable<typeof r> => r !== undefined);
+      assert.ok(rects.length >= 2);
+      assert.ok(rects.every((r) => r.viewportWidth === 390 && r.viewportHeight === 844));
+    } finally {
+      await tab.close();
+    }
+  });
+
+  it("runs locator actions without blocking on hanging boundingBox probes, skips probes without observers, and preserves takeover safety", async () => {
+    const controller = new AbortController();
+    const reported: Array<{ kind: string; text: string; targetRect?: unknown }> = [];
+    let clicked = false;
+    let capturedOpts: { timeout?: number; signal?: AbortSignal } | undefined;
+    let rejectLate!: (reason: Error) => void;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    const hangingLocator: Record<string, unknown> = {
+      first: () => hangingLocator,
+      boundingBox: (opts?: { timeout?: number; signal?: AbortSignal }) => {
+        capturedOpts = opts;
+        return new Promise((_resolve, reject) => {
+          rejectLate = reject;
+        });
+      },
+      click: async () => {
+        clicked = true;
+      },
+    };
+    const fakePage = {
+      viewportSize: () => ({ width: 1280, height: 800 }),
+      locator: () => hangingLocator,
+      keyboard: {},
+      mouse: {},
+    };
+
+    let guardTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const startedAt = Date.now();
+      await Promise.race([
+        executeInBrowserSandbox({
+          code: `await page.locator('#hang').click();`,
+          page: fakePage as never,
+          signal: controller.signal,
+          timeoutMs: 5_000,
+          assertActive: () => {},
+          reportAction: (kind, text, targetRect) => {
+            reported.push({ kind, text, ...(targetRect === undefined ? {} : { targetRect }) });
+          },
+        }),
+        new Promise<never>((_resolve, reject) => {
+          guardTimer = setTimeout(
+            () => reject(new Error("boundingBox probe hung past 1000ms")),
+            1_000,
+          );
+        }),
+      ]);
+      const elapsedMs = Date.now() - startedAt;
+
+      assert.equal(clicked, true);
+      assert.equal(capturedOpts?.timeout, 120);
+      assert.equal(capturedOpts?.signal, controller.signal);
+      assert.ok(
+        elapsedMs < 80,
+        `Expected non-blocking click to finish without waiting for 120ms probe deadline, got ${elapsedMs}ms`,
+      );
+      assert.deepEqual(reported, [{ kind: "click", text: "Click element" }]);
+
+      // Trigger a late rejection after action completion and ensure it is swallowed.
+      rejectLate(new Error("late boundingBox failure"));
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(unhandled, []);
+
+      // When no observer wants target rects (e.g. tab.viewerCount === 0), boundingBox IPC is skipped completely.
+      let probeCount = 0;
+      const skippedReported: Array<{ kind: string; text: string; targetRect?: unknown }> = [];
+      const noProbeLocator: Record<string, unknown> = {
+        first: () => noProbeLocator,
+        boundingBox: async () => {
+          probeCount += 1;
+          return { x: 1, y: 2, width: 3, height: 4 };
+        },
+        click: async () => undefined,
+      };
+      await executeInBrowserSandbox({
+        code: `await page.locator('#quiet').click();`,
+        page: { ...fakePage, locator: () => noProbeLocator } as never,
+        signal: new AbortController().signal,
+        timeoutMs: 5_000,
+        assertActive: () => {},
+        shouldProbeActionRect: () => false,
+        reportAction: (kind, text, targetRect) => {
+          skippedReported.push({ kind, text, ...(targetRect === undefined ? {} : { targetRect }) });
+        },
+      });
+      assert.equal(probeCount, 0);
+      assert.deepEqual(skippedReported, [{ kind: "click", text: "Click element" }]);
+
+      // User takeover aborting mid-flight immediately rejects and suppresses any late reportAction.
+      const takeoverAbort = new AbortController();
+      let resolveTakeoverBox!: (value: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      }) => void;
+      const takeoverReported: unknown[] = [];
+      const { UserTakeoverError } = await import("../src/sidebar-browser-tab.ts");
+      const takeoverLocator: Record<string, unknown> = {
+        first: () => takeoverLocator,
+        boundingBox: () =>
+          new Promise((resolve) => {
+            resolveTakeoverBox = resolve;
+          }),
+        click: () => new Promise(() => {}),
+      };
+      const takeoverRun = executeInBrowserSandbox({
+        code: `await page.locator('#slow').click();`,
+        page: { ...fakePage, locator: () => takeoverLocator } as never,
+        signal: takeoverAbort.signal,
+        timeoutMs: 5_000,
+        assertActive: () => {
+          if (takeoverAbort.signal.aborted) throw new UserTakeoverError();
+        },
+        reportAction: (...args) => {
+          takeoverReported.push(args);
+        },
+      });
+      await setImmediate();
+      takeoverAbort.abort(new UserTakeoverError("User took over"));
+      resolveTakeoverBox({ x: 5, y: 5, width: 20, height: 20 });
+      await assert.rejects(() => takeoverRun, UserTakeoverError);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(takeoverReported, []);
+    } finally {
+      if (guardTimer !== undefined) clearTimeout(guardTimer);
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("adopts collab and non-collab popups in-place, broadcasts attachOnly open messages, enforces burst cap, and cleans up on window.close()", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "codexhost-sb-popup-adopt-"));
+    let now = 10_000;
+    const browser = new SidebarBrowser({
+      profileDirectory: join(dir, "profile"),
+      artifactsDirectory: join(dir, "artifacts"),
+      now: () => now,
+    });
+    const makeFakePopupPage = (openerPage: unknown, initialUrl: string) => {
+      let closed = false;
+      let closeCalls = 0;
+      const fakeCdp = Object.assign(new EventEmitter(), {
+        send: async (command: string) => {
+          if (command === "Page.getFrameTree")
+            return { frameTree: { frame: { id: "popup-main" } } };
+          if (command === "Page.getNavigationHistory") {
+            return { entries: [{ url: initialUrl }], currentIndex: 0 };
+          }
+          return {};
+        },
+        detach: async () => undefined,
+      });
+      const fakeContext = {
+        newCDPSession: async () => fakeCdp,
+      };
+      const popupPage = Object.assign(new EventEmitter(), {
+        opener: async () => openerPage,
+        close: async () => {
+          closeCalls += 1;
+          closed = true;
+        },
+        isClosed: () => closed,
+        context: () => fakeContext,
+        frames: () => [],
+        mainFrame: () => undefined,
+        exposeBinding: async () => undefined,
+        waitForURL: async () => undefined,
+        waitForLoadState: async () => undefined,
+        url: () => initialUrl,
+        title: async () => "Checkout",
+      });
+      return {
+        popupPage,
+        get closeCalls() {
+          return closeCalls;
+        },
+      };
+    };
+
+    try {
+      const browserInternal = browser as unknown as {
+        tabs: Map<string, SidebarBrowserTab>;
+        popup(page: unknown): Promise<void>;
+        isRecentlyClosed(key: string): boolean;
+      };
+
+      // 1. User-clicked popup from an idle collab tab keeps the real Page alive, marks createdByAgent=false,
+      // and broadcasts an attachOnly open message to the opener viewer.
+      const { tab: collabOpener, attachViewer: attachCollabOpener } = createFakeTab({
+        collabTab: true,
+      });
+      const { page: collabOpenerPage } = await collabOpener.ensurePage();
+      browserInternal.tabs.set(collabOpener.key, collabOpener);
+      const openerViewer = attachCollabOpener();
+
+      const checkout = makeFakePopupPage(collabOpenerPage, "https://checkout.example/session/1");
+      await browserInternal.popup(checkout.popupPage);
+
+      assert.equal(checkout.closeCalls, 0, "Adopted popup page must not be closed and reopened");
+      const openMessages = openerViewer.messages.filter((msg) => msg.type === "open");
+      assert.equal(openMessages.length, 1);
+      const adoptedOpen = openMessages[0]!;
+      assert.equal(adoptedOpen.type, "open");
+      assert.equal(adoptedOpen.url, "https://checkout.example/session/1");
+      assert.equal(adoptedOpen.collabTab, true);
+      assert.equal(adoptedOpen.attachOnly, true);
+      assert.equal(adoptedOpen.createdByAgent, false);
+      assert.ok(adoptedOpen.tabKey?.startsWith("collab:"));
+
+      const adoptedTab = browser.getTab(adoptedOpen.tabKey);
+      assert.ok(adoptedTab);
+      assert.equal(adoptedTab.owns(checkout.popupPage as never), true);
+      assert.equal(adoptedTab.collabMeta.createdByAgent, false);
+
+      // Attach a viewer to the adopted popup tab and simulate page calling window.close().
+      const popupMessages: SidebarBrowserServerMessage[] = [];
+      let popupSocketClosed = false;
+      const popupSocket = Object.assign(new EventEmitter(), {
+        OPEN: 1,
+        readyState: 1,
+        bufferedAmount: 0,
+        send: (data: string | Buffer) => {
+          if (!Buffer.isBuffer(data)) {
+            popupMessages.push(JSON.parse(data) as SidebarBrowserServerMessage);
+          }
+        },
+        close: () => {
+          popupSocketClosed = true;
+          popupSocket.emit("close");
+        },
+      });
+      adoptedTab.attach(popupSocket as unknown as WebSocket);
+      checkout.popupPage.emit("close");
+      await setImmediate();
+
+      assert.ok(
+        popupMessages.some((msg) => msg.type === "closed" && msg.reason === "page_closed"),
+        `Expected closed notification on window.close(), got ${JSON.stringify(popupMessages)}`,
+      );
+      assert.equal(popupSocketClosed, true);
+      assert.equal(browser.getTab(adoptedOpen.tabKey), undefined);
+      assert.equal(browserInternal.isRecentlyClosed(adoptedOpen.tabKey), true);
+
+      // 2. Non-collab remote stream tab also adopts popups in-place under `popup:` with collabTab=false
+      // and caps rapid popup bursts cleanly.
+      const { tab: plainOpener, attachViewer: attachPlainOpener } = createFakeTab({
+        collabTab: false,
+      });
+      const { page: plainOpenerPage } = await plainOpener.ensurePage();
+      browserInternal.tabs.set("session-plain:tab-1", plainOpener);
+      const plainViewer = attachPlainOpener();
+
+      const oauthPopups = Array.from({ length: 5 }, (_, index) =>
+        makeFakePopupPage(plainOpenerPage, `https://oauth.example/step/${index}`),
+      );
+      for (const entry of oauthPopups) {
+        await browserInternal.popup(entry.popupPage);
+      }
+
+      const plainOpens = plainViewer.messages.filter((msg) => msg.type === "open");
+      assert.equal(plainOpens.length, 4, "Burst cap should admit 4 rapid popups and drop the 5th");
+      for (const msg of plainOpens) {
+        assert.equal(msg.type, "open");
+        assert.equal(msg.collabTab, false);
+        assert.equal(msg.attachOnly, true);
+        assert.equal(msg.createdByAgent, false);
+        assert.ok(msg.tabKey?.startsWith("popup:"));
+        assert.ok(browser.getTab(msg.tabKey));
+      }
+      assert.equal(oauthPopups[0]!.closeCalls, 0);
+      assert.equal(oauthPopups[4]!.closeCalls, 1, "Excess popup beyond burst cap must be closed");
+
+      // After the burst window passes, new popups are admitted again.
+      now += 2_500;
+      const afterWindow = makeFakePopupPage(plainOpenerPage, "https://oauth.example/after");
+      await browserInternal.popup(afterWindow.popupPage);
+      assert.equal(afterWindow.closeCalls, 0);
+      assert.equal(plainViewer.messages.filter((msg) => msg.type === "open").length, 5);
+
+      await collabOpener.close();
+      await plainOpener.close();
+    } finally {
+      await browser.close();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

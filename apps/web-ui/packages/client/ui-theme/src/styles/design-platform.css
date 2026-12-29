@@ -281,6 +281,7 @@ body {
   --dsw-alias-state-success-primary: var(--dsw-static-green-600);
   --dsw-alias-state-success-secondary: var(--dsw-static-green-400);
   --dsw-alias-state-success-tertiary: var(--dsw-static-green-100);
+  --dsw-alias-state-success-dot: rgb(7, 184, 76);
   --dsw-alias-state-warn-label: rgb(166, 89, 10);
   --dsw-alias-state-warn-primary: var(--dsw-static-amber-500);
   --dsw-alias-state-warn-secondary: var(--dsw-static-amber-400);
@@ -435,6 +436,7 @@ body[data-ds-dark-theme] {
   --dsw-alias-state-success-primary: var(--dsw-static-green-450);
   --dsw-alias-state-success-secondary: var(--dsw-static-green-400);
   --dsw-alias-state-success-tertiary: var(--dsw-static-green-900);
+  --dsw-alias-state-success-dot: rgb(7, 184, 76);
   --dsw-alias-state-warn-label: var(--dsw-static-amber-600);
   --dsw-alias-state-warn-primary: var(--dsw-static-amber-500);
   --dsw-alias-state-warn-secondary: var(--dsw-static-amber-400);

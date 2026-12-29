@@ -12,7 +12,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
 import { subscribeHostExtensionEvents } from "../host-extensions-events.ts";
-import { ChatPendingCardDock } from "./PendingCardDock.tsx";
+import { ChatPendingCardDock, type ChatPendingCardDockInjected } from "./PendingCardDock.tsx";
 import { notifyUiCardThemeChanged } from "./theme-sync.ts";
 import { bindUiCardsLocale } from "./ui-card-labels.ts";
 import { uiCardNodeDefinition } from "./ui-card-node.ts";
@@ -74,6 +74,11 @@ export function registerUiCards(ctx: ClientContext, ns: "codexhostImport"): void
         id: "pending-ui-card",
         order: 4,
         locale: ns,
+        inject: (): ChatPendingCardDockInjected => ({
+          revealMessage: (request) => {
+            ctx.get("conversation")?.revealMessage?.(request);
+          },
+        }),
       },
       ChatPendingCardDock,
     ),

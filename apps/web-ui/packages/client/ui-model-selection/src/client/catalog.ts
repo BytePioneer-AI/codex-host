@@ -21,6 +21,22 @@ export interface ModelCatalogDirectoryOptions {
   seed?: ModelCatalog;
   /** Called whenever an authoritative server catalog load succeeds. */
   onLoaded?: (catalog: ModelCatalog) => void;
+  /** Client-side timeout for ordinary `session/modelCatalog` reads. */
+  requestTimeoutMs?: number;
+  /** Client-side timeout for explicit `refresh: true` catalog reads. */
+  refreshTimeoutMs?: number;
+}
+
+const DEFAULT_MODEL_CATALOG_TIMEOUT_MS = 20_000;
+const DEFAULT_MODEL_CATALOG_REFRESH_TIMEOUT_MS = 25_000;
+const MAX_BACKGROUND_REFRESH_PASSES = 2;
+const CATALOG_REQUEST_TIMED_OUT = Symbol("model-catalog-request-timed-out");
+
+class ModelCatalogTimeoutError extends Error {
+  constructor() {
+    super("Model catalog request timed out.");
+    this.name = "ModelCatalogTimeoutError";
+  }
 }
 
 function buildReasoningMap(
@@ -37,6 +53,74 @@ function buildReasoningMap(
     }
   }
   return reasoning;
+}
+
+type SessionRemote = ClientContext["remote"]["session"];
+type ModelCatalogRpcResponse = Awaited<ReturnType<SessionRemote["modelCatalog"]>>;
+
+const inflightReadOnlyCatalogs = new WeakMap<
+  SessionRemote,
+  Map<string, Promise<ModelCatalogRpcResponse>>
+>();
+
+function readOnlyCatalogKey(sessionId: SessionId | undefined): string {
+  return sessionId === undefined ? "" : String(sessionId);
+}
+
+function clearInflightReadOnlyCatalog(
+  remote: SessionRemote,
+  sessionId: SessionId | undefined,
+): void {
+  inflightReadOnlyCatalogs.get(remote)?.delete(readOnlyCatalogKey(sessionId));
+}
+
+function fetchModelCatalogDeduped(
+  remote: SessionRemote,
+  request: { sessionId?: SessionId; refresh?: true; harnessId?: string } | undefined,
+  timeoutMs: number,
+): Promise<ModelCatalogRpcResponse> {
+  const key = readOnlyCatalogKey(request?.sessionId);
+  let flight: Promise<ModelCatalogRpcResponse>;
+  if (request?.refresh === true) {
+    inflightReadOnlyCatalogs.get(remote)?.delete(key);
+    flight = remote.modelCatalog(request);
+  } else {
+    let bucket = inflightReadOnlyCatalogs.get(remote);
+    if (!bucket) {
+      bucket = new Map();
+      inflightReadOnlyCatalogs.set(remote, bucket);
+    }
+    const existing = bucket.get(key);
+    if (existing !== undefined) {
+      flight = existing;
+    } else {
+      const created = remote.modelCatalog(request).finally(() => {
+        if (bucket?.get(key) === created) bucket.delete(key);
+      });
+      bucket.set(key, created);
+      flight = created;
+    }
+  }
+  if (timeoutMs <= 0) return flight;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    flight,
+    new Promise<typeof CATALOG_REQUEST_TIMED_OUT>((resolve) => {
+      timer = setTimeout(() => resolve(CATALOG_REQUEST_TIMED_OUT), timeoutMs);
+    }),
+  ])
+    .then((outcome) => {
+      if (outcome === CATALOG_REQUEST_TIMED_OUT) {
+        const bucket = inflightReadOnlyCatalogs.get(remote);
+        if (bucket?.get(key) === flight) bucket.delete(key);
+        void flight.catch(() => undefined);
+        throw new ModelCatalogTimeoutError();
+      }
+      return outcome;
+    })
+    .finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
 }
 
 /** Loads at most one model catalog for the current Host generation. */
@@ -64,6 +148,8 @@ export class ModelCatalogDirectory {
   private replaceReasoningOnNextLoad = false;
   private readonly hostRefreshes = new Set<string | undefined>();
   private readonly onLoaded: ((catalog: ModelCatalog) => void) | undefined;
+  private readonly requestTimeoutMs: number;
+  private readonly refreshTimeoutMs: number;
   private generation = 0;
   private inflight: Promise<ModelCatalog> | undefined;
 
@@ -79,6 +165,8 @@ export class ModelCatalogDirectory {
     options?: ModelCatalogDirectoryOptions,
   ) {
     this.onLoaded = options?.onLoaded;
+    this.requestTimeoutMs = options?.requestTimeoutMs ?? DEFAULT_MODEL_CATALOG_TIMEOUT_MS;
+    this.refreshTimeoutMs = options?.refreshTimeoutMs ?? DEFAULT_MODEL_CATALOG_REFRESH_TIMEOUT_MS;
     if (options?.seed !== undefined) {
       this.reasoning = buildReasoningMap(options.seed);
       this.replaceReasoningOnNextLoad = true;
@@ -123,9 +211,11 @@ export class ModelCatalogDirectory {
       });
     }
     let refreshFailure: Error | undefined;
+    let backgroundRefreshPasses = 0;
+    let consecutiveFailures = 0;
     const operation = (async () => {
       let result: { value: ModelCatalog } | { error: Error };
-      do {
+      for (;;) {
         this.refreshRequested = false;
         const target = this.hostRefreshes.values().next();
         if (!target.done) this.hostRefreshes.delete(target.value);
@@ -139,20 +229,40 @@ export class ModelCatalogDirectory {
                 refresh: true as const,
                 ...(target.value === undefined ? {} : { harnessId: target.value }),
               };
+          const timeoutMs = target.done ? this.requestTimeoutMs : this.refreshTimeoutMs;
           // The pinned gateway requires one argument slot; undefined is omitted on the wire.
-          const response = await this.ctx.remote.session.modelCatalog(request);
+          const response = await fetchModelCatalogDeduped(
+            this.ctx.remote.session,
+            request,
+            timeoutMs,
+          );
           if (!response.ok) throw new Error(`${response.error.code}: ${response.error.message}`);
           result = { value: response.value };
+          consecutiveFailures = 0;
         } catch (error) {
           const failure = error instanceof Error ? error : new Error(String(error));
           result = { error: failure };
+          consecutiveFailures += 1;
           // Follow-up reads still reconcile the catalog, but cannot erase an explicit refresh failure.
           if (!target.done) refreshFailure ??= failure;
+          // Never chain a passive background refresh immediately after a client timeout.
+          if (failure instanceof ModelCatalogTimeoutError) {
+            this.refreshRequested = false;
+          }
         }
-      } while (
-        generation === this.generation &&
-        (this.refreshRequested || this.hostRefreshes.size > 0)
-      );
+        if (generation !== this.generation) break;
+        if (this.hostRefreshes.size > 0) continue;
+        if (
+          this.refreshRequested &&
+          backgroundRefreshPasses < MAX_BACKGROUND_REFRESH_PASSES &&
+          consecutiveFailures < 2
+        ) {
+          backgroundRefreshPasses += 1;
+          continue;
+        }
+        this.refreshRequested = false;
+        break;
+      }
       if ("error" in result) throw refreshFailure ?? result.error;
       const { value } = result;
       if (generation === this.generation) {
@@ -243,9 +353,12 @@ export class ModelCatalogDirectory {
     this.inflight = undefined;
   }
 
-  resetGeneration(options?: { clear?: boolean }): void {
+  resetGeneration(options?: { clear?: boolean; preserveInflight?: boolean }): void {
     if (this.disposed) return;
     const clear = options?.clear === true;
+    if (clear || options?.preserveInflight !== true) {
+      clearInflightReadOnlyCatalog(this.ctx.remote.session, this.sessionId);
+    }
     const hasValue = this.store.getSnapshot().value !== null;
     if (clear || !hasValue) {
       this.reasoning = new Map();

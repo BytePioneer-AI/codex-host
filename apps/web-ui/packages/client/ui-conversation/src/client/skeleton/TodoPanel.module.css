@@ -1,8 +1,236 @@
 .root {
+  position: relative;
+  z-index: 0;
   box-sizing: border-box;
   flex: none;
+  width: calc(
+    100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance) - 28px
+  );
+  max-width: calc(var(--dsh-composer-card-max-width) - 28px);
+  /* Cancel the stack gap and tuck the square bottom behind the rounded Composer card. */
+  margin: 0 auto calc(0px - var(--dsh-composer-stack-gap) - 16px);
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+
+.surface {
+  box-sizing: border-box;
   overflow: hidden;
-  margin: 0 auto;
+  padding-bottom: 16px;
+  border: var(--dsw-hairline-width) solid var(--dsw-specific-input-tray-border);
+  border-bottom: 0;
+  border-radius: var(--dsw-radius-composer-tray) var(--dsw-radius-composer-tray) 0 0;
+  corner-shape: round;
+  background: var(--dsw-specific-input-tray);
+  box-shadow: none;
+}
+
+:global(body:not([data-ds-dark-theme])) .surface {
+  border-color: var(--dsw-alias-border-l1);
+}
+
+.surfaceDone {
+  opacity: 0.92;
+}
+
+.headerWrap {
+  position: relative;
+}
+
+.header {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 12px 7px;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family);
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.header:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.header:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.lead {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+
+.lead[data-status="in_progress"],
+.glyph[data-status="in_progress"] {
+  color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 78%,
+    var(--dsw-alias-label-secondary)
+  );
+}
+
+.title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.titleDone {
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 400;
+}
+
+.counter {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.counterDone {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.chevron {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
+}
+
+.progressTrack {
+  position: relative;
+  width: 100%;
+  height: 2px;
+  overflow: hidden;
+  background: var(--dsw-alias-border-l1);
+}
+
+.progressFill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 62%,
+    var(--dsw-alias-border-l3)
+  );
+  transform-origin: left center;
+  will-change: transform;
+  transition:
+    transform var(--dsw-duration-slow) var(--dsw-ease-out),
+    background-color var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.progressFillDone {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-success-dot) 62%,
+    var(--dsw-alias-border-l3)
+  );
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 224px;
+  margin: 0;
+  padding: 6px 12px 8px;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.item {
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  padding: 3px 0;
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: 18px;
+}
+
+/* Always-present line-through transitions cleanly without popping layout on completion. */
+.content {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  text-decoration: line-through;
+  text-decoration-color: transparent;
+  white-space: normal;
+  word-break: break-word;
+  transition:
+    color var(--dsw-duration-normal) var(--dsw-ease-out),
+    text-decoration-color var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.item[data-status="completed"] .content {
+  color: var(--dsw-alias-label-tertiary);
+  text-decoration-color: color-mix(in srgb, var(--dsw-alias-label-tertiary) 45%, transparent);
+}
+
+.item[data-status="in_progress"] .content {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.glyph {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+}
+
+.lead .pendingRing,
+.glyph .pendingRing {
+  border-style: dashed;
+  border-color: var(--dsw-alias-border-l4);
+}
+
+@media (max-width: 480px) {
+  .root {
+    width: calc(
+      100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance) - 20px
+    );
+    max-width: calc(var(--dsh-composer-card-max-width) - 20px);
+  }
+}
+
+/* Seamless double-tier stack when QueueDock sits directly beneath TodoPanel:
+   align horizontal width to QueueDock's exact visible panel (16px inset per side)
+   and seat flush on top of QueueDock's top hairline without tucking under Composer. */
+.root:has(+ :global([data-queue-dock])) {
   width: calc(
     100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance) -
       var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) -
@@ -13,106 +241,59 @@
       var(--dsh-composer-dock-inset) - var(--dsh-composer-dock-inset) -
       var(--dsh-composer-dock-inset)
   );
-  border: 0;
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-radius-lg);
-  background: var(--dsw-specific-menu);
-  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
-  backdrop-filter: var(--dsw-menu-backdrop-filter);
-  box-shadow: var(--dsw-elevation-panel);
-  /* The menu surface and the scrolling `.list` use the l2 scrollbar colors.
-     Declared here because the custom properties inherit into `.list` (see
-     ui-theme styles/scrollbar.css for the rebinding contract). */
-  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
-  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  margin-bottom: calc(0px - var(--dsh-composer-stack-gap));
 }
 
-.body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 6px 12px;
+.root:has(+ :global([data-queue-dock])) .surface {
+  padding-bottom: 0;
 }
 
-.header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 0;
-  border: none;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
+/* When InputBar renders its own upper .topRail (and no QueueDock sits between),
+   seat flush onto .topRail instead of tucking 16px behind its rounded top edge. */
+:global(
+    [data-slot="conversation.input.dock"]:has(
+      + [data-slot="conversation.composer.bar"] [data-composer-top-bar]
+    )
+  )
+  .root:not(:has(+ :global([data-queue-dock]))) {
+  margin-bottom: calc(0px - var(--dsh-composer-stack-gap));
 }
 
-.lead {
-  display: grid;
-  flex: none;
-  place-items: center;
-  color: var(--dsw-alias-label-tertiary);
+:global(
+    [data-slot="conversation.input.dock"]:has(
+      + [data-slot="conversation.composer.bar"] [data-composer-top-bar]
+    )
+  )
+  .root:not(:has(+ :global([data-queue-dock])))
+  .surface {
+  padding-bottom: 0;
 }
 
-.title {
-  flex: none;
-  font-size: 13px;
-  line-height: 24px;
-  font-weight: 500;
-  color: var(--dsw-alias-label-primary);
+@media (pointer: coarse) {
+  .header {
+    min-height: 44px;
+  }
+
+  .list {
+    max-height: min(320px, 44dvh);
+  }
+
+  .item {
+    min-height: 44px;
+    align-items: center;
+    padding: 6px 0;
+  }
+
+  .glyph {
+    margin-top: 0;
+  }
 }
 
-.progress {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  font-size: 13px;
-  line-height: 20px;
-  font-weight: 400;
-  color: var(--dsw-alias-label-tertiary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chevron {
-  display: grid;
-  flex: none;
-  place-items: center;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  max-height: 180px;
-  overflow-y: auto;
-}
-
-.item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.glyph {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-}
-
-/* Figma strip is single-line; long items ellipsize with no inline expand. */
-.content {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+@media (prefers-reduced-motion: reduce) {
+  .header,
+  .chevron,
+  .progressFill,
+  .content {
+    transition: none;
+  }
 }

@@ -66,6 +66,7 @@ export function buildShellLabels(t: UiCardsTranslate): UiCardShellLabels {
     expandView: t("uiCards.action.expandView"),
     collapse: t("uiCards.action.collapse"),
     retry: t("uiCards.action.retry"),
+    cancel: t("uiCards.action.cancel"),
   };
 }
 
@@ -77,6 +78,7 @@ export function buildDecisionLabels(t: UiCardsTranslate): DecisionCardLabels {
     modeAriaLabel: t("uiCards.compare.modeLabel"),
     comparePairShort: (left: string, right: string) =>
       t("uiCards.compare.pairShort", { left, right }),
+    adoptedTag: t("uiCards.decide.adopted"),
     recommendedTag: t("uiCards.decide.recommended"),
     currentTag: t("uiCards.decide.current"),
     notePlaceholder: t("uiCards.decide.notePlaceholder"),

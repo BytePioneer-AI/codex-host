@@ -1,5 +1,12 @@
 import { parseHostUsageRequest, type HostUsageRequest } from "@codexhost/harness-adapter";
 
+import {
+  claudePromptCacheFromMessages,
+  claudePromptCacheTtlSeconds,
+  type ClaudePromptCacheTtlSeconds,
+} from "./claude-prompt-cache.js";
+import type { ClaudeLastRequestUsage } from "./transport.js";
+
 /**
  * Host usage metering for Claude Code. One Anthropic Messages API response (one native
  * `message.id`) is one model request. Anthropic reports `input_tokens` without cache reads and
@@ -107,4 +114,93 @@ export function claudeUsageHistory(entries: readonly unknown[]): {
     else complete = false;
   }
   return { requests, complete };
+}
+
+function safeNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function transcriptRequestUsage(
+  messages: readonly unknown[],
+  messageId: string,
+): ClaudeLastRequestUsage | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const entry = messages[index];
+    if (
+      !isRecord(entry) ||
+      entry.type !== "assistant" ||
+      (entry.parent_tool_use_id !== null && entry.parent_tool_use_id !== undefined) ||
+      !isRecord(entry.message) ||
+      entry.message.id !== messageId ||
+      !isRecord(entry.message.usage)
+    ) {
+      continue;
+    }
+    const inputTokens = entry.message.usage.input_tokens;
+    const outputTokens = entry.message.usage.output_tokens;
+    const cacheCreationInputTokens = entry.message.usage.cache_creation_input_tokens;
+    const cacheReadInputTokens = entry.message.usage.cache_read_input_tokens;
+    if (
+      safeNonNegativeInteger(inputTokens) &&
+      safeNonNegativeInteger(outputTokens) &&
+      safeNonNegativeInteger(cacheCreationInputTokens) &&
+      safeNonNegativeInteger(cacheReadInputTokens)
+    ) {
+      const promptCacheTtlSeconds = claudePromptCacheTtlSeconds(entry.message.usage);
+      return {
+        requestId:
+          typeof entry.request_id === "string" && entry.request_id.length > 0
+            ? entry.request_id
+            : messageId,
+        ...(typeof entry.message.model === "string" && entry.message.model.length > 0
+          ? { model: entry.message.model }
+          : {}),
+        ...(typeof entry.provider === "string" && entry.provider.length > 0
+          ? { provider: entry.provider }
+          : typeof entry.message.provider === "string" && entry.message.provider.length > 0
+            ? { provider: entry.message.provider }
+            : {}),
+        inputTokens,
+        outputTokens,
+        cacheCreationInputTokens,
+        cacheReadInputTokens,
+        ...(promptCacheTtlSeconds !== undefined ? { promptCacheTtlSeconds } : {}),
+      };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Every request already in the native transcript, for Host usage metering. A new Session has
+ * none; an unreadable transcript is an incomplete history rather than an empty one.
+ */
+export async function readClaudeSessionUsageHistory(
+  readSessionMessages: (input: { cwd: string; sessionId: string }) => Promise<unknown[] | null>,
+  cwd: string,
+  sessionId: string,
+  openMode: "create" | "resume",
+): Promise<{
+  requests: HostUsageRequest[];
+  complete: boolean;
+  lastResponseAtUnix?: number;
+  promptCacheTtlSeconds?: ClaudePromptCacheTtlSeconds;
+}> {
+  if (openMode === "create") return { requests: [], complete: true };
+  try {
+    const messages = await readSessionMessages({ cwd, sessionId });
+    if (messages === null) return { requests: [], complete: false };
+    const promptCache = claudePromptCacheFromMessages(messages);
+    return {
+      ...claudeUsageHistory(messages),
+      ...(promptCache.lastResponseAtUnix !== undefined
+        ? { lastResponseAtUnix: promptCache.lastResponseAtUnix }
+        : {}),
+      ...(promptCache.ttlSeconds !== undefined
+        ? { promptCacheTtlSeconds: promptCache.ttlSeconds }
+        : {}),
+    };
+  } catch {
+    return { requests: [], complete: false };
+  }
 }

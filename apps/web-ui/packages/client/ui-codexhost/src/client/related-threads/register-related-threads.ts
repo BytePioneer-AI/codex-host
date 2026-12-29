@@ -1,6 +1,8 @@
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type { RelatedThreadTarget } from "@codexhost/shared-contracts";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import type { VoiceInputLike } from "../voice-status-store.ts";
 import { PluginArtworkSubagent } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
@@ -58,9 +60,14 @@ export interface RelatedThreadsController {
   ) => Promise<boolean>;
 }
 
+export interface RelatedThreadsRegistrationOptions {
+  readonly voice?: VoiceInputLike | undefined;
+  readonly voiceT?: TranslateNS<"codexhostImport"> | undefined;
+}
 export function registerRelatedThreads(
   ctx: ClientContext,
   sharedStore?: RelatedThreadsStore,
+  options?: RelatedThreadsRegistrationOptions,
 ): RelatedThreadsController {
   const ownsStore = sharedStore === undefined;
   const store = sharedStore ?? new RelatedThreadsStore();
@@ -75,7 +82,7 @@ export function registerRelatedThreads(
     ctx.effect(() => () => store.dispose(), "ui-codexhost: related-threads store");
   }
 
-  const sideChatController = registerSideChat(ctx, store);
+  const sideChatController = registerSideChat(ctx, store, options);
 
   const openPanel = (parentSessionId: SessionId, params: RelatedThreadPanelNavParams): void => {
     const sidebar = ctx.sidebarRight;

@@ -4,6 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import {
   Button,
+  createShellResizeDeferrer,
   IconPlusOutlineRegular,
   isMobileDevice,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -250,7 +251,11 @@ function TerminalScreen({
         return;
       fitScreen(xterm, addon, current.current.state, model);
     };
-    const observer = new ResizeObserver(measure);
+    const deferrer = createShellResizeDeferrer(node, measure);
+    const observer = new ResizeObserver(() => {
+      if (deferrer.defer()) return;
+      measure();
+    });
     observer.observe(node);
     const syncBlink = (event?: Event): void => {
       xterm.options.cursorBlink =
@@ -269,6 +274,7 @@ function TerminalScreen({
       win?.removeEventListener("focus", syncBlink);
       win?.removeEventListener("blur", syncBlink);
       win?.removeEventListener("codexhost:window-hidden-change", syncBlink);
+      deferrer.dispose();
       observer.disconnect();
       submission.current?.abort();
       input.dispose();

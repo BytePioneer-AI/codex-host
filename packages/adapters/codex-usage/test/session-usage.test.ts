@@ -1,10 +1,16 @@
+import { appendFileSync, createReadStream } from "node:fs";
 import { appendFile, chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createUsageStatisticsAdapter } from "../src/plugin.js";
 import { createCodexUsageStatistics } from "../src/usage-statistics.js";
 import { observeSessionUsage } from "../src/session-observation.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, createReadStream: vi.fn(actual.createReadStream) };
+});
 
 const thread = "00000000-0000-4000-8000-000000000001";
 let home: string, file: string;
@@ -75,6 +81,75 @@ describe("Codex session usage capability", () => {
     }
   });
 
+  it.each([
+    { nested: false, size: 12_000, padding: 3295 },
+    { nested: true, size: 4096, padding: 0 },
+    { nested: true, size: 180_000, padding: 8192 },
+  ])(
+    "counts a sorted compaction exactly once (nested=$nested, padding=$padding)",
+    async ({ nested, size, padding }) => {
+      const compact = JSON.stringify({
+        ordinal: 3,
+        payload: {
+          replacement_history: nested ? [{ type: "response_item" }] : [],
+          text: "x".repeat(size),
+          compaction_response_id: "r2",
+          latest_token_usage_record: {
+            thread_id: thread,
+            session_id: thread,
+            turn_id: "r1",
+            response_id: "r2",
+            usage: { input_tokens: 40, output_tokens: 5, cached_input_tokens: 0 },
+          },
+        },
+        timestamp: "2026-01-01T00:00:01Z",
+        type: "compacted",
+      });
+      const padded = compact + " ".repeat(padding) + "\r\n";
+      await appendFile(file, padded + padded);
+      const plugin = adapter();
+      try {
+        const history = await plugin.sessionUsage.read(thread, signal());
+        expect(history?.complete).toBe(true);
+        expect(history?.requests).toHaveLength(2);
+        expect(history?.usage?.totalTokens).toBe(165);
+      } finally {
+        await plugin.close();
+      }
+    },
+  );
+
+  it.each([
+    { size: 32, prefixSize: 0 },
+    { size: 180_000, prefixSize: 0 },
+    { size: 180_000, prefixSize: 4096 },
+  ])(
+    "detects truncated replacement history (size=$size, prefix=$prefixSize)",
+    async ({ size, prefixSize }) => {
+      const plugin = adapter();
+      try {
+        const item = {
+          type: "response_item",
+          payload: { role: "user", text: "x".repeat(size), type: "message" },
+        };
+        // Stop right after the inner message, before the outer item and row have closed.
+        const text = "x".repeat(prefixSize);
+        const prefix = `{"ordinal":3,"payload":{"text":"${text}","replacement_history":[`;
+        await appendFile(file, prefix + JSON.stringify(item).slice(0, -1));
+        expect((await plugin.sessionUsage.read(thread, signal()))?.complete).toBe(false);
+
+        // An unknown but valid row must not keep the session incomplete.
+        await appendFile(file, '}]},"timestamp":"2026-01-01T00:00:01Z","type":"future_record"}\n');
+        expect(await plugin.sessionUsage.read(thread, signal())).toMatchObject({
+          complete: true,
+          usage: { totalTokens: 120 },
+        });
+      } finally {
+        await plugin.close();
+      }
+    },
+  );
+
   it("restores turn timing when the completion marker is beyond the row head", async () => {
     await appendFile(
       file,
@@ -112,6 +187,37 @@ describe("Codex session usage capability", () => {
     }
   });
 
+  it("retries a rollout appended while it is read, within a bound", async () => {
+    const { createReadStream: open } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const opened = vi.mocked(createReadStream);
+    let appends = 0;
+    const appendOnOpen = (times: number) => {
+      appends = 0;
+      opened.mockImplementation((...args) => {
+        if (appends < times)
+          appendFileSync(file, request(`live-${String(times)}-${String(appends++)}`));
+        return open(...args);
+      });
+    };
+    const plugin = adapter();
+    try {
+      appendOnOpen(1);
+      const history = await plugin.sessionUsage.read(thread, signal());
+      expect(history).toMatchObject({ complete: true, usage: { totalTokens: 240 } });
+      expect(history?.requests).toHaveLength(2);
+
+      await appendFile(file, request("r2"));
+      appendOnOpen(Number.POSITIVE_INFINITY);
+      await expect(plugin.sessionUsage.read(thread, signal())).rejects.toThrow(
+        "changed while reading",
+      );
+      expect(appends).toBe(3);
+    } finally {
+      opened.mockImplementation(open);
+      await plugin.close();
+    }
+  });
+
   it("restores context from legacy checkpoints and fails closed on incomplete or inherited history", async () => {
     const plugin = adapter();
     try {
@@ -133,6 +239,9 @@ describe("Codex session usage capability", () => {
         contextWindowTokens: 1000,
       });
       await appendFile(file, '{"type":"token_usage_record","payload":');
+      expect((await plugin.sessionUsage.read(thread, signal()))?.complete).toBe(false);
+      // The nested object ends in a type, but the outer record is still truncated.
+      await appendFile(file, '{"type":"message"}');
       expect((await plugin.sessionUsage.read(thread, signal()))?.complete).toBe(false);
       await writeFile(
         file,
@@ -230,9 +339,20 @@ describe("Codex session usage capability", () => {
           time_to_first_token_ms: 1234,
         }),
     );
+    const { createReadStream: open } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const opened = vi.mocked(createReadStream);
+    let parentGrew = false;
+    opened.mockImplementation((...args) => {
+      if (args[0] === parentFile && !parentGrew) {
+        parentGrew = true;
+        appendFileSync(parentFile, row(5, "event_msg", { type: "task_started" }));
+      }
+      return open(...args);
+    });
     const plugin = adapter();
     try {
       const restored = await plugin.sessionUsage.read(thread, signal());
+      expect(parentGrew).toBe(true);
       expect(restored).toMatchObject({
         complete: true,
         usage: { inputTokens: 200, outputTokens: 30 },
@@ -259,6 +379,7 @@ describe("Codex session usage capability", () => {
       await writeFile(parentFile, parentRows());
       expect((await plugin.sessionUsage.read(thread, signal()))?.complete).toBe(true);
     } finally {
+      opened.mockImplementation(open);
       await plugin.close();
     }
   });

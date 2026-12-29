@@ -86,6 +86,15 @@ function createFakeTransport() {
       if (command === "codex_desktop_installed") {
         return true;
       }
+      if (command === "notification_get_state" && args?.includeSounds) {
+        return {
+          sound: "Tink",
+          builtinSounds: [
+            { sound: "Tink", available: true },
+            { sound: "../bogus", available: true },
+          ],
+        };
+      }
       if (command === "notification_take_click") {
         const next = pendingNotificationClick;
         pendingNotificationClick = null;
@@ -326,27 +335,37 @@ describe("preload main-world bridge contract", () => {
     const replayedClicks: unknown[] = [];
     const notifications = win.__codexhostNotifications as {
       onClick: (cb: (p: unknown) => void) => () => void;
+      getState: (includeSounds?: boolean) => Promise<unknown>;
       setSound: (patch: Record<string, unknown>) => Promise<unknown>;
       previewSound: (override?: Record<string, unknown>) => Promise<boolean>;
       pickSoundFile: () => Promise<string | null>;
+      setBadgeCount: (count: number, sessions?: unknown) => Promise<boolean>;
     };
     notifications.onClick((payload) => replayedClicks.push(payload));
     expect(replayedClicks).toEqual([{ sessionId: "sess-9" }]);
 
-    await notifications.setSound({ sound: "chime", soundVolume: 60 });
-    await notifications.previewSound({ sound: "ping" });
+    expect(await notifications.getState(true)).toMatchObject({
+      sound: "Tink",
+      builtinSounds: [{ sound: "Tink", available: true }],
+    });
+    await notifications.setSound({ sound: "classic", soundVolume: 60 });
+    await notifications.previewSound({ sound: "Ping" });
     await notifications.pickSoundFile();
+    const badgeSessions = [{ sessionId: "s-1", title: "One", waiting: true }];
+    await notifications.setBadgeCount(1, badgeSessions);
     expect(
       fake.invokeCalls.filter(
         (c) =>
           c.command === "notification_set_sound" ||
           c.command === "notification_preview_sound" ||
-          c.command === "notification_pick_sound_file",
+          c.command === "notification_pick_sound_file" ||
+          c.command === "notification_set_badge_count",
       ),
     ).toEqual([
-      { command: "notification_set_sound", args: { patch: { sound: "chime", soundVolume: 60 } } },
-      { command: "notification_preview_sound", args: { patch: { sound: "ping" } } },
+      { command: "notification_set_sound", args: { patch: { sound: "classic", soundVolume: 60 } } },
+      { command: "notification_preview_sound", args: { patch: { sound: "Ping" } } },
       { command: "notification_pick_sound_file", args: undefined },
+      { command: "notification_set_badge_count", args: { count: 1, sessions: badgeSessions } },
     ]);
 
     // Verify elevated drag style specificity and reduced-motion zoom toast CSS

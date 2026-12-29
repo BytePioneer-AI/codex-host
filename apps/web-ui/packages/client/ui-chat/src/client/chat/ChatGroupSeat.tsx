@@ -26,6 +26,8 @@ import {
   IconSearchOutlineRegular,
   IconSparkleRegular,
   IconThinkOutlineRegular,
+  RowRunningFocusProvider,
+  SUPPRESSED_ROW_RUNNING_FOCUS,
   TextShimmer,
   focusWithoutRing,
   pointerModality,
@@ -39,6 +41,7 @@ import { computeGroupOuterHidden } from "./chat-row-visibility.ts";
 import { ChatNodeSeat } from "./ChatNodeSeat.tsx";
 import { useNearViewport } from "./near-viewport.ts";
 import { chatRenderKey } from "./render-entry.ts";
+import { useChatRunningFocus } from "./running-focus-context.tsx";
 import { processTitle } from "./step-process.ts";
 import { useDisclosure } from "./use-disclosure.ts";
 import { useProcessScroll } from "./use-process-scroll.ts";
@@ -353,6 +356,8 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({
   open,
   bodyId,
   toggle,
+  shimmer,
+  trailingMeta,
 }: {
   readonly groupKey: GroupKey;
   readonly useChatGroup: ChatViewSlotProps["useChatGroup"];
@@ -361,6 +366,8 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({
   readonly open: boolean;
   readonly bodyId: string;
   readonly toggle: () => void;
+  readonly shimmer: boolean;
+  readonly trailingMeta?: ReactNode | undefined;
 }) {
   const data = useChatGroup(groupKey, (group) => group?.data);
   const detailed = usePresentation((policy) => data?.closed === false && policy.liveProcessDetail);
@@ -409,9 +416,10 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({
           {open ? <IconChevronUpOutlineRegular /> : <IconChevronDownOutlineRegular />}
         </span>
       </span>
-      <TextShimmer active={!data.closed}>
+      <TextShimmer active={!data.closed && shimmer} className={css.shimmer}>
         <TextShimmer className={css.label}>{title}</TextShimmer>
       </TextShimmer>
+      {!data.closed && shimmer ? trailingMeta : null}
     </button>
   );
 });
@@ -512,6 +520,20 @@ const ChatGroupBody = memo(function ChatGroupBody({
         <span className={css.loadMoreLabel}>{loadMoreLabel}</span>
       </button>
     ) : null;
+  const chatFocus = useChatRunningFocus();
+  const isGroupFocus =
+    grouped &&
+    chatFocus !== null &&
+    chatFocus.focus.kind === "group" &&
+    chatFocus.focus.groupKey === groupKey;
+  const headerShimmer = grouped && (chatFocus === null ? closed === false : isGroupFocus);
+  const memberElements = (
+    <div ref={contentRef} className={css.content} data-step-process-content data-chat-flow="">
+      {slice.anchor === "tail" ? loadMoreButton : null}
+      <GroupMembers {...props} members={slice.visibleMembers} />
+      {slice.anchor === "head" ? loadMoreButton : null}
+    </div>
+  );
   return (
     <>
       <div hidden={!grouped}>
@@ -523,7 +545,10 @@ const ChatGroupBody = memo(function ChatGroupBody({
           open={open}
           bodyId={bodyId}
           toggle={toggle}
+          shimmer={headerShimmer}
+          trailingMeta={isGroupFocus ? chatFocus.elapsedMeta : undefined}
         />
+        {isGroupFocus ? chatFocus.heartbeatNote : null}
       </div>
       <div
         ref={bodyRef}
@@ -537,11 +562,13 @@ const ChatGroupBody = memo(function ChatGroupBody({
         {...events}
       >
         {shouldMountMembers ? (
-          <div ref={contentRef} className={css.content} data-step-process-content data-chat-flow="">
-            {slice.anchor === "tail" ? loadMoreButton : null}
-            <GroupMembers {...props} members={slice.visibleMembers} />
-            {slice.anchor === "head" ? loadMoreButton : null}
-          </div>
+          grouped ? (
+            <RowRunningFocusProvider value={SUPPRESSED_ROW_RUNNING_FOCUS}>
+              {memberElements}
+            </RowRunningFocusProvider>
+          ) : (
+            memberElements
+          )
         ) : null}
       </div>
     </>
@@ -572,8 +599,22 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
       [virtualState, groupKey],
     ),
     useCallback(
-      () => (virtualState === null ? false : virtualState.isGroupOpen(groupKey)),
+      () => (virtualState === null ? false : virtualState.isGroupEffectivelyOpen(groupKey)),
       [virtualState, groupKey],
+    ),
+    () => false,
+  );
+  const searchTurnForcedOpen = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        virtualState === null || turn === undefined
+          ? NOOP_SUBSCRIBE()
+          : virtualState.subscribeTurnSearchReveal(turn, listener),
+      [virtualState, turn],
+    ),
+    useCallback(
+      () => virtualState !== null && virtualState.isTurnSearchRevealed(turn),
+      [virtualState, turn],
     ),
     () => false,
   );
@@ -598,6 +639,30 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
     () => undefined,
   );
   const visibleWindow = virtualState !== null ? hoistedVisibleWindow : localVisibleWindow;
+  const searchMemberKey = useSyncExternalStore(
+    useCallback(
+      (listener) => virtualState?.subscribeSearchReveal(listener) ?? NOOP_SUBSCRIBE(),
+      [virtualState],
+    ),
+    useCallback(() => {
+      const reveal = virtualState?.getSearchReveal();
+      return reveal?.groupKey === groupKey ? reveal.groupMemberKey : undefined;
+    }, [groupKey, virtualState]),
+    () => undefined,
+  );
+  // Reveal a hit outside the normal chunk without changing the user's saved window.
+  const searchWindow = useMemo(
+    () =>
+      members === undefined || searchMemberKey === undefined
+        ? undefined
+        : computeExpandedGroupVisibleWindowForReveal(
+            members,
+            searchMemberKey,
+            visibleWindow,
+            closed,
+          ),
+    [closed, members, searchMemberKey, visibleWindow],
+  );
   const setVisibleWindow = useCallback(
     (next: GroupVisibleWindowState | undefined) => {
       if (virtualState !== null) {
@@ -662,7 +727,12 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
     [turn],
   );
   const stored = props.useStore(selectStored);
-  const outerHidden = computeGroupOuterHidden(presentation, stored, foldCompleted);
+  const outerHidden = computeGroupOuterHidden(
+    presentation,
+    stored,
+    foldCompleted,
+    searchTurnForcedOpen,
+  );
   const revealOuter = useCallback(() => {
     if (spec !== undefined && !alwaysOpen) {
       props.actions.setTurnProcessOpen(spec.turn, spec.answerStep ?? 0, true);
@@ -746,10 +816,26 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
   ]);
 
   useEffect(() => {
-    if (!outerHidden) return;
+    if (!outerHidden || virtualState?.isGroupSearchRevealed(groupKey)) return;
     if (open) setOpen(false);
     else if (visibleWindow !== undefined) setVisibleWindow(undefined);
-  }, [outerHidden, open, setOpen, setVisibleWindow, visibleWindow]);
+  }, [groupKey, outerHidden, open, setOpen, setVisibleWindow, virtualState, visibleWindow]);
+
+  const chatFocus = useChatRunningFocus();
+  const isSubagentGroupFocus =
+    isSubagentGroup &&
+    chatFocus !== null &&
+    chatFocus.focus.kind === "group" &&
+    chatFocus.focus.groupKey === groupKey;
+  const subagentRowFocus = useMemo(
+    () =>
+      chatFocus === null
+        ? null
+        : isSubagentGroupFocus
+          ? { shimmer: true, trailingMeta: chatFocus.elapsedMeta }
+          : SUPPRESSED_ROW_RUNNING_FOCUS,
+    [chatFocus, isSubagentGroupFocus],
+  );
 
   if (members === undefined || outerHidden) return null;
   return (
@@ -765,22 +851,27 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
       data-group-expanded-mode={(!grouped && !isSubagentGroup) || undefined}
     >
       {isSubagentGroup ? (
-        props.renderSlot(
-          "conversation.chat.subagentGroup",
-          {
-            groupKey,
-            turn: turn ?? 0,
-            closed: closed === true,
-            revision,
-            members,
-            nodeStore: props.nodeStore,
-            open,
-            setOpen,
-          },
-          {
-            fallback: <GroupMembers {...props} members={members} />,
-          },
-        )
+        <>
+          <RowRunningFocusProvider value={subagentRowFocus}>
+            {props.renderSlot(
+              "conversation.chat.subagentGroup",
+              {
+                groupKey,
+                turn: turn ?? 0,
+                closed: closed === true,
+                revision,
+                members,
+                nodeStore: props.nodeStore,
+                open,
+                setOpen,
+              },
+              {
+                fallback: <GroupMembers {...props} members={members} />,
+              },
+            )}
+          </RowRunningFocusProvider>
+          {isSubagentGroupFocus ? chatFocus.heartbeatNote : null}
+        </>
       ) : (
         <ChatGroupBody
           {...props}
@@ -791,7 +882,7 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
           grouped={grouped}
           open={open}
           setOpen={setOpen}
-          visibleWindow={visibleWindow}
+          visibleWindow={searchWindow ?? visibleWindow}
           setVisibleWindow={setVisibleWindow}
         />
       )}

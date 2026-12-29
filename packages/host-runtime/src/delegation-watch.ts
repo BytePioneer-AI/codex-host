@@ -14,8 +14,12 @@ import {
 import type { DelegationWatchSetStore, PersistedWatchSet } from "./delegation-watch-set-store.js";
 import {
   SuppressedWatchTurns,
+  evaluateWatchReadFailure,
+  reconcileCrossedRestartMemberTurn,
+  resolveCrossedRestartTerminalOutcome,
   type ReceiverDelivery,
   type SuppressionOwners,
+  type UpdateRecoveryStatusProbe,
 } from "./delegation-watch-notifications.js";
 import { randomUUID } from "node:crypto";
 
@@ -123,7 +127,6 @@ function observationRange(rows: Watch[]): ReadRange {
 interface Barrier {
   startedAt: number;
   updatedAt: number;
-  memberStartedAt: Map<WatchSetMember, number>;
   record: PersistedWatchSet;
   initial?: PromiseWithResolvers<void>;
   registration?: Promise<WatchSetSnapshot>;
@@ -132,7 +135,7 @@ interface Barrier {
 
 function createBarrier(record: PersistedWatchSet): Barrier {
   const now = Date.now();
-  return { record, startedAt: now, updatedAt: now, memberStartedAt: new Map() };
+  return { record, startedAt: now, updatedAt: now };
 }
 
 interface Watch extends PersistedWatch {
@@ -320,6 +323,7 @@ export class DelegationWatchService {
   readonly #store: DelegationWatchStore | undefined;
   readonly #clientEvents: ClientEventSink | undefined;
   readonly #restoreGraceMs: number;
+  #updateRecoveryProbe: UpdateRecoveryStatusProbe | undefined;
   readonly #ready: Promise<void>;
   readonly #watches: Watch[] = [];
   readonly #rebindHolds = new Map<string, PromiseWithResolvers<void> & { applying: boolean }>();
@@ -353,6 +357,7 @@ export class DelegationWatchService {
       setStore?: DelegationWatchSetStore;
       clientEvents?: ClientEventSink;
       restoreGraceMs?: number;
+      updateRecoveryProbe?: UpdateRecoveryStatusProbe;
     } = {},
   ) {
     this.#api = api;
@@ -370,6 +375,7 @@ export class DelegationWatchService {
     this.#store = options.store;
     this.#clientEvents = options.clientEvents;
     this.#restoreGraceMs = options.restoreGraceMs ?? DEFAULT_RESTORE_GRACE_MS;
+    this.#updateRecoveryProbe = options.updateRecoveryProbe;
     this.#setStore = options.setStore;
     this.#ready = this.#restore()
       .catch(this.#diagnose)
@@ -409,7 +415,7 @@ export class DelegationWatchService {
     if (isSyntheticOrigin(threadId)) return [];
     const sets: WatchSetProgress[] = [];
     for (const barrier of this.#sets.values()) {
-      const { record, startedAt, updatedAt, memberStartedAt } = barrier;
+      const { record, startedAt, updatedAt } = barrier;
       if (barrier.initial || record.notifyThreadId !== threadId) continue;
       sets.push({
         watchSetId: record.watchSetId,
@@ -425,7 +431,7 @@ export class DelegationWatchService {
           label: member.label,
           state: member.state,
           lastObservedAt: member.lastObservedAt,
-          ...(memberStartedAt.has(member) ? { startedAt: memberStartedAt.get(member) } : {}),
+          ...(member.startedAt !== undefined ? { startedAt: member.startedAt } : {}),
           ...(member.note !== undefined ? { note: member.note } : {}),
         })),
       });
@@ -1317,6 +1323,9 @@ export class DelegationWatchService {
   noteThreadTurnCompleted(threadId: string, turnId?: string): void {
     this.#scheduledMailboxTurns.complete(threadId, turnId);
   }
+  setUpdateRecoveryProbe(probe: UpdateRecoveryStatusProbe | undefined): void {
+    this.#updateRecoveryProbe = probe;
+  }
 
   /** Stops work in this process. Stored watches stay on disk for the next Runtime. */
   close(): void {
@@ -1387,12 +1396,11 @@ export class DelegationWatchService {
       adopt(this.#store, (r) => resume({ ...r })),
       adopt(this.#setStore, (record) => {
         const barrier = createBarrier(record);
-        // Start times are memory-only. Reconstruct them from the observations we still have.
+        // Approximate only the set's ordering timestamp when adopting old records.
         for (const member of record.members) {
           const observed = member.lastObservedAt ? Date.parse(member.lastObservedAt) : NaN;
-          const start = Number.isFinite(observed) ? observed : barrier.updatedAt;
-          barrier.startedAt = Math.min(barrier.startedAt, start);
-          if (member.state !== "pending") barrier.memberStartedAt.set(member, start);
+          const start = member.startedAt ?? observed;
+          if (Number.isFinite(start)) barrier.startedAt = Math.min(barrier.startedAt, start);
         }
         if (record.deliveryState === "watching") {
           const rows = record.members
@@ -1601,21 +1609,25 @@ export class DelegationWatchService {
       !watch.hostId || (readStartedAt >= watch.deadline && epoch === (watch.nudgeEpoch ?? 0));
     let observed;
     let page: DelegationThreadSnapshot | undefined;
+    let redirectedMemberTurn = false;
     try {
       page = await read;
       if (!current()) return false;
-      if (member?.requestedTurnId)
-        page = await readMemberTurn(page, member.requestedTurnId, (watch.cursor ??= {}), (range) =>
-          this.#readTarget(watch.hostId, watch.threadId, range, signal),
-        );
-      if (!current()) return false;
-      if (
-        watch.crossedRestart &&
-        member?.requestedTurnId &&
-        !page.turn &&
-        !page.pendingQuestions?.length
-      )
-        page = { ...page, status: "interrupted" };
+      const reconciled = await reconcileCrossedRestartMemberTurn(
+        watch,
+        member,
+        page,
+        this.#updateRecoveryProbe,
+        () => this.#readTarget(watch.hostId, watch.threadId, observationRange([watch]), signal),
+        (nextPage, turnId) =>
+          readMemberTurn(nextPage, turnId, (watch.cursor ??= {}), (range) =>
+            this.#readTarget(watch.hostId, watch.threadId, range, signal),
+          ),
+        current,
+      );
+      if (reconciled.defer) return false;
+      redirectedMemberTurn = reconciled.redirected;
+      page = reconciled.page;
       observed = this.#evaluateSnapshot(watch, page, allowTimeout(), fullHistoryRead);
     } catch (error) {
       if (!current()) return false;
@@ -1631,13 +1643,16 @@ export class DelegationWatchService {
         const state =
           observed?.outcome ??
           (page ? (page.status === "running" ? "running" : "pending") : member.state);
-        const changed = member.state !== state || member.label !== (watch.title ?? member.label);
-        if (state === "running" && !barrier.memberStartedAt.has(member))
-          barrier.memberStartedAt.set(member, Date.now());
+        const changed =
+          redirectedMemberTurn ||
+          member.state !== state ||
+          member.label !== (watch.title ?? member.label);
+        const now = Date.now();
+        if (member.state === "pending" && state === "running") member.startedAt ??= now;
         Object.assign(member, {
           state,
           label: watch.title ?? member.label,
-          lastObservedAt: new Date().toISOString(),
+          lastObservedAt: new Date(now).toISOString(),
           turnId: observed?.turnId ?? page?.turn?.turnId ?? member.requestedTurnId,
           note: observed?.restartNote,
           interactionId: observed?.interactionId,
@@ -1671,26 +1686,25 @@ export class DelegationWatchService {
     delete watch.unreadableSince;
     if (fullHistoryRead) delete watch.needsHistorySync;
     const turnId = snapshot.turn?.turnId;
-    const crossedRestart = watch.crossedRestart === true && !watch.hostId;
-    delete watch.crossedRestart;
     if (snapshot.title) watch.title = snapshot.title;
     watch.harnessId = snapshot.harnessId;
     if (snapshot.refs?.length) watch.refs = snapshot.refs;
     if (terminal(snapshot.status)) {
-      // A restart ends the Harness processes it owned. The Turn that was running can then read
-      // as completed, sometimes under a new Turn id, so a local Thread that was running before the
-      // restart and is terminal on the first read after it is reported as interrupted.
-      if (crossedRestart)
-        return {
-          outcome: "interrupted",
-          ...(turnId ? { turnId } : {}),
-          restartNote: `The Host Runtime restarted while this Thread was running; afterwards it read as ${snapshot.status}, so the work most likely did not finish. Read it, then continue it or start it again.`,
-        };
+      const resolved = resolveCrossedRestartTerminalOutcome(
+        watch,
+        snapshot.status as ThreadWatchOutcome,
+        turnId,
+        this.#updateRecoveryProbe,
+        watch.member?.requestedTurnId,
+      );
+      if (resolved.defer) return undefined;
       return {
-        outcome: snapshot.status as ThreadWatchOutcome,
-        ...(turnId ? { turnId } : {}),
+        outcome: resolved.outcome,
+        ...(resolved.turnId ? { turnId: resolved.turnId } : {}),
+        ...(resolved.restartNote ? { restartNote: resolved.restartNote } : {}),
       };
     }
+    delete watch.crossedRestart;
     const pending = snapshot.pendingQuestions?.find(
       (q) => !watch.skipQuestions?.includes(q.interactionId),
     );
@@ -1706,33 +1720,16 @@ export class DelegationWatchService {
     return allowTimeout && Date.now() >= watch.deadline ? { outcome: "timedOut" } : undefined;
   }
 
-  #evaluateReadError(
-    watch: Watch,
-    error: unknown,
-    allowTimeout: boolean,
-  ):
-    | { outcome: ThreadWatchOutcome; turnId?: string; restartNote?: string; interactionId?: string }
-    | undefined {
-    if (watch.observeGraceUntil !== undefined) {
-      // Until the session that owns the Thread registers again, a failed read says nothing.
-      if (Date.now() < watch.observeGraceUntil) return undefined;
-      delete watch.observeGraceUntil;
-    }
-    if (errorCode(error) === "THREAD_NOT_FOUND") {
-      // A Harness may be unable to reopen a session whose Turn the restart cut off.
-      if (watch.crossedRestart && !watch.hostId)
-        return {
-          outcome: "interrupted",
-          restartNote: `The Host Runtime restarted while this Thread was running, and the Thread could not be opened again (${error instanceof Error ? error.message : String(error)}).`,
-        };
-      return { outcome: "notFound" };
-    }
-    // Other read failures may be transient, so only a sustained failure is reported.
-    watch.unreadableSince ??= Date.now();
-    watch.lastReadError = error instanceof Error ? error.message : String(error);
+  #evaluateReadError(watch: Watch, error: unknown, allowTimeout: boolean) {
     const graceMs = watch.hostId ? this.#remoteUnreadableGraceMs : this.#unreadableGraceMs;
-    if (Date.now() - watch.unreadableSince >= graceMs) return { outcome: "unreadable" };
-    return allowTimeout && Date.now() >= watch.deadline ? { outcome: "timedOut" } : undefined;
+    return evaluateWatchReadFailure(
+      watch,
+      error,
+      errorCode(error),
+      allowTimeout,
+      graceMs,
+      this.#updateRecoveryProbe,
+    );
   }
 
   /** All notifications pending for one subscriber start a single Turn. */

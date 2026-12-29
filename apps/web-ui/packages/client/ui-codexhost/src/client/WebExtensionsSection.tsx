@@ -207,8 +207,8 @@ export interface WebExtensionsFace {
   selectContentLocale: (next: ContentLocalePreference) => void;
   selectedPage?: HostExtensionInstallation | null | undefined;
   selectPage?: ((page: HostExtensionInstallation) => void) | undefined;
-  renderStandalonePage?:
-    ((page: HostExtensionInstallation, catalogIcon?: string) => ReactNode) | undefined;
+  renderStandalonePages?:
+    ((catalogIcon: (id: string) => string | undefined) => ReactNode) | undefined;
   hasPageTabs?: boolean | undefined;
   onClose?: (() => void) | undefined;
   onUpdatesChange?: (hasUpdates: boolean) => void;
@@ -294,7 +294,7 @@ export function WebExtensionsSection({
   selectContentLocale,
   selectedPage = null,
   selectPage,
-  renderStandalonePage,
+  renderStandalonePages,
   hasPageTabs = false,
   onClose,
   onUpdatesChange,
@@ -1561,13 +1561,15 @@ export function WebExtensionsSection({
     [availableCategories, contentLocale, hasInstalledUpdates, installedCount, t],
   );
 
-  if (selectedPage !== null && renderStandalonePage) {
-    return (
-      <div className={css.standalone} data-web-extensions data-page-open={selectedPage.id}>
-        {renderStandalonePage(selectedPage, catalogById.get(selectedPage.id)?.icon)}
-      </div>
-    );
-  }
+  // Both returns keep the pages at the same child position: one that mounted behind the center
+  // must not mount again when it is shown.
+  const withPages = (center: ReactNode) => (
+    <>
+      {center}
+      {renderStandalonePages?.((id) => media.resolveIconSync(undefined, catalogById.get(id)))}
+    </>
+  );
+  if (selectedPage !== null && renderStandalonePages) return withPages(null);
 
   const canMutate = listView.kind === "ready";
   const filterActive = capabilityFilter !== "all";
@@ -1913,7 +1915,7 @@ export function WebExtensionsSection({
     );
   };
 
-  return (
+  return withPages(
     <div
       className={css.page}
       data-web-extensions
@@ -2702,6 +2704,6 @@ export function WebExtensionsSection({
       >
         <p className={css.recoverBody}>{t("extensions.recover.description")}</p>
       </Modal>
-    </div>
+    </div>,
   );
 }

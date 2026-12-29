@@ -187,6 +187,7 @@ internal class HostSwitcherSheet(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: AccountAuthExpiredException) {
+                AccountDialogs.clearAccountCachedHostsAndProfiles(activity, keepUserId = null)
                 cachedAccountDevices = emptyList()
                 updateAccountHeader()
                 refresh()
@@ -205,10 +206,11 @@ internal class HostSwitcherSheet(
         val storedHosts = runCatching { hostStore.listStored() }.getOrElse {
             runCatching { loadHosts().map { StoredHost(it, null) } }.getOrNull() ?: return
         }
-        val signedIn = runCatching { accountStore.loadSession() != null }.getOrDefault(false)
+        val session = runCatching { accountStore.loadSession() }.getOrNull()
         val merged = ComputerListMerger.merge(
             localHosts = storedHosts,
-            accountDevices = if (signedIn) cachedAccountDevices else emptyList(),
+            accountDevices = if (session != null) cachedAccountDevices else emptyList(),
+            currentUserId = session?.user?.id,
         )
         val currentId = activeHostId()
         val currentStatusColorRes = statusColorRes()
@@ -244,14 +246,18 @@ internal class HostSwitcherSheet(
 
     private fun handleTap(item: UnifiedComputerItem) {
         if (pairingJob?.isActive == true) return
+        val openScanQr = {
+            dismiss()
+            onAddHost()
+        }
         when (item.action) {
             ComputerTapAction.OPEN_DIRECTLY -> {
                 val profile = item.localProfile ?: return
                 onSelect(profile.id)
             }
-            ComputerTapAction.PAIR_AND_OPEN -> {
+            ComputerTapAction.DIRECT_CONNECT_AND_OPEN -> {
                 val device = item.accountDevice ?: return
-                pairingJob = AccountDialogs.startAutoPairAndOpen(
+                pairingJob = AccountDialogs.startDirectConnectAndOpen(
                     activity = activity,
                     targetDevice = device,
                     onAuthExpired = {
@@ -259,14 +265,25 @@ internal class HostSwitcherSheet(
                         updateAccountHeader()
                         refresh()
                     },
-                    onPaired = { savedProfile ->
+                    onConnected = { savedProfile ->
                         refresh()
                         onSelect(savedProfile.id)
                     },
+                    onScanQrFallback = openScanQr,
                 )
             }
-            ComputerTapAction.OFFLINE_UNPAIRED -> activity.tell(R.string.account_computer_offline_toast)
-            ComputerTapAction.NOT_SHAREABLE -> activity.tell(R.string.account_computer_not_shareable_toast)
+            ComputerTapAction.NO_ENTRY -> AccountDialogs.showFallbackDialog(
+                activity = activity,
+                title = item.displayName,
+                messageRes = R.string.account_computer_not_shareable_toast,
+                onScanQrFallback = openScanQr,
+            )
+            ComputerTapAction.HOST_KEY_MISSING -> AccountDialogs.showFallbackDialog(
+                activity = activity,
+                title = item.displayName,
+                messageRes = R.string.account_direct_host_key_missing,
+                onScanQrFallback = openScanQr,
+            )
         }
     }
 
@@ -357,7 +374,7 @@ internal class HostSwitcherSheet(
             )
 
             if (device != null) {
-                card.alpha = if (device.online || local != null) 1f else 0.72f
+                card.alpha = 1f
                 hostAddress.typeface = Typeface.SANS_SERIF
                 val ver = device.appVersion?.trim().orEmpty()
                 hostAddress.text = if (ver.isNotEmpty()) {
@@ -367,27 +384,19 @@ internal class HostSwitcherSheet(
                     device.normalizedPlatform
                 }
 
-                statusDot.isVisible = true
-                val dotRes = when {
-                    isActive && row.statusColorRes != 0 -> row.statusColorRes
-                    device.online -> R.color.status_connected
-                    else -> R.color.status_offline
+                // Never render cloud fake online dots; show the dot only for the active live WebView session.
+                onlineText.isVisible = false
+                statusDot.isVisible = isActive && row.statusColorRes != 0
+                if (isActive && row.statusColorRes != 0) {
+                    statusDot.backgroundTintList = ColorStateList.valueOf(
+                        ContextCompat.getColor(activity, row.statusColorRes),
+                    )
                 }
-                statusDot.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(activity, dotRes))
 
-                onlineText.isVisible = true
-                onlineText.setText(if (device.online) R.string.account_status_online else R.string.account_status_offline)
-                onlineText.setTextColor(
-                    ContextCompat.getColor(
-                        activity,
-                        if (device.online) R.color.brand_emerald_text else R.color.text_tertiary,
-                    ),
-                )
-
-                val isRelay = device.isRemoteRelay || local?.isRelayV2 == true
-                val isLan = !isRelay && device.isLanReachable
+                val isRelay = device.hasRelayEntry || local?.isRelayV2 == true
+                val isDirect = !isRelay && (device.hasDirectOriginEntry || local != null)
                 when {
-                    device.online && isRelay -> {
+                    isRelay -> {
                         val accent = ContextCompat.getColor(activity, R.color.brand_emerald_text)
                         iconTile.setBackgroundResource(R.drawable.bg_card_icon_secure)
                         hostIcon.setColorFilter(accent)
@@ -396,7 +405,7 @@ internal class HostSwitcherSheet(
                         transportPill.setTextColor(accent)
                         transportPill.setText(R.string.account_reachability_relay)
                     }
-                    device.online && isLan -> {
+                    isDirect -> {
                         val accent = ContextCompat.getColor(activity, R.color.warn_amber)
                         iconTile.setBackgroundResource(R.drawable.bg_card_icon_local)
                         hostIcon.setColorFilter(accent)
@@ -409,14 +418,7 @@ internal class HostSwitcherSheet(
                         val muted = ContextCompat.getColor(activity, R.color.text_secondary)
                         iconTile.setBackgroundResource(R.drawable.bg_card_icon_offline)
                         hostIcon.setColorFilter(muted)
-                        transportPill.isVisible = isRelay || isLan
-                        if (isRelay || isLan) {
-                            transportPill.setBackgroundResource(R.drawable.bg_pill_subtle)
-                            transportPill.setTextColor(muted)
-                            transportPill.setText(
-                                if (isRelay) R.string.account_reachability_relay else R.string.account_reachability_lan,
-                            )
-                        }
+                        transportPill.isVisible = false
                     }
                 }
             } else if (local != null) {

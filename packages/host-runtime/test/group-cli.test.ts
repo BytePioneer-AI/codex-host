@@ -1,5 +1,8 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough, Readable } from "node:stream";
+import { MappingStore } from "@codexhost/mapping-store";
 import {
   GROUPS_CREATE_METHOD,
   GROUPS_GET_METHOD,
@@ -45,8 +48,9 @@ import {
   externalClientDescriptorPath,
   startExternalClientServer,
 } from "../src/external-client-server.js";
-import { ExternalClientRegistry } from "../src/external-clients.js";
+import { ExternalClientRegistry, LOCAL_CLI_CLIENT_NAME } from "../src/external-clients.js";
 import {
+  closeFixture,
   createFixture,
   messageParams,
   startExternalThread,
@@ -127,7 +131,7 @@ it("keeps thread send and watch private when the leader posts through the manage
   }
 });
 
-it("posts through both credential paths, supports repeated --to and stdin, and reads public sequence ranges", async () => {
+it("rejects local CLI group posting and supports managed member posting, repeated --to and stdin, and reading public sequence ranges", async () => {
   const registry = new DelegationControlRegistry();
   const fixture = createFixture({
     onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
@@ -139,14 +143,16 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
   const token = "test-control-token";
   const localToken = `chc_${"a".repeat(43)}`;
   const internal = await startDelegationControlServer({ api: registry, token });
+  const clients = new ExternalClientRegistry(
+    path.join(fixture.mappingStoreDirectory, "clients.json"),
+    localToken,
+  );
+  const dispatchClient = await clients.add("operator", "dispatch");
   const local = await startExternalClientServer({
     port: 0,
     route: externalClientRouter({ api: registry }),
     descriptorPath: externalClientDescriptorPath(environment),
-    clients: new ExternalClientRegistry(
-      path.join(fixture.mappingStoreDirectory, "clients.json"),
-      localToken,
-    ),
+    clients,
     cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
   });
   try {
@@ -164,7 +170,48 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
       roomId,
       members: [alice, bob],
     } = groupsCreateResultSchema.parse(created.result).room;
-    const human = await cli(environment, [
+    // Local CLI credentials cannot post group messages in any form, and store nothing.
+    const implicitHuman = await cli(environment, [
+      "group",
+      "post",
+      roomId,
+      "--message",
+      "silently human",
+    ]);
+    expect(implicitHuman.code).not.toBe(0);
+    expect(implicitHuman.error).toContain("FORBIDDEN");
+    expect(implicitHuman.error).toContain("Local CLI credentials cannot post group messages");
+    const localNotice = await cli(environment, [
+      "group",
+      "post",
+      roomId,
+      "--notice",
+      "--message",
+      "local CLI notice",
+    ]);
+    expect(localNotice.code).not.toBe(0);
+    expect(localNotice.error).toContain("FORBIDDEN");
+    const localAsUser = await cli(environment, [
+      "group",
+      "post",
+      roomId,
+      "--as-user=true",
+      "--message",
+      "local CLI as user",
+    ]);
+    expect(localAsUser.code).not.toBe(0);
+    expect(localAsUser.error).toContain("Unknown option '--as-user'");
+    const clearedManaged = await cli(
+      { ...environment, CODEXHOST_CLI_PATH: "/host/cli", CODEXHOST_THREAD_ID: alice!.threadId },
+      ["group", "post", roomId, "--message", "cleared managed environment"],
+    );
+    expect(clearedManaged.code).not.toBe(0);
+    expect(clearedManaged.error).toContain("CODEXHOST_RUNTIME_TOKEN");
+    const beforePost = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+    if ("error" in beforePost) throw new Error(beforePost.error.message);
+    expect(groupsGetResultSchema.parse(beforePost.result).room?.lastSeq).toBe(0);
+    // An explicitly registered dispatch client keeps posting as the human user.
+    const human = await cli({ ...environment, CODEXHOST_CLIENT_TOKEN: dispatchClient.token }, [
       "group",
       "post",
       roomId,
@@ -195,6 +242,29 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
       CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, alice!.threadId),
       CODEXHOST_THREAD_ID: bob!.threadId, // A bound token, not the environment claim, supplies identity.
     };
+    // Managed sessions post as their bound Thread and cannot pass the removed --as-user option;
+    // an unbound shared token cannot forge a member identity from a claimed callerThreadId.
+    const agentAsUser = await cli(managed, [
+      "group",
+      "post",
+      roomId,
+      "--as-user=true",
+      "--message",
+      "agent claims human",
+    ]);
+    expect(agentAsUser.code).not.toBe(0);
+    expect(agentAsUser.error).toContain("Unknown option '--as-user'");
+    const forgedIdentity = await cli(
+      {
+        ...environment,
+        CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+        CODEXHOST_RUNTIME_TOKEN: token,
+        CODEXHOST_THREAD_ID: alice!.threadId,
+      },
+      ["group", "post", roomId, "--message", "forged identity"],
+    );
+    expect(forgedIdentity.code).not.toBe(0);
+    expect(forgedIdentity.error).toContain("requires an active Thread identity");
     const memberWhileBusy = await cli(
       managed,
       ["group", "post", roomId, "--to", "@bob", "--message-file", "-"],
@@ -205,6 +275,8 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
       message: {
         senderType: "agent",
         senderHandle: "alice",
+        senderMemberId: alice!.memberId,
+        senderThreadId: alice!.threadId,
         hopCount: 0,
         sourceTurnId: expect.any(String),
         mentionedMemberIds: [bob!.memberId],
@@ -312,6 +384,100 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
   }
 });
 
+it("keeps launcher-injected CLI path variables from blocking local CLI credentials", async () => {
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const environment = {
+    HOME: fixture.mappingStoreDirectory,
+    CODEXHOST_DATA_DIR: fixture.mappingStoreDirectory,
+  };
+  const token = "test-control-token";
+  const localToken = `chc_${"a".repeat(43)}`;
+  const local = await startExternalClientServer({
+    port: 0,
+    route: externalClientRouter({ api: registry }),
+    descriptorPath: externalClientDescriptorPath(environment),
+    clients: new ExternalClientRegistry(
+      path.join(fixture.mappingStoreDirectory, "clients.json"),
+      localToken,
+    ),
+    cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
+  });
+  try {
+    expect(local).toBeDefined();
+    await fixture.ready;
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "alice" }],
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    const {
+      roomId,
+      members: [alice],
+    } = groupsCreateResultSchema.parse(created.result).room;
+    const roomNow = async () => {
+      const got = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in got) throw new Error(got.error.message);
+      return groupsGetResultSchema.parse(got.result).room!;
+    };
+    // Both official launchers set CODEXHOST_CLI_PATH on every CLI command they forward, and an npm
+    // install without its own Node needs the user's CODEXHOST_CLI_NODE_PATH. Neither says that the
+    // caller is a managed Session, so the human keeps the local CLI credentials.
+    const launcher = {
+      ...environment,
+      CODEXHOST_CLI_PATH: "/launcher/codexhost",
+      CODEXHOST_CLI_NODE_PATH: "/launcher/node",
+    };
+    const listed = await cli(launcher, ["group", "list"]);
+    expect(listed.code, listed.error).toBe(0);
+    expect(JSON.parse(listed.output)).toMatchObject({
+      rooms: [expect.objectContaining({ roomId })],
+    });
+    // Local CLI credentials never post group messages, with or without --as-user or --notice,
+    // and a refused post stores nothing.
+    const implicit = await cli(launcher, ["group", "post", roomId, "--message", "silently human"]);
+    expect(implicit.code).not.toBe(0);
+    expect(implicit.error).toContain("FORBIDDEN");
+    const notice = await cli(launcher, [
+      "group",
+      "post",
+      roomId,
+      "--notice",
+      "--message",
+      "local CLI notice",
+    ]);
+    expect(notice.code).not.toBe(0);
+    expect(notice.error).toContain("FORBIDDEN");
+    const asUser = await cli(launcher, [
+      "group",
+      "post",
+      roomId,
+      "--as-user=true",
+      "--message",
+      "Hello from the terminal",
+    ]);
+    expect(asUser.code).not.toBe(0);
+    expect(asUser.error).toContain("Unknown option '--as-user'");
+    expect((await roomNow()).lastSeq).toBe(0);
+    // The Thread identity marker still marks a managed Session that lost its Runtime credentials.
+    const clearedManaged = await cli({ ...launcher, CODEXHOST_THREAD_ID: alice!.threadId }, [
+      "group",
+      "post",
+      roomId,
+      "--message",
+      "cleared managed environment",
+    ]);
+    expect(clearedManaged.code).not.toBe(0);
+    expect(clearedManaged.error).toContain("CODEXHOST_RUNTIME_TOKEN");
+    expect((await roomNow()).lastSeq).toBe(0);
+  } finally {
+    await local?.close();
+    await stopFixture(fixture);
+  }
+});
+
 it("explains commands without a Host and rejects conflicting post input before connecting", async () => {
   expect(await cli({}, ["group", "--help"])).toMatchObject({
     code: 0,
@@ -337,6 +503,9 @@ it("explains commands without a Host and rejects conflicting post input before c
     code: 0,
     output: expect.stringContaining("--notice"),
   });
+  const postHelp = await cli({}, ["group", "post", "--help"]);
+  expect(postHelp.code).toBe(0);
+  expect(postHelp.output).not.toContain("--as-user");
   expect(await cli({}, ["group", "--help"])).toMatchObject({
     code: 0,
     output: expect.stringContaining("codexhost group memory read"),
@@ -361,6 +530,16 @@ it("explains commands without a Host and rejects conflicting post input before c
     code: 0,
     output: expect.stringContaining("16 KiB"),
   });
+  const removedAsUser = await cli({}, [
+    "group",
+    "post",
+    "2fa2c08a-d0af-42e5-bc88-a391787ea685",
+    "--as-user=true",
+    "--message",
+    "text",
+  ]);
+  expect(removedAsUser.code).not.toBe(0);
+  expect(removedAsUser.error).toContain("Unknown option '--as-user'");
   const clearWithContent = await cli({}, [
     "group",
     "memory",
@@ -575,6 +754,9 @@ it("supports group list, member rebind, session reset, and system notices with r
       "Initial context",
     ]);
     expect(seedPost.code, seedPost.error).toBe(0);
+    expect(JSON.parse(seedPost.output)).toMatchObject({
+      message: { senderType: "user", seq: 1 },
+    });
 
     const agentNotice = await cli(aliceAgentEnv, [
       "group",
@@ -1303,6 +1485,22 @@ it("keeps group post fail-closed when multiple native Codex Threads are active w
   ).toThrow(/Multiple native Codex Threads are active/u);
   expect(api.postFromCli).not.toHaveBeenCalled();
 
+  // Local CLI credentials are rejected for every group post form, including notices and legacy
+  // clients that still send asUser.
+  for (const body of [
+    { roomId: "2fa2c08a-d0af-42e5-bc88-a391787ea685", content: "local" },
+    { roomId: "2fa2c08a-d0af-42e5-bc88-a391787ea685", content: "notice", notice: true },
+    { roomId: "2fa2c08a-d0af-42e5-bc88-a391787ea685", content: "legacy", asUser: true },
+  ]) {
+    expect(() =>
+      routeGroupCliRequest(api, GROUP_CLI_POST, body, {
+        kind: "external-client",
+        client: LOCAL_CLI_CLIENT_NAME,
+      }),
+    ).toThrow(/Local CLI credentials cannot post group messages/u);
+  }
+  expect(api.postFromCli).not.toHaveBeenCalled();
+
   // All 6 management routes do not require a unique Thread identity and strip any callerThreadId.
   expect(
     routeGroupCliRequest(
@@ -1513,14 +1711,16 @@ it("creates rooms, manages members, and deletes rooms with safe --archive-thread
   const token = "test-control-token";
   const localToken = `chc_${"c".repeat(43)}`;
   const internal = await startDelegationControlServer({ api: registry, token });
+  const clients = new ExternalClientRegistry(
+    path.join(fixture.mappingStoreDirectory, "clients.json"),
+    localToken,
+  );
+  const dispatchClient = await clients.add("operator", "dispatch");
   const local = await startExternalClientServer({
     port: 0,
     route: externalClientRouter({ api: registry }),
     descriptorPath: externalClientDescriptorPath(environment),
-    clients: new ExternalClientRegistry(
-      path.join(fixture.mappingStoreDirectory, "clients.json"),
-      localToken,
-    ),
+    clients,
     cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
   });
   try {
@@ -1624,9 +1824,9 @@ it("creates rooms, manages members, and deletes rooms with safe --archive-thread
       "Room purpose summary\n\nInitial shared guideline",
     );
 
-    // 2. Post to @rolepi and complete its turn so it becomes a started (non-draft) Thread,
-    // while @rawpi stays an unstarted draft.
-    const posted = await cli(environment, [
+    // 2. Post to @rolepi via an explicit dispatch client and complete its turn so it becomes
+    // a started (non-draft) Thread, while @rawpi stays an unstarted draft.
+    const posted = await cli({ ...environment, CODEXHOST_CLIENT_TOKEN: dispatchClient.token }, [
       "group",
       "post",
       createdRoom.roomId,
@@ -1724,8 +1924,8 @@ it("creates rooms, manages members, and deletes rooms with safe --archive-thread
     expect(secondRoomCli.output).toContain("Created group ");
     expect(secondRoomCli.output).toContain('"Second Room"');
 
-    // 5. Make @lead busy by posting to it without completing its turn.
-    const wakeLead = await cli(environment, [
+    // 5. Make @lead busy by posting to it via an explicit dispatch client without completing its turn.
+    const wakeLead = await cli({ ...environment, CODEXHOST_CLIENT_TOKEN: dispatchClient.token }, [
       "group",
       "post",
       createdRoom.roomId,
@@ -1809,6 +2009,7 @@ it("allows all managed agents to manage UI- and agent-created rooms while enforc
     localToken,
   );
   const readClient = await clients.add("reader", "read");
+  const dispatchClient = await clients.add("operator", "dispatch");
   const internal = await startDelegationControlServer({ api: registry, token });
   const local = await startExternalClientServer({
     port: 0,
@@ -1822,6 +2023,7 @@ it("allows all managed agents to manage UI- and agent-created rooms while enforc
     await fixture.ready;
 
     const readEnv = { ...environment, CODEXHOST_CLIENT_TOKEN: readClient.token };
+    const dispatchEnv = { ...environment, CODEXHOST_CLIENT_TOKEN: dispatchClient.token };
     const agentEnv = (threadId: string) => ({
       ...environment,
       CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
@@ -1924,7 +2126,7 @@ it("allows all managed agents to manage UI- and agent-created rooms while enforc
     )!.threadId;
 
     // Wake @hbot and let it remove itself while its group Turn is running, then complete the Turn cleanly.
-    const wakeHbot = await cli(environment, [
+    const wakeHbot = await cli(dispatchEnv, [
       "group",
       "post",
       humanRoom.roomId,
@@ -2207,7 +2409,7 @@ it("allows all managed agents to manage UI- and agent-created rooms while enforc
     expect(selfDelRoomRes.code, selfDelRoomRes.error).toBe(0);
     const selfDelRoom = groupsCreateResultSchema.parse(JSON.parse(selfDelRoomRes.output)).room;
     const runner = selfDelRoom.members[0]!;
-    const wakeRunner = await cli(environment, [
+    const wakeRunner = await cli(dispatchEnv, [
       "group",
       "post",
       selfDelRoom.roomId,
@@ -2654,5 +2856,311 @@ it("archives and discards official Codex room members on a normal Desktop Host v
   } finally {
     await local?.close();
     await stopFixture(fixture);
+  }
+});
+
+it.each(["existing", "new"])("projects group visibility (%s Pi first)", async (firstPi) => {
+  const registry = new DelegationControlRegistry();
+  let now = Date.parse("2026-01-01T00:00:00.000Z");
+  const mappingStoreDirectory = mkdtempSync(path.join(tmpdir(), "codexhost-host-test-"));
+  const mappingStore = new MappingStore({
+    directory: mappingStoreDirectory,
+    now: () => new Date(now),
+  });
+  const fixture = createFixture({
+    mappingStore,
+    mappingStoreDirectory,
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const environment = {
+    HOME: fixture.mappingStoreDirectory,
+    CODEXHOST_DATA_DIR: fixture.mappingStoreDirectory,
+  };
+  const localToken = `chc_${"h".repeat(43)}`;
+  let local: Awaited<ReturnType<typeof startExternalClientServer>> | undefined;
+  let fixtureClosed = false;
+  let coldFixture: ReturnType<typeof createFixture> | undefined;
+  const officialNames = new Map<string, string>();
+  const officialThreads = new Map<string, Record<string, unknown>>([
+    [
+      "existing-codex-thread",
+      {
+        id: "existing-codex-thread",
+        preview: "Existing chat",
+        ephemeral: false,
+        modelProvider: "openai",
+        createdAt: 10,
+        updatedAt: 10,
+        status: { type: "idle" },
+        path: null,
+        cwd: "/synthetic",
+        cliVersion: "0.0.0",
+        source: "vscode",
+        agentNickname: null,
+        agentRole: null,
+        gitInfo: null,
+        name: "Existing Codex",
+        turns: [],
+      },
+    ],
+  ]);
+  const wireOfficialMock = (
+    target: ReturnType<typeof createFixture>,
+    options: { allowStart?: boolean } = {},
+  ) => {
+    let startedCount = 0;
+    let buf = "";
+    target.official.stdin.on("data", (chunk: Buffer | string) => {
+      buf += chunk.toString();
+      let newline = buf.indexOf("\n");
+      while (newline >= 0) {
+        const line = buf.slice(0, newline);
+        buf = buf.slice(newline + 1);
+        if (line.trim()) {
+          const msg = JSON.parse(line) as {
+            id?: string | number;
+            method?: string;
+            params?: Record<string, unknown>;
+          };
+          if (msg.id !== undefined && msg.method === "initialize") {
+            target.official.stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+          } else if (msg.id !== undefined && msg.method === "thread/start" && options.allowStart) {
+            startedCount += 1;
+            const id = `codex-bare-${startedCount}`;
+            const row = {
+              id,
+              preview: "",
+              ephemeral: false,
+              modelProvider: "openai",
+              createdAt: 20 + startedCount,
+              updatedAt: 20 + startedCount,
+              status: { type: "idle" },
+              path: null,
+              cwd: typeof msg.params?.cwd === "string" ? msg.params.cwd : "/synthetic",
+              cliVersion: "0.0.0",
+              source: "appServer",
+              agentNickname: null,
+              agentRole: null,
+              gitInfo: null,
+              name: null as string | null,
+              turns: [],
+            };
+            officialThreads.set(id, row);
+            target.official.stdout.write(
+              `${JSON.stringify({
+                id: msg.id,
+                result: {
+                  thread: row,
+                  model: "gpt-5.4",
+                  modelProvider: "openai",
+                  serviceTier: null,
+                  cwd: row.cwd,
+                  approvalPolicy: "on-request",
+                  approvalsReviewer: "user",
+                  sandbox: { type: "workspaceWrite" },
+                  reasoningEffort: null,
+                },
+              })}\n`,
+            );
+          } else if (msg.id !== undefined && msg.method === "thread/name/set") {
+            const tid = String(msg.params?.threadId ?? "");
+            const name = String(msg.params?.name ?? "");
+            officialNames.set(tid, name);
+            const row = officialThreads.get(tid);
+            if (row) row.name = name;
+            target.official.stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+          } else if (msg.id !== undefined && msg.method === "thread/read") {
+            const tid = String(msg.params?.threadId ?? "");
+            const row = officialThreads.get(tid);
+            target.official.stdout.write(
+              `${JSON.stringify(
+                row
+                  ? { id: msg.id, result: { thread: row } }
+                  : { id: msg.id, error: { code: -32602, message: "Not found" } },
+              )}\n`,
+            );
+          } else if (msg.id !== undefined && msg.method === "thread/list") {
+            const archived = msg.params?.archived === true;
+            target.official.stdout.write(
+              `${JSON.stringify({
+                id: msg.id,
+                result: {
+                  data: archived ? [] : [...officialThreads.values()],
+                  nextCursor: null,
+                  backwardsCursor: null,
+                },
+              })}\n`,
+            );
+          }
+        }
+        newline = buf.indexOf("\n");
+      }
+    });
+  };
+  wireOfficialMock(fixture, { allowStart: true });
+  try {
+    local = await startExternalClientServer({
+      port: 0,
+      route: externalClientRouter({ api: registry }),
+      descriptorPath: externalClientDescriptorPath(environment),
+      clients: new ExternalClientRegistry(
+        path.join(fixture.mappingStoreDirectory, "clients.json"),
+        localToken,
+      ),
+      cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
+    });
+    await fixture.ready;
+
+    const existingPiId = await startExternalThread(fixture, "codexhost/pi-native", 401);
+    const createdRes = await cli(environment, [
+      "group",
+      "create",
+      "--name",
+      "架构讨论",
+      "--cwd",
+      "/synthetic",
+      "--member",
+      "codex",
+      "--member",
+      "codex",
+      "--member",
+      "pi",
+      "--member",
+      `existing:${existingPiId}`,
+      "--member",
+      "existing:existing-codex-thread",
+    ]);
+    expect(createdRes.code, createdRes.error).toBe(0);
+    const room = groupsCreateResultSchema.parse(JSON.parse(createdRes.output)).room;
+    const [codex1, codex2, piNew, piExisting, codexExisting] = room.members;
+    expect(codex1!.showInSidebar).toBe(false);
+    expect(codex2!.showInSidebar).toBe(false);
+    expect(piNew!.showInSidebar).toBe(false);
+    expect(piExisting!.showInSidebar).toBe(true);
+    expect(codexExisting!.showInSidebar).toBe(true);
+
+    // Distinct, readable titles for bare --member codex and --member pi (no duplicate raw "codex").
+    expect(officialNames.get(codex1!.threadId)).toBe("架构讨论 · codex");
+    expect(officialNames.get(codex2!.threadId)).toBe("架构讨论 · codex 2");
+    expect((await fixture.mappingStore.getThread(piNew!.threadId))?.title).toBe("架构讨论 · pi");
+
+    const listRows = async (target: ReturnType<typeof createFixture>) => {
+      const reply = await target.host.handleClientRequest("thread/list", {
+        archived: false,
+        limit: 50,
+        sortKey: "updated_at",
+        sortDirection: "desc",
+      });
+      if ("error" in reply) throw new Error(reply.error.message);
+      const data = (reply.result as { data: Array<{ id: string; showInSidebar?: boolean }> }).data;
+      return new Map(data.map((row) => [row.id, row]));
+    };
+
+    const initial = await listRows(fixture);
+    expect(initial.get(codex1!.threadId)?.showInSidebar).toBe(false);
+    expect(initial.get(codex2!.threadId)?.showInSidebar).toBe(false);
+    expect(initial.get(piNew!.threadId)?.showInSidebar).toBe(false);
+    expect(initial.get(piExisting!.threadId)?.showInSidebar).toBeUndefined();
+    expect(initial.get(codexExisting!.threadId)?.showInSidebar).toBeUndefined();
+
+    // Use distinct whole-second timestamps rather than random external IDs to choose the first page.
+    now += 1_000;
+    const firstPiId = (firstPi === "existing" ? piExisting! : piNew!).threadId;
+    await mappingStore.touch(hostThreadIdSchema.parse(firstPiId));
+
+    // Populate OfficialThreadListRemainderCache via a limit: 1 page before toggling visibility,
+    // then confirm following nextCursor after reveal never returns stale showInSidebar: false.
+    const firstPage = await fixture.host.handleClientRequest("thread/list", {
+      archived: false,
+      limit: 1,
+      sortKey: "updated_at",
+      sortDirection: "desc",
+    });
+    if ("error" in firstPage) throw new Error(firstPage.error.message);
+    const pagedRows = new Map<string, { id: string; showInSidebar?: boolean }>();
+    const addPage = (result: unknown) => {
+      const page = result as {
+        data: Array<{ id: string; showInSidebar?: boolean }>;
+        nextCursor: string | null;
+      };
+      for (const row of page.data) {
+        expect(pagedRows.has(row.id)).toBe(false);
+        pagedRows.set(row.id, row);
+      }
+      return page.nextCursor;
+    };
+    let cursor = addPage(firstPage.result);
+    expect([...pagedRows.keys()]).toEqual([firstPiId]);
+    expect(pagedRows.get(firstPiId)?.showInSidebar).toBe(firstPi === "new" ? false : undefined);
+    expect(cursor).not.toBeNull();
+
+    // Toggling showInSidebar back to true clears showInSidebar: false from thread/list immediately.
+    for (const member of [codex1!, piNew!]) {
+      const updated = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMBER_METHOD, {
+        roomId: room.roomId,
+        memberId: member.memberId,
+        showInSidebar: true,
+      });
+      if ("error" in updated) throw new Error(updated.error.message);
+    }
+    while (cursor) {
+      const next = await fixture.host.handleClientRequest("thread/list", {
+        archived: false,
+        limit: 1,
+        cursor,
+        sortKey: "updated_at",
+        sortDirection: "desc",
+      });
+      if ("error" in next) throw new Error(next.error.message);
+      cursor = addPage(next.result);
+    }
+    expect([...pagedRows.keys()].sort()).toEqual([...initial.keys()].sort());
+    expect(pagedRows.get(codex1!.threadId)?.showInSidebar).toBeUndefined();
+    // Only continuation pages reflect the reveal. A previously returned row is not updated in place.
+    expect(pagedRows.get(piNew!.threadId)?.showInSidebar).toBe(
+      firstPi === "new" ? false : undefined,
+    );
+    expect(pagedRows.get(codex2!.threadId)?.showInSidebar).toBe(false);
+
+    const afterReveal = await listRows(fixture);
+    expect([...afterReveal.keys()].sort()).toEqual([...initial.keys()].sort());
+    expect(afterReveal.get(codex1!.threadId)?.showInSidebar).toBeUndefined();
+    expect(afterReveal.get(piNew!.threadId)?.showInSidebar).toBeUndefined();
+    expect(afterReveal.get(codex2!.threadId)?.showInSidebar).toBe(false);
+
+    // Cold-start Host sharing the persisted store must hydrate group sidebar visibility before
+    // the very first thread/list (without any prior groups/list call).
+    await local.close();
+    local = undefined;
+    await closeFixture(fixture);
+    fixtureClosed = true;
+
+    coldFixture = createFixture({
+      mappingStoreDirectory: fixture.mappingStoreDirectory,
+    });
+    wireOfficialMock(coldFixture);
+    await coldFixture.ready;
+    const coldRows = await listRows(coldFixture);
+    expect(coldRows.get(codex2!.threadId)?.showInSidebar).toBe(false);
+    expect(coldRows.get(codex1!.threadId)?.showInSidebar).toBeUndefined();
+    expect(coldRows.get(piNew!.threadId)?.showInSidebar).toBeUndefined();
+    expect(coldRows.get(codexExisting!.threadId)?.showInSidebar).toBeUndefined();
+
+    // Deleting the room directly in the persisted store and syncing via groups/list must prune
+    // its stale #roomSidebarVisibility entry.
+    await coldFixture.mappingStore.deleteGroupRoom(room.roomId);
+    const listedAfterExternalDelete = await coldFixture.host.handleClientRequest(
+      "codexhost/groups/list",
+      {},
+    );
+    if ("error" in listedAfterExternalDelete) {
+      throw new Error(listedAfterExternalDelete.error.message);
+    }
+    const rowsAfterExternalDelete = await listRows(coldFixture);
+    expect(rowsAfterExternalDelete.get(codex2!.threadId)?.showInSidebar).toBeUndefined();
+  } finally {
+    if (coldFixture) await stopFixture(coldFixture);
+    await local?.close();
+    if (!fixtureClosed) await stopFixture(fixture);
   }
 });

@@ -9,7 +9,10 @@ import { AppServerHost } from "./app-server-host.js";
 import { createProductionExternalThreadStore } from "./external-thread-repository.js";
 import { installedHarnessPluginOptions } from "./installed-harness-plugins.js";
 import { hasLauncherManagedUpdateRuntime, prepareDelegationRuntime } from "./run-host-runtime.js";
+import type { UpdateRunningTask } from "@codexhost/shared-contracts";
 import { createHostUpdateCoordinator } from "./update-coordinator.js";
+import { mergeUpdateRunningTasks } from "./update-recovery-manifest.js";
+import { readUpdateBackgroundStagingPreference } from "./update-rpc.js";
 import { HostReleaseAnnouncement } from "./release-announcement.js";
 import { HostProductTelemetry } from "./product-telemetry.js";
 import { prepareLocalCodex } from "./native-account-host.js";
@@ -47,6 +50,7 @@ export async function runSharedHostService(
       "stock-codex": { type: "string" },
       "ready-file": { type: "string" },
       stop: { type: "boolean" },
+      reason: { type: "string" },
     },
   });
   if (!values.data || !path.isAbsolute(values.data))
@@ -79,7 +83,7 @@ export async function runSharedHostService(
       method: "POST",
       redirect: "error",
       headers: { authorization: `Bearer ${existing.token}`, "content-type": "application/json" },
-      body: "{}",
+      body: JSON.stringify(values.reason ? { reason: values.reason } : {}),
       signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) throw new Error("Host did not confirm shutdown; do not retry automatically");
@@ -116,6 +120,7 @@ export async function runSharedHostService(
   const usageStatistics = new UsageStatistics({
     directory: path.join(defaultModelPriceDirectory(env), "usage-statistics"),
     prices,
+    staleAfterMs: 20_000,
     diagnose: (message) => process.stderr.write(`${message}\n`),
   });
   const annualReport = new AnnualReportService({
@@ -123,6 +128,7 @@ export async function runSharedHostService(
     dataDirectory: defaultModelPriceDirectory(env),
     diagnose: (message) => process.stderr.write(`${message}\n`),
   });
+  usageStatistics.scheduleWarmup();
   try {
     return await prepareDelegationRuntime({
       environment: env,
@@ -152,13 +158,30 @@ export async function runSharedHostService(
         const installed = installedHarnessPluginOptions(hostEnvironment, false, runtimeUrl);
         const runtimePath = hostEnvironment.CODEXHOST_HOST_RUNTIME_PATH;
         let runningTasksCount = (): number => 0;
+        let runningTasksList = (): readonly UpdateRunningTask[] => [];
+        let refreshRunningTasks = (): Promise<void> => Promise.resolve();
+        const activeWorkListeners = new Set<() => void>();
         const updateCoordinator =
           runtimePath && hasLauncherManagedUpdateRuntime(hostEnvironment, runtimePath)
             ? createHostUpdateCoordinator({
                 hostRuntimePath: runtimePath,
                 environment: hostEnvironment,
                 runningTaskCount: () => runningTasksCount(),
+                runningTasks: () => runningTasksList(),
+                refreshRunningTasks: () => refreshRunningTasks(),
+                onActiveWorkChanged: (listener) => {
+                  activeWorkListeners.add(listener);
+                  return () => {
+                    activeWorkListeners.delete(listener);
+                  };
+                },
+                diagnose: (error) =>
+                  process.stderr.write(
+                    `codexhost restartWhenIdle failed: ${error instanceof Error ? error.message : String(error)}\n`,
+                  ),
                 background: { enabled: true },
+                readBackgroundStagingEnabled: () =>
+                  readUpdateBackgroundStagingPreference(hostEnvironment),
               })
             : undefined;
         const releaseAnnouncement = new HostReleaseAnnouncement(
@@ -226,20 +249,76 @@ export async function runSharedHostService(
             return registry.register(api, { harnessCatalog: true });
           },
         });
+        runningTasksList = () =>
+          mergeUpdateRunningTasks([host, ...desktops].map((instance) => instance.runningTasks()));
+        refreshRunningTasks = async () => {
+          await Promise.allSettled(
+            [host, ...desktops].map((instance) => instance.refreshUnobservedActiveSubagents()),
+          );
+        };
         runningTasksCount = () =>
           new Set([
             ...official.officialRuntimeScope.owner.activeThreadIds,
             ...[host, ...desktops].flatMap((owner) => owner.runningThreadIds()),
           ]).size + (host.hostExtensions?.activeOperationCount() ?? 0);
+        const notifyActiveWorkChanged = () => {
+          for (const listener of [...activeWorkListeners]) listener();
+        };
+        const unsubscribeHostActivity = host.subscribeActiveWorkChanged(notifyActiveWorkChanged);
         const running = host.run();
         let stopping = false;
-        const stop = () => {
-          stopping = true;
+        let admissionClosed = false;
+        const beginShutdown = () => {
+          admissionClosed = true;
+          owner.beginShutdown();
+          host.beginShutdown();
+          for (const desktop of desktops) desktop.beginShutdown();
+        };
+        const closeAll = () => {
           for (const desktop of desktops) desktop.close();
           host.close();
           owner.close();
         };
-        void running.catch(stop);
+        const stop = async (stopOptions?: { reason?: string }) => {
+          if (stopping) return;
+          stopping = true;
+          beginShutdown();
+          const intent = updateCoordinator?.resolvePendingUpdateIntent
+            ? await updateCoordinator.resolvePendingUpdateIntent()
+            : (updateCoordinator?.pendingUpdateIntent?.() ?? null);
+          const isUpdateShutdown = stopOptions?.reason === "update" || intent !== null;
+          if (isUpdateShutdown) {
+            const nowMs = Date.now();
+            const desktopList = [...desktops];
+            const desktopSnapshots = await Promise.all(
+              desktopList.map((desktop) =>
+                desktop.captureInterruptedThreadsSnapshot(nowMs).catch(() => []),
+              ),
+            );
+            const desktopExternalThreads = desktopList.flatMap((desktop) =>
+              desktop.claimExternalThreadsForUpdateShutdown(),
+            );
+            await host
+              .prepareForUpdateShutdown({
+                fromVersion: intent?.fromVersion ?? "0.0.0",
+                toVersion: intent?.toVersion ?? "0.0.0",
+                autoResume: intent?.autoResume ?? true,
+                dataDirectory: env.CODEXHOST_DATA_DIR,
+                additionalThreads: desktopSnapshots.flat(),
+                additionalExternalThreads: desktopExternalThreads,
+              })
+              .catch((error: unknown) => {
+                process.stderr.write(
+                  `codexhost update recovery shutdown failed: ${error instanceof Error ? error.message : String(error)}\n`,
+                );
+              });
+          }
+          closeAll();
+        };
+        const onSignal = () => {
+          void stop();
+        };
+        void running.catch(onSignal);
         const desktopOptions = {
           environment: hostEnvironment,
           runtimeUrl,
@@ -260,16 +339,17 @@ export async function runSharedHostService(
           register: (api: DelegationControlRegistration) => registry.register(api),
           connected: desktops,
           running: desktopRuns,
+          onActiveWorkChanged: notifyActiveWorkChanged,
         };
         let channel: Awaited<ReturnType<typeof startClientChannelServer>> | undefined;
         let console: Awaited<ReturnType<typeof startConsoleControlServer>> | undefined;
         let remoteListener: ReturnType<typeof createRemoteAppServerWebSocketListener> | undefined;
         const supervisor = watchRemoteListenerSupervisor({
-          onLost: stop,
+          onLost: onSignal,
           supervisorRequired: true,
         });
-        process.once("SIGTERM", stop);
-        process.once("SIGINT", stop);
+        process.once("SIGTERM", onSignal);
+        process.once("SIGINT", onSignal);
         try {
           channel = await startClientChannelServer({
             environment: env,
@@ -278,7 +358,8 @@ export async function runSharedHostService(
             nativeSession: (streams) => nativeRelaySession(official.officialRuntimeScope, streams),
             externalSession: (streams) => owner.createSession(streams),
             shutdown: {
-              isStopping: () => stopping,
+              isStopping: () => stopping || admissionClosed,
+              beginStop: beginShutdown,
               runningTasks: () => runningTasksCount(),
               stop,
             },
@@ -286,7 +367,8 @@ export async function runSharedHostService(
               sharedHostDesktop(desktopOptions, streams, request),
             target: {
               clientEvents: host.clientEvents,
-              handleClientRequest: (method, params) => host.handleClientRequest(method, params),
+              handleClientRequest: (method, params, requestOptions) =>
+                host.handleClientRequest(method, params, requestOptions),
               clientSnapshot: (id, snapshotOptions) => host.clientSnapshot(id, snapshotOptions),
               followNativeThread: (id) => host.followNativeThread(id),
               respondClient: (input) => host.respondClient(input),
@@ -324,13 +406,15 @@ export async function runSharedHostService(
           await ready("ready\n");
           return await running;
         } finally {
+          unsubscribeHostActivity();
           await availabilityCache.flush();
           productTelemetry.close();
           updateCoordinator?.dispose?.();
           supervisor.close();
-          process.removeListener("SIGTERM", stop);
-          process.removeListener("SIGINT", stop);
-          stop();
+          process.removeListener("SIGTERM", onSignal);
+          process.removeListener("SIGINT", onSignal);
+          stopping = true;
+          closeAll();
           await Promise.allSettled([channel?.close(), console?.close(), remoteListener?.close()]);
           try {
             await running;
@@ -343,6 +427,7 @@ export async function runSharedHostService(
       },
     });
   } finally {
+    usageStatistics.close();
     prices.close();
     await store.close();
   }

@@ -10,6 +10,7 @@ final class CodexHostAppDelegate: NSObject, UIApplicationDelegate, UNUserNotific
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        MobileDownloadStore.cleanupTemporaryDownloads()
         UNUserNotificationCenter.current().delegate = self
         Task { @MainActor in
             PushNotificationManager.shared.start()
@@ -112,6 +113,9 @@ final class PushNotificationManager: ObservableObject {
 
     var onSendTestRequest: ((String) -> Bool)?
     var onSyncRegistrationNow: (() -> Void)?
+    var onUnregisterActiveHost: ((UUID, String) async -> Bool)?
+
+    private let authClient = AuthSessionClient()
 
     private var deepLinkHandler: ((NotificationDeepLink) -> Void)?
     private var bufferedDeepLink: NotificationDeepLink?
@@ -203,7 +207,7 @@ final class PushNotificationManager: ObservableObject {
     func refreshSystemPermissions() {
         liveActivityManager.refreshAuthorizationStatus()
         isRegisteredForRemoteNotifications = UIApplication.shared.isRegisteredForRemoteNotifications
-        if preferences.enabled || preferences.liveActivityEnabled {
+        if !preferences.shouldUnregister {
             UIApplication.shared.registerForRemoteNotifications()
         }
         Task { @MainActor [weak self] in
@@ -211,9 +215,6 @@ final class PushNotificationManager: ObservableObject {
             guard let self else { return }
             self.authorizationStatus = settings.authorizationStatus
             self.isRegisteredForRemoteNotifications = UIApplication.shared.isRegisteredForRemoteNotifications
-            if self.preferences.enabled || self.preferences.liveActivityEnabled {
-                UIApplication.shared.registerForRemoteNotifications()
-            }
         }
     }
 
@@ -311,6 +312,12 @@ final class PushNotificationManager: ObservableObject {
         lastRegistrationError = nil
         isRegisteredForRemoteNotifications = UIApplication.shared.isRegisteredForRemoteNotifications
         guard let normalized = ApnsTokenFormatting.normalizeHexToken(hexToken) else { return }
+        // APNs may confirm the same token after the host dropped its registration.
+        // A fresh system callback must reach the host even if the last JSON is identical.
+        if normalized == alertToken {
+            if !preferences.shouldUnregister { onSyncRegistrationNow?() }
+            return
+        }
         alertToken = normalized
         bumpRegistrationRevision()
     }
@@ -476,6 +483,64 @@ final class PushNotificationManager: ObservableObject {
         testTimeoutTask?.cancel()
         testTimeoutTask = nil
         testState = .idle
+    }
+
+    /// Best-effort short-timeout `codexhost/apnsUnregister` before removing host credentials.
+    /// Never throws or blocks local deletion if a computer is offline or unreachable.
+    func bestEffortUnregister(
+        profiles: [(profile: HostProfile, token: String?)],
+        activeHostID: UUID?,
+        timeoutSeconds: TimeInterval = 2.5
+    ) async {
+        guard !profiles.isEmpty else { return }
+        let targetDeviceId = deviceId
+        let unregisterActive = onUnregisterActiveHost
+        let client = authClient
+
+        let fallbackUnregister: @Sendable (HostProfile, String?) async -> Void = { profile, token in
+            if let relayV2 = profile.relayV2,
+               let token,
+               !token.isEmpty {
+                _ = await RelayV2OneShotHttpClient.unregisterApns(
+                    relayV2: relayV2,
+                    accessKey: token,
+                    deviceId: targetDeviceId,
+                    timeoutSeconds: timeoutSeconds
+                )
+                return
+            }
+            if profile.relayV2 == nil,
+               let origin = profile.parsedOrigin,
+               let token,
+               !token.isEmpty {
+                await client.unregisterApns(
+                    origin: origin,
+                    token: token,
+                    deviceId: targetDeviceId,
+                    timeoutSeconds: timeoutSeconds
+                )
+            }
+        }
+
+        await withTaskGroup(of: Void.self) { group in
+            for (profile, token) in profiles {
+                if let activeHostID, profile.id == activeHostID, let unregisterActive {
+                    group.addTask { @MainActor in
+                        let handled = await unregisterActive(profile.id, targetDeviceId)
+                        if !handled {
+                            await fallbackUnregister(profile, token)
+                        }
+                    }
+                    continue
+                }
+                if let token, !token.isEmpty, profile.relayV2 != nil || profile.parsedOrigin != nil {
+                    group.addTask {
+                        await fallbackUnregister(profile, token)
+                    }
+                }
+            }
+            await group.waitForAll()
+        }
     }
 
     func openSystemNotificationSettings() {

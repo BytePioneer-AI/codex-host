@@ -5,11 +5,38 @@ export type ShellNotificationPermission = "granted" | "denied" | "prompt" | "uns
 /** Reminder style once native-shell notifications are enabled. */
 export type ShellNotificationMode = "banner" | "badge" | "both";
 
-/** Built-in and special notification sound options offered by the desktop shell. */
+// A standalone Web build can also run against a shell from before platform-specific sounds.
+export const LEGACY_NOTIFICATION_SOUNDS = [
+  "system",
+  "none",
+  "chime",
+  "bell",
+  "ping",
+  "pop",
+  "drop",
+  "custom",
+] as const;
+export const SHELL_BUILTIN_SOUNDS = [
+  "default",
+  "classic",
+  "Basso",
+  "Glass",
+  "Ping",
+  "Pop",
+  "Purr",
+  "Tink",
+] as const;
+export type ShellBuiltinSound = (typeof SHELL_BUILTIN_SOUNDS)[number];
 export type ShellNotificationSoundPreset =
-  "system" | "none" | "chime" | "bell" | "ping" | "pop" | "drop" | "custom";
+  (typeof LEGACY_NOTIFICATION_SOUNDS)[number] | ShellBuiltinSound;
+
+export interface ShellBuiltinSoundOption {
+  readonly sound: ShellBuiltinSound;
+  readonly available: boolean;
+}
 
 export interface ShellNotificationSoundConfig {
+  readonly builtinSounds?: readonly ShellBuiltinSoundOption[];
   readonly sound: ShellNotificationSoundPreset;
   readonly soundVolume: number;
   readonly customSoundPath: string | null;
@@ -30,6 +57,7 @@ export interface ShellNotificationState {
   readonly badgeSupported?: boolean;
   /** Absent or false on shells that predate configurable notification sounds. */
   readonly soundSupported?: boolean;
+  readonly builtinSounds?: readonly ShellBuiltinSoundOption[];
   readonly sound?: ShellNotificationSoundPreset;
   readonly soundVolume?: number;
   readonly customSoundPath?: string | null;
@@ -46,6 +74,8 @@ export interface ShellNotificationPayload {
 }
 
 export interface ShellNotificationClickPayload {
+  readonly hostId?: string;
+  readonly hostName?: string;
   readonly sessionId?: string;
   readonly roomId?: string;
 }
@@ -55,8 +85,16 @@ export interface ShellNotificationHandoffPayload {
   readonly viewingRoomId?: string | null;
 }
 
+/** A session behind the application icon badge number; the macOS Dock menu lists it. */
+export interface ShellBadgeSession {
+  readonly sessionId: string;
+  readonly title: string;
+  /** Waits for an answer or approval; otherwise it finished unread. */
+  readonly waiting: boolean;
+}
+
 export interface ShellNotificationBridge {
-  getState(): Promise<ShellNotificationState>;
+  getState(includeSounds?: boolean): Promise<ShellNotificationState>;
   requestPermission(): Promise<ShellNotificationPermission>;
   setEnabled(enabled: boolean): Promise<boolean>;
   send(payload: ShellNotificationPayload): Promise<boolean>;
@@ -69,7 +107,7 @@ export interface ShellNotificationBridge {
   /** Opens the native file picker for selecting a custom notification audio file. */
   pickSoundFile?(): Promise<string | null>;
   /** Shows the unread session count on the application icon; `0` clears it. */
-  setBadgeCount?(count: number): Promise<boolean>;
+  setBadgeCount?(count: number, sessions?: readonly ShellBadgeSession[]): Promise<boolean>;
   /** Signals the desktop shell that live Web notification delivery is connected and ready for handoff. */
   notifyReady?(handoff?: ShellNotificationHandoffPayload): Promise<void>;
   onClick(listener: (payload: ShellNotificationClickPayload) => void): () => void;
@@ -81,18 +119,43 @@ interface AndroidNotificationPort {
   onmessage: ((event: MessageEvent<string>) => void) | null;
 }
 
-export type AndroidNotificationReceipt = "received" | "opened" | "cancelled" | "retry";
+export type MobileNotificationReceipt = "received" | "opened" | "cancelled" | "retry";
 
-export interface AndroidNotificationClickHandlers {
+export interface MobileNotificationClickHandlers {
   readonly lifetimeSignal: AbortSignal;
   readonly beginNavigation: () => AbortSignal;
   readonly openRoom: (roomId: string, onSuperseded?: () => void) => void;
   readonly navigateSession: (
     sessionId: string,
     navigation: AbortSignal,
-    receipt: (result: AndroidNotificationReceipt) => void,
+    receipt: (result: MobileNotificationReceipt) => void,
   ) => void;
   readonly openLegacyNotification: (payload: ShellNotificationClickPayload) => void;
+}
+
+/** iOS and Android Relay taps follow the same navigation and supersession rules. */
+export function openMobileNotificationTarget(
+  handlers: MobileNotificationClickHandlers,
+  { roomId, sessionId }: ShellNotificationClickPayload,
+  receipt: (result: MobileNotificationReceipt) => void,
+  trackSupersession: boolean,
+): void {
+  const cancel = (): void => receipt("cancelled");
+  if (roomId) {
+    handlers.openRoom(roomId, trackSupersession ? cancel : undefined);
+    receipt("received");
+  } else if (sessionId) {
+    const navigation = handlers.beginNavigation();
+    handlers.navigateSession(sessionId, navigation, (result) => {
+      receipt(result);
+      if (trackSupersession && (result === "received" || result === "retry")) {
+        if (navigation.aborted) cancel();
+        else navigation.addEventListener("abort", cancel, { once: true });
+      }
+    });
+  } else {
+    cancel();
+  }
 }
 
 export interface AndroidNotificationBridge {
@@ -101,30 +164,22 @@ export interface AndroidNotificationBridge {
 }
 
 export function createAndroidNotificationBridge(
-  handlers: AndroidNotificationClickHandlers,
+  handlers: MobileNotificationClickHandlers,
 ): AndroidNotificationBridge | undefined {
   const port = getAndroidNotificationPort();
   if (port === undefined) return undefined;
   port.postMessage("receipts:v2");
   const openTarget = (target: string, deliveryId: string): void => {
     const relay = deliveryId.startsWith("relay-");
-    const receipt = (result: AndroidNotificationReceipt): void => {
+    const receipt = (result: MobileNotificationReceipt): void => {
       if (handlers.lifetimeSignal.aborted) return;
       const legacy = !relay && (result === "opened" || result === "retry");
       port.postMessage((legacy ? "received" : result) + ":" + deliveryId);
     };
-    const cancel = (): void => receipt("cancelled");
     if (target.startsWith("room:") && target.length > 5) {
-      handlers.openRoom(target.slice(5), relay ? cancel : undefined);
-      receipt("received");
+      openMobileNotificationTarget(handlers, { roomId: target.slice(5) }, receipt, relay);
     } else if (target.startsWith("session:") && target.length > 8) {
-      const navigation = handlers.beginNavigation();
-      handlers.navigateSession(target.slice(8), navigation, (result) => {
-        receipt(result);
-        if (relay && (result === "received" || result === "retry")) {
-          navigation.addEventListener("abort", cancel, { once: true });
-        }
-      });
+      openMobileNotificationTarget(handlers, { sessionId: target.slice(8) }, receipt, relay);
     }
   };
   return {
@@ -160,6 +215,7 @@ export interface MobileApnsPreferences {
 export interface ApnsRegistrationSyncPayload {
   readonly action?: "register" | "unregister";
   readonly deviceId: string;
+  readonly requestId?: string;
   readonly alertToken?: string;
   readonly pushToStartToken?: string;
   readonly activityToken?: string;
@@ -187,9 +243,19 @@ export interface MobileNotificationsBridge {
   onRegistrationChange(listener: (payload: ApnsRegistrationSyncPayload) => void): () => void;
   onTestRequest(listener: (req: { deviceId: string }) => void): () => void;
   reportTestResult(result: { ok: boolean; sent: number; reason?: string }): void;
-  reportRegistrationSync?(result: { ok: boolean; reason?: string }): void;
+  reportRegistrationSync?(result: {
+    ok: boolean;
+    reason?: string;
+    hostId?: string;
+    action?: "register" | "unregister";
+    requestId?: string;
+  }): void;
   onNotificationClick(
-    listener: (payload: { sessionId?: string; roomId?: string }) => void,
+    listener: (
+      payload: ShellNotificationClickPayload,
+      confirm?: (result: "opened" | "cancelled") => void,
+    ) => void,
+    protocol?: "receipts:v2",
   ): () => void;
   updateForegroundState?(state: MobileForegroundState): void;
 }
@@ -201,6 +267,10 @@ type NativeShellWindow = Window & {
   __codexhostSetMediaActivity?: (source: string, active: boolean) => void;
   __CODEXHOST_DESKTOP_SHELL__?: boolean;
   __CODEXHOST_NATIVE_SHELL__?: boolean;
+  __CODEXHOST_RELAY_V2__?: {
+    readonly hostId?: string;
+    getState?: () => { readonly hostId?: string };
+  };
   __codexhostMobileHostSwitcher?: unknown;
   __codexhostAndroidHostSwitcher?: unknown;
 };
@@ -273,15 +343,71 @@ export function isNativeShell(
   );
 }
 
+export function shouldHandleServiceWorkerSessionOpen(
+  data:
+    | {
+        readonly type?: string;
+        readonly hostId?: string;
+        readonly hostBindingMissing?: boolean;
+      }
+    | null
+    | undefined,
+  options: {
+    readonly targetWindow?: Window | undefined;
+    readonly currentHostId?: string | undefined;
+  } = {},
+): boolean {
+  if (data?.type !== "codexhost/open-session") return false;
+  const win = (options.targetWindow ?? (typeof window === "undefined" ? undefined : window)) as
+    NativeShellWindow | undefined;
+  const relayBridge = win?.__CODEXHOST_RELAY_V2__;
+  const inRelayV2Shell = relayBridge !== undefined;
+  const resolvedCurrentHostId = (
+    options.currentHostId ??
+    relayBridge?.hostId ??
+    relayBridge?.getState?.()?.hostId ??
+    ""
+  ).trim();
+  const incomingHostId = typeof data.hostId === "string" ? data.hostId.trim() : "";
+
+  if (inRelayV2Shell) {
+    if (data.hostBindingMissing === true || incomingHostId.length === 0) return false;
+    if (resolvedCurrentHostId.length === 0) return false;
+    return incomingHostId === resolvedCurrentHostId;
+  }
+
+  if (incomingHostId.length > 0 && resolvedCurrentHostId.length > 0) {
+    return incomingHostId === resolvedCurrentHostId;
+  }
+  return true;
+}
+
 export function listenServiceWorkerSessionOpen(
   openNotification: (payload: ShellNotificationClickPayload) => void,
+  options: { readonly currentHostId?: () => string | undefined } = {},
 ): (() => void) | undefined {
   if (getShellNotificationBridge() !== undefined || !("serviceWorker" in navigator)) {
     return undefined;
   }
   const onMessage = (event: MessageEvent): void => {
-    const data = event.data as { type?: string; sessionId?: string; roomId?: string } | undefined;
-    if (data?.type === "codexhost/open-session") openNotification(data);
+    const data = event.data as
+      | {
+          type?: string;
+          hostId?: string;
+          hostName?: string;
+          hostBindingMissing?: boolean;
+          sessionId?: string;
+          roomId?: string;
+        }
+      | undefined;
+    if (
+      !shouldHandleServiceWorkerSessionOpen(data, {
+        currentHostId: options.currentHostId?.(),
+      })
+    ) {
+      return;
+    }
+    if (data !== undefined) openNotification(data);
   };
   navigator.serviceWorker.addEventListener("message", onMessage);
   return () => navigator.serviceWorker.removeEventListener("message", onMessage);

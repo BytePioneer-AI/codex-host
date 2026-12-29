@@ -26,6 +26,7 @@ class TreeHost extends FakeChChannel {
   handoffs: Record<string, { sourceThreadId: string; createdAtMs: number }> = {};
   pageIds: Set<string> | undefined;
   failures = new Set<string>();
+  pathOnlyArchives = new Set<string>();
   override async request<T>(method: string, params: Record<string, unknown>): Promise<T> {
     if (method === "codexhost/thread/tree/read") {
       this.requests.push({ method, params: structuredClone(params) });
@@ -68,7 +69,13 @@ class TreeHost extends FakeChChannel {
     }
     if (method === "thread/read") {
       const value = result as { thread: { archived?: boolean } };
-      value.thread.archived = this.archivedIds.has(String(params.threadId));
+      const id = String(params.threadId);
+      if (this.pathOnlyArchives.has(id)) {
+        delete value.thread.archived;
+        Object.assign(value.thread, { path: "C:\\codex\\archived_sessions\\rollout.jsonl" });
+      } else {
+        value.thread.archived = this.archivedIds.has(id);
+      }
     }
     return result;
   }
@@ -767,6 +774,77 @@ it("supplements historical native ancestors via ownership/list without calling t
   );
   assert.equal(host.snapshots, snapshotsBefore);
   assert.equal(host.threads.get(parent.id)?.name, "Renamed native parent");
+});
+
+it("hides a path-only archived Codex ancestor from the root page while retaining its edge", async (t) => {
+  const { host, add, list, workspaces } = fixture(t);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const child = add("native-child");
+  host.parents[child.id] = parent.id;
+  host.pathOnlyArchives.add(parent.id);
+  host.pageIds = new Set([child.id]);
+  const page = await list();
+  assert.ok(workspaces.archivedSessionIds().includes(parent.id));
+  assert.ok(!page.items.some((item) => item.sessionId === parent.id));
+  assert.equal(
+    page.items.find((item) => item.sessionId === child.id)?.projections.values.threadTreeParent,
+    parent.id,
+  );
+});
+
+it("keeps path-only Codex archives out of cold and cached child pages without losing their parent", async (t) => {
+  const { host, add, list, workspaces } = fixture(t);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const archived = add("native-z-archived");
+  const live = add("native-a-live");
+  host.parents = { [archived.id]: parent.id, [live.id]: parent.id };
+  host.pageIds = new Set([parent.id]);
+  host.pathOnlyArchives.add(archived.id);
+  await list();
+  const query = { parentSessionId: parent.id };
+  const first = await list(query);
+  assert.ok(!first.items.some((item) => item.sessionId === archived.id));
+  assert.ok(first.items.some((item) => item.sessionId === live.id));
+  assert.equal(
+    first.items.find((item) => item.sessionId === parent.id)?.projections.values
+      .threadTreeDescendantCount,
+    1,
+  );
+  assert.ok(workspaces.archivedSessionIds().includes(archived.id));
+  const cached = await list(query);
+  assert.ok(!cached.items.some((item) => item.sessionId === archived.id));
+  const all = await list({ ...query, includeArchived: true });
+  assert.equal(
+    all.items.find((item) => item.sessionId === archived.id)?.projections.values.threadTreeParent,
+    parent.id,
+  );
+});
+
+it("restores an off-page archived child and its count after an unarchive notification", async (t) => {
+  const { host, add, list, workspaces } = fixture(t);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const child = add("native-child");
+  host.parents[child.id] = parent.id;
+  host.pageIds = new Set([parent.id]);
+  host.pathOnlyArchives.add(child.id);
+  await list();
+  const query = { parentSessionId: parent.id };
+  await list(query);
+  assert.ok(workspaces.archivedSessionIds().includes(child.id));
+
+  host.pathOnlyArchives.delete(child.id);
+  host.changed(child.id, "thread/unarchived");
+  const head = await list();
+  const restored = await list(query);
+  assert.ok(restored.items.some((item) => item.sessionId === child.id));
+  assert.equal(
+    head.items.find((item) => item.sessionId === parent.id)?.projections.values
+      .threadTreeDescendantCount,
+    1,
+  );
 });
 
 it("paginates local descendants stably across archived discoveries without skipping live rows and propagates transient read errors", async (t) => {

@@ -73,6 +73,26 @@ describe("serializeTableForClipboard", () => {
       "<table><thead><tr><th>Expr</th><th>Value</th></tr></thead><tbody><tr><td>Inline $x$</td><td>$|y|$</td></tr><tr><td>Display</td><td>$$a + b$$</td></tr><tr><td>Literal</td><td>a\\|b</td></tr></tbody></table>",
     );
   });
+
+  it("preserves rendered <br> elements as line breaks while keeping literal <code>&lt;br&gt;</code>", () => {
+    const table = document.createElement("table");
+    table.innerHTML = `
+      <thead>
+        <tr><th>Multi</th><th>Code</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>line1<br>line2<br>line3</td><td><code>&lt;br&gt;</code></td></tr>
+      </tbody>
+    `;
+
+    const result = serializeTableForClipboard(table);
+    expect(result.text).toBe(
+      ["| Multi | Code |", "| --- | --- |", "| line1<br>line2<br>line3 | <br> |"].join("\n"),
+    );
+    expect(result.html).toBe(
+      "<table><thead><tr><th>Multi</th><th>Code</th></tr></thead><tbody><tr><td>line1<br>line2<br>line3</td><td>&lt;br&gt;</td></tr></tbody></table>",
+    );
+  });
 });
 
 describe("MarkdownTable copy button", () => {

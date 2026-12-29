@@ -163,7 +163,7 @@ export interface SyncStorageBackend {
 | **WS2: Relay v2 双轨配额** | `feat/relay-v2-account-quota` | `services/relay-v2/**` | `pi`（Go 离线验签 + 双轨限流 + Web Shell 超额文案） |
 | **WS3: Web Server 账号与同步引擎** | `feat/web-server-account-sync` | `packages/shared-contracts/src/account*.ts`, `packages/web-server/src/account*.ts`, `packages/web-server/src/sync*.ts` 及接线 | `pi`（本地账号客户端 + `SyncStorageBackend` + Official R2 同步） |
 | **WS4: Web UI 账号与同步界面** | `feat/web-ui-account-sync` | `apps/web-ui/packages/client/ui-codexhost/**`（新设置页 + 侧边栏入口 + `en.json`/`zh.json`） | `antigravity`（前端 UI 与视觉） |
-| **WS5: 真实浏览器全链路模拟实测** | 集成验收分支 | 启动本地 `account-worker` + Go `relay-v2` + 隔离 `web-server`/`web-ui`，使用 `ego-browser` 真实点击验证 | `antigravity`（真实浏览器点击 + 双端同步 + 截图验收） |
+| **WS5: 真实浏览器全链路模拟实测** | 集成验收分支 | 启动本地 `account-worker` + Go `relay-v2` + 隔离 `web-server`/`web-ui`，使用 `codexhost browser` 真实点击验证 | `antigravity`（真实浏览器点击 + 双端同步 + 截图验收） |
 
 ---
 
@@ -229,4 +229,4 @@ export interface SyncStorageBackend {
 | **WS6: Account Worker 设备发现与配对中继** | `services/account-worker/**` | `0002_device_pairing.sql`、`src/devices.mjs`、全部 `/v1/devices/*` 接口、`local-dev-server.mjs` 迁移加载与跨账号隔离/级联清理单测 |
 | **WS7: Shared Contracts + Web Server 双向配对引擎** | `packages/shared-contracts/src/account.ts`、`packages/web-server/src/{device-pair-crypto,account-device-pairing,account-rpc,main}.ts` | 契约 Schema、ECDH+SAS+AES-GCM 模块、自适应心跳与双向配对编排、`PeerHostManager.introducePeer` 集成与双机单测 |
 | **WS8: Web UI 同账号设备列表与全局核对码弹窗** | `apps/web-ui/packages/client/ui-codexhost/**` | `AccountDevicesCard`（接入远程电脑页与账号设置页）、全局 `shell.overlay` 入站核对码确认弹窗、双语文案与单测 |
-| **WS9: 双机真实浏览器 E2E 实测** | `feat/account-and-cloud-sync` 集成后 | 双隔离实例 + 本地 Worker + `ego-browser` 真实点击：同账号发现 → 一键互联 → 双端一致 6 位核对码 → 同意后双向连通 + 零明文留存验证 |
+| **WS9: 双机真实浏览器 E2E 实测** | `feat/account-and-cloud-sync` 集成后 | 双隔离实例 + 本地 Worker + `codexhost browser` 真实点击：同账号发现 → 一键互联 → 双端一致 6 位核对码 → 同意后双向连通 + 零明文留存验证 |

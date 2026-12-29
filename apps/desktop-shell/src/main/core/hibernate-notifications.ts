@@ -22,6 +22,34 @@ const MAX_IDENTIFIER_CHARS = 128;
 const VALID_EVENT_ID_PATTERN = /^[\x21-\x7e]{1,128}$/u;
 const VALID_NOTIFICATION_KINDS = new Set(["turn", "approval", "question", "error", "test"]);
 
+/**
+ * Normalize SSE chunk line endings across TCP chunk boundaries so CRLF pairs split
+ * between chunks collapse to a single LF and lone CRs convert to LF.
+ */
+export function normalizeSseChunk(
+  chunk: string,
+  pendingCr: boolean,
+): { text: string; pendingCr: boolean } {
+  if (chunk.length === 0) {
+    return { text: "", pendingCr };
+  }
+  let input = chunk;
+  let prefix = "";
+  if (pendingCr) {
+    prefix = "\n";
+    if (input.startsWith("\n")) {
+      input = input.slice(1);
+    }
+  }
+  let nextPendingCr = false;
+  if (input.endsWith("\r")) {
+    nextPendingCr = true;
+    input = input.slice(0, -1);
+  }
+  const normalized = input.includes("\r") ? input.replace(/\r\n?/gu, "\n") : input;
+  return { text: prefix + normalized, pendingCr: nextPendingCr };
+}
+
 export type HibernateNotificationKind = "turn" | "approval" | "question" | "error" | "test";
 
 export interface HibernateNotificationMessage {
@@ -522,13 +550,16 @@ export class HibernateNotificationBridge {
           }
 
           let buffer = "";
+          let pendingCr = false;
           res.setEncoding("utf8");
 
           res.on("data", (chunk: string) => {
             if (!this.isCurrent(generation) || settledThisAttempt) {
               return;
             }
-            buffer += chunk.includes("\r") ? chunk.replace(/\r\n/gu, "\n") : chunk;
+            const normalized = normalizeSseChunk(chunk, pendingCr);
+            pendingCr = normalized.pendingCr;
+            buffer += normalized.text;
             if (Buffer.byteLength(buffer, "utf8") > MAX_SSE_BUFFER_BYTES) {
               handleDisconnect("frame_too_large");
               return;

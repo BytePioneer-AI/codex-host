@@ -1,13 +1,17 @@
 import { COMPOSER_SUGGESTION_METHOD, type ComposerSuggestion } from "@codexhost/shared-contracts";
+import {
+  COMPOSER_SUGGESTIONS_STORAGE_KEY,
+  composerSuggestionsEnabled,
+  storeComposerSuggestionsEnabled,
+} from "@deepseek-ai/dsh-api-session-controller/src/client/composer-suggestions-switch.ts";
 
-const STORAGE_KEY = "codexhost.composer-suggestions.enabled.v1";
+export { composerSuggestionsEnabled };
 
 const CONSUMER_ID = Symbol.for("codexhost.composer-suggestion.consumer.v1");
 
 const listeners = new Set<() => void>();
 const suggestions = new Map<string, ComposerSuggestion>();
 const activeThreads = new Set<string>();
-let fallbackEnabled: boolean | undefined;
 let feedAbort: AbortController | undefined;
 let feedReady = false;
 let feedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -36,32 +40,15 @@ function notify(): void {
   }
 }
 
-/** Opt-in composer suggestions; disabled by default because sampling may consume model quota. */
-export function composerSuggestionsEnabled(): boolean {
-  if (typeof window === "undefined") return fallbackEnabled ?? false;
-  try {
-    return window.localStorage.getItem(STORAGE_KEY) === "true";
-  } catch {
-    return fallbackEnabled ?? false;
-  }
-}
-
 export function setComposerSuggestionsEnabled(enabled: boolean): void {
-  fallbackEnabled = enabled;
-  try {
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(STORAGE_KEY, enabled ? "true" : "false");
-    }
-  } catch {
-    // Ignore storage errors in restricted browser contexts.
-  }
+  storeComposerSuggestionsEnabled(enabled);
   notify();
 }
 
 export function subscribeComposerSuggestions(listener: () => void): () => void {
   listeners.add(listener);
   const onStorage = (event: StorageEvent): void => {
-    if (event.key === null || event.key === STORAGE_KEY) notify();
+    if (event.key === null || event.key === COMPOSER_SUGGESTIONS_STORAGE_KEY) notify();
   };
   if (typeof window !== "undefined") window.addEventListener("storage", onStorage);
   return () => {
@@ -147,6 +134,7 @@ async function connectFeed(): Promise<void> {
       headers: { accept: "application/x-ndjson" },
       signal: controller.signal,
     });
+    if (response.status === 403) return;
     if (!response.ok || response.body === null)
       throw new Error("Composer suggestion feed unavailable");
     feedReady = true;

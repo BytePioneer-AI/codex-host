@@ -15,8 +15,10 @@ import {
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
   IconInspectOutlineRegular,
+  StateDot,
   TerminalBlock,
   TextShimmer,
+  useRowRunningFocus,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ToolCallViewProps } from "../../contract/slots.ts";
@@ -166,6 +168,10 @@ export const BashRow = memo(function BashRow({
         ? t("bash.stopped")
         : null;
   const running = state === "running" || state === "preparing";
+  const focus = useRowRunningFocus();
+  const shimmer = running && (focus === null ? true : focus.shimmer);
+  const trailingMeta = shimmer ? focus?.trailingMeta : undefined;
+  const effectiveIcon = running && !shimmer ? <StateDot state="ongoing" size={12} /> : icon;
   // CodexHost: running commands stream their output tail through a projection.
   const liveOutputs = (useProjection as unknown as (key: string) => unknown)(
     "codexhostToolOutput",
@@ -184,11 +190,11 @@ export const BashRow = memo(function BashRow({
     <IconChevronUpOutlineRegular className={css.chevron} />
   ) : expandable ? (
     <>
-      <span className={css.iconIdle}>{icon}</span>
+      <span className={css.iconIdle}>{effectiveIcon}</span>
       <IconChevronDownOutlineRegular className={clsx(css.chevron, css.chevronHover)} />
     </>
   ) : (
-    icon
+    effectiveIcon
   );
   return (
     <div className={css.card}>
@@ -207,7 +213,7 @@ export const BashRow = memo(function BashRow({
       >
         <span className={css.leading}>{leading}</span>
         {status !== null && <span className={css.visuallyHidden}>{status}</span>}
-        <TextShimmer active={running}>
+        <TextShimmer active={shimmer} className={css.content}>
           {!summary && (
             <>
               <TextShimmer className={clsx(css.title, failedCommand && css.errorSummary)}>
@@ -226,6 +232,9 @@ export const BashRow = memo(function BashRow({
             <TextShimmer>{settlementLine ?? normalSummary}</TextShimmer>
           </span>
         </TextShimmer>
+        {trailingMeta !== undefined && trailingMeta !== null && trailingMeta !== false && (
+          <span className={css.trailingMeta}>{trailingMeta}</span>
+        )}
       </div>
       {open && (
         <div className={css.bodyWrap}>

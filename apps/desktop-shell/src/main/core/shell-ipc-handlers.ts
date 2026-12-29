@@ -2,6 +2,8 @@ import { app, nativeTheme, shell } from "electron";
 
 import {
   ZOOM_LADDER,
+  type AppIconPreset,
+  type MenuBarIconPreset,
   type MenuBarIconStatePayload,
   type NativeDownloadController,
   type NativeNotificationController,
@@ -101,6 +103,7 @@ export interface ShellIpcBindingState {
   setMainVisible(visible: boolean): void;
   applyZoom(caller: IpcCallerInfo, nextPercent: number): Promise<ZoomStatePayload>;
   setMenuBarIconVisible(visible: boolean): MenuBarIconStatePayload;
+  setAppIcon?: (icon: AppIconPreset, menuBarIcon: MenuBarIconPreset) => void;
   onNotificationStreamHandoff?: (payload?: NotificationStreamHandoffPayload) => void;
   recordMainRendererMemorySample?: (sample: unknown, rendererPid: number | null) => void;
 }
@@ -278,6 +281,10 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
 
     windowAllowForeground: () => ctx.allowForeground(),
 
+    windowSetAppIcon: (icon: AppIconPreset, menuBarIcon: MenuBarIconPreset) => {
+      ctx.setAppIcon?.(icon, menuBarIcon);
+    },
+
     windowSetTheme: (_caller: IpcCallerInfo, theme: WindowThemeSource) => {
       nativeTheme.themeSource = theme;
     },
@@ -429,8 +436,8 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
     },
 
     notificationTakeClick: () => ctx.notifications.takePendingClick(),
-    notificationGetState: async () => {
-      const state = await ctx.notifications.getState();
+    notificationGetState: async (includeSounds) => {
+      const state = await ctx.notifications.getState(includeSounds);
       ctx.setNotificationFlags(
         state.enabled,
         state.enabled && (state.mode === "badge" || state.mode === "both"),
@@ -461,7 +468,8 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
     notificationPreviewSound: async (override?: NotificationSoundPatch) =>
       ctx.notifications.previewSound(override),
     notificationPickSoundFile: async () => ctx.notifications.pickSoundFile(),
-    notificationSetBadgeCount: async (count: number) => ctx.notifications.setBadgeCount(count),
+    notificationSetBadgeCount: async (count, sessions) =>
+      ctx.notifications.setBadgeCount(count, sessions),
     notificationSend: (payload: NotificationSendPayload) => ctx.notifications.send(payload),
     notificationStreamHandoff: (payload?: NotificationStreamHandoffPayload) => {
       ctx.onNotificationStreamHandoff?.(payload);
@@ -512,6 +520,8 @@ export function createShellIpcHandlers(ctx: ShellIpcBindingState): ShellIpcHandl
       ctx.setActiveSidebarTab(ctx.sidebar.hasActiveTab?.() ?? true);
     },
     sidebarBrowserNavigate: (tabId: string, url: string) => ctx.sidebar.navigate(tabId, url),
+    sidebarBrowserSetAnnotate: async (tabId, enabled) =>
+      ctx.sidebar.setAnnotate?.(tabId, enabled) ?? false,
     sidebarBrowserSetBounds: (tabId: string, bounds: SidebarBrowserBounds) =>
       ctx.sidebar.setBounds(tabId, bounds),
     sidebarBrowserNavAction: (tabId: string, action: SidebarBrowserNavAction) =>

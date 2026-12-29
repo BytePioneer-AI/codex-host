@@ -4,6 +4,7 @@ import {
 } from "@codexhost/shared-contracts";
 import {
   HARNESS_TRANSPORT_MODEL_ID_MAX_LENGTH,
+  MAX_WORKSPACE_ROOT_PATHS,
   harnessIdSchema,
   hostThreadIdSchema,
   hostTurnIdSchema,
@@ -12,6 +13,7 @@ import {
   nativeTurnRefSchema,
   threadRoleSnapshotSchema,
   threadScheduleRefSchema,
+  threadTitleSourceSchema,
   type HarnessId,
   type HostThreadId,
   type HostTurnId,
@@ -76,6 +78,7 @@ const storedThreadCoreV1Shape = {
   cwd: nonBlankTextSchema.max(16_384),
   title: z.string().max(4_096),
   titleIsPromptFallback: z.literal(true).optional(),
+  titleSource: threadTitleSourceSchema.optional().catch(undefined),
   archived: z.boolean(),
   transportModelId: nonBlankTextSchema.max(HARNESS_TRANSPORT_MODEL_ID_MAX_LENGTH),
   ephemeral: z.boolean(),
@@ -175,6 +178,12 @@ const storedThreadMetadataFieldsShape = {
   /** Bounded first user message, independent of the official title. Empty means textless. */
   preview: z.string().max(4_096).optional(),
   projectId: nonBlankTextSchema.max(1_024).optional(),
+  /** Ordered workspace roots captured for non-project multi-root External Threads. */
+  runtimeWorkspaceRoots: z
+    .array(nonBlankTextSchema.max(16_384))
+    .max(MAX_WORKSPACE_ROOT_PATHS + 1)
+    .optional()
+    .catch(undefined),
   projectlessWorkspace: z
     .object({
       workspaceRoot: nonBlankTextSchema.max(16_384),
@@ -192,6 +201,7 @@ export const THREAD_METADATA_FIELDS = [
   "turnTimes",
   "preview",
   "projectId",
+  "runtimeWorkspaceRoots",
   "projectlessWorkspace",
   "daybreakEnabled",
   "gitInfo",
@@ -378,6 +388,7 @@ export interface ThreadMetadataPatch {
   cwd?: string;
   preview?: string | null;
   projectId?: string | null;
+  runtimeWorkspaceRoots?: readonly string[] | null;
   projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"] | null;
   daybreakEnabled?: boolean;
   gitInfo?: {
@@ -398,6 +409,7 @@ export interface CreateProvisionalThreadInput {
   ephemeral: boolean;
   historyMode: "legacy" | "paginated";
   projectId?: StoredThreadRecordV1["projectId"];
+  runtimeWorkspaceRoots?: readonly string[];
   projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
   roleSnapshot?: StoredThreadRecordV1["roleSnapshot"];
   scheduleRef?: StoredThreadRecordV1["scheduleRef"];
@@ -446,6 +458,13 @@ export interface ReplaceReadySessionAfterLastTurnInput {
   expectedNativeSessionRef: NativeSessionRef;
   nativeSessionRef: NativeSessionRef;
   turnMappings: StoredTurnMappingV1[];
+  removeFailedTurnIds?: readonly HostTurnId[];
 }
 
 export type ReplaceReadySessionPrefixInput = ReplaceReadySessionAfterLastTurnInput;
+
+export interface RemoveFailedTurnsInput {
+  hostThreadId: HostThreadId;
+  expectedRevision: number;
+  hostTurnIds: readonly HostTurnId[];
+}

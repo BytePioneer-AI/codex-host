@@ -13,6 +13,7 @@ import type { HostClientUpdate } from "@codexhost/desktop-control";
 import { serveChClientGateway } from "../src/ch-client-gateway.ts";
 import { ChRealtime } from "../src/ch-realtime.ts";
 import { ChThreadHistory } from "../src/ch-thread-history.ts";
+import { ChThreadView } from "../src/ch-thread-view.ts";
 import {
   injectUiCardEvents,
   syncLogWithUiCards,
@@ -818,5 +819,198 @@ describe("ClientChannel gateway & Peer Hub UI Cards passthrough", () => {
       toolResult.data as { meta: { codexhostOutput: Array<{ reference: { epoch: string } }> } }
     ).meta.codexhostOutput;
     assert.equal(refs[0]!.reference.epoch, log.epoch);
+  });
+
+  it("remaps in-flight tool sourceEventSeqs and activeAttempt.startedAfterSeq when UI card sync renumbers a live turn", () => {
+    const origin = 2 ** 40;
+    const baseTimeSec = Math.floor(Date.parse("2026-12-26T05:30:00.000Z") / 1000);
+    const thread = {
+      id: "thread-live-cards",
+      cwd: "/project",
+      createdAt: baseTimeSec,
+      updatedAt: baseTimeSec,
+      status: { type: "idle" as const },
+      turns: [],
+    };
+    const view = new ChThreadView(thread, "antigravity", () => {}, origin, origin);
+
+    const turn1 = {
+      id: "turn-1",
+      status: "completed" as const,
+      startedAt: baseTimeSec,
+      completedAt: baseTimeSec + 10,
+      items: [
+        { id: "u-1", type: "userMessage", content: [{ type: "text", text: "hi" }] },
+        { id: "a-1", type: "agentMessage", text: "done", phase: "final_answer" },
+      ],
+    };
+    view.update({ ...thread, turns: [turn1] });
+
+    // Three tail-anchored cards (e.g. unmatched turnId when all history is loaded) sit at Turn 1's tail.
+    const tailCards = [0, 1, 2].map((i) =>
+      makeCard({
+        cardId: `card-tail-${i}`,
+        scope: { kind: "thread", threadId: "thread-live-cards", turnId: `unmatched-${i}` },
+        createdAt: `2026-12-26T04:${String(10 + i).padStart(2, "0")}:00.000Z`,
+      }),
+    );
+    view.syncUiCards(tailCards, false);
+
+    // Turn 2 starts live with an in-progress commandExecution; tool/call is appended after the 3 tail cards.
+    const turn2Running = {
+      id: "turn-2",
+      status: "inProgress" as const,
+      startedAt: baseTimeSec + 20,
+      items: [
+        { id: "u-2", type: "userMessage", content: [{ type: "text", text: "run" }] },
+        {
+          id: "cmd-1",
+          type: "commandExecution",
+          command: "echo hi",
+          status: "inProgress",
+        },
+      ],
+    };
+    view.update({ ...thread, status: { type: "active" }, turns: [turn1, turn2Running] });
+    // Structural card sync moves the 3 tail cards after Turn 2's tool/call, shifting tool/call down by 3.
+    view.syncUiCards(tailCards, false);
+
+    // Command completes and a live narration block starts streaming, followed by another structural sync.
+    const turn2Streaming = {
+      ...turn2Running,
+      items: [
+        ...turn2Running.items.slice(0, 1),
+        {
+          id: "cmd-1",
+          type: "commandExecution",
+          command: "echo hi",
+          aggregatedOutput: "hi",
+          exitCode: 0,
+          status: "completed",
+        },
+        { id: "a-2", type: "agentMessage", text: "Working...", status: "inProgress" },
+      ],
+    };
+    view.update({ ...thread, status: { type: "active" }, turns: [turn1, turn2Streaming] });
+    view.syncUiCards(tailCards, false);
+
+    const activeAttempt = view.log.activeAttempt;
+    assert.ok(activeAttempt, "expected live narration attempt to stay active");
+    const step2Start = view.log.events.find(
+      (event) =>
+        event.type === "step/start" && (event.data as { turn?: number; step?: number }).step === 2,
+    );
+    assert.ok(step2Start, "expected step 2 start event");
+    assert.equal(activeAttempt.startedAfterSeq, step2Start.seq);
+
+    // Finish Turn 2 and run one final UI card sync.
+    const turn2Completed = {
+      ...turn2Streaming,
+      status: "completed" as const,
+      completedAt: baseTimeSec + 30,
+      items: [
+        turn2Streaming.items[0]!,
+        turn2Streaming.items[1]!,
+        { id: "a-2", type: "agentMessage", text: "Working... done.", phase: "final_answer" },
+      ],
+    };
+    view.update({ ...thread, status: { type: "idle" }, turns: [turn1, turn2Completed] });
+    view.syncUiCards(tailCards, false);
+
+    const toolCall = view.log.events.find(
+      (event) =>
+        event.type === "tool/call" && (event.data as { callId?: string }).callId === "cmd-1",
+    );
+    const toolResult = view.log.events.find(
+      (event) =>
+        event.type === "tool/result" &&
+        (event.data as { message?: { source?: { callId?: string } } }).message?.source?.callId ===
+          "cmd-1",
+    );
+    assert.ok(toolCall && toolResult);
+    assert.deepEqual(toolResult.sourceEventSeqs, [toolCall.seq]);
+    assert.ok(
+      toolCall.seq < toolResult.seq,
+      `expected tool/call (${toolCall.seq}) < tool/result (${toolResult.seq})`,
+    );
+
+    for (const event of view.log.events) {
+      for (const source of event.sourceEventSeqs ?? []) {
+        assert.ok(
+          source < event.seq,
+          `sourceEventSeqs must reference earlier events: ${source} >= current seq ${event.seq}`,
+        );
+      }
+    }
+  });
+
+  it("defers turnId-less cards older than the loaded pagination window until older turns are prepended", () => {
+    const origin = 2 ** 40;
+    const t1Start = Math.floor(Date.parse("2026-12-26T04:17:00.000Z") / 1000);
+    const t2Start = Math.floor(Date.parse("2026-12-26T05:30:00.000Z") / 1000);
+    const thread = {
+      id: "thread-paged-cards",
+      cwd: "/project",
+      createdAt: t1Start,
+      updatedAt: t2Start + 20,
+      status: { type: "idle" as const },
+      turns: [],
+    };
+    const turn1 = {
+      id: "turn-old",
+      status: "completed" as const,
+      startedAt: t1Start,
+      completedAt: t1Start + 120,
+      items: [
+        { id: "u-old", type: "userMessage", content: [{ type: "text", text: "first" }] },
+        { id: "a-old", type: "agentMessage", text: "first reply", phase: "final_answer" },
+      ],
+    };
+    const turn2 = {
+      id: "turn-new",
+      status: "completed" as const,
+      startedAt: t2Start,
+      completedAt: t2Start + 20,
+      items: [
+        { id: "u-new", type: "userMessage", content: [{ type: "text", text: "latest" }] },
+        { id: "a-new", type: "agentMessage", text: "latest reply", phase: "final_answer" },
+      ],
+    };
+    const olderCard = makeCard({
+      cardId: "card-older-page",
+      scope: { kind: "thread", threadId: "thread-paged-cards" },
+      createdAt: "2026-12-26T04:18:18.000Z",
+    });
+    const newerCard = makeCard({
+      cardId: "card-current-page",
+      scope: { kind: "thread", threadId: "thread-paged-cards" },
+      createdAt: "2026-12-26T05:30:10.000Z",
+    });
+
+    const view = new ChThreadView(thread, "antigravity", () => {}, origin, origin);
+    view.update({ ...thread, turns: [turn2] });
+    // Older history is still unloaded (deferUnmatchedTurns = true).
+    view.syncUiCards([olderCard, newerCard], true);
+
+    const cardIdsInitial = view.log.events
+      .filter(
+        (e) => (e.data as { source?: { kind?: string } }).source?.kind === UI_CARD_NODE_SOURCE_KIND,
+      )
+      .map((e) => (e.data as { source: { cardId: string } }).source.cardId);
+    assert.deepEqual(cardIdsInitial, ["card-current-page"]);
+
+    // Once the older page is prepended and no more history remains, the older card lands inside Turn 1.
+    view.prepend([turn1]);
+    view.syncUiCards([olderCard, newerCard], false);
+
+    const olderCardIdx = view.log.events.findIndex(
+      (e) => (e.data as { id?: string }).id === "ui-card:card-older-page",
+    );
+    const turn1EndIdx = view.log.events.findIndex((e) => e.type === "turn/end");
+    const newerCardIdx = view.log.events.findIndex(
+      (e) => (e.data as { id?: string }).id === "ui-card:card-current-page",
+    );
+    assert.ok(olderCardIdx > 0 && olderCardIdx < turn1EndIdx);
+    assert.ok(newerCardIdx > turn1EndIdx && newerCardIdx < view.log.events.length - 1);
   });
 });

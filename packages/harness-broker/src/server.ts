@@ -67,6 +67,7 @@ interface ServerSession {
   generation: number;
   owner: string;
   cwd: string;
+  additionalDirectories?: readonly string[];
   environment?: OpenSessionInput["environment"];
   nativeId?: string;
   nativeRef?: HarnessSession["initialState"]["nativeRef"];
@@ -901,6 +902,9 @@ export async function startHarnessBrokerServer(input: {
                 kind: "resume",
                 nativeRef: recovery.nativeRef,
                 cwd: recovery.cwd,
+                ...(recovery.additionalDirectories?.length
+                  ? { additionalDirectories: recovery.additionalDirectories }
+                  : {}),
                 ...(recovery.environment ? { environment: recovery.environment } : {}),
               }
             : parsed
@@ -1034,11 +1038,13 @@ export async function startHarnessBrokerServer(input: {
             };
           }
           const delayedCreateIdentity = openInput.kind === "create" && !nativeKey;
+          const additionalDirectories = openInput.additionalDirectories;
           const record: ServerSession = {
             id: openReservation,
             generation: 1,
             owner: state.id,
             cwd: openInput.cwd,
+            ...(additionalDirectories?.length ? { additionalDirectories } : {}),
             ...(openInput.environment ? { environment: openInput.environment } : {}),
             ...(nativeId ? { nativeId } : {}),
             ...(opened.value.initialState.nativeRef
@@ -1235,6 +1241,7 @@ export async function startHarnessBrokerServer(input: {
               turnId: command.turnId,
               commandId: command.commandId,
               ...(command.arguments ? { arguments: command.arguments } : {}),
+              composerSuggestions: command.composerSuggestions,
             })
           : { ok: false, error: harnessError("Commands unavailable", false) };
       }
@@ -1263,6 +1270,9 @@ export async function startHarnessBrokerServer(input: {
         const reopened = await input.adapter.open({
           kind: "resume",
           cwd: record.cwd,
+          ...(record.additionalDirectories?.length
+            ? { additionalDirectories: record.additionalDirectories }
+            : {}),
           nativeRef,
           ...(record.environment ? { environment: record.environment } : {}),
         });
@@ -1365,6 +1375,7 @@ export async function startHarnessBrokerServer(input: {
                 value: {
                   ready: true,
                   supportsRestoreSelection: true,
+                  supportsAdditionalDirectories: true,
                   supportsCreatePrewarm: true,
                 },
               });

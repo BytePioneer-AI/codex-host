@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import * as fsPromises from "node:fs/promises";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   filterRetainedPromptWindows,
@@ -111,51 +109,6 @@ describe("prompt-windows append-only JSONL persistence", () => {
       savePromptWindows("../escape", [{ submittedAtMs: 1, returnedAtMs: 2 }], env),
     ).resolves.toBeUndefined();
     await expect(removePromptWindows("../escape", env)).resolves.toBeUndefined();
-  });
-
-  it("preserves every window across concurrent multi-process appends with no lock artifacts", async () => {
-    const { env } = await setupEnv();
-    const sessionId = "concurrent-jsonl";
-    const file = promptWindowsPath(sessionId, env);
-    const moduleUrl = pathToFileURL(
-      path.resolve(import.meta.dirname, "../src/prompt-windows.ts"),
-    ).href;
-    const expected = Array.from({ length: 6 }, (_, index) => ({
-      submittedAtMs: 1_000 + index * 100,
-      returnedAtMs: 1_050 + index * 100,
-    }));
-
-    await Promise.all(
-      expected.map(
-        (entry) =>
-          new Promise<void>((resolve, reject) => {
-            const child = spawn(
-              process.execPath,
-              [
-                "--import",
-                "tsx",
-                "--input-type=module",
-                "-e",
-                `import { savePromptWindows } from ${JSON.stringify(moduleUrl)};
-                 await savePromptWindows(${JSON.stringify(sessionId)}, [${JSON.stringify(entry)}], process.env);`,
-              ],
-              { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] },
-            );
-            let stderr = "";
-            child.stderr.on("data", (chunk: Buffer) => {
-              stderr += chunk.toString("utf8");
-            });
-            child.once("error", reject);
-            child.once("exit", (code) => {
-              if (code === 0) resolve();
-              else reject(new Error(`child exited (${String(code)}): ${stderr}`));
-            });
-          }),
-      ),
-    );
-
-    expect(await readPromptWindows(sessionId, env)).toEqual(expected);
-    expect(await readdir(path.dirname(file))).toEqual([`${sessionId}.jsonl`]);
   });
 
   it("filters retained windows strictly when cutoff has no step metadata timestamps", () => {

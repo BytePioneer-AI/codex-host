@@ -141,6 +141,36 @@ describe("HistoricalImageCache", () => {
     expect(harness.revokedUrls).toEqual([url1]);
   });
 
+  it("keeps an evicted image alive for every lease waiting on the same load", async () => {
+    const harness = createHarness({ maxEntries: 1 });
+    cleanups.push(() => {
+      harness.dispose();
+      harness.restoreUrls();
+    });
+    const session = "sess-preview" as SessionId;
+    const { readAttachment } = harness.mountSession(session);
+    const a = makeRef("web-image:a.webp");
+    const b = makeRef("web-image:b.webp");
+
+    const [first, shared, next] = await Promise.all([
+      harness.cache.acquireLease(session, a),
+      harness.cache.acquireLease(session, a),
+      harness.cache.acquireLease(session, b),
+    ]);
+    expect(readAttachment).toHaveBeenCalledTimes(2);
+    expect(shared.url).toBe(first.url);
+    expect(harness.cache.peek(session, a)).toBeUndefined();
+    expect(harness.cache.peek(session, b)).toBe(next.url);
+    expect(harness.revokedUrls).toEqual([]);
+    first.release();
+    expect(harness.revokedUrls).toEqual([]);
+    shared.release();
+    expect(harness.revokedUrls).toEqual([first.url]);
+    next.release();
+    harness.dispose();
+    expect(harness.revokedUrls).toEqual([first.url, next.url]);
+  });
+
   it("enforces maxEntries and maxBytes LRU budgets and revokes evicted blob URLs", async () => {
     const harness = createHarness({ maxEntries: 2, maxBytes: 2500 });
     cleanups.push(() => {
@@ -1519,5 +1549,40 @@ describe("HistoricalImageCache", () => {
     harness.cache.seed("sess-retired-budget" as SessionId, secondRef, "blob:seed-second", 500);
     expect(harness.cache.peek("sess-retired-budget" as SessionId, firstRef)).toBeUndefined();
     expect(harness.revokedUrls).toEqual(["blob:test-2", "blob:test-1"]);
+  });
+
+  it("evicts unleased cached images on sustained window hidden while preserving active leases", async () => {
+    const fakeWindow = new EventTarget();
+    vi.stubGlobal("window", fakeWindow);
+    const harness = createHarness();
+    cleanups.push(() => {
+      vi.unstubAllGlobals();
+      harness.dispose();
+      harness.restoreUrls();
+    });
+    harness.mountSession("sess-hidden");
+    const leasedRef = makeRef("img-leased", { bytes: 512, width: 100, height: 100 });
+    const exposedUnleasedRef = makeRef("img-exposed", { bytes: 512, width: 100, height: 100 });
+    const unleasedRef = makeRef("img-unleased", { bytes: 512, width: 100, height: 100 });
+    harness.cache.seed("sess-hidden" as SessionId, leasedRef, "blob:leased-1", 512);
+    harness.cache.seed("sess-hidden" as SessionId, exposedUnleasedRef, "blob:exposed-1", 512);
+    harness.cache.seed("sess-hidden" as SessionId, unleasedRef, "blob:unleased-1", 512);
+
+    const lease = harness.cache.peekLease("sess-hidden" as SessionId, leasedRef);
+    expect(lease?.url).toBe("blob:leased-1");
+    // Regular unleased consumer (e.g. QueueThumb) reads via peek() without acquiring a lease.
+    expect(harness.cache.peek("sess-hidden" as SessionId, exposedUnleasedRef)).toBe(
+      "blob:exposed-1",
+    );
+
+    fakeWindow.dispatchEvent(new Event("codexhost:window-hidden-sustained"));
+    expect(harness.revokedUrls).toEqual(["blob:unleased-1"]);
+    expect(harness.cache.peek("sess-hidden" as SessionId, leasedRef)).toBe("blob:leased-1");
+    expect(harness.cache.peek("sess-hidden" as SessionId, exposedUnleasedRef)).toBe(
+      "blob:exposed-1",
+    );
+    expect(harness.cache.peek("sess-hidden" as SessionId, unleasedRef)).toBeUndefined();
+
+    lease?.release();
   });
 });

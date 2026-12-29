@@ -49,6 +49,7 @@
   width: 26px;
   height: 26px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -199,6 +200,7 @@
   width: 7px;
   height: 7px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-state-warn-primary);
 }
 

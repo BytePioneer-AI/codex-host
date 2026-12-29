@@ -217,6 +217,7 @@ it("lists current and earlier local seat Threads without requiring a tree edge",
   await nativeInitialize();
   const previous = hostThreadIdSchema.parse(await startPiThread(fixture));
   const room = await create([{ kind: "existing", threadId: previous }]);
+  expect(room).not.toHaveProperty("formerSeatHistoryVersion");
   const native = { id: "native-replacement", name: "New draft", status: { type: "idle" } };
   const rebind = call(GROUPS_REBIND_MEMBER_METHOD, {
     roomId: room.roomId,
@@ -1029,6 +1030,11 @@ it("stops after ten agent hops by default and clears the breaker on the next hum
     expect(messages.at(-1)).toMatchObject({
       senderType: "system",
       content: expect.stringContaining("10-hop limit"),
+      systemNotice: {
+        kind: "relay_limit",
+        reason: "hop",
+        limit: 10,
+      },
     });
   });
   const resumed = await post(roomId, `${formatGroupMemberMentionLink("a", "a")} resume`);
@@ -1916,6 +1922,184 @@ it("does not rebuild a non-empty external Thread that Desktop resumes after its 
     rmSync(workspace, { recursive: true, force: true });
   }
 });
+
+function deferNativeRefOnCreate(adapter: FakeHarnessAdapter) {
+  const realOpen = adapter.open.bind(adapter);
+  return vi.spyOn(adapter, "open").mockImplementation(async (input) => {
+    const opened = await realOpen(input);
+    if (input.kind === "create" && opened.ok && opened.value instanceof FakeHarnessSession) {
+      const session = opened.value;
+      const nativeRef = session.initialState.nativeRef;
+      const state = { ...session.initialState };
+      delete state.nativeRef;
+      (session as { initialState: typeof state }).initialState = state;
+      const realOutputs = session.outputs;
+      let committed = false;
+      const realExecute = session.execute.bind(session);
+      Object.defineProperty(session, "outputs", {
+        configurable: true,
+        value: (async function* () {
+          let injected = false;
+          for await (const output of realOutputs) {
+            if (committed && !injected) {
+              injected = true;
+              if (nativeRef) {
+                yield {
+                  kind: "event" as const,
+                  event: { type: "session.state.changed" as const, state: { ...state, nativeRef } },
+                };
+              }
+            }
+            yield output;
+          }
+        })(),
+      });
+      vi.spyOn(session, "execute").mockImplementation(async (command) => {
+        if (command.type === "turn.start") committed = true;
+        return realExecute(command);
+      });
+    }
+    return opened;
+  });
+}
+
+it("recovers a zero-turn deferred creating group seat across restart and commits nativeRef on first turn", async () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "codexhost-deferred-group-seat-"));
+  const makeAdapter = () =>
+    new FakeHarnessAdapter(
+      harnessIdSchema.parse("pi"),
+      undefined,
+      true,
+      true,
+      null,
+      harnessPermissionModeCatalogSchema.parse({
+        modes: [
+          { id: "ask", label: "Ask" },
+          { id: "edit", label: "Edit" },
+        ],
+        defaultModeId: "ask",
+      }),
+    );
+  try {
+    let adapter = makeAdapter();
+    let { fixture, call, post, read, started } = await setup({
+      externalAdapters: new Map([["pi", adapter]]),
+    });
+    deferNativeRefOnCreate(adapter);
+    const room = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Deferred Seat",
+        defaultCwd: workspace,
+        members: [
+          {
+            kind: "harness",
+            harnessId: "pi",
+            handle: "worker",
+            displayName: "Worker",
+            permissionModeId: "edit",
+          },
+        ],
+      }),
+    ).room;
+    const member = room.members[0]!;
+    const beforeRestart = await fixture.mappingStore.getThread(member.threadId);
+    expect(beforeRestart).toMatchObject({
+      state: "creating",
+      turnMappings: [],
+    });
+    expect(beforeRestart?.nativeSessionRef).toBeUndefined();
+    expect(beforeRestart?.pendingInjectedText).toBeUndefined();
+
+    const { mappingStoreDirectory } = fixture;
+    await closeFixture(fixture);
+    fixtures.splice(fixtures.indexOf(fixture), 1);
+
+    adapter = makeAdapter();
+    ({ fixture, post, read, started } = await setup({
+      mappingStoreDirectory,
+      externalAdapters: new Map([["pi", adapter]]),
+    }));
+    const openSpy = deferNativeRefOnCreate(adapter);
+    // Desktop opening the unloaded creating seat must succeed via create instead of -32079.
+    expect(
+      await fixture.host.handleClientRequest("thread/turns/list", {
+        threadId: member.threadId,
+        limit: 5,
+        sortDirection: "desc",
+      }),
+    ).toHaveProperty("result");
+    expect(openSpy.mock.calls.map(([input]) => input.kind)).toEqual(["create"]);
+
+    // Unload again by restarting so group wake must also recover the creating seat directly.
+    await closeFixture(fixture);
+    fixtures.splice(fixtures.indexOf(fixture), 1);
+
+    adapter = makeAdapter();
+    ({ fixture, post, read, started } = await setup({
+      mappingStoreDirectory,
+      externalAdapters: new Map([["pi", adapter]]),
+    }));
+    const wakeOpenSpy = deferNativeRefOnCreate(adapter);
+    await post(room.roomId, `${formatGroupMemberMentionLink("Worker", member.memberId)} hello`);
+    const turnId = await started(member.threadId);
+    const native = adapter.sessions[0]!;
+    native.appendText("Deferred seat replied");
+    native.succeedTurn();
+    await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+    await vi.waitFor(async () => {
+      expect((await read(room.roomId)).at(-1)).toMatchObject({
+        senderType: "agent",
+        content: "Deferred seat replied",
+      });
+    });
+    expect(wakeOpenSpy.mock.calls.map(([input]) => input.kind)).toEqual(["create"]);
+    const after = await fixture.mappingStore.getThread(member.threadId);
+    expect(after?.state).toBe("ready");
+    expect(after?.nativeSessionRef?.nativeSessionId).toBeTruthy();
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  { label: "archived", archived: true },
+  { label: "with failedTurns", failedTurns: true },
+  { label: "subagent", subagent: true },
+])(
+  "keeps returning -32079 for creating seat without nativeRef when $label",
+  async ({ archived, failedTurns, subagent }) => {
+    const { fixture } = await setup();
+    const threadId = hostThreadIdSchema.parse(randomUUID());
+    await fixture.mappingStore.createProvisional({
+      hostThreadId: threadId,
+      createRequestId: `synthetic-creating-${threadId}`,
+      harnessId: harnessIdSchema.parse("pi"),
+      cwd: tmpdir(),
+      title: "Broken creating",
+      transportModelId: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "legacy",
+      ...(subagent
+        ? {
+            subagent: {
+              parentHostThreadId: hostThreadIdSchema.parse(randomUUID()),
+              nativeSubagentId: "child",
+            },
+          }
+        : {}),
+    });
+    if (archived) await fixture.mappingStore.setArchived(threadId, true);
+    if (failedTurns) {
+      await fixture.mappingStore.saveFailedTurn(threadId, {
+        hostTurnId: hostTurnIdSchema.parse(randomUUID()),
+        error: "executionFailed",
+      });
+    }
+    expect(await fixture.host.handleClientRequest("thread/read", { threadId })).toEqual({
+      error: { code: -32079, message: "External Native Session is unavailable" },
+    });
+  },
+);
 
 it("passes through a transient resume failure, logs sanitized diagnostics, and retries the wake", async () => {
   const workspace = mkdtempSync(path.join(tmpdir(), "codexhost-resume-retry-"));
@@ -3835,6 +4019,13 @@ it("enforces custom maxAgentHops as a per-epoch total relay wake budget to curb 
     expect(messages.at(-1)).toMatchObject({
       senderType: "system",
       content: expect.stringContaining("3-wake limit"),
+      systemNotice: {
+        kind: "relay_limit",
+        reason: "budget",
+        limit: 3,
+        used: 2,
+        requested: 2,
+      },
     });
   });
 
@@ -4571,6 +4762,29 @@ it("clears disallowed queued peer relays when enabling or switching leader mode 
       true,
     ),
   );
+});
+
+it("creates groups with explicit fixed and disabled defaults without overriding leader behavior", async () => {
+  const { create } = await setup();
+  const members = [
+    { kind: "harness", harnessId: "pi", displayName: "Lead" },
+    { kind: "harness", harnessId: "pi", displayName: "Peer" },
+  ];
+  const disabled = await create(members, { leaderMemberIndex: 0, unmentionedMemberIndex: null });
+  expect(disabled.leaderMemberId).toBe(disabled.members[0]!.memberId);
+  expect(disabled.unmentionedMemberId).toBeUndefined();
+  expect(disabled.leaderSyncedDefaultMember).toBeUndefined();
+  for (const index of [0, 1]) {
+    const fixed = await create(members, { leaderMemberIndex: 0, unmentionedMemberIndex: index });
+    expect(fixed.unmentionedMemberId).toBe(fixed.members[index]!.memberId);
+    expect(fixed.leaderSyncedDefaultMember).toBeUndefined();
+  }
+  const noLeader = await create(members, { unmentionedMemberIndex: 1 });
+  expect(noLeader.leaderMemberId).toBeUndefined();
+  expect(noLeader.unmentionedMemberId).toBe(noLeader.members[1]!.memberId);
+  const follow = await create(members, { leaderMemberIndex: 0 });
+  expect(follow.unmentionedMemberId).toBe(follow.members[0]!.memberId);
+  expect(follow.leaderSyncedDefaultMember).toBe(true);
 });
 
 it("distinguishes leader-synced default reply members from user-pinned defaults across switches and clearing", async () => {
@@ -7480,8 +7694,6 @@ it("preserves memberId identity during CLI/turn dedup, serializes dedup inside r
   >();
   let memoryOnlyRoomId: string | null = null;
   const wrappedStore = {
-    listGroupRoomIds: async () => [...(await rawStore.listGroupRoomIds()), ...memoryRooms.keys()],
-    readFormerGroupSeatThreads: rawStore.readFormerGroupSeatThreads.bind(rawStore),
     listGroupRooms: async () => {
       const diskRooms = await rawStore.listGroupRooms();
       return [...diskRooms, ...memoryRooms.values().map((r) => structuredClone(r))];
@@ -8060,6 +8272,11 @@ it("surfaces external and official member turn failures as non-awakening system 
     expect(msgs[1]).toMatchObject({
       senderType: "system",
       content: "Alpha failed to reply: Antigravity does not offer model=gemini-4-neon",
+      systemNotice: {
+        kind: "member_reply_failed",
+        memberName: "Alpha",
+        reason: "Antigravity does not offer model=gemini-4-neon",
+      },
       mentionedMemberIds: [],
     });
   });
@@ -11572,4 +11789,465 @@ it("group room persists, updates, and clears room avatar via groups/create and g
     await call(GROUPS_GET_METHOD, { roomId: created.roomId }),
   );
   expect(reloaded.room?.avatar).toBeUndefined();
+});
+
+it("re-injects the Role card alongside the group header on the next wake after Codex compaction (#3167)", async () => {
+  const { fixture, call, create, post, read, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+  const roleRule =
+    "When asking a teammate to act, put @Name in your final reply and never end with [[NO_REPLY]].";
+  const role = rolesSaveResultSchema.parse(
+    await call(ROLES_SAVE_METHOD, {
+      slug: "coord",
+      name: "Coordinator",
+      description: "Coordinates group work",
+      instructions: roleRule,
+      harnessId: "codex",
+      avatar: "builtin:pm-otter",
+      accentColor: "mist",
+    }),
+  ).role;
+
+  const nativeSettings = {
+    thread: { id: "codex-group-compact", cwd: "/synthetic", name: "Coord" },
+    model: "gpt-5.4",
+    modelProvider: "openai",
+    reasoningEffort: "medium",
+    approvalPolicy: "on-request",
+    approvalsReviewer: "user",
+    sandbox: { type: "readOnly" },
+    cwd: "/synthetic",
+  };
+  const createPending = create([{ kind: "role", roleSlug: role.slug, displayName: "Coord" }], {
+    title: "Compaction Role Room",
+  });
+  const startParams = await nativeReply("thread/start", nativeSettings);
+  expect(startParams.developerInstructions).toContain(`<codexhost_role slug="${role.slug}"`);
+  await nativeReply("thread/name/set", {});
+  await nativeReply("thread/settings/update", {});
+  await nativeReply("thread/resume", nativeSettings);
+  const room = await createPending;
+  const coord = room.members[0]!;
+
+  const wakeAndComplete = async (message: string, turnId: string, reply: string) => {
+    await post(room.roomId, `${formatGroupMemberMentionLink("Coord", coord.memberId)} ${message}`);
+    const turnStart = await nativeReply("turn/start", {
+      turn: { id: turnId, status: "inProgress", items: [] },
+    });
+    const text = String((turnStart.input as Array<{ type: string; text?: string }>)[0]?.text ?? "");
+    writeRequest(fixture.official.stdout, {
+      method: "turn/completed",
+      params: {
+        threadId: "codex-group-compact",
+        turn: {
+          id: turnId,
+          status: "completed",
+          items: [{ type: "agentMessage", text: reply }],
+        },
+      },
+    });
+    await vi.waitFor(async () => expect((await read(room.roomId)).at(-1)?.content).toBe(reply));
+    return text;
+  };
+
+  const w1 = await wakeAndComplete("first task", "gt-1", "ack 1");
+  expect(w1).toContain("<codexhost_group ");
+  expect(w1).not.toContain("<codexhost_role ");
+
+  const w2 = await wakeAndComplete("second uncompacted", "gt-2", "ack 2");
+  expect(w2).not.toContain("<codexhost_role ");
+
+  writeRequest(fixture.official.stdout, {
+    method: "thread/compacted",
+    params: { threadId: "codex-group-compact" },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const w3 = await wakeAndComplete("third after compact", "gt-3", "ack 3");
+  expect(w3).toContain(
+    `<codexhost_role slug="${role.slug}" name="Coordinator">\n${roleRule}\n</codexhost_role>`,
+  );
+  expect(w3).toContain("<codexhost_group ");
+  expect(w3).toContain("Public group chat:");
+  expect(w3.indexOf("<codexhost_role ")).toBeLessThan(w3.indexOf("<codexhost_group "));
+
+  const w4 = await wakeAndComplete("fourth uncompacted", "gt-4", "ack 4");
+  expect(w4).not.toContain("<codexhost_role ");
+});
+
+it("persists opt-in lightweightMode on room create and update", async () => {
+  const { call, create } = await setup();
+  const created = await create([{ kind: "harness", harnessId: "pi" }], {
+    title: "Lightweight Room",
+    lightweightMode: true,
+  });
+  expect(created.lightweightMode).toBe(true);
+
+  const disabled = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, lightweightMode: false }),
+  ).room;
+  expect(disabled.lightweightMode).toBeUndefined();
+
+  const enabled = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, lightweightMode: true }),
+  ).room;
+  expect(enabled.lightweightMode).toBe(true);
+});
+
+it("wakes members of a lightweight room with only the messages routed to them", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [lead, eng, qa],
+    rosterVersion,
+  } = await create(
+    ["Lead", "Eng", "QA"].map((displayName) => ({
+      kind: "harness",
+      harnessId: "pi",
+      handle: displayName.toLowerCase(),
+      displayName,
+    })),
+    { leaderMemberIndex: 0, lightweightMode: true },
+  );
+  const mention = (member: typeof lead) =>
+    formatGroupMemberMentionLink(member!.displayName, member!.memberId);
+  const inputOf = async (session: number, turn: number) => {
+    const snapshot = await fixture.adapter.sessions[session]!.readSnapshot();
+    if (!snapshot.ok) throw new Error(snapshot.error.message);
+    return snapshot.value.turns[turn]?.input[0]?.text;
+  };
+
+  await post(roomId, "user goal");
+  const leadTurn1 = await started(lead!.threadId);
+  await answer(leadTurn1, 0, `${mention(eng)} build it`);
+  const engTurn = await started(eng!.threadId);
+  await answer(engTurn, 1, `built, over to ${mention(lead)}`);
+  const leadTurn2 = await started(lead!.threadId, leadTurn1);
+  await answer(leadTurn2, 0, `${mention(qa)} verify it`);
+  const qaTurn1 = await started(qa!.threadId);
+  await answer(qaTurn1, 2, "verified");
+  await vi.waitFor(async () => expect((await read(roomId)).at(-1)?.content).toBe("verified"));
+
+  expect((await read(roomId)).map((msg) => msg.recipientMemberIds)).toEqual([
+    [lead!.memberId],
+    [eng!.memberId],
+    [lead!.memberId],
+    [qa!.memberId],
+    [],
+  ]);
+  const qaInput = await inputOf(2, 0);
+  expect(qaInput).toContain("verify it");
+  expect(qaInput).not.toMatch(/user goal|build it|built, over/u);
+  expect(await inputOf(0, 1)).toContain("built, over");
+
+  // Turning the mode off refreshes the roster block and restores full-room delivery.
+  const { room } = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId, lightweightMode: false }),
+  );
+  expect(room.rosterVersion).toBe(rosterVersion + 1);
+  await post(roomId, `${mention(eng)} open question`);
+  const engTurn2 = await started(eng!.threadId, engTurn);
+  await answer(engTurn2, 1, "open answer");
+  expect((await read(roomId)).at(-1)).not.toHaveProperty("recipientMemberIds");
+  await post(roomId, `${mention(qa)} follow up`);
+  await answer(await started(qa!.threadId, qaTurn1), 2, "done");
+  expect(await inputOf(2, 1)).toMatch(/open question[\s\S]*open answer[\s\S]*follow up/u);
+});
+
+it("retains a muted fixed default member in lightweight recipientMemberIds without waking while muted", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [lead, worker],
+  } = await create(
+    ["Lead", "Worker"].map((displayName) => ({
+      kind: "harness",
+      harnessId: "pi",
+      handle: displayName.toLowerCase(),
+      displayName,
+    })),
+    { leaderMemberIndex: 0, lightweightMode: true },
+  );
+  // Set non-leader Worker as the fixed default member and mute them.
+  await call(GROUPS_UPDATE_METHOD, { roomId, unmentionedMemberId: worker!.memberId });
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: worker!.memberId,
+    status: "muted",
+  });
+
+  // Unmentioned message during mute must record Worker as recipient without waking them.
+  await post(roomId, "context while muted");
+  const messagesAfterMutePost = await read(roomId);
+  expect(messagesAfterMutePost.at(-1)?.recipientMemberIds).toEqual([worker!.memberId]);
+  const mutedSnap = await fixture.adapter.sessions[1]!.readSnapshot();
+  expect(mutedSnap.ok && mutedSnap.value.turns.length).toBe(0);
+  expect(lead!.memberId).not.toBe(worker!.memberId);
+
+  // Unmute Worker and post another unmentioned message; Worker wakes with both messages in context.
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: worker!.memberId,
+    status: "active",
+  });
+  await post(roomId, "wake after unmute");
+  const turn = await started(worker!.threadId);
+  await answer(turn, 1, "received both");
+  const snapshot = await fixture.adapter.sessions[1]!.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  const input = snapshot.value.turns[0]?.input[0]?.text;
+  expect(input).toContain("context while muted");
+  expect(input).toContain("wake after unmute");
+});
+
+it("retains an explicitly @mentioned muted member in lightweight recipientMemberIds without waking while muted", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [lead, worker],
+  } = await create(
+    ["Lead", "Worker"].map((displayName) => ({
+      kind: "harness",
+      harnessId: "pi",
+      handle: displayName.toLowerCase(),
+      displayName,
+    })),
+    { leaderMemberIndex: 0, lightweightMode: true },
+  );
+  const workerMention = formatGroupMemberMentionLink("Worker", worker!.memberId);
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: worker!.memberId,
+    status: "muted",
+  });
+
+  // Explicit @mention while muted must record Worker as recipient without waking them.
+  await post(roomId, `${workerMention} muted mention task`);
+  const afterMention = (await read(roomId)).at(-1);
+  expect(afterMention?.recipientMemberIds).toEqual([worker!.memberId]);
+  expect(afterMention?.mentionedMemberIds).toEqual([]);
+
+  const mutedSnap = await fixture.adapter.sessions[1]!.readSnapshot();
+  expect(mutedSnap.ok && mutedSnap.value.turns.length).toBe(0);
+  expect(lead!.memberId).not.toBe(worker!.memberId);
+
+  // Unmute Worker and @mention again: Worker wakes with the earlier muted-window message in context.
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: worker!.memberId,
+    status: "active",
+  });
+  await post(roomId, `${workerMention} follow up after unmute`);
+  const nextTurn = await started(worker!.threadId);
+  await answer(nextTurn, 1, "caught up");
+  const snapshot = await fixture.adapter.sessions[1]!.readSnapshot();
+  if (!snapshot.ok) throw new Error(snapshot.error.message);
+  const input = snapshot.value.turns[0]?.input[0]?.text;
+  expect(input).toContain("muted mention task");
+  expect(input).toContain("follow up after unmute");
+});
+
+it("retains a muted peer explicitly @mentioned by a non-leader member in lightweight recipientMemberIds without peer auto-wake", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const {
+    roomId,
+    members: [lead, workerA, workerB],
+  } = await create(
+    ["Lead", "WorkerA", "WorkerB"].map((displayName) => ({
+      kind: "harness",
+      harnessId: "pi",
+      handle: displayName.toLowerCase(),
+      displayName,
+    })),
+    { leaderMemberIndex: 0, lightweightMode: true },
+  );
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: workerB!.memberId,
+    status: "muted",
+  });
+
+  // Wake WorkerA and have non-leader WorkerA explicitly @mention muted peer WorkerB.
+  await post(roomId, `${formatGroupMemberMentionLink("WorkerA", workerA!.memberId)} handoff note`);
+  const turnA = await started(workerA!.threadId);
+  await answer(
+    turnA,
+    1,
+    `${formatGroupMemberMentionLink("WorkerB", workerB!.memberId)} peer context while muted`,
+  );
+  await vi.waitFor(async () =>
+    expect((await read(roomId)).at(-1)?.senderMemberId).toBe(workerA!.memberId),
+  );
+  const peerMsg = (await read(roomId)).at(-1);
+  expect(peerMsg?.senderMemberId).toBe(workerA!.memberId);
+  expect(peerMsg?.recipientMemberIds).toEqual([workerB!.memberId]);
+  expect(peerMsg?.mentionedMemberIds).toEqual([]);
+  const mutedSnapB = await fixture.adapter.sessions[2]!.readSnapshot();
+  expect(mutedSnapB.ok && mutedSnapB.value.turns.length).toBe(0);
+  expect(lead!.memberId).not.toBe(workerB!.memberId);
+
+  // Unmute WorkerB and wake via user @mention: WorkerB sees WorkerA's earlier peer mention in context.
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId,
+    memberId: workerB!.memberId,
+    status: "active",
+  });
+  await post(roomId, `${formatGroupMemberMentionLink("WorkerB", workerB!.memberId)} please resume`);
+  const turnB = await started(workerB!.threadId);
+  await answer(turnB, 2, "received peer note");
+  const snapB = await fixture.adapter.sessions[2]!.readSnapshot();
+  if (!snapB.ok) throw new Error(snapB.error.message);
+  const inputB = snapB.value.turns[0]?.input[0]?.text;
+  expect(inputB).toContain("peer context while muted");
+  expect(inputB).toContain("please resume");
+});
+
+it("preserves skipped public messages when lightweight mode turns off mid-wake and repacks before claimWake on leader handoff", async () => {
+  const { fixture } = await setup();
+  let seqCounter = 0;
+  let turnCounter = 0;
+  const activeTurns = new Map<string, string>();
+  const deliveredContexts: Array<{ threadId: string; context: string }> = [];
+  let releaseWorkerStart: (() => void) | undefined;
+  let workerStartEntered: (() => void) | undefined;
+  let interceptWorkerStart = false;
+  let releaseOldLeaderPreflight: (() => void) | undefined;
+  let oldLeaderPreflightEntered: (() => void) | undefined;
+  let interceptOldLeaderBeforeClaim = false;
+
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async () => ({
+      threadId: hostThreadIdSchema.parse(`lw-race-thread-${++seqCounter}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      if (interceptOldLeaderBeforeClaim && threadId === "lw-race-thread-1") {
+        interceptOldLeaderBeforeClaim = false;
+        oldLeaderPreflightEntered?.();
+        await new Promise<void>((resolve) => {
+          releaseOldLeaderPreflight = resolve;
+        });
+      }
+      if (!claimWake()) throw new GroupWakeSuperseded();
+      if (interceptWorkerStart && threadId === "lw-race-thread-2") {
+        interceptWorkerStart = false;
+        workerStartEntered?.();
+        await new Promise<void>((resolve) => {
+          releaseWorkerStart = resolve;
+        });
+      }
+      deliveredContexts.push({ threadId, context });
+      const turnId = `turn-${++turnCounter}`;
+      activeTurns.set(threadId, turnId);
+      return turnId;
+    },
+    activeTurn: (threadId) => activeTurns.get(threadId),
+    changed: () => {},
+    diagnose: () => {},
+  });
+
+  // 1. Disabling lightweightMode while a non-leader's pruned wake is in flight must not advance
+  //    lastDeliveredSeq past skipped public messages, nor duplicate already-delivered ones.
+  const { room } = await host.create({
+    title: "Lightweight Toggle Race",
+    defaultCwd: fixture.mappingStoreDirectory,
+    leaderMemberIndex: 0,
+    lightweightMode: true,
+    members: [
+      { kind: "harness", harnessId: "pi", handle: "lead", displayName: "Lead" },
+      { kind: "harness", harnessId: "pi", handle: "worker", displayName: "Worker" },
+    ],
+  });
+  const [lead, worker] = room.members;
+  // Post seq 1 (public to Lead only, filtered out for Worker) while Lead finishes its turn.
+  await host.post({
+    roomId: room.roomId,
+    content: "lead-only public message seq1",
+  });
+  await vi.waitFor(() => expect(activeTurns.has(lead!.threadId)).toBe(true));
+  activeTurns.delete(lead!.threadId);
+  host.turnCompleted(lead!.threadId, "turn-1", "[[NO_REPLY]]");
+
+  // Wake Worker with seq 2 while holding Worker's startTurn AFTER claimWake() and BEFORE return.
+  const workerEntered = new Promise<void>((resolve) => {
+    workerStartEntered = resolve;
+  });
+  interceptWorkerStart = true;
+  await host.post({
+    roomId: room.roomId,
+    content: `${formatGroupMemberMentionLink("Worker", worker!.memberId)} routed task seq2`,
+  });
+  await workerEntered;
+
+  // Turn off lightweight mode before Worker's pruned wake writes back its delivery cursor.
+  await host.update({ roomId: room.roomId, lightweightMode: false });
+  releaseWorkerStart?.();
+  await vi.waitFor(() =>
+    expect(deliveredContexts.some((d) => d.threadId === worker!.threadId)).toBe(true),
+  );
+  const workerFirstContext = deliveredContexts.find(
+    (d) => d.threadId === worker!.threadId,
+  )!.context;
+  expect(workerFirstContext).toContain("routed task seq2");
+  expect(workerFirstContext).not.toContain("lead-only public message seq1");
+
+  const turn2 = activeTurns.get(worker!.threadId)!;
+  activeTurns.delete(worker!.threadId);
+  host.turnCompleted(worker!.threadId, turn2, "[[NO_REPLY]]");
+
+  // Next normal-mode wake for Worker must deliver previously skipped seq 1 without duplicating seq 2.
+  await host.post({
+    roomId: room.roomId,
+    content: `${formatGroupMemberMentionLink("Worker", worker!.memberId)} normal mode seq3`,
+  });
+  await vi.waitFor(() =>
+    expect(deliveredContexts.filter((d) => d.threadId === worker!.threadId)).toHaveLength(2),
+  );
+  const workerSecondContext = deliveredContexts.filter((d) => d.threadId === worker!.threadId)[1]!
+    .context;
+  expect(workerSecondContext).toContain("lead-only public message seq1");
+  expect(workerSecondContext).toContain("normal mode seq3");
+  expect(workerSecondContext).not.toContain("routed task seq2");
+  const turn3 = activeTurns.get(worker!.threadId)!;
+  activeTurns.delete(worker!.threadId);
+  host.turnCompleted(worker!.threadId, turn3, "[[NO_REPLY]]");
+
+  // 2. Re-enable lightweight mode and transfer leadership before old Lead crosses claimWake():
+  //    the stale full-history wake must be rejected and repacked under the new non-leader rules.
+  await host.update({ roomId: room.roomId, lightweightMode: true });
+  // Post seq 4 routed only to Worker (not Lead), then wake Lead on seq 5 while holding before claimWake.
+  await host.post({
+    roomId: room.roomId,
+    content: `${formatGroupMemberMentionLink("Worker", worker!.memberId)} worker-only seq4`,
+  });
+  await vi.waitFor(() => expect(activeTurns.has(worker!.threadId)).toBe(true));
+  const turn4 = activeTurns.get(worker!.threadId)!;
+  activeTurns.delete(worker!.threadId);
+  host.turnCompleted(worker!.threadId, turn4, "[[NO_REPLY]]");
+
+  const preflightEntered = new Promise<void>((resolve) => {
+    oldLeaderPreflightEntered = resolve;
+  });
+  interceptOldLeaderBeforeClaim = true;
+  await host.post({
+    roomId: room.roomId,
+    content: `${formatGroupMemberMentionLink("Lead", lead!.memberId)} targeted to former lead seq5`,
+  });
+  await preflightEntered;
+
+  // Hand leadership to Worker BEFORE old Lead calls claimWake().
+  await host.update({ roomId: room.roomId, leaderMemberId: worker!.memberId });
+  releaseOldLeaderPreflight?.();
+
+  await vi.waitFor(() =>
+    expect(deliveredContexts.filter((d) => d.threadId === lead!.threadId)).toHaveLength(2),
+  );
+  const formerLeadContext = deliveredContexts.filter((d) => d.threadId === lead!.threadId)[1]!
+    .context;
+  expect(formerLeadContext).toContain("targeted to former lead seq5");
+  expect(formerLeadContext).not.toContain("worker-only seq4");
+
+  host.close();
 });

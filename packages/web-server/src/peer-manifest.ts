@@ -6,6 +6,7 @@ import { ZodError } from "zod";
 import * as c from "@codexhost/shared-contracts";
 import type { Workspaces } from "./workspaces.ts";
 import type { RpcRegistry } from "./transport.ts";
+import { listWindowsDrives } from "./windows-drives.ts";
 
 /** Structured client-safe error raised by `/api/peer/v1/*` handlers. */
 export class PeerEndpointError extends Error {
@@ -57,6 +58,7 @@ export const DEFAULT_PEER_CAPABILITIES = {
   groupMemberSidebarVisibility: true,
   groupSharedMemory: true,
   groupLeaderMode: true,
+  groupLightweightMode: true,
   groupSharedMemoryMaxBytes: true,
   groupRoomAvatar: true,
   schedules: true,
@@ -67,6 +69,7 @@ export interface PeerEndpointOptions {
   attachments?: boolean;
   groupAttachments?: boolean;
   workspaceFiles?: boolean;
+  gitReadonly?: boolean;
   officePreview?: boolean;
   terminals?: boolean;
   delegation?: boolean;
@@ -75,6 +78,7 @@ export interface PeerEndpointOptions {
   groupMemberSidebarVisibility?: boolean;
   groupSharedMemory?: boolean;
   groupLeaderMode?: boolean;
+  groupLightweightMode?: boolean;
   groupSharedMemoryMaxBytes?: boolean;
   groupRoomAvatar?: boolean;
   schedules?: boolean;
@@ -109,6 +113,7 @@ export async function peerEndpoint(
       ...(options?.attachments ? { attachments: 1 } : {}),
       ...(options?.groupAttachments ? { groupAttachments: 1 } : {}),
       ...(options?.workspaceFiles ? { workspaceFiles: 1 } : {}),
+      ...(options?.gitReadonly ? { gitReadonly: 1 } : {}),
       ...(options?.officePreview ? { officePreview: 1 } : {}),
       ...(options?.terminals ? { terminals: 1 } : {}),
       ...(options?.delegation ? { delegation: 1 } : {}),
@@ -117,12 +122,13 @@ export async function peerEndpoint(
       ...(options?.groupMemberSidebarVisibility ? { groupMemberSidebarVisibility: 1 } : {}),
       ...(options?.groupSharedMemory ? { groupSharedMemory: 1 } : {}),
       ...(options?.groupLeaderMode ? { groupLeaderMode: 1 } : {}),
+      ...(options?.groupLightweightMode ? { groupLightweightMode: 1 } : {}),
       ...(options?.groupSharedMemoryMaxBytes ? { groupSharedMemoryMaxBytes: 1 } : {}),
       ...(options?.groupRoomAvatar ? { groupRoomAvatar: 1 } : {}),
       ...(options?.schedules ? { schedules: 1 } : {}),
       ...(options?.selfUpdate ? { selfUpdate: 1 } : {}),
       ...(options?.projectlessWorkspaces ? { projectlessWorkspaces: 1 } : {}),
-      ...(options?.portForward ? { portForward: 1 } : {}),
+      ...(options?.portForward ? { portForward: 1, sidebarBrowser: 1 } : {}),
       ...(advertiseRelayV2 ? { relayV2: 1 } : {}),
     };
     const osHostname = hostname();
@@ -171,11 +177,13 @@ export async function peerEndpoint(
       entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
       const candidateParent = dirname(path);
       const parentPath = candidateParent !== path ? candidateParent : null;
+      const drives = await listWindowsDrives();
       return {
         path,
         parentPath,
         homeDir: homedir(),
         entries,
+        ...(drives !== undefined ? { drives } : {}),
       };
     } catch (error) {
       throw mapFsError(error, "Unable to list directory");

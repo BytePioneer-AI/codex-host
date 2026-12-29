@@ -2,6 +2,12 @@
 import { webToolOutputPreviews } from "@codexhost/shared-contracts/constants";
 import { LazyToolOutput } from "./components/LazyToolOutput.tsx";
 import { memo, useMemo, type ReactNode } from "react";
+import {
+  RowRunningFocusProvider,
+  SUPPRESSED_ROW_RUNNING_FOCUS,
+  useRowRunningFocus,
+  type RowRunningFocusValue,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ToolCallBlock } from "@deepseek-ai/dsh-client-ui-chat/client";
 import type { ToolCallOwnerProps, ToolCallPhaseProps, ToolTreeProps } from "../contract/slots.ts";
 import { toolRowModel } from "./models/tool-call-model.ts";
@@ -50,6 +56,22 @@ const ToolCall = memo(function ToolCall({
   home?: string | undefined;
   children?: ReactNode;
 }) {
+  const inheritedFocus = useRowRunningFocus();
+  const callFocus = useMemo<RowRunningFocusValue | null>(() => {
+    if (inheritedFocus === null || inheritedFocus.focusCallId === undefined) {
+      return null;
+    }
+    if (inheritedFocus.focusCallId === callId) {
+      return {
+        shimmer: inheritedFocus.shimmer,
+        ...(inheritedFocus.trailingMeta === undefined
+          ? {}
+          : { trailingMeta: inheritedFocus.trailingMeta }),
+      };
+    }
+    return SUPPRESSED_ROW_RUNNING_FOCUS;
+  }, [callId, inheritedFocus]);
+
   const owner: ToolCallOwnerProps = useMemo(
     () => ({
       callId,
@@ -83,23 +105,30 @@ const ToolCall = memo(function ToolCall({
         fallback: <GenericToolCard {...value} t={t} />,
       })
     );
+  const renderedCall =
+    call.phase === "result" && previews.length > 0 ? (
+      <LazyToolOutput
+        key={JSON.stringify(previews)}
+        block={call.block}
+        previews={previews}
+        read={readToolOutput}
+        useDisclosure={useDisclosure}
+        t={t}
+      >
+        {(block, copyOutput, useDisclosure) =>
+          render({ ...owner, phase: "result", block, copyOutput, useDisclosure })
+        }
+      </LazyToolOutput>
+    ) : (
+      render(owner)
+    );
+
   return (
     <div className={css.callRow} data-chat-anchor-key={`call:${callId}`} data-chat-call-id={callId}>
-      {call.phase === "result" && previews.length > 0 ? (
-        <LazyToolOutput
-          key={JSON.stringify(previews)}
-          block={call.block}
-          previews={previews}
-          read={readToolOutput}
-          useDisclosure={useDisclosure}
-          t={t}
-        >
-          {(block, copyOutput, useDisclosure) =>
-            render({ ...owner, phase: "result", block, copyOutput, useDisclosure })
-          }
-        </LazyToolOutput>
+      {callFocus === null ? (
+        renderedCall
       ) : (
-        render(owner)
+        <RowRunningFocusProvider value={callFocus}>{renderedCall}</RowRunningFocusProvider>
       )}
       {children}
     </div>

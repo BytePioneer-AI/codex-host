@@ -814,13 +814,23 @@ esac
         fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
         // Warm up the freshly written script once so first-exec OS scanning under
         // parallel test load does not consume the short stop timeout budget.
-        assert!(
-            Command::new(&launcher)
-                .arg("noop")
-                .status()
-                .unwrap()
-                .success()
-        );
+        // Retry ETXTBSY on Linux where a sibling test's fork can briefly inherit the write fd.
+        let warmup_status = {
+            let mut attempt = 0;
+            loop {
+                match Command::new(&launcher).arg("noop").status() {
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                            && attempt < 50 =>
+                    {
+                        attempt += 1;
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    result => break result.unwrap(),
+                }
+            }
+        };
+        assert!(warmup_status.success());
 
         let mut owner = Command::new("/bin/sleep").arg("60").spawn().unwrap();
         let status_path = operation_dir.join("status-v1.json");

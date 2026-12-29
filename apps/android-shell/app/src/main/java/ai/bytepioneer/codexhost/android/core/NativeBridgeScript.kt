@@ -12,6 +12,7 @@ internal object NativeBridgeScript {
     const val HAPTICS_NATIVE_BRIDGE_NAME: String = "__codexhostAndroidHapticsNative"
     const val RELAY_CHANNEL_NAME: String = "__codexhostAndroidRelayChannel"
     const val VOICE_RECORDER_CHANNEL_NAME: String = "__codexhostAndroidVoiceRecorderChannel"
+    const val MOBILE_DOWNLOADS_CHANNEL_NAME: String = "__codexhostAndroidMobileDownloadsChannel"
 
     // Main-frame read-only bridge exposing window.__codexhostMobileHostSwitcher (alias of
     // __codexhostAndroidHostSwitcher) and window.__codexhostMobileHaptics v1.
@@ -1124,6 +1125,165 @@ internal object NativeBridgeScript {
 
           try {
             Object.defineProperty(window, "__codexhostMobileVoiceRecorder", {
+              value: bridge,
+              writable: false,
+              configurable: false,
+              enumerable: true
+            });
+          } catch (_e) {}
+        })();
+    """.trimIndent()
+
+    // Main-frame read-only bridge exposing window.__codexhostMobileDownloads v1 over
+    // AndroidX WebKit WebMessageListener for chunked streaming writes into Downloads.
+    val MOBILE_DOWNLOADS_SCRIPT: String = """
+        (function () {
+          if (window.top !== window) return;
+          if (Object.prototype.hasOwnProperty.call(window, "__codexhostMobileDownloads")) return;
+
+          var channel = window.$MOBILE_DOWNLOADS_CHANNEL_NAME;
+          if (!channel || typeof channel.postMessage !== "function") return;
+
+          var nextSeq = 0;
+          var pending = new Map();
+
+          function createBridgeError(code, message) {
+            var safeCode = typeof code === "string" && code.length > 0 ? code : "io_error";
+            var safeMessage = typeof message === "string" && message.length > 0 ? message : undefined;
+            var err = new Error(safeMessage || safeCode);
+            err.code = safeCode;
+            return err;
+          }
+
+          function handleNativeMessage(event) {
+            var raw = event && event.data;
+            if (typeof raw !== "string") return;
+            var msg;
+            try {
+              msg = JSON.parse(raw);
+            } catch (_e) {
+              return;
+            }
+            if (!msg || typeof msg !== "object" || msg.type !== "result") return;
+            var entry = pending.get(msg.requestId);
+            if (!entry) return;
+            pending.delete(msg.requestId);
+            if (msg.ok) {
+              if (entry.kind === "finish") {
+                var result = {
+                  destination: "downloads",
+                  canOpen: true
+                };
+                if (typeof msg.savedPath === "string" && msg.savedPath.length > 0) {
+                  result.savedPath = msg.savedPath;
+                }
+                entry.resolve(result);
+              } else {
+                entry.resolve();
+              }
+            } else {
+              entry.reject(createBridgeError(msg.code, msg.message));
+            }
+          }
+
+          if (typeof channel.addEventListener === "function") {
+            channel.addEventListener("message", handleNativeMessage);
+          } else {
+            channel.onmessage = handleNativeMessage;
+          }
+
+          function sendRequest(kind, payload) {
+            var requestId = "dl_" + (++nextSeq);
+            payload.requestId = requestId;
+            return new Promise(function (resolve, reject) {
+              pending.set(requestId, { kind: kind, resolve: resolve, reject: reject });
+              try {
+                channel.postMessage(JSON.stringify(payload));
+              } catch (err) {
+                pending.delete(requestId);
+                reject(createBridgeError("io_error", err instanceof Error ? err.message : String(err)));
+              }
+            });
+          }
+
+          var bridge = Object.freeze({
+            version: 1,
+            platform: "android",
+
+            begin: function begin(params) {
+              if (
+                !params ||
+                typeof params !== "object" ||
+                typeof params.id !== "string" ||
+                params.id.length === 0 ||
+                typeof params.fileName !== "string"
+              ) {
+                return Promise.reject(createBridgeError("invalid_argument", "Invalid begin params"));
+              }
+              var payload = {
+                type: "begin",
+                id: params.id,
+                fileName: params.fileName
+              };
+              if (typeof params.mimeType === "string" && params.mimeType.length > 0) {
+                payload.mimeType = params.mimeType;
+              }
+              if (typeof params.totalBytes === "number" && isFinite(params.totalBytes) && params.totalBytes >= 0) {
+                payload.totalBytes = Math.trunc(params.totalBytes);
+              }
+              return sendRequest("begin", payload);
+            },
+
+            writeChunk: function writeChunk(params) {
+              if (
+                !params ||
+                typeof params !== "object" ||
+                typeof params.id !== "string" ||
+                params.id.length === 0 ||
+                typeof params.dataBase64 !== "string"
+              ) {
+                return Promise.reject(createBridgeError("invalid_argument", "Invalid writeChunk params"));
+              }
+              return sendRequest("writeChunk", {
+                type: "writeChunk",
+                id: params.id,
+                dataBase64: params.dataBase64
+              });
+            },
+
+            finish: function finish(params) {
+              if (!params || typeof params !== "object" || typeof params.id !== "string" || params.id.length === 0) {
+                return Promise.reject(createBridgeError("invalid_argument", "Invalid finish params"));
+              }
+              return sendRequest("finish", {
+                type: "finish",
+                id: params.id
+              });
+            },
+
+            open: function open(params) {
+              if (!params || typeof params !== "object" || typeof params.id !== "string" || params.id.length === 0) {
+                return Promise.reject(createBridgeError("invalid_argument", "Invalid open params"));
+              }
+              return sendRequest("open", {
+                type: "open",
+                id: params.id
+              });
+            },
+
+            abort: function abort(params) {
+              if (!params || typeof params !== "object" || typeof params.id !== "string" || params.id.length === 0) {
+                return Promise.reject(createBridgeError("invalid_argument", "Invalid abort params"));
+              }
+              return sendRequest("abort", {
+                type: "abort",
+                id: params.id
+              });
+            }
+          });
+
+          try {
+            Object.defineProperty(window, "__codexhostMobileDownloads", {
               value: bridge,
               writable: false,
               configurable: false,

@@ -83,6 +83,26 @@ it("accepts a completed structured title arriving before the start acknowledgeme
   );
 });
 
+it("consumes thread/started notifications carrying params.thread.id for an active title job", async () => {
+  const f = fixture();
+  const result = f.titles.generate(input);
+  await f.accepted.promise;
+  expect(
+    f.titles.observe({
+      method: "thread/started",
+      params: { thread: { id: "title-1", ephemeral: true } },
+    }),
+  ).toBe(true);
+  expect(
+    f.titles.observe({
+      method: "thread/started",
+      params: { thread: { id: "user-chat", ephemeral: false } },
+    }),
+  ).toBe(false);
+  f.complete("title-1", "Timer repair");
+  expect(await result).toBe("Timer repair");
+});
+
 it("disables configured MCPs in the requested cwd without copying transports or credentials", async () => {
   const f = fixture();
   f.state.complete = true;

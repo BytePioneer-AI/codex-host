@@ -39,6 +39,8 @@ import type {
   WorkspaceMoveSessionToSectionRequest,
   WorkspaceMoveSessionToSectionValue,
   WorkspaceMoveWorkspaceToSectionRequest,
+  WorkspaceOpenDirectoryRequest,
+  WorkspaceOpenDirectoryValue,
   WorkspaceSetDraftSectionRequest,
   WorkspaceSetDraftSectionValue,
   WorkspaceMoveToSectionValue,
@@ -53,6 +55,7 @@ export type WorkspaceListPhase = "pending" | "ready";
 /** Immutable Client Workspace state. */
 export interface WorkspaceSnapshot {
   readonly canStartProjectless?: boolean;
+  readonly projectAccess?: WorkspaceBaseline["projectAccess"];
   readonly items: readonly WorkspaceView[];
   /** Host archive set with pending local archives projected immediately. */
   readonly archivedSessionIds: WorkspaceArchiveValue["archivedSessionIds"];
@@ -72,6 +75,7 @@ export interface WorkspaceSnapshot {
 export interface WorkspaceFollowSink {
   /** Replace all state from the generation baseline. */
   replaceBaseline(value: WorkspaceBaseline): void;
+  setProjectSharing(enabled: boolean): void;
   /** Merge one Workspace row. */
   upsertView(workspace: WorkspaceView): void;
   /** Remove one Workspace row. */
@@ -98,6 +102,11 @@ export interface WorkspaceFollowSink {
  */
 export class ClientWorkspaceModel implements WorkspaceFollowSink {
   private canStartProjectless = false;
+  private projectAccess: WorkspaceBaseline["projectAccess"];
+  setProjectSharing(enabled: boolean): void {
+    this.projectAccess = enabled ? "owner" : undefined;
+    this.invalidate();
+  }
   private items: readonly WorkspaceView[] = [];
   private archivedSessionIds: WorkspaceArchiveValue["archivedSessionIds"] = [];
   private pinnedSessionIds: WorkspacePinValue["pinnedSessionIds"] = [];
@@ -388,6 +397,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     this.pinRequestSeq++;
     this.pinnedWorkspaceRequestSeq++;
     this.canStartProjectless = baseline.canStartProjectless === true;
+    this.projectAccess = baseline.projectAccess;
     this.installViews(baseline.items);
     this.installArchived(baseline.archivedSessionIds);
     this.installPinned(baseline.pinnedSessionIds);
@@ -426,6 +436,12 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     request: WorkspaceMoveWorkspaceToSectionRequest,
   ): Promise<RemoteResult<WorkspaceMoveToSectionValue>> {
     return this.remote.moveWorkspaceToSection(request);
+  }
+
+  openDirectory(
+    request: WorkspaceOpenDirectoryRequest,
+  ): Promise<RemoteResult<WorkspaceOpenDirectoryValue>> {
+    return this.remote.openDirectory(request);
   }
 
   setDraftSection(
@@ -550,6 +566,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     return {
       items: this.items,
       canStartProjectless: this.canStartProjectless,
+      ...(this.projectAccess ? { projectAccess: this.projectAccess } : {}),
       archivedSessionIds:
         optimistic.size === 0
           ? this.archivedSessionIds

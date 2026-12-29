@@ -91,10 +91,10 @@ afterEach(() => {
 });
 
 describe("DeepSeek executable generation probe", () => {
-  it("includes the live-tested 0.3.0-rc.5 release in the verified list", () => {
+  it("retains prior releases and includes the live-tested 0.4.0-rc.1", () => {
     expect(DEEPSEEK_VERIFIED_VERSIONS).toContain("0.3.0-rc.4");
-    expect(DEEPSEEK_VERIFIED_VERSIONS.at(-1)).toBe("0.3.0-rc.5");
-    expect(DEEPSEEK_NEWEST_VERIFIED_VERSION).toBe("0.3.0-rc.5");
+    expect(DEEPSEEK_VERIFIED_VERSIONS.slice(-2)).toEqual(["0.3.0-rc.5", "0.4.0-rc.1"]);
+    expect(DEEPSEEK_NEWEST_VERIFIED_VERSION).toBe("0.4.0-rc.1");
   });
 
   it("keeps both plugin notices in sync with the minimum and newest verified versions", () => {
@@ -234,6 +234,7 @@ describe("DeepSeek executable generation probe", () => {
     ["0.3.0-rc.3", "modern", "0.3.0-rc.3"],
     ["0.3.0-rc.4", "modern", "0.3.0-rc.4"],
     ["0.3.0-rc.5", "modern", "0.3.0-rc.5"],
+    ["0.4.0-rc.1", "modern", "0.4.0-rc.1"],
     ["0.2.0-rc.2\n", "modern", "0.2.0-rc.2"],
     ["0.2.0-rc.2\r\n", "modern", "0.2.0-rc.2"],
     ["0.1.7-rc.1\n", "modern", "0.1.7-rc.1"],
@@ -641,6 +642,39 @@ describe("DeepSeek executable generation probe", () => {
       cleanupFailed: true,
       cause: expect.any(AggregateError),
     });
+  });
+
+  it("uses the Windows 45s cleanup budget by default but honors an explicit cleanupTimeoutMs", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    const run = async (cleanupTimeoutMs?: number): Promise<number> => {
+      const child = childProcess();
+      let observed = 0;
+      const terminateProcessTree = vi.fn((_child: ChildProcess, timeoutMs: number): void => {
+        observed = timeoutMs;
+        queueMicrotask(() => close(child, null, "SIGKILL"));
+      });
+      const controller = new AbortController();
+      const pending = probeDeepSeekExecutableGeneration(
+        {
+          command: executable(),
+          signal: controller.signal,
+          ...(cleanupTimeoutMs === undefined ? {} : { cleanupTimeoutMs }),
+        },
+        dependencies(child, { terminateProcessTree }),
+      );
+      controller.abort();
+      await expect(pending).rejects.toMatchObject(errorCode("cancelled"));
+      return observed;
+    };
+    try {
+      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      await expect(run()).resolves.toBe(45_000);
+      await expect(run(25)).resolves.toBe(25);
+      Object.defineProperty(process, "platform", { value: "linux", configurable: true });
+      await expect(run()).resolves.toBe(1_000);
+    } finally {
+      if (platform) Object.defineProperty(process, "platform", platform);
+    }
   });
 
   it("cleans up a spawned process whose stdout pipe is unavailable", async () => {

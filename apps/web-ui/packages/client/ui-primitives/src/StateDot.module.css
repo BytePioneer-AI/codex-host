@@ -16,7 +16,7 @@
 }
 
 .dot[data-state="done"] {
-  color: var(--dsw-alias-state-success-primary);
+  color: var(--dsw-alias-state-success-dot);
 }
 
 .dot[data-state="warning"] {
@@ -42,7 +42,7 @@
   color: var(--dsw-alias-label-tertiary);
   transform-origin: center;
   animation: dsh-state-dot-spin 1.15s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
-  animation-play-state: var(--dsh-anim-play-state, running);
+  animation-play-state: var(--dsh-status-anim-play-state, running);
 }
 
 .spinner[data-inherit-color] {
@@ -88,8 +88,8 @@
     transform var(--dsw-duration-normal) var(--dsw-ease-spring);
 }
 .step[data-state="done"] {
-  border-color: var(--dsw-alias-state-success-primary);
-  background: var(--dsw-alias-state-success-primary);
+  border-color: var(--dsw-alias-state-success-dot);
+  background: var(--dsw-alias-state-success-dot);
 }
 .step[data-state="error"] {
   border-color: var(--dsw-alias-state-error-primary);

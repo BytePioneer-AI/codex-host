@@ -24,7 +24,12 @@ import {
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import type { PropsLocale, PropsRenderSlots, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+import type {
+  PropsLocale,
+  PropsRenderSlots,
+  PropsRuntime,
+  TranslateNS,
+} from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import {
   isPendingApprovalLike,
@@ -60,6 +65,7 @@ import {
   formatRelatedRelativeTime,
   isActiveRelatedStatus,
 } from "./subagent-group-model.ts";
+import { sideChatVoiceKey, type VoiceInputLike } from "../voice-status-store.ts";
 import css from "./RelatedThreadViewer.module.css";
 
 export type SideChatPanelNavParams =
@@ -71,6 +77,8 @@ export type SideChatPanelNavParams =
 export interface SideChatViewerInjected {
   readonly store: RelatedThreadsStore;
   readonly getLocale: () => string;
+  readonly voice?: VoiceInputLike | undefined;
+  readonly voiceT?: TranslateNS<"codexhostImport"> | undefined;
 }
 
 export type SideChatViewerProps = PropsRuntime<"sidebar.right.pane.tab"> &
@@ -399,6 +407,8 @@ function NewSideChatView({
   parentHarnessId,
   hasHistory,
   store,
+  voice,
+  voiceT,
   onCreatingChange,
   onBack,
   onSelect,
@@ -408,6 +418,8 @@ function NewSideChatView({
   readonly parentHarnessId?: string;
   readonly hasHistory: boolean;
   readonly store: RelatedThreadsStore;
+  readonly voice?: VoiceInputLike | undefined;
+  readonly voiceT?: TranslateNS<"codexhostImport"> | undefined;
   readonly onCreatingChange: (active: boolean) => void;
   readonly onBack: () => void;
   readonly onSelect: (target: RelatedThreadTarget) => void;
@@ -547,6 +559,9 @@ function NewSideChatView({
         incomingQuote={pendingQuote}
         onClaimIncomingQuote={(id) => store.claimPendingSideChatQuote(sessionId, id)}
         onSubmit={handleSubmit}
+        voiceKey={sideChatVoiceKey(sessionId)}
+        {...(voice ? { voice } : {})}
+        {...(voiceT ? { voiceT } : {})}
         t={t}
       />
     </>
@@ -634,6 +649,8 @@ function SideChatInteractionTray({
 function SideChatDetailView({
   target,
   store,
+  voice,
+  voiceT,
   useSessionStatus,
   onBringToMain,
   renderSlot,
@@ -644,6 +661,8 @@ function SideChatDetailView({
 }: {
   readonly target: RelatedThreadTarget;
   readonly store: RelatedThreadsStore;
+  readonly voice?: VoiceInputLike | undefined;
+  readonly voiceT?: TranslateNS<"codexhostImport"> | undefined;
   readonly useSessionStatus: SideChatViewerProps["useSessionStatus"];
   readonly onBringToMain: (payload: {
     readonly text: string;
@@ -684,6 +703,11 @@ function SideChatDetailView({
     getSnapshot,
     getSnapshot,
   );
+
+  const deleted = snapshot.errorCode === "related-thread/deleted";
+  useEffect(() => {
+    if (deleted) voice?.discard(sideChatVoiceKey(target.parentId, target.childId));
+  }, [deleted, target.childId, target.parentId, voice]);
 
   const pendingInteraction = useSessionStatus(
     (map) => map.get(target.childId as SessionId)?.pendingInteraction,
@@ -910,6 +934,9 @@ function SideChatDetailView({
             }}
             onSubmit={handleSideChatSend}
             onInterrupt={handleSideChatInterrupt}
+            voiceKey={sideChatVoiceKey(target.parentId, target.childId)}
+            {...(voice ? { voice } : {})}
+            {...(voiceT ? { voiceT } : {})}
             t={t}
           />
         </>
@@ -928,6 +955,8 @@ export function SideChatViewer({
   renderSlot,
   store,
   getLocale,
+  voice,
+  voiceT,
   t,
 }: SideChatViewerProps): ReactNode {
   const existingAnnotations = useInput((state) => state.responseAnnotations);
@@ -1070,6 +1099,8 @@ export function SideChatViewer({
           key={relatedThreadAddress(activeTarget)}
           target={activeTarget}
           store={store}
+          {...(voice ? { voice } : {})}
+          {...(voiceT ? { voiceT } : {})}
           useSessionStatus={useSessionStatus}
           onBringToMain={handleBringToMain}
           renderSlot={renderSlot}
@@ -1105,9 +1136,10 @@ export function SideChatViewer({
           locale={getLocale()}
           onSelect={(target) => navigate({ mode: "detail", target })}
           onNewSideChat={() => navigate({ mode: "new" })}
-          onDeleted={(childId) =>
-            setPinnedAuto((prev) => (prev?.target.childId === childId ? null : prev))
-          }
+          onDeleted={(childId) => {
+            voice?.discard(sideChatVoiceKey(sessionId, childId));
+            setPinnedAuto((prev) => (prev?.target.childId === childId ? null : prev));
+          }}
           t={t}
         />
       ) : (
@@ -1117,6 +1149,8 @@ export function SideChatViewer({
           {...(parentHarnessId ? { parentHarnessId } : {})}
           hasHistory={hasHistory}
           store={store}
+          {...(voice ? { voice } : {})}
+          {...(voiceT ? { voiceT } : {})}
           onCreatingChange={(active) => setCreatingSessionId(active ? sessionId : null)}
           onBack={() => navigate({ mode: "list" })}
           onSelect={(target) => navigate({ mode: "detail", target })}

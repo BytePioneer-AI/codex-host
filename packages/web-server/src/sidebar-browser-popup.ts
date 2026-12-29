@@ -9,6 +9,75 @@ import type { SidebarBrowserTab } from "./sidebar-browser-tab.ts";
 
 const FONTS_READY_TIMEOUT_MS = 1_500;
 const POPUP_TRACK_SETTLE_TIMEOUT_MS = 2_000;
+const ADOPTED_POPUP_SETTLE_TIMEOUT_MS = 2_000;
+
+/** Wait briefly for a freshly adopted popup page to leave `about:blank` and reach DOMContentLoaded. */
+export async function settleAdoptedPopupPage(page: Page): Promise<void> {
+  if (page.url() === "about:blank" && !page.isClosed()) {
+    await page
+      .waitForURL((url) => url.href !== "about:blank", {
+        waitUntil: "commit",
+        timeout: ADOPTED_POPUP_SETTLE_TIMEOUT_MS,
+      })
+      .catch(() => undefined);
+  }
+  if (!page.isClosed()) {
+    await page
+      .waitForLoadState("domcontentloaded", { timeout: ADOPTED_POPUP_SETTLE_TIMEOUT_MS })
+      .catch(() => undefined);
+  }
+}
+
+/** True when a freshly adopted popup remained on `about:blank` with a ready document. */
+export async function isSettledBlankPopupPage(page: Page): Promise<boolean> {
+  if (page.isClosed() || page.url() !== "about:blank") return false;
+  if (typeof page.evaluate !== "function") return true;
+  try {
+    const readyState = await page.evaluate(() => document.readyState);
+    return readyState === "interactive" || readyState === "complete";
+  } catch {
+    return false;
+  }
+}
+
+export interface AdoptPopupPageHooks {
+  readonly attach: () => Promise<unknown>;
+  readonly setLoading: (loading: boolean) => void;
+  readonly observe: () => Promise<void>;
+  readonly refreshAfterSettle: () => void;
+  readonly onAttached?: () => void;
+  readonly skipSettle?: boolean;
+}
+
+/** Attach an already-created popup or external page, notify listeners immediately, then observe. */
+export async function adoptPopupPage(page: Page, hooks: AdoptPopupPageHooks): Promise<Page> {
+  await hooks.attach();
+  if (hooks.skipSettle) {
+    if (!page.isClosed()) {
+      await hooks.observe();
+      hooks.onAttached?.();
+      hooks.refreshAfterSettle();
+    }
+    return page;
+  }
+  let markedBlankLoading = false;
+  if (!page.isClosed()) {
+    if (page.url() === "about:blank") {
+      markedBlankLoading = true;
+      hooks.setLoading(true);
+    } else await hooks.observe();
+    hooks.onAttached?.();
+  }
+  await settleAdoptedPopupPage(page);
+  if (!page.isClosed()) {
+    if (markedBlankLoading && (await isSettledBlankPopupPage(page))) {
+      hooks.setLoading(false);
+    }
+    await hooks.observe();
+    hooks.refreshAfterSettle();
+  }
+  return page;
+}
 
 export interface AdoptedPopupTabEvent {
   readonly openerTabKey: string;

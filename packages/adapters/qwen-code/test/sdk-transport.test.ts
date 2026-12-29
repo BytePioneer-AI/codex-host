@@ -138,6 +138,84 @@ describe("QwenCodeSdkTransport", () => {
     await transport.close();
   });
 
+  it("falls back to the active context Model when getAvailableModels returns an empty list", async () => {
+    const query = new FakeQuery();
+    query.getAvailableModels.mockResolvedValueOnce({
+      subtype: "get_available_models",
+      models: [],
+    });
+    query.getContextUsage.mockResolvedValueOnce({
+      modelName: "custom-openai-model",
+      contextWindowSize: 200_000,
+    });
+    const transport = new QwenCodeSdkTransport({
+      cwd: process.cwd(),
+      command: process.execPath,
+      queryFactory: (() => query as unknown as Query) as unknown as typeof sdkQuery,
+    });
+
+    const inspected = await transport.inspect();
+
+    expect(inspected.models).toEqual({
+      currentModelId: "custom-openai-model",
+      availableModels: [
+        {
+          modelId: "custom-openai-model",
+          name: "custom-openai-model",
+          _meta: { contextLimit: 200_000 },
+        },
+      ],
+    });
+  });
+
+  it("falls back to OPENAI_MODEL when both getAvailableModels and getContextUsage omit models", async () => {
+    const query = new FakeQuery();
+    query.getAvailableModels.mockResolvedValueOnce({
+      subtype: "get_available_models",
+      models: [],
+    });
+    query.getContextUsage.mockRejectedValueOnce(new Error("unsupported"));
+    const transport = new QwenCodeSdkTransport({
+      cwd: process.cwd(),
+      command: process.execPath,
+      environment: { OPENAI_MODEL: "env-openai-model" },
+      queryFactory: (() => query as unknown as Query) as unknown as typeof sdkQuery,
+    });
+
+    const inspected = await transport.inspect();
+
+    expect(inspected.models).toEqual({
+      currentModelId: "env-openai-model",
+      availableModels: [
+        {
+          modelId: "env-openai-model",
+          name: "env-openai-model",
+          _meta: undefined,
+        },
+      ],
+    });
+  });
+
+  it("rejects with protocolError when no selectable or active model is available", async () => {
+    const query = new FakeQuery();
+    query.getAvailableModels.mockResolvedValueOnce({
+      subtype: "get_available_models",
+      models: [],
+    });
+    query.getContextUsage.mockResolvedValueOnce({});
+    const transport = new QwenCodeSdkTransport({
+      cwd: process.cwd(),
+      command: process.execPath,
+      environment: { OPENAI_MODEL: "" },
+      queryFactory: (() => query as unknown as Query) as unknown as typeof sdkQuery,
+    });
+
+    await expect(transport.inspect()).rejects.toMatchObject({
+      kind: "protocolError",
+      message: "Qwen Code SDK returned no selectable Models",
+    });
+  });
+
   it("resumes an SDK session and projects streamed agent, tool, and usage events", async () => {
     const query = new FakeQuery();
     let options: Record<string, unknown> | undefined;
@@ -522,6 +600,57 @@ describe("QwenCodeSdkTransport", () => {
       diagnostic: "No auth type is selected. Please configure an auth type.",
     });
   });
+
+  it.each([
+    "No auth type is selected. Please configure an auth type (e.g. via settings or `--auth-type`) before running in non-interactive mode.",
+    "Missing API key for OpenAI-compatible auth. Set settings.security.auth.apiKey, or set the 'OPENAI_API_KEY' environment variable.",
+    "Qwen OAuth free tier was discontinued on 2026-04-15. Run /auth to switch to Coding Plan.",
+    "缺少 OpenAI 兼容认证的 API Key。请设置 settings.security.auth.apiKey 或设置 OPENAI_API_KEY 环境变量。",
+  ])(
+    "drains a terminal auth result message when CLI exits with code 1 during startup (%s)",
+    async (errorMessage) => {
+      const directory = await mkdtemp(path.join(os.tmpdir(), "qwen-unauth-exit-"));
+      const fakeCli = path.join(directory, "qwen-cli.js");
+      await writeFile(
+        fakeCli,
+        [
+          "#!/usr/bin/env node",
+          `process.stdout.write(${JSON.stringify(
+            JSON.stringify({
+              type: "result",
+              subtype: "error_during_execution",
+              uuid: "result-startup-auth",
+              session_id: "550e8400-e29b-41d4-a716-446655440000",
+              is_error: true,
+              duration_ms: 0,
+              duration_api_ms: 0,
+              num_turns: 0,
+              usage: { input_tokens: 0, output_tokens: 0 },
+              permission_denials: [],
+              error: { message: errorMessage },
+            }) + "\n",
+          )});`,
+          "process.exit(1);",
+        ].join("\n"),
+        { encoding: "utf8", mode: 0o755 },
+      );
+      const transport = new QwenCodeSdkTransport({
+        cwd: directory,
+        command: fakeCli,
+        commandTimeoutMs: 5_000,
+      });
+      try {
+        await expect(transport.inspect()).rejects.toMatchObject({
+          kind: "authenticationRequired",
+          message: "Qwen Code CLI authentication is required",
+          diagnostic: errorMessage,
+        });
+      } finally {
+        await transport.close();
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.each([false, true])(
     "puts the Host Node.js runtime on the Qwen child PATH (present: %s)",

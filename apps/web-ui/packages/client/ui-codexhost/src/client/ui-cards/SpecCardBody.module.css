@@ -632,6 +632,7 @@
   margin-top: 1px;
   flex-shrink: 0;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3);
   background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-primary-foreground);

@@ -301,6 +301,11 @@
   padding: 0 5px;
 }
 
+/* Disable pill glide transitions during shell resize/motion so pill updates never force reflow. */
+:global([data-cx-region="app"]:is([data-dragging], [data-width-dragging], [data-animating])) .pill {
+  transition: none;
+}
+
 /* Sliding indicator: leading edge runs ahead of trailing edge for a subtle directional stretch. */
 .pill {
   position: absolute;

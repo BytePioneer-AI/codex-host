@@ -172,6 +172,7 @@
   padding: 0;
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 999px;
+  corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;

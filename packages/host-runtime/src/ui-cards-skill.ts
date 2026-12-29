@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { codexhostDataDirectory } from "./external-clients.js";
 
-export const UI_CARDS_SKILL_VERSION = 2;
+export const UI_CARDS_SKILL_VERSION = 3;
 export const UI_CARDS_SKILL_NAME = "codexhost-ui";
 const UI_CARDS_SKILL_RELATIVE_PATH = path.join("skills", UI_CARDS_SKILL_NAME, "SKILL.md");
 
@@ -27,7 +27,6 @@ Commands (invoke via \`"$CODEXHOST_CLI_PATH"\`):
 - \`"$CODEXHOST_CLI_PATH" ui decide --file - [--wait [seconds]] [--room <roomId>] [--format json|text]\`
 - \`"$CODEXHOST_CLI_PATH" ui render --mode spec --file - [--title <text>] [--description <text>] [--interaction passive|blocking] [--wait [seconds]] [--room <roomId>] [--format json|text]\`
 - \`"$CODEXHOST_CLI_PATH" ui render --mode html --file - [--title <text>] [--description <text>] [--interaction passive|blocking] [--height <px>] [--wait [seconds]] [--room <roomId>] [--format json|text]\`
-- \`"$CODEXHOST_CLI_PATH" ui withdraw <cardId> [--reason <text>]\`
 
 ## Rules & Mode Selection
 
@@ -39,6 +38,7 @@ Commands (invoke via \`"$CODEXHOST_CLI_PATH"\`):
 3. **Size naturally to the task**: build only what the user asked for without over-engineering; for \`--mode html\`, keep simple visualizations concise while complex micro-apps may freely use up to the 512 KiB safety ceiling (no artificial line or byte cap).
 4. **Respect scope boundaries**: \`codexhost-ui\` is strictly a presentation and decision container—do not force multi-option comparisons for routine small edits, never use \`spec\` to replace a Harness's native question tool for plain text single/multi-select or yes/no confirmations, and **do not emit a card for static conceptual comparisons or tech-stack pros/cons where a plain Markdown table suffices**. Use cards only when visual option comparison, live parameter tuning/calculation, interactive filtering/sorting, or interactive diagrams add real value.
 5. **Natural narrative pacing**: emit at most one focused card per turn unless the user explicitly asks for multiple; lead with 1 short framing sentence before the card and close with at most 1 concise next-step sentence after—never stack back-to-back forms or repeat the card's contents in prose.
+6. **Send a new card to revise—never withdraw**: when you need to revise options, add variants, or update a previous card, simply emit a new card directly. Leave earlier cards in place so the user can compare revisions side by side; never attempt to withdraw or revoke an earlier card.
 
 ## 1. Visual Comparison Decision Card (\`ui decide\`)
 
@@ -151,7 +151,7 @@ Theme tokens (\`--dsw-*\`) are injected automatically into the document.
 Inside the HTML document, use \`window.codexhostUi\`:
 
 - \`window.codexhostUi.submit(value, { summary?, state? })\` — submit structured \`value\` (optional short \`summary\` and \`state\` snapshot restored in readonly review).
-- \`window.codexhostUi.dismiss(reason?)\` — dismiss/skip the card.
+- \`window.codexhostUi.dismiss(reason?)\` — dismiss/ignore the card.
 - \`window.codexhostUi.getInitialState()\` — read previously submitted \`state\` when reopened in readonly review.
 - \`window.codexhostUi.isReadonly()\` — \`true\` when reviewing a completed card; disable editing controls when readonly.
 
@@ -176,6 +176,7 @@ export interface UiCardsSkillInstallResult {
 export interface UiCardsSkillLocationOptions {
   readonly dataDirectory?: string | undefined;
   readonly environment?: NodeJS.ProcessEnv | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
 }
 
 /**
@@ -183,6 +184,18 @@ export interface UiCardsSkillLocationOptions {
  * Never written to global `~/.agents/skills/` or `~/.claude/skills/`.
  */
 export function uiCardsSkillPath(options: UiCardsSkillLocationOptions = {}): string {
+  if (options.platform !== undefined) {
+    const pathImpl = options.platform === "win32" ? path.win32 : path.posix;
+    const baseDir =
+      options.dataDirectory !== undefined
+        ? pathImpl.normalize(options.dataDirectory)
+        : pathImpl.normalize(
+            options.environment?.CODEXHOST_DATA_DIR
+              ? pathImpl.resolve(options.environment.CODEXHOST_DATA_DIR)
+              : codexhostDataDirectory(options.environment ?? process.env),
+          );
+    return pathImpl.join(baseDir, "skills", UI_CARDS_SKILL_NAME, "SKILL.md");
+  }
   const dataDir =
     options.dataDirectory ?? codexhostDataDirectory(options.environment ?? process.env);
   return path.join(path.resolve(dataDir), UI_CARDS_SKILL_RELATIVE_PATH);

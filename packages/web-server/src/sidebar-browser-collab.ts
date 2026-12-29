@@ -7,9 +7,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
-import { imageSize } from "image-size";
+import { join } from "node:path";
 import type { Page } from "playwright-core";
 import {
   REMOTE_PEER_HOST_ID_PREFIX,
@@ -18,6 +16,7 @@ import {
   sidebarBrowserCloseParamsSchema,
   sidebarBrowserConsoleParamsSchema,
   sidebarBrowserDialogParamsSchema,
+  sidebarBrowserHandoffParamsSchema,
   sidebarBrowserNetworkParamsSchema,
   sidebarBrowserOpenParamsSchema,
   sidebarBrowserRunCodeParamsSchema,
@@ -30,24 +29,27 @@ import {
   type SidebarBrowserActionObservation,
   type SidebarBrowserBridgeRequest,
   type SidebarBrowserBridgeResponse,
-  type SidebarBrowserErrorCode,
-  type SidebarBrowserInlineFile,
   type SidebarBrowserPendingDialog,
 } from "@codexhost/shared-contracts";
 import { isSidebarBrowserTabKey } from "@codexhost/shared-contracts/sidebar-browser";
+import { isChromeExtensionTabKey } from "@codexhost/shared-contracts/chrome-extension-browser";
 
 import type { PeerPortForwardClient, PeerPortForwardEndpoint } from "./peer-port-forward-client.ts";
 import {
   buildPendingDialogObservation,
   formatPendingDialogSnapshotText,
 } from "./sidebar-browser-dialog.ts";
-import type {
-  ActionDiagnosticsWindow,
-  SettledActionDiagnostics,
-} from "./sidebar-browser-diagnostics.ts";
+import type { ActionDiagnosticsWindow } from "./sidebar-browser-diagnostics.ts";
 import { captureSidebarBrowserSnapshot } from "./sidebar-browser-observe.ts";
 import { trackAdoptedPopups } from "./sidebar-browser-popup.ts";
-import { classifyRemotePeerUrl, executeInBrowserSandbox } from "./sidebar-browser-sandbox.ts";
+import {
+  classifyRemotePeerUrl,
+  createRunCodeSandboxCallbacks,
+  executeInBrowserSandbox,
+  persistTabScreenshot,
+  raceWithTimeoutAndSignal,
+} from "./sidebar-browser-sandbox.ts";
+import { toSandboxJsonValue } from "./sidebar-browser-lifecycle.ts";
 import {
   executeSidebarBrowserStep,
   raceActionWithDialog,
@@ -65,26 +67,39 @@ const DEFAULT_ACTION_TIMEOUT_MS = 10_000;
 const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000;
 const DEFAULT_RUN_CODE_TIMEOUT_MS = 15_000;
 
-export class SidebarBrowserCollabError extends Error {
-  constructor(
-    readonly code: SidebarBrowserErrorCode,
-    message: string,
-    readonly details?: JsonObject,
-  ) {
-    super(message);
-    this.name = "SidebarBrowserCollabError";
-  }
-}
-
-interface ThreadTabBinding {
-  readonly tabKey: string;
-  readonly pageInstanceId: string;
-}
+import {
+  SidebarBrowserCollabError,
+  emptySettled,
+  errorResponse,
+  findLatestSidebarBinding,
+  mapCollabRunError,
+  okResponse,
+  type ExternalTabOpenOptions,
+  type ThreadTabBinding,
+} from "./sidebar-browser-collab-errors.ts";
+export { SidebarBrowserCollabError };
 
 export interface SidebarBrowserCollabControllerOptions {
-  readonly browser: SidebarBrowser;
+  readonly browser: Pick<
+    SidebarBrowser,
+    | "getTab"
+    | "createOrGetTab"
+    | "closeTab"
+    | "listAllTabSummaries"
+    | "onPopupAdopted"
+    | "waitForPendingPopups"
+  >;
   readonly getPeerClient?: (hostId: string) => PeerPortForwardEndpoint | undefined;
   readonly forwardClient?: PeerPortForwardClient;
+  readonly openExternalTab?: (
+    options: ExternalTabOpenOptions,
+  ) => Promise<SidebarBrowserTab | undefined>;
+  readonly reattachExternalTab?: (tabKey: string) => Promise<SidebarBrowserTab | undefined>;
+  readonly closeExternalTab?: (tabKey: string) => Promise<boolean>;
+  readonly getChromeExtensionSummary?: () => {
+    readonly connected: boolean;
+    readonly sharedTabs: readonly unknown[];
+  };
 }
 
 export class SidebarBrowserCollabController {
@@ -108,11 +123,25 @@ export class SidebarBrowserCollabController {
     const params = req.params ?? {};
 
     try {
+      if (req.command !== "tabs" && req.command !== "open" && req.command !== "close") {
+        await this.reattachExternalTabIfNeeded(
+          req.callerThreadId,
+          typeof params.tabKey === "string" ? params.tabKey : undefined,
+        );
+      }
       switch (req.command) {
-        case "tabs":
+        case "tabs": {
+          const ext = this.options.getChromeExtensionSummary?.();
           return okResponse({
             tabs: this.options.browser.listAllTabSummaries() as unknown as JsonValue,
+            ...(ext?.connected
+              ? {
+                  chromeExtensionConnected: true,
+                  sharedChromeTabs: ext.sharedTabs as JsonValue,
+                }
+              : {}),
           });
+        }
         case "open":
           return await this.handleOpen(req, params, externalSignal);
         case "snapshot":
@@ -129,6 +158,8 @@ export class SidebarBrowserCollabController {
           return await this.handleScreenshot(req, params, externalSignal);
         case "run-code":
           return await this.handleRunCode(req, params, externalSignal);
+        case "handoff":
+          return this.handleHandoff(req, params);
         case "close":
           return await this.handleClose(req, params);
         case "status":
@@ -146,6 +177,20 @@ export class SidebarBrowserCollabController {
         return errorResponse("ACTION_TIMEOUT", message);
       }
       return errorResponse("ACTION_FAILED", message);
+    }
+  }
+
+  private async reattachExternalTabIfNeeded(
+    threadId: string,
+    requestedTabKey: string | undefined,
+  ): Promise<void> {
+    if (!this.options.reattachExternalTab) return;
+    const targetKey = requestedTabKey ?? this.latestBindingByThread.get(threadId)?.tabKey;
+    if (!targetKey || !isChromeExtensionTabKey(targetKey)) return;
+    if (this.options.browser.getTab(targetKey)?.hasPage) return;
+    const restored = await this.options.reattachExternalTab(targetKey);
+    if (restored?.pageInstanceId) {
+      this.rememberBinding(threadId, targetKey, restored.pageInstanceId);
     }
   }
 
@@ -326,18 +371,42 @@ export class SidebarBrowserCollabController {
     }
 
     const resolvedUrl = await this.resolveTargetUrl(params.url, req.originHostId);
+    externalSignal?.throwIfAborted();
     const agentLabel = req.agentLabel ?? "Agent";
-
+    const tabInit = {
+      collabTab: true,
+      createdByAgent: true,
+      boundThreadId: req.callerThreadId,
+      boundAgentLabel: agentLabel,
+      ...(req.originHostId === undefined ? {} : { originHostId: req.originHostId }),
+    };
+    const create = (key = `collab:${randomUUID()}`) =>
+      this.options.browser.createOrGetTab(key, tabInit);
+    const wantsChrome =
+      params.target === "chrome" ||
+      (params.tabKey !== undefined && isChromeExtensionTabKey(params.tabKey));
+    const wantsSidebar = params.target === "sidebar";
     let tab: SidebarBrowserTab | undefined;
-    if (params.newTab === true) {
-      const freshKey = `collab:${randomUUID()}`;
-      tab = this.options.browser.createOrGetTab(freshKey, {
-        collabTab: true,
-        createdByAgent: true,
-        boundThreadId: req.callerThreadId,
-        boundAgentLabel: agentLabel,
+    if (wantsChrome) {
+      tab = await this.options.openExternalTab?.({
+        tabKey: params.tabKey,
+        url: resolvedUrl.actualUrl,
+        newTab: params.newTab,
+        tabInit,
+      });
+      if (tab === undefined) {
+        return errorResponse(
+          "SIDEBAR_BROWSER_UNAVAILABLE",
+          "No connected Chrome extension was found. Install and connect the CodexHost Chrome Extension first.",
+        );
+      }
+      tab.bindCollab({
+        threadId: req.callerThreadId,
+        agentLabel,
         ...(req.originHostId === undefined ? {} : { originHostId: req.originHostId }),
       });
+    } else if (params.newTab === true) {
+      tab = create();
     } else if (params.tabKey !== undefined) {
       const existing = this.options.browser.getTab(params.tabKey);
       if (existing !== undefined) {
@@ -353,16 +422,16 @@ export class SidebarBrowserCollabController {
         });
         tab = existing;
       } else {
-        tab = this.options.browser.createOrGetTab(params.tabKey, {
-          collabTab: true,
-          createdByAgent: true,
-          boundThreadId: req.callerThreadId,
-          boundAgentLabel: agentLabel,
-          ...(req.originHostId === undefined ? {} : { originHostId: req.originHostId }),
-        });
+        tab = create(params.tabKey);
       }
     } else {
-      const existingBinding = this.latestBindingByThread.get(req.callerThreadId);
+      const existingBinding = wantsSidebar
+        ? findLatestSidebarBinding(
+            req.callerThreadId,
+            this.latestBindingByThread.get(req.callerThreadId),
+            this.bindingsByThreadAndTab,
+          )
+        : this.latestBindingByThread.get(req.callerThreadId);
       const existing = existingBinding
         ? this.options.browser.getTab(existingBinding.tabKey)
         : undefined;
@@ -379,14 +448,7 @@ export class SidebarBrowserCollabController {
         });
         tab = existing;
       } else {
-        const freshKey = `collab:${randomUUID()}`;
-        tab = this.options.browser.createOrGetTab(freshKey, {
-          collabTab: true,
-          createdByAgent: true,
-          boundThreadId: req.callerThreadId,
-          boundAgentLabel: agentLabel,
-          ...(req.originHostId === undefined ? {} : { originHostId: req.originHostId }),
-        });
+        tab = create();
       }
     }
 
@@ -467,6 +529,7 @@ export class SidebarBrowserCollabController {
         actionWindow,
         settleMs: params.settleMs ?? DEFAULT_SETTLE_MS,
         preferDelta: false,
+        skipSnapshot: params.noSnapshot === true,
         fallbackDisplayUrl: resolvedUrl.displayUrl,
       });
 
@@ -583,8 +646,26 @@ export class SidebarBrowserCollabController {
       });
     };
 
+    return this.runCapture(
+      req,
+      tab,
+      pageInstanceId,
+      "Inspecting page",
+      captureSnapshot,
+      externalSignal,
+    );
+  }
+
+  private async runCapture(
+    req: SidebarBrowserBridgeRequest,
+    tab: SidebarBrowserTab,
+    pageInstanceId: string,
+    actionText: string,
+    capture: (signal?: AbortSignal) => Promise<SidebarBrowserBridgeResponse>,
+    externalSignal?: AbortSignal,
+  ): Promise<SidebarBrowserBridgeResponse> {
     if (tab.controlMode === "user_control" || tab.pendingDialog !== undefined) {
-      return await captureSnapshot(externalSignal);
+      return capture(externalSignal);
     }
 
     const session = await tab.beginAgentRun({
@@ -593,9 +674,9 @@ export class SidebarBrowserCollabController {
       ...(externalSignal === undefined ? {} : { externalSignal }),
     });
     try {
-      session.reportAction("snapshot", "Inspecting page");
+      session.reportAction("snapshot", actionText);
       this.assertSessionActive(tab, session, pageInstanceId);
-      const response = await captureSnapshot(session.signal);
+      const response = await capture(session.signal);
       this.assertSessionActive(tab, session, pageInstanceId);
       return response;
     } catch (error) {
@@ -819,6 +900,7 @@ export class SidebarBrowserCollabController {
     readonly actionWindow?: ActionDiagnosticsWindow | undefined;
     readonly settleMs: number;
     readonly preferDelta: boolean;
+    readonly skipSnapshot?: boolean | undefined;
     readonly fallbackDisplayUrl?: string | undefined;
   }): Promise<{
     readonly displayUrl: string;
@@ -873,16 +955,18 @@ export class SidebarBrowserCollabController {
         }
         const displayUrl =
           tab.currentDisplayUrl() ?? params.fallbackDisplayUrl ?? tab.toDisplayUrl(page.url());
-        const snap = await captureSidebarBrowserSnapshot({
-          page,
-          displayUrl,
-          artifactsDirectory: tab.artifactsDirectory,
-          previous: tab.lastSnapshot,
-          interactive: true,
-          full: false,
-          preferDelta: params.preferDelta,
-          signal: actionSignal,
-        });
+        const snap = params.skipSnapshot
+          ? undefined
+          : await captureSidebarBrowserSnapshot({
+              page,
+              displayUrl,
+              artifactsDirectory: tab.artifactsDirectory,
+              previous: tab.lastSnapshot,
+              interactive: true,
+              full: false,
+              preferDelta: params.preferDelta,
+              signal: actionSignal,
+            });
         this.assertSessionActive(tab, session, pageInstanceId);
         if (actionSignal.aborted) {
           throw actionSignal.reason instanceof Error
@@ -900,25 +984,27 @@ export class SidebarBrowserCollabController {
     this.assertSessionActive(tab, session, pageInstanceId);
 
     const { displayUrl, snap, title } = observeOutcome.value;
-    tab.lastSnapshot = snap.memory;
-    if (!params.preferDelta) {
-      tab.markFreshSnapshotCaptured();
+    if (snap !== undefined) {
+      tab.lastSnapshot = snap.memory;
+      if (!params.preferDelta) {
+        tab.markFreshSnapshotCaptured();
+      }
     }
 
     const observation: SidebarBrowserActionObservation = {
-      rev: snap.rev,
-      ...(snap.previousRev === undefined ? {} : { previousRev: snap.previousRev }),
+      rev: snap?.rev ?? tab.lastSnapshot?.rev ?? "r0",
+      ...(snap?.previousRev === undefined ? {} : { previousRev: snap.previousRev }),
       settled: settled.settled,
       hasErrors:
         settled.failedRequests.length > 0 ||
         settled.pageErrors.length > 0 ||
         settled.consoleErrors.length > 0,
-      ...(snap.modalScoped ? { modalScoped: true } : {}),
+      ...(snap?.modalScoped ? { modalScoped: true } : {}),
       failedRequests: settled.failedRequests,
       pendingRequests: settled.pendingRequests,
       pageErrors: settled.pageErrors,
       consoleErrors: settled.consoleErrors,
-      snapshot: snap.snapshot,
+      ...(snap === undefined ? {} : { snapshot: snap.snapshot }),
     };
 
     return { displayUrl, title, observation };
@@ -961,6 +1047,7 @@ export class SidebarBrowserCollabController {
     }
     const { tab } = this.resolveBoundTab(req.callerThreadId, parsed.data.tabKey);
     tab.touchLease();
+    tab.refreshThinkingHold(req.callerThreadId);
     const result = tab.diagnostics?.queryConsole(parsed.data) ?? {
       items: [],
       total: 0,
@@ -989,6 +1076,7 @@ export class SidebarBrowserCollabController {
     }
     const { tab } = this.resolveBoundTab(req.callerThreadId, parsed.data.tabKey);
     tab.touchLease();
+    tab.refreshThinkingHold(req.callerThreadId);
     const result = tab.diagnostics?.queryNetwork(parsed.data) ?? {
       items: [],
       total: 0,
@@ -1018,80 +1106,80 @@ export class SidebarBrowserCollabController {
     }
     const params = parsed.data;
     const { tab, pageInstanceId } = this.resolveBoundTab(req.callerThreadId, params.tabKey);
-    tab.touchLease();
+    const captureScreenshot = async (
+      signal?: AbortSignal,
+    ): Promise<SidebarBrowserBridgeResponse> => {
+      tab.touchLease();
 
-    const makeDialogBlockedResponse = (pendingDialog: SidebarBrowserPendingDialog) => {
-      const viewport = tab.currentViewport();
-      return okResponse({
-        tabKey: tab.key,
-        pageInstanceId,
-        blockedByDialog: true,
-        pendingDialog: pendingDialog as unknown as JsonValue,
-        message: `Page is paused by a native ${pendingDialog.type} dialog; handle it with 'codexhost browser dialog accept|dismiss' before capturing a screenshot.`,
-        viewport: { width: viewport.width, height: viewport.height },
-        device: tab.devicePreset,
-      });
-    };
-
-    const existingDialog = tab.pendingDialog;
-    if (existingDialog !== undefined) {
-      return makeDialogBlockedResponse(existingDialog);
-    }
-
-    // Ensure at least two animation frames and capture on the tab's own CDP session.
-    const shotOutcome = await raceActionWithDialog(
-      tab,
-      async (actionSignal) => {
-        const png = await tab.captureScreenshot({
-          fullPage: params.fullPage === true,
-          signal: actionSignal,
+      const makeDialogBlockedResponse = (pendingDialog: SidebarBrowserPendingDialog) => {
+        const viewport = tab.currentViewport();
+        return okResponse({
+          tabKey: tab.key,
+          pageInstanceId,
+          blockedByDialog: true,
+          pendingDialog: pendingDialog as unknown as JsonValue,
+          message: `Page is paused by a native ${pendingDialog.type} dialog; handle it with 'codexhost browser dialog accept|dismiss' before capturing a screenshot.`,
+          viewport: { width: viewport.width, height: viewport.height },
+          device: tab.devicePreset,
         });
-        if (actionSignal.aborted) {
-          throw actionSignal.reason instanceof Error
-            ? actionSignal.reason
-            : new Error("Action superseded by native dialog");
-        }
-        return png;
-      },
+      };
+
+      const existingDialog = tab.pendingDialog;
+      if (existingDialog !== undefined) {
+        return makeDialogBlockedResponse(existingDialog);
+      }
+
+      // Ensure at least two animation frames and capture on the tab's own CDP session.
+      const shotOutcome = await raceActionWithDialog(
+        tab,
+        async (actionSignal) => {
+          const png = await tab.captureScreenshot({
+            fullPage: params.fullPage === true,
+            signal: actionSignal,
+          });
+          if (actionSignal.aborted) {
+            throw actionSignal.reason instanceof Error
+              ? actionSignal.reason
+              : new Error("Action superseded by native dialog");
+          }
+          return png;
+        },
+        signal,
+      );
+      if (shotOutcome.kind === "dialog") {
+        return makeDialogBlockedResponse(shotOutcome.dialog);
+      }
+      const isRemote = req.originHostId?.startsWith(REMOTE_PEER_HOST_ID_PREFIX) === true;
+      const persisted = await persistTabScreenshot({
+        tab,
+        png: shotOutcome.value,
+        isRemote,
+        out: params.out,
+        includeInlineFile: true,
+      });
+
+      return {
+        ok: true,
+        value: {
+          tabKey: tab.key,
+          pageInstanceId,
+          file: persisted.file,
+          width: persisted.width,
+          height: persisted.height,
+          viewport: persisted.viewport,
+          device: persisted.device,
+        },
+        ...(persisted.inlineFile === undefined ? {} : { inlineFile: persisted.inlineFile }),
+      };
+    };
+    return this.runCapture(
+      req,
+      tab,
+      pageInstanceId,
+      "Capturing screenshot",
+      captureScreenshot,
       externalSignal,
     );
-    if (shotOutcome.kind === "dialog") {
-      return makeDialogBlockedResponse(shotOutcome.dialog);
-    }
-    const png = shotOutcome.value;
-
-    const isRemote = req.originHostId?.startsWith(REMOTE_PEER_HOST_ID_PREFIX) === true;
-    const outPath =
-      !isRemote && params.out !== undefined
-        ? params.out
-        : join(tab.artifactsDirectory, `shot-${Date.now()}.png`);
-    await mkdir(dirname(outPath), { recursive: true });
-    await writeFile(outPath, png);
-
-    const dims = imageSize(png);
-    const viewport = tab.currentViewport();
-    const inlineFile: SidebarBrowserInlineFile | undefined = isRemote
-      ? {
-          name: basename(outPath),
-          encoding: "base64",
-          content: png.toString("base64"),
-          mediaType: "image/png",
-        }
-      : undefined;
-
-    return {
-      ok: true,
-      value: {
-        tabKey: tab.key,
-        pageInstanceId,
-        file: outPath,
-        width: dims.width ?? viewport.width,
-        height: dims.height ?? viewport.height,
-        viewport: { width: viewport.width, height: viewport.height },
-        device: tab.devicePreset,
-      },
-      ...(inlineFile === undefined ? {} : { inlineFile }),
-    };
   }
 
   private async handleRunCode(
@@ -1173,26 +1261,39 @@ export class SidebarBrowserCollabController {
             >
           >
         | undefined;
+      const isRemote = req.originHostId?.startsWith(REMOTE_PEER_HOST_ID_PREFIX) === true;
       try {
         sandboxRace = await raceActionWithDialog(
           tab,
-          (actionSignal) =>
-            raceWithTimeoutAndSignal(
+          (actionSignal) => {
+            const checkSandboxActive = () => {
+              assertRunActive();
+              if (actionSignal.aborted) {
+                throw new Error("Script execution was terminated");
+              }
+            };
+            return raceWithTimeoutAndSignal(
               executeInBrowserSandbox({
                 code: params.code,
                 page,
                 signal: actionSignal,
                 timeoutMs,
-                assertActive: () => {
-                  assertRunActive();
-                  if (actionSignal.aborted) {
-                    throw new Error("Script execution was terminated");
-                  }
+                assertActive: checkSandboxActive,
+                ...createRunCodeSandboxCallbacks({
+                  tab,
+                  isRemote,
+                  assertActive: checkSandboxActive,
+                }),
+                getViewport: () => tab.currentViewport(),
+                shouldProbeActionRect: () => tab.viewerCount > 0,
+                reportAction: (kind, text, targetRect) => {
+                  session.reportAction(kind, text, targetRect);
                 },
               }),
               timeoutMs,
               actionSignal,
-            ),
+            );
+          },
           runController.signal,
         );
       } finally {
@@ -1229,15 +1330,16 @@ export class SidebarBrowserCollabController {
         pageInstanceId,
         session,
         actionWindow,
-        settleMs: DEFAULT_SETTLE_MS,
+        settleMs: params.settleMs ?? DEFAULT_SETTLE_MS,
         preferDelta: true,
+        skipSnapshot: params.noSnapshot === true,
       });
       const openedTabs = await popupTracker.finalize();
 
       return okResponse({
         tabKey: tab.key,
         pageInstanceId,
-        result: toJsonValue(sandboxOutcome.value),
+        result: toSandboxJsonValue(sandboxOutcome.value),
         ...(sandboxOutcome.logs.length > 0 ? { logs: [...sandboxOutcome.logs] } : {}),
         url: finished.displayUrl,
         title: finished.title,
@@ -1257,6 +1359,43 @@ export class SidebarBrowserCollabController {
       session.signal.removeEventListener("abort", forwardSessionAbort);
       session.finish();
     }
+  }
+
+  private handleHandoff(
+    req: SidebarBrowserBridgeRequest,
+    rawParams: JsonObject,
+  ): SidebarBrowserBridgeResponse {
+    const parsed = sidebarBrowserHandoffParamsSchema.safeParse(rawParams);
+    if (!parsed.success) {
+      return errorResponse(
+        "INVALID_ARGUMENT",
+        parsed.error.issues[0]?.message ?? "Invalid handoff parameters",
+      );
+    }
+    const { tab, page, pageInstanceId } = this.resolveBoundTab(
+      req.callerThreadId,
+      parsed.data.tabKey,
+    );
+    if (tab.controlMode === "user_control") {
+      return errorResponse("USER_IN_CONTROL", "User currently controls this browser tab.", {
+        tabKey: tab.key,
+      });
+    }
+    const controlState = tab.requestHandoff({
+      threadId: req.callerThreadId,
+      agentLabel: req.agentLabel ?? "Agent",
+      reason: parsed.data.reason,
+      ...(req.originHostId === undefined ? {} : { originHostId: req.originHostId }),
+    });
+    return okResponse({
+      tabKey: tab.key,
+      pageInstanceId,
+      controlMode: tab.controlMode,
+      reason: parsed.data.reason,
+      url: tab.currentDisplayUrl() ?? tab.toDisplayUrl(page.url()),
+      title: tab.currentTitle(),
+      controlState: controlState as unknown as JsonValue,
+    });
   }
 
   private async handleClose(
@@ -1289,7 +1428,11 @@ export class SidebarBrowserCollabController {
         { tabKey, createdByAgent: false },
       );
     }
-    await this.options.browser.closeTab(tabKey);
+    if (isChromeExtensionTabKey(tabKey) && this.options.closeExternalTab) {
+      await this.options.closeExternalTab(tabKey);
+    } else {
+      await this.options.browser.closeTab(tabKey);
+    }
     this.forgetTabBindings(tabKey);
     return okResponse({ tabKey, closed: true });
   }
@@ -1309,6 +1452,7 @@ export class SidebarBrowserCollabController {
       req.callerThreadId,
       parsed.data.tabKey,
     );
+    tab.refreshThinkingHold(req.callerThreadId);
     const viewport = tab.currentViewport();
     return okResponse({
       tabKey: tab.key,
@@ -1341,123 +1485,8 @@ export class SidebarBrowserCollabController {
     completedSteps: number,
     totalSteps: number,
   ): SidebarBrowserBridgeResponse {
-    if (error instanceof SidebarBrowserCollabError) {
-      return errorResponse(error.code, error.message, {
-        ...(error.details ?? {}),
-        tabKey: tab.key,
-        completedSteps,
-        totalSteps,
-      });
-    }
-    if (
-      error instanceof UserTakeoverError ||
-      tab.controlMode === "user_control" ||
-      tab.controlEpoch !== runEpoch
-    ) {
-      return errorResponse("USER_TOOK_OVER", "User took over control of the browser tab.", {
-        tabKey: tab.key,
-        completedSteps,
-        totalSteps,
-      });
-    }
-    if (tab.currentPage === undefined || tab.currentPage.isClosed()) {
-      return errorResponse("TAB_CLOSED", `Browser tab "${tab.key}" was closed during execution.`, {
-        tabKey: tab.key,
-        completedSteps,
-        totalSteps,
-        aliveTabs: this.options.browser.listAllTabSummaries() as unknown as JsonValue,
-      });
-    }
-    const message = error instanceof Error ? error.message : String(error);
-    if (
-      error instanceof Error &&
-      (error.name === "TimeoutError" || /timed?\s*out/iu.test(message))
-    ) {
-      return errorResponse("ACTION_TIMEOUT", message, {
-        tabKey: tab.key,
-        completedSteps,
-        totalSteps,
-      });
-    }
-    return errorResponse("ACTION_FAILED", message, {
-      tabKey: tab.key,
-      completedSteps,
-      totalSteps,
-    });
-  }
-}
-
-function okResponse(value: JsonValue): SidebarBrowserBridgeResponse {
-  return { ok: true, value };
-}
-
-function errorResponse(
-  code: SidebarBrowserErrorCode,
-  message: string,
-  details?: JsonObject,
-): SidebarBrowserBridgeResponse {
-  return {
-    ok: false,
-    error: {
-      code,
-      message,
-      ...(details === undefined ? {} : { details }),
-    },
-  };
-}
-
-function emptySettled(): SettledActionDiagnostics {
-  return {
-    settled: true,
-    failedRequests: [],
-    pendingRequests: [],
-    pageErrors: [],
-    consoleErrors: [],
-  };
-}
-
-async function raceWithTimeoutAndSignal<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  signal: AbortSignal,
-): Promise<T> {
-  if (signal.aborted) {
-    throw signal.reason instanceof Error ? signal.reason : new Error("Aborted");
-  }
-  return await new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      const err = new Error(`run-code timed out after ${timeoutMs}ms`);
-      err.name = "TimeoutError";
-      reject(err);
-    }, timeoutMs);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason instanceof Error ? signal.reason : new Error("Aborted"));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error) => {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
+    return mapCollabRunError(error, tab, runEpoch, completedSteps, totalSteps, () =>
+      this.options.browser.listAllTabSummaries(),
     );
-  });
-}
-
-function toJsonValue(value: unknown): JsonValue {
-  if (value === undefined || value === null) return null;
-  if (typeof value === "string" || typeof value === "boolean") return value;
-  if (typeof value === "number") return Number.isFinite(value) ? value : String(value);
-  try {
-    return JSON.parse(JSON.stringify(value)) as JsonValue;
-  } catch {
-    return String(value);
   }
 }

@@ -89,6 +89,8 @@ export function localPathMediaUrl(
 }
 
 export interface AssistantMarkdownProps {
+  /** Owning node key used by transient in-thread search reveal to target one reasoning block. */
+  nodeKey?: string | undefined;
   /** Render only the requested business portion, preserving original block indexes. */
   groupPart?: string | undefined;
   /** Stable Hook forwarded to each independently expandable reasoning block. */
@@ -117,6 +119,7 @@ export interface AssistantMarkdownProps {
 
 /** Reasoning block as the Think variant summary row (figma 39:28304). */
 export const AssistantMarkdown = memo(function AssistantMarkdown({
+  nodeKey,
   blocks,
   streaming,
   interrupted,
@@ -159,6 +162,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
             text={block.text}
             streaming={streaming}
             breaks
+            localImagePreviews={!streaming && interrupted !== true && fileImages !== undefined}
             labels={labels}
             fileMentions={mentions}
             fileCitations={fileCitations}
@@ -170,8 +174,10 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
       case "reasoning":
         if (!reasoningHidden) {
           rendered.push(
-            <div key={i} data-turn-process-inline="">
+            <div key={i} data-turn-process-inline="" data-chat-reasoning-index={i}>
               <ReasoningRow
+                nodeKey={nodeKey}
+                blockIndex={i}
                 text={block.text}
                 running={streaming && i === last}
                 usePresentation={usePresentation}

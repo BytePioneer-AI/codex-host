@@ -6,7 +6,9 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type {
   HarnessUsageEntry,
   HarnessUsageStatisticsCapability,
+  HarnessUsageSubagentEdge,
 } from "@codexhost/harness-adapter";
+import type { StoredDelegationRecordV1, StoredThreadSummaryV1 } from "@codexhost/mapping-store";
 import type {
   UsageStatisticsParams,
   UsageStatisticsRange,
@@ -26,6 +28,7 @@ import {
   USAGE_CACHE_VERSION,
   createHarnessUsageCache,
   forEachDeduplicatedHarnessEntry,
+  listCachedSessionIds,
   persistHarnessCache,
   readPersistedHarnessCache,
   removeHarnessSource,
@@ -36,6 +39,12 @@ import {
   type UsageEntryView,
   type UtcRangeBounds,
 } from "./usage-statistics-store.js";
+import {
+  collectUnifiedSubagentEdges,
+  rollupUsageStatisticsSessions,
+  sessionCompositeKey,
+  type SubagentRelationEdge,
+} from "./usage-subagent-rollup.js";
 
 import {
   cacheWrite1hPrice,
@@ -45,6 +54,7 @@ import {
 } from "./model-prices.js";
 
 const STALE_AFTER_MS = 10_000;
+const DEFAULT_WARMUP_DELAY_MS = 5_000;
 const REFRESH_WAIT_MS = 2_000;
 /** Without a request for this long, the parsed fingerprints leave memory until the next request. */
 const IDLE_RELEASE_MS = 10 * 60_000;
@@ -62,6 +72,8 @@ export interface UsageStatisticsOptions {
   /** Holds the parse cache; it can be deleted at any time and is rebuilt from native storage. */
   directory: string;
   prices: ModelPriceCatalog;
+  /** Freshness window before a warm read triggers a background refresh; defaults to 10s. */
+  staleAfterMs?: number;
   now?: () => number;
   diagnose?: (message: string) => void;
 }
@@ -184,6 +196,32 @@ function sameModelLabels(
   return true;
 }
 
+function sameSubagentEdges(
+  left: ReadonlyMap<string, readonly HarnessUsageSubagentEdge[]>,
+  right: ReadonlyMap<string, readonly HarnessUsageSubagentEdge[]>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [harness, leftEdges] of left) {
+    const rightEdges = right.get(harness);
+    if (!rightEdges || leftEdges.length !== rightEdges.length) return false;
+    for (let i = 0; i < leftEdges.length; i += 1) {
+      const a = leftEdges[i]!;
+      const b = rightEdges[i]!;
+      if (
+        a.parentSessionId !== b.parentSessionId ||
+        a.childSessionId !== b.childSessionId ||
+        a.childTitle !== b.childTitle ||
+        a.parentTitle !== b.parentTitle ||
+        a.parentCwd !== b.parentCwd ||
+        a.childUpdatedAtMs !== b.childUpdatedAtMs
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 function emptyTotals(): UsageStatisticsTotals {
   return {
     requests: 0,
@@ -299,19 +337,25 @@ export function usageEntryCostUsd(
 export class UsageStatistics {
   readonly #options: UsageStatisticsOptions;
   readonly #directory: string;
+  readonly #staleAfterMs: number;
   readonly #abort = new AbortController();
   readonly #caches = new Map<string, HarnessUsageCache>();
   readonly #failures = new Map<string, string>();
   #sources: (() => readonly UsageStatisticsSource[]) | null = null;
   #readThreadTitles: (() => Promise<readonly UsageSessionTitleRecord[]>) | undefined;
+  #readHostRecords: (() => Promise<readonly StoredThreadSummaryV1[]>) | undefined;
+  #readDelegations: (() => Promise<readonly StoredDelegationRecordV1[]>) | undefined;
   #loaded: Promise<void> | null = null;
   #verifying: Promise<boolean> | null = null;
   #refreshing: Promise<void> | null = null;
+  #warming: Promise<void> | null = null;
   readonly #refreshWaiters = new Set<() => void>();
   #refreshedAtMs = 0;
   #invalidationEpoch = 0;
   #modelLabels = new Map<string, Readonly<Record<string, string>>>();
   #modelLabelsRevision = 0;
+  #subagentEdges = new Map<string, readonly HarnessUsageSubagentEdge[]>();
+  #subagentEdgesRevision = 0;
   #calendars = new Map<string, UsageStatisticsCalendar>();
   #optionsCache = new Map<string, RangeOptionsSnapshot>();
   #resultCache = new Map<string, CachedAggregation>();
@@ -319,22 +363,54 @@ export class UsageStatistics {
   #progress = { sources: 0, read: 0 };
   #requestedAtMs = 0;
   #releaseTimer: NodeJS.Timeout | undefined;
+  #warmupTimer: NodeJS.Timeout | undefined;
+  #warmupScheduled = false;
+  #warmupAwaitingSources = false;
 
   constructor(options: UsageStatisticsOptions) {
     this.#options = options;
     this.#directory = path.join(options.directory, `v${USAGE_CACHE_VERSION}`);
+    this.#staleAfterMs = options.staleAfterMs ?? STALE_AFTER_MS;
   }
 
-  /** Attach native storage and, optionally, fresh persisted Desktop title metadata. */
+  /** Attach native storage and, optionally, fresh persisted Desktop title and delegation metadata. */
   attach(
     sources: () => readonly UsageStatisticsSource[],
     readThreadTitles?: () => Promise<readonly UsageSessionTitleRecord[]>,
+    readSubagentMetadata?: {
+      readonly listThreadSummaries?: () => Promise<readonly StoredThreadSummaryV1[]>;
+      readonly listDelegations?: () => Promise<readonly StoredDelegationRecordV1[]>;
+    },
   ): void {
     this.#sources = sources;
     this.#readThreadTitles = readThreadTitles;
+    this.#readHostRecords = readSubagentMetadata?.listThreadSummaries;
+    this.#readDelegations = readSubagentMetadata?.listDelegations;
+    if (this.#warmupAwaitingSources && !this.#abort.signal.aborted) {
+      this.#warmupAwaitingSources = false;
+      void this.#startWarmup();
+    }
+  }
+
+  /**
+   * Schedules a low-priority, abortable background warm-up so persisted SQLite metadata and the
+   * default 30-day aggregation are ready before the first user visit. The timer is `.unref()`'d
+   * and cancelled on `close()` so shutdown and tests never hang.
+   */
+  scheduleWarmup(delayMs = DEFAULT_WARMUP_DELAY_MS): void {
+    if (this.#abort.signal.aborted || this.#warmupScheduled) return;
+    this.#warmupScheduled = true;
+    this.#warmupTimer = setTimeout(() => {
+      this.#warmupTimer = undefined;
+      void this.#startWarmup();
+    }, delayMs);
+    this.#warmupTimer.unref();
   }
 
   close(): void {
+    clearTimeout(this.#warmupTimer);
+    this.#warmupTimer = undefined;
+    this.#warmupAwaitingSources = false;
     clearTimeout(this.#releaseTimer);
     this.#abort.abort();
     for (const finish of this.#refreshWaiters) finish();
@@ -352,7 +428,52 @@ export class UsageStatistics {
     const waitForRefresh = typeof params !== "string" && Boolean(params.waitForRefresh);
     const { now, lookup } = await this.#prepareRead(waitForRefresh);
     const normalizedParams = typeof params === "string" ? { range: params } : params;
-    const aggregated = await this.#resolveAggregation(normalizedParams, now, lookup);
+    let unifiedSubagentEdges: readonly SubagentRelationEdge[] | undefined;
+    let hostEdgesCacheKey = "";
+    if (normalizedParams.includeSubagents === true) {
+      let hostRecords: readonly StoredThreadSummaryV1[] | undefined;
+      let hostDelegations: readonly StoredDelegationRecordV1[] | undefined;
+      if (this.#readHostRecords) {
+        try {
+          hostRecords = await this.#readHostRecords();
+        } catch (error) {
+          this.#options.diagnose?.(`Usage statistics host records unavailable: ${message(error)}`);
+        }
+      }
+      if (this.#readDelegations) {
+        try {
+          hostDelegations = await this.#readDelegations();
+        } catch (error) {
+          this.#options.diagnose?.(`Usage statistics delegations unavailable: ${message(error)}`);
+        }
+      }
+      unifiedSubagentEdges = collectUnifiedSubagentEdges({
+        pluginEdgesByHarness: this.#subagentEdges,
+        ...(hostRecords ? { hostRecords } : {}),
+        ...(hostDelegations ? { hostDelegations } : {}),
+      });
+      if (hostRecords || hostDelegations) {
+        hostEdgesCacheKey = JSON.stringify(
+          unifiedSubagentEdges.map((edge) => [
+            edge.parentHarness,
+            edge.parentSessionId,
+            edge.childHarness,
+            edge.childSessionId,
+            edge.childUpdatedAtMs ?? null,
+            edge.parentTitle ?? null,
+            edge.childTitle ?? null,
+            edge.parentProject ?? null,
+          ]),
+        );
+      }
+    }
+    const aggregated = await this.#resolveAggregation(
+      normalizedParams,
+      now,
+      lookup,
+      unifiedSubagentEdges,
+      hostEdgesCacheKey,
+    );
     if (aggregated.unlistedModel) this.#options.prices.missing();
     const pure = aggregated.result;
     const result: UsageStatisticsResult = {
@@ -492,21 +613,80 @@ export class UsageStatistics {
 
   /** Completes the current refresh (including any recovery pass), for tests and settled callers. */
   async settled(): Promise<void> {
-    while (this.#refreshing) {
-      await this.#refreshing;
+    while (this.#warming || this.#refreshing) {
+      if (this.#warming) await this.#warming;
+      if (this.#refreshing) await this.#refreshing;
     }
+  }
+
+  #pruneDisabledCaches(): void {
+    if (!this.#sources) return;
+    const enabled = new Set(this.#sources().map(({ harness }) => harness));
+    for (const harness of this.#caches.keys()) {
+      if (enabled.has(harness)) continue;
+      this.#caches.delete(harness);
+      this.#failures.delete(harness);
+      if (this.#modelLabels.delete(harness)) {
+        this.#modelLabelsRevision += 1;
+      }
+      if (this.#subagentEdges.delete(harness)) {
+        this.#subagentEdgesRevision += 1;
+      }
+    }
+  }
+
+  #startWarmup(): Promise<void> {
+    if (this.#warming) return this.#warming;
+    const run = this.#runWarmup()
+      .catch((error: unknown) =>
+        this.#options.diagnose?.(`Usage statistics warmup: ${message(error)}`),
+      )
+      .finally(() => {
+        if (this.#warming === run) this.#warming = null;
+      });
+    this.#warming = run;
+    return run;
+  }
+
+  async #runWarmup(): Promise<void> {
+    await yieldToEventLoop();
+    if (this.#abort.signal.aborted) return;
+    if (this.#requestedAtMs === 0) this.#requestedAtMs = this.#now();
+    if (!this.#releaseTimer) this.#scheduleRelease(IDLE_RELEASE_MS);
+    await this.#load();
+    if (this.#abort.signal.aborted) return;
+    this.#pruneDisabledCaches();
+    const invalidated = await this.#verifyPersistedCaches();
+    if (invalidated) this.#invalidateCacheEpoch();
+    if (this.#abort.signal.aborted) return;
+    const lookup = await this.#options.prices.lookup().catch(() => null);
+    if (this.#abort.signal.aborted) return;
+    if (!this.#sources) {
+      this.#warmupAwaitingSources = true;
+      if (lookup && this.#caches.size > 0) {
+        await this.#resolveAggregation({ range: "30d" }, this.#now(), lookup).catch(
+          () => undefined,
+        );
+      }
+      return;
+    }
+    if (!this.#refreshing && this.#refreshedAtMs === 0) {
+      this.#startRefresh();
+    }
+    if (this.#refreshing) await this.#refreshing;
+    if (this.#abort.signal.aborted || !lookup) return;
+    await this.#resolveAggregation({ range: "30d" }, this.#now(), lookup).catch(() => undefined);
   }
 
   #verifyPersistedCaches(): Promise<boolean> {
     if (this.#verifying) return this.#verifying;
     const run = (async () => {
-      let invalidated = false;
-      for (const [harness, cache] of this.#caches) {
-        if (!(await verifyPersistedHarnessCache(this.#file(harness), cache))) {
-          invalidated = true;
-        }
-      }
-      return invalidated;
+      const checks = await Promise.all(
+        [...this.#caches].map(([harness, cache]) =>
+          verifyPersistedHarnessCache(this.#file(harness), cache),
+        ),
+      );
+      return checks.some((valid) => !valid);
     })().finally(() => {
       if (this.#verifying === run) this.#verifying = null;
     });
@@ -529,7 +709,10 @@ export class UsageStatistics {
   }
 
   #dataStateKey(): string {
-    const parts: string[] = [String(this.#modelLabelsRevision)];
+    const parts: string[] = [
+      String(this.#modelLabelsRevision),
+      String(this.#subagentEdgesRevision),
+    ];
     for (const [harness, cache] of this.#caches) {
       parts.push(
         `${harness}#${cache.cacheId}:${cache.dataRevision}:${cache.persistedOnDisk ? 1 : 0}:${cache.diskFileSignature}:${cache.stagedUpserts.size}:${cache.stagedDeletes.size}`,
@@ -584,6 +767,8 @@ export class UsageStatistics {
         this.#failures.clear();
         this.#modelLabels.clear();
         this.#modelLabelsRevision += 1;
+        this.#subagentEdges.clear();
+        this.#subagentEdgesRevision += 1;
         this.#calendars.clear();
         this.#optionsCache.clear();
         this.#resultCache.clear();
@@ -591,6 +776,7 @@ export class UsageStatistics {
         this.#progress = { sources: 0, read: 0 };
         this.#refreshedAtMs = 0;
         this.#loaded = null;
+        this.#warmupAwaitingSources = false;
         return;
       }
     }
@@ -619,6 +805,9 @@ export class UsageStatistics {
       ids: { id: string; fingerprint: string }[];
     }> = [];
     this.#progress = { sources: 0, read: 0 };
+    // Let the caller return its warm or persisted snapshot before adapters scan disk or SQLite.
+    await yieldToEventLoop();
+    if (signal.aborted) return;
     const sources = this.#sources?.() ?? [];
     const discovered = await Promise.all(
       sources.map(async ({ harness, capability }) => {
@@ -640,19 +829,44 @@ export class UsageStatistics {
         } catch {
           // Optional display metadata must never prevent usage collection or pricing.
         }
+        let subagentEdges: readonly HarnessUsageSubagentEdge[] | undefined;
+        let subagentEdgesFailed = false;
+        try {
+          const rawEdges = await capability.readSubagentEdges?.(signal);
+          if (rawEdges && rawEdges.length > 0) subagentEdges = rawEdges;
+        } catch {
+          // Optional subagent relations must never prevent usage collection or pricing.
+          subagentEdgesFailed = true;
+        }
         try {
           const ids = [...(await capability.listSources(signal))];
-          return { harness, capability, labels, ids };
+          return { harness, capability, labels, subagentEdges, subagentEdgesFailed, ids };
         } catch (error) {
-          return { harness, capability, labels, error: message(error) };
+          return {
+            harness,
+            capability,
+            labels,
+            subagentEdges,
+            subagentEdgesFailed,
+            error: message(error),
+          };
         }
       }),
     );
     if (signal.aborted) return;
     const nextModelLabels = new Map<string, Readonly<Record<string, string>>>();
+    const nextSubagentEdges = new Map<string, readonly HarnessUsageSubagentEdge[]>();
     for (const item of discovered) {
       if (item.labels && Object.keys(item.labels).length > 0) {
         nextModelLabels.set(item.harness, item.labels);
+      }
+      if (item.subagentEdgesFailed) {
+        const previous = this.#subagentEdges.get(item.harness);
+        if (previous && previous.length > 0) {
+          nextSubagentEdges.set(item.harness, previous);
+        }
+      } else if (item.subagentEdges && item.subagentEdges.length > 0) {
+        nextSubagentEdges.set(item.harness, item.subagentEdges);
       }
       if ("ids" in item && item.ids) {
         listed.push({ harness: item.harness, capability: item.capability, ids: item.ids });
@@ -665,6 +879,10 @@ export class UsageStatistics {
     if (!sameModelLabels(this.#modelLabels, nextModelLabels)) {
       this.#modelLabels = nextModelLabels;
       this.#modelLabelsRevision += 1;
+    }
+    if (!sameSubagentEdges(this.#subagentEdges, nextSubagentEdges)) {
+      this.#subagentEdges = nextSubagentEdges;
+      this.#subagentEdgesRevision += 1;
     }
     for (const { harness, capability, ids } of listed) {
       // First discovery of an empty reader cannot change the data. Existing readers still need
@@ -708,6 +926,21 @@ export class UsageStatistics {
       for (const id of new Set([...cache.fingerprints.keys(), ...cache.sourceOrds.keys()])) {
         if (!present.has(id)) {
           removeHarnessSource(cache, id);
+        }
+      }
+      if (pending.length > 0 && capability.readSubagentEdges) {
+        try {
+          const refreshedEdges = await capability.readSubagentEdges(signal);
+          if (signal.aborted) return;
+          const updatedEdges = new Map(this.#subagentEdges);
+          if (refreshedEdges.length > 0) updatedEdges.set(harness, refreshedEdges);
+          else updatedEdges.delete(harness);
+          if (!sameSubagentEdges(this.#subagentEdges, updatedEdges)) {
+            this.#subagentEdges = updatedEdges;
+            this.#subagentEdgesRevision += 1;
+          }
+        } catch {
+          // Optional post-read subagent edges must never block usage refresh.
         }
       }
       if (failed) this.#failures.set(harness, failed);
@@ -807,8 +1040,11 @@ export class UsageStatistics {
     params: UsageStatisticsParams,
     now: number,
     lookup: ModelPriceLookup,
+    subagentEdges?: readonly SubagentRelationEdge[],
+    hostEdgesCacheKey = "",
   ): Promise<CachedAggregation> {
     const { range } = params;
+    const includeSubagents = params.includeSubagents === true;
     const days = RANGE_DAYS[range];
     const calendar = this.#calendar(params.timeZone);
     const to = calendar.at(now).date;
@@ -833,6 +1069,8 @@ export class UsageStatistics {
         filterKey(modelFilter),
         filterKey(projectFilter),
         date,
+        includeSubagents,
+        hostEdgesCacheKey,
       ]);
     const resultCacheKey = resultKey(range, rangeOptionsKey, day);
 
@@ -878,6 +1116,8 @@ export class UsageStatistics {
         harnessFilter,
         modelFilter,
         projectFilter,
+        includeSubagents,
+        subagentEdges: subagentEdges ?? [],
         lookup,
         rangeOptionsKey,
         whole,
@@ -906,6 +1146,8 @@ export class UsageStatistics {
     harnessFilter: string | null;
     modelFilter: string | null | undefined;
     projectFilter: string | null | undefined;
+    includeSubagents: boolean;
+    subagentEdges: readonly SubagentRelationEdge[];
     lookup: ModelPriceLookup;
     rangeOptionsKey: string;
     whole: CachedAggregation | undefined;
@@ -919,6 +1161,8 @@ export class UsageStatistics {
       harnessFilter,
       modelFilter,
       projectFilter,
+      includeSubagents,
+      subagentEdges,
       lookup,
       rangeOptionsKey,
       whole,
@@ -1185,29 +1429,63 @@ export class UsageStatistics {
       lastAtMs: session.lastAtMs,
       ...session.totals,
     });
+    let rankedSessions: UsageStatisticsSession[];
+    if (includeSubagents && subagentEdges.length > 0) {
+      const knownSessionKeys = new Set<string>();
+      let knownSessionKeysComplete = true;
+      for (const [harness, cache] of this.#caches) {
+        if (harnessFilter !== null && harness !== harnessFilter) continue;
+        const listedSessions = listCachedSessionIds(this.#file(harness), cache);
+        if (!listedSessions.complete) {
+          knownSessionKeysComplete = false;
+          scanIncomplete = true;
+          break;
+        }
+        for (const id of listedSessions.sessionIds) {
+          knownSessionKeys.add(sessionCompositeKey(harness, id));
+        }
+      }
+      rankedSessions = rollupUsageStatisticsSessions({
+        sessions: allSessions,
+        edges: subagentEdges,
+        harnessFilter,
+        ...(knownSessionKeysComplete ? { knownSessionKeys } : {}),
+        rangeUtcBounds: utcBounds,
+        isTimestampInRange: (timestampMs) => {
+          const { date } = calendar.at(timestampMs);
+          if (day !== null) return date === day;
+          if (from !== null && date < from) return false;
+          return date <= to;
+        },
+        hasNarrowingFilter:
+          day !== null ||
+          modelFilter !== undefined ||
+          projectFilter !== undefined ||
+          range !== "all",
+      });
+    } else {
+      rankedSessions = allSessions.map(toSession);
+    }
     const top = new Set([
-      ...[...allSessions]
-        .sort((left, right) => right.totals.costUsd - left.totals.costUsd)
+      ...[...rankedSessions]
+        .sort((left, right) => right.costUsd - left.costUsd)
         .slice(0, SESSIONS_PER_MEASURE),
-      ...[...allSessions]
-        .sort((left, right) => tokensWithoutCache(right.totals) - tokensWithoutCache(left.totals))
+      ...[...rankedSessions]
+        .sort((left, right) => tokensWithoutCache(right) - tokensWithoutCache(left))
         .slice(0, SESSIONS_PER_MEASURE),
     ]);
-    const sessionList: UsageStatisticsSession[] = [...top]
-      .map(toSession)
-      .sort(
-        (left, right) =>
-          right.costUsd - left.costUsd || tokensWithoutCache(right) - tokensWithoutCache(left),
-      );
-    const recentSessions: UsageStatisticsSession[] = [...allSessions]
+    const sessionList: UsageStatisticsSession[] = [...top].sort(
+      (left, right) =>
+        right.costUsd - left.costUsd || tokensWithoutCache(right) - tokensWithoutCache(left),
+    );
+    const recentSessions: UsageStatisticsSession[] = [...rankedSessions]
       .sort(
         (left, right) =>
           right.lastAtMs - left.lastAtMs ||
           right.firstAtMs - left.firstAtMs ||
           TEXT_COLLATOR.compare(left.sessionId, right.sessionId),
       )
-      .slice(0, SESSIONS_PER_MEASURE)
-      .map(toSession);
+      .slice(0, SESSIONS_PER_MEASURE);
 
     if (cacheCorruptedDuringRead) {
       this.#invalidateCacheEpoch();
@@ -1276,6 +1554,7 @@ export class UsageStatistics {
           project: projectFilter ?? null,
           unknownProject: projectFilter === null,
           date: day,
+          ...(includeSubagents ? { includeSubagents: true } : {}),
         },
         options: optionsSnapshot.options,
         modelLabels: optionsSnapshot.modelLabels,

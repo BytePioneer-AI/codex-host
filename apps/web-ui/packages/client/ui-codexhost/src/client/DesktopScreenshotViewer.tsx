@@ -25,6 +25,7 @@ import {
   type Point,
   type Rotation,
 } from "./screenshot-annotation.ts";
+import { saveUnifiedBlob } from "./download-dispatch.ts";
 import { ScreenshotTextBar } from "./ScreenshotTextBar.tsx";
 import css from "./DesktopScreenshotViewer.module.css";
 
@@ -181,6 +182,7 @@ export function DesktopScreenshotViewer({
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
+      exportOp.current++;
       document.body.style.overflow = previous;
       clearTimeout(blurTimer.current);
     };
@@ -279,8 +281,9 @@ export function DesktopScreenshotViewer({
     const node = canvas.current;
     const context = node?.getContext("2d");
     if (node === null || !context || bitmap === undefined) return;
-    node.width = bitmap.naturalWidth;
-    node.height = bitmap.naturalHeight;
+    if (node.width !== bitmap.naturalWidth) node.width = bitmap.naturalWidth;
+    if (node.height !== bitmap.naturalHeight) node.height = bitmap.naturalHeight;
+    context.clearRect(0, 0, node.width, node.height);
     context.drawImage(bitmap, 0, 0);
     for (const mark of draft === undefined ? marks : [...marks, draft])
       drawAnnotation(context, mark, strokeWidth);
@@ -612,25 +615,15 @@ export function DesktopScreenshotViewer({
   };
 
   const save = async (): Promise<void> => {
+    setError(undefined);
     try {
       const blob = edited?.blob ?? (await (await fetch(src)).blob());
       const stamp = new Date().toISOString().replace(/[-:]/gu, "").replace(/\..*$/u, "");
-      const file = new File([blob], `desktop-screenshot-${stamp}.png`, { type: "image/png" });
-      // Phones: the share sheet offers "Save Image"; elsewhere a normal download.
-      if (navigator.canShare?.({ files: [file] }) === true) {
-        try {
-          await navigator.share({ files: [file] });
-          return;
-        } catch (cause) {
-          if (cause instanceof DOMException && cause.name === "AbortError") return;
-        }
-      }
-      const url = URL.createObjectURL(file);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = file.name;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      await saveUnifiedBlob({
+        blob,
+        fileName: `desktop-screenshot-${stamp}.png`,
+        mimeType: "image/png",
+      });
     } catch {
       setError(t("desktop.save.failed"));
     }

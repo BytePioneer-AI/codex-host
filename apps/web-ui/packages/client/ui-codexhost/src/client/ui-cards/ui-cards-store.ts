@@ -79,6 +79,7 @@ const EMPTY_OFFSCREEN_PENDING: readonly OffscreenPendingCard[] = Object.freeze([
 
 const MAX_CACHED_CARDS = 256;
 const MAX_CACHED_SCOPES = 64;
+const PENDING_REVEAL_TTL_MS = 3_000;
 
 const REMOTE_SESSION_PREFIX = "web-remote:";
 const REMOTE_GROUP_PREFIX = "remote:";
@@ -170,6 +171,7 @@ export class UiCardsStore {
   private readonly scopes = new Map<string, ScopeBucket>();
   private readonly visibility = new Map<string, VisibilityEntry>();
   private readonly revealHandlers = new Map<string, () => void>();
+  private readonly pendingReveals = new Map<string, number>();
   private readonly scopeLocators = new Map<string, (cardId: string) => boolean>();
   private readonly offscreenListeners = new Map<string, Set<() => void>>();
   private readonly offscreenSnapshots = new Map<string, readonly OffscreenPendingCard[]>();
@@ -195,6 +197,7 @@ export class UiCardsStore {
     this.scopes.clear();
     this.visibility.clear();
     this.revealHandlers.clear();
+    this.pendingReveals.clear();
     this.scopeLocators.clear();
     this.offscreenListeners.clear();
     this.offscreenSnapshots.clear();
@@ -468,8 +471,31 @@ export class UiCardsStore {
     };
   }
 
+  markPendingReveal(cardId: string): void {
+    if (this.disposed || !cardId) return;
+    this.pendingReveals.set(cardId, Date.now() + PENDING_REVEAL_TTL_MS);
+  }
+
+  private consumePendingReveal(cardId: string): boolean {
+    const expiresAt = this.pendingReveals.get(cardId);
+    if (expiresAt === undefined) return false;
+    this.pendingReveals.delete(cardId);
+    return expiresAt >= Date.now();
+  }
+
+  revealMountedCard(cardId: string): boolean {
+    const reveal = this.revealHandlers.get(cardId);
+    if (!reveal) return false;
+    this.pendingReveals.delete(cardId);
+    reveal();
+    return true;
+  }
+
   registerCardReveal(cardId: string, reveal: () => void): () => void {
     this.revealHandlers.set(cardId, reveal);
+    if (this.consumePendingReveal(cardId)) {
+      reveal();
+    }
     return () => {
       if (this.revealHandlers.get(cardId) === reveal) {
         this.revealHandlers.delete(cardId);
@@ -483,9 +509,7 @@ export class UiCardsStore {
    * currently loaded history window so callers can open a fallback wide-stage preview.
    */
   revealCard(scopeKey: string, cardId: string): boolean {
-    const reveal = this.revealHandlers.get(cardId);
-    if (reveal) {
-      reveal();
+    if (this.revealMountedCard(cardId)) {
       return true;
     }
     const vis = this.visibility.get(cardId);
@@ -495,7 +519,11 @@ export class UiCardsStore {
     }
     const locator = this.scopeLocators.get(scopeKey);
     if (locator) {
-      return locator(cardId);
+      const located = locator(cardId);
+      if (located && !this.revealHandlers.has(cardId)) {
+        this.markPendingReveal(cardId);
+      }
+      return located;
     }
     return false;
   }
@@ -877,7 +905,7 @@ export class UiCardsStore {
             vis?.scrollIntoView ??
             (locator !== undefined
               ? () => {
-                  locator(card.cardId);
+                  this.revealCard(scopeKey, card.cardId);
                 }
               : undefined);
           return {

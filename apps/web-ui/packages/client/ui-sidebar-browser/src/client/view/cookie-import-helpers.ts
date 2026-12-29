@@ -13,6 +13,7 @@ const DEFAULT_KEYCHAIN_ITEMS: Record<SidebarCookieBrowserId, string> = {
   arc: "Arc Safe Storage",
   edge: "Microsoft Edge Safe Storage",
   brave: "Brave Safe Storage",
+  "ego-lite": "ego safe storage",
   firefox: "Firefox Safe Storage",
   safari: "Safari Safe Storage",
 };
@@ -35,6 +36,27 @@ export function defaultKeychainItem(browserId: SidebarCookieBrowserId, explicit?
   const trimmed = explicit?.trim();
   if (trimmed !== undefined && trimmed !== "") return trimmed;
   return DEFAULT_KEYCHAIN_ITEMS[browserId];
+}
+
+/** Return true when a browser source can be imported from at least one discovered profile. */
+export function isUsableBrowserSource(source: SidebarCookieBrowserSource): boolean {
+  return source.available && source.profiles.length > 0;
+}
+
+/** Return true when at least one local browser source is ready to import from. */
+export function hasUsableBrowserSource(sources: readonly SidebarCookieBrowserSource[]): boolean {
+  return sources.some(isUsableBrowserSource);
+}
+
+/**
+ * Return true for browser sources blocked by app/OS-level encryption that has no user-grantable
+ * system permission toggle (`windows_locked` on Windows, `linux_keyring` on Linux).
+ */
+export function isPlatformLockedUnavailableSource(source: SidebarCookieBrowserSource): boolean {
+  return (
+    !isUsableBrowserSource(source) &&
+    (source.unavailableReason === "windows_locked" || source.unavailableReason === "linux_keyring")
+  );
 }
 
 /** Return the summed site count across profiles when at least one profile reports `siteCount`. */

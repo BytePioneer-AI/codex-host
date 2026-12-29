@@ -26,6 +26,7 @@ import {
   type NpmDownloadProgress,
   type NpmReleaseTarget,
 } from "./npm-registry.js";
+import { OPERATION_ARTIFACT_FILES } from "./operation-state.js";
 import {
   readStagedUpdate,
   stageArtifact as stageArtifactToDisk,
@@ -472,11 +473,11 @@ export function createBackgroundUpdateManager(
 
   async function prepareArtifact(
     common: PreparedCommonUpdate,
-    installation: BackgroundUpdateInstallation,
+    installation: Exclude<BackgroundUpdateInstallation, "npm">,
     sourceValue: ArtifactSource,
-    fileName: string,
     waitForStaged?: () => Promise<void>,
   ): Promise<{ source: ArtifactSource; artifactPath: string }> {
+    const fileName = OPERATION_ARTIFACT_FILES[installation];
     const temporaryPath = path.join(common.workDirectory, `.${fileName}.download`);
     const artifactPath = path.join(common.workDirectory, fileName);
     let progress: ReturnType<typeof progressReporter> | undefined;
@@ -625,7 +626,6 @@ export function createBackgroundUpdateManager(
         common,
         "windows-installer",
         options.artifact,
-        "update.exe",
         options.waitForStaged,
       );
       return finalize(
@@ -651,7 +651,6 @@ export function createBackgroundUpdateManager(
         common,
         "macos-dmg",
         options.artifact,
-        "update.dmg",
         options.waitForStaged,
       );
       return finalize(
@@ -676,7 +675,6 @@ export function createBackgroundUpdateManager(
         common,
         "linux-archive",
         options.artifact,
-        "update.tar.gz",
         options.waitForStaged,
       );
       return finalize(

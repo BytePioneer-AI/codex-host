@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  countBadgeSessions,
   isMainViewCoveredByPanel,
   isViewingMainSession,
+  listBadgeSessions,
   ShellBadgeTracker,
   type BadgeSessionStatus,
   type ShellBadgeSource,
@@ -11,13 +11,17 @@ import {
   isViewingNotificationTarget,
   shouldDeliverShellNotification,
 } from "../src/client/notifications.ts";
-import type { ShellNotificationState } from "../src/client/shell-notifications.ts";
+import type {
+  ShellBadgeSession,
+  ShellNotificationState,
+} from "../src/client/shell-notifications.ts";
 
 const unread = { completionUnread: true, pendingInteraction: undefined };
 const pending = { completionUnread: false, pendingInteraction: { kind: "approval" } };
-const background = { blank: false, retainedBy: {} };
-const mainView = { blank: false, retainedBy: { mainView: 1 } };
-const splitPane = { blank: false, retainedBy: { splitPane: 1 } };
+const summary = { displayTitle: "Session", updatedAt: 0, blank: false };
+const background = { ...summary, retainedBy: {} };
+const mainView = { ...summary, retainedBy: { mainView: 1 } };
+const splitPane = { ...summary, retainedBy: { splitPane: 1 } };
 
 function fixture() {
   const sessions = new Map<string, NonNullable<ReturnType<ShellBadgeSource["session"]>>>();
@@ -42,12 +46,14 @@ function fixture() {
       badgeSupported: true,
     } as ShellNotificationState,
     counts: [] as number[],
+    lists: [] as (readonly ShellBadgeSession[] | undefined)[],
   };
   const tracker = new ShellBadgeTracker(
     {
       getState: async () => shell.settings,
-      setBadgeCount: async (count) => {
+      setBadgeCount: async (count, sessions) => {
         shell.counts.push(count);
+        shell.lists.push(sessions);
         return true;
       },
     },
@@ -66,7 +72,7 @@ function fixture() {
   };
 }
 
-describe("countBadgeSessions", () => {
+describe("listBadgeSessions", () => {
   it("unions unread completions, pending interactions and notifications by session", () => {
     const { source, sessions, statuses } = fixture();
     for (const id of ["unread", "pending", "notified", "all", "idle"]) sessions.set(id, background);
@@ -75,7 +81,7 @@ describe("countBadgeSessions", () => {
     statuses.set("all", { ...pending, completionUnread: true });
     statuses.set("idle", { completionUnread: false, pendingInteraction: undefined });
 
-    expect(countBadgeSessions(source, new Set(["notified", "all"]))).toBe(4);
+    expect(listBadgeSessions(source, new Set(["notified", "all"]))).toHaveLength(4);
   });
 
   it("excludes archived, blank, missing and foreground sessions", () => {
@@ -91,12 +97,12 @@ describe("countBadgeSessions", () => {
     window.focused = true;
     visibleSplitPanes.add("split");
 
-    expect(countBadgeSessions(source, new Set(ids))).toBe(1);
+    expect(listBadgeSessions(source, new Set(ids))).toHaveLength(1);
     coverage.covered = true;
-    expect(countBadgeSessions(source, new Set(ids))).toBe(3);
+    expect(listBadgeSessions(source, new Set(ids))).toHaveLength(3);
     coverage.covered = false;
     window.focused = false;
-    expect(countBadgeSessions(source, new Set(ids))).toBe(3);
+    expect(listBadgeSessions(source, new Set(ids))).toHaveLength(3);
   });
 
   it("counts split sessions whose panes are not displayed", () => {
@@ -111,18 +117,18 @@ describe("countBadgeSessions", () => {
     // A wide window displays every split pane next to the main session.
     visibleSplitPanes.add("pane-a");
     visibleSplitPanes.add("pane-b");
-    expect(countBadgeSessions(source, new Set(ids))).toBe(0);
+    expect(listBadgeSessions(source, new Set(ids))).toHaveLength(0);
 
     // A narrow window displays only the focused pane; pane-b keeps its splitPane reference.
     visibleSplitPanes.delete("pane-b");
-    expect(countBadgeSessions(source, new Set(ids))).toBe(1);
+    expect(listBadgeSessions(source, new Set(ids))).toHaveLength(1);
 
     // A covering panel or an unfocused window puts the whole main area out of view.
     coverage.covered = true;
-    expect(countBadgeSessions(source, new Set(ids))).toBe(3);
+    expect(listBadgeSessions(source, new Set(ids))).toHaveLength(3);
     coverage.covered = false;
     window.focused = false;
-    expect(countBadgeSessions(source, new Set(ids))).toBe(3);
+    expect(listBadgeSessions(source, new Set(ids))).toHaveLength(3);
   });
 
   it("excludes only the main view when the displayed split panes are unknown", () => {
@@ -139,7 +145,7 @@ describe("countBadgeSessions", () => {
     window.focused = true;
 
     // A splitPane reference alone does not tell whether the user sees the session.
-    expect(countBadgeSessions(withoutSplitPanes, new Set())).toBe(1);
+    expect(listBadgeSessions(withoutSplitPanes, new Set())).toHaveLength(1);
   });
 });
 
@@ -228,6 +234,31 @@ describe("ShellBadgeTracker", () => {
     for (const id of ids) statuses.delete(id);
     tracker.sync();
     expect(shell.counts.at(-1)).toBe(0);
+  });
+
+  it("sends the sessions behind the number, waiting ones first and then the latest", async () => {
+    const { tracker, shell, sessions, statuses } = fixture();
+    sessions.set("old", { ...background, displayTitle: "Old", updatedAt: 1 });
+    sessions.set("new", { ...background, displayTitle: "New", updatedAt: 3 });
+    sessions.set("asks", { ...background, displayTitle: "Asks", updatedAt: 2 });
+    statuses.set("old", unread);
+    statuses.set("new", unread);
+    statuses.set("asks", pending);
+    await tracker.refreshSettings();
+    expect(shell.counts).toEqual([3]);
+    expect(shell.lists.at(-1)).toEqual([
+      { sessionId: "asks", title: "Asks", waiting: true },
+      { sessionId: "new", title: "New", waiting: false },
+      { sessionId: "old", title: "Old", waiting: false },
+    ]);
+
+    // One session is read while another finishes: the number stays, the list must not.
+    statuses.delete("old");
+    sessions.set("next", { ...background, displayTitle: "Next", updatedAt: 4 });
+    statuses.set("next", unread);
+    tracker.sync();
+    expect(shell.counts).toEqual([3, 3]);
+    expect(shell.lists.at(-1)?.map((session) => session.title)).toEqual(["Asks", "Next", "New"]);
   });
 
   it("counts a split session once its pane is narrowed out of view", async () => {

@@ -422,7 +422,9 @@ export function apply(ctx: Context): void {
             editMessage: messageEditing
               ? (seq, text) => messageEditing.send(sessionId, seq, text)
               : undefined,
-            rewindMessage: canRewind ? (seq) => messageRewind.rewind(sessionId, seq) : undefined,
+            rewindMessage: canRewind
+              ? (seq, rangeId) => messageRewind.rewind(sessionId, seq, rangeId)
+              : undefined,
             restoreRewoundPrompt:
               canRewind && composerRestore !== undefined
                 ? (input) => composerRestore.restoreRewoundPrompt(sessionId, input)
@@ -462,6 +464,16 @@ export function apply(ctx: Context): void {
             },
             loadModelCatalog: canHandoff
               ? async () => {
+                  const modelDirectories = ctx.get("modelDirectories" as never) as
+                    | {
+                        loadCatalog?: () => Promise<
+                          import("@deepseek-ai/dsh-api-remotes/client").ModelCatalog
+                        >;
+                      }
+                    | undefined;
+                  if (typeof modelDirectories?.loadCatalog === "function") {
+                    return modelDirectories.loadCatalog();
+                  }
                   const response = await ctx.remote.session.modelCatalog(undefined);
                   if (!response.ok) throw new Error(response.error.message);
                   return response.value;
@@ -633,9 +645,11 @@ export function apply(ctx: Context): void {
     ),
   );
 
+  // Order before full-width dock cards (todo: 0, watch-set: 5, native-goal: 10, queue: 20)
+  // so the compact floating pill sits above them and its upward hover list never covers them.
   ctx.slots.inject("conversation.input.dock", () =>
     ctx.slots.register(
-      { name: "conversation.input.dock", id: "file-changes", order: 5, locale: NS },
+      { name: "conversation.input.dock", id: "file-changes", order: -10, locale: NS },
       ChangesDock,
     ),
   );

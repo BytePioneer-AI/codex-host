@@ -8,6 +8,7 @@
  *   and draining pinned bridges.
  */
 import type { AccessTokenStore } from "../access-tokens.ts";
+import type { AccountConnectPairHandler } from "../account-connect-pair.ts";
 import type {
   RelayV2AccountPresenceHooks,
   RelayV2AccountProfile,
@@ -41,7 +42,9 @@ export interface RemoteRelayV2Options {
   accessTokens?: AccessTokenStore | undefined;
   getPskCandidates?: (() => readonly string[]) | undefined;
   getRelayToken?: (() => string | undefined) | undefined;
+  ensureRelayToken?: (() => Promise<string | undefined>) | undefined;
   accountPresence?: RelayV2AccountPresenceHooks | undefined;
+  handleAccountPairHello?: AccountConnectPairHandler | undefined;
   connectV2?: typeof connectRelayV2 | undefined;
   fetchNodes?: RelayV2NodeFetcher | undefined;
   probeNode?: RelayV2NodeProber | undefined;
@@ -57,6 +60,8 @@ export interface RemoteRelayV2Options {
   triggerSelfHostedUpdate?: typeof triggerRelayV2RemoteSelfUpdate | undefined;
   onStateChanged?: (() => void) | undefined;
   auxiliaryExcludeTtlMs?: number | undefined;
+  probeCacheTtlMs?: number | undefined;
+  probeNow?: (() => number) | undefined;
 }
 
 export interface RelaySetConfiguration {
@@ -146,6 +151,7 @@ export interface OfficialV2PinnedChannelDeps {
   readonly resolvePskCandidates: () => readonly string[];
   readonly getRelayToken?: (() => string | undefined) | undefined;
   readonly accountPresence?: RelayV2AccountPresenceHooks | undefined;
+  readonly handleAccountPairHello?: AccountConnectPairHandler | undefined;
   readonly isOfficialActive: () => boolean;
   readonly getConnectV2: () => typeof connectRelayV2;
   readonly getProbeNode: () => RelayV2NodeProber;
@@ -438,6 +444,9 @@ export class OfficialV2PinnedChannel {
       getPskCandidates: this.deps.resolvePskCandidates,
       ...(this.deps.getRelayToken ? { getRelayToken: this.deps.getRelayToken } : {}),
       ...(this.deps.accountPresence ? { accountPresence: this.deps.accountPresence } : {}),
+      ...(this.deps.handleAccountPairHello
+        ? { handleAccountPairHello: this.deps.handleAccountPairHello }
+        : {}),
       onDrained: () => {
         if (handleRef.current) this.drainingHandles.delete(handleRef.current);
       },

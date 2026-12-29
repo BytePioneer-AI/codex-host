@@ -78,7 +78,7 @@ import {
 
 import { NATIVE_CODEX_GOAL_METHOD } from "./native-codex-goal.js";
 import { COMPOSER_SUGGESTION_METHOD, composerSuggestionSchema } from "./composer-suggestion.js";
-import { VOICE_CONFIG_GET_METHOD, VOICE_CONFIG_SET_METHOD } from "./voice.js";
+import { VOICE_CONFIG_GET_METHOD, VOICE_CONFIG_SET_METHOD, VOICE_PREPARE_METHOD } from "./voice.js";
 import {
   EXTENSION_AUTO_STAR_GET_METHOD,
   EXTENSION_AUTO_STAR_SET_METHOD,
@@ -135,8 +135,13 @@ export const COMPOSER_SUGGESTION_CAPABILITY = "composerSuggestionV1";
 export const SIDEBAR_BROWSER_COLLAB_CHANGED_CAPABILITY = "sidebar-browser-collab-changed";
 export { SIDEBAR_BROWSER_CONTROL_METHOD };
 
-export const sidebarBrowserControlModeSchema = z.enum(["idle", "agent_driving", "user_control"]);
-export const sidebarBrowserControlActionSchema = z.enum(["takeover", "handback"]);
+export const sidebarBrowserControlModeSchema = z.enum([
+  "idle",
+  "agent_driving",
+  "awaiting_user",
+  "user_control",
+]);
+export const sidebarBrowserControlActionSchema = z.enum(["takeover", "handback", "dismiss"]);
 export const sidebarBrowserCollabTabSummarySchema = z.object({
   tabKey: z.string().min(1).max(256),
   pageInstanceId: z.string().min(1).max(256),
@@ -146,6 +151,7 @@ export const sidebarBrowserCollabTabSummarySchema = z.object({
   boundAgentLabel: z.string().min(1).max(256).optional(),
   controlMode: sidebarBrowserControlModeSchema,
   actionText: z.string().max(1024).optional(),
+  handoffReason: z.string().max(512).optional(),
   displayUrl: z.string().max(SIDEBAR_BROWSER_MAX_URL_LENGTH).optional(),
   title: z.string().max(2048),
   updatedAt: z.number().int().nonnegative(),
@@ -263,6 +269,7 @@ export const CLIENT_CHANNEL_METHODS = [
   ...SCHEDULES_RPC_METHODS,
   ...UI_CARDS_RPC_METHODS,
   "codexhost/voice/status",
+  VOICE_PREPARE_METHOD,
   "codexhost/voice/transcribe",
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
@@ -389,6 +396,12 @@ export const CLIENT_CHANNEL_METHODS = [
   "codexhost/update/releases",
   "codexhost/update/start",
   "codexhost/update/status",
+  "codexhost/update/restartWhenIdle",
+  "codexhost/update/cancelRestartWhenIdle",
+  "codexhost/update/preferences/get",
+  "codexhost/update/preferences/set",
+  "codexhost/update/recovery/get",
+  "codexhost/update/recovery/dismiss",
   "codexhost/announcement/get",
   "codexhost/announcement/acknowledge",
   PRODUCT_TELEMETRY_GET_METHOD,

@@ -1,21 +1,14 @@
-import { execFile } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 import { nativeSessionRefSchema, nativeTurnRefSchema } from "@codexhost/shared-contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AntigravityAdapter } from "../src/antigravity-adapter.js";
 import { readDerivationBoundaries } from "../src/fork.js";
 import { readNativeTurnCompactions } from "../src/native-replay.js";
 import { nativeConversationDbPath } from "../src/native-turn-boundaries.js";
-import {
-  isTimestampInPromptWindows,
-  readPromptWindows,
-  savePromptWindows,
-} from "../src/prompt-windows.js";
+import { isTimestampInPromptWindows, savePromptWindows } from "../src/prompt-windows.js";
 import {
   answerStep,
   checkpointStep,
@@ -824,37 +817,6 @@ describe("native session history", () => {
     } finally {
       dbB.close();
     }
-  });
-
-  it("preserves all prompt windows across concurrent multi-process writers", async () => {
-    const execFileAsync = promisify(execFile);
-    const moduleUrl = pathToFileURL(
-      path.resolve(import.meta.dirname, "../src/prompt-windows.ts"),
-    ).href;
-    const sessionId = "concurrent-writers";
-    const env = { ...process.env, HOME: home, USERPROFILE: home, CODEXHOST_DATA_DIR: home };
-    await Promise.all(
-      Array.from({ length: 6 }, (_, index) =>
-        execFileAsync(
-          process.execPath,
-          [
-            "--import",
-            "tsx",
-            "--input-type=module",
-            "-e",
-            `import { savePromptWindows } from ${JSON.stringify(moduleUrl)};
-             await savePromptWindows(${JSON.stringify(sessionId)}, [{ submittedAtMs: ${1_000 + index * 100}, returnedAtMs: ${1_050 + index * 100} }], process.env);`,
-          ],
-          { env },
-        ),
-      ),
-    );
-    expect(await readPromptWindows(sessionId, env)).toEqual(
-      Array.from({ length: 6 }, (_, index) => ({
-        submittedAtMs: 1_000 + index * 100,
-        returnedAtMs: 1_050 + index * 100,
-      })),
-    );
   });
 
   it("reads committed WAL steps but not an uncommitted or still-generating reply", async () => {

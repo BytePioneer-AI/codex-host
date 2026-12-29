@@ -1,8 +1,13 @@
-import type {
-  ScheduleRecord,
-  ScheduleRunTriggerKind,
-  ScheduleTarget,
-  ScheduleTrigger,
+import { randomUUID } from "node:crypto";
+
+import {
+  computeNextScheduleRunAt,
+  sameNewThreadCreationConfig,
+  type ScheduleRecord,
+  type ScheduleRunRecord,
+  type ScheduleRunTriggerKind,
+  type ScheduleTarget,
+  type ScheduleTrigger,
 } from "@codexhost/shared-contracts";
 
 import { DelegationControlError } from "./delegation-types.js";
@@ -53,6 +58,74 @@ export function completedRunsWhenEnabled(
 ): number {
   const usedUp = maxRuns !== undefined && current.completedRuns >= maxRuns;
   return usedUp && current.status !== "active" ? 0 : current.completedRuns;
+}
+
+/** Builds the next record from the last saved one, or returns null to leave it as it is. */
+export type ScheduleChange = (
+  current: ScheduleRecord,
+) => ScheduleRecord | null | Promise<ScheduleRecord | null>;
+
+/** False once a pause, an edit or another run has moved the schedule off this occurrence. */
+export function isStillDue(current: ScheduleRecord, scheduledFor: number): boolean {
+  return current.enabled && current.status === "active" && current.nextRunAt === scheduledFor;
+}
+
+export function nextRunAfter(trigger: ScheduleTrigger, afterMs: number): number | null {
+  return trigger.kind === "once" ? null : computeNextScheduleRunAt(trigger, afterMs);
+}
+
+export function newQueuedRun(
+  schedule: ScheduleRecord,
+  triggerKind: ScheduleRunTriggerKind,
+  scheduledFor: number,
+  startedAt: number,
+): ScheduleRunRecord {
+  return {
+    runId: randomUUID(),
+    runNumber: schedule.runNumber,
+    scheduleId: schedule.id,
+    triggerKind,
+    scheduledFor,
+    startedAt,
+    status: "queued",
+  };
+}
+
+/** Adds delivered runs and completes a schedule that has used up `maxRuns` or its only time. */
+export function countDeliveredRun(
+  current: ScheduleRecord,
+  triggerKind: ScheduleRunTriggerKind,
+  added: 0 | 1,
+): ScheduleRecord {
+  const completedRuns = current.completedRuns + added;
+  const reachedMaxRuns = current.maxRuns !== undefined && completedRuns >= current.maxRuns;
+  return {
+    ...current,
+    completedRuns,
+    consecutiveFailures: 0,
+    ...(reachedMaxRuns || isOnceSpent(current, triggerKind)
+      ? { status: "completed" as const, enabled: false, nextRunAt: null }
+      : {}),
+  };
+}
+
+/** Drops a bound thread that no longer matches how the edited schedule creates threads. */
+export function targetAfterUpdate(
+  current: ScheduleTarget,
+  next: ScheduleTarget | undefined,
+): ScheduleTarget {
+  if (
+    next?.kind === "new_thread" &&
+    current.kind === "new_thread" &&
+    next.boundThreadId !== undefined &&
+    next.boundThreadId === current.boundThreadId &&
+    !sameNewThreadCreationConfig(current, next)
+  ) {
+    const { boundThreadId: _staleBound, ...restTarget } = next;
+    void _staleBound;
+    return restTarget;
+  }
+  return next ?? current;
 }
 
 export function buildNewThreadTaskName(

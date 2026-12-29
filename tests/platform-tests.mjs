@@ -50,7 +50,6 @@ const macosOnly = Object.freeze([
   "packages/adapters/grok/test/grok-acp-models.test.ts",
   "packages/adapters/grok/test/grok-acp-questions.test.ts",
   "packages/adapters/omp/test/omp-model-list.test.ts",
-  "packages/adapters/workbuddy/test/nonregular-snapshot.test.ts",
   "packages/host-runtime/test/backend-files.test.ts",
   "packages/host-runtime/test/remote-host-probe.test.ts",
   "packages/host-runtime/test/remote-official-socket-link.test.ts",

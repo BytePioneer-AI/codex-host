@@ -7,6 +7,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE,
+  SIDEBAR_BROWSER_BRIDGE_DIR,
   SIDEBAR_BROWSER_BRIDGE_ROUTE,
   SIDEBAR_BROWSER_BRIDGE_VERSION,
   harnessIdSchema,
@@ -23,6 +24,7 @@ import {
   SIDEBAR_BROWSER_CONTROL_ROUTE,
   SidebarBrowserBridgeClientError,
   createHostSidebarBrowserMetadataResolver,
+  forwardPeerBrowserRequest,
   readSidebarBrowserBridgeDescriptor,
   resolveBridgeHttpTimeoutMs,
   resolveSidebarBrowserAgentLabel,
@@ -564,5 +566,232 @@ describe("sidebar-browser-bridge-client", () => {
       135_000,
     );
     expect(resolveBridgeHttpTimeoutMs({ timeoutMs: 15_000 }, 2_000)).toBe(2_000);
+  });
+
+  it("falls back to older peer bridge only on notDispatched SIDEBAR_BROWSER_UNAVAILABLE", async () => {
+    const dataDir = await makeTempDir("ch-sb-peer-bridges-");
+    const peerDir = path.join(dataDir, "peer-delegation-bridges");
+    await import("node:fs/promises").then((fs) => fs.mkdir(peerDir, { recursive: true }));
+    const writePeerBridge = async (name: string, endpoint: string, startedAt: number) => {
+      await writeFile(
+        path.join(peerDir, name),
+        JSON.stringify({
+          version: 1,
+          instanceId: name,
+          pid: process.pid,
+          endpoint,
+          token: randomBytes(32).toString("hex"),
+          startedAt,
+        }),
+        { mode: 0o600 },
+      );
+    };
+
+    const hits: string[] = [];
+    const older = await startMockBridgeServer(async () => {
+      hits.push("older");
+      return { body: { ok: true, value: { tabs: [], via: "older" } } };
+    });
+    let newerBody: unknown = {
+      ok: false,
+      error: {
+        code: "SIDEBAR_BROWSER_UNAVAILABLE",
+        message: "A single connected browser Hub is required.",
+        details: { notDispatched: true },
+      },
+    };
+    const newer = await startMockBridgeServer(async () => {
+      hits.push("newer");
+      return { body: newerBody };
+    });
+
+    const now = Date.now();
+    await writePeerBridge("bridge-older.json", older.endpoint, now - 10_000);
+    await writePeerBridge("bridge-newer.json", newer.endpoint, now);
+
+    const env = { CODEXHOST_DATA_DIR: dataDir };
+    const req: SidebarBrowserBridgeRequest = {
+      callerThreadId: "thread-1",
+      command: "tabs",
+    };
+
+    // Newer bridge returned explicit notDispatched -> falls back to older bridge and succeeds.
+    const fallbackResult = await forwardPeerBrowserRequest(env, req);
+    expect(fallbackResult).toEqual({ ok: true, value: { tabs: [], via: "older" } });
+    expect(hits).toEqual(["newer", "older"]);
+
+    // Newer bridge returned dispatched/timeout-like SIDEBAR_BROWSER_UNAVAILABLE -> never retries older.
+    hits.length = 0;
+    newerBody = {
+      ok: false,
+      error: {
+        code: "SIDEBAR_BROWSER_UNAVAILABLE",
+        message: "Hub disconnected after dispatch.",
+      },
+    };
+    await expect(forwardPeerBrowserRequest(env, req)).rejects.toMatchObject({
+      code: "SIDEBAR_BROWSER_UNAVAILABLE",
+      message: "Hub disconnected after dispatch.",
+    });
+    expect(hits).toEqual(["newer"]);
+  });
+
+  it("discovers surviving per-instance bridge when a newer instance crashed leaving a dead legacy descriptor", async () => {
+    const dataDir = await makeTempDir("ch-sb-multi-crash-");
+    const bridgeDir = path.join(dataDir, SIDEBAR_BROWSER_BRIDGE_DIR);
+    await import("node:fs/promises").then((fs) => fs.mkdir(bridgeDir, { recursive: true }));
+
+    const residentToken = randomBytes(32).toString("hex");
+    const residentBridge = await startMockBridgeServer(async () => ({
+      body: { ok: true, value: { tabs: [], via: "resident" } },
+    }));
+
+    const now = Date.now();
+    const residentDescriptor = {
+      version: SIDEBAR_BROWSER_BRIDGE_VERSION,
+      instanceId: "resident-1",
+      pid: process.pid,
+      endpoint: residentBridge.endpoint,
+      token: residentToken,
+      startedAt: now - 10_000,
+    };
+    const deadDescriptor = {
+      version: SIDEBAR_BROWSER_BRIDGE_VERSION,
+      instanceId: "crashed-2",
+      pid: 999999,
+      endpoint: "http://127.0.0.1:43210",
+      token: randomBytes(32).toString("hex"),
+      startedAt: now,
+    };
+
+    const residentFile = path.join(bridgeDir, `bridge-${process.pid}-resident-1.json`);
+    const crashedFile = path.join(bridgeDir, "bridge-999999-crashed-2.json");
+    await writeFile(residentFile, JSON.stringify(residentDescriptor), { mode: 0o600 });
+    await writeFile(crashedFile, JSON.stringify(deadDescriptor), { mode: 0o600 });
+    if (process.platform !== "win32") {
+      await chmod(residentFile, 0o600);
+      await chmod(crashedFile, 0o600);
+    }
+    // Simulate crashed second instance overwriting the legacy single-file descriptor with its dead PID.
+    await writeBridgeDescriptor(dataDir, {
+      endpoint: deadDescriptor.endpoint,
+      token: deadDescriptor.token,
+      pid: deadDescriptor.pid,
+    });
+
+    const aliveOnlySelf = (pid: number) => pid === process.pid;
+    const discovered = await readSidebarBrowserBridgeDescriptor({
+      dataDirectory: dataDir,
+      isProcessAlive: aliveOnlySelf,
+    });
+    expect(discovered).toEqual(residentDescriptor);
+
+    const result = await routeSidebarBrowserControlRequest({
+      body: { command: "tabs", params: {} },
+      callerAuth: { kind: "agent", boundThreadId: "t1" },
+      dataDirectory: dataDir,
+      isProcessAlive: aliveOnlySelf,
+    });
+    expect(result).toEqual({ ok: true, value: { tabs: [], via: "resident" } });
+  });
+
+  it("falls back to surviving per-instance bridge on 404/ECONNREFUSED but never retries dispatched domain errors", async () => {
+    const dataDir = await makeTempDir("ch-sb-multi-fallback-");
+    const bridgeDir = path.join(dataDir, SIDEBAR_BROWSER_BRIDGE_DIR);
+    await import("node:fs/promises").then((fs) => fs.mkdir(bridgeDir, { recursive: true }));
+
+    const hits: string[] = [];
+    const resident = await startMockBridgeServer(async () => {
+      hits.push("resident");
+      return { body: { ok: true, value: { tabs: [], via: "resident" } } };
+    });
+    let newerResponse: { status?: number; body: unknown } = {
+      status: 404,
+      body: {
+        ok: false,
+        error: { code: "SIDEBAR_BROWSER_UNAVAILABLE", message: "Local browser unavailable" },
+      },
+    };
+    const newer = await startMockBridgeServer(async () => {
+      hits.push("newer");
+      return newerResponse;
+    });
+
+    const now = Date.now();
+    const writePerInstance = async (
+      name: string,
+      instanceId: string,
+      endpoint: string,
+      startedAt: number,
+    ) => {
+      const filePath = path.join(bridgeDir, name);
+      await writeFile(
+        filePath,
+        JSON.stringify({
+          version: SIDEBAR_BROWSER_BRIDGE_VERSION,
+          instanceId,
+          pid: process.pid,
+          endpoint,
+          token: randomBytes(32).toString("hex"),
+          startedAt,
+        }),
+        { mode: 0o600 },
+      );
+      if (process.platform !== "win32") await chmod(filePath, 0o600);
+    };
+
+    await writePerInstance("bridge-1-resident.json", "resident", resident.endpoint, now - 10_000);
+    await writePerInstance("bridge-2-newer.json", "newer", newer.endpoint, now);
+    // Also mirror newer in legacy file to verify deduplication (newer is only tried once).
+    await writeFile(
+      path.join(dataDir, SIDEBAR_BROWSER_BRIDGE_DESCRIPTOR_FILE),
+      JSON.stringify({
+        version: SIDEBAR_BROWSER_BRIDGE_VERSION,
+        instanceId: "newer",
+        pid: process.pid,
+        endpoint: newer.endpoint,
+        token: randomBytes(32).toString("hex"),
+        startedAt: now,
+      }),
+      { mode: 0o600 },
+    );
+
+    // 1) Newer returns 404 (not dispatched) -> falls back to resident once.
+    const fallback404 = await routeSidebarBrowserControlRequest({
+      body: { command: "tabs", params: {} },
+      callerAuth: { kind: "agent", boundThreadId: "t1" },
+      dataDirectory: dataDir,
+    });
+    expect(fallback404).toEqual({ ok: true, value: { tabs: [], via: "resident" } });
+    expect(hits).toEqual(["newer", "resident"]);
+
+    // 2) Newer returns dispatched domain error -> stops immediately, never retries resident.
+    hits.length = 0;
+    newerResponse = {
+      status: 200,
+      body: {
+        ok: false,
+        error: { code: "USER_TOOK_OVER", message: "User took over" },
+      },
+    };
+    await expect(
+      routeSidebarBrowserControlRequest({
+        body: { command: "tabs", params: {} },
+        callerAuth: { kind: "agent", boundThreadId: "t1" },
+        dataDirectory: dataDir,
+      }),
+    ).rejects.toMatchObject({ code: "USER_TOOK_OVER" });
+    expect(hits).toEqual(["newer"]);
+
+    // 3) Newer closed (ECONNREFUSED) -> falls back cleanly to resident.
+    hits.length = 0;
+    await newer.close();
+    const fallbackRefused = await routeSidebarBrowserControlRequest({
+      body: { command: "tabs", params: {} },
+      callerAuth: { kind: "agent", boundThreadId: "t1" },
+      dataDirectory: dataDir,
+    });
+    expect(fallbackRefused).toEqual({ ok: true, value: { tabs: [], via: "resident" } });
+    expect(hits).toEqual(["resident"]);
   });
 });

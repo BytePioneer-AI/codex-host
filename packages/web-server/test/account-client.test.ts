@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 import { ACCOUNT_CHANGED_EVENT } from "@codexhost/shared-contracts";
 import { WebSocketServer } from "ws";
 import { AccountClient } from "../src/account-client.ts";
+import { createRelayAccountOptions } from "../src/account-rpc.ts";
 import { ACCOUNT_SESSION_FILENAME } from "../src/account-store.ts";
 import { connectRelayV2 } from "../src/remote-relay-v2/client.ts";
 import { RemoteRelay } from "../src/remote-relay/state.ts";
@@ -297,6 +298,7 @@ describe("AccountClient & Official Relay v2 relayToken integration", () => {
     const client = new AccountClient({
       data: tmp.data,
       serviceUrl: `http://127.0.0.1:${port}`,
+      isOfficialRelayActive: () => true,
       onRelayTokenChanged: (t) => relayTokens.push(t),
     });
 
@@ -327,6 +329,235 @@ describe("AccountClient & Official Relay v2 relayToken integration", () => {
       client.close();
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      tmp.cleanup();
+    }
+  });
+
+  it("waits for an in-flight refresh before shutdown so update handoff keeps the rotated token", async () => {
+    const tmp = makeTempDir();
+    let refreshStartedResolve: (() => void) | undefined;
+    const refreshStarted = new Promise<void>((resolve) => {
+      refreshStartedResolve = resolve;
+    });
+    let releaseRefresh: (() => void) | undefined;
+    const refreshRelease = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    const server = createServer(async (req, res) => {
+      if (req.method === "POST" && req.url === "/v1/auth/refresh") {
+        await readJsonBody(req);
+        refreshStartedResolve?.();
+        await refreshRelease;
+        const nowSec = Math.floor(Date.now() / 1000);
+        sendJson(res, 200, {
+          accessToken: makeFakeJwt({ sub: "u-handoff", iat: nowSec, exp: nowSec + 3600 }),
+          refreshToken: "rt-rotated",
+          relayToken: makeFakeJwt({ sub: "u-handoff", iat: nowSec, exp: nowSec + 3600 }),
+          user: { id: "u-handoff", displayName: "Handoff", tier: "free" },
+        });
+        return;
+      }
+      sendJson(res, 404, { error: "not found" });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    writeFileSync(
+      tmp.data.path(ACCOUNT_SESSION_FILENAME),
+      JSON.stringify({
+        version: 1,
+        refreshToken: "rt-before-update",
+        user: { id: "u-handoff", displayName: "Handoff", tier: "free" },
+        syncConfig: {
+          enabled: true,
+          backend: "official",
+          domains: { roles: true, preferences: true, skills: false },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const client = new AccountClient({
+      data: tmp.data,
+      serviceUrl: `http://127.0.0.1:${port}`,
+      isOfficialRelayActive: () => true,
+    });
+    try {
+      client.start();
+      await refreshStarted;
+      const closing = Promise.resolve(client.close());
+      let closed = false;
+      void closing.then(() => {
+        closed = true;
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(closed, false);
+
+      releaseRefresh?.();
+      await closing;
+      const saved = JSON.parse(
+        readFileSync(tmp.data.path(ACCOUNT_SESSION_FILENAME), "utf8"),
+      ) as Record<string, unknown>;
+      assert.equal(saved.refreshToken, "rt-rotated");
+
+      const restarted = new AccountClient({
+        data: tmp.data,
+        serviceUrl: `http://127.0.0.1:${port}`,
+      });
+      assert.equal(restarted.status().state, "signed-in");
+      await restarted.close();
+    } finally {
+      releaseRefresh?.();
+      await client.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      tmp.cleanup();
+    }
+  });
+
+  it("aborts and bounds close() when an in-flight refresh hangs past timeout", async () => {
+    const tmp = makeTempDir();
+    let refreshStartedResolve: (() => void) | undefined;
+    const refreshStarted = new Promise<void>((resolve) => {
+      refreshStartedResolve = resolve;
+    });
+    let signalAborted = false;
+    let releaseRefresh: (() => void) | undefined;
+    const refreshRelease = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+
+    writeFileSync(
+      tmp.data.path(ACCOUNT_SESSION_FILENAME),
+      JSON.stringify({
+        version: 1,
+        refreshToken: "rt-before-hang",
+        user: { id: "u-hang", displayName: "Hang", tier: "free" },
+        syncConfig: {
+          enabled: true,
+          backend: "official",
+          domains: { roles: true, preferences: true, skills: false },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const client = new AccountClient({
+      data: tmp.data,
+      serviceUrl: "http://127.0.0.1:1",
+      isOfficialRelayActive: () => true,
+      closeDrainTimeoutMs: 60,
+      fetchImpl: async (_url, init) => {
+        refreshStartedResolve?.();
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            signalAborted = true;
+            releaseRefresh?.();
+          },
+          { once: true },
+        );
+        await refreshRelease;
+        return new Response(
+          JSON.stringify({
+            accessToken: "late-access",
+            refreshToken: "rt-late",
+            user: { id: "u-hang", displayName: "Hang", tier: "free" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+    try {
+      client.start();
+      await refreshStarted;
+      const startedAt = Date.now();
+      await client.close();
+      const elapsedMs = Date.now() - startedAt;
+
+      assert.equal(signalAborted, true);
+      assert.ok(elapsedMs < 2_000, `expected bounded close(), took ${elapsedMs}ms`);
+      await new Promise((resolve) => setImmediate(resolve));
+      const saved = JSON.parse(
+        readFileSync(tmp.data.path(ACCOUNT_SESSION_FILENAME), "utf8"),
+      ) as Record<string, unknown>;
+      assert.equal(saved.refreshToken, "rt-before-hang");
+    } finally {
+      releaseRefresh?.();
+      await client.close();
+      tmp.cleanup();
+    }
+  });
+
+  it("does not abort a slow in-flight refresh outside shutdown and persists its rotated token", async () => {
+    const tmp = makeTempDir();
+    let refreshStartedResolve: (() => void) | undefined;
+    const refreshStarted = new Promise<void>((resolve) => {
+      refreshStartedResolve = resolve;
+    });
+    let signalAborted = false;
+    let releaseRefresh: (() => void) | undefined;
+    const refreshRelease = new Promise<void>((resolve) => {
+      releaseRefresh = resolve;
+    });
+
+    writeFileSync(
+      tmp.data.path(ACCOUNT_SESSION_FILENAME),
+      JSON.stringify({
+        version: 1,
+        refreshToken: "rt-before-slow",
+        user: { id: "u-slow", displayName: "Slow", tier: "free" },
+        syncConfig: {
+          enabled: true,
+          backend: "official",
+          domains: { roles: true, preferences: true, skills: false },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const client = new AccountClient({
+      data: tmp.data,
+      serviceUrl: "http://127.0.0.1:1",
+      closeDrainTimeoutMs: 40,
+      fetchImpl: async (_url, init) => {
+        refreshStartedResolve?.();
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            signalAborted = true;
+          },
+          { once: true },
+        );
+        await refreshRelease;
+        const nowSec = Math.floor(Date.now() / 1000);
+        return new Response(
+          JSON.stringify({
+            accessToken: makeFakeJwt({ sub: "u-slow", iat: nowSec, exp: nowSec + 3600 }),
+            refreshToken: "rt-slow-rotated",
+            user: { id: "u-slow", displayName: "Slow", tier: "free" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+    try {
+      const refreshing = client.refreshSession();
+      await refreshStarted;
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      assert.equal(signalAborted, false);
+
+      releaseRefresh?.();
+      const ok = await refreshing;
+      assert.equal(ok, true);
+      assert.equal(signalAborted, false);
+      const saved = JSON.parse(
+        readFileSync(tmp.data.path(ACCOUNT_SESSION_FILENAME), "utf8"),
+      ) as Record<string, unknown>;
+      assert.equal(saved.refreshToken, "rt-slow-rotated");
+    } finally {
+      releaseRefresh?.();
+      await client.close();
       tmp.cleanup();
     }
   });
@@ -541,6 +772,284 @@ describe("AccountClient & Official Relay v2 relayToken integration", () => {
       client.close();
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      tmp.cleanup();
+    }
+  });
+
+  it("refreshes accessToken strictly on demand with zero periodic requests when official Relay v2 is inactive", async () => {
+    const tmp = makeTempDir("codexhost-ondemand-refresh-");
+    let refreshCalls = 0;
+    let fakeNowMs = 1_766_600_000_000;
+    let officialRelayActive = false;
+
+    const server = createServer(async (req, res) => {
+      if (req.method === "POST" && req.url === "/v1/auth/refresh") {
+        refreshCalls += 1;
+        const nowSec = Math.floor(fakeNowMs / 1000);
+        sendJson(res, 200, {
+          accessToken: makeFakeJwt({
+            sub: "u-od",
+            n: refreshCalls,
+            iat: nowSec,
+            exp: nowSec + 900,
+          }),
+          refreshToken: `rt-od-${refreshCalls}`,
+          relayToken: makeFakeJwt({
+            sub: "u-od",
+            n: refreshCalls,
+            iat: nowSec,
+            exp: nowSec + 3600,
+          }),
+          user: { id: "u-od", displayName: "OnDemand", tier: "free" },
+        });
+        return;
+      }
+      sendJson(res, 404, { error: "not found" });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    writeFileSync(
+      tmp.data.path(ACCOUNT_SESSION_FILENAME),
+      JSON.stringify({
+        version: 1,
+        refreshToken: "rt-od-0",
+        user: { id: "u-od", displayName: "OnDemand", tier: "free" },
+      }),
+      { mode: 0o600 },
+    );
+
+    const client = new AccountClient({
+      data: tmp.data,
+      serviceUrl: `http://127.0.0.1:${port}`,
+      isOfficialRelayActive: () => officialRelayActive,
+      now: () => fakeNowMs,
+      refreshLeadMs: 5 * 60_000,
+    });
+
+    try {
+      // Startup with official Relay v2 inactive -> 0 Cloudflare requests
+      client.start();
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(refreshCalls, 0);
+      assert.equal(client.currentAccessToken(), undefined);
+
+      // On-demand call fetches accessToken once
+      const tok1 = await client.ensureValidAccessToken();
+      assert.ok(tok1);
+      assert.equal(refreshCalls, 1);
+
+      // Calling again while valid does not refresh
+      const tok1Again = await client.ensureValidAccessToken();
+      assert.equal(tok1Again, tok1);
+      assert.equal(refreshCalls, 1);
+
+      // Even after 11 minutes (past 15m - 5m lead), NO background timer fires while idle
+      fakeNowMs += 11 * 60_000;
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(refreshCalls, 1);
+
+      // Next explicit on-demand call refreshes accessToken
+      const tok2 = await client.ensureValidAccessToken();
+      assert.notEqual(tok2, tok1);
+      assert.equal(refreshCalls, 2);
+
+      // Turning official Relay v2 on schedules renewal (not immediate since relayToken still has >45m)
+      officialRelayActive = true;
+      client.notifyOfficialRelayActivityChanged();
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(refreshCalls, 2);
+
+      // Turning official Relay v2 off clears timer cleanly
+      officialRelayActive = false;
+      client.notifyOfficialRelayActivityChanged();
+      assert.equal(refreshCalls, 2);
+    } finally {
+      client.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      tmp.cleanup();
+    }
+  });
+
+  it("refreshes relayToken before first official register when switching from self-hosted to official Relay v2, and flushes mid-handshake refreshAuth", async () => {
+    const tmp = makeTempDir("codexhost-switch-official-");
+    let refreshCalls = 0;
+    const receivedMessages: Array<Record<string, unknown>> = [];
+    let holdNextRegistered: (() => void) | undefined;
+
+    const accountServer = createServer(async (req, res) => {
+      if (req.method === "POST" && req.url === "/v1/auth/refresh") {
+        refreshCalls += 1;
+        const nowSec = Math.floor(Date.now() / 1000);
+        sendJson(res, 200, {
+          accessToken: makeFakeJwt({
+            sub: "u-sw",
+            n: refreshCalls,
+            iat: nowSec,
+            exp: nowSec + 3600,
+          }),
+          refreshToken: `rt-sw-${refreshCalls}`,
+          relayToken: makeFakeJwt({
+            sub: "u-sw",
+            n: refreshCalls,
+            iat: nowSec,
+            exp: nowSec + 3600,
+          }),
+          user: { id: "u-sw", displayName: "Switcher", tier: "free" },
+        });
+        return;
+      }
+      sendJson(res, 404, { error: "not found" });
+    });
+    await new Promise<void>((resolve) => accountServer.listen(0, "127.0.0.1", resolve));
+    const accountPort = (accountServer.address() as { port: number }).port;
+
+    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise<void>((resolve) => wss.once("listening", resolve));
+    const wsPort = (wss.address() as { port: number }).port;
+    const wsUrl = `http://127.0.0.1:${wsPort}`;
+
+    wss.on("connection", (ws, req) => {
+      if (req.url === "/v2/host") {
+        ws.send(JSON.stringify({ type: "challenge", nonce: "nonce-switch" }));
+        ws.on("message", (raw) => {
+          const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+          receivedMessages.push(msg);
+          if (msg.type === "register") {
+            const reply = () =>
+              ws.send(
+                JSON.stringify({
+                  type: "registered",
+                  hostId: msg.hostId,
+                  heartbeatIntervalMs: 30_000,
+                }),
+              );
+            if (holdNextRegistered) {
+              const prev = holdNextRegistered;
+              holdNextRegistered = () => {
+                prev();
+                reply();
+              };
+            } else {
+              reply();
+            }
+          }
+        });
+      }
+    });
+
+    writeFileSync(
+      tmp.data.path(ACCOUNT_SESSION_FILENAME),
+      JSON.stringify({
+        version: 1,
+        refreshToken: "rt-sw-0",
+        user: { id: "u-sw", displayName: "Switcher", tier: "free" },
+      }),
+      { mode: 0o600 },
+    );
+
+    const httpServer = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ version: 2, features: [] }));
+    });
+    const relayRef: { current?: RemoteRelay } = {};
+    const accountClient = new AccountClient({
+      data: tmp.data,
+      serviceUrl: `http://127.0.0.1:${accountPort}`,
+      isOfficialRelayActive: () => relayRef.current?.isOfficialV2Active() === true,
+    });
+    const relay = new RemoteRelay(tmp.data, true, httpServer, new RequestTrust(), undefined, {
+      localPort: () => 4400,
+      getPskCandidates: () => ["psk-1"],
+      fetchNodes: async () => ({
+        ok: true,
+        nodes: [{ id: "us-test", url: wsUrl, tier: "official", healthy: true }],
+        pinnedNodes: [],
+      }),
+      connectV2: connectRelayV2,
+      ...createRelayAccountOptions({ accountClient, syncEngine: {} as never }, () => undefined),
+    });
+    relayRef.current = relay;
+    accountClient.onRelayTokenChange((token) => relay.refreshRelayAuth(token));
+
+    let midHandshakeHandle: ReturnType<typeof connectRelayV2> | undefined;
+    try {
+      // 1. Start on self-hosted Relay v2 -> 0 token refreshes and register omits relayToken.
+      accountClient.start();
+      relay.setEnabled(true, undefined, {
+        kind: "self-hosted",
+        protocol: "v2",
+        relayUrl: wsUrl,
+      });
+      await waitFor(
+        () => receivedMessages.some((m) => m.type === "register"),
+        3_000,
+        "self-hosted register",
+      );
+      assert.equal(refreshCalls, 0);
+      assert.equal(receivedMessages[0]?.relayToken, undefined);
+
+      // 2. Switch from self-hosted to official Relay v2 -> pre-refreshes relayToken before first register.
+      receivedMessages.length = 0;
+      relay.setEnabled(false);
+      relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+      await waitFor(
+        () => receivedMessages.some((m) => m.type === "register"),
+        3_000,
+        "official register after switch",
+      );
+      const officialReg = receivedMessages.find((m) => m.type === "register");
+      assert.equal(refreshCalls, 1);
+      assert.equal(typeof officialReg?.relayToken, "string");
+      assert.ok((officialReg?.relayToken as string).length > 0);
+      assert.equal(officialReg?.relayToken, accountClient.currentRelayToken());
+
+      // 3. Even if refreshAuth arrives mid-handshake before `registered`, connectRelayV2 flushes it once registered.
+      receivedMessages.length = 0;
+      const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+      let releaseRegistered = () => undefined;
+      holdNextRegistered = () => undefined;
+      midHandshakeHandle = connectRelayV2({
+        relayUrl: wsUrl,
+        identity: {
+          id: "hostmidhandshake0000000001",
+          privateKey,
+          publicKey: publicKey.export({ format: "der", type: "spki" }),
+        },
+        appVersion: "0.62.0",
+        localPort: () => 4400,
+        getPskCandidates: () => ["psk-1"],
+        getRelayToken: () => undefined,
+        connecting: () => undefined,
+        registered: () => undefined,
+        stopped: () => undefined,
+      });
+      await waitFor(
+        () => receivedMessages.some((m) => m.type === "register"),
+        3_000,
+        "mid-handshake register without token",
+      );
+      assert.equal(receivedMessages[0]?.relayToken, undefined);
+      midHandshakeHandle.refreshAuth("rt-queued-mid-handshake");
+      releaseRegistered = holdNextRegistered;
+      holdNextRegistered = undefined;
+      releaseRegistered();
+      await waitFor(
+        () =>
+          receivedMessages.some(
+            (m) => m.type === "refresh_auth" && m.relayToken === "rt-queued-mid-handshake",
+          ),
+        3_000,
+        "queued refresh_auth flushed after registered",
+      );
+    } finally {
+      midHandshakeHandle?.close();
+      relay.close();
+      accountClient.close();
+      accountServer.closeAllConnections();
+      await new Promise<void>((resolve) => accountServer.close(() => resolve()));
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
       tmp.cleanup();
     }
   });

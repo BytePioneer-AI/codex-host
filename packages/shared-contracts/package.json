@@ -24,6 +24,18 @@
       "types": "./dist/sidebar-browser.d.ts",
       "import": "./dist/sidebar-browser.js"
     },
+    "./chrome-extension-browser": {
+      "types": "./dist/chrome-extension-browser.d.ts",
+      "import": "./dist/chrome-extension-browser.js"
+    },
+    "./browser-annotation": {
+      "types": "./dist/browser-annotation.d.ts",
+      "import": "./dist/browser-annotation.js"
+    },
+    "./browser-annotation-engine": {
+      "types": "./dist/browser-annotation-engine.d.ts",
+      "import": "./dist/browser-annotation-engine.js"
+    },
     "./constants": {
       "types": "./dist/constants.d.ts",
       "import": "./dist/constants.js"

@@ -80,6 +80,38 @@ export interface PaletteSettingSource {
   readonly sectionId?: string;
 }
 
+/**
+ * Assemble deduplicated search keywords for a settings section entry in Global Search,
+ * combining slot metadata with the English `"settings"` fallback and active-locale label.
+ */
+export function buildPaletteSettingKeywords(
+  row: {
+    readonly id: string;
+    readonly group?: string;
+    readonly keywords: readonly string[];
+  },
+  localizedSettingsLabel: string,
+): readonly string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (value: string | undefined) => {
+    const trimmed = value?.trim() ?? "";
+    if (trimmed === "") return;
+    const folded = trimmed.toLowerCase();
+    if (seen.has(folded)) return;
+    seen.add(folded);
+    out.push(trimmed);
+  };
+  push(row.id);
+  push(row.group);
+  for (const keyword of row.keywords) push(keyword);
+  push("settings");
+  if (localizedSettingsLabel && localizedSettingsLabel !== "scope.settings") {
+    push(localizedSettingsLabel);
+  }
+  return out;
+}
+
 export interface CommandPaletteSources {
   readonly threads: readonly PaletteThreadSource[];
   readonly messages: readonly PaletteMessageSource[];

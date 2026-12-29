@@ -15,6 +15,9 @@ import {
   defaultKeychainItem,
   extractSiteFromUrl,
   formatRelativeUsageLabel,
+  hasUsableBrowserSource,
+  isPlatformLockedUnavailableSource,
+  isUsableBrowserSource,
   isValidIconDataUrl,
   orderSitesForDisplay,
   pickDefaultProfile,
@@ -204,6 +207,7 @@ describe("browser selection, sorting, and keychain helpers", () => {
     expect(defaultKeychainItem("arc")).toBe("Arc Safe Storage");
     expect(defaultKeychainItem("edge")).toBe("Microsoft Edge Safe Storage");
     expect(defaultKeychainItem("brave")).toBe("Brave Safe Storage");
+    expect(defaultKeychainItem("ego-lite")).toBe("ego safe storage");
   });
 
   it("prefers the highest siteCount browser source and sorts available browsers first", () => {
@@ -272,6 +276,34 @@ describe("browser selection, sorting, and keychain helpers", () => {
       readyFirefox,
     );
     expect(pickPreferredBrowserSource([unavailableChrome, emptyArc])).toBe(unavailableChrome);
+
+    expect(isUsableBrowserSource(readyFirefox)).toBe(true);
+    expect(isUsableBrowserSource(emptyArc)).toBe(false);
+    expect(isUsableBrowserSource(unavailableChrome)).toBe(false);
+    expect(hasUsableBrowserSource([unavailableChrome, emptyArc])).toBe(false);
+    expect(hasUsableBrowserSource([unavailableChrome, readyFirefox])).toBe(true);
+    expect(isPlatformLockedUnavailableSource(unavailableChrome)).toBe(true);
+    expect(
+      isPlatformLockedUnavailableSource({
+        browserId: "chrome",
+        label: "Google Chrome",
+        available: false,
+        requiresKeychain: false,
+        unavailableReason: "linux_keyring",
+        profiles: [],
+      }),
+    ).toBe(true);
+    expect(
+      isPlatformLockedUnavailableSource({
+        browserId: "safari",
+        label: "Safari",
+        available: false,
+        requiresKeychain: false,
+        unavailableReason: "safari_fda",
+        profiles: [],
+      }),
+    ).toBe(false);
+    expect(isPlatformLockedUnavailableSource(readyFirefox)).toBe(false);
   });
 
   it("picks default profile or falls back to richest profile when default is empty", () => {

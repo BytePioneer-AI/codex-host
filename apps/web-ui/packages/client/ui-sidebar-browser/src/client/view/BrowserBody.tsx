@@ -1,7 +1,14 @@
 /** Common browser chrome; a presentation adapter attaches the page inside its content container. */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
-import { Globe02Icon, Key01Icon } from "@hugeicons/core-free-icons";
+import {
+  ArrowExpand01Icon,
+  ArrowShrink01Icon,
+  CursorRectangleSelection01Icon,
+  Globe02Icon,
+  Key01Icon,
+} from "@hugeicons/core-free-icons";
+import { isAnnotatableBrowserUrl } from "@codexhost/shared-contracts/browser-annotation";
 import {
   Button,
   IconChevronLeftOutlineRegular,
@@ -21,6 +28,11 @@ import type {
   PropsRuntime,
   PropsStore,
 } from "@deepseek-ai/dsh-client-ui-slots";
+import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+import type {
+  ChromeExtensionSetupResult,
+  ChromeExtensionStatusSnapshot,
+} from "@codexhost/shared-contracts/chrome-extension-browser";
 import type { BrowserInjected } from "../browser/BrowserController.ts";
 import { emptyBrowserFrame } from "../browser/BrowserFrame.ts";
 import { currentBrowserTarget } from "../browser/BrowserPersistence.ts";
@@ -28,11 +40,17 @@ import type { BrowserStore } from "../browser/store.ts";
 import {
   buildCollabTabKey,
   isCollabTabKey,
+  isPopupTabKey,
   type SidebarBrowserCollabStore,
 } from "../collab/collab-store.ts";
 import { getSidebarCookieImportBridge, type SidebarBrowserCookieOffer } from "../tauri/bridge.ts";
 import { BrowserAgentOverlay, BrowserDegradedControlBar } from "./BrowserAgentOverlay.tsx";
-import { AddressBarSignInChip, BrowserEmptySignInOffer } from "./BrowserSignInChrome.tsx";
+import { BrowserSelectOverlay } from "./BrowserSelectOverlay.tsx";
+import {
+  AddressBarSignInChip,
+  BrowserEmptySignInOffer,
+  useCookieImportAvailability,
+} from "./BrowserSignInChrome.tsx";
 import { CookieImportModal } from "./CookieImportModal.tsx";
 import { extractSiteFromUrl } from "./cookie-import-helpers.ts";
 import css from "./Browser.module.css";
@@ -64,11 +82,24 @@ function SandboxPolicyIcon({ sandboxed }: { readonly sandboxed: boolean }): Reac
   );
 }
 
+/** Bridge controls passed from the sidebar-browser plugin to the toolbar button. */
+export interface BrowserChromeExtensionBridge {
+  readonly status: ObservableSnapshot<ChromeExtensionStatusSnapshot | null>;
+  readonly runGuidedSetup: () => Promise<ChromeExtensionSetupResult | undefined>;
+  readonly draftUseInSession: (sessionId: BrowserBodyProps["sessionId"], url?: string) => boolean;
+}
+
 /** Browser body props assembled by the tab seat. */
 export type BrowserBodyProps = PropsRuntime<"sidebar.right.pane.tab"> &
   PropsStore<BrowserStore> &
   PropsLocale<"sidebarBrowser"> &
-  InjectFace<BrowserInjected & { readonly collabStore?: SidebarBrowserCollabStore }>;
+  InjectFace<
+    BrowserInjected & {
+      readonly collabStore?: SidebarBrowserCollabStore;
+      readonly toggleFullscreen?: (element?: Element | null) => void;
+      readonly chromeExtension?: BrowserChromeExtensionBridge;
+    }
+  >;
 
 /** Render provider-neutral navigation state and optional controls. */
 export function BrowserBody(props: BrowserBodyProps): ReactNode {
@@ -82,16 +113,22 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     reload,
     setSandbox,
     switchToStream,
+    setAnnotate,
     takeover,
     handback,
+    dismiss,
+    selectOption,
+    dismissSelectPopup,
     collabStore,
+    toggleFullscreen,
+    chromeExtension,
     useBrowserState,
     useStore,
     useTabInfo,
     sessionId,
     t,
   } = props;
-  const { tab } = useTabInfo();
+  const { sidebar, panel, tab } = useTabInfo();
   useEffect(
     () =>
       tab.actions.bindCommands({
@@ -113,7 +150,10 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       }
     | undefined;
   const attachOnlyParam = useRef(
-    navParams?.attachOnly === true || (saved?.collabTab === true && navParams?.url === undefined),
+    navParams?.attachOnly === true ||
+      (navParams?.attachOnly !== false &&
+        (saved?.attachOnly === true || isPopupTabKey(navParams?.tabKey ?? saved?.remoteTabKey))) ||
+      (saved?.collabTab === true && navParams?.url === undefined),
   );
   const initialUrl = useRef(attachOnlyParam.current ? undefined : navParams?.url);
   const initialDisplayUrl = useRef(
@@ -121,19 +161,36 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   );
   const remoteTabKey = useRef(navParams?.tabKey ?? saved?.remoteTabKey);
   const isCollabParam = useRef(
-    navParams?.collabTab === true ||
-      attachOnlyParam.current ||
-      saved?.collabTab === true ||
-      isCollabTabKey(navParams?.tabKey ?? saved?.remoteTabKey),
+    navParams?.collabTab !== undefined
+      ? navParams.collabTab
+      : saved?.collabTab === true || isCollabTabKey(navParams?.tabKey ?? saved?.remoteTabKey),
   );
   const createdByAgentParam = useRef(navParams?.createdByAgent ?? saved?.createdByAgent);
   const viewportId = useId();
+  const contentRef = useRef<HTMLDivElement>(null);
   const [mountEpoch, setMountEpoch] = useState(0);
   const [cookieImportOpen, setCookieImportOpen] = useState(false);
   const [cookieModalOffer, setCookieModalOffer] = useState<SidebarBrowserCookieOffer | null>(null);
   const [cookieModalView, setCookieModalView] = useState<"wizard" | "imported">("wizard");
   const [cookieRefreshVersion, setCookieRefreshVersion] = useState(0);
+  const [chromeStatus, setChromeStatus] = useState<ChromeExtensionStatusSnapshot | null>(
+    () => chromeExtension?.status.getSnapshot() ?? null,
+  );
+  const [chromeActionBusy, setChromeActionBusy] = useState(false);
+  const [chromeNotified, setChromeNotified] = useState(false);
+  useEffect(() => {
+    if (chromeExtension === undefined) return;
+    setChromeStatus(chromeExtension.status.getSnapshot());
+    return chromeExtension.status.subscribe(() => {
+      setChromeStatus(chromeExtension.status.getSnapshot());
+    });
+  }, [chromeExtension]);
+  const chromeConnected = (chromeStatus?.instances.length ?? 0) > 0;
   const cookieImportBridge = getSidebarCookieImportBridge();
+  const cookieImportAvailability = useCookieImportAvailability(
+    cookieImportBridge,
+    cookieRefreshVersion,
+  );
   const state = useBrowserState(tab.id);
   const frame = state?.frame ?? EMPTY_FRAME;
   const restoreTarget =
@@ -157,11 +214,14 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       tabId: tab.id,
       signal: tab.signal,
       viewportId,
-      applicationOrigin: window.location.origin,
       initial: initial.current,
       initialUrl: initialUrl.current,
       ...(remoteTabKey.current === undefined ? {} : { remoteTabKey: remoteTabKey.current }),
-      ...(isCollabParam.current ? { collabTab: true } : {}),
+      ...(isCollabParam.current
+        ? { collabTab: true }
+        : navParams?.collabTab === false
+          ? { collabTab: false }
+          : {}),
       ...(createdByAgentParam.current === undefined
         ? {}
         : { createdByAgent: createdByAgentParam.current }),
@@ -169,8 +229,22 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       ...(initialDisplayUrl.current === undefined
         ? {}
         : { initialDisplayUrl: initialDisplayUrl.current }),
-      openTab: (url) => {
-        tab.actions.openTab("browser", { params: { url }, revealIfOpened: false });
+      openTab: (request) => {
+        tab.actions.openTab("browser", {
+          params: {
+            ...(request.url === undefined ? {} : { url: request.url }),
+            ...(request.tabKey === undefined ? {} : { tabKey: request.tabKey }),
+            ...(request.collabTab === undefined ? {} : { collabTab: request.collabTab }),
+            ...(request.attachOnly === undefined ? {} : { attachOnly: request.attachOnly }),
+            ...(request.createdByAgent === undefined
+              ? {}
+              : { createdByAgent: request.createdByAgent }),
+          },
+          revealIfOpened: false,
+        });
+      },
+      closeTab: () => {
+        tab.actions.close();
       },
     });
     setMountEpoch((value) => value + 1);
@@ -189,12 +263,45 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       : undefined;
   const canOpenInCollabStream =
     frame.collabTab !== true && !isCollabParam.current && externalUrl !== undefined;
+  const isFullscreen = sidebar.fullscreen;
+  const canToggleFullscreen = toggleFullscreen !== undefined && panel.host !== "float";
+  const fullscreenLabel = t(isFullscreen ? "fullscreen.exit" : "fullscreen.enter");
   const submit = (event: FormEvent): void => {
     event.preventDefault();
     submitAddress(tab.id, draft);
   };
+  const isAgentDriving = frame.agentControl?.mode === "agent_driving";
+  const visibleSelectPopup = isAgentDriving ? undefined : frame.selectPopup;
+  const annotating = frame.annotating === true;
+  const annotateSupported = frame.annotateSupported === true;
+  const canAnnotateUrl = target !== undefined && isAnnotatableBrowserUrl(target.url);
+  const annotateDisabled =
+    !annotateSupported || isAgentDriving || frame.loading || error !== undefined || !canAnnotateUrl;
+  const annotateTooltip = !annotateSupported
+    ? t("annotate.disabledUnsupported")
+    : isAgentDriving
+      ? t("annotate.disabledAgentDriving")
+      : frame.loading
+        ? t("annotate.disabledLoading")
+        : error !== undefined || !canAnnotateUrl
+          ? t("annotate.disabledNoPage")
+          : annotating
+            ? t("annotate.stop")
+            : t("annotate.start");
   const handleKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (event.key === "Escape" && frame.agentControl?.mode === "agent_driving") {
+    if (event.key === "Escape" && annotating) {
+      event.preventDefault();
+      event.stopPropagation();
+      setAnnotate(tab.id, false);
+      return;
+    }
+    if (event.key === "Escape" && visibleSelectPopup !== undefined) {
+      event.preventDefault();
+      event.stopPropagation();
+      dismissSelectPopup(tab.id, visibleSelectPopup.id);
+      return;
+    }
+    if (event.key === "Escape" && isAgentDriving) {
       event.preventDefault();
       event.stopPropagation();
       takeover(tab.id, "manual_button");
@@ -224,6 +331,30 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   const handleCookieChanged = (): void => {
     setCookieRefreshVersion((value) => value + 1);
   };
+  const handleChromeToolbarAction = (): void => {
+    if (chromeExtension === undefined || chromeActionBusy) return;
+    if (chromeConnected) {
+      const inserted = chromeExtension.draftUseInSession(sessionId, externalUrl);
+      if (inserted) {
+        setChromeNotified(true);
+        window.setTimeout(() => setChromeNotified(false), 2000);
+      }
+      return;
+    }
+    setChromeActionBusy(true);
+    void (async () => {
+      try {
+        await chromeExtension.runGuidedSetup();
+      } finally {
+        setChromeActionBusy(false);
+      }
+    })();
+  };
+  const chromeTooltip = !chromeConnected
+    ? t("chromeBridge.connectTooltip")
+    : chromeNotified
+      ? t("chromeBridge.sentToAgent")
+      : t("chromeBridge.useLocalTooltip");
 
   return (
     <div className={css.root} onKeyDownCapture={handleKeyDownCapture}>
@@ -313,6 +444,28 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             <IconLinkOutlineRegular />
           </button>
         </div>
+        <Tooltip label={annotateTooltip} side="bottom" delayMs={350}>
+          <span className={css.toolTriggerWrap}>
+            <button
+              type="button"
+              className={[css.tool, annotating ? css.toolActive : ""].join(" ")}
+              aria-label={annotateTooltip}
+              aria-pressed={annotating}
+              data-browser-annotate-toggle=""
+              disabled={annotateDisabled}
+              onClick={() => {
+                setAnnotate(tab.id, !annotating);
+              }}
+            >
+              <UiIcon
+                icon={CursorRectangleSelection01Icon}
+                size={14}
+                strokeWidth={1.65}
+                aria-hidden="true"
+              />
+            </button>
+          </span>
+        </Tooltip>
         <button
           type="button"
           className={css.tool}
@@ -329,6 +482,20 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
         >
           <IconRightUpOutlineRegular size={14} />
         </button>
+        {chromeExtension !== undefined && (
+          <Tooltip label={chromeTooltip} side="bottom" delayMs={350}>
+            <button
+              type="button"
+              className={[css.tool, chromeConnected ? css.toolActive : ""].join(" ")}
+              aria-label={chromeTooltip}
+              aria-pressed={chromeConnected}
+              disabled={chromeActionBusy}
+              onClick={handleChromeToolbarAction}
+            >
+              <UiIcon icon={Globe02Icon} size={14} strokeWidth={1.65} aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
         {canOpenInCollabStream && (
           <Tooltip label={t("collab.openCollabStream")} side="bottom" delayMs={500}>
             <button
@@ -341,14 +508,28 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             </button>
           </Tooltip>
         )}
-        {cookieImportBridge !== undefined && (
-          <Tooltip label={t("cookieImport.action")} side="bottom" delayMs={500}>
+        {cookieImportAvailability.visible && (
+          <Tooltip
+            label={t(
+              cookieImportAvailability.hasUsableSource
+                ? "cookieImport.action"
+                : "cookieImport.title.imported",
+            )}
+            side="bottom"
+            delayMs={500}
+          >
             <button
               type="button"
               className={css.tool}
-              aria-label={t("cookieImport.action")}
+              aria-label={t(
+                cookieImportAvailability.hasUsableSource
+                  ? "cookieImport.action"
+                  : "cookieImport.title.imported",
+              )}
               onClick={() => {
-                handleOpenBatchImport("wizard");
+                handleOpenBatchImport(
+                  cookieImportAvailability.hasUsableSource ? "wizard" : "imported",
+                );
               }}
             >
               <UiIcon icon={Key01Icon} size={14} strokeWidth={1.7} aria-hidden="true" />
@@ -369,7 +550,51 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             <SandboxPolicyIcon sandboxed={sandboxed} />
           </button>
         )}
+        {canToggleFullscreen && (
+          <Tooltip label={fullscreenLabel} side="bottom" delayMs={500}>
+            <button
+              type="button"
+              className={css.tool}
+              aria-label={fullscreenLabel}
+              aria-pressed={isFullscreen}
+              data-browser-fullscreen={isFullscreen ? "true" : "false"}
+              onClick={(event) => {
+                toggleFullscreen(event.currentTarget);
+              }}
+            >
+              <UiIcon
+                icon={isFullscreen ? ArrowShrink01Icon : ArrowExpand01Icon}
+                size={14}
+                strokeWidth={1.7}
+                aria-hidden="true"
+              />
+            </button>
+          </Tooltip>
+        )}
       </form>
+      {annotating && (
+        <div className={css.annotateBar} role="status" data-browser-annotate-bar="">
+          <span className={css.annotateBarText}>
+            <UiIcon
+              icon={CursorRectangleSelection01Icon}
+              size={13}
+              strokeWidth={1.65}
+              className={css.annotateBarIcon}
+              aria-hidden="true"
+            />
+            <span className={css.annotateBarLabel}>{t("annotate.hint")}</span>
+          </span>
+          <button
+            type="button"
+            className={css.annotateDone}
+            onClick={() => {
+              setAnnotate(tab.id, false);
+            }}
+          >
+            {t("annotate.done")}
+          </button>
+        </div>
+      )}
       {!isStreamCarrier && (
         <BrowserDegradedControlBar
           control={frame.agentControl}
@@ -378,6 +603,9 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           }}
           onHandback={() => {
             handback(tab.id);
+          }}
+          onDismiss={() => {
+            dismiss(tab.id);
           }}
           t={t}
         />
@@ -435,7 +663,7 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           {t(`error.${failure}`)}
         </div>
       )}
-      <div className={css.content} aria-busy={frame.loading}>
+      <div ref={contentRef} className={css.content} aria-busy={frame.loading}>
         <div id={viewportId} className={css.viewport} aria-label={t("type.label")} />
         {isStreamCarrier && (
           <BrowserAgentOverlay
@@ -446,6 +674,23 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             }}
             onHandback={() => {
               handback(tab.id);
+            }}
+            onDismiss={() => {
+              dismiss(tab.id);
+            }}
+            t={t}
+          />
+        )}
+        {isStreamCarrier && visibleSelectPopup !== undefined && (
+          <BrowserSelectOverlay
+            popup={visibleSelectPopup}
+            streamMetrics={frame.streamMetrics}
+            containerRef={contentRef}
+            onSelect={(popupId, optionIndex) => {
+              selectOption(tab.id, popupId, optionIndex);
+            }}
+            onDismiss={(popupId) => {
+              dismissSelectPopup(tab.id, popupId);
             }}
             t={t}
           />
@@ -468,17 +713,17 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
           </section>
         )}
         {restoreTarget === undefined &&
-          !(
-            attachOnlyParam.current &&
-            (target !== undefined ||
-              frame.agentControl?.mode === "agent_driving" ||
-              frame.agentControl?.mode === "user_control")
-          ) &&
-          (target === undefined || frame.loading) &&
-          error === undefined && (
+          error === undefined &&
+          (attachOnlyParam.current
+            ? frame.loading &&
+              target === undefined &&
+              frame.agentControl?.mode !== "agent_driving" &&
+              frame.agentControl?.mode !== "awaiting_user" &&
+              frame.agentControl?.mode !== "user_control"
+            : target === undefined || frame.loading) && (
             <div className={css.placeholder}>
               <div className={css.start}>
-                {target === undefined ? (
+                {target === undefined && !attachOnlyParam.current ? (
                   <>
                     <UiIcon
                       icon={Globe02Icon}
@@ -495,14 +740,16 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
                 ) : (
                   <p className={css.startText}>{t("loading")}</p>
                 )}
-                {target === undefined && cookieImportBridge !== undefined && (
-                  <BrowserEmptySignInOffer
-                    bridge={cookieImportBridge}
-                    refreshVersion={cookieRefreshVersion}
-                    onOpenModal={handleOpenBatchImport}
-                    t={t}
-                  />
-                )}
+                {target === undefined &&
+                  !attachOnlyParam.current &&
+                  cookieImportBridge !== undefined && (
+                    <BrowserEmptySignInOffer
+                      bridge={cookieImportBridge}
+                      refreshVersion={cookieRefreshVersion}
+                      onOpenModal={handleOpenBatchImport}
+                      t={t}
+                    />
+                  )}
               </div>
             </div>
           )}

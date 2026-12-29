@@ -153,7 +153,17 @@ html[data-platform="darwin"] [data-window-drag-recall] {
   -webkit-app-region: no-drag;
 }
 
-html[data-platform="darwin"] body > :not(#root) {
+/* Raised overlays portaled beside #root subtract themselves from drag rows.
+   Exclude non-interactive extension host containers: `data-cx-host-widget` is a
+   full-viewport `pointer-events: none` shell, and `data-cx-web-ext-mount` sits
+   directly under `body` where Blink inherits `-webkit-app-region: no-drag` onto
+   full-viewport overlay/canvas descendants (ignoring `pointer-events: none` and
+   `opacity: 0`), which would otherwise swallow every drag row inside `#root`.
+   Interactive controls inside light-DOM extension mounts are still subtracted
+   by the global interactive selector below. */
+html[data-platform="darwin"]
+  body
+  > :not(#root):not([data-cx-host-widget]):not([data-cx-web-ext-mount]) {
   -webkit-app-region: no-drag;
 }
 
@@ -196,6 +206,17 @@ html[data-platform="darwin"]
   -webkit-app-region: no-drag;
 }
 
+/* Windows desktop: the shell subtracts every interactive element from the drag
+   rows, and overflow does not clip those boxes. Transcript content sits below its
+   header row, so its controls need no subtraction; dropping it keeps the ones
+   scrolled out of view from punching holes in the header above. `initial`, because
+   Chromium computes an authored `none` to `no-drag`. */
+html[data-windows-titlebar]
+  :is([data-conversation-scroll], [data-group-timeline-scroll])
+  :is(button, a, input, select, textarea, summary, [contenteditable="true"], [tabindex], [role]) {
+  -webkit-app-region: initial;
+}
+
 code,
 pre,
 [data-diff],
@@ -222,12 +243,15 @@ textarea {
      `var(--dsh-backdrop-override, blur(...))`.
    - unfocused (visible but inactive): pauses decorative infinite animations
      via `--dsh-anim-play-state: paused` while preserving static backdrop blur.
+     Rotation that means work is running reads `--dsh-status-anim-play-state`
+     and keeps turning: frozen in a visible window, it looks like a stuck task.
    - hidden (minimized / occluded / background tab): pauses animations and sets
      `--dsh-backdrop-override: none` to release GPU backdrop surfaces.
    Note: because animations pause globally while hidden, animated components
    must not rely on `animationend` for cleanup. */
 :root {
   --dsh-anim-play-state: running;
+  --dsh-status-anim-play-state: running;
 }
 
 html[data-codexhost-window-unfocused],
@@ -239,6 +263,7 @@ html[data-codexhost-window-hidden] {
    animation & backdrop-filter pausing is managed dynamically by
    `window-visibility.ts` without universal `*` selectors or built-in CSSOM scans. */
 html[data-codexhost-window-hidden] {
+  --dsh-status-anim-play-state: paused;
   --dsh-backdrop-override: none;
   animation-play-state: paused !important;
   -webkit-backdrop-filter: none !important;

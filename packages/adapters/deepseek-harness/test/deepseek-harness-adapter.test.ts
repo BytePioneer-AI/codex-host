@@ -36,6 +36,9 @@ const VERIFIED_VERSIONS = [
   "0.3.0-rc.1",
   "0.3.0-rc.2",
   "0.3.0-rc.3",
+  "0.3.0-rc.4",
+  "0.3.0-rc.5",
+  "0.4.0-rc.1",
 ] as const;
 
 const readyInspection: HarnessInspection = {
@@ -854,7 +857,12 @@ describe("DeepSeek public generation selector", () => {
                 });
                 return Promise.resolve(inspection);
               },
-              () => Promise.reject(new Error("process tree survived")),
+              () =>
+                Promise.reject(
+                  new Error(
+                    `process tree survived; Authorization: Bearer fixture-secret ${"x".repeat(600)}`,
+                  ),
+                ),
             ),
         },
       );
@@ -862,10 +870,16 @@ describe("DeepSeek public generation selector", () => {
         status: "unavailable",
         error: firstFault,
       });
-      await expect(adapter.inspect({ refresh: true })).resolves.toMatchObject({
+      const refreshed = await adapter.inspect({ refresh: true });
+      expect(refreshed).toMatchObject({
         status: "unavailable",
         error: { code: "internalError", stage: "cleanup", retryable: false },
       });
+      if (refreshed.status !== "unavailable") throw new Error("expected cleanup failure");
+      expect(refreshed.error.diagnostic).toContain("process tree survived");
+      expect(refreshed.error.diagnostic).not.toContain("fixture-secret");
+      expect(refreshed.error.diagnostic!.length).toBeLessThanOrEqual(400);
+      expect(refreshed.error.diagnostic!.endsWith("...")).toBe(true);
       await expect(adapter.close()).rejects.toThrow(
         "DeepSeek Harness Adapter cleanup did not complete",
       );
@@ -921,7 +935,7 @@ describe("DeepSeek public generation selector", () => {
 
   it("blocks replacement and reports cleanup failure when a faulted delegate cannot stop", async () => {
     const first = new FakeAdapter(undefined, () =>
-      Promise.reject(new Error("process tree survived")),
+      Promise.reject(new Error("process tree survived; Authorization: Bearer fixture-secret")),
     );
     let firstOnFault: (() => void) | undefined;
     const createModernAdapter = vi.fn((options) => {
@@ -949,10 +963,14 @@ describe("DeepSeek public generation selector", () => {
       await expect(adapter.inspect()).resolves.toBe(readyInspection);
 
       firstOnFault?.();
-      await expect(adapter.open({ kind: "create", cwd: "fixture" })).resolves.toMatchObject({
+      const openFailure = await adapter.open({ kind: "create", cwd: "fixture" });
+      expect(openFailure).toMatchObject({
         ok: false,
         error: { code: "internalError", retryable: false, stage: "cleanup" },
       });
+      if (openFailure.ok) throw new Error("expected cleanup failure");
+      expect(openFailure.error.diagnostic).toContain("process tree survived");
+      expect(openFailure.error.diagnostic).not.toContain("fixture-secret");
       await expect(adapter.inspect({ refresh: true })).resolves.toMatchObject({
         status: "unavailable",
         error: { code: "internalError", retryable: false, stage: "cleanup" },

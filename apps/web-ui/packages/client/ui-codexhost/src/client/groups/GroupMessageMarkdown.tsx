@@ -15,6 +15,7 @@ import {
   classifyLinkPath,
   MarkdownDelegateProvider,
   MarkdownText,
+  normalizeGalleryFilePath,
   type ImageLightboxLabels,
   type MarkdownFileMentions,
   type MarkdownLabels,
@@ -31,7 +32,11 @@ export interface GroupMarkdownImageLabels extends ImageLightboxLabels {
   readonly failed: string;
 }
 import { isGroupAttachmentsEnabled, hasCustomGroupRpcTransport } from "./api.ts";
-import { useGroupMarkdownRpcImages, type GroupAttachmentImageSource } from "./attachment-images.ts";
+import {
+  loadGroupAttachmentOriginalImage,
+  useGroupMarkdownRpcImages,
+  type GroupAttachmentImageSource,
+} from "./attachment-images.ts";
 
 export interface GroupOpenFileOptions {
   readonly line?: number | undefined;
@@ -133,6 +138,7 @@ export function resolveGroupFileImageUrl(options: {
 export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   content,
   streaming = false,
+  localImagePreviews = false,
   roomId,
   defaultCwd,
   isRemoteRoom,
@@ -155,6 +161,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
 }: {
   readonly content: string;
   readonly streaming?: boolean | undefined;
+  readonly localImagePreviews?: boolean | undefined;
   readonly roomId?: string | undefined;
   readonly defaultCwd: string;
   readonly isRemoteRoom: boolean;
@@ -216,10 +223,23 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
           rawPath,
         });
       },
+      resolveGalleryTarget: (rawPath: string) => {
+        if (!useRpcLocalImages || roomId === undefined) return undefined;
+        if (!isInlinePreviewableImagePath(rawPath)) return undefined;
+        const resolved = resolveWorkspacePath(cwd || defaultCwd, rawPath);
+        if (!isSafeGroupFilePath(resolved)) return undefined;
+        const rpcSource: GroupAttachmentImageSource = { roomId, path: resolved };
+        return {
+          key: `group-path:${normalizeGalleryFilePath(resolved)}`,
+          filePath: resolved,
+          loadOriginal: () => loadGroupAttachmentOriginalImage(rpcSource),
+        };
+      },
       labels: imageLabels,
       onInsertAnnotatedImage: onInsertAnnotatedImage ?? null,
     }),
     [
+      roomId,
       useRpcLocalImages,
       resolveRpcLocalImage,
       defaultCwd,
@@ -350,6 +370,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
         text={content}
         streaming={streaming}
         breaks
+        localImagePreviews={localImagePreviews && !streaming}
         labels={mdLabels}
         pathImages={pathImages}
         fileCitations={fileCitations}

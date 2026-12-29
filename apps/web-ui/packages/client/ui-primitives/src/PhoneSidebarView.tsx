@@ -152,7 +152,7 @@ export function PhoneSidebarView({
     <>
       <div className={css.header}>
         <button type="button" className={css.back} aria-label={sidebar.backLabel} onClick={onBack}>
-          <IconChevronLeftOutlineRegular />
+          <IconChevronLeftOutlineRegular size={18} />
         </button>
         <h2>{title}</h2>
       </div>

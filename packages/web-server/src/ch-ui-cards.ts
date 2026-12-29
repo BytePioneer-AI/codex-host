@@ -20,6 +20,10 @@ import { isRecord } from "./ch-thread-time.ts";
 
 export const UI_CARD_MESSAGE_ID_PREFIX = "ui-card:";
 
+// Wall-clock tolerance for timestamp-based Turn matching and pagination deferral.
+const MAX_CLOCK_SKEW_MS = 2_000;
+const MAX_COMPLETED_TURN_GRACE_MS = 60 * 60 * 1_000;
+
 const UI_CARDS_RPC_METHOD_SET: ReadonlySet<string> = new Set(UI_CARDS_RPC_METHODS);
 
 export interface UiCardTurnAnchor {
@@ -361,10 +365,6 @@ function findTurnRangeByTimestamp(
     ranges.push({ startIdx: i, insertIdx, startTime, endTime, open });
   }
 
-  // Match within real wall-clock tolerance (avoids false hits against tiny synthetic test timestamps).
-  const MAX_CLOCK_SKEW_MS = 2_000;
-  const MAX_COMPLETED_TURN_GRACE_MS = 60 * 60 * 1_000;
-
   for (let i = ranges.length - 1; i >= 0; i -= 1) {
     const range = ranges[i]!;
     if (!Number.isFinite(range.startTime)) continue;
@@ -388,6 +388,19 @@ function findTurnRangeByTimestamp(
     }
   }
   return undefined;
+}
+
+function isBeforeEarliestLoadedTurn(events: readonly WireEvent[], createdAt: string): boolean {
+  const cardMs = Date.parse(createdAt);
+  if (!Number.isFinite(cardMs)) return false;
+  let earliestTurnStart = Number.POSITIVE_INFINITY;
+  for (const event of events) {
+    if (event.type !== "turn/start") continue;
+    if (typeof event.time === "number" && Number.isFinite(event.time)) {
+      if (event.time < earliestTurnStart) earliestTurnStart = event.time;
+    }
+  }
+  return Number.isFinite(earliestTurnStart) && cardMs < earliestTurnStart - MAX_CLOCK_SKEW_MS;
 }
 
 function toolResultContainsCardId(event: WireEvent, cardId: string): boolean {
@@ -484,8 +497,10 @@ function resolveInsertionSlot(
     return findPreFinalAssistantSlot(baseEvents, turnRange);
   }
 
-  if (turnId !== undefined && index?.deferUnmatchedTurns === true) {
-    return null;
+  if (index?.deferUnmatchedTurns === true) {
+    if (turnId !== undefined || isBeforeEarliestLoadedTurn(baseEvents, card.createdAt)) {
+      return null;
+    }
   }
 
   return baseEvents.length;
@@ -689,6 +704,22 @@ export function injectUiCardEvents(
   return injectUiCardEventsWithMap(events, cards, index).events;
 }
 
+function remapActiveAttemptSeq(log: SessionLog, seqMap: ReadonlyMap<number, number>): void {
+  const attempt = log.activeAttempt;
+  if (attempt === undefined || attempt.startedAfterSeq < 0) return;
+  const direct = seqMap.get(attempt.startedAfterSeq);
+  if (direct !== undefined) {
+    attempt.startedAfterSeq = direct;
+    return;
+  }
+  let mapped = log.firstSeq - 1;
+  for (const [oldSeq, newSeq] of seqMap) {
+    if (oldSeq <= attempt.startedAfterSeq) mapped = newSeq;
+    else break;
+  }
+  attempt.startedAfterSeq = log.events.length === 0 ? -1 : mapped;
+}
+
 /**
  * Synchronize a live `SessionLog` with the Thread's latest `UiCardRecord[]`:
  * - Status-only updates refresh the fallback text in place without interrupting followers;
@@ -765,6 +796,7 @@ export function syncLogWithUiCards(
   const nextEpoch = randomUUID();
   const injected = injectUiCardEventsWithMap(log.events, sorted, index, nextEpoch);
   log.events.splice(0, log.events.length, ...injected.events);
+  remapActiveAttemptSeq(log, injected.seqMap);
   remapTurnSeqs(injected.seqMap);
   log.epoch = nextEpoch;
   if (log.hasFollowers) {
@@ -778,6 +810,7 @@ export interface MutableUiCardTurnView {
   startSeq: number;
   endSeq?: number;
   readonly itemSeqs: Map<string, number>;
+  readonly projector?: { remapSeqs(seqMap: ReadonlyMap<number, number>): void } | undefined;
 }
 
 /** Synchronize UI Card nodes into `log` and remap `turns` coordinates in place. */
@@ -804,6 +837,7 @@ export function syncTurnViewsWithUiCards(
         const mapped = seqMap.get(seq);
         if (mapped !== undefined) view.itemSeqs.set(itemId, mapped);
       }
+      view.projector?.remapSeqs(seqMap);
     }
   }).changed;
 }

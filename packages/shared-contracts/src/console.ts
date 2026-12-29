@@ -81,6 +81,12 @@ export const CONSOLE_HOST_METHODS = Object.freeze([
   "codexhost/update/releases",
   "codexhost/update/start",
   "codexhost/update/status",
+  "codexhost/update/restartWhenIdle",
+  "codexhost/update/cancelRestartWhenIdle",
+  "codexhost/update/preferences/get",
+  "codexhost/update/preferences/set",
+  "codexhost/update/recovery/get",
+  "codexhost/update/recovery/dismiss",
 ] as const);
 
 export type ConsoleHostMethod = (typeof CONSOLE_HOST_METHODS)[number];

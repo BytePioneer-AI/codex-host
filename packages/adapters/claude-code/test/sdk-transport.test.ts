@@ -1806,24 +1806,42 @@ describe("ClaudeSdkTransport Model control", () => {
     const script = path.join(dir, "cli.cjs");
     await writeFile(
       script,
-      'process.stdout.write("spawned:" + process.argv.slice(2).join(","));\n',
+      [
+        'process.stdout.write("spawned:" + process.argv.slice(2).join(",") + "\\n");',
+        'if (process.argv.includes("--transport")) setInterval(() => {}, 10_000);',
+      ].join("\n"),
       {
         mode: 0o600,
       },
     );
-    const collectStdout = (child: {
-      stdout: NodeJS.ReadableStream;
-      once: (event: string, listener: () => void) => unknown;
-    }) =>
+    const collectStdout = (
+      child: {
+        stdout: NodeJS.ReadableStream;
+        once: (event: string, listener: () => void) => unknown;
+      },
+      waitForExit: boolean,
+    ) =>
       new Promise<string>((resolve) => {
         let output = "";
         let stdoutEnded = false;
         let exited = false;
+        let settled = false;
+        const finish = (value: string) => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        };
         const maybeResolve = () => {
-          if (stdoutEnded && exited) resolve(output);
+          if (!waitForExit) {
+            const newline = output.indexOf("\n");
+            if (newline >= 0) finish(output.slice(0, newline));
+            return;
+          }
+          if (stdoutEnded && exited) finish(output.trimEnd());
         };
         child.stdout.on("data", (chunk: Buffer | string) => {
           output += chunk.toString();
+          maybeResolve();
         });
         child.stdout.once("end", () => {
           stdoutEnded = true;
@@ -1851,7 +1869,7 @@ describe("ClaudeSdkTransport Model control", () => {
             env: process.env,
             signal: new AbortController().signal,
           });
-          inspectorOutput = collectStdout(child);
+          inspectorOutput = collectStdout(child, true);
           return {
             initializationResult: async () => {
               await inspectorOutput;
@@ -1873,7 +1891,7 @@ describe("ClaudeSdkTransport Model control", () => {
         environment: process.env,
         permissionMode: "default",
         thinkingOptionId: "high",
-        closeTimeoutMs: 200,
+        closeTimeoutMs: 2_000,
         abortTimeoutMs: 200,
         onPermissionModeChanged: () => undefined,
         onPlanLimit: () => undefined,
@@ -1886,7 +1904,7 @@ describe("ClaudeSdkTransport Model control", () => {
             env: process.env,
             signal: new AbortController().signal,
           });
-          transportOutput = collectStdout(child);
+          transportOutput = collectStdout(child, false);
           return {
             initializationResult: async () => {
               await transportOutput;
@@ -4564,5 +4582,31 @@ describe("ClaudeSdkTransport steer", () => {
     await lostReceipt;
     expect(takeovers).toEqual([false]);
     await expect(steered).rejects.not.toBeInstanceOf(ClaudeSteerMissedTurnError);
+  });
+
+  it("forwards additionalDirectories to Claude SDK query options when non-empty", async () => {
+    const fakeQuery = new FakeQuery();
+    let captured: QueryInput | undefined;
+    const transport = new ClaudeSdkTransport({
+      command: process.execPath,
+      cwd: process.cwd(),
+      additionalDirectories: ["/tmp/extra-a", "/tmp/extra-b"],
+      sessionId: "00000000-0000-4000-8000-000000000042",
+      openMode: "create",
+      permissionMode: "default",
+      thinkingOptionId: harnessThinkingOptionIdSchema.parse("auto"),
+      allowDangerouslySkipPermissions: true,
+      closeTimeoutMs: 100,
+      onPermissionModeChanged: vi.fn(),
+      onFault: vi.fn(),
+      onPlanLimit: vi.fn(),
+      queryFactory: vi.fn((input) => {
+        captured = input;
+        return fakeQuery as unknown as Query;
+      }),
+    });
+    await transport.start();
+    expect(captured?.options?.additionalDirectories).toEqual(["/tmp/extra-a", "/tmp/extra-b"]);
+    await transport.close();
   });
 });

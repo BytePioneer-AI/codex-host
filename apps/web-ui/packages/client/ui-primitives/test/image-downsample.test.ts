@@ -164,11 +164,16 @@ function stubCanvasAndBitmap(
     },
   );
 
+  const createdCanvases: MockOffscreenCanvas[] = [];
+
   class MockOffscreenCanvas {
-    constructor(
-      readonly width: number,
-      readonly height: number,
-    ) {}
+    width: number;
+    height: number;
+    constructor(width: number, height: number) {
+      this.width = width;
+      this.height = height;
+      createdCanvases.push(this);
+    }
     getContext(kind: string) {
       if (kind !== "2d") return null;
       return {
@@ -194,7 +199,7 @@ function stubCanvasAndBitmap(
 
   vi.stubGlobal("createImageBitmap", createImageBitmapMock);
   vi.stubGlobal("OffscreenCanvas", MockOffscreenCanvas);
-  return { createImageBitmapMock, drawn };
+  return { createImageBitmapMock, drawn, createdCanvases };
 }
 
 const markdownLabels: MarkdownLabels = {
@@ -404,7 +409,7 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
     expect(isAnimatedImageHeader(buildMinimalWebpHeader(false), "image/webp")).toBe(false);
 
     let closes = 0;
-    const { createImageBitmapMock } = stubCanvasAndBitmap({
+    const { createImageBitmapMock, createdCanvases } = stubCanvasAndBitmap({
       webpMode: "throw",
       onBitmapClosed: () => {
         closes += 1;
@@ -438,6 +443,9 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
     expect(pngResult.isOriginal).toBe(false);
     expect(pngResult.blob.type).toBe("image/png");
     expect(closes).toBe(1);
+    expect(createdCanvases).toHaveLength(1);
+    expect(createdCanvases[0]?.width).toBe(0);
+    expect(createdCanvases[0]?.height).toBe(0);
 
     // Aborting mid-decode discards late result and still closes ImageBitmap in finally.
     const decodeStarted = Promise.withResolvers<void>();
@@ -550,13 +558,18 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
     expect(staticRes.isOriginal).toBe(false);
     expect(createImageBitmapMock).toHaveBeenCalledTimes(1);
 
-    // Alpha-capable sources (PNG / WebP / AVIF) MUST preserve original Blob when WebP + PNG fail, NEVER outputting JPEG.
+    // Alpha-capable sources (PNG / WebP / AVIF) MUST preserve original Blob when WebP + PNG fail, NEVER outputting JPEG,
+    // and still zero the OffscreenCanvas backing store in finally.
     const attemptedEncodings: string[] = [];
+    const failedCanvases: AlphaFailCanvas[] = [];
     class AlphaFailCanvas {
-      constructor(
-        readonly width: number,
-        readonly height: number,
-      ) {}
+      width: number;
+      height: number;
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+        failedCanvases.push(this);
+      }
       getContext(kind: string) {
         return kind === "2d" ? { drawImage: vi.fn() } : null;
       }
@@ -580,6 +593,9 @@ describe("BoundedImageDecodeQueue & browser-safe downsampling", () => {
     expect(alphaRes.blob).toBe(alphaPng);
     expect(attemptedEncodings).toEqual(["image/webp", "image/png"]);
     expect(attemptedEncodings).not.toContain("image/jpeg");
+    expect(failedCanvases).toHaveLength(1);
+    expect(failedCanvases[0]?.width).toBe(0);
+    expect(failedCanvases[0]?.height).toBe(0);
   });
 
   it("protects active thumbnail ObjectURL leases from premature LRU or host-switch revocation and deduplicates in-flight fetches", async () => {

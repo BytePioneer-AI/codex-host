@@ -33,6 +33,8 @@ import {
   EXTERNAL_SIDE_CHAT_DELETE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   THREAD_QUESTIONS_PENDING_METHOD,
+  UPDATE_RECOVERY_DISMISS_METHOD,
+  UPDATE_RECOVERY_GET_METHOD,
   threadQuestionsPendingResultSchema,
   type ThreadQuestionsUpdatedParams,
 } from "@codexhost/shared-contracts";
@@ -511,6 +513,8 @@ export class SharedThreadBridge {
           THREAD_HANDOFF_HISTORY_METHOD,
           THREAD_TREE_DETACH_METHOD,
           THREAD_QUESTIONS_PENDING_METHOD,
+          UPDATE_RECOVERY_GET_METHOD,
+          UPDATE_RECOVERY_DISMISS_METHOD,
         ].some((value) => value === method))
     );
   }

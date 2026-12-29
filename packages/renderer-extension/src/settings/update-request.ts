@@ -1,4 +1,4 @@
-export const RENDERER_UPDATE_REQUEST_TIMEOUT_MS = 15_000;
+export const RENDERER_UPDATE_REQUEST_TIMEOUT_MS = 20_000;
 
 export class RendererUpdateRequestTimeoutError extends Error {
   constructor() {

@@ -12,7 +12,12 @@ import {
   harnessPluginManifestSchema,
 } from "@codexhost/shared-contracts";
 
-import { loadHarnessPlugins, type HarnessPluginDiagnostic } from "../src/harness-plugin-loader.js";
+import {
+  createImportGate,
+  isLoadTimeoutPlaceholder,
+  loadHarnessPlugins,
+  type HarnessPluginDiagnostic,
+} from "../src/harness-plugin-loader.js";
 import { HarnessPluginRegistry } from "../src/harness-plugin-registry.js";
 import { installedHarnessPluginOptions } from "../src/installed-harness-plugins.js";
 import { pluginResourcePath, readPluginIcon } from "@codexhost/harness-plugin-files";
@@ -955,6 +960,187 @@ describe("Harness plugin discovery and loading", () => {
         expect((await readdir(finished)).sort()).toEqual((await readdir(started)).sort()),
       );
       await registry.close();
+    }
+  });
+  it("does not count import-gate queue time against a plugin's load timeout", async () => {
+    const directory = await root(["queued-agent"]);
+    await plugin(directory, "queued-agent");
+    const gate = createImportGate();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holding = gate(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    const diagnose = vi.fn();
+    const loading = loadHarnessPlugins({
+      roots: [directory],
+      context,
+      importGate: gate,
+      loadTimeoutMs: 100,
+      diagnose,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    expect(diagnose).not.toHaveBeenCalled();
+    release.resolve();
+    const registry = await loading;
+    try {
+      expect(diagnose).not.toHaveBeenCalled();
+      const adapter = [...registry.adapters.values()][0];
+      expect(await adapter?.inspect()).toMatchObject({ status: "ready" });
+    } finally {
+      await holding;
+      await registry.close();
+    }
+  });
+
+  it("releases the import gate when a top-level await hangs and never calls its late factory", async () => {
+    const directory = await root(["hung-agent", "next-agent"]);
+    const hung = await plugin(directory, "hung-agent", {
+      code: `
+      import { writeFileSync } from "node:fs";
+      import { FakeHarnessAdapter } from ${JSON.stringify(fakeModule)};
+      await new Promise((resolve) => {
+        Reflect.set(globalThis, "__releaseHungImport", resolve);
+      });
+      export function createHarnessAdapter() {
+        writeFileSync(new URL("factory", import.meta.url), "yes");
+        return new FakeHarnessAdapter("hung-agent");
+      }
+    `,
+    });
+    await plugin(directory, "next-agent");
+    const diagnose = vi.fn();
+    const loading = loadHarnessPlugins({
+      roots: [directory],
+      context,
+      loadTimeoutMs: 100,
+      diagnose,
+    });
+    let releaseImport: (() => void) | undefined;
+    let registry: Awaited<typeof loading> | undefined;
+    try {
+      await vi.waitFor(() => {
+        const release = Reflect.get(globalThis, "__releaseHungImport");
+        expect(typeof release).toBe("function");
+        releaseImport = release as () => void;
+      });
+      registry = await loading;
+      const byId = new Map([...registry.adapters].map(([id, adapter]) => [String(id), adapter]));
+      expect(isLoadTimeoutPlaceholder(byId.get("hung-agent"))).toBe(true);
+      expect(await byId.get("hung-agent")?.inspect()).toMatchObject({
+        status: "unavailable",
+        error: { retryable: true },
+      });
+      expect(await byId.get("next-agent")?.inspect()).toMatchObject({ status: "ready" });
+      expect(diagnose).toHaveBeenCalledWith({ id: "hung-agent", code: "loadTimeout" });
+      expect(existsSync(path.join(hung, "factory"))).toBe(false);
+      releaseImport?.();
+      releaseImport = undefined;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(existsSync(path.join(hung, "factory"))).toBe(false);
+    } finally {
+      const pendingRelease = Reflect.get(globalThis, "__releaseHungImport");
+      if (typeof pendingRelease === "function") pendingRelease();
+      releaseImport?.();
+      Reflect.deleteProperty(globalThis, "__releaseHungImport");
+      await registry?.close();
+    }
+  });
+
+  it("closes a late Adapter exactly once after its factory exceeds the timeout", async () => {
+    const directory = await root(["late-close-agent"]);
+    const location = await plugin(directory, "late-close-agent", {
+      code: `
+      import { appendFileSync } from "node:fs";
+      import { FakeHarnessAdapter } from ${JSON.stringify(fakeModule)};
+      export async function createHarnessAdapter() {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        const adapter = new FakeHarnessAdapter("late-close-agent");
+        adapter.close = async () => appendFileSync(new URL("closed", import.meta.url), "x");
+        return adapter;
+      }
+    `,
+    });
+    const registry = await loadHarnessPlugins({
+      roots: [directory],
+      context,
+      loadTimeoutMs: 50,
+    });
+    try {
+      expect([...registry.adapters.values()].every(isLoadTimeoutPlaceholder)).toBe(true);
+      await vi.waitFor(
+        async () => expect(await readFile(path.join(location, "closed"), "utf8")).toBe("x"),
+        { timeout: 3_000 },
+      );
+      expect(await readFile(path.join(location, "closed"), "utf8")).toBe("x");
+    } finally {
+      await registry.close();
+    }
+  });
+
+  it("closes loaded candidates and skips warmup when a batch is aborted before registration", async () => {
+    const directory = await root(["done-agent", "blocked-agent"]);
+    const done = await plugin(directory, "done-agent", {
+      code: `
+      import { appendFileSync, writeFileSync } from "node:fs";
+      import { FakeHarnessAdapter } from ${JSON.stringify(fakeModule)};
+      export function createHarnessAdapter() {
+        writeFileSync(new URL("factory", import.meta.url), "yes");
+        const adapter = new FakeHarnessAdapter("done-agent");
+        adapter.close = async () => appendFileSync(new URL("closed", import.meta.url), "x");
+        return adapter;
+      }
+      export function warmup() { writeFileSync(new URL("warmup", import.meta.url), "yes"); }
+    `,
+    });
+    const blocked = await plugin(directory, "blocked-agent", {
+      code: `
+      import { appendFileSync } from "node:fs";
+      import { FakeHarnessAdapter } from ${JSON.stringify(fakeModule)};
+      export async function createHarnessAdapter() {
+        await new Promise((resolve) => {
+          Reflect.set(globalThis, "__releaseBlockedFactory", resolve);
+        });
+        const adapter = new FakeHarnessAdapter("blocked-agent");
+        adapter.close = async () => appendFileSync(new URL("closed", import.meta.url), "x");
+        return adapter;
+      }
+    `,
+    });
+    const controller = new AbortController();
+    let releaseBlocked: (() => void) | undefined;
+    try {
+      const loading = loadHarnessPlugins({
+        roots: [directory],
+        context,
+        signal: controller.signal,
+        loadTimeoutMs: 5_000,
+      });
+      await vi.waitFor(() => {
+        expect(existsSync(path.join(done, "factory"))).toBe(true);
+        const release = Reflect.get(globalThis, "__releaseBlockedFactory");
+        expect(typeof release).toBe("function");
+        releaseBlocked = release as () => void;
+      });
+      controller.abort();
+      const registry = await loading;
+      expect(registry.list()).toEqual([]);
+      expect(existsSync(path.join(done, "warmup"))).toBe(false);
+      expect(await readFile(path.join(done, "closed"), "utf8")).toBe("x");
+      releaseBlocked?.();
+      releaseBlocked = undefined;
+      await vi.waitFor(
+        async () => expect(await readFile(path.join(blocked, "closed"), "utf8")).toBe("x"),
+        { timeout: 3_000 },
+      );
+      await registry.close();
+    } finally {
+      releaseBlocked?.();
+      const release = Reflect.get(globalThis, "__releaseBlockedFactory");
+      if (typeof release === "function") release();
+      Reflect.deleteProperty(globalThis, "__releaseBlockedFactory");
     }
   });
 });

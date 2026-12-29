@@ -222,7 +222,16 @@ export function deriveActivityView(
     // `showInSidebar: false` (which still stay visible if pinned). A hidden member
     // absent from the forest (archived, unpinned) leaves its delegated children as
     // roots that no member tree contains, so those stay reachable as standalone rows.
-    const shownHiddenIds = new Set<string>(hiddenMetadataIds);
+    const shownHiddenIds = new Set<string>();
+    for (const id of hiddenMetadataIds) {
+      if (
+        visibleSeatIds.has(id) &&
+        list.byId[id as SessionId]?.projectionValues?.sessionListMetadata?.scheduleRef === undefined
+      ) {
+        continue;
+      }
+      shownHiddenIds.add(id);
+    }
     const fold = (node: SessionNode): void => {
       if (visibleSeatIds.has(node.id) || protectedIds.has(node.id)) return;
       shownHiddenIds.add(node.id);

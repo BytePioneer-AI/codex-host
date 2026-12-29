@@ -18,6 +18,7 @@ import type { DataDir } from "./store.ts";
 import { RpcError, type EventHub } from "./transport.ts";
 
 const DEFAULT_REFRESH_LEAD_MS = 5 * 60_000;
+const DEFAULT_CLOSE_DRAIN_TIMEOUT_MS = 8_000;
 const MIN_REFRESH_DELAY_MS = 30_000;
 const REFRESH_RETRY_ON_TRANSIENT_ERROR_MS = 30_000;
 const MAX_REFRESH_RETRY_BACKOFF_MS = 30 * 60_000;
@@ -61,9 +62,12 @@ export interface AccountClientOptions {
   clientName?: string | undefined;
   fetchImpl?: typeof fetch | undefined;
   refreshLeadMs?: number | undefined;
+  closeDrainTimeoutMs?: number | undefined;
   minPollIntervalMs?: number | undefined;
   now?: (() => number) | undefined;
   onRelayTokenChanged?: ((relayToken: string) => void) | undefined;
+  /** Returns true only when Official Relay v2 is active and needs 1h `relayToken` renewal. */
+  isOfficialRelayActive?: (() => boolean) | undefined;
   onAccountDeleted?: (() => void) | undefined;
   onSignedIn?: (() => void) | undefined;
   onSignedOut?: (() => void) | undefined;
@@ -127,6 +131,7 @@ export class AccountClient {
   private readonly fetchImpl: typeof fetch;
   private readonly clientName: string;
   private readonly refreshLeadMs: number;
+  private readonly closeDrainTimeoutMs: number;
   private readonly minPollIntervalMs: number;
   private readonly now: () => number;
   private readonly relayTokenListeners = new Set<(relayToken: string) => void>();
@@ -159,8 +164,10 @@ export class AccountClient {
 
   private refreshTimer: NodeJS.Timeout | undefined;
   private inflightRefresh: Promise<boolean> | undefined;
+  private inflightRefreshAbort: AbortController | undefined;
   private transientRefreshFailures = 0;
   private closed = false;
+  private closePromise: Promise<void> | undefined;
 
   constructor(private readonly options: AccountClientOptions) {
     this.store = new AccountSessionStore(options.data);
@@ -168,6 +175,10 @@ export class AccountClient {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.clientName = options.clientName ?? defaultClientName();
     this.refreshLeadMs = Math.max(0, options.refreshLeadMs ?? DEFAULT_REFRESH_LEAD_MS);
+    this.closeDrainTimeoutMs = Math.max(
+      10,
+      options.closeDrainTimeoutMs ?? DEFAULT_CLOSE_DRAIN_TIMEOUT_MS,
+    );
     this.minPollIntervalMs = Math.max(10, options.minPollIntervalMs ?? 50);
     this.now = options.now ?? (() => Date.now());
     if (options.onRelayTokenChanged) {
@@ -192,16 +203,68 @@ export class AccountClient {
   }
 
   start(): void {
-    if (this.closed) return;
-    if (this.session.refreshToken) {
+    if (this.isClosedOrClosing()) return;
+    if (this.session.refreshToken && this.isOfficialRelayActive()) {
       void this.refreshSession().catch(() => undefined);
     }
   }
 
-  close(): void {
-    this.closed = true;
+  /** Reconcile the 1h `relayToken` renewal timer when Official Relay v2 turns on or off. */
+  notifyOfficialRelayActivityChanged(): void {
+    if (this.isClosedOrClosing()) return;
+    if (!this.isOfficialRelayActive() || !this.session.refreshToken) {
+      this.clearRefreshTimer();
+      return;
+    }
+    if (
+      !this.relayToken ||
+      this.isTokenExpiringSoon(
+        this.relayTokenExpiresAtMs,
+        this.relayTokenIssuedAtMs,
+        this.relayTokenReceivedAtMs,
+      )
+    ) {
+      void this.refreshSession().catch(() => undefined);
+      return;
+    }
+    this.scheduleRefresh();
+  }
+
+  private isOfficialRelayActive(): boolean {
+    return this.options.isOfficialRelayActive?.() === true;
+  }
+
+  private isClosedOrClosing(): boolean {
+    return this.closed || this.closePromise !== undefined;
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    if (this.closePromise) return this.closePromise;
     this.cancelPendingLoginInternal(false);
     this.clearRefreshTimer();
+
+    const inflightRefresh = this.inflightRefresh;
+    const inflightRefreshAbort = this.inflightRefreshAbort;
+    this.closePromise = (async () => {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        if (inflightRefresh) {
+          const timeout = new Promise<void>((resolve) => {
+            timer = setTimeout(() => {
+              this.closed = true;
+              inflightRefreshAbort?.abort();
+              resolve();
+            }, this.closeDrainTimeoutMs);
+          });
+          await Promise.race([inflightRefresh.catch(() => undefined), timeout]);
+        }
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        this.closed = true;
+      }
+    })();
+    await this.closePromise;
   }
 
   onRelayTokenChange(listener: (relayToken: string) => void): () => void {
@@ -238,6 +301,33 @@ export class AccountClient {
 
   currentRelayToken(): string | undefined {
     return this.relayToken;
+  }
+
+  /** Return a valid `relayToken`, refreshing the account session on demand when missing or expiring soon. */
+  async ensureValidRelayToken(forceRefresh = false): Promise<string | undefined> {
+    if (this.isClosedOrClosing() || !this.session.refreshToken) return undefined;
+    const recentlyRefreshed =
+      this.lastRefreshSucceededAtMs !== undefined &&
+      this.now() - this.lastRefreshSucceededAtMs < MIN_REFRESH_DELAY_MS;
+    const needsRefresh =
+      forceRefresh ||
+      (!recentlyRefreshed &&
+        (!this.relayToken ||
+          this.isTokenExpiringSoon(
+            this.relayTokenExpiresAtMs,
+            this.relayTokenIssuedAtMs,
+            this.relayTokenReceivedAtMs,
+          )));
+    if (needsRefresh) {
+      await this.refreshSession();
+    }
+    if (!this.relayToken) return undefined;
+    const remainingMs = this.tokenRemainingMs(
+      this.relayTokenExpiresAtMs,
+      this.relayTokenIssuedAtMs,
+      this.relayTokenReceivedAtMs,
+    );
+    return remainingMs !== undefined && remainingMs <= 0 ? undefined : this.relayToken;
   }
 
   getSyncConfig(): SyncConfig {
@@ -355,46 +445,24 @@ export class AccountClient {
 
   private scheduleRefresh(): void {
     this.clearRefreshTimer();
-    if (this.closed || !this.session.refreshToken) return;
-
-    const candidates: Array<{ expMs: number; iatMs?: number; receivedAtMs?: number }> = [];
-    if (this.accessTokenExpiresAtMs !== undefined && Number.isFinite(this.accessTokenExpiresAtMs)) {
-      candidates.push({
-        expMs: this.accessTokenExpiresAtMs,
-        ...(this.accessTokenIssuedAtMs !== undefined ? { iatMs: this.accessTokenIssuedAtMs } : {}),
-        ...(this.accessTokenReceivedAtMs !== undefined
-          ? { receivedAtMs: this.accessTokenReceivedAtMs }
-          : {}),
-      });
+    if (this.isClosedOrClosing() || !this.session.refreshToken || !this.isOfficialRelayActive()) {
+      return;
     }
-    if (this.relayTokenExpiresAtMs !== undefined && Number.isFinite(this.relayTokenExpiresAtMs)) {
-      candidates.push({
-        expMs: this.relayTokenExpiresAtMs,
-        ...(this.relayTokenIssuedAtMs !== undefined ? { iatMs: this.relayTokenIssuedAtMs } : {}),
-        ...(this.relayTokenReceivedAtMs !== undefined
-          ? { receivedAtMs: this.relayTokenReceivedAtMs }
-          : {}),
-      });
+    if (this.relayTokenExpiresAtMs === undefined || !Number.isFinite(this.relayTokenExpiresAtMs)) {
+      return;
     }
-    if (candidates.length === 0) return;
-
-    let earliestRemainingToTrigger = Number.POSITIVE_INFINITY;
-    for (const item of candidates) {
-      const remainingMs = this.tokenRemainingMs(item.expMs, item.iatMs, item.receivedAtMs);
-      if (remainingMs === undefined) continue;
-      const leadMs = this.effectiveLeadMs(item.expMs, item.iatMs);
-      const remainingToTrigger = remainingMs - leadMs;
-      if (remainingToTrigger < earliestRemainingToTrigger) {
-        earliestRemainingToTrigger = remainingToTrigger;
-      }
-    }
-    if (!Number.isFinite(earliestRemainingToTrigger)) return;
-
-    const delayMs = Math.max(MIN_REFRESH_DELAY_MS, earliestRemainingToTrigger);
+    const remainingMs = this.tokenRemainingMs(
+      this.relayTokenExpiresAtMs,
+      this.relayTokenIssuedAtMs,
+      this.relayTokenReceivedAtMs,
+    );
+    if (remainingMs === undefined) return;
+    const leadMs = this.effectiveLeadMs(this.relayTokenExpiresAtMs, this.relayTokenIssuedAtMs);
+    const delayMs = Math.max(MIN_REFRESH_DELAY_MS, remainingMs - leadMs);
 
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
-      if (!this.closed && this.session.refreshToken) {
+      if (!this.isClosedOrClosing() && this.session.refreshToken && this.isOfficialRelayActive()) {
         void this.refreshSession().catch(() => undefined);
       }
     }, delayMs);
@@ -480,7 +548,7 @@ export class AccountClient {
   }
 
   async loginStart(): Promise<PendingDeviceLogin> {
-    if (this.closed) {
+    if (this.isClosedOrClosing()) {
       throw new RpcError("account/closed", "Account client is closed", {});
     }
     this.cancelPendingLoginInternal(false);
@@ -546,7 +614,11 @@ export class AccountClient {
   }
 
   private scheduleNextDevicePoll(pending: NonNullable<AccountClient["pendingLogin"]>): void {
-    if (this.closed || this.pendingLogin !== pending || pending.abortController.signal.aborted) {
+    if (
+      this.isClosedOrClosing() ||
+      this.pendingLogin !== pending ||
+      pending.abortController.signal.aborted
+    ) {
       return;
     }
     const remainingMs = pending.expiresAtMs - this.now();
@@ -565,7 +637,11 @@ export class AccountClient {
   }
 
   private async pollDeviceCode(pending: NonNullable<AccountClient["pendingLogin"]>): Promise<void> {
-    if (this.closed || this.pendingLogin !== pending || pending.abortController.signal.aborted) {
+    if (
+      this.isClosedOrClosing() ||
+      this.pendingLogin !== pending ||
+      pending.abortController.signal.aborted
+    ) {
       return;
     }
     if (this.now() >= pending.expiresAtMs) {
@@ -583,7 +659,11 @@ export class AccountClient {
         signal: pending.abortController.signal,
       });
 
-      if (this.closed || this.pendingLogin !== pending || pending.abortController.signal.aborted) {
+      if (
+        this.isClosedOrClosing() ||
+        this.pendingLogin !== pending ||
+        pending.abortController.signal.aborted
+      ) {
         return;
       }
 
@@ -645,7 +725,11 @@ export class AccountClient {
       });
       this.emitAccountChanged();
     } catch (error) {
-      if (pending.abortController.signal.aborted || this.closed || this.pendingLogin !== pending) {
+      if (
+        pending.abortController.signal.aborted ||
+        this.isClosedOrClosing() ||
+        this.pendingLogin !== pending
+      ) {
         return;
       }
       if (error instanceof Error && error.name === "AbortError") {
@@ -661,21 +745,24 @@ export class AccountClient {
   }
 
   async refreshSession(): Promise<boolean> {
-    if (this.closed) return false;
+    if (this.isClosedOrClosing()) return false;
     if (this.inflightRefresh) return this.inflightRefresh;
 
     const currentRefreshToken = this.session.refreshToken;
     if (!currentRefreshToken) return false;
 
+    const controller = new AbortController();
+    const { signal } = controller;
     const execute = async (): Promise<boolean> => {
       try {
         const response = await this.fetchImpl(`${this.serviceUrl}/v1/auth/refresh`, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ refreshToken: currentRefreshToken }),
+          signal,
         });
 
-        if (this.closed) return false;
+        if (this.closed || signal.aborted) return false;
         // If user logged out or re-logged in while refresh was in flight, do not clobber newer state.
         if (this.session.refreshToken !== currentRefreshToken) {
           return Boolean(this.accessToken);
@@ -695,6 +782,7 @@ export class AccountClient {
         }
 
         const parsed = authRefreshResponseSchema.safeParse(await response.json());
+        if (this.closed || signal.aborted) return false;
         if (!parsed.success) {
           this.scheduleTransientRetry();
           return false;
@@ -713,7 +801,7 @@ export class AccountClient {
         }
         return true;
       } catch (error) {
-        if (!this.closed) {
+        if (!this.isClosedOrClosing()) {
           console.warn(
             "[account-client] token refresh failed:",
             error instanceof Error ? error.message : String(error),
@@ -724,6 +812,7 @@ export class AccountClient {
       } finally {
         if (this.inflightRefresh === run) {
           this.inflightRefresh = undefined;
+          this.inflightRefreshAbort = undefined;
         }
       }
     };
@@ -731,11 +820,14 @@ export class AccountClient {
     const run = execute();
 
     this.inflightRefresh = run;
+    this.inflightRefreshAbort = controller;
     return run;
   }
 
   private scheduleTransientRetry(retryAfterHeader?: string | null): void {
-    if (this.closed || !this.session.refreshToken) return;
+    if (this.isClosedOrClosing() || !this.session.refreshToken || !this.isOfficialRelayActive()) {
+      return;
+    }
     this.clearRefreshTimer();
     const expDelay = Math.min(
       REFRESH_RETRY_ON_TRANSIENT_ERROR_MS * 2 ** this.transientRefreshFailures,
@@ -752,7 +844,7 @@ export class AccountClient {
     const delayMs = Math.max(expDelay, retryAfterMs);
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
-      if (!this.closed && this.session.refreshToken) {
+      if (!this.isClosedOrClosing() && this.session.refreshToken && this.isOfficialRelayActive()) {
         void this.refreshSession().catch(() => undefined);
       }
     }, delayMs);
@@ -781,17 +873,11 @@ export class AccountClient {
       forceRefresh ||
       !this.accessToken ||
       (!recentlyRefreshed &&
-        (this.isTokenExpiringSoon(
+        this.isTokenExpiringSoon(
           this.accessTokenExpiresAtMs,
           this.accessTokenIssuedAtMs,
           this.accessTokenReceivedAtMs,
-        ) ||
-          (this.relayToken !== undefined &&
-            this.isTokenExpiringSoon(
-              this.relayTokenExpiresAtMs,
-              this.relayTokenIssuedAtMs,
-              this.relayTokenReceivedAtMs,
-            ))));
+        ));
 
     if (needsRefresh) {
       const ok = await this.refreshSession();

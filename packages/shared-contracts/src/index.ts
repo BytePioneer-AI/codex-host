@@ -1,4 +1,5 @@
 export * from "./client-channel.js";
+export * from "./chrome-extension-browser.js";
 export * from "./state-vector.js";
 export * from "./native-codex-goal.js";
 export * from "./composer-suggestion.js";
@@ -161,7 +162,6 @@ export {
   isGroupMessageVisibleToMember,
   isRemoteGroupMember,
   LEGACY_MAX_GROUP_AGENT_HOPS,
-  MAX_FORMER_THREAD_IDS_PER_SEAT,
   MAX_GROUP_AGENT_HOPS,
   buildGroupFileAttachmentId,
   formatGroupMemberMentionLink,
@@ -502,17 +502,21 @@ export {
   accountResetCreditsSchema,
   accountCreditsSnapshotSchema,
   composerIndicatorsSchema,
+  threadSubagentUsageEntrySchema,
   threadUsageInspectionParamsSchema,
   threadUsageInspectionSchema,
   threadUsageSnapshotSchema,
+  threadUsageSubagentRollupSchema,
 } from "./thread-usage.js";
 export type {
   AccountCreditBalance,
   AccountCreditsSnapshot,
   AccountResetCredits,
+  ThreadSubagentUsageEntry,
   ThreadUsageInspection,
   ThreadUsageInspectionParams,
   ThreadUsageSnapshot,
+  ThreadUsageSubagentRollup,
 } from "./thread-usage.js";
 export {
   harnessIdSchema,
@@ -564,19 +568,45 @@ export type {
   NativeTurnRefV1,
 } from "./native-refs.js";
 export {
+  AUTO_RESUME_AFTER_UPDATE_EXTERNAL_PREFIX,
+  AUTO_RESUME_AFTER_UPDATE_EXTERNAL_TEXT,
+  AUTO_RESUME_AFTER_UPDATE_INSTRUCTION,
+  AUTO_RESUME_AFTER_UPDATE_NATIVE_INPUT,
+  AUTO_RESUME_AFTER_UPDATE_NATIVE_MARKER,
+  UPDATE_CANCEL_RESTART_WHEN_IDLE_METHOD,
   UPDATE_ERROR_MAX_LENGTH,
+  UPDATE_PREFERENCES_GET_METHOD,
+  UPDATE_PREFERENCES_SET_METHOD,
+  UPDATE_RECOVERY_DISMISS_METHOD,
+  UPDATE_RECOVERY_GET_METHOD,
+  UPDATE_RESTART_WHEN_IDLE_METHOD,
   UPDATE_SEMVER_PATTERN,
   updateBackgroundDownloadSchema,
   updateBackgroundPhaseSchema,
+  updateCancelRestartWhenIdleParamsSchema,
+  updateCancelRestartWhenIdleResultSchema,
   updateCheckParamsSchema,
   updateCheckResultSchema,
   updateEmptyParamsSchema,
   updateInstallationSchema,
   updatePhaseSchema,
+  updatePreferencesSchema,
+  updatePreferencesSetParamsSchema,
+  updateRecoveryDismissResultSchema,
+  updateRecoveryRecordSchema,
+  updateRecoveryStateSchema,
+  updateRecoveryThreadStateSchema,
+  updateRecoveryThreadStatusSchema,
   updateReleaseHistoryEntrySchema,
   updateReleaseHistoryParamsSchema,
   updateReleaseHistoryResultSchema,
+  updateRestartWhenIdleParamsSchema,
+  updateRestartWhenIdleResultSchema,
+  updateRestartWhenIdleStateSchema,
+  updateRunningTaskKindSchema,
+  updateRunningTaskSchema,
   updateSemanticVersionSchema,
+  updateStartParamsSchema,
   updateStartResultSchema,
   npmDownloadProgressSchema,
   updateStatusResultSchema,
@@ -587,13 +617,28 @@ export {
 export type {
   UpdateBackgroundDownload,
   UpdateBackgroundPhase,
+  UpdateCancelRestartWhenIdleParams,
+  UpdateCancelRestartWhenIdleResult,
   UpdateCheckParams,
   UpdateCheckResult,
   UpdateInstallation,
   UpdatePhase,
+  UpdatePreferences,
+  UpdatePreferencesSetParams,
+  UpdateRecoveryDismissResult,
+  UpdateRecoveryRecord,
+  UpdateRecoveryState,
+  UpdateRecoveryThreadState,
+  UpdateRecoveryThreadStatus,
   UpdateReleaseHistoryEntry,
   UpdateReleaseHistoryParams,
   UpdateReleaseHistoryResult,
+  UpdateRestartWhenIdleParams,
+  UpdateRestartWhenIdleResult,
+  UpdateRestartWhenIdleState,
+  UpdateRunningTask,
+  UpdateRunningTaskKind,
+  UpdateStartParams,
   UpdateStartResult,
   UpdateStatus,
   UpdateStatusResult,
@@ -656,6 +701,13 @@ export {
 export { desktopImageAttachmentPaths } from "./desktop-attachments.js";
 
 export {
+  BROWSER_HANDBACK_NOTICE_PREFIX,
+  formatBrowserHandbackNotice,
+  parseBrowserHandbackNotice,
+  type BrowserHandbackNotice,
+} from "./browser-handback-notice.js";
+
+export {
   THREAD_WATCH_NOTICE_HEADER,
   THREAD_WATCH_NOTICE_OUTCOMES,
   THREAD_WATCH_SET_MEMBER_OUTCOMES,
@@ -688,6 +740,12 @@ export {
   type ResponseAnnotation,
 } from "./response-annotation.js";
 
+export * from "./browser-annotation.js";
+export type {
+  BrowserAnnotateCdpOptions,
+  BrowserCdpTransport,
+} from "./browser-annotation-engine.js";
+
 export {
   REMOTE_SSH_SETUP_METHOD,
   remoteSshSetupParamsSchema,
@@ -715,12 +773,16 @@ export {
 
 export {
   THREAD_NAME_AUTO_SOURCE_PARAM,
+  THREAD_TITLE_SOURCES,
   threadTitleInputSchema,
   threadTitleResultSchema,
+  threadTitleSourceSchema,
   type ThreadTitleInput,
+  type ThreadTitleSource,
 } from "./thread-title.js";
 
 export {
+  MAX_USAGE_OUTPUT_TIMINGS,
   persistedThreadUsageValuesSchema,
   usageMeasurementsSchema,
   mergeUsageOutputTimings,
@@ -977,7 +1039,12 @@ export {
   officialCodexModelSelection,
   normalizeOfficialCodexModelRef,
 } from "./official-codex-model-ref.js";
-export { desktopProjectDefinitions, desktopProjectPathKey } from "./desktop-project-definitions.js";
+export {
+  MAX_WORKSPACE_ROOT_PATHS,
+  desktopProjectDefinitions,
+  desktopProjectPathKey,
+  workspaceRootPathKey,
+} from "./desktop-project-definitions.js";
 
 export * from "./harness-enablement.js";
 export * from "./worktree.js";

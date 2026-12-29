@@ -13,6 +13,7 @@ import type {
   ThreadHandoffReboundWatch,
   ThreadHandoffWatchRebindFailure,
 } from "@codexhost/shared-contracts";
+import type { BrowserElementAnnotation } from "@codexhost/shared-contracts/browser-annotation";
 import type { ModelCatalog, RemoteResult } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
   WorkspaceFileRange,
@@ -229,11 +230,13 @@ export interface SentMessageEditReceipt {
 }
 export interface MessageRewindTarget {
   readonly seq: number;
+  readonly rangeId: string;
   readonly turnsToDrop: number;
   readonly active: boolean;
 }
 export interface MessageRewindReceipt {
   readonly status: "rewound" | "rejected" | "unconfirmed";
+  readonly reason?: "rangeChanged";
   readonly text?: string | undefined;
   readonly rpcId?: string | undefined;
   readonly interrupted?: boolean | undefined;
@@ -264,6 +267,7 @@ export interface SentMessageEditing {
     text: string;
     content: readonly unknown[];
     responseAnnotations: readonly ResponseAnnotation[];
+    browserAnnotations?: readonly BrowserElementAnnotation[];
     pending: boolean;
     blocked: boolean;
     error?: string;
@@ -273,6 +277,7 @@ export interface SentMessageEditing {
     text: string,
     content: readonly unknown[],
     responseAnnotations?: readonly ResponseAnnotation[],
+    browserAnnotations?: readonly BrowserElementAnnotation[],
   ): void;
   change(text: string): void;
   cancel(): void;
@@ -340,7 +345,7 @@ declare module "@deepseek-ai/cordis" {
       send(sessionId: string, atSeq: number, text: string): Promise<SentMessageEditReceipt>;
     };
     chatMessageRewind: {
-      rewind(sessionId: string, atSeq: number): Promise<MessageRewindReceipt>;
+      rewind(sessionId: string, atSeq: number, rangeId: string): Promise<MessageRewindReceipt>;
     };
     chatHandoff: {
       handoff(request: ChatHandoffRequest): Promise<ChatHandoffResult>;
@@ -537,7 +542,7 @@ export interface ChatViewInjected {
   loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
   loadHandoffRoles?: (() => Promise<readonly AgentRole[]>) | undefined;
   editMessage?: ((seq: number, text: string) => Promise<SentMessageEditReceipt>) | undefined;
-  rewindMessage?: ((seq: number) => Promise<MessageRewindReceipt>) | undefined;
+  rewindMessage?: ((seq: number, rangeId: string) => Promise<MessageRewindReceipt>) | undefined;
   restoreRewoundPrompt?:
     ((input: { readonly text: string; readonly rpcId?: string }) => void) | undefined;
   loadTurnDiffs?: ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;

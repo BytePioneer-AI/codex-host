@@ -36,6 +36,8 @@ const allowedRuntimePackages = new Set([
   "graceful-fs",
   "retry",
   "signal-exit",
+  // Desktop extension downloads honor the proxy environment (zero transitive dependencies).
+  "undici",
 ]);
 
 function normalizedInputPath(value) {

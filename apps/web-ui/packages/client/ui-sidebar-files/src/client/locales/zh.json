@@ -25,6 +25,8 @@
   "guide.title": "工作区文件",
   "loading": "正在读取…",
   "mention.noMatches": "没有匹配的文件或目录。",
+  "multiRoot.folderCount": "{n} 目录",
+  "multiRoot.primary": "主目录",
   "noWorkspace": "这个会话没有工作区目录。",
   "reload": "重新读取",
   "search.aria": "搜索工作区文件或内容",

@@ -16,6 +16,7 @@ import { ChPushNotifications, type ChNotificationMeta } from "./ch-push-notifica
 import { ShellNotificationStream } from "./shell-notification-stream.ts";
 import { remoteGroupRoomId } from "./groups.ts";
 import { PushNotifier, type PushMessage } from "./push.ts";
+import { relayIdentity } from "./remote-relay/identity.ts";
 import { remoteSessionId } from "./remote-sessions.ts";
 import { requestOf, type DataDir } from "./store.ts";
 import type { EventHub, RpcRegistry } from "./transport.ts";
@@ -181,6 +182,45 @@ function isPrivateOrLocalHostname(rawHost: string): boolean {
   return !host.includes(".");
 }
 
+function isTunFakeIpAddress(rawHost: string): boolean {
+  const host = rawHost
+    .replace(/^\[|\]$/gu, "")
+    .trim()
+    .toLowerCase();
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(host);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    const c = Number(ipv4Match[3]);
+    const d = Number(ipv4Match[4]);
+    if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+    // RFC 2544 benchmark range (198.18.0.0/15), commonly used by TUN Fake-IP proxies.
+    return a === 198 && (b === 18 || b === 19);
+  }
+  if (isIP(host) === 6) {
+    const firstGroup = host.split(":")[0] ?? "";
+    if (!firstGroup || !/^[0-9a-f]{1,4}$/u.test(firstGroup)) return false;
+    const value = Number.parseInt(firstGroup, 16);
+    // ULA fd00::/8 subset commonly assigned by TUN Fake-IP proxies.
+    return (value & 0xff00) === 0xfd00;
+  }
+  return false;
+}
+
+function isOfficialDefaultGatewayUrl(parsedUrl: URL): boolean {
+  if (
+    parsedUrl.protocol !== "https:" ||
+    parsedUrl.username !== "" ||
+    parsedUrl.password !== "" ||
+    parsedUrl.search !== "" ||
+    parsedUrl.hash !== ""
+  ) {
+    return false;
+  }
+  const normalized = `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/+$/u, "")}`;
+  return normalized === DEFAULT_APNS_GATEWAY_URL;
+}
+
 function validateGatewayUrl(value: unknown, allowInsecure: boolean): string {
   if (value === undefined || value === "") return DEFAULT_APNS_GATEWAY_URL;
   if (typeof value !== "string") {
@@ -266,7 +306,8 @@ export class ApnsPushNotifier {
     private readonly data: DataDir,
     options: ApnsPushNotifierOptions = {},
   ) {
-    this.hostIdProvider = options.hostId ?? (() => "");
+    let fallbackHostId: string | undefined;
+    this.hostIdProvider = options.hostId ?? (() => (fallbackHostId ??= relayIdentity(data).id));
     this.hostNameProvider = options.hostName ?? (() => "CodexHost");
     this.isOwnerValid = options.isOwnerValid;
     this.customFetchProvided = options.fetchImpl !== undefined;
@@ -441,7 +482,12 @@ export class ApnsPushNotifier {
       this.devices.push(next);
       this.save();
       for (const listener of this.changeListeners) listener(next);
-      return { registered: true as const, devices: this.devices.length };
+      const resolvedHostId = this.hostId.trim();
+      return {
+        registered: true as const,
+        devices: this.devices.length,
+        ...(resolvedHostId.length > 0 ? { hostId: resolvedHostId } : {}),
+      };
     });
 
     rpc.register("codexhost/apnsUnregister", (args, context) => {
@@ -546,7 +592,10 @@ export class ApnsPushNotifier {
   ): Promise<ApnsGatewayDeliveryResult> {
     const token = device.alertToken;
     if (token === undefined) return { ok: false, reason: "missing_alert_token" };
+    const rawHostName = this.hostNameProvider().trim();
     const title = device.preferences.hideTitles ? this.hostName : message.title;
+    const subtitle =
+      !device.preferences.hideTitles && rawHostName.length > 0 ? rawHostName : undefined;
     const interruptionLevel =
       message.kind === "approval" || message.kind === "question" ? "time-sensitive" : "active";
     const collapseId =
@@ -564,6 +613,7 @@ export class ApnsPushNotifier {
         aps: {
           alert: {
             title,
+            ...(subtitle === undefined ? {} : { subtitle }),
             body: message.body,
           },
           sound: "default",
@@ -614,6 +664,7 @@ export class ApnsPushNotifier {
 
   private async resolvePinnedAddress(
     parsedUrl: URL,
+    options: { allowTunFakeIp?: boolean } = {},
   ): Promise<{ address: string; family: number } | undefined> {
     const bareHost = parsedUrl.hostname.replace(/^\[|\]$/gu, "");
     const ipFamily = isIP(bareHost);
@@ -626,8 +677,14 @@ export class ApnsPushNotifier {
       this.resolveHostname ?? ((host: string) => dnsLookup(host, { all: true, verbatim: true }));
     const addresses = await resolver(bareHost);
     if (addresses.length === 0) return undefined;
+    const allowTunFakeIp = options.allowTunFakeIp === true;
     for (const entry of addresses) {
-      if (isPrivateOrLocalHostname(entry.address)) return undefined;
+      if (
+        isPrivateOrLocalHostname(entry.address) &&
+        !(allowTunFakeIp && isTunFakeIpAddress(entry.address))
+      ) {
+        return undefined;
+      }
     }
     const first = addresses[0]!;
     return { address: first.address, family: first.family };
@@ -647,10 +704,13 @@ export class ApnsPushNotifier {
         clearTimeout(timer);
         resolve(result);
       };
+      // node:https never follows 3xx redirects; keep strict certificate and SNI checks pinned to the hostname.
       const req = httpsRequest(
         parsedUrl,
         {
           method: "POST",
+          servername: parsedUrl.hostname,
+          rejectUnauthorized: true,
           headers: {
             ...headers,
             "content-length": String(Buffer.byteLength(payload)),
@@ -713,7 +773,10 @@ export class ApnsPushNotifier {
         if (isPrivateOrLocalHostname(parsedUrl.hostname)) {
           return { ok: false, reason: "gateway_address_blocked" };
         }
-        const pinned = await this.resolvePinnedAddress(parsedUrl);
+        // Permit TUN Fake-IP ranges (198.18.0.0/15, fd00::/8) only for the exact official default
+        // gateway URL; custom gateway URLs remain restricted to non-private pinned addresses.
+        const allowTunFakeIp = isOfficialDefaultGatewayUrl(parsedUrl);
+        const pinned = await this.resolvePinnedAddress(parsedUrl, { allowTunFakeIp });
         if (pinned === undefined) {
           return { ok: false, reason: "gateway_address_blocked" };
         }
@@ -807,7 +870,7 @@ export function createWebNotificationStack(options: {
   shellStream?: ShellNotificationStream | undefined;
 }): WebNotificationStack {
   const { data, events, realtime, accessTokens, localCredential, hostId, hostName } = options;
-  const push = new PushNotifier(data);
+  const push = new PushNotifier(data, undefined, { hostId, hostName });
   const shellStream = options.shellStream ?? new ShellNotificationStream();
   const isOwnerValid =
     accessTokens === undefined
@@ -843,6 +906,8 @@ export function createWebNotificationStack(options: {
   const localNotifications = realtime
     ? new ChPushNotifications(realtime, push, {
         apns,
+        hostId,
+        hostName,
         onInteractions: (update) => liveActivity?.syncInteractions(update),
         onNotification,
         hasListeners,
@@ -856,6 +921,8 @@ export function createWebNotificationStack(options: {
     watchPeer: (peerHostId, peerRealtime) =>
       new ChPushNotifications(peerRealtime, push, {
         apns,
+        hostId,
+        hostName,
         onNotification,
         hasListeners,
         sessionId: (threadId) => remoteSessionId(peerHostId, threadId),

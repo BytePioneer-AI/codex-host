@@ -3,7 +3,6 @@
   "address.placeholder": "검색 또는 주소 입력",
   "address.unknown": "페이지가 이동되었습니다. 현재 환경에서는 새 URL을 읽을 수 없습니다.",
   "back": "뒤로",
-  "error.application-origin": "내장 브라우저에서는 DSH 앱 자체를 열 수 없습니다.",
   "error.credentials": "주소에는 사용자 이름이나 비밀번호를 포함할 수 없습니다.",
   "error.empty": "주소를 입력하세요.",
   "error.invalid": "유효하지 않거나 너무 긴 주소입니다.",

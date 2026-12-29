@@ -1115,6 +1115,16 @@ it("reports accurate read-only SessionKeepalive diagnostics across held, running
       estimatedBytes: 35_000,
       speculativeActive: false,
     });
+
+    // Sustained hidden evicts stopped warm sessions + speculative warm while keeping active/running ones.
+    harness.keepalive.speculativeWarm(coldC);
+    assert.equal(harness.keepalive.evictStoppedWarmSessions(), 1);
+    assert.deepEqual(harness.keepalive.getDiagnostics(), {
+      heldCount: 1,
+      runningCount: 1,
+      estimatedBytes: 25_000,
+      speculativeActive: false,
+    });
   } finally {
     harness.releaseMain();
     harness.stop();

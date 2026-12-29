@@ -6,6 +6,7 @@ import type {
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ModelCatalogDirectory } from "../src/client/catalog.ts";
 import { ModelDirectoryResolver } from "../src/client/service.ts";
 
 function makeMemoryStorage(): Storage {
@@ -492,5 +493,155 @@ describe("ModelCatalogDirectory SWR, seeding, and cold-boot snapshot", () => {
     });
 
     harness.dispose();
+  });
+
+  it("reuses the shared catalog via loadCatalog() and throttles rapid focus/visibility refreshes", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-26T12:00:00Z"));
+      const focusListeners: Array<() => void> = [];
+      const visibilityListeners: Array<() => void> = [];
+      const effectDisposers: Array<() => void> = [];
+      vi.stubGlobal("window", {
+        addEventListener: (event: string, fn: () => void) => {
+          if (event === "focus") focusListeners.push(fn);
+        },
+        removeEventListener: () => {},
+      });
+      vi.stubGlobal("document", {
+        visibilityState: "visible",
+        addEventListener: (event: string, fn: () => void) => {
+          if (event === "visibilitychange") visibilityListeners.push(fn);
+        },
+        removeEventListener: () => {},
+      });
+
+      let calls = 0;
+      const harness = createTestHarness({
+        initialHostHome: "/Users/alice",
+        modelCatalog: async () => {
+          calls += 1;
+          return { ok: true, value: hostACatalog };
+        },
+      });
+      harness.ctx.effect = (fn: () => () => void) => {
+        effectDisposers.push(fn());
+        return () => {};
+      };
+
+      const resolver = new ModelDirectoryResolver(harness.ctx);
+      const first = await resolver.loadCatalog();
+      const second = await resolver.loadCatalog();
+      expect(first).toBe(hostACatalog);
+      expect(second).toBe(hostACatalog);
+      expect(calls).toBe(1);
+
+      // Immediate visibility + focus burst stays within cooldown and triggers zero extra fetches.
+      for (const fn of visibilityListeners) fn();
+      for (const fn of focusListeners) fn();
+      await Promise.resolve();
+      expect(calls).toBe(1);
+
+      // After cooldown expires, focus refreshes once and throttles the immediate follow-up event.
+      vi.advanceTimersByTime(31_000);
+      for (const fn of focusListeners) fn();
+      for (const fn of visibilityListeners) fn();
+      await vi.waitFor(() => expect(calls).toBe(2));
+
+      for (const dispose of effectDisposers) dispose();
+      harness.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("coalesces boot modelCatalog across same-host connection/reset while bypassing on host switch", async () => {
+    let calls = 0;
+    let gate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    const harness = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async () => {
+        calls += 1;
+        return gate.promise;
+      },
+    });
+
+    const resolver = new ModelDirectoryResolver(harness.ctx);
+    expect(calls).toBe(1);
+
+    // Same-host connection/reset while initial boot request is in flight reuses the active RPC.
+    harness.emitReset();
+    expect(calls).toBe(1);
+
+    gate.resolve({ ok: true, value: hostACatalog });
+    await vi.waitFor(() => expect(resolver.harnessCatalog.getSnapshot().status).toBe("ready"));
+    expect(calls).toBe(1);
+
+    // Cross-host switch clears the in-flight dedupe entry and issues a fresh RPC.
+    gate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    harness.setHostHome("/Users/bob");
+    harness.emitReset();
+    expect(calls).toBe(2);
+
+    // Reset with an unknown host home must also clear the in-flight dedupe entry.
+    const unknownGate = Promise.withResolvers<{ ok: true; value: ModelCatalog }>();
+    const previousGate = gate;
+    gate = unknownGate;
+    harness.setHostHome(undefined);
+    harness.emitReset();
+    expect(calls).toBe(3);
+
+    previousGate.resolve({ ok: true, value: hostACatalog });
+    unknownGate.resolve({ ok: true, value: hostBCatalog });
+    await vi.waitFor(() =>
+      expect(resolver.harnessCatalog.getSnapshot().value?.groups.map((g) => g.id)).toEqual([
+        "claude-code",
+      ]),
+    );
+
+    harness.dispose();
+  });
+
+  it("times out hung session/modelCatalog calls without looping on passive refresh events", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const harness = createTestHarness({
+        initialHostHome: "/Users/alice",
+        modelCatalog: async () => {
+          calls += 1;
+          if (calls === 1) return new Promise(() => {});
+          return { ok: true, value: hostACatalog };
+        },
+      });
+      const catalog = new ModelCatalogDirectory(harness.ctx, undefined, {
+        requestTimeoutMs: 100,
+      });
+
+      const pending = catalog.load();
+      // Passive refreshes arriving while the RPC is hung must not loop after timeout.
+      catalog.refresh();
+      catalog.refresh();
+
+      const rejection = expect(pending).rejects.toThrow(/timed out/i);
+      await vi.advanceTimersByTimeAsync(110);
+      await rejection;
+
+      expect(calls).toBe(1);
+      expect(catalog.store.getSnapshot()).toMatchObject({
+        status: "error",
+        error: "Model catalog request timed out.",
+      });
+
+      // A subsequent manual retry clears the hung dedupe entry and succeeds.
+      await expect(catalog.load()).resolves.toEqual(hostACatalog);
+      expect(calls).toBe(2);
+      expect(catalog.store.getSnapshot().status).toBe("ready");
+
+      catalog.dispose();
+      harness.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

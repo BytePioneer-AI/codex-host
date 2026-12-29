@@ -34,7 +34,11 @@ export const WEB_CONNECT_DEVICES_METHOD = "codexhost/web/connect-devices/request
 
 export const WEB_CONNECT_DEVICES_ALLOWED_METHODS = [
   "codexhost/accessTokenGet",
+  "codexhost/accessRoutesGet",
   "codexhost/accessTokenRegenerate",
+  "codexhost/projectSharingSet",
+  "codexhost/projectLink",
+  "codexhost/projectLinkRevoke",
   "codexhost/lanSet",
   "codexhost/autostartSet",
   "codexhost/tailscaleServeSet",
@@ -119,6 +123,7 @@ export const ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD =
   "codexhost/usage/annual-report/prompt/acknowledge";
 export const VOICE_CONFIG_GET_METHOD = "codexhost/voice/config/get";
 export const VOICE_CONFIG_SET_METHOD = "codexhost/voice/config/set";
+export const VOICE_PREPARE_METHOD = "codexhost/voice/prepare";
 
 export const PROJECTLESS_WORKSPACE_GET_METHOD = "codexhost/projectless-workspace/get";
 export const PROJECTLESS_WORKSPACE_SET_METHOD = "codexhost/projectless-workspace/set";

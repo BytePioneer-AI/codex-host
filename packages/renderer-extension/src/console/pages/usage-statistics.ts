@@ -4,9 +4,7 @@ import {
   harnessPluginListResultSchema,
   usageStatisticsResultSchema,
   type UsageStatisticsParams,
-  type UsageStatisticsRange,
   type UsageStatisticsResult,
-  type UsageStatisticsSession,
 } from "@codexhost/shared-contracts";
 
 import { h } from "../dom.js";
@@ -27,6 +25,18 @@ import {
   sameUsageData,
   sameUsageReading,
 } from "../usage/snapshot-equal.js";
+import {
+  AUTO_REFRESH_CHOICES,
+  readCachedHostPlugins,
+  readUsageSwrSnapshot,
+  readUsageView,
+  writeCachedHostPlugins,
+  writeUsageSwrSnapshot,
+  writeUsageView,
+  type Granularity,
+  type UsageStatisticsSwrKey,
+  type UsageViewState,
+} from "../usage/swr-cache.js";
 import { costWithCredits, indexUsageCredits, type UsageCreditsIndex } from "../usage/credits.js";
 import {
   createHostLoadingStatus,
@@ -36,6 +46,7 @@ import {
 } from "../usage/loading.js";
 import { summaryTiles } from "../usage/summary.js";
 import { sameNameMap, sleepAbortable, usageViewStorageKey } from "../usage/view-helpers.js";
+import { renderSessionsPanelView } from "../usage/sessions-panel.js";
 import type { ConsoleMessages } from "../messages.js";
 import { createModelPricesDialog } from "../model-prices.js";
 import { createUsageReceiptDialog } from "../receipt.js";
@@ -100,7 +111,6 @@ export type {
   RendererUsageStatisticsHost,
   RendererUsageStatisticsHostsProvider,
 } from "../usage/usage-hosts.js";
-type Granularity = "day" | "week" | "month";
 
 type HostSlot =
   | { status: "pending" }
@@ -125,64 +135,10 @@ const HOST_DISCOVERY_TIMEOUT_MS = 10_000;
 /** Filter key of the requests whose record names no Model or project; never a real value. */
 const UNKNOWN = "\u0000unknown";
 const OTHERS = "\u0000others";
-const AUTO_REFRESH_CHOICES = [0, 30_000, 60_000, 300_000] as const;
 const TABLE_LIMIT = 6;
 const PROJECT_INITIAL_LIMIT = 10;
 const PROJECT_BATCH_SIZE = 50;
 const SESSION_LIMIT = 10;
-
-interface View {
-  hostId: string;
-  range: UsageStatisticsRange;
-  measure: Measure;
-  granularity: Granularity | null;
-  harness: string;
-  model: string;
-  project: string;
-  autoRefreshMs: number;
-}
-
-function readView(): Partial<View> {
-  try {
-    const value: unknown = JSON.parse(window.localStorage.getItem(usageViewStorageKey()) ?? "null");
-    if (!value || typeof value !== "object") return {};
-    const view = value as Record<string, unknown>;
-    const text = (name: string): string | undefined =>
-      typeof view[name] === "string" ? (view[name] as string) : undefined;
-    const range = text("range") as UsageStatisticsRange | undefined;
-    const measure = text("measure") as Measure | undefined;
-    const granularity = text("granularity");
-    const hostId = text("hostId");
-    const harness = text("harness");
-    const model = text("model");
-    const project = text("project");
-    const auto = Number(view.autoRefreshMs);
-    return {
-      ...(range && USAGE_STATISTICS_RANGES.includes(range) ? { range } : {}),
-      ...(measure && MEASURES.includes(measure) ? { measure } : {}),
-      ...(granularity === "day" || granularity === "week" || granularity === "month"
-        ? { granularity }
-        : {}),
-      ...(hostId !== undefined && hostId.length > 0 ? { hostId } : {}),
-      ...(harness !== undefined ? { harness } : {}),
-      ...(model !== undefined ? { model } : {}),
-      ...(project !== undefined ? { project } : {}),
-      ...((AUTO_REFRESH_CHOICES as readonly number[]).includes(auto)
-        ? { autoRefreshMs: auto }
-        : {}),
-    };
-  } catch {
-    return {};
-  }
-}
-
-function writeView(view: View): void {
-  try {
-    window.localStorage.setItem(usageViewStorageKey(), JSON.stringify(view));
-  } catch {
-    // Storage may be unavailable; the view then starts from defaults next time.
-  }
-}
 
 /** Filter key to request value: "" is every value, UNKNOWN is the requests naming none. */
 function filterValue(key: string): string | null | undefined {
@@ -265,8 +221,8 @@ export function createUsageStatisticsPage(
       const count = (value: number): string => formatCount(value, locale);
       const tokenCount = (totals: Totals, value: number): string =>
         formatTokenCount(totals, value, locale);
-      const saved = readView();
-      const view: View = {
+      const saved = readUsageView();
+      const view: UsageViewState = {
         hostId: saved.hostId ?? LOCAL_USAGE_HOST_ID,
         range: saved.range ?? "30d",
         measure: saved.measure ?? "cost",
@@ -275,11 +231,13 @@ export function createUsageStatisticsPage(
         model: saved.model ?? "",
         project: saved.project ?? "",
         autoRefreshMs: saved.autoRefreshMs ?? 0,
+        includeSubagents: saved.includeSubagents ?? false,
       };
       let date: string | null = null;
       let unpricedOnly = false;
       let breakdownTab: "model" | "harness" | "project" = "model";
       let sessionsTab: "sessions" | "recent" = "sessions";
+      const expandedSessions = new Set<string>();
       let result: UsageStatisticsResult | null = null;
       let error: string | null = null;
       /** Machines the combined view could not read; the figures cover the others. */
@@ -321,7 +279,40 @@ export function createUsageStatisticsPage(
       >();
       let copiedSession: string | null = null;
 
-      const save = (): void => writeView(view);
+      const save = (): void => writeUsageView(view);
+      const currentSwrKey = (): UsageStatisticsSwrKey => ({
+        hostId: view.hostId,
+        range: view.range,
+        timeZone,
+        harness: view.harness,
+        model: view.model,
+        project: view.project,
+        date,
+        includeSubagents: view.includeSubagents,
+      });
+      const swrKeyForParams = (
+        requested: UsageStatisticsParams,
+        hostId: string,
+      ): UsageStatisticsSwrKey => ({
+        hostId,
+        range: requested.range,
+        timeZone: requested.timeZone ?? timeZone,
+        harness: requested.harness ?? "",
+        model: requested.model === undefined ? "" : keyOf(requested.model),
+        project: requested.project === undefined ? "" : keyOf(requested.project),
+        date: requested.date ?? null,
+        includeSubagents: requested.includeSubagents === true,
+      });
+      const hydrateNamesFromCache = (hostIds: readonly string[]): void => {
+        for (const hostId of hostIds) {
+          const cached = hostPluginNames.get(hostId) ?? readCachedHostPlugins(document, hostId);
+          if (!cached) continue;
+          hostPluginNames.set(hostId, cached);
+          for (const plugin of cached) {
+            if (!names.has(plugin.id)) names.set(plugin.id, plugin.name);
+          }
+        }
+      };
       const harnessName = (id: string): string => names.get(id) ?? id;
       let modelLabelLookup: (model: string, harness?: string) => string = (model) => model;
       let creditsIndex: UsageCreditsIndex = { byHarness: new Map(), byModel: new Map() };
@@ -389,6 +380,7 @@ export function createUsageStatisticsPage(
           view.project = "";
           date = null;
           unpricedOnly = false;
+          expandedSessions.clear();
           result = null;
           error = null;
           hostFailures = [];
@@ -419,13 +411,16 @@ export function createUsageStatisticsPage(
       let awaitingHosts = usageHosts !== undefined && view.hostId === ALL_USAGE_HOSTS;
       let hostsFailed = false;
       let hostsGeneration = 0;
-      const offerHosts = (options: { loadAfter?: boolean; forceNames?: boolean } = {}): void => {
+      const offerHosts = (
+        options: { loadAfter?: boolean; forceNames?: boolean; background?: boolean } = {},
+      ): void => {
         if (mountController.signal.aborted) return;
         const loadAfter = options.loadAfter ?? true;
         const forceNames = options.forceNames ?? false;
+        const background = options.background ?? false;
         if (!usageHosts) {
           if (forceNames) void refreshHarnessNames(true);
-          if (loadAfter) load();
+          if (loadAfter) load({ background });
           return;
         }
         const generation = ++hostsGeneration;
@@ -442,13 +437,13 @@ export function createUsageStatisticsPage(
             if (forceNames || after !== before) {
               void refreshHarnessNames(forceNames);
             }
-            if (loadAfter || after !== before) load();
+            if (loadAfter || after !== before) load({ background });
           },
           () => {
             if (mountController.signal.aborted || generation !== hostsGeneration) return;
             hostsFailed = true;
             awaitingHosts = false;
-            if (loadAfter || view.hostId === ALL_USAGE_HOSTS) load();
+            if (loadAfter || view.hostId === ALL_USAGE_HOSTS) load({ background });
           },
         );
       };
@@ -1707,219 +1702,65 @@ export function createUsageStatisticsPage(
       }
 
       function mergedSessionsPanel(data: UsageStatisticsResult, signal: AbortSignal): HTMLElement {
-        const hasRecent = data.recentSessions !== undefined;
-        const activeTab: "sessions" | "recent" =
-          hasRecent && sessionsTab === "recent" ? "recent" : "sessions";
-        const rows = activeTab === "recent" ? (data.recentSessions ?? []) : data.sessions;
-        const tableKey = activeTab;
-        const columns: Column<UsageStatisticsSession>[] = [
-          {
-            key: "session",
-            label: messages.session,
-            sort: (row) => row.title ?? row.sessionId,
-            cell: (row) => {
-              const project = keyOf(row.project);
-              const id = `${row.harness}:${row.sessionId}`;
-              const label = row.title || messages.untitledSession;
-              const copy = focusKey(
-                h(
-                  document,
-                  "button",
-                  {
-                    type: "button",
-                    className: "console-usage-link console-usage-copy is-title",
-                    title: `${label} · ${messages.copyId}: ${row.sessionId}`,
-                    "data-copy-session": id,
-                    "data-copy-label": label,
-                  },
-                  copiedSession === id ? messages.copied : label,
-                ),
-                `${tableKey}:copy:${id}`,
-              );
-              copy.addEventListener("click", () => {
-                void navigator.clipboard
-                  ?.writeText(row.sessionId)
-                  .then(() => {
-                    setCopiedSession(id);
-                  })
-                  .catch(() => undefined);
-              });
-              return h(
-                document,
-                "span",
-                { className: "console-usage-session" },
-                copy,
-                rowFilter("project", project, projectName(project), row.project ?? undefined),
-              );
-            },
-          },
-          {
-            key: "harness",
-            label: messages.harness,
-            sort: (row) => harnessName(row.harness),
-            cell: (row) => harnessName(row.harness),
-          },
-          {
-            key: "model",
-            label: messages.model,
-            cell: (row) =>
-              row.models.length === 0
-                ? messages.unknownModel
-                : row.models.length === 1
-                  ? modelName(row.models[0] ?? "", row.harness)
-                  : `${modelName(row.models[0] ?? "", row.harness)} +${row.models.length - 1}`,
-          },
-          {
-            key: "last",
-            label: messages.lastActive,
-            sort: (row) => row.lastAtMs,
-            cell: (row) => dateTime.format(new Date(row.lastAtMs)),
-          },
-          {
-            key: "measure",
-            label: measureLabel(view.measure),
-            sort: (row) =>
-              view.measure === "cost" && allUnpriced(row) ? -1 : measured(row, view.measure),
-            cell: (row) =>
-              view.measure === "cost" ? cost(row) : tokenCount(row, measured(row, view.measure)),
-          },
-          ...(view.measure === "tokens"
-            ? []
-            : [
-                {
-                  key: "tokens",
-                  label: messages.tokens,
-                  title: messages.tokensNote,
-                  sort: tokensWithoutCache,
-                  cell: (row: UsageStatisticsSession) => tokenCount(row, tokensWithoutCache(row)),
-                },
-              ]),
-          ...(view.measure === "cost"
-            ? []
-            : [
-                {
-                  key: "cost",
-                  label: messages.cost,
-                  sort: (row: UsageStatisticsSession) => (allUnpriced(row) ? -1 : row.costUsd),
-                  cell: (row: UsageStatisticsSession) => cost(row),
-                },
-              ]),
-          {
-            key: "receipt",
-            label: "",
-            className: "console-usage-table__action",
-            cell: (row) => {
-              const id = `${row.harness}:${row.sessionId}`;
-              const trigger = focusKey(
-                h(
-                  document,
-                  "button",
-                  {
-                    type: "button",
-                    className: "console-usage-session-receipt",
-                    title: messages.receipt.trigger,
-                    "aria-label": `${messages.receipt.trigger}: ${row.title || messages.untitledSession}`,
-                    "data-session-receipt": id,
-                  },
-                  createRendererSettingsIcon("receipt", 13),
-                  h(document, "span", {}, messages.receipt.sessionTrigger),
-                ),
-                `${tableKey}:receipt:${id}`,
-              );
-              trigger.addEventListener("click", () => {
-                receiptDialog.openSession({
-                  session: row,
-                  locale,
-                  timeZone,
-                  harnessName,
-                  modelName,
-                  projectName,
-                });
-              });
-              return trigger;
-            },
-          },
-        ];
-
-        const headerLead: Node = hasRecent
-          ? h(
-              document,
-              "div",
-              {
-                className: "console-usage-tabs",
-                role: "tablist",
-                "aria-label": messages.sessionsTabs,
-              },
-              ...(
-                [
-                  { key: "sessions", label: messages.topSessions, count: data.sessions.length },
-                  {
-                    key: "recent",
-                    label: messages.recentSessions,
-                    count: data.recentSessions?.length ?? 0,
-                  },
-                ] as const
-              ).map((tab) => {
-                const button = h(
-                  document,
-                  "button",
-                  {
-                    type: "button",
-                    role: "tab",
-                    className: "console-usage-tab",
-                    "aria-selected": activeTab === tab.key ? "true" : "false",
-                    "data-sessions-tab": tab.key,
-                  },
-                  h(document, "span", {}, tab.label),
-                  h(document, "span", { className: "console-usage-tab__count" }, count(tab.count)),
-                );
-                button.addEventListener("click", () => {
-                  if (sessionsTab === tab.key) return;
-                  sessionsTab = tab.key;
-                  if (result) renderSessionsPanel(result);
-                });
-                return focusKey(button, `sessions:tab:${tab.key}`);
-              }),
-            )
-          : h(document, "h2", { className: "console-usage-card__title" }, messages.topSessions);
-
-        if (hasRecent && headerLead instanceof HTMLElement) {
-          attachSlidingIndicator(document, headerLead, {
-            key: "sessions-tabs",
-            activeSelector: '.console-usage-tab[aria-selected="true"]',
-            thumbClass: "console-usage-tabs__indicator",
-            mode: "underline",
-            signal,
-          });
-        }
-
-        return h(
+        return renderSessionsPanelView({
           document,
-          "section",
-          { className: "console-usage-card", "data-usage-zone": "sessions" },
-          h(document, "div", { className: "console-usage-card__header" }, headerLead),
-          rows.length === 0
-            ? h(
-                document,
-                "div",
-                { className: "console-usage-table-empty" },
-                h(document, "p", { className: "console-muted" }, messages.empty),
-              )
-            : dataTable(document, {
-                key: tableKey,
-                columns,
-                rows,
-                state: tables[tableKey],
-                limit: SESSION_LIMIT,
-                sortLabel: (label) => fill(messages.sortBy, { name: label }),
-                moreLabel: (hidden) => fill(messages.showMore, { count: hidden }),
-                lessLabel: messages.showLess,
-                onState: (state) => {
-                  tables[tableKey] = state;
-                  if (result) renderSessionsPanel(result);
-                },
-              }),
-        );
+          data,
+          messages,
+          locale,
+          timeZone,
+          measure: view.measure,
+          sessionsTab,
+          includeSubagents: view.includeSubagents,
+          expandedSessions,
+          tableStates: tables,
+          sessionLimit: SESSION_LIMIT,
+          copiedSession,
+          dateTime,
+          signal,
+          count,
+          tokenCount,
+          measureLabel,
+          harnessName,
+          modelName,
+          projectName,
+          rowFilter,
+          onCopySession: (sessionId, id) => {
+            void navigator.clipboard
+              ?.writeText(sessionId)
+              .then(() => setCopiedSession(id))
+              .catch(() => undefined);
+          },
+          onOpenReceipt: (session) => {
+            receiptDialog.openSession({
+              session,
+              locale,
+              timeZone,
+              harnessName,
+              modelName,
+              projectName,
+            });
+          },
+          onSelectTab: (tab) => {
+            sessionsTab = tab;
+            if (result) renderSessionsPanel(result);
+          },
+          onToggleIncludeSubagents: () => {
+            view.includeSubagents = !view.includeSubagents;
+            expandedSessions.clear();
+            save();
+            if (result) renderSessionsPanel(result);
+            load();
+          },
+          onToggleExpandSession: (compositeId) => {
+            if (expandedSessions.has(compositeId)) expandedSessions.delete(compositeId);
+            else expandedSessions.add(compositeId);
+            if (result) renderSessionsPanel(result);
+          },
+          onTableState: (tab, state) => {
+            tables[tab] = state;
+            if (result) renderSessionsPanel(result);
+          },
+        });
       }
 
       // --- Loading -------------------------------------------------------------------------------
@@ -1933,6 +1774,7 @@ export function createUsageStatisticsPage(
           ...(model !== undefined ? { model } : {}),
           ...(project !== undefined ? { project } : {}),
           ...(date ? { date } : {}),
+          ...(view.includeSubagents ? { includeSubagents: true as const } : {}),
         };
       }
 
@@ -1957,8 +1799,11 @@ export function createUsageStatisticsPage(
         force: boolean,
       ): Promise<readonly { id: string; name: string }[]> {
         if (!force) {
-          const cached = hostPluginNames.get(hostId);
-          if (cached) return Promise.resolve(cached);
+          const cached = hostPluginNames.get(hostId) ?? readCachedHostPlugins(document, hostId);
+          if (cached) {
+            hostPluginNames.set(hostId, cached);
+            return Promise.resolve(cached);
+          }
           const inflight = inflightPluginReads.get(hostId);
           if (inflight) return inflight;
         }
@@ -1967,11 +1812,12 @@ export function createUsageStatisticsPage(
             const plugins = harnessPluginListResultSchema.parse(value).plugins;
             if (inflightPluginReads.get(hostId) === pending) {
               hostPluginNames.set(hostId, plugins);
+              writeCachedHostPlugins(document, hostId, plugins);
             }
             return plugins;
           })
           // Names fall back to cached names, or Harness IDs if none exist.
-          .catch(() => hostPluginNames.get(hostId) ?? [])
+          .catch(() => hostPluginNames.get(hostId) ?? readCachedHostPlugins(document, hostId) ?? [])
           .finally(() => {
             if (inflightPluginReads.get(hostId) === pending) inflightPluginReads.delete(hostId);
           });
@@ -2059,6 +1905,14 @@ export function createUsageStatisticsPage(
         if (pending.length === 0) {
           // A day the Host ignored (outside the new range) is no longer selected.
           date = merged.filters.date;
+          if (failures.length === 0 && (merged.reading.complete || merged.totals.requests > 0)) {
+            writeUsageSwrSnapshot(
+              document,
+              swrKeyForParams(session.requested, view.hostId),
+              merged,
+              loadedAt,
+            );
+          }
         }
         body.classList.remove("is-pending");
         updatedText();
@@ -2265,13 +2119,21 @@ export function createUsageStatisticsPage(
           // Keep the browser's connection pool available when polling several remote peers.
           let canWait = hostId === LOCAL_USAGE_HOST_ID || session.hostIds.length === 1;
           let waitForRefresh = false;
+          let allowSubagents = session.requested.includeSubagents === true;
           while (!signal.aborted && !mountController.signal.aborted && activeSession === session) {
             let raw: unknown;
             const started = performance.now();
+            const baseRequested: UsageStatisticsParams = allowSubagents
+              ? session.requested
+              : (() => {
+                  const { includeSubagents: _omit, ...rest } = session.requested;
+                  void _omit;
+                  return rest;
+                })();
             try {
               raw = await readHostOnce(
                 hostId,
-                waitForRefresh ? { ...session.requested, waitForRefresh: true } : session.requested,
+                waitForRefresh ? { ...baseRequested, waitForRefresh: true } : baseRequested,
                 signal,
               );
             } catch (err) {
@@ -2279,16 +2141,15 @@ export function createUsageStatisticsPage(
               if (signal.aborted || mountController.signal.aborted || activeSession !== session) {
                 return;
               }
-              // Older Hosts strictly validate the query. Only drop the optional wait flag.
-              if (
-                waitForRefresh &&
-                ((typeof err === "object" &&
-                  err !== null &&
-                  "code" in err &&
-                  err.code === -32602) ||
-                  (err instanceof Error &&
-                    err.message.includes("Invalid usage statistics request")))
-              ) {
+              const invalidParams =
+                (typeof err === "object" && err !== null && "code" in err && err.code === -32602) ||
+                (err instanceof Error && err.message.includes("Invalid usage statistics request"));
+              // Older Hosts strictly validate the query. Drop optional flags cleanly.
+              if (invalidParams && allowSubagents && !waitForRefresh) {
+                allowSubagents = false;
+                continue;
+              }
+              if (waitForRefresh && invalidParams) {
                 canWait = false;
                 waitForRefresh = false;
                 if (!(await sleepAbortable(POLL_MS, signal))) return;
@@ -2339,7 +2200,7 @@ export function createUsageStatisticsPage(
         }
       }
 
-      function load(): void {
+      function load(options: { background?: boolean } = {}): void {
         if (mountController.signal.aborted) return;
         if (awaitingHosts && view.hostId === ALL_USAGE_HOSTS) return;
         window.clearTimeout(autoRefreshTimer);
@@ -2353,7 +2214,7 @@ export function createUsageStatisticsPage(
         };
         activeSession = session;
         updateReceiptState();
-        if (result !== null) body.classList.add("is-pending");
+        if (result !== null && !options.background) body.classList.add("is-pending");
         void context.runLatest((signal) => runSession(session, signal), {
           success() {
             if (mountController.signal.aborted || activeSession !== session) return;
@@ -2383,13 +2244,19 @@ export function createUsageStatisticsPage(
         notices,
         body,
       );
+      hydrateNamesFromCache(usageHostIds(offeredHosts, view.hostId));
+      const initialSnapshot = readUsageSwrSnapshot(document, currentSwrKey());
+      if (initialSnapshot) {
+        result = initialSnapshot.result;
+        loadedAt = initialSnapshot.loadedAt;
+      }
       render();
       void refreshHarnessNames(false);
       if (usageHosts && view.hostId !== ALL_USAGE_HOSTS) {
-        load();
+        load({ background: initialSnapshot !== null });
         offerHosts({ loadAfter: false });
       } else {
-        offerHosts({ loadAfter: true });
+        offerHosts({ loadAfter: true, background: initialSnapshot !== null });
       }
       return () => {
         context.signal.removeEventListener("abort", onContextAbort);

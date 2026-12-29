@@ -45,6 +45,10 @@ export const workerDeviceSchema = z.object({
   platform: z.string().min(1),
   appVersion: z.string().nullable().optional(),
   relayHostId: z.string().nullable().optional(),
+  relayUrl: z.string().nullable().optional(),
+  relayPin: z.string().nullable().optional(),
+  directOrigin: z.string().nullable().optional(),
+  hostPublicKey: z.string().nullable().optional(),
   shareable: z.boolean().optional().default(false),
   reachability: deviceReachabilitySchema.optional(),
   shareFingerprint: z.string().nullable().optional(),
@@ -127,6 +131,7 @@ export interface AccountDevicePairingAccountClient extends Pick<
   "serviceUrl" | "status" | "currentAccessToken" | "fetchAuthorized"
 > {
   currentRelayToken?: (() => string | undefined) | undefined;
+  ensureValidRelayToken?: ((forceRefresh?: boolean) => Promise<string | undefined>) | undefined;
   onSignedIn?: ((listener: () => void) => () => void) | undefined;
   onSignedOut?: ((listener: () => void) => () => void) | undefined;
   onBeforeLogout?: ((hook: () => Promise<void>) => () => void) | undefined;
@@ -150,11 +155,13 @@ const persistedDevicePairingStateSchema = z.object({
   version: z.literal(1),
   suppressedAutoPairDeviceIds: z.array(z.string().min(1)).default([]),
   syncedFingerprints: z.record(z.string().min(1), z.string().min(1)).default({}),
+  lastRegisteredProfileKey: z.string().optional(),
 });
 
 export function loadPersistedDevicePairingState(data: DataDir | undefined): {
   suppressedAutoPairDeviceIds: string[];
   syncedFingerprints: Record<string, string>;
+  lastRegisteredProfileKey?: string | undefined;
 } | null {
   if (!data) return null;
   const target = data.path(DEVICE_PAIRING_STATE_FILENAME);
@@ -167,6 +174,7 @@ export function savePersistedDevicePairingState(
   data: DataDir | undefined,
   suppressed: ReadonlySet<string>,
   fingerprints: ReadonlyMap<string, string>,
+  lastRegisteredProfileKey?: string | undefined,
 ): void {
   if (!data) return;
   const payload = {
@@ -175,6 +183,7 @@ export function savePersistedDevicePairingState(
     syncedFingerprints: Object.fromEntries(
       [...fingerprints.entries()].sort(([a], [b]) => a.localeCompare(b)),
     ),
+    ...(lastRegisteredProfileKey ? { lastRegisteredProfileKey } : {}),
   };
   atomicWriteFileSync(
     data.path(DEVICE_PAIRING_STATE_FILENAME),
@@ -266,11 +275,16 @@ export async function introduceRemoteShareWithLanGuard(params: {
 }
 
 export async function resolveAndRegisterDirectoryDevice(params: {
+  userId?: string | undefined;
   localDeviceId: string;
   localName: string;
   platform: string;
   appVersion: string | undefined;
   relayHostId: string | undefined;
+  relayUrl?: string | undefined;
+  relayPin?: string | undefined;
+  directOrigin?: string | undefined;
+  hostPublicKey?: string | undefined;
   shareable: boolean;
   reachability: DeviceReachability;
   shareFingerprint: string | null;
@@ -285,10 +299,15 @@ export async function resolveAndRegisterDirectoryDevice(params: {
   | { kind: "ok"; profileKey: string; incomingRequests: readonly WorkerPairRequest[] }
 > {
   const profileKey = JSON.stringify([
+    params.userId ?? "",
     params.localName,
     params.platform,
     params.appVersion ?? "",
     params.relayHostId ?? "",
+    params.relayUrl ?? "",
+    params.relayPin ?? "",
+    params.directOrigin ?? "",
+    params.hostPublicKey ?? "",
     params.shareable,
     params.reachability,
     params.shareFingerprint ?? "",
@@ -302,6 +321,10 @@ export async function resolveAndRegisterDirectoryDevice(params: {
     platform: params.platform,
     ...(params.appVersion ? { appVersion: params.appVersion } : {}),
     ...(params.relayHostId ? { relayHostId: params.relayHostId } : {}),
+    relayUrl: params.relayUrl ?? null,
+    relayPin: params.relayPin ?? null,
+    directOrigin: params.directOrigin ?? null,
+    ...(params.hostPublicKey ? { hostPublicKey: params.hostPublicKey } : {}),
     shareable: params.shareable,
     reachability: params.reachability,
     shareFingerprint: params.shareFingerprint,
@@ -388,11 +411,7 @@ export function shouldPollIncomingOnActivity(params: {
   getPrimaryRelayUrl: (() => string | undefined) | undefined;
   lastRelaySyncFailed: boolean;
 }): boolean {
-  if (params.enableLegacyIncomingPollOnClientActive === true || params.lastRelaySyncFailed) {
-    return true;
-  }
-  if (!params.hasRelayToken) return true;
-  return params.getPrimaryRelayUrl !== undefined && !params.getPrimaryRelayUrl();
+  return params.enableLegacyIncomingPollOnClientActive === true;
 }
 
 export function shouldRunIncomingPollLoop(params: {
@@ -444,6 +463,7 @@ export interface PairingTimings {
   readonly outgoingPollIntervalMs: number;
   readonly approveFinalizeTimeoutMs: number;
   readonly terminalIncomingGraceMs: number;
+  readonly autoPairRetryDelaysMs: readonly number[];
 }
 
 export function clampPairingTimings(
@@ -454,7 +474,9 @@ export function clampPairingTimings(
     | "outgoingPollIntervalMs"
     | "approveFinalizeTimeoutMs"
     | "terminalIncomingGraceMs"
+    | "autoPairRetryDelaysMs"
   >,
+  defaultRetryDelaysMs: readonly number[],
 ): PairingTimings {
   const clampMs = (v: number | undefined, fallback: number, min: number) =>
     Math.max(min, v ?? fallback);
@@ -483,6 +505,12 @@ export function clampPairingTimings(
       DEFAULT_TERMINAL_INCOMING_GRACE_MS,
       0,
     ),
+    autoPairRetryDelaysMs:
+      options.autoPairRetryDelaysMs !== undefined
+        ? options.autoPairRetryDelaysMs
+            .filter((ms) => Number.isFinite(ms) && ms > 0)
+            .map((ms) => Math.max(10, Math.round(ms)))
+        : defaultRetryDelaysMs,
   };
 }
 
@@ -733,6 +761,9 @@ export interface AccountDevicePairingOptions {
   readonly appVersion?: string | undefined;
   readonly getRelayHostId?: (() => string | undefined) | undefined;
   readonly getPrimaryRelayUrl?: (() => string | undefined) | undefined;
+  readonly getRelayPin?: (() => string | undefined) | undefined;
+  readonly getDirectOrigin?: (() => Promise<string | undefined> | string | undefined) | undefined;
+  readonly getHostPublicKey?: (() => string | undefined) | undefined;
   readonly relayPresenceBaseUrl?: string | undefined;
   readonly onRelayProfileUpdated?: ((profile: RelayV2AccountProfile) => void) | undefined;
   /** Enable legacy 2.5s incoming polling whenever a browser UI is open (default `false` — zero idle polling). */
@@ -758,6 +789,8 @@ export interface AccountDevicePairingOptions {
   readonly outgoingPollIntervalMs?: number | undefined;
   readonly approveFinalizeTimeoutMs?: number | undefined;
   readonly terminalIncomingGraceMs?: number | undefined;
+  /** Bounded on-demand retry delays (ms) while awaiting a peer on Relay v2. */
+  readonly autoPairRetryDelaysMs?: readonly number[] | undefined;
   /** Automatically answer incoming pairing requests and pair online same-account devices (default `true`). */
   readonly autoPair?: boolean | undefined;
   /** Invoked on initiator after a bidirectional finalize completes so callers can refresh peer state. */
@@ -809,6 +842,7 @@ export interface AutoPairBackoffEntry {
   readonly failures: number;
   readonly nextRetryAt: number;
   readonly fingerprint?: string | undefined;
+  readonly relayPending?: boolean | undefined;
 }
 
 export interface CachedDeviceMeta {

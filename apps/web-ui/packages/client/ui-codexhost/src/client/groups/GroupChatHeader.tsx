@@ -295,7 +295,8 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   );
   const usageReqSeqRef = useRef(0);
   const compactingRef = useRef<Set<string>>(new Set());
-  const prevRunningSignatureRef = useRef<string>("");
+  const prevRunningMemberIdsRef = useRef<ReadonlySet<string> | null>(null);
+  const usageRefreshTimerRef = useRef<number | undefined>(undefined);
   const prevRoomIdRef = useRef(room.roomId);
   const translateRef = useRef(t);
   translateRef.current = t;
@@ -343,7 +344,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     compactingRef.current.clear();
     setCompactingMemberIds(new Set());
     setMemberCompactErrors(new Map());
-    prevRunningSignatureRef.current = "";
+    prevRunningMemberIdsRef.current = null;
   }, [room.roomId]);
 
   useEffect(() => {
@@ -432,27 +433,26 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     refreshUsage();
   }, [refreshUsage, memberIdentitySignature]);
 
+  // One inspection covers the room. Keep it pending across unrelated renders
+  // and members starting work, even when the running set is rebuilt.
+  const scheduleUsageRefresh = useCallback(
+    (delay: number) => {
+      window.clearTimeout(usageRefreshTimerRef.current);
+      usageRefreshTimerRef.current = window.setTimeout(refreshUsage, delay);
+    },
+    [refreshUsage],
+  );
+  useEffect(() => () => window.clearTimeout(usageRefreshTimerRef.current), [room.roomId]);
   useEffect(() => {
-    if (room.lastSeq === 0) return;
-    const timer = window.setTimeout(() => {
-      refreshUsage();
-    }, 700);
-    return () => window.clearTimeout(timer);
-  }, [room.roomId, room.lastSeq, refreshUsage]);
-
-  const runningSignature = [...runningMemberIds].sort().join(",");
+    if (room.lastSeq > 0) scheduleUsageRefresh(700);
+  }, [room.lastSeq, scheduleUsageRefresh]);
   useEffect(() => {
-    const prev = prevRunningSignatureRef.current;
-    prevRunningSignatureRef.current = runningSignature;
-    if (!prev) return;
-    const prevIds = prev.split(",").filter(Boolean);
-    const anySettled = prevIds.some((id) => !runningMemberIds.has(id));
-    if (!anySettled) return;
-    const timer = window.setTimeout(() => {
-      refreshUsage();
-    }, 600);
-    return () => window.clearTimeout(timer);
-  }, [runningSignature, runningMemberIds, refreshUsage]);
+    const prev = prevRunningMemberIdsRef.current;
+    prevRunningMemberIdsRef.current = runningMemberIds;
+    if (prev && [...prev].some((id) => !runningMemberIds.has(id))) {
+      scheduleUsageRefresh(600);
+    }
+  }, [runningMemberIds, scheduleUsageRefresh]);
 
   const usageSummary = useMemo(
     () => summarizeGroupUsage(members, usageSnapshotsByMemberId),

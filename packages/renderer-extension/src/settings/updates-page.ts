@@ -1,10 +1,17 @@
 import type {
+  UpdateCancelRestartWhenIdleResult,
   UpdateCheckParams,
   UpdateCheckResult,
   UpdateInstallation,
-  UpdateReleaseHistoryEntry,
+  UpdatePreferences,
+  UpdatePreferencesSetParams,
   UpdateReleaseHistoryParams,
   UpdateReleaseHistoryResult,
+  UpdateRestartWhenIdleParams,
+  UpdateRestartWhenIdleResult,
+  UpdateRestartWhenIdleState,
+  UpdateRunningTask,
+  UpdateStartParams,
   UpdateStartResult,
   UpdateStatus,
   UpdateStatusResult,
@@ -12,16 +19,14 @@ import type {
 
 import { createRendererColoredBrandMark } from "../renderer-brand-mark.js";
 import { RendererRequestTransportError } from "../renderer-request-sender.js";
+import type {
+  UpdateRecoveryDismissResult,
+  UpdateRecoverySnapshot,
+} from "../renderer-update-client.js";
 import type { RendererSettingsPageDefinition, RendererSettingsPageMountContext } from "./core.js";
 import { createGitHubStarControl, type GitHubStarClient } from "./github-star-control.js";
 import { createRendererSettingsIcon, type RendererSettingsIconName } from "./icons.js";
-import type { RendererSettingsLocale, RendererSettingsMessages } from "./localization.js";
-import { formatReleaseAnnouncementDate } from "./release-announcement-dialog.js";
-import {
-  createReleaseNotesElement,
-  extractReleaseNotesSummary,
-  selectLocalizedReleaseNotes,
-} from "./release-notes.js";
+import type { RendererSettingsMessages } from "./localization.js";
 import { createRendererUpdatePageCache, type RendererUpdatePageCache } from "./update-cache.js";
 import { confirmUpdateWithRunningTasks } from "./update-confirmation.js";
 import {
@@ -30,19 +35,33 @@ import {
   rollbackFailed,
   updateRollbackUsable,
 } from "./update-failure-messages.js";
+import { createUpdateRecoveryBanner } from "./update-recovery-banner.js";
+import { createReleaseTimelineController } from "./update-release-timeline.js";
 import {
   RendererUpdateRequestTimeoutError,
   runBoundedRendererUpdateRequest,
 } from "./update-request.js";
 import { createRendererUpdateStatusPoll } from "./update-status-poll.js";
+import { mountUpdatePreferencesControl } from "./update-preferences-control.js";
+import {
+  createUpdateWaitingPoll,
+  dispatchUpdateWaitingChanged,
+  renderUpdateWaitingPanel,
+} from "./update-waiting-panel.js";
 
 const RELEASE_HISTORY_LIMIT = 8;
 
 export interface UpdatesPageClient extends GitHubStarClient {
   checkUpdate(params?: UpdateCheckParams): Promise<UpdateCheckResult | null>;
   listReleaseHistory?(params?: UpdateReleaseHistoryParams): Promise<UpdateReleaseHistoryResult>;
-  startUpdate(): Promise<UpdateStartResult>;
+  startUpdate(params?: UpdateStartParams): Promise<UpdateStartResult>;
   readUpdateStatus(): Promise<UpdateStatusResult>;
+  restartWhenIdle?(params?: UpdateRestartWhenIdleParams): Promise<UpdateRestartWhenIdleResult>;
+  cancelRestartWhenIdle?(): Promise<UpdateCancelRestartWhenIdleResult>;
+  readUpdateRecovery?(): Promise<UpdateRecoverySnapshot | null>;
+  dismissUpdateRecovery?(): Promise<UpdateRecoveryDismissResult>;
+  readUpdatePreferences?(): Promise<UpdatePreferences>;
+  setUpdatePreferences?(params: UpdatePreferencesSetParams): Promise<UpdatePreferences>;
 }
 
 export interface UpdatesPageUrls {
@@ -226,59 +245,6 @@ export function formatLastCheckedLabel(
   } catch {
     return messages.updateCheckedHoursAgo.replace("{hours}", String(hours));
   }
-}
-
-function fallbackHistoryEntriesFromCheck(
-  result: UpdateCheckResult | null,
-): readonly UpdateReleaseHistoryEntry[] {
-  if (!result?.releaseNotes) return [];
-  const version =
-    result.updateAvailable && result.latestVersion
-      ? result.latestVersion
-      : (result.latestVersion ?? result.currentVersion);
-  if (!version || version === "0.0.0") return [];
-  return [
-    {
-      version,
-      publishedAt: null,
-      releaseNotes: result.releaseNotes,
-      releaseNotesUrl: result.releaseNotesUrl,
-    },
-  ];
-}
-
-function mergeReleaseHistoryEntries(
-  history: UpdateReleaseHistoryResult | null,
-  check: UpdateCheckResult | null,
-): { entries: readonly UpdateReleaseHistoryEntry[]; degraded: boolean } {
-  const fromHistory = history?.releases ?? [];
-  const fallback = fallbackHistoryEntriesFromCheck(check);
-  if (fromHistory.length === 0) {
-    return {
-      entries: fallback,
-      degraded: Boolean(history?.degraded && fallback.length > 0),
-    };
-  }
-  // Ensure the latest check release (for example from R2/CNB before GitHub API updates)
-  // appears at the top if not yet present in the GitHub Releases list.
-  const entries = [...fromHistory];
-  const latestFallback = fallback[0];
-  if (
-    latestFallback &&
-    check?.updateAvailable &&
-    !entries.some((item) => item.version === latestFallback.version)
-  ) {
-    entries.unshift(latestFallback);
-  }
-  return {
-    entries,
-    degraded: Boolean(history?.degraded && entries.length <= 1),
-  };
-}
-
-function formatReleaseDate(publishedAt: string | null, locale: RendererSettingsLocale): string {
-  if (!publishedAt) return "";
-  return formatReleaseAnnouncementDate(publishedAt, locale);
 }
 
 function updateStarBanner(
@@ -522,20 +488,50 @@ export function createUpdatesSettingsPage(
       };
       syncControlsVisibility();
 
+      const preferencesGroup = mountUpdatePreferencesControl(context, messages, getClient, {
+        onChanged(enabled) {
+          if (pending || isPendingStatus(checkedStatus)) return;
+          if (
+            latestCheckResult &&
+            (latestCheckResult.backgroundPhase === "downloading" ||
+              latestCheckResult.backgroundPhase === "failed" ||
+              (enabled && latestCheckResult.updateAvailable))
+          ) {
+            void load({ silent: true });
+          }
+        },
+      });
       // Multi-version changelog timeline section (with lightweight GitHub Releases link in header).
       const notes = document.createElement("section");
       notes.className = "settings-update-notes-section";
       const starBanner = updateStarBanner(context, messages, getClient());
+      const recoveryBanner = createUpdateRecoveryBanner({
+        document,
+        messages,
+        signal: context.signal,
+        getClient,
+      });
 
-      page.append(header, heroCard, controls, notes, starBanner);
+      page.append(
+        header,
+        recoveryBanner.element,
+        heroCard,
+        preferencesGroup,
+        controls,
+        notes,
+        starBanner,
+      );
       context.content.append(page);
 
       let latestCheckResult: UpdateCheckResult | null = cache.getCheck();
       let latestHistoryResult: UpdateReleaseHistoryResult | null = cache.getHistory();
       let silentRefreshInFlight = false;
       let historyLoading = false;
-      let expandedVersions = new Set<string>();
-      let hasInitializedExpanded = false;
+      const releaseTimeline = createReleaseTimelineController({
+        container: notes,
+        messages,
+        releasesUrl: urls.releasesUrl,
+      });
 
       const setManualFallback = (fallback: boolean): void => {
         controls.className = fallback
@@ -553,220 +549,11 @@ export function createUpdatesSettingsPage(
       };
 
       const renderReleaseTimeline = (): void => {
-        const check = latestCheckResult;
-        const { entries, degraded } = mergeReleaseHistoryEntries(latestHistoryResult, check);
-        notes.replaceChildren();
-        if (entries.length === 0 && !historyLoading) {
-          return;
-        }
-
-        if (!hasInitializedExpanded && entries.length > 0) {
-          expandedVersions = new Set([entries[0]!.version]);
-          hasInitializedExpanded = true;
-        } else if (entries.length > 0) {
-          const validVersions = new Set(entries.map((entry) => entry.version));
-          for (const version of [...expandedVersions]) {
-            if (!validVersions.has(version)) expandedVersions.delete(version);
-          }
-          if (expandedVersions.size === 0) {
-            expandedVersions.add(entries[0]!.version);
-          }
-        }
-
-        const notesHeader = document.createElement("div");
-        notesHeader.className = "settings-update-notes-header";
-        const notesHeadingGroup = document.createElement("div");
-        notesHeadingGroup.className = "settings-update-notes-heading";
-        const notesTitle = document.createElement("h2");
-        notesTitle.className = "settings-update-group__title";
-        notesTitle.textContent = messages.updateNotesTitle;
-        notesHeadingGroup.append(notesTitle);
-        if (entries.length > 0) {
-          const countPill = document.createElement("span");
-          countPill.className = "settings-update-notes-count";
-          countPill.textContent =
-            entries.length === 1
-              ? messages.updateHistoryCountOne
-              : messages.updateHistoryCount.replace("{count}", String(entries.length));
-          notesHeadingGroup.append(countPill);
-        }
-        notesHeader.append(notesHeadingGroup);
-
-        const releasesHeaderLink = document.createElement("a");
-        releasesHeaderLink.className = "settings-update-releases-link";
-        releasesHeaderLink.href = check?.releaseNotesUrl || urls.releasesUrl;
-        releasesHeaderLink.target = "_blank";
-        releasesHeaderLink.rel = "noopener noreferrer";
-        releasesHeaderLink.append(
-          messages.updateReleasesRowTitle,
-          createRendererSettingsIcon("external-link", 13),
-        );
-        notesHeader.append(releasesHeaderLink);
-        notes.append(notesHeader);
-
-        if (entries.length === 0 && historyLoading) {
-          const loadingCard = document.createElement("div");
-          loadingCard.className = "settings-update-timeline settings-update-timeline--loading";
-          loadingCard.textContent = messages.updateHistoryLoading;
-          notes.append(loadingCard);
-          return;
-        }
-
-        const timeline = document.createElement("div");
-        timeline.className = "settings-update-timeline";
-
-        entries.forEach((entry, index) => {
-          const isCurrent = Boolean(
-            check?.currentVersion && entry.version === check.currentVersion,
-          );
-          const isNewerAvailable = Boolean(
-            check?.updateAvailable && check.latestVersion && entry.version === check.latestVersion,
-          );
-          const isExpanded = expandedVersions.has(entry.version);
-          const localizedMarkdown = entry.releaseNotes
-            ? selectLocalizedReleaseNotes(entry.releaseNotes, messages.locale)
-            : "";
-          const summaryPreview = localizedMarkdown
-            ? extractReleaseNotesSummary(localizedMarkdown, 140)
-            : null;
-          const dateLabel = formatReleaseDate(entry.publishedAt, messages.locale);
-
-          const item = document.createElement("article");
-          item.className = "settings-update-release";
-          item.dataset.version = entry.version;
-          item.dataset.expanded = isExpanded ? "true" : "false";
-          item.dataset.first = index === 0 ? "true" : "false";
-          item.dataset.last = index === entries.length - 1 ? "true" : "false";
-          const nodeKind = isNewerAvailable ? "available" : isCurrent ? "current" : "history";
-          item.dataset.node = nodeKind;
-
-          const rail = document.createElement("div");
-          rail.className = "settings-update-release__rail";
-          rail.setAttribute("aria-hidden", "true");
-          const node = document.createElement("span");
-          node.className = "settings-update-release__node";
-          rail.append(node);
-
-          const main = document.createElement("div");
-          main.className = "settings-update-release__main";
-
-          const trigger = document.createElement("button");
-          trigger.type = "button";
-          trigger.className = "settings-update-release__trigger";
-          trigger.setAttribute("aria-expanded", String(isExpanded));
-
-          const triggerRow = document.createElement("div");
-          triggerRow.className = "settings-update-release__head";
-          const versionCluster = document.createElement("div");
-          versionCluster.className = "settings-update-release__version-group";
-
-          const versionLabel = document.createElement("span");
-          versionLabel.className = "settings-update-release__version";
-          versionLabel.textContent = `v${entry.version}`;
-          versionCluster.append(versionLabel);
-
-          if (isNewerAvailable) {
-            const newTag = document.createElement("span");
-            newTag.className = "settings-update-release__tag settings-update-release__tag--new";
-            newTag.textContent = messages.updateVersionNewTag;
-            versionCluster.append(newTag);
-          }
-          if (isCurrent) {
-            const currentTag = document.createElement("span");
-            currentTag.className =
-              "settings-update-release__tag settings-update-release__tag--current";
-            currentTag.textContent = messages.updateVersionCurrentTag;
-            versionCluster.append(currentTag);
-          }
-
-          const rightMeta = document.createElement("div");
-          rightMeta.className = "settings-update-release__meta";
-          if (dateLabel) {
-            const dateEl = document.createElement("time");
-            dateEl.className = "settings-update-release__date";
-            if (entry.publishedAt) dateEl.dateTime = entry.publishedAt;
-            dateEl.textContent = dateLabel;
-            rightMeta.append(dateEl);
-          }
-          const chevron = createRendererSettingsIcon("chevron-down", 14);
-          chevron.classList.add("settings-update-release__chevron");
-          rightMeta.append(chevron);
-
-          triggerRow.append(versionCluster, rightMeta);
-          trigger.append(triggerRow);
-
-          let previewEl: HTMLParagraphElement | null = null;
-          if (summaryPreview) {
-            previewEl = document.createElement("p");
-            previewEl.className = "settings-update-release__preview";
-            previewEl.textContent = summaryPreview;
-            previewEl.hidden = isExpanded;
-            trigger.append(previewEl);
-          }
-
-          const body = document.createElement("div");
-          body.className = "settings-update-release__body";
-          body.hidden = !isExpanded;
-          let bodyRendered = false;
-          const ensureBodyRendered = (): void => {
-            if (bodyRendered) return;
-            bodyRendered = true;
-            if (localizedMarkdown) {
-              body.append(createReleaseNotesElement(document, localizedMarkdown));
-            } else {
-              const empty = document.createElement("p");
-              empty.className = "settings-update-release__empty";
-              empty.textContent = messages.updateHistoryNoNotes;
-              body.append(empty);
-            }
-            if (entry.releaseNotesUrl) {
-              const footer = document.createElement("div");
-              footer.className = "settings-update-release__footer";
-              const tagLink = document.createElement("a");
-              tagLink.className = "settings-update-release__tag-link";
-              tagLink.href = entry.releaseNotesUrl;
-              tagLink.target = "_blank";
-              tagLink.rel = "noopener noreferrer";
-              tagLink.append(
-                messages.updateHistoryViewOnGitHub.replace("{version}", entry.version),
-                createRendererSettingsIcon("external-link", 12),
-              );
-              footer.append(tagLink);
-              body.append(footer);
-            }
-          };
-
-          if (isExpanded) {
-            ensureBodyRendered();
-          }
-
-          trigger.addEventListener("click", () => {
-            const nextExpanded = !expandedVersions.has(entry.version);
-            if (nextExpanded) {
-              expandedVersions.add(entry.version);
-              ensureBodyRendered();
-            } else {
-              expandedVersions.delete(entry.version);
-            }
-            item.dataset.expanded = nextExpanded ? "true" : "false";
-            trigger.setAttribute("aria-expanded", String(nextExpanded));
-            body.hidden = !nextExpanded;
-            if (previewEl) previewEl.hidden = nextExpanded;
-          });
-
-          main.append(trigger, body);
-          item.append(rail, main);
-          timeline.append(item);
+        releaseTimeline.render({
+          check: latestCheckResult,
+          history: latestHistoryResult,
+          loading: historyLoading,
         });
-
-        notes.append(timeline);
-
-        if (degraded) {
-          const hint = document.createElement("p");
-          hint.className = "settings-update-notes-degraded";
-          hint.append(createRendererSettingsIcon("info", 13), messages.updateHistoryDegradedHint);
-          notes.append(hint);
-        }
       };
 
       const buildCheckedAtBadge = (
@@ -790,12 +577,67 @@ export function createUpdatesSettingsPage(
 
       let pending = false;
       let checkedStatus: UpdateStatus | null = null;
+      let waitingState: UpdateRestartWhenIdleState | null = null;
+      let waitingTasks: readonly UpdateRunningTask[] = [];
+      let waitingActionBusy = false;
+
+      const syncWaitingBroadcast = (state: UpdateRestartWhenIdleState | null): void => {
+        dispatchUpdateWaitingChanged(document.defaultView, {
+          restartWhenIdle: state,
+          version: latestCheckResult?.latestVersion ?? null,
+        });
+      };
+
+      const handleWaitingStatusResult = (result: UpdateStatusResult): void => {
+        if (isPendingStatus(result.status)) {
+          waitingState = null;
+          waitingTasks = [];
+          waitingPoll.stop();
+          syncWaitingBroadcast(null);
+          renderPendingStatus(
+            result.status,
+            statusMessage(result.status, messages) ?? messages.updatePreparing,
+          );
+          const activeClient = getClient();
+          if (activeClient) statusPoll.start(() => activeClient.readUpdateStatus());
+          return;
+        }
+        if (result.restartWhenIdle) {
+          waitingState = result.restartWhenIdle;
+          waitingTasks = result.runningTasks ?? waitingTasks;
+          syncWaitingBroadcast(waitingState);
+          const activeClient = getClient();
+          if (activeClient) showWaitingPanel(activeClient, waitingState, waitingTasks);
+          return;
+        }
+        if (result.status?.phase === "succeeded" || result.status?.phase === "failed") {
+          waitingState = null;
+          waitingTasks = [];
+          waitingPoll.stop();
+          syncWaitingBroadcast(null);
+          void load({ force: true });
+          return;
+        }
+        waitingState = null;
+        waitingTasks = [];
+        waitingPoll.stop();
+        syncWaitingBroadcast(null);
+        void load({ silent: true });
+      };
+
+      const waitingPoll = createUpdateWaitingPoll(context, {
+        onStatusResult: handleWaitingStatusResult,
+      });
+
       const statusPoll = createRendererUpdateStatusPoll(context, {
         status(status) {
           const message = statusMessage(status, messages);
           if (message) renderPendingStatus(status, message);
           if (status?.phase === "failed") void load({ recheck: status, force: true });
           if (status?.phase === "succeeded") {
+            latestCheckResult = null;
+            cache.setCheck(null);
+            checkedStatus = status;
             setMetadataLoading(false);
             currentVersionValue.textContent = `v${status.version}`;
             currentVersionValue.hidden = false;
@@ -844,15 +686,44 @@ export function createUpdatesSettingsPage(
         notes.replaceChildren();
       };
 
-      const renderRequestFailure = (error: unknown): void => {
+      const createRetryCheckButton = (): HTMLButtonElement => {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "settings-command-button settings-command-button--secondary";
+        retry.append(createRendererSettingsIcon("refresh", 16), messages.updateRetry);
+        retry.addEventListener("click", () => void load({ force: true }));
+        return retry;
+      };
+
+      const renderRequestFailure = (
+        error: unknown,
+        client: UpdatesPageClient | null = null,
+        allowRetry = false,
+      ): void => {
         console.error("codexhost update request failed", error);
+        const isTimeout = error instanceof RendererUpdateRequestTimeoutError;
+        if (
+          allowRetry &&
+          client &&
+          latestCheckResult &&
+          !latestCheckResult.error &&
+          !isPendingStatus(latestCheckResult.status)
+        ) {
+          renderCheck(latestCheckResult, client, {
+            message: isTimeout
+              ? messages.updateCheckTimeoutRetained
+              : messages.updateServiceUnavailable,
+          });
+          return;
+        }
         renderPendingStatus(
           null,
-          error instanceof RendererUpdateRequestTimeoutError
-            ? messages.updateRequestTimeout
-            : messages.updateServiceUnavailable,
+          isTimeout ? messages.updateRequestTimeout : messages.updateServiceUnavailable,
           "failed",
         );
+        if (isTimeout) {
+          panel.append(createPanelActions(document, createRetryCheckButton()));
+        }
       };
 
       const appendServiceStopOutput = (status: UpdateStatus | null): void => {
@@ -954,31 +825,199 @@ export function createUpdatesSettingsPage(
         }
       };
 
+      const showWaitingPanel = (
+        client: UpdatesPageClient,
+        waiting: UpdateRestartWhenIdleState,
+        tasks: readonly UpdateRunningTask[] = waitingTasks,
+        errorMessage?: string | null,
+      ): void => {
+        waitingState = waiting;
+        waitingTasks = tasks;
+        syncWaitingBroadcast(waiting);
+        renderUpdateWaitingPanel(panel, {
+          waiting,
+          targetVersion: latestCheckResult?.latestVersion ?? null,
+          runningTasks: tasks,
+          messages,
+          busy: waitingActionBusy,
+          error: errorMessage,
+          onRestartNow: () => {
+            if (waitingActionBusy || pending) return;
+            const autoResume = waitingState?.autoResume ?? true;
+            waitingPoll.stop();
+            waitingState = null;
+            waitingTasks = [];
+            syncWaitingBroadcast(null);
+            start(client, { autoResume });
+          },
+          onCancelWaiting: () => {
+            if (waitingActionBusy || !client.cancelRestartWhenIdle) return;
+            waitingActionBusy = true;
+            showWaitingPanel(client, waitingState ?? waiting, waitingTasks);
+            const cancelFn = client.cancelRestartWhenIdle.bind(client);
+            void runBoundedRendererUpdateRequest(() => cancelFn(), context.signal)
+              .then((result) => {
+                if (context.signal.aborted) return;
+                waitingActionBusy = false;
+                if (result.cancelled) {
+                  waitingPoll.stop();
+                  waitingState = null;
+                  waitingTasks = [];
+                  syncWaitingBroadcast(null);
+                  if (latestCheckResult) {
+                    renderCheck({ ...latestCheckResult, restartWhenIdle: null }, client);
+                  } else {
+                    void load({ silent: true });
+                  }
+                  return;
+                }
+                void runBoundedRendererUpdateRequest(
+                  () => client.readUpdateStatus(),
+                  context.signal,
+                )
+                  .then((statusResult) => {
+                    if (context.signal.aborted) return;
+                    handleWaitingStatusResult(statusResult);
+                    if (waitingState) waitingPoll.start(() => client.readUpdateStatus());
+                  })
+                  .catch((error) => {
+                    if (context.signal.aborted) return;
+                    const msg =
+                      error instanceof RendererUpdateRequestTimeoutError
+                        ? messages.updateRequestTimeout
+                        : messages.updateServiceUnavailable;
+                    showWaitingPanel(client, waitingState ?? waiting, waitingTasks, msg);
+                    waitingPoll.start(() => client.readUpdateStatus());
+                  });
+              })
+              .catch((error) => {
+                if (context.signal.aborted) return;
+                waitingActionBusy = false;
+                const msg =
+                  error instanceof RendererUpdateRequestTimeoutError
+                    ? messages.updateRequestTimeout
+                    : messages.updateServiceUnavailable;
+                showWaitingPanel(client, waitingState ?? waiting, waitingTasks, msg);
+              });
+          },
+        });
+      };
+
+      const startWaitingWhenIdle = (client: UpdatesPageClient, autoResume: boolean): void => {
+        if (pending || !client.restartWhenIdle) return;
+        pending = true;
+        const requestLoadToken = loadToken;
+        const restartWhenIdleFn = client.restartWhenIdle.bind(client);
+        void context.runLatest(
+          (signal) =>
+            runBoundedRendererUpdateRequest(() => restartWhenIdleFn({ autoResume }), signal),
+          {
+            success(result) {
+              pending = false;
+              showWaitingPanel(client, result.restartWhenIdle, waitingTasks);
+              waitingPoll.start(() => client.readUpdateStatus());
+            },
+            failure(error) {
+              pending = false;
+              if (
+                error instanceof RendererUpdateRequestTimeoutError ||
+                error instanceof RendererRequestTransportError
+              ) {
+                void runBoundedRendererUpdateRequest(
+                  () => client.readUpdateStatus(),
+                  context.signal,
+                )
+                  .then((statusResult) => {
+                    if (context.signal.aborted || pending || loadToken !== requestLoadToken) return;
+                    if (statusResult.restartWhenIdle || isPendingStatus(statusResult.status)) {
+                      handleWaitingStatusResult(statusResult);
+                      if (waitingState) waitingPoll.start(() => client.readUpdateStatus());
+                      return;
+                    }
+                    renderRequestFailure(error, client, true);
+                  })
+                  .catch(() => {
+                    if (context.signal.aborted || pending || loadToken !== requestLoadToken) return;
+                    renderRequestFailure(error, client, true);
+                  });
+                return;
+              }
+              renderRequestFailure(error, client, true);
+            },
+          },
+        );
+      };
+
       let confirming = false;
-      const requestStart = (client: UpdatesPageClient, fallbackRunningTaskCount: number): void => {
+      const requestStart = (
+        client: UpdatesPageClient,
+        fallbackRunningTaskCount: number,
+        fallbackRunningTasks: readonly UpdateRunningTask[] = [],
+      ): void => {
         if (pending || confirming) return;
         confirming = true;
         void (async () => {
           try {
             let latestRunningTaskCount = fallbackRunningTaskCount;
+            let latestRunningTasks: readonly UpdateRunningTask[] = fallbackRunningTasks;
             try {
               const fresh = await runBoundedRendererUpdateRequest(
                 () => client.checkUpdate(),
                 context.signal,
               );
               if (context.signal.aborted) return;
-              if (fresh) latestRunningTaskCount = fresh.runningTaskCount ?? 0;
+              if (fresh) {
+                latestRunningTaskCount = fresh.runningTaskCount ?? 0;
+                latestRunningTasks = fresh.runningTasks ?? [];
+              }
             } catch {
               if (context.signal.aborted) return;
             }
-            if (latestRunningTaskCount > 0) {
-              const confirmed = await confirmUpdateWithRunningTasks(
+            if (latestRunningTaskCount > 0 || latestRunningTasks.length > 0) {
+              waitingTasks = latestRunningTasks;
+              const choice = await confirmUpdateWithRunningTasks(
                 context.content,
                 messages,
                 context.signal,
-                latestRunningTaskCount,
+                {
+                  runningTaskCount: latestRunningTaskCount,
+                  runningTasks: latestRunningTasks,
+                  targetVersion: latestCheckResult?.latestVersion ?? null,
+                  supportsRestartWhenIdle: typeof client.restartWhenIdle === "function",
+                  pollTasks: async () => {
+                    try {
+                      const statusResult = await client.readUpdateStatus();
+                      if (
+                        statusResult.runningTaskCount !== undefined ||
+                        statusResult.runningTasks !== undefined
+                      ) {
+                        return {
+                          runningTaskCount: statusResult.runningTaskCount,
+                          runningTasks: statusResult.runningTasks,
+                        };
+                      }
+                    } catch {
+                      // Fall back to checkUpdate when status endpoint is unavailable.
+                    }
+                    const refreshed = await client.checkUpdate();
+                    return refreshed
+                      ? {
+                          runningTaskCount: refreshed.runningTaskCount,
+                          runningTasks: refreshed.runningTasks,
+                        }
+                      : null;
+                  },
+                },
               );
-              if (!confirmed || context.signal.aborted) return;
+              if (choice.action === "cancel" || context.signal.aborted) return;
+              if (choice.action === "when-idle" && client.restartWhenIdle) {
+                startWaitingWhenIdle(client, choice.autoResume);
+                return;
+              }
+              if (!context.signal.aborted) {
+                start(client, { autoResume: choice.autoResume });
+              }
+              return;
             }
             if (!context.signal.aborted) start(client);
           } finally {
@@ -987,13 +1026,21 @@ export function createUpdatesSettingsPage(
         })();
       };
 
-      const start = (client: UpdatesPageClient): void => {
+      const start = (client: UpdatesPageClient, params?: UpdateStartParams): void => {
         if (pending) return;
         pending = true;
+        waitingPoll.stop();
+        waitingState = null;
+        waitingTasks = [];
+        syncWaitingBroadcast(null);
         const previousStatus = checkedStatus;
         renderPendingStatus(null, messages.updatePreparing);
         void context.runLatest(
-          (signal) => runBoundedRendererUpdateRequest(() => client.startUpdate(), signal),
+          (signal) =>
+            runBoundedRendererUpdateRequest(
+              () => (params ? client.startUpdate(params) : client.startUpdate()),
+              signal,
+            ),
           {
             success(result) {
               pending = false;
@@ -1019,7 +1066,11 @@ export function createUpdatesSettingsPage(
         );
       };
 
-      const renderCheck = (result: UpdateCheckResult | null, client: UpdatesPageClient): void => {
+      const renderCheck = (
+        result: UpdateCheckResult | null,
+        client: UpdatesPageClient,
+        refreshFailure?: { readonly message: string },
+      ): void => {
         if (result === null) {
           renderUnavailable(messages.runtimeCapabilityNotInstalled);
           return;
@@ -1065,10 +1116,24 @@ export function createUpdatesSettingsPage(
 
         const operationMessage = statusMessage(result.status, messages);
         if (isPendingStatus(result.status)) {
+          waitingPoll.stop();
+          waitingState = null;
+          syncWaitingBroadcast(null);
           renderPendingStatus(result.status, operationMessage ?? messages.updatePreparing);
           statusPoll.start(() => client.readUpdateStatus());
           renderReleaseTimeline();
           return;
+        }
+        if (result.restartWhenIdle) {
+          showWaitingPanel(client, result.restartWhenIdle, result.runningTasks ?? []);
+          waitingPoll.start(() => client.readUpdateStatus());
+          renderReleaseTimeline();
+          return;
+        }
+        waitingPoll.stop();
+        if (waitingState) {
+          waitingState = null;
+          syncWaitingBroadcast(null);
         }
         const failedStatus = result.status?.phase === "failed" ? result.status : null;
         const warningStatus =
@@ -1099,6 +1164,7 @@ export function createUpdatesSettingsPage(
           result.updateAvailable &&
           result.backgroundPhase === "failed";
         const runningTaskCount = result.runningTaskCount ?? 0;
+        const runningTasks = result.runningTasks ?? [];
 
         const view = result.error
           ? "error"
@@ -1118,6 +1184,7 @@ export function createUpdatesSettingsPage(
         setManualFallback(view === "error" || view === "failed");
 
         const inlineUpdate =
+          !refreshFailure &&
           !result.error &&
           !warningStatus &&
           !actionableStatus &&
@@ -1220,6 +1287,8 @@ export function createUpdatesSettingsPage(
           error.className = "settings-update-error";
           error.textContent = result.error;
           panel.append(error);
+        } else if (refreshFailure) {
+          appendUpdateText(refreshFailure.message, "settings-update-error");
         }
         const manualDownload = warningStatus ? null : rollbackDownload(actionableStatus);
         const buttons: HTMLElement[] = manualDownload ? [manualDownload] : [];
@@ -1229,7 +1298,7 @@ export function createUpdatesSettingsPage(
           retry.className = "settings-command-button";
           retry.append(createRendererSettingsIcon("refresh", 16), messages.updateRetry);
           retry.addEventListener("click", () => {
-            if (result.installationAvailable) requestStart(client, runningTaskCount);
+            if (result.installationAvailable) requestStart(client, runningTaskCount, runningTasks);
             else void load({ force: true });
           });
           buttons.push(retry);
@@ -1247,16 +1316,13 @@ export function createUpdatesSettingsPage(
                 ? messages.updateRestartToUpdate
                 : messages.updateAndRestart,
           );
-          update.addEventListener("click", () => requestStart(client, runningTaskCount));
+          update.addEventListener("click", () =>
+            requestStart(client, runningTaskCount, runningTasks),
+          );
           buttons.push(update);
         }
-        if (result.error) {
-          const retry = document.createElement("button");
-          retry.type = "button";
-          retry.className = "settings-command-button settings-command-button--secondary";
-          retry.append(createRendererSettingsIcon("refresh", 16), messages.updateRetry);
-          retry.addEventListener("click", () => void load({ force: true }));
-          buttons.push(retry);
+        if (result.error || (refreshFailure && !backgroundFailed)) {
+          buttons.push(createRetryCheckButton());
         }
         if (buttons.length > 0) panel.append(createPanelActions(document, ...buttons));
         renderReleaseTimeline();
@@ -1364,7 +1430,7 @@ export function createUpdatesSettingsPage(
                 }
                 setMetadataLoading(false);
                 restoreMetadata();
-                if (!recheck) renderRequestFailure(error);
+                if (!recheck) renderRequestFailure(error, client, true);
               },
             },
           )
@@ -1388,12 +1454,19 @@ export function createUpdatesSettingsPage(
 
       const initialClient = getClient();
       if (initialClient && latestCheckResult) {
-        // Instant paint from session cache without blocking skeleton or spinner.
+        // Instant paint from session/localStorage cache without blocking skeleton or spinner.
         renderCheck(latestCheckResult, initialClient);
         loadReleaseHistory(initialClient, false);
+        recoveryBanner.refresh();
         void load({ silent: true });
       } else {
-        if (initialClient) loadReleaseHistory(initialClient, false);
+        if (latestHistoryResult && latestHistoryResult.releases.length > 0) {
+          renderReleaseTimeline();
+        }
+        if (initialClient) {
+          loadReleaseHistory(initialClient, false);
+          recoveryBanner.refresh();
+        }
         void load();
       }
 
@@ -1402,6 +1475,7 @@ export function createUpdatesSettingsPage(
           document.defaultView?.clearTimeout(copyResetTimer);
           copyResetTimer = undefined;
         }
+        waitingPoll.dispose();
         statusPoll.dispose();
       };
     },

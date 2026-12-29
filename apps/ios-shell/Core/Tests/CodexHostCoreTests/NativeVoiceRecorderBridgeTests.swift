@@ -5,7 +5,7 @@ import Testing
 
 @Suite("Native Voice Recorder Bridge")
 struct NativeVoiceRecorderBridgeTests {
-    @Test func documentStartScriptInjectsFrozenVoiceRecorderBridge() {
+    @Test func documentStartScriptInjectsFrozenVoiceRecorderBridge() throws {
         let origin = Origin.parse("http://192.168.1.20:4400")!
         let script = NativeBridgeScript.makeDocumentStartScript(
             initialHostName: "Local Mac",
@@ -65,6 +65,10 @@ struct NativeVoiceRecorderBridgeTests {
         context.evaluateScript("""
         var results = { startOk: false, startErrCode: "", startErrIsError: false, stopRes: null, cancelOk: false };
         var levels = [];
+        var finished = [];
+        var removeFinished = window.__codexhostMobileVoiceRecorder.onCaptureFinished(function (seconds) {
+          finished.push(seconds);
+        });
         var errors = [];
         var unsubLevel = window.__codexhostMobileVoiceRecorder.onLevel(function (lvl) {
           levels.push(lvl);
@@ -96,7 +100,7 @@ struct NativeVoiceRecorderBridgeTests {
         #expect(context.exception == nil)
 
         let messages = context.evaluateScript("postedMessages")?.toArray() as? [[String: Any]] ?? []
-        #expect(messages.count == 4)
+        try #require(messages.count == 4)
         #expect(messages[0]["action"] as? String == "voiceRecorderStart")
         #expect(messages[0]["audioFormat"] as? String == "native")
         #expect(messages[1]["action"] as? String == "voiceRecorderStart")
@@ -139,6 +143,13 @@ struct NativeVoiceRecorderBridgeTests {
                 payloadJSON: #"{"type":"level","level":-0.5}"#
             )
         )
+        let finished = NativeBridgeScript.makeVoiceRecorderEventDispatchScript(
+            payloadJSON: #"{"type":"captureFinished","seconds":7}"#
+        )
+        context.evaluateScript(finished)
+        context.evaluateScript("removeFinished(); removeFinished();")
+        context.evaluateScript(finished)
+        #expect(context.evaluateScript("finished.join(',')")?.toString() == "7")
         context.evaluateScript("unsubLevel(); unsubLevel();")
         context.evaluateScript(
             NativeBridgeScript.makeVoiceRecorderEventDispatchScript(

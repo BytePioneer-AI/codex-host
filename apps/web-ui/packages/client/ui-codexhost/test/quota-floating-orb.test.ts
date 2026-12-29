@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -235,6 +237,73 @@ describe("QuotaFloatingOrb notification refresh", () => {
     });
     expect(calls).toEqual([CREDENTIAL_ENABLED, CREDENTIAL_ENABLED]);
   });
+
+  it("defers the initial startup fetch when Settings is already open and caps inspect concurrency to <= 2", async () => {
+    api.listHarnessAccountSources.mockResolvedValueOnce({
+      sources: ["h1", "h2", "h3", "h4", "h5"].map((id) => ({
+        harnessId: id,
+        harnessName: id.toUpperCase(),
+      })),
+    });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const resolvers: Array<() => void> = [];
+    api.inspectHarnessAccount.mockImplementation((harnessId: string) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise((resolve) => {
+        resolvers.push(() => {
+          inFlight -= 1;
+          resolve({
+            harnessId,
+            harnessName: harnessId.toUpperCase(),
+            account: {
+              label: harnessId,
+              credits: { usedPercent: 25, periodType: "weekly" as const },
+            },
+          });
+        });
+      });
+    });
+
+    setSettingsOpen(true);
+    act(() => {
+      root.render(
+        createElement(QuotaFloatingOrb, {
+          connection: {
+            state: { getSnapshot: () => "connected", subscribe: () => () => undefined },
+          },
+          openSection: () => undefined,
+          subscribeHarnessAccountsChanged: () => () => undefined,
+          t: (key: string) => key,
+        } as unknown as ComponentProps<typeof QuotaFloatingOrb>),
+      );
+    });
+
+    // Startup delay fires while Settings is open -> must defer without calling inspectHarnessAccount.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(INITIAL_FETCH_DELAY_MS);
+      await settleFetch();
+    });
+    expect(api.inspectHarnessAccount).not.toHaveBeenCalled();
+
+    // Closing Settings replays the deferred fetch with concurrency capped at 2.
+    await act(async () => {
+      setSettingsOpen(false);
+      await settleFetch();
+    });
+    expect(maxInFlight).toBeLessThanOrEqual(2);
+    expect(resolvers.length).toBeLessThanOrEqual(2);
+
+    while (resolvers.length > 0) {
+      await act(async () => {
+        resolvers.shift()?.();
+        await settleFetch();
+      });
+    }
+    expect(api.inspectHarnessAccount).toHaveBeenCalledTimes(5);
+    expect(maxInFlight).toBeLessThanOrEqual(2);
+  });
 });
 
 describe("QuotaFloatingOrb hidden-account probing", () => {
@@ -440,5 +509,21 @@ describe("QuotaFloatingOrb right-sidebar edge avoidance", () => {
     const dock = container.querySelector<HTMLDivElement>('[data-quota-orb="dock"]');
     expect(dock?.dataset.edge).toBe("left");
     expect(dock?.dataset.sidebarAvoid).toBeUndefined();
+  });
+
+  it("leaves only the 4px edge handle visible when recessing away from the right sidebar", () => {
+    const cssText = readFileSync(
+      resolve(__dirname, "../src/client/QuotaFloatingOrb.module.css"),
+      "utf8",
+    ).replace(/\/\*[\s\S]*?\*\//gu, "");
+    // The dock keeps a 12px right gutter, so the capsule must travel 100% + 8px to leave
+    // only its 4px left padding (the edge handle) inside the viewport.
+    const avoidRule = cssText.match(
+      /\.dock\[data-edge="right"\]\[data-sidebar-avoid="true"\]\[data-mode="tucked"\]\s+\.dockSurface\s*\{([^}]*)\}/u,
+    );
+    expect(avoidRule?.[1]).toMatch(/transform:\s*translateX\(calc\(100% \+ 8px\)\)/u);
+    expect(cssText).toMatch(
+      /\.dock\[data-edge="right"\]\[data-mode="tucked"\]\s*\{\s*padding:\s*0 12px 0 6px;/u,
+    );
   });
 });

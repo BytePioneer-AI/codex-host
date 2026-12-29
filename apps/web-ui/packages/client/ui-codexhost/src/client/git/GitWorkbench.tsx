@@ -524,23 +524,31 @@ export function GitWorkbench({
     repoByRoot,
   ]);
 
-  // Initial fetch & fetch when the Git tab becomes visible.
+  // Initial fetch & throttled refresh when an already-loaded Git tab becomes visible again.
   useEffect(() => {
     if (!isVisible) return;
+    const controller = new AbortController();
     const current = store.getSnapshot(sessionId);
-    void store
-      .refreshStatus(sessionId, {
-        silent: current.status !== undefined,
-        refreshDiff: current.selectedTarget !== undefined,
-      })
-      .then((st) => {
-        if (st?.isGitRepo && !store.getSnapshot(sessionId).stashesLoaded) {
-          void store.loadStashes(sessionId, { silent: true });
-        }
-      });
+    const request =
+      current.status !== undefined
+        ? store.refreshStatusThrottled(sessionId, { signal: controller.signal })
+        : store.refreshStatus(sessionId, {
+            silent: false,
+            refreshDiff: current.selectedTarget !== undefined,
+            signal: controller.signal,
+          });
+    void request.then((st) => {
+      if (controller.signal.aborted) return;
+      if (st?.isGitRepo && !store.getSnapshot(sessionId).stashesLoaded) {
+        void store.loadStashes(sessionId, { silent: true });
+      }
+    });
     if (current.activeSection === "commits" && !current.commitsLoaded && !current.commitsLoading) {
       void store.loadCommits(sessionId);
     }
+    return () => {
+      controller.abort();
+    };
   }, [isVisible, sessionId, store]);
 
   // Register right-sidebar native refresh command (Cmd/Ctrl+R).

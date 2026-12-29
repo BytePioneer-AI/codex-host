@@ -2,13 +2,9 @@
 import type { PropsRuntime, SlotHookFactory } from "@deepseek-ai/dsh-client-ui-slots";
 import type { UseSidebarRightTabInfo } from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type { RefCallback } from "react";
+import type { DocumentTextPage } from "../text/lines.ts";
 
-/** One loaded text window, retaining source line positions. */
-export interface DocumentTextPage {
-  readonly offset: number;
-  readonly text: string;
-  readonly lines: number;
-}
+export type { DocumentTextPage } from "../text/lines.ts";
 
 /**
  * Ordinary file contents, or a request for the selected renderer to load its content.
@@ -21,7 +17,14 @@ export type DocumentContent =
       readonly pages: readonly DocumentTextPage[];
       readonly eof: boolean;
     }
-  | { readonly kind: "bytes"; readonly data: Uint8Array<ArrayBuffer> }
+  | {
+      readonly kind: "bytes";
+      readonly data: Uint8Array<ArrayBuffer>;
+      /** Host path used to resolve relative references. */
+      readonly absolutePath?: string;
+      /** Mark the document stale, respecting its auto-refresh setting. */
+      readonly changed?: () => void;
+    }
   | {
       readonly kind: "renderer";
       /** Changes on reload or implementation replacement; retained contents belong to one revision. */
@@ -37,7 +40,7 @@ export type DocumentContent =
 /** Content and viewing inputs shared by document bodies and nested PDF presentation. */
 export interface DocumentBodyOwner {
   /** Observe a file read by this renderer. @param address - complete file resource address. */
-  readonly addResource: (address: string) => void;
+  readonly addResource: (address: string, version?: string | null) => void;
   /** Replace this renderer's dependencies. @param addresses - complete file resource addresses. */
   readonly setResources: (addresses: readonly string[]) => void;
   /** Original file address, also readable through the standard useResource hook. */

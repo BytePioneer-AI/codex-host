@@ -150,7 +150,7 @@ export function startConsoleApp(document: Document): void {
     subscribeHarnessInspectionChanged,
   );
   const updateClient = consoleUpdateClient();
-  const updateCache = createRendererUpdatePageCache();
+  const updateCache = createRendererUpdatePageCache({ persist: true });
   const remoteConnections = createConsoleRemoteConnections(manager);
   const settingsPages = createDefaultRendererSettingsPages(
     settingsMessages,

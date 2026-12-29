@@ -65,7 +65,7 @@ interface WebSettingsMountOptions {
 
 let sharedConnectionDiagnostics: RendererConnectionDiagnostics | null = null;
 let sharedInstallationCache: CliInstallationCache | undefined;
-const sharedUpdatePageCache = createRendererUpdatePageCache();
+const sharedUpdatePageCache = createRendererUpdatePageCache({ persist: true });
 
 function getWebConnectionDiagnostics(
   client: RendererModelClient,
@@ -162,8 +162,26 @@ function mount(pageId: string, host: HTMLElement, options: WebSettingsMountOptio
     listReleaseHistory: (params?: { force?: boolean; limit?: number }) =>
       modelClient.listReleaseHistory?.(params) ??
       Promise.resolve({ releases: [], fetchedAt: null, degraded: true }),
-    startUpdate: () => modelClient.startUpdate(),
+    startUpdate: (params?: { autoResume?: boolean }) => modelClient.startUpdate(params),
     readUpdateStatus: () => modelClient.readUpdateStatus(),
+    ...(modelClient.restartWhenIdle && {
+      restartWhenIdle: (params?: { autoResume?: boolean }) => modelClient.restartWhenIdle!(params),
+    }),
+    ...(modelClient.cancelRestartWhenIdle && {
+      cancelRestartWhenIdle: () => modelClient.cancelRestartWhenIdle!(),
+    }),
+    ...(modelClient.readUpdateRecovery && {
+      readUpdateRecovery: () => modelClient.readUpdateRecovery!(),
+    }),
+    ...(modelClient.dismissUpdateRecovery && {
+      dismissUpdateRecovery: () => modelClient.dismissUpdateRecovery!(),
+    }),
+    ...(modelClient.readUpdatePreferences && {
+      readUpdatePreferences: modelClient.readUpdatePreferences,
+    }),
+    ...(modelClient.setUpdatePreferences && {
+      setUpdatePreferences: modelClient.setUpdatePreferences,
+    }),
     getReleaseAnnouncement: (params?: { manual?: boolean }) =>
       modelClient.getReleaseAnnouncement?.(params) ?? Promise.resolve(null),
   };

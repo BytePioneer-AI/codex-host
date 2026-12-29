@@ -34,6 +34,7 @@ import {
   groupMessageSchema,
   hostThreadIdSchema,
   parseUiCardReceiptMessage,
+  parseUiCardReceiptMessages,
   summarizeUiCardSubmission,
   uiCardAssetIdSchema,
   uiCardDecidePayloadSchema,
@@ -371,24 +372,24 @@ describe("ui-cards shared contracts", () => {
     expect(summarizeUiCardSubmission(expired)).toBe("Expired (withdrawn)");
   });
 
-  it("parses 1:1 UI Card receipt envelopes while ignoring plain messages", () => {
-    const submitted = parseUiCardReceiptMessage(
-      [
-        UI_CARD_RECEIPT_HEADER,
-        "cardId: card-df7d3efc",
-        "title: 定时任务巡检策略",
-        "status: submitted",
-        "summary: 每 50 分钟（28 次/天）",
-        'value: {"intervalMinutes":50}',
-        "summaryLine: 每 50 分钟（28 次/天） · 仅工作日白天执行",
-      ].join("\n"),
-    );
+  it("parses bare and mailbox-wrapped 1:1 UI Card receipt envelopes without swallowing mixed mail", () => {
+    const bareSubmittedText = [
+      UI_CARD_RECEIPT_HEADER,
+      "cardId: card-df7d3efc",
+      "title: 定时任务巡检策略",
+      "status: submitted",
+      "summary: 每 50 分钟（28 次/天）",
+      'value: {"intervalMinutes":50}',
+      "summaryLine: 每 50 分钟（28 次/天） · 仅工作日白天执行",
+    ].join("\n");
+    const submitted = parseUiCardReceiptMessage(bareSubmittedText);
     expect(submitted).toEqual({
       cardId: "card-df7d3efc",
       title: "定时任务巡检策略",
       status: "submitted",
       summary: "每 50 分钟（28 次/天） · 仅工作日白天执行",
     });
+    expect(parseUiCardReceiptMessages(bareSubmittedText)).toEqual([submitted]);
 
     const dismissed = parseUiCardReceiptMessage(
       [
@@ -406,7 +407,71 @@ describe("ui-cards shared contracts", () => {
       status: "dismissed",
     });
 
+    // Single receipt wrapped in `[codexhost mailbox]`
+    const singleMailbox = [
+      "[codexhost mailbox] Messages sent to you while you were busy, oldest first:",
+      "",
+      "--- From an unidentified sender, sent 3 min ago ---",
+      bareSubmittedText,
+    ].join("\n");
+    expect(parseUiCardReceiptMessage(singleMailbox)).toEqual(submitted);
+    expect(parseUiCardReceiptMessages(singleMailbox)).toEqual([submitted]);
+
+    // Multiple consecutive receipts wrapped in one `[codexhost mailbox]`
+    const secondReceiptText = [
+      UI_CARD_RECEIPT_HEADER,
+      "cardId: card-second",
+      "title: Theme layout",
+      "status: submitted",
+      "selectedOptionId: opt-b",
+      "selectedLabel: Option B",
+      "summaryLine: Option B — Ship with rounded corners",
+    ].join("\n");
+    const multiMailbox = [
+      "[codexhost mailbox] Messages sent to you while you were busy, oldest first:",
+      "",
+      "--- From an unidentified sender, sent 3 min ago ---",
+      bareSubmittedText,
+      "",
+      "--- From an unidentified sender, sent 12 s ago (merged 2 updates) ---",
+      secondReceiptText,
+    ].join("\n");
+    expect(parseUiCardReceiptMessages(multiMailbox)).toEqual([
+      submitted,
+      {
+        cardId: "card-second",
+        title: "Theme layout",
+        status: "submitted",
+        summary: "Option B — Ship with rounded corners",
+      },
+    ]);
+    expect(parseUiCardReceiptMessage(multiMailbox)).toEqual(submitted);
+
+    // Mixed mailbox containing a receipt and a normal message must NEVER be parsed as receipt-only
+    const mixedMailbox = [
+      "[codexhost mailbox] Messages sent to you while you were busy, oldest first:",
+      "",
+      "--- From an unidentified sender, sent 3 min ago ---",
+      bareSubmittedText,
+      "",
+      "--- From [Peer](thread://thread-peer), sent 5 s ago ---",
+      "Please also review the follow-up diff.",
+    ].join("\n");
+    expect(parseUiCardReceiptMessage(mixedMailbox)).toBeNull();
+    expect(parseUiCardReceiptMessages(mixedMailbox)).toBeNull();
+
+    // Ordinary mailbox message without any receipt stays null
+    const plainMailbox = [
+      "[codexhost mailbox] Messages sent to you while you were busy, oldest first:",
+      "",
+      "--- From [Peer](thread://thread-peer), sent 5 s ago ---",
+      "Just checking in.",
+    ].join("\n");
+    expect(parseUiCardReceiptMessage(plainMailbox)).toBeNull();
+    expect(parseUiCardReceiptMessages(plainMailbox)).toBeNull();
+
     expect(parseUiCardReceiptMessage("hello world")).toBeNull();
+    expect(parseUiCardReceiptMessages("hello world")).toBeNull();
   });
 
   it("validates spec payloads covering all 19 node types and enforces hard resource limits", () => {

@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { filterAmbientNodeWarnings, sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
 
 import {
+  DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS,
   deepSeekEnvironment,
   deepSeekProcessInvocation,
   killDeepSeekProcessTree,
@@ -76,7 +77,7 @@ export interface DeepSeekGenerationProbeDependencies {
       windowsVerbatimArguments?: boolean;
     },
   ): ChildProcess;
-  terminateProcessTree(child: ChildProcess, timeoutMs: number): void;
+  terminateProcessTree(child: ChildProcess, timeoutMs: number): void | Promise<void>;
 }
 
 // `dsh --version` competes with the rest of startup for CPU and disk; 5 s was not always enough.
@@ -94,7 +95,7 @@ const SEMVER_PATTERN = new RegExp(
   "u",
 );
 
-export const DEEPSEEK_NEWEST_VERIFIED_VERSION = "0.3.0-rc.5";
+export const DEEPSEEK_NEWEST_VERIFIED_VERSION = "0.4.0-rc.1";
 /** Releases that passed the fixed-tag audit and the real CLI Gate, oldest first. */
 export const DEEPSEEK_VERIFIED_VERSIONS: readonly string[] = [
   "0.1.7-rc.1",
@@ -115,6 +116,7 @@ export const DEEPSEEK_VERIFIED_VERSIONS: readonly string[] = [
   "0.3.0-rc.2",
   "0.3.0-rc.3",
   "0.3.0-rc.4",
+  "0.3.0-rc.5",
   DEEPSEEK_NEWEST_VERIFIED_VERSION,
 ] as const;
 
@@ -339,7 +341,7 @@ async function terminateVersionProcess(
   const deadline = Date.now() + cleanupTimeoutMs;
   const failures: Error[] = [];
   try {
-    dependencies.terminateProcessTree(child, cleanupTimeoutMs);
+    await dependencies.terminateProcessTree(child, cleanupTimeoutMs);
   } catch (error) {
     failures.push(error instanceof Error ? error : new Error(String(error)));
   }
@@ -542,7 +544,10 @@ export async function probeDeepSeekExecutableGeneration(
     MAX_TIMER_MILLISECONDS,
   );
   const cleanupTimeoutMs = positiveSafeInteger(
-    options.cleanupTimeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS,
+    options.cleanupTimeoutMs ??
+      (process.platform === "win32"
+        ? DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS
+        : DEFAULT_CLEANUP_TIMEOUT_MS),
     "cleanupTimeoutMs",
     MAX_TIMER_MILLISECONDS,
   );

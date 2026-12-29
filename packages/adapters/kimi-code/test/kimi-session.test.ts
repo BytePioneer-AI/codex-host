@@ -217,17 +217,13 @@ describe("KimiSession", () => {
       }
     });
 
-    it("updates command catalog dynamically on commands.update event", async () => {
+    it("updates session command catalog as live and excludes blocked commands on commands.update", async () => {
       const transport = new MockKimiTransport();
-      let lastCatalog: unknown = null;
       const session = new KimiSession({
         transport,
         sessionId: "session-123",
         cwd: "D:/project",
         initialState: {},
-        onCommandsUpdate: (catalog) => {
-          lastCatalog = catalog;
-        },
       });
 
       transport.sessionEventHandler?.({
@@ -235,29 +231,38 @@ describe("KimiSession", () => {
         commands: [
           { name: "/compact", description: "Compact context", input: { hint: "prompt" } },
           { name: "clear", description: "Clear context", input: null },
+          { name: "export", description: "Export session", input: null },
         ],
       });
 
-      expect(lastCatalog).toBeDefined();
       const listResult = await session.commands.list();
       expect(listResult.ok).toBe(true);
       if (listResult.ok) {
-        expect(listResult.value.commands).toHaveLength(2);
-        expect(listResult.value.commands[0]).toEqual({
-          id: "compact",
-          invocation: "/compact",
-          label: "compact",
-          description: "Compact context",
-          argumentMode: "text",
-        });
-        expect(listResult.value.commands[1]).toEqual({
-          id: "clear",
-          invocation: "/clear",
-          label: "clear",
-          description: "Clear context",
-          argumentMode: "none",
-        });
+        expect(listResult.value.source).toBe("live");
+        expect(listResult.value.commands).toEqual([
+          {
+            id: "compact",
+            invocation: "/compact",
+            label: "compact",
+            description: "Compact context",
+            argumentMode: "text",
+          },
+          {
+            id: "export",
+            invocation: "/export",
+            label: "export",
+            description: "Export session",
+            argumentMode: "none",
+          },
+        ]);
       }
+
+      const blocked = await session.commands.execute({
+        commandId: "clear",
+        turnId: hostTurnIdSchema.parse("turn-clear-blocked"),
+      });
+      expect(blocked.ok).toBe(false);
+      if (!blocked.ok) expect(blocked.error.code).toBe("invalidRequest");
     });
 
     it("executes command as slash prompt with text arguments", async () => {

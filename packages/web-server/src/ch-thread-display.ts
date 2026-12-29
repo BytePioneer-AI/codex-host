@@ -1,6 +1,6 @@
 import { externalImportHistoryItems } from "./ch-external-import-history.ts";
 import { conversationItems } from "./ch-file-operations.ts";
-import { isNativeResumeMessage } from "./ch-resume.ts";
+import { isAutoResumeMessage, isNativeResumeMessage } from "./ch-resume.ts";
 import { isFinishedTurnStatus, type ChItem, type ChTurn } from "./ch-thread-types.ts";
 import { nativeBrowserCommentary } from "./native-browser-commentary.ts";
 import { nativeHeartbeatText } from "./native-heartbeat.ts";
@@ -10,10 +10,10 @@ export const REALTIME_HANDOFF = Symbol("realtime handoff");
 type DisplayItem = ChItem & { [REALTIME_HANDOFF]?: true };
 
 export function displayItems(turn: ChTurn, harnessId: string): DisplayItem[] {
-  const items = conversationItems(turn);
+  const items = conversationItems(turn).filter((item) => !isAutoResumeMessage(item));
   if (harnessId !== "codex") return items;
   const visible = externalImportHistoryItems(turn, items).flatMap((item) => {
-    if (isNativeResumeMessage(item)) return [];
+    if (isNativeResumeMessage(item) || isAutoResumeMessage(item)) return [];
     const speech = nativeRealtimeInput(item);
     if (speech.kind === "internal") return [];
     return [

@@ -24,6 +24,7 @@ import {
   SettingsPage,
   SettingsRow,
   Skeleton,
+  Switch,
   SlidingTabs,
   relativeTime,
   settingsControlStyles,
@@ -31,7 +32,7 @@ import {
   UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import type { WebAccessState } from "@codexhost/shared-contracts";
+import type { WebAccessState, WebProjectLink } from "@codexhost/shared-contracts";
 import { ApiError } from "./api.ts";
 import { AutostartControl, useDirectRestart } from "./BackgroundControls.tsx";
 import {
@@ -45,7 +46,13 @@ import { setSelfHostedRelayUpdateAvailable } from "./update-badge-store.ts";
 import { RelayMigrationBanner } from "./RelayMigrationBanner.tsx";
 import { RelayMigrationModal } from "./RelayMigrationModal.tsx";
 import { subscribeRelayStateChanged } from "./relay-migration-events.ts";
+import {
+  clearCachedWebAccessState,
+  getCachedWebAccessState,
+  setCachedWebAccessState,
+} from "./connect-devices-cache.ts";
 import { ConnectionCard } from "./ConnectionCard.tsx";
+import { ProjectLinkRow } from "./ProjectLinkRow.tsx";
 import { MobileGuideCard } from "./MobileGuideCard.tsx";
 import {
   clearRemotePeersCache,
@@ -69,7 +76,7 @@ export {
 };
 
 type Translate = PropsLocale<"codexhostImport">["t"];
-type ConfirmKind = "regenerate" | "stop" | "signOut";
+type ConfirmKind = "regenerate" | "stop" | "signOut" | WebProjectLink;
 type View =
   | { kind: "loading" }
   | { kind: "ready"; data: WebAccessState }
@@ -145,7 +152,12 @@ function ShareThisComputerPanel({
   readonly onWebNotRunning?: (() => void) | undefined;
 }): ReactNode {
   const adapter = useConnectDevicesAdapter();
-  const [view, setView] = useState<View>({ kind: "loading" });
+  const [view, setView] = useState<View>(() => {
+    const cached = getCachedWebAccessState(adapter.host);
+    return cached ? { kind: "ready", data: cached } : { kind: "loading" };
+  });
+  const hasReadyDataRef = useRef(view.kind === "ready");
+  hasReadyDataRef.current = view.kind === "ready";
   const [remote, setRemote] = useState(false);
   const [confirming, setConfirming] = useState<ConfirmKind | null>(null);
   const [v2MigrationOpen, setV2MigrationOpen] = useState(false);
@@ -160,16 +172,24 @@ function ShareThisComputerPanel({
   const helpPanelId = useId();
   const requestSeqRef = useRef(0);
   const appliedSeqRef = useRef(0);
-  const restored = useCallback((data: WebAccessState) => {
-    appliedSeqRef.current = ++requestSeqRef.current;
-    setView({ kind: "ready", data });
-  }, []);
-  const applyIfLatest = useCallback((seq: number, data: WebAccessState) => {
-    if (seq > appliedSeqRef.current) {
-      appliedSeqRef.current = seq;
+  const restored = useCallback(
+    (data: WebAccessState) => {
+      appliedSeqRef.current = ++requestSeqRef.current;
+      setCachedWebAccessState(adapter.host, data);
       setView({ kind: "ready", data });
-    }
-  }, []);
+    },
+    [adapter.host],
+  );
+  const applyIfLatest = useCallback(
+    (seq: number, data: WebAccessState) => {
+      if (seq > appliedSeqRef.current) {
+        appliedSeqRef.current = seq;
+        setCachedWebAccessState(adapter.host, data);
+        setView({ kind: "ready", data });
+      }
+    },
+    [adapter.host],
+  );
   const readLatest = useCallback(() => {
     const seq = ++requestSeqRef.current;
     void adapter.accessToken.get().then(
@@ -205,10 +225,19 @@ function ShareThisComputerPanel({
         if (controller.signal.aborted || seq <= appliedSeqRef.current) return;
         if (seq !== requestSeqRef.current) return;
         if (adapter.isWebNotRunningError(cause)) {
+          clearCachedWebAccessState(adapter.host);
           onWebNotRunning?.();
           return;
         }
-        setView(viewOfError(cause));
+        const nextView = viewOfError(cause);
+        if (nextView.kind === "disabled") {
+          clearCachedWebAccessState(adapter.host);
+          setView(nextView);
+          return;
+        }
+        if (!hasReadyDataRef.current) {
+          setView(nextView);
+        }
       },
     );
     return () => {
@@ -439,8 +468,8 @@ function ShareThisComputerPanel({
         }}
         onProbeRelayNodes={
           adapter.accessToken.probeRelayNodes !== undefined
-            ? async () => {
-                const nodes = await adapter.accessToken.probeRelayNodes?.();
+            ? async (options?: { force?: boolean }) => {
+                const nodes = await adapter.accessToken.probeRelayNodes?.(options);
                 await refresh().catch(() => undefined);
                 return nodes;
               }
@@ -463,6 +492,59 @@ function ShareThisComputerPanel({
         </p>
       )}
       <SettingsGroup aria-label={t("connectDevices.manageTitle")}>
+        {data.projectSharing !== undefined && (
+          <SettingsRow
+            title={t("connectDevices.projectSharing")}
+            description={t(
+              !active && !data.projectSharing
+                ? "connectDevices.projectSharingRequiresAccess"
+                : "connectDevices.projectSharingDescription",
+            )}
+            control={
+              <>
+                {!!data.projectLinks?.length && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={working}
+                    onClick={() =>
+                      void run(async () => {
+                        await refresh();
+                      })
+                    }
+                  >
+                    {t("connectDevices.refresh")}
+                  </Button>
+                )}
+                <Switch
+                  label={t("connectDevices.projectSharing")}
+                  checked={data.projectSharing}
+                  disabled={working || (!active && !data.projectSharing)}
+                  onChange={(enabled) => {
+                    void run(async () => {
+                      await adapter.accessToken.setProjectSharing(enabled);
+                      await refresh();
+                    });
+                  }}
+                />
+              </>
+            }
+          />
+        )}
+        {data.projectLinks?.map((link) => (
+          <ProjectLinkRow
+            key={link.id}
+            link={link}
+            t={t}
+            busy={working}
+            canCopy={networkUrls.length > 0}
+            run={run}
+            onRevoke={() => {
+              setError(null);
+              setConfirming(link);
+            }}
+          />
+        ))}
         <SettingsRow
           title={t("connectDevices.tokenTitle")}
           description={
@@ -635,34 +717,45 @@ function ShareThisComputerPanel({
       {confirming !== null &&
         (() => {
           const modal =
-            confirming === "stop"
+            typeof confirming === "object"
               ? {
-                  title: t("connectDevices.stopTitle"),
-                  description: `${t("connectDevices.stopDescription")}${unmanaged ? ` ${t("connectDevices.stopUnmanaged")}` : ""}`,
-                  confirmLabel: t("connectDevices.stopConfirm"),
-                  action: stop,
+                  title: t("connectDevices.projectRevokeTitle", { project: confirming.title }),
+                  description: t("connectDevices.projectRevokeDescription"),
+                  confirmLabel: t("connectDevices.projectRevoke"),
+                  action: async () => {
+                    await adapter.accessToken.revokeProjectLink(confirming.id);
+                    setConfirming(null);
+                    await refresh();
+                  },
                 }
-              : confirming === "signOut"
+              : confirming === "stop"
                 ? {
-                    title: t("connectDevices.signOutTitle"),
-                    description: t("connectDevices.signOutDescription"),
-                    confirmLabel: t("connectDevices.signOutConfirm"),
-                    action: async () => {
-                      clearRemotePeersCache();
-                      await adapter.signOut?.();
-                    },
+                    title: t("connectDevices.stopTitle"),
+                    description: `${t("connectDevices.stopDescription")}${unmanaged ? ` ${t("connectDevices.stopUnmanaged")}` : ""}`,
+                    confirmLabel: t("connectDevices.stopConfirm"),
+                    action: stop,
                   }
-                : {
-                    title: t("connectDevices.regenerateTitle"),
-                    description: t("connectDevices.regenerateDescription"),
-                    confirmLabel: t("connectDevices.regenerateConfirm"),
-                    action: async () => {
-                      await adapter.runTokenRenewal(async () => {
-                        restored(await adapter.accessToken.regenerate());
-                      });
-                      setConfirming(null);
-                    },
-                  };
+                : confirming === "signOut"
+                  ? {
+                      title: t("connectDevices.signOutTitle"),
+                      description: t("connectDevices.signOutDescription"),
+                      confirmLabel: t("connectDevices.signOutConfirm"),
+                      action: async () => {
+                        clearRemotePeersCache();
+                        await adapter.signOut?.();
+                      },
+                    }
+                  : {
+                      title: t("connectDevices.regenerateTitle"),
+                      description: t("connectDevices.regenerateDescription"),
+                      confirmLabel: t("connectDevices.regenerateConfirm"),
+                      action: async () => {
+                        await adapter.runTokenRenewal(async () => {
+                          restored(await adapter.accessToken.regenerate());
+                        });
+                        setConfirming(null);
+                      },
+                    };
           return (
             <Confirm
               t={t}

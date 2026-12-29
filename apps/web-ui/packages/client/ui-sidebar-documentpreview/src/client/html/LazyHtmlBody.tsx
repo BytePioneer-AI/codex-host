@@ -2,7 +2,6 @@
 import { lazy, Suspense, type ReactNode } from "react";
 import { LoadingIndicator } from "../LoadingIndicator.tsx";
 import type { HtmlBodyProps } from "./HtmlBody.tsx";
-import { createReadHtmlRelative } from "./read-relative.ts";
 
 const LoadedHtmlBody = lazy(async () => ({ default: (await import("./HtmlBody.tsx")).HtmlBody }));
 
@@ -15,7 +14,7 @@ export function LazyHtmlBody(props: HtmlBodyProps): ReactNode {
   const loading = <LoadingIndicator label={props.t("loading")} />;
   return (
     <Suspense fallback={loading}>
-      <LoadedHtmlBody {...props} loading={loading} createReadRelative={createReadHtmlRelative} />
+      <LoadedHtmlBody {...props} loading={loading} />
     </Suspense>
   );
 }

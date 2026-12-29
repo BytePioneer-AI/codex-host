@@ -1,6 +1,6 @@
-import path from "node:path";
 import type { DatabaseSync as NativeDatabase } from "node:sqlite";
 import type { HostUsageRequest } from "@codexhost/harness-adapter";
+import { antigravityConversationDbPath, type AntigravityAppDataDir } from "./native-app-data.js";
 import { decodeVarint, readProtoFields, type ProtoField } from "./native-protobuf.js";
 
 export interface AntigravityRequestMetadata {
@@ -168,15 +168,15 @@ export async function readAntigravityRequestMetadata(
   home: string,
   requests: ReadonlyMap<number, HostUsageRequest | null>,
   neededSteps: ReadonlySet<number> = new Set(requests.keys()),
+  appDataDir?: AntigravityAppDataDir,
 ): Promise<Map<number, AntigravityRequestMetadata> | null> {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u.test(nativeSessionId)) return null;
   let database: NativeDatabase | undefined;
   try {
     const { DatabaseSync } = await import("node:sqlite");
-    database = new DatabaseSync(
-      path.join(home, ".gemini/antigravity-cli/conversations", `${nativeSessionId}.db`),
-      { readOnly: true },
-    );
+    database = new DatabaseSync(antigravityConversationDbPath(nativeSessionId, home, appDataDir), {
+      readOnly: true,
+    });
     database.exec("BEGIN");
     const stepQuery = database.prepare(
       `SELECT CASE WHEN length(metadata) <= ${MAX_METADATA_BYTES} THEN metadata END AS metadata FROM steps WHERE idx = ?`,

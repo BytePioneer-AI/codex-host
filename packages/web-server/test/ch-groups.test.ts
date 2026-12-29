@@ -1810,7 +1810,7 @@ it("falls back on remote/request-failed gateway/not-found and hostCode -32601 st
   failingGroups.close();
 });
 
-it("blocks leaderMemberId updates to legacy remote peers without leaderMode capability and forwards when supported", async () => {
+it("blocks leader and lightweight mode updates to legacy remote peers and forwards them when supported", async () => {
   const LEGACY_HOST_ID = "peer-legacy-leader";
   const MODERN_HOST_ID = "peer-modern-leader";
   const REMOTE_ROOM_ID = "88888888-8888-4888-8888-888888888888";
@@ -1835,6 +1835,7 @@ it("blocks leaderMemberId updates to legacy remote peers without leaderMode capa
     state: "connected",
     online: true,
     leaderMode: true,
+    lightweightMode: true,
     host: {
       request: async <T>(method: string, params: Record<string, unknown>) => {
         modernForwarded.push({ method, params });
@@ -1884,8 +1885,20 @@ it("blocks leaderMemberId updates to legacy remote peers without leaderMode capa
     const { room } = allowed.value as { room: GroupRoom };
     assert.equal(room.leaderMemberId, MEMBER_ID);
     assert.equal(room.remote?.leaderMode, true);
+    assert.equal(room.remote?.lightweightMode, true);
   }
   assert.equal(modernForwarded.length, 1);
+
+  const lightweight = (hostId: string) =>
+    rpc.dispatch(GROUPS_UPDATE_METHOD, {
+      args: { roomId: remoteGroupRoomId(hostId, REMOTE_ROOM_ID), lightweightMode: true },
+    });
+  const blockedLightweight = await lightweight(LEGACY_HOST_ID);
+  assert.equal(blockedLightweight.ok, false);
+  if (!blockedLightweight.ok) assert.equal(blockedLightweight.error.code, "groups/unsupported");
+  assert.equal(legacyForwarded.length, 0);
+  assert.equal((await lightweight(MODERN_HOST_ID)).ok, true);
+  assert.equal(modernForwarded[1]?.params.lightweightMode, true);
   groups.close();
 });
 

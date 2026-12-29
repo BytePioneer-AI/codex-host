@@ -20,16 +20,16 @@ final class AccountManager: ObservableObject {
     @Published private(set) var loginState: DeviceLoginState = .idle
     @Published private(set) var pairingDeviceId: String?
     @Published private(set) var pairingStatusMessage: String?
-    @Published private(set) var pairingSasCode: String?
     @Published var pairingError: String?
 
     var onSignedIn: (() -> Void)?
+    var onClearAccountCachedHosts: (@MainActor (String?) async -> Void)?
 
     private let accountStore: KeychainAccountStore
     private let apiClient: AccountAPIClient
+    private let knockTransport: AccountDirectConnectKnockTransport
     private var loginTask: Task<Void, Never>?
     private var pairingTask: Task<Void, Never>?
-    private var activePairRequestId: String?
     private var activePairingAttemptId: UUID?
 
     var isSignedIn: Bool {
@@ -46,9 +46,11 @@ final class AccountManager: ObservableObject {
 
     init(
         accountStore: KeychainAccountStore = KeychainAccountStore(),
-        baseURL: String = AccountServiceConstants.defaultBaseURL
+        baseURL: String = AccountServiceConstants.defaultBaseURL,
+        knockTransport: AccountDirectConnectKnockTransport = URLSessionAccountKnockTransport()
     ) {
         self.accountStore = accountStore
+        self.knockTransport = knockTransport
         let isPreview: Bool
         #if DEBUG
         isPreview = LaunchPreview.current != nil
@@ -84,6 +86,7 @@ final class AccountManager: ObservableObject {
             devices: devices,
             localHosts: localHosts,
             currentMobileDeviceId: credentials?.mobileDeviceId,
+            currentUserId: credentials?.user.id,
             tokenFor: { hostStore.token(for: $0) }
         )
     }
@@ -174,6 +177,9 @@ final class AccountManager: ObservableObject {
                         loginState = .failed(L10n.Account.errorInvalidResponse)
                         return
                     }
+                    // Clear any cached credentials belonging to a previously signed-in account.
+                    await onClearAccountCachedHosts?(user.id)
+
                     let mobileId = accountStore.loadOrCreateMobileDeviceId()
                     let newCredentials = AccountCredentials(
                         accessToken: accessToken,
@@ -186,6 +192,7 @@ final class AccountManager: ObservableObject {
                     await apiClient.setCredentials(newCredentials)
                     credentials = newCredentials
                     devicesError = nil
+                    pairingError = nil
                     loginState = .approved
                     onSignedIn?()
                     Task { [weak self] in
@@ -217,7 +224,7 @@ final class AccountManager: ObservableObject {
         }
     }
 
-    // MARK: - Devices & E2EE Auto-Pairing
+    // MARK: - Directory & Same-Account Direct Connect
 
     func refreshDevices() async {
         #if DEBUG
@@ -243,7 +250,7 @@ final class AccountManager: ObservableObject {
         }
     }
 
-    func pairAndConnect(
+    func connectDirect(
         device: AccountDevice,
         existingProfile: HostProfile?,
         hostStore: KeychainHostStore
@@ -263,180 +270,52 @@ final class AccountManager: ObservableObject {
         pairingError = nil
         pairingDeviceId = device.deviceId
         pairingStatusMessage = L10n.Account.pairingEstablishing
-        pairingSasCode = nil
 
         let resultBox = ResultBox<HostProfile>()
+        let clientName = UIDevice.current.name
+        let apiClient = self.apiClient
+        let knockTransport = self.knockTransport
+
         let task = Task { [weak self] in
             guard let self else { return }
-            let ephemeral = DevicePairCrypto.generateEphemeralKeyPair()
-            var createdRequestId: String?
-            var finalized = false
-
             do {
-                if device.supportsAccountPair,
-                   let relayHostId = device.relayHostId,
-                   !relayHostId.isEmpty {
-                    let fastRequestId = "rpair_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased())"
-                    let fastResult = await apiClient.sendRelayPairRequest(
-                        relayBaseURL: device.relayUrl,
-                        hostId: relayHostId,
-                        requestId: fastRequestId,
-                        fromDeviceId: creds.mobileDeviceId,
-                        fromName: UIDevice.current.name,
-                        initiatorPubKey: ephemeral.publicKeyBase64Url
-                    )
-                    guard !Task.isCancelled, activePairingAttemptId == attemptId else {
-                        throw CancellationError()
-                    }
-                    switch fastResult {
-                    case .rejected:
-                        throw PairingFailure.rejected
-                    case .response(let fastResp):
-                        let reportedToDeviceId = fastResp.toDeviceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                        let expectStrictDeviceId = !device.deviceId.isEmpty && device.deviceId != relayHostId
-                        if expectStrictDeviceId, !reportedToDeviceId.isEmpty, reportedToDeviceId != device.deviceId {
-                            throw AccountAPIError.invalidResponse
-                        }
-                        let toDeviceId = expectStrictDeviceId
-                            ? device.deviceId
-                            : (reportedToDeviceId.isEmpty ? device.deviceId : reportedToDeviceId)
-                        guard let responderPubKey = fastResp.toPublicKey,
-                              let ciphertext = fastResp.bToACiphertext else {
-                            throw AccountAPIError.invalidResponse
-                        }
-                        let keys = try DevicePairCrypto.deriveSessionKeys(
-                            ownPrivateKey: ephemeral.privateKey,
-                            peerPublicKeyBase64Url: responderPubKey,
-                            requestId: fastRequestId,
-                            fromDeviceId: creds.mobileDeviceId,
-                            toDeviceId: toDeviceId
-                        )
-                        if activePairingAttemptId == attemptId {
-                            pairingSasCode = keys.sasCode
-                        }
-                        let payload = try DevicePairCrypto.decryptPeerShareEnvelope(
-                            key: keys.keyBtoA,
-                            ciphertextBase64Url: ciphertext,
-                            requestId: fastRequestId,
-                            fromDeviceId: creds.mobileDeviceId,
-                            toDeviceId: toDeviceId,
-                            direction: "b2a"
-                        )
-                        let saved = try hostStore.upsertFromAccountPairing(
-                            payload: payload,
-                            accountDeviceId: device.deviceId,
-                            shareFingerprint: device.normalizedShareFingerprint,
-                            existingProfileId: existingProfile?.id
-                        )
-                        finalized = true
-                        resultBox.value = saved
-                        return
-                    case .unavailable:
-                        break
-                    }
-                }
-
-                let created = try await apiClient.createPairRequest(
+                let result = try await AccountDirectConnector.connect(
+                    device: device,
                     fromDeviceId: creds.mobileDeviceId,
-                    fromName: UIDevice.current.name,
-                    toDeviceId: device.deviceId,
-                    initiatorPubKey: ephemeral.publicKeyBase64Url
+                    clientName: clientName,
+                    clientPlatform: AccountServiceConstants.clientKind,
+                    apiClient: apiClient,
+                    knockTransport: knockTransport
                 )
-                createdRequestId = created.id
                 guard !Task.isCancelled, activePairingAttemptId == attemptId else {
                     throw CancellationError()
                 }
-                activePairRequestId = created.id
 
-                let fallbackDeadline = Date().addingTimeInterval(60)
-                let deadline = min(created.expiresAtDate ?? fallbackDeadline, fallbackDeadline)
-                var derivedKeys: DerivedPairSessionKeys?
-                var isFirstPoll = true
-
-                while !Task.isCancelled && Date() < deadline {
-                    let delayNs: UInt64 = isFirstPoll ? 600_000_000 : 1_000_000_000
-                    isFirstPoll = false
-                    try await Task.sleep(nanoseconds: delayNs)
-                    guard !Task.isCancelled else { throw CancellationError() }
-
-                    let current = try await apiClient.fetchPairRequest(id: created.id)
-
-                    if current.status == .verifying || current.status == .approved {
-                        if derivedKeys == nil {
-                            guard let responderPubKey = current.responderPubKey, !responderPubKey.isEmpty else {
-                                if current.status == .approved {
-                                    throw AccountAPIError.invalidResponse
-                                }
-                                continue
-                            }
-                            let keys = try DevicePairCrypto.deriveSessionKeys(
-                                ownPrivateKey: ephemeral.privateKey,
-                                peerPublicKeyBase64Url: responderPubKey,
-                                requestId: created.id,
-                                fromDeviceId: creds.mobileDeviceId,
-                                toDeviceId: device.deviceId
-                            )
-                            derivedKeys = keys
-                            if activePairingAttemptId == attemptId {
-                                pairingSasCode = keys.sasCode
-                            }
-                        }
+                let fallbackRelayPin: String? = {
+                    guard let payloadRelay = result.payload.relayV2,
+                          let dirUrl = device.normalizedRelayUrl else {
+                        return nil
                     }
+                    let payloadUrl = payloadRelay.relayUrl
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+                    return payloadUrl == dirUrl ? device.normalizedRelayPin : nil
+                }()
 
-                    switch current.status {
-                    case .pending:
-                        continue
-                    case .verifying:
-                        continue
-                    case .approved:
-                        guard let ciphertext = current.responderCiphertext,
-                              !ciphertext.isEmpty,
-                              let keys = derivedKeys else {
-                            throw AccountAPIError.invalidResponse
-                        }
-                        let payload = try DevicePairCrypto.decryptPeerShareEnvelope(
-                            key: keys.keyBtoA,
-                            ciphertextBase64Url: ciphertext,
-                            requestId: created.id,
-                            fromDeviceId: creds.mobileDeviceId,
-                            toDeviceId: device.deviceId,
-                            direction: "b2a"
-                        )
-                        let saved = try hostStore.upsertFromAccountPairing(
-                            payload: payload,
-                            accountDeviceId: device.deviceId,
-                            shareFingerprint: device.normalizedShareFingerprint,
-                            existingProfileId: existingProfile?.id
-                        )
-                        finalized = true
-                        try? await apiClient.finalizePairRequest(
-                            id: created.id,
-                            deviceId: creds.mobileDeviceId
-                        )
-                        resultBox.value = saved
-                        return
-                    case .rejected:
-                        throw PairingFailure.rejected
-                    case .expired:
-                        throw PairingFailure.expired
-                    case .failed, .completed:
-                        throw PairingFailure.failed
-                    }
-                }
-
-                if !Task.isCancelled {
-                    throw PairingFailure.timeout
-                }
+                let saved = try hostStore.upsertFromAccountPairing(
+                    payload: result.payload,
+                    accountDeviceId: device.deviceId,
+                    accountUserId: creds.user.id,
+                    shareFingerprint: device.normalizedShareFingerprint,
+                    fallbackRelayPin: fallbackRelayPin,
+                    existingProfileId: existingProfile?.id
+                )
+                resultBox.value = saved
             } catch is CancellationError {
-                if let reqId = createdRequestId, !finalized {
-                    await apiClient.rejectPairRequest(id: reqId, deviceId: creds.mobileDeviceId)
-                }
+                return
             } catch {
-                if let reqId = createdRequestId, !finalized {
-                    await apiClient.rejectPairRequest(id: reqId, deviceId: creds.mobileDeviceId)
-                }
                 if activePairingAttemptId == attemptId {
-                    pairingError = describePairingError(error)
+                    pairingError = describeDirectConnectError(error, deviceName: device.name)
                 }
             }
         }
@@ -447,8 +326,6 @@ final class AccountManager: ObservableObject {
         if activePairingAttemptId == attemptId {
             pairingDeviceId = nil
             pairingStatusMessage = nil
-            pairingSasCode = nil
-            activePairRequestId = nil
             pairingTask = nil
             activePairingAttemptId = nil
         }
@@ -460,15 +337,8 @@ final class AccountManager: ObservableObject {
         pairingTask?.cancel()
         pairingTask = nil
         activePairingAttemptId = nil
-        if let reqId = activePairRequestId, let deviceId = credentials?.mobileDeviceId {
-            activePairRequestId = nil
-            Task { [apiClient] in
-                await apiClient.rejectPairRequest(id: reqId, deviceId: deviceId)
-            }
-        }
         pairingDeviceId = nil
         pairingStatusMessage = nil
-        pairingSasCode = nil
     }
 
     // MARK: - Logout
@@ -487,6 +357,7 @@ final class AccountManager: ObservableObject {
 
         await apiClient.setCredentials(nil)
         try? accountStore.clearCredentials()
+        await onClearAccountCachedHosts?(nil)
 
         if let existing {
             await apiClient.logout(
@@ -507,13 +378,9 @@ final class AccountManager: ObservableObject {
         devices = []
         devicesError = L10n.Account.errorSessionExpired
         loginState = .idle
-    }
-
-    private enum PairingFailure: Error {
-        case rejected
-        case expired
-        case timeout
-        case failed
+        Task { [weak self] in
+            await self?.onClearAccountCachedHosts?(nil)
+        }
     }
 
     private final class ResultBox<T>: @unchecked Sendable {
@@ -543,14 +410,27 @@ final class AccountManager: ObservableObject {
         return error.localizedDescription
     }
 
-    private func describePairingError(_ error: Error) -> String {
-        if let failure = error as? PairingFailure {
-            switch failure {
-            case .rejected:
-                return L10n.Account.errorPairRejected
-            case .expired, .timeout:
-                return L10n.Account.errorPairTimeout
-            case .failed:
+    private func describeDirectConnectError(_ error: Error, deviceName: String) -> String {
+        if let directError = error as? AccountDirectConnectError {
+            switch directError {
+            case .hostUnreachable:
+                return L10n.Account.errorHostUnreachable(name: deviceName)
+            case .hostSignatureInvalid:
+                return L10n.Account.errorHostSignatureInvalid(name: deviceName)
+            case .missingHostPublicKey:
+                return L10n.Account.errorHostKeyMissing(name: deviceName)
+            case .missingEndpoint:
+                return L10n.Account.errorMissingEndpoint(name: deviceName)
+            case .hostRejected(let code, _):
+                if code == "rejected" {
+                    return L10n.Account.errorPairRejected
+                }
+                return L10n.Account.errorPairFailed
+            case .ticketInvalid:
+                return L10n.Account.errorPairFailed
+            case .cryptoFailure, .payloadInvalid:
+                return L10n.Account.errorPairCrypto
+            case .invalidDevice, .malformedResponse:
                 return L10n.Account.errorPairFailed
             }
         }

@@ -21,7 +21,7 @@ With --archive-threads, archive eligible local member Threads created by this ro
 Read public messages in ascending sequence order. Ranges are inclusive. With no range or limit, reads the latest 50 messages.`,
   "group post": `usage: codexhost group post <roomId> [--to @handle]... [--notice] (--message <text> | --message-file <path|->) [--format text|json|compact]
 During a 1:1 Turn only the target room's active leader may post while relay is unpaused. Only explicit posts become public. Agent mentions and relay limits still apply. JSON includes message.seq and awakenedMemberIds (including queued wakes).
-Post a public message as the calling member Thread, or as a human from the local CLI. With --notice (non-agent callers only; cannot be combined with --to; max 2000 chars), append a system notice without waking members or changing humanEpoch/relayPaused. Use --message-file - for stdin.`,
+Post a public message as the calling member Thread. Local CLI credentials cannot post group messages and get FORBIDDEN for every form, including --notice: post as the human user in the UI, or register an explicit dispatch client for scripts and integrations. Managed member sessions post as their bound Thread. With --notice (explicit dispatch clients only; cannot be combined with --to; max 2000 chars), append a system notice without waking members or changing humanEpoch/relayPaused. Use --message-file - for stdin.`,
   "group member add": `usage: codexhost group member add <roomId> (--member <spec> | --member-json <json> | --thread <threadId>) [--handle <@handle>] [--name <displayName>] [--note <text>] [--cwd <path>] [--model <id>] [--thinking <option-id>] [--permission-mode <id>] [--worktree true|false] [--include-recent-history [true|false]] [--format text|json|compact]
 Add a new Role, Harness, or existing Thread member to a Group Room. --member uses the same syntax as group create. Requires dispatch scope or a managed session.`,
   "group member remove": `usage: codexhost group member remove <roomId> --member <@handle|@name|memberId> [--format text|json|compact]
@@ -239,7 +239,7 @@ export const DELEGATION_HELP = `usage:
   codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>]
   codexhost schedule list|get|runs|create|update|pause|resume|delete|run|reset-binding ...
   codexhost browser tabs|open|snapshot|run|dialog|console|network|screenshot|run-code|close|status ...
-  codexhost ui decide|render|withdraw ...
+  codexhost ui decide|render ...
   codexhost role list [--format text|json|compact]
   codexhost role check [<slug-or-file>] [--format text|json|compact]
   codexhost client add|list|set|remove

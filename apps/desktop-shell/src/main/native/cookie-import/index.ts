@@ -3,6 +3,7 @@ import path from "node:path";
 
 import type { Cookie, CookiesGetFilter, CookiesSetDetails } from "electron";
 
+import { isSidebarCookieBrowserId } from "../../../shared/contracts.js";
 import type {
   NativeSidebarCookieImportController,
   ShellCoreHostContext,
@@ -14,6 +15,7 @@ import type {
   SidebarCookieBrowserId,
 } from "../../../shared/contracts.js";
 import { createCachedBrowserIconResolver } from "./browser-icons.js";
+import { createCollabCookieSyncClient, type CollabCookieSyncClient } from "./collab-sync.js";
 import { isBlockedGoogleSite, registrableSite } from "./domain.js";
 import type { SourceDiscoveryEnv } from "./sources.js";
 import type { ExtractedCookie } from "./types.js";
@@ -42,6 +44,10 @@ export interface SidebarCookieImportControllerDeps {
   runWorkerTask?: CookieImportTaskRunner;
   discoveryEnv?: Partial<SourceDiscoveryEnv>;
   resolveBrowserIcon?: (browserId: SidebarCookieBrowserId) => Promise<string | undefined>;
+  getHomeLogin?: () => string | null;
+  collabCookieSync?: CollabCookieSyncClient;
+  suppressMirrorSites?: (sites: readonly string[]) => () => void;
+  onCleanupSync?: () => void;
 }
 
 export type SidebarCookieImportController = NativeSidebarCookieImportController;
@@ -49,17 +55,6 @@ export type SidebarCookieImportController = NativeSidebarCookieImportController;
 interface PersistedImportedSitesFile {
   readonly version: 1;
   readonly sites: SidebarBrowserImportedSiteRecord[];
-}
-
-function isValidBrowserId(raw: unknown): raw is SidebarCookieBrowserId {
-  return (
-    raw === "chrome" ||
-    raw === "arc" ||
-    raw === "edge" ||
-    raw === "brave" ||
-    raw === "firefox" ||
-    raw === "safari"
-  );
 }
 
 function readImportedSitesStore(filePath: string): SidebarBrowserImportedSiteRecord[] {
@@ -83,7 +78,7 @@ function readImportedSitesStore(filePath: string): SidebarBrowserImportedSiteRec
       if (
         typeof rec.site === "string" &&
         rec.site.length > 0 &&
-        isValidBrowserId(rec.browserId) &&
+        isSidebarCookieBrowserId(rec.browserId) &&
         typeof rec.browserLabel === "string" &&
         typeof rec.profileId === "string" &&
         typeof rec.profileName === "string" &&
@@ -232,6 +227,11 @@ export function createSidebarCookieImportController(
   const resolveBrowserIcon: (browserId: SidebarCookieBrowserId) => Promise<string | undefined> =
     deps.resolveBrowserIcon ??
     (deps.discoveryEnv ? async () => undefined : createCachedBrowserIconResolver());
+  const collabCookieSync =
+    deps.collabCookieSync ??
+    (deps.getHomeLogin
+      ? createCollabCookieSyncClient({ getHomeLogin: deps.getHomeLogin })
+      : undefined);
   const metadataPath = path.join(ctx.dataDir, IMPORTED_SITES_METADATA_FILE);
 
   let activeImportController: AbortController | null = null;
@@ -314,6 +314,7 @@ export function createSidebarCookieImportController(
   };
 
   const cleanupSync = (): void => {
+    deps.onCleanupSync?.();
     for (const controller of activeTaskControllers) {
       controller.abort();
     }
@@ -493,65 +494,79 @@ export function createSidebarCookieImportController(
         const importedSites: string[] = [];
         const failedSites: string[] = [];
         const perSiteCounts = new Map<string, number>();
+        const syncedCookies: ExtractedCookie[] = [];
         let importedCookieCount = 0;
 
-        for (const site of requestedSites) {
-          if (abortController.signal.aborted) {
-            break;
-          }
-          const siteCookies = cookiesBySite.get(site) ?? [];
-          if (siteCookies.length === 0) {
-            continue;
-          }
-
-          let siteImported = 0;
-          let siteFailed = 0;
-          for (const cookie of siteCookies) {
+        const releaseMirrorSuppression = deps.suppressMirrorSites?.(requestedSites);
+        try {
+          for (const site of requestedSites) {
             if (abortController.signal.aborted) {
               break;
             }
-            const details = buildElectronCookieSetDetails(cookie);
-            if (!details) {
-              totalSkipped += 1;
+            const siteCookies = cookiesBySite.get(site) ?? [];
+            if (siteCookies.length === 0) {
               continue;
             }
-            try {
-              await session.cookies.set(details);
-              siteImported += 1;
-              importedCookieCount += 1;
-            } catch {
-              siteFailed += 1;
-              totalSkipped += 1;
+
+            let siteImported = 0;
+            let siteFailed = 0;
+            for (const cookie of siteCookies) {
+              if (abortController.signal.aborted) {
+                break;
+              }
+              const details = buildElectronCookieSetDetails(cookie);
+              if (!details) {
+                totalSkipped += 1;
+                continue;
+              }
+              try {
+                await session.cookies.set(details);
+                siteImported += 1;
+                importedCookieCount += 1;
+                syncedCookies.push(cookie);
+              } catch {
+                siteFailed += 1;
+                totalSkipped += 1;
+              }
+            }
+
+            if (siteImported > 0) {
+              importedSites.push(site);
+              perSiteCounts.set(site, siteImported);
+            } else if (siteFailed > 0) {
+              failedSites.push(site);
             }
           }
 
-          if (siteImported > 0) {
-            importedSites.push(site);
-            perSiteCounts.set(site, siteImported);
-          } else if (siteFailed > 0) {
-            failedSites.push(site);
+          if (importedCookieCount > 0) {
+            await session.cookies.flushStore();
+            const importedAt = now();
+            const existing = readImportedSitesStore(metadataPath);
+            const bySite = new Map<string, SidebarBrowserImportedSiteRecord>(
+              existing.map((record) => [record.site, record]),
+            );
+            for (const site of importedSites) {
+              bySite.set(site, {
+                site,
+                browserId,
+                browserLabel,
+                profileId,
+                profileName,
+                importedAt,
+                cookieCount: perSiteCounts.get(site) ?? 0,
+              });
+            }
+            writeImportedSitesStore(metadataPath, [...bySite.values()]);
+            if (collabCookieSync) {
+              try {
+                await collabCookieSync.syncImportedCookies(importedSites, syncedCookies);
+              } catch {
+                // Best-effort sync must never fail Electron cookie import.
+              }
+            }
           }
-        }
-
-        if (importedCookieCount > 0) {
-          await session.cookies.flushStore();
-          const importedAt = now();
-          const existing = readImportedSitesStore(metadataPath);
-          const bySite = new Map<string, SidebarBrowserImportedSiteRecord>(
-            existing.map((record) => [record.site, record]),
-          );
-          for (const site of importedSites) {
-            bySite.set(site, {
-              site,
-              browserId,
-              browserLabel,
-              profileId,
-              profileName,
-              importedAt,
-              cookieCount: perSiteCounts.get(site) ?? 0,
-            });
-          }
-          writeImportedSitesStore(metadataPath, [...bySite.values()]);
+        } finally {
+          releaseMirrorSuppression?.();
         }
 
         if (abortController.signal.aborted) {
@@ -652,30 +667,42 @@ export function createSidebarCookieImportController(
         return readImportedSitesStore(metadataPath);
       }
 
-      const session = deps.getSidebarSession();
-      const allCookies = await session.cookies.get({});
-      for (const cookie of allCookies) {
-        const cookieSite = registrableSite(cookie.domain ?? "");
-        if (cookieSite !== targetSite) {
-          continue;
+      const releaseMirrorSuppression = deps.suppressMirrorSites?.([targetSite]);
+      try {
+        const session = deps.getSidebarSession();
+        const allCookies = await session.cookies.get({});
+        for (const cookie of allCookies) {
+          const cookieSite = registrableSite(cookie.domain ?? "");
+          if (cookieSite !== targetSite) {
+            continue;
+          }
+          const removalUrl = buildCookieRemovalUrl(cookie);
+          if (!removalUrl) {
+            continue;
+          }
+          try {
+            await session.cookies.remove(removalUrl, cookie.name);
+          } catch {
+            // Best-effort removal for individual cookies.
+          }
         }
-        const removalUrl = buildCookieRemovalUrl(cookie);
-        if (!removalUrl) {
-          continue;
-        }
-        try {
-          await session.cookies.remove(removalUrl, cookie.name);
-        } catch {
-          // Best-effort removal for individual cookies.
-        }
-      }
-      await session.cookies.flushStore();
+        await session.cookies.flushStore();
 
-      const nextRecords = readImportedSitesStore(metadataPath).filter(
-        (record) => record.site !== targetSite,
-      );
-      writeImportedSitesStore(metadataPath, nextRecords);
-      return nextRecords;
+        const nextRecords = readImportedSitesStore(metadataPath).filter(
+          (record) => record.site !== targetSite,
+        );
+        writeImportedSitesStore(metadataPath, nextRecords);
+        if (collabCookieSync) {
+          try {
+            await collabCookieSync.clearImportedSite(targetSite);
+          } catch {
+            // Best-effort sync must never fail Electron cookie removal.
+          }
+        }
+        return nextRecords;
+      } finally {
+        releaseMirrorSuppression?.();
+      }
     },
 
     async findOffer(rawUrl: string): Promise<SidebarBrowserCookieOffer | null> {

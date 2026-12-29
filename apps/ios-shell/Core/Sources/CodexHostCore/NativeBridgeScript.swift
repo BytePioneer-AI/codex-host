@@ -3,6 +3,7 @@ import Foundation
 public enum NativeBridgeScript {
     public static let messageHandlerName = "codexhostHostSwitcher"
     public static let notificationsMessageHandlerName = "codexhostNotifications"
+    public static let downloadsMessageHandlerName = "codexhostDownloads"
 
     /// Generates a document-start script for the main frame that installs:
     /// - `window.__CODEXHOST_NATIVE_SHELL__ = true`
@@ -11,6 +12,7 @@ public enum NativeBridgeScript {
     /// - `window.__codexhostMobileVoiceRecorder` (v1)
     /// - `window.__codexhostNativeHeaderChrome` (v1)
     /// - `window.__codexhostMobileNotifications` (v1)
+    /// - `window.__codexhostMobileDownloads` (v1)
     /// - Optional `window.__codexhostNativeRelayTransport` (v1, Relay v2 or official entry only)
     /// - Optional same-origin/port WebSocket guard complementing host-level `ProxyConfiguration`
     /// - Auth-status 401 observer (for direct sessions) so native shell can refresh expired cookies
@@ -39,11 +41,15 @@ public enum NativeBridgeScript {
         )
         let handlerName = jsonStringLiteral(messageHandlerName)
         let notificationsHandlerName = jsonStringLiteral(notificationsMessageHandlerName)
+        let downloadsHandlerName = jsonStringLiteral(downloadsMessageHandlerName)
         let observeAuthFlag = observeAuthStatus401 ? "true" : "false"
         let relayTransportSnippet = enableNativeRelayTransport ? makeRelayTransportSnippet() : ""
         let notificationsSnippet = makeMobileNotificationsSnippet(
             notificationsHandlerName: notificationsHandlerName,
             initialRegistrationJSON: initialNotificationRegistrationJSON
+        )
+        let downloadsSnippet = makeMobileDownloadsSnippet(
+            downloadsHandlerName: downloadsHandlerName
         )
         let headerChromeSnippet = makeNativeHeaderChromeSnippet()
         let voiceRecorderSnippet = makeMobileVoiceRecorderSnippet()
@@ -92,6 +98,9 @@ public enum NativeBridgeScript {
             },
             openHostSwitcher: function () {
               postToNative({ action: "openHostSwitcher" });
+            },
+            hardReload: function () {
+              postToNative({ action: "hardReload" });
             },
             registerMounted: function () {
               postToNative({ action: "registerMounted" });
@@ -167,6 +176,8 @@ public enum NativeBridgeScript {
         \(voiceRecorderSnippet)
 
         \(notificationsSnippet)
+
+        \(downloadsSnippet)
 
         \(relayTransportSnippet)
 
@@ -390,6 +401,7 @@ public enum NativeBridgeScript {
             var pendingVoiceRequests = new Map();
             var voiceLevelListeners = new Set();
             var voiceErrorListeners = new Set();
+            var voiceFinishedListeners = new Set();
 
             function makeVoiceRecorderError(code, message) {
               var normalizedCode = typeof code === "string" && code ? code : "record_failed";
@@ -435,6 +447,14 @@ public enum NativeBridgeScript {
                 } else {
                   pending.reject(makeVoiceRecorderError(payload.code, payload.message));
                 }
+                return;
+              }
+
+              if (type === "captureFinished") {
+                if (!Number.isFinite(payload.seconds) || payload.seconds < 0) return;
+                Array.from(voiceFinishedListeners).forEach(function (listener) {
+                  try { listener(Math.floor(payload.seconds)); } catch (_e) {}
+                });
                 return;
               }
 
@@ -494,6 +514,11 @@ public enum NativeBridgeScript {
                     requestId: id
                   });
                 });
+              },
+              onCaptureFinished: function (listener) {
+                if (typeof listener !== "function") return function () {};
+                voiceFinishedListeners.add(listener);
+                return function () { voiceFinishedListeners.delete(listener); };
               },
               onLevel: function (listener) {
                 if (typeof listener !== "function") {
@@ -603,6 +628,7 @@ public enum NativeBridgeScript {
             var notifHandlerName = \(notificationsHandlerName);
             var latestRegistration = \(initialRegLiteral);
             var pendingNotificationClick = null;
+            var activeNotificationClick = null;
             var registrationListeners = [];
             var testRequestListeners = [];
             var notificationClickListeners = [];
@@ -638,14 +664,27 @@ public enum NativeBridgeScript {
               }
               if (ev.type === "notificationClick") {
                 var clickPayload = ev.payload && typeof ev.payload === "object" ? ev.payload : {};
+                var deliveryId = clickPayload.deliveryId;
+                var click = {
+                  payload: clickPayload,
+                  confirm: function (result) {
+                    if (activeNotificationClick !== click || (result !== "opened" && result !== "cancelled")) return;
+                    activeNotificationClick = null;
+                    postNotificationToNative({action: "notificationClickReceipt", deliveryId: deliveryId, result: result});
+                  }
+                };
+                activeNotificationClick = click;
                 if (notificationClickListeners.length > 0) {
                   pendingNotificationClick = null;
                   var clickSnapshot = notificationClickListeners.slice();
+                  var delivered = false;
                   for (var k = 0; k < clickSnapshot.length; k++) {
-                    try { clickSnapshot[k](clickPayload); } catch (_e) {}
+                    try { clickSnapshot[k](click); delivered = true; } catch (_e) {}
                   }
+                  return delivered;
                 } else {
-                  pendingNotificationClick = clickPayload;
+                  pendingNotificationClick = click;
+                  return true;
                 }
               }
             };
@@ -695,25 +734,35 @@ public enum NativeBridgeScript {
               reportRegistrationSync: function (result) {
                 var ok = !!(result && result.ok);
                 var reason = result && typeof result.reason === "string" ? result.reason : "";
+                var hostId = result && typeof result.hostId === "string" ? result.hostId.trim() : "";
+                var syncAction = result && typeof result.action === "string" ? result.action.trim() : "";
+                var requestId = result && typeof result.requestId === "string" ? result.requestId.trim() : "";
                 var payload = { action: "reportRegistrationSync", ok: ok };
                 if (reason) payload.reason = reason;
+                if (hostId) payload.hostId = hostId;
+                if (syncAction) payload.syncAction = syncAction;
+                if (requestId) payload.requestId = requestId;
                 postNotificationToNative(payload);
               },
-              onNotificationClick: function (listener) {
+              onNotificationClick: function (listener, protocol) {
                 if (typeof listener !== "function") {
                   return function () {};
                 }
-                notificationClickListeners.push(listener);
+                function deliver(click) {
+                  click.legacy = protocol !== "receipts:v2";
+                  listener(click.payload, click.confirm);
+                }
+                notificationClickListeners.push(deliver);
                 if (pendingNotificationClick !== null) {
                   var queued = pendingNotificationClick;
                   pendingNotificationClick = null;
-                  try { listener(queued); } catch (_e) {}
+                  try { deliver(queued); } catch (_e) {}
                 }
                 var unsubscribed = false;
                 return function () {
                   if (unsubscribed) return;
                   unsubscribed = true;
-                  var idx = notificationClickListeners.indexOf(listener);
+                  var idx = notificationClickListeners.indexOf(deliver);
                   if (idx >= 0) notificationClickListeners.splice(idx, 1);
                 };
               },
@@ -733,6 +782,13 @@ public enum NativeBridgeScript {
                   roomId: typeof state.roomId === "string" ? state.roomId : ""
                 };
                 postNotificationToNative(payload);
+                // Older Web clients report their visible target but have no navigation receipts.
+                var click = activeNotificationClick;
+                if (click && click.legacy && (click.payload.roomId
+                  ? click.payload.roomId === payload.activeRoomId
+                  : click.payload.sessionId && click.payload.sessionId === payload.activeSessionId)) {
+                  click.confirm("opened");
+                }
               }
             });
 
@@ -745,6 +801,114 @@ public enum NativeBridgeScript {
               });
             } catch (_e) {
               window.__codexhostMobileNotifications = notificationsBridge;
+            }
+          }
+        """
+    }
+
+    private static func makeMobileDownloadsSnippet(downloadsHandlerName: String) -> String {
+        """
+          if (!window.__codexhostMobileDownloads) {
+            var downloadsHandlerName = \(downloadsHandlerName);
+
+            function invokeDownloadsNative(payload) {
+              try {
+                var handlers = window.webkit && window.webkit.messageHandlers;
+                var handler = handlers && handlers[downloadsHandlerName];
+                if (!handler || typeof handler.postMessage !== "function") {
+                  return Promise.reject(new Error("Native download bridge is unavailable"));
+                }
+                return Promise.resolve(handler.postMessage(payload));
+              } catch (err) {
+                return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+              }
+            }
+
+            var downloadsBridge = Object.freeze({
+              version: 1,
+              platform: "ios",
+              begin: function (params) {
+                if (!params || typeof params !== "object" || typeof params.id !== "string" || !params.id || typeof params.fileName !== "string") {
+                  return Promise.reject(new TypeError("Invalid begin download params"));
+                }
+                var payload = {
+                  action: "begin",
+                  id: params.id,
+                  fileName: params.fileName
+                };
+                if (typeof params.mimeType === "string" && params.mimeType.length > 0) {
+                  payload.mimeType = params.mimeType;
+                }
+                if (typeof params.totalBytes === "number" && isFinite(params.totalBytes) && params.totalBytes >= 0) {
+                  payload.totalBytes = Math.trunc(params.totalBytes);
+                }
+                return invokeDownloadsNative(payload).then(function () {
+                  return undefined;
+                });
+              },
+              writeChunk: function (params) {
+                if (!params || typeof params !== "object" || typeof params.id !== "string" || !params.id || typeof params.dataBase64 !== "string") {
+                  return Promise.reject(new TypeError("Invalid writeChunk params"));
+                }
+                return invokeDownloadsNative({
+                  action: "writeChunk",
+                  id: params.id,
+                  dataBase64: params.dataBase64
+                }).then(function () {
+                  return undefined;
+                });
+              },
+              finish: function (params) {
+                if (!params || typeof params !== "object" || typeof params.id !== "string" || !params.id) {
+                  return Promise.reject(new TypeError("Invalid finish download params"));
+                }
+                return invokeDownloadsNative({
+                  action: "finish",
+                  id: params.id
+                }).then(function (res) {
+                  var out = {
+                    destination: "share_sheet",
+                    canOpen: true
+                  };
+                  if (res && typeof res === "object" && typeof res.savedPath === "string" && res.savedPath.length > 0) {
+                    out.savedPath = res.savedPath;
+                  }
+                  return out;
+                });
+              },
+              open: function (params) {
+                if (!params || typeof params !== "object" || typeof params.id !== "string" || !params.id) {
+                  return Promise.reject(new TypeError("Invalid open download params"));
+                }
+                return invokeDownloadsNative({
+                  action: "open",
+                  id: params.id
+                }).then(function () {
+                  return undefined;
+                });
+              },
+              abort: function (params) {
+                if (!params || typeof params !== "object" || typeof params.id !== "string" || !params.id) {
+                  return Promise.reject(new TypeError("Invalid abort download params"));
+                }
+                return invokeDownloadsNative({
+                  action: "abort",
+                  id: params.id
+                }).then(function () {
+                  return undefined;
+                });
+              }
+            });
+
+            try {
+              Object.defineProperty(window, "__codexhostMobileDownloads", {
+                value: downloadsBridge,
+                writable: false,
+                configurable: false,
+                enumerable: true
+              });
+            } catch (_e) {
+              window.__codexhostMobileDownloads = downloadsBridge;
             }
           }
         """
@@ -1030,7 +1194,7 @@ public enum NativeBridgeScript {
     }
 
     public static func makeNotificationClickDispatchScript(payloadJSON: String) -> String {
-        "window.__codexhostDispatchNotificationEvent && window.__codexhostDispatchNotificationEvent({type:\"notificationClick\",payload:\(payloadJSON)});"
+        "typeof window.__codexhostDispatchNotificationEvent === 'function' && window.__codexhostDispatchNotificationEvent({type:\"notificationClick\",payload:\(payloadJSON)}) === true;"
     }
 
     /// Generates a WebKit `WKContentRuleList` JSON blocking third-party subresources while allowing

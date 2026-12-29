@@ -5,6 +5,7 @@
 .title {
   display: flex;
   max-width: 100%;
+  min-width: 0;
   align-items: center;
   gap: 6px;
   padding: 0;
@@ -127,6 +128,12 @@
 .body:not([hidden]):not(.expandedBody) > .content {
   flex: 0 0 auto;
   min-width: 0;
+}
+
+.shimmer {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .label {

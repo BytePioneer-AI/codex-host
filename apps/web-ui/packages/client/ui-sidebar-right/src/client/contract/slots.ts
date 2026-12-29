@@ -202,7 +202,7 @@ export interface SidebarRightTabInfo {
     /** Presentation selected by manual mode or viewport width; preserved while collapsed. */
     readonly fullscreen: boolean;
   };
-  readonly panel: { readonly id: PaneId };
+  readonly panel: { readonly id: PaneId; readonly host?: "dock" | "float" };
   readonly tab: TabRecord & {
     /** Effective refresh binding for this page's controls. */
     readonly refreshShortcut?: ShortcutCatalogEntry | undefined;

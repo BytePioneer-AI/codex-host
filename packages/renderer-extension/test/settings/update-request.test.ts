@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  RENDERER_UPDATE_REQUEST_TIMEOUT_MS,
   RendererUpdateRequestTimeoutError,
   runBoundedRendererUpdateRequest,
 } from "../../src/settings/update-request.js";
@@ -10,6 +11,21 @@ afterEach(() => {
 });
 
 describe("bounded renderer update requests", () => {
+  it("uses a 20s default timeout to stay above backend discovery timeout", async () => {
+    vi.useFakeTimers();
+    expect(RENDERER_UPDATE_REQUEST_TIMEOUT_MS).toBe(20_000);
+    const controller = new AbortController();
+    const request = runBoundedRendererUpdateRequest(
+      () => new Promise<never>(() => {}),
+      controller.signal,
+    );
+    const assertion = expect(request).rejects.toBeInstanceOf(RendererUpdateRequestTimeoutError);
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await assertion;
+  });
+
   it("returns the operation result and clears its timeout", async () => {
     vi.useFakeTimers();
     const controller = new AbortController();

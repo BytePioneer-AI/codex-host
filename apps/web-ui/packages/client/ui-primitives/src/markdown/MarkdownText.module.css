@@ -234,6 +234,7 @@
   z-index: 2;
   display: flex;
   align-items: center;
+  gap: 4px;
 }
 
 .tableCopyButton {
@@ -245,6 +246,7 @@
   padding: 0;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-button-floating-fill);
   color: var(--dsw-alias-label-secondary);
   box-shadow: var(--dsw-control-shadow);
@@ -269,6 +271,24 @@
 
 .tableCopyButton[data-copied="true"] {
   color: var(--dsw-alias-state-success-primary);
+}
+
+.tableFitButtonActive {
+  color: var(--dsw-alias-brand-primary);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 12%,
+    var(--dsw-alias-button-floating-fill)
+  );
+}
+
+.tableFitButtonActive:hover {
+  color: var(--dsw-alias-brand-primary);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary) 18%,
+    var(--dsw-alias-button-floating-hover)
+  );
 }
 
 .tableCopyButton:focus-visible {
@@ -300,16 +320,26 @@
 
   .tableBlock:hover .tableActions,
   .tableBlock:focus-within .tableActions,
-  .tableBlock[data-copied="true"] .tableActions {
+  .tableBlock[data-copied="true"] .tableActions,
+  .tableBlock[data-fit-width="true"] .tableActions {
     opacity: 1;
     pointer-events: auto;
   }
 }
 
+@media (pointer: coarse) {
+  .tableCopyButton {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 @media (hover: none) {
-  /* Reserve space for the always-visible 28px copy button on touch devices. */
-  .markdown:not(.compact) .tableScroll.tableFill th:last-child {
-    padding-right: 36px;
+  /* Place always-visible table actions above the table on touch devices so they never overlap headers. */
+  .tableActions {
+    position: static;
+    justify-content: flex-end;
+    margin-bottom: 4px;
   }
 }
 
@@ -415,6 +445,42 @@
 
 .tableScroll table code {
   font-size: 11px;
+}
+
+.tableScroll.tableFit {
+  overflow-x: hidden;
+}
+
+.tableScroll.tableFit table {
+  width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
+}
+
+.tableScroll.tableFit th,
+.tableScroll.tableFit td {
+  min-width: 0;
+  max-width: none;
+  padding: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.tableScroll.tableFit th:first-child,
+.tableScroll.tableFit td:first-child {
+  padding-left: 0;
+}
+
+.tableScroll.tableFit th:last-child,
+.tableScroll.tableFit td:last-child {
+  padding-right: 0;
+}
+
+.tableScroll.tableFit table code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .markdown > *:first-child,

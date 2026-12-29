@@ -91,6 +91,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
 }
 
 .overlay[data-leaving="true"] {
@@ -122,10 +125,29 @@
   position: relative;
   z-index: 1;
   display: flex;
-  width: min(1100px, calc(100vw - 64px));
-  height: min(840px, calc(100vh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))));
-  height: min(840px, calc(100dvh - 2 * max(24px, var(--dsh-frame-overlay-top, 24px))));
-  max-width: calc(100vw - 64px);
+  width: min(
+    1100px,
+    calc(100vw - max(64px, 32px + env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)))
+  );
+  height: min(
+    840px,
+    calc(
+      100vh -
+        max(24px, var(--dsh-frame-overlay-top, 24px), calc(env(safe-area-inset-top, 0px) + 12px)) -
+        max(24px, var(--dsh-frame-overlay-top, 24px), calc(env(safe-area-inset-bottom, 0px) + 12px))
+    )
+  );
+  height: min(
+    840px,
+    calc(
+      100dvh -
+        max(24px, var(--dsh-frame-overlay-top, 24px), calc(env(safe-area-inset-top, 0px) + 12px)) -
+        max(24px, var(--dsh-frame-overlay-top, 24px), calc(env(safe-area-inset-bottom, 0px) + 12px))
+    )
+  );
+  max-width: calc(
+    100vw - max(64px, 32px + env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px))
+  );
   border-radius: var(--dsw-radius-lg);
   overflow: hidden;
   background: var(--dsw-alias-bg-layer-2);
@@ -255,6 +277,11 @@
   left: 10px;
   right: 10px;
   border-radius: var(--dsw-radius-sm);
+  /* ui-style-allow: align settings nav highlight glide duration with sidebar glidePill (110ms) */
+  transition:
+    transform 110ms var(--dsw-ease-out),
+    height 110ms var(--dsw-ease-out),
+    opacity var(--dsw-duration-instant) ease;
 }
 
 .navGroup {
@@ -384,6 +411,7 @@
   height: 7px;
   margin-left: auto;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--dsw-alias-state-error-primary, #ef4444);
 }
 
@@ -526,7 +554,7 @@
   .overlay {
     align-items: flex-end;
     box-sizing: border-box;
-    padding-top: max(12px, env(safe-area-inset-top, 0px));
+    padding: max(12px, env(safe-area-inset-top, 0px)) 0 0;
   }
 
   .panel {
@@ -616,24 +644,48 @@
     touch-action: none;
   }
 
-  .mobileIndexClose {
+  /* iOS 26 sheet controls: a 36px round button on its own surface, icon only, with the
+     44px touch target kept by an invisible ring around it. */
+  .mobileIndexClose,
+  .mobileBack,
+  .close {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 44px;
-    height: 44px;
+    width: 36px;
+    height: 36px;
     padding: 0;
     border: 0;
     border-radius: var(--dsw-radius-pill);
-    background: transparent;
-    color: var(--dsw-alias-label-secondary);
+    corner-shape: round;
+    background: var(--dsh-settings-mobile-surface);
+    box-shadow: var(--dsw-control-shadow);
+    color: var(--dsw-alias-label-primary);
     cursor: pointer;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
+    -webkit-user-select: none;
+    user-select: none;
   }
 
-  .mobileIndexClose:active {
+  .mobileIndexClose::after,
+  .mobileBack::after,
+  .close::after {
+    content: "";
+    position: absolute;
+    inset: -4px;
+  }
+
+  .mobileIndexClose:active,
+  .mobileBack:active,
+  .close:active {
     background: var(--dsw-alias-interactive-bg-active);
+    transform: scale(var(--dsw-press-scale-sm));
+  }
+
+  .mobileIndexClose {
+    margin-right: 4px;
   }
 
   .navList {
@@ -772,25 +824,7 @@
 
   .mobileBack {
     justify-self: start;
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    min-height: 44px;
-    padding: 0 10px 0 4px;
-    border: 0;
-    border-radius: var(--dsw-radius-sm);
-    background: transparent;
-    color: var(--dsw-alias-state-business-primary);
-    font: inherit;
-    font-size: var(--dsw-font-s-14-font-size);
-    font-weight: 500;
-    cursor: pointer;
-    touch-action: manipulation;
-    -webkit-tap-highlight-color: transparent;
-  }
-
-  .mobileBack:active {
-    background: var(--dsw-alias-interactive-bg-active);
+    margin-left: 4px;
   }
 
   .mobileDetailTitle {
@@ -810,21 +844,18 @@
     grid-column: 3;
     justify-self: end;
     margin-left: 0;
-    padding-right: 40px;
+    padding-right: 48px;
   }
 
   .close {
     position: absolute;
-    top: 20px;
-    right: 6px;
+    top: 24px;
+    right: 10px;
     z-index: 3;
-    width: 44px;
-    height: 44px;
-    border-radius: var(--dsw-radius-pill);
   }
 
   .panel[data-mobile-view="detail"] .close {
-    top: 2px;
+    top: 6px;
   }
 
   .options {
@@ -885,6 +916,7 @@
   }
 
   .panel,
+  .navList .navHighlight,
   .navCell,
   .close {
     transition: none;

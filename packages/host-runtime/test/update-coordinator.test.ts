@@ -5,7 +5,13 @@ import os from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { updateCheckResultSchema } from "@codexhost/shared-contracts";
+import { HarnessPreferencesStore } from "@codexhost/harness-plugin-files";
+import {
+  UPDATE_PREFERENCES_GET_METHOD,
+  UPDATE_PREFERENCES_SET_METHOD,
+  updateCheckResultSchema,
+  type UpdateRunningTask,
+} from "@codexhost/shared-contracts";
 import type * as UpdateManager from "@codexhost/update-manager";
 
 import {
@@ -14,11 +20,17 @@ import {
   type CodexhostLatestRelease,
 } from "@codexhost/update-manager";
 
-import { createHostUpdateCoordinator } from "../src/update-coordinator.js";
+import {
+  createHostUpdateCoordinator,
+  HOST_UPDATE_DISCOVERY_TIMEOUT_MS,
+  type HostUpdatePendingIntent,
+} from "../src/update-coordinator.js";
+import { handleHostUpdateRequest } from "../src/update-rpc.js";
 
 const discovery = vi.hoisted(() => ({
   cli: vi.fn(),
   http: vi.fn(),
+  lastTimeoutMs: undefined as number | undefined,
   cnb: vi.fn(async (): Promise<CodexhostLatestRelease> => {
     throw new Error("CNB mirror unavailable in default mock");
   }),
@@ -33,7 +45,12 @@ const npmRegistry = vi.hoisted(() => ({
   installable: vi.fn(async (): Promise<boolean> => true),
   prefetch: vi.fn(async (): Promise<void> => {}),
   latest: vi.fn(
-    async (_nodePath: string, _npmCliPath: string): Promise<CodexhostLatestRelease | null> => null,
+    async (
+      _nodePath: string,
+      _npmCliPath: string,
+      _run?: UpdateManager.NpmCommandRunner,
+      _timeoutMs?: number,
+    ): Promise<CodexhostLatestRelease | null> => null,
   ),
   realLatest: undefined as typeof UpdateManager.fetchLatestNpmRelease | undefined,
 }));
@@ -47,11 +64,13 @@ vi.mock("@codexhost/update-manager", async (importOriginal) => {
     fetchLatestGitHubManifestRelease: discovery.http,
     fetchLatestCnbRelease: discovery.cnb,
     fetchLatestR2Release: discovery.r2,
-    fetchLatestRelease: (fetchOptions: UpdateManager.LatestReleaseFetchOptions = {}) =>
-      original.fetchLatestRelease({
+    fetchLatestRelease: (fetchOptions: UpdateManager.LatestReleaseFetchOptions = {}) => {
+      discovery.lastTimeoutMs = fetchOptions.timeoutMs;
+      return original.fetchLatestRelease({
         fetchR2: (signal) => discovery.r2({ signal }),
         ...fetchOptions,
-      }),
+      });
+    },
     createNpmReleaseAvailability: () => ({ installable: npmRegistry.installable }),
     fetchLatestNpmRelease: npmRegistry.latest,
     createBackgroundUpdateManager: (
@@ -277,7 +296,12 @@ describe("Host update coordinator", () => {
     expect(npmRegistry.latest).toHaveBeenCalledWith(
       fixture.environment.CODEXHOST_NPM_NODE_PATH,
       fixture.environment.CODEXHOST_NPM_CLI_PATH,
+      undefined,
+      expect.any(Number),
     );
+    const fallbackTimeout = npmRegistry.latest.mock.calls[0]?.[3];
+    expect(fallbackTimeout).toBeGreaterThan(0);
+    expect(fallbackTimeout).toBeLessThanOrEqual(HOST_UPDATE_DISCOVERY_TIMEOUT_MS);
     expect(npmRegistry.installable).toHaveBeenCalledWith(
       expect.objectContaining({ version: "1.3.0" }),
     );
@@ -978,11 +1002,24 @@ describe("Host update coordinator", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("recovers a stale active-update-v1.lock from a crashed run during background cycles", async () => {
+  it("recovers a stale active-update-v1.lock and cleans expired operations during background cycles", async () => {
     vi.useFakeTimers();
     const fixture = await macFixture();
     const stateDirectory = defaultUpdateStateDirectory("darwin", fixture.environment);
     const staleStatusPath = path.join(stateDirectory, "update-1.2.2-stale", "status-v1.json");
+    const expired = path.join(stateDirectory, "update-1.2.1-old");
+    await mkdir(expired, { recursive: true });
+    await writeFile(
+      path.join(expired, "status-v1.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        version: "1.2.1",
+        installation: "macos-dmg",
+        phase: "succeeded",
+        updatedAt: 1,
+      }),
+    );
+    await writeFile(path.join(expired, "update.dmg"), "old");
     await mkdir(path.dirname(staleStatusPath), { recursive: true });
     await writeFile(
       staleStatusPath,
@@ -1038,6 +1075,10 @@ describe("Host update coordinator", () => {
       await vi.advanceTimersByTimeAsync(500);
       await vi.waitFor(async () => {
         expect(download).toHaveBeenCalledTimes(1);
+        // The silent cycle must clean up even if nobody opens the update page.
+        await expect(readFile(path.join(expired, "update.dmg"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
         expect((await coordinator.check()).backgroundPhase).toBe("ready");
       });
     } finally {
@@ -1339,5 +1380,614 @@ describe("Host update coordinator", () => {
     } finally {
       coordinator.dispose?.();
     }
+  });
+
+  it("keeps automatic background checks running while skipping staging when disabled, and stages once re-enabled", async () => {
+    vi.useFakeTimers();
+    const fixture = await npmFixture();
+    let stagingEnabled = false;
+    const fetchLatest = vi.fn(async () => release("1.2.3"));
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+      fetchLatest,
+      readBackgroundStagingEnabled: () => stagingEnabled,
+      background: {
+        enabled: true,
+        initialDelayMs: 500,
+        intervalMs: 60_000,
+        jitterMs: 0,
+      },
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.waitFor(() => expect(fetchLatest).toHaveBeenCalledTimes(1));
+      expect(npmRegistry.prefetch).not.toHaveBeenCalled();
+
+      const checked = await coordinator.check();
+      expect(checked).toMatchObject({
+        currentVersion: "1.2.2",
+        latestVersion: "1.2.3",
+        updateAvailable: true,
+        installationAvailable: true,
+      });
+      expect(checked.stagedVersion).toBeUndefined();
+
+      stagingEnabled = true;
+      coordinator.setBackgroundStagingEnabled?.(true);
+      await vi.waitFor(() => expect(npmRegistry.prefetch).toHaveBeenCalledTimes(1));
+    } finally {
+      coordinator.dispose?.();
+    }
+  });
+
+  it("reads and persists background staging preference via update RPC and notifies the coordinator", async () => {
+    vi.useFakeTimers();
+    const fixture = await npmFixture();
+    const store = new HarnessPreferencesStore(path.join(fixture.root, "preferences"));
+    const fetchLatest = vi.fn(async () => release("1.2.3"));
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+      fetchLatest,
+      readBackgroundStagingEnabled: async () =>
+        (await store.get("external")).values.updateBackgroundStaging !== false,
+      background: {
+        enabled: true,
+        initialDelayMs: 500,
+        intervalMs: 60_000,
+        jitterMs: 0,
+      },
+    });
+    try {
+      const initial = await handleHostUpdateRequest(
+        coordinator,
+        { id: 1, method: UPDATE_PREFERENCES_GET_METHOD, params: {} },
+        () => 0,
+        store,
+      );
+      expect(initial).toEqual({
+        id: 1,
+        result: { backgroundStagingEnabled: true },
+      });
+
+      const disabled = await handleHostUpdateRequest(
+        coordinator,
+        {
+          id: 2,
+          method: UPDATE_PREFERENCES_SET_METHOD,
+          params: { backgroundStagingEnabled: false },
+        },
+        () => 0,
+        store,
+      );
+      expect(disabled).toEqual({
+        id: 2,
+        result: { backgroundStagingEnabled: false },
+      });
+
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.waitFor(() => expect(fetchLatest).toHaveBeenCalledTimes(1));
+      expect(npmRegistry.prefetch).not.toHaveBeenCalled();
+
+      const reread = await handleHostUpdateRequest(
+        coordinator,
+        { id: 3, method: UPDATE_PREFERENCES_GET_METHOD, params: {} },
+        () => 0,
+        store,
+      );
+      expect(reread).toEqual({
+        id: 3,
+        result: { backgroundStagingEnabled: false },
+      });
+
+      const reenabled = await handleHostUpdateRequest(
+        coordinator,
+        {
+          id: 4,
+          method: UPDATE_PREFERENCES_SET_METHOD,
+          params: { backgroundStagingEnabled: true },
+        },
+        () => 0,
+        store,
+      );
+      expect(reenabled).toEqual({
+        id: 4,
+        result: { backgroundStagingEnabled: true },
+      });
+      await vi.waitFor(() => expect(npmRegistry.prefetch).toHaveBeenCalledTimes(1));
+    } finally {
+      coordinator.dispose?.();
+      await store.close();
+    }
+  });
+
+  it("deduplicates in-flight releases(), isolates caller aborts, and bypasses TTL on force: true", async () => {
+    const fixture = await npmFixture();
+    let clockMs = 1_700_000_000_000;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let callCount = 0;
+
+    const fetchRecentReleases = vi.fn(async () => {
+      callCount += 1;
+      if (callCount === 1) {
+        await firstGate;
+      }
+      return [
+        {
+          version: callCount === 1 ? "1.2.3" : "1.2.4",
+          tagName: callCount === 1 ? "v1.2.3" : "v1.2.4",
+          publishedAt: "2026-12-23T00:00:00Z",
+          releaseNotes: `Release #${callCount}`,
+          releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+        },
+      ];
+    });
+
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+      fetchLatest: async () => release("1.2.3"),
+      fetchRecentReleases,
+      releaseHistoryTtlMs: 60_000,
+      now: () => clockMs,
+    });
+
+    try {
+      const abort1 = new AbortController();
+      const abort2 = new AbortController();
+      const p1 = coordinator.releases!({ limit: 8, signal: abort1.signal });
+      const p2 = coordinator.releases!({ limit: 8, signal: abort2.signal });
+
+      // Aborting caller 1 must not cancel the shared fetch for caller 2.
+      abort1.abort();
+      const r1 = await p1;
+      expect(r1.degraded).toBe(true);
+
+      releaseFirst();
+      const r2 = await p2;
+      expect(r2.degraded).toBeUndefined();
+      expect(r2.releases.map((entry) => entry.version)).toEqual(["1.2.3"]);
+      expect(fetchRecentReleases).toHaveBeenCalledTimes(1);
+
+      // Within TTL, non-force returns cached result.
+      clockMs += 10_000;
+      const cached = await coordinator.releases!({ limit: 8 });
+      expect(cached.releases.map((entry) => entry.version)).toEqual(["1.2.3"]);
+      expect(fetchRecentReleases).toHaveBeenCalledTimes(1);
+
+      // force: true bypasses TTL and fetches fresh release history.
+      const forced = await coordinator.releases!({ limit: 8, force: true });
+      expect(forced.releases.map((entry) => entry.version)).toEqual(["1.2.4"]);
+      expect(fetchRecentReleases).toHaveBeenCalledTimes(2);
+    } finally {
+      coordinator.dispose?.();
+    }
+  });
+
+  it("bounds backend release discovery timeout to 10s so frontend timeout does not race it", async () => {
+    const fixture = await npmFixture();
+    discovery.lastTimeoutMs = undefined;
+    discovery.http.mockResolvedValue(release("1.2.3"));
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+    });
+    await expect(coordinator.check()).resolves.toMatchObject({
+      latestVersion: "1.2.3",
+      error: null,
+    });
+    expect(HOST_UPDATE_DISCOVERY_TIMEOUT_MS).toBe(10_000);
+    expect(discovery.lastTimeoutMs).toBe(HOST_UPDATE_DISCOVERY_TIMEOUT_MS);
+  });
+
+  it("passes remaining discovery timeout budget to npm fallback and skips it once exhausted", async () => {
+    const fixture = await npmFixture();
+    let clockMs = 1_000;
+    discovery.http.mockImplementationOnce(async () => {
+      clockMs += 6_500;
+      throw new Error("GitHub timed out");
+    });
+    discovery.cnb.mockRejectedValueOnce(new Error("CNB unavailable"));
+    npmRegistry.latest.mockImplementationOnce(async (nodePath, npmCliPath, _run, timeoutMs) => {
+      expect(timeoutMs).toBe(3_500);
+      return npmRegistry.realLatest!(nodePath, npmCliPath, async () => ({
+        code: 0,
+        stdout: "1.3.0\n",
+        stderr: "",
+      }));
+    });
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+      now: () => clockMs,
+    });
+    await expect(coordinator.check()).resolves.toMatchObject({
+      latestVersion: "1.3.0",
+      error: null,
+    });
+    expect(npmRegistry.latest).toHaveBeenCalledWith(
+      fixture.environment.CODEXHOST_NPM_NODE_PATH,
+      fixture.environment.CODEXHOST_NPM_CLI_PATH,
+      undefined,
+      3_500,
+    );
+
+    npmRegistry.latest.mockClear();
+    discovery.http.mockImplementationOnce(async () => {
+      clockMs += HOST_UPDATE_DISCOVERY_TIMEOUT_MS;
+      throw new Error("GitHub timed out");
+    });
+    discovery.cnb.mockRejectedValueOnce(new Error("CNB unavailable"));
+    await expect(coordinator.check({ force: true })).resolves.toMatchObject({
+      latestVersion: null,
+      error: expect.stringContaining("GitHub timed out"),
+    });
+    expect(npmRegistry.latest).not.toHaveBeenCalled();
+  });
+
+  it("exposes detailed runningTasks alongside backward-compatible runningTaskCount", async () => {
+    const fixture = await macFixture();
+    const tasks: UpdateRunningTask[] = [
+      {
+        threadId: "thread-main",
+        title: "Refactor coordinator",
+        harnessId: "claude-code",
+        startedAtMs: 1_700_000_000_000,
+        waitable: true,
+        kind: "turn",
+      },
+      {
+        threadId: "thread-sub",
+        title: "Investigate tests",
+        harnessId: "codex",
+        startedAtMs: 1_700_000_001_000,
+        waitable: true,
+        kind: "subagent",
+        parentThreadId: "thread-main",
+      },
+    ];
+    const coordinator = createHostUpdateCoordinator({
+      hostRuntimePath: fixture.hostRuntimePath,
+      environment: fixture.environment,
+      platform: "darwin",
+      architecture: "arm64",
+      runningTasks: () => tasks,
+      fetchLatest: async () => release("1.2.3"),
+    });
+
+    try {
+      const checked = await coordinator.check();
+      expect(checked.runningTaskCount).toBe(2);
+      expect(checked.runningTasks).toEqual(tasks);
+      const status = await coordinator.status();
+      expect(status.runningTaskCount).toBe(2);
+      expect(status.runningTasks).toEqual(tasks);
+    } finally {
+      coordinator.dispose?.();
+    }
+  });
+
+  it("waits for 2 consecutive 3s idle checks in restartWhenIdle, ignores non-waitable tasks, and resets on new tasks", async () => {
+    vi.useFakeTimers();
+    const fixture = await macFixture();
+    const bytes = Buffer.from("staged-restart-when-idle-dmg");
+    const download = vi.fn(async (_source: { url: string }, destination: string) => {
+      await writeFile(destination, bytes, { flag: "wx", mode: 0o600 });
+      return { bytes: bytes.length, finalUrl: "https://downloads.example.test/v1.2.3.dmg" };
+    });
+    const manager = createBackgroundUpdateManager({
+      platform: "darwin",
+      randomId: () => "rwi-test",
+      download,
+    });
+
+    let tasks: UpdateRunningTask[] = [
+      {
+        threadId: "thread-1",
+        title: "Active work",
+        harnessId: "claude-code",
+        startedAtMs: 1000,
+        waitable: true,
+        kind: "turn",
+      },
+      {
+        threadId: "thread-bg",
+        title: "Background daemon",
+        harnessId: "codex",
+        startedAtMs: 1000,
+        waitable: false,
+        kind: "turn",
+      },
+    ];
+    const listeners = new Set<() => void>();
+    const emitActivity = () => {
+      for (const listener of listeners) listener();
+    };
+    const startedIntents: HostUpdatePendingIntent[] = [];
+    const coordinator = createHostUpdateCoordinator({
+      hostRuntimePath: fixture.hostRuntimePath,
+      environment: fixture.environment,
+      platform: "darwin",
+      architecture: "arm64",
+      manager,
+      runningTasks: () => tasks,
+      onActiveWorkChanged: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      onUpdateStarting: (intent) => startedIntents.push(intent),
+      fetchLatest: async () => ({
+        version: "1.2.3",
+        releaseNotes: "Release 1.2.3",
+        releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+        assets: [
+          {
+            name: "codexhost-1.2.3-macos-arm64.dmg",
+            size: bytes.length,
+            digest: `sha256:${digest(bytes)}`,
+            downloadUrl:
+              "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.2.3/codexhost-1.2.3-macos-arm64.dmg",
+          },
+        ],
+      }),
+    });
+
+    try {
+      const armed = await coordinator.restartWhenIdle!({ autoResume: false });
+      expect(armed.restartWhenIdle).toMatchObject({
+        waitingCount: 1,
+        autoResume: false,
+      });
+      expect((await coordinator.status()).restartWhenIdle).toMatchObject({
+        waitingCount: 1,
+        autoResume: false,
+      });
+
+      // Only non-waitable task remains after active turn completes.
+      tasks = [tasks[1]!];
+      emitActivity();
+      expect((await coordinator.status()).restartWhenIdle?.waitingCount).toBe(0);
+
+      // First idle check happened on activity notification; must NOT start before 3s debounce.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(startedIntents).toHaveLength(0);
+
+      // A new waitable task starts during debounce: resets consecutive idle counter.
+      tasks = [
+        tasks[0]!,
+        {
+          threadId: "thread-2",
+          title: "Follow-up work",
+          harnessId: "codex",
+          startedAtMs: 2_000,
+          waitable: true,
+          kind: "turn",
+        },
+      ];
+      emitActivity();
+      expect((await coordinator.status()).restartWhenIdle?.waitingCount).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(startedIntents).toHaveLength(0);
+
+      // Finish second task without emitting an event to verify 3s fallback polling too.
+      tasks = [tasks[0]!];
+      // First fallback poll observes 0 waitable tasks (consecutiveIdleChecks = 1).
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(startedIntents).toHaveLength(0);
+      // Second consecutive poll 3s later confirms 0 waitable tasks and starts update.
+      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.waitFor(() => {
+        expect(startedIntents).toHaveLength(1);
+      });
+      expect(startedIntents[0]).toMatchObject({
+        fromVersion: "1.2.2",
+        toVersion: "1.2.3",
+        autoResume: false,
+      });
+      expect(coordinator.pendingUpdateIntent?.()).toMatchObject({
+        fromVersion: "1.2.2",
+        toVersion: "1.2.3",
+        autoResume: false,
+      });
+      expect((await coordinator.status()).restartWhenIdle).toBeUndefined();
+    } finally {
+      coordinator.dispose?.();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("defers restartWhenIdle while background staging download is active and starts once ready", async () => {
+    vi.useFakeTimers();
+    const fixture = await macFixture();
+    const bytes = Buffer.from("staged-during-rwi-dmg");
+    const releaseDownload = Promise.withResolvers<void>();
+    const download = vi.fn(async (_source: { url: string }, destination: string) => {
+      await releaseDownload.promise;
+      await writeFile(destination, bytes, { flag: "wx", mode: 0o600 });
+      return { bytes: bytes.length, finalUrl: "https://downloads.example.test/v1.2.3.dmg" };
+    });
+    const manager = createBackgroundUpdateManager({
+      platform: "darwin",
+      randomId: () => "rwi-staging",
+      download,
+    });
+    const startedIntents: HostUpdatePendingIntent[] = [];
+    const coordinator = createHostUpdateCoordinator({
+      hostRuntimePath: fixture.hostRuntimePath,
+      environment: fixture.environment,
+      platform: "darwin",
+      architecture: "arm64",
+      manager,
+      runningTasks: () => [],
+      onUpdateStarting: (intent) => startedIntents.push(intent),
+      background: {
+        enabled: true,
+        initialDelayMs: 500,
+        intervalMs: 60_000,
+        jitterMs: 0,
+      },
+      fetchLatest: async () => ({
+        version: "1.2.3",
+        releaseNotes: "Release 1.2.3",
+        releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+        assets: [
+          {
+            name: "codexhost-1.2.3-macos-arm64.dmg",
+            size: bytes.length,
+            digest: `sha256:${digest(bytes)}`,
+            downloadUrl:
+              "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.2.3/codexhost-1.2.3-macos-arm64.dmg",
+          },
+        ],
+      }),
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.waitFor(() => {
+        expect(download).toHaveBeenCalledTimes(1);
+      });
+
+      await coordinator.restartWhenIdle!({ autoResume: true });
+      await vi.advanceTimersByTimeAsync(9_000);
+      // Still downloading: must not trigger restart yet.
+      expect(startedIntents).toHaveLength(0);
+
+      releaseDownload.resolve();
+      await vi.waitFor(async () => {
+        expect((await coordinator.check()).backgroundPhase).toBe("ready");
+      });
+
+      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.waitFor(() => {
+        expect(startedIntents).toHaveLength(1);
+      });
+      expect(startedIntents[0]).toMatchObject({
+        fromVersion: "1.2.2",
+        toVersion: "1.2.3",
+        autoResume: true,
+      });
+    } finally {
+      coordinator.dispose?.();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cancels restartWhenIdle via cancelRestartWhenIdle or manual start and enforces strict RPC schemas", async () => {
+    vi.useFakeTimers();
+    const fixture = await macFixture();
+    const bytes = Buffer.from("manual-start-dmg");
+    const download = vi.fn(async (_source: { url: string }, destination: string) => {
+      await writeFile(destination, bytes, { flag: "wx", mode: 0o600 });
+      return { bytes: bytes.length, finalUrl: "https://downloads.example.test/v1.2.3.dmg" };
+    });
+    const manager = createBackgroundUpdateManager({
+      platform: "darwin",
+      randomId: () => "manual-cancel",
+      download,
+    });
+    const startedIntents: HostUpdatePendingIntent[] = [];
+    const coordinator = createHostUpdateCoordinator({
+      hostRuntimePath: fixture.hostRuntimePath,
+      environment: fixture.environment,
+      platform: "darwin",
+      architecture: "arm64",
+      manager,
+      runningTasks: () => [],
+      onUpdateStarting: (intent) => startedIntents.push(intent),
+      fetchLatest: async () => ({
+        version: "1.2.3",
+        releaseNotes: "Release 1.2.3",
+        releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+        assets: [
+          {
+            name: "codexhost-1.2.3-macos-arm64.dmg",
+            size: bytes.length,
+            digest: `sha256:${digest(bytes)}`,
+            downloadUrl:
+              "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.2.3/codexhost-1.2.3-macos-arm64.dmg",
+          },
+        ],
+      }),
+    });
+
+    try {
+      // Unknown fields on start / restartWhenIdle / cancelRestartWhenIdle are rejected strictly.
+      await expect(
+        handleHostUpdateRequest(
+          coordinator,
+          { id: 1, method: "codexhost/update/start", params: { url: "https://x" } },
+          () => 0,
+        ),
+      ).resolves.toMatchObject({ error: { code: -32602 } });
+      await expect(
+        handleHostUpdateRequest(
+          coordinator,
+          { id: 2, method: "codexhost/update/restartWhenIdle", params: { url: "https://x" } },
+          () => 0,
+        ),
+      ).resolves.toMatchObject({ error: { code: -32602 } });
+      await expect(
+        handleHostUpdateRequest(
+          coordinator,
+          { id: 3, method: "codexhost/update/cancelRestartWhenIdle", params: { extra: true } },
+          () => 0,
+        ),
+      ).resolves.toMatchObject({ error: { code: -32602 } });
+
+      // Arm via RPC then cancel via RPC before 3s elapses.
+      await expect(
+        handleHostUpdateRequest(
+          coordinator,
+          { id: 4, method: "codexhost/update/restartWhenIdle", params: { autoResume: true } },
+          () => 0,
+        ),
+      ).resolves.toMatchObject({
+        result: { restartWhenIdle: { waitingCount: 0, autoResume: true } },
+      });
+      await expect(
+        handleHostUpdateRequest(
+          coordinator,
+          { id: 5, method: "codexhost/update/cancelRestartWhenIdle", params: {} },
+          () => 0,
+        ),
+      ).resolves.toMatchObject({
+        result: { cancelled: true, restartWhenIdle: null },
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(startedIntents).toHaveLength(0);
+
+      // Re-arm and immediately force manual start with autoResume: false via RPC.
+      await coordinator.restartWhenIdle!({ autoResume: true });
+      await expect(
+        handleHostUpdateRequest(
+          coordinator,
+          { id: 6, method: "codexhost/update/start", params: { autoResume: false } },
+          () => 0,
+        ),
+      ).resolves.toMatchObject({
+        result: { status: { version: "1.2.3" } },
+      });
+      await vi.waitFor(async () => {
+        expect((await coordinator.status()).status?.phase).toBe("prepared");
+      });
+      expect(startedIntents).toHaveLength(1);
+      expect(startedIntents[0]?.autoResume).toBe(false);
+      expect((await coordinator.status()).restartWhenIdle).toBeUndefined();
+    } finally {
+      coordinator.dispose?.();
+    }
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

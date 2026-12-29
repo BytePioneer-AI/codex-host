@@ -247,12 +247,6 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       scope: "root";
       owner: SessionRowScheduleOwnerProps;
     };
-    /** Same per-session identity presentation, owned by the Hero recent-sessions resume strip. */
-    "workspace.hero.recent.identity": {
-      kind: "list";
-      scope: "root";
-      owner: SessionRowScheduleOwnerProps;
-    };
     /** Persistent identity decoration, independent of transient activity and available on archived rows. */
     "sidebar.session.row.identity": {
       kind: "list";
@@ -286,17 +280,35 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
       owner: SessionRowScheduleOwnerProps;
     };
     /**
-     * The rows of one Session's "..." menu, in ascending `order`. ui-workspace
-     * registers the shipped rows here — `pin` (100), `rename` (200), `fork`
-     * (300), `archive` (400) — so a plugin row is placed by its own `order`
-     * among them. Use a package-namespaced `id`; reusing a shipped id at
-     * another `priority` shadows that row. Each entry renders one
-     * `role="menuitem"` `<button>` (the shipped rows use ui-primitives'
+     * The rows of one Session's "..." menu. ui-workspace registers the shipped
+     * rows here — `pin` (100), `move-to-project` (140), `move-to-section` (150),
+     * `remove-from-section` (155), `move-section-up` (160), `move-section-down`
+     * (165), `rename` (200), `mark-as-unread` (250), `mark-children-as-read`
+     * (260), `fork` (300), `copy-session-link` (350), `copy-working-directory`
+     * (360), `archive` (400), `delete` (500) — plus other packages' entries
+     * (ui-codexhost adds detach, split-pane, new-window, copy-markdown, and
+     * reference-draft rows). Use a package-namespaced `id`; reusing a shipped
+     * id at another `priority` shadows that row. Each entry renders one
+     * `role="menuitem"` row (the shipped rows use ui-primitives'
      * `MenuItemButton`, which adds the host styling and `separatorBefore`),
      * decides its own visibility from its own state, and dismisses the menu
      * through the injected `useMenuOpenState` hook after acting; the list's
      * keyboard walk and focus return read the DOM, so any such button joins
      * them. Labels come from the contributing package's locale namespace.
+     *
+     * The owner renders these entries in the style-A layout: built-in ids are
+     * grouped into submenus ("Open with": `codexhost.open-in-split-pane`,
+     * `codexhost.open-in-new-window`; "Move to":
+     * `codexhost.detach-thread-parent`, `move-to-project`, `move-to-section`,
+     * `remove-from-section`, `move-section-up`, `move-section-down`; "Copy &
+     * reference": `copy-session-link`, `codexhost.copy-conversation-markdown`,
+     * `copy-working-directory`, then `codexhost.reference-current-draft` after a
+     * hairline), plain rows for the core and lifecycle groups, and every entry
+     * whose id is not in a built-in group as a top-level row in ascending
+     * `order` between the secondary groups and archive/delete. Each group still
+     * dispatches its members through this slot, so an entry returning null is
+     * omitted: a submenu with one visible entry flattens to that row, and one
+     * with none disappears with its separator.
      * @example
      * return {
      *   inject: ['slots'],
@@ -434,6 +446,9 @@ export type WorkspaceBrowserInjected = {
   startSession: (workspaceId?: WorkspaceId, options?: { readonly sectionId?: string }) => void;
   /** Copy the source Host's exact directory path without opening its Workspace or Session. */
   copyWorkingDirectory: (cwd: string) => void;
+  copyProjectLink: (workspaceId: WorkspaceId) => void;
+  /** Open a registered local Workspace root directory in the Host file manager. */
+  openWorkspaceDirectory?: ((workspaceId: WorkspaceId, path?: string) => void) | undefined;
   /** Open a Session or split pane; report when the Session still needs asynchronous resolution. */
   open: (sessionId: SessionId, options?: SessionOpenOptions) => "pending" | void;
   /** Open a Group Chat member (or delegated) Thread while preserving source-group return context. */
@@ -533,10 +548,13 @@ export type RowToast =
   | { kind: "unpinFailed"; message: string }
   | { kind: "archivedNotOpenable" }
   | { kind: "defaultWorkspaceFailed" }
+  | { kind: "projectLinkCopied" }
+  | { kind: "projectLinkCopyFailed" }
   | { kind: "sessionLinkCopied" }
   | { kind: "sessionLinkCopyFailed" }
   | { kind: "workingDirectoryCopied" }
   | { kind: "workingDirectoryCopyFailed" }
+  | { kind: "openWorkspaceDirectoryFailed"; reason: "missing" | "unavailable" | "failed" }
   | { kind: "sectionSyncPending" }
   | { kind: "sectionCreatedHidden"; name: string; reason: EmptySectionHiddenReason }
   /**
@@ -814,15 +832,4 @@ export type WorkspacePickerProps = PropsRuntime<"conversation.hero.workspace"> &
   PropsRenderSlots<"conversation.hero.workspace.directoryFlow"> &
   Omit<WorkspacePickerInjected, "hooks"> &
   PropsHooks<WorkspacePickerInjected["hooks"]> &
-  PropsLocale<"workspace">;
-
-/** Injected callback for opening a recent Session from the Hero resume strip. */
-export type HeroRecentSessionsInjected = {
-  openSession: (id: SessionId) => void;
-};
-
-/** Full Hero recent-sessions strip props. */
-export type HeroRecentSessionsProps = PropsRuntime<"conversation.hero.recent"> &
-  PropsRenderSlots<"workspace.hero.recent.identity"> &
-  HeroRecentSessionsInjected &
   PropsLocale<"workspace">;

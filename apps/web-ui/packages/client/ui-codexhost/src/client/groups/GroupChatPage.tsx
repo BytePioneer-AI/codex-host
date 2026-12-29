@@ -91,6 +91,7 @@ import {
 import { GroupEditorModal } from "./GroupEditorModal.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import { GroupQueueDock, type GroupQueueSteerSource } from "./GroupQueueDock.tsx";
+import { GroupRelayLimitCard, useGroupRelayLimitPopup } from "./GroupRelayLimitCard.tsx";
 import {
   GroupTimeline,
   type GroupOpenFileHandler,
@@ -99,6 +100,7 @@ import {
 import {
   GroupLiveObserver,
   inspectSessionLatestTurn,
+  sameLiveTargetList,
   type GroupLiveObserverTarget,
   type GroupLiveStopToken,
 } from "./live-observer.ts";
@@ -175,32 +177,6 @@ export type GroupChatPageProps = GroupChatPageFace &
 const noopUnsubscribe = (): void => {};
 const STOP_PENDING_TIMEOUT_MS = 8_000;
 const EMPTY_MESSAGES: readonly GroupMessage[] = [];
-
-function sameLiveTarget(a: GroupLiveObserverTarget, b: GroupLiveObserverTarget): boolean {
-  return (
-    a.status === b.status &&
-    a.pendingKind === b.pendingKind &&
-    a.member.memberId === b.member.memberId &&
-    a.member.threadId === b.member.threadId &&
-    a.member.displayName === b.member.displayName &&
-    a.member.harnessId === b.member.harnessId &&
-    a.member.roleSlug === b.member.roleSlug &&
-    a.member.roleSnapshot?.name === b.member.roleSnapshot?.name &&
-    a.member.roleSnapshot?.accentColor === b.member.roleSnapshot?.accentColor &&
-    JSON.stringify(a.member.roleSnapshot?.avatar) === JSON.stringify(b.member.roleSnapshot?.avatar)
-  );
-}
-
-function sameLiveTargetList(
-  prev: readonly GroupLiveObserverTarget[],
-  next: readonly GroupLiveObserverTarget[],
-): boolean {
-  if (prev.length !== next.length) return false;
-  for (let i = 0; i < prev.length; i += 1) {
-    if (!sameLiveTarget(prev[i]!, next[i]!)) return false;
-  }
-  return true;
-}
 
 function sameStringMap(
   prev: ReadonlyMap<string, string>,
@@ -480,6 +456,7 @@ export function GroupChatPage({
   translateRef.current = t;
   const cachedMessages = room === undefined ? undefined : state.messagesByRoom[room.roomId];
   const messages = cachedMessages ?? EMPTY_MESSAGES;
+  const relayLimit = useGroupRelayLimitPopup(room, messages);
   const selectedSenderIds =
     senderFilter.roomId === activeRoomId ? senderFilter.ids : EMPTY_SENDER_FILTER;
   const youLabel = t("timeline.you");
@@ -917,10 +894,12 @@ export function GroupChatPage({
     return resolveGroupWorkspaceSessionId(room, (sid) => sessionList.byId[sid]?.cwd);
   }, [room, sessionList]);
 
+  const summaryIslandWantsOpen =
+    islandLayout.mode === "overlay" ? summaryIslandOverlayOpen : summaryIslandOpen;
   const { state: gitState, changeCount: gitChangeCount } = useGitSummaryStatus({
     gitStore,
     sessionId: gitBackingSessionId,
-    enabled: shouldHydrateIsland && gitBackingSessionId !== undefined,
+    enabled: shouldHydrateIsland && summaryIslandWantsOpen && gitBackingSessionId !== undefined,
     refreshToken: room?.updatedAt,
   });
 
@@ -973,7 +952,9 @@ export function GroupChatPage({
 
   const summaryIslandLabels = useMemo(() => createSummaryIslandLabels(t), [t]);
 
-  const showSummaryIslandToggle = islandSpaceAvailable && summaryIslandSections.length > 0;
+  const canLazyLoadGitOnOpen = gitBackingSessionId !== undefined && !gitState.reposLoaded;
+  const showSummaryIslandToggle =
+    islandSpaceAvailable && (summaryIslandSections.length > 0 || canLazyLoadGitOnOpen);
   const summaryIslandState = resolveSummaryIslandState(
     islandLayout,
     summaryIslandOpen,
@@ -982,12 +963,12 @@ export function GroupChatPage({
   );
   const pageBodyStyle = useMemo<CSSProperties | undefined>(
     () =>
-      summaryIslandState.activeShiftReserve > 0
+      summaryIslandSections.length > 0 && summaryIslandState.activeShiftReserve > 0
         ? ({
             "--dsh-summary-island-reserve": `${summaryIslandState.activeShiftReserve}px`,
           } as CSSProperties)
         : undefined,
-    [summaryIslandState.activeShiftReserve],
+    [summaryIslandSections.length, summaryIslandState.activeShiftReserve],
   );
 
   const handleLoadEarlier = useCallback((): Promise<boolean> => {
@@ -1233,6 +1214,7 @@ export function GroupChatPage({
     async (payload: GroupComposerSendPayload): Promise<void> => {
       const currentRoomId = payload.roomId ?? roomRef.current?.roomId;
       if (currentRoomId === undefined) return;
+      relayLimit.dismissForRoom(currentRoomId);
       const targetRoom =
         roomRef.current?.roomId === currentRoomId
           ? roomRef.current
@@ -1284,7 +1266,7 @@ export function GroupChatPage({
       });
       groupStore.messageQueue.resumeRoom(currentRoomId);
     },
-    [groupStore, postGroupMessage, resolveReplyToMemberId],
+    [groupStore, postGroupMessage, relayLimit, resolveReplyToMemberId],
   );
 
   const willQueueForContent = useCallback(
@@ -2023,7 +2005,9 @@ export function GroupChatPage({
                 hideLocalFileActions={hideLocalFileActions ?? room.remote !== undefined}
                 selectedSenderIds={selectedSenderIds}
                 selectedSenderSummary={selectedSenderSummary}
+                senderFilterOptions={senderFilterOptions}
                 onClearSenderFilter={handleClearSenderFilter}
+                onAdjustRelayLimit={relayLimit.openForMessage}
                 t={t}
               />
             )}
@@ -2059,8 +2043,15 @@ export function GroupChatPage({
               />
             )}
 
+            <GroupRelayLimitCard
+              key={`relay-limit:${room.roomId}`}
+              popup={relayLimit}
+              room={room}
+              groupStore={groupStore}
+              t={t}
+            />
             <GroupComposer
-              key={room.roomId}
+              key={`composer:${room.roomId}`}
               room={room}
               workspacesSnapshot={workspacesSnapshot}
               peersByHostId={remotePeersByHostId}
@@ -2114,7 +2105,7 @@ export function GroupChatPage({
             />
           </div>
 
-          {showSummaryIslandToggle && (
+          {showSummaryIslandToggle && summaryIslandSections.length > 0 && (
             <FloatingSummaryIsland
               open={summaryIslandState.open}
               mode={islandLayout.mode}

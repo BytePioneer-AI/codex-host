@@ -10,15 +10,18 @@ import {
 import {
   getMobileNotificationsBridge,
   isNativeShell,
+  shouldHandleServiceWorkerSessionOpen,
   type ApnsRegistrationSyncPayload,
   type MobileForegroundState,
+  type MobileNotificationReceipt,
   type MobileNotificationsBridge,
 } from "../src/client/shell-notifications.ts";
 
 function makeFakeMobileBridge() {
   const regListeners = new Set<(payload: ApnsRegistrationSyncPayload) => void>();
   const testListeners = new Set<(req: { deviceId: string }) => void>();
-  const clickListeners = new Set<(payload: { sessionId?: string; roomId?: string }) => void>();
+  type ClickListener = Parameters<MobileNotificationsBridge["onNotificationClick"]>[0];
+  const clickListeners = new Set<ClickListener>();
   const testResults: Array<{ ok: boolean; sent: number; reason?: string }> = [];
   const foregroundStates: MobileForegroundState[] = [];
 
@@ -55,8 +58,8 @@ function makeFakeMobileBridge() {
     emitTest(deviceId: string) {
       for (const listener of testListeners) listener({ deviceId });
     },
-    emitClick(payload: { sessionId?: string; roomId?: string }) {
-      for (const listener of clickListeners) listener(payload);
+    emitClick(...args: Parameters<ClickListener>) {
+      for (const listener of clickListeners) listener(...args);
     },
   };
 }
@@ -220,6 +223,67 @@ describe("startMobileNotificationsBridge", () => {
     fake.emitClick({ roomId: "room-7" });
     expect(openNotification).toHaveBeenCalledWith({ roomId: "room-7" });
 
+    dispose();
+  });
+
+  it("keeps a tap through a broken probe until its target is visible, ignoring stale attempts", () => {
+    const fake = makeFakeMobileBridge();
+    const conn = makeFakeConnection("connected");
+    const receipts: string[] = [];
+    const targets: string[] = [];
+    let report: (result: MobileNotificationReceipt) => void = () => {
+      throw new Error("No notification target was dispatched");
+    };
+    let shown = "old";
+    let refresh = () => {};
+    const dispose = startMobileNotificationsBridge({
+      bridge: fake.bridge,
+      connection: conn.connection,
+      openNotification: ({ sessionId, roomId }, receipt) => {
+        if (!receipt) throw new Error("Missing notification receipt");
+        targets.push((sessionId ?? roomId)!);
+        report = receipt;
+      },
+      foregroundSource: {
+        statuses: () => [],
+        sessions: () => ({ [shown]: { id: shown, retainedBy: { mainView: 1 } } }),
+        isArchived: () => false,
+        isMainViewCovered: () => false,
+        isVisible: () => true,
+        activeRoomId: () => null,
+        subscribe: (listener) => {
+          refresh = listener;
+          return () => {};
+        },
+      },
+      throttleMs: 0,
+    });
+    fake.emitClick({ sessionId: "wanted" }, (result) => receipts.push(result));
+    const firstProbe = report;
+    conn.set("disconnected");
+    conn.set("connected");
+    // The failed probe can report after the connection is already back.
+    firstProbe("retry");
+    firstProbe("cancelled");
+    report("received");
+    refresh();
+    expect(receipts).toEqual([]);
+    shown = "wanted";
+    refresh();
+    conn.set("disconnected");
+    conn.set("connected");
+    expect(receipts).toEqual(["opened"]);
+    expect(targets).toEqual(["wanted", "wanted"]);
+
+    fake.emitClick({ roomId: "room" }, (result) => receipts.push("room:" + result));
+    const roomProbe = report;
+    roomProbe("received");
+    fake.emitClick({ sessionId: "child" }, (result) => receipts.push("child:" + result));
+    roomProbe("cancelled");
+    report("opened");
+    fake.emitClick({ sessionId: "removed" }, (result) => receipts.push("removed:" + result));
+    report("cancelled");
+    expect(receipts).toEqual(["opened", "child:opened", "removed:cancelled"]);
     dispose();
   });
 
@@ -469,5 +533,123 @@ describe("startMobileNotificationsBridge", () => {
     expect(fake.foregroundStates[1]?.subtitle).toBe("运行中");
 
     dispose();
+  });
+
+  it("forwards server hostId from apnsRegister response to bridge.reportRegistrationSync", async () => {
+    const fake = makeFakeMobileBridge();
+    const syncResults: Array<{
+      ok: boolean;
+      reason?: string;
+      hostId?: string;
+      action?: "register" | "unregister";
+      requestId?: string;
+    }> = [];
+    fake.bridge.reportRegistrationSync = vi.fn((res) => {
+      syncResults.push(res);
+    });
+    const conn = makeFakeConnection("connected");
+    const api: MobileNotificationsApi = {
+      register: vi.fn(async () => ({
+        registered: true as const,
+        devices: 1,
+        hostId: "direct-server-host-id",
+      })),
+      unregister: vi.fn(async () => ({ registered: false as const, devices: 0 })),
+      test: vi.fn(async () => ({ sent: 1 })),
+    };
+
+    const dispose = startMobileNotificationsBridge({
+      bridge: fake.bridge,
+      connection: conn.connection,
+      openNotification: vi.fn(),
+      api,
+    });
+
+    fake.emitRegistration({
+      deviceId: "iphone-direct",
+      alertToken: "aa".repeat(32),
+      environment: "production",
+      preferences: {
+        enabled: true,
+        needsAttention: true,
+        taskFinished: true,
+        hideTitles: false,
+        liveActivityEnabled: false,
+      },
+    });
+    await Promise.resolve();
+
+    expect(syncResults).toEqual([
+      { ok: true, action: "register", hostId: "direct-server-host-id" },
+    ]);
+
+    fake.emitRegistration({
+      action: "unregister",
+      deviceId: "iphone-direct",
+      requestId: "unreg-req-1",
+    });
+    await Promise.resolve();
+
+    expect(syncResults[1]).toEqual({
+      ok: true,
+      action: "unregister",
+      requestId: "unreg-req-1",
+    });
+    dispose();
+  });
+});
+
+describe("shouldHandleServiceWorkerSessionOpen", () => {
+  it("rejects mismatched or hostless messages inside Relay v2 shell while allowing exact hostId", () => {
+    const relayWin = {
+      __CODEXHOST_RELAY_V2__: { hostId: "host-b" },
+    } as unknown as Window;
+
+    expect(
+      shouldHandleServiceWorkerSessionOpen(
+        { type: "codexhost/open-session", hostId: "host-b" },
+        { targetWindow: relayWin },
+      ),
+    ).toBe(true);
+    expect(
+      shouldHandleServiceWorkerSessionOpen(
+        { type: "codexhost/open-session", hostId: "host-a" },
+        { targetWindow: relayWin },
+      ),
+    ).toBe(false);
+    expect(
+      shouldHandleServiceWorkerSessionOpen(
+        { type: "codexhost/open-session" },
+        { targetWindow: relayWin },
+      ),
+    ).toBe(false);
+    expect(
+      shouldHandleServiceWorkerSessionOpen(
+        { type: "codexhost/open-session", hostId: "host-b", hostBindingMissing: true },
+        { targetWindow: relayWin },
+      ),
+    ).toBe(false);
+  });
+
+  it("allows legacy hostless messages on direct standalone origins but blocks mismatched hostId", () => {
+    const directWin = {} as unknown as Window;
+    expect(
+      shouldHandleServiceWorkerSessionOpen(
+        { type: "codexhost/open-session" },
+        { targetWindow: directWin },
+      ),
+    ).toBe(true);
+    expect(
+      shouldHandleServiceWorkerSessionOpen(
+        { type: "codexhost/open-session", hostId: "host-a" },
+        { targetWindow: directWin, currentHostId: "host-b" },
+      ),
+    ).toBe(false);
+    expect(
+      shouldHandleServiceWorkerSessionOpen(
+        { type: "codexhost/open-session", hostId: "host-a" },
+        { targetWindow: directWin, currentHostId: "host-a" },
+      ),
+    ).toBe(true);
   });
 });

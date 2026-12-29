@@ -318,7 +318,12 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
   currentId?: string,
   revealId?: string,
   extraHiddenSessionIds?: ReadonlySet<string>,
-): { entries: readonly RecentWindowEntry<T, R>[]; hiddenCount: number; ordinaryCount: number } {
+): {
+  entries: readonly RecentWindowEntry<T, R>[];
+  hiddenCount: number;
+  ordinaryCount: number;
+  oldestInWindow: number | undefined;
+} {
   const hiddenMemberIds = collectHiddenGroupMemberIds(rooms);
   const hasExtraHidden = extraHiddenSessionIds !== undefined && extraHiddenSessionIds.size > 0;
   const roomIdBySessionId = new Map<string, string>();
@@ -446,30 +451,38 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
     }),
   ];
 
+  // Choose the window by recency before promoting active entries. Activity outside
+  // the window can reveal an older row without displacing a more recent one.
   allEntries.sort((left, right) => {
-    if (left.priority !== right.priority) return left.priority - right.priority;
     if (left.updatedAt !== right.updatedAt) return right.updatedAt - left.updatedAt;
     const leftId = left.kind === "group" ? `g:${left.room.roomId}` : `s:${left.node.id}`;
     const rightId = right.kind === "group" ? `g:${right.room.roomId}` : `s:${right.node.id}`;
     return leftId.localeCompare(rightId);
   });
 
+  let position = 0;
+  let oldestInWindow: number | undefined;
   let ordinary = 0;
-  const entries: RecentWindowEntry<T, R>[] = [];
+  const byPriority: RecentWindowEntry<T, R>[][] = [];
   for (const entry of allEntries) {
+    if (entry.kind === "group" || !entry.node.blank) {
+      position += 1;
+      if (position <= limit) oldestInWindow = entry.updatedAt;
+    }
     const alwaysVisible =
       entry.kind === "session"
         ? isAlwaysVisibleSession(entry.node, false)
-        : entry.members.some((member) => isAlwaysVisibleSession(member, false)) ||
+        : entry.priority < 2 ||
+          entry.members.some((member) => isAlwaysVisibleSession(member, false)) ||
           entry.allMembers.some((member) => isOwnAlwaysVisibleSession(member, false));
     const targeted =
       entry.kind === "session"
         ? isTargetSession(entry.node, currentId, revealId)
         : entry.members.some((member) => isTargetSession(member, currentId, revealId)) ||
           entry.allMembers.some((member) => member.id === currentId || member.id === revealId);
-    const keep = alwaysVisible || ordinary++ < limit || targeted;
-    if (!keep) continue;
-    entries.push(
+    if (!alwaysVisible) ordinary += 1;
+    if (position > limit && !alwaysVisible && !targeted) continue;
+    (byPriority[entry.priority] ??= []).push(
       entry.kind === "group"
         ? {
             kind: "group",
@@ -487,10 +500,12 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
     );
   }
 
+  const entries = byPriority.flat();
   return {
     entries,
     hiddenCount: allEntries.length - entries.length,
     ordinaryCount: ordinary,
+    oldestInWindow,
   };
 }
 
@@ -558,7 +573,7 @@ export function recentPaginatedCatalogWatermark(
 }
 
 /**
- * Whether expanding Recents to `nextLimit` ordinary entries crosses the
+ * Whether expanding Recents to `nextLimit` entries in recency order crosses the
  * paginated server watermark (so `loadMoreSessions()` should run alongside
  * extending the local window).
  */
@@ -582,12 +597,7 @@ export function recentExpandCrossesWatermark<
     extraHiddenSessionIds,
   );
   if (nextWindow.hiddenCount === 0) return true;
-  let oldestOrdinary = Infinity;
-  for (const entry of nextWindow.entries) {
-    if (entry.alwaysVisible) continue;
-    if (entry.updatedAt < oldestOrdinary) oldestOrdinary = entry.updatedAt;
-  }
-  return oldestOrdinary <= watermark;
+  return nextWindow.oldestInWindow !== undefined && nextWindow.oldestInWindow <= watermark;
 }
 
 /**

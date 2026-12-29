@@ -566,9 +566,9 @@ fn cleanup_error_is_returned_only_for_the_matching_supervisor_identity() {
     ));
     fs::create_dir_all(&root).unwrap();
     let identity = codexhost_platform::process_identity(std::process::id()).unwrap();
-    let mut wrong_pid = identity.clone();
+    let mut wrong_pid = identity;
     wrong_pid.id += 1;
-    let mut wrong_start = identity.clone();
+    let mut wrong_start = identity;
     wrong_start.started_at_micros += 1;
 
     super::publish_cleanup_error(

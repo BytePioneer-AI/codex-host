@@ -239,6 +239,7 @@ export const ExcalidrawCanvas = forwardRef<ExcalidrawCanvasHandle, ExcalidrawCan
     const settleCleanupRef = useRef<(() => void) | null>(null);
     const dirtyRef = useRef<boolean>(false);
     const pendingSavedJsonRef = useRef<string | null>(null);
+    const pendingSavedFingerprintRef = useRef<string | null>(null);
     const lastAppliedIdentityRef = useRef<string>(`${artifactId}::${String(version)}::${content}`);
     const lastArtifactIdRef = useRef<string>(artifactId);
     const lastVersionRef = useRef<number>(version);
@@ -371,20 +372,31 @@ export const ExcalidrawCanvas = forwardRef<ExcalidrawCanvasHandle, ExcalidrawCan
         pendingSavedJsonRef.current !== null &&
         (content.trim() === pendingSavedJsonRef.current.trim() || version > prevVersion)
       ) {
+        const submittedFingerprint = pendingSavedFingerprintRef.current;
         pendingSavedJsonRef.current = null;
+        pendingSavedFingerprintRef.current = null;
         const api = apiRef.current;
         if (api !== null) {
-          baselineFingerprintRef.current = buildDirtyFingerprint(
+          const currentFingerprint = buildDirtyFingerprint(
             api.getSceneElementsIncludingDeleted(),
             api.getFiles(),
           );
+          if (submittedFingerprint !== null) {
+            baselineFingerprintRef.current = submittedFingerprint;
+            setDirty(currentFingerprint !== submittedFingerprint);
+          } else {
+            baselineFingerprintRef.current = currentFingerprint;
+            setDirty(false);
+          }
+        } else {
+          setDirty(false);
         }
-        setDirty(false);
         return;
       }
 
       if (artifactChanged) {
         pendingSavedJsonRef.current = null;
+        pendingSavedFingerprintRef.current = null;
         applySceneToApi(parsedInitial.scene, { clearHistory: true, fit: true });
         return;
       }
@@ -486,10 +498,20 @@ export const ExcalidrawCanvas = forwardRef<ExcalidrawCanvasHandle, ExcalidrawCan
         discardChanges() {
           if (!parsedInitial.ok) return;
           pendingSavedJsonRef.current = null;
+          pendingSavedFingerprintRef.current = null;
           applySceneToApi(parsedInitial.scene, { clearHistory: true, fit: true });
         },
         expectSavedJson(savedJson: string | null) {
           pendingSavedJsonRef.current = savedJson;
+          if (savedJson === null) {
+            pendingSavedFingerprintRef.current = null;
+          } else {
+            const api = apiRef.current;
+            pendingSavedFingerprintRef.current =
+              api !== null
+                ? buildDirtyFingerprint(api.getSceneElementsIncludingDeleted(), api.getFiles())
+                : null;
+          }
         },
         refresh() {
           apiRef.current?.refresh();

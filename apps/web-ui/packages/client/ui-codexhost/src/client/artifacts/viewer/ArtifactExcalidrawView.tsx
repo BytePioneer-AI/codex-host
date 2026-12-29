@@ -48,7 +48,8 @@ export interface ArtifactExcalidrawViewProps {
   readonly mode: ArtifactViewerMode;
   readonly isDeleted?: boolean | undefined;
   readonly saving?: boolean | undefined;
-  readonly onSaveContent?: ((serializedJson: string) => Promise<void> | void) | undefined;
+  readonly onSaveContent?:
+    ((serializedJson: string) => Promise<boolean | void> | boolean | void) | undefined;
   readonly onNotify?: ((text: string, tone?: "success") => void) | undefined;
   readonly t?: ArtifactsTranslate | undefined;
 }
@@ -194,7 +195,10 @@ export function ArtifactExcalidrawView({
     if (serialized === null || serialized === undefined) return;
     canvasRef.current?.expectSavedJson(serialized);
     try {
-      await onSaveContent(serialized);
+      const ok = await onSaveContent(serialized);
+      if (ok === false) {
+        canvasRef.current?.expectSavedJson(null);
+      }
     } catch (error) {
       canvasRef.current?.expectSavedJson(null);
       throw error;

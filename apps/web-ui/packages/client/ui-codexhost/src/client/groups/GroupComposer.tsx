@@ -111,6 +111,7 @@ export interface GroupComposerSendPayload {
   readonly draft?: MentionDraft;
   readonly attachments?: readonly GroupAttachment[];
   readonly annotations?: readonly GroupDraftAnnotation[];
+  readonly artifactAnnotationBlock?: string;
   readonly replyToSeq?: number;
   readonly replyToMemberId?: string;
   readonly replyWake?: boolean;

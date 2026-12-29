@@ -296,9 +296,7 @@ export function ArtifactViewerStage({
                       saving={saving}
                       onSaveContent={
                         onSaveRawContent !== undefined
-                          ? async (nextText) => {
-                              await onSaveRawContent(nextText);
-                            }
+                          ? async (nextText) => onSaveRawContent(nextText)
                           : undefined
                       }
                       onNotify={onNotify}

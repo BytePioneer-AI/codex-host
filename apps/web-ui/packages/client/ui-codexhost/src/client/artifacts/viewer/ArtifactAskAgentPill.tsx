@@ -34,6 +34,7 @@ export { resolveAvailableAskTargets, resolveDefaultAskTarget };
 
 export interface ArtifactAskAgentPillProps {
   readonly artifactId: string;
+  readonly hostId?: string | undefined;
   readonly title: string;
   readonly version: number;
   readonly variant: "floating" | "dock";
@@ -75,6 +76,7 @@ function targetLabelKey(
 
 export function ArtifactAskAgentPill({
   artifactId,
+  hostId,
   title,
   version,
   variant,
@@ -106,7 +108,13 @@ export function ArtifactAskAgentPill({
     artifactCommentsStore.getVersion,
   );
 
-  const summary = artifactsStore.findCachedSummary(artifactId)?.summary;
+  const cachedEntry =
+    hostId !== undefined
+      ? (artifactsStore.getCachedSummary(artifactId, hostId) ??
+        artifactsStore.findCachedSummary(artifactId))
+      : artifactsStore.findCachedSummary(artifactId);
+  const summary = cachedEntry?.summary;
+  const resolvedHostId = hostId ?? cachedEntry?.hostId;
   const originThreadId = summary?.originThreadId?.trim() || null;
   const projectPath = summary?.projectPath?.trim() || null;
   const hasOriginThread = originThreadId !== null;
@@ -258,6 +266,7 @@ export function ArtifactAskAgentPill({
         target: effectiveTarget,
         prompt,
         originThreadId,
+        hostId: resolvedHostId,
         projectPath,
       });
 

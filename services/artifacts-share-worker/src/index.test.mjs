@@ -529,10 +529,15 @@ test("enforces cross-account ownership isolation, JWT audience checks, and Cron 
   assert.equal(aliceList.status, 200);
   assert.equal((await aliceList.json()).shares.length, 1);
 
+  const hasRevIndex = (slug, rev) =>
+    [...h.bucket.store.keys()].some((key) =>
+      new RegExp(`^shares/${slug}/r${rev}(?:-[^/]+)?/index\\.html$`).test(key),
+    );
+
   // Before Cron: R2 has share1/r1, share1/r2, and share2/r1
-  assert.equal(h.bucket.store.has(`shares/${share1.slug}/r1/index.html`), true);
-  assert.equal(h.bucket.store.has(`shares/${share1.slug}/r2/index.html`), true);
-  assert.equal(h.bucket.store.has(`shares/${share2.slug}/r1/index.html`), true);
+  assert.equal(hasRevIndex(share1.slug, 1), true);
+  assert.equal(hasRevIndex(share1.slug, 2), true);
+  assert.equal(hasRevIndex(share2.slug, 1), true);
 
   // Run Cleanup Cron: removes share2/r1 and share1/r1, preserves active share1/r2
   const stats = await runCleanupCron({
@@ -544,9 +549,9 @@ test("enforces cross-account ownership isolation, JWT audience checks, and Cron 
   assert.equal(stats.cleanedOldRevisions, 1);
   assert.equal(stats.deletedObjects, 2);
 
-  assert.equal(h.bucket.store.has(`shares/${share1.slug}/r1/index.html`), false);
-  assert.equal(h.bucket.store.has(`shares/${share1.slug}/r2/index.html`), true);
-  assert.equal(h.bucket.store.has(`shares/${share2.slug}/r1/index.html`), false);
+  assert.equal(hasRevIndex(share1.slug, 1), false);
+  assert.equal(hasRevIndex(share1.slug, 2), true);
+  assert.equal(hasRevIndex(share2.slug, 1), false);
 });
 
 test("manages custom subdomains with reserved words, 1-subdomain default quota, cross-user isolation, and release guards", async () => {
@@ -991,4 +996,252 @@ test("isolates access-code cookies across sibling paths and root on the same cus
     ).text(),
     "<h1>Beta</h1>",
   );
+});
+
+test("enforces atomic quota, expired reactivation limits, concurrent PUT isolation, cleanup-vs-renewal safety, and subdomain release-vs-publish isolation", async () => {
+  const base64 = (text) => Buffer.from(text, "utf8").toString("base64");
+  // 1. Atomic POST quota under concurrency (SHARE_ACCOUNT_MAX_SHARES = 1)
+  {
+    const h = await createTestHarness({ envOverrides: { SHARE_ACCOUNT_MAX_SHARES: "1" } });
+    const aliceToken = await h.issueToken("user_alice");
+    const origPut = h.bucket.put.bind(h.bucket);
+    let releaseFirst;
+    const firstReady = new Promise((r) => {
+      releaseFirst = r;
+    });
+    let putCount = 0;
+    h.bucket.put = async (...args) => {
+      putCount += 1;
+      if (putCount === 1) await firstReady;
+      return origPut(...args);
+    };
+    const p1 = h.apiReq("/v1/shares", {
+      method: "POST",
+      token: aliceToken,
+      body: {
+        title: "First",
+        accessMode: "public",
+        ttlDays: 7,
+        files: [{ path: "index.html", mediaType: "text/html", content: base64("<h1>1</h1>") }],
+      },
+    });
+    const p2 = h.apiReq("/v1/shares", {
+      method: "POST",
+      token: aliceToken,
+      body: {
+        title: "Second",
+        accessMode: "public",
+        ttlDays: 7,
+        files: [{ path: "index.html", mediaType: "text/html", content: base64("<h1>2</h1>") }],
+      },
+    });
+    releaseFirst();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.deepEqual(
+      [r1.status, r2.status].sort((a, b) => a - b),
+      [201, 429],
+    );
+    const active = await h.apiReq("/v1/shares", { method: "GET", token: aliceToken });
+    assert.equal((await active.json()).shares.length, 1);
+  }
+
+  // 2. Expired share reactivation enforces both count and byte quotas (even without files)
+  {
+    const h = await createTestHarness({
+      envOverrides: { SHARE_ACCOUNT_MAX_SHARES: "1", SHARE_ACCOUNT_QUOTA_BYTES: "10" },
+    });
+    const aliceToken = await h.issueToken("user_alice");
+    const aRes = await h.apiReq("/v1/shares", {
+      method: "POST",
+      token: aliceToken,
+      body: {
+        title: "A",
+        accessMode: "public",
+        ttlDays: 7,
+        files: [{ path: "index.html", mediaType: "text/html", content: base64("123456") }],
+      },
+    });
+    assert.equal(aRes.status, 201);
+    const shareA = await aRes.json();
+
+    h.advanceTime(8 * 86_400_000);
+    const aliceToken2 = await h.issueToken("user_alice");
+    const bRes = await h.apiReq("/v1/shares", {
+      method: "POST",
+      token: aliceToken2,
+      body: {
+        title: "B",
+        accessMode: "public",
+        ttlDays: 7,
+        files: [{ path: "index.html", mediaType: "text/html", content: base64("abcdef") }],
+      },
+    });
+    assert.equal(bRes.status, 201);
+
+    const reactivateRes = await h.apiReq(`/v1/shares/${shareA.slug}`, {
+      method: "PUT",
+      token: aliceToken2,
+      body: { ttlDays: 7 },
+    });
+    assert.equal(reactivateRes.status, 429);
+  }
+
+  // 3. Concurrent PUTs use exclusive R2 keys so loser rollback never deletes winner's files
+  {
+    const h = await createTestHarness();
+    const aliceToken = await h.issueToken("user_alice");
+    const created = await (
+      await h.apiReq("/v1/shares", {
+        method: "POST",
+        token: aliceToken,
+        body: {
+          title: "Doc",
+          accessMode: "public",
+          ttlDays: 7,
+          files: [{ path: "index.html", mediaType: "text/html", content: base64("v1") }],
+        },
+      })
+    ).json();
+
+    const origPut = h.bucket.put.bind(h.bucket);
+    let releaseSlow;
+    const slowGate = new Promise((r) => {
+      releaseSlow = r;
+    });
+    let putIdx = 0;
+    h.bucket.put = async (...args) => {
+      putIdx += 1;
+      if (putIdx === 1) await slowGate;
+      return origPut(...args);
+    };
+
+    const put1 = h.apiReq(`/v1/shares/${created.slug}`, {
+      method: "PUT",
+      token: aliceToken,
+      body: {
+        files: [{ path: "index.html", mediaType: "text/html", content: base64("v2-slow") }],
+      },
+    });
+    const put2 = h.apiReq(`/v1/shares/${created.slug}`, {
+      method: "PUT",
+      token: aliceToken,
+      body: {
+        files: [{ path: "index.html", mediaType: "text/html", content: base64("v2-fast") }],
+      },
+    });
+    const fastRes = await put2;
+    assert.equal(fastRes.status, 200);
+    releaseSlow();
+    const slowRes = await put1;
+    assert.equal(slowRes.status, 409);
+
+    const pub = await h.publicReq(created.slug, "/");
+    assert.equal(pub.status, 200);
+    assert.equal(await pub.text(), "v2-fast");
+  }
+
+  // 4. Cleanup cron vs PUT renewal race preserves newly renewed share
+  {
+    const h = await createTestHarness();
+    const aliceToken = await h.issueToken("user_alice");
+    const created = await (
+      await h.apiReq("/v1/shares", {
+        method: "POST",
+        token: aliceToken,
+        body: {
+          title: "Renew Race",
+          accessMode: "public",
+          ttlDays: 7,
+          files: [{ path: "index.html", mediaType: "text/html", content: base64("old-v1") }],
+        },
+      })
+    ).json();
+
+    h.advanceTime(8 * 86_400_000);
+    const aliceTokenAfterExpiry = await h.issueToken("user_alice");
+    const origList = h.bucket.list.bind(h.bucket);
+    let renewed = false;
+    h.bucket.list = async (opts) => {
+      if (!renewed) {
+        renewed = true;
+        const renewRes = await h.apiReq(`/v1/shares/${created.slug}`, {
+          method: "PUT",
+          token: aliceTokenAfterExpiry,
+          body: {
+            ttlDays: 7,
+            files: [{ path: "index.html", mediaType: "text/html", content: base64("renewed-v2") }],
+          },
+        });
+        assert.equal(renewRes.status, 200);
+      }
+      return origList(opts);
+    };
+
+    await runCleanupCron({ db: h.db, bucket: h.bucket, nowMs: h.getNow() });
+    const pub = await h.publicReq(created.slug, "/");
+    assert.equal(pub.status, 200);
+    assert.equal(await pub.text(), "renewed-v2");
+  }
+
+  // 5. Subdomain release + Bob claim vs Alice's in-flight publish fails atomically
+  {
+    const h = await createTestHarness();
+    const aliceToken = await h.issueToken("user_alice");
+    const bobToken = await h.issueToken("user_bob");
+
+    assert.equal(
+      (
+        await h.apiReq("/v1/subdomains", {
+          method: "POST",
+          token: aliceToken,
+          body: { subdomain: "race-domain" },
+        })
+      ).status,
+      201,
+    );
+
+    const origPut = h.bucket.put.bind(h.bucket);
+    let interleaved = false;
+    h.bucket.put = async (...args) => {
+      const res = await origPut(...args);
+      if (!interleaved) {
+        interleaved = true;
+        assert.equal(
+          (
+            await h.apiReq("/v1/subdomains/race-domain", {
+              method: "DELETE",
+              token: aliceToken,
+            })
+          ).status,
+          200,
+        );
+        assert.equal(
+          (
+            await h.apiReq("/v1/subdomains", {
+              method: "POST",
+              token: bobToken,
+              body: { subdomain: "race-domain" },
+            })
+          ).status,
+          201,
+        );
+      }
+      return res;
+    };
+
+    const alicePublish = await h.apiReq("/v1/shares", {
+      method: "POST",
+      token: aliceToken,
+      body: {
+        title: "Stale Subdomain Publish",
+        accessMode: "public",
+        ttlDays: 7,
+        customSubdomain: "race-domain",
+        customPath: "old",
+        files: [{ path: "index.html", mediaType: "text/html", content: base64("alice") }],
+      },
+    });
+    assert.equal(alicePublish.status, 409);
+    assert.equal((await h.publicReq("race-domain", "/old/")).status, 404);
+  }
 });

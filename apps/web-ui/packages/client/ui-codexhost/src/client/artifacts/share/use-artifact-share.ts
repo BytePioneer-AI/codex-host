@@ -243,7 +243,7 @@ export function useArtifactShare({
         version: headVersion,
         provider,
         remoteRef: activeShare.remoteRef,
-        ...(provider === "official" ? { accessMode: activeShare.accessMode, ttlDays } : {}),
+        ...(provider === "official" ? { accessMode: activeShare.accessMode } : {}),
         hostId,
       });
       if (activeKeyRef.current !== key) return;

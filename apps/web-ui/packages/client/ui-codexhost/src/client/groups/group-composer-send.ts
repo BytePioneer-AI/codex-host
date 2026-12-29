@@ -157,6 +157,9 @@ export async function executeGroupComposerSend(
       draft: currentDraft,
       ...(currentReadyAttachments.length > 0 ? { attachments: currentReadyAttachments } : {}),
       ...(currentAnnotations.length > 0 ? { annotations: currentAnnotations } : {}),
+      ...(preparedArtifacts !== null
+        ? { artifactAnnotationBlock: preparedArtifacts.blockText }
+        : {}),
       ...(currentReplyTarget ? { replyToSeq: currentReplyTarget.seq } : {}),
       ...(currentReplyToMemberId !== undefined ? { replyToMemberId: currentReplyToMemberId } : {}),
       ...(currentReplyTarget !== null && !params.replyWake ? { replyWake: false } : {}),

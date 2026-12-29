@@ -811,28 +811,200 @@ export function buildMarkdownDocxBlob(options: OfficeDocumentExportOptions): Blo
   return new Blob([new Uint8Array(archive)], { type: DOCX_MIME_TYPE });
 }
 
-const DANGEROUS_BLOCK_TAG_RE =
-  /<(script|iframe|object|embed|applet|style|form|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/giu;
-const DANGEROUS_SELF_CLOSING_TAG_RE =
-  /<\/?(script|iframe|object|embed|applet|style|form|meta|link|base)\b[^>]*>/giu;
-const INLINE_EVENT_ATTR_RE = /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/giu;
-const UNSAFE_URI_ATTR_RE =
-  /\b(href|src|xlink:href|action|formaction)\s*=\s*(?:"(\s*(?:javascript|vbscript|data(?!:image\/(?:png|jpeg|jpg|gif|webp);base64,))[^"]*)"|'(\s*(?:javascript|vbscript|data(?!:image\/(?:png|jpeg|jpg|gif|webp);base64,))[^']*)'|(\s*(?:javascript|vbscript|data:)[^\s"'=<>`]+))/giu;
+const ALLOWED_PRINT_TAGS = new Set([
+  "a",
+  "abbr",
+  "article",
+  "b",
+  "blockquote",
+  "br",
+  "caption",
+  "code",
+  "col",
+  "colgroup",
+  "dd",
+  "del",
+  "details",
+  "dfn",
+  "div",
+  "dl",
+  "dt",
+  "em",
+  "figcaption",
+  "figure",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "hr",
+  "i",
+  "img",
+  "input",
+  "ins",
+  "kbd",
+  "li",
+  "mark",
+  "ol",
+  "p",
+  "pre",
+  "q",
+  "s",
+  "samp",
+  "section",
+  "small",
+  "span",
+  "strong",
+  "sub",
+  "summary",
+  "sup",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "tr",
+  "u",
+  "ul",
+  "var",
+]);
 
-/** Strips script/active tags, inline event handlers, and unsafe URI schemes from rendered HTML. */
-function sanitizePrintableHtml(html: string): string {
-  let cleaned = html;
-  let prev = "";
-  // Loop until stable so nested or split dangerous tags cannot re-assemble.
-  while (cleaned !== prev) {
-    prev = cleaned;
-    cleaned = cleaned
-      .replace(DANGEROUS_BLOCK_TAG_RE, "")
-      .replace(DANGEROUS_SELF_CLOSING_TAG_RE, "")
-      .replace(INLINE_EVENT_ATTR_RE, "")
-      .replace(UNSAFE_URI_ATTR_RE, '$1=""');
+const DROP_SUBTREE_TAGS = new Set([
+  "script",
+  "style",
+  "iframe",
+  "object",
+  "embed",
+  "applet",
+  "form",
+  "noscript",
+  "svg",
+  "math",
+  "template",
+  "meta",
+  "link",
+  "base",
+]);
+
+const ALLOWED_PRINT_ATTRS = new Set([
+  "align",
+  "alt",
+  "checked",
+  "class",
+  "colspan",
+  "disabled",
+  "height",
+  "href",
+  "id",
+  "rowspan",
+  "src",
+  "start",
+  "title",
+  "type",
+  "width",
+]);
+
+function isSafePrintUrl(raw: string, attrName: string): boolean {
+  const trimmed = raw.trim().replace(/[\u0000-\u0020]+/gu, "");
+  if (trimmed.length === 0) return false;
+  if (trimmed.startsWith("#") || trimmed.startsWith("/")) return true;
+  if (/^https?:/iu.test(trimmed)) return true;
+  if (attrName === "href" && /^mailto:/iu.test(trimmed)) return true;
+  if (attrName === "src" && /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/iu.test(trimmed)) {
+    return true;
   }
+  return !/^[a-z][a-z0-9+.-]*:/iu.test(trimmed);
+}
+
+function sanitizeDomNode(node: Node): void {
+  const children = [...node.childNodes];
+  for (const child of children) {
+    if (child.nodeType === 8) {
+      child.parentNode?.removeChild(child);
+      continue;
+    }
+    if (child.nodeType !== 1) continue;
+    const el = child as Element;
+    const tag = el.tagName.toLowerCase();
+    if (DROP_SUBTREE_TAGS.has(tag)) {
+      el.parentNode?.removeChild(el);
+      continue;
+    }
+    if (!ALLOWED_PRINT_TAGS.has(tag)) {
+      sanitizeDomNode(el);
+      while (el.firstChild) {
+        el.parentNode?.insertBefore(el.firstChild, el);
+      }
+      el.parentNode?.removeChild(el);
+      continue;
+    }
+    for (const attr of [...el.attributes]) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith("on") || !ALLOWED_PRINT_ATTRS.has(name)) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (name === "href" || name === "src") {
+        if (!isSafePrintUrl(attr.value, name)) {
+          el.removeAttribute(attr.name);
+        }
+      } else if (tag === "input" && name === "type" && attr.value.toLowerCase() !== "checkbox") {
+        el.parentNode?.removeChild(el);
+        break;
+      }
+    }
+    if (el.parentNode !== null) {
+      sanitizeDomNode(el);
+    }
+  }
+}
+
+function sanitizePrintableHtmlFallback(html: string): string {
+  // Deterministic non-DOM fallback (e.g., Node unit tests): strip disallowed tags & any event/unsafe attrs.
+  let cleaned = html
+    .replace(
+      /<(script|iframe|object|embed|applet|style|form|noscript|svg|math|template)\b[^>]*>[\s\S]*?<\/\1\s*>/giu,
+      "",
+    )
+    .replace(/<!--[\s\S]*?-->/gu, "");
+  cleaned = cleaned.replace(
+    /<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)([^>]*)>/gu,
+    (_full, slash: string, rawTag: string, rawAttrs: string) => {
+      const tag = rawTag.toLowerCase();
+      if (!ALLOWED_PRINT_TAGS.has(tag)) return "";
+      if (slash) return `</${tag}>`;
+      const safeAttrs: string[] = [];
+      const attrRe =
+        /(?:^|[\s/])([a-zA-Z][a-zA-Z0-9:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+)))?/gu;
+      let match: RegExpExecArray | null;
+      while ((match = attrRe.exec(rawAttrs)) !== null) {
+        const name = match[1]!.toLowerCase();
+        const value = match[2] ?? match[3] ?? match[4] ?? "";
+        if (name.startsWith("on") || !ALLOWED_PRINT_ATTRS.has(name)) continue;
+        if ((name === "href" || name === "src") && !isSafePrintUrl(value, name)) continue;
+        if (tag === "input" && name === "type" && value.toLowerCase() !== "checkbox") return "";
+        safeAttrs.push(`${name}="${escapeHtml(value)}"`);
+      }
+      return safeAttrs.length > 0 ? `<${tag} ${safeAttrs.join(" ")}>` : `<${tag}>`;
+    },
+  );
   return cleaned;
+}
+
+/** Allowlist-sanitizes rendered HTML via DOMParser (with strict fallback) so no scripts or handlers survive. */
+function sanitizePrintableHtml(html: string): string {
+  if (typeof DOMParser === "function") {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(
+      `<!doctype html><html><body>${html}</body></html>`,
+      "text/html",
+    );
+    sanitizeDomNode(doc.body);
+    return doc.body.innerHTML;
+  }
+  return sanitizePrintableHtmlFallback(html);
 }
 
 const PRINT_STYLESHEET = `
@@ -996,6 +1168,7 @@ export function buildPrintableDocumentHtml(options: OfficeDocumentExportOptions)
     '<html lang="zh-CN">',
     "<head>",
     '<meta charset="utf-8">',
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none';\">",
     `<title>${escapedTitle}</title>`,
     `<style>${PRINT_STYLESHEET}</style>`,
     "</head>",
@@ -1014,6 +1187,7 @@ export async function printMarkdownAsPdf(options: OfficeDocumentExportOptions): 
 
   const html = buildPrintableDocumentHtml(options);
   const iframe = document.createElement("iframe");
+  iframe.setAttribute("sandbox", "allow-same-origin allow-modals");
   iframe.setAttribute("aria-hidden", "true");
   iframe.tabIndex = -1;
   iframe.style.position = "fixed";

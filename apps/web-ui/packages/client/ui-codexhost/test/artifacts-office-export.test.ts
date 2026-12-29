@@ -164,12 +164,20 @@ describe("document office export (.docx & printable PDF HTML)", () => {
     expect(html).toContain("<strong>加粗</strong>");
     expect(html).toContain("<table>");
 
-    // XSS vectors stripped
+    // XSS vectors stripped (including slash-delimited event attributes & CSP script-src 'none')
     expect(html.toLowerCase()).not.toContain("<script");
     expect(html.toLowerCase()).not.toContain("<iframe");
     expect(html.toLowerCase()).not.toContain("onerror=");
     expect(html.toLowerCase()).not.toContain("onclick=");
     expect(html.toLowerCase()).not.toContain("javascript:");
+    expect(html).toContain("script-src 'none'");
+
+    const slashBypassHtml = buildPrintableDocumentHtml({
+      title: "Bypass Probe",
+      markdown: '<div><img src=x /onerror="parent.document.body.dataset.probe=1"></div>',
+    });
+    expect(slashBypassHtml.toLowerCase()).not.toContain("onerror");
+    expect(slashBypassHtml).not.toContain("dataset.probe");
   });
 
   it("lists .docx and .pdf ahead of .md and .html in document export menu", () => {

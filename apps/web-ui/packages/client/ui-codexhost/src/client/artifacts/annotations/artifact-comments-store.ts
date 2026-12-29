@@ -79,6 +79,15 @@ export class ArtifactCommentsStore {
   private draftsByScope = new Map<string, readonly ArtifactCommentRecord[]>();
   private loadingArtifacts = new Set<string>();
   private loadArtifactSeq = new Map<string, number>();
+  private boundDraftThreads = new Map<string, string>();
+  private pendingDraftSentRebinds = new Map<
+    string,
+    Array<{
+      readonly commentIds: readonly string[];
+      readonly scope: ArtifactCommentTargetScope;
+      readonly hostId?: string | undefined;
+    }>
+  >();
   private listeners = new Set<() => void>();
   private version = 0;
 
@@ -394,6 +403,83 @@ export class ArtifactCommentsStore {
     };
   }
 
+  private resolveCanonicalScope(scope: ArtifactCommentTargetScope): ArtifactCommentTargetScope {
+    if (scope.scopeKind !== "thread" || !scope.threadId) return scope;
+    const bound = this.boundDraftThreads.get(scope.threadId);
+    if (!bound) return scope;
+    return { ...scope, threadId: bound };
+  }
+
+  /** Rebind cached drafts and recently sent draft-scoped comments once a draft session binds. */
+  rebindDraftThread(draftThreadId: string, canonicalThreadId: string): void {
+    const rawDraft = draftThreadId.trim();
+    const rawCanonical = canonicalThreadId.trim();
+    if (!rawDraft || !rawCanonical || rawDraft === rawCanonical) return;
+
+    this.boundDraftThreads.set(rawDraft, rawCanonical);
+    if (this.boundDraftThreads.size > 128) {
+      const oldest = this.boundDraftThreads.keys().next().value;
+      if (oldest !== undefined) this.boundDraftThreads.delete(oldest);
+    }
+
+    let changed = false;
+    if (this.activeScope?.scopeKind === "thread" && this.activeScope.threadId === rawDraft) {
+      this.activeScope = { ...this.activeScope, threadId: rawCanonical };
+      changed = true;
+    }
+
+    for (const [key, list] of [...this.draftsByScope.entries()]) {
+      const matching = list.filter(
+        (item) =>
+          item.targetScope?.scopeKind === "thread" && item.targetScope.threadId === rawDraft,
+      );
+      if (matching.length === 0) continue;
+      const firstScope = matching[0]!.targetScope!;
+      const nextScope: ArtifactCommentTargetScope = { ...firstScope, threadId: rawCanonical };
+      const nextKey = scopeStorageKey(nextScope);
+      const existingNext = this.draftsByScope.get(nextKey) ?? [];
+      const merged = [...existingNext];
+      for (const item of matching) {
+        const rebound: ArtifactCommentRecord = { ...item, targetScope: nextScope };
+        const idx = merged.findIndex((entry) => entry.id === rebound.id);
+        if (idx >= 0) merged[idx] = rebound;
+        else merged.push(rebound);
+      }
+      this.draftsByScope.set(nextKey, merged);
+      const remaining = list.filter(
+        (item) =>
+          !(item.targetScope?.scopeKind === "thread" && item.targetScope.threadId === rawDraft),
+      );
+      if (remaining.length === 0) this.draftsByScope.delete(key);
+      else this.draftsByScope.set(key, remaining);
+      changed = true;
+    }
+
+    if (changed) this.notify();
+
+    const pending = this.pendingDraftSentRebinds.get(rawDraft);
+    if (pending && pending.length > 0) {
+      this.pendingDraftSentRebinds.delete(rawDraft);
+      for (const entry of pending) {
+        const reboundScope: ArtifactCommentTargetScope = {
+          ...entry.scope,
+          threadId: rawCanonical,
+        };
+        void markArtifactCommentsSent({
+          commentIds: entry.commentIds,
+          targetScope: reboundScope,
+          hostId: entry.hostId,
+        })
+          .then((res) => {
+            for (const updated of res.comments) {
+              this.upsertRecord(updated, entry.hostId);
+            }
+          })
+          .catch(() => {});
+      }
+    }
+  }
+
   private async commitArtifactSentIds(
     artifactId: string,
     commentIds: readonly string[],
@@ -401,6 +487,13 @@ export class ArtifactCommentsStore {
     hostId?: string,
   ): Promise<void> {
     if (commentIds.length === 0) return;
+    const effectiveScope =
+      targetScope !== undefined ? this.resolveCanonicalScope(targetScope) : undefined;
+    if (effectiveScope?.scopeKind === "thread" && effectiveScope.threadId?.startsWith("draft-")) {
+      const queue = this.pendingDraftSentRebinds.get(effectiveScope.threadId) ?? [];
+      queue.push({ commentIds, scope: effectiveScope, hostId });
+      this.pendingDraftSentRebinds.set(effectiveScope.threadId, queue);
+    }
     const idSet = new Set(commentIds);
     const optimisticSentAt = new Date().toISOString();
     const key = this.artifactKey(artifactId, hostId);
@@ -410,7 +503,12 @@ export class ArtifactCommentsStore {
         key,
         existing.map((item) =>
           idSet.has(item.id)
-            ? { ...item, status: "sent", sentAt: item.sentAt ?? optimisticSentAt }
+            ? {
+                ...item,
+                status: "sent",
+                sentAt: item.sentAt ?? optimisticSentAt,
+                ...(effectiveScope !== undefined ? { targetScope: effectiveScope } : {}),
+              }
             : item,
         ),
       );
@@ -426,7 +524,7 @@ export class ArtifactCommentsStore {
     try {
       const res = await markArtifactCommentsSent({
         commentIds,
-        ...(targetScope !== undefined ? { targetScope } : {}),
+        ...(effectiveScope !== undefined ? { targetScope: effectiveScope } : {}),
         hostId,
       });
       for (const updated of res.comments) {
@@ -434,8 +532,8 @@ export class ArtifactCommentsStore {
       }
     } catch {
       void this.loadArtifactComments(artifactId, hostId);
-      if (targetScope !== undefined) {
-        void this.loadScopeDrafts(targetScope);
+      if (effectiveScope !== undefined) {
+        void this.loadScopeDrafts(effectiveScope);
       }
     }
   }
@@ -446,6 +544,12 @@ export class ArtifactCommentsStore {
     hostId?: string,
   ): Promise<void> {
     if (commentIds.length === 0) return;
+    const effectiveScope = this.resolveCanonicalScope(scope);
+    if (effectiveScope.scopeKind === "thread" && effectiveScope.threadId?.startsWith("draft-")) {
+      const queue = this.pendingDraftSentRebinds.get(effectiveScope.threadId) ?? [];
+      queue.push({ commentIds, scope: effectiveScope, hostId });
+      this.pendingDraftSentRebinds.set(effectiveScope.threadId, queue);
+    }
     const idSet = new Set(commentIds);
     const sKey = scopeStorageKey(scope);
     const prevDrafts = this.draftsByScope.get(sKey) ?? [];
@@ -453,11 +557,19 @@ export class ArtifactCommentsStore {
       sKey,
       prevDrafts.filter((item) => !idSet.has(item.id)),
     );
+    const effectiveKey = scopeStorageKey(effectiveScope);
+    if (effectiveKey !== sKey) {
+      const effectivePrev = this.draftsByScope.get(effectiveKey) ?? [];
+      this.draftsByScope.set(
+        effectiveKey,
+        effectivePrev.filter((item) => !idSet.has(item.id)),
+      );
+    }
     this.notify();
     try {
       const res = await markArtifactCommentsSent({
         commentIds,
-        targetScope: scope,
+        targetScope: effectiveScope,
         hostId,
       });
       for (const updated of res.comments) {
@@ -465,7 +577,7 @@ export class ArtifactCommentsStore {
       }
     } catch {
       // Reload scope drafts on markSent error so state stays truthful.
-      void this.loadScopeDrafts(scope);
+      void this.loadScopeDrafts(effectiveScope);
     }
   }
 
@@ -475,6 +587,8 @@ export class ArtifactCommentsStore {
     this.draftsByScope.clear();
     this.loadingArtifacts.clear();
     this.loadArtifactSeq.clear();
+    this.boundDraftThreads.clear();
+    this.pendingDraftSentRebinds.clear();
     this.notify();
   }
 }

@@ -280,12 +280,29 @@ export function ArtifactProjectBookView({
     return entries;
   }, [items.length, t, tree.projects]);
 
+  const guardViewerNavRef = useRef<((action: () => void) => void) | null>(null);
+
+  const runGuardedNav = useCallback((action: () => void) => {
+    const guard = guardViewerNavRef.current;
+    if (guard !== null) {
+      guard(action);
+      return;
+    }
+    action();
+  }, []);
+
   const handleSelectArtifact = useCallback(
     (artifactId: string) => {
-      onSelectArtifact(artifactId);
-      if (narrowLayout) setDrawerOpen(false);
+      if (artifactId === resolvedActiveId) {
+        if (narrowLayout) setDrawerOpen(false);
+        return;
+      }
+      runGuardedNav(() => {
+        onSelectArtifact(artifactId);
+        if (narrowLayout) setDrawerOpen(false);
+      });
     },
-    [narrowLayout, onSelectArtifact],
+    [narrowLayout, onSelectArtifact, resolvedActiveId, runGuardedNav],
   );
 
   const handleToggleFolder = useCallback((folderId: string) => {
@@ -404,7 +421,7 @@ export function ArtifactProjectBookView({
             type="button"
             className={css.backButton}
             data-book-back-to-grid=""
-            onClick={onBackToGrid}
+            onClick={() => runGuardedNav(onBackToGrid)}
           >
             <UiIcon icon={ArrowLeft01Icon} size={14} />
             <span>{t("library.bookBackToGrid")}</span>
@@ -427,8 +444,9 @@ export function ArtifactProjectBookView({
           items={projectMenuItems}
           selectedId={tree.projectKey}
           onSelect={(nextKey) => {
-            onProjectKeyChange(nextKey);
             setProjectMenuOpen(false);
+            if (nextKey === tree.projectKey) return;
+            runGuardedNav(() => onProjectKeyChange(nextKey));
           }}
           align="start"
           portal
@@ -580,6 +598,7 @@ export function ArtifactProjectBookView({
               onOpenOriginSession={onOpenOriginSession}
               switcherItems={tree.flatOrder}
               onSwitchArtifact={handleSelectArtifact}
+              guardNavigationRef={guardViewerNavRef}
               onDeleted={handleArtifactDeleted}
               leadingSlot={
                 !sidebarVisible ? (

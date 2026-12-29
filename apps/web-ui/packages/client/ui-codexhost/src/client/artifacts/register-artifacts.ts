@@ -47,6 +47,7 @@ import {
   ArtifactsAction,
   type ArtifactsActionFace,
 } from "./library/ArtifactsAction.tsx";
+import { encodeRemoteArtifactSessionId } from "./session-binding.ts";
 import type { ArtifactsLibraryPageFace } from "./library/ArtifactsLibraryPage.tsx";
 import { LazyArtifactsLibraryPage } from "./library/LazyArtifactsLibraryPage.tsx";
 import { ARTIFACTS_NS, loaders as artifactLocaleLoaders } from "./locales.ts";
@@ -174,14 +175,24 @@ async function handleAskAgentDispatch(
   if (request.target === "origin") {
     const originId = request.originThreadId?.trim();
     if (!originId) return "unavailable";
-    const originSessionId = originId as SessionId;
+    const remoteHostId =
+      request.hostId !== undefined &&
+      request.hostId.trim().length > 0 &&
+      request.hostId.trim() !== "local"
+        ? request.hostId.trim()
+        : undefined;
+    const originSessionId = (
+      remoteHostId !== undefined && !originId.startsWith("web-remote:")
+        ? encodeRemoteArtifactSessionId(remoteHostId, originId)
+        : originId
+    ) as SessionId;
     const inLibrary = isArtifactsLibraryOpen(ctx);
     const activeThreadId = resolveActiveThreadId();
     const uiWorkspace = ctx.get("uiWorkspace");
     let binding = ctx.sessions.binding(originSessionId);
 
     if (binding !== undefined && !inLibrary) {
-      if (activeThreadId !== originId) {
+      if (activeThreadId !== originSessionId) {
         uiWorkspace?.openSession(originSessionId);
       }
       const result = submitPromptToBinding(ctx, binding, prompt);

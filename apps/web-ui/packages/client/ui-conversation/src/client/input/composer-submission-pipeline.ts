@@ -170,6 +170,7 @@ export interface DetachedSinkFlightParams {
           readonly responseAnnotations: readonly DraftResponseAnnotationInput[];
           readonly browserAnnotations: readonly BrowserElementAnnotation[];
           readonly attachmentIds: readonly DraftAttachmentId[];
+          readonly externalBlocks?: readonly string[] | undefined;
         },
       ) => void)
     | undefined;
@@ -203,6 +204,7 @@ export function runDetachedSinkFlight(params: DetachedSinkFlightParams): void {
             responseAnnotations: params.annotationInputs,
             browserAnnotations: params.browserAnnotations,
             attachmentIds: params.attachmentIds,
+            ...(externalBlocks.length > 0 ? { externalBlocks } : {}),
           });
         }
       : undefined;

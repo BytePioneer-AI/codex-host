@@ -1164,6 +1164,18 @@ export function ArtifactsLibraryPage({
                             )}
                           </div>
                         )}
+                        {lib.nextCursor !== null && (
+                          <div className={css.loadMoreRow}>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={lib.loadingMore}
+                              onClick={() => void lib.handleLoadMore()}
+                            >
+                              {t("action.loadMore")}
+                            </Button>
+                          </div>
+                        )}
                       </div>
                     ) : !isTrash && viewMode !== "flat" && viewMode !== "book" ? (
                       <>

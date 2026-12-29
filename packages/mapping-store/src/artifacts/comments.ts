@@ -612,7 +612,8 @@ export async function markArtifactCommentsSent(
            target_thread_id = ?,
            target_room_id = ?,
            updated_at = ?
-       WHERE id = ? AND status = 'draft'`,
+       WHERE id = ?
+         AND (status = 'draft' OR (status = 'sent' AND target_thread_id LIKE 'draft-%'))`,
     );
     const updateWithoutScope = ctx.db.prepare(
       `UPDATE artifact_comments

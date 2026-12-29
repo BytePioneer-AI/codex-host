@@ -59,6 +59,45 @@ const WORKSPACE_SYNC_EXTENSIONS_LABEL_BY_KIND: Readonly<Record<ArtifactKind, str
   image: ".png/.jpg/.jpeg/.webp/.gif",
 };
 
+const WORKSPACE_SYNC_FORMAT_FAMILY: Readonly<Record<string, string>> = {
+  md: "markdown",
+  markdown: "markdown",
+  pdf: "pdf",
+  docx: "docx",
+  pptx: "pptx",
+  mmd: "mermaid",
+  mermaid: "mermaid",
+  svg: "svg",
+  excalidraw: "excalidraw",
+  html: "html",
+  htm: "html",
+  jsx: "jsx",
+  tsx: "tsx",
+  csv: "csv",
+  tsv: "tsv",
+  xlsx: "xlsx",
+  xls: "xls",
+  json: "json",
+  yaml: "yaml",
+  yml: "yaml",
+  toml: "toml",
+  xml: "xml",
+  png: "png",
+  jpg: "jpeg",
+  jpeg: "jpeg",
+  webp: "webp",
+  gif: "gif",
+};
+
+function workspaceFormatFamily(filePath: string): string | null {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".excalidraw.json")) return "excalidraw";
+  const dot = lower.lastIndexOf(".");
+  if (dot < 0 || dot === lower.length - 1) return null;
+  const ext = lower.slice(dot + 1);
+  return WORKSPACE_SYNC_FORMAT_FAMILY[ext] ?? ext;
+}
+
 function sha256Hex(buffer: Buffer): string {
   return createHash("sha256").update(buffer).digest("hex");
 }
@@ -80,6 +119,7 @@ function isEnoent(error: unknown): boolean {
 export function validateWorkspaceSyncRelPath(
   rawRelPath: string,
   kind: ArtifactKind = "document",
+  entryPath?: string,
 ): string {
   const normalized = normalizeArtifactRelPath(rawRelPath);
   const extensionRe = WORKSPACE_SYNC_EXTENSION_BY_KIND[kind];
@@ -90,6 +130,17 @@ export function validateWorkspaceSyncRelPath(
       `Workspace sync path for ${kind} artifact must be a relative non-hidden ${allowedLabel} file: "${rawRelPath}"`,
       { relPath: rawRelPath, kind },
     );
+  }
+  if (entryPath) {
+    const entryFamily = workspaceFormatFamily(entryPath);
+    const targetFamily = workspaceFormatFamily(normalized);
+    if (entryFamily !== null && targetFamily !== null && entryFamily !== targetFamily) {
+      throw new ArtifactsStoreError(
+        ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
+        `Workspace sync path "${rawRelPath}" (${targetFamily}) is incompatible with artifact entry "${entryPath}" (${entryFamily})`,
+        { relPath: rawRelPath, entryPath, kind },
+      );
+    }
   }
   return normalized;
 }
@@ -105,8 +156,9 @@ export function resolveContainedWorkspaceTarget(
   projectPath: string,
   rawRelPath: string,
   kind: ArtifactKind = "document",
+  entryPath?: string,
 ): ResolvedWorkspaceTarget {
-  const relPath = validateWorkspaceSyncRelPath(rawRelPath, kind);
+  const relPath = validateWorkspaceSyncRelPath(rawRelPath, kind, entryPath);
 
   if (!path.isAbsolute(projectPath)) {
     throw new ArtifactsStoreError(
@@ -382,7 +434,12 @@ export async function runArtifactWorkspaceSync(
         "Workspace sync bind requires relPath",
       );
     }
-    const target = resolveContainedWorkspaceTarget(projectPath, parsed.relPath, artifact.kind);
+    const target = resolveContainedWorkspaceTarget(
+      projectPath,
+      parsed.relPath,
+      artifact.kind,
+      artifact.entry_path,
+    );
     const diskBuf = readDiskFileBounded(target);
     const diskSha256 = diskBuf ? sha256Hex(diskBuf) : null;
     const lastSyncedSha256 =
@@ -431,7 +488,12 @@ export async function runArtifactWorkspaceSync(
         diskExists: false,
       };
     }
-    const target = resolveContainedWorkspaceTarget(projectPath, effectiveRelPath, artifact.kind);
+    const target = resolveContainedWorkspaceTarget(
+      projectPath,
+      effectiveRelPath,
+      artifact.kind,
+      artifact.entry_path,
+    );
     const diskBuf = readDiskFileBounded(target);
     const diskSha256 = diskBuf ? sha256Hex(diskBuf) : null;
     const state = computeWorkspaceSyncState({
@@ -459,7 +521,12 @@ export async function runArtifactWorkspaceSync(
       `Artifact ${artifact.id} is not bound to a workspace path`,
     );
   }
-  const target = resolveContainedWorkspaceTarget(projectPath, effectiveRelPath, artifact.kind);
+  const target = resolveContainedWorkspaceTarget(
+    projectPath,
+    effectiveRelPath,
+    artifact.kind,
+    artifact.entry_path,
+  );
   const diskBuf = readDiskFileBounded(target);
   const diskSha256 = diskBuf ? sha256Hex(diskBuf) : null;
   const state = computeWorkspaceSyncState({
@@ -670,6 +737,7 @@ export async function syncArtifactWorkspaceIfDiskAhead(
       artifact.project_path,
       artifact.workspace_sync_path,
       artifact.kind,
+      artifact.entry_path,
     );
     const diskBuf = readDiskFileBounded(target);
     if (!target.diskExists || !diskBuf) return null;
@@ -727,6 +795,7 @@ export async function syncArtifactWorkspaceIfArtifactAhead(
       artifact.project_path,
       artifact.workspace_sync_path,
       artifact.kind,
+      artifact.entry_path,
     );
     const diskBuf = readDiskFileBounded(target);
     const artifactSha256 = selectEntrySha256(ctx.db, artifact);

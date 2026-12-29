@@ -21,6 +21,14 @@ import {
 import type { ChHostClient } from "../ch-host-client.ts";
 import { RpcError } from "../transport.ts";
 import { renderMarkdownToOfflineHtml } from "./export-http.ts";
+import {
+  SHARED_REACT_RUNTIME_PATH,
+  compileSharedInlineJsxHtml,
+  compileSharedReactEntryHtml,
+  hasInlineJsxScript,
+  isReactWebEntryPath,
+  loadDefaultReactRuntimeBytes,
+} from "./web-react-bundle.ts";
 
 export interface PackedShareFile {
   readonly path: string;
@@ -417,9 +425,40 @@ async function readHostFileBytes(
   return { bytes, mediaType: parsed.data.mediaType };
 }
 
+function renderNestedEntryRedirectHtml(title: string, entryPath: string): string {
+  const safeTitle = escapeHtml(title);
+  const href = encodeRelativeHref(entryPath);
+  const safeHref = escapeHtml(href);
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="refresh" content="0; url=${safeHref}">
+<title>${safeTitle}</title>
+<script>window.location.replace(${JSON.stringify(href)});</script>
+</head>
+<body>
+<p>Redirecting to <a href="${safeHref}">${escapeHtml(entryPath)}</a>…</p>
+</body>
+</html>
+`;
+}
+
+function relativeRuntimeSrcForEntry(entryPath: string): string {
+  const depth = Math.max(0, entryPath.split("/").length - 1);
+  return depth === 0
+    ? `./${SHARED_REACT_RUNTIME_PATH}`
+    : `${"../".repeat(depth)}${SHARED_REACT_RUNTIME_PATH}`;
+}
+
 export async function packArtifactForShare(
   host: Pick<ChHostClient, "request">,
-  params: { readonly artifactId: string; readonly version?: number | undefined },
+  params: {
+    readonly artifactId: string;
+    readonly version?: number | undefined;
+    readonly reactRuntimeDistDir?: string | undefined;
+    readonly reactRuntimeBytes?: Buffer | undefined;
+  },
 ): Promise<PackedArtifactBundle> {
   const [rawDetail, rawManifest] = await Promise.all([
     host.request(ARTIFACTS_GET_METHOD, {
@@ -618,6 +657,26 @@ export async function packArtifactForShare(
   }
 
   // kind === "web"
+  const manifestPathSet = new Set(
+    manifest.files
+      .map((entry) => normalizeArtifactRelPath(entry.path))
+      .filter((p): p is string => p !== null),
+  );
+  const textCache = new Map<string, string | null>();
+  const readArtifactText = async (resolvedPath: string): Promise<string | null> => {
+    const normalized = normalizeArtifactRelPath(resolvedPath);
+    if (!normalized || !manifestPathSet.has(normalized)) return null;
+    if (textCache.has(normalized)) return textCache.get(normalized) ?? null;
+    const { bytes } = await readHostFileBytes(host, {
+      artifactId: artifact.id,
+      version: lockedVersion,
+      path: normalized,
+    });
+    const text = bytes.toString("utf8");
+    textCache.set(normalized, text);
+    return text;
+  };
+
   const includedEntries = manifest.files.filter((entry) => {
     const normalized = normalizeArtifactRelPath(entry.path);
     return normalized !== null && !isExcludedWebFile(normalized);
@@ -655,11 +714,69 @@ export async function packArtifactForShare(
     });
   }
 
+  const normalizedEntry = normalizeArtifactRelPath(entryPath) ?? entryPath;
+  let needsReactRuntime = false;
+
+  if (isReactWebEntryPath(normalizedEntry)) {
+    const entryCode = await readArtifactText(normalizedEntry);
+    if (entryCode === null) {
+      throw new RpcError(
+        ARTIFACT_ERROR_CODES.INVALID_PATH,
+        `React web artifact entry file not found: ${normalizedEntry}`,
+      );
+    }
+    const compiledHtml = await compileSharedReactEntryHtml({
+      title: artifact.title,
+      entryPath: normalizedEntry,
+      entryCode,
+      runtimeSrc: `./${SHARED_REACT_RUNTIME_PATH}`,
+      readText: readArtifactText,
+    });
+    needsReactRuntime = true;
+    const existingIndexPos = files.findIndex((f) => f.path === "index.html");
+    const indexFile: PackedShareFile = {
+      path: "index.html",
+      mediaType: "text/html; charset=utf-8",
+      bytes: Buffer.from(compiledHtml, "utf8"),
+    };
+    if (existingIndexPos >= 0) files[existingIndexPos] = indexFile;
+    else files.unshift(indexFile);
+  } else {
+    for (let idx = 0; idx < files.length; idx += 1) {
+      const file = files[idx]!;
+      const lower = file.path.toLowerCase();
+      if (!lower.endsWith(".html") && !lower.endsWith(".htm")) continue;
+      const htmlText = file.bytes.toString("utf8");
+      if (!hasInlineJsxScript(htmlText)) continue;
+      const compiledHtml = await compileSharedInlineJsxHtml({
+        html: htmlText,
+        entryPath: file.path,
+        runtimeSrc: relativeRuntimeSrcForEntry(file.path),
+        readText: readArtifactText,
+      });
+      files[idx] = {
+        ...file,
+        bytes: Buffer.from(compiledHtml, "utf8"),
+      };
+      needsReactRuntime = true;
+    }
+  }
+
+  if (needsReactRuntime && !files.some((f) => f.path === SHARED_REACT_RUNTIME_PATH)) {
+    const runtimeBytes =
+      params.reactRuntimeBytes ?? loadDefaultReactRuntimeBytes(params.reactRuntimeDistDir);
+    files.push({
+      path: SHARED_REACT_RUNTIME_PATH,
+      mediaType: "application/javascript; charset=utf-8",
+      bytes: runtimeBytes,
+    });
+  }
+
   // Ensure an index.html entry exists if the web artifact uses a custom .html entryPath.
   const hasIndexHtml = files.some((f) => f.path === "index.html");
   if (!hasIndexHtml) {
     const entryFile = files.find(
-      (f) => f.path === entryPath && (f.path.endsWith(".html") || f.path.endsWith(".htm")),
+      (f) => f.path === normalizedEntry && (f.path.endsWith(".html") || f.path.endsWith(".htm")),
     );
     if (!entryFile) {
       throw new RpcError(
@@ -667,10 +784,13 @@ export async function packArtifactForShare(
         "Web artifact bundle must contain an index.html entry file.",
       );
     }
+    const isNestedEntry = entryFile.path.includes("/");
     files.unshift({
       path: "index.html",
       mediaType: "text/html; charset=utf-8",
-      bytes: entryFile.bytes,
+      bytes: isNestedEntry
+        ? Buffer.from(renderNestedEntryRedirectHtml(artifact.title, entryFile.path), "utf8")
+        : entryFile.bytes,
     });
   }
 

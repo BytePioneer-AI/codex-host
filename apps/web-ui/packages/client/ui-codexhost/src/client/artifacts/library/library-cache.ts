@@ -131,7 +131,7 @@ export function resolveLibraryView(
       return {
         status: "hit",
         items: previous.items,
-        nextCursor: previous.nextCursor,
+        nextCursor: null,
         needsFetch: true,
       };
     }

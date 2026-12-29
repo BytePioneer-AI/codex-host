@@ -100,13 +100,22 @@ export function useArtifactViewer({
   const loadGenRef = useRef(0);
   const diffKeyRef = useRef<string | null>(null);
   const prevArtifactKeyRef = useRef(`${hostId ?? ""}:${artifactId}`);
+  const activeScopeKeyRef = useRef(`${hostId ?? ""}:${artifactId}`);
+  activeScopeKeyRef.current = `${hostId ?? ""}:${artifactId}`;
   const prevRequestSeqRef = useRef(requestSeq);
   const followingLatestRef = useRef(initialVersion === undefined);
   const explicitHistoricalRef = useRef(false);
   const contentRef = useRef(content);
   contentRef.current = content;
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const draftBaseVersionRef = useRef<number | null>(null);
   const modeRef = useRef(mode);
   modeRef.current = mode;
+
+  const syncDraftBaseVersion = useCallback((version: number | null) => {
+    draftBaseVersionRef.current = version;
+  }, []);
 
   const setSelectedVersion = useCallback((next: SetStateAction<number | undefined>) => {
     setSelectedVersionState((prev) => {
@@ -136,6 +145,7 @@ export function useArtifactViewer({
       setDetail(null);
       setContent("");
       setDraft("");
+      draftBaseVersionRef.current = null;
       setDiff(null);
       diffKeyRef.current = null;
       setVersions([]);
@@ -201,9 +211,14 @@ export function useArtifactViewer({
         setDetail(fetched);
         setContent(nextContent);
         if (loadText && fetched.artifact.kind === "document") {
-          setDraft((prev) =>
-            modeRef.current === "edit" && prev !== contentRef.current ? prev : nextContent,
-          );
+          const keepDirtyDraft =
+            modeRef.current === "edit" && draftRef.current !== contentRef.current;
+          if (!keepDirtyDraft) {
+            setDraft(nextContent);
+            draftBaseVersionRef.current = fetched.artifact.headVersion;
+          } else if (draftBaseVersionRef.current === null) {
+            draftBaseVersionRef.current = fetched.artifact.headVersion;
+          }
         }
         artifactsStore.recordSummary(fetched.artifact, hostId);
         setCompareTo((prev) => (modeRef.current === "compare" ? prev : resolvedVersion));
@@ -310,38 +325,49 @@ export function useArtifactViewer({
   const handleSave = useCallback(
     async (overrideBaseVersion?: number) => {
       if (detail === null || saving) return;
-      const baseVersion = overrideBaseVersion ?? detail.artifact.headVersion;
+      const scopeKey = `${hostId ?? ""}:${artifactId}`;
+      const submittedDraft = draft;
+      const baseVersion =
+        overrideBaseVersion ?? draftBaseVersionRef.current ?? detail.artifact.headVersion;
       setSaving(true);
       try {
         const updated = await updateArtifactUserEdit({
           artifactId,
           baseVersion,
-          content: draft,
+          content: submittedDraft,
           path: detail.artifact.entryPath,
           hostId,
         });
+        artifactsStore.recordSummary(updated.artifact, hostId);
+        artifactsStore.notifyMutation(artifactId, hostId);
+        if (activeScopeKeyRef.current !== scopeKey) return;
         setDetail(updated);
-        setContent(draft);
+        setContent(submittedDraft);
+        draftBaseVersionRef.current = updated.version.version;
         followingLatestRef.current = true;
         explicitHistoricalRef.current = false;
         setSelectedVersionState(undefined);
         setConflict(null);
-        setMode("read");
-        artifactsStore.recordSummary(updated.artifact, hostId);
-        artifactsStore.notifyMutation(artifactId, hostId);
+        // Preserve edit mode and newer edits if the user kept typing while save was in flight.
+        if (draftRef.current === submittedDraft) {
+          setMode("read");
+        }
         onNotify(t("toast.saved", { version: updated.version.version }), "success");
       } catch (error: unknown) {
+        if (activeScopeKeyRef.current !== scopeKey) return;
         if (isArtifactsVersionConflict(error)) {
           let latestVersion = error.conflictLatestVersion ?? baseVersion + 1;
           let latestContent: string | null = null;
           try {
             const latestDetail = await getArtifact(artifactId, { hostId });
+            if (activeScopeKeyRef.current !== scopeKey) return;
             latestVersion = latestDetail.artifact.headVersion;
             const latestFile = await readArtifactFile(artifactId, {
               version: latestVersion,
               path: latestDetail.artifact.entryPath,
               hostId,
             });
+            if (activeScopeKeyRef.current !== scopeKey) return;
             latestContent = latestFile.content;
           } catch {
             // Preserve draft even if fetching latest comparison fails.
@@ -351,7 +377,9 @@ export function useArtifactViewer({
           onNotify(t("error.saveFailed"));
         }
       } finally {
-        setSaving(false);
+        if (activeScopeKeyRef.current === scopeKey) {
+          setSaving(false);
+        }
       }
     },
     [artifactId, detail, draft, hostId, onNotify, saving, t],
@@ -360,6 +388,7 @@ export function useArtifactViewer({
   const saveRawContent = useCallback(
     async (nextText: string): Promise<boolean> => {
       if (detail === null || saving) return false;
+      const scopeKey = `${hostId ?? ""}:${artifactId}`;
       setSaving(true);
       try {
         const updated = await updateArtifactUserEdit({
@@ -369,6 +398,9 @@ export function useArtifactViewer({
           path: detail.artifact.entryPath,
           hostId,
         });
+        artifactsStore.recordSummary(updated.artifact, hostId);
+        artifactsStore.notifyMutation(artifactId, hostId);
+        if (activeScopeKeyRef.current !== scopeKey) return true;
         setDetail(updated);
         setContent(nextText);
         if (
@@ -376,23 +408,26 @@ export function useArtifactViewer({
           !isBinaryArtifactPath(updated.artifact.entryPath)
         ) {
           setDraft(nextText);
+          draftBaseVersionRef.current = updated.version.version;
         }
         followingLatestRef.current = true;
         explicitHistoricalRef.current = false;
         setSelectedVersionState(undefined);
         setConflict(null);
-        artifactsStore.recordSummary(updated.artifact, hostId);
-        artifactsStore.notifyMutation(artifactId, hostId);
         onNotify(t("toast.saved", { version: updated.version.version }), "success");
         return true;
       } catch (error: unknown) {
         if (isArtifactsVersionConflict(error)) {
           artifactsStore.notifyMutation(artifactId, hostId);
         }
-        onNotify(t("error.saveFailed"));
+        if (activeScopeKeyRef.current === scopeKey) {
+          onNotify(t("error.saveFailed"));
+        }
         return false;
       } finally {
-        setSaving(false);
+        if (activeScopeKeyRef.current === scopeKey) {
+          setSaving(false);
+        }
       }
     },
     [artifactId, detail, hostId, onNotify, saving, t],
@@ -400,14 +435,18 @@ export function useArtifactViewer({
 
   const handleRename = useCallback(
     async (nextTitle: string) => {
+      const scopeKey = `${hostId ?? ""}:${artifactId}`;
       try {
         const updated = await renameArtifact(artifactId, nextTitle, { hostId });
-        setDetail((prev) => (prev === null ? null : { ...prev, artifact: updated }));
         artifactsStore.recordSummary(updated, hostId);
         artifactsStore.notifyMutation(artifactId, hostId);
+        if (activeScopeKeyRef.current !== scopeKey) return;
+        setDetail((prev) => (prev === null ? null : { ...prev, artifact: updated }));
         onNotify(t("toast.renamed"), "success");
       } catch {
-        onNotify(t("error.renameFailed"));
+        if (activeScopeKeyRef.current === scopeKey) {
+          onNotify(t("error.renameFailed"));
+        }
       }
     },
     [artifactId, hostId, onNotify, t],
@@ -416,6 +455,7 @@ export function useArtifactViewer({
   const handleRestoreVersion = useCallback(
     async (targetVersion: number) => {
       if (detail === null || restoringVersion !== null) return false;
+      const scopeKey = `${hostId ?? ""}:${artifactId}`;
       setRestoringVersion(targetVersion);
       try {
         const restored = await restoreArtifactVersion(
@@ -437,39 +477,49 @@ export function useArtifactViewer({
           });
           restoredContent = fileResult.content;
         }
+        artifactsStore.recordSummary(restored.artifact, hostId);
+        artifactsStore.notifyMutation(artifactId, hostId);
+        if (activeScopeKeyRef.current !== scopeKey) return true;
         setDetail(restored);
         setContent(restoredContent);
         setDraft(loadRestoredText && restored.artifact.kind === "document" ? restoredContent : "");
+        draftBaseVersionRef.current = restored.version.version;
         followingLatestRef.current = true;
         explicitHistoricalRef.current = false;
         setSelectedVersionState(undefined);
         setMode("read");
-        artifactsStore.recordSummary(restored.artifact, hostId);
-        artifactsStore.notifyMutation(artifactId, hostId);
         onNotify(t("toast.restored", { version: restored.version.version }), "success");
         return true;
       } catch (error: unknown) {
         if (isArtifactsVersionConflict(error)) {
           artifactsStore.notifyMutation(artifactId, hostId);
         }
-        onNotify(t("error.restoreFailed"));
+        if (activeScopeKeyRef.current === scopeKey) {
+          onNotify(t("error.restoreFailed"));
+        }
         return false;
       } finally {
-        setRestoringVersion(null);
+        if (activeScopeKeyRef.current === scopeKey) {
+          setRestoringVersion(null);
+        }
       }
     },
     [artifactId, detail, hostId, onNotify, restoringVersion, t],
   );
 
   const handleDelete = useCallback(async () => {
+    const scopeKey = `${hostId ?? ""}:${artifactId}`;
     try {
       const deleted = await deleteArtifact(artifactId, { hostId });
       artifactsStore.recordSummary(deleted, hostId);
       artifactsStore.notifyMutation(artifactId, hostId);
+      if (activeScopeKeyRef.current !== scopeKey) return;
       onNotify(t("toast.deleted"), "success");
       onDeleted?.(artifactId);
     } catch {
-      onNotify(t("error.saveFailed"));
+      if (activeScopeKeyRef.current === scopeKey) {
+        onNotify(t("error.saveFailed"));
+      }
     }
   }, [artifactId, hostId, onDeleted, onNotify, t]);
 
@@ -493,6 +543,7 @@ export function useArtifactViewer({
     diffLoading,
     draft,
     setDraft,
+    syncDraftBaseVersion,
     saving,
     restoringVersion,
     conflict,

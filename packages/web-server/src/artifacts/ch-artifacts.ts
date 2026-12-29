@@ -577,11 +577,23 @@ function resolveInsertionSlot(
 
   if (anchorAfterItemId !== undefined) {
     const itemIdx = findItemEndIndex(baseEvents, anchorAfterItemId, turnId, turnRange, index);
-    if (itemIdx !== undefined) return itemIdx + 1;
+    if (itemIdx !== undefined) {
+      let slot = itemIdx + 1;
+      while (slot < baseEvents.length && isUiCardWireEvent(baseEvents[slot]!)) {
+        slot += 1;
+      }
+      return slot;
+    }
   }
 
   const toolSlot = findArtifactToolResultSlot(baseEvents, event.artifactId, turnRange);
-  if (toolSlot !== undefined) return toolSlot;
+  if (toolSlot !== undefined) {
+    let slot = toolSlot;
+    while (slot < baseEvents.length && isUiCardWireEvent(baseEvents[slot]!)) {
+      slot += 1;
+    }
+    return slot;
+  }
 
   if (turnRange !== undefined) {
     return findPreFinalAssistantSlot(baseEvents, turnRange);

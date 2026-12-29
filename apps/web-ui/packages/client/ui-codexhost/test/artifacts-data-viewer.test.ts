@@ -314,4 +314,25 @@ describe("diffStructuredValues & formatJsonPath", () => {
     expect(diff.entries).toHaveLength(2);
     expect(diff.counts.total).toBe(2);
   });
+
+  it("blocks TOML prototype pollution and parses large repeated XML children in linear time", () => {
+    const tomlRes = parseStructuredTree(
+      '__proto__.polluted = 1\n[__proto__]\nheaderPolluted = 2\n[safe]\nkey = "ok"\n',
+      "toml",
+    );
+    expect(tomlRes.ok).toBe(true);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(({} as Record<string, unknown>).headerPolluted).toBeUndefined();
+
+    const repeatedXml = `<r>${"<i/>".repeat(5000)}</r>`;
+    const started = Date.now();
+    const xmlRes = parseStructuredTree(repeatedXml, "xml");
+    const elapsed = Date.now() - started;
+    expect(xmlRes.ok).toBe(true);
+    if (xmlRes.ok) {
+      const root = (xmlRes.value as { r: { i: unknown[] } }).r;
+      expect(root.i).toHaveLength(5000);
+    }
+    expect(elapsed).toBeLessThan(1000);
+  });
 });

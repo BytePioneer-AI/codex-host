@@ -790,6 +790,13 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             </button>
           )}
         </span>
+        {artifactEvents !== undefined && artifactEvents.length > 0 && (
+          <GroupArtifactEventCards
+            events={artifactEvents}
+            hostId={roomHostId}
+            className={css.groupUiCard}
+          />
+        )}
       </div>
     );
   }
@@ -1088,6 +1095,13 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           <UiCardView
             cardId={msg.uiCardId}
             roomId={msg.roomId}
+            hostId={roomHostId}
+            className={hasText ? css.groupUiCardSpaced : css.groupUiCard}
+          />
+        )}
+        {artifactEvents !== undefined && artifactEvents.length > 0 && (
+          <GroupArtifactEventCards
+            events={artifactEvents}
             hostId={roomHostId}
             className={hasText ? css.groupUiCardSpaced : css.groupUiCard}
           />

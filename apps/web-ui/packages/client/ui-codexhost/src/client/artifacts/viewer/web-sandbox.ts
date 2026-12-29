@@ -10,7 +10,7 @@ import {
   decodeText,
   packHtml,
   type ReadHtmlRelative,
-} from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/html-sandbox";
+} from "./web-html-pack.ts";
 import type { ArtifactReadFileResult } from "@codexhost/shared-contracts/artifacts";
 import { hasInlineJsxScript, isReactWebEntryPath } from "./web-jsx-transpiler.ts";
 import {
@@ -282,6 +282,79 @@ else{notifyReady();}
 })();</script>`;
 }
 
+/**
+ * Scan HTML outside comments, declarations, processing instructions, and raw-text elements
+ * (`script`, `style`, `textarea`, `title`) to locate the insertion index immediately after
+ * the first real `<tagName ...>` opening tag.
+ */
+function findRealOpenTagEndIndex(html: string, targetTag: "head" | "html"): number {
+  const len = html.length;
+  let i = 0;
+  while (i < len) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) return -1;
+    if (html.startsWith("<!--", lt)) {
+      const close = html.indexOf("-->", lt + 4);
+      if (close < 0) return -1;
+      i = close + 3;
+      continue;
+    }
+    if (html.startsWith("<![CDATA[", lt)) {
+      const close = html.indexOf("]]>", lt + 9);
+      if (close < 0) return -1;
+      i = close + 3;
+      continue;
+    }
+    if (html[lt + 1] === "!" || html[lt + 1] === "?") {
+      const gt = html.indexOf(">", lt + 2);
+      if (gt < 0) return -1;
+      i = gt + 1;
+      continue;
+    }
+    let j = lt + 1;
+    const isClosing = html[j] === "/";
+    if (isClosing) j += 1;
+    const nameStart = j;
+    while (j < len && /[a-zA-Z0-9:-]/u.test(html[j]!)) j += 1;
+    const tagName = html.slice(nameStart, j).toLowerCase();
+    if (tagName.length === 0) {
+      i = lt + 1;
+      continue;
+    }
+    // Advance past tag attributes respecting quoted values.
+    let quote: string | null = null;
+    while (j < len) {
+      const ch = html[j]!;
+      if (quote !== null) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === ">") {
+        break;
+      }
+      j += 1;
+    }
+    if (j >= len) return -1;
+    const tagEnd = j + 1;
+    if (!isClosing && tagName === targetTag) {
+      return tagEnd;
+    }
+    if (
+      !isClosing &&
+      (tagName === "script" || tagName === "style" || tagName === "textarea" || tagName === "title")
+    ) {
+      const closeRe = new RegExp(`</${tagName}\\s*>`, "iu");
+      const rest = html.slice(tagEnd);
+      const closeMatch = closeRe.exec(rest);
+      if (closeMatch === null) return -1;
+      i = tagEnd + closeMatch.index + closeMatch[0].length;
+      continue;
+    }
+    i = tagEnd;
+  }
+  return -1;
+}
+
 /** Inject strict CSP, host theme vars, and artifact bridge into an HTML string before bundling. */
 export function injectArtifactWebHead(
   rawHtml: string,
@@ -296,17 +369,163 @@ export function injectArtifactWebHead(
     buildArtifactBridgeScript(mountGeneration, initialTheme),
   ].join("\n");
 
-  const headMatch = /<head[^>]*>/iu.exec(rawHtml);
-  if (headMatch !== null) {
-    const idx = headMatch.index + headMatch[0].length;
-    return `${rawHtml.slice(0, idx)}\n${headBlock}${rawHtml.slice(idx)}`;
+  const headEnd = findRealOpenTagEndIndex(rawHtml, "head");
+  if (headEnd >= 0) {
+    return `${rawHtml.slice(0, headEnd)}\n${headBlock}${rawHtml.slice(headEnd)}`;
   }
-  const htmlMatch = /<html[^>]*>/iu.exec(rawHtml);
-  if (htmlMatch !== null) {
-    const idx = htmlMatch.index + htmlMatch[0].length;
-    return `${rawHtml.slice(0, idx)}\n<head>${headBlock}</head>${rawHtml.slice(idx)}`;
+  const htmlEnd = findRealOpenTagEndIndex(rawHtml, "html");
+  if (htmlEnd >= 0) {
+    return `${rawHtml.slice(0, htmlEnd)}\n<head>${headBlock}</head>${rawHtml.slice(htmlEnd)}`;
   }
   return `<!doctype html><html><head>${headBlock}</head><body>${rawHtml}</body></html>`;
+}
+
+const MAX_INLINE_MEDIA_TOTAL_BYTES = 12 * 1024 * 1024;
+const INLINE_MEDIA_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  svg: "image/svg+xml",
+  ico: "image/x-icon",
+  woff: "font/woff",
+  woff2: "font/woff2",
+  ttf: "font/ttf",
+  otf: "font/otf",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  mp4: "video/mp4",
+  webm: "video/webm",
+};
+
+function inferInlineMediaMime(resolvedPath: string): string | null {
+  const dot = resolvedPath.lastIndexOf(".");
+  if (dot < 0 || dot === resolvedPath.length - 1) return null;
+  const ext = resolvedPath.slice(dot + 1).toLowerCase();
+  return INLINE_MEDIA_MIME_BY_EXT[ext] ?? null;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.byteLength; i += chunk) {
+    const slice = bytes.subarray(i, Math.min(i + chunk, bytes.byteLength));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+interface InlineMediaContext {
+  readonly readRelativeFile: (
+    resolvedPath: string,
+    signal: AbortSignal,
+  ) => Promise<Uint8Array<ArrayBuffer>>;
+  readonly signal: AbortSignal;
+  readonly cache: Map<string, string | null>;
+  remainingBytes: number;
+}
+
+async function resolveAssetAsDataUrl(
+  basePath: string,
+  reference: string,
+  ctx: InlineMediaContext,
+): Promise<string | null> {
+  const resolved = resolveArtifactRelativePath(basePath, reference);
+  if (resolved === null) return null;
+  const mime = inferInlineMediaMime(resolved);
+  if (mime === null) return null;
+  if (ctx.cache.has(resolved)) return ctx.cache.get(resolved) ?? null;
+  try {
+    const bytes = await ctx.readRelativeFile(resolved, ctx.signal);
+    if (bytes.byteLength > ctx.remainingBytes) {
+      ctx.cache.set(resolved, null);
+      return null;
+    }
+    ctx.remainingBytes -= bytes.byteLength;
+    const dataUrl = `data:${mime};base64,${bytesToBase64(bytes)}`;
+    ctx.cache.set(resolved, dataUrl);
+    return dataUrl;
+  } catch {
+    ctx.cache.set(resolved, null);
+    return null;
+  }
+}
+
+async function inlineCssRelativeUrls(
+  css: string,
+  basePath: string,
+  ctx: InlineMediaContext,
+): Promise<string> {
+  const urlRe = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s"']+))\s*\)/giu;
+  const matches = [...css.matchAll(urlRe)];
+  if (matches.length === 0) return css;
+  let out = "";
+  let cursor = 0;
+  for (const match of matches) {
+    const idx = match.index ?? 0;
+    const ref = match[1] ?? match[2] ?? match[3] ?? "";
+    out += css.slice(cursor, idx);
+    const dataUrl = await resolveAssetAsDataUrl(basePath, ref, ctx);
+    out += dataUrl !== null ? `url("${dataUrl}")` : match[0];
+    cursor = idx + match[0].length;
+  }
+  out += css.slice(cursor);
+  return out;
+}
+
+async function inlineHtmlRelativeMedia(
+  html: string,
+  entryPath: string,
+  ctx: InlineMediaContext,
+): Promise<string> {
+  // Inline CSS url(...) inside <style>...</style> blocks.
+  const styleBlockRe = /(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/giu;
+  let working = "";
+  let cursor = 0;
+  for (const match of html.matchAll(styleBlockRe)) {
+    const idx = match.index ?? 0;
+    working += html.slice(cursor, idx);
+    const inlinedCss = await inlineCssRelativeUrls(match[2] ?? "", entryPath, ctx);
+    working += `${match[1]}${inlinedCss}${match[3]}`;
+    cursor = idx + match[0].length;
+  }
+  working += html.slice(cursor);
+
+  // Inline relative src/poster/href on media/image/icon tags and inline style="...url(...)...".
+  const mediaTagRe =
+    /(<(?:img|source|audio|video)\b[^>]*?\b(?:src|poster)\s*=\s*)(?:"([^"]+)"|'([^']+)')/giu;
+  let result = "";
+  cursor = 0;
+  for (const match of working.matchAll(mediaTagRe)) {
+    const idx = match.index ?? 0;
+    const prefix = match[1]!;
+    const ref = match[2] ?? match[3] ?? "";
+    const quote = match[2] !== undefined ? '"' : "'";
+    result += working.slice(cursor, idx);
+    const dataUrl = await resolveAssetAsDataUrl(entryPath, ref, ctx);
+    result += dataUrl !== null ? `${prefix}${quote}${dataUrl}${quote}` : match[0];
+    cursor = idx + match[0].length;
+  }
+  result += working.slice(cursor);
+
+  const inlineStyleAttrRe = /(\bstyle\s*=\s*)(?:"([^"]*url\([^"]*)"|'([^']*url\([^']*)')/giu;
+  let finalHtml = "";
+  cursor = 0;
+  for (const match of result.matchAll(inlineStyleAttrRe)) {
+    const idx = match.index ?? 0;
+    const prefix = match[1]!;
+    const styleBody = match[2] ?? match[3] ?? "";
+    const quote = match[2] !== undefined ? '"' : "'";
+    finalHtml += result.slice(cursor, idx);
+    const inlinedStyle = await inlineCssRelativeUrls(styleBody, entryPath, ctx);
+    finalHtml += `${prefix}${quote}${inlinedStyle}${quote}`;
+    cursor = idx + match[0].length;
+  }
+  finalHtml += result.slice(cursor);
+  return finalHtml;
 }
 
 /** Bundle a multi-file Web Artifact (HTML or offline React JSX/TSX) into an offline srcdoc. */
@@ -338,8 +557,15 @@ export async function buildArtifactWebSrcDoc(options: {
       signal: options.signal,
     });
   }
+  const mediaCtx: InlineMediaContext = {
+    readRelativeFile: options.readRelativeFile,
+    signal: options.signal,
+    cache: new Map(),
+    remainingBytes: MAX_INLINE_MEDIA_TOTAL_BYTES,
+  };
+  const htmlWithInlinedMedia = await inlineHtmlRelativeMedia(rawHtml, options.entryPath, mediaCtx);
   const preparedHtml = injectArtifactWebHead(
-    rawHtml,
+    htmlWithInlinedMedia,
     options.mountGeneration,
     options.initialTheme,
   );
@@ -352,7 +578,17 @@ export async function buildArtifactWebSrcDoc(options: {
     if (resolved === null) {
       throw new Error(`Unsafe web artifact relative path: ${reference}`);
     }
-    const data = await options.readRelativeFile(resolved, signal);
+    let data = await options.readRelativeFile(resolved, signal);
+    if (resolved.toLowerCase().endsWith(".css")) {
+      const cssText = decodeText(data);
+      const rewrittenCss = await inlineCssRelativeUrls(cssText, resolved, mediaCtx);
+      if (rewrittenCss !== cssText) {
+        const encoded = new TextEncoder().encode(rewrittenCss);
+        const buf = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+        buf.set(encoded);
+        data = buf;
+      }
+    }
     return {
       absolutePath: resolved,
       version: String(options.mountGeneration),

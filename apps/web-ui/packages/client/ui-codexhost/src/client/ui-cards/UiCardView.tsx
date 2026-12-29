@@ -361,6 +361,20 @@ export const UiCardView = memo(function UiCardView({
     setCollapsed((current) => !current);
   }, []);
 
+  const handlePromoteHtmlCard = useCallback(() => {
+    if (!isHtmlCard || card === null) return;
+    if (promoted.artifact !== null) {
+      artifactsStore.openArtifact({
+        artifactId: promoted.artifact.id,
+        hostId,
+        sessionId: threadId,
+        mode: "read",
+      });
+      return;
+    }
+    void promotedUiCardsStore.promote(cardId, card.payload.title, hostId);
+  }, [card, cardId, hostId, isHtmlCard, promoted.artifact, threadId]);
+
   const isCardLoading = entry.status === "loading" || (entry.status === "idle" && card === null);
   useRegisterLoadingSurface(cardId, isCardLoading);
 
@@ -433,20 +447,6 @@ export const UiCardView = memo(function UiCardView({
   const decideDraft = draft?.kind === "decide" ? draft : undefined;
   const specDraftState = draft?.kind === "spec" ? draft.state : undefined;
   const htmlDraftState = draft?.kind === "html" ? draft.state : undefined;
-
-  const handlePromoteHtmlCard = useCallback(() => {
-    if (!isHtmlCard || card === null) return;
-    if (promoted.artifact !== null) {
-      artifactsStore.openArtifact({
-        artifactId: promoted.artifact.id,
-        hostId,
-        sessionId: threadId,
-        mode: "read",
-      });
-      return;
-    }
-    void promotedUiCardsStore.promote(cardId, card.payload.title, hostId);
-  }, [card, cardId, hostId, isHtmlCard, promoted.artifact, threadId]);
 
   const promoteActionButton = isHtmlCard ? (
     <Button

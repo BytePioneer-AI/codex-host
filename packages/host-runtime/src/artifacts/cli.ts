@@ -527,8 +527,8 @@ async function resolveFileInputs(input: {
       const buf = await readStdinBuffer(input.stdin, ARTIFACT_INLINE_FILE_MAX_BYTES, "--file -");
       inlineFiles.push({
         path: relPath,
-        content: buf.toString("utf8"),
-        encoding: "utf8",
+        content: buf.toString("base64"),
+        encoding: "base64",
       });
       continue;
     }
@@ -840,11 +840,31 @@ export async function runArtifactCli(input: {
     }
 
     const fileSpecs = parsed.repeated.get("--file") ?? [];
+    let defaultRelPath = parsed.options.get("--entry");
+    const hasBareFileSpec = fileSpecs.some((spec) => {
+      const eqIdx = spec.indexOf("=");
+      return eqIdx <= 0;
+    });
+    if (defaultRelPath === undefined && hasBareFileSpec) {
+      const current = await postControlRequest<{ artifact: ArtifactSummary }>({
+        endpoint: session.endpoint,
+        token: session.token,
+        route: ARTIFACTS_CLI_READ,
+        body: {
+          threadId: session.threadId,
+          artifactId,
+          version: baseVersion,
+          limit: 1,
+        },
+        fetchImpl: input.fetchImpl,
+      });
+      defaultRelPath = current.artifact.entryPath;
+    }
     const resolvedFiles =
       fileSpecs.length > 0
         ? await resolveFileInputs({
             specs: fileSpecs,
-            defaultRelPath: parsed.options.get("--entry") ?? "document.md",
+            defaultRelPath: defaultRelPath ?? "document.md",
             cwd,
             stdin: input.stdin,
           })

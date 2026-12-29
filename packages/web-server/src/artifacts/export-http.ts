@@ -215,9 +215,11 @@ export function renderMarkdownToOfflineHtml(title: string, markdown: string): st
       continue;
     }
 
-    const fence = /^```([a-zA-Z0-9_-]*)\s*$/u.exec(line.trim());
+    const fence = /^```([^\n]*)$/u.exec(line.trim());
     if (fence) {
-      const lang = fence[1] ? ` class="language-${escapeHtml(fence[1])}"` : "";
+      const rawLang = (fence[1] ?? "").trim().split(/\s+/u)[0] ?? "";
+      const safeLang = rawLang.replace(/[^a-zA-Z0-9_+#.-]/gu, "");
+      const lang = safeLang ? ` class="language-${escapeHtml(safeLang)}"` : "";
       const codeLines: string[] = [];
       i += 1;
       while (i < lines.length && !lines[i]!.trim().startsWith("```")) {
@@ -229,10 +231,11 @@ export function renderMarkdownToOfflineHtml(title: string, markdown: string): st
       continue;
     }
 
-    const heading = /^(#{1,6})\s+(.+)$/u.exec(line);
-    if (heading) {
+    const heading = /^(#{1,6})(?:\s+(.*))?$/u.exec(line);
+    if (heading && (heading[2] !== undefined || line.trim().length <= 6)) {
       const level = heading[1]!.length;
-      blocks.push(`<h${level}>${renderInlineMarkdown(heading[2]!.trim())}</h${level}>`);
+      const headingText = (heading[2] ?? "").trim();
+      blocks.push(`<h${level}>${renderInlineMarkdown(headingText)}</h${level}>`);
       i += 1;
       continue;
     }
@@ -277,8 +280,12 @@ export function renderMarkdownToOfflineHtml(title: string, markdown: string): st
     while (
       i < lines.length &&
       lines[i]!.trim().length > 0 &&
-      !/^(?:#{1,6}\s+|```|>|\s*[-*+]\s+|\s*\d+\.\s+|(?:---|\*\*\*|___)\s*$)/u.test(lines[i]!)
+      !/^(?:#{1,6}(?:\s+|$)|```|>|\s*[-*+]\s+|\s*\d+\.\s+|(?:---|\*\*\*|___)\s*$)/u.test(lines[i]!)
     ) {
+      paraLines.push(lines[i]!);
+      i += 1;
+    }
+    if (paraLines.length === 0) {
       paraLines.push(lines[i]!);
       i += 1;
     }

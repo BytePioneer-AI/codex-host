@@ -2305,4 +2305,151 @@ describe("ArtifactsService.createUser & codexhost/artifacts/createUser RPC", () 
       service.close();
     }
   });
+
+  it("isolates draft-* comments from unrelated threads until rebound, preserves binary stdin via base64, and resolves bare update --file to existing entryPath", async () => {
+    const dir = await makeTempDir("codexhost-art-wave20-");
+    const workspaceDir = await makeTempDir("codexhost-art-ws-wave20-");
+    const service = new ArtifactsService({
+      directory: path.join(dir, "artifacts"),
+      resolveThreadCwd: () => workspaceDir,
+      sweepIntervalMs: 0,
+    });
+    const registry = new DelegationControlRegistry();
+    const unregister = registry.register(
+      {
+        artifacts: service,
+        listHarnesses: async () => ({ harnesses: [] }),
+        inspect: async () => {
+          throw new Error("unused");
+        },
+        start: async () => {
+          throw new Error("unused");
+        },
+        send: async () => {
+          throw new Error("unused");
+        },
+        cancel: async () => {
+          throw new Error("unused");
+        },
+        read: async () => {
+          throw new Error("unused");
+        },
+        wait: async () => {
+          throw new Error("unused");
+        },
+        answer: async () => {
+          throw new Error("unused");
+        },
+        list: async () => ({ threads: [], nextCursor: null }),
+      },
+      { harnessCatalog: true },
+    );
+    const control = await startDelegationControlServer({
+      token: "test-w20-token",
+      api: registry,
+      environment: { CODEXHOST_DATA_DIR: dir },
+    });
+
+    try {
+      const created = await service.createFromCli({
+        threadId: "thr_owner",
+        kind: "document",
+        title: "Isolated Doc",
+        inlineFiles: [{ path: "document.md", content: "# Hello\n", encoding: "utf8" }],
+      });
+      const draftComment = await service.createCommentDraft({
+        artifactId: created.artifact.id,
+        anchorVersion: 1,
+        anchor: { kind: "general" },
+        body: "Private draft note",
+        targetScope: { hostId: "local", scopeKind: "thread", threadId: "draft-temp-1" },
+      });
+      await service.markCommentsSent({
+        commentIds: [draftComment.id],
+        targetScope: { hostId: "local", scopeKind: "thread", threadId: "draft-temp-1" },
+      });
+
+      // Unrelated thread must NOT see, reply to, or resolve an un-rebound draft-* comment
+      const otherList = await service.listCommentsFromCli({ threadId: "thr_other" });
+      expect(otherList.comments).toHaveLength(0);
+      await expect(
+        service.replyCommentFromCli({
+          threadId: "thr_other",
+          commentId: draftComment.id,
+          body: "hijack",
+        }),
+      ).rejects.toThrow();
+
+      // Rebinding draft-* -> canonical threadId exposes it strictly to that thread
+      await service.markCommentsSent({
+        commentIds: [draftComment.id],
+        targetScope: { hostId: "local", scopeKind: "thread", threadId: "thr_bound" },
+      });
+      expect((await service.listCommentsFromCli({ threadId: "thr_other" })).comments).toHaveLength(
+        0,
+      );
+      expect((await service.listCommentsFromCli({ threadId: "thr_bound" })).comments).toHaveLength(
+        1,
+      );
+
+      // Binary stdin via `--file -` preserves non-UTF8 bytes losslessly
+      const rawPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe]);
+      const cliEnv: NodeJS.ProcessEnv = {
+        CODEXHOST_RUNTIME_ENDPOINT: control.endpoint,
+        CODEXHOST_RUNTIME_TOKEN: "test-w20-token",
+        CODEXHOST_THREAD_ID: "thr_owner",
+      };
+      const createdImg = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: ["--title", "Binary PNG", "--kind", "image", "--file", "-", "--json"],
+          environment: cliEnv,
+          cwd: workspaceDir,
+          stdin: Readable.from([rawPng]),
+        }),
+      ) as { artifact: { id: string; entryPath: string } };
+      const readImg = await service.readFile({
+        artifactId: createdImg.artifact.id,
+        encoding: "base64",
+      });
+      expect(Buffer.from(readImg.content, "base64").equals(rawPng)).toBe(true);
+
+      // Bare `--file index.html` on `update` replaces the web artifact's existing `index.html` entry
+      const htmlPath = path.join(workspaceDir, "index.html");
+      await writeFile(htmlPath, "<h1>v1</h1>", "utf8");
+      const createdWeb = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: ["--title", "Web App", "--kind", "web", "--file", "index.html", "--json"],
+          environment: cliEnv,
+          cwd: workspaceDir,
+        }),
+      ) as { artifact: { id: string; entryPath: string } };
+      expect(createdWeb.artifact.entryPath).toBe("index.html");
+
+      await writeFile(htmlPath, "<h1>v2</h1>", "utf8");
+      await runArtifactCli({
+        command: "update",
+        arguments: [
+          createdWeb.artifact.id,
+          "--base-version",
+          "1",
+          "--file",
+          "index.html",
+          "--json",
+        ],
+        environment: cliEnv,
+        cwd: workspaceDir,
+      });
+      const updatedWebFile = await service.readFile({
+        artifactId: createdWeb.artifact.id,
+        path: "index.html",
+      });
+      expect(updatedWebFile.content).toBe("<h1>v2</h1>");
+    } finally {
+      await control.close();
+      unregister();
+      service.close();
+    }
+  });
 });

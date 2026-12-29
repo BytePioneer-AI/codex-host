@@ -40,6 +40,8 @@ export interface ConflictState {
 
 export interface ArtifactDocumentEditorProps {
   readonly artifactId?: string | undefined;
+  readonly hostId?: string | undefined;
+  readonly originThreadId?: string | null | undefined;
   readonly title?: string | undefined;
   readonly projectPath?: string | null | undefined;
   readonly entryPath: string;
@@ -254,6 +256,8 @@ function applySourceFormatCommand(
 
 export function ArtifactDocumentEditor({
   artifactId,
+  hostId,
+  originThreadId: propOriginThreadId,
   title,
   projectPath,
   entryPath,
@@ -354,20 +358,14 @@ export function ArtifactDocumentEditor({
     if (activeConflict.latestContent !== null) {
       onDraftChange(activeConflict.latestContent);
     }
-    const snap = artifactsStore.getSnapshot();
-    const inLibrary = artifactsStore.isLibraryActive();
-    const resolvedArtifactId = inLibrary
-      ? (snap.librarySelectedId ?? snap.active?.artifactId)
-      : (snap.active?.artifactId ?? snap.librarySelectedId);
-    const resolvedHostId = !inLibrary ? snap.active?.hostId : undefined;
-    if (resolvedArtifactId) {
-      artifactsStore.notifyMutation(resolvedArtifactId, resolvedHostId);
+    if (artifactId !== undefined && artifactId.length > 0) {
+      artifactsStore.notifyMutation(artifactId, hostId);
     }
     onNotify(
       t("conflict.reloadedLatestToast", { latest: activeConflict.latestVersion }),
       "success",
     );
-  }, [activeConflict, onDraftChange, onNotify, onReloadLatest, t]);
+  }, [activeConflict, artifactId, hostId, onDraftChange, onNotify, onReloadLatest, t]);
 
   const handleAskAgentMerge = useCallback(async () => {
     if (activeConflict === null || mergingWithAgent) return;
@@ -375,20 +373,21 @@ export function ArtifactDocumentEditor({
       onAskAgentMerge(draft, activeConflict.latestContent);
       return;
     }
-    const snap = artifactsStore.getSnapshot();
     const inLibrary = artifactsStore.isLibraryActive();
-    const resolvedArtifactId = inLibrary
-      ? (snap.librarySelectedId ?? snap.active?.artifactId ?? undefined)
-      : (snap.active?.artifactId ?? snap.librarySelectedId ?? undefined);
-    const summary =
+    const resolvedArtifactId =
+      artifactId !== undefined && artifactId.length > 0 ? artifactId : undefined;
+    const cached =
       resolvedArtifactId !== undefined
-        ? artifactsStore.findCachedSummary(resolvedArtifactId)?.summary
+        ? (artifactsStore.getCachedSummary(resolvedArtifactId, hostId) ??
+          artifactsStore.findCachedSummary(resolvedArtifactId))
         : undefined;
-    const originThreadId = summary?.originThreadId?.trim() || null;
-    const projectPath = summary?.projectPath?.trim() || null;
+    const summary = cached?.summary;
+    const resolvedHostId = hostId ?? cached?.hostId;
+    const originThreadId = propOriginThreadId?.trim() || summary?.originThreadId?.trim() || null;
+    const resolvedProjectPath = projectPath?.trim() || summary?.projectPath?.trim() || null;
     const prompt = buildEditorConflictMergePrompt({
       artifactId: resolvedArtifactId,
-      title: summary?.title,
+      title: title ?? summary?.title,
       entryPath,
       latestVersion: activeConflict.latestVersion,
       draftContent: draft,
@@ -406,7 +405,8 @@ export function ArtifactDocumentEditor({
         target,
         prompt,
         originThreadId,
-        projectPath,
+        hostId: resolvedHostId,
+        projectPath: resolvedProjectPath,
       });
       if (outcome === "sent_current" || outcome === "sent_origin" || outcome === "started_new") {
         onNotify(t("conflict.askAgentMergeSent"), "success");
@@ -425,13 +425,26 @@ export function ArtifactDocumentEditor({
     } finally {
       setMergingWithAgent(false);
     }
-  }, [activeConflict, draft, entryPath, mergingWithAgent, onAskAgentMerge, onNotify, t]);
+  }, [
+    activeConflict,
+    artifactId,
+    draft,
+    entryPath,
+    hostId,
+    mergingWithAgent,
+    onAskAgentMerge,
+    onNotify,
+    projectPath,
+    propOriginThreadId,
+    t,
+    title,
+  ]);
 
   const handleSaveShortcut = useCallback(() => {
     if (isDirty && !saving) {
-      onSave(activeConflict?.latestVersion);
+      onSave();
     }
-  }, [activeConflict?.latestVersion, isDirty, onSave, saving]);
+  }, [isDirty, onSave, saving]);
 
   const handleFormatCommand = useCallback(
     (command: EditorFormatCommand) => {

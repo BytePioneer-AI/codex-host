@@ -105,6 +105,7 @@ export interface SubmittedDraftSnapshot {
   readonly responseAnnotations: readonly DraftResponseAnnotationInput[];
   readonly browserAnnotations: readonly BrowserElementAnnotation[];
   readonly attachmentIds: readonly DraftAttachmentId[];
+  readonly externalBlocks?: readonly string[] | undefined;
 }
 
 /**

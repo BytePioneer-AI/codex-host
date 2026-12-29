@@ -265,4 +265,26 @@ describe("Artifact rich editor undo/redo selection boundary", () => {
     expect(state.selection.empty).toBe(true);
     expect(state.selection.to).toBeLessThan(tableAfterAllRedo.from);
   });
+
+  it("resolves reference-style images to standalone inline syntax and preserves escaped Markdown literals", () => {
+    const refImgMd = '![Logo][logo]\n\n[logo]: https://example.com/logo.png "Brand"';
+    const refImgOut = roundTrip(refImgMd);
+    expect(refImgOut).toBe('![Logo](https://example.com/logo.png "Brand")');
+
+    const escapedMd = "\\*literal\\* and \\[label\\](url)";
+    const escapedDoc = parseMarkdownToRichDoc(escapedMd);
+    const serializedEscaped = serializeRichDocToMarkdown(escapedDoc);
+    const reparsed = parseMarkdownToRichDoc(serializedEscaped);
+    expect(reparsed.textContent).toBe("*literal* and [label](url)");
+    expect(reparsed.firstChild?.firstChild?.marks ?? []).toHaveLength(0);
+
+    // Literal "# heading" typed in a paragraph must not become an H1 after round-trip
+    const literalPara = richMarkdownSchema.nodes.doc!.create(null, [
+      richMarkdownSchema.nodes.paragraph!.create(null, [richMarkdownSchema.text("# literal")]),
+    ]);
+    const serializedPara = serializeRichDocToMarkdown(literalPara);
+    const reparsedPara = parseMarkdownToRichDoc(serializedPara);
+    expect(reparsedPara.firstChild?.type).toBe(richMarkdownSchema.nodes.paragraph);
+    expect(reparsedPara.firstChild?.textContent).toBe("# literal");
+  });
 });

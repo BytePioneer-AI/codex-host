@@ -751,6 +751,7 @@ export function ArtifactDocumentView({
       !isDeleted && artifactId !== undefined ? (
         <ArtifactAskAgentPill
           artifactId={artifactId}
+          hostId={hostId}
           title={title ?? artifactId}
           version={activeVersion ?? 1}
           variant="floating"
@@ -764,6 +765,8 @@ export function ArtifactDocumentView({
     return (
       <ArtifactDocumentEditor
         artifactId={artifactId}
+        hostId={hostId}
+        originThreadId={originThreadId}
         title={title}
         projectPath={projectPath}
         entryPath={entryPath}

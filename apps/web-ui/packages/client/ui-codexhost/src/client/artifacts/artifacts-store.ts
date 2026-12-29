@@ -59,6 +59,7 @@ export interface AskAgentDispatchRequest {
   readonly target: ArtifactAskTarget;
   readonly prompt: string;
   readonly originThreadId?: string | null | undefined;
+  readonly hostId?: string | undefined;
   readonly projectPath?: string | null | undefined;
 }
 

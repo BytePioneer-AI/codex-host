@@ -27,6 +27,14 @@ async function listR2PrefixKeys(bucket, prefix) {
   return keys;
 }
 
+function extractRevFromR2Key(slug, key) {
+  const prefix = `shares/${slug}/r`;
+  if (!key.startsWith(prefix)) return null;
+  const rest = key.slice(prefix.length);
+  const match = /^(\d+)(?:-[^/]+)?\//.exec(rest);
+  return match ? Number(match[1]) : null;
+}
+
 /**
  * Deletes R2 objects and share_files rows belonging to:
  * 1. Revoked or expired shares (plus prunes tombstones older than tombstoneRetentionMs).
@@ -45,7 +53,7 @@ export async function runCleanupCron({
   // 1. Clean revoked or expired shares
   const staleSharesRes = await db
     .prepare(
-      `SELECT slug, revoked_at, expires_at
+      `SELECT slug, current_rev, revoked_at, expires_at
        FROM published_shares
        WHERE revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= ?)`,
     )
@@ -53,21 +61,60 @@ export async function runCleanupCron({
     .all();
 
   for (const share of staleSharesRes.results || []) {
+    const claimedRev = Number(share.current_rev);
+    const isRevoked = share.revoked_at !== null;
     const fileRows = await db
-      .prepare("SELECT r2_key FROM share_files WHERE slug = ?")
-      .bind(share.slug)
+      .prepare("SELECT r2_key FROM share_files WHERE slug = ? AND rev <= ?")
+      .bind(share.slug, claimedRev)
       .all();
     const dbKeys = (fileRows.results || []).map((r) => r.r2_key);
+
+    // Atomically claim & delete share_files only if the share is still revoked or still expired
+    // at the claimed revision. A concurrent PUT renewal updates expires_at (and/or current_rev),
+    // causing this DELETE to match 0 rows and preventing R2 deletion of renewed content.
+    let claimedDbRows = 0;
+    if (dbKeys.length > 0) {
+      const delRes = await db
+        .prepare(
+          `DELETE FROM share_files
+           WHERE slug = ? AND rev <= ?
+             AND EXISTS (
+               SELECT 1 FROM published_shares
+               WHERE slug = ?
+                 AND (revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= ? AND current_rev = ?))
+             )`,
+        )
+        .bind(share.slug, claimedRev, share.slug, nowMs, claimedRev)
+        .run();
+      claimedDbRows = Number(delRes?.meta?.changes ?? 0);
+      if (claimedDbRows === 0) {
+        continue;
+      }
+    } else if (!isRevoked) {
+      const stillStale = await db
+        .prepare(
+          `SELECT 1 FROM published_shares
+           WHERE slug = ?
+             AND (revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= ? AND current_rev = ?))`,
+        )
+        .bind(share.slug, nowMs, claimedRev)
+        .first();
+      if (!stillStale) continue;
+    }
+
     const r2Keys = await listR2PrefixKeys(bucket, `shares/${share.slug}/`);
-    const combined = [...dbKeys, ...r2Keys];
+    const safeR2Keys = isRevoked
+      ? r2Keys
+      : r2Keys.filter((key) => {
+          const rev = extractRevFromR2Key(share.slug, key);
+          return rev !== null && rev <= claimedRev;
+        });
+    const combined = [...(claimedDbRows > 0 ? dbKeys : []), ...safeR2Keys];
 
     if (combined.length > 0) {
       deletedObjects += await deleteR2Keys(bucket, combined);
     }
-    if (dbKeys.length > 0) {
-      await db.prepare("DELETE FROM share_files WHERE slug = ?").bind(share.slug).run();
-    }
-    if (combined.length > 0 || dbKeys.length > 0) {
+    if (combined.length > 0 || claimedDbRows > 0) {
       cleanedShares += 1;
     }
 
@@ -76,7 +123,15 @@ export async function runCleanupCron({
       share.expires_at != null ? Number(share.expires_at) : Number.POSITIVE_INFINITY,
     );
     if (Number.isFinite(terminalAt) && nowMs - terminalAt >= tombstoneRetentionMs) {
-      await db.prepare("DELETE FROM published_shares WHERE slug = ?").bind(share.slug).run();
+      await db
+        .prepare(
+          `DELETE FROM published_shares
+           WHERE slug = ?
+             AND (revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= ? AND current_rev = ?))
+             AND NOT EXISTS (SELECT 1 FROM share_files WHERE slug = ?)`,
+        )
+        .bind(share.slug, nowMs, claimedRev, share.slug)
+        .run();
     }
   }
 

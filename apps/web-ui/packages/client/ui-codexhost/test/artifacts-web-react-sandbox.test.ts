@@ -16,6 +16,7 @@ import {
   ARTIFACT_WEB_FRAME_CHANNEL,
   ARTIFACT_WEB_SANDBOX_CSP,
   buildArtifactWebSrcDoc,
+  injectArtifactWebHead,
 } from "../src/client/artifacts/viewer/web-sandbox.ts";
 
 function toBytes(text: string): Uint8Array<ArrayBuffer> {
@@ -400,5 +401,68 @@ export default function App() {
       new RegExp(`${ARTIFACT_REACT_RUNTIME_URL}.*HTTP 500`),
     );
     expect(fetchSpy).toHaveBeenCalledWith(ARTIFACT_REACT_RUNTIME_URL);
+  });
+
+  it("preserves ASI newline boundaries, strips TS types in inline text/tsx scripts, injects CSP outside HTML comments, and inlines relative images/fonts", async () => {
+    // 1. ASI newline boundary in TSX variable declaration before return
+    const asiSource = [
+      "export default function App() {",
+      "  const [n, setN] = React.useState(0)",
+      "  return <button>{n}</button>",
+      "}",
+    ].join("\n");
+    const asiOut = transpileJsxToJs(asiSource, "App.tsx");
+    expect(asiOut.code).not.toContain("useState(0)return");
+    expect(() => new Function("__require", "__exports", "__module", asiOut.code)).not.toThrow();
+
+    // 2. Inline <script type="text/tsx"> strips TypeScript annotations
+    setArtifactReactRuntimeSourceForTest("/* mock-runtime */");
+    const inlineTsxHtml =
+      '<!doctype html><html><head></head><body><div id="root"></div><script type="text/tsx">const n: number = 1;\nconsole.log(n);</script></body></html>';
+    const transformed = await buildArtifactWebSrcDoc({
+      entryHtmlBytes: toBytes(inlineTsxHtml),
+      entryPath: "index.html",
+      mountGeneration: 1,
+      initialTheme: { colorScheme: "light", vars: {} },
+      readRelativeFile: async () => {
+        throw new Error("unexpected");
+      },
+      signal: new AbortController().signal,
+    });
+    const decodedTsx = decodePackedSrcDocHtml(transformed);
+    expect(decodedTsx).not.toContain("const n: number = 1");
+    expect(decodedTsx).toContain("const n = 1");
+
+    // 3. <!-- <head> --> comment cannot hijack CSP injection
+    const commentedHtml =
+      "<!doctype html><!-- <head> --><html><head><title>Safe</title></head><body><script>1</script></body></html>";
+    const injected = injectArtifactWebHead(commentedHtml, 1, { colorScheme: "light", vars: {} });
+    const commentEnd = injected.indexOf("-->");
+    const cspPos = injected.indexOf("Content-Security-Policy");
+    expect(commentEnd).toBeGreaterThan(-1);
+    expect(cspPos).toBeGreaterThan(commentEnd);
+
+    // 4. Relative <img src> and CSS url(...) are inlined as data URLs under strict CSP
+    const tinyPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const mediaHtml =
+      '<!doctype html><html><head><style>.hero{background:url("./assets/chart.png")}</style></head><body><img src="./assets/chart.png"></body></html>';
+    const mediaSrcDoc = await buildArtifactWebSrcDoc({
+      entryHtmlBytes: toBytes(mediaHtml),
+      entryPath: "index.html",
+      mountGeneration: 1,
+      initialTheme: { colorScheme: "light", vars: {} },
+      readRelativeFile: async (resolved) => {
+        if (resolved === "assets/chart.png") {
+          const buf = new Uint8Array(new ArrayBuffer(tinyPng.byteLength));
+          buf.set(tinyPng);
+          return buf;
+        }
+        throw new Error(`unexpected ${resolved}`);
+      },
+      signal: new AbortController().signal,
+    });
+    const decodedMedia = decodePackedSrcDocHtml(mediaSrcDoc);
+    expect(decodedMedia).toContain("data:image/png;base64,");
+    expect(decodedMedia).not.toContain("./assets/chart.png");
   });
 });

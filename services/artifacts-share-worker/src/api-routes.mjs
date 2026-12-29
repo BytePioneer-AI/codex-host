@@ -42,6 +42,17 @@ const MAX_PATH_CHARS = 256;
 const MAX_SMALL_JSON_BYTES = 16 * 1024;
 const MS_PER_DAY = 86_400_000;
 
+function generateUploadNonce() {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function isCheckConstraintError(err) {
+  const msg = String(err?.message || err || "");
+  return /CHECK constraint failed|SQLITE_CONSTRAINT_CHECK/i.test(msg);
+}
+
 export function jsonResponse(status, payload, extraHeaders = undefined) {
   const headers = new Headers({
     "content-type": "application/json; charset=utf-8",
@@ -452,6 +463,9 @@ export async function handleApiRequest({
 
       const slug = await allocateUniqueSlug(db);
       const rev = 1;
+      const uploadNonce = generateUploadNonce();
+      const maxShares = resolveAccountMaxShares(env);
+      const maxQuotaBytes = resolveAccountQuotaBytes(env);
       const expiresAtMs = nowMs + parsedTtl.days * MS_PER_DAY;
       let accessCode;
       let codeSalt = null;
@@ -466,7 +480,7 @@ export async function handleApiRequest({
       const uploadedKeys = [];
       try {
         for (const file of parsedBundle.files) {
-          const r2Key = `shares/${slug}/r${rev}/${file.path}`;
+          const r2Key = `shares/${slug}/r${rev}-${uploadNonce}/${file.path}`;
           await bucket.put(r2Key, file.bytes, {
             httpMetadata: { contentType: file.mediaType },
           });
@@ -500,13 +514,35 @@ export async function handleApiRequest({
                (slug, user_id, title, current_rev, access_mode, code_salt, code_hash,
                 auth_epoch, total_bytes, file_count, expires_at, revoked_at, created_at, updated_at,
                 custom_subdomain, custom_path)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+               VALUES (
+                 ?, ?, ?, ?,
+                 CASE
+                   WHEN (SELECT COUNT(*) FROM published_shares WHERE user_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)) >= ?
+                     THEN '__ERR_TOO_MANY_SHARES__'
+                   WHEN (SELECT COALESCE(SUM(total_bytes), 0) FROM published_shares WHERE user_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)) + ? > ?
+                     THEN '__ERR_QUOTA_EXCEEDED__'
+                   WHEN ? IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_subdomains WHERE subdomain = ? AND user_id = ?)
+                     THEN '__ERR_SUBDOMAIN_LOST__'
+                   ELSE ?
+                 END,
+                 ?, ?, 1, ?, ?, ?, NULL, ?, ?, ?, ?
+               )`,
             )
             .bind(
               slug,
               userId,
               title,
               rev,
+              userId,
+              nowMs,
+              maxShares,
+              userId,
+              nowMs,
+              parsedBundle.totalBytes,
+              maxQuotaBytes,
+              parsedRoute.customSubdomain,
+              parsedRoute.customSubdomain,
+              userId,
               parsedMode.accessMode,
               codeSalt,
               codeHash,
@@ -518,26 +554,38 @@ export async function handleApiRequest({
               parsedRoute.customSubdomain,
               parsedRoute.customPath,
             ),
-          ...parsedBundle.files.map((file) =>
+          ...parsedBundle.files.map((file, idx) =>
             db
               .prepare(
                 `INSERT INTO share_files (slug, rev, rel_path, r2_key, media_type, byte_length)
                  VALUES (?, ?, ?, ?, ?, ?)`,
               )
-              .bind(
-                slug,
-                rev,
-                file.path,
-                `shares/${slug}/r${rev}/${file.path}`,
-                file.mediaType,
-                file.bytes.byteLength,
-              ),
+              .bind(slug, rev, file.path, uploadedKeys[idx], file.mediaType, file.bytes.byteLength),
           ),
         ];
         await db.batch(statements);
       } catch (err) {
         if (uploadedKeys.length > 0) {
           await bucket.delete(uploadedKeys).catch(() => {});
+        }
+        if (isCheckConstraintError(err)) {
+          if (parsedRoute.customSubdomain) {
+            const owner = await db
+              .prepare("SELECT user_id FROM account_subdomains WHERE subdomain = ?")
+              .bind(parsedRoute.customSubdomain)
+              .first();
+            if (!owner || owner.user_id !== userId) {
+              return jsonResponse(409, { ok: false, error: "subdomain_taken" });
+            }
+          }
+          const latestUsage = await getUserActiveUsage(db, userId, nowMs);
+          if (latestUsage.shareCount >= maxShares) {
+            return jsonResponse(429, { ok: false, error: "too_many_shares" });
+          }
+          if (latestUsage.totalBytes + parsedBundle.totalBytes > maxQuotaBytes) {
+            return jsonResponse(413, { ok: false, error: "quota_exceeded" });
+          }
+          return jsonResponse(409, { ok: false, error: "share_conflict" });
         }
         if (parsedRoute.customSubdomain && isUniqueConstraintError(err)) {
           const owner = await db
@@ -627,11 +675,31 @@ export async function handleApiRequest({
       if (parsedBundle.errorStatus) {
         return jsonResponse(parsedBundle.errorStatus, { ok: false, error: parsedBundle.error });
       }
+    }
+
+    const nextRev = hasFiles ? Number(existing.current_rev) + 1 : Number(existing.current_rev);
+    const nextTotalBytes = hasFiles ? parsedBundle.totalBytes : Number(existing.total_bytes);
+    const nextFileCount = hasFiles ? parsedBundle.files.length : Number(existing.file_count);
+    const nextExpiresAtMs =
+      parsedTtl.days !== undefined
+        ? nowMs + parsedTtl.days * MS_PER_DAY
+        : existing.expires_at != null
+          ? Number(existing.expires_at)
+          : null;
+
+    const isCurrentlyActive = existing.expires_at === null || Number(existing.expires_at) > nowMs;
+    const willBeActive = nextExpiresAtMs === null || nextExpiresAtMs > nowMs;
+    const maxShares = resolveAccountMaxShares(env);
+    const maxQuotaBytes = resolveAccountQuotaBytes(env);
+
+    if (willBeActive && (!isCurrentlyActive || hasFiles)) {
       const usage = await getUserActiveUsage(db, userId, nowMs);
-      const isCurrentlyActive = existing.expires_at === null || Number(existing.expires_at) > nowMs;
+      if (!isCurrentlyActive && usage.shareCount >= maxShares) {
+        return jsonResponse(429, { ok: false, error: "too_many_shares" });
+      }
       const effectiveUsed =
         usage.totalBytes - (isCurrentlyActive ? Number(existing.total_bytes) : 0);
-      if (effectiveUsed + parsedBundle.totalBytes > resolveAccountQuotaBytes(env)) {
+      if (effectiveUsed + nextTotalBytes > maxQuotaBytes) {
         return jsonResponse(413, { ok: false, error: "quota_exceeded" });
       }
     }
@@ -666,16 +734,6 @@ export async function handleApiRequest({
       expiredConflictSlug = routeCheck.expiredConflictSlug;
     }
 
-    const nextRev = hasFiles ? Number(existing.current_rev) + 1 : Number(existing.current_rev);
-    const nextTotalBytes = hasFiles ? parsedBundle.totalBytes : Number(existing.total_bytes);
-    const nextFileCount = hasFiles ? parsedBundle.files.length : Number(existing.file_count);
-    const nextExpiresAtMs =
-      parsedTtl.days !== undefined
-        ? nowMs + parsedTtl.days * MS_PER_DAY
-        : existing.expires_at != null
-          ? Number(existing.expires_at)
-          : null;
-
     const nextAccessMode = parsedMode.accessMode;
     const resetAccessCode = body.data.resetAccessCode === true;
     let nextCodeSalt = existing.code_salt;
@@ -697,17 +755,22 @@ export async function handleApiRequest({
       nextAuthEpoch += 1;
     }
 
+    const uploadNonce = hasFiles ? generateUploadNonce() : "";
     const uploadedKeys = [];
     try {
       if (hasFiles) {
         for (const file of parsedBundle.files) {
-          const r2Key = `shares/${slug}/r${nextRev}/${file.path}`;
+          const r2Key = `shares/${slug}/r${nextRev}-${uploadNonce}/${file.path}`;
           await bucket.put(r2Key, file.bytes, {
             httpMetadata: { contentType: file.mediaType },
           });
           uploadedKeys.push(r2Key);
         }
       }
+
+      const willBeActiveInt = willBeActive ? 1 : 0;
+      const hasFilesInt = hasFiles ? 1 : 0;
+      const expectedRev = Number(existing.current_rev);
 
       const statements = [
         ...(needsSubdomainClaim
@@ -733,14 +796,54 @@ export async function handleApiRequest({
         db
           .prepare(
             `UPDATE published_shares
-             SET title = ?, current_rev = ?, access_mode = ?, code_salt = ?, code_hash = ?,
-                 auth_epoch = ?, total_bytes = ?, file_count = ?, expires_at = ?, updated_at = ?,
-                 custom_subdomain = ?, custom_path = ?
-             WHERE slug = ? AND user_id = ? AND revoked_at IS NULL`,
+             SET title = ?,
+                 current_rev = ?,
+                 access_mode = CASE
+                   WHEN revoked_at IS NOT NULL THEN '__ERR_REVOKED__'
+                   WHEN current_rev != ? THEN '__ERR_REV_CONFLICT__'
+                   WHEN ? = 0 AND NOT EXISTS (SELECT 1 FROM share_files WHERE slug = ? AND rev = published_shares.current_rev)
+                     THEN '__ERR_PURGED__'
+                   WHEN ? = 1 AND expires_at IS NOT NULL AND expires_at <= ?
+                        AND (SELECT COUNT(*) FROM published_shares WHERE user_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)) >= ?
+                     THEN '__ERR_TOO_MANY_SHARES__'
+                   WHEN ? = 1
+                        AND (SELECT COALESCE(SUM(total_bytes), 0) FROM published_shares WHERE user_id = ? AND slug != ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)) + ? > ?
+                     THEN '__ERR_QUOTA_EXCEEDED__'
+                   WHEN ? IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_subdomains WHERE subdomain = ? AND user_id = ?)
+                     THEN '__ERR_SUBDOMAIN_LOST__'
+                   ELSE ?
+                 END,
+                 code_salt = ?,
+                 code_hash = ?,
+                 auth_epoch = ?,
+                 total_bytes = ?,
+                 file_count = ?,
+                 expires_at = ?,
+                 updated_at = ?,
+                 custom_subdomain = ?,
+                 custom_path = ?
+             WHERE slug = ? AND user_id = ?`,
           )
           .bind(
             nextTitle,
             nextRev,
+            expectedRev,
+            hasFilesInt,
+            slug,
+            willBeActiveInt,
+            nowMs,
+            userId,
+            nowMs,
+            maxShares,
+            willBeActiveInt,
+            userId,
+            slug,
+            nowMs,
+            nextTotalBytes,
+            maxQuotaBytes,
+            parsedRoute.customSubdomain,
+            parsedRoute.customSubdomain,
+            userId,
             nextAccessMode,
             nextCodeSalt,
             nextCodeHash,
@@ -755,7 +858,7 @@ export async function handleApiRequest({
             userId,
           ),
         ...(hasFiles
-          ? parsedBundle.files.map((file) =>
+          ? parsedBundle.files.map((file, idx) =>
               db
                 .prepare(
                   `INSERT INTO share_files (slug, rev, rel_path, r2_key, media_type, byte_length)
@@ -765,17 +868,69 @@ export async function handleApiRequest({
                   slug,
                   nextRev,
                   file.path,
-                  `shares/${slug}/r${nextRev}/${file.path}`,
+                  uploadedKeys[idx],
                   file.mediaType,
                   file.bytes.byteLength,
                 ),
             )
           : []),
       ];
-      await db.batch(statements);
+      const batchResults = await db.batch(statements);
+      const updateIdx = (needsSubdomainClaim ? 1 : 0) + (expiredConflictSlug ? 1 : 0);
+      if (Number(batchResults[updateIdx]?.meta?.changes ?? 0) === 0) {
+        if (uploadedKeys.length > 0) {
+          await bucket.delete(uploadedKeys).catch(() => {});
+        }
+        return jsonResponse(404, { ok: false, error: "share_not_found" });
+      }
     } catch (err) {
       if (uploadedKeys.length > 0) {
         await bucket.delete(uploadedKeys).catch(() => {});
+      }
+      if (isCheckConstraintError(err)) {
+        const latest = await db
+          .prepare(
+            "SELECT current_rev, expires_at, revoked_at, total_bytes FROM published_shares WHERE slug = ? AND user_id = ?",
+          )
+          .bind(slug, userId)
+          .first();
+        if (!latest || latest.revoked_at !== null) {
+          return jsonResponse(404, { ok: false, error: "share_not_found" });
+        }
+        if (Number(latest.current_rev) !== Number(existing.current_rev)) {
+          return jsonResponse(409, { ok: false, error: "share_conflict" });
+        }
+        if (!hasFiles) {
+          const hasCurrentFiles = await db
+            .prepare("SELECT 1 FROM share_files WHERE slug = ? AND rev = ? LIMIT 1")
+            .bind(slug, latest.current_rev)
+            .first();
+          if (!hasCurrentFiles) {
+            return jsonResponse(404, { ok: false, error: "share_not_found" });
+          }
+        }
+        if (parsedRoute.customSubdomain) {
+          const owner = await db
+            .prepare("SELECT user_id FROM account_subdomains WHERE subdomain = ?")
+            .bind(parsedRoute.customSubdomain)
+            .first();
+          if (!owner || owner.user_id !== userId) {
+            return jsonResponse(409, { ok: false, error: "subdomain_taken" });
+          }
+        }
+        if (willBeActive) {
+          const latestUsage = await getUserActiveUsage(db, userId, nowMs);
+          const latestActive = latest.expires_at === null || Number(latest.expires_at) > nowMs;
+          if (!latestActive && latestUsage.shareCount >= maxShares) {
+            return jsonResponse(429, { ok: false, error: "too_many_shares" });
+          }
+          const latestEffectiveUsed =
+            latestUsage.totalBytes - (latestActive ? Number(latest.total_bytes) : 0);
+          if (latestEffectiveUsed + nextTotalBytes > maxQuotaBytes) {
+            return jsonResponse(413, { ok: false, error: "quota_exceeded" });
+          }
+        }
+        return jsonResponse(409, { ok: false, error: "share_conflict" });
       }
       if (parsedRoute.customSubdomain && isUniqueConstraintError(err)) {
         const owner = await db

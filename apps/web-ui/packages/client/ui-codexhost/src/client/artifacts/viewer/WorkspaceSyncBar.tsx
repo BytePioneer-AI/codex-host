@@ -46,6 +46,7 @@ export interface WorkspaceSyncBarProps {
   readonly projectPath?: string | null | undefined;
   readonly bindModalOpen: boolean;
   readonly onBindModalOpenChange: (open: boolean) => void;
+  readonly hasUnsavedChanges?: boolean | undefined;
   readonly hostId?: string | undefined;
   readonly onSynced: () => void;
   readonly onNotify: (text: string, tone?: "success") => void;
@@ -210,6 +211,7 @@ export function WorkspaceSyncBar({
   projectPath,
   bindModalOpen,
   onBindModalOpenChange,
+  hasUnsavedChanges = false,
   hostId,
   onSynced,
   onNotify,
@@ -229,6 +231,8 @@ export function WorkspaceSyncBar({
   const prevWorkspaceSyncPathRef = useRef(workspaceSyncPath);
   const busyRef = useRef(busy);
   busyRef.current = busy;
+  const hasUnsavedRef = useRef(hasUnsavedChanges);
+  hasUnsavedRef.current = hasUnsavedChanges;
   const diffModalOpenRef = useRef(diffModalOpen);
   diffModalOpenRef.current = diffModalOpen;
   const autoSyncingRef = useRef(false);
@@ -270,6 +274,7 @@ export function WorkspaceSyncBar({
         if (
           options?.autoPullIfDiskAhead === true &&
           res.state === "disk_ahead" &&
+          !hasUnsavedRef.current &&
           !busyRef.current &&
           !diffModalOpenRef.current &&
           !autoSyncingRef.current

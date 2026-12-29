@@ -36,6 +36,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { AccountClient } from "../src/account-client.ts";
 import { AccountSessionStore } from "../src/account-store.ts";
+import { packArtifactForShare } from "../src/artifacts/bundle-pack.ts";
 import { computeCloudflareAssetHash } from "../src/artifacts/provider-cloudflare.ts";
 import type { ArtifactsHostClient } from "../src/artifacts/rpc.ts";
 import { ARTIFACT_SHARING_PROVIDER_FILENAME } from "../src/artifacts/sharing-credentials.ts";
@@ -1121,6 +1122,221 @@ describe("WebArtifactsSharing dual-channel public sharing", () => {
       if (releaseRes.ok) {
         assert.deepEqual(releaseRes.value, { subdomain: "chongwen", subdomains: [] });
       }
+
+      accountClient.close();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      tmp.cleanup();
+    }
+  });
+
+  it("compiles TSX and inline-JSX web artifacts and redirects nested HTML entries when packing share bundles", async () => {
+    const mockRuntime = Buffer.from("/* mock-react-runtime */", "utf8");
+
+    // 1. App.tsx entry compiles to runnable index.html + artifact-react-runtime.js
+    const { host: tsxHost } = createMockHost({
+      [ARTIFACT_WEB_ID]: {
+        kind: "web",
+        title: "TSX App",
+        version: 1,
+        entryPath: "App.tsx",
+        files: {
+          "App.tsx": {
+            mediaType: "text/tsx",
+            content: `import React from "react";\nexport default function App() { const n: number = 1\n return <div>{n}</div>; }`,
+          },
+        },
+      },
+    });
+    const tsxBundle = await packArtifactForShare(tsxHost, {
+      artifactId: ARTIFACT_WEB_ID,
+      reactRuntimeBytes: mockRuntime,
+    });
+    assert.deepEqual(tsxBundle.files.map((f) => f.path).sort(), [
+      "artifact-react-runtime.js",
+      "index.html",
+    ]);
+    const tsxHtml = tsxBundle.files.find((f) => f.path === "index.html")!.bytes.toString("utf8");
+    assert.ok(tsxHtml.includes("./artifact-react-runtime.js"));
+    assert.ok(tsxHtml.includes("__jsx_h"));
+    assert.equal(tsxHtml.includes(": number"), false);
+
+    // 2. Nested HTML entry pages/main.html generates root redirect index.html preserving pages/ base URL
+    const { host: nestedHost } = createMockHost({
+      [ARTIFACT_WEB_ID]: {
+        kind: "web",
+        title: "Nested Web",
+        version: 1,
+        entryPath: "pages/main.html",
+        files: {
+          "pages/main.html": {
+            mediaType: "text/html",
+            content: '<!doctype html><html><body><script src="./app.js"></script></body></html>',
+          },
+          "pages/app.js": {
+            mediaType: "application/javascript",
+            content: "console.log('ok');",
+          },
+        },
+      },
+    });
+    const nestedBundle = await packArtifactForShare(nestedHost, { artifactId: ARTIFACT_WEB_ID });
+    const rootIndex = nestedBundle.files
+      .find((f) => f.path === "index.html")!
+      .bytes.toString("utf8");
+    assert.ok(rootIndex.includes("./pages/main.html"));
+    assert.equal(rootIndex.includes("./app.js"), false);
+  });
+
+  it("compensates remote publish on Host upsert failure and blocks revoke under a mismatched account", async () => {
+    const tmp = makeTempDataDir();
+    const deletedRefs: string[] = [];
+    const server = createServer(async (req, res) => {
+      const url = req.url ?? "/";
+      if (req.method === "POST" && url === "/v1/auth/refresh") {
+        const nowSec = Math.floor(Date.now() / 1000);
+        sendJson(res, 200, {
+          accessToken: makeFakeJwt({ sub: "usr_bob", iat: nowSec, exp: nowSec + 900 }),
+          refreshToken: "rt-bob",
+          user: {
+            id: "usr_bob",
+            displayName: "Bob",
+            email: "bob@example.test",
+            avatarUrl: null,
+            tier: "free",
+            providers: ["github"],
+          },
+        });
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/share-token") {
+        const nowSec = Math.floor(Date.now() / 1000);
+        sendJson(res, 200, {
+          ok: true,
+          shareToken: makeFakeJwt({
+            iss: "https://account.chost.dev",
+            aud: "codexhost-artifacts-share",
+            sub: "usr_bob",
+            iat: nowSec,
+            exp: nowSec + 900,
+          }),
+          expiresAt: (nowSec + 900) * 1000,
+        });
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/shares") {
+        sendJson(res, 201, {
+          ok: true,
+          slug: "orphan1234",
+          shareUrl: "https://orphan1234.chost.page/",
+          revision: 1,
+          accessMode: "public",
+          expiresAt: "2026-07-01T00:00:00.000Z",
+        });
+        return;
+      }
+      if (req.method === "DELETE" && url.startsWith("/v1/shares/")) {
+        deletedRefs.push(url.slice("/v1/shares/".length));
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      sendJson(res, 404, { error: "not_found" });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${String(port)}`;
+
+    try {
+      const sessionStore = new AccountSessionStore(tmp.data);
+      sessionStore.save({
+        version: 1,
+        serviceUrl: baseUrl,
+        refreshToken: "rt-bob",
+        user: {
+          id: "usr_bob",
+          displayName: "Bob",
+          email: "bob@example.test",
+          avatarUrl: null,
+          tier: "free",
+          providers: ["github"],
+        },
+        syncConfig: {
+          enabled: false,
+          backend: "official",
+          domains: { preferences: true, roles: true, skills: false },
+        },
+      });
+      const accountClient = new AccountClient({ data: tmp.data, serviceUrl: baseUrl });
+      const rpc = new RpcRegistry();
+      const { host: baseHost, shares } = createMockHost({
+        [ARTIFACT_DOC_ID]: {
+          kind: "document",
+          title: "Doc",
+          version: 1,
+          entryPath: "doc.md",
+          files: { "doc.md": { mediaType: "text/markdown", content: "# hi\n" } },
+        },
+      });
+      let failUpsert = true;
+      let removeCalls = 0;
+      const host = {
+        request: (async (method: string, params: Record<string, unknown>) => {
+          if (method === ARTIFACTS_SHARES_UPSERT_METHOD && failUpsert) {
+            throw new Error("host disconnected");
+          }
+          if (method === ARTIFACTS_SHARES_REMOVE_METHOD) {
+            removeCalls += 1;
+          }
+          return baseHost.request(method, params);
+        }) as ArtifactsHostClient["request"],
+      };
+
+      const sharing = createWebArtifactsSharing({
+        host,
+        events: { emit: () => {} },
+        data: tmp.data,
+        accountClient,
+        officialApiUrl: baseUrl,
+      });
+      sharing.register(rpc);
+      const auth: RequestAuth = { userId: "u1", sessionId: "s1", source: "local" };
+
+      // 1. Initial publish fails host upsert -> compensating DELETE revokes orphan1234
+      const pubRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_PUBLISH_METHOD,
+        { args: { artifactId: ARTIFACT_DOC_ID, provider: "official" } },
+        auth,
+      );
+      assert.equal(pubRes.ok, false);
+      assert.deepEqual(deletedRefs, ["orphan1234"]);
+
+      // 2. Revoking a share owned by usr_alice while signed in as usr_bob fails and preserves local ledger
+      failUpsert = false;
+      shares.set(`${ARTIFACT_DOC_ID}:official`, {
+        artifactId: ARTIFACT_DOC_ID,
+        provider: "official",
+        remoteRef: "alice_share_1",
+        shareUrl: "https://alice_share_1.chost.page/",
+        accountId: "usr_alice",
+        titleSnapshot: "Doc",
+        publishedVersion: 1,
+        revision: 1,
+        accessMode: "public",
+        expiresAt: null,
+        publishedAt: NOW_ISO,
+        updatedAt: NOW_ISO,
+      });
+      const revRes = await rpc.dispatch(
+        ARTIFACTS_SHARE_REVOKE_METHOD,
+        { args: { artifactId: ARTIFACT_DOC_ID, provider: "official" } },
+        auth,
+      );
+      assert.equal(revRes.ok, false);
+      if (!revRes.ok) {
+        assert.equal(revRes.error.code, ARTIFACT_ERROR_CODES.SHARE_AUTH_REQUIRED);
+      }
+      assert.equal(removeCalls, 0);
+      assert.deepEqual(deletedRefs, ["orphan1234"]);
 
       accountClient.close();
     } finally {

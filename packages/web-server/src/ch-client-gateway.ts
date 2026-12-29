@@ -10,6 +10,7 @@ import {
   SCHEDULES_CAPABILITY,
   UI_CARDS_CAPABILITY,
   ARTIFACTS_CAPABILITY,
+  ARTIFACTS_OPEN_LOCAL_METHOD,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
   RELATED_THREADS_CHANGED_CAPABILITY,
@@ -531,6 +532,15 @@ export async function serveChClientGateway(
         return;
       }
       if (isUiCardsRpcMethod(input.method) || isArtifactsRpcMethod(input.method)) {
+        if (input.method === ARTIFACTS_OPEN_LOCAL_METHOD && !localOwner) {
+          await reply(403, {
+            error: {
+              code: -32003,
+              message: "Opening local artifact files is restricted to local clients",
+            },
+          });
+          return;
+        }
         const rawParams = input.params as Record<string, unknown>;
         const { hostId: paramHostId, ...outgoingParams } = rawParams;
         const explicitHostId =
@@ -597,6 +607,18 @@ export async function serveChClientGateway(
         if (remoteOriginThread) outgoingParams.originThreadId = remoteOriginThread.threadId;
         if (remoteRoom) outgoingParams.roomId = remoteRoom.roomId;
         if (remoteOriginRoom) outgoingParams.originRoomId = remoteOriginRoom.roomId;
+        if (
+          input.method === ARTIFACTS_OPEN_LOCAL_METHOD &&
+          (targetHostId !== undefined || (explicitHostId.length > 0 && explicitHostId !== "local"))
+        ) {
+          await reply(403, {
+            error: {
+              code: -32003,
+              message: "Opening local artifact files is only available on the local host",
+            },
+          });
+          return;
+        }
         let targetChannel = channel;
         if (targetHostId !== undefined) {
           const peerChannel = resolvePeerHost?.(targetHostId)?.realtime;

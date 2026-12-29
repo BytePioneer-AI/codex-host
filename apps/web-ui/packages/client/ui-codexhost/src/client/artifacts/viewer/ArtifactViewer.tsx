@@ -58,6 +58,7 @@ export interface ArtifactViewerProps {
   readonly onOpenOriginSession?: ((sessionId: string) => void) | undefined;
   readonly switcherItems?: readonly ArtifactSummary[] | undefined;
   readonly onSwitchArtifact?: ((artifactId: string) => void) | undefined;
+  readonly guardNavigationRef?: { current: ((action: () => void) => void) | null } | undefined;
   readonly leadingSlot?: ReactNode | undefined;
   readonly onBack?: (() => void) | undefined;
   readonly onDeleted?: ((artifactId: string) => void) | undefined;
@@ -98,6 +99,7 @@ export function ArtifactViewer({
   onOpenOriginSession,
   switcherItems,
   onSwitchArtifact,
+  guardNavigationRef,
   leadingSlot,
   onBack,
   onDeleted,
@@ -202,6 +204,16 @@ export function ArtifactViewer({
     [isDirty],
   );
 
+  useEffect(() => {
+    if (guardNavigationRef === undefined) return;
+    guardNavigationRef.current = guardUnsaved;
+    return () => {
+      if (guardNavigationRef.current === guardUnsaved) {
+        guardNavigationRef.current = null;
+      }
+    };
+  }, [guardNavigationRef, guardUnsaved]);
+
   const chromeRef = useRef<{
     setOutlineOpen: (v: boolean) => void;
     setHistoryOpen: (v: boolean) => void;
@@ -218,6 +230,7 @@ export function ArtifactViewer({
       guardUnsaved(() => {
         if (nextMode === "edit") {
           state.setDraft(state.content);
+          state.syncDraftBaseVersion(headVersion);
           state.setConflict(null);
           chromeRef.current.setOutlineOpen(false);
         } else if (nextMode === "compare") {
@@ -662,6 +675,7 @@ export function ArtifactViewer({
           projectPath={state.detail.artifact.projectPath}
           bindModalOpen={bindWorkspaceOpen}
           onBindModalOpenChange={setBindWorkspaceOpen}
+          hasUnsavedChanges={isDirty}
           hostId={hostId}
           onSynced={() => artifactsStore.notifyMutation(artifactId, hostId)}
           onNotify={notify}

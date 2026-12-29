@@ -70,6 +70,7 @@ export interface GroupQueuedMessage {
   readonly bodyContent: string;
   readonly attachments: readonly GroupAttachment[];
   readonly annotations: readonly GroupDraftAnnotation[];
+  readonly artifactAnnotationBlock?: string | undefined;
   readonly replyToSeq?: number | undefined;
   readonly replyToMemberId?: string | undefined;
   readonly replyWake?: boolean | undefined;
@@ -85,6 +86,7 @@ export interface GroupQueuedMessageInput {
   readonly bodyContent: string;
   readonly attachments?: readonly GroupAttachment[] | undefined;
   readonly annotations?: readonly GroupDraftAnnotation[] | undefined;
+  readonly artifactAnnotationBlock?: string | undefined;
   readonly replyToSeq?: number | undefined;
   readonly replyToMemberId?: string | undefined;
   readonly replyWake?: boolean | undefined;
@@ -317,7 +319,7 @@ export function deriveGroupPendingDeliveries(input: {
 
 /** Rebuild serialized content after an inline text edit on a State 1 queued group message. */
 export function buildEditedQueuedMessage(
-  item: Pick<GroupQueuedMessage, "draft" | "annotations">,
+  item: Pick<GroupQueuedMessage, "draft" | "annotations" | "artifactAnnotationBlock">,
   nextText: string,
   members: readonly GroupMember[],
 ): {
@@ -328,7 +330,7 @@ export function buildEditedQueuedMessage(
   const nextSpans = reconcileMentionSpans(item.draft.text, nextText, item.draft.spans);
   const nextDraft: MentionDraft = { text: nextText, spans: nextSpans };
   const bodyContent = serializeMentionDraft(nextDraft, members);
-  const content =
+  const annotatedContent =
     item.annotations.length > 0
       ? composeAnnotatedMessage(
           item.annotations.map(({ text, annotation, from, seq }): ResponseAnnotation => ({
@@ -340,6 +342,13 @@ export function buildEditedQueuedMessage(
           bodyContent,
         )
       : bodyContent;
+  const artifactBlock = item.artifactAnnotationBlock?.trim();
+  const content =
+    artifactBlock && artifactBlock.length > 0
+      ? annotatedContent.trim().length > 0
+        ? `${annotatedContent}\n\n${artifactBlock}`
+        : artifactBlock
+      : annotatedContent;
   return { draft: nextDraft, bodyContent, content };
 }
 
@@ -413,6 +422,9 @@ export class GroupMessageQueueStore {
       bodyContent: input.bodyContent,
       attachments: input.attachments ? [...input.attachments] : [],
       annotations: input.annotations ? [...input.annotations] : [],
+      ...(input.artifactAnnotationBlock !== undefined
+        ? { artifactAnnotationBlock: input.artifactAnnotationBlock }
+        : {}),
       ...(input.replyToSeq === undefined ? {} : { replyToSeq: input.replyToSeq }),
       ...(input.replyToMemberId === undefined ? {} : { replyToMemberId: input.replyToMemberId }),
       ...(input.replyWake === false ? { replyWake: false } : {}),

@@ -1090,9 +1090,12 @@ function parseTomlTree(text: string): StructuredParseResult {
     let cursor = target;
     for (let i = 0; i < segments.length - 1; i += 1) {
       const seg = segments[i]!;
-      const next = cursor[seg];
-      if (next === undefined) cursor = cursor[seg] = {};
-      else if (isPlainRecord(next)) cursor = next;
+      const next = Object.hasOwn(cursor, seg) ? cursor[seg] : undefined;
+      if (next === undefined) {
+        const sub = Object.create(null) as Record<string, unknown>;
+        cursor[seg] = sub;
+        cursor = sub;
+      } else if (isPlainRecord(next)) cursor = next;
       else fail(`Cannot nest key "${seg}" under non-table value`);
     }
     cursor[segments[segments.length - 1]!] = value;
@@ -1119,7 +1122,7 @@ function parseTomlTree(text: string): StructuredParseResult {
   const parseInlineTable = (): Record<string, unknown> => {
     const start = pos;
     pos += 1;
-    const table: Record<string, unknown> = {};
+    const table = Object.create(null) as Record<string, unknown>;
     while (pos < input.length) {
       skipHws();
       if (input[pos] === "}") {
@@ -1177,7 +1180,7 @@ function parseTomlTree(text: string): StructuredParseResult {
   };
 
   return runStructuredParser(() => {
-    const root: Record<string, unknown> = {};
+    const root = Object.create(null) as Record<string, unknown>;
     let current = root;
     while (pos < input.length) {
       skipWsAndComments();
@@ -1194,15 +1197,17 @@ function parseTomlTree(text: string): StructuredParseResult {
         let cursor = root;
         for (let i = 0; i < segments.length; i += 1) {
           const seg = segments[i]!;
-          const existing = cursor[seg];
+          const existing = Object.hasOwn(cursor, seg) ? cursor[seg] : undefined;
           if (i === segments.length - 1 && isArrayTable) {
-            const entry: Record<string, unknown> = {};
+            const entry = Object.create(null) as Record<string, unknown>;
             if (existing === undefined) cursor[seg] = [entry];
             else if (Array.isArray(existing)) existing.push(entry);
             else fail(`Key "${seg}" already defined as non-array table`);
             cursor = entry;
           } else if (existing === undefined) {
-            cursor = cursor[seg] = {};
+            const sub = Object.create(null) as Record<string, unknown>;
+            cursor[seg] = sub;
+            cursor = sub;
           } else if (Array.isArray(existing) && isPlainRecord(existing[existing.length - 1])) {
             cursor = existing[existing.length - 1] as Record<string, unknown>;
           } else if (isPlainRecord(existing)) {
@@ -1364,7 +1369,8 @@ function parseXmlTree(text: string): StructuredParseResult {
         hasChildren = true;
         if (Object.hasOwn(children, child.name)) {
           const prev = children[child.name];
-          children[child.name] = Array.isArray(prev) ? [...prev, child.value] : [prev, child.value];
+          if (Array.isArray(prev)) prev.push(child.value);
+          else children[child.name] = [prev, child.value];
         } else {
           children[child.name] = child.value;
         }

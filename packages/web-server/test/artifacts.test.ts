@@ -27,6 +27,8 @@ import {
   syncTurnViewsWithArtifactEvents,
   type ArtifactsHostClient,
 } from "../src/artifacts/index.ts";
+import { renderMarkdownToOfflineHtml } from "../src/artifacts/export-http.ts";
+import { syncTurnViewsWithUiCards } from "../src/ch-ui-cards.ts";
 import { SessionLog, type WireEvent } from "../src/session-log.ts";
 import { RpcError, type RpcRegistry } from "../src/transport.ts";
 
@@ -493,6 +495,113 @@ describe("serveArtifactExport HTTP security headers and rendering", () => {
       }
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("renders C++ code fences and empty headings without hanging the event loop", () => {
+    const html = renderMarkdownToOfflineHtml(
+      "Edge Markdown",
+      "```c++\nint main() { return 0; }\n```\n\n# \n\nTail paragraph",
+    );
+    assert.match(html, /class="language-c\+\+"/u);
+    assert.match(html, /int main\(\)/u);
+    assert.match(html, /<p>Tail paragraph<\/p>/u);
+  });
+
+  it("keeps UI cards and artifact events sharing the same anchorAfterItemId stable across repeated syncs", () => {
+    const log = new SessionLog(
+      { version: 4, id: "thread-1", createdAt: 0, isSeeded: false },
+      {
+        readLines: () => [],
+        readJson: (_path, fallback) => fallback,
+        writeLines: () => {},
+        writeJson: () => {},
+        appendLine: () => {},
+      },
+      () => {},
+    );
+    log.append("turn/start", { turn: 1, turnId: "turn-1" }, undefined, 1000);
+    log.append(
+      "tool/result",
+      { message: { source: { callId: "item-1" }, content: [] } },
+      undefined,
+      1005,
+    );
+    log.append("assistant/message", { message: { id: "msg-1" } }, undefined, 1020);
+    log.append("turn/end", { turn: 1 }, undefined, 1030);
+
+    const turns = new Map([
+      [
+        "turn-1",
+        {
+          turn: 1,
+          startSeq: 0,
+          endSeq: 3,
+          itemSeqs: new Map([["item-1", 1]]),
+        },
+      ],
+    ]);
+
+    const uiCards = [
+      {
+        cardId: "card_1",
+        kind: "spec" as const,
+        interactionMode: "passive" as const,
+        status: "pending" as const,
+        scope: {
+          kind: "thread" as const,
+          threadId: "thr_1",
+          turnId: "turn-1",
+          anchorAfterItemId: "item-1",
+        },
+        payload: {
+          kind: "spec" as const,
+          title: "Card",
+          interactionMode: "passive" as const,
+          root: { type: "text", content: "hi" },
+        },
+        createdAt: "2026-06-01T10:00:01.000Z",
+        updatedAt: "2026-06-01T10:00:01.000Z",
+      },
+    ];
+    const artifactEvents: ArtifactStreamEvent[] = [
+      {
+        id: "evt_1",
+        artifactId: "art_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        version: 1,
+        action: "created",
+        title: "Spec",
+        kind: "document",
+        summary: null,
+        threadId: "thr_1",
+        turnId: "turn-1",
+        anchorAfterItemId: "item-1",
+        roomId: null,
+        groupSeq: null,
+        createdAt: "2026-06-01T10:00:02.000Z",
+        deletedAt: null,
+      },
+    ];
+
+    // First sync pair inserts both overlays
+    syncTurnViewsWithUiCards(log, turns, uiCards as never, false);
+    syncTurnViewsWithArtifactEvents(log, turns, artifactEvents, false);
+    const epochAfterFirst = log.epoch;
+    const orderAfterFirst = log.events.map((e) =>
+      e.type === "user/message" ? (e.data as { id?: string }).id : e.type,
+    );
+
+    // Subsequent sync pairs must be strictly idempotent with zero epoch churn
+    for (let i = 0; i < 3; i += 1) {
+      syncTurnViewsWithUiCards(log, turns, uiCards as never, false);
+      syncTurnViewsWithArtifactEvents(log, turns, artifactEvents, false);
+      assert.equal(log.epoch, epochAfterFirst);
+      assert.deepEqual(
+        log.events.map((e) =>
+          e.type === "user/message" ? (e.data as { id?: string }).id : e.type,
+        ),
+        orderAfterFirst,
+      );
     }
   });
 });

@@ -734,4 +734,47 @@ describe("Workspace sync allowlist, auto two-way sync, backup protection, and de
       store.close();
     }
   });
+
+  it("rejects cross-format workspace sync bindings within the same kind while allowing equivalent extensions", async () => {
+    const root = await makeTempDir();
+    const projectDir = await makeTempDir();
+    const store = new ArtifactsStore(path.join(root, "artifacts"));
+
+    try {
+      const mdDoc = await store.create({
+        kind: "document",
+        title: "Markdown Spec",
+        files: [{ path: "document.md", data: "# Spec\n" }],
+        projectPath: projectDir,
+      });
+
+      // Cross-format bind (.md -> .pdf) is rejected
+      await expect(
+        store.workspaceSync({
+          artifactId: mdDoc.artifact.id,
+          action: "bind",
+          relPath: "export.pdf",
+        }),
+      ).rejects.toMatchObject({ code: ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH });
+
+      // Cross-format ad-hoc push/pull (.md -> .docx) is also rejected
+      await expect(
+        store.workspaceSync({
+          artifactId: mdDoc.artifact.id,
+          action: "push",
+          relPath: "export.docx",
+        }),
+      ).rejects.toMatchObject({ code: ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH });
+
+      // Equivalent extension (.md -> .markdown) is allowed
+      const bound = await store.workspaceSync({
+        artifactId: mdDoc.artifact.id,
+        action: "bind",
+        relPath: "docs/spec.markdown",
+      });
+      expect(bound.boundPath).toBe("docs/spec.markdown");
+    } finally {
+      store.close();
+    }
+  });
 });

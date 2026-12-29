@@ -350,7 +350,7 @@ export async function handleReleaseSubdomain({
   if (activeShare) {
     return jsonResponse(409, { ok: false, error: "subdomain_in_use" });
   }
-  await db.batch([
+  const batchResults = await db.batch([
     db
       .prepare(
         `UPDATE published_shares
@@ -360,9 +360,27 @@ export async function handleReleaseSubdomain({
       )
       .bind(rawSubdomain, userId, nowMs),
     db
-      .prepare("DELETE FROM account_subdomains WHERE subdomain = ? AND user_id = ?")
-      .bind(rawSubdomain, userId),
+      .prepare(
+        `DELETE FROM account_subdomains
+         WHERE subdomain = ? AND user_id = ?
+           AND NOT EXISTS (
+             SELECT 1 FROM published_shares
+             WHERE custom_subdomain = ? AND revoked_at IS NULL
+               AND (expires_at IS NULL OR expires_at > ?)
+           )`,
+      )
+      .bind(rawSubdomain, userId, rawSubdomain, nowMs),
   ]);
+  if (Number(batchResults[1]?.meta?.changes ?? 0) === 0) {
+    const stillOwned = await db
+      .prepare("SELECT subdomain FROM account_subdomains WHERE subdomain = ? AND user_id = ?")
+      .bind(rawSubdomain, userId)
+      .first();
+    if (stillOwned) {
+      return jsonResponse(409, { ok: false, error: "subdomain_in_use" });
+    }
+    return jsonResponse(404, { ok: false, error: "subdomain_not_found" });
+  }
   const subdomains = await listUserSubdomains(db, userId);
   return jsonResponse(200, { ok: true, subdomain: rawSubdomain, subdomains });
 }

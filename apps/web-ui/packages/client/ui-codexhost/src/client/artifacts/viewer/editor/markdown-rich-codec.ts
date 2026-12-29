@@ -268,6 +268,13 @@ const marks: Record<string, MarkSpec> = {
       return ["code", 0];
     },
   },
+  raw_markdown: {
+    inclusive: false,
+    parseDOM: [{ tag: "span[data-raw-md]" }],
+    toDOM(): DOMOutputSpec {
+      return ["span", { "data-raw-md": "true" }, 0];
+    },
+  },
 };
 
 export const richMarkdownSchema = new Schema({ nodes, marks });
@@ -363,21 +370,45 @@ function parseInlineTokens(
         if (/^<br\s*\/?>$/iu.test(htmlToken.raw.trim())) {
           out.push(richMarkdownSchema.nodes.hard_break!.create());
         } else if (htmlToken.raw.length > 0) {
-          appendTextWithBreaks(htmlToken.raw, activeMarks, out);
+          const rawMarks = addMarkUnique(
+            activeMarks,
+            richMarkdownSchema.marks.raw_markdown!.create(),
+          );
+          appendTextWithBreaks(htmlToken.raw, rawMarks, out);
         }
         break;
       }
       case "image": {
         const imgToken = token as Tokens.Image;
-        const raw =
-          imgToken.raw.length > 0 ? imgToken.raw : `![${imgToken.text}](${imgToken.href})`;
-        out.push(richMarkdownSchema.text(raw, activeMarks));
+        const isInlineImageSyntax = /^\s*!\[[^\]]*\]\(/u.test(imgToken.raw);
+        let raw: string;
+        if (isInlineImageSyntax) {
+          raw = imgToken.raw;
+        } else {
+          const formattedHref = /[\s()]/u.test(imgToken.href)
+            ? `<${imgToken.href}>`
+            : imgToken.href;
+          const titlePart =
+            typeof imgToken.title === "string" && imgToken.title.length > 0
+              ? ` "${imgToken.title.replace(/\\/gu, "\\\\").replace(/"/gu, '\\"')}"`
+              : "";
+          raw = `![${imgToken.text}](${formattedHref}${titlePart})`;
+        }
+        const rawMarks = addMarkUnique(
+          activeMarks,
+          richMarkdownSchema.marks.raw_markdown!.create(),
+        );
+        out.push(richMarkdownSchema.text(raw, rawMarks));
         break;
       }
       default: {
         const raw = typeof token.raw === "string" ? token.raw : "";
         if (raw.length > 0) {
-          appendTextWithBreaks(raw, activeMarks, out);
+          const rawMarks = addMarkUnique(
+            activeMarks,
+            richMarkdownSchema.marks.raw_markdown!.create(),
+          );
+          appendTextWithBreaks(raw, rawMarks, out);
         }
         break;
       }
@@ -389,7 +420,7 @@ function parseInlineTokens(
 function buildParagraphFromRaw(raw: string): PMNode {
   const trimmed = raw.replace(/\n+$/u, "");
   const children: PMNode[] = [];
-  appendTextWithBreaks(trimmed, [], children);
+  appendTextWithBreaks(trimmed, [richMarkdownSchema.marks.raw_markdown!.create()], children);
   return richMarkdownSchema.nodes.paragraph!.create(null, children);
 }
 
@@ -631,6 +662,18 @@ function escapeTableCellText(text: string): string {
   return text.replace(/\|/gu, "\\|").replace(/\n/gu, "<br>");
 }
 
+function escapePlainMarkdownInline(text: string, atLineStart: boolean): string {
+  let escaped = text.replace(/([\\`*_~[\]<])/gu, "\\$1");
+  if (atLineStart) {
+    escaped = escaped
+      .replace(/^(#{1,6})(\s|$)/u, "\\$1$2")
+      .replace(/^([>+\-*])(\s)/u, "\\$1$2")
+      .replace(/^(\d+)\.(\s)/u, "$1\\.$2")
+      .replace(/^(-{3,}|_{3,})(\s*)$/u, "\\$1$2");
+  }
+  return escaped;
+}
+
 function serializeInline(parent: PMNode, options: { inTableCell?: boolean } = {}): string {
   const inTableCell = options.inTableCell === true;
   const children: PMNode[] = [];
@@ -640,6 +683,7 @@ function serializeInline(parent: PMNode, options: { inTableCell?: boolean } = {}
   if (children.length === 0) return "";
 
   let out = "";
+  let atLineStart = !inTableCell;
   const active: Mark[] = [];
 
   const closeTo = (targetLen: number) => {
@@ -653,6 +697,7 @@ function serializeInline(parent: PMNode, options: { inTableCell?: boolean } = {}
     if (child.type === richMarkdownSchema.nodes.hard_break) {
       closeTo(0);
       out += inTableCell ? "<br>" : "  \n";
+      atLineStart = !inTableCell;
       continue;
     }
 
@@ -662,7 +707,12 @@ function serializeInline(parent: PMNode, options: { inTableCell?: boolean } = {}
 
     const sorted = sortMarks(child.marks);
     const hasCode = sorted.some((m) => m.type === richMarkdownSchema.marks.code);
-    const nonCodeMarks = sorted.filter((m) => m.type !== richMarkdownSchema.marks.code);
+    const isRawMarkdown = sorted.some((m) => m.type === richMarkdownSchema.marks.raw_markdown);
+    const nonCodeMarks = sorted.filter(
+      (m) =>
+        m.type !== richMarkdownSchema.marks.code &&
+        m.type !== richMarkdownSchema.marks.raw_markdown,
+    );
 
     let common = 0;
     while (
@@ -678,14 +728,19 @@ function serializeInline(parent: PMNode, options: { inTableCell?: boolean } = {}
       const opening = nonCodeMarks[i]!;
       out += openMarkToken(opening);
       active.push(opening);
+      atLineStart = false;
     }
 
     if (hasCode) {
       const codeBody = inTableCell ? escapeTableCellText(rawText) : rawText;
       out += formatCodeSpan(codeBody);
-    } else {
+    } else if (isRawMarkdown) {
       out += inTableCell ? escapeTableCellText(rawText) : rawText;
+    } else {
+      const escaped = escapePlainMarkdownInline(rawText, atLineStart && active.length === 0);
+      out += inTableCell ? escapeTableCellText(escaped) : escaped;
     }
+    atLineStart = false;
   }
 
   closeTo(0);

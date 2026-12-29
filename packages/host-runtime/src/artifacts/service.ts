@@ -361,11 +361,7 @@ export class ArtifactsService {
     const target = comment.targetScope;
     if (target) {
       if (target.scopeKind === "thread") {
-        if (target.threadId === callerThreadId) return true;
-        // Comments drafted in a pre-send client draft composer (`draft-*`) before the real
-        // hostThreadId was assigned become addressable once the user explicitly sends them.
-        if (target.threadId?.startsWith("draft-")) return true;
-        return false;
+        return target.threadId === callerThreadId;
       }
       if (target.roomId) {
         if (await this.#isCallerMemberOfRoom(callerThreadId, target.roomId, explicitRoomId)) {

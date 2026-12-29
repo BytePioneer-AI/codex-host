@@ -6,7 +6,7 @@
  * - Generates a self-contained HTML shell with CodexHost `--dsw-*` theme adaptation and an `ErrorBoundary`
  *   that reports render errors back to the host's fix-in-chat banner
  */
-import { decodeText } from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/html-sandbox";
+import { decodeText } from "./web-html-pack.ts";
 import { transpileJsxToJs } from "./web-jsx-transpiler.ts";
 
 export const ARTIFACT_REACT_RUNTIME_URL = "/artifact-react-runtime.js";
@@ -578,7 +578,7 @@ export async function transformInlineJsxHtml(options: {
   for (let idx = 0; idx < matches.length; idx += 1) {
     const item = matches[idx]!;
     const isTsx = /text\/tsx/iu.test(item.attrs);
-    const virtualName = `${options.entryPath}#inline-${String(idx)}.${isTsx ? "tsx" : "jsx"}`;
+    const virtualName = `${options.entryPath}.inline-${String(idx)}.${isTsx ? "tsx" : "jsx"}`;
     const transpiled = transpileJsxToJs(item.body, virtualName);
 
     for (const specifier of transpiled.imports) {

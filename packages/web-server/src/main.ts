@@ -1566,6 +1566,10 @@ const artifactsSharing = createWebArtifactsSharing({
   data,
   accountClient: accountServices.accountClient,
   peers: peerManager,
+  reactRuntimeDistDir:
+    PACKED && devWebUi === undefined
+      ? PACKED_WEB
+      : resolve(devBuildRoot ?? devWebUi ?? resolve(REPO_ROOT, "apps/web-ui"), "dist"),
 });
 artifactsSharing.register(rpc);
 const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, undefined, {

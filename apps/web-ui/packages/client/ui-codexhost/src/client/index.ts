@@ -172,6 +172,8 @@ import {
 } from "./relay-migration-events.ts";
 import { SessionOpeningOverlayNotice } from "./SessionOpeningNotice.tsx";
 import { handleBoundDraftSession } from "./bind-draft-session.ts";
+import { artifactCommentsStore } from "./artifacts/annotations/artifact-comments-store.ts";
+import { parseArtifactSessionIdentity } from "./artifacts/session-binding.ts";
 import { registerConversationHeaderNotices } from "./register-header-notices.ts";
 import { HostUsageDock } from "./HostUsageDock.tsx";
 import type {
@@ -2319,6 +2321,14 @@ export function apply(ctx: ClientContext): void {
     sessions: ctx.sessions,
     bindVoice: (draftId: SessionId, threadId: SessionId) =>
       realtimeVoice.bindSession(draftId, threadId),
+    bindArtifactComments: (draftId: SessionId, threadId: SessionId) => {
+      const draftIdentity = parseArtifactSessionIdentity(draftId);
+      const canonicalIdentity = parseArtifactSessionIdentity(threadId);
+      artifactCommentsStore.rebindDraftThread(
+        draftIdentity?.originThreadId ?? draftId,
+        canonicalIdentity?.originThreadId ?? threadId,
+      );
+    },
     getConversation: () => ctx.get("conversation"),
     openSession: (sessionId: SessionId) => ctx.uiWorkspace.openSession(sessionId),
   };

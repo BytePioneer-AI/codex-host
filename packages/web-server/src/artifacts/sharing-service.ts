@@ -79,6 +79,8 @@ export interface WebArtifactsSharingOptions {
   readonly peers?: ArtifactsPeerSource | undefined;
   readonly officialApiUrl?: string | undefined;
   readonly cloudflareApiBaseUrl?: string | undefined;
+  readonly reactRuntimeDistDir?: string | undefined;
+  readonly reactRuntimeBytes?: Buffer | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
   readonly now?: (() => number) | undefined;
@@ -380,6 +382,8 @@ export class WebArtifactsSharing {
     const bundle = await packArtifactForShare(host, {
       artifactId: params.artifactId,
       version: params.version,
+      reactRuntimeDistDir: this.options.reactRuntimeDistDir,
+      reactRuntimeBytes: this.options.reactRuntimeBytes,
     });
 
     const nowIso = new Date(this.now()).toISOString();
@@ -459,7 +463,35 @@ export class WebArtifactsSharing {
       });
     }
 
-    await host.request(ARTIFACTS_SHARES_UPSERT_METHOD, { share: shareRecord });
+    try {
+      await host.request(ARTIFACTS_SHARES_UPSERT_METHOD, { share: shareRecord });
+    } catch (upsertErr) {
+      if (!existing) {
+        if (params.provider === "official") {
+          const accountClient = this.requireAccountClient();
+          await revokeOfficialShare(
+            {
+              accountClient,
+              apiUrl: this.options.officialApiUrl,
+              env: this.options.env,
+              fetchImpl: this.options.fetchImpl,
+            },
+            { remoteRef: shareRecord.remoteRef },
+          ).catch(() => {});
+        } else {
+          const credentials = this.requireCloudflareCredentials();
+          await revokeCloudflareShare(
+            {
+              credentials,
+              apiBaseUrl: this.options.cloudflareApiBaseUrl,
+              fetchImpl: this.options.fetchImpl,
+            },
+            { remoteRef: shareRecord.remoteRef },
+          ).catch(() => {});
+        }
+      }
+      throw upsertErr;
+    }
     this.emitArtifactsChanged(bundle.artifactId, targetHostId);
 
     return {
@@ -508,6 +540,8 @@ export class WebArtifactsSharing {
     const bundle = await packArtifactForShare(host, {
       artifactId: params.artifactId,
       version: params.version,
+      reactRuntimeDistDir: this.options.reactRuntimeDistDir,
+      reactRuntimeBytes: this.options.reactRuntimeBytes,
     });
     const nowIso = new Date(this.now()).toISOString();
     let shareRecord: ArtifactShareRecord;
@@ -608,6 +642,14 @@ export class WebArtifactsSharing {
     if (existing) {
       if (params.provider === "official") {
         const accountClient = this.requireAccountClient();
+        const currentUserId = accountClient.status().user?.id ?? null;
+        if (existing.accountId && currentUserId !== existing.accountId) {
+          throw new RpcError(
+            ARTIFACT_ERROR_CODES.SHARE_AUTH_REQUIRED,
+            "This share was published under a different CodexHost account. Sign in to the owning account before revoking.",
+            { expectedAccountId: existing.accountId, currentAccountId: currentUserId },
+          );
+        }
         await revokeOfficialShare(
           {
             accountClient,
@@ -620,6 +662,13 @@ export class WebArtifactsSharing {
         );
       } else {
         const credentials = this.requireCloudflareCredentials();
+        if (existing.accountId && credentials.accountId !== existing.accountId) {
+          throw new RpcError(
+            ARTIFACT_ERROR_CODES.SHARE_AUTH_REQUIRED,
+            "This share was published under a different Cloudflare account. Switch to the owning account before revoking.",
+            { expectedAccountId: existing.accountId, currentAccountId: credentials.accountId },
+          );
+        }
         await revokeCloudflareShare(
           {
             credentials,

@@ -626,6 +626,9 @@ export class InputHub implements SessionInputResolver {
           occurrences: snapshot.occurrences,
           responseAnnotations: snapshot.responseAnnotations,
           browserAnnotations: snapshot.browserAnnotations,
+          ...(snapshot.externalBlocks && snapshot.externalBlocks.length > 0
+            ? { externalBlocks: snapshot.externalBlocks }
+            : {}),
           localFiles,
         });
       },
@@ -860,8 +863,18 @@ export class InputHub implements SessionInputResolver {
             item.submission.localFiles.length > 0 && conversation !== undefined
               ? conversation.createDrafts(sessionId, item.submission.localFiles)
               : [];
+          const externalText = (item.submission.externalBlocks ?? [])
+            .map((block) => block.trim())
+            .filter((block) => block.length > 0)
+            .join("\n\n");
+          const restoredText =
+            externalText.length > 0
+              ? item.submission.draft.trim().length > 0
+                ? `${item.submission.draft}\n\n${externalText}`
+                : externalText
+              : item.submission.draft;
           const applied = shell.restoreCancelledDraft({
-            text: item.submission.draft,
+            text: restoredText,
             occurrences: item.submission.occurrences,
             responseAnnotations: item.submission.responseAnnotations,
             ...(item.submission.browserAnnotations === undefined

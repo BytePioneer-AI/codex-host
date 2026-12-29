@@ -518,16 +518,24 @@ describe("platform packagers", () => {
     expect(installer).toContain("UninstallDisplayName=CodexHost");
     expect(installer).toContain("PrivilegesRequired=lowest");
     expect(installer).toContain("DisableProgramGroupPage=yes");
-    expect(installer.split(/\r?\n/)).toContain('Type: files; Name: "{userdesktop}\\codexhost.lnk"');
+    expect(installer.split(/\r?\n/)).toContain(
+      'Type: files; Name: "{userdesktop}\\codexhost.lnk"; Check: ReplaceDesktopShortcut',
+    );
     expect(installer.split(/\r?\n/)).toContain(
       'Type: files; Name: "{userprograms}\\codexhost.lnk"',
     );
     expect(installer.split(/\r?\n/)).toContain(
       'Type: files; Name: "{userprograms}\\codexhost console.lnk"',
     );
+    expect(installer).toContain("UsePreviousTasks=yes");
+    expect(installer).toContain('Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"');
     expect(installer.split(/\r?\n/)).toContain(
-      'Name: "{userdesktop}\\CodexHost"; Filename: "{app}\\bin\\codexhost-start.exe"; WorkingDir: "{app}"',
+      'Name: "{userdesktop}\\CodexHost"; Filename: "{app}\\bin\\codexhost-start.exe"; WorkingDir: "{app}"; Tasks: desktopicon',
     );
+    expect(installer).toContain("CurPageID <> wpSelectTasks");
+    expect(installer).toContain("FileExists(ExpandConstant('{app}\\bin\\codexhost-start.exe'))");
+    expect(installer).toContain("not FileExists(ExpandConstant('{userdesktop}\\CodexHost.lnk'))");
+    expect(installer).toContain("WizardSelectTasks('!desktopicon')");
     expect(installer.split(/\r?\n/)).toContain(
       'Name: "{userprograms}\\CodexHost"; Filename: "{app}\\bin\\codexhost-start.exe"; WorkingDir: "{app}"; AppUserModelID: "com.codexhost.shell"',
     );

@@ -34,6 +34,58 @@ function isRemoteSessionId(sessionId: SessionId): boolean {
   return id.startsWith("web-remote:") || id.startsWith("remote-control:");
 }
 
+/** Decode the owning `hostId` from a non-draft `web-remote:` SessionId before list state loads. */
+export function remoteSessionHostIdOf(sessionId: string): string | undefined {
+  if (!sessionId.startsWith("web-remote:") || sessionId.startsWith("web-remote:draft-")) {
+    return undefined;
+  }
+  try {
+    const base64 = sessionId.slice("web-remote:".length).replaceAll("-", "+").replaceAll("_", "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const bytes = Uint8Array.from(atob(padded), (ch) => ch.charCodeAt(0));
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 2 &&
+      typeof parsed[0] === "string" &&
+      parsed[0].length > 0 &&
+      parsed[0] !== "local" &&
+      parsed[0] !== "durable" &&
+      typeof parsed[1] === "string" &&
+      parsed[1].length > 0
+    ) {
+      return parsed[0];
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/** Resolve a Session's remote `hostId` from list summary, live projection, or composite SessionId. */
+export function resolveRemoteSessionHostId(
+  sessions: Context["sessions"],
+  sessionId: SessionId,
+): string | undefined {
+  const fromList = (
+    sessions.list?.getSnapshot().byId[sessionId]?.projectionValues as
+      { readonly remoteHost?: { readonly hostId?: string } | null } | undefined
+  )?.remoteHost?.hostId;
+  if (typeof fromList === "string" && fromList.length > 0) return fromList;
+  const fromBinding = sessions
+    .binding(sessionId)
+    ?.session.projections.faceOf("remoteHost")
+    .getSnapshot() as { readonly hostId?: unknown } | null | undefined;
+  if (typeof fromBinding?.hostId === "string" && fromBinding.hostId.length > 0) {
+    return fromBinding.hostId;
+  }
+  return remoteSessionHostIdOf(String(sessionId));
+}
+
+export function isRemoteWslSession(sessions: Context["sessions"], sessionId: SessionId): boolean {
+  return resolveRemoteSessionHostId(sessions, sessionId)?.startsWith("remote-wsl:") === true;
+}
+
 declare module "@deepseek-ai/cordis" {
   interface Context {
     modelDirectories: ModelDirectoryResolver;
@@ -226,7 +278,10 @@ export class ModelDirectoryResolver extends Service {
         if (store.store.getSnapshot().status !== "idle")
           void store.refresh().catch(() => undefined);
       }
-      for (const catalog of this.sessionCatalogs.values()) catalog.resetGeneration(resetOptions);
+      for (const [id, catalog] of this.sessionCatalogs) {
+        if (isRemoteWslSession(this.ctx.sessions, id)) continue;
+        catalog.resetGeneration(resetOptions);
+      }
       for (const directory of this.live.directories.values) directory.resetConnected();
     });
     ctx.remote.$on("llm/adapters-updated", () => {
@@ -244,7 +299,10 @@ export class ModelDirectoryResolver extends Service {
   }
   private refreshCatalogs(): void {
     this.catalog.refresh();
-    for (const catalog of this.sessionCatalogs.values()) catalog.refresh();
+    for (const [id, catalog] of this.sessionCatalogs) {
+      if (isRemoteWslSession(this.ctx.sessions, id)) continue;
+      catalog.refresh();
+    }
   }
   private async migrateLegacyFavorites() {
     let raw: string | null = null;
@@ -338,24 +396,29 @@ export class ModelDirectoryResolver extends Service {
     if (existing !== undefined) return existing;
     // Remote and existing non-blank sessions isolate their per-session catalog from the global one.
     // Local non-blank sessions seed frame 0 from the ready local catalog while silently fetching their own.
+    // Desktop WSL sessions expose no CodexHost model catalog; skip fetching to avoid spurious errors.
     const remote = isRemoteSessionId(sessionId);
-    const useSessionCatalog = remote || !binding.session.getSnapshot().blank;
+    const wsl = isRemoteWslSession(sessions, sessionId);
+    const useSessionCatalog = !wsl && (remote || !binding.session.getSnapshot().blank);
     const localSeed =
       useSessionCatalog && !remote
         ? (this.catalog.store.getSnapshot().value ?? undefined)
         : undefined;
-    const catalog = useSessionCatalog
-      ? new ModelCatalogDirectory(
-          this.ctx,
-          sessionId,
-          localSeed === undefined ? undefined : { seed: localSeed },
-        )
-      : this.catalog;
+    const catalog =
+      useSessionCatalog || wsl
+        ? new ModelCatalogDirectory(
+            this.ctx,
+            sessionId,
+            localSeed === undefined ? undefined : { seed: localSeed },
+          )
+        : this.catalog;
     if (useSessionCatalog) this.sessionCatalogs.set(sessionId, catalog);
     const directory = new ModelDirectory(
       this.ctx.remote.session,
       sessionId,
-      () => sessions.subagentAddress(sessionId) === undefined,
+      () =>
+        sessions.subagentAddress(sessionId) === undefined &&
+        !isRemoteWslSession(sessions, sessionId),
       catalog,
       binding.session.projections.faceOf("modelSelection"),
       () => binding.session.getSnapshot().blank,
@@ -369,7 +432,7 @@ export class ModelDirectoryResolver extends Service {
     actx.effect(
       () => () => {
         directory.dispose();
-        if (useSessionCatalog) {
+        if (useSessionCatalog || wsl) {
           catalog.dispose();
           if (this.sessionCatalogs.get(sessionId) === catalog) {
             this.sessionCatalogs.delete(sessionId);

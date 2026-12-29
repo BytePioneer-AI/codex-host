@@ -25,7 +25,11 @@ import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { IconDataOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ModelDirectoryState } from "./directory.ts";
 import { resolveHandoffPoint } from "./handoff.ts";
-import { ModelDirectoryResolver } from "./service.ts";
+import {
+  isRemoteWslSession,
+  ModelDirectoryResolver,
+  resolveRemoteSessionHostId,
+} from "./service.ts";
 import type { HarnessHandoffControl, ModelSelectInjected, RoleSelectionControl } from "./slots.ts";
 import type { AgentRoleState } from "./roles.ts";
 import { ModelControls } from "./ModelControls.tsx";
@@ -173,6 +177,15 @@ function focusWebConnectionsAgent(agentId: string): void {
 const REMOTE_PEER_HOST_ID_PREFIX = "remote-peer:";
 const EMPTY_REMOTE_ROLE_STATE: AgentRoleState = { roles: [], status: "idle", error: null };
 
+function canSelectModel(
+  sessions: ClientContext["sessions"],
+  sessionId: Parameters<ModelDirectoryResolver["directoryFor"]>[0],
+): boolean {
+  return (
+    sessions.subagentAddress(sessionId) === undefined && !isRemoteWslSession(sessions, sessionId)
+  );
+}
+
 function createRemoteRoleControl(
   models: ModelDirectoryResolver,
   sessions: ClientContext["sessions"],
@@ -273,7 +286,7 @@ export function apply(ctx: ClientContext): void {
           label: () => t("command.label"),
           description: () => t("command.description"),
           icon: IconDataOutlineRegular,
-          available: (session) => sessions.subagentAddress(session.sessionId) === undefined,
+          available: (session) => canSelectModel(sessions, session.sessionId),
           ui: {
             kind: "popupSelect",
             searchMode: "fuzzy-label",
@@ -283,14 +296,14 @@ export function apply(ctx: ClientContext): void {
               noResults: t("search.empty"),
             }),
             options: async (session) => {
-              if (sessions.subagentAddress(session.sessionId) !== undefined) {
-                throw new Error("model selection is unavailable for addressed subagent sessions");
+              if (!canSelectModel(sessions, session.sessionId)) {
+                throw new Error("model selection is unavailable for this session");
               }
               return optionsOf(await models.directoryFor(session.sessionId).load(), t);
             },
             onSelect: async (option, session) => {
-              if (sessions.subagentAddress(session.sessionId) !== undefined) {
-                throw new Error("model selection is unavailable for addressed subagent sessions");
+              if (!canSelectModel(sessions, session.sessionId)) {
+                throw new Error("model selection is unavailable for this session");
               }
               const directory = models.directoryFor(session.sessionId);
               const selection = selectionOf(directory.store.getSnapshot(), option.id);
@@ -323,14 +336,21 @@ export function apply(ctx: ClientContext): void {
           locale: NS,
           inject: (sessionId): ModelSelectInjected => {
             const directory = models.directoryFor(sessionId);
-            const available = sessions.subagentAddress(sessionId) === undefined;
+            const available = canSelectModel(sessions, sessionId);
             const isRemote = String(sessionId).startsWith("web-remote:");
             const binding = sessions.binding(sessionId);
+            const remoteHostFace = binding?.session.projections.faceOf("remoteHost");
             const iconHost = {
               isRemoteSession: isRemote,
-              subscribe: (listener: () => void) => sessions.list.subscribe(listener),
-              getHostId: () =>
-                sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost?.hostId,
+              subscribe: (listener: () => void) => {
+                const stopList = sessions.list.subscribe(listener);
+                const stopProjection = remoteHostFace?.subscribe(listener);
+                return () => {
+                  stopList();
+                  stopProjection?.();
+                };
+              },
+              getHostId: () => resolveRemoteSessionHostId(sessions, sessionId),
               getHostOnline: () =>
                 sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost?.state !==
                 "disconnected",
@@ -384,7 +404,7 @@ export function apply(ctx: ClientContext): void {
               ...(openConnections === undefined ? {} : { openConnections }),
               directory: directory.store,
               load: () => {
-                if (available)
+                if (canSelectModel(sessions, sessionId))
                   directory.load().catch(() => {
                     /* surfaced on the store */
                   });
@@ -393,7 +413,9 @@ export function apply(ctx: ClientContext): void {
                 ? { refreshModels: (harnessId) => models.refreshModels(harnessId, sessionId) }
                 : {}),
               select: (selection: ModelSelection, roleSlug?: string | null) =>
-                available ? directory.select(selection, roleSlug) : Promise.resolve(undefined),
+                canSelectModel(sessions, sessionId)
+                  ? directory.select(selection, roleSlug)
+                  : Promise.resolve(undefined),
               roleSnapshot: {
                 subscribe: iconHost.subscribe,
                 getRoleSnapshot: () =>

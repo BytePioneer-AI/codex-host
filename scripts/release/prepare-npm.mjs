@@ -772,7 +772,13 @@ if (launchArguments?.[0] === "launch") {
 if (extensionArguments !== null) {
   if (!existsSync(extensionCli)) fail(\`missing extension CLI module: \${extensionCli}\`);
   const child = spawn(process.execPath, [extensionCli, ...extensionArguments], {
-    env: updateEnvironment,
+    env: {
+      ...updateEnvironment,
+      // Preserve the SSH data root for managed SSH without redirecting local installs.
+      ...(process.env.CODEXHOST_DATA_DIR
+        ? { CODEXHOST_DATA_DIR: process.env.CODEXHOST_DATA_DIR }
+        : {}),
+    },
     stdio: "inherit",
     windowsHide: true,
   });

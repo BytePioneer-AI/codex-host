@@ -29,6 +29,7 @@ for relative in \
   app/codexhost-distribution.json \
   app/console-server.mjs \
   app/console-web.js \
+  app/extension-cli.mjs \
   app/desktop-controller.mjs \
   app/desktop-mcp-client.mjs \
   app/host-runtime.mjs \

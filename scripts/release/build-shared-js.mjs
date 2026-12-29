@@ -148,6 +148,7 @@ export async function validateSharedJsBundle({ outputRoot, targets, root = defau
     "app/desktop-mcp-client.mjs",
     "app/desktop-controller.mjs",
     "app/console-server.mjs",
+    "app/extension-cli.mjs",
     "app/renderer-extension.js",
     "app/console-web.js",
     "app/web-server.mjs",
@@ -277,6 +278,18 @@ export async function buildSharedJsBundle({
         "packages/console-server/scripts/build-release.mjs",
         "--output",
         path.join(appRoot, "console-server.mjs"),
+      ],
+    },
+    root,
+  );
+  await runCommand(
+    {
+      label: "Extension CLI Bundle build",
+      command: process.execPath,
+      args: [
+        "packages/extension-cli/scripts/build-release.mjs",
+        "--output",
+        path.join(appRoot, "extension-cli.mjs"),
       ],
     },
     root,

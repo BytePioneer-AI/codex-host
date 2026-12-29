@@ -1,7 +1,17 @@
 // Read-only `codexhost extension` commands.
 import { CliError, emit, humanTable } from "./core.mjs";
 
+export function validateReadCommand(command, positionals) {
+  if (command === "search" && !positionals[0]) {
+    throw new CliError("INVALID_ARGUMENT", 2, "search requires <query>");
+  }
+  if (command === "info" && !positionals[0]) {
+    throw new CliError("INVALID_ARGUMENT", 2, "info requires <id>");
+  }
+}
+
 export async function runRead(command, positionals, flags, category, state) {
+  validateReadCommand(command, positionals);
   const fullCommand = `extension ${command}`;
   if (command === "list") {
     let rows = state.extensions;
@@ -17,7 +27,6 @@ export async function runRead(command, positionals, flags, category, state) {
   }
   if (command === "search") {
     const query = positionals[0];
-    if (!query) throw new CliError("INVALID_ARGUMENT", 2, "search requires <query>");
     const needle = query.toLowerCase();
     const rows = state.extensions.filter((row) => {
       if (category && !row.categories.includes(category)) return false;
@@ -50,10 +59,13 @@ export async function runRead(command, positionals, flags, category, state) {
   }
   if (command === "info") {
     const id = positionals[0];
-    if (!id) throw new CliError("INVALID_ARGUMENT", 2, "info requires <id>");
     const row = state.extensions.find((item) => item.id === id);
     if (!row) {
-      throw new CliError("NOT_FOUND", 3, `extension '${id}' not found in catalog or installed extensions`);
+      throw new CliError(
+        "NOT_FOUND",
+        3,
+        `extension '${id}' not found in catalog or installed extensions`,
+      );
     }
     emit(
       { ok: true, command: fullCommand, extension: row, meta: state.meta },
@@ -71,5 +83,9 @@ export async function runRead(command, positionals, flags, category, state) {
     );
     return 0;
   }
-  throw new CliError("UNKNOWN_COMMAND", 2, `unknown command '${command}'. Run 'codexhost extension --help' for usage.`);
+  throw new CliError(
+    "UNKNOWN_COMMAND",
+    2,
+    `unknown command '${command}'. Run 'codexhost extension --help' for usage.`,
+  );
 }

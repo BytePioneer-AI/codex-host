@@ -63,6 +63,7 @@ async function createSyntheticSharedJsBundle(sharedJsRoot, targets, version = "0
     "app/desktop-mcp-client.mjs",
     "app/desktop-controller.mjs",
     "app/console-server.mjs",
+    "app/extension-cli.mjs",
     "app/renderer-extension.js",
     "app/console-web.js",
     "app/web-server.mjs",

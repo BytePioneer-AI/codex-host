@@ -392,6 +392,7 @@ export function expectedPayloadPaths(target) {
     "app/codexhost-distribution.json",
     "app/console-server.mjs",
     "app/console-web.js",
+    "app/extension-cli.mjs",
     "app/desktop-controller.mjs",
     "app/desktop-mcp-client.mjs",
     "app/host-runtime.mjs",
@@ -817,6 +818,18 @@ export async function prepareReleasePayload({
           "packages/console-server/scripts/build-release.mjs",
           "--output",
           path.join(payloadRoot, "app", "console-server.mjs"),
+        ],
+      },
+      root,
+    );
+    await runCommand(
+      {
+        label: "Extension CLI Bundle build",
+        command: process.execPath,
+        args: [
+          "packages/extension-cli/scripts/build-release.mjs",
+          "--output",
+          path.join(payloadRoot, "app", "extension-cli.mjs"),
         ],
       },
       root,

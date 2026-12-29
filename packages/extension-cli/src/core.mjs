@@ -15,13 +15,7 @@ export const CATEGORIES = new Set([
 ]);
 export const ENTRY_KEYS = ["page", "widget", "desktop", "web", "backend"];
 export const READ_COMMANDS = new Set(["list", "search", "info", "outdated"]);
-export const CHANGE_COMMANDS = new Set([
-  "install",
-  "enable",
-  "disable",
-  "update",
-  "uninstall",
-]);
+export const CHANGE_COMMANDS = new Set(["install", "enable", "disable", "update", "uninstall"]);
 
 export class CliError extends Error {
   constructor(code, exitCode, message) {
@@ -133,22 +127,51 @@ function readToken(dir) {
   }
 }
 
-function rpcUrl(dir) {
+function readyRpcUrl(dir) {
+  for (const name of ["web-service-ready.json", "web-service-node-ready.json"]) {
+    const file = path.join(dir, name);
+    if (!existsSync(file)) continue;
+    try {
+      const ready = JSON.parse(readFileSync(file, "utf8"));
+      if (typeof ready.address !== "string" || !ready.address) continue;
+      const url = new URL(ready.address);
+      url.pathname = "/api/ch/v1/rpc";
+      url.search = "";
+      url.hash = "";
+      return url.toString();
+    } catch {
+      // fall back to the next source
+    }
+  }
+  return null;
+}
+
+export function rpcUrl(dir) {
+  const ready = readyRpcUrl(dir);
+  if (ready) return ready;
   const service = path.join(dir, "web", "service.json");
   let host = "127.0.0.1";
   let port = 4400;
   if (existsSync(service)) {
     try {
       const info = JSON.parse(readFileSync(service, "utf8"));
-      if (info.host && info.port) {
-        host = info.host === "0.0.0.0" ? "127.0.0.1" : info.host;
-        port = Number(info.port);
-      }
+      if (typeof info.host === "string" && info.host.trim()) host = info.host.trim();
+      const savedPort = Number(info.port);
+      if (Number.isInteger(savedPort) && savedPort > 0 && savedPort < 65536) port = savedPort;
     } catch {
       // fall back to defaults
     }
   }
-  return `http://${host}:${port}/api/ch/v1/rpc`;
+  const bareHost = host.replace(/^\[(.*)\]$/u, "$1");
+  const connectHost =
+    bareHost === "0.0.0.0"
+      ? "127.0.0.1"
+      : bareHost === "::"
+        ? "[::1]"
+        : bareHost.includes(":")
+          ? `[${bareHost}]`
+          : bareHost;
+  return `http://${connectHost}:${port}/api/ch/v1/rpc`;
 }
 
 export async function hostRpc(method, params = {}) {
@@ -198,41 +221,67 @@ export async function hostRpc(method, params = {}) {
   try {
     payload = await response.json();
   } catch {
-    throw new CliError("HOST_ERROR", 1, `Host returned non-JSON response (HTTP ${response.status})`);
+    throw new CliError(
+      "HOST_ERROR",
+      1,
+      `Host returned non-JSON response (HTTP ${response.status})`,
+    );
   }
   if (!response.ok || payload.error) {
     const err = payload.error || {};
     const code = typeof err.code === "string" ? err.code : `HTTP_${response.status}`;
     const message = err.message || "Host request failed";
     if (/conflict|changed|revision|activation/i.test(message)) {
-      throw new CliError("CONFLICT", 1, `${message}. State changed after confirmation; re-run to confirm again.`);
+      throw new CliError(
+        "CONFLICT",
+        1,
+        `${message}. State changed after confirmation; re-run to confirm again.`,
+      );
     }
     throw new CliError(code, 1, message);
   }
   return payload.result;
 }
 
+const VERSION_PATTERN =
+  /^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?)?(?:-([\da-z-]+(?:\.[\da-z-]+)*))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/iu;
+
 export function compareVersions(a, b) {
   const parse = (value) => {
-    const match = String(value || "").trim().match(/^(\d+)\.(\d+)\.(\d+)(?:[-+](.+))?$/);
+    const match = VERSION_PATTERN.exec(String(value ?? "").trim());
     if (!match) return null;
     return {
-      major: Number(match[1]),
-      minor: Number(match[2]),
-      patch: Number(match[3]),
-      pre: match[4] || "",
+      numbers: [BigInt(match[1]), BigInt(match[2] ?? "0"), BigInt(match[3] ?? "0")],
+      pre: match[4] ? match[4].split(".") : null,
     };
   };
-  const x = parse(a);
-  const y = parse(b);
-  if (!x || !y) return String(a || "").localeCompare(String(b || ""));
-  for (const key of ["major", "minor", "patch"]) {
-    if (x[key] !== y[key]) return x[key] - y[key];
+  const left = parse(a);
+  const right = parse(b);
+  // Match the Host: unknown version formats never signal an update.
+  if (!left || !right) return 0;
+  for (let index = 0; index < 3; index += 1) {
+    const x = left.numbers[index];
+    const y = right.numbers[index];
+    if (x !== y) return x < y ? -1 : 1;
   }
-  if (x.pre === y.pre) return 0;
-  if (!x.pre) return 1;
-  if (!y.pre) return -1;
-  return x.pre.localeCompare(y.pre, "en", { numeric: true });
+  if (!left.pre || !right.pre) return !left.pre === !right.pre ? 0 : left.pre ? -1 : 1;
+  for (let index = 0; index < left.pre.length; index += 1) {
+    const x = left.pre[index];
+    const y = right.pre[index];
+    if (y === undefined) return 1;
+    const xNumeric = /^\d+$/u.test(x);
+    const yNumeric = /^\d+$/u.test(y);
+    if (xNumeric && yNumeric) {
+      const leftNumber = BigInt(x);
+      const rightNumber = BigInt(y);
+      if (leftNumber !== rightNumber) return leftNumber < rightNumber ? -1 : 1;
+    } else if (xNumeric !== yNumeric) {
+      return xNumeric ? -1 : 1;
+    } else if (x !== y) {
+      return x < y ? -1 : 1;
+    }
+  }
+  return left.pre.length === right.pre.length ? 0 : left.pre.length < right.pre.length ? -1 : 1;
 }
 
 function entryPointsFromApis(apis) {
@@ -278,7 +327,11 @@ export async function loadState() {
     list = await hostRpc("codexhost/extensions/list", {});
   } catch (err) {
     if (err.exitCode === 5) throw err;
-    throw new CliError("HOST_ERROR", 1, "Failed to read installed extensions from Host: " + err.message);
+    throw new CliError(
+      "HOST_ERROR",
+      1,
+      "Failed to read installed extensions from Host: " + err.message,
+    );
   }
   let catalog = null;
   let catalogSource = "host";
@@ -299,8 +352,8 @@ export async function loadState() {
             schemaVersion: cached.schemaVersion ?? 2,
             generatedAt: cached.generatedAt ?? null,
             extensions: cached.extensions,
-            catalogUrl: null,
-            fetchedAt: null,
+            catalogUrl: typeof cached.catalogUrl === "string" ? cached.catalogUrl : null,
+            fetchedAt: typeof cached.fetchedAt === "string" ? cached.fetchedAt : null,
             cached: true,
             stale: true,
           };
@@ -316,7 +369,9 @@ export async function loadState() {
   const installed = new Map((list.extensions || []).map((item) => [item.id, item]));
   const catalogMap = new Map((catalog?.extensions || []).map((item) => [item.id, item]));
   const ids = new Set([...installed.keys(), ...catalogMap.keys()]);
-  const extensions = [...ids].sort().map((id) => buildSummary(installed.get(id), catalogMap.get(id)));
+  const extensions = [...ids]
+    .sort()
+    .map((id) => buildSummary(installed.get(id), catalogMap.get(id)));
   const meta = {
     installedRevision: list.revision ?? null,
     configurationRevision: list.configuration?.revision ?? null,

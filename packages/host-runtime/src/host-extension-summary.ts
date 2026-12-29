@@ -161,22 +161,35 @@ async function readInstalledSummaries(dataDir: string): Promise<Map<string, Summ
   return installed;
 }
 
+async function readDiskCatalog(dataDir: string): Promise<SummaryExtension[]> {
+  const raw = (await readJsonFile(join(dataDir, "cache", "host-extension-catalog.v2.json"))) as
+    { extensions?: unknown } | undefined;
+  if (!Array.isArray(raw?.extensions)) return [];
+  return raw.extensions.filter(
+    (entry): entry is SummaryExtension =>
+      typeof entry === "object" &&
+      entry !== null &&
+      typeof (entry as { id?: unknown }).id === "string",
+  );
+}
+
 /**
- * Best-effort writer: never throws, never blocks the caller's main flow.
- * Callers invoke it fire-and-forget after a catalog refresh or a local mutation.
+ * Best-effort writer: never throws. Without an explicit catalog it reuses the
+ * on-disk catalog cache and never triggers a network request.
  */
 export async function writeExtensionsSummary(
   dataDir: string,
-  catalog: readonly SummaryExtension[],
+  catalog?: readonly SummaryExtension[],
   onError?: (error: unknown) => void,
 ): Promise<void> {
   try {
-    const [enabled, installed] = await Promise.all([
+    const [enabled, installed, entries] = await Promise.all([
       readEnabledIds(dataDir),
       readInstalledSummaries(dataDir),
+      catalog ? Promise.resolve(catalog) : readDiskCatalog(dataDir),
     ]);
     const content = buildExtensionsSummaryMarkdown({
-      catalog,
+      catalog: entries,
       installed,
       enabled,
       generatedAt: new Date().toISOString(),

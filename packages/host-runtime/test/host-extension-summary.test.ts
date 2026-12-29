@@ -173,6 +173,38 @@ describe("writeExtensionsSummary", () => {
     expect(cacheEntries).toEqual(["extensions-summary.md"]);
   });
 
+  it("reuses the on-disk catalog cache when no catalog is passed", async () => {
+    const dataDir = await tempDir();
+    await mkdir(join(dataDir, "cache"), { recursive: true });
+    await writeFile(
+      join(dataDir, "cache", "host-extension-catalog.v2.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        generatedAt: "2026-12-29T00:00:00.000Z",
+        catalogUrl: "https://example.invalid/catalog.v2.json",
+        fetchedAt: "2026-12-29T00:00:00.000Z",
+        cached: false,
+        extensions: [
+          {
+            id: "disk-only",
+            format: "codexhost",
+            name: { en: "Disk Only", "zh-CN": "缓存插件" },
+            description: { en: "From disk cache", "zh-CN": "来自磁盘缓存" },
+            categories: ["tools"],
+            targets: ["web"],
+            version: "1.0.0",
+          },
+        ],
+      }),
+    );
+
+    await writeExtensionsSummary(dataDir);
+    const text = await readFile(join(dataDir, EXTENSIONS_SUMMARY_RELATIVE_PATH), "utf8");
+    expect(text).toContain(
+      "- **缓存插件** (disk-only) | categories: tools | platforms: web | status: not-installed | 来自磁盘缓存",
+    );
+  });
+
   it("never throws when the summary cannot be written", async () => {
     const dir = await tempDir();
     const blocked = join(dir, "blocked");

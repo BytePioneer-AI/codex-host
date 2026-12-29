@@ -245,7 +245,7 @@ export class HostExtensionManager {
             .filter(({ id }) => configuration.enabled.includes(id))
             .map((entry) => this.#startBackend(entry)),
         );
-        this.#scheduleSummaryRefresh();
+        await this.#refreshSummary();
       })
         .catch((error: unknown) => this.diagnose(`Host extensions: ${errorMessage(error)}`))
         .finally(() => {
@@ -418,7 +418,7 @@ export class HostExtensionManager {
       staleWhileRevalidate: input.staleWhileRevalidate ?? !forceRefresh,
       fallbackToCache: true,
     });
-    if (!result.cached || result.stale) this.#scheduleSummaryRefresh(result);
+    if (!result.cached || result.stale) await this.#refreshSummary(result);
     return this.#likes.attachToCatalog(result);
   }
 
@@ -1161,28 +1161,17 @@ export class HostExtensionManager {
     if (this.#closing) throw new Error("Host extensions are closing");
   }
 
-  #scheduleSummaryRefresh(catalog?: HostExtensionsCatalogResult): void {
-    void (async () => {
-      const result =
-        catalog ??
-        (await fetchHostExtensionCatalog({
-          dataDir: this.dataDir,
-          staleWhileRevalidate: true,
-          fallbackToCache: true,
-        }));
-      await writeExtensionsSummary(this.dataDir, result.extensions, (error: unknown) =>
-        this.diagnose(`Extensions summary: ${errorMessage(error)}`),
-      );
-    })().catch((error: unknown) => {
-      this.diagnose(`Extensions summary: ${errorMessage(error)}`);
-    });
+  async #refreshSummary(catalog?: HostExtensionsCatalogResult): Promise<void> {
+    await writeExtensionsSummary(this.dataDir, catalog?.extensions, (error: unknown) =>
+      this.diagnose(`Extensions summary: ${errorMessage(error)}`),
+    );
   }
 
   async #runLifecycle<T>(operation: () => Promise<T>): Promise<T> {
     this.#activeLifecycleOps += 1;
     try {
       const result = await this.#run(operation);
-      this.#scheduleSummaryRefresh();
+      await this.#refreshSummary();
       return result;
     } finally {
       this.#activeLifecycleOps -= 1;

@@ -1717,9 +1717,7 @@ function shutdown(exitCode = 0): Promise<void> {
       webTelemetry.close();
       await peerDelegationBridge?.close();
       peerPortForwardClient.close();
-      peerBrowser.close();
-      peerPortForwardServer.close();
-      peerManager.close();
+      for (const s of [peerBrowser, peerPortForwardServer, peerManager]) s.close();
       accountServices.devicePairing?.stop();
       accountServices.syncEngine.stop();
       await accountServices.accountClient.close();

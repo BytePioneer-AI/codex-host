@@ -28,8 +28,25 @@ const MAX_CAS_ENTRIES = 200;
 const MAX_HOST_MEDIA_ENTRIES = 200;
 const DEFAULT_MEDIA_MAX_AGE_SECONDS = 300;
 const DEFAULT_MEDIA_SWR_SECONDS = 7 * 24 * 60 * 60;
-const DEFAULT_REBIND_TIMEOUT_MS = 2000;
+const DEFAULT_REBIND_TIMEOUT_MS = 5000;
 const DEFAULT_PENDING_HEAD_TIMEOUT_MS = 30_000;
+const RETRYABLE_READONLY_POST_PATHS = new Set([
+  "/api/session/list",
+  "/api/session/page",
+  "/api/session/projections",
+  "/api/session/modelCatalog",
+  "/api/commands/list",
+  "/api/skills/list",
+  "/api/codexhost/skills/list",
+  "/api/codexhost/groups/list",
+  "/api/codexhost/roles/list",
+  "/api/codexhost/schedules/list",
+  "/api/codexhost/relatedThreads/list",
+  "/api/codexhost/uiExtensions/list",
+  "/api/settings/describe",
+  "/api/codexhost/preferences/get",
+  "/api/codexhost/display-settings/get",
+]);
 const SHELL_PATHS = new Set([
   "/",
   "/index.html",
@@ -314,6 +331,7 @@ self.addEventListener("message", (event) => {
       activeStreams: new Map(),
       inFlightMediaFetches: new Map(),
       inFlightMediaRevalidations: new Set(),
+      lastActivityAt: Date.now(),
       nextReqId: 1,
     };
     applyIntegrityMap(entry.assetIntegrity, data.assetIntegrity, true);
@@ -322,6 +340,7 @@ self.addEventListener("message", (event) => {
       if (clientTunnels.get(clientId) !== entry) return;
       const msg = portEvent.data;
       if (!msg || typeof msg !== "object" || typeof msg.id !== "number") return;
+      entry.lastActivityAt = Date.now();
 
       if (msg.type === "RES_STREAM_HEAD") {
         const pending = entry.pendingRequests.get(msg.id);
@@ -709,20 +728,33 @@ async function resolveClientTunnelForFetch(clientId) {
   return null;
 }
 
-function canRetryAfterTunnelRebind(entry, request, retried) {
+function isRetryableReadOnlyPost(request, url) {
+  return request.method === "POST" && RETRYABLE_READONLY_POST_PATHS.has(url.pathname);
+}
+
+function canRetryAfterTunnelRebind(entry, request, retried, url) {
   if (retried || !entry) return null;
-  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  const isReadOnlyMethod =
+    request.method === "GET" || request.method === "HEAD" || isRetryableReadOnlyPost(request, url);
+  if (!isReadOnlyMethod) return null;
   const replacement = clientTunnels.get(entry.clientId);
   if (!replacement || replacement === entry) return null;
   if (replacement.hostId !== entry.hostId) return null;
   return replacement;
 }
 
-async function fetchViaTunnel(entry, request, overridePath = null, retried = false) {
+async function fetchViaTunnel(
+  entry,
+  request,
+  overridePath = null,
+  retried = false,
+  prefetchedBodyBuf = undefined,
+) {
+  const url = new URL(request.url);
   if (!entry || clientTunnels.get(entry.clientId) !== entry) {
-    const replacement = canRetryAfterTunnelRebind(entry, request, retried);
+    const replacement = canRetryAfterTunnelRebind(entry, request, retried, url);
     if (replacement) {
-      return await fetchViaTunnel(replacement, request, overridePath, true);
+      return await fetchViaTunnel(replacement, request, overridePath, true, prefetchedBodyBuf);
     }
     return new Response("Remote host tunnel is not connected.", {
       status: 503,
@@ -730,7 +762,6 @@ async function fetchViaTunnel(entry, request, overridePath = null, retried = fal
     });
   }
 
-  const url = new URL(request.url);
   const path = overridePath || `${url.pathname}${url.search}`;
   const reqHeaders = {};
   request.headers.forEach((value, key) => {
@@ -753,13 +784,19 @@ async function fetchViaTunnel(entry, request, overridePath = null, retried = fal
 
   let bodyBuf = null;
   if (request.method !== "GET" && request.method !== "HEAD") {
-    bodyBuf = await request.arrayBuffer();
-    if (bodyBuf.byteLength > 0) {
+    bodyBuf = prefetchedBodyBuf !== undefined ? prefetchedBodyBuf : await request.arrayBuffer();
+    if (bodyBuf && bodyBuf.byteLength > 0) {
       reqHeaders["content-length"] = String(bodyBuf.byteLength);
     } else {
       bodyBuf = null;
     }
   }
+  const retryBodyBuf =
+    !retried && isRetryableReadOnlyPost(request, url)
+      ? bodyBuf
+        ? bodyBuf.slice(0)
+        : null
+      : undefined;
 
   const id = entry.nextReqId++;
   const signal = request.signal;
@@ -804,14 +841,29 @@ async function fetchViaTunnel(entry, request, overridePath = null, retried = fal
             if (!client) {
               destroyClientTunnel(entry.clientId, new Error("Client tab closed"), entry);
               reject(new Error("Client tab closed"));
-            } else {
-              try {
-                client.postMessage({ type: "SW_NEED_BIND" });
-              } catch {
-                // ignore
-              }
-              reject(new Error("Tunnel response head timed out"));
+              return;
             }
+            if (clientTunnels.get(entry.clientId) === entry) {
+              try {
+                entry.port.postMessage({ type: "HTTP_ABORT", id });
+              } catch (err) {
+                destroyClientTunnel(entry.clientId, err, entry);
+                void requestTunnelRebind(entry.clientId);
+                reject(new Error("Tunnel response head timed out"));
+                return;
+              }
+              const tunnelSilent =
+                entry.activeStreams.size === 0 &&
+                Date.now() - entry.lastActivityAt >= headTimeoutMs;
+              if (tunnelSilent) {
+                try {
+                  client.postMessage({ type: "SW_PROBE_TUNNEL" });
+                } catch {
+                  // ignore
+                }
+              }
+            }
+            reject(new Error("Tunnel response head timed out"));
           })
           .catch(() => {
             destroyClientTunnel(entry.clientId, new Error("Tunnel response head timed out"), entry);
@@ -854,9 +906,9 @@ async function fetchViaTunnel(entry, request, overridePath = null, retried = fal
     });
   } catch (err) {
     if (err?.code === "TUNNEL_REBOUND") {
-      const replacement = canRetryAfterTunnelRebind(entry, request, retried);
+      const replacement = canRetryAfterTunnelRebind(entry, request, retried, url);
       if (replacement) {
-        return await fetchViaTunnel(replacement, request, overridePath, true);
+        return await fetchViaTunnel(replacement, request, overridePath, true, retryBodyBuf);
       }
     }
     throw err;

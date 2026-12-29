@@ -15,6 +15,7 @@ import {
   type GitRepoDescriptor,
   type WebGitReposResult,
 } from "@codexhost/shared-contracts";
+import { invalidateSessionWorktreeCache } from "./ch-worktree.ts";
 import { RpcError } from "./transport.ts";
 
 export interface WebGitWorktreeStorageClient {
@@ -446,5 +447,6 @@ export async function removeManagedWorktree(
     );
   }
 
+  invalidateSessionWorktreeCache(targetCanonical);
   return deps.onRemoved(ws.workspaceRoot);
 }

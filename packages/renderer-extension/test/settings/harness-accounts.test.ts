@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { createRowQuotaRefresh } from "../../src/settings/accounts-quota-refresh.js";
+import {
+  createRowQuotaRefresh,
+  currentQuotaTarget,
+} from "../../src/settings/accounts-quota-refresh.js";
 import { harnessAuthEnglish } from "../../src/settings/harness-auth-messages.js";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 
@@ -162,6 +165,72 @@ describe("Harness Account auth change refresh", () => {
       }
     },
   );
+
+  it("keeps the manual request when automatic probing resumes during a row refresh", async () => {
+    const host = fakeHost(true);
+    const { accounts } = mount(host);
+    const harnessId = harnessIdSchema.parse("pi");
+    const billingSourceId = "provider:A";
+    const held = host.hold("inspect");
+    const manual = accounts.refreshHarness(harnessId, true, { email: undefined, billingSourceId });
+    const resume = accounts.refreshHarness(harnessId, true);
+    held.reply.resolve({
+      harnessId,
+      harnessName: "Pi",
+      account: {
+        label: "A",
+        billingSourceId,
+        balance: { amount: 10, currency: "USD" },
+      },
+    });
+    await resume;
+    expect(await manual).toBe(true);
+    expect(rows(accounts)).toEqual(["pi:A"]);
+    expect(host.requests).toEqual([
+      { method: "inspect", params: { harnessId, refresh: true, billingSourceId } },
+    ]);
+    // Once the manual request settles, resuming may refresh normally.
+    expect(await accounts.refreshHarness(harnessId, true)).toBe(true);
+    expect(rows(accounts)).toEqual(["pi:cached"]);
+  });
+
+  it("requires a source ID for ZCode and preserves the order of same-label plans", async () => {
+    const harnessId = harnessIdSchema.parse("zcode");
+    const telemetry = {
+      harnessId,
+      harnessName: "ZCode",
+      label: "Z.AI",
+      credits: { usedPercent: 12, periodType: "weekly" as const },
+    };
+    const row = {
+      key: "zcode:0",
+      harnessId,
+      harnessName: "ZCode",
+      telemetry,
+      displayName: "Z.AI",
+      plan: "pro",
+      provider: null,
+      isCurrent: false,
+      cachedQuotaSummary: null,
+      importLookupLabel: "Z.AI",
+    };
+    expect(currentQuotaTarget(row, 1)).toBeUndefined();
+    const billingSourceId = "individual-coding-plan";
+    const coding = { ...telemetry, billingSourceId };
+    const target = currentQuotaTarget({ ...row, telemetry: coding }, 2);
+    expect(target).toMatchObject({ billingSourceId });
+    const host = fakeHost(true);
+    const start = { ...telemetry, billingSourceId: "start-plan" };
+    const { accounts } = mount(host, { accounts: [coding, start] });
+    const fresh = { ...coding, credits: { ...coding.credits, usedPercent: 30 } };
+    host.reply(() => ({
+      harnessId,
+      harnessName: "ZCode",
+      account: { billingSourceId, label: fresh.label, credits: fresh.credits },
+    }));
+    expect(await accounts.refreshHarness(harnessId, true, target)).toBe(true);
+    expect(accounts.accounts).toEqual([fresh, start]);
+  });
 
   it("targets a billing source and keeps sibling rows intact", async () => {
     const host = fakeHost(true);

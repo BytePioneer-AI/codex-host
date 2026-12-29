@@ -49,12 +49,13 @@ export function isStandbyQuotaRow(item: UnifiedExternalAccountRow): boolean {
   return !item.telemetry && !item.isCurrent && item.authStatus?.mode === "single-slot";
 }
 
-/** A previous reply can omit failed sources. Only address Pi by the Adapter's source ID. */
+/** A partial reply can omit failed sources. Pi and ZCode require a source ID even for one row. */
 export function currentQuotaTarget(item: UnifiedExternalAccountRow, sourceCount: number) {
   const billingSourceId = item.telemetry?.billingSourceId;
   if (
     !billingSourceId &&
     (item.harnessId === "pi" ||
+      item.harnessId === "zcode" ||
       sourceCount > 1 ||
       (!item.isCurrent && (!item.telemetry || item.isSecondarySlot)))
   ) {

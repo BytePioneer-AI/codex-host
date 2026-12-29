@@ -104,10 +104,10 @@ export function createHarnessAccounts(
   let pendingSilentRefresh = false;
   const pendingAuthRefreshes = new Set<HarnessId>();
   /** Per-Harness generation so clearing stale telemetry rejects earlier in-flight probes. */
-  const harnessGenerations = new Map<HarnessId, number>();
+  const harnessGenerations = new Map<HarnessId, { manual: boolean }>();
 
-  const bumpHarnessGeneration = (harnessId: HarnessId): number => {
-    const next = (harnessGenerations.get(harnessId) ?? 0) + 1;
+  const bumpHarnessGeneration = (harnessId: HarnessId, manual = false) => {
+    const next = { manual };
     harnessGenerations.set(harnessId, next);
     return next;
   };
@@ -117,15 +117,11 @@ export function createHarnessAccounts(
     result: HarnessAccountInspectResult,
     billingSourceId?: string,
   ): void => {
-    const byAccount = new Map(
-      accounts
-        .filter(
-          (account) =>
-            account.harnessId !== harnessId ||
-            (billingSourceId && account.billingSourceId !== billingSourceId),
-        )
-        .map((account) => [accountKey(account), account]),
-    );
+    // Overwrite a targeted entry in place so same-label plans keep their order.
+    const retained = billingSourceId
+      ? accounts
+      : accounts.filter((row) => row.harnessId !== harnessId);
+    const byAccount = new Map(retained.map((account) => [accountKey(account), account]));
     const reported = result.accounts ?? (result.account ? [result.account] : []);
     for (const account of reported) {
       const row = {
@@ -172,9 +168,9 @@ export function createHarnessAccounts(
       ACCOUNTS_PROBE_CONCURRENCY,
       async (source) => {
         if (!isCurrent() || initial?.shouldSkipHarness?.(source.harnessId)) return;
-        const generation = harnessGenerations.get(source.harnessId) ?? 0;
+        const generation = harnessGenerations.get(source.harnessId);
         const isFresh = (): boolean =>
-          isCurrent() && (harnessGenerations.get(source.harnessId) ?? 0) === generation;
+          isCurrent() && harnessGenerations.get(source.harnessId) === generation;
         try {
           const result = await client.inspectHarnessAccount({
             harnessId: source.harnessId,
@@ -256,7 +252,7 @@ export function createHarnessAccounts(
       // while that request is pending must discard only its old rows.
       const generations = new Map(harnessGenerations);
       const isFresh = (row: HarnessAccount): boolean =>
-        (harnessGenerations.get(row.harnessId) ?? 0) === (generations.get(row.harnessId) ?? 0);
+        harnessGenerations.get(row.harnessId) === generations.get(row.harnessId);
       const result = await client.listHarnessAccounts({
         ...(force ? { refresh: true } : {}),
         ...(silent ? { allowCredentialRefresh: false } : {}),
@@ -308,7 +304,10 @@ export function createHarnessAccounts(
       if (target || !force) return false;
       return (await refresh(force, { silent: true })) === "ok";
     }
-    const generation = bumpHarnessGeneration(harnessId);
+    // Resuming automatic probes has already saved the preference. Let the manual
+    // read finish instead of superseding it with a second, unscoped inspection.
+    if (force && !target && harnessGenerations.get(harnessId)?.manual) return false;
+    const generation = bumpHarnessGeneration(harnessId, !!target);
     try {
       const result = await client.inspectHarnessAccount({
         harnessId,
@@ -317,7 +316,7 @@ export function createHarnessAccounts(
       });
       if (
         signal.aborted ||
-        (harnessGenerations.get(harnessId) ?? 0) !== generation ||
+        harnessGenerations.get(harnessId) !== generation ||
         result.harnessId !== harnessId
       ) {
         return false;
@@ -347,6 +346,8 @@ export function createHarnessAccounts(
       if (target) throw error;
       // Keep existing cached rows on single-harness resume failure.
       return false;
+    } finally {
+      generation.manual = false;
     }
   };
 

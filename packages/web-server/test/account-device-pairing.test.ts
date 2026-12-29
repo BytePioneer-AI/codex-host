@@ -469,6 +469,62 @@ describe("device-pair-crypto", () => {
 });
 
 describe("AccountDevicePairingService", () => {
+  it("uses live paired peers for stale account rows only while connected", async (t) => {
+    const now = 1_000_000;
+    const stale = { name: "Workstation", platform: "linux", online: false, lastSeenAt: 1_000 };
+    const devices = [
+      { ...stale, deviceId: "connected" },
+      { ...stale, deviceId: "disabled" },
+      { ...stale, deviceId: "unpaired" },
+      { ...stale, deviceId: "fresh", online: true, lastSeenAt: now - 100 },
+    ];
+    let connected = false;
+    const serviceUrl = "https://account.example";
+    const service = new AccountDevicePairingService({
+      accountClient: {
+        serviceUrl,
+        status: () => ({ configured: true, serviceUrl, state: "signed-in" }),
+        currentAccessToken: () => undefined,
+        fetchAuthorized: async (path) =>
+          Response.json(path === "/v1/devices" ? { devices } : { requests: [] }),
+      },
+      localDeviceId: "self",
+      getLocalName: () => "Local",
+      now: () => now,
+      autoPair: false,
+      resolveSelfShare: async () => ({ error: "none" }),
+      introducePeer: async () => undefined,
+      listPairedPeers: () => [
+        { peerId: "p1", nodeId: "connected", online: connected, enabled: true },
+        { peerId: "p2", nodeId: "disabled", online: true, enabled: false },
+        { peerId: "p3", nodeId: "fresh", online: false, enabled: true },
+      ],
+    });
+    t.after(() => service.stop());
+
+    // A peer can finish connecting while directory lookup is in flight.
+    const pending = service.listDevices();
+    connected = true;
+    const rows = (await pending).devices;
+    assert.deepEqual(
+      rows.map((d) => [d.deviceId, d.online, d.paired, d.lastSeenAt]),
+      [
+        ["connected", true, true, now],
+        ["disabled", false, true, stale.lastSeenAt],
+        ["unpaired", false, false, stale.lastSeenAt],
+        ["fresh", true, true, now - 100],
+      ],
+    );
+
+    connected = false;
+    const disconnected = (await service.listDevices()).devices.find(
+      (d) => d.deviceId === "connected",
+    );
+    assert.equal(disconnected?.online, false);
+    assert.equal(disconnected?.pairedPeerId, "p1");
+    assert.equal(disconnected?.lastSeenAt, stale.lastSeenAt);
+  });
+
   it("completes E2EE bidirectional pairing end-to-end, clears server records, and never leaks plaintext tokens", async () => {
     const dirA = mkdtempSync(join(tmpdir(), "codexhost-pair-a-"));
     const dirB = mkdtempSync(join(tmpdir(), "codexhost-pair-b-"));

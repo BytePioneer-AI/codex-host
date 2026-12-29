@@ -891,6 +891,85 @@
   min-width: 0;
 }
 
+.sessionListError {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-md);
+  corner-shape: var(--dsw-corner-shape);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 7%, transparent);
+  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
+    color-mix(in srgb, var(--dsw-alias-state-error-primary) 26%, transparent);
+}
+
+.sessionListErrorInline {
+  margin: 8px var(--dsh-session-list-edge-inset) 8px 4px;
+  padding: 10px 12px;
+}
+
+.sessionListErrorFooter {
+  flex: none;
+  margin: 6px 0 4px 4px;
+  padding: 8px 10px;
+}
+
+.sessionListErrorHeader {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.sessionListErrorIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.sessionListErrorBody {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.sessionListErrorTitle {
+  font: var(--dsw-font-xs-13);
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+
+.sessionListErrorDetail {
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-secondary);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+
+.sessionListErrorAction {
+  align-self: flex-start;
+}
+
+@media (pointer: coarse) {
+  .sessionListErrorAction {
+    min-height: 44px;
+    padding-inline: 14px;
+  }
+}
+
 .srOnly {
   position: absolute;
   width: 1px;

@@ -4000,20 +4000,13 @@ export class ChSessions {
           savedPermissionForCalibration,
         );
         if (providerChanged) this.events.emit("commands/change");
-        // A Role's Model choices must not overwrite the user's per-Harness new-thread defaults.
-        const rememberPromise = draft.roleSlug
-          ? undefined
-          : rememberDraftPreference(
-              this.preferences,
-              this.events,
-              request.provider,
-              model,
-              nextSelection.reasoningEffort,
-              rememberPermissionModeId,
-            );
-        const syncRemember = draft.roleSlug
-          ? undefined
-          : this.draftCalibrations.get(draft)?.syncPreferenceAfter(rememberPromise);
+        const rememberPromise = rememberDraftPreference(
+          this.preferences,
+          this.events,
+          draft,
+          rememberPermissionModeId,
+          this.draftCalibrations.get(draft),
+        );
         const publishPromise = publishDraftSelectionUpdate({
           draft,
           controls: this.controls,
@@ -4024,7 +4017,7 @@ export class ChSessions {
             this.draftSummary(draft, includeControls, cleared, resolved),
           emitAdded: (summary) => this.events.emit("api-session/added", summary),
         });
-        await Promise.all([rememberPromise, syncRemember, publishPromise]);
+        await Promise.all([rememberPromise, publishPromise]);
         return {};
       }
       const owner = await this.owner(request.sessionId);

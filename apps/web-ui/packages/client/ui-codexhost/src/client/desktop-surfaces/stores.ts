@@ -402,6 +402,8 @@ export function createDesktopStores(
   let groupPanelActive = options.isGroupPanelActive?.() ?? false;
   const groupStore = new GroupStore({
     selectGroupPanel: () => {
+      // The mounted panel shares this store. Opening it again re-enters openRoom.
+      if (groupPanelActive) return;
       const activeId = groupStore.store.getSnapshot().activeRoomId;
       if (activeId) adapter.onOpenGroup?.(activeId);
     },

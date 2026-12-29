@@ -676,6 +676,15 @@
   touch-action: pan-y pinch-zoom;
 }
 
+/* Let the full-bleed wallpaper show through the phone stage at rest, while
+   keeping the pushed stage card opaque when the left drawer opens so sidebar
+   rows never bleed through the scaled card. */
+:global(body[data-codexhost-wallpaper])
+  .frame[data-phone]
+  .phoneStage:not([data-phone-stage-active="left"]) {
+  background: transparent;
+}
+
 .frame[data-phone] .phoneStage > .centerCol {
   flex: 1 1 auto;
   width: 100%;
@@ -774,8 +783,18 @@
   top: var(--dsh-windows-titlebar-height);
 }
 
+:global(body[data-codexhost-wallpaper]) .phoneDrawer {
+  background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 22%, transparent);
+}
+
+:global(body[data-ds-dark-theme][data-codexhost-wallpaper]) .phoneDrawer {
+  background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 26%, transparent);
+}
+
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
-  .phoneDrawer {
+  .phoneDrawer,
+  :global(body[data-codexhost-wallpaper]) .phoneDrawer,
+  :global(body[data-ds-dark-theme][data-codexhost-wallpaper]) .phoneDrawer {
     background: var(--dsw-specific-sidebar-fill);
   }
 }

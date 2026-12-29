@@ -259,6 +259,7 @@
   "sessions.count.other": "{n} 个会话",
   "sessions.expand": "展开显示",
   "sessions.expandMore": "展开显示",
+  "sessions.loadFailed": "会话列表加载失败",
   "sessions.loading": "正在加载历史会话…",
   "sessions.notLoaded": "已加载的会话中暂无匹配项，可按需加载更早会话",
   "sessions.retry": "重试",

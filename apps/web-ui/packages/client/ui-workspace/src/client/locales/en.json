@@ -259,6 +259,7 @@
   "sessions.count.other": "{n} sessions",
   "sessions.expand": "Show {n} more",
   "sessions.expandMore": "Show more",
+  "sessions.loadFailed": "Failed to load sessions",
   "sessions.loading": "Loading conversation history…",
   "sessions.notLoaded": "No matching loaded conversations. Older conversations can be loaded on demand.",
   "sessions.retry": "Retry",

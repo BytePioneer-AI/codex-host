@@ -91,6 +91,65 @@
   gap: 2px;
 }
 
+.annualButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  margin: 0 2px 0 0;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 34%, transparent);
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 13%, transparent);
+  color: var(--dsw-alias-state-warn-label);
+  font: var(--dsw-font-xxs-12);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.annualButton:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 22%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 54%, transparent);
+  transform: translateY(-0.5px);
+}
+
+.annualButton:active {
+  transform: translateY(0);
+}
+
+.annualButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);
+  outline-offset: 1px;
+}
+
+.annualIcon {
+  flex: none;
+}
+
+.annualLabel {
+  line-height: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .annualButton {
+    transition: none;
+  }
+
+  .annualButton:hover {
+    transform: none;
+  }
+}
+
 .iconButton {
   flex: none;
   width: 30px;

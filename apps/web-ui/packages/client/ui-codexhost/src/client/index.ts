@@ -225,7 +225,7 @@ import { hostUpdateBadge, selfHostedRelayUpdateBadge } from "./update-badge-stor
 import { createPluginsNavigation, PLUGINS_PANEL_ID } from "./plugins-navigation.ts";
 import { webExtensionAppearance } from "./native-extensions/appearance.ts";
 import { watchAuthentication } from "./auth-watch.ts";
-import { watchReleaseAnnouncement } from "./release-announcement.ts";
+import { openWebAnnualReport, watchStartupPrompts } from "./annual-report-prompt.ts";
 import {
   ensureServiceWorker,
   isViewingNotificationTarget,
@@ -1854,6 +1854,7 @@ export function apply(ctx: ClientContext): void {
           inject: (): SettingsLauncherFace => ({
             connection: scope.get("connection") as ConnectionHandle,
             openSection: (id) => scope.settingsNavigation.openSection(id),
+            openAnnualReport: () => openWebAnnualReport({ locale, colorScheme }),
           }),
         },
         SettingsLauncher,
@@ -2440,12 +2441,10 @@ export function apply(ctx: ClientContext): void {
   );
   ctx.effect(
     () =>
-      watchReleaseAnnouncement({
-        connection: ctx.get("connection") as ConnectionHandle,
-        locale,
-        colorScheme,
-      }),
-    "ui-codexhost: release announcement",
+      watchStartupPrompts(ctx.get("connection") as ConnectionHandle, locale, colorScheme, () =>
+        t("annualReport.revisitHint"),
+      ),
+    "ui-codexhost: startup prompts",
   );
   const mobileClickHandlers: MobileNotificationClickHandlers = {
     lifetimeSignal: relatedLifetime.signal,

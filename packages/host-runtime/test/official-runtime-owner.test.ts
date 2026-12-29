@@ -2486,6 +2486,10 @@ describe("single official runtime owner", () => {
       await client.request("thread/read", { threadId, includeTurns: false });
       expect(f.owner.hasLiveActiveTurn(threadId)).toBe(true);
 
+      // Omitting includeTurns requests the same lightweight snapshot.
+      await client.request("thread/read", { threadId });
+      expect(f.owner.hasLiveActiveTurn(threadId)).toBe(true);
+
       await client.request("thread/turns/list", {
         threadId,
         limit: 1,

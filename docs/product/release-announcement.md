@@ -31,4 +31,4 @@
 
 ## 界面
 
-对话框实现在 `packages/renderer-extension/src/settings/release-announcement-dialog.ts`，Web 通过 `web-settings-entry` 复用同一个组件。带 `visualSvg` 的主题经 `release-announcement-svg.ts` 严格白名单静态 SVG 清洗（使用 `DOMParser` 与 `createElementNS`，拒绝脚本/事件属性/外链，仅放行 `--announcement-*` 与 `--settings-*` 主题令牌）后以左图右文排版呈现；配图缺失或未通过校验时自动降级为纯文本布局。用 `release-announcement.preview.html` 预览（需要先构建 `dist/web-settings.js`）。
+对话框实现在 `packages/renderer-extension/src/settings/release-announcement-dialog.ts`，Web 通过 `web-settings-entry` 复用同一个组件。带 `visualSvg` 的主题经 `release-announcement-svg.ts` 严格白名单静态 SVG 清洗（使用 `DOMParser` 与 `createElementNS`，拒绝脚本/事件属性/外链，仅放行 `--announcement-*` 与 `--settings-*` 主题令牌）后以左图右文排版呈现；配图缺失或未通过校验时自动降级为纯文本布局。贡献者行以紧凑圆形 GitHub 头像芯片展示，复用内置/缓存的贡献者快照并在离线或加载失败时平滑回退到莫兰迪首字母占位。用 `release-announcement.preview.html` 预览（需要先构建 `dist/web-settings.js`）。

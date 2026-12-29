@@ -45,10 +45,12 @@ import {
   type UsageColdLoadingView,
 } from "../usage/loading.js";
 import { summaryTiles } from "../usage/summary.js";
+import { sameNameMap, sleepAbortable } from "../usage/view-helpers.js";
 import { renderSessionsPanelView } from "../usage/sessions-panel.js";
 import type { ConsoleMessages } from "../messages.js";
 import { createModelPricesDialog } from "../model-prices.js";
 import { createUsageReceiptDialog } from "../receipt.js";
+import { createAnnualReportEntry } from "../annual-report/dialog.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
 import type {
   RendererSettingsPageDefinition,
@@ -120,32 +122,6 @@ interface QuerySession {
   readonly hostIds: readonly string[];
   readonly slots: Map<string, HostSlot>;
   hasPublished: boolean;
-}
-
-function sleepAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
-  if (signal.aborted) return Promise.resolve(false);
-  return new Promise((resolve) => {
-    const onAbort = (): void => {
-      window.clearTimeout(timer);
-      resolve(false);
-    };
-    const timer = window.setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve(!signal.aborted);
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-function sameNameMap(
-  left: ReadonlyMap<string, string>,
-  right: ReadonlyMap<string, string>,
-): boolean {
-  if (left.size !== right.size) return false;
-  for (const [key, value] of left) {
-    if (right.get(key) !== value) return false;
-  }
-  return true;
 }
 
 /** Console Host method that names the installed Harness plugins. */
@@ -554,9 +530,24 @@ export function createUsageStatisticsPage(
           creditsIndex,
         });
       });
-      function updateReceiptState(): void {
+      const updateReceiptState = (): void => {
         receiptButton.disabled = !canOpenPeriodReceipt();
-      }
+      };
+      const annualReport = createAnnualReportEntry({
+        document,
+        messages,
+        locale,
+        timeZone,
+        signal: mountController.signal,
+        request,
+        getTargets: () =>
+          usageHostIds(offeredHosts, view.hostId).map((hostId) => ({
+            hostId,
+            label: hostName(hostId),
+          })),
+        harnessName,
+        fallbackModelName: modelName,
+      });
       const header = h(
         document,
         "div",
@@ -570,6 +561,7 @@ export function createUsageStatisticsPage(
           updated,
           refresh,
           auto.element,
+          annualReport.button,
           receiptButton,
         ),
       );
@@ -2247,6 +2239,7 @@ export function createUsageStatisticsPage(
         header,
         prices.element,
         receiptDialog.element,
+        annualReport.dialog.element,
         filters,
         notices,
         body,

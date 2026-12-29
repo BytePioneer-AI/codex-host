@@ -1094,7 +1094,7 @@ export class OfficialRuntimeOwner {
           params.threadId,
           response.result.thread,
           snapshotOrdinal,
-          method === "thread/resume" ? params.excludeTurns !== true : params.includeTurns !== false,
+          method === "thread/resume" ? params.excludeTurns !== true : params.includeTurns === true,
         );
       }
       if (

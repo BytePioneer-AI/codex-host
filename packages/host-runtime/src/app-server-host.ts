@@ -717,6 +717,7 @@ import {
 import { ModelPriceCatalog } from "./model-prices.js";
 import { UsageMeasurementsStore } from "./usage-measurements-store.js";
 import { ObservedSessionUsage } from "./observed-session-usage.js";
+import type { AnnualReportService } from "./annual-report.js";
 import type { UsageStatistics, UsageStatisticsSource } from "./usage-statistics.js";
 import {
   CodexTurnProjector,
@@ -862,6 +863,7 @@ export interface AppServerHostOptions {
   modelPrices?: ModelPriceCatalog;
   /** Machine-wide usage statistics; one per runtime, read from the loaded Harness plugins. */
   usageStatistics?: UsageStatistics;
+  annualReport?: AnnualReportService;
   /** Persistent SWR cache for `purpose: "availability"` Harness inspections. */
   availabilityCache?: HarnessAvailabilityCache;
   /** Shared Harness Account snapshot cache; every Host of one runtime may share it. */
@@ -2553,6 +2555,7 @@ export class AppServerHost {
       launchSettings: this.#launchSettings,
       modelPrices: this.#modelPrices,
       usageStatistics: this.#options.usageStatistics,
+      annualReport: this.#options.annualReport,
       externalAdapters: this.#externalAdapters,
       probeCache: this.#probeCache,
       invalidateAvailability: (harnessId) => {

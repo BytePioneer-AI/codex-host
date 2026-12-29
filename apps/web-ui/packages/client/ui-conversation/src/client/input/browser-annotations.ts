@@ -18,12 +18,9 @@ import {
 } from "@codexhost/shared-contracts/browser-annotation";
 
 /** Outcome of attaching one picked browser element to a composer draft. */
-export interface AddBrowserAnnotationResult {
-  readonly added: boolean;
-  readonly updated: boolean;
-  readonly limitReached: boolean;
-  readonly id?: string;
-}
+export type AddBrowserAnnotationResult =
+  | { readonly status: "added" | "updated"; readonly id: string }
+  | { readonly status: "limit" | "invalid" };
 
 /** Outcome of merging failed-send browser elements into the live composer draft. */
 export interface MergeRestoredBrowserAnnotationsResult {
@@ -36,9 +33,7 @@ let uniqueAnnotationIdSeq = 0;
 /** Mint a unique client-local chip ID for restored or colliding browser annotations. */
 export function createUniqueBrowserAnnotationId(): string {
   const randomUuid = globalThis.crypto?.randomUUID?.();
-  if (typeof randomUuid === "string" && randomUuid !== "") {
-    return `browser-element-${randomUuid}`;
-  }
+  if (randomUuid) return `browser-element-${randomUuid}`;
   uniqueAnnotationIdSeq += 1;
   return `browser-element-local-${String(uniqueAnnotationIdSeq)}`;
 }
@@ -84,33 +79,19 @@ export function addBrowserAnnotationItem(
   readonly next: readonly BrowserElementAnnotation[];
   readonly result: AddBrowserAnnotationResult;
 } {
-  if (!isBrowserElementAnnotation(incoming)) {
-    return { next: list, result: { added: false, updated: false, limitReached: false } };
-  }
+  if (!isBrowserElementAnnotation(incoming)) return { next: list, result: { status: "invalid" } };
   const key = browserAnnotationKey(incoming);
-  const existingIndex = list.findIndex((item) => browserAnnotationKey(item) === key);
-  if (existingIndex >= 0) {
-    const existing = list[existingIndex]!;
-    const preservedNote = existing.note ?? incoming.note;
-    const updatedItem: BrowserElementAnnotation = withNormalizedNote(
-      { ...incoming, id: existing.id },
-      preservedNote,
-    );
-    const next = list.map((item, idx) => (idx === existingIndex ? updatedItem : item));
-    return {
-      next,
-      result: { added: false, updated: true, limitReached: false, id: existing.id },
-    };
-  }
-  if (list.length >= MAX_BROWSER_ANNOTATIONS) {
-    return { next: list, result: { added: false, updated: false, limitReached: true } };
-  }
-  const usedIds = new Set(list.map((item) => item.id));
-  const normalized = ensureUniqueId(withNormalizedNote(incoming, incoming.note), usedIds);
-  return {
-    next: [...list, normalized],
-    result: { added: true, updated: false, limitReached: false, id: normalized.id },
-  };
+  const index = list.findIndex((item) => browserAnnotationKey(item) === key);
+  const previous = list[index];
+  if (!previous && list.length >= MAX_BROWSER_ANNOTATIONS)
+    return { next: list, result: { status: "limit" } };
+
+  const chip = previous
+    ? { ...incoming, id: previous.id }
+    : ensureUniqueId(incoming, new Set(list.map((item) => item.id)));
+  const next = list.slice();
+  next[previous ? index : next.length] = withNormalizedNote(chip, previous?.note ?? chip.note);
+  return { next, result: { status: previous ? "updated" : "added", id: chip.id } };
 }
 
 /** Append a batch of browser element annotations (e.g. queue edit or cancel restore). */
@@ -118,12 +99,10 @@ export function addBrowserAnnotationItems(
   list: readonly BrowserElementAnnotation[],
   incoming: readonly BrowserElementAnnotation[],
 ): readonly BrowserElementAnnotation[] {
-  let next = list;
-  for (const item of incoming) {
-    const step = addBrowserAnnotationItem(next, item);
-    next = step.next;
-  }
-  return next;
+  return incoming.reduce<readonly BrowserElementAnnotation[]>(
+    (draft, item) => addBrowserAnnotationItem(draft, item).next,
+    list,
+  );
 }
 
 /**
@@ -137,7 +116,7 @@ export function tryAddBrowserAnnotationItems(
   let next = list;
   for (const item of incoming) {
     const step = addBrowserAnnotationItem(next, item);
-    if (step.result.limitReached) return null;
+    if (step.result.status === "limit") return null;
     next = step.next;
   }
   return next;
@@ -183,52 +162,36 @@ export function mergeRestoredBrowserAnnotations(
   current: readonly BrowserElementAnnotation[],
 ): MergeRestoredBrowserAnnotationsResult {
   if (restored.length === 0) return { annotations: current, droppedCount: 0 };
-  const preservedCurrent: BrowserElementAnnotation[] = [];
-  const currentIndexByKey = new Map<string, number>();
-  const usedIds = new Set<string>();
+  const live = new Map<string, BrowserElementAnnotation>();
+  const ids = new Set<string>();
+  function reserve(item: BrowserElementAnnotation) {
+    const chip = ensureUniqueId(item, ids);
+    ids.add(chip.id);
+    return chip;
+  }
   for (const item of current) {
     if (!isBrowserElementAnnotation(item)) continue;
     const key = browserAnnotationKey(item);
-    if (currentIndexByKey.has(key)) continue;
-    const unique = ensureUniqueId(item, usedIds);
-    usedIds.add(unique.id);
-    currentIndexByKey.set(key, preservedCurrent.length);
-    preservedCurrent.push(unique);
-    if (preservedCurrent.length === MAX_BROWSER_ANNOTATIONS) break;
+    if (!live.has(key)) live.set(key, reserve(item));
+    if (live.size === MAX_BROWSER_ANNOTATIONS) break;
   }
 
-  let remaining = Math.max(0, MAX_BROWSER_ANNOTATIONS - preservedCurrent.length);
-  const acceptedRestored: BrowserElementAnnotation[] = [];
-  const seenRestored = new Set<string>();
+  const prefix: BrowserElementAnnotation[] = [];
+  const seen = new Set<string>();
   let droppedCount = 0;
-
   for (const item of restored) {
     if (!isBrowserElementAnnotation(item)) continue;
     const key = browserAnnotationKey(item);
-    if (seenRestored.has(key)) continue;
-    seenRestored.add(key);
-    const existingIndex = currentIndexByKey.get(key);
-    if (existingIndex !== undefined) {
-      const existing = preservedCurrent[existingIndex]!;
-      if (existing.note === undefined && item.note !== undefined) {
-        preservedCurrent[existingIndex] = withNormalizedNote(existing, item.note);
-      }
-      continue;
-    }
-    if (remaining > 0) {
-      const unique = ensureUniqueId(item, usedIds);
-      usedIds.add(unique.id);
-      acceptedRestored.push(unique);
-      remaining -= 1;
-    } else {
-      droppedCount += 1;
-    }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const staged = live.get(key);
+    if (staged) {
+      if (staged.note === undefined && item.note !== undefined)
+        live.set(key, withNormalizedNote(staged, item.note));
+    } else if (ids.size < MAX_BROWSER_ANNOTATIONS) prefix.push(reserve(item));
+    else droppedCount++;
   }
-
-  return {
-    annotations: [...acceptedRestored, ...preservedCurrent],
-    droppedCount,
-  };
+  return { annotations: prefix.concat([...live.values()]), droppedCount };
 }
 
 /** Compose the final prompt text with optional leading response annotations and trailing browser elements. */

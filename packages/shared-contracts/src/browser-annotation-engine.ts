@@ -35,105 +35,174 @@ function createElementTools(limits: typeof BROWSER_ANNOTATION_LIMITS) {
 
   function isSensitiveFieldHint(value: unknown): boolean {
     if (typeof value !== "string") return false;
-    const words = value
-      .replace(/(?<=[A-Z])(?=[A-Z][a-z])|(?<=[a-z])(?=[A-Z])|(?<=[a-zA-Z])(?=\d)/gu, " ")
-      .replace(/[^A-Za-z0-9]+/gu, " ");
-    return /\b(?:pass ?(?:word|wd|code|phrase)|pwd|secret|token|api ?key|access ?key|private ?key|auth ?code|otp|totp|2fa|mfa|pin|cvv|cvc|ssn|social ?security|credit ?card|card ?number)\b/iu.test(
-      words,
+    const normalized = value.normalize("NFKC");
+    const compact = normalized.toLowerCase().replace(/[^\p{L}\d]/gu, "");
+    const words = normalized
+      .replace(/([A-Z]+)([A-Z][a-z])/gu, "$1 $2")
+      .replace(/([a-z])([A-Z])/gu, "$1 $2");
+    return (
+      privacyGroups.some((group) => group.some((hint) => compact.includes(hint))) ||
+      /(?:^|[^a-z])pin(?:$|[^a-z])/iu.test(words)
     );
   }
 
+  const privacyGroups = [
+    [
+      "credential",
+      "secret",
+      "password",
+      "passwd",
+      "passphrase",
+      "passcode",
+      "pwd",
+      "token",
+      "apikey",
+      "privatekey",
+      "accesskey",
+      "密码",
+      "密钥",
+    ],
+    [
+      "cardnumber",
+      "creditcard",
+      "debitcard",
+      "ccnumber",
+      "ccname",
+      "ccexp",
+      "cccsc",
+      "cvc",
+      "cvv",
+      "iban",
+      "socialsecurity",
+      "ssn",
+      "卡号",
+      "身份证",
+    ],
+    [
+      "verificationcode",
+      "onetime",
+      "otp",
+      "mfa",
+      "2fa",
+      "authcode",
+      "securitycode",
+      "smscode",
+      "验证码",
+    ],
+  ];
   function isSensitiveInputDescriptor(field: InputDescriptor): boolean {
+    if (
+      typeof field.type === "string" &&
+      ["file", "hidden", "password"].includes(field.type.trim().toLowerCase())
+    )
+      return true;
+    // Only generic completion modes are safe; semantic tokens may identify personal data.
+    if (
+      typeof field.autocomplete === "string" &&
+      !["", "off", "on"].includes(field.autocomplete.trim().toLowerCase())
+    )
+      return true;
+    return [
+      field.id,
+      field.domId,
+      field.selector,
+      field.name,
+      field.title,
+      field.placeholder,
+      field.ariaLabel,
+      field.accessibleName,
+    ].some(isSensitiveFieldHint);
+  }
+
+  function permitsValue(tag: string, type: unknown): boolean {
     return (
-      (typeof field.type === "string" && /^(password|hidden|file)$/iu.test(field.type.trim())) ||
-      (typeof field.autocomplete === "string" &&
-        /(?:^|\s)(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp(?:-month|-year)?)(?:\s|$)/iu.test(
-          field.autocomplete,
-        )) ||
-      [
-        field.name,
-        field.id,
-        field.domId,
-        field.placeholder,
-        field.ariaLabel,
-        field.accessibleName,
-        field.title,
-        field.selector,
-      ].some(isSensitiveFieldHint)
+      tag === "input" &&
+      (type == null ||
+        (typeof type === "string" && ["text", "search"].includes(type.toLowerCase())))
     );
   }
 
   function cssEscapeIdent(value: string): string {
-    return value.replace(/[\0-\x1f\x7f]|^-?\d|^-$|[^a-zA-Z0-9_\u0080-\u{10ffff}-]/gu, (ch) => {
-      if (ch === "\0") return "\uFFFD";
-      if (ch.length === 2) return "-\\" + ch.charCodeAt(1).toString(16) + " ";
-      if (/[\0-\x1f\x7f0-9]/u.test(ch)) return "\\" + ch.charCodeAt(0).toString(16) + " ";
-      return "\\" + ch;
-    });
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value);
+    return Array.from(value, (char, i) => {
+      const n = char.codePointAt(0)!;
+      if (!n) return "�";
+      const leadingDigit = /\d/u.test(char) && (i === 0 || (i === 1 && value[0] === "-"));
+      if (leadingDigit || n < 32 || n === 127) return `\\${n.toString(16)} `;
+      return n >= 128 || (value !== "-" && /[\w-]/u.test(char)) ? char : `\\${char}`;
+    }).join("");
   }
 
   function cssEscapeAttrValue(value: string): string {
-    return value.replace(/["\\\0-\x1f\x7f]/gu, (ch) => {
-      if (ch === "\0") return "\uFFFD";
-      return ch === '"' || ch === "\\" ? "\\" + ch : "\\" + ch.charCodeAt(0).toString(16) + " ";
-    });
+    return value
+      .replaceAll("\u0000", "�")
+      .replace(/["\\]/gu, "\\$&")
+      .replace(/[\u0001-\u001f\u007f]/gu, (c) => `\\${c.charCodeAt(0).toString(16)} `);
   }
 
   function isStableClassName(name: string): boolean {
     return (
-      name.length > 0 &&
-      name.length <= 64 &&
-      !/^(?:css-|sc-|jsx-|jss\d|emotion-|makeStyles-|[a-f\d]{6,}$)|[_-](?=[a-z\d]*\d)[a-z\d]{5,}$|[a-f\d]{8,}|\d{5,}/iu.test(
-        name,
-      ) &&
-      !/^(?=.*[A-Z])(?=.*[a-z])[a-zA-Z]{5,10}$/u.test(name)
+      name.length <= limits.token &&
+      /^[a-z][a-z_-]*$/u.test(name) &&
+      !/^(css|emotion|jsx|sc|jss)[_-]/u.test(name) &&
+      !/[a-f]{8}/u.test(name)
     );
   }
 
   function buildStableSelector(element: Element): string {
     const root = element.getRootNode() as ParentNode;
-    const path: string[] = [];
-    let current: Element | null = element;
-    for (let depth = 0; current && depth < 6; depth++, current = current.parentElement) {
-      const tag = cssEscapeIdent(current.localName);
-      const candidates: string[] = [];
-      if (current.id) candidates.push("#" + cssEscapeIdent(current.id));
-      for (const key of [
+    if (root === element) return "";
+    let suffix = "";
+    function unique(path: string) {
+      if (path.length > limits.detail) return false;
+      try {
+        const matches = root.querySelectorAll(path);
+        return matches.length === 1 && matches[0] === element;
+      } catch {
+        return false;
+      }
+    }
+    for (let node: Element | null = element; node; node = node.parentElement) {
+      const tag = cssEscapeIdent(node.localName);
+      if (node.id && node.id.length <= limits.detail) {
+        const byId = `#${cssEscapeIdent(node.id)}${suffix}`;
+        if (unique(byId)) return byId;
+      }
+      for (const attr of [
         "data-testid",
-        "data-test",
         "data-qa",
+        "data-test",
         "name",
         "aria-label",
-        "placeholder",
-        "title",
-        "alt",
         "role",
         "href",
       ]) {
-        const value = current.getAttribute(key);
-        if (!value || (key === "href" && current.localName !== "a")) continue;
-        const prefix = key.startsWith("data-") ? "" : tag;
-        candidates.push(`${prefix}[${key}="${cssEscapeAttrValue(value)}"]`);
+        const hint = node.getAttribute(attr);
+        if (
+          !hint ||
+          hint.length > limits.label ||
+          (attr === "href" && (node.localName !== "a" || /^(javascript|data):/iu.test(hint.trim())))
+        )
+          continue;
+        const path = `${attr.startsWith("data-") ? "" : tag}[${attr}="${cssEscapeAttrValue(hint)}"]${suffix}`;
+        if (unique(path)) return path;
       }
-      const classes = Array.from(current.classList).filter(isStableClassName).slice(0, 2);
-      if (classes.length) candidates.push(tag + "." + classes.map(cssEscapeIdent).join("."));
-      for (const candidate of candidates) {
-        const selector = [candidate, ...path].join(" > ");
-        if (selector.length <= limits.selector && root.querySelectorAll(selector).length === 1)
-          return selector;
+      for (const name of Array.from(node.classList).filter(isStableClassName).slice(0, 3)) {
+        const path = `${tag}.${name}${suffix}`;
+        if (unique(path)) return path;
       }
-      let part = tag;
-      const parent: Element | null = current.parentElement;
-      if (parent) {
-        const siblings = Array.from(parent.children).filter(
-          (child) => child.localName === current?.localName,
-        );
-        if (siblings.length > 1) part += `:nth-of-type(${siblings.indexOf(current) + 1})`;
+      if (unique(tag + suffix)) return tag + suffix;
+      let index = 1;
+      for (let prev = node.previousElementSibling; prev; prev = prev.previousElementSibling) {
+        if (prev.localName === node.localName) index++;
       }
-      if ([part, ...path].join(" > ").length > limits.selector) break;
-      path.unshift(part);
+      const segment = `${tag}:nth-of-type(${index})${suffix}`;
+      if (unique(segment)) return segment;
+      if (segment.length >= limits.detail) break;
+      suffix = ` > ${segment}`;
     }
-    return path.join(" > ") || cssEscapeIdent(element.localName).slice(0, limits.selector);
+    // Never attach a truncated path that could identify a different node.
+    return "";
   }
 
   function implicitRoleOf(element: Element): string | null {
@@ -202,61 +271,135 @@ function createElementTools(limits: typeof BROWSER_ANNOTATION_LIMITS) {
   }
 
   const hidden = '[hidden], [aria-hidden="true" i]';
+  const controls = 'input, textarea, select, [contenteditable]:not([contenteditable="false" i])';
+  const excluded = `${hidden}, ${controls}, script, style, template, noscript`;
+
   function sensitiveElement(element: Element): boolean {
-    let ancestor: Element | undefined = element;
-    while (ancestor) {
-      if (ancestor.closest(hidden)) return true;
-      const root = ancestor.getRootNode();
-      ancestor = root.nodeType === 11 ? (root as ShadowRoot).host : undefined;
+    let node: Element | null = element;
+    while (node) {
+      if (node.matches(hidden) || (node !== element && node.matches(controls))) return true;
+      if (
+        node === element &&
+        isSensitiveInputDescriptor({
+          id: node.id,
+          type: node.getAttribute("type"),
+          placeholder: node.getAttribute("placeholder"),
+          name: node.getAttribute("name"),
+          autocomplete: node.getAttribute("autocomplete"),
+          ariaLabel: node.getAttribute("aria-label"),
+          title: node.getAttribute("title"),
+        })
+      )
+        return true;
+      node = node.parentElement ?? (node.getRootNode() as ShadowRoot).host ?? null;
     }
-    return isSensitiveInputDescriptor({
-      type: element.getAttribute("type"),
-      autocomplete: element.getAttribute("autocomplete"),
-      name: element.getAttribute("name"),
-      id: element.id,
-      placeholder: element.getAttribute("placeholder"),
-      ariaLabel: element.getAttribute("aria-label"),
-      title: element.getAttribute("title"),
-    });
+    const labelledBy = element.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      const root = element.getRootNode() as Document | ShadowRoot;
+      if (
+        labelledBy
+          .split(/\s+/u)
+          .some((id) => isSensitiveFieldHint(root.getElementById?.(id)?.textContent))
+      )
+        return true;
+    }
+    const labels = (element as HTMLInputElement).labels;
+    return !!labels && Array.from(labels).some((label) => isSensitiveFieldHint(label.textContent));
   }
 
   function visibleText(element: Element): string | null {
-    let source = element;
-    const remove = `input, textarea, select, script, style, ${hidden}`;
-    if (element.querySelector(remove)) {
-      source = element.cloneNode(true) as Element;
-      source.querySelectorAll(remove).forEach((child) => child.remove());
+    const view = element.ownerDocument.defaultView;
+    const filter = view?.NodeFilter;
+    if (!view || !filter) return null;
+    const computed =
+      typeof view.getComputedStyle === "function"
+        ? (el: Element) => view.getComputedStyle(el)
+        : null;
+    function isNotRendered(el: Element): boolean {
+      if (!computed) return false;
+      const style = computed(el);
+      return style.display === "none" || style.contentVisibility === "hidden";
     }
-    return truncateVisibleText(
-      (source as HTMLElement).innerText ?? source.textContent,
-      limits.text,
+    for (
+      let node: Element | null = element;
+      node;
+      node = node.parentElement ?? (node.getRootNode() as ShadowRoot).host ?? null
+    ) {
+      if (isNotRendered(node)) return null;
+    }
+    const walker = element.ownerDocument.createTreeWalker(
+      element,
+      filter.SHOW_ELEMENT | filter.SHOW_TEXT,
+      {
+        acceptNode(node) {
+          if (node.nodeType === 3) {
+            const parent = node.parentElement;
+            if (computed && parent) {
+              const visibility = computed(parent).visibility;
+              if (visibility === "hidden" || visibility === "collapse") {
+                return filter.FILTER_REJECT;
+              }
+            }
+            return filter.FILTER_ACCEPT;
+          }
+          const el = node as Element;
+          return el.matches(excluded) || isNotRendered(el)
+            ? filter.FILTER_REJECT
+            : filter.FILTER_SKIP;
+        },
+      },
     );
+    let text = "";
+    while (text.length < limits.detail && walker.nextNode()) {
+      const part = truncateVisibleText(walker.currentNode.nodeValue, limits.detail);
+      if (part) text += (text ? " " : "") + part;
+    }
+    return text.slice(0, limits.detail) || null;
+  }
+
+  function readAttributes(source: Record<string, unknown>, allowValue: boolean) {
+    const result: Partial<Record<keyof BrowserElementAttributes, string>> = {};
+    for (const key of ["title", "alt", "placeholder", "type", "href", "value"] as const) {
+      if (key === "value" && !allowValue) continue;
+      const value = truncateVisibleText(
+        source[key],
+        key === "type" || key === "value" ? limits.token : limits.label,
+      );
+      if (!value || (key === "href" && /^(javascript|data):/iu.test(value.replace(/\s/gu, ""))))
+        continue;
+      result[key] = value;
+    }
+    return result;
   }
 
   function extractElementMetadata(element: Element): ElementMetadata {
     const page = element.ownerDocument;
     const view = page.defaultView;
-    const tag = element.localName.slice(0, limits.tag);
-    const sensitive = sensitiveElement(element);
-    const control = element.matches("input, textarea, select");
-    const attributes: Partial<Record<keyof BrowserElementAttributes, string>> = {};
-    for (const key of ["href", "alt", "placeholder", "title", "type"] as const) {
-      const value = truncateVisibleText(element.getAttribute(key), limits.attribute);
-      if (value && (key !== "href" || !/^javascript:/iu.test(value))) attributes[key] = value;
-    }
-    if (control && !sensitive) {
-      const value = truncateVisibleText((element as HTMLInputElement).value, limits.value);
-      if (value) attributes.value = value;
-    }
-    const text = sensitive || control ? null : visibleText(element);
+    const tag = element.localName.slice(0, limits.token);
+    const selector = buildStableSelector(element);
+    const sensitive = sensitiveElement(element) || isSensitiveFieldHint(selector);
+    const type = element.getAttribute("type");
+    const allowValue = !sensitive && permitsValue(tag, type);
+    const attributes = readAttributes(
+      {
+        type,
+        href: element.getAttribute("href"),
+        title: element.getAttribute("title"),
+        alt: element.getAttribute("alt"),
+        placeholder: element.getAttribute("placeholder"),
+        value: allowValue ? (element as HTMLInputElement).value : null,
+      },
+      allowValue,
+    );
+    const text = sensitive || element.matches(excluded) ? null : visibleText(element);
     const role =
-      truncateVisibleText(element.getAttribute("role"), limits.role) ?? implicitRoleOf(element);
+      truncateVisibleText(element.getAttribute("role"), limits.token) ?? implicitRoleOf(element);
     const accessibleName = truncateVisibleText(
       element.getAttribute("aria-label") ||
         attributes.alt ||
         attributes.title ||
-        (role === "button" || role === "link" ? text : null),
-      limits.accessibleName,
+        (["button", "link"].includes(role ?? "") ? text : null),
+      limits.label,
     );
     const { x, y, width, height } = element.getBoundingClientRect();
     return {
@@ -267,9 +410,9 @@ function createElementTools(limits: typeof BROWSER_ANNOTATION_LIMITS) {
       accessibleName,
       attributes,
       url: page.URL.slice(0, limits.url),
-      pageTitle: truncateVisibleText(page.title, limits.pageTitle),
-      domId: truncateVisibleText(element.id, limits.domId),
-      selector: buildStableSelector(element),
+      pageTitle: truncateVisibleText(page.title, limits.label),
+      domId: truncateVisibleText(element.id, limits.label),
+      selector,
       rect: {
         x: Math.round(x),
         y: Math.round(y),
@@ -281,6 +424,8 @@ function createElementTools(limits: typeof BROWSER_ANNOTATION_LIMITS) {
   }
 
   return {
+    permitsValue,
+    readAttributes,
     truncateVisibleText,
     isSensitiveFieldHint,
     isSensitiveInputDescriptor,
@@ -293,6 +438,7 @@ function createElementTools(limits: typeof BROWSER_ANNOTATION_LIMITS) {
   };
 }
 
+const tools = createElementTools(BROWSER_ANNOTATION_LIMITS);
 export const {
   truncateVisibleText,
   isSensitiveFieldHint,
@@ -303,7 +449,7 @@ export const {
   buildStableSelector,
   implicitRoleOf,
   extractElementMetadata,
-} = createElementTools(BROWSER_ANNOTATION_LIMITS);
+} = tools;
 
 interface AnnotationOptions {
   readonly tabId?: string;
@@ -338,26 +484,30 @@ export function sanitizeAnnotatedPayload(
   const limits = BROWSER_ANNOTATION_LIMITS;
   const url = raw.url ?? fallbackUrl;
   if (typeof url !== "string" || !isAnnotatableBrowserUrl(url)) return null;
-  const tag = truncateVisibleText(raw.tag, limits.tag);
-  const selector =
-    typeof raw.selector === "string" ? raw.selector.trim().slice(0, limits.selector) : "";
-  if (!tag || !selector) return null;
+  const tag = truncateVisibleText(raw.tag, limits.token)?.toLowerCase();
+  const selector = typeof raw.selector === "string" ? raw.selector.trim() : "";
+  if (!tag || !selector || selector.length > limits.detail) return null;
   const attrs = record(raw.attributes) ? raw.attributes : {};
   const sensitive =
     raw.sensitive === true ||
     raw.hidden === true ||
-    raw.ariaHidden === "true" ||
+    raw.ariaHidden === true ||
+    (typeof raw.ariaHidden === "string" && raw.ariaHidden.toLowerCase() === "true") ||
+    raw.contentEditable === true ||
+    typeof raw.contentEditable === "string" ||
+    raw.contenteditable !== undefined ||
+    attrs.contenteditable !== undefined ||
+    attrs.contentEditable !== undefined ||
+    attrs.hidden !== undefined ||
+    attrs["aria-hidden"] !== undefined ||
+    isSensitiveFieldHint(attrs["aria-label"]) ||
+    isSensitiveFieldHint(raw["aria-label"]) ||
     isSensitiveInputDescriptor(raw) ||
     isSensitiveInputDescriptor(attrs);
-  const attributes: Partial<Record<keyof BrowserElementAttributes, string>> = {};
-  for (const key of ["href", "alt", "placeholder", "title", "type", "value"] as const) {
-    if (key === "value" && sensitive) continue;
-    const value = truncateVisibleText(
-      attrs[key],
-      key === "value" ? limits.value : limits.attribute,
-    );
-    if (value && (key !== "href" || !/^javascript:/iu.test(value))) attributes[key] = value;
-  }
+  const attributes = tools.readAttributes(
+    attrs,
+    !sensitive && tools.permitsValue(tag, attrs.type) && tools.permitsValue(tag, raw.type),
+  );
   const rect = record(raw.rect) ? raw.rect : {};
   const viewport = record(raw.viewport) ? raw.viewport : {};
   const item: BrowserElementAnnotation = {
@@ -365,15 +515,18 @@ export function sanitizeAnnotatedPayload(
     ...(options.tabId === undefined ? {} : { tabId: options.tabId }),
     url: url.slice(0, limits.url),
     pageTitle:
-      truncateVisibleText(raw.pageTitle, limits.pageTitle) ??
-      truncateVisibleText(fallbackTitle, limits.pageTitle),
+      truncateVisibleText(raw.pageTitle, limits.label) ??
+      truncateVisibleText(fallbackTitle, limits.label),
     tag,
     selector,
     attributes,
-    domId: truncateVisibleText(raw.domId, limits.domId),
-    role: truncateVisibleText(raw.role, limits.role),
-    accessibleName: truncateVisibleText(raw.accessibleName, limits.accessibleName),
-    text: sensitive ? null : truncateVisibleText(raw.text, limits.text),
+    domId: truncateVisibleText(raw.domId, limits.label),
+    role: truncateVisibleText(raw.role, limits.token),
+    accessibleName: truncateVisibleText(raw.accessibleName, limits.label),
+    text:
+      sensitive || ["input", "textarea", "select"].includes(tag)
+        ? null
+        : truncateVisibleText(raw.text, limits.detail),
     rect: {
       x: coordinate(rect.x, Number.MIN_SAFE_INTEGER),
       y: coordinate(rect.y, Number.MIN_SAFE_INTEGER),
@@ -440,17 +593,25 @@ function installPicker(token: string, tools: ReturnType<typeof createElementTool
   style.textContent = `
     [hidden] { display: none !important; }
     div { position: fixed; box-sizing: border-box; pointer-events: none; }
-    .hover { border: 2px solid #0060e2; background: rgba(0,96,226,0.12); }
-    .flash { border: 2px solid #f2581b; background: rgba(242,88,27,.15);
-      animation: fade 420ms ease-out 140ms forwards; }
-    @keyframes fade { to { opacity: 0; } }
-    .ruler { padding: 4px 8px; background: #202124; color: white; border-radius: 5px;
-      font: 12px/16px system-ui, sans-serif; white-space: nowrap; max-width: calc(100vw - 8px);
-      overflow: hidden; text-overflow: ellipsis; box-shadow: 0 2px 6px #0003; }`;
+    .hover { outline: 1px dashed #252b30; outline-offset: 1px; box-shadow: 0 0 0 2px #ffffffbf; }
+    .flash { outline: 2px solid #10936b; background: #23b88429;
+      animation: confirm 280ms cubic-bezier(.22,.75,.35,1) both; }
+    @keyframes confirm { 45% { opacity: 1; } to { opacity: 0; transform: scale(1.015); } }
+    @media (prefers-reduced-motion: reduce) { .flash { animation-name: still; } }
+    @keyframes still { to { opacity: 0; } }
+    .ruler { display: flex; align-items: center; gap: 8px; padding: 3px 10px;
+      background: #252b30; color: white; border-radius: 999px; border: 1px solid #ffffff50;
+      font: 12px/16px system-ui, sans-serif; white-space: nowrap; max-width: calc(100vw - 8px); }
+    .ruler span { overflow: hidden; text-overflow: ellipsis; }
+    .ruler small { font: inherit; font-variant-numeric: tabular-nums; color: #d1d8df;
+      border-left: 1px solid #ffffff45; padding-left: 8px; }`;
   const hover = document.createElement("div");
   hover.className = "hover";
   const ruler = document.createElement("div");
   ruler.className = "ruler";
+  const caption = document.createElement("span");
+  const dimensions = document.createElement("small");
+  ruler.append(caption, dimensions);
   root.append(style, hover, ruler);
   document.documentElement.append(cursor, host);
 
@@ -490,7 +651,8 @@ function installPicker(token: string, tools: ReturnType<typeof createElementTool
       target.localName + (target.id ? "#" + target.id : ""),
       28,
     );
-    ruler.textContent = `${label}   ${Math.round(rect.width)} × ${Math.round(rect.height)}`;
+    caption.textContent = label;
+    dimensions.textContent = `${Math.round(rect.width)} × ${Math.round(rect.height)}`;
     hover.hidden = ruler.hidden = false;
     const { width, height } = ruler.getBoundingClientRect();
     const top = rect.top >= height + 8 ? rect.top - height - 4 : rect.bottom + 4;
@@ -512,6 +674,7 @@ function installPicker(token: string, tools: ReturnType<typeof createElementTool
     const target = targetAt(event.clientX, event.clientY);
     if (!target) return;
     const element = tools.extractElementMetadata(target);
+    if (!element.selector) return;
     const flash = document.createElement("div");
     flash.className = "flash";
     place(flash, target.getBoundingClientRect());
@@ -576,7 +739,8 @@ export function buildBrowserAnnotateTeardownScript(): string {
 
 export function buildBrowserAnnotateInstallScript(token: string): string {
   const tools = `(${createElementTools.toString()})(${JSON.stringify(BROWSER_ANNOTATION_LIMITS)})`;
-  return `${buildBrowserAnnotateTeardownScript()};\n(${installPicker.toString()})(${JSON.stringify(token)}, ${tools})`;
+  // tsx/esbuild keepNames can emit __name calls inside serialized function bodies.
+  return `${buildBrowserAnnotateTeardownScript()};\n((__name) => (${installPicker.toString()})(${JSON.stringify(token)}, ${tools}))(fn => fn)`;
 }
 
 export interface BrowserCdpTransport {

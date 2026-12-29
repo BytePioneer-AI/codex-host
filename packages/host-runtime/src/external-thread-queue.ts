@@ -324,13 +324,26 @@ export class ExternalThreadQueue {
       dispatch: () => {
         dispatched = true;
       },
-      failed: (refused: boolean) => {
+      failed: async (refused: boolean) => {
         const pending = this.#starting.delete(itemId);
         if (dispatched && !refused) {
           this.preventAutomaticStart(threadId, itemId);
           return true;
         }
-        if (pending) this.#persist(threadId);
+        if (pending && refused) {
+          // Flush only waits for existing writes. Re-save the current snapshot once
+          // on failure so a transient write error cannot strand a refused item.
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              this.#persist(threadId);
+              await this.flush(threadId);
+              return false;
+            } catch {
+              if (attempt === 1)
+                throw new ExternalQueueError(-32072, "Cannot save queued input after refusal");
+            }
+          }
+        } else if (pending) this.#persist(threadId);
         return false;
       },
     };

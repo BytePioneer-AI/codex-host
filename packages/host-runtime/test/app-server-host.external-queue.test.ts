@@ -9,11 +9,12 @@ import type {
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { harnessIdSchema } from "@codexhost/shared-contracts";
+import { harnessCommandDescriptorSchema, harnessIdSchema } from "@codexhost/shared-contracts";
 
 import { ExternalThreadQueue } from "../src/external-thread-queue.js";
 import {
   FileExternalThreadQueueStore,
+  type PersistedExternalThreadQueue,
   externalThreadQueuePath,
 } from "../src/external-thread-queue-store.js";
 import { formatUiCardsFirstTurnPrompt } from "../src/ui-cards-prompt.js";
@@ -49,7 +50,7 @@ async function restartWithUnloadedPiThread() {
 }
 
 describe("External Thread follow-up queue", () => {
-  it.each(["unknown", "refused", "unwritable"])(
+  it.each(["unknown", "refused", "unwritable", "unwritable-command"])(
     "protects a queued start across update recovery (%s)",
     async (outcome) => {
       const fixture = createFixture();
@@ -57,8 +58,25 @@ describe("External Thread follow-up queue", () => {
         const threadId = await startPiThread(fixture);
         const session = fixture.adapter.sessions[0];
         if (!session) throw new Error("Missing fake session");
+        const command = outcome === "unwritable-command";
+        const unwritable = outcome === "unwritable" || command;
+        const runCommand = vi.fn(async () => {
+          throw new Error("Unexpected dispatch");
+        });
+        if (command) {
+          const review = harnessCommandDescriptorSchema.parse({
+            id: "fake.review",
+            invocation: "/review",
+            label: "Review",
+            argumentMode: "text",
+          });
+          session.commands = {
+            list: async () => ({ ok: true, value: { commands: [review] } }),
+            execute: runCommand,
+          };
+        }
         const files = new FileExternalThreadQueueStore(fixture.mappingStoreDirectory);
-        if (outcome === "unwritable") {
+        if (unwritable) {
           // A directory at the queue file path makes atomic publication fail even as admin.
           await mkdir(externalThreadQueuePath(fixture.mappingStoreDirectory, threadId), {
             recursive: true,
@@ -66,7 +84,7 @@ describe("External Thread follow-up queue", () => {
         }
         const added = await fixture.host.handleClientRequest("thread/queue/add", {
           threadId,
-          input: text("deliver once"),
+          input: text(command ? "/review changes" : "deliver once"),
           clientUserMessageId: "once",
         });
         const { id } = (added.result as { queuedSubmission: { id: string } }).queuedSubmission;
@@ -86,9 +104,10 @@ describe("External Thread follow-up queue", () => {
           queuedSubmissionId: id,
         });
         expect(result).toHaveProperty("error");
-        expect(execute).toHaveBeenCalledTimes(outcome === "unwritable" ? 0 : 1);
-        expect(protectedAtDispatch).toBe(outcome !== "unwritable");
-        if (outcome === "unwritable") {
+        expect(runCommand).not.toHaveBeenCalled();
+        expect(execute).toHaveBeenCalledTimes(unwritable ? 0 : 1);
+        expect(protectedAtDispatch).toBe(!unwritable);
+        if (unwritable) {
           expect(result).toMatchObject({
             error: { code: -32072, message: "Cannot save queued input before starting" },
           });
@@ -108,6 +127,37 @@ describe("External Thread follow-up queue", () => {
       }
     },
   );
+
+  it("waits for the refusal to persist and surfaces a failed retry", async () => {
+    const failedWrites: (PersistedExternalThreadQueue | null | undefined)[] = [];
+    let pending: PersistedExternalThreadQueue | null | undefined;
+    let full = false;
+    const queue = new ExternalThreadQueue({
+      persistence: {
+        loadAll: async () => [],
+        save: (_, record) => {
+          pending = structuredClone(record);
+        },
+        flush: async (threadId) => {
+          const record = pending;
+          pending = undefined;
+          if (full) {
+            failedWrites.push(threadId === "thread" ? record : undefined);
+            throw new Error("Disk full");
+          }
+        },
+      },
+    });
+    const item = queue.add("thread", text("send once"));
+    const guard = queue.guardStart("thread", item.id);
+    await guard.prepare();
+    guard.dispatch();
+    full = true;
+    await expect(Promise.resolve(guard.failed(true))).rejects.toMatchObject({ code: -32072 });
+    const released = { version: 1, threadId: "thread", items: [item], pausedReason: null };
+    expect(failedWrites).toEqual([released, released]);
+    expect(queue.head("thread")).toEqual(item);
+  });
 
   it.each(["alone", "later", "write"])("restores queue head (%s)", async (phase) => {
     const sharedHarnessEnablement = new HarnessEnablementStore();

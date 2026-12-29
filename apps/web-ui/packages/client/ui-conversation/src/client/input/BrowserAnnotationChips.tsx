@@ -100,13 +100,7 @@ function BrowserElementHoverBody({
   return (
     <>
       <div className={css.previewPage}>
-        <UiIcon
-          icon={GlobeIcon}
-          size={12}
-          strokeWidth={1.65}
-          className={css.previewGlobe}
-          aria-hidden="true"
-        />
+        <UiIcon icon={GlobeIcon} size={12} className={css.previewGlobe} aria-hidden="true" />
         <div className={css.previewPageMeta}>
           {item.pageTitle && <div className={css.previewPageTitle}>{item.pageTitle}</div>}
           <div className={css.previewUrl}>{item.url}</div>
@@ -297,7 +291,7 @@ function BrowserAnnotationPopover({
                 title={t("browserAnnotation.removeAction")}
                 onClick={onRemove}
               >
-                <UiIcon icon={TrashBinTrashIcon} size={13} strokeWidth={1.65} aria-hidden="true" />
+                <UiIcon icon={TrashBinTrashIcon} size={13} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -306,7 +300,7 @@ function BrowserAnnotationPopover({
                 title={t("browserAnnotation.cancel")}
                 onClick={onCancel}
               >
-                <UiIcon icon={CloseIcon} size={13} strokeWidth={1.65} aria-hidden="true" />
+                <UiIcon icon={CloseIcon} size={13} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -486,13 +480,7 @@ export function BrowserAnnotationChips({
                 );
               }}
             >
-              <UiIcon
-                icon={SelectionIcon}
-                size={12}
-                strokeWidth={1.65}
-                className={css.chipIcon}
-                aria-hidden="true"
-              />
+              <UiIcon icon={SelectionIcon} size={12} className={css.chipIcon} aria-hidden="true" />
               <span className={css.chipLabel}>{label}</span>
               {host !== "" && <span className={css.chipHost}>{host}</span>}
               {hasNote && (
@@ -513,7 +501,7 @@ export function BrowserAnnotationChips({
                 handleRemove(item.id);
               }}
             >
-              <UiIcon icon={CloseIcon} size={11} strokeWidth={1.75} aria-hidden="true" />
+              <UiIcon icon={CloseIcon} size={11} aria-hidden="true" />
             </button>
           </div>
         );

@@ -46,7 +46,7 @@
 ### 2.1 拖拽与壳层动画协调
 
 - **指针拖拽直驱，不加多余 rAF 包装**：分隔线与内容宽度句柄的 `pointermove` 直接同步更新 CSS 变量/整数像素宽，避免引入额外 1 帧滞后；在 `pointerdown` 时缓存容器缩放比、基准宽高等不变几何，拖拽期间仅做纯数值计算，不反复调用 `getBoundingClientRect()`。
-- **统一运动态降噪**：拖拽与侧栏开关期间在应用根节点挂起 `[data-dragging]`、`[data-width-dragging]`、`[data-animating]`，非关键观察者通过 `ui-primitives` 的 `isShellResizing` / `observeShellResize` / `createShellResizeDeferrer` 暂停并在结束后一次补齐；同步关闭对应过渡动画，防止指标药丸或句柄在拖动中拉伸滞后。
+- **统一运动态降噪**：拖拽与侧栏开关期间在应用根节点挂起 `[data-dragging]`、`[data-width-dragging]`、`[data-animating]`，非关键观察者通过 `ui-primitives` 的 `createLayoutTask` 按所在应用根的显式租约 暂停并在结束后一次补齐；同步关闭对应过渡动画，防止指标药丸或句柄在拖动中拉伸滞后。
 - **保留实时阅读锚点**：宽度变化会引起文本重排，长对话滚动容器通过增量阅读锚点补偿（`readingAnchorDelta`）在拖拽过程中保持顶部可见行稳定，不得为了省算力破坏锚定体验。
 
 ### 2.2 滚动与悬停热路径零回流
@@ -64,7 +64,7 @@
 
 | 场景 | 已有模块 | 说明 |
 | --- | --- | --- |
-| 拖拽/动画态观察者降噪 | [`apps/web-ui/packages/client/ui-primitives/src/shell-resize.ts`](../../apps/web-ui/packages/client/ui-primitives/src/shell-resize.ts) | `isShellResizing`、`observeShellResize`、`createShellResizeDeferrer`、`observeVerticalScrollRect` |
+| 拖拽/动画态观察者降噪 | [`apps/web-ui/packages/client/ui-primitives/src/layout-motion-gate.ts`](../../apps/web-ui/packages/client/ui-primitives/src/layout-motion-gate.ts) | `acquireMotionLease`、`replaceMotionLease`、`createLayoutTask`、`createVerticalViewportObserver` |
 | 滚动状态幂等标记 | [`apps/web-ui/packages/client/ui-workspace/src/client/rows/sidebar-hover.ts`](../../apps/web-ui/packages/client/ui-workspace/src/client/rows/sidebar-hover.ts) | `markScrollContainerScrolling`（仅状态变化时写 `data-scrolling` 并管理静止清理） |
 | 划词浮条 O(1) 滚动短路 | [`apps/web-ui/packages/client/ui-primitives/src/SelectionActions.tsx`](../../apps/web-ui/packages/client/ui-primitives/src/SelectionActions.tsx) | `hasNonCollapsedSelectionRef` 空态短路与全生命周期同步参考 |
 | 网关只读 RPC 去重 | [`packages/web-server/src/ch-client-gateway.ts`](../../packages/web-server/src/ch-client-gateway.ts) | `READ_ONLY_DEDUPE_METHODS` 与写操作/强制刷新失效前缀 |

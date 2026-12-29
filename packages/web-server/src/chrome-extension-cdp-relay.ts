@@ -190,6 +190,7 @@ export class ChromeExtensionCdpRelay {
     const target = this.targetsByTabId.get(tabId);
     if (!target || !this.client || this.client.readyState !== 1) return;
 
+    if (childSessionId && this.childSessionToTabId.get(childSessionId) !== tabId) return;
     if (method === "Target.attachedToTarget" && params) {
       const nestedSessionId = typeof params.sessionId === "string" ? params.sessionId : undefined;
       if (nestedSessionId) {
@@ -197,10 +198,10 @@ export class ChromeExtensionCdpRelay {
       }
     } else if (method === "Target.detachedFromTarget" && params) {
       const nestedSessionId = typeof params.sessionId === "string" ? params.sessionId : undefined;
-      if (nestedSessionId) {
+      if (nestedSessionId && this.childSessionToTabId.get(nestedSessionId) === tabId) {
         this.childSessionToTabId.delete(nestedSessionId);
       }
-    } else if (method === "Page.frameNavigated" && params) {
+    } else if (!childSessionId && method === "Page.frameNavigated" && params) {
       const frame = params.frame as { parentId?: string; url?: string } | undefined;
       if (frame && !frame.parentId && typeof frame.url === "string") {
         target.url = frame.url;

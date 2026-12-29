@@ -1,4 +1,4 @@
-/** Gallery card with top-anchored luminous preview canvas, frosted format/version capsule, and compact bottom info bar. */
+/** Matte gallery card with centered miniature preview canvas, subtle format/version pill, and clean bottom info bar. */
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
@@ -148,9 +148,6 @@ export const ArtifactLibraryCard = memo(function ArtifactLibraryCard({
   const previewSection = (
     <div className={css.previewStage}>
       <div className={css.previewMat}>
-        <span className={css.previewAura} aria-hidden="true" />
-        <span className={css.previewDotGrid} aria-hidden="true" />
-        <span className={css.previewHolo} aria-hidden="true" />
         <div className={css.previewPaper}>
           <ArtifactMiniPaper
             artifactId={item.id}

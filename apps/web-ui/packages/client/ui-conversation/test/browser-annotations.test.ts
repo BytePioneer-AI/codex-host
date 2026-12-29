@@ -58,7 +58,11 @@ describe("browser-annotations pure helpers", () => {
       note: "Keep aligned",
     });
     const step1 = addBrowserAnnotationItem([], first);
-    expect(step1.result).toEqual({ added: true, updated: false, limitReached: false, id: "el-1" });
+    expect(step1.result).toEqual({ status: "added", id: "el-1" });
+    expect(addBrowserAnnotationItem(step1.next, { ...first, selector: "" })).toEqual({
+      next: step1.next,
+      result: { status: "invalid" },
+    });
 
     const updatedIncoming = makeElement({
       id: "el-2",
@@ -67,7 +71,7 @@ describe("browser-annotations pure helpers", () => {
       text: "Save changes",
     });
     const step2 = addBrowserAnnotationItem(step1.next, updatedIncoming);
-    expect(step2.result).toEqual({ added: false, updated: true, limitReached: false, id: "el-1" });
+    expect(step2.result).toEqual({ status: "updated", id: "el-1" });
     expect(step2.next).toHaveLength(1);
     expect(step2.next[0]?.id).toBe("el-1");
     expect(step2.next[0]?.text).toBe("Save changes");
@@ -81,14 +85,14 @@ describe("browser-annotations pure helpers", () => {
         list,
         makeElement({ id: `el-${i}`, selector: `#btn-${i}` }),
       );
-      expect(step.result.added).toBe(true);
+      expect(step.result.status).toBe("added");
       list = step.next;
     }
     const overflow = addBrowserAnnotationItem(
       list,
       makeElement({ id: "el-overflow", selector: "#btn-overflow" }),
     );
-    expect(overflow.result).toEqual({ added: false, updated: false, limitReached: true });
+    expect(overflow.result).toEqual({ status: "limit" });
     expect(overflow.next).toHaveLength(MAX_BROWSER_ANNOTATIONS);
 
     const longNote = "x".repeat(BROWSER_ANNOTATION_LIMITS.note + 40);
@@ -153,9 +157,7 @@ describe("SessionInputShell browser annotations integration", () => {
     try {
       const elem = makeElement({ id: "el-1", selector: ".hero-cta", note: "Make primary" });
       expect(shell.addBrowserAnnotation(elem)).toEqual({
-        added: true,
-        updated: false,
-        limitReached: false,
+        status: "added",
         id: "el-1",
       });
       // Element-only draft is sendable and restores cleanly when send fails.
@@ -209,8 +211,8 @@ describe("SessionInputShell browser annotations integration", () => {
       for (let i = 0; i < MAX_BROWSER_ANNOTATIONS; i += 1) {
         expect(
           shell.addBrowserAnnotation(makeElement({ id: `sent-${i}`, selector: `#sent-${i}` }))
-            .added,
-        ).toBe(true);
+            .status,
+        ).toBe("added");
       }
       shell.submit("queue");
       expect(shell.state.getSnapshot().browserAnnotations).toEqual([]);
@@ -221,7 +223,7 @@ describe("SessionInputShell browser annotations integration", () => {
         selector: "#new-cta",
         note: "Do not drop this note",
       });
-      expect(shell.addBrowserAnnotation(fresh).added).toBe(true);
+      expect(shell.addBrowserAnnotation(fresh).status).toBe("added");
 
       // The earlier 10-element send fails.
       rejectSend({ kind: "error", text: "network timeout" });
@@ -243,8 +245,8 @@ describe("SessionInputShell browser annotations integration", () => {
     try {
       for (let i = 0; i < MAX_BROWSER_ANNOTATIONS; i += 1) {
         expect(
-          shell.addBrowserAnnotation(makeElement({ id: `cur-${i}`, selector: `#cur-${i}` })).added,
-        ).toBe(true);
+          shell.addBrowserAnnotation(makeElement({ id: `cur-${i}`, selector: `#cur-${i}` })).status,
+        ).toBe("added");
       }
       const cancelledOnly = makeElement({ id: "cancelled-1", selector: "#cancelled-1" });
       const applied = shell.restoreCancelledDraft({

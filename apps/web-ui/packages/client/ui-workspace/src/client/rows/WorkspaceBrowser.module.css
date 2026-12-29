@@ -412,7 +412,6 @@
   height: 36px;
   /* Rail hovers share the shell rail's 12px rounding. */
   border-radius: var(--dsw-radius-md);
-  corner-shape: var(--dsw-corner-shape);
   color: var(--dsw-alias-label-primary);
 }
 
@@ -421,7 +420,6 @@
   width: 100%;
   height: 100%;
   border-radius: var(--dsw-radius-md);
-  corner-shape: var(--dsw-corner-shape);
 }
 
 .rail .search {
@@ -441,7 +439,6 @@
   width: 36px;
   height: 36px;
   border-radius: var(--dsw-radius-md);
-  corner-shape: var(--dsw-corner-shape);
   color: var(--dsw-alias-label-primary);
 }
 
@@ -900,7 +897,6 @@
   max-width: 100%;
   box-sizing: border-box;
   border-radius: var(--dsw-radius-md);
-  corner-shape: var(--dsw-corner-shape);
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 7%, transparent);
   box-shadow: inset 0 0 0 var(--dsw-hairline-width)
     color-mix(in srgb, var(--dsw-alias-state-error-primary) 26%, transparent);

@@ -144,7 +144,7 @@ export function SidebarAccountBar({
               aria-label={t("annualReport.tooltip")}
               onClick={onOpenAnnualReport}
             >
-              <UiIcon icon={TicketIcon} size={13} strokeWidth={1.65} className={css.annualIcon} />
+              <UiIcon icon={TicketIcon} size={13} className={css.annualIcon} />
               <span className={css.annualLabel}>{t("annualReport.button")}</span>
             </button>
           </Tooltip>

@@ -140,13 +140,7 @@ function SentBrowserAnnotationPopover({
       }}
     >
       <div className={css.previewPage}>
-        <UiIcon
-          icon={GlobeIcon}
-          size={12}
-          strokeWidth={1.65}
-          className={css.previewGlobe}
-          aria-hidden="true"
-        />
+        <UiIcon icon={GlobeIcon} size={12} className={css.previewGlobe} aria-hidden="true" />
         <div className={css.previewPageMeta}>
           {item.pageTitle && <div className={css.previewPageTitle}>{item.pageTitle}</div>}
           <div className={css.previewUrl}>{item.url}</div>
@@ -278,13 +272,7 @@ export function SentBrowserAnnotationChips({
               );
             }}
           >
-            <UiIcon
-              icon={SelectionIcon}
-              size={12}
-              strokeWidth={1.65}
-              className={css.chipIcon}
-              aria-hidden="true"
-            />
+            <UiIcon icon={SelectionIcon} size={12} className={css.chipIcon} aria-hidden="true" />
             <span className={css.chipLabel}>{label}</span>
             {host !== "" && <span className={css.chipHost}>{host}</span>}
             {hasNote && (

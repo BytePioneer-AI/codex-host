@@ -5,6 +5,7 @@ import {
   FullScreenIcon,
   MagnifierZoomInIcon,
   MagnifierZoomOutIcon,
+  MaximizeIcon,
 } from "@solar-icons/react/linear";
 import { renderMermaid } from "./mermaid.ts";
 import type { MermaidImage } from "./mermaid.ts";
@@ -308,7 +309,7 @@ function DiagramPreview({
       disabled: zoom.atMin,
     },
     { label: labels.zoomIn, icon: MagnifierZoomInIcon, onClick: zoom.zoomIn, disabled: zoom.atMax },
-    { label: labels.fit, icon: FullScreenIcon, onClick: zoom.fit },
+    { label: labels.fit, icon: MaximizeIcon, onClick: zoom.fit },
     { label: labels.expand, icon: FullScreenIcon, onClick: onExpand },
   ];
   return (

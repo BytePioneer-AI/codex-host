@@ -100,10 +100,8 @@ import {
   promptParts,
 } from "./prompt-input.js";
 import { AntigravitySessionUsageTracker } from "./acp-usage.js";
-import {
-  AntigravityBackgroundWaitDetector,
-  createAntigravityTranscriptTailReader,
-} from "./background-wait.js";
+import { TranscriptLedger } from "./transcript-ledger.js";
+import { TurnSettlement } from "./turn-settlement.js";
 import { resolveAntigravityExecutable, runCli, waitWithAbort } from "./command.js";
 import {
   findModelConfigOption,
@@ -375,7 +373,7 @@ interface ActiveTurn {
   compactionLastSyncAtMs?: number | undefined;
   readonly emittedCompactions: Set<number>;
   tracker?: AntigravityToolTracker;
-  backgroundWait?: AntigravityBackgroundWaitDetector;
+  backgroundWait?: TurnSettlement;
   parkedOnSchedule?: boolean;
   wakeInteraction?: boolean;
   readonly spawnedSubagentIds: Set<string>;
@@ -422,6 +420,7 @@ export class AntigravitySession implements HarnessSession {
   readonly #appDataDir: AntigravityAppDataDir;
   readonly #subagents: AntigravitySubagents;
   readonly #schedules = new AntigravityScheduleTracker();
+  #ledger: TranscriptLedger | undefined;
   #state: HarnessSessionState = {};
   #requested: AntigravityRequestedConfiguration;
   #explicitThinkingRequested = false;
@@ -1599,7 +1598,7 @@ export class AntigravitySession implements HarnessSession {
     this.#closeInteractions("cancelled", turn);
     this.#syncReplyBoundaries(turn);
     this.#completeText(turn, { status: "succeeded" }, true);
-    turn.backgroundWait?.startTurn(this.#usage?.currentUsage()?.contextUsedTokens ?? null);
+    turn.backgroundWait?.startTurn();
     if (receipt)
       await receipt(steered, AbortSignal.any([turn.accounting.signal, this.#abort.signal]));
     return ok({ accepted: true });
@@ -1833,9 +1832,14 @@ export class AntigravitySession implements HarnessSession {
       return ok({ completed: true });
     });
   }
-  async #retireTransport(old: AntigravityAcpTransportLike): Promise<void> {
+  #resetSettlement(): void {
     this.#active?.backgroundWait?.stop();
+    this.#ledger?.close();
+    this.#ledger = undefined;
     this.#schedules.clearAll();
+  }
+  async #retireTransport(old: AntigravityAcpTransportLike): Promise<void> {
+    this.#resetSettlement();
     old.setSessionEventHandler(null);
     old.setSessionInteractionHandler(null);
     await old.close();
@@ -1922,11 +1926,13 @@ export class AntigravitySession implements HarnessSession {
       const before = this.#confirmedCount;
       turn.dbPath = file;
       const transcriptPath = antigravityTranscriptPath(ref.nativeSessionId, home, this.#appDataDir);
-      const tailReader = createAntigravityTranscriptTailReader(transcriptPath);
-      const [compactionAfterStep] = await Promise.all([
-        readNativeStepWatermark(file),
-        tailReader.prime().catch(() => null),
-      ]);
+      if (this.#ledger?.path !== transcriptPath) {
+        this.#ledger?.close();
+        this.#ledger = new TranscriptLedger(transcriptPath);
+      }
+      const ledger = this.#ledger;
+      const baseline = ledger.sync().catch(() => undefined);
+      const [compactionAfterStep] = await Promise.all([readNativeStepWatermark(file), baseline]);
       if (!this.#isCurrent(turn)) return;
       if (turn.cancelled) {
         this.#finish(turn, { status: "cancelled" });
@@ -1958,9 +1964,9 @@ export class AntigravitySession implements HarnessSession {
       const parkedWait = new Promise<"parked">((resolve) => {
         resolveParkedWait = () => resolve("parked");
       });
-      turn.backgroundWait = new AntigravityBackgroundWaitDetector({
-        readTail: () => tailReader.read(),
-        onTailRead: (tail) => this.#schedules.reconcileCompletedTaskIds(tail.completedTaskIds),
+      turn.backgroundWait = new TurnSettlement({
+        sync: () => ledger.sync(),
+        reconcile: (ids) => this.#schedules.reconcileCompletedTaskIds(ids),
         canSettle: () =>
           this.#isCurrent(turn) &&
           !turn.cancelled &&
@@ -1987,7 +1993,7 @@ export class AntigravitySession implements HarnessSession {
           ? { retryDelaysMs: this.#options.adapter.backgroundWaitRetryDelaysMs }
           : {}),
       });
-      turn.backgroundWait.startTurn(this.#usage?.currentUsage()?.contextUsedTokens ?? null);
+      turn.backgroundWait.startTurn(baseline);
       const initialPrompt = transport.prompt(parts, {
         onResponse: responded,
         onEvent: (event) => {
@@ -2796,8 +2802,7 @@ export class AntigravitySession implements HarnessSession {
   handleTransportFault(error: AntigravityTransportError): void {
     if (this.#closed || this.#faulted) return;
     this.#faulted = true;
-    this.#active?.backgroundWait?.stop();
-    this.#schedules.clearAll();
+    this.#resetSettlement();
     this.#resetCommandCatalog();
     clearTimeout(this.#usageRetry);
     this.#abort.abort();
@@ -2828,8 +2833,7 @@ export class AntigravitySession implements HarnessSession {
   }
   async #close(): Promise<void> {
     this.#closed = true;
-    this.#active?.backgroundWait?.stop();
-    this.#schedules.clearAll();
+    this.#resetSettlement();
     this.#resetCommandCatalog();
     clearTimeout(this.#usageRetry);
     this.#abort.abort();

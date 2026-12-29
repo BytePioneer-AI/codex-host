@@ -1,11 +1,12 @@
-/** Multi-dimensional filter popover (Project + Status) for the Artifacts library toolbar. */
+/** Compact icon-triggered filter popover (Project + Status) for the Artifacts library toolbar. */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { AltArrowDownIcon, Tuning2Icon } from "@solar-icons/react/linear";
+import { Tuning2Icon } from "@solar-icons/react/linear";
 import {
   Checkbox,
   MenuSurface,
+  Tooltip,
   UiIcon,
   useAnchoredPosition,
   useDismissOnOutsidePointer,
@@ -82,24 +83,25 @@ export function ArtifactLibraryFilterPopover({
 
   return (
     <>
-      <button
-        ref={anchorRef}
-        type="button"
-        className={clsx(css.trigger, activeCount > 0 && css.triggerActive)}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        data-artifacts-filter-trigger=""
-        onClick={() => setOpen((prev) => !prev)}
-      >
-        <UiIcon icon={Tuning2Icon} size={13} />
-        <span>{t("library.filterButton")}</span>
-        {activeCount > 0 && (
-          <span className={css.activeBadge} aria-label={String(activeCount)}>
-            {activeCount}
-          </span>
-        )}
-        <UiIcon icon={AltArrowDownIcon} size={12} />
-      </button>
+      <Tooltip label={t("library.filterButton")} side="bottom" portal>
+        <button
+          ref={anchorRef}
+          type="button"
+          className={clsx(css.trigger, activeCount > 0 && css.triggerActive)}
+          aria-label={t("library.filterButton")}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          data-artifacts-filter-trigger=""
+          onClick={() => setOpen((prev) => !prev)}
+        >
+          <UiIcon icon={Tuning2Icon} size={15} />
+          {activeCount > 0 && (
+            <span className={css.activeBadge} aria-label={String(activeCount)}>
+              {activeCount}
+            </span>
+          )}
+        </button>
+      </Tooltip>
 
       {presence.mounted &&
         createPortal(

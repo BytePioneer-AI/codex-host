@@ -176,7 +176,6 @@ export async function buildDesktopSurfaces(packageRoot, options = {}) {
     "base.css",
     "design-platform.css",
     "gradient-shadow-text.css",
-    "corner-shape.css",
     "focus.css",
     "scrollbar.css",
     "shiki.css",

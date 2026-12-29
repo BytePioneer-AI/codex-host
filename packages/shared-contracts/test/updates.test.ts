@@ -278,6 +278,14 @@ describe("update runtime contracts", () => {
 
     expect(updateStartParamsSchema.parse({})).toEqual({});
     expect(updateStartParamsSchema.parse({ autoResume: false })).toEqual({ autoResume: false });
+    expect(updateStartParamsSchema.parse({ restartTarget: "desktop" })).toEqual({
+      restartTarget: "desktop",
+    });
+    expect(updateStartParamsSchema.parse({ autoResume: true, restartTarget: "web" })).toEqual({
+      autoResume: true,
+      restartTarget: "web",
+    });
+    expect(updateStartParamsSchema.safeParse({ restartTarget: "other" }).success).toBe(false);
     expect(updateStartParamsSchema.safeParse({ url: "https://x" }).success).toBe(false);
     expect(updateStartParamsSchema.safeParse({ autoResume: "yes" }).success).toBe(false);
 
@@ -285,6 +293,12 @@ describe("update runtime contracts", () => {
     expect(updateRestartWhenIdleParamsSchema.parse({ autoResume: false })).toEqual({
       autoResume: false,
     });
+    expect(
+      updateRestartWhenIdleParamsSchema.parse({ autoResume: true, restartTarget: "desktop" }),
+    ).toEqual({ autoResume: true, restartTarget: "desktop" });
+    expect(updateRestartWhenIdleParamsSchema.safeParse({ restartTarget: "other" }).success).toBe(
+      false,
+    );
     expect(updateRestartWhenIdleParamsSchema.safeParse({ url: "https://x" }).success).toBe(false);
     expect(updateRestartWhenIdleResultSchema.parse({ restartWhenIdle })).toEqual({
       restartWhenIdle,

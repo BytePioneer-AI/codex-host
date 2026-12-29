@@ -1990,4 +1990,102 @@ describe("Host update coordinator", () => {
     }
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("propagates originating restartTarget through start and restartWhenIdle RPCs into request-v1.json", async () => {
+    vi.useFakeTimers();
+    for (const [label, viaIdle, restartTarget] of [
+      ["desktop-start", false, "desktop"],
+      ["web-start", false, "web"],
+      ["desktop-idle", true, "desktop"],
+      ["web-idle", true, "web"],
+    ] as const) {
+      const fixture = await macFixture();
+      const dataDirectory = path.join(fixture.root, "data");
+      await mkdir(dataDirectory, { recursive: true });
+      const bytes = Buffer.from(`origin-${label}`);
+      let capturedRequestPath: string | null = null;
+      const baseManager = createBackgroundUpdateManager({
+        platform: "darwin",
+        randomId: () => label,
+        download: async (_source, destination) => {
+          await writeFile(destination, bytes, { flag: "wx", mode: 0o600 });
+          return { bytes: bytes.length, finalUrl: "https://downloads.example.test/v1.2.3.dmg" };
+        },
+      });
+      const manager = {
+        ...baseManager,
+        prepareMacOsDmg: async (options: Parameters<typeof baseManager.prepareMacOsDmg>[0]) => {
+          const prepared = await baseManager.prepareMacOsDmg(options);
+          capturedRequestPath = prepared.requestPath;
+          return prepared;
+        },
+      };
+      const coordinator = createHostUpdateCoordinator({
+        hostRuntimePath: fixture.hostRuntimePath,
+        environment: {
+          ...fixture.environment,
+          CODEXHOST_UPDATE_SERVICE: "1",
+          CODEXHOST_DATA_DIR: dataDirectory,
+        },
+        platform: "darwin",
+        architecture: "arm64",
+        manager,
+        runningTasks: () => [],
+        restartWhenIdlePollMs: 100,
+        fetchLatest: async () => ({
+          version: "1.2.3",
+          releaseNotes: "Release 1.2.3",
+          releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+          assets: [
+            {
+              name: "codexhost-1.2.3-macos-arm64.dmg",
+              size: bytes.length,
+              digest: `sha256:${digest(bytes)}`,
+              downloadUrl:
+                "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.2.3/codexhost-1.2.3-macos-arm64.dmg",
+            },
+          ],
+        }),
+      });
+      try {
+        if (viaIdle) {
+          await expect(
+            handleHostUpdateRequest(
+              coordinator,
+              {
+                id: 1,
+                method: "codexhost/update/restartWhenIdle",
+                params: { autoResume: true, restartTarget },
+              },
+              () => 0,
+            ),
+          ).resolves.toMatchObject({ result: { restartWhenIdle: { autoResume: true } } });
+          await vi.advanceTimersByTimeAsync(200);
+        } else {
+          await expect(
+            handleHostUpdateRequest(
+              coordinator,
+              {
+                id: 1,
+                method: "codexhost/update/start",
+                params: { restartTarget },
+              },
+              () => 0,
+            ),
+          ).resolves.toMatchObject({ result: { status: { version: "1.2.3" } } });
+        }
+        await vi.waitFor(() => {
+          expect(capturedRequestPath).not.toBeNull();
+        });
+        const request = JSON.parse(await readFile(capturedRequestPath!, "utf8")) as Record<
+          string,
+          unknown
+        >;
+        expect(request.restart_target).toBe(restartTarget);
+      } finally {
+        coordinator.dispose?.();
+      }
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

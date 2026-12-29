@@ -36,7 +36,7 @@ export function BrowserHandbackNotice({
       role="status"
     >
       <span className={css.iconWrap} aria-hidden="true">
-        <UiIcon icon={GlobeIcon} size={14} strokeWidth={1.65} />
+        <UiIcon icon={GlobeIcon} size={14} />
       </span>
       <span className={css.body}>
         <span className={css.titleRow}>

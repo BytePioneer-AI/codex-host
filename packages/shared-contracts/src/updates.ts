@@ -90,12 +90,16 @@ export const updateStatusSchema = z
 
 export const updateEmptyParamsSchema = z.strictObject({});
 
+export const updateRestartTargetSchema = z.enum(["desktop", "web"]);
+
 export const updateStartParamsSchema = z.strictObject({
   autoResume: z.boolean().optional(),
+  restartTarget: updateRestartTargetSchema.optional(),
 });
 
 export const updateRestartWhenIdleParamsSchema = z.strictObject({
   autoResume: z.boolean().optional(),
+  restartTarget: updateRestartTargetSchema.optional(),
 });
 
 export const updateCancelRestartWhenIdleParamsSchema = updateEmptyParamsSchema;
@@ -258,6 +262,7 @@ export type UpdateReleaseHistoryResult = z.infer<typeof updateReleaseHistoryResu
 export type UpdateRunningTaskKind = z.infer<typeof updateRunningTaskKindSchema>;
 export type UpdateRunningTask = z.infer<typeof updateRunningTaskSchema>;
 export type UpdateRestartWhenIdleState = z.infer<typeof updateRestartWhenIdleStateSchema>;
+export type UpdateRestartTarget = z.infer<typeof updateRestartTargetSchema>;
 export type UpdateStartParams = z.infer<typeof updateStartParamsSchema>;
 export type UpdateStartResult = z.infer<typeof updateStartResultSchema>;
 export type UpdateStatusResult = z.infer<typeof updateStatusResultSchema>;

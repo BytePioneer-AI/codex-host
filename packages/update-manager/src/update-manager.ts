@@ -66,6 +66,7 @@ export interface CommonUpdateOptions {
   /** The independent Host supervisor hands the prepared operation to the Updater. */
   serviceManaged?: boolean;
   restartTarget?: "desktop" | "web";
+  restartDesktopShell?: boolean;
   dataDirectory?: string;
   onPrepared?(info: PreparedUpdateInfo): void | Promise<void>;
   /** Waits for an in-flight background staging job for this version before reusing or downloading. */
@@ -161,6 +162,7 @@ interface InternalRequest {
   status_path: string;
   service_managed?: true;
   restart_target?: "desktop" | "web";
+  restart_desktop_shell?: true;
   data_directory?: string;
   installation:
     | {
@@ -203,6 +205,7 @@ interface PreparedCommonUpdate {
   statusPath: string;
   serviceManaged?: boolean;
   restartTarget?: "desktop" | "web";
+  restartDesktopShell?: boolean;
   dataDirectory?: string;
 }
 
@@ -423,7 +426,10 @@ export function createBackgroundUpdateManager(
         : requireAbsolutePath(options.dataDirectory, "data directory");
     if (options.restartTarget !== undefined && !["desktop", "web"].includes(options.restartTarget))
       throw new Error("Invalid update restart target");
-    if ((options.serviceManaged || options.restartTarget === "web") && !dataDirectory)
+    if (
+      (options.serviceManaged || options.restartTarget === "web" || options.restartDesktopShell) &&
+      !dataDirectory
+    )
       throw new Error("Service updates require a data directory");
     await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
     const workDirectory = path.join(stateDirectory, `update-${version}-${randomId()}`);
@@ -448,6 +454,7 @@ export function createBackgroundUpdateManager(
       statusPath,
       ...(options.serviceManaged ? { serviceManaged: true } : {}),
       ...(options.restartTarget ? { restartTarget: options.restartTarget } : {}),
+      ...(options.restartDesktopShell ? { restartDesktopShell: true } : {}),
       ...(dataDirectory ? { dataDirectory } : {}),
     };
   }
@@ -543,6 +550,7 @@ export function createBackgroundUpdateManager(
       status_path: common.statusPath,
       ...(common.serviceManaged ? { service_managed: true as const } : {}),
       ...(common.restartTarget ? { restart_target: common.restartTarget } : {}),
+      ...(common.restartDesktopShell ? { restart_desktop_shell: true as const } : {}),
       ...(common.dataDirectory ? { data_directory: common.dataDirectory } : {}),
       installation,
     };

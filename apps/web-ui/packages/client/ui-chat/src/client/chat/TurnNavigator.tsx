@@ -22,7 +22,7 @@ import {
   useVirtualizer,
   type Range,
 } from "@tanstack/react-virtual";
-import { createShellResizeDeferrer } from "@deepseek-ai/dsh-client-ui-primitives";
+import { createLayoutTask } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps } from "../contract/slots.ts";
 import type { TurnRailItem } from "./turn-rail-items.ts";
 import css from "./TurnNavigator.module.css";
@@ -204,15 +204,15 @@ function TurnNavigatorRail(
       nav.style.setProperty("--turn-gutter", `${Math.floor(gutter)}px`);
     };
     if (typeof ResizeObserver !== "undefined") {
-      const deferrer = createShellResizeDeferrer(scroller, () => measure());
+      const layoutTask = createLayoutTask(scroller, () => measure());
       const observer = new ResizeObserver((entries) => {
-        if (deferrer.defer()) return;
+        if (layoutTask.deferIfMoving()) return;
         measure(entries);
       });
       observer.observe(column);
       observer.observe(scroller);
       return () => {
-        deferrer.dispose();
+        layoutTask.dispose();
         observer.disconnect();
       };
     }

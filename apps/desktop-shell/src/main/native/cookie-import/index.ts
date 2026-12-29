@@ -16,7 +16,8 @@ import type {
 } from "../../../shared/contracts.js";
 import { createCachedBrowserIconResolver } from "./browser-icons.js";
 import { createCollabCookieSyncClient, type CollabCookieSyncClient } from "./collab-sync.js";
-import { isBlockedGoogleSite, registrableSite } from "./domain.js";
+import { importTargets, isBlockedGoogleSite, isSensitiveSite, registrableSite } from "./domain.js";
+import { siteIndexChanged, type SiteIndexFingerprint } from "./site-index-fingerprint.js";
 import type { SourceDiscoveryEnv } from "./sources.js";
 import type { ExtractedCookie } from "./types.js";
 import { cleanupStaleCookieDbTempDirs, removeCookieDbTempDir } from "./sqlite-copy.js";
@@ -27,7 +28,7 @@ import {
 } from "./worker-runner.js";
 
 export const IMPORTED_SITES_METADATA_FILE = "sidebar-browser-imported-sites.json";
-export const SITE_INDEX_TTL_MS = 5 * 60 * 1000;
+export const SITE_INDEX_MAX_AGE_MS = 2 * 60 * 1000;
 
 export interface SidebarCookieSessionLike {
   readonly cookies: {
@@ -199,7 +200,8 @@ function parseOfferSite(rawUrl: string): string | null {
     return null;
   }
   const site = registrableSite(parsed.hostname);
-  if (!site || isBlockedGoogleSite(site)) {
+  // The single-site shortcut bypasses the manual sensitive-site selection step.
+  if (!site || isBlockedGoogleSite(site) || isSensitiveSite(site)) {
     return null;
   }
   return site;
@@ -238,6 +240,8 @@ export function createSidebarCookieImportController(
   let activeImportDone: Promise<void> | null = null;
   let siteIndex: Map<string, SidebarBrowserCookieOffer> | null = null;
   let siteIndexUpdatedAt = 0;
+  let fingerprint: SiteIndexFingerprint | undefined;
+  let refreshGeneration = 0;
   let inflightSiteIndex: Promise<Map<string, SidebarBrowserCookieOffer>> | null = null;
 
   const refreshSiteIndex = (): Promise<Map<string, SidebarBrowserCookieOffer>> => {
@@ -246,6 +250,7 @@ export function createSidebarCookieImportController(
     }
     const controller = new AbortController();
     activeTaskControllers.add(controller);
+    const generation = refreshGeneration;
     const pending = (async () => {
       try {
         const response = await runWorkerTask(
@@ -256,7 +261,7 @@ export function createSidebarCookieImportController(
           },
           controller.signal,
         );
-        if (response.ok) {
+        if (response.ok && !controller.signal.aborted) {
           const next = new Map<string, SidebarBrowserCookieOffer>();
           for (const entry of response.data.entries) {
             next.set(entry.site, {
@@ -270,7 +275,21 @@ export function createSidebarCookieImportController(
               cookieCount: entry.cookieCount,
             });
           }
+          // A locked profile is not evidence that its cookies disappeared.
+          if (siteIndex && response.data.failedProfiles.length > 0) {
+            for (const [site, offer] of siteIndex) {
+              if (
+                !next.has(site) &&
+                response.data.failedProfiles.some(
+                  (p) => p.browserId === offer.browserId && p.profileId === offer.profileId,
+                )
+              ) {
+                next.set(site, offer);
+              }
+            }
+          }
           siteIndex = next;
+          fingerprint = generation === refreshGeneration ? response.data.fingerprint : undefined;
           siteIndexUpdatedAt = now();
           return next;
         }
@@ -288,15 +307,27 @@ export function createSidebarCookieImportController(
     return pending;
   };
 
+  let probe: Promise<boolean> | undefined;
   const getSiteIndex = async (): Promise<Map<string, SidebarBrowserCookieOffer>> => {
-    if (siteIndex === null) {
-      return refreshSiteIndex();
-    }
-    if (now() - siteIndexUpdatedAt >= SITE_INDEX_TTL_MS) {
+    const cached = siteIndex;
+    if (!cached) return refreshSiteIndex();
+    if (inflightSiteIndex) return cached;
+
+    const age = now() - siteIndexUpdatedAt;
+    if (!fingerprint || age < 0 || age >= SITE_INDEX_MAX_AGE_MS) {
       void refreshSiteIndex();
+    } else {
+      probe ??= siteIndexChanged(fingerprint)
+        .catch(() => false)
+        .finally(() => {
+          probe = undefined;
+        });
+      if ((await probe) && cached === siteIndex && !disposed) void refreshSiteIndex();
     }
-    return siteIndex;
+    return cached;
   };
+
+  let disposed = false;
 
   const cancelActiveImport = async (): Promise<void> => {
     const controller = activeImportController;
@@ -314,6 +345,7 @@ export function createSidebarCookieImportController(
   };
 
   const cleanupSync = (): void => {
+    disposed = true;
     deps.onCleanupSync?.();
     for (const controller of activeTaskControllers) {
       controller.abort();
@@ -358,6 +390,9 @@ export function createSidebarCookieImportController(
       if (!response.ok) {
         throw new Error(response.message);
       }
+      // An explicit source refresh also invalidates any in-flight offer snapshot.
+      refreshGeneration++;
+      fingerprint = undefined;
       const sources = await Promise.all(
         response.data.sources.map(async (source) => {
           let iconDataUrl: string | undefined;
@@ -416,13 +451,7 @@ export function createSidebarCookieImportController(
     ): Promise<SidebarBrowserImportRunResult> {
       await cancelActiveImport();
 
-      const requestedSites = [
-        ...new Set(
-          sites
-            .map((raw) => registrableSite(raw) ?? raw.trim().toLowerCase())
-            .filter((s) => s.length > 0),
-        ),
-      ];
+      const requestedSites = [...importTargets(sites)];
       if (requestedSites.length === 0) {
         return {
           status: "empty",

@@ -109,6 +109,7 @@ describe("Markdown TOC extraction and tree building", () => {
     expect(texts("## **aa** **bb**")).toEqual(["aa bb"]);
     expect(texts("## \\**not bold**")).toEqual(["*not bold*"]);
     expect(texts("## \\*italic\\*")).toEqual(["*italic*"]);
+    expect(texts("## 𠮷_name_ and 𠮷**bold**")).toEqual(["𠮷_name_ and 𠮷bold"]);
   });
 
   it.each([

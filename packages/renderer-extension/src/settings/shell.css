@@ -1,4 +1,6 @@
 :host {
+  --settings-caption-size: var(--dsw-font-xxxs-11-font-size, 11px);
+  --settings-caption-line-height: var(--dsw-font-xxxs-11-line-height, 14px);
   --settings-titlebar-height: env(titlebar-area-height, 0px);
   --settings-bg: light-dark(#ffffff, #202020);
   --settings-sidebar: light-dark(#f7f7f8, #191919);

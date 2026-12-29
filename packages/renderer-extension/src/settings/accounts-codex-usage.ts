@@ -58,7 +58,8 @@ export function createCodexUsage(options: {
     const pending = saved.filter(({ accountId }) =>
       manual
         ? accountId === input.target
-        : !options.paused.has(codexAccountProbeKey(accountId)) &&
+        : !requests.get(accountId)?.manual &&
+          !options.paused.has(codexAccountProbeKey(accountId)) &&
           (force || !usage.has(accountId) || stale.has(accountId)),
     );
     if (!inspect || pending.length === 0) {

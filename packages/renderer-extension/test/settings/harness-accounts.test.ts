@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { createRowQuotaRefresh } from "../../src/settings/accounts-quota-refresh.js";
+import { harnessAuthEnglish } from "../../src/settings/harness-auth-messages.js";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 
 import {
@@ -145,16 +147,53 @@ describe("Harness Account auth change refresh", () => {
       await accounts.refresh();
       const before = rows(accounts);
       host.requests.length = 0;
-      host.reply(() => ({ harnessId: "pi", harnessName: "Pi", account: null }));
-      expect(
-        await accounts.refreshHarness("pi" as never, true, { email: "user@example.test" }),
-      ).toBe(false);
+      const id = harnessIdSchema.parse("pi");
+      host.reply(() => ({ harnessId: id, harnessName: "Pi", account: null }));
+      expect(await accounts.refreshHarness(id, true, { email: "user@example.test" })).toBe(false);
       expect(rows(accounts)).toEqual(before);
       expect(host.requests).toEqual(
         progressive ? [{ method: "inspect", params: { harnessId: "pi", refresh: true } }] : [],
       );
+      // The Host publishes even a failed forced inspection. Replaying its notification must
+      // leave the previous reading in place if the identity hasn't changed.
+      if (progressive) {
+        await accounts.refreshHarness(id);
+        expect(rows(accounts)).toEqual(before);
+      }
     },
   );
+
+  it("targets a billing source and keeps sibling rows intact", async () => {
+    const host = fakeHost(true);
+    const harnessId = harnessIdSchema.parse("pi");
+    const wallet = (label: string, amount: number) => ({
+      label,
+      billingSourceId: `provider:${label}`,
+      balance: { amount, currency: "USD" },
+    });
+    const { accounts } = mount(host, {
+      accounts: ["A", "B"].map((label) => ({ ...wallet(label, 12), harnessId, harnessName: "Pi" })),
+    });
+    host.reply(() => ({ harnessId, harnessName: "Pi", account: wallet("A", 20) }));
+    expect(
+      await accounts.refreshHarness(harnessId, true, {
+        email: undefined,
+        billingSourceId: "provider:A",
+      }),
+    ).toBe(true);
+    expect(host.requests).toEqual([
+      { method: "inspect", params: { harnessId, refresh: true, billingSourceId: "provider:A" } },
+    ]);
+    expect(accounts.accounts.map((row) => row.balance?.amount)).toEqual([20, 12]);
+    host.reply(() => ({ harnessId, harnessName: "Pi", account: wallet("B", 90) }));
+    expect(
+      await accounts.refreshHarness(harnessId, true, {
+        email: undefined,
+        billingSourceId: "provider:A",
+      }),
+    ).toBe(false);
+    expect(accounts.accounts.map((row) => row.balance?.amount)).toEqual([20, 12]);
+  });
 
   it("distinguishes a cached fallback from a fresh reading of the same balance", async () => {
     const host = fakeHost(true);
@@ -170,6 +209,35 @@ describe("Harness Account auth change refresh", () => {
     expect(accounts.accounts).toEqual([{ ...account, harnessId, harnessName: "WorkBuddy" }]);
     host.reply(() => live);
     expect(await accounts.refreshHarness(harnessId, true, target)).toBe(true);
+  });
+
+  it("coalesces a change during a row read and re-reads only the changed Harness after the old reply", async () => {
+    const host = fakeHost(true);
+    const { accounts, controller } = mount(host);
+    const id = harnessIdSchema.parse("pi");
+    const pending = host.hold("inspect");
+    const row = createRowQuotaRefresh(
+      controller.signal,
+      () => {},
+      harnessAuthEnglish,
+      (changed) => accounts.refreshHarness(changed, false),
+    );
+    const flight = row
+      .control(id, "a", false, async () => {
+        await accounts.refreshHarness(id, true, { email: undefined });
+      })
+      .run();
+    expect(row.deferChange(id)).toBe(true);
+    expect(row.deferChange(id)).toBe(true);
+    host.reply((request) => answer(request, "new"));
+    host.release(pending, "old");
+    await flight;
+    expect(rows(accounts)).toEqual(["pi:new"]);
+    expect(host.requests).toEqual([
+      { method: "inspect", params: { harnessId: "pi", refresh: true } },
+      { method: "inspect", params: { harnessId: "pi", allowCredentialRefresh: false } },
+    ]);
+    expect(row.deferChange(id)).toBe(false);
   });
 
   it("clears the old live account without probing a paused or disabled target", async () => {

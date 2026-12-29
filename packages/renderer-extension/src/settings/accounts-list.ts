@@ -6,6 +6,7 @@ import {
   type CodexAccountSummary,
   type HarnessAuthParams,
   type HarnessAccountListResult,
+  type HarnessAccountSnapshot,
   type HarnessAuthStatus,
   type HarnessId,
   type HarnessPluginDescriptor,
@@ -30,7 +31,8 @@ import type { RendererSettingsMessages } from "./localization.js";
 
 let resetDetailsSequence = 0;
 
-export type HarnessAccountRowData = HarnessAccountListResult["accounts"][number];
+export type HarnessAccountRowData = HarnessAccountListResult["accounts"][number] &
+  HarnessAccountSnapshot;
 
 export interface UnifiedExternalAccountRow {
   readonly key: string;

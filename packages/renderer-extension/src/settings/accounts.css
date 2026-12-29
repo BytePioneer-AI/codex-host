@@ -1005,7 +1005,7 @@
 .settings-account-refresh-slot-btn[data-loading="true"] > span {
   display: inline-flex;
   animation: settings-account-spin 0.9s linear infinite;
-  animation-play-state: var(--dsh-anim-play-state, running);
+  animation-play-state: var(--dsh-status-anim-play-state, running);
 }
 
 .settings-account-refresh-result {
@@ -1015,8 +1015,8 @@
   flex-wrap: wrap;
   gap: 2px 8px;
   color: var(--settings-muted);
-  font-size: 11px;
-  line-height: 15px;
+  font-size: var(--settings-caption-size);
+  line-height: var(--settings-caption-line-height);
   overflow-wrap: anywhere;
 }
 

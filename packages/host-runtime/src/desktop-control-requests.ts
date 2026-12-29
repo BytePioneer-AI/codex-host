@@ -132,7 +132,11 @@ import { handleCredentialImports } from "./credential-imports.js";
 import type { HostExtensionManager } from "./host-extension-manager.js";
 import { handleHostExtensionRequest } from "./host-extension-requests.js";
 import { errorMessage, rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
-import { listedHarnessAccounts, listHarnessAccountSources } from "./harness-accounts.js";
+import {
+  listedHarnessAccounts,
+  listHarnessAccountSources,
+  projectAccountInspection,
+} from "./harness-accounts.js";
 import type { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
 import { handleHarnessInstallation, HarnessInstallationError } from "./harness-installation.js";
 import { HarnessInstallationTasks } from "./harness-installation-tasks.js";
@@ -229,6 +233,7 @@ export interface DesktopControlRequestHost {
     adapter: HarnessAdapter,
     refresh?: boolean,
     allowCredentialRefresh?: boolean,
+    billingSourceId?: string,
   ): Promise<HarnessAccountInspectResult>;
   notifyHarnessAuthChanged(
     harnessId: string,
@@ -1184,9 +1189,11 @@ export class DesktopControlRequests {
             adapter,
             params.data.refresh === true,
             params.data.allowCredentialRefresh,
+            params.data.billingSourceId,
           ),
         );
-        await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+        const reply = projectAccountInspection(result, params.data.includeSnapshotMetadata);
+        await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(reply) }));
       });
       return true;
     }

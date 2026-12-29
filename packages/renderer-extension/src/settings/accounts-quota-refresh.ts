@@ -12,7 +12,7 @@ export interface RowQuotaRefresh {
   readonly accountId: string;
   readonly disabled: boolean;
   readonly feedback: Feedback | undefined;
-  readonly run: () => void;
+  readonly run: () => Promise<void>;
 }
 
 /** A status reply can carry the old snapshot even when the provider failed to respond. */
@@ -45,19 +45,43 @@ export function standbyRefreshError(
   return undefined;
 }
 
-/** Only a single native source can be addressed by a Harness-level inspect request. */
-export function canInspectCurrentAccount(
-  item: UnifiedExternalAccountRow,
-  sourceCount: number,
-): boolean {
-  return (
-    sourceCount <= 1 && (item.isCurrent || (item.telemetry !== undefined && !item.isSecondarySlot))
-  );
+export function isStandbyQuotaRow(item: UnifiedExternalAccountRow): boolean {
+  return !item.telemetry && !item.isCurrent && item.authStatus?.mode === "single-slot";
 }
 
-export function createRowQuotaRefresh(signal: AbortSignal, render: () => void, messages: Messages) {
+/** A previous reply can omit failed sources. Only address Pi by the Adapter's source ID. */
+export function currentQuotaTarget(item: UnifiedExternalAccountRow, sourceCount: number) {
+  const billingSourceId = item.telemetry?.billingSourceId;
+  if (
+    !billingSourceId &&
+    (item.harnessId === "pi" ||
+      sourceCount > 1 ||
+      (!item.isCurrent && (!item.telemetry || item.isSecondarySlot)))
+  ) {
+    return;
+  }
+  const email =
+    item.telemetry?.email ??
+    item.authStatus?.accounts.find((entry) => entry.id === item.accountId)?.email;
+  return { email, billingSourceId };
+}
+
+export function createRowQuotaRefresh(
+  signal: AbortSignal,
+  render: () => void,
+  messages: Messages,
+  resync: (id: HarnessId) => Promise<unknown>,
+) {
   const results = new Map<string, Feedback>();
   const pending = new Set<HarnessId>();
+  const changed = new Set<HarnessId>();
+
+  function deferChange(id: HarnessId): boolean {
+    if (!pending.has(id)) return false;
+    changed.add(id);
+    return true;
+  }
+
   function clear(harnessId?: HarnessId): void {
     for (const [key, feedback] of results) {
       if (feedback.state !== "loading" && (!harnessId || key.startsWith(`${harnessId}:`))) {
@@ -87,8 +111,14 @@ export function createRowQuotaRefresh(signal: AbortSignal, render: () => void, m
           error instanceof Error && error.message ? error.message : messages.quotaNoFreshResult;
         results.set(key, { state: "error", reason });
       } finally {
-        pending.delete(harnessId);
-        if (!signal.aborted) render();
+        try {
+          // The host can notify for our own read and for a different client before the
+          // reply arrives. Coalesce the notifications and re-read only that Harness.
+          while (!signal.aborted && changed.delete(harnessId)) await resync(harnessId);
+        } finally {
+          pending.delete(harnessId);
+          if (!signal.aborted) render();
+        }
       }
     };
     return {
@@ -99,5 +129,5 @@ export function createRowQuotaRefresh(signal: AbortSignal, render: () => void, m
       run,
     };
   }
-  return { control, pending, clear };
+  return { control, pending, clear, deferChange };
 }

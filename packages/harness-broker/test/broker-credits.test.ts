@@ -97,6 +97,11 @@ it("preserves the credential refresh restriction for all account inspection path
   Object.assign(native, { inspectAccounts });
   expect(await adapter.inspectAccounts(readOnly)).toEqual([fallback]);
   expect(inspectAccounts).toHaveBeenCalledWith(readOnly);
+  const targeted = { refresh: true, billingSourceId: "provider:A" };
+  const selected = { ...fallback, billingSourceId: targeted.billingSourceId };
+  inspectAccounts.mockResolvedValueOnce([selected]);
+  expect(await adapter.inspectAccounts(targeted)).toEqual([selected]);
+  expect(inspectAccounts).toHaveBeenLastCalledWith(targeted);
 });
 
 it("does not advertise quota when the plugin disables that optional capability", async () => {

@@ -45,7 +45,8 @@ import { preserveAccountListScroll } from "./accounts-scroll-anchor.js";
 import { createCodexUsage } from "./accounts-codex-usage.js";
 import {
   createRowQuotaRefresh,
-  canInspectCurrentAccount,
+  currentQuotaTarget,
+  isStandbyQuotaRow,
   standbyRefreshError,
 } from "./accounts-quota-refresh.js";
 import type { AccountUsageDisplay } from "./accounts-usage.js";
@@ -308,6 +309,10 @@ export function createAccountsSettingsPage(
         context.signal,
         () => render(),
         messages.harnessAuth,
+        async (id) => {
+          await probeAuthCandidates("resync", id);
+          if (id !== CODEX_HARNESS_ID) await harnessAccounts.refreshHarness(id);
+        },
       );
       const codexUsage = createCodexUsage({
         signal: context.signal,
@@ -539,10 +544,11 @@ export function createAccountsSettingsPage(
 
       const probeAuthCandidates = async (
         mode: "initial" | "resync" | "refresh" = "initial",
+        only?: HarnessId,
       ): Promise<void> => {
         const activeClient = getClient();
         if (!activeClient?.harnessAuth || context.signal.aborted) return;
-        const candidates = installedCandidates();
+        const candidates = installedCandidates().filter(({ id }) => !only || id === only);
         if (mode !== "initial") skipInitialAuthProbe = false;
         const targets = accountsCache.selectAuthProbeTargets(candidates, {
           mode,
@@ -596,7 +602,11 @@ export function createAccountsSettingsPage(
                   return;
                 }
                 unavailableHarnesses.delete(candidate.id);
+                const previous = authByHarness.get(candidate.id);
                 authByHarness.set(candidate.id, next);
+                if (only && harnessTelemetry.hasHarnessActiveIdentityChanged(previous, next)) {
+                  harnessAccounts.clearHarness(only);
+                }
                 writeHarnessAuthCachedStatus(document, "local", candidate.id, next, false);
                 changed = true;
                 const availablePicker = pickerCandidates();
@@ -1585,24 +1595,16 @@ export function createAccountsSettingsPage(
         const quotaRefreshFor = (item: UnifiedExternalAccountRow) => {
           const { harnessId, accountId, authStatus } = item;
           const busy = pendingActions.has(harnessId);
-          if (
-            !item.telemetry &&
-            !item.isCurrent &&
-            accountId &&
-            authStatus?.mode === "single-slot"
-          ) {
+          if (accountId && isStandbyQuotaRow(item)) {
             if (
               !getClient()?.harnessAuth ||
-              (harnessId === CODEX_HARNESS_ID && (item.authKind !== "chatgpt" || authStatus.error))
+              (harnessId === CODEX_HARNESS_ID && (item.authKind !== "chatgpt" || authStatus?.error))
             ) {
               return;
             }
+            const status = { harnessId, action: "status", refresh: true, accountId } as const;
             return rowRefresh.control(harnessId, accountId, busy, () =>
-              runHarnessAuthAction(
-                harnessId,
-                { harnessId, action: "status", refresh: true, accountId },
-                accountId,
-              ),
+              runHarnessAuthAction(harnessId, status, accountId),
             );
           }
           if (
@@ -1612,16 +1614,14 @@ export function createAccountsSettingsPage(
             return;
           }
           const sources = harnessAccounts.accounts.filter((row) => row.harnessId === harnessId);
-          if (!canInspectCurrentAccount(item, sources.length)) return;
-          const email =
-            item.telemetry?.email ??
-            authStatus?.accounts.find((entry) => entry.id === accountId)?.email;
+          const target = currentQuotaTarget(item, sources.length);
+          if (!target) return;
           return rowRefresh.control(
             harnessId,
-            accountId ?? probeKeyForExternalRow(item),
+            target.billingSourceId ?? accountId ?? probeKeyForExternalRow(item),
             busy,
             async () => {
-              const ok = await harnessAccounts.refreshHarness(harnessId, true, { email });
+              const ok = await harnessAccounts.refreshHarness(harnessId, true, target);
               if (!ok) throw new Error(messages.harnessAuth.quotaNoFreshResult);
               hasLiveUpdate = true;
               persistSnapshot();
@@ -2056,8 +2056,7 @@ export function createAccountsSettingsPage(
 
       try {
         unsubscribeHarnessAccounts = getClient()?.subscribeHarnessAccounts?.((event) => {
-          // Forced reads publish before replying. The targeted response already updates this row.
-          if (event?.harnessId && rowRefresh.pending.has(event.harnessId)) return;
+          if (event?.harnessId && rowRefresh.deferChange(event.harnessId)) return;
           void refreshHarnessAccounts(false, { silent: true });
           void probeAuthCandidates("resync");
         });

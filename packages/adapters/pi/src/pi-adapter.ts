@@ -34,6 +34,7 @@ import {
   type HarnessSessionState,
   type HarnessThinkingOptionId,
   type InspectHarnessInput,
+  type InspectHarnessAccountInput,
   type HostAgentMessageItem,
   type HostCommand,
   type HostCommandExecutionItem,
@@ -2613,15 +2614,14 @@ export class PiAdapter implements HarnessAdapter {
     this.#toolOutputLimit = options.toolOutputLimit ?? DEFAULT_TOOL_OUTPUT_LIMIT;
   }
 
-  /** Pi itself holds no Account; this reports configured Provider balances. */
-  async inspectAccounts() {
+  async inspectAccounts(input?: InspectHarnessAccountInput) {
     if (this.#closePromise) return [];
-    return fetchPiAccounts({ environment: this.#environment });
+    const billingSourceId = input?.billingSourceId;
+    return fetchPiAccounts({ environment: this.#environment, billingSourceId });
   }
 
-  async inspectAccount() {
-    const accounts = await this.inspectAccounts();
-    return accounts[0] ?? null;
+  async inspectAccount(input?: InspectHarnessAccountInput) {
+    return (await this.inspectAccounts(input))[0] ?? null;
   }
 
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {

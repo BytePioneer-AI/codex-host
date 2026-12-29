@@ -10,6 +10,7 @@ import type {
   HarnessId,
 } from "@codexhost/shared-contracts";
 
+import type { HarnessAccountRowData as HarnessAccount } from "./accounts-list.js";
 import { ACCOUNTS_PROBE_CONCURRENCY, runWithConcurrencyLimit } from "./accounts-cache.js";
 
 /** Returns true when an auth status update changes the active live identity for a Harness. */
@@ -58,9 +59,8 @@ export interface RendererHarnessAccountClient {
   subscribeHarnessAccounts?(listener: (event: HarnessAccountsChanged) => void): () => void;
 }
 
-type HarnessAccount = HarnessAccountListResult["accounts"][number];
-
 function accountKey(account: HarnessAccount): string {
+  if (account.billingSourceId) return JSON.stringify([account.harnessId, account.billingSourceId]);
   return [account.harnessId, account.email ?? "", account.label ?? "", account.plan ?? ""].join(
     "\0",
   );
@@ -112,10 +112,18 @@ export function createHarnessAccounts(
     return next;
   };
 
-  const replaceHarnessRows = (harnessId: HarnessId, result: HarnessAccountInspectResult): void => {
+  const replaceHarnessRows = (
+    harnessId: HarnessId,
+    result: HarnessAccountInspectResult,
+    billingSourceId?: string,
+  ): void => {
     const byAccount = new Map(
       accounts
-        .filter((account) => account.harnessId !== harnessId)
+        .filter(
+          (account) =>
+            account.harnessId !== harnessId ||
+            (billingSourceId && account.billingSourceId !== billingSourceId),
+        )
         .map((account) => [accountKey(account), account]),
     );
     const reported = result.accounts ?? (result.account ? [result.account] : []);
@@ -292,19 +300,20 @@ export function createHarnessAccounts(
   const refreshHarness = async (
     harnessId: HarnessId,
     force = false,
-    target?: { email: string | undefined },
+    target?: { email: string | undefined; billingSourceId?: string | undefined },
   ): Promise<boolean> => {
-    if (signal.aborted) return false;
+    if (signal.aborted || (!force && initial?.shouldSkipHarness?.(harnessId))) return false;
     const client = getClient();
     if (!client?.inspectHarnessAccount) {
-      if (target) return false;
+      if (target || !force) return false;
       return (await refresh(force, { silent: true })) === "ok";
     }
     const generation = bumpHarnessGeneration(harnessId);
     try {
       const result = await client.inspectHarnessAccount({
         harnessId,
-        ...(force ? { refresh: true } : {}),
+        ...(target?.billingSourceId ? { billingSourceId: target.billingSourceId } : {}),
+        ...(force ? { refresh: true } : { allowCredentialRefresh: false }),
       });
       if (
         signal.aborted ||
@@ -313,12 +322,16 @@ export function createHarnessAccounts(
       ) {
         return false;
       }
+      // The forced read publishes even a null snapshot. A deferred notification must
+      // preserve the previous reading unless the auth resync already cleared that identity.
+      if (!force && !result.account) return false;
       // A failed inspection can return null or a cached fallback. Neither confirms a
       // manual refresh, and only a fresh reading for the same account may replace it.
       if (
         target &&
         (!result.account ||
           result.account.freshness === "cached" ||
+          (target.billingSourceId && result.account.billingSourceId !== target.billingSourceId) ||
           (result.accounts?.length ?? 1) > 1 ||
           (target.email &&
             result.account.email &&
@@ -327,7 +340,7 @@ export function createHarnessAccounts(
         return false;
       }
       sourceHarnessIds.add(harnessId);
-      replaceHarnessRows(harnessId, result);
+      replaceHarnessRows(harnessId, result, target?.billingSourceId);
       if (!target) onChange();
       return true;
     } catch (error) {

@@ -1,6 +1,6 @@
 /** Lightweight tab metadata, tab title chip, and React.lazy wrappers for heavy ArtifactViewer surfaces. */
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { File02Icon } from "@hugeicons/core-free-icons";
+import { FileIcon } from "@solar-icons/react/linear";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
 import type {
@@ -71,7 +71,7 @@ export function ArtifactTabTitle({ useTabInfo, t }: ArtifactTabTitleProps): Reac
 
   return (
     <>
-      <UiIcon icon={File02Icon} size={14} />
+      <UiIcon icon={FileIcon} size={14} />
       <span>{cachedTitle ?? t("tab.title")}</span>
     </>
   );

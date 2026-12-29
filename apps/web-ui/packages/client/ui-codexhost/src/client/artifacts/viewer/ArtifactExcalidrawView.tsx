@@ -11,14 +11,14 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  Cancel01Icon,
+  CloseIcon,
   CodeIcon,
-  Download01Icon,
+  DisketteIcon,
+  DownloadIcon,
   EyeIcon,
-  FloppyDiskIcon,
-  Image01Icon,
-  PencilEdit02Icon,
-} from "@hugeicons/core-free-icons";
+  GalleryIcon,
+  PenNewSquareIcon,
+} from "@solar-icons/react/linear";
 import {
   Button,
   CodeBlock,
@@ -277,7 +277,7 @@ export function ArtifactExcalidrawView({
       items.push({
         value: "edit",
         label: copy.editTab,
-        icon: <UiIcon icon={PencilEdit02Icon} size={13} />,
+        icon: <UiIcon icon={PenNewSquareIcon} size={13} />,
       });
     }
     items.push({
@@ -383,7 +383,7 @@ export function ArtifactExcalidrawView({
             variant="ghost"
             size="sm"
             disabled={saving}
-            icon={<UiIcon icon={Cancel01Icon} size={13} />}
+            icon={<UiIcon icon={CloseIcon} size={13} />}
             onClick={handleDiscard}
           >
             {copy.discard}
@@ -393,7 +393,7 @@ export function ArtifactExcalidrawView({
               variant="primary"
               size="sm"
               disabled={saving}
-              icon={<UiIcon icon={FloppyDiskIcon} size={13} />}
+              icon={<UiIcon icon={DisketteIcon} size={13} />}
               onClick={() => void handleSave()}
             >
               {saving ? copy.savingLabel : copy.saveNew}
@@ -419,7 +419,7 @@ export function ArtifactExcalidrawView({
               <Button
                 variant="ghost"
                 size="sm"
-                icon={<UiIcon icon={Download01Icon} size={13} />}
+                icon={<UiIcon icon={DownloadIcon} size={13} />}
                 onClick={() => void handleExportSvg()}
               >
                 SVG
@@ -429,7 +429,7 @@ export function ArtifactExcalidrawView({
               <Button
                 variant="ghost"
                 size="sm"
-                icon={<UiIcon icon={Image01Icon} size={13} />}
+                icon={<UiIcon icon={GalleryIcon} size={13} />}
                 onClick={() => void handleExportPng()}
               >
                 PNG

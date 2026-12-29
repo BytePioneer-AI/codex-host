@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { MessageMultiple02Icon } from "@hugeicons/core-free-icons";
+import { Dialog2Icon } from "@solar-icons/react/linear";
 import { stripGroupMentionLinks } from "@codexhost/shared-contracts/group-chat";
 import type {
   GroupAttachment,
@@ -1096,7 +1096,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     const shown = names.slice(0, MAX_FOLD_SENDER_NAMES).join(t("timeline.nameSeparator"));
     return (
       <DisclosureRow
-        icon={<UiIcon icon={MessageMultiple02Icon} size={14} />}
+        icon={<UiIcon icon={Dialog2Icon} size={14} />}
         title={t(
           names.length > MAX_FOLD_SENDER_NAMES ? "timeline.fold.titleMore" : "timeline.fold.title",
           {

@@ -13,19 +13,19 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  Add01Icon,
-  ArrowHorizontalIcon,
-  CommentAdd01Icon,
-  Download01Icon,
-  GridViewIcon,
-  Layers01Icon,
-  LayoutTwoColumnIcon,
-  LinkSquare02Icon,
-  Maximize01Icon,
-  MinusSignIcon,
-  Moon02Icon,
-  Sun02Icon,
-} from "@hugeicons/core-free-icons";
+  AddIcon,
+  ChatRoundPlusIcon,
+  Columns2Icon,
+  DownloadIcon,
+  Grid2x2Icon,
+  LayersIcon,
+  LinkSquareIcon,
+  MaximizeIcon,
+  MinusIcon,
+  MoonIcon,
+  MoveHorizontalIcon,
+  SunIcon,
+} from "@solar-icons/react/linear";
 import {
   ARTIFACTS_READ_FILE_METHOD,
   type ArtifactCommentAnchor,
@@ -780,17 +780,17 @@ export function ArtifactImageView({
       {
         value: "slider",
         label: copy.compareSlider,
-        icon: <UiIcon icon={ArrowHorizontalIcon} size={13} />,
+        icon: <UiIcon icon={MoveHorizontalIcon} size={13} />,
       },
       {
         value: "side",
         label: copy.compareSide,
-        icon: <UiIcon icon={LayoutTwoColumnIcon} size={13} />,
+        icon: <UiIcon icon={Columns2Icon} size={13} />,
       },
       {
         value: "overlay",
         label: copy.compareOverlay,
-        icon: <UiIcon icon={Layers01Icon} size={13} />,
+        icon: <UiIcon icon={LayersIcon} size={13} />,
       },
     ],
     [copy],
@@ -807,7 +807,7 @@ export function ArtifactImageView({
           data-image-backdrop="light"
           onClick={() => setBackdrop("light")}
         >
-          <UiIcon icon={Sun02Icon} size={13} />
+          <UiIcon icon={SunIcon} size={13} />
         </button>
       </Tooltip>
       <Tooltip label={copy.backdropChecker}>
@@ -819,7 +819,7 @@ export function ArtifactImageView({
           data-image-backdrop="checker"
           onClick={() => setBackdrop("checker")}
         >
-          <UiIcon icon={GridViewIcon} size={13} />
+          <UiIcon icon={Grid2x2Icon} size={13} />
         </button>
       </Tooltip>
       <Tooltip label={copy.backdropDark}>
@@ -831,7 +831,7 @@ export function ArtifactImageView({
           data-image-backdrop="dark"
           onClick={() => setBackdrop("dark")}
         >
-          <UiIcon icon={Moon02Icon} size={13} />
+          <UiIcon icon={MoonIcon} size={13} />
         </button>
       </Tooltip>
     </div>
@@ -1035,7 +1035,7 @@ export function ArtifactImageView({
               >
                 <span className={css.dividerLine} aria-hidden="true" />
                 <span className={css.dividerHandle} aria-hidden="true">
-                  <UiIcon icon={ArrowHorizontalIcon} size={14} />
+                  <UiIcon icon={MoveHorizontalIcon} size={14} />
                 </span>
               </div>
             </div>
@@ -1177,7 +1177,7 @@ export function ArtifactImageView({
               size="sm"
               aria-label={copy.zoomOut}
               disabled={renderZoom <= IMAGE_ZOOM_MIN + 0.001}
-              icon={<UiIcon icon={MinusSignIcon} size={13} />}
+              icon={<UiIcon icon={MinusIcon} size={13} />}
               onClick={() => handleStepZoom(-ZOOM_STEP)}
             />
           </Tooltip>
@@ -1195,14 +1195,14 @@ export function ArtifactImageView({
               size="sm"
               aria-label={copy.zoomIn}
               disabled={renderZoom >= IMAGE_ZOOM_MAX - 0.001}
-              icon={<UiIcon icon={Add01Icon} size={13} />}
+              icon={<UiIcon icon={AddIcon} size={13} />}
               onClick={() => handleStepZoom(ZOOM_STEP)}
             />
           </Tooltip>
           <Button
             variant={zoomPreference.kind === "fit-width" ? "tinted" : "ghost"}
             size="sm"
-            icon={<UiIcon icon={Maximize01Icon} size={13} />}
+            icon={<UiIcon icon={MaximizeIcon} size={13} />}
             onClick={() => setZoomPreference(FIT_WIDTH)}
           >
             {copy.fit}
@@ -1216,7 +1216,7 @@ export function ArtifactImageView({
               variant="ghost"
               size="sm"
               disabled={asset === null}
-              icon={<UiIcon icon={LinkSquare02Icon} size={14} />}
+              icon={<UiIcon icon={LinkSquareIcon} size={14} />}
               onClick={() => void handleOpenLocal()}
             >
               {copy.openLocal}
@@ -1227,7 +1227,7 @@ export function ArtifactImageView({
             variant="ghost"
             size="sm"
             disabled={asset === null}
-            icon={<UiIcon icon={Download01Icon} size={14} />}
+            icon={<UiIcon icon={DownloadIcon} size={14} />}
             onClick={() => void handleDownloadOriginal()}
           >
             {copy.download}
@@ -1241,7 +1241,7 @@ export function ArtifactImageView({
               variant={annotateMode ? "tinted" : "ghost"}
               size="sm"
               aria-pressed={annotateMode}
-              icon={<UiIcon icon={CommentAdd01Icon} size={14} />}
+              icon={<UiIcon icon={ChatRoundPlusIcon} size={14} />}
               onClick={() => {
                 setAnnotateMode((prev) => {
                   const next = !prev;

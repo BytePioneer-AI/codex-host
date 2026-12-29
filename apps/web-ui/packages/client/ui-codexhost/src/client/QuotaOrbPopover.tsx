@@ -1,10 +1,10 @@
 import { useState, type CSSProperties, type RefObject } from "react";
 import {
-  ArrowRight01Icon,
-  DragDropVerticalIcon,
+  AltArrowRightIcon,
+  EyeOffIcon,
+  GripVerticalIcon,
   RefreshIcon,
-  ViewOffIcon,
-} from "@hugeicons/core-free-icons";
+} from "@solar-icons/react/linear";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { DisclosureRow, MenuSurface, Switch, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
@@ -128,7 +128,7 @@ export function QuotaOrbPopover({
               aria-label={t("opsStrip.orbReorderAccount", { name: labelWithDetail })}
               title={t("opsStrip.orbReorderHint")}
             >
-              <UiIcon icon={DragDropVerticalIcon} size={12} />
+              <UiIcon icon={GripVerticalIcon} size={12} />
             </button>
           ) : null}
           <span className={css.accountIcon} aria-hidden="true">
@@ -258,7 +258,7 @@ export function QuotaOrbPopover({
           </button>
           <button type="button" className={css.linkAction} onClick={openAccounts}>
             <span>{t("opsStrip.manageAccounts")}</span>
-            <UiIcon icon={ArrowRight01Icon} size={12} className={css.chevron} />
+            <UiIcon icon={AltArrowRightIcon} size={12} className={css.chevron} />
           </button>
         </div>
       </div>
@@ -287,7 +287,7 @@ export function QuotaOrbPopover({
         {hiddenEntries.length > 0 ? (
           <div className={css.hiddenSection} data-quota-orb-hidden-section="">
             <DisclosureRow
-              icon={<UiIcon icon={ViewOffIcon} size={13} className={css.hiddenSectionIcon} />}
+              icon={<UiIcon icon={EyeOffIcon} size={13} className={css.hiddenSectionIcon} />}
               title={t("opsStrip.orbHiddenSection")}
               // With every account hidden this section is the only content, so it opens
               // expanded and the recovery list is one step away.

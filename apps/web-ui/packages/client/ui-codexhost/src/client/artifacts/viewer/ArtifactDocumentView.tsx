@@ -9,12 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import {
-  Add01Icon,
-  ArrowDown01Icon,
-  ArrowUp01Icon,
-  Remove01Icon,
-} from "@hugeicons/core-free-icons";
+import { AddIcon, AltArrowDownIcon, AltArrowUpIcon, MinusIcon } from "@solar-icons/react/linear";
 import type {
   ArtifactAuthorKind,
   ArtifactCommentAnchor,
@@ -674,7 +669,7 @@ export function ArtifactDocumentView({
                       title={t("diff.prevChange")}
                       onClick={() => handleStepChange(-1)}
                     >
-                      <UiIcon icon={ArrowUp01Icon} size={13} />
+                      <UiIcon icon={AltArrowUpIcon} size={13} />
                     </button>
                     <button
                       type="button"
@@ -683,7 +678,7 @@ export function ArtifactDocumentView({
                       title={t("diff.nextChange")}
                       onClick={() => handleStepChange(1)}
                     >
-                      <UiIcon icon={ArrowDown01Icon} size={13} />
+                      <UiIcon icon={AltArrowDownIcon} size={13} />
                     </button>
                   </div>
                 )}
@@ -842,7 +837,7 @@ export function ArtifactDocumentView({
                 className={clsx(css.breadcrumbChevron, breadcrumbOpen && css.breadcrumbChevronOpen)}
                 aria-hidden="true"
               >
-                <UiIcon icon={ArrowDown01Icon} size={12} />
+                <UiIcon icon={AltArrowDownIcon} size={12} />
               </span>
             </button>
 
@@ -1013,7 +1008,7 @@ export function ArtifactDocumentView({
               title={t("viewer.zoomOut")}
               onClick={() => updateZoom(stepDocumentZoomPercent(zoomPercent, -1))}
             >
-              <UiIcon icon={Remove01Icon} size={13} />
+              <UiIcon icon={MinusIcon} size={13} />
             </button>
             <button
               type="button"
@@ -1032,7 +1027,7 @@ export function ArtifactDocumentView({
               title={t("viewer.zoomIn")}
               onClick={() => updateZoom(stepDocumentZoomPercent(zoomPercent, 1))}
             >
-              <UiIcon icon={Add01Icon} size={13} />
+              <UiIcon icon={AddIcon} size={13} />
             </button>
           </div>
         )}

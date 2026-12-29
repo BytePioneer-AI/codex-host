@@ -405,6 +405,14 @@ export type { MarkdownPlainTextMode, MarkdownPlainTextOptions } from "./markdown
 
 export { UiIcon, DEFAULT_UI_ICON_STROKE_WIDTH } from "./UiIcon.tsx";
 export type { UiIconData, UiIconProps } from "./UiIcon.tsx";
+export {
+  BrowserWindowIcon,
+  CornerLeftUpIcon,
+  Heading1Icon,
+  Heading2Icon,
+  Heading3Icon,
+  PdfFileIcon,
+} from "./icons/solar-extras.tsx";
 export { FishLogo, FISH_LOGO_PATH, FISH_LOGO_VIEWBOX } from "./FishLogo.tsx";
 export { BrandWordmark } from "./BrandWordmark.tsx";
 export type { BrandWordmarkProps } from "./BrandWordmark.tsx";

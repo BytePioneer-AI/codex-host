@@ -10,7 +10,11 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { ArrowRight01Icon, LinkSquare02Icon, UserMultiple02Icon } from "@hugeicons/core-free-icons";
+import {
+  AltArrowRightIcon,
+  LinkSquareIcon,
+  UsersGroupRoundedIcon,
+} from "@solar-icons/react/linear";
 import {
   MAX_GROUP_AGENT_HOPS,
   resolveGroupMaxAgentHops,
@@ -746,13 +750,13 @@ export function GroupSettingsContent({
                 }}
               >
                 <span className={css.membersEntryLeft}>
-                  <UiIcon icon={UserMultiple02Icon} size={14} className={css.membersEntryIcon} />
+                  <UiIcon icon={UsersGroupRoundedIcon} size={14} className={css.membersEntryIcon} />
                   <span className={css.membersEntryLabel}>{t("settings.members.manageEntry")}</span>
                   <span className={css.membersEntryCount}>{members.length}</span>
                 </span>
                 <span className={css.membersEntryRight}>
                   <span>{t("settings.members.manageAction")}</span>
-                  <UiIcon icon={ArrowRight01Icon} size={14} />
+                  <UiIcon icon={AltArrowRightIcon} size={14} />
                 </span>
               </button>
             </>
@@ -788,7 +792,7 @@ export function GroupSettingsContent({
               );
             }}
           >
-            <UiIcon icon={LinkSquare02Icon} size={13} />
+            <UiIcon icon={LinkSquareIcon} size={13} />
             <span>{t("settings.openInNewWindow")}</span>
           </button>
 

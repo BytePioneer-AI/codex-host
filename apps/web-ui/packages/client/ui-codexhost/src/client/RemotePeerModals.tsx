@@ -9,7 +9,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { AltArrowDownIcon } from "@solar-icons/react/linear";
 import {
   Button,
   Checkbox,
@@ -1048,7 +1048,7 @@ export function AddPeerModal({
                   data-expanded={projectsExpanded}
                   aria-hidden="true"
                 >
-                  <UiIcon icon={ArrowDown01Icon} size={13} />
+                  <UiIcon icon={AltArrowDownIcon} size={13} />
                 </span>
               </button>
               <div

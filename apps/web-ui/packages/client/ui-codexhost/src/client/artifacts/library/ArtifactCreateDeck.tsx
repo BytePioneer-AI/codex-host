@@ -9,18 +9,18 @@ import {
   type ReactNode,
 } from "react";
 import {
-  ArrowUp02Icon,
-  BrowserIcon,
-  File02Icon,
-  Image01Icon,
-  Layers01Icon,
-  PencilEdit02Icon,
+  ArrowUpIcon,
+  FileIcon,
+  GalleryIcon,
+  LayersIcon,
+  PenNewSquareIcon,
   SparklesIcon,
-  Table01Icon,
-  WorkflowSquare01Icon,
-} from "@hugeicons/core-free-icons";
+  TableIcon,
+  WorkflowIcon,
+} from "@solar-icons/react/linear";
 import clsx from "clsx";
 import {
+  BrowserWindowIcon,
   Tooltip,
   UiIcon,
   observeComposition,
@@ -117,7 +117,7 @@ export function ArtifactCreateDeck({
     () => [
       {
         kind: "document",
-        icon: File02Icon,
+        icon: FileIcon,
         label: t("library.createDocTitle"),
         tooltip: t("library.createDocTip"),
         mode: "blank",
@@ -125,7 +125,7 @@ export function ArtifactCreateDeck({
       },
       {
         kind: "whiteboard",
-        icon: PencilEdit02Icon,
+        icon: PenNewSquareIcon,
         label: t("library.createWhiteboardTitle"),
         tooltip: t("library.createWhiteboardTip"),
         mode: "blank",
@@ -133,7 +133,7 @@ export function ArtifactCreateDeck({
       },
       {
         kind: "diagram",
-        icon: WorkflowSquare01Icon,
+        icon: WorkflowIcon,
         label: t("library.createDiagramTitle"),
         tooltip: t("library.createDiagramTip"),
         mode: "draft",
@@ -141,7 +141,7 @@ export function ArtifactCreateDeck({
       },
       {
         kind: "web",
-        icon: BrowserIcon,
+        icon: BrowserWindowIcon,
         label: t("library.createWebTitle"),
         tooltip: t("library.createWebTip"),
         mode: "draft",
@@ -149,7 +149,7 @@ export function ArtifactCreateDeck({
       },
       {
         kind: "data",
-        icon: Table01Icon,
+        icon: TableIcon,
         label: t("library.createDataTitle"),
         tooltip: t("library.createDataTip"),
         mode: "draft",
@@ -157,7 +157,7 @@ export function ArtifactCreateDeck({
       },
       {
         kind: "image",
-        icon: Image01Icon,
+        icon: GalleryIcon,
         label: t("library.createImageTitle"),
         tooltip: t("library.createImageTip"),
         mode: "draft",
@@ -194,7 +194,7 @@ export function ArtifactCreateDeck({
       {isEmpty && (
         <div className={css.emptyHero}>
           <span className={css.emptyEmblem} aria-hidden="true">
-            <UiIcon icon={Layers01Icon} size={20} />
+            <UiIcon icon={LayersIcon} size={20} />
           </span>
           <h2 className={css.emptyTitle}>{t("library.emptyStudioTitle")}</h2>
           <p className={css.emptySubtitle}>{t("library.emptyStudioSubtitle")}</p>
@@ -226,7 +226,7 @@ export function ArtifactCreateDeck({
           data-artifacts-composer-submit=""
           onClick={handleSubmit}
         >
-          <UiIcon icon={ArrowUp02Icon} size={15} />
+          <UiIcon icon={ArrowUpIcon} size={15} />
         </button>
       </div>
 

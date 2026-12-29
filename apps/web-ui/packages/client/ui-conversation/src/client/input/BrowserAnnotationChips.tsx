@@ -6,12 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import {
-  Cancel01Icon,
-  CursorRectangleSelection01Icon,
-  Delete02Icon,
-  Globe02Icon,
-} from "@hugeicons/core-free-icons";
+import { CloseIcon, GlobeIcon, SelectionIcon, TrashBinTrashIcon } from "@solar-icons/react/linear";
 import {
   BROWSER_ANNOTATION_LIMITS,
   browserAnnotationHost,
@@ -106,7 +101,7 @@ function BrowserElementHoverBody({
     <>
       <div className={css.previewPage}>
         <UiIcon
-          icon={Globe02Icon}
+          icon={GlobeIcon}
           size={12}
           strokeWidth={1.65}
           className={css.previewGlobe}
@@ -302,7 +297,7 @@ function BrowserAnnotationPopover({
                 title={t("browserAnnotation.removeAction")}
                 onClick={onRemove}
               >
-                <UiIcon icon={Delete02Icon} size={13} strokeWidth={1.65} aria-hidden="true" />
+                <UiIcon icon={TrashBinTrashIcon} size={13} strokeWidth={1.65} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -311,7 +306,7 @@ function BrowserAnnotationPopover({
                 title={t("browserAnnotation.cancel")}
                 onClick={onCancel}
               >
-                <UiIcon icon={Cancel01Icon} size={13} strokeWidth={1.65} aria-hidden="true" />
+                <UiIcon icon={CloseIcon} size={13} strokeWidth={1.65} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -492,7 +487,7 @@ export function BrowserAnnotationChips({
               }}
             >
               <UiIcon
-                icon={CursorRectangleSelection01Icon}
+                icon={SelectionIcon}
                 size={12}
                 strokeWidth={1.65}
                 className={css.chipIcon}
@@ -518,7 +513,7 @@ export function BrowserAnnotationChips({
                 handleRemove(item.id);
               }}
             >
-              <UiIcon icon={Cancel01Icon} size={11} strokeWidth={1.75} aria-hidden="true" />
+              <UiIcon icon={CloseIcon} size={11} strokeWidth={1.75} aria-hidden="true" />
             </button>
           </div>
         );

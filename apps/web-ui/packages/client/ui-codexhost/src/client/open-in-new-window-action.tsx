@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import type { Context } from "@deepseek-ai/cordis";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import { LinkSquare02Icon } from "@hugeicons/core-free-icons";
+import { LinkSquareIcon } from "@solar-icons/react/linear";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { MenuItemButton, Toast, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {} from "@deepseek-ai/dsh-client-ui-workspace/client";
@@ -45,7 +45,7 @@ function OpenInNewWindowMenuItem({
   if (!canOpenSessionInNewWindow(session)) return null;
   return (
     <MenuItemButton
-      icon={<UiIcon icon={LinkSquare02Icon} size={14} />}
+      icon={<UiIcon icon={LinkSquareIcon} size={14} />}
       onSelect={() => {
         setMenuOpen(false);
         openInNewWindow(sessionId, session?.title, (message) =>

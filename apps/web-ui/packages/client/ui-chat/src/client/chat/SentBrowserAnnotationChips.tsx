@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { CursorRectangleSelection01Icon, Globe02Icon } from "@hugeicons/core-free-icons";
+import { GlobeIcon, SelectionIcon } from "@solar-icons/react/linear";
 import {
   browserAnnotationHost,
   browserAnnotationLabel,
@@ -141,7 +141,7 @@ function SentBrowserAnnotationPopover({
     >
       <div className={css.previewPage}>
         <UiIcon
-          icon={Globe02Icon}
+          icon={GlobeIcon}
           size={12}
           strokeWidth={1.65}
           className={css.previewGlobe}
@@ -279,7 +279,7 @@ export function SentBrowserAnnotationChips({
             }}
           >
             <UiIcon
-              icon={CursorRectangleSelection01Icon}
+              icon={SelectionIcon}
               size={12}
               strokeWidth={1.65}
               className={css.chipIcon}

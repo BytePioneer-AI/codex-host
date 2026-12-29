@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { SidebarBrowserControlState } from "@codexhost/shared-contracts/sidebar-browser";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
-import { Cursor02Icon } from "@hugeicons/core-free-icons";
+import { CursorIcon } from "@solar-icons/react/linear";
 import {
   Button,
   IconCloseOutlineRegular,
@@ -260,7 +260,7 @@ export function BrowserAgentOverlay({
               <Button
                 variant="ghost"
                 size="sm"
-                icon={<UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.7} />}
+                icon={<UiIcon icon={CursorIcon} size={14} strokeWidth={1.7} />}
                 className={`${css.hudActionButton} ${css.hudTakeoverButton}`}
                 data-nudged={nudgeTakeover ? "true" : undefined}
                 onClick={(event) => {
@@ -355,7 +355,7 @@ export function BrowserAgentOverlay({
             }}
           >
             <span className={`${css.identityBadge} ${css.userIdentityBadge}`} aria-hidden="true">
-              <UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.65} />
+              <UiIcon icon={CursorIcon} size={14} strokeWidth={1.65} />
             </span>
             <span className={css.hudText}>
               <span className={css.userLabel}>{t("collab.takenOver")}</span>
@@ -495,7 +495,7 @@ export function BrowserDegradedControlBar({
               fallbackClassName={css.fallbackGlyph}
             />
           ) : (
-            <UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.65} />
+            <UiIcon icon={CursorIcon} size={14} strokeWidth={1.65} />
           )}
         </span>
         <span className={css.degradedText}>
@@ -511,7 +511,7 @@ export function BrowserDegradedControlBar({
             <Button
               variant="ghost"
               size="sm"
-              icon={<UiIcon icon={Cursor02Icon} size={14} strokeWidth={1.7} />}
+              icon={<UiIcon icon={CursorIcon} size={14} strokeWidth={1.7} />}
               className={`${css.degradedAction} ${css.hudActionButton} ${css.hudTakeoverButton}`}
               onClick={onTakeover}
             >

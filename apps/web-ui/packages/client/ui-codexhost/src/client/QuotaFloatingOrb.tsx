@@ -12,7 +12,7 @@ import { createPortal } from "react-dom";
 import type { ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import { ViewOffIcon } from "@hugeicons/core-free-icons";
+import { EyeOffIcon } from "@solar-icons/react/linear";
 import {
   useBackDismiss,
   useDismissOnOutsidePointer,
@@ -1222,7 +1222,7 @@ export function QuotaFloatingOrb({
                     <svg className={css.manageOrbRing} viewBox="0 0 28 28" aria-hidden="true">
                       <circle cx="14" cy="14" r="12.8" />
                     </svg>
-                    <UiIcon icon={ViewOffIcon} size={14} className={css.manageOrbIcon} />
+                    <UiIcon icon={EyeOffIcon} size={14} className={css.manageOrbIcon} />
                   </span>
                 </button>
               ) : null}

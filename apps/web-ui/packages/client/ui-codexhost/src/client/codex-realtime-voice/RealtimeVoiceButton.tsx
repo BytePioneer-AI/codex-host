@@ -1,13 +1,13 @@
 import { useSyncExternalStore } from "react";
 import {
-  AudioLinesIcon,
-  Cancel01Icon,
-  Mic01Icon,
-  MicOff01Icon,
-  RotateCwIcon,
-  VolumeHighIcon,
+  CloseIcon,
+  MicrophoneIcon,
+  MicrophoneOffIcon,
+  RotateClockwiseIcon,
+  SoundwaveIcon,
+  VolumeLoudIcon,
   VolumeOffIcon,
-} from "@hugeicons/core-free-icons";
+} from "@solar-icons/react/linear";
 import { Button, StateDot, Tooltip, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -111,15 +111,15 @@ export function RealtimeVoiceControls({
           : "realtimeVoice.start",
   );
   const actionIcon =
-    phase === "stopFailed" ? RotateCwIcon : connecting ? Cancel01Icon : AudioLinesIcon;
+    phase === "stopFailed" ? RotateClockwiseIcon : connecting ? CloseIcon : SoundwaveIcon;
   const microphoneLabel = t(
     microphoneMuted ? "realtimeVoice.unmuteMicrophone" : "realtimeVoice.muteMicrophone",
   );
   const speakerLabel = t(
     speakerMuted ? "realtimeVoice.unmuteSpeaker" : "realtimeVoice.muteSpeaker",
   );
-  const micIcon = microphoneMuted ? MicOff01Icon : Mic01Icon;
-  const speakerIcon = speakerMuted ? VolumeOffIcon : VolumeHighIcon;
+  const micIcon = microphoneMuted ? MicrophoneOffIcon : MicrophoneIcon;
+  const speakerIcon = speakerMuted ? VolumeOffIcon : VolumeLoudIcon;
   return (
     <div
       className={css.controls}
@@ -215,7 +215,7 @@ export function RealtimeVoiceEndAction({
           aria-label={label}
           onClick={() => realtimeVoice.stopSession(sessionId)}
         >
-          <UiIcon icon={Cancel01Icon} size={16} />
+          <UiIcon icon={CloseIcon} size={16} />
         </button>
       </Tooltip>
     </>

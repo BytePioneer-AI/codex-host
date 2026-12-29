@@ -8,18 +8,18 @@ import clsx from "clsx";
 import { splitAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import { stripGroupMentionLinks } from "@codexhost/shared-contracts/group-chat";
 import {
-  ArrowLeft01Icon,
-  ArrowRight01Icon,
-  Cancel01Icon,
-  CheckListIcon,
-  Delete02Icon,
-  Folder01Icon,
+  AltArrowLeftIcon,
+  AltArrowRightIcon,
+  ChecklistIcon,
+  CloseIcon,
+  FolderIcon,
   GitBranchIcon,
   PauseIcon,
   RefreshIcon,
-  Settings02Icon,
-  UserAdd01Icon,
-} from "@hugeicons/core-free-icons";
+  SettingsIcon,
+  TrashBinTrashIcon,
+  UserPlusIcon,
+} from "@solar-icons/react/linear";
 import type { GroupMember, GroupMemberUsageSnapshot, GroupRoom } from "@codexhost/shared-contracts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -245,7 +245,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
           data-group-mobile-sheet-back=""
           onClick={handleBackToHome}
         >
-          <UiIcon icon={ArrowLeft01Icon} size={16} />
+          <UiIcon icon={AltArrowLeftIcon} size={16} />
           <span>{t("mobileSheet.back")}</span>
         </button>
         <h2 className={css.subviewTitle}>{subviewTitle}</h2>
@@ -382,7 +382,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
               }}
             >
               <div className={css.tileTop}>
-                <UiIcon icon={Folder01Icon} size={16} />
+                <UiIcon icon={FolderIcon} size={16} />
                 <span className={css.tileMetaRight} title={room.defaultCwd}>
                   {workspaceName}
                 </span>
@@ -449,7 +449,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
             }}
           >
             <div className={css.tileTop}>
-              <UiIcon icon={CheckListIcon} size={16} />
+              <UiIcon icon={ChecklistIcon} size={16} />
               {queueCount > 0 && (
                 <span className={clsx(css.tilePill, css.tilePillAccent)}>{queueCount}</span>
               )}
@@ -479,7 +479,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
             }}
           >
             <span className={css.listRowLeft}>
-              <UiIcon icon={UserAdd01Icon} size={16} className={css.listRowIcon} />
+              <UiIcon icon={UserPlusIcon} size={16} className={css.listRowIcon} />
               <span className={css.listRowCopy}>
                 <span className={css.listRowTitle}>{t("mobileSheet.action.addMembers")}</span>
                 {addMemberDisabled && addMemberDisabledReason && (
@@ -487,7 +487,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
                 )}
               </span>
             </span>
-            <UiIcon icon={ArrowRight01Icon} size={15} className={css.listRowChevron} />
+            <UiIcon icon={AltArrowRightIcon} size={15} className={css.listRowChevron} />
           </button>
 
           <button
@@ -497,10 +497,10 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
             onClick={() => setView("settings")}
           >
             <span className={css.listRowLeft}>
-              <UiIcon icon={Settings02Icon} size={16} className={css.listRowIcon} />
+              <UiIcon icon={SettingsIcon} size={16} className={css.listRowIcon} />
               <span className={css.listRowTitle}>{t("mobileSheet.action.settings")}</span>
             </span>
-            <UiIcon icon={ArrowRight01Icon} size={15} className={css.listRowChevron} />
+            <UiIcon icon={AltArrowRightIcon} size={15} className={css.listRowChevron} />
           </button>
 
           <div className={css.listRow} data-group-mobile-sheet-action="pause-relay">
@@ -779,7 +779,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
                             })}
                             onClick={() => onCancelPendingMember(waiting.member.memberId)}
                           >
-                            <UiIcon icon={Cancel01Icon} size={12} />
+                            <UiIcon icon={CloseIcon} size={12} />
                           </button>
                         )}
                       </span>
@@ -802,7 +802,7 @@ export const GroupMobileControlSheet = memo(function GroupMobileControlSheet({
                     disabled={item.sending === true}
                     onClick={() => onRemoveQueueItem(item.id)}
                   >
-                    <UiIcon icon={Delete02Icon} size={14} />
+                    <UiIcon icon={TrashBinTrashIcon} size={14} />
                   </button>
                 )}
               </div>

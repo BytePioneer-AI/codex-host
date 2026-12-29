@@ -8,7 +8,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { CodeIcon, CommentAdd01Icon, EyeIcon } from "@hugeicons/core-free-icons";
+import { ChatRoundPlusIcon, CodeIcon, EyeIcon } from "@solar-icons/react/linear";
 import type {
   ArtifactCommentAnchor,
   ArtifactCommentRecord,
@@ -539,7 +539,7 @@ export function ArtifactDiagramView({
               variant={annotateMode ? "tinted" : "ghost"}
               size="sm"
               aria-pressed={annotateMode}
-              icon={<UiIcon icon={CommentAdd01Icon} size={14} />}
+              icon={<UiIcon icon={ChatRoundPlusIcon} size={14} />}
               onClick={() => {
                 setAnnotateMode((prev) => {
                   const next = !prev;

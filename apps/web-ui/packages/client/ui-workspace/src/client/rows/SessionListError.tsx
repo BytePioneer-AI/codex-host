@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { AlertCircleIcon, RefreshIcon } from "@hugeicons/core-free-icons";
+import { DangerCircleIcon, RefreshIcon } from "@solar-icons/react/linear";
 import { Button, Skeleton, UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceBrowserProps } from "../contract/slots.ts";
@@ -78,7 +78,7 @@ export function SessionListError({
     >
       <div className={css.sessionListErrorHeader}>
         <span className={css.sessionListErrorIcon} aria-hidden="true">
-          <UiIcon icon={AlertCircleIcon} size={15} />
+          <UiIcon icon={DangerCircleIcon} size={15} />
         </span>
         <div className={css.sessionListErrorBody}>
           <span className={css.sessionListErrorTitle}>{t("sessions.loadFailed")}</span>

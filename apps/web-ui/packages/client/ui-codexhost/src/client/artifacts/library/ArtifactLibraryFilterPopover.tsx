@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { ArrowDown01Icon, FilterIcon } from "@hugeicons/core-free-icons";
+import { AltArrowDownIcon, Tuning2Icon } from "@solar-icons/react/linear";
 import {
   Checkbox,
   MenuSurface,
@@ -91,14 +91,14 @@ export function ArtifactLibraryFilterPopover({
         data-artifacts-filter-trigger=""
         onClick={() => setOpen((prev) => !prev)}
       >
-        <UiIcon icon={FilterIcon} size={13} />
+        <UiIcon icon={Tuning2Icon} size={13} />
         <span>{t("library.filterButton")}</span>
         {activeCount > 0 && (
           <span className={css.activeBadge} aria-label={String(activeCount)}>
             {activeCount}
           </span>
         )}
-        <UiIcon icon={ArrowDown01Icon} size={12} />
+        <UiIcon icon={AltArrowDownIcon} size={12} />
       </button>
 
       {presence.mounted &&

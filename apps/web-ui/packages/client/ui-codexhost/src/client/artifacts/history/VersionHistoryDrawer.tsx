@@ -2,12 +2,12 @@
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import {
-  ArrowDown01Icon,
-  ArrowTurnBackwardIcon,
-  ArrowUp01Icon,
-  Cancel01Icon,
-  GitCompareIcon,
-} from "@hugeicons/core-free-icons";
+  AltArrowDownIcon,
+  AltArrowUpIcon,
+  CloseIcon,
+  GitDiffIcon,
+  UndoLeftIcon,
+} from "@solar-icons/react/linear";
 import type { ArtifactVersionSummary } from "@codexhost/shared-contracts/artifacts";
 import {
   Button,
@@ -137,7 +137,7 @@ export const VersionHistoryDrawer = memo(function VersionHistoryDrawer({
               <Button
                 variant="ghost"
                 size="sm"
-                icon={<UiIcon icon={GitCompareIcon} size={13} />}
+                icon={<UiIcon icon={GitDiffIcon} size={13} />}
                 onClick={() => onCompareVersion(entry.version, headVersion)}
               >
                 {t("diff.compareLabel", { from: entry.version, to: headVersion })}
@@ -146,7 +146,7 @@ export const VersionHistoryDrawer = memo(function VersionHistoryDrawer({
               <Button
                 variant="ghost"
                 size="sm"
-                icon={<UiIcon icon={GitCompareIcon} size={13} />}
+                icon={<UiIcon icon={GitDiffIcon} size={13} />}
                 onClick={() => onCompareVersion(entry.version - 1, entry.version)}
               >
                 {t("diff.compareLabel", { from: entry.version - 1, to: entry.version })}
@@ -162,7 +162,7 @@ export const VersionHistoryDrawer = memo(function VersionHistoryDrawer({
                   variant="outline"
                   size="sm"
                   disabled={restoringVersion !== null}
-                  icon={<UiIcon icon={ArrowTurnBackwardIcon} size={13} />}
+                  icon={<UiIcon icon={UndoLeftIcon} size={13} />}
                   onClick={() => onRestoreVersion(entry.version)}
                 >
                   {isRestoring ? t("action.saving") : t("action.restoreAsNew")}
@@ -192,7 +192,7 @@ export const VersionHistoryDrawer = memo(function VersionHistoryDrawer({
             size="sm"
             className={css.closeBtn}
             aria-label={t("action.close")}
-            icon={<UiIcon icon={Cancel01Icon} size={14} />}
+            icon={<UiIcon icon={CloseIcon} size={14} />}
             onClick={onClose}
           />
         </div>
@@ -231,7 +231,7 @@ export const VersionHistoryDrawer = memo(function VersionHistoryDrawer({
                     aria-expanded={isExpanded}
                     onClick={() => toggleGroup(item.key, isExpanded)}
                   >
-                    <UiIcon icon={isExpanded ? ArrowUp01Icon : ArrowDown01Icon} size={12} />
+                    <UiIcon icon={isExpanded ? AltArrowUpIcon : AltArrowDownIcon} size={12} />
                     <span>
                       {isExpanded
                         ? t("history.groupCollapse")

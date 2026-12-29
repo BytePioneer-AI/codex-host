@@ -11,22 +11,21 @@ import {
 } from "react";
 import clsx from "clsx";
 import {
-  Alert02Icon,
-  ArrowDown01Icon,
-  ArrowLeft01Icon,
-  ArrowUpRight01Icon,
-  BookOpen01Icon,
-  BrowserIcon,
-  CheckmarkSquare02Icon,
-  Delete02Icon,
-  File02Icon,
-  Folder01Icon,
-  Image01Icon,
-  Layers01Icon,
-  MessageMultiple02Icon,
-  Table01Icon,
-  WorkflowSquare01Icon,
-} from "@hugeicons/core-free-icons";
+  AltArrowDownIcon,
+  AltArrowLeftIcon,
+  ArrowRightUpIcon,
+  BookIcon,
+  CheckSquareIcon,
+  DangerTriangleIcon,
+  Dialog2Icon,
+  FileIcon,
+  FolderIcon,
+  GalleryIcon,
+  LayersIcon,
+  TableIcon,
+  TrashBinTrashIcon,
+  WorkflowIcon,
+} from "@solar-icons/react/linear";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import {
   ARTIFACT_TRASH_RETENTION_DAYS,
@@ -34,6 +33,7 @@ import {
 } from "@codexhost/shared-contracts/artifacts";
 import type { HostObservable, PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  BrowserWindowIcon,
   BottomSheet,
   Button,
   RiskConfirmation,
@@ -197,13 +197,10 @@ function ArtifactGroupSection({
           onClick={() => onToggleCollapse(group.key)}
         >
           <span className={clsx(css.groupChevron, collapsed && css.groupChevronCollapsed)}>
-            <UiIcon icon={ArrowDown01Icon} size={13} />
+            <UiIcon icon={AltArrowDownIcon} size={13} />
           </span>
           <span className={css.groupIcon} aria-hidden="true">
-            <UiIcon
-              icon={group.kind === "session" ? MessageMultiple02Icon : Folder01Icon}
-              size={14}
-            />
+            <UiIcon icon={group.kind === "session" ? Dialog2Icon : FolderIcon} size={14} />
           </span>
           <span
             className={clsx(
@@ -234,7 +231,7 @@ function ArtifactGroupSection({
               variant="ghost"
               size="sm"
               className={css.groupOpenSessionBtn}
-              icon={<UiIcon icon={ArrowUpRight01Icon} size={13} />}
+              icon={<UiIcon icon={ArrowRightUpIcon} size={13} />}
               onClick={() => onOpenSession(group.sessionId!)}
             >
               {t("library.openSession")}
@@ -246,7 +243,7 @@ function ArtifactGroupSection({
             variant="ghost"
             size="sm"
             className={css.groupOpenBookBtn}
-            icon={<UiIcon icon={BookOpen01Icon} size={13} />}
+            icon={<UiIcon icon={BookIcon} size={13} />}
             onClick={() => {
               const targetProjectKey = group.isUnlinked
                 ? PROJECT_BOOK_UNLINKED_KEY
@@ -835,13 +832,13 @@ export function ArtifactsLibraryPage({
     tab === "all" && !hasSearchQuery && !hasExtraFilters && !lib.loading && lib.items.length === 0;
 
   const emptyIcon = useMemo(() => {
-    if (isTrash) return Delete02Icon;
-    if (tab === "document") return File02Icon;
-    if (tab === "diagram") return WorkflowSquare01Icon;
-    if (tab === "web") return BrowserIcon;
-    if (tab === "data") return Table01Icon;
-    if (tab === "image") return Image01Icon;
-    return Layers01Icon;
+    if (isTrash) return TrashBinTrashIcon;
+    if (tab === "document") return FileIcon;
+    if (tab === "diagram") return WorkflowIcon;
+    if (tab === "web") return BrowserWindowIcon;
+    if (tab === "data") return TableIcon;
+    if (tab === "image") return GalleryIcon;
+    return LayersIcon;
   }, [isTrash, tab]);
 
   const hasAnyActiveFilter = hasSearchQuery || hasExtraFilters;
@@ -899,7 +896,7 @@ export function ArtifactsLibraryPage({
               <div className={css.headerLead}>
                 <div className={css.headerTitle}>
                   <span className={css.headerIcon} aria-hidden="true">
-                    <UiIcon icon={isTrash ? Delete02Icon : Layers01Icon} size={18} />
+                    <UiIcon icon={isTrash ? TrashBinTrashIcon : LayersIcon} size={18} />
                   </span>
                   <h1 className={css.title}>{isTrash ? t("kind.trash") : t("library.title")}</h1>
                   {!lib.loading && !isEmptyShowcase && (
@@ -932,7 +929,7 @@ export function ArtifactsLibraryPage({
                   variant={isTrash ? "outline" : "ghost"}
                   className={css.trashButton}
                   aria-pressed={isTrash}
-                  icon={<UiIcon icon={Delete02Icon} size={14} />}
+                  icon={<UiIcon icon={TrashBinTrashIcon} size={14} />}
                   onClick={() => {
                     setTab((current) => (current === "trash" ? "all" : "trash"));
                     setNarrowViewerId(null);
@@ -973,7 +970,7 @@ export function ArtifactsLibraryPage({
                         size="sm"
                         variant="ghost"
                         className={css.backFromTrash}
-                        icon={<UiIcon icon={ArrowLeft01Icon} size={14} />}
+                        icon={<UiIcon icon={AltArrowLeftIcon} size={14} />}
                         onClick={() => {
                           setTab("all");
                           setNarrowViewerId(null);
@@ -1032,7 +1029,7 @@ export function ArtifactsLibraryPage({
                           else setMultiSelectMode(true);
                         }}
                       >
-                        <UiIcon icon={CheckmarkSquare02Icon} size={13} />
+                        <UiIcon icon={CheckSquareIcon} size={13} />
                         <span>{t("library.multiSelect")}</span>
                       </button>
                     )}
@@ -1061,7 +1058,7 @@ export function ArtifactsLibraryPage({
                         disabled={lib.batchDeleting}
                         onClick={() => void handleRequestBatchDelete()}
                       >
-                        <UiIcon icon={Delete02Icon} size={13} />
+                        <UiIcon icon={TrashBinTrashIcon} size={13} />
                         <span>
                           {t("library.batchDelete", { count: visibleSelectedItems.length })}
                         </span>
@@ -1097,7 +1094,7 @@ export function ArtifactsLibraryPage({
                 {isTrash && (
                   <>
                     <div className={css.trashBanner} role="status">
-                      <UiIcon icon={Alert02Icon} size={14} />
+                      <UiIcon icon={DangerTriangleIcon} size={14} />
                       <span>
                         {t("library.trashNotice", { days: ARTIFACT_TRASH_RETENTION_DAYS })}
                       </span>

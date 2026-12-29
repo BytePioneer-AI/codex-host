@@ -3,24 +3,24 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  Alert02Icon,
-  Analytics01Icon,
-  ArrowDown01Icon,
-  ArrowRight01Icon,
-  ArrowUp01Icon,
-  ArrowUpDownIcon,
-  Cancel01Icon,
+  AltArrowDownIcon,
+  AltArrowRightIcon,
+  AltArrowUpIcon,
+  CheckIcon,
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
+  CloseIcon,
   CodeIcon,
-  Copy01Icon,
-  Download04Icon,
-  FilterIcon,
-  HierarchyIcon,
-  LinkSquare02Icon,
-  Table01Icon,
-  Tick01Icon,
-  UnfoldLessIcon,
-  UnfoldMoreIcon,
-} from "@hugeicons/core-free-icons";
+  CopyIcon,
+  DangerTriangleIcon,
+  DownloadMinimalisticIcon,
+  GraphUpIcon,
+  LinkSquareIcon,
+  StructureIcon,
+  TableIcon,
+  TransferVerticalIcon,
+  Tuning2Icon,
+} from "@solar-icons/react/linear";
 import {
   Button,
   CodeBlock,
@@ -414,14 +414,18 @@ function DataViewerDock<T extends string = string>(
           <Button
             variant="ghost"
             size="sm"
-            icon={<UiIcon icon={LinkSquare02Icon} size={14} />}
+            icon={<UiIcon icon={LinkSquareIcon} size={14} />}
             onClick={p.onOpenLocal}
           >
             {p.labels.openLocal}
           </Button>
         </Tooltip>
       ) : (
-        <ActionBtn icon={Download04Icon} label={p.labels.download} onClick={p.onDownload} />
+        <ActionBtn
+          icon={DownloadMinimalisticIcon}
+          label={p.labels.download}
+          onClick={p.onDownload}
+        />
       )}
       {!p.isDeleted && p.onNotify !== undefined && p.t !== undefined && (
         <>
@@ -574,7 +578,7 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
     count: s.totalRows,
   }));
   const dockModeOptions: readonly SlidingTabOption<"table" | "source">[] = [
-    { value: "table", label: labels.viewTable, icon: <UiIcon icon={Table01Icon} size={13} /> },
+    { value: "table", label: labels.viewTable, icon: <UiIcon icon={TableIcon} size={13} /> },
     { value: "source", label: labels.viewSource, icon: <UiIcon icon={CodeIcon} size={13} /> },
   ];
 
@@ -590,13 +594,13 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
   if (workbookError !== null) {
     return (
       <StateStage format={format}>
-        <UiIcon icon={Alert02Icon} size={20} />
+        <UiIcon icon={DangerTriangleIcon} size={20} />
         <span>{workbookError || labels.workbookError}</span>
         <div className={css.toolbarActions}>
           <Button variant="outline" size="sm" onClick={onRetryWorkbook}>
             {labels.retry}
           </Button>
-          <ActionBtn icon={Download04Icon} label={labels.download} onClick={onDownload} />
+          <ActionBtn icon={DownloadMinimalisticIcon} label={labels.download} onClick={onDownload} />
         </div>
       </StateStage>
     );
@@ -629,7 +633,7 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
                 clearLabel={labels.clearSearch}
               />
               <ActionBtn
-                icon={FilterIcon}
+                icon={Tuning2Icon}
                 label={labels.columnFilterToggle}
                 variant={showColFilters ? "tinted" : "ghost"}
                 pressed={showColFilters}
@@ -637,7 +641,7 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
               />
               {hasFilters && (
                 <ActionBtn
-                  icon={Cancel01Icon}
+                  icon={CloseIcon}
                   label={labels.resetSort}
                   onClick={() => {
                     setQuery("");
@@ -648,7 +652,7 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
                 />
               )}
               <ActionBtn
-                icon={copiedCsv ? Tick01Icon : Copy01Icon}
+                icon={copiedCsv ? CheckIcon : CopyIcon}
                 label={copiedCsv ? labels.copied : labels.copyCsv}
                 onClick={() =>
                   copyWithNotify(
@@ -698,9 +702,9 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
             aria-expanded={statsOpen}
             onClick={() => setStatsOpen((p) => !p)}
           >
-            <UiIcon icon={Analytics01Icon} size={13} />
+            <UiIcon icon={GraphUpIcon} size={13} />
             <span>{labels.statsTitle}</span>
-            <UiIcon icon={statsOpen ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
+            <UiIcon icon={statsOpen ? AltArrowDownIcon : AltArrowRightIcon} size={12} />
           </button>
           {statsOpen && (
             <div className={css.statCapsules}>
@@ -744,9 +748,9 @@ function TabularDataSurface(props: TabularSurfaceProps): ReactNode {
                   const isSorted = sortCol === colIndex && sortDir !== null;
                   const icon = isSorted
                     ? sortDir === "asc"
-                      ? ArrowUp01Icon
-                      : ArrowDown01Icon
-                    : ArrowUpDownIcon;
+                      ? AltArrowUpIcon
+                      : AltArrowDownIcon
+                    : TransferVerticalIcon;
                   return (
                     <button
                       key={colIndex}
@@ -908,7 +912,7 @@ function HierarchicalDataSurface(
     {
       value: "tree",
       label: labels.viewTree,
-      icon: <UiIcon icon={HierarchyIcon} size={13} />,
+      icon: <UiIcon icon={StructureIcon} size={13} />,
       disabled: !parsed.ok,
     },
     { value: "source", label: labels.viewSource, icon: <UiIcon icon={CodeIcon} size={13} /> },
@@ -944,7 +948,7 @@ function HierarchicalDataSurface(
                 clearLabel={labels.clearSearch}
               />
               <ActionBtn
-                icon={UnfoldMoreIcon}
+                icon={ChevronsUpDownIcon}
                 label={labels.expandAll}
                 onClick={() => {
                   setToggledMap(new Map());
@@ -952,7 +956,7 @@ function HierarchicalDataSurface(
                 }}
               />
               <ActionBtn
-                icon={UnfoldLessIcon}
+                icon={ChevronsDownUpIcon}
                 label={labels.collapseAll}
                 onClick={() => {
                   setToggledMap(new Map());
@@ -962,7 +966,7 @@ function HierarchicalDataSurface(
             </>
           )}
           <ActionBtn
-            icon={copiedAll ? Tick01Icon : Copy01Icon}
+            icon={copiedAll ? CheckIcon : CopyIcon}
             label={copiedAll ? labels.copied : labels.copyAll}
             onClick={() =>
               copyWithNotify(content, labels.contentCopied, onNotify, () => {
@@ -976,7 +980,7 @@ function HierarchicalDataSurface(
 
       {!parsed.ok && (
         <div className={css.noticeBanner} role="note">
-          <UiIcon icon={Alert02Icon} size={15} />
+          <UiIcon icon={DangerTriangleIcon} size={15} />
           <span>
             {labels.parseErrorFallback}
             {parsed.line !== undefined
@@ -1019,7 +1023,10 @@ function HierarchicalDataSurface(
                       aria-label={node.expanded ? labels.collapseAll : labels.expandAll}
                       onClick={() => handleToggleNode(node.id, node.expanded)}
                     >
-                      <UiIcon icon={node.expanded ? ArrowDown01Icon : ArrowRight01Icon} size={13} />
+                      <UiIcon
+                        icon={node.expanded ? AltArrowDownIcon : AltArrowRightIcon}
+                        size={13}
+                      />
                     </button>
                   ) : (
                     <span className={css.treeExpanderSpacer} aria-hidden="true" />
@@ -1052,7 +1059,7 @@ function HierarchicalDataSurface(
                         copyWithNotify(node.id, `${labels.pathCopied}: ${node.id}`, onNotify)
                       }
                     >
-                      <UiIcon icon={Copy01Icon} size={11} />
+                      <UiIcon icon={CopyIcon} size={11} />
                       <span>{labels.copyPath}</span>
                     </button>
                     <button
@@ -1306,7 +1313,7 @@ function StructuredCompareSurface(
 
       {structuredDiff.truncated && (
         <div className={css.noticeBanner} role="note">
-          <UiIcon icon={Alert02Icon} size={15} />
+          <UiIcon icon={DangerTriangleIcon} size={15} />
           <span>{labels.diffTruncated}</span>
         </div>
       )}
@@ -1336,7 +1343,7 @@ function StructuredCompareSurface(
                         copyWithNotify(entry.path, `${labels.pathCopied}: ${entry.path}`, onNotify)
                       }
                     >
-                      <UiIcon icon={Copy01Icon} size={11} />
+                      <UiIcon icon={CopyIcon} size={11} />
                       <span>{labels.copyPath}</span>
                     </button>
                   </div>
@@ -1344,7 +1351,7 @@ function StructuredCompareSurface(
                     <div className={css.diffValuesGrid}>
                       <DiffValuePane label={labels.diffBefore} tone="before" value={entry.before} />
                       <span className={css.diffArrow} aria-hidden="true">
-                        <UiIcon icon={ArrowRight01Icon} size={14} />
+                        <UiIcon icon={AltArrowRightIcon} size={14} />
                       </span>
                       <DiffValuePane label={labels.diffAfter} tone="after" value={entry.after} />
                     </div>

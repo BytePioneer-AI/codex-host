@@ -16,7 +16,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { DragDropVerticalIcon } from "@hugeicons/core-free-icons";
+import { GripVerticalIcon } from "@solar-icons/react/linear";
 import { UiIcon } from "@deepseek-ai/dsh-client-ui-primitives";
 import css from "./HostScopeFilter.module.css";
 
@@ -110,7 +110,7 @@ export function DndHostScopeSortableRow({
           {...attributes}
           {...listeners}
         >
-          <UiIcon icon={DragDropVerticalIcon} size={12} />
+          <UiIcon icon={GripVerticalIcon} size={12} />
         </button>
         {children}
       </div>

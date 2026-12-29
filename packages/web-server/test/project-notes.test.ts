@@ -127,6 +127,39 @@ it("only shares confirmed text on request and will not replay a deleted save", a
   assert.deepEqual(await call(read), { ok: true, value: { items: [] } });
 });
 
+it("continues past a deleted page boundary without losing scope", async (t) => {
+  const { call, connect, snapshot } = fixture(t);
+  const oldest = create();
+  assert.ok((await call(oldest)).ok);
+  for (let i = 0; i < 20; i++) assert.ok((await call(create())).ok);
+  const page = await call(read);
+  assert.ok(page.ok);
+  const { before } = page.value as { before: string };
+  assert.ok(before);
+  const next = { ...read, before };
+  const other = connect();
+  assert.deepEqual(
+    await other({
+      op: "delete",
+      confirmed: true,
+      workspaceId,
+      threadId: oldest.threadId,
+      id: before,
+    }),
+    { ok: true, value: { deleted: true } },
+  );
+  assert.ok((await other(create())).ok);
+  const remaining = await call(next);
+  assert.ok(remaining.ok);
+  const { items } = remaining.value as { items: { id: string }[] };
+  assert.deepEqual(
+    items.map(({ id }) => id),
+    [oldest.id],
+  );
+  snapshot.assignments[oldest.threadId] = "q";
+  assert.equal((await call(next)).ok, false);
+});
+
 it("rechecks local grants and both thread identities before releasing a note", async (t) => {
   const { call, host, snapshot } = fixture(t);
   assert.equal((await call(create())).ok, true);

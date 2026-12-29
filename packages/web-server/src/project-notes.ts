@@ -195,12 +195,17 @@ function apply(options: Options, project: string, input: Request) {
   try {
     if (input.op === "list") {
       const source = input.sourceThreadId;
+      // Deletion clears the scope but preserves the cursor's UUID and sequence.
+      // Only the outer, scoped query can return note contents.
       const rows = db
         .prepare(
           `
         SELECT id, kind, body AS text, saved AS savedAt FROM notes
         WHERE project=? AND source=? AND
-          (? IS NULL OR seq < (SELECT seq FROM notes WHERE project=? AND source=? AND id=?))
+          (? IS NULL OR seq < (
+            SELECT seq FROM notes
+            WHERE ((project=? AND source=?) OR (project IS NULL AND source IS NULL)) AND id=?
+          ))
         ORDER BY seq DESC LIMIT ?
       `,
         )

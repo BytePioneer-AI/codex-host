@@ -1361,7 +1361,8 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       shareTrigger?.click();
       await flushMicrotasks();
 
-      // Prefilled email prefix "alice", privacy defaults: maskNames=true, hideCost=false
+      // Prefilled email prefix "alice", lightweight single mask switch (no hideCost switch, no "永久存入产物库")
+      expect(dialog.element.textContent).not.toContain("永久存入产物库");
       const input = dialog.element.querySelector<HTMLInputElement>(
         '[data-annual-share-subdomain-input="true"]',
       );
@@ -1371,11 +1372,7 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
           .querySelector('[data-annual-share-switch="maskNames"]')
           ?.getAttribute("aria-checked"),
       ).toBe("true");
-      expect(
-        dialog.element
-          .querySelector('[data-annual-share-switch="hideCost"]')
-          ?.getAttribute("aria-checked"),
-      ).toBe("false");
+      expect(dialog.element.querySelector('[data-annual-share-switch="hideCost"]')).toBeNull();
 
       // 1-click claim + create web artifact + publish on /2026/ for 30 days
       dialog.element

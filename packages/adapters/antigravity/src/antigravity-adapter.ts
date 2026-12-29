@@ -121,6 +121,7 @@ import {
 } from "./model-catalog.js";
 import { AntigravityWakeObserver } from "./wake-observer.js";
 import { AntigravityReplyBoundaries } from "./reply-boundaries.js";
+import { AntigravityReplyText } from "./reply-text.js";
 import {
   readNativeGenericToolOutputSync,
   readNativeStepWatermark,
@@ -363,6 +364,7 @@ interface ActiveTurn {
   promptChain?: Promise<AntigravityPromptResult>[];
   firstOutputAtMs?: number;
   hasToolCalls?: boolean;
+  hasRawReply?: boolean;
   dbPath?: string;
   compactionAfterStep?: number;
   compactionDbFingerprint?: string | undefined;
@@ -381,7 +383,7 @@ interface ActiveTurn {
   detachedToolCallIds: Map<string, DetachedToolCallActivity>;
   replyBoundaries?: AntigravityReplyBoundaries;
   readonly replyItems: HostAgentMessageItem[];
-  readonly openReplies: Set<HostAgentMessageItem>;
+  readonly openReplies: Map<HostAgentMessageItem, AntigravityReplyText>;
   replyCursor: number;
   nativeReplyCursor: number;
   textItem?:
@@ -1534,7 +1536,7 @@ export class AntigravitySession implements HarnessSession {
         emittedCompactions: new Set(),
         spawnedSubagentIds: new Set(),
         replyItems: [],
-        openReplies: new Set(),
+        openReplies: new Map(),
         replyCursor: 0,
         nativeReplyCursor: 0,
       };
@@ -2303,10 +2305,18 @@ export class AntigravitySession implements HarnessSession {
       turn.textItem = item;
       if (item.type === "agentMessage") {
         turn.replyItems.push(item);
-        turn.openReplies.add(item);
+        turn.openReplies.set(item, new AntigravityReplyText());
       }
       this.#emit({ type: "item.started", turnId: turn.turnId, item: { ...item } });
     }
+    if (item.type === "agentMessage") {
+      if (text.trim()) turn.hasRawReply = true;
+      text = turn.openReplies.get(item)!.append(text);
+    }
+    this.#appendDelta(turn, item, text);
+  }
+  #appendDelta(turn: ActiveTurn, item: NonNullable<ActiveTurn["textItem"]>, text: string): void {
+    if (!text) return;
     item.text += text;
     this.#emit({
       type: "item.updated",
@@ -2316,11 +2326,11 @@ export class AntigravitySession implements HarnessSession {
     });
   }
   #completeText(turn: ActiveTurn, outcome: HostItemOutcome, deferReplies = false): void {
-    // Intermediate boundaries can precede native confirmation. Defer nonempty replies;
-    // empty placeholders can settle now so they do not block later boundary matching.
-    for (const item of turn.openReplies) {
-      if (deferReplies && item.text.trim()) continue;
-      this.#completeReply(turn, item, outcome);
+    // A hidden reply still needs its raw text until the native boundary arrives.
+    for (const [item, reply] of turn.openReplies) {
+      if (deferReplies) this.#appendDelta(turn, item, reply.finish());
+      if (deferReplies && reply.raw.trim()) continue;
+      this.#completeReply(turn, item, outcome, !deferReplies && item === turn.textItem);
     }
     if (turn.textItem?.type === "reasoning") {
       this.#emit({
@@ -2331,19 +2341,23 @@ export class AntigravitySession implements HarnessSession {
     }
     turn.textItem = undefined;
   }
-  #completeReply(turn: ActiveTurn, item: HostAgentMessageItem, outcome: HostItemOutcome): void {
-    if (!turn.openReplies.delete(item)) return;
+  #completeReply(
+    turn: ActiveTurn,
+    item: HostAgentMessageItem,
+    outcome: HostItemOutcome,
+    final: boolean,
+  ): void {
+    const reply = turn.openReplies.get(item);
+    if (!reply) return;
+    turn.openReplies.delete(item);
+    this.#appendDelta(turn, item, reply.finish());
+    if (final && outcome.status === "succeeded" && item.text.trim()) item.phase ??= "final_answer";
     this.#emit({
       type: "item.completed",
       turnId: turn.turnId,
       snapshot: { item: { ...item }, outcome },
     });
     if (turn.textItem === item) turn.textItem = undefined;
-  }
-  #promoteReply(turn: ActiveTurn, item: HostAgentMessageItem): void {
-    if (!turn.openReplies.has(item) || item.phase !== undefined || !item.text.trim()) return;
-    item.phase = "final_answer";
-    this.#completeReply(turn, item, { status: "succeeded" });
   }
   #syncReplyBoundaries(turn: ActiveTurn): void {
     if (turn.cancelled || !turn.replyBoundaries) return;
@@ -2361,15 +2375,13 @@ export class AntigravitySession implements HarnessSession {
         turn.nativeReplyCursor++;
         continue;
       }
-      if (live.text !== native.text && live.text.trim() !== native.text.trim()) {
+      const raw = turn.openReplies.get(live)?.raw ?? live.text;
+      if (raw !== native.text && raw.trim() !== native.text.trim()) {
         // Already appended text cannot be shortened by item.completed. Preserve it until
         // the native boundary matches; late-commit correction needs an explicit protocol operation.
         return;
-      } else if (native.final) {
-        this.#promoteReply(turn, live);
-      } else {
-        this.#completeReply(turn, live, { status: "succeeded" });
       }
+      this.#completeReply(turn, live, { status: "succeeded" }, native.final);
       turn.replyCursor++;
       turn.nativeReplyCursor++;
     }
@@ -2471,16 +2483,7 @@ export class AntigravitySession implements HarnessSession {
       turn.compactionTimer = undefined;
     }
     this.#flushPendingSubagentLookups(turn, outcome.status === "succeeded");
-    if (outcome.status === "succeeded") {
-      this.#syncReplyBoundaries(turn);
-      if (
-        turn.textItem?.type === "agentMessage" &&
-        turn.textItem.phase === undefined &&
-        turn.textItem.text.trim()
-      ) {
-        turn.textItem.phase = "final_answer";
-      }
-    }
+    if (outcome.status === "succeeded") this.#syncReplyBoundaries(turn);
     this.#completeText(turn, outcome);
     const pendingToolCallIds = new Set(
       [...this.#pending.values()]
@@ -2513,15 +2516,11 @@ export class AntigravitySession implements HarnessSession {
     }
     turn.ended = true;
     this.#active = undefined;
-    const hasSubstantiveOutput =
-      turn.hasToolCalls === true ||
-      turn.emittedCompactions.size > 0 ||
-      turn.replyItems.some((item) => item.text.trim().length > 0);
     const identityPending =
       !nativeTurnRef &&
       outcome.status === "succeeded" &&
       options?.preservePendingIdentity === true &&
-      hasSubstantiveOutput;
+      (turn.hasToolCalls === true || turn.emittedCompactions.size > 0 || turn.hasRawReply === true);
     this.#emit({
       type: "turn.completed",
       turnId: turn.turnId,
@@ -2627,7 +2626,7 @@ export class AntigravitySession implements HarnessSession {
       emittedCompactions: new Set(),
       spawnedSubagentIds: new Set(),
       replyItems: [],
-      openReplies: new Set(),
+      openReplies: new Map(),
       replyCursor: 0,
       nativeReplyCursor: 0,
     };

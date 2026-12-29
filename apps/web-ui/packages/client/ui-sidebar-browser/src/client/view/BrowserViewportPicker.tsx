@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   Button,
@@ -19,6 +20,7 @@ import {
   IconPlusOutlineRegular,
   IconTrashOutlineRegular,
   Input,
+  usePortalContainer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   ADAPTIVE_VIEWPORT_VALUE,
@@ -75,6 +77,7 @@ export function BrowserViewportPicker({
   const [heightInput, setHeightInput] = useState("");
   const [error, setError] = useState<"name" | "dimensions" | "write" | undefined>();
   const [popupStyle, setPopupStyle] = useState<CSSProperties>({});
+  const portalContainer = usePortalContainer();
   const titleId = useId();
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -275,147 +278,149 @@ export function BrowserViewportPicker({
         <span className={css.triggerLabel}>{triggerLabel}</span>
         <IconChevronDownOutlineRegular size={13} className={css.triggerChevron} />
       </button>
-      {open && (
-        <>
-          <div
-            className={css.backdrop}
-            aria-hidden="true"
-            onMouseDown={() => {
-              setOpen(false);
-            }}
-          />
-          <div className={css.popup} style={popupStyle} role="dialog" aria-labelledby={titleId}>
-            <div className={css.header}>
-              <span id={titleId} className={css.headerTitle}>
-                {t("viewport.title")}
-              </span>
-              <span className={css.headerHint}>
-                {t("viewport.range", {
-                  min: String(BROWSER_VIEWPORT_MIN),
-                  max: String(BROWSER_VIEWPORT_MAX),
+      {open &&
+        createPortal(
+          <>
+            <div
+              className={css.backdrop}
+              aria-hidden="true"
+              onMouseDown={() => {
+                setOpen(false);
+              }}
+            />
+            <div className={css.popup} style={popupStyle} role="dialog" aria-labelledby={titleId}>
+              <div className={css.header}>
+                <span id={titleId} className={css.headerTitle}>
+                  {t("viewport.title")}
+                </span>
+                <span className={css.headerHint}>
+                  {t("viewport.range", {
+                    min: String(BROWSER_VIEWPORT_MIN),
+                    max: String(BROWSER_VIEWPORT_MAX),
+                  })}
+                </span>
+              </div>
+              <div className={css.list}>
+                {renderRow({
+                  key: ADAPTIVE_VIEWPORT_VALUE,
+                  settingValue: ADAPTIVE_VIEWPORT_VALUE,
+                  label: t("viewport.adaptive"),
+                  detail: t("viewport.adaptiveHint"),
                 })}
-              </span>
-            </div>
-            <div className={css.list}>
-              {renderRow({
-                key: ADAPTIVE_VIEWPORT_VALUE,
-                settingValue: ADAPTIVE_VIEWPORT_VALUE,
-                label: t("viewport.adaptive"),
-                detail: t("viewport.adaptiveHint"),
-              })}
-              {BROWSER_VIEWPORT_PRESETS.map((preset) =>
-                renderRow({
-                  key: preset.id,
-                  settingValue: preset.id,
-                  label: formatSize(preset.width, preset.height),
-                }),
-              )}
-              {customViewports.length > 0 && (
-                <div className={css.sectionLabel}>{t("viewport.customTemplates")}</div>
-              )}
-              {customViewports.map((template) =>
-                renderRow({
-                  key: template.id,
-                  settingValue: customViewportSettingValue(template.id),
-                  label: template.name,
-                  detail: formatSize(template.width, template.height),
-                  template,
-                }),
-              )}
-            </div>
-            <div className={css.form}>
-              <div className={css.formTitle}>
-                {editingId === undefined
-                  ? t("viewport.custom.add")
-                  : t("viewport.custom.editTitle")}
-              </div>
-              <div className={css.sizeFields}>
-                <label className={css.field}>
-                  <span className={css.fieldLabel}>{t("viewport.custom.width")}</span>
-                  <Input
-                    className={css.input}
-                    value={widthInput}
-                    inputMode="numeric"
-                    placeholder="1440"
-                    aria-label={t("viewport.custom.width")}
-                    onChange={(event) => {
-                      setWidthInput(event.currentTarget.value);
-                      setError(undefined);
-                    }}
-                    onKeyDown={onFormKeyDown}
-                  />
-                </label>
-                <label className={css.field}>
-                  <span className={css.fieldLabel}>{t("viewport.custom.height")}</span>
-                  <Input
-                    className={css.input}
-                    value={heightInput}
-                    inputMode="numeric"
-                    placeholder="900"
-                    aria-label={t("viewport.custom.height")}
-                    onChange={(event) => {
-                      setHeightInput(event.currentTarget.value);
-                      setError(undefined);
-                    }}
-                    onKeyDown={onFormKeyDown}
-                  />
-                </label>
-              </div>
-              <label className={css.field}>
-                <span className={css.fieldLabel}>{t("viewport.custom.name")}</span>
-                <Input
-                  className={css.input}
-                  value={name}
-                  placeholder={t("viewport.custom.namePlaceholder")}
-                  aria-label={t("viewport.custom.name")}
-                  onChange={(event) => {
-                    setName(event.currentTarget.value);
-                    setError(undefined);
-                  }}
-                  onKeyDown={onFormKeyDown}
-                />
-              </label>
-              {error !== undefined && (
-                <p className={css.error} role="alert">
-                  {error === "dimensions"
-                    ? t("viewport.error.dimensions", {
-                        min: String(BROWSER_VIEWPORT_MIN),
-                        max: String(BROWSER_VIEWPORT_MAX),
-                      })
-                    : error === "write"
-                      ? t("viewport.error.write")
-                      : t("viewport.error.name")}
-                </p>
-              )}
-              <div className={css.formActions}>
-                {editingId !== undefined && (
-                  <Button variant="ghost" size="sm" onClick={resetForm}>
-                    {t("viewport.custom.cancel")}
-                  </Button>
+                {BROWSER_VIEWPORT_PRESETS.map((preset) =>
+                  renderRow({
+                    key: preset.id,
+                    settingValue: preset.id,
+                    label: formatSize(preset.width, preset.height),
+                  }),
                 )}
-                <Button
-                  variant="tinted"
-                  size="sm"
-                  icon={
-                    editingId === undefined ? (
-                      <IconPlusOutlineRegular size={13} />
-                    ) : (
-                      <IconCheckOutlineRegular size={13} />
-                    )
-                  }
-                  onClick={() => {
-                    void saveTemplate();
-                  }}
-                >
+                {customViewports.length > 0 && (
+                  <div className={css.sectionLabel}>{t("viewport.customTemplates")}</div>
+                )}
+                {customViewports.map((template) =>
+                  renderRow({
+                    key: template.id,
+                    settingValue: customViewportSettingValue(template.id),
+                    label: template.name,
+                    detail: formatSize(template.width, template.height),
+                    template,
+                  }),
+                )}
+              </div>
+              <div className={css.form}>
+                <div className={css.formTitle}>
                   {editingId === undefined
-                    ? t("viewport.custom.save")
-                    : t("viewport.custom.update")}
-                </Button>
+                    ? t("viewport.custom.add")
+                    : t("viewport.custom.editTitle")}
+                </div>
+                <div className={css.sizeFields}>
+                  <label className={css.field}>
+                    <span className={css.fieldLabel}>{t("viewport.custom.width")}</span>
+                    <Input
+                      className={css.input}
+                      value={widthInput}
+                      inputMode="numeric"
+                      placeholder="1440"
+                      aria-label={t("viewport.custom.width")}
+                      onChange={(event) => {
+                        setWidthInput(event.currentTarget.value);
+                        setError(undefined);
+                      }}
+                      onKeyDown={onFormKeyDown}
+                    />
+                  </label>
+                  <label className={css.field}>
+                    <span className={css.fieldLabel}>{t("viewport.custom.height")}</span>
+                    <Input
+                      className={css.input}
+                      value={heightInput}
+                      inputMode="numeric"
+                      placeholder="900"
+                      aria-label={t("viewport.custom.height")}
+                      onChange={(event) => {
+                        setHeightInput(event.currentTarget.value);
+                        setError(undefined);
+                      }}
+                      onKeyDown={onFormKeyDown}
+                    />
+                  </label>
+                </div>
+                <label className={css.field}>
+                  <span className={css.fieldLabel}>{t("viewport.custom.name")}</span>
+                  <Input
+                    className={css.input}
+                    value={name}
+                    placeholder={t("viewport.custom.namePlaceholder")}
+                    aria-label={t("viewport.custom.name")}
+                    onChange={(event) => {
+                      setName(event.currentTarget.value);
+                      setError(undefined);
+                    }}
+                    onKeyDown={onFormKeyDown}
+                  />
+                </label>
+                {error !== undefined && (
+                  <p className={css.error} role="alert">
+                    {error === "dimensions"
+                      ? t("viewport.error.dimensions", {
+                          min: String(BROWSER_VIEWPORT_MIN),
+                          max: String(BROWSER_VIEWPORT_MAX),
+                        })
+                      : error === "write"
+                        ? t("viewport.error.write")
+                        : t("viewport.error.name")}
+                  </p>
+                )}
+                <div className={css.formActions}>
+                  {editingId !== undefined && (
+                    <Button variant="ghost" size="sm" onClick={resetForm}>
+                      {t("viewport.custom.cancel")}
+                    </Button>
+                  )}
+                  <Button
+                    variant="tinted"
+                    size="sm"
+                    icon={
+                      editingId === undefined ? (
+                        <IconPlusOutlineRegular size={13} />
+                      ) : (
+                        <IconCheckOutlineRegular size={13} />
+                      )
+                    }
+                    onClick={() => {
+                      void saveTemplate();
+                    }}
+                  >
+                    {editingId === undefined
+                      ? t("viewport.custom.save")
+                      : t("viewport.custom.update")}
+                  </Button>
+                </div>
               </div>
             </div>
-          </div>
-        </>
-      )}
+          </>,
+          portalContainer,
+        )}
     </div>
   );
 }

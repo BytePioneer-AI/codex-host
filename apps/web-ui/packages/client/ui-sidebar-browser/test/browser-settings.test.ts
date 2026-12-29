@@ -81,5 +81,22 @@ describe("sidebar browser settings", () => {
       defaultViewport: "custom:custom-1",
       customViewports: [{ id: "custom-1", name: "Laptop", width: 1440, height: 900 }],
     });
+    // Legacy oversized or malformed templates must not reject the rest of the settings section.
+    expect(
+      schema({
+        searchEngine: "google",
+        customViewports: [
+          { id: "legacy", name: "Old", width: 5120, height: 1440 },
+          { id: 7, width: "bad" },
+        ],
+      }),
+    ).toMatchObject({
+      searchEngine: "google",
+      defaultViewport: DEFAULT_BROWSER_VIEWPORT,
+      customViewports: [
+        { id: "legacy", name: "Old", width: 5120, height: 1440 },
+        { id: 7, width: "bad" },
+      ],
+    });
   });
 });

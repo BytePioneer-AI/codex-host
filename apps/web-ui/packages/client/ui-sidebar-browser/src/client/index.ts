@@ -298,8 +298,15 @@ export function apply(ctx: Context): void {
       }),
     "ui-sidebar-browser.settings",
   );
-  const restoreViewportSettings = (previous: BrowserViewportSettingsSnapshot): void => {
-    viewportSettings.set(previous);
+  const acceptedViewportSettings = (
+    fallback: BrowserViewportSettingsSnapshot,
+  ): BrowserViewportSettingsSnapshot => {
+    const accepted = settings.getSnapshot().value;
+    if (accepted === undefined) return fallback;
+    return {
+      defaultViewport: accepted.defaultViewport ?? DEFAULT_BROWSER_VIEWPORT,
+      customViewports: normalizeCustomViewports(accepted.customViewports),
+    };
   };
   const viewportBridge: BrowserViewportBridge = {
     settings: viewportSettings,
@@ -309,7 +316,7 @@ export function apply(ctx: Context): void {
         viewportSettings.set({ ...previous, defaultViewport: value });
       }
       const accepted = await settings.set("defaultViewport", value).catch(() => false);
-      if (!accepted) restoreViewportSettings(previous);
+      if (!accepted) viewportSettings.set(acceptedViewportSettings(previous));
       return accepted;
     },
     saveCustomViewport: async (template) => {
@@ -317,7 +324,7 @@ export function apply(ctx: Context): void {
       const customViewports = upsertCustomViewportTemplate(previous.customViewports, template);
       viewportSettings.set({ ...previous, customViewports });
       const accepted = await settings.set("customViewports", customViewports).catch(() => false);
-      if (!accepted) restoreViewportSettings(previous);
+      if (!accepted) viewportSettings.set(acceptedViewportSettings(previous));
       return accepted;
     },
     deleteCustomViewport: async (id) => {
@@ -335,7 +342,7 @@ export function apply(ctx: Context): void {
             : []),
         ])
         .catch(() => false);
-      if (!accepted) restoreViewportSettings(previous);
+      if (!accepted) viewportSettings.set(acceptedViewportSettings(previous));
       return accepted;
     },
   };

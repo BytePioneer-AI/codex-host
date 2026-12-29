@@ -491,7 +491,11 @@
           "meta": {
             "default": []
           },
-          "inner": 3787
+          "inner": 3789
+        },
+        "3789": {
+          "type": "any",
+          "meta": {}
         },
         "3781": {
           "type": "object",

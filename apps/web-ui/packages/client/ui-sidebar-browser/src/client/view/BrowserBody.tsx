@@ -214,6 +214,8 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
     });
   }, [viewportBridge]);
   const savedViewportValue = useStore((state) => state.viewportByTab?.[tab.id]);
+  const savedViewportRef = useRef(savedViewportValue);
+  savedViewportRef.current = savedViewportValue;
   const effectiveViewportValue = savedViewportValue ?? viewportSettings.defaultViewport;
   const viewportSelection = useMemo(
     () => decodeBrowserViewportSetting(effectiveViewportValue, viewportSettings.customViewports),
@@ -465,20 +467,17 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
               return accepted;
             }}
             onSaveTemplate={async (template) => {
-              const previous = savedViewportValue;
+              const previous = savedViewportRef.current;
+              const requested = encodeBrowserViewportSelection({
+                kind: "custom",
+                id: template.id,
+                name: template.name,
+                width: template.width,
+                height: template.height,
+              });
+              props.actions.setViewport(tab.id, requested);
               const accepted = await viewportBridge.saveCustomViewport(template);
-              if (accepted) {
-                props.actions.setViewport(
-                  tab.id,
-                  encodeBrowserViewportSelection({
-                    kind: "custom",
-                    id: template.id,
-                    name: template.name,
-                    width: template.width,
-                    height: template.height,
-                  }),
-                );
-              } else {
+              if (!accepted && savedViewportRef.current === requested) {
                 props.actions.setViewport(tab.id, previous);
               }
               return accepted;

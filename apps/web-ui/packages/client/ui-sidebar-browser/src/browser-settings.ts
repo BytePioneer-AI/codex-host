@@ -1,13 +1,7 @@
 /** Sidebar Browser preferences stored in the Host user-settings document. */
 
 import z from "@deepseek-ai/schemastery";
-import {
-  ADAPTIVE_VIEWPORT_VALUE,
-  BROWSER_CUSTOM_VIEWPORT_NAME_MAX,
-  BROWSER_VIEWPORT_MAX,
-  BROWSER_VIEWPORT_MIN,
-  type BrowserCustomViewportTemplate,
-} from "./browser-viewport.ts";
+import { ADAPTIVE_VIEWPORT_VALUE, type BrowserCustomViewportTemplate } from "./browser-viewport.ts";
 
 /** Settings namespace owned by the Sidebar Browser. */
 export const BROWSER_SETTINGS_NAMESPACE = "ui-sidebar-browser";
@@ -54,14 +48,7 @@ export const BrowserSettingsFields = {
     .default(DEFAULT_BROWSER_SEARCH_ENGINE),
   addressOpening: z.union(["sidebar", "new-tab"]).default(DEFAULT_BROWSER_ADDRESS_OPENING),
   defaultViewport: z.string().default(DEFAULT_BROWSER_VIEWPORT),
-  customViewports: z
-    .array(
-      z.object({
-        id: z.string().min(1).max(64),
-        name: z.string().min(1).max(BROWSER_CUSTOM_VIEWPORT_NAME_MAX),
-        width: z.natural().min(BROWSER_VIEWPORT_MIN).max(BROWSER_VIEWPORT_MAX),
-        height: z.natural().min(BROWSER_VIEWPORT_MIN).max(BROWSER_VIEWPORT_MAX),
-      }),
-    )
-    .default([]),
+  // Storage stays permissive so one legacy or malformed template cannot invalidate the whole
+  // settings section; normalizeCustomViewports filters entries at runtime.
+  customViewports: z.array(z.any()).default([]),
 };

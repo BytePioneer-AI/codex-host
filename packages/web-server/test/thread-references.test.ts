@@ -74,7 +74,8 @@ it("finds bare Thread URLs without swallowing prose punctuation or embedded sche
     "见（codex://threads/foo%EF%BC%89）和“thread://bar?hostId=local”的回复。 thread://colon?hostId=local: " +
     "codex://threads/encoded%2Did; prefixcodex://threads/ignored " +
     "https://example.com/codex://threads/ignored codex://threads/target-A?";
-  const matches = () => [...text.matchAll(THREAD_LINK_PATTERN)].map(([href]) => href);
+  const matches = () =>
+    [...text.matchAll(THREAD_LINK_PATTERN)].map((match) => match[1] ?? match[0]);
   assert.deepEqual(matches(), [
     "codex://threads/target-A",
     "thread://target-B?hostId=local",
@@ -149,7 +150,7 @@ it("round trips native remote references without using the encoded Web ID as a n
     const href = threadReferenceUri(reference);
     assert.equal(localThreadId(href), expectedSessionId);
     assert.deepEqual(
-      [...href.matchAll(THREAD_LINK_PATTERN)].map(([match]) => match),
+      [...href.matchAll(THREAD_LINK_PATTERN)].map((match) => match[1] ?? match[0]),
       [href],
     );
     assert.deepEqual(parseThreadReferenceDrag(JSON.stringify(reference)), reference);

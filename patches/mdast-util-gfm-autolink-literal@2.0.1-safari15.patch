@@ -1,0 +1,43 @@
+diff --git a/lib/index.js b/lib/index.js
+index b6fb7f5..afee4f9 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -133,7 +133,7 @@ function transformGfmAutolinkLiterals(tree) {
+     [
+       // Non-ASCII punctuation, symbols, and whitespace, such as `。`, `，`, or `　`, end the path in CJK prose.
+       [/(https?:\/\/|www(?=\.))([-.\w]+)((?:[!-~]|(?![\p{P}\p{S}\s])[^ \t\r\n])*)/giu, findUrl],
+-      [/(?<=^|\s|\p{P}|\p{S})([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/gu, findEmail]
++      [/(^|\s|\p{P}|\p{S})([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)/gu, findEmail]
+     ],
+     {ignore: ['link', 'linkReference']}
+   )
+@@ -195,22 +195,25 @@ function findUrl(_, protocol, domain, path, match) {
+  * @param {RegExpMatchObject} match
+  * @returns {Link | false}
+  */
+-function findEmail(_, atext, label, match) {
++function findEmail(_, boundary, atext, label, match) {
+   if (
+-    // Not an expected previous character.
+-    !previous(match, true) ||
++    // Not an expected previous character (skip the captured boundary character).
++    !previous({index: match.index + boundary.length, input: match.input}, true) ||
+     // Label ends in not allowed character.
+     /[-\d_]$/.test(label)
+   ) {
+     return false
+   }
+ 
+-  return {
++  /** @type {Link} */
++  const link = {
+     type: 'link',
+     title: null,
+     url: 'mailto:' + atext + '@' + label,
+     children: [{type: 'text', value: atext + '@' + label}]
+   }
++
++  return boundary ? [{type: 'text', value: boundary}, link] : link
+ }
+ 
+ /**

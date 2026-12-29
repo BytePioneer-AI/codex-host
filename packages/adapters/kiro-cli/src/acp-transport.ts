@@ -356,7 +356,7 @@ export class KiroAcpTransport {
   #stderrTail = "";
   readonly #configUpdates = new Set<{
     update(params: SessionNotification): void;
-    cancel(): void;
+    cancel(error?: KiroTransportError): void;
   }>();
 
   constructor(options: KiroAcpTransportOptions) {
@@ -516,9 +516,10 @@ export class KiroAcpTransport {
             catalogReady.resolve(options);
           }
         },
-        cancel: () =>
+        cancel: (error?: KiroTransportError) =>
           catalogReady.reject(
-            new KiroTransportError("unavailable", "Kiro Session closed during initialization"),
+            error ??
+              new KiroTransportError("unavailable", "Kiro Session closed during initialization"),
           ),
       };
       this.#configUpdates.add(openConfigListener);
@@ -727,9 +728,10 @@ export class KiroAcpTransport {
           // Unrelated or mismatched updates cannot confirm this write.
         }
       },
-      cancel: () =>
+      cancel: (error?: KiroTransportError) =>
         confirmation.reject(
-          new KiroTransportError("unavailable", "Kiro Session closed during configuration"),
+          error ??
+            new KiroTransportError("unavailable", "Kiro Session closed during configuration"),
         ),
     };
     // A rejected RPC may never consume the notification promise.
@@ -1178,6 +1180,8 @@ export class KiroAcpTransport {
 
   #fault(error: KiroTransportError): void {
     if (this.#closed || this.#closing) return;
+    for (const listener of this.#configUpdates) listener.cancel(error);
+    this.#configUpdates.clear();
     this.#options.onFault?.(error);
   }
 

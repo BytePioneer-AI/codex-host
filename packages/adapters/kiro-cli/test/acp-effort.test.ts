@@ -22,6 +22,8 @@ const native = vi.hoisted(() => ({
   sessionOpenCatalog: "complete" as "complete" | "missing" | "placeholder",
   emptyTemplates: 0,
   requests: [] as Array<{ method: string; params: Record<string, unknown> }>,
+  child: null as
+    (EventEmitter & { exitCode: number | null; signalCode: NodeJS.Signals | null }) | null,
 }));
 
 function configOptions() {
@@ -128,6 +130,7 @@ vi.mock("node:child_process", async (original) => ({
       exitCode: null as number | null,
       signalCode: null,
     });
+    native.child = child;
     let pending = "";
     child.stdin.on("data", (chunk: Buffer) => {
       pending += chunk.toString();
@@ -582,6 +585,23 @@ describe("Kiro 3.14 synthetic placeholder catalog confirmation", () => {
     await expect(transport.open({ kind: "create", modelId: "fixed" })).rejects.toThrow(
       "Failed to set model",
     );
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it("rejects immediately when the process exits while waiting for the model catalog", async () => {
+    await transport.close();
+    transport = new KiroAcpTransport({ cwd: process.cwd(), commandTimeoutMs: 5_000 });
+    native.model = "adjustable";
+    native.sessionOpenCatalog = "missing";
+    native.modelReply = "never";
+    const started = Date.now();
+    const opening = transport.open({ kind: "create", effortLevel: "high" });
+    await vi.waitFor(() =>
+      expect(native.requests.some((request) => request.method === "session/new")).toBe(true),
+    );
+    if (native.child) native.child.exitCode = 1;
+    native.child?.emit("exit", 1, null);
+    await expect(opening).rejects.toMatchObject({ kind: "processExited" });
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 });

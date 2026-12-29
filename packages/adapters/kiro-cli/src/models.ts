@@ -245,12 +245,13 @@ export function mergeKiroConfigOptions(
       if (parsedCatalog.models.length > 0) modelCatalog = parsedCatalog;
     }
   }
+  const modelChanged = hasModelOption && model?.id !== current.model?.id;
   const permissionModeId =
     autopilot === "on" || autopilot === "off"
       ? encodeKiroPermissionMode(autopilot)
       : current.permissionModeId;
   const thinking =
-    hasEffortOption || (hasModelOption && !incompleteCatalog)
+    hasEffortOption || (hasModelOption && (!incompleteCatalog || modelChanged))
       ? kiroThinkingState(options)
       : current.thinking;
   return { model, permissionModeId, modelCatalog, thinking };

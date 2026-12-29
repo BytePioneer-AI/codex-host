@@ -7,9 +7,11 @@ import {
   KIRO_DEFAULT_MODEL_CATALOG,
   hasIncompleteKiroModelCatalog,
   hasPlaceholderKiroModelOption,
+  mergeKiroConfigOptions,
   parseKiroModelCatalog,
   parseKiroCliModels,
   kiroThinkingState,
+  readKiroConfigOptions,
 } from "../src/models.js";
 import {
   KIRO_DEFAULT_PERMISSION_MODE_ID,
@@ -204,6 +206,54 @@ describe("kiro models catalog", () => {
     expect(hasIncompleteKiroModelCatalog(singleRealWithMeta)).toBe(false);
     expect(hasIncompleteKiroModelCatalog(singleRealWithDescription)).toBe(false);
     expect(hasIncompleteKiroModelCatalog(multiWithoutMeta)).toBe(false);
+  });
+
+  it("clears stale thinking when a placeholder update switches to a different model", () => {
+    const current = readKiroConfigOptions([
+      {
+        id: "model",
+        currentValue: "adjustable",
+        options: [
+          {
+            value: "adjustable",
+            name: "Adjustable",
+            _meta: {
+              kiro: { hasEffort: true, effortLevels: ["low", "high"], defaultEffortLevel: "high" },
+            },
+          },
+          { value: "auto", name: "Auto", description: "Automatic model selection" },
+        ],
+      },
+      {
+        id: "effortLevel",
+        currentValue: "high",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ],
+      },
+    ]);
+
+    const sameModelPlaceholder = mergeKiroConfigOptions(current, [
+      {
+        id: "model",
+        currentValue: "adjustable",
+        options: [{ value: "adjustable", name: "adjustable" }],
+      },
+    ]);
+    expect(sameModelPlaceholder.thinking).toEqual(current.thinking);
+    expect(sameModelPlaceholder.modelCatalog.models).toHaveLength(2);
+
+    const autoPlaceholder = mergeKiroConfigOptions(current, [
+      {
+        id: "model",
+        currentValue: "auto",
+        options: [{ value: "auto", name: "Auto" }],
+      },
+    ]);
+    expect(autoPlaceholder.model?.id).toBe("auto");
+    expect(autoPlaceholder.modelCatalog.models).toHaveLength(2);
+    expect(autoPlaceholder.thinking).toEqual({ availableThinkingOptions: [] });
   });
 });
 

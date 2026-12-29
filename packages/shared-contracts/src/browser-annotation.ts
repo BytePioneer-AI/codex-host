@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { SidebarBrowserServerMessage } from "./sidebar-browser.js";
 
 export const MAX_BROWSER_ANNOTATIONS = 10;
 export const BROWSER_ANNOTATION_LIMITS = {
@@ -83,6 +84,15 @@ export type BrowserElementAnnotation = Readonly<
 
 export function isBrowserElementAnnotation(value: unknown): value is BrowserElementAnnotation {
   return annotation.safeParse(value).success;
+}
+
+// Keep schema validation out of the lightweight sidebar-browser transport entry.
+const annotatedMessage = z.object({ type: z.literal("annotated"), annotation });
+
+export function parseSidebarBrowserAnnotated(
+  value: unknown,
+): Extract<SidebarBrowserServerMessage, { type: "annotated" }> | undefined {
+  return annotatedMessage.safeParse(value).data;
 }
 
 export function browserAnnotationKey({

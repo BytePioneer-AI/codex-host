@@ -12,6 +12,7 @@ import {
   browserAnnotationsOf,
   formatBrowserAnnotationsPrompt,
   isBrowserElementAnnotation,
+  parseSidebarBrowserAnnotated,
   splitBrowserAnnotationsPrompt,
   type BrowserElementAnnotation,
 } from "@codexhost/shared-contracts/browser-annotation";
@@ -30,7 +31,6 @@ import {
 } from "@codexhost/shared-contracts/browser-annotation-engine";
 import {
   parseSidebarBrowserAnnotateState,
-  parseSidebarBrowserAnnotated,
   parseSidebarBrowserClientMessage,
 } from "@codexhost/shared-contracts/sidebar-browser";
 

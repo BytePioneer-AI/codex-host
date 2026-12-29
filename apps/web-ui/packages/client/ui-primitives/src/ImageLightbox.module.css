@@ -19,6 +19,8 @@
 
 .backdropAnnotatable {
   padding-bottom: var(--dsh-annotator-clearance, 92px);
+  /* Resolved length the annotator reads to fit the image below the title bar. */
+  scroll-padding-top: var(--lightbox-titlebar-offset);
   overscroll-behavior: contain;
 }
 

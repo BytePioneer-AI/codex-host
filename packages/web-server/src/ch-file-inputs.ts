@@ -90,6 +90,7 @@ export class ChFileInputs {
   ): Promise<{
     input: Array<{ type: "text"; text: string }>;
     presentation: unknown[];
+    receiptImages: Array<{ type: "localImage"; path: string }>;
   }> {
     const ids = this.ids(content);
     // Resolve/validate all receipts before saving images or allocating a native Thread.
@@ -105,7 +106,8 @@ export class ChFileInputs {
       const file = files[presentationIndex++] as SavedFile;
       return file.image ? { type: "localImage", path: file.path } : part;
     });
-    if (!files.length) return { input, presentation };
+    const receiptImages: Array<{ type: "localImage"; path: string }> = [];
+    if (!files.length) return { input, presentation, receiptImages };
     const projected = nativeUserInput(input);
     const images = projected.filter((part) => part.type === "nativeImage");
     // Display parsing must never rewrite the user's execution body, including
@@ -122,6 +124,7 @@ export class ChFileInputs {
         if (part.type === "file") {
           const file = files[fileIndex++] as SavedFile;
           if (file.image) {
+            receiptImages.push({ type: "localImage", path: file.path });
             const name = `image-${++imageIndex}.${file.path.split(".").at(-1)}`;
             return [`\n## ${name}: ${file.path}\nImage attachment: true\n`];
           }
@@ -145,6 +148,7 @@ export class ChFileInputs {
         },
       ],
       presentation,
+      receiptImages,
     };
   }
   accepted(id: string, content: unknown): void {

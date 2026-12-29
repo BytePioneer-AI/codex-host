@@ -1,8 +1,9 @@
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type * as OpenCodeClientSdk from "@opencode/client";
 import type { OpenCodeClient } from "@opencode/client";
 import { sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
+import { terminateWindowsProcessTree } from "@codexhost/harness-discovery";
 import { openCodeServerInvocation, resolveOpenCodeExecutable } from "../command.js";
 import type { OpenCodeServerOptions } from "../server-connection.js";
 
@@ -122,30 +123,49 @@ export class V2Connection {
     const child = this.#child;
     if (!child?.pid) return;
     const pid = child.pid;
-    const kill = (signal: NodeJS.Signals) => {
-      try {
-        if (process.platform === "win32")
-          spawnSync("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], {
-            windowsHide: true,
-            stdio: "ignore",
-          });
-        else process.kill(-pid, signal);
-      } catch {
-        /* Already exited. */
-      }
-    };
+    const timeoutMs = this.options.closeTimeoutMs ?? 3000;
     if (child.exitCode === null && child.signalCode === null) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          kill("SIGKILL");
-          resolve();
-        }, this.options.closeTimeoutMs ?? 3000);
-        child.once("exit", () => {
-          clearTimeout(timer);
-          resolve();
+      if (process.platform === "win32") {
+        const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+        await terminateWindowsProcessTree(pid, {
+          exited,
+          hasExited: () => child.exitCode !== null || child.signalCode !== null,
+          timeoutMs: Math.max(timeoutMs, 5_000),
         });
-        kill("SIGTERM");
-      });
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            /* Already exited. */
+          }
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            exited,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, timeoutMs);
+            }),
+          ]).finally(() => clearTimeout(timer));
+        }
+      } else {
+        const kill = (signal: NodeJS.Signals) => {
+          try {
+            process.kill(-pid, signal);
+          } catch {
+            /* Already exited. */
+          }
+        };
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            kill("SIGKILL");
+            resolve();
+          }, timeoutMs);
+          child.once("exit", () => {
+            clearTimeout(timer);
+            resolve();
+          });
+          kill("SIGTERM");
+        });
+      }
     }
     if (this.#child === child) this.#child = undefined;
   }

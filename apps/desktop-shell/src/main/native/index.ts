@@ -369,7 +369,7 @@ export function createNativeCapabilities(
     getWindowById: deps.getWindowById,
     openSession: (sessionId) => notifications.openSession(sessionId),
     getWarnBeforeQuit: () => quitConfirm.isEnabled,
-    dismissQuitConfirm: () => quitConfirm.cancel(),
+    dismissQuitConfirm: () => quitConfirm.beginStopping(),
     onDispose: () => quitConfirm.dispose(),
     showError: (message) => electron.dialog.showErrorBox("CodexHost", message),
   });

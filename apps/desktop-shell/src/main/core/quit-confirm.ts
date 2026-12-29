@@ -91,6 +91,7 @@ export class QuitConfirmController {
 
   private armed = false;
   private cancelTimer: (() => void) | null = null;
+  private stopping = false;
   private disposed = false;
 
   constructor(options: QuitConfirmControllerOptions) {
@@ -129,7 +130,7 @@ export class QuitConfirmController {
   }
 
   requestQuit(context: QuitRequestContext): QuitRequestOutcome {
-    if (this.disposed) {
+    if (this.disposed || this.stopping) {
       return "quit";
     }
     const platform = context.platform ?? process.platform;
@@ -154,6 +155,15 @@ export class QuitConfirmController {
     }, this.windowMs);
     this.safeShow();
     return "armed";
+  }
+
+  /** Enters terminal shutdown state so later ⌘Q presses cannot re-arm or show the HUD. */
+  beginStopping(): void {
+    if (this.stopping || this.disposed) {
+      return;
+    }
+    this.stopping = true;
+    this.cancel();
   }
 
   cancel(): void {

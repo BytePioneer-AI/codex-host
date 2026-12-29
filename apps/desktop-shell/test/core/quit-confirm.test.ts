@@ -173,6 +173,42 @@ describe("QuitConfirmController", () => {
     expect(onQuit).toHaveBeenCalledTimes(4);
   });
 
+  it("enters terminal stopping state on beginStopping() without re-arming HUD", () => {
+    vi.useFakeTimers();
+    const hud = createMockHud();
+    const onQuit = vi.fn();
+    const controller = new QuitConfirmController({ hud, onQuit });
+
+    expect(controller.requestQuit({ triggeredByAccelerator: true, platform: "darwin" })).toBe(
+      "armed",
+    );
+    expect(controller.isArmed).toBe(true);
+
+    controller.beginStopping();
+    controller.beginStopping(); // idempotent
+    expect(controller.isArmed).toBe(false);
+    expect(hud.hide).toHaveBeenCalledTimes(1);
+    expect(hud.hide).toHaveBeenCalledWith({ immediate: true });
+    expect(hud.dispose).not.toHaveBeenCalled();
+
+    // The cancelled timer must not fire another hide after stopping starts.
+    hud.hide.mockClear();
+    vi.advanceTimersByTime(QUIT_CONFIRM_WINDOW_MS);
+    expect(hud.hide).not.toHaveBeenCalled();
+
+    // Pressing ⌘Q while shutdown is in progress never re-arms or shows the HUD.
+    expect(controller.requestQuit({ triggeredByAccelerator: true, platform: "darwin" })).toBe(
+      "quit",
+    );
+    expect(controller.isArmed).toBe(false);
+    expect(hud.show).toHaveBeenCalledTimes(1);
+    expect(onQuit).not.toHaveBeenCalled();
+
+    // Final teardown still disposes the HUD once.
+    controller.dispose();
+    expect(hud.dispose).toHaveBeenCalledTimes(1);
+  });
+
   it("clears pending timers and disposes HUD on dispose()", () => {
     vi.useFakeTimers();
     const hud = createMockHud();

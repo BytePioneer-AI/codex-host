@@ -90,6 +90,17 @@
   animation: lightbox-zoom 220ms var(--dsw-ease-out) backwards;
 }
 
+.image[data-zoomed="true"] {
+  cursor: grab;
+  user-select: none;
+  will-change: transform;
+  animation: none;
+}
+
+.image[data-panning="true"] {
+  cursor: grabbing;
+}
+
 .fallback {
   position: relative;
   z-index: 1;

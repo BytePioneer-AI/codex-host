@@ -82,6 +82,10 @@
   - 连接前通过系统 `ssh` 在远端执行 `codexhost web ssh-handshake --json`（由原生 Rust `launcher` 提供）：若远端尚未运行 `codexhost web` 则先尝试拉起，调用本机 `/api/codexhost/accessTokenGet` 读取远端访问令牌，校验 `/api/peer/v1/manifest` 后向 stdout 输出单行 `__CODEXHOST_SSH_HANDSHAKE__={...}`（仅包含远端回环端口、令牌与节点元数据）。若远端未安装或版本过旧，分别返回 `remote/ssh-codexhost-missing` / `remote/ssh-codexhost-outdated`。
   - 随后由 `SshTunnel` 启动托管进程 `ssh -N -L 127.0.0.1:<localPort>:127.0.0.1:<remotePort>` 将远端回环端口映射至本机随机空闲回环端口，并仅将该托管端口注册进出站回环白名单；Peer 持久化记录仍保存逻辑 `origin`（`ssh://[user@]host[:port]`），不把临时本地端口写入配置。
   - 远端 `web-server` 仅当请求同时满足本机连接且携带 `LOCAL_CREDENTIAL` 时授予 `local: true`，因此经 SSH 隧道转发的远端 Token 访问始终保持 `local: false`，不具备远端本机高危管理权限。
+- **绑定当前账号**。已登录的本机管理员可对已连接、节点身份匹配且声明 `sshAccountBinding: 1` 的 SSH Peer 调用 `codexhost/remote-peers/bindAccount`。仅适用于 Web SSH Peer。绑定保留原 SSH 连接，不同步 SSH 配置、密码或私钥。撤销账号设备时，独立的 SSH 记录及其专用密钥仍会保留。同步这些记录不会恢复已撤销的自动配对。
+  - `start` 通过现有 SSH 隧道请求远端发起设备授权。本机按可信账号服务地址和用户码生成验证链接。绑定授权码及链接只在发起端的绑定流程中显示，普通账号登录界面不展示。远端从申请设备码到提交授权期间，普通登录页面发起的登录或取消请求会返回 `account/busy`，不会打断绑定。远端只在内存中暂存与本机账号匹配的授权结果。Hub 在确认启用中转前检查原 SSH 连接是否仍有效，远端核对独立于界面 `requestId` 的内部请求标识、调用凭据及账号，匹配后才保存登录态。确认前取消或过期会清除暂存结果，重连后需重新授权。远端按绑定和设备码中较早的到期时间恢复普通登录，即使 SSH 已断开或账号服务一直没有响应。已登录同一账号时跳过授权。账号服务或账号不同、其他登录进行中、已配置自建中转或仍启用旧版 Relay v1 时拒绝绑定。
+  - 界面在发起绑定前生成 `requestId`，即使首次响应丢失也能取消本次请求。Hub 返回 `pending` 后，界面先发起一次匹配的 `status` 查询再显示授权链接。若 60 秒内未收到首次查询，Hub 会尝试取消请求。收到首次查询后按授权码有效期等待，切换到授权页面不会触发这项清理。SSH 重连后，只有重新核实为同一节点才能取消旧请求。重新发起绑定时，系统会先清理该节点遗留的待授权请求，再申请新的授权码。取消或过期不会注销已登录账号，也不会关闭已经启用的中转。
+  - 授权成功后，远端启用官方中转并刷新设备状态。只有远端连接成功且重新读取的 manifest 已公布中转地址才返回 `connected`。发出启用请求后若无法确认结果，返回 `relay-unconfirmed`。界面未收到绑定或查询结果时也会提示先检查远端中转状态。若官方中转已保存为启用但未运行，重试绑定时会重新启动。同账号发现和自动配对沿用现有设备设置，其他设备的可见状态可能稍后更新。
 - **公钥与密码双认证（零明文落盘）**：
   - 默认支持 `auto` / `key`（复用 `~/.ssh/config`、`ssh-agent` 或指定私钥）与 `password`（密码登录），并统一经由本机 `SshAskpassBroker` + 原生 `codexhost internal ssh-askpass`（仅接受本机回环一次性 Token 请求）配合 `SSH_ASKPASS` / `SSH_ASKPASS_REQUIRE=force` 处理交互式认证。
   - 若需要密码、私钥口令、2FA 验证码或首次连接主机指纹确认，后端经实时事件流下发 `codexhost/remote-peers/ssh/authPrompt`，前端全局浮层弹窗承接并通过 `codexhost/remote-peers/ssh/respondAuth` 一次性回传；单次连接中交互确认的新密码仅在内存中以可清零 `Buffer` 供本次握手后续步骤复用并在 `finally` 立即清零，绝不写入配置文件、命令行参数或日志。

@@ -58,6 +58,8 @@ import type {
   RelayMigrateToV2Params,
   RelayMigrateToV2Result,
   RemotePeerAddParams,
+  RemotePeerBindAccountParams,
+  RemotePeerBindAccountResult,
   RemotePeerCreateDirResult,
   RemotePeerCreateWorkspaceParams,
   RemotePeerDeleteWorkspaceParams,
@@ -1231,6 +1233,16 @@ export const remotePeersApi = {
     call<RemotePeerPairingReport>(REMOTE_PEERS_METHODS.syncLinks, input),
   enableRelay: async (input: RemotePeerEnableRelayParams): Promise<RemotePeerEnableRelayResult> =>
     call<RemotePeerEnableRelayResult>(REMOTE_PEERS_METHODS.enableRelay, input),
+  bindAccount: async (
+    input: RemotePeerBindAccountParams,
+    signal?: AbortSignal,
+  ): Promise<RemotePeerBindAccountResult> => {
+    const timeout = AbortSignal.timeout(60_000);
+    return call<RemotePeerBindAccountResult>(REMOTE_PEERS_METHODS.bindAccount, input, {
+      keepalive: input.action === "cancel",
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+  },
   listSshConfigHosts: async () =>
     parseSshListConfigHostsResult(await call<unknown>(REMOTE_PEER_SSH_METHODS.listConfigHosts, {})),
   testSsh: async (input: RemotePeerSshConnectParams) =>

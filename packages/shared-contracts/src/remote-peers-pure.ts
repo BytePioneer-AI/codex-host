@@ -14,6 +14,7 @@ export const REMOTE_PEERS_METHODS = {
   syncMesh: "codexhost/remote-peers/syncMesh",
   syncLinks: "codexhost/remote-peers/syncLinks",
   enableRelay: "codexhost/remote-peers/enableRelay",
+  bindAccount: "codexhost/remote-peers/bindAccount",
   upgrade: "codexhost/remote-peers/upgrade",
   listDirs: "codexhost/remote-peers/listDirs",
   createDir: "codexhost/remote-peers/createDir",

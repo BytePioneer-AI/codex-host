@@ -186,6 +186,7 @@ export class HostRpcError extends Error {
   constructor(
     message: string,
     readonly code?: number,
+    readonly data?: unknown,
   ) {
     super(message);
   }
@@ -257,12 +258,12 @@ async function fetchHostRpc<T>(
   const response = await fetch("api/ch/v1/rpc", init);
   let reply: {
     result?: T;
-    error?: { code?: number; message?: string };
+    error?: { code?: number; message?: string; data?: unknown };
   } | null = null;
   try {
     reply = (await response.json()) as {
       result?: T;
-      error?: { code?: number; message?: string };
+      error?: { code?: number; message?: string; data?: unknown };
     };
   } catch {
     reply = null;
@@ -271,6 +272,7 @@ async function fetchHostRpc<T>(
     throw new HostRpcError(
       reply?.error?.message ?? (response.ok ? failureMessage : `HTTP ${String(response.status)}`),
       typeof reply?.error?.code === "number" ? reply.error.code : undefined,
+      reply?.error?.data,
     );
   }
   return reply.result as T;

@@ -1,18 +1,151 @@
 import type { HarnessAdapter } from "@codexhost/harness-adapter";
 import {
+  InstallationCommandError,
+  InstallationDiagnosticError,
+  sanitizeInstallationOutput,
+} from "@codexhost/harness-discovery";
+import {
+  harnessInstallationErrorDetailsSchema,
   harnessInstallationParamsSchema,
   harnessInstallationStateSchema,
+  type HarnessInstallationErrorDetails,
+  type HarnessInstallationErrorKind,
   type HarnessInstallationState,
 } from "@codexhost/shared-contracts";
 
 export class HarnessInstallationError extends Error {
+  readonly details?: HarnessInstallationErrorDetails;
+
   constructor(
     readonly code: number,
     message: string,
+    details?: HarnessInstallationErrorDetails,
   ) {
     super(message);
     this.name = "HarnessInstallationError";
+    if (details) {
+      const parsed = harnessInstallationErrorDetailsSchema.safeParse(details);
+      if (
+        parsed.success &&
+        (parsed.data.reason !== undefined ||
+          parsed.data.detail !== undefined ||
+          parsed.data.manualUpdateCommand !== undefined)
+      ) {
+        this.details = parsed.data;
+      }
+    }
   }
+}
+
+export interface HandleHarnessInstallationOptions {
+  /** Override diagnostic log sink (defaults to Host stderr, captured by runtime-log). */
+  readonly log?: (line: string) => void;
+}
+
+function defaultLogLine(line: string): void {
+  process.stderr.write(`${line}\n`);
+}
+
+function formatTimeoutDuration(timeoutMs: number): string {
+  if (timeoutMs >= 60_000 && timeoutMs % 60_000 === 0) {
+    return `${String(timeoutMs / 60_000)}m`;
+  }
+  return `${String(Math.max(1, Math.round(timeoutMs / 1_000)))}s`;
+}
+
+function classifyInstallationFailure(
+  error: unknown,
+  durationMs: number,
+): {
+  readonly details?: HarnessInstallationErrorDetails;
+  readonly logPayload: Record<string, unknown>;
+} {
+  if (error instanceof InstallationCommandError) {
+    const reason: HarnessInstallationErrorKind = error.timedOut
+      ? "timeout"
+      : error.spawnErrorCode === "ENOENT"
+        ? "not_installed"
+        : "command_failed";
+    const summaryParts: string[] = [];
+    if (error.timedOut) {
+      summaryParts.push(
+        `Timed out after ${formatTimeoutDuration(error.timeoutMs)}${error.signal ? ` (${error.signal})` : ""}`,
+      );
+    } else if (error.spawnErrorCode === "ENOENT") {
+      summaryParts.push("Executable not found (ENOENT)");
+    } else if (error.exitCode !== null) {
+      summaryParts.push(`Exit code ${String(error.exitCode)}`);
+    } else if (error.signal) {
+      summaryParts.push(`Terminated by ${error.signal}`);
+    } else if (error.spawnErrorCode) {
+      summaryParts.push(`Spawn error (${error.spawnErrorCode})`);
+    }
+    const outputSnippet = error.stderrSummary ?? error.stdoutSummary;
+    if (outputSnippet) {
+      summaryParts.push(outputSnippet);
+    }
+    const detail = summaryParts.join(": ").slice(0, 1024) || undefined;
+    const details: HarnessInstallationErrorDetails = {
+      reason,
+      ...(detail ? { detail } : {}),
+      ...(error.commandText ? { manualUpdateCommand: error.commandText.slice(0, 512) } : {}),
+    };
+    return {
+      details,
+      logPayload: {
+        reason,
+        durationMs: error.durationMs || durationMs,
+        timedOut: error.timedOut,
+        timeoutMs: error.timeoutMs,
+        exitCode: error.exitCode,
+        signal: error.signal,
+        ...(error.spawnErrorCode ? { spawnErrorCode: error.spawnErrorCode } : {}),
+        ...(error.commandText ? { command: error.commandText } : {}),
+        ...(error.stderrLog ? { stderr: error.stderrLog } : {}),
+      },
+    };
+  }
+
+  if (error instanceof InstallationDiagnosticError) {
+    const detail = error.detail ? sanitizeInstallationOutput(error.detail) : undefined;
+    const details: HarnessInstallationErrorDetails = {
+      reason: error.reason,
+      ...(detail ? { detail } : {}),
+      ...(error.manualUpdateCommand
+        ? { manualUpdateCommand: error.manualUpdateCommand.slice(0, 512) }
+        : {}),
+    };
+    return {
+      details,
+      logPayload: {
+        reason: error.reason,
+        durationMs,
+        ...(error.manualUpdateCommand ? { command: error.manualUpdateCommand } : {}),
+        ...(detail ? { detail } : {}),
+      },
+    };
+  }
+
+  // Arbitrary plugin exceptions may carry native tokens or secrets; never echo their raw message to clients.
+  const errorCode =
+    typeof error === "object" && error !== null && "code" in error
+      ? String((error as { code?: unknown }).code ?? "")
+      : "";
+  const isNotInstalled = errorCode === "ENOENT" || errorCode === "notInstalled";
+  const sanitizedLogMessage = sanitizeInstallationOutput(
+    error instanceof Error ? error.message : String(error ?? ""),
+    { maxLines: 6, maxChars: 512 },
+  );
+  return {
+    ...(isNotInstalled ? { details: { reason: "not_installed" as const } } : {}),
+    logPayload: {
+      reason: isNotInstalled ? "not_installed" : "unknown",
+      durationMs,
+      errorName: error instanceof Error ? error.name : typeof error,
+      ...(errorCode ? { errorCode } : {}),
+      ...(sanitizedLogMessage ? { message: sanitizedLogMessage } : {}),
+    },
+  };
 }
 
 export const HARNESS_INSTALLATION_CHECK_TTL_MS = 5 * 60_000;
@@ -124,6 +257,7 @@ export function invalidateHarnessInstallationCache(
 export async function handleHarnessInstallation(
   params: unknown,
   adapters: ReadonlyMap<string, HarnessAdapter>,
+  options?: HandleHarnessInstallationOptions,
 ): Promise<HarnessInstallationState> {
   const parsed = harnessInstallationParamsSchema.safeParse(params);
   if (!parsed.success)
@@ -142,6 +276,8 @@ export async function handleHarnessInstallation(
       -32078,
       "Automatic installation is unavailable on this Host. Use the official installation guide.",
     );
+  const startedAt = Date.now();
+  const log = options?.log ?? defaultLogLine;
   try {
     const pending = installing.get(adapter);
     if (pending) return await pending;
@@ -204,15 +340,31 @@ export async function handleHarnessInstallation(
     } finally {
       invalidateHarnessInstallationCache(harnessId, adapter);
     }
-  } catch {
-    // Native output may include credentials or paths. Never forward an arbitrary plugin exception.
-    throw new HarnessInstallationError(
-      -32077,
+  } catch (error) {
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    const { details, logPayload } = classifyInstallationFailure(error, durationMs);
+    if (action !== "check" || details?.reason !== undefined) {
+      log(
+        `codexhost harness installation ${action} failed: ${JSON.stringify({
+          harnessId,
+          action,
+          ...logPayload,
+        })}`,
+      );
+    }
+    const baseMessage =
       action === "install"
         ? "Harness installation failed or its CLI version could not be confirmed. Check network access, prerequisites and installation permissions in the official guide, then diagnose the connection before retrying."
         : action === "update"
-          ? "Harness update failed or its new version could not be confirmed. Check the native installation and check for updates again."
-          : "Could not check Harness versions. Check the native installation and retry.",
-    );
+          ? details?.reason === "timeout"
+            ? "Harness update timed out after 30 minutes and was terminated. You can update manually in your terminal."
+            : details?.reason === "not_installed"
+              ? "Harness CLI is not installed or could not be found."
+              : details?.reason === "version_unconfirmed"
+                ? "Harness update finished, but the new version could not be confirmed. Check the native installation or update manually."
+                : "Harness update failed or its new version could not be confirmed. Check the native installation and check for updates again."
+          : "Could not check Harness versions. Check the native installation and retry.";
+    // Native output may include credentials or paths. Forward only explicitly sanitized details.
+    throw new HarnessInstallationError(-32077, baseMessage, details);
   }
 }

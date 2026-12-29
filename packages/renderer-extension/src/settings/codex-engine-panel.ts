@@ -82,13 +82,27 @@ function localizedCodexReason(
   reasonCode: CodexInstallationReasonCode | undefined,
   fallback: string | undefined,
   messages: RendererSettingsMessages,
+  errorReason?: CodexInstallationState["errorReason"],
+  errorDetail?: string,
 ): string | null {
   if (!reasonCode || reasonCode === "ok") return null;
   if (reasonCode === "activeWork") return messages.codexEngine.activeWorkBlocked;
   if (reasonCode === "desktopBundled") return messages.codexEngine.desktopManagedNote;
   if (reasonCode === "npmUnavailable") return messages.codexEngine.npmUnavailable;
   if (reasonCode === "manualChannel") return messages.codexEngine.otherManualNote;
-  if (reasonCode === "failed") return fallback ?? messages.harnessVersionFailed;
+  if (reasonCode === "failed") {
+    const title =
+      errorReason === "timeout"
+        ? messages.harnessVersionErrorTimeout
+        : errorReason === "command_failed"
+          ? messages.harnessVersionErrorCommandFailed
+          : errorReason === "not_installed"
+            ? messages.harnessVersionErrorNotInstalled
+            : errorReason === "version_unconfirmed"
+              ? messages.harnessVersionErrorVersionUnconfirmed
+              : (fallback ?? messages.harnessVersionFailed);
+    return errorDetail ? `${title} ${errorDetail}` : title;
+  }
   return fallback ?? null;
 }
 
@@ -187,7 +201,13 @@ function createCodexEngineSession(
         checkedAt = now();
         options?.onStateChange?.(result, checkedAt);
         if (result.reasonCode && result.reasonCode !== "ok") {
-          actionError = localizedCodexReason(result.reasonCode, result.message, messages);
+          actionError = localizedCodexReason(
+            result.reasonCode,
+            result.message,
+            messages,
+            result.errorReason,
+            result.errorDetail,
+          );
           statusKind = "failed";
           return false;
         }
@@ -227,7 +247,13 @@ function createCodexEngineSession(
         checkedAt = now();
         options?.onStateChange?.(result, checkedAt);
         if (result.reasonCode && result.reasonCode !== "ok") {
-          actionError = localizedCodexReason(result.reasonCode, result.message, messages);
+          actionError = localizedCodexReason(
+            result.reasonCode,
+            result.message,
+            messages,
+            result.errorReason,
+            result.errorDetail,
+          );
           statusKind = "failed";
           return false;
         }
@@ -538,12 +564,12 @@ export function createCodexEngineVersions(
               copy,
             ),
           );
-        } else if (isNpmCli && state?.updateAvailable) {
+        } else if (isNpmCli && (state?.updateAvailable || kind === "failed")) {
           nextManual.push(
             createCopyableCommandBlock(
               document,
               messages.codexEngine.npmUpdateTerminal,
-              "npm install -g @openai/codex@latest",
+              state?.manualUpdateCommand ?? "npm install -g @openai/codex@latest",
               messages,
               copy,
             ),

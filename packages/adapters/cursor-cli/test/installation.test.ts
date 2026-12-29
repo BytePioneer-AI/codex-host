@@ -38,7 +38,7 @@ describe("Cursor native version maintenance", () => {
       "/cursor/node.exe",
       ["/cursor/index.js", "update"],
       { ...environment, NO_OPEN_BROWSER: "1" },
-      300_000,
+      1_800_000,
     );
   });
 });

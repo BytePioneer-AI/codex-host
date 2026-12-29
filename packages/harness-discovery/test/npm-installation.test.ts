@@ -151,12 +151,15 @@ describe("identified npm installation", () => {
     );
     expect(installation?.prefix).toBe(prefix);
     expect(installation?.canUpdate).toBe(true);
+    expect(installation?.manualUpdateCommand).toBe("npm install -g @deepseek-ai/dsh@latest");
     await installation?.update("0.2.0-rc.3");
     expect(mocks.run).toHaveBeenCalledWith(
       "/other/npm",
       ["install", "--global", "--prefix", prefix, "@deepseek-ai/dsh@0.2.0-rc.3"],
       expect.any(Object),
-      300_000,
+      1_800_000,
+      undefined,
+      { displayCommand: "npm install -g @deepseek-ai/dsh@latest" },
     );
   });
 
@@ -213,7 +216,9 @@ describe("identified npm installation", () => {
       "/other/npm",
       ["install", "--global", "--prefix", prefix, "@deepseek-ai/dsh@0.2.0-rc.3"],
       expect.any(Object),
-      300_000,
+      1_800_000,
+      undefined,
+      { displayCommand: "npm install -g @deepseek-ai/dsh@latest" },
     );
   });
 

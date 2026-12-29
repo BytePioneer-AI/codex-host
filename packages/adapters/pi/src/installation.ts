@@ -1,5 +1,6 @@
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   fetchInstallationText,
   installationVersion,
   newerInstallationVersion,
@@ -33,8 +34,9 @@ export function createPiInstallation(environment: NodeJS.ProcessEnv, command?: s
         canUpdate: true,
       };
     },
+    manualUpdateCommand: "pi update",
     async update() {
-      await run(["update"], 300_000);
+      await run(["update"], DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS);
     },
   });
 }

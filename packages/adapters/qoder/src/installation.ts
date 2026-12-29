@@ -1,5 +1,6 @@
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   installationVersion,
   newerInstallationVersion,
   runInstallationCommand,
@@ -78,8 +79,9 @@ export function createQoderInstallation(
         canUpdate: true,
       };
     },
+    manualUpdateCommand: variant === "cn" ? "qoderclicn update" : "qoder update",
     async update() {
-      await run(["update"], 300_000);
+      await run(["update"], DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS);
     },
   });
 }

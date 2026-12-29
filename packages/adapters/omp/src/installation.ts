@@ -2,6 +2,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   installationVersion,
   newerInstallationVersion,
   resolveHarnessExecutable,
@@ -51,8 +52,14 @@ export function createOmpInstallation(environment: NodeJS.ProcessEnv, command?: 
           : {}),
       };
     },
+    manualUpdateCommand: "omp update",
     async update() {
-      await runInstallationCommand(executable, ["update"], env, 300_000);
+      await runInstallationCommand(
+        executable,
+        ["update"],
+        env,
+        DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+      );
     },
   });
 }

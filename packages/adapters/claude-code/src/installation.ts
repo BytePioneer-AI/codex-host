@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   fetchInstallationText,
   installationVersion,
   newerInstallationVersion,
@@ -95,7 +96,12 @@ export function createClaudeInstallation(environment: NodeJS.ProcessEnv, command
         const updateEnv = npm
           ? { ...env, npm_config_prefix: npm.prefix, NPM_CONFIG_PREFIX: npm.prefix }
           : env;
-        await runInstallationCommand(executable, ["update"], updateEnv, 300_000);
+        await runInstallationCommand(
+          executable,
+          ["update"],
+          updateEnv,
+          DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
+        );
       };
       return {
         currentVersion,
@@ -120,6 +126,7 @@ export function createClaudeInstallation(environment: NodeJS.ProcessEnv, command
           : {}),
       };
     },
+    manualUpdateCommand: "claude update",
     async update() {
       await update();
     },

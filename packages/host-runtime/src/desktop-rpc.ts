@@ -1,4 +1,4 @@
-import type { JsonObject, JsonRpcRequest } from "@codexhost/protocol-core";
+import type { JsonObject, JsonRpcRequest, JsonValue } from "@codexhost/protocol-core";
 
 /** Transport entry point for a Host request. */
 export type HostRequestOrigin = "desktop" | "console" | "client";
@@ -19,8 +19,15 @@ export function rpcEnvelope(request: JsonRpcRequest, value: JsonObject): JsonObj
   };
 }
 
-export function rpcError(request: JsonRpcRequest, code: number, message: string): JsonObject {
-  return rpcEnvelope(request, { error: { code, message } });
+export function rpcError(
+  request: JsonRpcRequest,
+  code: number,
+  message: string,
+  data?: JsonValue,
+): JsonObject {
+  return rpcEnvelope(request, {
+    error: { code, message, ...(data !== undefined ? { data } : {}) },
+  });
 }
 
 /**

@@ -1,5 +1,6 @@
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   fetchInstallationText,
   installationVersion,
   newerInstallationVersion,
@@ -74,8 +75,9 @@ export function createAntigravityInstallation(
         canUpdate: true,
       };
     },
+    manualUpdateCommand: "agy update",
     async update() {
-      await run(["update"], 300_000);
+      await run(["update"], DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS);
     },
   });
 }

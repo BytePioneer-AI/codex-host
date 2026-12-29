@@ -1,5 +1,6 @@
 import {
   createInstallationManager,
+  DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS,
   installationVersion,
   runInstallationCommand,
 } from "@codexhost/harness-discovery";
@@ -28,8 +29,9 @@ export function createCursorInstallation(environment: NodeJS.ProcessEnv) {
         canUpdate: true,
       };
     },
+    manualUpdateCommand: "cursor-agent update",
     async update() {
-      await run(["update"], 300_000);
+      await run(["update"], DEFAULT_INSTALLATION_UPDATE_TIMEOUT_MS);
     },
   });
 }

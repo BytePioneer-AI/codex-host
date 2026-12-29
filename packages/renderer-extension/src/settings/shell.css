@@ -1523,6 +1523,50 @@
   margin: 0;
 }
 
+.settings-harness-version__error-detail {
+  color: var(--settings-muted);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.settings-harness-version__manual {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.settings-harness-version__manual-hint {
+  color: var(--settings-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.settings-harness-version__command-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--settings-divider);
+  border-radius: 8px;
+  background: var(--settings-control-fill);
+}
+
+.settings-harness-version__command-bar code {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  font-variant-ligatures: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 .settings-harness-launch {
   display: grid;
   gap: 10px;

@@ -481,7 +481,6 @@
   "settings.searchKeywords.sponsor": "赞助, 打赏, 捐赠, 支持, 请喝咖啡, 资助",
   "settings.searchKeywords.updates": "更新, 升级, 版本, 更新日志, 发布说明, 预览版, 测试版, 检查更新, 下载, 安装",
   "settings.searchKeywords.usage": "用量, 统计, 消耗, 花费, 费用, 额度, 配额, 账单, 图表, 模型",
-  "settings.sponsor": "赞助",
   "settings.unavailable": "无法加载此页面：{message}",
   "settings.updateAvailable": "设置 · 有新版本可用",
   "settings.updateReady": "设置 · 重启以更新到 v{version}",

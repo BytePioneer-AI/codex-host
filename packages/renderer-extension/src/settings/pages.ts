@@ -6,7 +6,6 @@ import {
 import { consoleMessages } from "../console/messages.js";
 import { createRemoteConnectionsPage } from "./remote-connections-page.js";
 import { createMobileWebPage, type RendererMobileWebClient } from "./mobile-web-page.js";
-import { createSponsorSettingsPage } from "./sponsor-page.js";
 import { createAboutSettingsPage } from "./about-page.js";
 import { createUpdatesSettingsPage } from "./updates-page.js";
 import type { RendererUpdatePageCache } from "./update-cache.js";
@@ -100,10 +99,14 @@ export const DEFAULT_RENDERER_SETTINGS_PAGE_IDS = [
   "appearance",
   "updates",
   "about",
-  "sponsor",
 ] as const;
 
 export type DefaultRendererSettingsPageId = (typeof DEFAULT_RENDERER_SETTINGS_PAGE_IDS)[number];
+
+/** Maps removed settings page IDs to their current host page for deep-link compatibility. */
+export function resolveLegacyRendererSettingsPageId(pageId: string): string {
+  return pageId === "sponsor" ? "about" : pageId;
+}
 
 export interface RendererUpdateClient extends GitHubStarClient {
   checkUpdate(params?: UpdateCheckParams): Promise<UpdateCheckResult | null>;
@@ -250,7 +253,6 @@ export function createDefaultRendererSettingsPages(
     }),
     updatesPage(messages, getUpdateClient, updateCache),
     aboutPage(messages, getUpdateClient),
-    createSponsorSettingsPage(messages, getUpdateClient),
   ]);
 }
 

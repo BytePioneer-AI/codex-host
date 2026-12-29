@@ -326,7 +326,6 @@
   "settings.loading": "Загрузка настроек…",
   "settings.open": "Настройки",
   "settings.resources": "Ресурсы",
-  "settings.sponsor": "Поддержать",
   "settings.unavailable": "Не удалось загрузить страницу: {message}",
   "settings.updateAvailable": "Настройки · Доступно обновление",
   "settings.updateReady": "Настройки · Перезапустите для v{version}",

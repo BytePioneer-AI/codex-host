@@ -41,6 +41,7 @@ import { rendererSettingsMessages } from "../../src/settings/localization.js";
 import {
   CODEXHOST_RELEASES_LATEST_URL,
   createDefaultRendererSettingsPages,
+  resolveLegacyRendererSettingsPageId,
 } from "../../src/settings/pages.js";
 import type { RendererConnectionDiagnostics } from "../../src/settings/pages.js";
 import { createSponsorSettingsPage } from "../../src/settings/sponsor-page.js";
@@ -3872,10 +3873,15 @@ it("recovers the Inspector switch and groups disabled Agents below the active li
 });
 
 describe("Renderer Sponsor and About pages", () => {
-  it("renders the standalone sponsor page with cost items, QR code, and WeChat copy action", async () => {
+  it("embeds the sponsor section at the bottom of the About page and omits a standalone Sponsor page", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
     const messages = rendererSettingsMessages("zh-CN");
-    const page = createDefaultRendererSettingsPages(messages).find((item) => item.id === "sponsor");
+    const pages = createDefaultRendererSettingsPages(messages);
+    expect(pages.find((item) => item.id === "sponsor")).toBeUndefined();
+    expect(resolveLegacyRendererSettingsPageId("sponsor")).toBe("about");
+    expect(resolveLegacyRendererSettingsPageId("about")).toBe("about");
+
+    const page = pages.find((item) => item.id === "about");
     assert(page);
 
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -3898,6 +3904,11 @@ describe("Renderer Sponsor and About pages", () => {
       expect(text).toContain("AI 订阅与额度");
       expect(text).toContain("服务器与基础设施");
       expect(text).toContain("hello@chost.dev");
+
+      const sponsorHeader = descendants(content).find((el) =>
+        el.className.split(/\s+/).includes("sponsor-header"),
+      );
+      expect(sponsorHeader).toBeUndefined();
 
       const qrImage = descendants(content).find(
         (el) =>
@@ -4039,7 +4050,7 @@ describe("Renderer Sponsor and About pages", () => {
     }
   });
 
-  it("navigates from About page to the standalone Sponsor page", () => {
+  it("scrolls smoothly from the About header button to the embedded Sponsor section", () => {
     const messages = rendererSettingsMessages("zh-CN");
     const page = createDefaultRendererSettingsPages(messages).find((item) => item.id === "about");
     assert(page);
@@ -4056,12 +4067,21 @@ describe("Renderer Sponsor and About pages", () => {
     });
 
     try {
+      const sponsorSection = descendants(content).find(
+        (el) => el.dataset.aboutSponsorSection === "true",
+      );
+      assert(sponsorSection);
+      const scrollIntoView = vi.fn();
+      (sponsorSection as unknown as { scrollIntoView?: typeof scrollIntoView }).scrollIntoView =
+        scrollIntoView;
+
       const sponsorButton = descendants(content).find(
         (el) => el.tagName === "button" && visibleText(el).includes(messages.aboutSponsorButton),
       );
       assert(sponsorButton);
       sponsorButton.click();
-      expect(navigateToPage).toHaveBeenCalledWith("sponsor");
+      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+      expect(navigateToPage).not.toHaveBeenCalled();
     } finally {
       cleanup?.();
       scope.dispose();

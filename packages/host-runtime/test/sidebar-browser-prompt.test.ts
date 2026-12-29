@@ -4,14 +4,21 @@ import {
   GROUPS_GET_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
+  harnessIdSchema,
   hostThreadIdSchema,
+  hostTurnIdSchema,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 
 import { prepareClientNativeThreadStart } from "../src/client-channel-host.js";
-import { withoutInjectedText } from "../src/external-thread-side-chat.js";
+import { projectExternalTurn } from "../src/external-subagent-threads.js";
+import {
+  withInjectedText,
+  withoutInjectedText,
+  withoutMatchingInjectedText,
+} from "../src/external-thread-side-chat.js";
 import { packGroupContextWithImages } from "../src/group-context-packer.js";
 import { handleGroupRoomRequest, type GroupRoomRpc } from "../src/group-room-requests.js";
 import { HOST_SKILLS_PROMPT_HEADER, formatHostSkillsPrompt } from "../src/host-skills-prompt.js";
@@ -551,5 +558,96 @@ describe("sidebar-browser-prompt", () => {
       },
     );
     expect(groupFailClosed).toBeUndefined();
+  });
+
+  it("strips recorded injected prefixes via exact SHA-256 fallback when a steered first Turn splits across native Turns", async () => {
+    const threadId = hostThreadIdSchema.parse("ext-steered-split-1");
+    const anchoredTurnId = hostTurnIdSchema.parse("host-turn-anchored");
+    const unmappedTurn0Id = hostTurnIdSchema.parse("host-turn-0-synthetic");
+    const injected = await prepareExternalTurnInjection({
+      stored: { turnMappings: [], injectedTurnPrefixes: [] } as never,
+      text: "Check the login page",
+      hideInput: false,
+      origin: "client",
+      threadId,
+      threadTurnsLength: 0,
+      hasDelegationParent: async () => false,
+      environment: { CODEXHOST_DATA_DIR: "/tmp/ch-steered-split" },
+    });
+    expect(injected.prefix).toBeDefined();
+    const recordedPrefixes = [{ hostTurnId: anchoredTurnId, ...injected.prefix! }];
+
+    // Exact hostTurnId match still strips normally.
+    expect(
+      withoutMatchingInjectedText(
+        [{ type: "text", text: injected.text }],
+        anchoredTurnId,
+        recordedPrefixes,
+      ),
+    ).toEqual([{ type: "text", text: "Check the login page" }]);
+
+    // When native history splits a steered first Turn, hostTurnId moves to turn-1 while the
+    // injected prefix remains on turn-0 with a different synthetic hostTurnId.
+    expect(
+      withoutMatchingInjectedText(
+        [{ type: "text", text: injected.text }],
+        unmappedTurn0Id,
+        recordedPrefixes,
+      ),
+    ).toEqual([{ type: "text", text: "Check the login page" }]);
+
+    // Unrelated Turns without a matching SHA-256 prefix stay untouched.
+    const untouched = [{ type: "text" as const, text: "Follow-up message without injected block" }];
+    expect(withoutMatchingInjectedText(untouched, unmappedTurn0Id, recordedPrefixes)).toBe(
+      untouched,
+    );
+
+    // End-to-end projection through projectExternalTurn strips turn-0's injected block cleanly.
+    const projected = await projectExternalTurn(
+      {
+        hostThreadId: threadId,
+        harnessId: harnessIdSchema.parse("antigravity"),
+        cwd: "/tmp/ch-steered-split",
+        injectedTurnPrefixes: recordedPrefixes,
+      } as never,
+      unmappedTurn0Id,
+      {
+        nativeTurnRef: { kind: "index", value: "0" },
+        input: [{ type: "text", text: injected.text }],
+        items: [],
+        outcome: { status: "succeeded" },
+      },
+      async () => null,
+    );
+    const items = projected.items as Array<{
+      type?: string;
+      content?: Array<{ type?: string; text?: string }>;
+    }>;
+    const userMessage = items.find((item) => item.type === "userMessage");
+    expect(userMessage?.content).toMatchObject([{ type: "text", text: "Check the login page" }]);
+  });
+
+  it("never reuses hideInput records across Turns when stripping matching user text", () => {
+    const resumeTurnId = hostTurnIdSchema.parse("host-turn-resume");
+    const ordinaryTurnId = hostTurnIdSchema.parse("host-turn-ordinary");
+    const resumeText = "[CodexHost Resume] Continue the remaining work.";
+    const hidden = withInjectedText(null, resumeText, true);
+    expect(hidden.prefix?.hideInput).toBe(true);
+
+    const recorded = [{ hostTurnId: resumeTurnId, ...hidden.prefix! }];
+    // Owning resume Turn is still hidden on exact hostTurnId match.
+    expect(
+      withoutMatchingInjectedText([{ type: "text", text: resumeText }], resumeTurnId, recorded),
+    ).toEqual([]);
+    // Subsequent ordinary Turns with identical or prefixed text stay intact.
+    const sameText = [{ type: "text" as const, text: resumeText }];
+    expect(withoutMatchingInjectedText(sameText, ordinaryTurnId, recorded)).toBe(sameText);
+    const prefixedText = [{ type: "text" as const, text: `${resumeText} Also check tests.` }];
+    expect(withoutMatchingInjectedText(prefixedText, ordinaryTurnId, recorded)).toBe(prefixedText);
+
+    // Legacy persisted hideInput records (without hideInput: true) also cannot wipe or truncate another Turn.
+    const legacy = [{ ...recorded[0]!, hideInput: undefined }];
+    expect(withoutMatchingInjectedText(sameText, ordinaryTurnId, legacy)).toBe(sameText);
+    expect(withoutMatchingInjectedText(prefixedText, ordinaryTurnId, legacy)).toBe(prefixedText);
   });
 });

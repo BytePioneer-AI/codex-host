@@ -1604,6 +1604,184 @@ describe("Harness Auth client bridge and unified UI", () => {
   });
 
   it.each(["progressive", "legacy"])(
+    "keeps standby quota refresh scoped to its account (%s Host)",
+    async (host) => {
+      const doc = makeDoc("standby-quota-refresh");
+      const content = doc.createElement("div");
+      doc.body.append(content);
+      const controller = new AbortController();
+      const harnessId = "antigravity" as HarnessId;
+      const otherId = "grok" as HarnessId;
+      const initialStatus: HarnessAuthStatus = {
+        harnessId,
+        mode: "single-slot",
+        authenticated: true,
+        activeAccountId: "active",
+        accounts: [
+          { id: "active", label: "Active", authKind: "oauth", active: true },
+          {
+            id: "standby",
+            label: "Standby",
+            authKind: "oauth",
+            active: false,
+            cachedCredits: { usedPercent: 30, periodType: "five_hour" },
+            cachedQuotaUpdatedAt: "2026-12-12T16:30:00.000Z",
+          },
+        ],
+        methods: [{ id: "oauth", label: "OAuth", primitive: "browser-oauth" }],
+      };
+      const updatedStatus: HarnessAuthStatus = {
+        ...initialStatus,
+        accounts: [
+          initialStatus.accounts[0]!,
+          {
+            ...initialStatus.accounts[1]!,
+            cachedCredits: { usedPercent: 19, periodType: "five_hour" },
+            cachedQuotaUpdatedAt: "2026-12-12T16:40:00.000Z",
+          },
+        ],
+      };
+      const harnessAuth = vi.fn(async (params: HarnessAuthParams) => {
+        if (params.harnessId === harnessId) return initialStatus;
+        throw Object.assign(new Error("Unsupported"), { code: -32078 });
+      });
+      const listHarnessAccountSources = vi.fn(async () => ({
+        sources: [
+          { harnessId, harnessName: "Antigravity" },
+          { harnessId: otherId, harnessName: "Grok" },
+        ],
+      }));
+      const inspectHarnessAccount = vi.fn(
+        async (input: { harnessId: HarnessId; refresh?: boolean }) => ({
+          harnessId: input.harnessId,
+          harnessName: input.harnessId === harnessId ? "Antigravity" : "Grok",
+          account: null,
+        }),
+      );
+      const listHarnessAccounts = vi.fn(async (_input?: { refresh?: boolean }) => ({
+        accounts: [{ harnessId, harnessName: "Antigravity", label: "Active" }],
+      }));
+      const page = createAccountsSettingsPage(
+        rendererSettingsMessages("en-US"),
+        () => ({
+          listCodexAccounts: async () => ({
+            version: 2 as const,
+            currentAccountId: null,
+            phase: "ready" as const,
+            revision: 1,
+            instanceId: "host",
+            accounts: [],
+          }),
+          ...(host === "progressive" ? { listHarnessAccountSources, inspectHarnessAccount } : {}),
+          listHarnessAccounts,
+          harnessAuth,
+        }),
+        () => ({
+          snapshot: () => ({
+            adapter: { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+            hosts: [
+              {
+                hostId: "local",
+                active: true,
+                agents: [
+                  { agent: harnessId, availability: "ready", error: null },
+                  { agent: otherId, availability: "ready", error: null },
+                ],
+              },
+            ],
+          }),
+          refresh: async () => undefined,
+          subscribe: () => () => undefined,
+        }),
+      );
+      const cleanup = page.mount({
+        content,
+        signal: controller.signal,
+        runLatest: async (task, handlers) => {
+          try {
+            handlers.success(await task());
+          } catch (error) {
+            handlers.failure(error);
+          }
+        },
+      });
+      const row = () => content.querySelector<HTMLElement>('[data-account-slot-id="standby"]');
+      const refreshButton = () =>
+        content.querySelector<HTMLButtonElement>(
+          '[data-accounts-refresh-harness="antigravity"][data-accounts-refresh-slot="standby"]',
+        )!;
+      // Wait until initial account requests and rendering have settled.
+      await vi.waitFor(() => {
+        expect(row()?.textContent).toContain("70%");
+        expect(refreshButton()?.disabled).toBe(false);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const clearRequests = () => {
+        harnessAuth.mockClear();
+        listHarnessAccountSources.mockClear();
+        inspectHarnessAccount.mockClear();
+        listHarnessAccounts.mockClear();
+      };
+      const expectNoTelemetryRequests = () => {
+        expect(listHarnessAccountSources).not.toHaveBeenCalled();
+        expect(inspectHarnessAccount).not.toHaveBeenCalled();
+        expect(listHarnessAccounts).not.toHaveBeenCalled();
+      };
+
+      clearRequests();
+      harnessAuth.mockResolvedValueOnce(updatedStatus);
+      refreshButton().click();
+      await vi.waitFor(() => {
+        expect(row()?.textContent).toContain("81%");
+        expect(refreshButton()?.disabled).toBe(false);
+      });
+      expect(harnessAuth.mock.calls.map(([params]) => params)).toEqual([
+        { harnessId, action: "status", refresh: true, accountId: "standby" },
+      ]);
+      expectNoTelemetryRequests();
+
+      clearRequests();
+      // A returned error keeps the existing quota snapshot instead of refreshing other accounts.
+      harnessAuth.mockResolvedValueOnce({ ...updatedStatus, error: "Quota unavailable" });
+      refreshButton().click();
+      await vi.waitFor(() => {
+        expect(content.textContent).toContain("Quota unavailable");
+        expect(row()?.textContent).toContain("81%");
+        expect(refreshButton()?.disabled).toBe(false);
+      });
+      expectNoTelemetryRequests();
+
+      clearRequests();
+      harnessAuth.mockRejectedValueOnce(new Error("Quota request failed"));
+      refreshButton().click();
+      await vi.waitFor(() => expect(content.textContent).toContain("Quota request failed"));
+      expectNoTelemetryRequests();
+
+      clearRequests();
+      // The native account may change while the refresh is in flight. Preserve the live
+      // telemetry refresh when that happens rather than leaving the old identity's data.
+      harnessAuth.mockResolvedValueOnce({
+        ...updatedStatus,
+        activeAccountId: "standby",
+        accounts: updatedStatus.accounts.map((account) => ({
+          ...account,
+          active: account.id === "standby",
+        })),
+      });
+      refreshButton().click();
+      await vi.waitFor(() => {
+        if (host === "progressive") {
+          expect(inspectHarnessAccount.mock.calls).toEqual([[{ harnessId, refresh: true }]]);
+        } else {
+          expect(listHarnessAccounts.mock.calls).toEqual([[{ refresh: true }]]);
+        }
+      });
+      cleanup?.();
+      controller.abort();
+    },
+  );
+
+  it.each(["progressive", "legacy"])(
     "filters account rows and picker by capabilities and switches slots (%s Host)",
     async (host) => {
       const doc = makeDoc("unified-accounts");

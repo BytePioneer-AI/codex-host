@@ -244,6 +244,18 @@ function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElem
       ),
       h(
         document,
+        "div",
+        { className: "ar-ticket-footer__center" },
+        h(
+          document,
+          "div",
+          { className: "ar-seal-stamp" },
+          createPadlockSvg(document, 14),
+          h(document, "span", {}, ctx.messages.localSeal),
+        ),
+      ),
+      h(
+        document,
         "span",
         { className: "ar-clip-ornament", "aria-hidden": "true" },
         createPaperclipSvg(document),

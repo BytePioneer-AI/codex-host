@@ -83,23 +83,10 @@ export function resolveUserBubbleEnvelope(rawTexts: readonly string[]): Resolved
       uiCardReceipts: rawUiCardReceipts,
     };
   }
-  const browserAnnotations: BrowserElementAnnotation[] = [];
-  const strippedParts = rawTexts.map((part) => {
-    const split = splitBrowserAnnotationsPrompt(part);
-    if (split !== null) {
-      browserAnnotations.push(...split.annotations);
-      return split.text;
-    }
-    return part;
-  });
-  let partsForResponse = strippedParts;
-  if (browserAnnotations.length === 0 && rawTexts.length > 1) {
-    const joinedSplit = splitBrowserAnnotationsPrompt(rawText);
-    if (joinedSplit !== null) {
-      browserAnnotations.push(...joinedSplit.annotations);
-      partsForResponse = [joinedSplit.text];
-    }
-  }
+  // A transport chunk boundary isn't the end of a message.
+  const tail = splitBrowserAnnotationsPrompt(rawText);
+  const browserAnnotations = tail?.annotations ?? [];
+  const partsForResponse = tail ? [tail.text] : rawTexts;
   const text = stripArtifactAnnotationsBlock(
     partsForResponse.map((part) => parseAnnotatedMessage(part).body).join(""),
   );

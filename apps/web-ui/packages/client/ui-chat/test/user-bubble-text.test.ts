@@ -176,4 +176,8 @@ it("strips trailing browser element blocks alongside response annotations withou
   const resolvedOnly = resolveUserBubbleEnvelope([elementOnly]);
   expect(resolvedOnly.text).toBe("");
   expect(resolvedOnly.browserAnnotations).toHaveLength(1);
+  expect(resolveUserBubbleEnvelope([combined.slice(0, -8), combined.slice(-8)])).toEqual(resolved);
+  const quoted = resolveUserBubbleEnvelope([elementOnly, "more text"]);
+  expect(quoted.browserAnnotations).toEqual([]);
+  expect(quoted.text).toBe(elementOnly + "more text");
 });

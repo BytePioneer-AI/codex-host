@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { filterAmbientNodeWarnings, sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
 
 import {
+  DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS,
   deepSeekEnvironment,
   deepSeekProcessInvocation,
   killDeepSeekProcessTree,
@@ -76,7 +77,7 @@ export interface DeepSeekGenerationProbeDependencies {
       windowsVerbatimArguments?: boolean;
     },
   ): ChildProcess;
-  terminateProcessTree(child: ChildProcess, timeoutMs: number): void;
+  terminateProcessTree(child: ChildProcess, timeoutMs: number): void | Promise<void>;
 }
 
 // `dsh --version` competes with the rest of startup for CPU and disk; 5 s was not always enough.
@@ -340,7 +341,7 @@ async function terminateVersionProcess(
   const deadline = Date.now() + cleanupTimeoutMs;
   const failures: Error[] = [];
   try {
-    dependencies.terminateProcessTree(child, cleanupTimeoutMs);
+    await dependencies.terminateProcessTree(child, cleanupTimeoutMs);
   } catch (error) {
     failures.push(error instanceof Error ? error : new Error(String(error)));
   }
@@ -543,7 +544,10 @@ export async function probeDeepSeekExecutableGeneration(
     MAX_TIMER_MILLISECONDS,
   );
   const cleanupTimeoutMs = positiveSafeInteger(
-    options.cleanupTimeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS,
+    options.cleanupTimeoutMs ??
+      (process.platform === "win32"
+        ? DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS
+        : DEFAULT_CLEANUP_TIMEOUT_MS),
     "cleanupTimeoutMs",
     MAX_TIMER_MILLISECONDS,
   );

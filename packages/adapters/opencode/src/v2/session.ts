@@ -70,6 +70,7 @@ import {
 interface ActiveTurn {
   turnId: HostTurnId;
   admitted: boolean;
+  executionEnded?: boolean;
   compact: boolean;
   baseline: Set<string>;
   live: Map<string, HostItem>;
@@ -428,6 +429,18 @@ export class V2Session implements HarnessSession {
     if (event.type === "session.renamed") this.#publishTitle(event.data.title);
     const active = this.#active;
     if (!active) return;
+    // A wake can start streaming before reconciliation reads the previous durable idle.
+    if (
+      event.type === "session.execution.succeeded" ||
+      event.type === "session.execution.failed" ||
+      event.type === "session.execution.interrupted"
+    ) {
+      active.executionEnded = true;
+      void this.#refresh();
+    }
+    if (active.executionEnded) {
+      return;
+    }
     if (
       FIRST_OUTPUT_EVENTS.has(event.type) &&
       "assistantMessageID" in event.data &&
@@ -547,12 +560,20 @@ export class V2Session implements HarnessSession {
     if (this.#active !== active || this.#closed) return;
     this.info = info;
     this.#meterUsage(messages, false);
-    const turns = snapshot.turns.filter((t) => !active.baseline.has(t.nativeTurnRef.nativeTurnKey));
-    if (turns.length > 1)
+    const candidates = snapshot.turns.flatMap((turn) => {
+      const key = turn.nativeTurnRef.nativeTurnKey;
+      if (active.baseline.has(key)) {
+        return [];
+      }
+      const prompt = messages.find((message) => message.id === key);
+      return prompt?.type === "synthetic" ? [] : [{ turn, prompt }];
+    });
+    if (candidates.length > 1) {
       throw new Error("Concurrent native prompts cannot be assigned to one Host Turn");
-    const turn = turns[0];
-    if (turn) {
-      const prompt = messages.find((message) => message.id === turn.nativeTurnRef.nativeTurnKey);
+    }
+    const candidate = candidates[0];
+    if (candidate) {
+      const { turn, prompt } = candidate;
       if (
         active.compact
           ? turn.input.length !== 0
@@ -564,8 +585,10 @@ export class V2Session implements HarnessSession {
       const terminal = turn.outcome.status !== "unknown";
       for (const item of turn.items) this.#projectItem(active, item, terminal, true);
       if (terminal) {
-        // A durable idle closes the execution; reject a racing external writer instead of stealing its work.
-        if ((await this.client.session.active())[info.id]) return;
+        // A later synthetic Turn owns the running execution after this Turn's durable idle.
+        if (turn === snapshot.turns.at(-1) && (await this.client.session.active())[info.id]) {
+          return;
+        }
         if (this.#active === active) this.#finish(active, turn);
         return;
       }

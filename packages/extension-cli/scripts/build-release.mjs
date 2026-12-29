@@ -7,16 +7,12 @@ import { fileURLToPath } from "node:url";
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outputIndex = process.argv.indexOf("--output");
-const output = outputIndex >= 0
-  ? path.resolve(process.argv[outputIndex + 1])
-  : path.join(packageRoot, "dist", "extension-cli.mjs");
+const output =
+  outputIndex >= 0
+    ? path.resolve(process.argv[outputIndex + 1])
+    : path.join(packageRoot, "dist", "extension-cli.mjs");
 
-const sources = [
-  "src/core.mjs",
-  "src/read.mjs",
-  "src/index.mjs",
-  "src/cli.mjs",
-];
+const sources = ["src/core.mjs", "src/read.mjs", "src/index.mjs", "src/cli.mjs"];
 
 const builtinImports = [
   'import { existsSync, readFileSync } from "node:fs";',

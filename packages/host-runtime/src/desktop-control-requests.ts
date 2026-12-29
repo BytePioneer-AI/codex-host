@@ -98,10 +98,6 @@ import {
   worktreeStorageSettingsGetParamsSchema,
   WORKTREE_STORAGE_SETTINGS_SET_METHOD,
   worktreeStorageSettingsSetParamsSchema,
-  ANNUAL_REPORT_METHOD,
-  ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
-  ANNUAL_REPORT_PROMPT_GET_METHOD,
-  annualReportParamsSchema,
   USAGE_STATISTICS_METHOD,
   usageStatisticsParamsSchema,
   type HarnessAuthParams,
@@ -149,15 +145,19 @@ import {
   isModelPriceOverridesMethod,
   ModelPriceOverridesError,
 } from "./model-price-overrides-file.js";
-import { defaultModelPriceDirectory, type ModelPriceCatalog } from "./model-prices.js";
+import type { ModelPriceCatalog } from "./model-prices.js";
 import { isSessionImportRequest } from "./session-import-requests.js";
 import {
   handleReleaseAnnouncementRequest,
   type HostReleaseAnnouncement,
 } from "./release-announcement.js";
 import { handleProductTelemetryRequest, type HostProductTelemetry } from "./product-telemetry.js";
-import { AnnualReportService } from "./annual-report.js";
-import { HostAnnualReportPrompt, handleAnnualReportPromptRequest } from "./annual-report-prompt.js";
+import type { AnnualReportService } from "./annual-report.js";
+import {
+  HostAnnualReportPrompt,
+  handleAnnualReportControlRequest,
+  isAnnualReportControlMethod,
+} from "./annual-report-prompt.js";
 import type { UsageStatistics } from "./usage-statistics.js";
 import { handleWebConnectDevicesRequest } from "./web-connect-devices.js";
 import { readFile } from "node:fs/promises";
@@ -683,64 +683,8 @@ export class DesktopControlRequests {
       }
       return true;
     }
-    if (request.method === ANNUAL_REPORT_METHOD) {
-      const parsed = annualReportParamsSchema.safeParse(request.params ?? {});
-      const statistics = this.#host.usageStatistics;
-      const service =
-        this.#host.annualReport ??
-        (statistics
-          ? new AnnualReportService({
-              usageStatistics: statistics,
-              dataDirectory: defaultModelPriceDirectory(this.#host.environment),
-              diagnose: (message) => this.#host.diagnose(message),
-            })
-          : undefined);
-      if (!parsed.success || !service) {
-        await this.#host.writeJson(
-          parsed.success
-            ? rpcError(request, -32000, "Annual report is unavailable on this Host")
-            : rpcError(request, -32602, "Invalid annual report request"),
-        );
-        return true;
-      }
-      try {
-        await this.#host.waitForPlugins();
-        this.#host.attachUsageStatistics();
-        const result = await service.get(parsed.data);
-        await this.#host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
-      } catch (error) {
-        this.#host.diagnose(error);
-        await this.#host.writeJson(rpcError(request, -32000, errorMessage(error)));
-      }
-      return true;
-    }
-    if (
-      request.method === ANNUAL_REPORT_PROMPT_GET_METHOD ||
-      request.method === ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD
-    ) {
-      this.#host.dispatchReply(request, async () => {
-        const reply = await handleAnnualReportPromptRequest(
-          this.#getAnnualReportPrompt(),
-          request,
-          async () => {
-            const statistics = this.#host.usageStatistics;
-            const service =
-              this.#host.annualReport ??
-              (statistics
-                ? new AnnualReportService({
-                    usageStatistics: statistics,
-                    dataDirectory: defaultModelPriceDirectory(this.#host.environment),
-                    diagnose: (message) => this.#host.diagnose(message),
-                  })
-                : undefined);
-            if (!service) return undefined;
-            await this.#host.waitForPlugins();
-            this.#host.attachUsageStatistics();
-            return service;
-          },
-        );
-        await this.#host.writeJson(reply);
-      });
+    if (isAnnualReportControlMethod(request.method)) {
+      await handleAnnualReportControlRequest(this.#host, this.#getAnnualReportPrompt(), request);
       return true;
     }
     if (isModelPriceOverridesMethod(request.method)) {

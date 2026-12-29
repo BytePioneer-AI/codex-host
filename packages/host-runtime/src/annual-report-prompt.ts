@@ -3,8 +3,10 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { JsonRpcRequest, JsonValue } from "@codexhost/protocol-core";
 import {
+  ANNUAL_REPORT_METHOD,
   ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
   ANNUAL_REPORT_PROMPT_GET_METHOD,
+  annualReportParamsSchema,
   annualReportPromptAcknowledgeParamsSchema,
   annualReportPromptGetParamsSchema,
   jsonValueSchema,
@@ -12,9 +14,11 @@ import {
   type AnnualReportPromptGetResult,
 } from "@codexhost/shared-contracts";
 
-import type { AnnualReportService } from "./annual-report.js";
-import { rpcEnvelope, rpcError } from "./desktop-rpc.js";
+import { AnnualReportService } from "./annual-report.js";
+import { errorMessage, rpcEnvelope, rpcError } from "./desktop-rpc.js";
 import { codexhostDataDirectory } from "./external-clients.js";
+import { defaultModelPriceDirectory } from "./model-prices.js";
+import type { UsageStatistics } from "./usage-statistics.js";
 
 const PROMPT_STATE_FILENAME = "annual-report-prompt-v1.json";
 
@@ -154,4 +158,75 @@ export async function handleAnnualReportPromptRequest(
     }
   }
   return rpcError(request, -32601, `Unknown annual report prompt method: ${request.method}`);
+}
+
+export interface AnnualReportControlHost {
+  readonly usageStatistics: UsageStatistics | undefined;
+  readonly annualReport?: AnnualReportService | undefined;
+  readonly environment: NodeJS.ProcessEnv;
+  waitForPlugins(): Promise<void>;
+  attachUsageStatistics(): void;
+  writeJson(value: JsonValue): Promise<void>;
+  dispatchReply(request: JsonRpcRequest, run: () => Promise<void>, threadId?: string): void;
+  diagnose(error: unknown): void;
+}
+
+export function isAnnualReportControlMethod(method: string): boolean {
+  return (
+    method === ANNUAL_REPORT_METHOD ||
+    method === ANNUAL_REPORT_PROMPT_GET_METHOD ||
+    method === ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD
+  );
+}
+
+function resolveAnnualReportService(
+  host: AnnualReportControlHost,
+): AnnualReportService | undefined {
+  if (host.annualReport) return host.annualReport;
+  if (!host.usageStatistics) return undefined;
+  return new AnnualReportService({
+    usageStatistics: host.usageStatistics,
+    dataDirectory: defaultModelPriceDirectory(host.environment),
+    diagnose: (message) => host.diagnose(message),
+  });
+}
+
+export async function handleAnnualReportControlRequest(
+  host: AnnualReportControlHost,
+  prompt: HostAnnualReportPrompt,
+  request: JsonRpcRequest,
+): Promise<void> {
+  if (request.method === ANNUAL_REPORT_METHOD) {
+    const parsed = annualReportParamsSchema.safeParse(request.params ?? {});
+    const service = resolveAnnualReportService(host);
+    if (!parsed.success || !service) {
+      await host.writeJson(
+        parsed.success
+          ? rpcError(request, -32000, "Annual report is unavailable on this Host")
+          : rpcError(request, -32602, "Invalid annual report request"),
+      );
+      return;
+    }
+    try {
+      await host.waitForPlugins();
+      host.attachUsageStatistics();
+      const result = await service.get(parsed.data);
+      await host.writeJson(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+    } catch (error) {
+      host.diagnose(error);
+      await host.writeJson(rpcError(request, -32000, errorMessage(error)));
+    }
+    return;
+  }
+
+  host.dispatchReply(request, async () => {
+    const reply = await handleAnnualReportPromptRequest(prompt, request, async () => {
+      const service = resolveAnnualReportService(host);
+      if (!service) return undefined;
+      await host.waitForPlugins();
+      host.attachUsageStatistics();
+      return service;
+    });
+    await host.writeJson(reply);
+  });
 }

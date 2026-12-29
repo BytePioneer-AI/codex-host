@@ -5,6 +5,8 @@ import { KIRO_COMMANDS, KIRO_COMMAND_CATALOG, formatKiroCommandResult } from "..
 import {
   KIRO_DEFAULT_MODELS,
   KIRO_DEFAULT_MODEL_CATALOG,
+  hasIncompleteKiroModelCatalog,
+  hasPlaceholderKiroModelOption,
   parseKiroModelCatalog,
   parseKiroCliModels,
   kiroThinkingState,
@@ -133,6 +135,75 @@ describe("kiro models catalog", () => {
     expect(parseKiroModelCatalog(undefined)).toBe(KIRO_DEFAULT_MODEL_CATALOG);
     expect(parseKiroModelCatalog([])).toBe(KIRO_DEFAULT_MODEL_CATALOG);
     expect(parseKiroModelCatalog([{ id: "other-config" }])).toBe(KIRO_DEFAULT_MODEL_CATALOG);
+  });
+
+  it("distinguishes Kiro 3.14 synthetic single-entry placeholders from resolved model catalogs", () => {
+    const barePlaceholder = [
+      {
+        id: "model",
+        currentValue: "claude-sonnet-5.6",
+        options: [{ value: "claude-sonnet-5.6", name: "claude-sonnet-5.6" }],
+      },
+    ];
+    const autoPlaceholder = [
+      {
+        id: "model",
+        currentValue: "auto",
+        options: [{ value: "auto", name: "Auto" }],
+      },
+    ];
+    const singleRealWithMeta = [
+      {
+        id: "model",
+        currentValue: "claude-sonnet-5.6",
+        options: [
+          {
+            value: "claude-sonnet-5.6",
+            name: "claude-sonnet-5.6",
+            _meta: { kiro: { hasEffort: true } },
+          },
+        ],
+      },
+    ];
+    const singleRealWithDescription = [
+      {
+        id: "model",
+        currentValue: "claude-sonnet-5.6",
+        options: [
+          {
+            value: "claude-sonnet-5.6",
+            name: "claude-sonnet-5.6",
+            description: "Claude Sonnet 5.6",
+          },
+        ],
+      },
+    ];
+    const multiWithoutMeta = [
+      {
+        id: "model",
+        currentValue: "adjustable",
+        options: [
+          { value: "adjustable", name: "Adjustable" },
+          { value: "other", name: "Other" },
+        ],
+      },
+    ];
+
+    expect(hasPlaceholderKiroModelOption(undefined)).toBe(false);
+    expect(hasPlaceholderKiroModelOption([{ id: "autopilot", currentValue: "on" }])).toBe(false);
+    expect(hasPlaceholderKiroModelOption(barePlaceholder)).toBe(true);
+    expect(hasPlaceholderKiroModelOption(autoPlaceholder)).toBe(true);
+    expect(hasPlaceholderKiroModelOption(singleRealWithMeta)).toBe(false);
+    expect(hasPlaceholderKiroModelOption(singleRealWithDescription)).toBe(false);
+    expect(hasPlaceholderKiroModelOption(multiWithoutMeta)).toBe(false);
+
+    expect(hasIncompleteKiroModelCatalog(undefined)).toBe(true);
+    expect(hasIncompleteKiroModelCatalog([{ id: "autopilot", currentValue: "on" }])).toBe(true);
+    expect(hasIncompleteKiroModelCatalog(barePlaceholder)).toBe(true);
+    expect(hasIncompleteKiroModelCatalog(autoPlaceholder)).toBe(true);
+    expect(hasIncompleteKiroModelCatalog(singleRealWithMeta)).toBe(false);
+    expect(hasIncompleteKiroModelCatalog(singleRealWithDescription)).toBe(false);
+    expect(hasIncompleteKiroModelCatalog(multiWithoutMeta)).toBe(false);
   });
 });
 

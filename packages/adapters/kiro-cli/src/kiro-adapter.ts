@@ -72,7 +72,6 @@ import {
   type HarnessAccountSnapshot,
   type HarnessCommandCatalog,
   harnessIdSchema,
-  harnessModelRefSchema,
   hostItemIdSchema,
   hostTurnIdSchema,
   nativeSessionRefSchema,
@@ -119,9 +118,13 @@ import { KiroSessionImport } from "./session-import.js";
 import {
   KIRO_DEFAULT_MODEL_CATALOG,
   confirmedKiroConfig,
-  kiroConfigValue,
+  hasIncompleteKiroModelCatalog,
   kiroThinkingState,
+  mergeKiroConfigOptions,
   parseKiroModelCatalog,
+  preferKiroConfigOptions,
+  readKiroConfigOptions,
+  type KiroSessionConfigSnapshot,
 } from "./models.js";
 import {
   KIRO_PERMISSION_MODE_CATALOG,
@@ -735,6 +738,7 @@ export class KiroAdapter implements HarnessAdapter {
     const baseEnvironment = await this.#openBaseEnvironment();
     const environment = { ...(baseEnvironment ?? {}), ...(input.environment ?? {}) };
     let session: KiroSession | undefined;
+    const pending: { title?: string; configOptions?: unknown[]; modeId?: string } = {};
     const usage = new KiroUsage();
     const transport = this.#createTransport(
       input.cwd,
@@ -745,9 +749,13 @@ export class KiroAdapter implements HarnessAdapter {
         else usage.observe(event.metadata?.kiro);
       },
       {
-        onTitle: (title) => session?.observeTitle(title),
-        onConfigOptions: (options) => session?.observeConfigOptions(options),
-        onModeUpdate: (modeId) => session?.observeModeUpdate(modeId),
+        onTitle: (title) => (session ? session.observeTitle(title) : (pending.title = title)),
+        onConfigOptions: (options) =>
+          session
+            ? session.observeConfigOptions(options)
+            : (pending.configOptions = preferKiroConfigOptions(pending.configOptions, options)),
+        onModeUpdate: (modeId) =>
+          session ? session.observeModeUpdate(modeId) : (pending.modeId = modeId),
       },
     );
     const locateSessionFn = this.#deps.locateSession ?? locateKiroNativeSession;
@@ -755,8 +763,6 @@ export class KiroAdapter implements HarnessAdapter {
 
     let openResult: KiroOpenResult;
     let createdEmptySession = input.kind === "create";
-    let initialModel: HarnessModelRef | undefined;
-    let initialPermissionModeId: HarnessPermissionModeId | undefined;
 
     try {
       if (input.kind === "create") {
@@ -777,9 +783,6 @@ export class KiroAdapter implements HarnessAdapter {
             ? decodeKiroPermissionMode(input.permissionModeId)
             : undefined,
         });
-        if (input.permissionModeId) {
-          initialPermissionModeId = input.permissionModeId;
-        }
       } else if (input.kind === "fork") {
         const sourceSessionId = input.sourceRef.nativeSessionId;
         const location = await locateSessionFn({ environment }, sourceSessionId);
@@ -824,11 +827,6 @@ export class KiroAdapter implements HarnessAdapter {
             : {}),
           autopilot: decodeKiroPermissionMode(sourceAutopilot),
         });
-
-        if (sourceModelId) {
-          initialModel = harnessModelRefSchema.parse({ id: sourceModelId });
-        }
-        initialPermissionModeId = sourceAutopilot;
       } else {
         // rollbackLastTurn
         const sourceSessionId = input.sourceRef.nativeSessionId;
@@ -885,27 +883,16 @@ export class KiroAdapter implements HarnessAdapter {
             : {}),
           autopilot: decodeKiroPermissionMode(sourceAutopilot),
         });
-
-        if (sourceModelId) {
-          initialModel = harnessModelRefSchema.parse({ id: sourceModelId });
-        }
-        initialPermissionModeId = sourceAutopilot;
       }
 
-      const modelCatalog = parseKiroModelCatalog(openResult.configOptions);
-      const thinking = kiroThinkingState(openResult.configOptions);
-      const modelId = kiroConfigValue(openResult.configOptions, "model");
-      const autopilot = kiroConfigValue(openResult.configOptions, "autopilot");
-      initialModel = modelId ? harnessModelRefSchema.parse({ id: modelId }) : undefined;
-      initialPermissionModeId =
-        autopilot === "on" || autopilot === "off" ? encodeKiroPermissionMode(autopilot) : undefined;
-      if (input.kind === "create" && input.model && initialModel?.id !== input.model.id) {
+      let config = readKiroConfigOptions(openResult.configOptions);
+      if (input.kind === "create" && input.model && config.model?.id !== input.model.id) {
         throw new Error("Kiro did not confirm the requested initial model");
       }
       if (
         input.kind === "create" &&
         input.thinkingOptionId &&
-        thinking.effectiveThinkingOptionId !== input.thinkingOptionId
+        config.thinking.effectiveThinkingOptionId !== input.thinkingOptionId
       ) {
         throw new KiroTransportError(
           "invalidRequest",
@@ -915,7 +902,7 @@ export class KiroAdapter implements HarnessAdapter {
       if (
         (input.kind === "create" || input.kind === "resume") &&
         input.permissionModeId &&
-        initialPermissionModeId !== input.permissionModeId
+        config.permissionModeId !== input.permissionModeId
       ) {
         throw new Error("Kiro did not confirm the requested initial permission mode");
       }
@@ -929,17 +916,24 @@ export class KiroAdapter implements HarnessAdapter {
       for (const event of openResult.replay ?? []) {
         if (event.type === "usage") usage.observe(event.metadata?.kiro);
       }
+      if (
+        pending.configOptions?.length &&
+        (!hasIncompleteKiroModelCatalog(pending.configOptions) ||
+          hasIncompleteKiroModelCatalog(openResult.configOptions))
+      ) {
+        config = mergeKiroConfigOptions(config, pending.configOptions);
+      }
       session = new KiroSession({
         harnessId: this.harnessId,
         transport,
         cwd: input.cwd,
         sessionId: openResult.sessionId,
-        modelCatalog,
-        thinking,
+        modelCatalog: config.modelCatalog,
+        thinking: config.thinking,
         createdEmptySession,
         usage,
-        initialModel,
-        initialPermissionModeId,
+        initialModel: config.model,
+        initialPermissionModeId: config.permissionModeId,
         randomUUID: this.#deps.randomUUID ?? randomUUID,
         locateSession: locateSessionFn,
         readSnapshot: readSnapshotFn,
@@ -951,6 +945,8 @@ export class KiroAdapter implements HarnessAdapter {
           }
         },
       });
+      if (pending.title) session.observeTitle(pending.title);
+      if (pending.modeId) session.observeModeUpdate(pending.modeId);
 
       this.#sessions.add(session);
       return { ok: true, value: session };
@@ -1163,21 +1159,17 @@ export class KiroSession implements HarnessSession {
   observeConfigOptions(options: unknown[]): void {
     if (this.#closed || this.#configBusy || !Array.isArray(options) || options.length === 0) return;
     const before = JSON.stringify(this.#state());
-    const model = kiroConfigValue(options, "model");
-    const autopilot = kiroConfigValue(options, "autopilot");
-    const hasModelOption = options.some((entry) => isRecord(entry) && entry.id === "model");
-    const hasEffortOption = options.some((entry) => isRecord(entry) && entry.id === "effortLevel");
-    if (hasModelOption) {
-      this.#currentModel = model ? harnessModelRefSchema.parse({ id: model }) : undefined;
-      const parsedCatalog = parseKiroModelCatalog(options);
-      if (parsedCatalog.models.length > 0) this.#modelCatalog = parsedCatalog;
-    }
-    if (autopilot === "on" || autopilot === "off") {
-      this.#currentPermissionModeId = encodeKiroPermissionMode(autopilot);
-    }
-    if (hasEffortOption || hasModelOption) {
-      this.#thinking = kiroThinkingState(options);
-    }
+    this.#applyConfig(
+      mergeKiroConfigOptions(
+        {
+          model: this.#currentModel,
+          permissionModeId: this.#currentPermissionModeId,
+          modelCatalog: this.#modelCatalog,
+          thinking: this.#thinking,
+        },
+        options,
+      ),
+    );
     const nextState = this.#state();
     if (JSON.stringify(nextState) !== before) {
       this.#channel.emit({
@@ -1814,15 +1806,16 @@ export class KiroSession implements HarnessSession {
     }
   }
 
+  #applyConfig(next: KiroSessionConfigSnapshot): void {
+    this.#currentModel = next.model;
+    this.#currentPermissionModeId = next.permissionModeId;
+    this.#modelCatalog = next.modelCatalog;
+    this.#thinking = next.thinking;
+  }
+
   #updateConfig(options: unknown[]): void {
     if (this.#closed) throw new Error("Session closed during configuration");
-    const model = kiroConfigValue(options, "model");
-    const autopilot = kiroConfigValue(options, "autopilot");
-    this.#currentModel = model ? harnessModelRefSchema.parse({ id: model }) : undefined;
-    this.#currentPermissionModeId =
-      autopilot === "on" || autopilot === "off" ? encodeKiroPermissionMode(autopilot) : undefined;
-    this.#modelCatalog = parseKiroModelCatalog(options);
-    this.#thinking = kiroThinkingState(options);
+    this.#applyConfig(readKiroConfigOptions(options));
   }
 
   #state(): HarnessSessionState {

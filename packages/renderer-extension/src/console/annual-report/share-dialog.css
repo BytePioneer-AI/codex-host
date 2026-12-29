@@ -19,6 +19,11 @@
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   animation: ar-share-fade-in 160ms ease both;
+  -webkit-app-region: no-drag;
+}
+
+.ar-share-backdrop * {
+  -webkit-app-region: no-drag;
 }
 
 @keyframes ar-share-fade-in {

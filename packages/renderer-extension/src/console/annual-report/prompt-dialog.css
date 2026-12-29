@@ -6,6 +6,7 @@
 
 :host {
   all: initial;
+  -webkit-app-region: no-drag;
   font-family:
     -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
     "Segoe UI", sans-serif;
@@ -85,10 +86,16 @@ dialog.ar-invite-dialog::backdrop {
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   animation: ar-invite-backdrop-in 180ms ease-out;
+  -webkit-app-region: no-drag;
 }
 
 dialog.ar-invite-dialog[open] {
+  -webkit-app-region: no-drag;
   animation: ar-invite-in 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+dialog.ar-invite-dialog[open] * {
+  -webkit-app-region: no-drag;
 }
 
 .ar-invite-card {

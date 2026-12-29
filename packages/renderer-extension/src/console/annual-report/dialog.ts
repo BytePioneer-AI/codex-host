@@ -208,6 +208,8 @@ export function createAnnualReportDialog(
   const isOpen = (): boolean => dialog.open || dialog.hasAttribute("open");
 
   const close = (): void => {
+    const wasOpen = isOpen();
+    const wasNativeOpen = Boolean(dialog.open);
     stopSession();
     if (typeof dialog.close === "function") {
       try {
@@ -219,6 +221,9 @@ export function createAnnualReportDialog(
     dialog.removeAttribute("open");
     activeShellEl = null;
     dialog.replaceChildren();
+    if (wasOpen && !wasNativeOpen) {
+      dialog.dispatchEvent(new Event("close"));
+    }
   };
 
   const currentView = (): AnnualScopeView | null => coordinator?.getView() ?? null;

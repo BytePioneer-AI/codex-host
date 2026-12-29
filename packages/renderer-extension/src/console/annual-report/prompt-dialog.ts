@@ -87,6 +87,7 @@ function mountShadowHost(
 
   const host = ownerDocument.createElement("div");
   host.setAttribute(attribute, "true");
+  host.style.setProperty("-webkit-app-region", "no-drag");
   if (colorScheme && colorScheme !== "inherit") {
     host.style.colorScheme = colorScheme;
   }

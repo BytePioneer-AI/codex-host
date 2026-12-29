@@ -1,4 +1,5 @@
 import {
+  ACCOUNT_RPC,
   ARTIFACTS_CREATE_USER_METHOD,
   ARTIFACTS_GET_METHOD,
   ARTIFACTS_SHARE_PUBLISH_METHOD,
@@ -236,6 +237,64 @@ export function createWebAnnualReportShareTransport(
         signal,
       );
       return raw as { readonly revoked: boolean };
+    },
+    async startAccountLogin(signal) {
+      const raw = await call(ACCOUNT_RPC.loginStart, {}, signal);
+      const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+      const candidate =
+        record && typeof record.pendingDeviceCode === "object" && record.pendingDeviceCode !== null
+          ? (record.pendingDeviceCode as Record<string, unknown>)
+          : record;
+      if (
+        !candidate ||
+        typeof candidate.userCode !== "string" ||
+        typeof candidate.verificationUriComplete !== "string"
+      ) {
+        throw new Error("Invalid login response");
+      }
+      return {
+        userCode: candidate.userCode,
+        verificationUri:
+          typeof candidate.verificationUri === "string"
+            ? candidate.verificationUri
+            : candidate.verificationUriComplete,
+        verificationUriComplete: candidate.verificationUriComplete,
+        expiresAt: typeof candidate.expiresAt === "string" ? candidate.expiresAt : "",
+      };
+    },
+    async cancelAccountLogin(signal) {
+      await call(ACCOUNT_RPC.loginCancel, {}, signal);
+    },
+    async getAccountStatus(signal) {
+      const raw = await call(ACCOUNT_RPC.status, {}, signal);
+      const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+      const state =
+        record?.state === "signed-in" || record?.state === "signing-in"
+          ? record.state
+          : "signed-out";
+      const pendingRaw =
+        record && typeof record.pendingDeviceCode === "object" && record.pendingDeviceCode !== null
+          ? (record.pendingDeviceCode as Record<string, unknown>)
+          : null;
+      const pendingDeviceCode =
+        pendingRaw &&
+        typeof pendingRaw.userCode === "string" &&
+        typeof pendingRaw.verificationUriComplete === "string"
+          ? {
+              userCode: pendingRaw.userCode,
+              verificationUri:
+                typeof pendingRaw.verificationUri === "string"
+                  ? pendingRaw.verificationUri
+                  : pendingRaw.verificationUriComplete,
+              verificationUriComplete: pendingRaw.verificationUriComplete,
+              expiresAt: typeof pendingRaw.expiresAt === "string" ? pendingRaw.expiresAt : "",
+            }
+          : null;
+      return {
+        state,
+        pendingDeviceCode,
+        lastError: typeof record?.lastError === "string" ? record.lastError : null,
+      };
     },
   };
 }

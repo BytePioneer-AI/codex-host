@@ -41,6 +41,7 @@ import {
   buildOfficialCustomShareUrl,
   resolveOfficialCustomAddressDraft,
   suggestCustomPathFromTitle,
+  suggestDefaultSharePath,
   validateOfficialShareCustomPathInput,
   validateOfficialShareSubdomainInput,
 } from "../src/client/artifacts/share/share-custom-address.ts";
@@ -980,6 +981,27 @@ describe("Wave 4 online sharing & Cloudflare BYO settings", () => {
 
     expect(suggestCustomPathFromTitle("Q4 Pricing Calculator!")).toBe("q4-pricing-calculator");
     expect(suggestCustomPathFromTitle("纯中文标题")).toBe("");
+
+    expect(suggestDefaultSharePath("Q4 Pricing Calculator!", ARTIFACT_ID)).toBe(
+      "q4-pricing-calculator",
+    );
+    const zhDefaultA = suggestDefaultSharePath("纯中文标题", "art_zh_alpha");
+    const zhDefaultB = suggestDefaultSharePath("纯中文标题", "art_zh_beta");
+    expect(zhDefaultA).toMatch(/^[a-hjkmnp-z2-9]{6}$/u);
+    expect(zhDefaultB).toMatch(/^[a-hjkmnp-z2-9]{6}$/u);
+    expect(zhDefaultA).toBe(suggestDefaultSharePath("", "art_zh_alpha"));
+    expect(zhDefaultA).not.toBe(zhDefaultB);
+    expect(validateOfficialShareCustomPathInput(zhDefaultA)).toEqual({
+      normalized: zhDefaultA,
+      issue: null,
+    });
+    const randomFallback = suggestDefaultSharePath("");
+    expect(randomFallback).toMatch(/^[a-hjkmnp-z2-9]{6}$/u);
+    expect(validateOfficialShareCustomPathInput(randomFallback)).toEqual({
+      normalized: randomFallback,
+      issue: null,
+    });
+
     expect(buildOfficialCustomShareUrl("alice", "", "chost.page")).toBe(
       "https://alice.chost.page/",
     );
@@ -987,21 +1009,23 @@ describe("Wave 4 online sharing & Cloudflare BYO settings", () => {
       "https://alice.chost.page/team/demo/",
     );
 
-    // Random mode always allows publishing without custom params.
-    const randomDraft = resolveOfficialCustomAddressDraft({
-      addressMode: "random",
+    // Unclaimed user must enter a valid personal domain before publishing.
+    const unclaimedEmptyDraft = resolveOfficialCustomAddressDraft({
       claimedSubdomains: [],
-      maxSubdomains: 3,
+      maxSubdomains: 1,
       selectedSubdomain: NEW_SUBDOMAIN_OPTION_VALUE,
       newSubdomainInput: "",
-      customPathInput: "bad/a/b/c",
+      customPathInput: "q1-plan",
     });
-    expect(randomDraft.canPublish).toBe(true);
-    expect(randomDraft.publishParams).toEqual({});
+    expect(unclaimedEmptyDraft.usingNewSubdomain).toBe(true);
+    expect(unclaimedEmptyDraft.subdomainIssue).toBe("empty");
+    expect(unclaimedEmptyDraft.effectivePath).toBe("q1-plan");
+    expect(unclaimedEmptyDraft.previewUrl).toBeNull();
+    expect(unclaimedEmptyDraft.canPublish).toBe(false);
+    expect(unclaimedEmptyDraft.publishParams).toEqual({});
 
-    // First-time custom publish auto-claims a valid new subdomain with root path.
+    // First-time publish auto-claims a valid new subdomain with root path.
     const firstClaimDraft = resolveOfficialCustomAddressDraft({
-      addressMode: "custom",
       claimedSubdomains: [],
       maxSubdomains: 3,
       selectedSubdomain: NEW_SUBDOMAIN_OPTION_VALUE,
@@ -1016,9 +1040,25 @@ describe("Wave 4 online sharing & Cloudflare BYO settings", () => {
       customPath: "",
     });
 
+    // Claimed single subdomain defaults directly to personal domain + prefilled path.
+    const claimedDefaultDraft = resolveOfficialCustomAddressDraft({
+      claimedSubdomains: ["alice"],
+      maxSubdomains: 1,
+      selectedSubdomain: "alice",
+      newSubdomainInput: "",
+      customPathInput: zhDefaultA,
+    });
+    expect(claimedDefaultDraft.usingNewSubdomain).toBe(false);
+    expect(claimedDefaultDraft.canClaimMore).toBe(false);
+    expect(claimedDefaultDraft.canPublish).toBe(true);
+    expect(claimedDefaultDraft.previewUrl).toBe(`https://alice.chost.page/${zhDefaultA}/`);
+    expect(claimedDefaultDraft.publishParams).toEqual({
+      customSubdomain: "alice",
+      customPath: zhDefaultA,
+    });
+
     // Existing subdomain selected with invalid path blocks publish.
     const invalidPathDraft = resolveOfficialCustomAddressDraft({
-      addressMode: "custom",
       claimedSubdomains: ["alice", "bob"],
       maxSubdomains: 3,
       selectedSubdomain: "bob",

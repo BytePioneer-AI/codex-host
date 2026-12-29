@@ -45,10 +45,7 @@ import { artifactsStore } from "../artifacts-store.ts";
 import { formatArtifactBytes } from "../artifact-format.ts";
 import type { ArtifactsTranslate } from "../locales.ts";
 import type { ViewerLayoutTier } from "../viewer/ArtifactViewerBar.tsx";
-import {
-  NEW_SUBDOMAIN_OPTION_VALUE,
-  type OfficialShareAddressMode,
-} from "./share-custom-address.ts";
+import { NEW_SUBDOMAIN_OPTION_VALUE } from "./share-custom-address.ts";
 import { useArtifactShare } from "./use-artifact-share.ts";
 import css from "./ShareArtifactPopover.module.css";
 
@@ -154,14 +151,6 @@ export function ShareArtifactPopover({
     [t],
   );
 
-  const addressModeOptions = useMemo<readonly SlidingTabOption<OfficialShareAddressMode>[]>(
-    () => [
-      { value: "random", label: t("share.addressModeRandom") },
-      { value: "custom", label: t("share.addressModeCustom") },
-    ],
-    [t],
-  );
-
   const accessOptions = useMemo<readonly SlidingTabOption<ArtifactShareAccessMode>[]>(
     () => [
       { value: "public", label: t("share.accessPublic") },
@@ -200,11 +189,7 @@ export function ShareArtifactPopover({
   ]);
 
   const subdomainInlineError = useMemo(() => {
-    if (
-      share.addressMode !== "custom" ||
-      !share.customAddress.usingNewSubdomain ||
-      share.newSubdomainInput.trim().length === 0
-    ) {
+    if (!share.customAddress.usingNewSubdomain || share.newSubdomainInput.trim().length === 0) {
       return null;
     }
     if (share.customAddress.subdomainIssue === "reserved") {
@@ -215,7 +200,6 @@ export function ShareArtifactPopover({
     }
     return null;
   }, [
-    share.addressMode,
     share.customAddress.subdomainIssue,
     share.customAddress.usingNewSubdomain,
     share.newSubdomainInput,
@@ -223,9 +207,7 @@ export function ShareArtifactPopover({
   ]);
 
   const pathInlineError =
-    share.addressMode === "custom" && share.customAddress.pathIssue !== null
-      ? t("share.customPathInvalid")
-      : null;
+    share.customAddress.pathIssue !== null ? t("share.customPathInvalid") : null;
 
   const showSubdomainSelect =
     share.claimedSubdomains.length > 1 ||
@@ -388,124 +370,107 @@ export function ShareArtifactPopover({
         <div className={css.section}>
           {share.provider === "official" && (
             <>
-              <div className={css.fieldRow}>
-                <span className={css.fieldLabel}>{t("share.addressModeLabel")}</span>
-                <SlidingTabs
-                  variant="tray"
-                  size="sm"
-                  fullWidth
-                  aria-label={t("share.addressModeLabel")}
-                  value={share.addressMode}
-                  options={addressModeOptions}
-                  onChange={share.selectAddressMode}
-                />
-              </div>
+              <div className={css.customAddressBox} data-artifact-share-custom-address="">
+                <div className={css.fieldRow}>
+                  <span className={css.fieldLabel}>{t("share.customSubdomainLabel")}</span>
 
-              {share.addressMode === "custom" && (
-                <div className={css.customAddressBox} data-artifact-share-custom-address="">
-                  <div className={css.fieldRow}>
-                    <span className={css.fieldLabel}>{t("share.customSubdomainLabel")}</span>
+                  {showSubdomainSelect && (
+                    <SelectField
+                      size="sm"
+                      portal={false}
+                      value={share.selectedSubdomain}
+                      options={subdomainSelectOptions}
+                      ariaLabel={t("share.customSubdomainLabel")}
+                      disabled={share.busy}
+                      onChange={share.setSelectedSubdomain}
+                    />
+                  )}
 
-                    {showSubdomainSelect && (
-                      <SelectField
-                        size="sm"
-                        portal={false}
-                        value={share.selectedSubdomain}
-                        options={subdomainSelectOptions}
-                        ariaLabel={t("share.customSubdomainLabel")}
-                        disabled={share.busy}
-                        onChange={share.setSelectedSubdomain}
-                      />
-                    )}
-
-                    {!showSubdomainSelect && share.claimedSubdomains.length === 1 && (
-                      <div className={css.staticHostBox}>
-                        <span
-                          className={css.staticHostText}
-                          title={`${share.claimedSubdomains[0]}.${share.customAddress.baseDomain}`}
-                        >
-                          {share.claimedSubdomains[0]}.{share.customAddress.baseDomain}
-                        </span>
-                      </div>
-                    )}
-
-                    {share.customAddress.usingNewSubdomain && (
-                      <>
-                        <div className={css.affixRow}>
-                          <Input
-                            className={css.affixInput}
-                            value={share.newSubdomainInput}
-                            placeholder={t("share.customSubdomainPlaceholder")}
-                            disabled={share.busy}
-                            invalid={subdomainInlineError !== null}
-                            autoCapitalize="none"
-                            autoCorrect="off"
-                            spellCheck={false}
-                            aria-label={t("share.customSubdomainLabel")}
-                            onChange={(event) => share.setNewSubdomainInput(event.target.value)}
-                            onKeyDown={handleCustomInputKeyDown}
-                          />
-                          <span className={css.affixText}>.{share.customAddress.baseDomain}</span>
-                        </div>
-                        {share.claimedSubdomains.length === 0 && subdomainInlineError === null && (
-                          <p className={css.helperText}>
-                            {t("share.customSubdomainFirstClaimHint")}
-                          </p>
-                        )}
-                      </>
-                    )}
-
-                    {subdomainInlineError !== null && (
-                      <p className={css.errorText} role="alert">
-                        {subdomainInlineError}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className={css.fieldRow}>
-                    <span className={css.fieldLabel}>{t("share.customPathLabel")}</span>
-                    <div className={css.affixRow}>
-                      <span className={css.affixPrefix} aria-hidden="true">
-                        /
+                  {!showSubdomainSelect && share.claimedSubdomains.length === 1 && (
+                    <div className={css.staticHostBox}>
+                      <span
+                        className={css.staticHostText}
+                        title={`${share.claimedSubdomains[0]}.${share.customAddress.baseDomain}`}
+                      >
+                        {share.claimedSubdomains[0]}.{share.customAddress.baseDomain}
                       </span>
-                      <Input
-                        className={css.affixInput}
-                        value={share.customPathInput}
-                        placeholder={t("share.customPathPlaceholder")}
-                        disabled={share.busy}
-                        invalid={pathInlineError !== null}
-                        autoCapitalize="none"
-                        autoCorrect="off"
-                        spellCheck={false}
-                        aria-label={t("share.customPathLabel")}
-                        onChange={(event) => share.setCustomPathInput(event.target.value)}
-                        onKeyDown={handleCustomInputKeyDown}
-                      />
                     </div>
-                    {pathInlineError !== null && (
-                      <p className={css.errorText} role="alert">
-                        {pathInlineError}
-                      </p>
-                    )}
-                  </div>
+                  )}
 
-                  <div className={css.previewBox} data-artifact-share-url-preview="">
-                    {share.customAddress.previewUrl !== null && pathInlineError === null ? (
-                      <span className={css.previewUrl} title={share.customAddress.previewUrl}>
-                        {share.customAddress.previewUrl}
-                      </span>
-                    ) : (
-                      <span className={css.previewPlaceholder}>
-                        {`https://<subdomain>.${share.customAddress.baseDomain}/${
-                          share.customAddress.effectivePath
-                            ? `${share.customAddress.effectivePath}/`
-                            : ""
-                        }`}
-                      </span>
-                    )}
-                  </div>
+                  {share.customAddress.usingNewSubdomain && (
+                    <>
+                      <div className={css.affixRow}>
+                        <Input
+                          className={css.affixInput}
+                          value={share.newSubdomainInput}
+                          placeholder={t("share.customSubdomainPlaceholder")}
+                          disabled={share.busy}
+                          invalid={subdomainInlineError !== null}
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          aria-label={t("share.customSubdomainLabel")}
+                          onChange={(event) => share.setNewSubdomainInput(event.target.value)}
+                          onKeyDown={handleCustomInputKeyDown}
+                        />
+                        <span className={css.affixText}>.{share.customAddress.baseDomain}</span>
+                      </div>
+                      {share.claimedSubdomains.length === 0 && subdomainInlineError === null && (
+                        <p className={css.helperText}>{t("share.customSubdomainFirstClaimHint")}</p>
+                      )}
+                    </>
+                  )}
+
+                  {subdomainInlineError !== null && (
+                    <p className={css.errorText} role="alert">
+                      {subdomainInlineError}
+                    </p>
+                  )}
                 </div>
-              )}
+
+                <div className={css.fieldRow}>
+                  <span className={css.fieldLabel}>{t("share.customPathLabel")}</span>
+                  <div className={css.affixRow}>
+                    <span className={css.affixPrefix} aria-hidden="true">
+                      /
+                    </span>
+                    <Input
+                      className={css.affixInput}
+                      value={share.customPathInput}
+                      placeholder={t("share.customPathPlaceholder")}
+                      disabled={share.busy}
+                      invalid={pathInlineError !== null}
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      aria-label={t("share.customPathLabel")}
+                      onChange={(event) => share.setCustomPathInput(event.target.value)}
+                      onKeyDown={handleCustomInputKeyDown}
+                    />
+                  </div>
+                  {pathInlineError !== null && (
+                    <p className={css.errorText} role="alert">
+                      {pathInlineError}
+                    </p>
+                  )}
+                </div>
+
+                <div className={css.previewBox} data-artifact-share-url-preview="">
+                  {share.customAddress.previewUrl !== null && pathInlineError === null ? (
+                    <span className={css.previewUrl} title={share.customAddress.previewUrl}>
+                      {share.customAddress.previewUrl}
+                    </span>
+                  ) : (
+                    <span className={css.previewPlaceholder}>
+                      {`https://${share.customAddress.effectiveSubdomain ?? "<subdomain>"}.${share.customAddress.baseDomain}/${
+                        share.customAddress.effectivePath
+                          ? `${share.customAddress.effectivePath}/`
+                          : ""
+                      }`}
+                    </span>
+                  )}
+                </div>
+              </div>
 
               <div className={css.fieldRow}>
                 <span className={css.fieldLabel}>{t("share.accessModeLabel")}</span>

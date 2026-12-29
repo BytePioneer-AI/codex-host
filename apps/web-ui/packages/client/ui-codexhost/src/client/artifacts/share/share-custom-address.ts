@@ -8,8 +8,10 @@ import {
 
 export const DEFAULT_OFFICIAL_SHARE_BASE_DOMAIN = "chost.page";
 export const NEW_SUBDOMAIN_OPTION_VALUE = "__new_subdomain__";
+export const DEFAULT_SHARE_PATH_LENGTH = 6;
 
-export type OfficialShareAddressMode = "random" | "custom";
+const DEFAULT_SHARE_PATH_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
+
 export type SubdomainValidationIssue = "empty" | "reserved" | "invalid" | "already_claimed";
 export type CustomPathValidationIssue = "invalid";
 
@@ -82,13 +84,69 @@ export function buildOfficialCustomShareUrl(
     : `https://${subdomain}.${domain}/`;
 }
 
+function fnv1aMix(input: string, seed: number): number {
+  let h = seed >>> 0;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+function generateShortSharePath(seed?: string): string {
+  const alphabet = DEFAULT_SHARE_PATH_ALPHABET;
+  const base = alphabet.length;
+  const trimmedSeed = seed?.trim() ?? "";
+
+  if (trimmedSeed.length > 0) {
+    let lo = fnv1aMix(trimmedSeed, 0x811c9dc5);
+    let hi = fnv1aMix(trimmedSeed, 0x9e3779b9);
+    let result = "";
+    for (let i = 0; i < DEFAULT_SHARE_PATH_LENGTH; i += 1) {
+      if (i < 3) {
+        result += alphabet[lo % base]!;
+        lo = Math.floor(lo / base);
+      } else {
+        result += alphabet[hi % base]!;
+        hi = Math.floor(hi / base);
+      }
+    }
+    return result;
+  }
+
+  const bytes = new Uint8Array(DEFAULT_SHARE_PATH_LENGTH);
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let result = "";
+  for (let i = 0; i < DEFAULT_SHARE_PATH_LENGTH; i += 1) {
+    result += alphabet[bytes[i]! % base]!;
+  }
+  return result;
+}
+
 export function suggestCustomPathFromTitle(title?: string | null): string {
   if (!title) return "";
   return slugifyArtifactSharePath(title);
 }
 
+/** Suggest a clean default share path: readable title slug when available, else a 6-char short code. */
+export function suggestDefaultSharePath(title?: string | null, artifactId?: string): string {
+  const slug = suggestCustomPathFromTitle(title);
+  if (slug.length > 0) return slug;
+  return generateShortSharePath(artifactId);
+}
+
 export interface OfficialCustomAddressDraftInput {
-  readonly addressMode: OfficialShareAddressMode;
   readonly claimedSubdomains: readonly string[];
   readonly maxSubdomains: number;
   readonly selectedSubdomain: string;
@@ -113,7 +171,7 @@ export interface OfficialCustomAddressDraftState {
   };
 }
 
-/** Resolve live validation, URL preview, and RPC payload for official share custom addressing. */
+/** Resolve live validation, URL preview, and RPC payload for official personal-domain sharing. */
 export function resolveOfficialCustomAddressDraft(
   input: OfficialCustomAddressDraftInput,
 ): OfficialCustomAddressDraftState {
@@ -121,21 +179,6 @@ export function resolveOfficialCustomAddressDraft(
   const canClaimMore = input.claimedSubdomains.length < input.maxSubdomains;
   const usingNewSubdomain =
     input.claimedSubdomains.length === 0 || input.selectedSubdomain === NEW_SUBDOMAIN_OPTION_VALUE;
-
-  if (input.addressMode === "random") {
-    return {
-      baseDomain,
-      canClaimMore,
-      usingNewSubdomain,
-      effectiveSubdomain: null,
-      subdomainIssue: null,
-      effectivePath: null,
-      pathIssue: null,
-      previewUrl: null,
-      canPublish: true,
-      publishParams: {},
-    };
-  }
 
   let effectiveSubdomain: string | null = null;
   let subdomainIssue: SubdomainValidationIssue | null = null;

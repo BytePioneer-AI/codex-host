@@ -17,8 +17,7 @@ import type { ArtifactsTranslate } from "../locales.ts";
 import {
   NEW_SUBDOMAIN_OPTION_VALUE,
   resolveOfficialCustomAddressDraft,
-  suggestCustomPathFromTitle,
-  type OfficialShareAddressMode,
+  suggestDefaultSharePath,
 } from "./share-custom-address.ts";
 import { prepareArtifactShareRenderedSvg } from "./share-diagram-svg.ts";
 
@@ -50,7 +49,6 @@ export function useArtifactShare({
   const [ttlDays, setTtlDays] = useState<ArtifactShareTtlDays>(30);
   const [oneTimeCode, setOneTimeCode] = useState<string | null>(null);
 
-  const [addressMode, setAddressMode] = useState<OfficialShareAddressMode>("random");
   const [selectedSubdomain, setSelectedSubdomain] = useState("");
   const [newSubdomainInput, setNewSubdomainInput] = useState("");
   const [customPathInput, setCustomPathInput] = useState("");
@@ -71,7 +69,6 @@ export function useArtifactShare({
     setOneTimeCode(null);
     setLoading(false);
     setBusy(false);
-    setAddressMode("random");
     setSelectedSubdomain("");
     setNewSubdomainInput("");
     setCustomPathInput("");
@@ -138,7 +135,6 @@ export function useArtifactShare({
   const customAddress = useMemo(
     () =>
       resolveOfficialCustomAddressDraft({
-        addressMode,
         claimedSubdomains,
         maxSubdomains,
         selectedSubdomain,
@@ -147,7 +143,6 @@ export function useArtifactShare({
         baseDomain: officialProfile?.baseDomain,
       }),
     [
-      addressMode,
       claimedSubdomains,
       customPathInput,
       maxSubdomains,
@@ -162,33 +157,26 @@ export function useArtifactShare({
     [provider, status?.shares],
   );
 
+  useEffect(() => {
+    if (!open || activeShare !== null || customPathPrefilledRef.current) return;
+    customPathPrefilledRef.current = true;
+    setCustomPathInput(suggestDefaultSharePath(artifactTitle, artifactId));
+  }, [activeShare, artifactId, artifactTitle, hostId, open]);
+
   const selectProvider = useCallback((next: ArtifactShareProvider) => {
     setProvider(next);
     setError(null);
     setOneTimeCode(null);
   }, []);
 
-  const selectAddressMode = useCallback(
-    (next: OfficialShareAddressMode) => {
-      setAddressMode(next);
-      setError(null);
-      if (next === "custom" && !customPathPrefilledRef.current) {
-        customPathPrefilledRef.current = true;
-        if (customPathInput.length === 0) {
-          const suggested = suggestCustomPathFromTitle(artifactTitle);
-          if (suggested.length > 0) {
-            setCustomPathInput(suggested);
-          }
-        }
-      }
-    },
-    [artifactTitle, customPathInput.length],
-  );
-
   const handlePublish = useCallback(async () => {
     if (busy) return;
     if (provider === "official" && !customAddress.canPublish) return;
     const key = activeKeyRef.current;
+    const claimedSubdomain =
+      provider === "official" && customAddress.usingNewSubdomain
+        ? customAddress.effectiveSubdomain
+        : null;
     setBusy(true);
     setError(null);
     setOneTimeCode(null);
@@ -215,6 +203,10 @@ export function useArtifactShare({
       });
       if (activeKeyRef.current !== key) return;
       if (result.accessCode) setOneTimeCode(result.accessCode);
+      if (claimedSubdomain !== null) {
+        setSelectedSubdomain(claimedSubdomain);
+        setNewSubdomainInput("");
+      }
       await loadStatus();
       artifactsStore.notifyMutation(artifactId, hostId);
       onNotify(t("share.publishedToast"), "success");
@@ -229,7 +221,9 @@ export function useArtifactShare({
     artifactId,
     busy,
     customAddress.canPublish,
+    customAddress.effectiveSubdomain,
     customAddress.publishParams,
+    customAddress.usingNewSubdomain,
     headVersion,
     hostId,
     loadStatus,
@@ -326,8 +320,6 @@ export function useArtifactShare({
     setAccessMode,
     ttlDays,
     setTtlDays,
-    addressMode,
-    selectAddressMode,
     selectedSubdomain,
     setSelectedSubdomain,
     newSubdomainInput,

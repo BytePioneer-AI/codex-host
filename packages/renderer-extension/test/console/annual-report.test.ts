@@ -576,12 +576,22 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       dialog.open(2026);
       await flushMicrotasks();
 
-      // Switch to combined All Machines scope: totals merge cleanly without per-machine breakdown chips
+      // Switch to combined All Machines scope via compact dropdown: totals merge cleanly without per-machine breakdown chips
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-host-trigger="true"]')?.click();
+      expect(
+        dialog.element
+          .querySelector<HTMLButtonElement>('[data-annual-host-trigger="true"]')
+          ?.getAttribute("aria-expanded"),
+      ).toBe("true");
       dialog.element.querySelector<HTMLButtonElement>('[data-annual-host="all"]')?.click();
 
-      // Enable both privacy shields
-      dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="hideCost"]')?.click();
-      dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
+      // Top toolbar keeps only the concise "脱敏" button (no "隐藏金额" toggle)
+      expect(dialog.element.querySelector('[data-annual-privacy="hideCost"]')).toBeNull();
+      const maskBtn = dialog.element.querySelector<HTMLButtonElement>(
+        '[data-annual-privacy="maskNames"]',
+      );
+      expect(maskBtn?.textContent?.trim()).toBe("脱敏");
+      maskBtn?.click();
 
       const dots = [...dialog.element.querySelectorAll<HTMLButtonElement>("[data-annual-dot]")];
       expect(dots.length).toBe(9);
@@ -592,7 +602,6 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       for (const dot of dots) {
         dot.click();
         const text = dialog.element.textContent ?? "";
-        expect(text).not.toContain("$");
         expect(text).not.toContain("secret-alpha-repo");
         expect(text).not.toContain("billing-core");
         expect(text).not.toContain("Confidential Gateway Rewrite");
@@ -610,21 +619,10 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       expect(sawMaskedSession).toBe(true);
       expect(sawMaskedRemoteBar).toBe(true);
 
-      // Poster page renders privacy shield badge, anonymized bars, and triple mini-stubs
+      // Poster page renders privacy shield badge, masked names, and names-only privacy footer
       dialog.element.querySelector<HTMLButtonElement>('[data-annual-dot="poster"]')?.click();
       expect(dialog.element.querySelector('[data-privacy-shield="active"]')).not.toBeNull();
       expect(dialog.element.querySelectorAll(".ar-stub-triple .ar-mini-stub").length).toBe(3);
-      expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
-        "金额与项目名已自动隐藏 · 可放心分享",
-      );
-
-      // Toggle to cost-only and names-only to verify footer copy tracks active toggles
-      dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
-      expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
-        "金额已自动隐藏 · 可放心分享",
-      );
-      dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="hideCost"]')?.click();
-      dialog.element.querySelector<HTMLButtonElement>('[data-annual-privacy="maskNames"]')?.click();
       expect(dialog.element.querySelector(".ar-privacy-footer")?.textContent).toContain(
         "项目名已自动脱敏 · 可放心分享",
       );

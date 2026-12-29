@@ -2129,6 +2129,9 @@ dialog.console-annual-dialog[open] {
   color: #162a42;
   font-size: 14.5px;
   font-weight: 900;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ar-epics-item__meta {

@@ -245,7 +245,7 @@ export function renderMigrationPage(document: Document, opts: RenderPageOptions)
                 "div",
                 { className: "ar-epic-stamp" },
                 fill(ctx.messages.epicStamp, {
-                  title: displaySessionTitle(longestEpic.title, 0, privacy, ctx),
+                  title: displaySessionTitle(longestEpic.title, 0, privacy, ctx, 18),
                   duration: formatAnnualDuration(longestEpic.durationMs, ctx.locale),
                 }),
               )
@@ -414,8 +414,13 @@ export function renderReasoningPage(document: Document, opts: RenderPageOptions)
                 h(
                   document,
                   "strong",
-                  { className: "ar-epics-item__name" },
-                  `${idx + 1}. ${displaySessionTitle(session.title, idx, privacy, ctx)}`,
+                  {
+                    className: "ar-epics-item__name",
+                    ...(!privacy.maskNames && session.title?.trim()
+                      ? { title: session.title.trim() }
+                      : {}),
+                  },
+                  `${idx + 1}. ${displaySessionTitle(session.title, idx, privacy, ctx, 34)}`,
                 ),
                 h(document, "div", { className: "ar-epics-item__meta" }, meta),
               );

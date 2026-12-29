@@ -24,6 +24,7 @@ import { buildAnnualPageExportCss } from "../../src/console/annual-report/export
 import {
   buildAnnualPagePlan,
   maskMiddleName,
+  truncateDisplayText,
   type AnnualReportFormatContext,
 } from "../../src/console/annual-report/model.js";
 import { consoleMessages } from "../../src/console/messages.js";
@@ -1173,6 +1174,18 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     expect(maskMiddleName("home")).toBe("h**e");
     expect(maskMiddleName("主机")).toBe("主*");
     expect(maskMiddleName("a")).toBe("*");
+    expect(
+      truncateDisplayText(
+        "理解我们当前 codexhost 实现的多账户，以及 /Users/alice/work/study/codex-host/reference/opencodex 实现的多账户切换",
+        34,
+      ),
+    ).toBe("理解我们当前 codexhost 实现的多...");
+    expect(
+      truncateDisplayText(
+        "## Referenced chats with Codex: These are live references to Codex tasks, not task contents.",
+        34,
+      ),
+    ).toBe("## Referenced chats with Codex:...");
 
     const claimedSubdomains: string[] = [];
     const publishedPayloads: unknown[] = [];

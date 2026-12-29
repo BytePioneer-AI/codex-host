@@ -19,6 +19,7 @@ import {
   sidebarBrowserScreenshotParamsSchema,
   sidebarBrowserSnapshotParamsSchema,
   sidebarBrowserStatusParamsSchema,
+  sidebarBrowserTargetSchema,
   sidebarBrowserViewportSchema,
   type JsonObject,
   type JsonValue,
@@ -60,8 +61,8 @@ const BROWSER_FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set([
 const BROWSER_COMMAND_HELP: Readonly<Record<SidebarBrowserBridgeCommand, string>> = {
   tabs: `usage: codexhost browser tabs [--format compact|json]
 List active collaborative sidebar browser tabs and attachable streamed tabs.`,
-  open: `usage: codexhost browser open <url> [--tab <key>] [--new] [--viewport <WxH|auto>] [--device desktop|phone] [--settle-ms <n>] [--timeout-ms <n>] [--no-snapshot] [--format compact|json]
-Open or reuse a collaborative sidebar browser tab, navigate to <url>, and return initial snapshot + error observations.
+  open: `usage: codexhost browser open <url> [--tab <key>] [--target sidebar|chrome] [--new] [--viewport <WxH|auto>] [--device desktop|phone] [--settle-ms <n>] [--timeout-ms <n>] [--no-snapshot] [--format compact|json]
+Open or reuse a collaborative browser tab (built-in sidebar or connected real Chrome via --target chrome), navigate to <url>, and return initial snapshot + error observations.
 --no-snapshot skips the initial accessibility snapshot while keeping navigation, settle, and error diagnostics ([ERRORS DETECTED]).`,
   snapshot: `usage: codexhost browser snapshot [--tab <key>] [-i|--interactive] [--full] [--max-depth <n>] [--format compact|json]
 Capture the current page accessibility snapshot (default: interactive and modal-scoped).`,
@@ -417,6 +418,7 @@ export async function parseSidebarBrowserCommand(input: {
     case "open": {
       rejectUnknownOptions(parsed, [
         "--tab",
+        "--target",
         "--new",
         "--viewport",
         "--device",
@@ -427,6 +429,11 @@ export async function parseSidebarBrowserCommand(input: {
       if (parsed.positionals.length !== 1 || !parsed.positionals[0]?.trim()) {
         throw invalidArg("browser open requires exactly one <url> argument");
       }
+      const rawTarget = parsed.options.get("--target");
+      const target =
+        rawTarget !== undefined
+          ? validateSchema(sidebarBrowserTargetSchema, rawTarget.trim().toLowerCase())
+          : undefined;
       const newTab = parseBooleanSwitch(parsed, "--new");
       const rawViewport = parsed.options.get("--viewport");
       const isAutoViewport =
@@ -445,6 +452,7 @@ export async function parseSidebarBrowserCommand(input: {
       const params = validateSchema(sidebarBrowserOpenParamsSchema, {
         url: parsed.positionals[0],
         ...(tabKey !== undefined ? { tabKey } : {}),
+        ...(target !== undefined ? { target } : {}),
         ...(newTab !== undefined ? { newTab } : {}),
         ...(viewport !== undefined ? { viewport } : {}),
         ...(viewportMode !== undefined ? { viewportMode } : {}),

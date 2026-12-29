@@ -87,7 +87,7 @@ import {
 import { projectRootTitles } from "./workspaces.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { readThreadMarkdown } from "./ch-thread-markdown.ts";
-import { threadListMeta, threadRecencyMs } from "./ch-thread-time.ts";
+import { threadListMeta, threadRecencyMs, threadSidebar } from "./ch-thread-time.ts";
 import { ChThreadHistory, isInitialHistoryUnavailable } from "./ch-thread-history.ts";
 import {
   WebThreadStates,
@@ -1339,6 +1339,7 @@ export class ChSessions {
       row.codexhostImportSource ?? null,
       this.threads.harnessId(row.id),
       this.roleSnapshotOf(row),
+      threadSidebar.effective(row, this.hiddenGroupVisibilityProvider?.()) ?? null,
     ]);
   }
   private roleSnapshotOf(row: ChThread): ThreadRoleSnapshot | null {
@@ -2001,7 +2002,12 @@ export class ChSessions {
       activeFlags: activeFlagsOf(row.status),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
       worktreeInfo: readSessionWorktreeInfoSync(row.cwd),
-      sessionListMetadata: threadListMeta(row, false),
+      sessionListMetadata: threadListMeta(
+        row,
+        false,
+        undefined,
+        this.hiddenGroupVisibilityProvider?.(),
+      ),
     };
     return {
       sessionId: row.id,
@@ -2809,7 +2815,8 @@ export class ChSessions {
           }
           const previous = this.rows.get(threadId);
           if (!previous) return;
-          const thread = reply.thread;
+          const visibility = this.hiddenGroupVisibilityProvider?.();
+          const thread = threadSidebar.preserve(reply.thread, previous, visibility);
           this.setRow(threadId, thread);
           const running = thread.status.type === "active";
           const previousRunning =

@@ -322,6 +322,105 @@ describe("WorkBuddy release data roots", () => {
     },
   );
 
+  it("forwards migrated CN auth across a Windows junctioned root without allowing child symlinks", () => {
+    const windowsCnInstall: Install[] = [
+      { ...windowsApp("WorkBuddy", "WorkBuddy.exe"), release: "cn" },
+    ];
+    const junctionRoot = "C:\\Users\\Test\\.workbuddy";
+    const targetRoot = "D:\\WorkBuddy\\Data";
+    const resolvedAuth = `${targetRoot}\\auth\\workbuddy-desktop.info`;
+    const stat = (overrides: { directory?: boolean; file?: boolean; symbolicLink?: boolean }) => ({
+      isDirectory: () => overrides.directory ?? false,
+      isFile: () => overrides.file ?? false,
+      isSymbolicLink: () => overrides.symbolicLink ?? false,
+      mode: 0,
+      size: overrides.file ? 128 : 0,
+      uid: 0,
+    });
+    const invokeWithFs = (entries: Record<string, ReturnType<typeof stat>>) =>
+      workBuddyInvocation(windowsEnvironment, true, {
+        ...layout("win32", windowsCnInstall),
+        distribution: "cn",
+        realpath: (candidate) => (candidate === junctionRoot ? targetRoot : candidate),
+        lstat: (candidate) => {
+          const hit = entries[candidate];
+          if (!hit) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+          return hit;
+        },
+      }).environment;
+
+    const validEntries = {
+      [junctionRoot]: stat({ symbolicLink: true }),
+      [`${junctionRoot}\\auth\\workbuddy-desktop.info`]: stat({ file: true }),
+      [targetRoot]: stat({ directory: true }),
+      [`${targetRoot}\\auth`]: stat({ directory: true }),
+      [resolvedAuth]: stat({ file: true }),
+    };
+    expect(invokeWithFs(validEntries).CODEBUDDY_AUTH_FILE_PATH).toBe(resolvedAuth);
+
+    expect(
+      invokeWithFs({
+        [junctionRoot]: stat({ symbolicLink: true }),
+        [targetRoot]: stat({ directory: true }),
+        [`${targetRoot}\\auth`]: stat({ directory: true }),
+        [`${resolvedAuth}.migrated`]: stat({ file: true }),
+      }).CODEBUDDY_AUTH_FILE_PATH,
+    ).toBe(resolvedAuth);
+
+    expect(
+      invokeWithFs({
+        ...validEntries,
+        [`${targetRoot}\\auth`]: stat({ symbolicLink: true }),
+      }).CODEBUDDY_AUTH_FILE_PATH,
+    ).toBeUndefined();
+
+    expect(
+      invokeWithFs({
+        ...validEntries,
+        [resolvedAuth]: stat({ symbolicLink: true }),
+      }).CODEBUDDY_AUTH_FILE_PATH,
+    ).toBeUndefined();
+  });
+
+  it.runIf(process.platform === "win32")(
+    "forwards migrated CN auth through a real NTFS junction root on Windows",
+    async () => {
+      const windowsCnInstall: Install[] = [
+        { ...windowsApp("WorkBuddy", "WorkBuddy.exe"), release: "cn" },
+      ];
+      const scratch = await realpath(await mkdtemp(path.join(tmpdir(), "wb-win-junction-")));
+      roots.push(scratch);
+      const home = path.join(scratch, "home");
+      const junctionRoot = path.join(home, ".workbuddy");
+      const targetRoot = path.join(scratch, "target-data");
+      const auth = path.join(targetRoot, "auth", "workbuddy-desktop.info");
+      await mkdir(home, { recursive: true });
+      await mkdir(path.dirname(auth), { recursive: true });
+      await symlink(targetRoot, junctionRoot, "junction");
+      await writeFile(auth, "fixture");
+
+      const environment = {
+        ...windowsEnvironment,
+        USERPROFILE: home,
+        HOME: home,
+      };
+      const child = workBuddyInvocation(environment, true, {
+        ...layout("win32", windowsCnInstall),
+        distribution: "cn",
+      }).environment;
+      expect(child.WORKBUDDY_CONFIG_DIR).toBe(junctionRoot);
+      expect(child.CODEBUDDY_AUTH_FILE_PATH).toBe(auth);
+
+      await rm(auth);
+      await writeFile(`${auth}.migrated`, "1");
+      const afterMigration = workBuddyInvocation(environment, true, {
+        ...layout("win32", windowsCnInstall),
+        distribution: "cn",
+      }).environment;
+      expect(afterMigration.CODEBUDDY_AUTH_FILE_PATH).toBe(auth);
+    },
+  );
+
   // An international root override must not reach CN's child, snapshot or history.
   it("keeps the China default root when only the international root is overridden", () => {
     const environment = { HOME: "/Users/test", WORKBUDDY_CONFIG_DIR: "/Users/test/.workbuddy-ai" };

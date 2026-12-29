@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { codexhostDataDirectory } from "./external-clients.js";
 
-const SKILL_VERSION = 9;
+const SKILL_VERSION = 11;
 export const SIDEBAR_BROWSER_SKILL_NAME = "codexhost-browser";
 export const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "22517ae95809c0a7bf8bc55418f9fe8e412cbc1c5f72ac7daa479e32dce54f8a",
@@ -15,6 +15,7 @@ export const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "c67da95df5d9295f0bb1165d36b4b797dbdadd4239bf9d87fd0d439603d47ea6",
   "e1ccf041c563e9e109a8386528aa3aa6e4db35f295c41679ba2b0d104e5501b5",
   "d5218587837f6a6b8d0cbc5b9e093fb43fcfffe1b1d725ad2e716d7f529d4aee",
+  "dd35166fca5da727923b17fd77043a7eac8ec457a40b361435f5b54d000f3d6b",
 ];
 
 export const CODEXHOST_BROWSER_SKILL = `---
@@ -43,7 +44,7 @@ Run \`browser --help\` or \`browser <command> --help\` for full option syntax.
 ## Recommended Workflow
 
 1. **Open or attach to a page**:
-   - \`browser open <url>\` opens or reuses your bound collaborative tab and brings it into the user's sidebar. Pass \`open --no-snapshot\` when you plan to inspect via \`run-code\` or \`screenshot\` right away (skips the initial accessibility snapshot while keeping navigation, settle, and error diagnostics).
+   - \`browser open <url>\` opens or reuses your bound collaborative tab and brings it into the user's sidebar. **Default to the built-in sidebar browser** for local dev servers, UI screenshots, and general browsing. Switch to the user's real Chrome (\`--target chrome\` or an existing \`chrome:<instanceId>:<tabId>\` tab listed by \`browser tabs\`) only when the user asks to use their real Chrome, clicks "Use local Chrome", or shares a matching Chrome tab. Pass \`open --no-snapshot\` when you plan to inspect via \`run-code\` or \`screenshot\` right away (skips the initial accessibility snapshot while keeping navigation, settle, and error diagnostics).
    - Omit \`--viewport\` for normal interactive work so desktop tabs automatically fill the sidebar height with a readable desktop width. Pass \`--new\` for a fresh tab, \`--viewport 1280x800\` or \`--device phone\` (\`390x844\`, touch + mobile UA) when locking exact dimensions for screenshot verification, and \`--viewport auto\` afterward to restore automatic sidebar height filling.
    - Use \`browser tabs\` to list active collaborative tabs or attach via \`--tab <key>\`.
 2. **Inspect structure first**:

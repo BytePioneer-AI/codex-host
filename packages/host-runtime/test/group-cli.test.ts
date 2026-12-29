@@ -47,6 +47,7 @@ import {
 } from "../src/external-client-server.js";
 import { ExternalClientRegistry, LOCAL_CLI_CLIENT_NAME } from "../src/external-clients.js";
 import {
+  closeFixture,
   createFixture,
   messageParams,
   startExternalThread,
@@ -2852,5 +2853,287 @@ it("archives and discards official Codex room members on a normal Desktop Host v
   } finally {
     await local?.close();
     await stopFixture(fixture);
+  }
+});
+
+it("marks newly created official and external group members showInSidebar: false across thread/list, catalog, and cold start, while giving bare --member codex distinct titles", async () => {
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const environment = {
+    HOME: fixture.mappingStoreDirectory,
+    CODEXHOST_DATA_DIR: fixture.mappingStoreDirectory,
+  };
+  const localToken = `chc_${"h".repeat(43)}`;
+  let local: Awaited<ReturnType<typeof startExternalClientServer>> | undefined;
+  let fixtureClosed = false;
+  let coldFixture: ReturnType<typeof createFixture> | undefined;
+  const officialNames = new Map<string, string>();
+  const officialThreads = new Map<string, Record<string, unknown>>([
+    [
+      "existing-codex-thread",
+      {
+        id: "existing-codex-thread",
+        preview: "Existing chat",
+        ephemeral: false,
+        modelProvider: "openai",
+        createdAt: 10,
+        updatedAt: 10,
+        status: { type: "idle" },
+        path: null,
+        cwd: "/synthetic",
+        cliVersion: "0.0.0",
+        source: "vscode",
+        agentNickname: null,
+        agentRole: null,
+        gitInfo: null,
+        name: "Existing Codex",
+        turns: [],
+      },
+    ],
+  ]);
+  const wireOfficialMock = (
+    target: ReturnType<typeof createFixture>,
+    options: { allowStart?: boolean } = {},
+  ) => {
+    let startedCount = 0;
+    let buf = "";
+    target.official.stdin.on("data", (chunk: Buffer | string) => {
+      buf += chunk.toString();
+      let newline = buf.indexOf("\n");
+      while (newline >= 0) {
+        const line = buf.slice(0, newline);
+        buf = buf.slice(newline + 1);
+        if (line.trim()) {
+          const msg = JSON.parse(line) as {
+            id?: string | number;
+            method?: string;
+            params?: Record<string, unknown>;
+          };
+          if (msg.id !== undefined && msg.method === "initialize") {
+            target.official.stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+          } else if (msg.id !== undefined && msg.method === "thread/start" && options.allowStart) {
+            startedCount += 1;
+            const id = `codex-bare-${startedCount}`;
+            const row = {
+              id,
+              preview: "",
+              ephemeral: false,
+              modelProvider: "openai",
+              createdAt: 20 + startedCount,
+              updatedAt: 20 + startedCount,
+              status: { type: "idle" },
+              path: null,
+              cwd: typeof msg.params?.cwd === "string" ? msg.params.cwd : "/synthetic",
+              cliVersion: "0.0.0",
+              source: "appServer",
+              agentNickname: null,
+              agentRole: null,
+              gitInfo: null,
+              name: null as string | null,
+              turns: [],
+            };
+            officialThreads.set(id, row);
+            target.official.stdout.write(
+              `${JSON.stringify({
+                id: msg.id,
+                result: {
+                  thread: row,
+                  model: "gpt-5.4",
+                  modelProvider: "openai",
+                  serviceTier: null,
+                  cwd: row.cwd,
+                  approvalPolicy: "on-request",
+                  approvalsReviewer: "user",
+                  sandbox: { type: "workspaceWrite" },
+                  reasoningEffort: null,
+                },
+              })}\n`,
+            );
+          } else if (msg.id !== undefined && msg.method === "thread/name/set") {
+            const tid = String(msg.params?.threadId ?? "");
+            const name = String(msg.params?.name ?? "");
+            officialNames.set(tid, name);
+            const row = officialThreads.get(tid);
+            if (row) row.name = name;
+            target.official.stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+          } else if (msg.id !== undefined && msg.method === "thread/read") {
+            const tid = String(msg.params?.threadId ?? "");
+            const row = officialThreads.get(tid);
+            target.official.stdout.write(
+              `${JSON.stringify(
+                row
+                  ? { id: msg.id, result: { thread: row } }
+                  : { id: msg.id, error: { code: -32602, message: "Not found" } },
+              )}\n`,
+            );
+          } else if (msg.id !== undefined && msg.method === "thread/list") {
+            const archived = msg.params?.archived === true;
+            target.official.stdout.write(
+              `${JSON.stringify({
+                id: msg.id,
+                result: {
+                  data: archived ? [] : [...officialThreads.values()],
+                  nextCursor: null,
+                  backwardsCursor: null,
+                },
+              })}\n`,
+            );
+          }
+        }
+        newline = buf.indexOf("\n");
+      }
+    });
+  };
+  wireOfficialMock(fixture, { allowStart: true });
+  try {
+    local = await startExternalClientServer({
+      port: 0,
+      route: externalClientRouter({ api: registry }),
+      descriptorPath: externalClientDescriptorPath(environment),
+      clients: new ExternalClientRegistry(
+        path.join(fixture.mappingStoreDirectory, "clients.json"),
+        localToken,
+      ),
+      cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
+    });
+    await fixture.ready;
+
+    const existingPiId = await startExternalThread(fixture, "codexhost/pi-native", 401);
+    const createdRes = await cli(environment, [
+      "group",
+      "create",
+      "--name",
+      "架构讨论",
+      "--cwd",
+      "/synthetic",
+      "--member",
+      "codex",
+      "--member",
+      "codex",
+      "--member",
+      "pi",
+      "--member",
+      `existing:${existingPiId}`,
+      "--member",
+      "existing:existing-codex-thread",
+    ]);
+    expect(createdRes.code, createdRes.error).toBe(0);
+    const room = groupsCreateResultSchema.parse(JSON.parse(createdRes.output)).room;
+    const [codex1, codex2, piNew, piExisting, codexExisting] = room.members;
+    expect(codex1!.showInSidebar).toBe(false);
+    expect(codex2!.showInSidebar).toBe(false);
+    expect(piNew!.showInSidebar).toBe(false);
+    expect(piExisting!.showInSidebar).toBe(true);
+    expect(codexExisting!.showInSidebar).toBe(true);
+
+    // Distinct, readable titles for bare --member codex and --member pi (no duplicate raw "codex").
+    expect(officialNames.get(codex1!.threadId)).toBe("架构讨论 · codex");
+    expect(officialNames.get(codex2!.threadId)).toBe("架构讨论 · codex 2");
+    expect((await fixture.mappingStore.getThread(piNew!.threadId))?.title).toBe("架构讨论 · pi");
+
+    const listRows = async (target: ReturnType<typeof createFixture>) => {
+      const reply = await target.host.handleClientRequest("thread/list", {
+        archived: false,
+        limit: 50,
+        sortKey: "updated_at",
+        sortDirection: "desc",
+      });
+      if ("error" in reply) throw new Error(reply.error.message);
+      const data = (reply.result as { data: Array<{ id: string; showInSidebar?: boolean }> }).data;
+      return new Map(data.map((row) => [row.id, row]));
+    };
+
+    const initial = await listRows(fixture);
+    expect(initial.get(codex1!.threadId)?.showInSidebar).toBe(false);
+    expect(initial.get(codex2!.threadId)?.showInSidebar).toBe(false);
+    expect(initial.get(piNew!.threadId)?.showInSidebar).toBe(false);
+    expect(initial.get(piExisting!.threadId)?.showInSidebar).toBeUndefined();
+    expect(initial.get(codexExisting!.threadId)?.showInSidebar).toBeUndefined();
+
+    // Populate OfficialThreadListRemainderCache via a limit: 1 page before toggling visibility,
+    // then confirm following nextCursor after reveal never returns stale showInSidebar: false.
+    const firstPage = await fixture.host.handleClientRequest("thread/list", {
+      archived: false,
+      limit: 1,
+      sortKey: "updated_at",
+      sortDirection: "desc",
+    });
+    if ("error" in firstPage) throw new Error(firstPage.error.message);
+    const pagedRows = new Map<string, { id: string; showInSidebar?: boolean }>();
+    const addPage = (result: unknown) => {
+      const page = result as {
+        data: Array<{ id: string; showInSidebar?: boolean }>;
+        nextCursor: string | null;
+      };
+      for (const row of page.data) pagedRows.set(row.id, row);
+      return page.nextCursor;
+    };
+    let cursor = addPage(firstPage.result);
+
+    // Toggling showInSidebar back to true clears showInSidebar: false from thread/list immediately.
+    for (const member of [codex1!, piNew!]) {
+      const updated = await fixture.host.handleClientRequest(GROUPS_UPDATE_MEMBER_METHOD, {
+        roomId: room.roomId,
+        memberId: member.memberId,
+        showInSidebar: true,
+      });
+      if ("error" in updated) throw new Error(updated.error.message);
+    }
+    while (cursor) {
+      const next = await fixture.host.handleClientRequest("thread/list", {
+        archived: false,
+        limit: 1,
+        cursor,
+        sortKey: "updated_at",
+        sortDirection: "desc",
+      });
+      if ("error" in next) throw new Error(next.error.message);
+      cursor = addPage(next.result);
+    }
+    expect(pagedRows.get(codex1!.threadId)?.showInSidebar).toBeUndefined();
+    expect(pagedRows.get(piNew!.threadId)?.showInSidebar).toBeUndefined();
+    expect(pagedRows.get(codex2!.threadId)?.showInSidebar).toBe(false);
+
+    const afterReveal = await listRows(fixture);
+    expect(afterReveal.get(codex1!.threadId)?.showInSidebar).toBeUndefined();
+    expect(afterReveal.get(piNew!.threadId)?.showInSidebar).toBeUndefined();
+    expect(afterReveal.get(codex2!.threadId)?.showInSidebar).toBe(false);
+
+    // Cold-start Host sharing the persisted store must hydrate group sidebar visibility before
+    // the very first thread/list (without any prior groups/list call).
+    await local.close();
+    local = undefined;
+    await closeFixture(fixture);
+    fixtureClosed = true;
+
+    coldFixture = createFixture({
+      mappingStoreDirectory: fixture.mappingStoreDirectory,
+    });
+    wireOfficialMock(coldFixture);
+    await coldFixture.ready;
+    const coldRows = await listRows(coldFixture);
+    expect(coldRows.get(codex2!.threadId)?.showInSidebar).toBe(false);
+    expect(coldRows.get(codex1!.threadId)?.showInSidebar).toBeUndefined();
+    expect(coldRows.get(piNew!.threadId)?.showInSidebar).toBeUndefined();
+    expect(coldRows.get(codexExisting!.threadId)?.showInSidebar).toBeUndefined();
+
+    // Deleting the room directly in the persisted store and syncing via groups/list must prune
+    // its stale #roomSidebarVisibility entry.
+    await coldFixture.mappingStore.deleteGroupRoom(room.roomId);
+    const listedAfterExternalDelete = await coldFixture.host.handleClientRequest(
+      "codexhost/groups/list",
+      {},
+    );
+    if ("error" in listedAfterExternalDelete) {
+      throw new Error(listedAfterExternalDelete.error.message);
+    }
+    const rowsAfterExternalDelete = await listRows(coldFixture);
+    expect(rowsAfterExternalDelete.get(codex2!.threadId)?.showInSidebar).toBeUndefined();
+  } finally {
+    if (coldFixture) await stopFixture(coldFixture);
+    await local?.close();
+    if (!fixtureClosed) await stopFixture(fixture);
   }
 });

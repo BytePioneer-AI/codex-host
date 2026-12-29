@@ -65,7 +65,7 @@ describe("sidebar-browser-skill", () => {
       previousManagedDigests: [oldDigest],
     });
     expect(updated.status).toBe("updated");
-    expect(updated.version).toBe(9);
+    expect(updated.version).toBe(11);
     expect(await readFile(target, "utf8")).toBe(CODEXHOST_BROWSER_SKILL);
 
     // Previous v6, v7, and v8 managed digests are recorded for automatic migration.
@@ -137,7 +137,8 @@ describe("sidebar-browser-skill", () => {
     expect(CODEXHOST_BROWSER_SKILL).toContain("USER_IN_CONTROL");
     expect(CODEXHOST_BROWSER_SKILL).toContain("STALE_AFTER_HANDOFF");
     expect(CODEXHOST_BROWSER_SKILL).toContain("automatically releases the takeover lock");
-    expect(CODEXHOST_BROWSER_SKILL).toContain("version: 9");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("version: 11");
+    expect(CODEXHOST_BROWSER_SKILL).toContain("--target chrome");
     expect(CODEXHOST_BROWSER_SKILL).toContain("hasErrors === true");
     expect(CODEXHOST_BROWSER_SKILL).toContain("When the User Must Act");
     expect(CODEXHOST_BROWSER_SKILL).toContain("two-factor authentication (2FA)");

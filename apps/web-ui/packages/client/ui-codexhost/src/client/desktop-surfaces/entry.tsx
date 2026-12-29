@@ -355,8 +355,8 @@ function DesktopGroupsSidebarApp({
   );
 
   const hideableThreadIds = useMemo(
-    () => (state.showInSidebar ? deriveHideableMemberThreadIds(state.rooms, sessionsList) : []),
-    [state.showInSidebar, state.rooms, sessionsList],
+    () => deriveHideableMemberThreadIds(state.rooms, sessionsList),
+    [state.rooms, sessionsList],
   );
   useEffect(
     () => () => {

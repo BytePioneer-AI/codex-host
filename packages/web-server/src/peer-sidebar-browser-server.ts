@@ -16,6 +16,7 @@ import {
   isSidebarBrowserTabKey,
 } from "@codexhost/shared-contracts/sidebar-browser";
 import type { AccessAuth } from "./auth.ts";
+import { rejectUpgrade } from "./http-server.ts";
 
 export const PEER_SIDEBAR_BROWSER_PATH = "/api/peer/v1/sidebar-browser";
 
@@ -53,12 +54,6 @@ export function scopePeerSidebarBrowserTabKey(credential: string, rawTabKey: str
     .digest("hex")
     .slice(0, 32);
   return `peer-${digest}`;
-}
-
-function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
-  if (!socket.destroyed) {
-    socket.end(`HTTP/1.1 ${String(status)} ${reason}\r\nConnection: close\r\n\r\n`);
-  }
 }
 
 export class PeerSidebarBrowserServer {

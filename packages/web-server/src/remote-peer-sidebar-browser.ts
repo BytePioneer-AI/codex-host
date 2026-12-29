@@ -25,6 +25,7 @@ import {
   type SidebarBrowserUnavailableMessage,
 } from "@codexhost/shared-contracts/sidebar-browser";
 import type { AccessAuth } from "./auth.ts";
+import { rejectUpgrade } from "./http-server.ts";
 import type { PeerHostClient } from "./peer-host-client.ts";
 import { openPeerWebSocket } from "./peer-outbound-proxy.ts";
 import {
@@ -153,12 +154,6 @@ function sanitizeCloseReason(reason: Buffer | string): string {
     bytes += chBytes;
   }
   return result;
-}
-
-function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
-  if (!socket.destroyed) {
-    socket.end(`HTTP/1.1 ${String(status)} ${reason}\r\nConnection: close\r\n\r\n`);
-  }
 }
 
 function sendJson(

@@ -543,14 +543,14 @@ export function mountRendererSettingsShell(
         opener = nextOpener;
       }
       activatePage(targetPageId);
+      if (wasHidden) {
+        surface.hidden = false;
+        onOpenChange?.(true);
+      }
       if (pageId === "sponsor" && targetPageId === "about") {
         pageContent
           .querySelector<HTMLElement>("[data-about-sponsor-section]")
           ?.scrollIntoView?.({ behavior: "smooth", block: "start" });
-      }
-      if (wasHidden) {
-        surface.hidden = false;
-        onOpenChange?.(true);
       }
       queueMicrotask(focusActiveNavigation);
       return true;

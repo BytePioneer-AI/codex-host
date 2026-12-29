@@ -437,6 +437,17 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
   );
   const shortcut = useShortcuts((rows) => rows.find((row) => row.id === "settings.open"));
   const { close, openSection } = actions;
+  const handleSelectSection = useCallback(
+    (id: string) => {
+      delete document.documentElement.dataset.codexhostSettingsScrollTarget;
+      actions.select(id);
+    },
+    [actions],
+  );
+  const handleClose = useCallback(() => {
+    delete document.documentElement.dataset.codexhostSettingsScrollTarget;
+    close();
+  }, [close]);
   useEffect(() => {
     const consumeHashSection = (): void => {
       const hash = window.location.hash;
@@ -449,6 +460,12 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
               ? "codexhost-about"
               : null;
       if (targetSection === null) return;
+      if (hash === "#sponsor") {
+        document.documentElement.dataset.codexhostSettingsScrollTarget = "sponsor";
+        window.dispatchEvent(new Event("codexhost:settings-scroll-target"));
+      } else {
+        delete document.documentElement.dataset.codexhostSettingsScrollTarget;
+      }
       openSection(targetSection);
       const url = new URL(window.location.href);
       url.hash = "";
@@ -654,8 +671,8 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
           t={t}
           renderSlot={renderSlot}
           activeId={activeId}
-          onSelect={actions.select}
-          onClose={close}
+          onSelect={handleSelectSection}
+          onClose={handleClose}
         />
       )}
       {/* Dialog chrome and `#root` inert ownership live inside each step's

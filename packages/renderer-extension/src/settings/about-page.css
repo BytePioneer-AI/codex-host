@@ -1516,8 +1516,14 @@
   flex-direction: column;
   min-width: 0;
   padding-top: 24px;
-  border-top: 0.5px solid var(--ab-hairline);
+  border-top: 1px solid color-mix(in srgb, var(--ab-hairline) 65%, transparent);
   scroll-margin-top: 12px;
+}
+
+@media (min-resolution: 2dppx) {
+  .about-sponsor-section {
+    border-top: 0.5px solid var(--ab-hairline);
+  }
 }
 
 /* ================= Responsive ================= */

@@ -312,7 +312,14 @@ export function HostSettingsSection({
       load: loadHostSettings,
       getHost: () => host.current,
       mount: (pages, container) => {
-        const unmount = pages.mount(pageId, container, {
+        const scrollTarget =
+          pageId === "about"
+            ? document.documentElement.dataset.codexhostSettingsScrollTarget
+            : undefined;
+        if (scrollTarget === "sponsor") {
+          delete document.documentElement.dataset.codexhostSettingsScrollTarget;
+        }
+        const unmount = pages.mount(scrollTarget === "sponsor" ? "sponsor" : pageId, container, {
           locale: activeLocale,
           colorScheme: activeScheme,
           installationCache: sharedCliInstallationCache,
@@ -345,6 +352,22 @@ export function HostSettingsSection({
       },
     });
   }, [pageId, activeLocale, activeScheme, shadowCss, navigateToPage]);
+  useEffect(() => {
+    if (pageId !== "about") return;
+    const onScrollTarget = (): void => {
+      if (document.documentElement.dataset.codexhostSettingsScrollTarget !== "sponsor") return;
+      const target = host.current?.shadowRoot?.querySelector<HTMLElement>(
+        "[data-about-sponsor-section]",
+      );
+      if (!target) return;
+      delete document.documentElement.dataset.codexhostSettingsScrollTarget;
+      target.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    };
+    window.addEventListener("codexhost:settings-scroll-target", onScrollTarget);
+    return () => {
+      window.removeEventListener("codexhost:settings-scroll-target", onScrollTarget);
+    };
+  }, [pageId]);
   return (
     <>
       {error ? (

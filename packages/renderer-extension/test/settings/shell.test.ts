@@ -182,8 +182,11 @@ describe("Renderer settings centered modal shell", () => {
   });
 
   it("redirects legacy sponsor deep-links to the About page without error", () => {
-    const scrollIntoView = vi.fn();
-    const shell = mountRendererSettingsShell(
+    let shell!: ReturnType<typeof mountRendererSettingsShell>;
+    const scrollIntoView = vi.fn(() => {
+      expect(shell.surface.hidden).toBe(false);
+    });
+    shell = mountRendererSettingsShell(
       createRendererSettingsPageRegistry([
         createTestPage("connections"),
         createTestPage("about", ({ content }) => {

@@ -66,7 +66,7 @@ interface DocumentSwrStore {
   readonly connection: string;
   readonly snapshots: Map<string, CachedUsageStatisticsSnapshot>;
   readonly hostPlugins: Map<string, readonly CachedHostPluginEntry[]>;
-  pendingView?: { view: UsageViewState; unsubscribe: () => void };
+  pendingView?: { edits: Partial<UsageViewState>; unsubscribe: () => void };
 }
 
 const documentSwrStores = new WeakMap<Document, DocumentSwrStore>();
@@ -139,27 +139,46 @@ function initialUsageView(): UsageViewState {
   };
 }
 
+/** Read the profile only after confirmation. Defaults shown during discovery are not edits. */
+function commitUsageEdits(edits: Partial<UsageViewState>): UsageViewState {
+  const view = initialUsageView();
+  // Before a machine is explicitly selected, filters picked on this page belong to the local Host.
+  if (
+    !edits.hostId &&
+    view.hostId !== LOCAL_USAGE_HOST_ID &&
+    (edits.harness || edits.model || edits.project)
+  ) {
+    view.hostId = LOCAL_USAGE_HOST_ID;
+    view.harness = "";
+    view.model = "";
+    view.project = "";
+  }
+  Object.assign(view, edits);
+  writeUsageView(view);
+  return view;
+}
+
 /** Keep only the edits, never the unmounted page, while waiting for this Host to confirm. */
-function deferUsageView(store: DocumentSwrStore, view: UsageViewState): void {
+function deferUsageView(store: DocumentSwrStore, edits: Partial<UsageViewState>): void {
   store.pendingView?.unsubscribe();
   const unsubscribe = onCodexHomeScopeChanged(() => {
     if (store.pendingView?.unsubscribe !== unsubscribe) return;
     if (store.connection === codexHomeConnectionKey()) {
       if (activeCodexHomeScope() === null) return;
-      writeUsageView(view);
+      commitUsageEdits(edits);
     }
     unsubscribe();
     delete store.pendingView;
   });
-  store.pendingView = { view, unsubscribe };
+  store.pendingView = { edits, unsubscribe };
 }
 
 /** Retire in-flight queries and controls together when the Host confirms a different profile. */
 export function withScopedUsageView(
   mount: (
     context: RendererSettingsPageMountContext,
-    view: UsageViewState,
-    save: () => void,
+    view: Readonly<UsageViewState>,
+    save: (edits: Partial<UsageViewState>) => void,
   ) => () => void,
 ) {
   return (context: RendererSettingsPageMountContext): (() => void) => {
@@ -169,30 +188,37 @@ export function withScopedUsageView(
     pending?.unsubscribe();
     delete store.pendingView;
     let scope = activeCodexHomeScope();
-    let draft = scope === null ? pending?.view : undefined;
-    let view = draft ?? initialUsageView();
-    const save = (): void => {
-      if (context.signal.aborted || store.connection !== codexHomeConnectionKey()) return;
-      if (scope === null) draft = view;
-      else writeUsageView(view);
+    let draft = scope === null ? pending?.edits : undefined;
+    const mountView = (view: UsageViewState): (() => void) => {
+      let active = true;
+      const cleanup = mount(context, view, (edits) => {
+        if (!active || context.signal.aborted || store.connection !== codexHomeConnectionKey())
+          return;
+        Object.assign(view, edits);
+        if (scope === null) draft = { ...draft, ...edits };
+        else writeUsageView(view);
+      });
+      return () => {
+        active = false;
+        cleanup();
+      };
     };
-    let dispose = mount(context, view, save);
+    let dispose = mountView({ ...initialUsageView(), ...draft });
     const unsubscribe = onCodexHomeScopeChanged(() => {
       const next = activeCodexHomeScope();
       const nextStore = getStore(doc);
       if (context.signal.aborted || (next === scope && nextStore === store)) return;
       dispose();
-      if (draft && nextStore === store) writeUsageView(draft);
-      else view = initialUsageView();
+      const view = draft && nextStore === store ? commitUsageEdits(draft) : initialUsageView();
       store = nextStore;
       scope = next;
       draft = undefined;
-      dispose = mount(context, view, save);
+      dispose = mountView(view);
     });
     const leave = (): void => {
       unsubscribe();
       if (draft && store.connection === codexHomeConnectionKey()) {
-        deferUsageView(store, { ...draft });
+        deferUsageView(store, draft);
         draft = undefined;
       }
     };

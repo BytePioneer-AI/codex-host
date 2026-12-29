@@ -224,8 +224,10 @@ describe("usage statistics page performance & lifecycle", () => {
     const isolated = "b".repeat(32);
     const key = usageViewStorageKey(isolated)!;
     expect(window.localStorage.getItem(key)).toBeNull();
+    const saved = { range: "today", project: "/isolated", measure: "tokens" };
+    window.localStorage.setItem(key, JSON.stringify(saved));
     publishCodexHomeScope(isolated);
-    expect(JSON.parse(window.localStorage.getItem(key)!)).toMatchObject({ range: "90d" });
+    expect(JSON.parse(window.localStorage.getItem(key)!)).toMatchObject({ ...saved, range: "90d" });
     expect(window.localStorage.getItem(usageViewStorageKey("shared")!)).toBeNull();
   });
 
@@ -257,11 +259,13 @@ describe("usage statistics page performance & lifecycle", () => {
         expect(window.localStorage.getItem(sharedKey)).toBe(shared);
         publishCodexHomeScope(isolated);
         await flushMicrotasks();
-        expect(queries.at(-1)).toMatchObject(
-          edited ? { range: "7d" } : { range: "90d", project: "/isolated" },
-        );
+        expect(queries.at(-1)).toMatchObject({
+          range: edited ? "7d" : "90d",
+          project: "/isolated",
+        });
         expect(JSON.parse(window.localStorage.getItem(isolatedKey)!)).toMatchObject({
           range: edited ? "7d" : "90d",
+          project: "/isolated",
         });
         expect(window.localStorage.getItem(sharedKey)).toBe(shared);
       } finally {

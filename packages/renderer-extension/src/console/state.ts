@@ -1,5 +1,5 @@
 import {
-  activeCodexHomeScope,
+  captureCodexHomeScope,
   publishCodexHomeScope,
   retireCodexHomeConnection,
 } from "../renderer-codex-isolation-client.js";
@@ -115,28 +115,20 @@ export class ConsoleState {
     const generation = this.#generation;
     this.#clearTimer();
     const operation = (async () => {
-      const previousScope = activeCodexHomeScope();
+      const profile = captureCodexHomeScope();
       const wasAvailable = !this.offline && this.overview?.hostAvailable;
-      try {
-        const overview = await consoleGet<ConsoleOverview>(
-          "/api/overview",
-          AbortSignal.timeout(8_000),
-        );
-        if (generation !== this.#generation) return;
-        this.overview = overview;
-        this.offline = false;
-      } catch {
-        if (generation !== this.#generation) return;
-        this.offline = true;
-      }
-      // A profile mismatch reported by a concurrent Host request is newer
-      // than this poll. The next poll will confirm the replacement.
-      if (activeCodexHomeScope() === previousScope) {
-        const host = !this.offline && this.overview?.hostAvailable ? this.overview : null;
-        // An available legacy Host can stay unconfirmed across many polls.
-        if (wasAvailable && !host) retireCodexHomeConnection();
-        else publishCodexHomeScope(host?.codexHomeScope ?? null);
-      }
+      const overview = await consoleGet<ConsoleOverview>(
+        "/api/overview",
+        AbortSignal.timeout(8_000),
+      ).catch(() => null);
+      // A newer Host reply supersedes both the profile and the availability of this poll.
+      if (generation !== this.#generation || !profile.isCurrent()) return;
+      if (overview) this.overview = overview;
+      this.offline = overview === null;
+      const host = overview?.hostAvailable ? overview : null;
+      // An available legacy Host can stay unconfirmed across many polls.
+      if (wasAvailable && !host) retireCodexHomeConnection();
+      else publishCodexHomeScope(host?.codexHomeScope ?? null);
       this.#emit();
     })().finally(() => {
       if (this.#refreshing !== operation) return;

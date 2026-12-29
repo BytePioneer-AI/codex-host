@@ -36,6 +36,16 @@ export function activeCodexHomeScope(explicit?: string | null): string | null {
   return trimmed === "shared" || /^[0-9a-f]{32}$/u.test(trimmed) ? trimmed : null;
 }
 
+/** A Console request can outlive a disconnect and return to the same profile name. */
+export function captureCodexHomeScope() {
+  const scope = activeCodexHomeScope();
+  const generation = scopeGeneration;
+  return {
+    scope,
+    isCurrent: () => generation === scopeGeneration && scope === activeCodexHomeScope(),
+  };
+}
+
 export function relayScope(): string {
   const g = (
     globalThis as {
@@ -62,9 +72,10 @@ export function codexHomeConnectionKey(): string {
 
 export function retireCodexHomeConnection(): void {
   connectionGeneration++;
-  const unconfirmed = activeCodexHomeScope() === null;
-  publishCodexHomeScope(null);
-  if (unconfirmed) notifyScopeListeners(null);
+  if (activeCodexHomeScope() === null) {
+    scopeGeneration++;
+    notifyScopeListeners(null);
+  } else publishCodexHomeScope(null);
 }
 
 export function scopedStorageKey(baseKey: string, codexScope: string): string {
@@ -78,8 +89,8 @@ export function scopedStorageKey(baseKey: string, codexScope: string): string {
 export function publishCodexHomeScope(scopeKey: string | null): void {
   const scope = activeCodexHomeScope(scopeKey);
   if (scopeKey !== null && scope === null) return;
-  scopeGeneration++;
   if (activeCodexHomeScope() === scope) return;
+  scopeGeneration++;
   if (scope === null) delete scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__;
   else scopeHost.__CODEXHOST_CODEX_HOME_SCOPE__ = scope;
   notifyScopeListeners(scope);

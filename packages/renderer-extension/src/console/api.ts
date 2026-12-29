@@ -17,7 +17,10 @@ import {
   type UpdateStatusResult,
 } from "@codexhost/shared-contracts";
 
-import { activeCodexHomeScope, publishCodexHomeScope } from "../renderer-codex-isolation-client.js";
+import {
+  captureCodexHomeScope,
+  publishCodexHomeScope,
+} from "../renderer-codex-isolation-client.js";
 import {
   parseUpdateRecoverySnapshot,
   type UpdateRecoveryDismissResult,
@@ -116,7 +119,7 @@ export function hostRequestManager(): {
         }
       }
       const signal = options instanceof AbortSignal ? options : undefined;
-      const codexHomeScope =
+      const profile =
         method === USAGE_STATISTICS_METHOD ||
         method === CODEX_RESET_CREDITS_CONSUME_METHOD ||
         method.startsWith("codexhost/account/") ||
@@ -125,19 +128,15 @@ export function hostRequestManager(): {
           params !== null &&
           "harnessId" in params &&
           params.harnessId === "codex")
-          ? activeCodexHomeScope()
+          ? captureCodexHomeScope()
           : undefined;
       const reply = await consolePost<{
         result?: unknown;
         error?: { code: number; message: string };
         codexHomeScope?: string | null;
-      }>("/api/host/request", { method, params, codexHomeScope }, signal);
+      }>("/api/host/request", { method, params, codexHomeScope: profile?.scope }, signal);
       if (reply.error) {
-        if (
-          !signal?.aborted &&
-          reply.codexHomeScope !== undefined &&
-          codexHomeScope === activeCodexHomeScope()
-        ) {
+        if (!signal?.aborted && reply.codexHomeScope !== undefined && profile?.isCurrent()) {
           publishCodexHomeScope(reply.codexHomeScope);
         }
         throw Object.assign(new Error(reply.error.message), { code: reply.error.code });

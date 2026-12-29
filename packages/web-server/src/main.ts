@@ -54,10 +54,8 @@ import { IMMUTABLE_CACHE, sendAsset as send, sendShellIndex } from "./static-res
 import { registerAccessTokenRpc } from "./access-token-rpc.ts";
 import {
   createPeerPairingBridgeOptions,
-  createRelayAccountOptions,
   createRelayDirectoryEntryGetters,
   createWebAccountServices,
-  registerAccountAndSyncRpc,
   tryServeAccountConnectPair,
 } from "./account-rpc.ts";
 import {
@@ -101,7 +99,6 @@ import {
   updateCheckResultSchema,
   type WebNetworkAccessUrl,
 } from "@codexhost/shared-contracts";
-import { WEB_RELAY_STATE_CHANGED_EVENT } from "@codexhost/shared-contracts/constants";
 import { INTERNET_PEER_REFUSED, isLocalConnection, RequestTrust } from "./request-trust.ts";
 import {
   createLocalTerminalWorkspaceResolver,
@@ -111,9 +108,8 @@ import {
 import { RemotePeerTerminals } from "./remote-peer-terminals.ts";
 import { WebProductTelemetry } from "./web-telemetry.ts";
 import { createNetworkAccessMonitor } from "./network-access.ts";
-import { RemoteRelay } from "./remote-relay/state.ts";
-import { registerRelayPairRpc, registerRelayRpc } from "./remote-relay/rpc.ts";
-import { createPeerAccountTarget } from "./peer-account-target.ts";
+import type { RemoteRelay } from "./remote-relay/state.ts";
+import { initializeAccountRelay } from "./account-relay.ts";
 import {
   PairingCancelledError,
   detectPairLocale,
@@ -1559,25 +1555,20 @@ const accountServices = createWebAccountServices({
     ...createPeerPairingBridgeOptions(peerManager, events, REMOTE_PEERS_CHANGED_EVENT),
   },
 });
-registerAccountAndSyncRpc(rpc, accountServices);
-const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, undefined, {
+const { relay, peerAccountTarget } = initializeAccountRelay({
+  rpc,
+  accountServices,
+  data,
+  accessTokens,
+  server,
+  trust,
   localPort: () => listeningPort,
   appVersion: SERVER_VERSION,
-  peerId: localPeerNodeId,
-  accessTokens,
-  ...createRelayAccountOptions(accountServices, () => events.emit(WEB_RELAY_STATE_CHANGED_EVENT)),
+  localPeerNodeId,
+  events,
+  relayRef,
+  background: !!background,
 });
-relayRef.current = relay;
-const peerAccountTarget =
-  accessTokens && accountServices.devicePairing
-    ? createPeerAccountTarget(localPeerNodeId, accountServices.accountClient, relay, () =>
-        accountServices.devicePairing?.notifyLocalStateChanged(),
-      )
-    : undefined;
-accountServices.accountClient.onRelayTokenChange((token) => relay.refreshRelayAuth(token));
-accountServices.accountClient.start();
-registerRelayRpc(rpc, accessTokens, relay);
-if (background) registerRelayPairRpc(rpc, accessTokens, relay);
 if (serviceOptions.relayEnabled) relay.start();
 
 const wss = createBrowserWebSocketServer();

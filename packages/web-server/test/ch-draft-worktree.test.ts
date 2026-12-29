@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -170,6 +178,56 @@ it("readSessionWorktreeInfo deduplicates concurrent async lookups, reuses 30s TT
   invalidateSessionWorktreeCache(wtA);
   assert.equal((await readSessionWorktreeInfo(wtA))?.branch, "feat/alpha-v2");
   assert.equal((await readSessionWorktreeInfo(nestedInA))?.branch, "feat/alpha-v2");
+});
+
+it("readSessionWorktreeInfo re-reads after in-flight invalidation including canonical alias paths", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-wt-inflight-inv-"));
+  t.after(() => {
+    invalidateSessionWorktreeCache();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const repoDir = join(root, "repo");
+  mkdirSync(repoDir, { recursive: true });
+  git(repoDir, "init", "-b", "main");
+  git(repoDir, "config", "user.name", "Test User");
+  git(repoDir, "config", "user.email", "test@example.com");
+  writeFileSync(join(repoDir, "a.txt"), "hello\n", "utf8");
+  git(repoDir, "add", "a.txt");
+  git(repoDir, "commit", "-m", "init");
+
+  const wtReal = join(root, "wt-real");
+  git(repoDir, "worktree", "add", "-b", "feat/v1", wtReal, "HEAD");
+  const gitfile = readFileSync(join(wtReal, ".git"), "utf8");
+  const gitDir = gitfile.match(/^gitdir:\s*(.+)$/mu)?.[1]?.trim();
+  assert.ok(gitDir);
+  const headPath = join(gitDir, "HEAD");
+
+  const wtAlias = join(root, "wt-alias");
+  symlinkSync(wtReal, wtAlias, process.platform === "win32" ? "junction" : "dir");
+
+  // 1. Direct invalidation while lookup is in flight must not return a stale result to the caller.
+  invalidateSessionWorktreeCache();
+  const directPending = readSessionWorktreeInfo(wtReal);
+  writeFileSync(headPath, "ref: refs/heads/feat/v2\n", "utf8");
+  invalidateSessionWorktreeCache(wtReal);
+  const directAfter = readSessionWorktreeInfo(wtReal);
+  assert.notEqual(
+    directPending,
+    directAfter,
+    "invalidation must detach the superseded direct in-flight lookup",
+  );
+  assert.equal((await directPending)?.branch, "feat/v2");
+  assert.equal((await directAfter)?.branch, "feat/v2");
+
+  // 2. Invalidating the canonical target while an alias lookup is in flight must prevent stale cache population.
+  writeFileSync(headPath, "ref: refs/heads/feat/alias-v1\n", "utf8");
+  invalidateSessionWorktreeCache();
+  const aliasPending = readSessionWorktreeInfo(wtAlias);
+  writeFileSync(headPath, "ref: refs/heads/feat/alias-v2\n", "utf8");
+  invalidateSessionWorktreeCache(wtReal);
+  assert.equal((await aliasPending)?.branch, "feat/alias-v2");
+  assert.equal((await readSessionWorktreeInfo(wtAlias))?.branch, "feat/alias-v2");
 });
 
 it("shouldReopenDraftAfterStartError retains draft lock on unknown worktree disconnect", () => {

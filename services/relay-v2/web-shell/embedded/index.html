@@ -8791,7 +8791,15 @@ globalThis.__CODEXHOST_NO_SW_HEAD_TIMEOUT_MS__ > 0
 ? globalThis.__CODEXHOST_NO_SW_HEAD_TIMEOUT_MS__
 : DEFAULT_NO_SW_HEAD_TIMEOUT_MS;
 }
-function fetchSingleHopOverSessionNoSw(session, urlObj, method, reqHeaders, bodyBytes, signal) {
+function fetchSingleHopOverSessionNoSw(
+session,
+urlObj,
+method,
+reqHeaders,
+bodyBytes,
+signal,
+options,
+) {
 const rawPathname = urlObj.pathname;
 const path = resolveNoSwTunnelPath(urlObj);
 const hopHeaders = { ...reqHeaders };
@@ -8799,6 +8807,7 @@ const isEventStream =
 getHeaderIgnoreCase(hopHeaders, "accept").toLowerCase().includes("text/event-stream") ||
 rawPathname.endsWith("/events") ||
 rawPathname === "/plugins/shell-events";
+const skipHeadTimeout = isEventStream || options?.disableHeadTimeout === true;
 if (
 SUPPORTS_GZIP_DECOMPRESS &&
 !isEventStream &&
@@ -8821,17 +8830,11 @@ if (signal) {
 signal.removeEventListener("abort", onAbort);
 }
 };
-const onAbort = () => {
-cleanupHeadWait();
-};
-if (signal) {
-if (signal.aborted) {
-reject(new DOMException("Aborted", "AbortError"));
-return;
+const armHeadTimer = () => {
+if (skipHeadTimeout || settled) return;
+if (headTimer !== null) {
+clearTimeout(headTimer);
 }
-signal.addEventListener("abort", onAbort, { once: true });
-}
-if (!isEventStream) {
 headTimer = setTimeout(() => {
 headTimer = null;
 if (settled) return;
@@ -8843,13 +8846,25 @@ cancelStream();
 }
 reject(new Error("Tunnel response head timed out"));
 }, getNoSwHeadTimeoutMs());
+};
+const onAbort = () => {
+cleanupHeadWait();
+};
+if (signal) {
+if (signal.aborted) {
+reject(new DOMException("Aborted", "AbortError"));
+return;
 }
+signal.addEventListener("abort", onAbort, { once: true });
+}
+armHeadTimer();
 cancelStream = session.openHttpStream({
 method,
 path,
 headers: hopHeaders,
 body: bodyBytes && bodyBytes.byteLength > 0 ? bodyBytes : null,
 signal,
+onUploadProgress: armHeadTimer,
 onHead(head) {
 if (settled) return;
 settled = true;
@@ -8930,7 +8945,7 @@ c.error(err);
 });
 });
 }
-async function fetchOverSessionNoSw(session, urlObj, reqInit, reqObj) {
+async function fetchOverSessionNoSw(session, urlObj, reqInit, reqObj, options) {
 let method = (reqInit?.method || reqObj?.method || "GET").toUpperCase();
 const redirectMode = reqInit?.redirect || reqObj?.redirect || "follow";
 const reqHeaders = {};
@@ -8966,6 +8981,7 @@ method,
 reqHeaders,
 bodyBytes,
 signal,
+options,
 );
 if (NO_SW_REDIRECT_STATUSES.has(status) && redirectMode !== "manual") {
 const location = getHeaderIgnoreCase(rawHeaders, "location").trim();
@@ -9017,7 +9033,7 @@ return Promise.reject(new TypeError(`Invalid upload URL: ${rawUrl}`));
 }
 const session = getSession();
 if (parsed.origin === origin && session) {
-return fetchOverSessionNoSw(session, parsed, init, reqObj);
+return fetchOverSessionNoSw(session, parsed, init, reqObj, { disableHeadTimeout: true });
 }
 if (typeof globalThis.fetch === "function") {
 return globalThis.fetch(input, init);

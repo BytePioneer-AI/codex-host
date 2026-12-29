@@ -1773,7 +1773,10 @@ export class ChSessions {
     if (this.threads.view(id) !== view)
       throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
     view.log.setProjection("harnessIdentity", { id: harnessId, name });
-    view.log.setProjection("worktreeInfo", await readSessionWorktreeInfo(view.thread.cwd));
+    const worktreeInfo = await readSessionWorktreeInfo(view.thread.cwd);
+    if (this.threads.view(id) !== view)
+      throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
+    view.log.setProjection("worktreeInfo", worktreeInfo);
     const trigger = options?.trigger;
     const fromRealtime = trigger !== undefined;
     const statusChanged = !wasLoaded || previousStatus !== view.thread.status.type;

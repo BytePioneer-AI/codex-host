@@ -11,6 +11,8 @@ const MAX_ANCESTOR_DEPTH = 16;
 const CACHE_TTL_MS = 30_000;
 const MAX_CACHE_ENTRIES = 256;
 const MAX_CONCURRENT_INSPECTIONS = 4;
+const MAX_INVALIDATION_RETRIES = 2;
+const MAX_RECENT_INVALIDATIONS = 256;
 
 const CODEXHOST_WORKTREES_DIR_ENV = "CODEXHOST_WORKTREES_DIR";
 const CODEXHOST_DATA_DIR_ENV = "CODEXHOST_DATA_DIR";
@@ -27,11 +29,48 @@ interface ConfiguredRootCacheEntry {
   readonly value: string | undefined;
 }
 
+interface InFlightEntry {
+  readonly promise: Promise<SessionWorktreeInfo | null>;
+  readonly entryKey: string;
+  readonly startSeq: number;
+}
+
+interface InvalidationRecord {
+  readonly seq: number;
+  readonly targetKeys: readonly string[];
+}
+
 const cache = new Map<string, CacheEntry>();
-const inFlight = new Map<string, Promise<SessionWorktreeInfo | null>>();
+const inFlight = new Map<string, InFlightEntry>();
 const configuredRootCache = new Map<string, ConfiguredRootCacheEntry>();
+const recentInvalidations: InvalidationRecord[] = [];
+let invalidationSeq = 0;
 let activeInspections = 0;
 const inspectionWaiters: Array<() => void> = [];
+
+function clearRecentInvalidationsIfIdle(): void {
+  if (inFlight.size === 0 && recentInvalidations.length > 0) {
+    recentInvalidations.length = 0;
+  }
+}
+
+function wasInvalidatedByCanonicalPath(
+  startSeq: number,
+  candidateKeys: readonly string[],
+): boolean {
+  for (let i = recentInvalidations.length - 1; i >= 0; i -= 1) {
+    const record = recentInvalidations[i]!;
+    if (record.seq <= startSeq) break;
+    if (
+      record.targetKeys.some((targetKey) =>
+        candidateKeys.some((candidateKey) => isSameOrSubpathKey(candidateKey, targetKey)),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function normalizeKey(p: string): string {
   const resolved = resolve(p);
@@ -470,11 +509,11 @@ export function readSessionWorktreeInfoSync(
  * reads with in-flight deduplication and bounded concurrency. Returns `null` for ordinary
  * repositories and non-Git directories without spawning `git`.
  */
-export function readSessionWorktreeInfo(
-  cwd: string | undefined,
-  environment: NodeJS.ProcessEnv = process.env,
+function readSessionWorktreeInfoWithRetry(
+  cwd: string,
+  environment: NodeJS.ProcessEnv,
+  attempt: number,
 ): Promise<SessionWorktreeInfo | null> {
-  if (!cwd || !isAbsolute(cwd)) return Promise.resolve(null);
   const key = normalizeKey(cwd);
   const now = Date.now();
   const hit = cache.get(key);
@@ -484,32 +523,64 @@ export function readSessionWorktreeInfo(
   const flightKey = makeFlightKey(key, environment);
   const pending = inFlight.get(flightKey);
   if (pending) {
-    return pending;
+    return pending.promise;
   }
-  const task = runWithInspectionLimit(() => inspectLinkedWorktreeFs(cwd, environment)).then(
-    (value) => {
-      if (inFlight.get(flightKey) === task) {
-        inFlight.delete(flightKey);
-        putCacheEntry(key, value);
+  const startSeq = invalidationSeq;
+  const entry: InFlightEntry = {
+    promise: Promise.resolve(null),
+    entryKey: key,
+    startSeq,
+  };
+  const promise = runWithInspectionLimit(() => inspectLinkedWorktreeFs(cwd, environment)).then(
+    async (value) => {
+      const candidateKeys = await pathKeyVariants(cwd);
+      if (value?.path) {
+        const worktreeKey = normalizeKey(value.path);
+        if (!candidateKeys.includes(worktreeKey)) candidateKeys.push(worktreeKey);
       }
+      const isCurrent = inFlight.get(flightKey) === entry;
+      const invalidated = !isCurrent || wasInvalidatedByCanonicalPath(startSeq, candidateKeys);
+      if (isCurrent) {
+        inFlight.delete(flightKey);
+      }
+      clearRecentInvalidationsIfIdle();
+      if (invalidated) {
+        if (attempt < MAX_INVALIDATION_RETRIES) {
+          return readSessionWorktreeInfoWithRetry(cwd, environment, attempt + 1);
+        }
+        return value;
+      }
+      putCacheEntry(key, value);
       return value;
     },
     (error) => {
-      if (inFlight.get(flightKey) === task) {
+      if (inFlight.get(flightKey) === entry) {
         inFlight.delete(flightKey);
       }
+      clearRecentInvalidationsIfIdle();
       throw error;
     },
   );
-  inFlight.set(flightKey, task);
-  return task;
+  (entry as { promise: Promise<SessionWorktreeInfo | null> }).promise = promise;
+  inFlight.set(flightKey, entry);
+  return promise;
+}
+
+export function readSessionWorktreeInfo(
+  cwd: string | undefined,
+  environment: NodeJS.ProcessEnv = process.env,
+): Promise<SessionWorktreeInfo | null> {
+  if (!cwd || !isAbsolute(cwd)) return Promise.resolve(null);
+  return readSessionWorktreeInfoWithRetry(cwd, environment, 0);
 }
 
 export function invalidateSessionWorktreeCache(cwd?: string): void {
   if (!cwd) {
+    invalidationSeq += 1;
     cache.clear();
     inFlight.clear();
     configuredRootCache.clear();
+    recentInvalidations.length = 0;
     return;
   }
   const targetKeys = pathKeyVariantsSync(cwd);
@@ -525,11 +596,21 @@ export function invalidateSessionWorktreeCache(cwd?: string): void {
       cache.delete(entryKey);
     }
   }
-  for (const flightKey of inFlight.keys()) {
-    const sepIndex = flightKey.indexOf("\0");
-    const entryKey = sepIndex >= 0 ? flightKey.slice(0, sepIndex) : flightKey;
-    if (targetKeys.some((targetKey) => isSameOrSubpathKey(entryKey, targetKey))) {
+  for (const [flightKey, entry] of inFlight) {
+    if (targetKeys.some((targetKey) => isSameOrSubpathKey(entry.entryKey, targetKey))) {
       inFlight.delete(flightKey);
     }
+  }
+  if (inFlight.size > 0) {
+    invalidationSeq += 1;
+    if (recentInvalidations.length >= MAX_RECENT_INVALIDATIONS) {
+      // Bound invalidation history by retiring all active lookups so they safely re-read.
+      inFlight.clear();
+      recentInvalidations.length = 0;
+    } else {
+      recentInvalidations.push({ seq: invalidationSeq, targetKeys });
+    }
+  } else {
+    recentInvalidations.length = 0;
   }
 }

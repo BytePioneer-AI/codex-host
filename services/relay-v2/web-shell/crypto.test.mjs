@@ -3998,24 +3998,42 @@ describe("Relay v2 No-SW HTTP/DOM Parity & Tunnel ES-Module Loader", () => {
     }
   });
 
-  it("enforces response head timeout in fetchOverSessionNoSw for normal requests while exempting SSE streams", async () => {
+  it("enforces response head timeout in fetchOverSessionNoSw for normal requests while exempting SSE streams and active uploads", async () => {
     const prevTimeout = globalThis.__CODEXHOST_NO_SW_HEAD_TIMEOUT_MS__;
+    const prevUploadHook = globalThis.__DSH_FILE_UPLOAD__;
+    const prevLocation = globalThis.location;
     globalThis.__CODEXHOST_NO_SW_HEAD_TIMEOUT_MS__ = 50;
     const cancelledPaths = [];
     const fakeSession = {
-      openHttpStream({ path, onHead }) {
-        let timer = null;
-        if (path === "/api/events" || path === "/api/sse-stream") {
-          timer = setTimeout(() => {
-            onHead({
-              status: 200,
-              headers: { "content-type": "text/event-stream" },
-            });
-          }, 80);
+      openHttpStream({ path, onHead, onUploadProgress }) {
+        const timers = [];
+        if (path === "/api/events" || path === "/api/sse-stream" || path === "/api/upload-hook") {
+          timers.push(
+            setTimeout(() => {
+              onHead({
+                status: 200,
+                headers:
+                  path === "/api/upload-hook"
+                    ? { "content-type": "application/json" }
+                    : { "content-type": "text/event-stream" },
+              });
+            }, 80),
+          );
+        } else if (path === "/api/upload-progress") {
+          timers.push(setTimeout(() => onUploadProgress?.({ loaded: 1, total: 3 }), 25));
+          timers.push(setTimeout(() => onUploadProgress?.({ loaded: 2, total: 3 }), 55));
+          timers.push(
+            setTimeout(() => {
+              onHead({
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }, 85),
+          );
         }
         return () => {
           cancelledPaths.push(path);
-          if (timer) clearTimeout(timer);
+          for (const t of timers) clearTimeout(t);
         };
       },
     };
@@ -4041,6 +4059,7 @@ describe("Relay v2 No-SW HTTP/DOM Parity & Tunnel ES-Module Loader", () => {
         null,
       );
       assert.equal(sseByPath.status, 200);
+      assert.deepEqual(cancelledPaths, ["/api/session/list"]);
       await sseByPath.body?.cancel();
 
       const sseByAccept = await fetchOverSessionNoSw(
@@ -4050,8 +4069,50 @@ describe("Relay v2 No-SW HTTP/DOM Parity & Tunnel ES-Module Loader", () => {
         null,
       );
       assert.equal(sseByAccept.status, 200);
+      assert.deepEqual(cancelledPaths, ["/api/session/list", "/api/events"]);
       await sseByAccept.body?.cancel();
+
+      // 3. Uploads via installFileUploadHook bypass head timeout entirely.
+      delete globalThis.__DSH_FILE_UPLOAD__;
+      globalThis.location = {
+        origin: "https://app.chost.dev",
+        href: "https://app.chost.dev/",
+      };
+      installFileUploadHook(() => fakeSession);
+      const hookUpload = await globalThis.__DSH_FILE_UPLOAD__.fetch(
+        "https://app.chost.dev/api/upload-hook",
+        { method: "POST", body: new Uint8Array([1, 2, 3]) },
+      );
+      assert.equal(hookUpload.status, 200);
+      assert.deepEqual(cancelledPaths, ["/api/session/list", "/api/events", "/api/sse-stream"]);
+      await hookUpload.body?.cancel();
+
+      // 4. Direct fetchOverSessionNoSw resets head timeout on active upload progress.
+      const progressUpload = await fetchOverSessionNoSw(
+        fakeSession,
+        new URL("https://app.chost.dev/api/upload-progress"),
+        { method: "POST", body: new Uint8Array([1, 2, 3]) },
+        null,
+      );
+      assert.equal(progressUpload.status, 200);
+      assert.deepEqual(cancelledPaths, [
+        "/api/session/list",
+        "/api/events",
+        "/api/sse-stream",
+        "/api/upload-hook",
+      ]);
+      await progressUpload.body?.cancel();
     } finally {
+      if (prevUploadHook === undefined) {
+        delete globalThis.__DSH_FILE_UPLOAD__;
+      } else {
+        globalThis.__DSH_FILE_UPLOAD__ = prevUploadHook;
+      }
+      if (prevLocation === undefined) {
+        delete globalThis.location;
+      } else {
+        globalThis.location = prevLocation;
+      }
       if (prevTimeout === undefined) {
         delete globalThis.__CODEXHOST_NO_SW_HEAD_TIMEOUT_MS__;
       } else {

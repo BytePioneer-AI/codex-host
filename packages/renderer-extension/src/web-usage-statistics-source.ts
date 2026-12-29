@@ -47,10 +47,15 @@ export const webServerCall: WebServerCall = async (method, args, signal) => {
   });
   if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
   const envelope = (await response.json()) as {
-    result?: { ok: true; value: unknown } | { ok: false; error: { message: string } };
+    result?:
+      { ok: true; value: unknown } | { ok: false; error: { code?: string; message: string } };
   };
   if (!envelope.result) throw new Error(`Invalid response to ${method}`);
-  if (!envelope.result.ok) throw new Error(envelope.result.error.message);
+  if (!envelope.result.ok) {
+    const err = new Error(envelope.result.error.message) as Error & { code?: string };
+    if (typeof envelope.result.error.code === "string") err.code = envelope.result.error.code;
+    throw err;
+  }
   return envelope.result.value;
 };
 
@@ -137,7 +142,17 @@ export function createWebAnnualReportShareTransport(
         { subdomain: subdomain.trim().toLowerCase() },
         signal,
       );
-      return unwrapOfficialProfile(raw);
+      const profile = unwrapOfficialProfile(raw);
+      if (profile) return profile;
+      // The claim RPC returns { subdomain, subdomains } without baseDomain; refresh status for full profile.
+      try {
+        const refreshed = (await call(ARTIFACTS_SHARE_STATUS_METHOD, {}, signal)) as
+          ArtifactShareStatusResult | undefined;
+        if (refreshed?.officialProfile) return refreshed.officialProfile;
+      } catch {
+        // Fall through to null so the caller can preserve the claimed subdomain locally.
+      }
+      return null;
     },
     async createWebArtifact(params, signal) {
       const raw = await call(
@@ -178,7 +193,7 @@ export function createWebAnnualReportShareTransport(
           version: params.version,
           provider: params.provider,
           accessMode: params.accessMode,
-          ttlDays: params.ttlDays,
+          ...(params.ttlDays !== undefined ? { ttlDays: params.ttlDays } : {}),
           ...(params.customSubdomain !== undefined
             ? { customSubdomain: params.customSubdomain }
             : {}),

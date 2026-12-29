@@ -3277,6 +3277,7 @@ dialog.console-annual-dialog[open] {
 .ar-host-dot.is-scanning {
   background: #d88b2c;
   animation: ar-pulse 1.2s ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .ar-host-dot.is-error {

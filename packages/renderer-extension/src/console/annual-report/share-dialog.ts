@@ -22,6 +22,7 @@ import { buildAnnualReportShareHtml } from "./export-share-html.js";
 import {
   extractCustomPathFromUrl,
   formatSubdomainHint,
+  isArtifactNotFoundError,
   isPathConflictError,
   isSubdomainTakenError,
   launchCelebrationFireworks,
@@ -68,7 +69,7 @@ export interface AnnualReportShareTransport {
       readonly version: number;
       readonly provider: "official" | "cloudflare_byo";
       readonly accessMode: "public" | "code";
-      readonly ttlDays: 7 | 30;
+      readonly ttlDays?: 7 | 30;
       readonly customSubdomain?: string | null;
       readonly customPath?: string | null;
     },
@@ -231,9 +232,13 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
 
   async function ensureWebArtifact(html: string): Promise<ArtifactDetail> {
     if (activeArtifact) {
-      const existing = await transport
-        .getArtifact(activeArtifact.artifactId, modalController.signal)
-        .catch(() => null);
+      let existing: ArtifactDetail | null = null;
+      try {
+        existing = await transport.getArtifact(activeArtifact.artifactId, modalController.signal);
+      } catch (err) {
+        if (!isArtifactNotFoundError(err)) throw err;
+        existing = null;
+      }
       if (existing && !existing.artifact.deletedAt) {
         const updated = await transport.updateWebArtifact(
           {
@@ -297,6 +302,14 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
           const nextProfile = await transport.claimSubdomain(claimed, modalController.signal);
           if (nextProfile && status) {
             status = { ...status, officialProfile: nextProfile };
+          } else if (status?.officialProfile) {
+            const subdomains = status.officialProfile.subdomains.includes(claimed)
+              ? status.officialProfile.subdomains
+              : [claimed, ...status.officialProfile.subdomains];
+            status = {
+              ...status,
+              officialProfile: { ...status.officialProfile, subdomains },
+            };
           }
           claimedJustNow = true;
         } catch (err) {
@@ -408,7 +421,6 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
           version: detail.artifact.headVersion,
           provider: "cloudflare_byo",
           accessMode: "public",
-          ttlDays: DEFAULT_SHARE_TTL_DAYS,
         },
         modalController.signal,
       );
@@ -449,7 +461,7 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
   }
 
   async function handleToggleAccessCode(): Promise<void> {
-    if (!activeShare || !activeArtifact || mutating || activeShare.provider !== "official") return;
+    if (!activeShare || mutating || activeShare.provider !== "official") return;
     mutating = true;
     errorText = null;
     render();
@@ -457,8 +469,8 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
       const nextMode = activeShare.accessMode === "code" ? "public" : "code";
       const updated = await transport.updateShare(
         {
-          artifactId: activeArtifact.artifactId,
-          version: activeArtifact.version,
+          artifactId: activeShare.artifactId,
+          version: activeShare.publishedVersion,
           provider: "official",
           remoteRef: activeShare.remoteRef,
           accessMode: nextMode,
@@ -483,14 +495,14 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
   }
 
   async function handleRevokeShare(): Promise<void> {
-    if (!activeShare || !activeArtifact || mutating) return;
+    if (!activeShare || mutating) return;
     mutating = true;
     errorText = null;
     render();
     try {
       await transport.revokeShare(
         {
-          artifactId: activeArtifact.artifactId,
+          artifactId: activeShare.artifactId,
           provider: activeShare.provider,
           remoteRef: activeShare.remoteRef,
         },
@@ -659,7 +671,14 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
             document,
             "span",
             {},
-            zh ? "互动网页产物 · 30 天有效" : "Interactive Web Artifact · 30 Days",
+            activeShare?.provider === "cloudflare_byo" ||
+              (!status?.officialLoggedIn && status?.cloudflareConfigured)
+              ? zh
+                ? "互动网页产物 · Cloudflare 托管"
+                : "Interactive Web Artifact · Cloudflare"
+              : zh
+                ? "互动网页产物 · 30 天有效"
+                : "Interactive Web Artifact · 30 Days",
           ),
         ),
         h(
@@ -812,7 +831,13 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
               document,
               "span",
               {},
-              zh ? "默认 30 天有效 · 已存入产物库" : "30-day TTL · Saved in Artifacts",
+              share.provider === "cloudflare_byo"
+                ? zh
+                  ? "托管于你的 Cloudflare · 已存入产物库"
+                  : "Hosted on Cloudflare · Saved in Artifacts"
+                : zh
+                  ? "默认 30 天有效 · 已存入产物库"
+                  : "30-day TTL · Saved in Artifacts",
             ),
           ),
           h(
@@ -1265,12 +1290,12 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
         subdomainInput = suggestSubdomainFromEmail(res.officialAccountEmail);
       }
       if (activeArtifact) {
-        const match = res.shares.find(
-          (item) =>
-            item.artifactId === activeArtifact!.artifactId &&
-            item.provider === "official" &&
-            !item.localArtifactDeleted,
+        const candidates = res.shares.filter(
+          (item) => item.artifactId === activeArtifact!.artifactId && !item.localArtifactDeleted,
         );
+        const match =
+          candidates.find((item) => item.provider === "official") ??
+          candidates.find((item) => item.provider === "cloudflare_byo");
         if (match) activeShare = match;
       }
     })

@@ -118,6 +118,7 @@ export function createAnnualReportDialog(
   let sessionAbort: AbortController | null = null;
   let coordinator: AnnualReportMultiHostController | null = null;
   let activeShareOverlay: { dispose(): void } | null = null;
+  let activeShellEl: HTMLElement | null = null;
   let feedbackTimer: number | undefined;
   let toastTimer: number | undefined;
   let activeToastEl: HTMLElement | null = null;
@@ -209,6 +210,7 @@ export function createAnnualReportDialog(
       }
     }
     dialog.removeAttribute("open");
+    activeShellEl = null;
     dialog.replaceChildren();
   };
 
@@ -237,7 +239,7 @@ export function createAnnualReportDialog(
   });
 
   const onKeyDown = (event: KeyboardEvent): void => {
-    if (!isOpen() || event.defaultPrevented || event.isComposing) return;
+    if (!isOpen() || activeShareOverlay || event.defaultPrevented || event.isComposing) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -793,6 +795,34 @@ export function createAnnualReportDialog(
         ),
         retryOfflineBtn,
       );
+    } else if (view.selectedScope !== ALL_ANNUAL_HOSTS_SCOPE && view.errorDetail) {
+      const retryBtn = h(
+        document,
+        "button",
+        {
+          type: "button",
+          className: "ar-scanning__retry",
+          "data-annual-retry-partial": "true",
+        },
+        messages.retry,
+      );
+      retryBtn.addEventListener("click", () => coordinator?.retryActiveScope());
+      scanningBanner = h(
+        document,
+        "div",
+        {
+          className: "ar-scanning ar-scanning--partial",
+          role: "status",
+          "data-annual-banner": "partial-error",
+        },
+        h(
+          document,
+          "span",
+          {},
+          view.errorUnsupported ? messages.hostRemoteUnsupported : view.errorDetail,
+        ),
+        retryBtn,
+      );
     } else if (!report.reading.complete) {
       scanningBanner = h(
         document,
@@ -1018,10 +1048,15 @@ export function createAnnualReportDialog(
       renderStage(view),
       renderFooterActions(view),
     );
-    dialog.replaceChildren(shell);
+    if (activeShellEl && activeShellEl.parentNode === dialog) {
+      activeShellEl.replaceWith(shell);
+    } else {
+      dialog.prepend(shell);
+    }
+    activeShellEl = shell;
     if (activeToastEl) {
       activeToastEl.dataset.arTheme = theme;
-      dialog.append(activeToastEl);
+      if (activeToastEl.parentNode !== dialog) dialog.append(activeToastEl);
     }
   }
 

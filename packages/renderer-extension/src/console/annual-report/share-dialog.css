@@ -710,6 +710,26 @@
   }
 }
 
+@media (pointer: coarse) {
+  .ar-share-close,
+  .ar-url-box__clear,
+  .ar-morph-copy {
+    position: relative;
+  }
+
+  .ar-share-close::after,
+  .ar-url-box__clear::after,
+  .ar-morph-copy::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ar-share-backdrop,
   .ar-share-card,

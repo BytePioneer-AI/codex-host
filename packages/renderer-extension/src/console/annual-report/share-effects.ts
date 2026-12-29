@@ -4,6 +4,7 @@
  */
 
 import {
+  ARTIFACT_ERROR_CODES,
   ARTIFACT_SHARE_RESERVED_SUBDOMAINS,
   normalizeArtifactShareSubdomain,
 } from "@codexhost/shared-contracts";
@@ -89,6 +90,18 @@ export function isPathConflictError(error: unknown): boolean {
 export function isSubdomainTakenError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error ?? "");
   return /subdomain.*(taken|exists|claimed|conflict|unavailable)|already.*claimed/iu.test(msg);
+}
+
+/** Returns true only when the error explicitly confirms the Artifact is missing or deleted. */
+export function isArtifactNotFoundError(error: unknown): boolean {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (code === ARTIFACT_ERROR_CODES.NOT_FOUND || code === ARTIFACT_ERROR_CODES.DELETED) {
+      return true;
+    }
+  }
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  return /\bartifact\s+(?:not\s+found|does\s+not\s+exist|deleted)\b/iu.test(msg);
 }
 
 export async function writeClipboardText(document: Document, text: string): Promise<boolean> {

@@ -1436,4 +1436,350 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       dialog.close();
     }
   });
+
+  it("keeps share modal open with keyboard isolation across background remote refresh, guards transient getArtifact failures, uses publishedVersion on access toggle, and supports Cloudflare BYO shares", async () => {
+    const controller = new AbortController();
+    const report = makeBaseReport();
+    const remoteDeferred = Promise.withResolvers<AnnualReportResult>();
+    const savedStorage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => savedStorage.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        savedStorage.set(k, v);
+      },
+      removeItem: (k: string) => {
+        savedStorage.delete(k);
+      },
+    });
+    savedStorage.set(
+      "codexhost.annualReport.artifactShare.v1",
+      JSON.stringify({ "2026": { artifactId: "art_existing", version: 2 } }),
+    );
+
+    let createdCount = 0;
+    const updateSharePayloads: Array<Record<string, unknown>> = [];
+    const publishPayloads: Array<Record<string, unknown>> = [];
+    let getArtifactError: Error | null = new Error("Network timeout");
+    let updateShareShouldFail = false;
+
+    const existingDetail = {
+      artifact: {
+        id: "art_existing",
+        kind: "web" as const,
+        title: "2026 CodexHost 年度手账",
+        excerpt: "",
+        entryPath: "index.html",
+        headVersion: 1,
+        fileCount: 1,
+        totalBytes: 1000,
+        projectPath: null,
+        originThreadId: null,
+        originRoomId: null,
+        sourceUiCardId: null,
+        workspaceSyncPath: null,
+        deletedAt: null,
+        createdAt: "2026-12-29T12:00:00.000Z",
+        updatedAt: "2026-12-29T12:00:00.000Z",
+      },
+      version: {
+        version: 1,
+        authorKind: "user" as const,
+        note: null,
+        fileCount: 1,
+        totalBytes: 1000,
+        createdAt: "2026-12-29T12:00:00.000Z",
+      },
+      files: [],
+    };
+
+    const shareTransport: AnnualReportShareTransport = {
+      getShareStatus: async () => ({
+        authAvailable: true,
+        officialLoggedIn: true,
+        officialAccountEmail: "alice@example.com",
+        officialProfile: {
+          subdomains: ["alice"],
+          maxSubdomains: 1,
+          activeShares: 1,
+          maxShares: 50,
+          usedBytes: 0,
+          quotaBytes: 100 * 1024 * 1024,
+          baseDomain: "chost.page",
+        },
+        cloudflareConfigured: false,
+        cloudflareConfig: { configured: false, accountIdMasked: null, subdomain: null },
+        shares: [
+          {
+            artifactId: "art_existing",
+            provider: "official",
+            remoteRef: "ref_existing",
+            shareUrl: "https://alice.chost.page/2026/",
+            accountId: "acc_1",
+            titleSnapshot: "2026 CodexHost 年度手账",
+            accessMode: "public",
+            publishedVersion: 1,
+            revision: 1,
+            expiresAt: "2027-01-28T12:00:00.000Z",
+            publishedAt: "2026-12-29T12:00:00.000Z",
+            updatedAt: "2026-12-29T12:00:00.000Z",
+          },
+        ],
+      }),
+      claimSubdomain: async () => null,
+      createWebArtifact: async () => {
+        createdCount += 1;
+        return existingDetail;
+      },
+      updateWebArtifact: async ({ baseVersion }) => ({
+        ...existingDetail,
+        artifact: { ...existingDetail.artifact, headVersion: baseVersion + 1 },
+      }),
+      getArtifact: async () => {
+        if (getArtifactError) throw getArtifactError;
+        return existingDetail;
+      },
+      publishShare: async (params) => {
+        publishPayloads.push(params as unknown as Record<string, unknown>);
+        return {
+          share: {
+            artifactId: params.artifactId,
+            provider: params.provider,
+            remoteRef: "ref_cf",
+            shareUrl: "https://cf.example.workers.dev/",
+            accountId: "cf_1",
+            titleSnapshot: "2026 CodexHost 年度手账",
+            accessMode: "public",
+            publishedVersion: params.version,
+            revision: 1,
+            expiresAt: null,
+            publishedAt: "2026-12-29T12:00:00.000Z",
+            updatedAt: "2026-12-29T12:00:00.000Z",
+          },
+        };
+      },
+      updateShare: async (params) => {
+        updateSharePayloads.push(params as unknown as Record<string, unknown>);
+        if (updateShareShouldFail) throw new Error("Remote update failed");
+        return {
+          share: {
+            artifactId: params.artifactId,
+            provider: "official",
+            remoteRef: params.remoteRef,
+            shareUrl: "https://alice.chost.page/2026/",
+            accountId: "acc_1",
+            titleSnapshot: "2026 CodexHost 年度手账",
+            accessMode: params.accessMode ?? "public",
+            publishedVersion: params.version,
+            revision: 2,
+            expiresAt: "2027-01-28T12:00:00.000Z",
+            publishedAt: "2026-12-29T12:00:00.000Z",
+            updatedAt: "2026-12-29T12:05:00.000Z",
+          },
+          ...(params.accessMode === "code" ? { accessCode: "a1b2" } : {}),
+        };
+      },
+      revokeShare: async () => ({ revoked: true }),
+    };
+
+    const dialog = createAnnualReportDialog({
+      document,
+      messages: consoleMessages("zh-CN").usageStatistics,
+      locale: "zh-CN",
+      timeZone: "Asia/Shanghai",
+      signal: controller.signal,
+      request: async (_method, _params, hostId) =>
+        hostId === "local" ? report : remoteDeferred.promise,
+      getTargets: () => [
+        { hostId: "local", label: "本机" },
+        { hostId: "peer:slow", label: "SlowPeer" },
+      ],
+      shareTransport,
+      harnessName: (id) => id,
+    });
+
+    document.body.append(dialog.element);
+    try {
+      dialog.open(2026);
+      await flushMicrotasks();
+
+      // Open share modal while remote scan is still pending
+      dialog.element
+        .querySelector<HTMLButtonElement>('[data-annual-share-trigger="true"]')
+        ?.click();
+      await flushMicrotasks();
+      expect(dialog.element.querySelector('[data-annual-share-modal="true"]')).not.toBeNull();
+
+      // Background remote scan completes -> share modal must stay mounted
+      remoteDeferred.resolve(report);
+      await flushMicrotasks();
+      expect(dialog.element.querySelector('[data-annual-share-modal="true"]')).not.toBeNull();
+
+      // ArrowRight while share modal is open must NOT flip parent report page
+      expect(dialog.element.querySelector('[data-annual-page="ticket"]')).not.toBeNull();
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      expect(dialog.element.querySelector('[data-annual-page="ticket"]')).not.toBeNull();
+
+      // Transient getArtifact failure must NOT create a new artifact
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-share-update="true"]')?.click();
+      await flushMicrotasks();
+      expect(createdCount).toBe(0);
+      expect(dialog.element.textContent).toContain("Network timeout");
+
+      // Sync bumps local version to 2, then remote update fails; toggle code must still send publishedVersion=1
+      getArtifactError = null;
+      updateShareShouldFail = true;
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-share-update="true"]')?.click();
+      await flushMicrotasks();
+      updateShareShouldFail = false;
+      dialog.element
+        .querySelector<HTMLButtonElement>('[data-annual-share-toggle-code="true"]')
+        ?.click();
+      await flushMicrotasks();
+      expect(updateSharePayloads.at(-1)?.version).toBe(1);
+
+      // Escape closes ONLY the share modal, keeping parent annual report dialog open
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(dialog.element.querySelector('[data-annual-share-modal="true"]')).toBeNull();
+      expect(dialog.element.hasAttribute("open")).toBe(true);
+
+      // Cloudflare BYO: restores existing cloudflare_byo share and omits ttlDays on publish
+      const cfTransport: AnnualReportShareTransport = {
+        ...shareTransport,
+        getShareStatus: async () => ({
+          authAvailable: true,
+          officialLoggedIn: false,
+          officialAccountEmail: null,
+          officialProfile: null,
+          cloudflareConfigured: true,
+          cloudflareConfig: { configured: true, accountIdMasked: "cf***1", subdomain: "me" },
+          shares: [
+            {
+              artifactId: "art_existing",
+              provider: "cloudflare_byo",
+              remoteRef: "ref_cf_existing",
+              shareUrl: "https://cf.example.workers.dev/",
+              accountId: "cf_1",
+              titleSnapshot: "2026 CodexHost 年度手账",
+              accessMode: "public",
+              publishedVersion: 1,
+              revision: 1,
+              expiresAt: null,
+              publishedAt: "2026-12-29T12:00:00.000Z",
+              updatedAt: "2026-12-29T12:00:00.000Z",
+            },
+          ],
+        }),
+      };
+      const cfDialog = createAnnualReportDialog({
+        document,
+        messages: consoleMessages("zh-CN").usageStatistics,
+        locale: "zh-CN",
+        timeZone: "Asia/Shanghai",
+        signal: controller.signal,
+        request: async () => report,
+        getTargets: () => [{ hostId: "local", label: "本机" }],
+        shareTransport: cfTransport,
+        harnessName: (id) => id,
+      });
+      document.body.append(cfDialog.element);
+      cfDialog.open(2026);
+      await flushMicrotasks();
+      cfDialog.element
+        .querySelector<HTMLButtonElement>('[data-annual-share-trigger="true"]')
+        ?.click();
+      await flushMicrotasks();
+      expect(cfDialog.element.textContent).toContain("https://cf.example.workers.dev/");
+      expect(cfDialog.element.textContent).toContain("托管于你的 Cloudflare");
+      expect(cfDialog.element.textContent).not.toContain("30 天有效");
+      cfDialog.element
+        .querySelector<HTMLButtonElement>('[data-annual-share-update="true"]')
+        ?.click();
+      await flushMicrotasks();
+      expect(publishPayloads.at(-1)?.provider).toBe("cloudflare_byo");
+      expect("ttlDays" in (publishPayloads.at(-1) ?? {})).toBe(false);
+      cfDialog.close();
+    } finally {
+      vi.unstubAllGlobals();
+      controller.abort();
+      dialog.close();
+    }
+  });
+
+  it("exposes error status and retry on partial remote poll failure and enforces controller-wide remote concurrency", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const partialReport = makeBaseReport({ reading: { complete: false, sources: 4, read: 1 } });
+    let inFlightRemote = 0;
+    let maxInFlightRemote = 0;
+    let failPollForR1 = true;
+    const deferreds: Array<ReturnType<typeof Promise.withResolvers<AnnualReportResult>>> = [];
+
+    const dialog = createAnnualReportDialog({
+      document,
+      messages: consoleMessages("zh-CN").usageStatistics,
+      locale: "zh-CN",
+      timeZone: "Asia/Shanghai",
+      signal: controller.signal,
+      request: async (_method, params, hostId) => {
+        if (hostId === "local") return makeBaseReport();
+        const year = (params as { year: number }).year;
+        if (hostId === "peer:r1" && year === 2026) {
+          if (failPollForR1) {
+            failPollForR1 = false;
+            return partialReport;
+          }
+          throw new Error("Poll dropped");
+        }
+        inFlightRemote += 1;
+        maxInFlightRemote = Math.max(maxInFlightRemote, inFlightRemote);
+        const d = Promise.withResolvers<AnnualReportResult>();
+        deferreds.push(d);
+        try {
+          return await d.promise;
+        } finally {
+          inFlightRemote -= 1;
+        }
+      },
+      getTargets: () => [
+        { hostId: "local", label: "本机" },
+        { hostId: "peer:r1", label: "R1" },
+        { hostId: "peer:r2", label: "R2" },
+        { hostId: "peer:r3", label: "R3" },
+        { hostId: "peer:r4", label: "R4" },
+      ],
+      harnessName: (id) => id,
+    });
+
+    document.body.append(dialog.element);
+    try {
+      dialog.open(2026);
+      await flushMicrotasks();
+
+      // Advance poll timer so r1 fails after returning partial data
+      await vi.advanceTimersByTimeAsync(1_600);
+      await flushMicrotasks();
+      expect(
+        dialog.element
+          .querySelector('[data-annual-host="peer:r1"] [data-annual-host-status]')
+          ?.getAttribute("data-annual-host-status"),
+      ).toBe("error");
+
+      // Viewing r1 preserves partial data AND shows retry banner
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-host="peer:r1"]')?.click();
+      expect(dialog.element.querySelector('[data-annual-banner="partial-error"]')).not.toBeNull();
+      expect(dialog.element.querySelector('[data-annual-retry-partial="true"]')).not.toBeNull();
+
+      // Viewing all + switching to 2025 must never exceed MAX_REMOTE_CONCURRENCY (3)
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-host="all"]')?.click();
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-year="2025"]')?.click();
+      await flushMicrotasks();
+      expect(maxInFlightRemote).toBeLessThanOrEqual(3);
+      for (const d of deferreds) d.resolve(makeBaseReport());
+      await flushMicrotasks();
+    } finally {
+      vi.useRealTimers();
+      controller.abort();
+      dialog.close();
+    }
+  });
 });

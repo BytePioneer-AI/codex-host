@@ -523,6 +523,35 @@ function buildShareShellCss(): string {
       .ars-deck-wrap { gap: 4px; }
       .ars-nav { width: 32px; height: 32px; }
     }
+    @media (pointer: coarse) {
+      .ars-nav {
+        position: relative;
+      }
+      .ars-nav::after {
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 44px;
+        height: 44px;
+        transform: translate(-50%, -50%);
+      }
+      .ars-pager {
+        gap: 10px;
+      }
+      .ars-dot {
+        position: relative;
+      }
+      .ars-dot::after {
+        content: "";
+        position: absolute;
+        left: -5px;
+        right: -5px;
+        top: 50%;
+        height: 44px;
+        transform: translateY(-50%);
+      }
+    }
     @media (prefers-reduced-motion: reduce) {
       .ars-curtain, .ars-ticket-card, .ars-slide, .ars-dot { animation: none; transition: none; }
     }

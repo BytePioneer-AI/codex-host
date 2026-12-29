@@ -160,6 +160,7 @@ export function createAnnualReportMultiHostController(
   let discoveryController: AbortController | null = null;
   let discoveryStarted = false;
   const years = new Map<number, YearState>();
+  const queuedRemotes: Array<{ year: number; hostId: string }> = [];
 
   function emitChange(): void {
     if (!disposed && !signal.aborted) onChange();
@@ -225,28 +226,59 @@ export function createAnnualReportMultiHostController(
     }
   }
 
-  function activeRemoteScanCount(state: YearState): number {
+  function activeRemoteScanCount(): number {
     let count = 0;
-    for (const slot of state.slots.values()) {
-      if (slot.hostId !== LOCAL_ANNUAL_HOST_ID && slot.inFlight) count += 1;
+    for (const yearState of years.values()) {
+      for (const slot of yearState.slots.values()) {
+        if (slot.hostId !== LOCAL_ANNUAL_HOST_ID && slot.inFlight) count += 1;
+      }
     }
     return count;
   }
 
-  function pumpBackgroundRemoteScans(state: YearState): void {
-    if (disposed || signal.aborted || !state.localFirstSettled) return;
-    state.backgroundStarted = true;
-    const remoteSlots = [...state.slots.values()].filter(
-      (slot) => slot.hostId !== LOCAL_ANNUAL_HOST_ID,
+  function enqueueRemoteScan(state: YearState, slot: InternalHostSlot, front = false): void {
+    if (disposed || signal.aborted || slot.hostId === LOCAL_ANNUAL_HOST_ID) return;
+    if (slot.inFlight) return;
+    const existingIdx = queuedRemotes.findIndex(
+      (item) => item.year === state.year && item.hostId === slot.hostId,
     );
-    let inFlight = activeRemoteScanCount(state);
-    for (const slot of remoteSlots) {
-      if (inFlight >= MAX_REMOTE_CONCURRENCY) break;
-      if (slot.status === "idle" && !slot.inFlight) {
-        inFlight += 1;
-        void runHostScan(state, slot, false);
+    if (existingIdx !== -1) {
+      if (front && existingIdx > 0) {
+        const [entry] = queuedRemotes.splice(existingIdx, 1);
+        queuedRemotes.unshift(entry!);
+      }
+      return;
+    }
+    const entry = { year: state.year, hostId: slot.hostId };
+    if (front) queuedRemotes.unshift(entry);
+    else queuedRemotes.push(entry);
+  }
+
+  function pumpRemoteQueue(): void {
+    if (disposed || signal.aborted) return;
+    let inFlight = activeRemoteScanCount();
+    while (inFlight < MAX_REMOTE_CONCURRENCY && queuedRemotes.length > 0) {
+      const next = queuedRemotes.shift()!;
+      const targetState = years.get(next.year);
+      const slot = targetState?.slots.get(next.hostId);
+      if (!targetState || !slot || slot.hostId === LOCAL_ANNUAL_HOST_ID) continue;
+      if (slot.inFlight || (slot.status !== "idle" && slot.status !== "error")) continue;
+      inFlight += 1;
+      void runHostScan(targetState, slot, false);
+    }
+  }
+
+  function pumpBackgroundRemoteScans(state: YearState): void {
+    if (disposed || signal.aborted) return;
+    if (state.localFirstSettled) {
+      state.backgroundStarted = true;
+      for (const slot of state.slots.values()) {
+        if (slot.hostId !== LOCAL_ANNUAL_HOST_ID && slot.status === "idle" && !slot.inFlight) {
+          enqueueRemoteScan(state, slot);
+        }
       }
     }
+    pumpRemoteQueue();
   }
 
   async function runHostScan(
@@ -312,7 +344,7 @@ export function createAnnualReportMultiHostController(
       finishedTerminal = true;
       slot.error = formatErrorMessage(error);
       slot.unsupported = slot.hostId !== LOCAL_ANNUAL_HOST_ID && isUnsupportedRemoteError(error);
-      slot.status = slot.result ? "ready" : "error";
+      slot.status = "error";
       if (slot.hostId === LOCAL_ANNUAL_HOST_ID && !state.localFirstSettled) {
         state.localFirstSettled = true;
       }
@@ -321,7 +353,7 @@ export function createAnnualReportMultiHostController(
       signal.removeEventListener("abort", onParentAbort);
       if (slot.controller === controller) slot.controller = null;
       if (finishedTerminal) slot.inFlight = false;
-      if (state.localFirstSettled && !disposed && !signal.aborted) {
+      if (!disposed && !signal.aborted) {
         pumpBackgroundRemoteScans(state);
       }
     }
@@ -375,11 +407,12 @@ export function createAnnualReportMultiHostController(
     }
 
     // If user currently selected a specific remote machine that is still idle/queued for the new
-    // year, start scanning it immediately alongside local so they don't wait unnecessarily.
+    // year, prioritize it in the shared remote queue alongside local without exceeding concurrency.
     if (selectedScope !== LOCAL_ANNUAL_HOST_ID && selectedScope !== ALL_ANNUAL_HOSTS_SCOPE) {
       const activeRemote = state.slots.get(selectedScope);
       if (activeRemote && activeRemote.status === "idle" && !activeRemote.inFlight) {
-        void runHostScan(state, activeRemote, false);
+        enqueueRemoteScan(state, activeRemote, true);
+        pumpRemoteQueue();
       }
     }
 
@@ -392,17 +425,28 @@ export function createAnnualReportMultiHostController(
     const state = ensureYearState(currentYear);
 
     if (scope === ALL_ANNUAL_HOSTS_SCOPE) {
-      // User explicitly asked for all machines: launch any idle remotes immediately.
+      // User explicitly asked for all machines: enqueue any idle remotes under the shared budget.
       for (const slot of state.slots.values()) {
-        if (slot.status === "idle" && !slot.inFlight) {
-          void runHostScan(state, slot, false);
+        if (slot.hostId === LOCAL_ANNUAL_HOST_ID) {
+          if (slot.status === "idle" && !slot.inFlight) {
+            void runHostScan(state, slot, false);
+          }
+        } else if (slot.status === "idle" && !slot.inFlight) {
+          enqueueRemoteScan(state, slot);
         }
+      }
+      pumpRemoteQueue();
+    } else if (scope === LOCAL_ANNUAL_HOST_ID) {
+      const localSlot = state.slots.get(LOCAL_ANNUAL_HOST_ID);
+      if (localSlot && localSlot.status === "idle" && !localSlot.inFlight) {
+        void runHostScan(state, localSlot, false);
       }
     } else {
       const targetSlot = state.slots.get(scope);
       if (targetSlot && targetSlot.status === "idle" && !targetSlot.inFlight) {
-        // Prioritize clicked remote machine immediately without aborting other background scans.
-        void runHostScan(state, targetSlot, false);
+        // Prioritize clicked remote machine at the front of the queue without exceeding budget.
+        enqueueRemoteScan(state, targetSlot, true);
+        pumpRemoteQueue();
       }
     }
 
@@ -414,15 +458,24 @@ export function createAnnualReportMultiHostController(
     const state = ensureYearState(currentYear);
     if (selectedScope === ALL_ANNUAL_HOSTS_SCOPE) {
       for (const slot of state.slots.values()) {
-        if (slot.status === "error" || slot.status === "idle") {
-          void runHostScan(state, slot, false);
+        if (slot.status !== "error" && slot.status !== "idle") continue;
+        if (slot.hostId === LOCAL_ANNUAL_HOST_ID) {
+          if (!slot.inFlight) void runHostScan(state, slot, false);
+        } else {
+          enqueueRemoteScan(state, slot);
         }
       }
+      pumpRemoteQueue();
       return;
     }
     const targetSlot = state.slots.get(selectedScope);
     if (targetSlot && !targetSlot.inFlight) {
-      void runHostScan(state, targetSlot, false);
+      if (targetSlot.hostId === LOCAL_ANNUAL_HOST_ID) {
+        void runHostScan(state, targetSlot, false);
+      } else {
+        enqueueRemoteScan(state, targetSlot, true);
+        pumpRemoteQueue();
+      }
     }
   }
 
@@ -431,9 +484,10 @@ export function createAnnualReportMultiHostController(
     const state = ensureYearState(currentYear);
     for (const slot of state.slots.values()) {
       if (slot.hostId !== LOCAL_ANNUAL_HOST_ID && slot.status === "error" && !slot.inFlight) {
-        void runHostScan(state, slot, false);
+        enqueueRemoteScan(state, slot);
       }
     }
+    pumpRemoteQueue();
   }
 
   function collectAvailableYears(
@@ -484,6 +538,8 @@ export function createAnnualReportMultiHostController(
         isAllScanning: boolean;
         mergedReadyCount: number;
         mergedTotalCount: number;
+        errorDetail?: string | null;
+        errorUnsupported?: boolean;
       },
     ): AnnualScopeView => {
       const classification = classifyAnnualReport(mergedReport);
@@ -501,8 +557,8 @@ export function createAnnualReportMultiHostController(
         pages,
         availableYears: collectAvailableYears(state, mergedReport),
         activeHostLabel: extra.activeHostLabel,
-        errorDetail: null,
-        errorUnsupported: false,
+        errorDetail: extra.errorDetail ?? null,
+        errorUnsupported: extra.errorUnsupported ?? false,
         isRemoteScanning: extra.isRemoteScanning,
         isAllScanning: extra.isAllScanning,
         mergedReadyCount: extra.mergedReadyCount,
@@ -564,6 +620,9 @@ export function createAnnualReportMultiHostController(
         isAllScanning: false,
         mergedReadyCount: 1,
         mergedTotalCount: 1,
+        ...(activeSlot.status === "error"
+          ? { errorDetail: activeSlot.error, errorUnsupported: activeSlot.unsupported }
+          : {}),
       });
     }
 
@@ -626,6 +685,7 @@ export function createAnnualReportMultiHostController(
       }
     }
     years.clear();
+    queuedRemotes.length = 0;
   }
 
   signal.addEventListener("abort", dispose, { once: true });

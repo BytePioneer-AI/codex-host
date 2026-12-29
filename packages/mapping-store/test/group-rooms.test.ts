@@ -14,7 +14,7 @@ import {
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GroupRooms } from "../src/group-rooms.js";
 import { MappingStore } from "../src/index.js";
 
@@ -233,6 +233,35 @@ describe("MappingStore Group Rooms", () => {
       relayHopLimit: 0,
     });
     expect(resolveGroupMaxAgentHops(loaded!)).toBe(0);
+  });
+
+  it("completes a delegation while a group memory write is pending", async () => {
+    const { roomId } = await store.saveGroupRoom(sampleRoom());
+    const delegationId = hostThreadIdSchema.parse(randomUUID());
+    await store.createDelegation({
+      delegationId,
+      parentHostThreadId: hostThreadIdSchema.parse("parent"),
+      childHostThreadId: hostThreadIdSchema.parse("child"),
+      sourceHarnessId: harnessId,
+      targetHarnessId: harnessId,
+      taskDigest: "a".repeat(64),
+      status: "running",
+    });
+
+    const held = Promise.withResolvers<string>();
+    const write = vi.spyOn(GroupRooms.prototype, "writeMemory").mockReturnValueOnce(held.promise);
+    const saving = store.writeGroupMemory(roomId, "pending");
+    const update = store.setDelegationStatus(delegationId, "completed");
+    try {
+      await expect
+        .poll(async () => (await store.getDelegation(delegationId))?.status)
+        .toBe("completed");
+      expect(write).toHaveBeenCalledOnce();
+    } finally {
+      held.resolve("pending");
+      write.mockRestore();
+      await Promise.all([saving, update]);
+    }
   });
 
   it("persists, clears, and reloads shared room memory across restart", async () => {

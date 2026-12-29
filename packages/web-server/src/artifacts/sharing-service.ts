@@ -380,6 +380,7 @@ export class WebArtifactsSharing {
     const bundle = await packArtifactForShare(host, {
       artifactId: params.artifactId,
       version: params.version,
+      renderedSvg: params.renderedSvg,
     });
 
     const nowIso = new Date(this.now()).toISOString();
@@ -508,6 +509,7 @@ export class WebArtifactsSharing {
     const bundle = await packArtifactForShare(host, {
       artifactId: params.artifactId,
       version: params.version,
+      renderedSvg: params.renderedSvg,
     });
     const nowIso = new Date(this.now()).toISOString();
     let shareRecord: ArtifactShareRecord;

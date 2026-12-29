@@ -379,6 +379,7 @@ export async function publishArtifactShare(
     readonly ttlDays?: ArtifactShareTtlDays | undefined;
     readonly customSubdomain?: string | null | undefined;
     readonly customPath?: string | null | undefined;
+    readonly renderedSvg?: string | undefined;
     readonly hostId?: string | undefined;
   },
   signal?: AbortSignal,
@@ -394,6 +395,7 @@ export async function publishArtifactShare(
       ...(params.ttlDays !== undefined ? { ttlDays: params.ttlDays } : {}),
       ...(params.customSubdomain !== undefined ? { customSubdomain: params.customSubdomain } : {}),
       ...(params.customPath !== undefined ? { customPath: params.customPath } : {}),
+      ...(params.renderedSvg !== undefined ? { renderedSvg: params.renderedSvg } : {}),
       ...(hostId !== undefined ? { hostId } : {}),
     },
     signal,
@@ -411,6 +413,7 @@ export async function updateArtifactShare(
     readonly resetAccessCode?: boolean | undefined;
     readonly customSubdomain?: string | null | undefined;
     readonly customPath?: string | null | undefined;
+    readonly renderedSvg?: string | undefined;
     readonly hostId?: string | undefined;
   },
   signal?: AbortSignal,
@@ -428,6 +431,7 @@ export async function updateArtifactShare(
       ...(params.resetAccessCode !== undefined ? { resetAccessCode: params.resetAccessCode } : {}),
       ...(params.customSubdomain !== undefined ? { customSubdomain: params.customSubdomain } : {}),
       ...(params.customPath !== undefined ? { customPath: params.customPath } : {}),
+      ...(params.renderedSvg !== undefined ? { renderedSvg: params.renderedSvg } : {}),
       ...(hostId !== undefined ? { hostId } : {}),
     },
     signal,

@@ -17,6 +17,7 @@ import {
   ARTIFACT_REPLY_ID_PATTERN,
   ARTIFACT_SHARE_ACCESS_MODES,
   ARTIFACT_SHARE_PROVIDERS,
+  ARTIFACT_SHARE_RENDERED_SVG_MAX_CHARS,
   ARTIFACT_SHARE_TTL_OPTIONS,
   ARTIFACT_STREAM_ACTIONS,
   ARTIFACT_TITLE_MAX_CHARS,
@@ -518,6 +519,7 @@ export const artifactSharePublishParamsSchema = z.object({
   ttlDays: artifactShareTtlDaysSchema.optional(),
   customSubdomain: z.string().max(64).nullable().optional(),
   customPath: z.string().max(128).nullable().optional(),
+  renderedSvg: z.string().max(ARTIFACT_SHARE_RENDERED_SVG_MAX_CHARS).optional(),
   hostId: z.string().optional(),
 });
 export type ArtifactSharePublishParams = z.infer<typeof artifactSharePublishParamsSchema>;
@@ -531,6 +533,7 @@ export const artifactShareUpdateParamsSchema = z.object({
   ttlDays: artifactShareTtlDaysSchema.optional(),
   customSubdomain: z.string().max(64).nullable().optional(),
   customPath: z.string().max(128).nullable().optional(),
+  renderedSvg: z.string().max(ARTIFACT_SHARE_RENDERED_SVG_MAX_CHARS).optional(),
   hostId: z.string().optional(),
 });
 export type ArtifactShareUpdateParams = z.infer<typeof artifactShareUpdateParamsSchema>;

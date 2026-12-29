@@ -20,6 +20,7 @@ import {
   suggestCustomPathFromTitle,
   type OfficialShareAddressMode,
 } from "./share-custom-address.ts";
+import { prepareArtifactShareRenderedSvg } from "./share-diagram-svg.ts";
 
 export interface UseArtifactShareOptions {
   readonly open: boolean;
@@ -192,6 +193,12 @@ export function useArtifactShare({
     setError(null);
     setOneTimeCode(null);
     try {
+      const renderedSvg = await prepareArtifactShareRenderedSvg({
+        artifactId,
+        version: headVersion,
+        hostId,
+      });
+      if (activeKeyRef.current !== key) return;
       const result = await publishArtifactShare({
         artifactId,
         version: headVersion,
@@ -203,6 +210,7 @@ export function useArtifactShare({
               ...customAddress.publishParams,
             }
           : { accessMode: "public" }),
+        ...(renderedSvg !== undefined ? { renderedSvg } : {}),
         hostId,
       });
       if (activeKeyRef.current !== key) return;
@@ -238,12 +246,19 @@ export function useArtifactShare({
     setError(null);
     setOneTimeCode(null);
     try {
+      const renderedSvg = await prepareArtifactShareRenderedSvg({
+        artifactId,
+        version: headVersion,
+        hostId,
+      });
+      if (activeKeyRef.current !== key) return;
       const result = await updateArtifactShare({
         artifactId,
         version: headVersion,
         provider,
         remoteRef: activeShare.remoteRef,
         ...(provider === "official" ? { accessMode: activeShare.accessMode, ttlDays } : {}),
+        ...(renderedSvg !== undefined ? { renderedSvg } : {}),
         hostId,
       });
       if (activeKeyRef.current !== key) return;

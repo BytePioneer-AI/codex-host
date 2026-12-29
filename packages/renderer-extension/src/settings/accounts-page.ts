@@ -28,6 +28,7 @@ import {
   type AddAccountDialogHandle,
 } from "./accounts-auth-overlays.js";
 import * as accountsCache from "./accounts-cache.js";
+import { createAccountGroupDisclosure } from "./accounts-group-disclosure.js";
 import {
   accountListFocusRestorer,
   accountPlanLabel,
@@ -322,7 +323,7 @@ export function createAccountsSettingsPage(
       const refreshingUsageIds = new Set<string>();
       let nextUsageRefreshToken = 0;
       let usageDisplay: AccountUsageDisplay = "remaining";
-      let codexSlotsCollapsed = false;
+      const groupDisclosure = createAccountGroupDisclosure(document, () => render());
       const expandedResetAccounts = new Set<string>();
       const initialClient = getClient();
       let codexLoadSettled = !initialClient?.listCodexAccounts || freshFlags.codex;
@@ -1667,7 +1668,7 @@ export function createAccountsSettingsPage(
           nextBodyChildren.push(
             renderCodexAccountGroup(document, messages, {
               totalCount: visibleCodexTotal,
-              collapsed: query ? false : codexSlotsCollapsed,
+              ...groupDisclosure(CODEX_HARNESS_ID, Boolean(query)),
               pendingAction: pendingActions.get(CODEX_HARNESS_ID),
               notice: codexNotice,
               activeRows: visibleAccounts.map((account) => buildCodexRow(account, true, false)),
@@ -1677,10 +1678,6 @@ export function createAccountsSettingsPage(
               isQuotaProbePaused: (item) => pausedProbes.has(probeKeyForExternalRow(item)),
               probeKeyFor: (item) => probeKeyForExternalRow(item),
               onToggleQuotaProbe: (item) => toggleExternalQuotaProbe(item),
-              onToggleCollapsed: () => {
-                codexSlotsCollapsed = !codexSlotsCollapsed;
-                render();
-              },
               onRefreshAccount: refreshCodexStandbyAccount,
               onSwitchAccount: switchCodexAccount,
               onRemoveAccount: removeCodexAccount,
@@ -1854,6 +1851,7 @@ export function createAccountsSettingsPage(
           if (!singleRow) {
             nextBodyChildren.push(
               renderExternalAccountGroup(document, chunk, messages, {
+                ...groupDisclosure(lead.harnessId, Boolean(query)),
                 display: usageDisplay,
                 hideEmails,
                 pendingAction: pendingActions.get(lead.harnessId),

@@ -2,6 +2,7 @@ import { releaseAnnouncementSchema } from "@codexhost/shared-contracts";
 import {
   fetchGitHubReleaseAnnouncement,
   parseReleaseAnnouncementMarkdown,
+  parseReleaseManifestAnnouncement,
   stripGitHubReleaseSections,
 } from "@codexhost/update-manager";
 import { expect, test, vi } from "vitest";
@@ -227,4 +228,55 @@ test.each([
   expect(serialized).not.toContain("前往下载");
   expect(serialized).not.toContain("国内高速下载");
   expect(serialized).not.toContain("chost.dev/download");
+});
+
+test("attaches valid per-language announcementVisuals and degrades gracefully on malformed entries", () => {
+  const validZhSvg = '<svg viewBox="0 0 160 88"><rect width="160" height="88"/></svg>';
+  const validEnSvg = '<svg viewBox="0 0 160 88"><circle cx="80" cy="44" r="24"/></svg>';
+
+  const parsed = parseReleaseManifestAnnouncement(
+    {
+      schemaVersion: 1,
+      tagName: `v${version}`,
+      version,
+      publishedAt,
+      prerelease: false,
+      body: markdown,
+      announcementVisuals: {
+        zh: [validZhSvg, "x".repeat(8_193)],
+        en: [validEnSvg, "<svg><rect/></svg>"],
+      },
+      assets: [],
+    },
+    version,
+  );
+
+  expect(parsed?.zh?.themes[0]?.visualSvg).toBe(validZhSvg);
+  expect(parsed?.zh?.themes[1]).not.toHaveProperty("visualSvg");
+  expect(parsed?.en?.themes[0]?.visualSvg).toBe(validEnSvg);
+
+  for (const malformedVisuals of [
+    "not-an-object",
+    null,
+    [validZhSvg],
+    { zh: "not-an-array", en: [null] },
+    { zh: ["", "   "], en: [123] },
+  ]) {
+    const degraded = parseReleaseManifestAnnouncement(
+      {
+        schemaVersion: 1,
+        tagName: `v${version}`,
+        version,
+        publishedAt,
+        prerelease: false,
+        body: markdown,
+        announcementVisuals: malformedVisuals,
+        assets: [],
+      },
+      version,
+    );
+    expect(degraded).not.toBeNull();
+    expect(degraded?.zh?.themes[0]).not.toHaveProperty("visualSvg");
+    expect(degraded?.en?.themes[0]).not.toHaveProperty("visualSvg");
+  }
 });

@@ -1,7 +1,9 @@
 import {
+  RELEASE_ANNOUNCEMENT_MAX_VISUAL_SVG_LENGTH,
   releaseAnnouncementSchema,
   updateSemanticVersionSchema,
   type ReleaseAnnouncement,
+  type ReleaseAnnouncementContent,
 } from "@codexhost/shared-contracts";
 
 import {
@@ -248,6 +250,28 @@ export function parseReleaseManifest(
   });
 }
 
+function attachAnnouncementVisuals(
+  content: ReleaseAnnouncementContent | null,
+  rawVisuals: unknown,
+): ReleaseAnnouncementContent | null {
+  if (!content || !Array.isArray(rawVisuals)) return content;
+  return {
+    ...content,
+    themes: content.themes.map((theme, index) => {
+      const candidate = rawVisuals[index];
+      if (
+        typeof candidate !== "string" ||
+        candidate.length === 0 ||
+        candidate.length > RELEASE_ANNOUNCEMENT_MAX_VISUAL_SVG_LENGTH ||
+        candidate.trim().length === 0
+      ) {
+        return theme;
+      }
+      return { ...theme, visualSvg: candidate };
+    }),
+  };
+}
+
 export function parseReleaseManifestAnnouncement(
   value: unknown,
   expectedVersion: string,
@@ -269,11 +293,14 @@ export function parseReleaseManifestAnnouncement(
     options.githubRepo ?? OFFICIAL_GITHUB_REPO,
     "GitHub repository",
   );
+  const parsedMarkdown = parseReleaseAnnouncementMarkdown(value.body);
+  const visualsRecord = isPlainRecord(value.announcementVisuals) ? value.announcementVisuals : null;
   const parsed = releaseAnnouncementSchema.safeParse({
     version: expectedVersion,
     url: githubReleaseNotesUrl(githubRepo, tag),
     publishedAt: value.publishedAt,
-    ...parseReleaseAnnouncementMarkdown(value.body),
+    zh: attachAnnouncementVisuals(parsedMarkdown.zh, visualsRecord?.zh),
+    en: attachAnnouncementVisuals(parsedMarkdown.en, visualsRecord?.en),
   });
   return parsed.success ? parsed.data : null;
 }

@@ -3,6 +3,7 @@ import type { ReleaseAnnouncement, ReleaseAnnouncementContent } from "@codexhost
 import { createRendererSettingsBrandGlyph, createRendererSettingsIcon } from "./icons.js";
 import { rendererSettingsMessages, type RendererSettingsLocale } from "./localization.js";
 import dialogCss from "./release-announcement-dialog.css";
+import { sanitizeReleaseAnnouncementSvg } from "./release-announcement-svg.js";
 
 export const RELEASE_ANNOUNCEMENT_DIALOG_ATTRIBUTE = "data-codexhost-release-announcement-dialog";
 
@@ -183,41 +184,77 @@ export function openReleaseAnnouncementDialog(
 
   const themes = ownerDocument.createElement("div");
   themes.className = "release-announcement__themes";
-  for (const theme of content.themes) {
+  for (const [themeIndex, theme] of content.themes.entries()) {
     const card = ownerDocument.createElement("article");
-    card.className = "release-announcement__theme";
-
-    const themeHeader = ownerDocument.createElement("div");
-    themeHeader.className = "release-announcement__theme-header";
-
-    const heading = ownerDocument.createElement("div");
-    heading.className = "release-announcement__theme-heading";
-    if (theme.icon) {
-      const icon = ownerDocument.createElement("span");
-      icon.className = "release-announcement__theme-icon";
-      icon.setAttribute("aria-hidden", "true");
-      icon.textContent = theme.icon;
-      heading.append(icon);
-    }
-    const themeTitle = ownerDocument.createElement("h3");
-    themeTitle.className = "release-announcement__theme-title";
-    themeTitle.textContent = theme.title;
-    heading.append(themeTitle);
-    themeHeader.append(heading);
-
     const contributorsText = formatReleaseAnnouncementContributors(theme.contributors);
-    if (contributorsText) {
-      const contributors = ownerDocument.createElement("span");
-      contributors.className = "release-announcement__theme-contributors";
-      contributors.textContent = contributorsText;
-      themeHeader.append(contributors);
+    const sanitizedVisual = theme.visualSvg
+      ? sanitizeReleaseAnnouncementSvg(theme.visualSvg, ownerDocument, {
+          idPrefix: `codexhost-ra-svg-${themeIndex}-`,
+        })
+      : null;
+
+    if (sanitizedVisual) {
+      card.className = "release-announcement__theme release-announcement__theme--with-media";
+
+      const media = ownerDocument.createElement("div");
+      media.className = "release-announcement__media";
+      media.setAttribute("aria-hidden", "true");
+      media.append(sanitizedVisual);
+
+      const copy = ownerDocument.createElement("div");
+      copy.className = "release-announcement__theme-copy";
+
+      const themeTitle = ownerDocument.createElement("h3");
+      themeTitle.className = "release-announcement__theme-title";
+      themeTitle.textContent = theme.title;
+
+      const themeBody = ownerDocument.createElement("p");
+      themeBody.className = "release-announcement__theme-body";
+      appendInlineCode(ownerDocument, themeBody, theme.body);
+
+      copy.append(themeTitle, themeBody);
+      if (contributorsText) {
+        const contributors = ownerDocument.createElement("span");
+        contributors.className = "release-announcement__theme-contributors";
+        contributors.textContent = contributorsText;
+        copy.append(contributors);
+      }
+
+      card.append(media, copy);
+    } else {
+      card.className = "release-announcement__theme";
+
+      const themeHeader = ownerDocument.createElement("div");
+      themeHeader.className = "release-announcement__theme-header";
+
+      const heading = ownerDocument.createElement("div");
+      heading.className = "release-announcement__theme-heading";
+      if (theme.icon) {
+        const icon = ownerDocument.createElement("span");
+        icon.className = "release-announcement__theme-icon";
+        icon.setAttribute("aria-hidden", "true");
+        icon.textContent = theme.icon;
+        heading.append(icon);
+      }
+      const themeTitle = ownerDocument.createElement("h3");
+      themeTitle.className = "release-announcement__theme-title";
+      themeTitle.textContent = theme.title;
+      heading.append(themeTitle);
+      themeHeader.append(heading);
+
+      if (contributorsText) {
+        const contributors = ownerDocument.createElement("span");
+        contributors.className = "release-announcement__theme-contributors";
+        contributors.textContent = contributorsText;
+        themeHeader.append(contributors);
+      }
+
+      const themeBody = ownerDocument.createElement("p");
+      themeBody.className = "release-announcement__theme-body";
+      appendInlineCode(ownerDocument, themeBody, theme.body);
+
+      card.append(themeHeader, themeBody);
     }
-
-    const themeBody = ownerDocument.createElement("p");
-    themeBody.className = "release-announcement__theme-body";
-    appendInlineCode(ownerDocument, themeBody, theme.body);
-
-    card.append(themeHeader, themeBody);
     themes.append(card);
   }
   body.append(themes);

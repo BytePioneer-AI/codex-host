@@ -253,6 +253,8 @@ export {
   openReleaseAnnouncementDialog,
   selectReleaseAnnouncementContent,
 } from "./settings/release-announcement-dialog.js";
+export { sanitizeReleaseAnnouncementSvg } from "./settings/release-announcement-svg.js";
+export type { SanitizeReleaseAnnouncementSvgOptions } from "./settings/release-announcement-svg.js";
 export type {
   ReleaseAnnouncementDialogHandle,
   ReleaseAnnouncementDialogOptions,

@@ -1883,21 +1883,31 @@ export class AppServerHost {
         const preferred = (await this.#preferences.get("external").catch(() => null))?.values
           .newThread?.lastHarness;
         if (preferred === "codex") return "codex";
-        if (preferred) {
-          const adapter = this.#externalAdapters.get(preferred);
-          const inspection = await adapter?.inspect({ purpose: "availability" }).catch(() => null);
-          if (inspection?.status === "ready" && this.#externalAdapters.get(preferred) === adapter)
-            return preferred;
+        const ready = async (adapter: HarnessAdapter) => {
+          try {
+            return (await adapter.inspect({ purpose: "availability" })).status === "ready";
+          } catch {
+            return false;
+          }
+        };
+        const first = preferred ? this.#externalAdapters.get(preferred) : undefined;
+        if (
+          preferred &&
+          first &&
+          (await ready(first)) &&
+          this.#externalAdapters.get(preferred) === first
+        )
+          return preferred;
+
+        // Keep parallel discovery and registration order. A lower-priority adapter
+        // must not hold the Role seed lock after a usable one has been found.
+        const candidates = [...this.#externalAdapters.entries()]
+          .filter(([, adapter]) => adapter !== first)
+          .map(([id, adapter]) => ({ id, adapter, available: ready(adapter) }));
+        for (const { id, adapter, available } of candidates) {
+          if ((await available) && this.#externalAdapters.get(id) === adapter) return id;
         }
-        const adapters = [...this.#externalAdapters.values()];
-        const inspections = await Promise.all(
-          adapters.map((adapter) => adapter.inspect({ purpose: "availability" }).catch(() => null)),
-        );
-        return adapters.find(
-          (adapter, index) =>
-            inspections[index]?.status === "ready" &&
-            this.#externalAdapters.get(adapter.harnessId as ExternalHarnessId) === adapter,
-        )?.harnessId;
+        return undefined;
       },
     });
     this.#externalRuntime = new ExternalThreadRuntime({

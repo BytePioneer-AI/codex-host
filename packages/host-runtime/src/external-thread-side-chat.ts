@@ -303,6 +303,31 @@ export function withoutInjectedText(
 }
 
 /**
+ * Strip the recorded injected prefix for `turnId`, falling back to any other recorded prefix on
+ * the same Thread whose exact SHA-256 hash matches the Turn's text. This handles steered first
+ * Turns whose native history splits into multiple Turns (moving `hostTurnId` onto the trailing
+ * steer Turn while the injected prefix remains at the start of `turn-0`).
+ */
+export function withoutMatchingInjectedText(
+  input: HostTextInput[],
+  turnId: HostTurnId,
+  prefixes: readonly InjectedTurnPrefix[] | undefined,
+): HostTextInput[] {
+  if (!prefixes?.length) return input;
+  const exact = prefixes.find(({ hostTurnId }) => hostTurnId === turnId);
+  if (exact) {
+    const stripped = withoutInjectedText(input, exact);
+    if (stripped !== input) return stripped;
+  }
+  for (const candidate of prefixes) {
+    if (candidate === exact) continue;
+    const stripped = withoutInjectedText(input, candidate);
+    if (stripped !== input) return stripped;
+  }
+  return input;
+}
+
+/**
  * Distinguish an explicit `inheritedTurnCount` (including explicit `0`) from a missing or
  * invalid boundary so read-only Side Chat viewers never leak inherited parent history.
  */

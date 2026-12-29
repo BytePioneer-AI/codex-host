@@ -202,6 +202,9 @@ describe("element metadata", () => {
         "auth-code",
         "userSSN",
         "accountPin",
+        "PINCode",
+        "userPINCode",
+        "ＰＩＮCode",
         "2FA",
         "account2FACode",
         "otp1",
@@ -236,7 +239,12 @@ describe("element metadata", () => {
 
   it("excludes hidden ancestors and private descendants without mutating the live DOM", () => {
     const { document } = new JSDOM(
-      `<section>Safe <span hidden><strong>secret</strong></span>
+      `<style>.css-hidden { display: none; }</style>
+      <section>Safe <span hidden><strong>secret</strong></span>
+      <span style="display:none">private</span>
+      <span class="css-hidden"><b>stylesheet-secret</b></span>
+      <div style="visibility:hidden">invisible<span style="visibility:visible">Shown</span></div>
+      <div style="display:contents">Inline</div>
       <div aria-hidden="true"><input value="private"></div>
       <textarea name="passphrase">private</textarea><select autocomplete="cc-exp">
       <option>private</option></select><style>private</style><script>private</script></section>`,
@@ -254,7 +262,11 @@ describe("element metadata", () => {
         ),
       ).toMatchObject({ text: null, attributes: {} });
     }
-    expect(extractElementMetadata(document.querySelector("section")!).text).toBe("Safe");
+    expect(extractElementMetadata(document.querySelector("section")!).text).toBe(
+      "Safe Shown Inline",
+    );
+    expect(extractElementMetadata(document.querySelector(".css-hidden")!).text).toBeNull();
+    expect(extractElementMetadata(document.querySelector(".css-hidden b")!).text).toBeNull();
     expect(document.querySelector("textarea")!.value).toBe("private");
   });
 

@@ -35,13 +35,14 @@ function createElementTools(limits: typeof BROWSER_ANNOTATION_LIMITS) {
 
   function isSensitiveFieldHint(value: unknown): boolean {
     if (typeof value !== "string") return false;
-    const compact = value
-      .normalize("NFKC")
-      .toLowerCase()
-      .replace(/[^\p{L}\d]/gu, "");
+    const normalized = value.normalize("NFKC");
+    const compact = normalized.toLowerCase().replace(/[^\p{L}\d]/gu, "");
+    const words = normalized
+      .replace(/([A-Z]+)([A-Z][a-z])/gu, "$1 $2")
+      .replace(/([a-z])([A-Z])/gu, "$1 $2");
     return (
       privacyGroups.some((group) => group.some((hint) => compact.includes(hint))) ||
-      /(?:^|[^a-z])pin(?:$|[^a-z])/iu.test(value.replace(/([a-z])([A-Z])/gu, "$1 $2"))
+      /(?:^|[^a-z])pin(?:$|[^a-z])/iu.test(words)
     );
   }
 
@@ -307,15 +308,44 @@ function createElementTools(limits: typeof BROWSER_ANNOTATION_LIMITS) {
   }
 
   function visibleText(element: Element): string | null {
-    const filter = element.ownerDocument.defaultView?.NodeFilter;
-    if (!filter) return null;
+    const view = element.ownerDocument.defaultView;
+    const filter = view?.NodeFilter;
+    if (!view || !filter) return null;
+    const computed =
+      typeof view.getComputedStyle === "function"
+        ? (el: Element) => view.getComputedStyle(el)
+        : null;
+    function isNotRendered(el: Element): boolean {
+      if (!computed) return false;
+      const style = computed(el);
+      return style.display === "none" || style.contentVisibility === "hidden";
+    }
+    for (
+      let node: Element | null = element;
+      node;
+      node = node.parentElement ?? (node.getRootNode() as ShadowRoot).host ?? null
+    ) {
+      if (isNotRendered(node)) return null;
+    }
     const walker = element.ownerDocument.createTreeWalker(
       element,
       filter.SHOW_ELEMENT | filter.SHOW_TEXT,
       {
         acceptNode(node) {
-          if (node.nodeType === 3) return filter.FILTER_ACCEPT;
-          return (node as Element).matches(excluded) ? filter.FILTER_REJECT : filter.FILTER_SKIP;
+          if (node.nodeType === 3) {
+            const parent = node.parentElement;
+            if (computed && parent) {
+              const visibility = computed(parent).visibility;
+              if (visibility === "hidden" || visibility === "collapse") {
+                return filter.FILTER_REJECT;
+              }
+            }
+            return filter.FILTER_ACCEPT;
+          }
+          const el = node as Element;
+          return el.matches(excluded) || isNotRendered(el)
+            ? filter.FILTER_REJECT
+            : filter.FILTER_SKIP;
         },
       },
     );

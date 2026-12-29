@@ -122,6 +122,45 @@ describe("sanitizeReleaseAnnouncementSvg", () => {
     expect(rect?.getAttribute("opacity")).toBeNull();
   });
 
+  it("rejects CSS backslash escapes, normalizes quoted/spaced local fragment URLs, and removes dangling fragment refs", () => {
+    const raw = `
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 88">
+        <defs>
+          <clipPath id="clip-a"><rect width="80" height="80"/></clipPath>
+          <clipPath id="clip-b"><rect width="80" height="80"/></clipPath>
+          <clipPath id="clip-c"><rect width="80" height="80"/></clipPath>
+          <linearGradient id="stripped-grad"><stop offset="0%" stop-color="#000"/></linearGradient>
+        </defs>
+        <rect id="escaped" width="10" height="10" fill="u\\72l(https://evil.example/a.svg#x)" stroke="\\76ar(--settings-text)"/>
+        <rect id="quoted-single" width="10" height="10" clip-path="url('#clip-a')"/>
+        <rect id="quoted-double" width="10" height="10" clip-path='url("#clip-b")'/>
+        <rect id="spaced" width="10" height="10" clip-path="url( #clip-c )"/>
+        <rect id="mismatched" width="10" height="10" clip-path="url('#clip-a&quot;)"/>
+        <rect id="dangling" width="10" height="10" fill="url(#stripped-grad)" clip-path="url(#missing-id)"/>
+      </svg>
+    `;
+
+    const svg = sanitizeReleaseAnnouncementSvg(raw, document, { idPrefix: "p-" });
+    expect(svg).not.toBeNull();
+
+    const escaped = svg?.querySelector("#p-escaped");
+    expect(escaped?.getAttribute("fill")).toBeNull();
+    expect(escaped?.getAttribute("stroke")).toBeNull();
+
+    expect(svg?.querySelector("#p-quoted-single")?.getAttribute("clip-path")).toBe(
+      "url(#p-clip-a)",
+    );
+    expect(svg?.querySelector("#p-quoted-double")?.getAttribute("clip-path")).toBe(
+      "url(#p-clip-b)",
+    );
+    expect(svg?.querySelector("#p-spaced")?.getAttribute("clip-path")).toBe("url(#p-clip-c)");
+    expect(svg?.querySelector("#p-mismatched")?.getAttribute("clip-path")).toBeNull();
+
+    const dangling = svg?.querySelector("#p-dangling");
+    expect(dangling?.getAttribute("fill")).toBeNull();
+    expect(dangling?.getAttribute("clip-path")).toBeNull();
+  });
+
   it("returns null on malformed XML, non-svg roots, empty svgs, or disallowed-only payloads", () => {
     expect(sanitizeReleaseAnnouncementSvg("", document)).toBeNull();
     expect(sanitizeReleaseAnnouncementSvg("<svg><rect", document)).toBeNull();

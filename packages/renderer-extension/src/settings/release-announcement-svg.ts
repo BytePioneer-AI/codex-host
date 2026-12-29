@@ -73,7 +73,7 @@ const ALLOWED_SVG_ATTRIBUTES = new Set([
 ]);
 
 const SAFE_FRAGMENT_ID_PATTERN = /^[\w-]+$/u;
-const SAFE_LOCAL_URL_PATTERN = /^url\(#([\w-]+)\)$/u;
+const SAFE_LOCAL_URL_PATTERN = /^url\(\s*(?:(["'])#([\w-]+)\1|#([\w-]+))\s*\)$/iu;
 const SAFE_CSS_VAR_PATTERN = /^var\(--(?:announcement|settings)-[a-z0-9-]+\)$/u;
 const URL_CALL_PATTERN = /url\s*\(/iu;
 const VAR_CALL_PATTERN = /var\s*\(/iu;
@@ -87,9 +87,18 @@ function isAllowedSvgNamespace(namespaceURI: string | null): boolean {
   return namespaceURI === null || namespaceURI === SVG_NAMESPACE;
 }
 
-function sanitizeAttributeValue(name: string, rawValue: string, idPrefix: string): string | null {
+interface SanitizedAttributeResult {
+  readonly value: string;
+  readonly fragmentRefId?: string;
+}
+
+function sanitizeAttributeValue(
+  name: string,
+  rawValue: string,
+  idPrefix: string,
+): SanitizedAttributeResult | null {
   const value = rawValue.trim();
-  if (value.length === 0) return null;
+  if (value.length === 0 || value.includes("\\")) return null;
 
   const compactLower = value.replace(/[\u0000-\u0020]+/gu, "").toLowerCase();
   if (
@@ -104,20 +113,22 @@ function sanitizeAttributeValue(name: string, rawValue: string, idPrefix: string
   if (URL_CALL_PATTERN.test(value)) {
     if (name !== "clip-path" && name !== "fill" && name !== "stroke") return null;
     const match = SAFE_LOCAL_URL_PATTERN.exec(value);
-    if (!match) return null;
-    return `url(#${idPrefix}${match[1]})`;
+    const fragmentId = match?.[2] ?? match?.[3];
+    if (!fragmentId) return null;
+    const scopedId = `${idPrefix}${fragmentId}`;
+    return { value: `url(#${scopedId})`, fragmentRefId: scopedId };
   }
 
   if (VAR_CALL_PATTERN.test(value)) {
     if (name !== "fill" && name !== "stroke") return null;
-    return SAFE_CSS_VAR_PATTERN.test(value) ? value : null;
+    return SAFE_CSS_VAR_PATTERN.test(value) ? { value } : null;
   }
 
   if (name === "id") {
-    return SAFE_FRAGMENT_ID_PATTERN.test(value) ? `${idPrefix}${value}` : null;
+    return SAFE_FRAGMENT_ID_PATTERN.test(value) ? { value: `${idPrefix}${value}` } : null;
   }
 
-  return value;
+  return { value };
 }
 
 /**
@@ -169,6 +180,8 @@ export function sanitizeReleaseAnnouncementSvg(
   const idPrefix = options.idPrefix ?? "";
   let nodeCount = 0;
   let hasRenderableContent = false;
+  const survivingIds = new Set<string>();
+  const urlAttributeRefs: Array<{ element: SVGElement; name: string; targetId: string }> = [];
 
   const cloneElement = (source: Element, depth: number, insideDefs: boolean): SVGElement | null => {
     if (depth > MAX_SVG_DEPTH || nodeCount >= MAX_SVG_NODES) return null;
@@ -191,7 +204,12 @@ export function sanitizeReleaseAnnouncementSvg(
       if (!ALLOWED_SVG_ATTRIBUTES.has(name)) continue;
       const sanitized = sanitizeAttributeValue(name, attribute.value, idPrefix);
       if (sanitized !== null) {
-        element.setAttribute(name, sanitized);
+        element.setAttribute(name, sanitized.value);
+        if (name === "id") {
+          survivingIds.add(sanitized.value);
+        } else if (sanitized.fragmentRefId !== undefined) {
+          urlAttributeRefs.push({ element, name, targetId: sanitized.fragmentRefId });
+        }
       }
     }
 
@@ -210,6 +228,12 @@ export function sanitizeReleaseAnnouncementSvg(
 
   const sanitizedRoot = cloneElement(sourceRoot, 0, false);
   if (!sanitizedRoot || !hasRenderableContent) return null;
+
+  for (const ref of urlAttributeRefs) {
+    if (!survivingIds.has(ref.targetId)) {
+      ref.element.removeAttribute(ref.name);
+    }
+  }
 
   sanitizedRoot.setAttribute("width", "100%");
   sanitizedRoot.setAttribute("height", "100%");

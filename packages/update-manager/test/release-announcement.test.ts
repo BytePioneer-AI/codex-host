@@ -280,3 +280,37 @@ test("attaches valid per-language announcementVisuals and degrades gracefully on
     expect(degraded?.en?.themes[0]).not.toHaveProperty("visualSvg");
   }
 });
+
+test("aligns announcementVisuals by original markdown heading index when an earlier theme block is skipped", () => {
+  const skippedVisual = '<svg viewBox="0 0 160 88"><rect width="10" height="10"/></svg>';
+  const secondVisual = '<svg viewBox="0 0 160 88"><circle cx="20" cy="20" r="10"/></svg>';
+  const bodyWithBodylessHeading = [
+    "本次更新摘要。",
+    "",
+    "### ⚠️ 缺少正文的标题",
+    "",
+    "### 🖥 第二个有效主题",
+    "有效正文说明。",
+    "— @BytePioneer-AI",
+  ].join("\n");
+
+  const parsed = parseReleaseManifestAnnouncement(
+    {
+      schemaVersion: 1,
+      tagName: `v${version}`,
+      version,
+      publishedAt,
+      prerelease: false,
+      body: bodyWithBodylessHeading,
+      announcementVisuals: {
+        zh: [skippedVisual, secondVisual],
+      },
+      assets: [],
+    },
+    version,
+  );
+
+  expect(parsed?.zh?.themes).toHaveLength(1);
+  expect(parsed?.zh?.themes[0]?.title).toBe("第二个有效主题");
+  expect(parsed?.zh?.themes[0]?.visualSvg).toBe(secondVisual);
+});

@@ -216,7 +216,7 @@ dialog.release-announcement-dialog:focus {
   border-radius: 12px;
 }
 
-.release-announcement__media svg {
+.release-announcement__media > svg {
   display: block;
   width: 100%;
   height: 100%;

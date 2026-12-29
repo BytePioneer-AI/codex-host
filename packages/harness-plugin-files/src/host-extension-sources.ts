@@ -889,6 +889,7 @@ export async function fetchHostExtensionCatalog({
   fallbackToCache = false,
   staleWhileRevalidate = false,
   acceptMirror,
+  onCatalogRefreshed,
   signal,
 }: {
   dataDir?: string | undefined;
@@ -896,6 +897,7 @@ export async function fetchHostExtensionCatalog({
   fallbackToCache?: boolean | undefined;
   staleWhileRevalidate?: boolean | undefined;
   acceptMirror?: ((result: HostExtensionsCatalogResult) => boolean) | undefined;
+  onCatalogRefreshed?: ((result: HostExtensionsCatalogResult) => void) | undefined;
   signal?: AbortSignal | undefined;
 } = {}): Promise<HostExtensionsCatalogResult> {
   const urls = resolveCatalogUrls();
@@ -923,7 +925,10 @@ export async function fetchHostExtensionCatalog({
           staleUntil: now + STALE_FALLBACK_MAX_AGE_MS,
         };
       }
-      void startCatalogFetch(scope, urls, allowedCatalogUrls, false, dataDir);
+      const background = startCatalogFetch(scope, urls, allowedCatalogUrls, false, dataDir);
+      if (onCatalogRefreshed) {
+        void background.then((fresh) => onCatalogRefreshed(fresh)).catch(() => undefined);
+      }
       return { ...structuredClone(staleEntry), cached: true, stale: true };
     }
   }

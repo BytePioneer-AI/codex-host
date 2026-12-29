@@ -28,6 +28,10 @@ function compact(text: string, max = MAX_SUMMARY_CHARS): string {
   const cleaned = text
     .replace(/!\[[^\]]*\]\([^)]*\)/gu, "")
     .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/gu, "$1")
+    .replace(/^\s*\[[^\]]+\]:\s*\S+.*$/gmu, "")
+    .replace(/<https?:\/\/[^>]*>/giu, "")
+    .replace(/https?:\/\/[^\s)>\]]+/giu, "")
     .replace(/[\r\n\t|]+/gu, " ")
     .replace(/\s{2,}/gu, " ")
     .trim();
@@ -173,6 +177,28 @@ async function readDiskCatalog(dataDir: string): Promise<SummaryExtension[]> {
   );
 }
 
+const summaryWriteChains = new Map<string, Promise<void>>();
+
+/** Serializes read+build+write per summary path so an older refresh cannot overwrite a newer one. */
+export function enqueueSummaryWrite<T>(file: string, task: () => Promise<T>): Promise<T> {
+  const previous = summaryWriteChains.get(file) ?? Promise.resolve();
+  const run = previous.then(task, task);
+  const marker = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  summaryWriteChains.set(file, marker);
+  void marker.finally(() => {
+    if (summaryWriteChains.get(file) === marker) summaryWriteChains.delete(file);
+  });
+  return run;
+}
+
+export interface SummaryWriteHooks {
+  /** Test hook: runs after content is built and before the atomic rename. */
+  beforeWrite?: (() => Promise<void> | void) | undefined;
+}
+
 /**
  * Best-effort writer: never throws. Without an explicit catalog it reuses the
  * on-disk catalog cache and never triggers a network request.
@@ -181,21 +207,26 @@ export async function writeExtensionsSummary(
   dataDir: string,
   catalog?: readonly SummaryExtension[],
   onError?: (error: unknown) => void,
+  hooks?: SummaryWriteHooks,
 ): Promise<void> {
-  try {
-    const [enabled, installed, entries] = await Promise.all([
-      readEnabledIds(dataDir),
-      readInstalledSummaries(dataDir),
-      catalog ? Promise.resolve(catalog) : readDiskCatalog(dataDir),
-    ]);
-    const content = buildExtensionsSummaryMarkdown({
-      catalog: entries,
-      installed,
-      enabled,
-      generatedAt: new Date().toISOString(),
-    });
-    await atomicWriteSummary(join(dataDir, EXTENSIONS_SUMMARY_RELATIVE_PATH), content);
-  } catch (error) {
-    onError?.(error);
-  }
+  const file = join(dataDir, EXTENSIONS_SUMMARY_RELATIVE_PATH);
+  await enqueueSummaryWrite(file, async () => {
+    try {
+      const [enabled, installed, entries] = await Promise.all([
+        readEnabledIds(dataDir),
+        readInstalledSummaries(dataDir),
+        catalog ? Promise.resolve(catalog) : readDiskCatalog(dataDir),
+      ]);
+      const content = buildExtensionsSummaryMarkdown({
+        catalog: entries,
+        installed,
+        enabled,
+        generatedAt: new Date().toISOString(),
+      });
+      await hooks?.beforeWrite?.();
+      await atomicWriteSummary(file, content);
+    } catch (error) {
+      onError?.(error);
+    }
+  });
 }

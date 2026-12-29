@@ -417,6 +417,9 @@ export class HostExtensionManager {
       forceRefresh,
       staleWhileRevalidate: input.staleWhileRevalidate ?? !forceRefresh,
       fallbackToCache: true,
+      onCatalogRefreshed: (fresh) => {
+        void this.#refreshSummary(fresh);
+      },
     });
     if (!result.cached || result.stale) await this.#refreshSummary(result);
     return this.#likes.attachToCatalog(result);

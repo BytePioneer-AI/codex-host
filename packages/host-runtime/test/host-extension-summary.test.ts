@@ -21,6 +21,34 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
+async function installFixture(dataDir: string, id: string, version: string): Promise<void> {
+  const generation = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  await mkdir(join(dataDir, "host-extensions", id, generation), { recursive: true });
+  await writeFile(
+    join(dataDir, "host-extensions", id, "active.json"),
+    JSON.stringify({ activationId: generation, digest: "a".repeat(64), generation }),
+  );
+  await writeFile(
+    join(dataDir, "host-extensions", id, generation, "manifest.json"),
+    JSON.stringify({
+      manifestVersion: 2,
+      id,
+      name: { en: id, "zh-CN": id },
+      version,
+      description: { en: `${id} helper` },
+      categories: ["tools"],
+      page: { apiVersion: 1, entry: "page/index.mjs" },
+    }),
+  );
+}
+
+async function writeEnabled(dataDir: string, revision: number, enabled: string[]): Promise<void> {
+  await writeFile(
+    join(dataDir, "host-extensions", "enabled.json"),
+    JSON.stringify({ revision, enabled }),
+  );
+}
+
 const catalog: SummaryExtension[] = [
   {
     id: "alpha",
@@ -100,8 +128,16 @@ describe("extension summary markdown", () => {
     );
   });
 
-  it("compacts long descriptions and strips markdown images, links and pipes", () => {
-    const long = `![shot](https://example.invalid/a.png) [Docs](https://example.invalid/doc) ${"x".repeat(300)}`;
+  it("compacts long descriptions and strips images, links and URLs", () => {
+    const long = [
+      "![shot](https://example.invalid/a.png)",
+      "[Docs](https://example.invalid/doc)",
+      "Visit https://example.invalid/help for setup",
+      "<https://example.invalid/angle>",
+      "[ref]: https://example.invalid/ref",
+      "keeps plain words",
+      "x".repeat(300),
+    ].join("\n");
     const md = buildExtensionsSummaryMarkdown({
       catalog: [
         {
@@ -116,9 +152,11 @@ describe("extension summary markdown", () => {
       generatedAt: "2026-12-29T00:00:00.000Z",
     });
     expect(md).not.toContain("![shot]");
-    expect(md).not.toContain("https://example.invalid");
+    expect(md).not.toContain("http");
     expect(md).toContain("**Noisy Name**");
     expect(md).toContain("Docs");
+    expect(md).toContain("Visit");
+    expect(md).toContain("keeps plain words");
     expect(md).toMatch(/…$/mu);
   });
 
@@ -214,5 +252,40 @@ describe("writeExtensionsSummary", () => {
       writeExtensionsSummary(blocked, catalog, (error) => errors.push(error)),
     ).resolves.toBeUndefined();
     expect(errors).toHaveLength(1);
+  });
+
+  it("serializes concurrent refreshes so an older snapshot cannot overwrite newer state", async () => {
+    const dataDir = await tempDir();
+    await installFixture(dataDir, "alpha", "1.0.0");
+    await installFixture(dataDir, "beta", "2.0.0");
+    await writeEnabled(dataDir, 1, ["alpha"]);
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let paused!: () => void;
+    const pausedPromise = new Promise<void>((resolve) => {
+      paused = resolve;
+    });
+    const first = writeExtensionsSummary(dataDir, catalog, undefined, {
+      beforeWrite: async () => {
+        paused();
+        await gate;
+      },
+    });
+    await pausedPromise;
+    // First refresh already built content with alpha enabled; change local state and
+    // enqueue a second refresh while the first write is still paused.
+    await writeEnabled(dataDir, 2, ["beta"]);
+    const second = writeExtensionsSummary(dataDir, catalog);
+    release();
+    await Promise.all([first, second]);
+
+    const text = await readFile(join(dataDir, EXTENSIONS_SUMMARY_RELATIVE_PATH), "utf8");
+    expect(text).toContain(
+      "(alpha) | categories: interface, workflow | platforms: desktop, web | status: update-available",
+    );
+    expect(text).toContain("(beta) | categories: analytics | platforms: web | status: enabled");
   });
 });

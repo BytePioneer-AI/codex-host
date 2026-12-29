@@ -15,7 +15,6 @@ import { fill } from "../usage/format.js";
 import {
   SCRAPBOOK_HARNESS_COLORS,
   buildAnnualFiveBuckets,
-  canDisplayCacheSavedUsd,
   canDisplayUsd,
   displayProjectLabel,
   formatAnnualInteger,
@@ -647,8 +646,9 @@ function drawScallopedMedallion(
   ctx.font = font(18, 800);
   ctx.fillText(truncate(ctx, kicker, radius * 1.45, font(18, 800)), cx, cy - 48);
 
-  ctx.font = font(34, 900);
-  ctx.fillText(truncate(ctx, primary, radius * 1.55, font(34, 900)), cx, cy - 18);
+  const primarySize = primary.length >= 8 ? 24 : primary.length >= 7 ? 27 : 34;
+  ctx.font = font(primarySize, 900);
+  ctx.fillText(truncate(ctx, primary, radius * 1.48, font(primarySize, 900)), cx, cy - 16);
 
   if (showCoins) {
     // Stacked coins icon
@@ -872,7 +872,6 @@ function renderVerticalPosterCanvas(
   const { report, classification, ctx: fmt, theme, privacy } = options;
   const isNight = theme === "night";
   const showUsd = canDisplayUsd(classification, privacy);
-  const showSaved = canDisplayCacheSavedUsd(classification, privacy);
   const privacyActive = privacy.hideCost || privacy.maskNames;
   const W = 540;
   const H = 960;
@@ -1244,16 +1243,12 @@ function renderVerticalPosterCanvas(
   // MIDNIGHT STARLIGHT & DAY ULTIMATE POSTER LAYOUT (1:1 04-midnight.png)
   // ============================================================================
   const midY = 486;
-  // Left: 8-lobed scalloped emerald sticker
-  const leftKicker = showSaved
-    ? fmt.messages.cacheSavedShort
-    : classification.cacheHitRatePercent !== null
-      ? fmt.messages.cacheBadgeTitle
-      : fmt.messages.streakLabel;
-  const leftVal = showSaved
-    ? formatAnnualUsd(report.totals.cacheSavedUsd)
-    : classification.cacheHitRatePercent !== null
-      ? formatAnnualPercent(classification.cacheHitRatePercent, 1)
+  // Left: 8-lobed scalloped emerald sticker (Annual API Spend, or Longest Streak when USD hidden)
+  const leftKicker =
+    showUsd && report.totals.costUsd > 0 ? fmt.messages.annualSpendShort : fmt.messages.streakLabel;
+  const leftVal =
+    showUsd && report.totals.costUsd > 0
+      ? formatAnnualUsd(report.totals.costUsd)
       : fill(fmt.messages.streakUnit, {
           count: formatAnnualInteger(report.streaks.longestStreak, fmt.locale),
         });
@@ -1265,7 +1260,7 @@ function renderVerticalPosterCanvas(
     isNight,
     leftKicker,
     leftVal,
-    classification.cacheHitRatePercent !== null,
+    showUsd && report.totals.costUsd > 0,
   );
   drawWashiTape(ctx, 148, midY - 92, 68, 17, -9, palette.tapeGold);
 

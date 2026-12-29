@@ -25,7 +25,6 @@ import {
 } from "./illustrations.js";
 import {
   SCRAPBOOK_HARNESS_COLORS,
-  canDisplayCacheSavedUsd,
   canDisplayUsd,
   displayMachineLabel,
   displayProjectLabel,
@@ -953,7 +952,7 @@ export function renderCollaborationPage(document: Document, opts: RenderPageOpti
 export function renderPosterPage(document: Document, opts: RenderPageOptions): HTMLElement {
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
   const isNight = theme === "night";
-  const showSaved = canDisplayCacheSavedUsd(classification, privacy);
+  const showUsd = canDisplayUsd(classification, privacy);
   const privacyActive = privacy.hideCost || privacy.maskNames;
   const hero = formatHeroVolume(report, classification, ctx);
   const primary = resolveArchetypeDisplay(
@@ -1265,21 +1264,13 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
   }
 
   // --- STANDARD / MIDNIGHT ULTIMATE POSTER (1:1 04-midnight.png) ---
-  const leftSticker = showSaved
-    ? createScallopedSticker(document, {
-        variant: "round",
-        theme,
-        kicker: ctx.messages.cacheSavedShort,
-        primary: formatAnnualUsd(report.totals.cacheSavedUsd),
-        showCoins: true,
-        tapeVariant: "gold",
-      })
-    : classification.cacheHitRatePercent !== null
+  const leftSticker =
+    showUsd && report.totals.costUsd > 0
       ? createScallopedSticker(document, {
           variant: "round",
           theme,
-          kicker: ctx.messages.cacheBadgeTitle,
-          primary: formatAnnualPercent(classification.cacheHitRatePercent, 1),
+          kicker: ctx.messages.annualSpendShort,
+          primary: formatAnnualUsd(report.totals.costUsd),
           showCoins: true,
           tapeVariant: "gold",
         })

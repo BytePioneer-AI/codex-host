@@ -106,7 +106,15 @@ export function createScallopedSticker(
       "div",
       { className: "ar-scallop__content" },
       opts.kicker ? h(document, "div", { className: "ar-scallop__kicker" }, opts.kicker) : null,
-      h(document, "strong", { className: "ar-scallop__primary" }, opts.primary),
+      h(
+        document,
+        "strong",
+        {
+          className:
+            opts.primary.length >= 7 ? "ar-scallop__primary is-compact" : "ar-scallop__primary",
+        },
+        opts.primary,
+      ),
       opts.secondary
         ? h(document, "div", { className: "ar-scallop__divider", "aria-hidden": "true" })
         : null,

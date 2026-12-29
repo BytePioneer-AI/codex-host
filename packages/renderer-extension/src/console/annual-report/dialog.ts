@@ -179,10 +179,6 @@ export function createAnnualReportDialog(
     close();
   });
 
-  dialog.addEventListener("click", (event) => {
-    if (event.target === dialog) close();
-  });
-
   const onKeyDown = (event: KeyboardEvent): void => {
     if (!isOpen() || event.defaultPrevented || event.isComposing) return;
     if (event.key === "Escape") {

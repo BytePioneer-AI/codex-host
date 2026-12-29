@@ -206,6 +206,13 @@ async function safeReadJson(filePath: string): Promise<unknown | null> {
   }
 }
 
+const MIN_TPS_DURATION_MS = 1_000;
+const MIN_TPS_OUTPUT_TOKENS = 50;
+const MAX_SANE_TPS = 1_000;
+const MAX_FALLBACK_TPS = 500;
+const MIN_SANE_TTFT_MS = 50;
+const MAX_SANE_TTFT_MS = 60_000;
+
 function contextUsageFromSnapshot(snapshot: StoredUsageSnapshotV1 | undefined): {
   readonly percent: number;
   readonly usedTokens: number | null;
@@ -218,12 +225,20 @@ function contextUsageFromSnapshot(snapshot: StoredUsageSnapshotV1 | undefined): 
   if (
     values.contextUsagePercent !== undefined &&
     Number.isFinite(values.contextUsagePercent) &&
-    values.contextUsagePercent >= 0
+    values.contextUsagePercent >= 0 &&
+    values.contextUsagePercent <= 105
   ) {
-    return { percent: values.contextUsagePercent, usedTokens, windowTokens };
+    return {
+      percent: Math.min(100, values.contextUsagePercent),
+      usedTokens,
+      windowTokens,
+    };
   }
   if (usedTokens !== null && windowTokens !== null && windowTokens > 0) {
-    return { percent: (usedTokens / windowTokens) * 100, usedTokens, windowTokens };
+    const rawPct = (usedTokens / windowTokens) * 100;
+    if (Number.isFinite(rawPct) && rawPct >= 0 && rawPct <= 105) {
+      return { percent: Math.min(100, rawPct), usedTokens, windowTokens };
+    }
   }
   return null;
 }
@@ -269,16 +284,18 @@ function addMeasurementsToPerformance(
 ): void {
   let contributed = false;
 
+  const hasTimings = Boolean(measurements.outputTimings && measurements.outputTimings.length > 0);
   if (measurements.outputTimings) {
     for (const timing of measurements.outputTimings) {
       if (timing.version !== 4) continue;
       if (calendar.at(timing.completedAtMs).year !== year) continue;
       const durationMs = timing.completedAtMs - timing.startedAtMs;
-      if (durationMs <= 0 || timing.outputTokens <= 0) continue;
+      if (durationMs < MIN_TPS_DURATION_MS || timing.outputTokens < MIN_TPS_OUTPUT_TOKENS) continue;
+      const tps = (timing.outputTokens * 1000) / durationMs;
+      if (!Number.isFinite(tps) || tps <= 0 || tps > MAX_SANE_TPS) continue;
       const key = `${timing.turnId}\u0000${timing.requestId}\u0000${timing.startedAtMs}\u0000${timing.completedAtMs}\u0000${timing.outputTokens}`;
       if (acc.seenTimingKeys.has(key)) continue;
       acc.seenTimingKeys.add(key);
-      const tps = (timing.outputTokens * 1000) / durationMs;
       if (acc.peakTps === null || tps > acc.peakTps) acc.peakTps = tps;
       acc.tpsOutputTokensSum += timing.outputTokens;
       acc.tpsDurationMsSum += durationMs;
@@ -288,9 +305,11 @@ function addMeasurementsToPerformance(
 
   const tpsEntry = measurements.outputTokensPerSecond;
   if (
+    !hasTimings &&
     tpsEntry &&
     tpsEntry.version === 4 &&
     tpsEntry.value > 0 &&
+    tpsEntry.value <= MAX_FALLBACK_TPS &&
     calendar.at(tpsEntry.at).year === year
   ) {
     const key = `${tpsEntry.turnId}\u0000${tpsEntry.at}\u0000${tpsEntry.value}`;
@@ -302,7 +321,12 @@ function addMeasurementsToPerformance(
   }
 
   const ttftEntry = measurements.timeToFirstOutputMs;
-  if (ttftEntry && calendar.at(ttftEntry.at).year === year) {
+  if (
+    ttftEntry &&
+    ttftEntry.value >= MIN_SANE_TTFT_MS &&
+    ttftEntry.value <= MAX_SANE_TTFT_MS &&
+    calendar.at(ttftEntry.at).year === year
+  ) {
     const key = `${ttftEntry.turnId}\u0000${ttftEntry.at}\u0000${ttftEntry.value}`;
     if (!acc.seenTtftKeys.has(key)) {
       acc.seenTtftKeys.add(key);

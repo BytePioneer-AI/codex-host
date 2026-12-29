@@ -26,7 +26,7 @@ export interface AnnualReportPromptDialogOptions {
   readonly revisitHint?: string;
   /** Fires once when the user chooses to open the Annual Journal now. */
   readonly onOpen?: () => void;
-  /** Fires once when the user dismisses via "Later", close button, Escape, or backdrop. */
+  /** Fires once when the user dismisses via "Later", close button, or Escape. */
   readonly onDismiss?: () => void;
 }
 
@@ -274,9 +274,6 @@ export function openAnnualReportPromptDialog(
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
     settle("dismiss");
-  });
-  dialog.addEventListener("click", (event) => {
-    if (event.target === dialog) settle("dismiss");
   });
 
   render();

@@ -3176,6 +3176,11 @@ dialog.console-annual-dialog[open] {
   gap: 5px;
 }
 
+.ar-scallop__primary.is-compact {
+  font-size: 19px;
+  letter-spacing: -0.02em;
+}
+
 @media (pointer: coarse) {
   .ar-pill-btn {
     min-height: 34px;

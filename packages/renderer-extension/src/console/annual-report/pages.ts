@@ -16,7 +16,6 @@ import {
   SCRAPBOOK_HARNESS_COLORS,
   buildMonthlyDominantChevrons,
   buildPartnerCardsModel,
-  canDisplayCacheSavedUsd,
   canDisplayUsd,
   displayProjectLabel,
   formatAnnualDate,
@@ -263,7 +262,7 @@ function renderPartnersPage(document: Document, opts: RenderPageOptions): HTMLEl
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
   const isNight = theme === "night";
   const privacyActive = privacy.hideCost || privacy.maskNames;
-  const showSaved = canDisplayCacheSavedUsd(classification, privacy);
+  const showUsd = canDisplayUsd(classification, privacy);
   const partners = buildPartnerCardsModel(report, ctx.harnessName);
   const chevrons = buildMonthlyDominantChevrons(report, partners, ctx.harnessName);
 
@@ -342,21 +341,17 @@ function renderPartnersPage(document: Document, opts: RenderPageOptions): HTMLEl
     }),
   );
 
-  // Bottom 8-lobed scalloped teal "Cache Alchemist" sticker (or streak/requests for U3)
+  // Bottom 8-lobed scalloped teal sticker: Annual API Spend (or streak/requests when USD hidden)
   let bottomSticker: HTMLElement;
-  if (classification.visibility.showCacheHitRate && classification.cacheHitRatePercent !== null) {
+  if (showUsd && report.totals.costUsd > 0) {
     bottomSticker = createScallopedSticker(document, {
       variant: "wide",
       theme,
-      kicker: ctx.messages.cacheBadgeTitle,
-      primary: fill(ctx.messages.cacheHitLabel, {
-        rate: formatAnnualPercent(classification.cacheHitRatePercent, 1),
+      kicker: ctx.messages.annualSpendBadgeTitle,
+      primary: formatAnnualUsd(report.totals.costUsd),
+      secondary: fill(ctx.messages.requestsUnit, {
+        count: formatAnnualInteger(report.totals.requests, ctx.locale),
       }),
-      secondary: showSaved
-        ? fill(ctx.messages.cacheSavedLabel, {
-            saved: formatAnnualUsd(report.totals.cacheSavedUsd),
-          })
-        : null,
       showCoins: true,
       tapeVariant: "blue",
     });
@@ -589,7 +584,6 @@ function renderComputePage(document: Document, opts: RenderPageOptions): HTMLEle
   }
 
   const showUsd = canDisplayUsd(classification, privacy);
-  const showSaved = canDisplayCacheSavedUsd(classification, privacy);
   const privacyActive = privacy.hideCost || privacy.maskNames;
   const credits = groupAnnualCreditsByHarness(report.credits, ctx);
 
@@ -669,28 +663,39 @@ function renderComputePage(document: Document, opts: RenderPageOptions): HTMLEle
   );
 
   const cacheSticker =
-    classification.visibility.showCacheHitRate && classification.cacheHitRatePercent !== null
+    showUsd && report.totals.costUsd > 0
       ? createScallopedSticker(document, {
           variant: "wide",
           theme,
-          kicker: isNight ? null : ctx.messages.cacheBadgeTitle,
-          primary: showSaved
-            ? fill(ctx.messages.cacheSavedLabel, {
-                saved: formatAnnualUsd(report.totals.cacheSavedUsd),
-              })
-            : fill(ctx.messages.cacheHitLabel, {
-                rate: formatAnnualPercent(classification.cacheHitRatePercent, 1),
-              }),
-          secondary: showSaved
-            ? fill(ctx.messages.cacheHitLabel, {
-                rate: formatAnnualPercent(classification.cacheHitRatePercent, 1),
-              })
-            : fill(ctx.messages.cacheHitOnlySub, { year: report.year }),
+          kicker: isNight ? null : ctx.messages.annualSpendBadgeTitle,
+          primary: formatAnnualUsd(report.totals.costUsd),
+          secondary:
+            classification.visibility.showCacheHitRate &&
+            classification.cacheHitRatePercent !== null
+              ? fill(ctx.messages.cacheHitLabel, {
+                  rate: formatAnnualPercent(classification.cacheHitRatePercent, 1),
+                })
+              : fill(ctx.messages.requestsUnit, {
+                  count: formatAnnualInteger(report.totals.requests, ctx.locale),
+                }),
           showCoins: !isNight,
           withLaurels: isNight,
           tapeVariant: isNight ? null : "blue",
         })
-      : null;
+      : classification.visibility.showCacheHitRate && classification.cacheHitRatePercent !== null
+        ? createScallopedSticker(document, {
+            variant: "wide",
+            theme,
+            kicker: isNight ? null : ctx.messages.cacheBadgeTitle,
+            primary: fill(ctx.messages.cacheHitLabel, {
+              rate: formatAnnualPercent(classification.cacheHitRatePercent, 1),
+            }),
+            secondary: fill(ctx.messages.cacheHitOnlySub, { year: report.year }),
+            showCoins: !isNight,
+            withLaurels: isNight,
+            tapeVariant: isNight ? null : "blue",
+          })
+        : null;
 
   const perf = report.performance;
   const perfLines: string[] = [];
@@ -802,7 +807,7 @@ function renderComputePage(document: Document, opts: RenderPageOptions): HTMLEle
 /** Light newcomer partner page (U6) upgraded with vintage robot mascot card. */
 function renderLightPartnerPage(document: Document, opts: RenderPageOptions): HTMLElement {
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
-  const showSaved = canDisplayCacheSavedUsd(classification, privacy);
+  const showUsd = canDisplayUsd(classification, privacy);
   const privacyActive = privacy.hideCost || privacy.maskNames;
   const topHarness = report.byHarness[0];
   const harnessSum = report.byHarness.reduce(
@@ -858,20 +863,14 @@ function renderLightPartnerPage(document: Document, opts: RenderPageOptions): HT
                   }),
                 )
               : null,
-            classification.cacheHitRatePercent !== null
+            showUsd && report.totals.costUsd > 0
               ? h(
                   document,
                   "div",
                   { className: "ar-partner-card__line" },
-                  `${fill(ctx.messages.lightCacheLine, {
-                    rate: formatAnnualPercent(classification.cacheHitRatePercent, 1),
-                  })}${
-                    showSaved
-                      ? ` (${fill(ctx.messages.cacheSavedLabel, {
-                          saved: formatAnnualUsd(report.totals.cacheSavedUsd),
-                        })})`
-                      : ""
-                  }`,
+                  fill(ctx.messages.equivalentCost, {
+                    cost: formatAnnualUsd(report.totals.costUsd),
+                  }),
                 )
               : null,
           ),

@@ -663,13 +663,14 @@ describe("notification controller", () => {
     expect(fake.shown).toHaveLength(1);
   });
 
-  it("registers Windows AUMID immediately during controller startup", async () => {
+  it("registers the Windows AUMID at startup without initializing the toast presenter while disabled", async () => {
     const setAppUserModelId = vi.fn();
     const registerWindowsAumid = vi.fn();
+    // In Electron this probe also registers a toast activator and can rewrite the
+    // installer's Start Menu link even before the first notification is shown.
+    const probe = vi.fn(() => true);
     class FakeElectronNotification {
-      static isSupported() {
-        return true;
-      }
+      static isSupported = probe;
       on() {
         return this;
       }
@@ -703,9 +704,20 @@ describe("notification controller", () => {
     expect(setAppUserModelId).toHaveBeenCalledWith(WINDOWS_APP_USER_MODEL_ID);
     expect(registerWindowsAumid).toHaveBeenCalledTimes(1);
 
-    // Subsequent permission request / enable remains idempotent
-    await controller.requestPermission();
+    // Startup, renderer synchronization and opening settings are passive reads.
+    expect((await controller.getState()).enabled).toBe(false);
+    expect((await controller.getState(true)).permission).toBe("prompt");
+    expect(probe).not.toHaveBeenCalled();
+
+    probe.mockReturnValueOnce(false);
+    expect(await controller.requestPermission()).toBe("unsupported");
+    expect((await controller.getState()).permission).toBe("unsupported");
+    expect(await controller.requestPermission()).toBe("granted");
     await controller.setEnabled(true);
+    // A previous grant must not mask a later loss of support while enabled.
+    probe.mockReturnValueOnce(false);
+    expect((await controller.getState()).permission).toBe("unsupported");
+    expect((await controller.getState()).permission).toBe("granted");
     expect(setAppUserModelId).toHaveBeenCalledTimes(1);
     expect(registerWindowsAumid).toHaveBeenCalledTimes(1);
   });

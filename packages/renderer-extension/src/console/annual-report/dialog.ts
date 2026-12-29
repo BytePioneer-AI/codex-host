@@ -1016,14 +1016,6 @@ export function createAnnualReportDialog(
         const latest = currentView();
         if (!latest?.report || !latest.classification) return;
         activeShareOverlay?.dispose();
-        const scopeLabel =
-          latest.remoteCount > 0
-            ? latest.selectedScope === ALL_ANNUAL_HOSTS_SCOPE
-              ? fill(messages.hostAllCount, {
-                  count: latest.mergedReadyCount || latest.hosts.length,
-                })
-              : latest.activeHostLabel
-            : undefined;
         activeShareOverlay = openAnnualReportShareOverlay({
           document,
           container: dialog,
@@ -1032,7 +1024,6 @@ export function createAnnualReportDialog(
           ctx: buildFormatContext(latest.report),
           theme,
           initialPrivacy: privacy,
-          ...(scopeLabel ? { scopeLabel } : {}),
           transport: shareTransport,
           initialStatus: prefetchedShareStatus,
           signal: currentSessionSignal,

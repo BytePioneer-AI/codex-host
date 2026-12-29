@@ -573,7 +573,7 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       dialog.open(2026);
       await flushMicrotasks();
 
-      // Switch to combined All Machines scope so multi-machine chips are rendered
+      // Switch to combined All Machines scope: totals merge cleanly without per-machine breakdown chips
       dialog.element.querySelector<HTMLButtonElement>('[data-annual-host="all"]')?.click();
 
       // Enable both privacy shields
@@ -585,7 +585,7 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
 
       let sawMaskedProject = false;
       let sawMaskedSession = false;
-      let sawMaskedMachine = false;
+      let sawMaskedRemoteBar = false;
       for (const dot of dots) {
         dot.click();
         const text = dialog.element.textContent ?? "";
@@ -597,13 +597,15 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
         expect(text).not.toContain("Studio-Vault");
         expect(text).not.toContain("核心项目 A");
         expect(text).not.toContain("远端主机 A");
+        expect(text).not.toContain("Peer Hub");
+        expect(dialog.element.querySelector(".ar-relay-chip.is-machine")).toBeNull();
         if (text.includes("se***po")) sawMaskedProject = true;
         if (text.includes("Co***te")) sawMaskedSession = true;
-        if (text.includes("Al***ro") || text.includes("St***lt")) sawMaskedMachine = true;
+        if (text.includes("St***lt")) sawMaskedRemoteBar = true;
       }
       expect(sawMaskedProject).toBe(true);
       expect(sawMaskedSession).toBe(true);
-      expect(sawMaskedMachine).toBe(true);
+      expect(sawMaskedRemoteBar).toBe(true);
 
       // Poster page renders privacy shield badge, anonymized bars, and triple mini-stubs
       dialog.element.querySelector<HTMLButtonElement>('[data-annual-dot="poster"]')?.click();

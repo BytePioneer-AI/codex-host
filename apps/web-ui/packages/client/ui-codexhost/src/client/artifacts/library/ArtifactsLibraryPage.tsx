@@ -789,6 +789,7 @@ export function ArtifactsLibraryPage({
         <div
           className={clsx(css.scroller, isStageOpen && css.scrollerReceded)}
           aria-hidden={isStageOpen || undefined}
+          inert={isStageOpen || undefined}
         >
           <div className={css.container}>
             <ArtifactLibraryHeader

@@ -469,6 +469,24 @@ describe("thread-handoff packer", () => {
       expect(autoBoundary.value.metadata.includedTurnNumbers).toEqual([1]);
     }
 
+    const recovered = buildThreadHandoffPackage({
+      sourceThreadId: "src",
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("codex"),
+      cwd: "/work",
+      turns: [...turns, makeTurn(4, "Try again", "Done")],
+    });
+    expect(recovered.ok).toBe(true);
+    if (recovered.ok) {
+      const { contextText, metadata } = recovered.value;
+      expect(metadata.includedTurnNumbers).toEqual([1, 2, 3, 4]);
+      expect(contextText).not.toContain("Turns: 4 completed");
+      expect(contextText).not.toContain("Recent Completed Turns");
+      expect(contextText).toContain("### Turn 2 [failed]");
+      expect(contextText).toContain("### Turn 3 [interrupted]");
+      expect(contextText).toContain("### Turn 4\n");
+    }
+
     for (const badId of ["turn-2", "turn-3"]) {
       expect(
         buildThreadHandoffPackage({

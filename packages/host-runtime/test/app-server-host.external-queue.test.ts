@@ -1090,6 +1090,52 @@ describe("External Thread follow-up queue", () => {
     },
   );
 
+  it("pauses a manual start when refusal cleanup fails across an autonomous completion", async () => {
+    const flush = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const fixture = createFixture({
+      queuePersistence: { loadAll: async () => [], save: () => {}, flush },
+    });
+    try {
+      const threadId = await startPiThread(fixture);
+      const session = fixture.adapter.sessions[0];
+      if (!session) throw new Error("Fake Session was not opened");
+      await fixture.host.handleClientRequest("thread/queue/add", {
+        threadId,
+        input: text("keep me"),
+        clientUserMessageId: "queued",
+      });
+      const cleanup = Promise.withResolvers<void>();
+      const write = Promise.withResolvers<void>();
+      vi.spyOn(session, "execute").mockImplementationOnce(async () => {
+        flush
+          .mockImplementationOnce(() => {
+            cleanup.resolve();
+            return write.promise;
+          })
+          .mockRejectedValueOnce(new Error("Disk full"));
+        return {
+          ok: false,
+          error: { code: "sessionBusy", message: "autonomous", retryable: true },
+        };
+      });
+      const response = fixture.host.handleClientRequest("thread/queue/start", { threadId });
+      await cleanup.promise;
+      const wake = hostTurnIdSchema.parse("queue-wake");
+      session.publishAutonomousTurn(wake, text("background"));
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", wake));
+      write.reject(new Error("Disk full"));
+      expect(await response).toMatchObject({
+        error: { code: -32072, message: "Cannot save queued input after refusal" },
+      });
+      expect((await fixture.host.clientSnapshot(threadId)).queue).toMatchObject({
+        pausedReason: "failed",
+        items: [{ clientUserMessageId: "queued" }],
+      });
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
   it("pauses the queue when turn.start returns sessionBusy without an autonomous Turn occupying the Thread", async () => {
     const fixture = createFixture();
     try {

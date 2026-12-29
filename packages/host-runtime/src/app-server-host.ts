@@ -13040,19 +13040,40 @@ export class AppServerHost {
     return occupied();
   }
 
-  async #resumeQueueAfterAutonomousTurn(
+  async #handleQueuedStartFailure(
     thread: ExternalThread,
     autonomousBefore: number,
     error: unknown,
-  ): Promise<boolean> {
-    if (!isUnacceptedSessionBusyError(error)) return false;
-    if (!(await this.#waitForAutonomousOccupation(thread, autonomousBefore))) return false;
-    // A failed or cancelled autonomous Turn can still pause the queue during projection.
-    const loopState = this.#outputLoopStates.get(thread);
-    while (loopState?.processing) await loopState.processing.catch(() => undefined);
-    // The queue may have been reordered during admission. Recheck its current head and guards.
-    void this.#startNextQueuedExternalTurn(thread);
-    return true;
+    source: "automatic" | "manual",
+  ): Promise<void> {
+    if (
+      isUnacceptedSessionBusyError(error) &&
+      (await this.#waitForAutonomousOccupation(thread, autonomousBefore))
+    ) {
+      // A failed or cancelled autonomous Turn can still pause the queue during projection.
+      const loopState = this.#outputLoopStates.get(thread);
+      while (loopState?.processing) await loopState.processing.catch(() => undefined);
+      // The queue may have been reordered during admission. Recheck its current head and guards.
+      void this.#startNextQueuedExternalTurn(thread);
+      return;
+    }
+    // Only take over failure handling for a manual start if an intervening autonomous
+    // Turn ended without pausing the queue while that start was in flight.
+    if (
+      source === "manual" &&
+      (thread.autonomousTurnSequence === autonomousBefore ||
+        this.#externalThreadBusy(thread) ||
+        this.#externalQueue.isPaused(thread.id))
+    )
+      return;
+    this.#diagnose(error, "Queued External Turn failed to start");
+    const reason = error instanceof ExternalSteerOutcomeUnknownError ? "outcome-unknown" : "failed";
+    if (this.#externalQueue.pause(thread.id, reason)) {
+      await this.#publishExternalQueue(thread.id).catch((failure) => this.#diagnose(failure));
+    }
+    if (!this.#externalThreadBusy(thread) && this.#externalQueue.isPaused(thread.id)) {
+      this.#notifyThreadIdle(thread.id);
+    }
   }
 
   async #startNextQueuedExternalTurn(
@@ -13090,16 +13111,7 @@ export class AppServerHost {
       });
       started.gate.resolve();
     } catch (error) {
-      if (await this.#resumeQueueAfterAutonomousTurn(thread, autonomousBefore, error)) return;
-      this.#diagnose(error, "Queued External Turn failed to start");
-      const reason =
-        error instanceof ExternalSteerOutcomeUnknownError ? "outcome-unknown" : "failed";
-      if (this.#externalQueue.pause(thread.id, reason)) {
-        await this.#publishExternalQueue(thread.id);
-      }
-      if (!this.#externalThreadBusy(thread) && this.#externalQueue.isPaused(thread.id)) {
-        this.#notifyThreadIdle(thread.id);
-      }
+      await this.#handleQueuedStartFailure(thread, autonomousBefore, error, "automatic");
     }
   }
 
@@ -13226,7 +13238,7 @@ export class AppServerHost {
         const autonomousBefore = thread.autonomousTurnSequence;
         const started = await this.#startQueuedExternalTurn(thread, itemId).catch(
           async (error: unknown) => {
-            await this.#resumeQueueAfterAutonomousTurn(thread, autonomousBefore, error);
+            await this.#handleQueuedStartFailure(thread, autonomousBefore, error, "manual");
             throw error;
           },
         );

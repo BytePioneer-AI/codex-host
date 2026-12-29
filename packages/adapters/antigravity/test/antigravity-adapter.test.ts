@@ -4388,7 +4388,7 @@ describe("Antigravity foreground native commits", () => {
     }
   });
 
-  it.each(["no write", "unreadable"])(
+  it.each(["no write", "unreadable", "context-only reply"])(
     "does not fabricate an identity or drop substantive output as ephemeral for success with %s",
     async (mode) => {
       const { outputs, transport, db } = await setup();
@@ -4396,7 +4396,10 @@ describe("Antigravity foreground native commits", () => {
         if (mode === "unreadable") db.exec("ALTER TABLE steps RENAME TO unavailable_steps");
         required(transport.handler).onEvent({
           type: "agent.text",
-          text: "output is not a boundary",
+          text:
+            mode === "context-only reply"
+              ? "CHARACTER_LIMIT_HINT\nuser\n<USER_REQUEST>\ntask\n</USER_REQUEST>"
+              : "output is not a boundary",
         });
         transport.result.resolve({ stopReason: "end_turn" });
         await completed(outputs);

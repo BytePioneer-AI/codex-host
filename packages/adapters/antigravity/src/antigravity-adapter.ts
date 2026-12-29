@@ -364,6 +364,7 @@ interface ActiveTurn {
   promptChain?: Promise<AntigravityPromptResult>[];
   firstOutputAtMs?: number;
   hasToolCalls?: boolean;
+  hasRawReply?: boolean;
   dbPath?: string;
   compactionAfterStep?: number;
   compactionDbFingerprint?: string | undefined;
@@ -2308,7 +2309,10 @@ export class AntigravitySession implements HarnessSession {
       }
       this.#emit({ type: "item.started", turnId: turn.turnId, item: { ...item } });
     }
-    if (item.type === "agentMessage") text = turn.openReplies.get(item)!.append(text);
+    if (item.type === "agentMessage") {
+      if (text.trim()) turn.hasRawReply = true;
+      text = turn.openReplies.get(item)!.append(text);
+    }
     this.#appendDelta(turn, item, text);
   }
   #appendDelta(turn: ActiveTurn, item: NonNullable<ActiveTurn["textItem"]>, text: string): void {
@@ -2512,15 +2516,11 @@ export class AntigravitySession implements HarnessSession {
     }
     turn.ended = true;
     this.#active = undefined;
-    const hasSubstantiveOutput =
-      turn.hasToolCalls === true ||
-      turn.emittedCompactions.size > 0 ||
-      turn.replyItems.some((item) => item.text.trim().length > 0);
     const identityPending =
       !nativeTurnRef &&
       outcome.status === "succeeded" &&
       options?.preservePendingIdentity === true &&
-      hasSubstantiveOutput;
+      (turn.hasToolCalls === true || turn.emittedCompactions.size > 0 || turn.hasRawReply === true);
     this.#emit({
       type: "turn.completed",
       turnId: turn.turnId,

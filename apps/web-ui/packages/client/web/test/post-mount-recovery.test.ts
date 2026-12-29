@@ -446,6 +446,35 @@ describe("installPostMountRecovery", () => {
     disposeThird();
   });
 
+  it.each([false, true])(
+    "keeps a mounted conversation usable when its importer handles a preload failure (prior reload: %s)",
+    async (reloaded) => {
+      vi.useFakeTimers();
+      const h = createHarness();
+      if (reloaded) h.sessionData.set(PRELOAD_RECOVERY_STORAGE_KEY, "1");
+      const dispose = installPostMountRecovery({
+        container: h.container,
+        document: h.doc,
+        window: h.win,
+      });
+      const payload = new TypeError("Importing a module script failed.");
+      // Vite only rethrows to the importer's catch when the event isn't canceled.
+      const preload = h.emitWindowEvent("vite:preloadError", { payload });
+      const unrelated = h.emitWindowEvent("unhandledrejection", {
+        reason: new TypeError(payload.message),
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(h.deletedCaches).toEqual([]);
+      expect(h.swMessages).toEqual([]);
+      expect(h.reloadCount).toBe(0);
+      expect(findById(h.documentElement, POST_MOUNT_RECOVERY_OVERLAY_ID)).toBeNull();
+      expect(h.sessionData.has(PRELOAD_RECOVERY_STORAGE_KEY)).toBe(reloaded);
+      expect(preload.prevented).toBe(false);
+      expect(unrelated.prevented).toBe(false);
+      dispose();
+    },
+  );
+
   it("prefers native hardReload on mobile/android bridges, clears preload flag on manual reload, and logs diagnostic payload", async () => {
     vi.useFakeTimers();
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -460,7 +489,7 @@ describe("installPostMountRecovery", () => {
         hardReload: mobileHardReload,
       };
 
-      // Auto-recovery on first preload error invokes native hardReload instead of location.reload().
+      // An uncaught import rejection invokes native hardReload instead of location.reload().
       const first = createHarness({ sessionData: sharedSession, mobileBridge });
       const disposeFirst = installPostMountRecovery({
         container: first.container,
@@ -469,6 +498,7 @@ describe("installPostMountRecovery", () => {
       });
       const payload = new TypeError("Importing a module script failed.");
       first.emitWindowEvent("vite:preloadError", { payload });
+      first.emitWindowEvent("unhandledrejection", { reason: payload });
       await vi.runAllTimersAsync();
       expect(errorSpy).toHaveBeenCalledWith("codexhost preload error", payload);
       expect(mobileHardReload).toHaveBeenCalledTimes(1);
@@ -485,6 +515,7 @@ describe("installPostMountRecovery", () => {
         window: second.win,
       });
       second.emitWindowEvent("vite:preloadError", { payload });
+      second.emitWindowEvent("error", { error: payload });
       await vi.runAllTimersAsync();
       const overlay = findById(second.documentElement, POST_MOUNT_RECOVERY_OVERLAY_ID);
       expect(overlay).not.toBeNull();
@@ -499,7 +530,10 @@ describe("installPostMountRecovery", () => {
 
       // Compatibility alias __codexhostAndroidHostSwitcher.hardReload is also honored.
       const androidHardReload = vi.fn();
-      const third = createHarness({ androidBridge: { hardReload: androidHardReload } });
+      const third = createHarness({
+        initialChildren: 0,
+        androidBridge: { hardReload: androidHardReload },
+      });
       const disposeThird = installPostMountRecovery({
         container: third.container,
         document: third.doc,
@@ -550,7 +584,9 @@ describe("installPostMountRecovery", () => {
       release();
 
       // Once outside the optional preload scope, a fatal chunk error still triggers normal recovery.
-      const fatal = h.emitWindowEvent("vite:preloadError", { payload: new Error("fatal chunk") });
+      const reason = new Error("fatal chunk");
+      h.emitWindowEvent("vite:preloadError", { payload: reason });
+      const fatal = h.emitWindowEvent("unhandledrejection", { reason });
       expect(fatal.prevented).toBe(true);
       await vi.runAllTimersAsync();
       expect(h.reloadCount).toBe(1);

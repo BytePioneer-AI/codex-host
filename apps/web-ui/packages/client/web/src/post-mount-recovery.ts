@@ -5,7 +5,7 @@
  * Pre-boot recovery (`boot-recovery.ts`) intentionally disconnects as soon as
  * `#root` renders its first child so normal runtime DOM mutations carry zero
  * pre-boot overhead. Two post-mount failure modes remain:
- * 1. Dynamic ESM chunk 404 / MIME mismatch after a server upgrade (`vite:preloadError`),
+ * 1. Unhandled dynamic ESM chunk 404 / MIME mismatch after a server upgrade (`vite:preloadError`),
  *    which happens when a cached shell tries to lazy-load a retired chunk.
  * 2. Uncaught runtime failures that unmount the entire React tree after mount,
  *    leaving `#root` empty (`childElementCount === 0`) with no visible controls.
@@ -421,11 +421,8 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
     scheduleEmptyCheck();
   };
 
-  const onPreloadError = (event: Event) => {
+  const recoverPreload = (event: Event) => {
     if (disposed || unloading || preloadRecovering) return;
-    console.error("codexhost preload error", (event as { payload?: unknown }).payload ?? event);
-    // Let optional, degradable chunks reject to their local ErrorBoundary instead of taking over the viewport.
-    if (isOptionalChunkPreloadActive(win)) return;
     event.preventDefault?.();
     preloadRecovering = true;
     clearEmptyTimer();
@@ -448,6 +445,35 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
     renderRecoveryOverlay(doc, win, "preload-error", cacheClearTimeoutMs, {
       onDismiss: dismissPreloadOverlay,
     });
+  };
+
+  const preloadErrors = new WeakSet<object>();
+  const onPreloadError = (event: Event) => {
+    if (disposed || unloading || preloadRecovering) return;
+    const payload = (event as { payload?: unknown }).payload;
+    console.error("codexhost preload error", payload ?? event);
+    if (isOptionalChunkPreloadActive(win)) return;
+    // Canceling Vite's event swallows the rejection before the importer can fall back.
+    // On a mounted page, escalate only if that same error escapes to the window.
+    if (
+      options.container.childElementCount > 0 &&
+      payload !== null &&
+      typeof payload === "object"
+    ) {
+      preloadErrors.add(payload);
+      return;
+    }
+    recoverPreload(event);
+  };
+
+  const onUnhandledPreload = (event: Event) => {
+    const error: unknown =
+      event.type === "error"
+        ? (event as ErrorEvent).error
+        : (event as PromiseRejectionEvent).reason;
+    if (error !== null && typeof error === "object" && preloadErrors.delete(error)) {
+      recoverPreload(event);
+    }
   };
 
   const onVisibilityChange = () => {
@@ -496,6 +522,8 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
   }
 
   win.addEventListener("vite:preloadError", onPreloadError);
+  win.addEventListener("error", onUnhandledPreload);
+  win.addEventListener("unhandledrejection", onUnhandledPreload);
   win.addEventListener("pagehide", onPageHide);
   win.addEventListener("pageshow", onPageShow);
   win.addEventListener("beforeunload", onBeforeUnload);
@@ -515,6 +543,8 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
       observer = null;
     }
     win.removeEventListener("vite:preloadError", onPreloadError);
+    win.removeEventListener("error", onUnhandledPreload);
+    win.removeEventListener("unhandledrejection", onUnhandledPreload);
     win.removeEventListener("pagehide", onPageHide);
     win.removeEventListener("pageshow", onPageShow);
     win.removeEventListener("beforeunload", onBeforeUnload);

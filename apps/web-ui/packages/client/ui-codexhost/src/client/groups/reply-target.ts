@@ -435,10 +435,7 @@ export function serializeMentionDraft(
     for (const member of candidates) register(member.handle, member.memberId);
   }
   tokens.sort((a, b) => b.length - a.length);
-  const pattern = new RegExp(
-    `(^|[^A-Za-z0-9_+./@-])@(!?)(${tokens.map(escapeRegex).join("|")})`,
-    "giu",
-  );
+  const pattern = new RegExp(`@(!?)(${tokens.map(escapeRegex).join("|")})`, "giu");
 
   let output = "";
   let cursor = 0;
@@ -448,13 +445,16 @@ export function serializeMentionDraft(
       offset += segment.raw.length;
       continue;
     }
-    for (const match of maskGroupMentionLinks(segment.text).matchAll(pattern)) {
-      const prefix = match[1] ?? "";
-      const mentionStart = match.index + prefix.length;
-      const steer = match[2] === "!";
+    const masked = maskGroupMentionLinks(segment.text);
+    for (const match of masked.matchAll(pattern)) {
+      const mentionStart = match.index;
+      // Check the boundary without consuming it: adjacent mentions such as
+      // `@小明@小红` must both be recognized on Safari 15 (no lookbehind).
+      if (mentionStart > 0 && /[A-Za-z0-9_+./@-]/.test(masked[mentionStart - 1]!)) continue;
+      const steer = match[1] === "!";
       if (steer && isEscapedGroupMention(segment.text, mentionStart)) continue;
-      const label = match[3]!;
-      const end = match.index + match[0].length;
+      const label = match[2]!;
+      const end = mentionStart + match[0].length;
       const nextChar = segment.text[end];
       if (
         isAsciiWordChar(label.at(-1)) &&

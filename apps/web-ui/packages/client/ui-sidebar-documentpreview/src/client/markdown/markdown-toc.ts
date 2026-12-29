@@ -39,39 +39,79 @@ const SETEXT_UNDERLINE_RE = /^[ ]{0,3}(=+|-+)[ \t]*$/u;
 const BLOCKQUOTE_RE = /^[ ]{0,3}>/u;
 const LIST_OR_RULE_RE = /^[ ]{0,3}(?:[-*+][ \t]+|\d{1,9}[.)][ \t]+|(?:[*_-][ \t]*){3,}$)/u;
 
+/**
+ * Replace global matches while testing the preceding character without consuming it.
+ * Used in place of RegExp lookbehind assertions, which Safari 15 does not support.
+ */
+function replaceWithPreviousCheck(
+  input: string,
+  pattern: RegExp,
+  isBlockedPrevious: (previous: string) => boolean,
+  replace: (match: RegExpExecArray) => string,
+): string {
+  let output = "";
+  let cursor = 0;
+  let searchFrom = 0;
+  while (searchFrom <= input.length) {
+    pattern.lastIndex = searchFrom;
+    const match = pattern.exec(input);
+    if (match === null) break;
+    const start = match.index;
+    if (start > 0 && isBlockedPrevious(input[start - 1]!)) {
+      // Retry from the next character so overlapping candidates can still match.
+      searchFrom = start + 1;
+      continue;
+    }
+    output += input.slice(cursor, start) + replace(match);
+    cursor = start + match[0].length;
+    searchFrom = cursor;
+  }
+  return output + input.slice(cursor);
+}
+
+const blockedByBackslash = (previous: string): boolean => previous === "\\";
+const blockedByWordOrBackslash = (previous: string): boolean => /[\p{L}\p{N}_\\]/u.test(previous);
+
 /** Strip common inline Markdown formatting so TOC labels read cleanly. */
 export function stripInlineMarkdown(raw: string): string {
   // Code spans are set aside: `__init__` is literal text, not emphasis.
   const code: string[] = [];
-  return (
-    raw
-      .replace(/`([^`]+)`/gu, (_, text: string) => `\u0000${code.push(text) - 1}\u0000`)
-      .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
-      .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
-      .replace(/\[([^\]]+)\]\[[^\]]*\]/gu, "$1")
-      .replace(
-        /(^|[^\\])\*\*(?=\S)(.*?[^\s\\])\*\*/gu,
-        (_: string, prefix: string, text: string) => prefix + text,
-      )
-      .replace(
-        /(^|[^\\])\*(?=\S)(.*?[^\s\\])\*/gu,
-        (_: string, prefix: string, text: string) => prefix + text,
-      )
-      // Underscores inside a word, as in `foo_bar_baz`, are not emphasis.
-      .replace(
-        /(^|[^\p{L}\p{N}_\\])__(?=\S)(.*?[^\s\\])__(?![\p{L}\p{N}])/gu,
-        (_: string, prefix: string, text: string) => prefix + text,
-      )
-      .replace(
-        /(^|[^\p{L}\p{N}_\\])_(?=\S)(.*?[^\s\\])_(?![\p{L}\p{N}_])/gu,
-        (_: string, prefix: string, text: string) => prefix + text,
-      )
-      .replace(/~~(.*?)~~/gu, "$1")
-      .replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/gu, "$1")
-      .replace(/\u0000(\d+)\u0000/gu, (_, index: string) => code[Number(index)] ?? "")
-      .replace(/\s+/gu, " ")
-      .trim()
+  let text = raw
+    .replace(/`([^`]+)`/gu, (_, span: string) => `\u0000${code.push(span) - 1}\u0000`)
+    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/gu, "$1");
+  text = replaceWithPreviousCheck(
+    text,
+    /\*\*(?=\S)(.*?[^\s\\])\*\*/gu,
+    blockedByBackslash,
+    (match) => match[1]!,
   );
+  text = replaceWithPreviousCheck(
+    text,
+    /\*(?=\S)(.*?[^\s\\])\*/gu,
+    blockedByBackslash,
+    (match) => match[1]!,
+  );
+  // Underscores inside a word, as in `foo_bar_baz`, are not emphasis.
+  text = replaceWithPreviousCheck(
+    text,
+    /__(?=\S)(.*?[^\s\\])__(?![\p{L}\p{N}])/gu,
+    blockedByWordOrBackslash,
+    (match) => match[1]!,
+  );
+  text = replaceWithPreviousCheck(
+    text,
+    /_(?=\S)(.*?[^\s\\])_(?![\p{L}\p{N}_])/gu,
+    blockedByWordOrBackslash,
+    (match) => match[1]!,
+  );
+  return text
+    .replace(/~~(.*?)~~/gu, "$1")
+    .replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/gu, "$1")
+    .replace(/\u0000(\d+)\u0000/gu, (_, index: string) => code[Number(index)] ?? "")
+    .replace(/\s+/gu, " ")
+    .trim();
 }
 
 /** Generate a readable slug that preserves Unicode letters/digits (including CJK). */

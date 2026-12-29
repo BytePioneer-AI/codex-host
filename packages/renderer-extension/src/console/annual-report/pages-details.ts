@@ -275,6 +275,7 @@ export function renderReasoningPage(document: Document, opts: RenderPageOptions)
   const { report, classification, ctx, theme, privacy, pageNumber } = opts;
   const isNight = theme === "night";
   const privacyActive = privacy.hideCost || privacy.maskNames;
+  const showUsd = canDisplayUsd(classification, privacy);
   const reasoningModels = report.byModel
     .filter((m) => m.reasoningTokens > 0)
     .sort((a, b) => b.reasoningTokens - a.reasoningTokens)
@@ -400,18 +401,29 @@ export function renderReasoningPage(document: Document, opts: RenderPageOptions)
             { className: "ar-epics-list" },
             ...epics.map((session, idx) => {
               const duration = formatAnnualDuration(session.durationMs, ctx.locale);
-              const meta =
+              const baseMeta =
                 session.contextUsagePercent !== undefined
                   ? fill(ctx.messages.epicMeta, {
                       duration,
                       models: Math.max(1, session.models.length),
                       ctx: formatAnnualPercent(session.contextUsagePercent, 0),
                     })
-                  : fill(ctx.messages.epicMetaTurns, {
-                      duration,
-                      turns: formatAnnualInteger(session.turns ?? session.requests, ctx.locale),
-                      requests: formatAnnualInteger(session.requests, ctx.locale),
-                    });
+                  : session.turns !== undefined &&
+                      session.turns > 0 &&
+                      session.turns !== session.requests
+                    ? fill(ctx.messages.epicMetaTurns, {
+                        duration,
+                        turns: formatAnnualInteger(session.turns, ctx.locale),
+                        requests: formatAnnualInteger(session.requests, ctx.locale),
+                      })
+                    : fill(ctx.messages.epicMetaRequests, {
+                        duration,
+                        requests: formatAnnualInteger(session.requests, ctx.locale),
+                      });
+              const meta =
+                showUsd && session.costUsd > 0
+                  ? `${baseMeta} · ${formatAnnualUsd(session.costUsd)}`
+                  : baseMeta;
               return h(
                 document,
                 "li",

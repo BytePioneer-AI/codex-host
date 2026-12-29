@@ -20,7 +20,7 @@ Codex 的 Fast 选项仅在官方 `model/list` 为当前 Model 的 `serviceTiers
 
 选择器在官方程序可用时只显示一个“Codex”，首次发送创建官方 Thread，Desktop 使用同一身份；不可用时不显示 Codex，其他 Harness 不受影响。无项目时由 Host 分配默认生成目录，Web 不自行分配。官方历史直接以官方 Thread 显示。已有外部映射按普通列表规则处理，可能与官方历史重复；列表可见不保证对应 Harness 可用或可续聊。
 
-本节描述本机共享 Host 的原生目录。Desktop 已有 SSH／Remote Control 主机通过上文的远程会话目录独立聚合并按 Host 路由；Relay、Tailscale 和局域网仅提供浏览器到 Web 的访问通道。
+本节描述本机共享 Host 的原生目录。Desktop 已有 SSH、Remote Control 和 WSL 主机通过上文的远程会话目录独立聚合并按 Host 路由；Relay、Tailscale 和局域网仅提供浏览器到 Web 的访问通道。
 
 ### Web 新建会话标题
 
@@ -73,6 +73,8 @@ iOS/iPadOS 主屏幕模式通过 `display-mode: standalone` 与 `-webkit-touch-c
 独立原生桌面壳（`apps/desktop-shell`）为 macOS 与 Windows 提供统一的窗口整体缩放（通过 Electron `webContents.setZoomFactor` 并在主窗口拦截框架默认缩放快捷键），由壳层集中维护单一缩放档位（`50% / 67% / 75% / 80% / 90% / 100% / 110% / 125% / 150% / 175% / 200%`，默认 `100%`）。当前档位通过原子写入在后台串行合并持久化到数据目录下的 `desktop-shell-zoom-v1.json`（Unix 权限 `0600`，数值未变化时跳过落盘，退出时同步冲刷在途写入），读取损坏或越界内容时自动回退至 `100%` 并在主窗口显示前应用；内置引导／加载页通过导航 URL 参数（`zoom=<percent>`）直接获取当前倍率，实时 Web 页按本次进程启动编号（`bootId`）校验同源本地缓存并在缺失时回退至启动倍率，随后再与壳层按单调版本号对齐，避免冷启动、重连加载与同源刷新时的首帧避让跳动（同一进程内切换 Web 端口到新源时回落到异步同步）。窗口缩放不支持鼠标滚轮与触控板捏合触发（保留页面内图片与文档预览各自的滚轮／捏合行为）。
 
 独立原生桌面壳（`apps/desktop-shell`）在 macOS 的「设置 → 通用」提供「在菜单栏显示图标」开关（默认开启），开关状态原子持久化到数据目录下的 `desktop-shell-menu-bar-v1.json`（Unix 权限 `0600`，缺失或损坏时回退为显示），实时 Web 主窗口仅在 macOS 且页面位于本机 `homeOrigin` 时注入 `window.__codexhostMenuBarIcon` 桥接（独立会话窗口与远端 Peer 页面不注入），经 `menu_bar_icon_get` / `menu_bar_icon_set`（仅允许本机回环 `home_web` 主窗口调用）读取与切换。关闭后销毁菜单栏常驻托盘图标并保留 macOS 应用菜单（「设置…」与「退出」仍可用）；在无可见窗口时保持 `Regular` 激活策略以保留 Dock 图标，用户仍可从 Dock、Spotlight／启动器、应用菜单或 `codexhost` CLI 重新唤起窗口和退出应用。Windows／Linux 与浏览器 Web 端始终显示托盘且不显示该设置行。
+
+独立原生桌面壳（`apps/desktop-shell`）在 macOS 默认开启「退出前按两次 ⌘Q 确认」（`Warn Before Quitting (⌘Q)`）：首次按下 `⌘Q` 时显示浮层提示并进入 2 秒确认窗口，窗口内再次按下 `⌘Q` 立即退出，超时未按则自动淡出提示并复位；该开关位于 macOS 应用菜单中，状态原子持久化到数据目录下的 `desktop-shell-quit-confirm-v1.json`（Unix 权限 `0600`，缺失或损坏时回退为开启）。鼠标点击应用菜单「退出」、从托盘菜单退出、关闭该开关以及 Windows／Linux 平台均直接退出，不触发确认；进入退出流程后再次按 `⌘Q` 也不会重新置位或再次弹出提示。
 
 - **统一快捷键体系**：macOS 使用 `⌘=` / `⌘-` / `⌘0`，Windows 使用 `Ctrl+=` / `Ctrl+-` / `Ctrl+0`，并同步支持数字小键盘（`NumpadAdd` / `NumpadSubtract` / `Numpad0`）以及德语、JIS 等布局的 `+` / `-` / `0` / `=` 字符输入（按输入字符优先、非 `Shift` 物理键兜底的规则匹配，快捷键速查表沿用与其余命令一致的 US 键帽展示）。实时 Web 界面通过 `shortcuts` 固定命令机制（`shell.zoom.in` / `shell.zoom.out` / `shell.zoom.reset`）完成仲裁、冲突占位与快捷键速查展示，尊重输入法组合态、死键、`AltGraph` 与事件消费状态。为保证冲突检测可见、不隐形劫持已有快捷键，非预留物理键的字符匹配仅在该物理组合未绑定其他命令时生效：在德语、西班牙语、意大利语、葡萄牙语、北欧等布局中，物理 `Slash` 键产出 `-` 且默认绑定为「快捷键速查」（`Ctrl/⌘ + /`），按该键优先打开快捷键速查，用户可通过数字小键盘（`NumpadSubtract`）、设置中的「界面缩放」下拉菜单，或在快捷键速查中改绑／清除「快捷键速查」绑定以释放该键缩小界面。长按快捷键（`repeat`）仅消费事件而不连续缩放；焦点位于 `iframe` 内部时按键不会冒泡到宿主文档，不触发窗口缩放。内置启动／加载页仅按 `APP_ORIGIN` 在独立分支处理同类按键，避免双触发。
 - **顶部气泡与窗口栏避让**：快捷键触发缩放时在视口顶部居中显示半透明比例药丸（不拦截指针、单一 `role="status"` 区域并在淡出后清空文本），按当前 `--dsh-shell-zoom` 反向保持视觉字号与间距稳定，并以 `calc(var(--dsh-frame-top-clearance, 48px) + 16px / var(--dsh-shell-zoom, 1))` 在不同倍率与全屏状态下避让顶部拖动条与标题栏。macOS 通过非全屏态派生变量 `--dsh-mac-lights-end` 与 `--dsh-mac-lights-bottom` 对原生红绿灯周围留白及侧栏品牌行上边距做反比补偿（低倍率下不遮挡红绿灯，同时保持侧栏切换键在展开／收起时竖向位置固定）；Windows 标题栏在低于 `100%` 倍率时对高度与右上角窗口按钮做反比补偿（保持不小于原生 `36px` 拖动高度与 `46×36` 按钮视觉尺寸），高于 `100%` 时随页面同步放大以保持标题栏内侧栏按钮居中不裁切。极小窗口（如最小宽度下放大至 `200%`）使容器宽度低于 `640 CSS px` 时与浏览器行为一致进入窄屏抽屉布局，红绿灯避让仍保持生效。
@@ -158,19 +160,23 @@ Web 监管进程异常退出（崩溃或被强制结束）而其 Node 子进程�
 
 远程命令和文件审批复用 Web 的本地化审批组件，正文只展示命令、工作目录、文件路径和原因，不展示传输标识。远程工作区既不能作为本地工作区排序的拖动源，也不能作为放置目标。
 
-Web 主列表合并当前 Codex Desktop 已知的 SSH / official Remote Control 连接上的未归档 Thread。侧栏项目显示原生主机名称与连接状态，本机项目显示“本机”；会话标题保持原名，最近列表及搜索结果也携带远程主机标识。引用保留 `{hostId, threadId}`；浏览器 Session ID 使用 `web-remote:` 加该二元组的 base64url 编码，因此不同主机上的同名 Thread 与本机 Thread 不会合并。此能力需要包含远程会话 Controller API 的 codexhost Desktop 正在运行；独立本机 Host 的运行不代表 Desktop 远程连接可用。
+Web 主列表合并当前 Codex Desktop 已知的 SSH、官方 Remote Control 和 WSL 连接上的未归档 Thread。侧栏项目显示原生主机名称与连接状态，本机项目显示“本机”；会话标题保持原名，最近列表及搜索结果也携带远程主机标识。引用保留 `{hostId, threadId}`；浏览器 Session ID 使用 `web-remote:` 加该二元组的 base64url 编码，因此不同主机上的同名 Thread 与本机 Thread 不会合并。此能力需要包含远程会话 Controller API 的 codexhost Desktop 正在运行；独立本机 Host 的运行不代表 Desktop 远程连接可用。
 
-Web 读取 Launcher 的私有本机 runtime descriptor，经已有 nonce 鉴权的 loopback Controller 通道访问 Desktop 原生 manager，不创建连接配置、不复制远程凭据、不修改网络设置。发现过程读取原生 SSH/RC 目录，展示已配置但离线的主机。Controller 就绪后及既有监测周期复用同一恢复入口，不依赖打开 Web 列表；仅对原生 autoConnect 已启用且处于 disconnected 的连接请求恢复，合并进行中的尝试。原生调用明确失败且仍断开时，按 5、10、20、30 秒间隔退避，最长间隔 30 秒；不打开被用户禁用的连接，不重复连接已连接或连接中的主机，不重试结果未知的恢复请求。Relay、Tailscale 只解决浏览器到 Web 的入站访问，不提供远程主机目录。
+Web 读取 Launcher 的私有本机 runtime descriptor，经已有 nonce 鉴权的 loopback Controller 通道访问 Desktop 原生 manager，不创建连接配置、不复制远程凭据、不修改网络设置。发现过程读取原生 SSH、Remote Control 和 WSL 连接目录，展示已配置但离线的主机。Controller 就绪后及既有监测周期复用同一恢复入口，不依赖打开 Web 列表；仅对原生 autoConnect 已启用且处于 disconnected 的连接请求恢复，合并进行中的尝试。原生调用明确失败且仍断开时，按 5、10、20、30 秒间隔退避，最长间隔 30 秒；不打开被用户禁用的连接，不重复连接已连接或连接中的主机，不重试结果未知的恢复请求。Relay、Tailscale 只解决浏览器到 Web 的入站访问，不提供远程主机目录。
+
+Windows 上，先在官方 Codex Desktop 的「设置 → 连接 → WSL」连接发行版，并在该连接下添加项目。Web 通过原生 `remote-wsl:<发行版>` 管理器读取历史和发送文本，已登记的项目可按发行版的默认配置新建 Codex 会话。无需开启 SSH 或在 WSL 内安装 codexhost。WSL 项目不提供外部 Harness、模型切换、用量查询或 SSH 文件隧道。连接和自动连接偏好仍由 Desktop 管理，Web 不会将 WSL 写入 SSH 配置。
+
+对于仅运行原生 Codex 的 Desktop SSH 主机，已有会话的历史读取和文本续聊也不依赖远端 codexhost。SSH 项目新建会话时的 Harness 和模型选择仍需要远端 codexhost。
 
 Linux 的 Web 与 Desktop 环境不同时，发现过程还检查当前用户标准 `/run/user/<uid>` 和 state 目录；每个候选都必须通过私有文件、所属用户和 Launcher 存活校验。存在多个不同的有效描述文件时拒绝选择。可为 Web 显式设置 `CODEXHOST_DESKTOP_RUNTIME_DESCRIPTOR` 为 Desktop 的私有 `desktop-runtime-v1.json` 绝对路径；发现失败会给出该诊断，不记录 nonce。选择在派发前完成，失去回执后不会换候选重发。
 
 本机列表立即返回，远程目录在后台刷新并发布列表差量。侧栏归档/撤销使用原生远程归档操作，确认后合并本机与远程归档集合并广播给其他浏览器；已确认的远程归档行保留到本次 Web 进程结束，以便目录刷新后仍能撤销。远程归档状态不写入本机历史；完整远程归档目录的重新发现尚不提供。消息文本 `prompt.text` 最多为 8000 个 UTF-16 代码单元；发送前还会按完整 JSON 请求的 UTF-8 字节数（含转义、nonce 和分隔符）校验 16 KiB Controller 上限，两项限制均适用。超限提示缩短消息，不报告为已派发后的未知结果。
 
-支持读取会话、文本续聊、停止当前 Turn、改名、归档，以及 manager 提供原生 pending request 和 responder 时的命令/文件变更审批（允许一次、拒绝）。请求携带原生 ID，owner 和鉴权由所属远端连接的原生 manager 保持。缺少原生审批方法的旧 manager 或其他交互类型会提示回 Desktop 操作。此 Desktop SSH 路径的原生 Codex Thread 支持模型与思考等级切换；Web 无法确认其原生权限状态与写入能力，因此隐藏权限切换入口。通过 [远端 Peer](multi-remote-peers.md) 连接的已有原生 Codex Thread 则可在所属 Host 提供可选权限档案并确认当前权限模式后切换。远程 external Thread 的配置支持取决于所属 Harness 的原生能力。终端、本机路径打开、fork 和编辑历史仍需在 Desktop 处理。远程项目来自 Desktop 保存的 remote-projects，按 hostId+项目 ID 隔离；归属优先使用原生项目分配，其次在该主机已登记项目的路径范围内匹配，未匹配的会话保留在对应主机分组。已登记的项目支持在所属 Host 新建会话，未匹配项目的主机分组仅用于导航。远程路径始终由远端处理。
+支持读取会话、文本续聊、停止当前 Turn、改名、归档，以及 manager 提供原生 pending request 和 responder 时的命令/文件变更审批（允许一次、拒绝）。请求携带原生 ID，owner 和鉴权由所属远端连接的原生 manager 保持。缺少原生审批方法的旧 manager 或其他交互类型会提示回 Desktop 操作。Desktop SSH 远端提供 codexhost 配置接口时，原生 Codex Thread 支持模型与思考等级切换；Web 无法确认其原生权限状态与写入能力，因此隐藏权限切换入口。通过 [远端 Peer](multi-remote-peers.md) 连接的已有原生 Codex Thread 则可在所属 Host 提供可选权限档案并确认当前权限模式后切换。远程 external Thread 的配置支持取决于所属 Harness 的原生能力。终端、本机路径打开、fork 和编辑历史仍需在 Desktop 处理。远程项目来自 Desktop 保存的 remote-projects，按 hostId+项目 ID 隔离；归属优先使用原生项目分配，其次在该主机已登记项目的路径范围内匹配，未匹配的会话保留在对应主机分组。已登记的项目支持在所属 Host 新建会话，未匹配项目的主机分组仅用于导航。远程路径始终由远端处理。
 
 已连接的 Desktop SSH 项目支持在消息中点击文件链接预览 PDF、图片和文本，右键选择「另存为…」保存到浏览器或独立端所在的设备。支持系统保存对话框时可自选位置，否则沿用现有下载流程。在输入框选择文件、粘贴图片或拖入文件，附件会上传到远端 Web 数据目录下的 `attachments`。新会话的首条消息和续聊都通过原 Desktop 连接发送，使用远端绝对路径。附件路径和说明计入上述消息长度限制。
 
-首次访问文件时，Web 按 Desktop 当前登记的主机配置调用本机 OpenSSH，要求可免交互登录，且远端支持 `codexhost web ssh-handshake --json` 和对应的工作区文件或附件接口。握手按需启动远端 Web，上传需要远端使用 POSIX 数据目录。文件隧道只监听本机回环地址，按连接复用，主机离线或连接更换时关闭。不会新增 Peer 或改动会话归属。连接失败或远端不支持时提示错误，禁止在本机解析远端路径。此功能不适用于 Desktop Remote Control 会话。
+首次访问文件时，Web 按 Desktop 当前登记的主机配置调用本机 OpenSSH，要求可免交互登录，且远端支持 `codexhost web ssh-handshake --json` 和对应的工作区文件或附件接口。握手按需启动远端 Web，上传需要远端使用 POSIX 数据目录。文件隧道只监听本机回环地址，按连接复用，主机离线或连接更换时关闭。不会新增 Peer 或改动会话归属。连接失败或远端不支持时提示错误，禁止在本机解析远端路径。此功能不适用于 Desktop Remote Control 或 WSL 会话。
 
 Web 在「设置 → 通用 → 繁忙时的发送行为」保存自己的发送偏好。运行中点击发送或按 `Enter` 使用该偏好，`Ctrl+Enter`（macOS 为 `⌘+Enter`）仅为当前消息选择另一种方式。Desktop 的发送偏好由 Desktop 使用。
 
@@ -192,7 +198,7 @@ Web 在「设置 → 通用 → 繁忙时的发送行为」保存自己的发送
 
 队列回执在发送响应返回前被移除时，已观察到的接受事实保留至该请求结束。晚到确认同步更新首次发送的会话显示状态；向前翻页或跳转到较早历史中的匹配用户消息、队列插入记录也能完成确认。旧队列记录只确认接受事实，不重放取消与输入结算副作用。
 
-本机 native Codex 目录及其共享 app-server 生命周期由本机来源负责，与此远程聚合独立。隔离 fixtures 覆盖复合身份、断线、代际、未知结果和审批路由；这些检查不代替 Windows/macOS 上真实 SSH、RC 活跃 Turn、Desktop 与多浏览器同时响应的实机验收。
+本机 native Codex 目录及其共享 app-server 生命周期由本机来源负责，与此远程聚合独立。隔离 fixtures 覆盖复合身份、断线、代际、未知结果和审批路由；这些检查不代替 Windows/macOS 上真实 SSH、RC、WSL 活跃 Turn、Desktop 与多浏览器同时响应的实机验收。
 
 下图来自隔离 Controller fixture，展示同名远程 Thread 与定向续聊，不代表实机连接验收。
 

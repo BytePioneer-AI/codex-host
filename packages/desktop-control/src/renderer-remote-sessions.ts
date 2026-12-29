@@ -1,4 +1,7 @@
-import type { RemoteSessionOperation } from "@codexhost/shared-contracts";
+import {
+  DESKTOP_REMOTE_SESSION_HOST_ID,
+  type RemoteSessionOperation,
+} from "@codexhost/shared-contracts";
 import { rendererRemoteDelivery } from "./renderer-remote-delivery.js";
 
 interface Request {
@@ -49,15 +52,14 @@ export async function rendererRemoteSession(
   target: RemoteSessionTarget,
   operation: RemoteSessionOperation,
   delivery = rendererRemoteDelivery,
+  desktopHostId = DESKTOP_REMOTE_SESSION_HOST_ID,
 ): Promise<unknown> {
   const routing = target.__codexhostHostRoutingV1;
   if (!routing)
     throw Object.assign(new Error("Desktop remote session routing is unavailable"), {
       code: -32090,
     });
-  const ids = [...new Set(routing.knownHostIds?.() ?? [])].filter((id) =>
-    /^remote-(?:ssh(?:-|:)|control:)/u.test(id),
-  );
+  const ids = [...new Set(routing.knownHostIds?.() ?? [])].filter((id) => desktopHostId.test(id));
   const state = (target.__codexhostRemoteSessionsV1 ??= { managers: new WeakMap() });
   const connectionGeneration = (route: object) => {
     let generation = state.managers.get(route);
@@ -69,11 +71,20 @@ export async function rendererRemoteSession(
   };
   if (operation.kind === "hosts") {
     const api = target.__codexhostRendererBindingProbeV1;
+    const wslDisplayName = (id: string) => {
+      const raw = id.slice("remote-wsl:".length);
+      try {
+        return `WSL: ${decodeURIComponent(raw)}`;
+      } catch {
+        return `WSL: ${raw}`;
+      }
+    };
     if (!api?.remoteConnections)
       return ids.map((hostId) => {
         const route = routing.forHost(hostId);
         return {
           hostId,
+          ...(hostId.startsWith("remote-wsl:") ? { displayName: wslDisplayName(hostId) } : {}),
           online: !!route,
           ...(route ? { epoch: connectionGeneration(route).epoch } : {}),
         };
@@ -168,7 +179,9 @@ export async function rendererRemoteSession(
             connection?.displayName ??
             (hostId.startsWith("remote-control:")
               ? "Remote Control"
-              : hostId.replace(/^remote-ssh-(?:discovered|codex-managed):/u, "")),
+              : hostId.startsWith("remote-wsl:")
+                ? wslDisplayName(hostId)
+                : hostId.replace(/^remote-ssh-(?:discovered|codex-managed):/u, "")),
           state: status.state,
           online: status.state === "connected" && !!route,
           ...(typeof connection?.autoConnect === "boolean"
@@ -206,6 +219,15 @@ export async function rendererRemoteSession(
   const generation = connectionGeneration(route);
   if ("epoch" in operation && operation.epoch !== generation.epoch)
     throw connectionError("Remote connection changed; refresh before operating", true);
+  // Desktop launches the native app-server directly in WSL, without a codexhost shim.
+  const nativeWsl = operation.hostId.startsWith("remote-wsl:");
+  if (
+    nativeWsl &&
+    ["projectHarnesses", "inspectHarness", "startSelected", "configure", "usage"].includes(
+      operation.kind,
+    )
+  )
+    throw Object.assign(new Error("WSL supports native Codex sessions only"), { code: -32601 });
   if (operation.kind === "projectHarnesses") {
     const result = (await read(() =>
       manager.sendRequest("codexhost/harness/plugins/list", {}),
@@ -447,7 +469,7 @@ export async function rendererRemoteSession(
     if (routing.forHost(operation.hostId) !== route)
       throw connectionError("Remote connection changed during read", true);
     let metadata: Record<string, unknown> = {};
-    if (header.thread) {
+    if (header.thread && !nativeWsl) {
       const cwd = header.thread.cwd;
       try {
         const configuration = (await manager.sendRequest("codexhost/thread/inspect", {

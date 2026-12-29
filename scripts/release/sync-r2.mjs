@@ -14,7 +14,7 @@ import { compareReleasesNewestFirst } from "./sync-cnb.mjs";
 
 const execFileAsync = promisify(execFile);
 
-export const DEFAULT_R2_KEEP_RELEASES = 5;
+export const DEFAULT_R2_KEEP_RELEASES = 2;
 export const DEFAULT_R2_PREFIX = "releases/";
 export const MAX_LIST_PAGES = 50;
 

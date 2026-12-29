@@ -83,6 +83,7 @@ export function sharedHostDesktop(
     owner: SharedThreadOwner;
     sharedExternalStoreOwner?: AppServerHostOptions["sharedExternalStoreOwner"];
     delegatedThreadActivity?: AppServerHostOptions["delegatedThreadActivity"];
+    sharedArtifacts?: AppServerHostOptions["sharedArtifacts"];
     hostExtensions?: HostExtensionManager | undefined;
     store: ExternalThreadStore;
     prices: ModelPriceCatalog;
@@ -116,6 +117,7 @@ export function sharedHostDesktop(
       stockCodexPath: options.stockCodex,
       arguments: [],
       environment,
+      ...(options.sharedArtifacts ? { sharedArtifacts: options.sharedArtifacts } : {}),
       hostExtensions: options.hostExtensions,
       desktopInput: streams.input,
       desktopOutput: streams.output,

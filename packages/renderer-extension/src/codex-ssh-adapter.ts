@@ -1,5 +1,9 @@
 /** Fixed native Codex SSH operations. Configuration stays owned by Codex. */
-import type { CodexSshConnection, CodexSshDraft } from "@codexhost/shared-contracts";
+import {
+  DESKTOP_REMOTE_SESSION_HOST_ID,
+  type CodexSshConnection,
+  type CodexSshDraft,
+} from "@codexhost/shared-contracts";
 import { loadCodexSshServices, type CodexSshServices } from "./codex-ssh-services.js";
 export type { CodexSshConnection, CodexSshDraft } from "@codexhost/shared-contracts";
 export interface CodexSshClient {
@@ -255,7 +259,7 @@ export function createCodexSshClient(ownerWindow: Window): CodexSshClient {
       return result.remoteConnections.flatMap((item: unknown) =>
         record(item) &&
         typeof item.hostId === "string" &&
-        /^remote-(?:ssh(?:-|:)|control:)/u.test(item.hostId) &&
+        DESKTOP_REMOTE_SESSION_HOST_ID.test(item.hostId) &&
         typeof item.displayName === "string"
           ? [
               {

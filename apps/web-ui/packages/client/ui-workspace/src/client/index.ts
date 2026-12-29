@@ -879,6 +879,7 @@ export function apply(ctx: Context): void {
       groupRooms: uiWorkspace.groupRooms,
       groupListStatus: uiWorkspace.groupListStatus,
       hostScopeFilter: hostScopeFilterStore,
+      sessionOpening: uiWorkspace.opening,
     },
   });
   const pickerInjected = (): WorkspacePickerInjected => ({

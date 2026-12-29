@@ -635,12 +635,14 @@ export function DesktopScreenshotViewer({
     display === undefined
       ? t("desktop.primary")
       : `${display.name} · ${t(display.isPrimary ? "desktop.display.primary" : "desktop.display.external")}`;
-  // Centered on the rectangle the viewer fills; rotated as a whole for landscape.
+  // Centered on the rectangle the viewer fills, below any desktop title bar;
+  // rotated as a whole for landscape.
+  const visibleHeight = `calc(${String(view.height)}px - var(--screenshot-chrome-top))`;
   const stage = {
     left: view.x + view.width / 2,
-    top: view.y + view.height / 2,
-    width: turned ? view.height : view.width,
-    height: turned ? view.width : view.height,
+    top: `calc(${String(view.y + view.height / 2)}px + var(--screenshot-chrome-top) / 2)`,
+    width: turned ? visibleHeight : view.width,
+    height: turned ? view.width : visibleHeight,
     transform: turned
       ? `translate(-50%, -50%) rotate(${String(rotation)}deg)`
       : "translate(-50%, -50%)",

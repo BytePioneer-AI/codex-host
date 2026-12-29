@@ -442,6 +442,10 @@ export default defineConfig({
       { find: /^node:module$/, replacement: src("./src/node-module-stub.ts") },
       { find: /^bowser$/, replacement: src("./src/bowser-stub.ts") },
       {
+        find: /^@excalidraw\/mermaid-to-excalidraw$/,
+        replacement: src("./src/stubs/mermaid-to-excalidraw.ts"),
+      },
+      {
         find: /^lodash$/,
         replacement: src(
           "../../packages/client/ui-sidebar-documentpreview/src/client/excel/lodash-compat.ts",

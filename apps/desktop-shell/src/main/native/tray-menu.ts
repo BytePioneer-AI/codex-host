@@ -23,6 +23,7 @@ import type {
 import {
   DEFAULT_APP_ICON,
   DEFAULT_MENU_BAR_ICON,
+  DEFAULT_WARN_BEFORE_QUIT,
   type AppIconPreset,
   type MenuBarIconPreset,
   type NativeTrayAndMenuController,
@@ -68,6 +69,7 @@ export type AppMenuCommandId =
   | "settings"
   | "hide"
   | "hide-others"
+  | "warn-before-quit"
   | "quit"
   | "new-chat"
   | "open-folder"
@@ -87,6 +89,11 @@ export type AppMenuCommandId =
   | "zoom-window"
   | "update";
 
+export interface AppMenuDispatchMeta {
+  triggeredByAccelerator?: boolean;
+  checked?: boolean;
+}
+
 /** Web UI shortcut registry commands reached from the macOS menu bar. */
 export const APP_MENU_WEB_COMMANDS: Partial<Record<AppMenuCommandId, string>> = {
   settings: "settings.open",
@@ -104,7 +111,8 @@ export interface ShellMenuActions {
   setDefaultSurface(surface: DefaultSurface, remember: boolean): void | Promise<void>;
   openConsole(): void | Promise<void>;
   checkForUpdates(): void | Promise<void>;
-  quit(): void;
+  quit(options?: { triggeredByAccelerator?: boolean }): void;
+  setWarnBeforeQuit?(enabled: boolean): void;
   closeFocusedWindow(): void;
   reloadFocusedWindow(): void;
   zoomStep(delta: 1 | -1): void;
@@ -163,11 +171,12 @@ export function buildTrayMenuTemplate(
  */
 export function buildAppMenuTemplate(
   locale: string,
-  options: { suppressAccelerators: boolean },
-  dispatch: (id: AppMenuCommandId) => void,
+  options: { suppressAccelerators: boolean; warnBeforeQuit?: boolean },
+  dispatch: (id: AppMenuCommandId, meta?: AppMenuDispatchMeta) => void,
 ): MenuItemConstructorOptions[] {
   const label = localizer(locale);
   const suppress = options.suppressAccelerators;
+  const warnBeforeQuit = options.warnBeforeQuit ?? DEFAULT_WARN_BEFORE_QUIT;
   const item = (
     id: AppMenuCommandId,
     text: string,
@@ -176,7 +185,8 @@ export function buildAppMenuTemplate(
     id,
     label: text,
     ...(accelerator && !suppress ? { accelerator } : {}),
-    click: () => dispatch(id),
+    click: (_menuItem, _browserWindow, event) =>
+      dispatch(id, { triggeredByAccelerator: Boolean(event?.triggeredByAccelerator) }),
   });
   const roleItem = (
     id: AppMenuCommandId,
@@ -196,6 +206,16 @@ export function buildAppMenuTemplate(
         roleItem("hide", "hide", label("隐藏 CodexHost", "Hide CodexHost")),
         roleItem("hide-others", "hideOthers", label("隐藏其他", "Hide Others")),
         separator,
+        {
+          id: "warn-before-quit",
+          type: "checkbox",
+          label: label("退出前按两次 ⌘Q 确认", "Warn Before Quitting (⌘Q)"),
+          checked: warnBeforeQuit,
+          click: (menuItem) =>
+            dispatch("warn-before-quit", {
+              checked: typeof menuItem?.checked === "boolean" ? menuItem.checked : !warnBeforeQuit,
+            }),
+        },
         item("quit", label("退出 CodexHost", "Quit CodexHost"), "Command+Q"),
       ],
     },
@@ -291,6 +311,9 @@ export interface TrayMenuDeps {
   getWindowById(windowId: string): BrowserWindow | null;
   /** Opens a session chosen in the macOS Dock menu. */
   openSession(sessionId: string): void;
+  getWarnBeforeQuit?(): boolean;
+  dismissQuitConfirm?(): void;
+  onDispose?(): void;
   showError?(message: string): void;
   schedule?(callback: () => void, delayMs: number): () => void;
 }
@@ -378,11 +401,11 @@ export function createTrayAndMenuController(
       case "update":
         return run(() => actions.checkForUpdates());
       case "quit":
-        return run(() => actions.quit());
+        return run(() => actions.quit({ triggeredByAccelerator: false }));
     }
   };
 
-  const dispatchAppMenu = (id: AppMenuCommandId) => {
+  const dispatchAppMenu = (id: AppMenuCommandId, meta?: AppMenuDispatchMeta) => {
     const webCommand = APP_MENU_WEB_COMMANDS[id];
     if (webCommand) return run(() => ctx.dispatchMenuCommand(webCommand));
     switch (id) {
@@ -392,8 +415,17 @@ export function createTrayAndMenuController(
         return run(() => actions.hideApp());
       case "hide-others":
         return run(() => actions.hideOtherApps());
+      case "warn-before-quit": {
+        const next = meta?.checked ?? !(deps.getWarnBeforeQuit?.() ?? DEFAULT_WARN_BEFORE_QUIT);
+        return run(() => {
+          actions.setWarnBeforeQuit?.(next);
+          if (isMac && appMenuInstalled) installApplicationMenu();
+        });
+      }
       case "quit":
-        return run(() => actions.quit());
+        return run(() =>
+          actions.quit({ triggeredByAccelerator: Boolean(meta?.triggeredByAccelerator) }),
+        );
       case "close-window":
         return run(() => actions.closeFocusedWindow());
       case "zoom-in":
@@ -430,7 +462,10 @@ export function createTrayAndMenuController(
     }
     const template = buildAppMenuTemplate(
       deps.locale,
-      { suppressAccelerators: recording.suppressed },
+      {
+        suppressAccelerators: recording.suppressed,
+        warnBeforeQuit: deps.getWarnBeforeQuit?.() ?? DEFAULT_WARN_BEFORE_QUIT,
+      },
       dispatchAppMenu,
     );
     electron.Menu.setApplicationMenu(electron.Menu.buildFromTemplate(template));
@@ -689,10 +724,15 @@ export function createTrayAndMenuController(
       }
     },
 
+    dismissQuitConfirm() {
+      deps.dismissQuitConfirm?.();
+    },
+
     dispose() {
       cancelTaskbarRefresh?.();
       for (const cancel of pendingTimers) cancel();
       pendingTimers = [];
+      deps.onDispose?.();
       destroyTray();
     },
   };

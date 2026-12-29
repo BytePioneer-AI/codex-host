@@ -232,16 +232,25 @@ export function apply(ctx: ClientContext): void {
     );
     const shellStore: typeof shellHandle = { ...shellHandle, create: () => shellInstance };
     const sectionRedirects = new Map<string, () => void>();
+    const openSection = (id: string): void => {
+      const isLegacySponsor = id === "codexhost-sponsor" || id === "sponsor";
+      if (isLegacySponsor) {
+        document.documentElement.dataset.codexhostSettingsScrollTarget = "sponsor";
+        window.dispatchEvent(new Event("codexhost:settings-scroll-target"));
+      } else {
+        delete document.documentElement.dataset.codexhostSettingsScrollTarget;
+      }
+      const resolvedId = isLegacySponsor ? "codexhost-about" : id;
+      const redirect = sectionRedirects.get(resolvedId);
+      if (redirect) {
+        shellInstance.actions.close();
+        redirect();
+        return;
+      }
+      shellInstance.actions.openSection(resolvedId);
+    };
     const disposeNavigation = ctx.reflect.provide("settingsNavigation", {
-      openSection: (id: string) => {
-        const redirect = sectionRedirects.get(id);
-        if (redirect) {
-          shellInstance.actions.close();
-          redirect();
-          return;
-        }
-        shellInstance.actions.openSection(id);
-      },
+      openSection,
       registerSectionRedirect: (id: string, handler: () => void) => {
         sectionRedirects.set(id, handler);
         return () => {

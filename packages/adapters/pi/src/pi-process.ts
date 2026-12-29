@@ -1,19 +1,20 @@
-import { spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+
+import { terminateWindowsProcessTree } from "@codexhost/harness-discovery";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Terminates a native Pi child; POSIX signals its process group, Windows uses taskkill /T. */
-export function signalProcessTree(
+/** Terminates a native Pi child; POSIX signals its process group, Windows uses serialized async taskkill /T. */
+export async function signalProcessTree(
   child: ChildProcessWithoutNullStreams,
   signal: NodeJS.Signals,
-): void {
+): Promise<void> {
   if (!child.pid) return;
   if (process.platform === "win32") {
-    spawnSync("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], {
-      stdio: "ignore",
-      windowsHide: true,
+    await terminateWindowsProcessTree(child.pid, {
+      hasExited: () => child.exitCode !== null || child.signalCode !== null,
     });
     return;
   }

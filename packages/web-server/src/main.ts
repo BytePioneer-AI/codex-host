@@ -12,6 +12,7 @@
 import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
+import { registerWebArtifactsAndSharing } from "./artifacts/index.ts";
 import { createWebSchedules } from "./schedules.ts";
 import { createWebUiCards } from "./ui-cards-rpc.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
@@ -47,7 +48,7 @@ import {
   listenWithPortFallback,
   type ListenWithPortFallbackResult,
 } from "./listen-port.ts";
-import { createWebServer } from "./http-server.ts";
+import { createWebServer, rejectUpgrade } from "./http-server.ts";
 import { compressResponse } from "./compression.ts";
 import { IMMUTABLE_CACHE, sendAsset as send, sendShellIndex } from "./static-response.ts";
 
@@ -992,14 +993,10 @@ sessions.setHiddenGroupVisibilityProvider(
   () => groups.ensureSidebarVisibility(),
 );
 remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
-groups.register(rpc);
 const schedules = createWebSchedules(chHost, events, peerManager);
-schedules.register(rpc);
 const uiCards = createWebUiCards(chHost, events, peerManager);
-uiCards.register(rpc);
-displaySettings.register(rpc);
-settings.register(rpc);
-notifications.register(rpc);
+for (const r of [groups, schedules, uiCards, displaySettings, settings, notifications])
+  r.register(rpc);
 const webTelemetry = new WebProductTelemetry({
   send: (signal) =>
     chHost.realtime?.request(PRODUCT_TELEMETRY_SIGNAL_METHOD, signal as Record<string, unknown>),
@@ -1549,6 +1546,14 @@ const accountServices = createWebAccountServices({
   },
 });
 registerAccountAndSyncRpc(rpc, accountServices);
+const artifacts = registerWebArtifactsAndSharing(rpc, {
+  host: chHost,
+  events,
+  data,
+  accountClient: accountServices.accountClient,
+  peers: peerManager,
+  assetRoots: assetOptions,
+});
 const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, undefined, {
   localPort: () => listeningPort,
   appVersion: SERVER_VERSION,
@@ -1577,10 +1582,8 @@ const sidebarBrowserStack = await createSidebarBrowserMainStack(
 );
 server.on("upgrade", (request, socket, head) => {
   const path = (request.url ?? "").split("?")[0];
-  if (!trust.admitsPeer(request))
-    return socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-  if (!trust.sameOrigin(request))
-    return socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+  if (!trust.admitsPeer(request)) return rejectUpgrade(socket, 403, "Forbidden");
+  if (!trust.sameOrigin(request)) return rejectUpgrade(socket, 401, "Unauthorized");
   if (path === SIDEBAR_BROWSER_PATH) {
     sidebarBrowserStack.browser.upgrade(request, socket, head, trust, auth);
     return;
@@ -1706,9 +1709,7 @@ function shutdown(exitCode = 0): Promise<void> {
       webTelemetry.close();
       await peerDelegationBridge?.close();
       peerPortForwardClient.close();
-      peerBrowser.close();
-      peerPortForwardServer.close();
-      peerManager.close();
+      for (const s of [peerBrowser, peerPortForwardServer, peerManager]) s.close();
       accountServices.devicePairing?.stop();
       accountServices.syncEngine.stop();
       await accountServices.accountClient.close();
@@ -1728,11 +1729,7 @@ function shutdown(exitCode = 0): Promise<void> {
       remoteTerminals.close();
       remoteSessions.close();
       await preferences?.close();
-      roles.close();
-      groups.close();
-      schedules.close();
-      uiCards.close();
-      displaySettings.close();
+      for (const s of [roles, groups, schedules, uiCards, artifacts, displaySettings]) s.close();
     } catch (error) {
       console.error("[web] shutdown failed", error);
       exitCode ||= 1;

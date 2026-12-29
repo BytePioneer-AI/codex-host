@@ -7,7 +7,12 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { ArrowExpand01Icon, RefreshIcon } from "@hugeicons/core-free-icons";
+import {
+  ArrowExpand01Icon,
+  ArrowUpRight01Icon,
+  BookmarkAdd01Icon,
+  RefreshIcon,
+} from "@hugeicons/core-free-icons";
 import {
   summarizeUiCardSubmission,
   type UiCardCompareMode,
@@ -28,6 +33,9 @@ import {
   UiIcon,
   useRegisterLoadingSurface,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { artifactsStore } from "../artifacts/artifacts-store.ts";
+import { useArtifactsTranslate } from "../artifacts/entry/GroupArtifactEvents.tsx";
+import { promotedUiCardsStore, usePromotedUiCard } from "../artifacts/promote-store.ts";
 import { DecisionCardBody, resolveInitialCompareMode } from "./DecisionCardBody.tsx";
 import { HtmlCardBody } from "./HtmlCardBody.tsx";
 import { SpecCardBody } from "./SpecCardBody.tsx";
@@ -121,9 +129,12 @@ export const UiCardView = memo(function UiCardView({
 }: UiCardViewProps): ReactNode {
   const localeVersion = useUiCardsLocaleVersion();
   const t = useUiCardsTranslate(providedT);
+  const tArt = useArtifactsTranslate();
   const entry = useUiCard(cardId, hostId, store);
   const draft = useUiCardDraft(cardId, store);
   const card = entry.card;
+  const isHtmlCard = card?.payload.kind === "html";
+  const promoted = usePromotedUiCard(cardId, isHtmlCard, hostId);
   const isNarrow = useIsNarrowViewport();
 
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -350,6 +361,20 @@ export const UiCardView = memo(function UiCardView({
     setCollapsed((current) => !current);
   }, []);
 
+  const handlePromoteHtmlCard = useCallback(() => {
+    if (!isHtmlCard || card === null) return;
+    if (promoted.artifact !== null) {
+      artifactsStore.openArtifact({
+        artifactId: promoted.artifact.id,
+        hostId,
+        sessionId: threadId,
+        mode: "read",
+      });
+      return;
+    }
+    void promotedUiCardsStore.promote(cardId, card.payload.title, hostId);
+  }, [card, cardId, hostId, isHtmlCard, promoted.artifact, threadId]);
+
   const isCardLoading = entry.status === "loading" || (entry.status === "idle" && card === null);
   useRegisterLoadingSurface(cardId, isCardLoading);
 
@@ -423,9 +448,29 @@ export const UiCardView = memo(function UiCardView({
   const specDraftState = draft?.kind === "spec" ? draft.state : undefined;
   const htmlDraftState = draft?.kind === "html" ? draft.state : undefined;
 
+  const promoteActionButton = isHtmlCard ? (
+    <Button
+      variant="ghost"
+      size="sm"
+      className={css.promoteBtn}
+      disabled={promoted.promoting}
+      icon={
+        <UiIcon
+          icon={promoted.artifact !== null ? ArrowUpRight01Icon : BookmarkAdd01Icon}
+          size={13}
+        />
+      }
+      data-ui-card-promote={promoted.artifact !== null ? "promoted" : "ready"}
+      onClick={handlePromoteHtmlCard}
+    >
+      {promoted.artifact !== null ? tArt("promote.viewArtifact") : tArt("promote.saveAsArtifact")}
+    </Button>
+  ) : null;
+
   const headerActions =
-    canReset || !forceExpanded ? (
+    canReset || !forceExpanded || isHtmlCard ? (
       <div className={css.headerActionGroup}>
+        {promoteActionButton}
         {canReset && (
           <Button
             variant="ghost"

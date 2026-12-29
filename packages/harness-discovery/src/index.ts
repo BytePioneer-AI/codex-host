@@ -41,3 +41,14 @@ export {
 } from "./installation.js";
 export { npmInstallation, type NpmInstallationOptions } from "./npm-installation.js";
 export { createHarnessInstaller, type HarnessInstallerSource } from "./installer.js";
+export {
+  DEFAULT_WINDOWS_TASKKILL_SYNC_TIMEOUT_MS,
+  DEFAULT_WINDOWS_TASKKILL_TIMEOUT_MS,
+  isProcessAlive,
+  resolveWindowsTaskkillPath,
+  terminateWindowsProcessTree,
+  terminateWindowsProcessTreeSync,
+  type TerminateWindowsProcessTreeOptions,
+  type TerminateWindowsProcessTreeSyncOptions,
+  type WindowsProcessTreeTerminationResult,
+} from "./process-tree.js";

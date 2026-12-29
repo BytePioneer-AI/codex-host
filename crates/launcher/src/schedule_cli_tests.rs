@@ -12,6 +12,7 @@ pub(crate) fn is_delegation_cli_command(command: &str) -> bool {
             | "schedule"
             | "browser"
             | "ui"
+            | "artifact"
     )
 }
 
@@ -129,6 +130,42 @@ mod tests {
                 crate::cli_help::subcommand_usage(&args).is_none(),
                 "launcher must not intercept {args:?}"
             );
+        }
+    }
+
+    #[test]
+    fn artifact_dispatches_to_delegation_cli() {
+        assert!(is_delegation_cli_command("artifact"));
+        assert!(USAGE.contains("codexhost artifact create|update|read|list|versions|restore ..."));
+        let cases: &[&[&str]] = &[
+            &["artifact", "--help"],
+            &["artifact", "create", "--title", "Spec", "--file", "-"],
+            &[
+                "artifact",
+                "update",
+                "art_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+                "--base-version",
+                "1",
+                "--patch-file",
+                "document.md",
+                "--old",
+                "a",
+                "--new",
+                "b",
+            ],
+            &["artifact", "list", "--json"],
+            &["artifact", "versions", "art_01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+        ];
+        for raw_args in cases {
+            let args = raw_args
+                .iter()
+                .map(|arg| (*arg).to_owned())
+                .collect::<Vec<_>>();
+            assert!(
+                crate::cli_help::subcommand_usage(&args).is_none(),
+                "launcher must not intercept {args:?}"
+            );
+            assert!(is_delegation_cli_command(&args[0]));
         }
     }
 }

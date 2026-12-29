@@ -54,6 +54,7 @@
 | `CODEXHOST_WEB_PUBLIC_URL` | 指定远程访问链接与二维码首选的公开 HTTP(S) 根地址（不含路径、查询串与用户信息）。 | 未设置 | 支持持久化（`service.json` / `codexhost web --public-url`） |
 | `CODEXHOST_WEB_TRUSTED_PROXIES` | 逗号分隔的可信反向代理 IP 列表，仅匹配来源才采信 `x-forwarded-*` 请求头。 | 未设置（忽略转发头） | 支持持久化（`service.json` / `codexhost web --trusted-proxy`） |
 | `CODEXHOST_WEB_STUN_URLS` | 覆盖侧栏浏览器 WebRTC 直连使用的逗号分隔 `stun:` 服务器列表；设为空字符串禁用 STUN。 | 内置默认 STUN 列表 | 无 |
+| `CODEXHOST_ARTIFACTS_SHARE_API_URL` | 覆盖 Artifacts 官方公网在线分享 API 端点（面向自托管或测试环境）。 | `https://share-api.chost.dev` | 无 |
 | `CODEXHOST_DEFAULT_WORKSPACE` | 前台 `web-server` 默认工作区根目录。 | `~/codexhost-workspace` | CLI `--workspace` |
 | `CODEXHOST_HARNESSES` | 逗号分隔的前台 Web 启用 Harness 列表（`all` 表示全部）。 | 启用全部已打包会话 Harness | CLI `--harness` |
 | `CODEXHOST_IMPORT_RECENT` | 启动前台 `web-server` 时自动导入最近原生会话的条数上限。 | 未设置（不自动导入） | CLI `--import-recent` |

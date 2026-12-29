@@ -27,6 +27,12 @@ import {
   withFirstTurnUiCardsInjectedText,
   type ExternalFirstTurnPromptRecord,
 } from "./ui-cards-prompt.js";
+import {
+  createHostArtifactsService,
+  handleArtifactsRequest,
+  type ArtifactsService,
+  type HostArtifactsBinding,
+} from "./artifacts/index.js";
 import { handleUiCardsRequest } from "./ui-cards-requests.js";
 import {
   UiCardsService,
@@ -42,6 +48,7 @@ export {
   handleUiCardsRequest,
   withFirstTurnUiCardsInjectedText,
 };
+export type { ArtifactsService, HostArtifactsBinding };
 
 function isDeletedGroupRoomRpcResponse(response: unknown): boolean {
   if (typeof response !== "object" || response === null || "error" in response) {
@@ -318,6 +325,8 @@ export function createHostUiCardsService(input: CreateHostUiCardsBindingInput): 
 export function createHostAuxiliaryEngines(input: {
   readonly sharedSchedules?: ScheduleEngine | undefined;
   readonly sharedUiCards?: UiCardsService | undefined;
+  readonly sharedArtifacts?: ArtifactsService | undefined;
+  readonly environment?: NodeJS.ProcessEnv | undefined;
   readonly repository: ExternalThreadRepository;
   readonly store: unknown;
   readonly delegationCoordinator: HarnessDelegationCoordinator;
@@ -329,6 +338,9 @@ export function createHostAuxiliaryEngines(input: {
     ((input: ThreadMailInput) => Promise<ThreadSendResult | ThreadSendMailboxResult>) | undefined;
   readonly isThreadWaiting: (threadId: string) => boolean;
   readonly resolveActiveTurnId?: UiCardActiveTurnResolver | undefined;
+  readonly resolveThreadCwd?:
+    | ((threadId: string) => Promise<string | null | undefined> | string | null | undefined)
+    | undefined;
   readonly clientEvents: ClientChannelEvents;
   readonly writeNotification: (message: JsonObject) => Promise<void>;
   readonly diagnose: (error: unknown) => void;
@@ -359,7 +371,19 @@ export function createHostAuxiliaryEngines(input: {
     clientEvents: input.clientEvents,
     diagnose: input.diagnose,
   });
-  return { schedules, uiCards };
+  const artifacts = createHostArtifactsService({
+    sharedArtifacts: input.sharedArtifacts,
+    environment: input.environment,
+    repository: input.repository,
+    store: input.store,
+    groups: input.groups,
+    getUiCard: (cardId) => uiCards.service.getCard(cardId),
+    ...(input.resolveActiveTurnId ? { resolveActiveTurnId: input.resolveActiveTurnId } : {}),
+    ...(input.resolveThreadCwd ? { resolveThreadCwd: input.resolveThreadCwd } : {}),
+    clientEvents: input.clientEvents,
+    diagnose: input.diagnose,
+  });
+  return { schedules, uiCards, artifacts };
 }
 
 export function createHostControlDispatchers(input: {
@@ -378,6 +402,7 @@ export function createHostControlDispatchers(input: {
   readonly groups: GroupRoomRpc;
   readonly schedules: ScheduleEngine;
   readonly uiCards: UiCardsService;
+  readonly artifacts: ArtifactsService;
   readonly writeJson: (value: JsonObject) => Promise<void>;
   readonly diagnose: (error: unknown) => void;
 }) {
@@ -413,6 +438,14 @@ export function createHostControlDispatchers(input: {
         (req) => handleUiCardsRequest(req, input.uiCards),
         input.writeJson,
       ),
+    handleArtifactsRequest: (request: JsonRpcRequest) =>
+      dispatchProxiedOrLocalControlRequest(
+        request,
+        input.proxy,
+        input.requestParams,
+        (req) => handleArtifactsRequest(req, input.artifacts),
+        input.writeJson,
+      ),
   };
 }
 
@@ -421,6 +454,7 @@ export function createHostDelegationSubsystemApis(input: {
   readonly waitForPlugins: () => Promise<void>;
   readonly schedules: ScheduleEngine;
   readonly uiCards: UiCardsService;
+  readonly artifacts: ArtifactsService;
   readonly repository: ExternalThreadRepository;
   readonly delegationCoordinator: HarnessDelegationCoordinator;
   readonly activeNativeThreadIds: () => string[];
@@ -435,6 +469,7 @@ export function createHostDelegationSubsystemApis(input: {
   return {
     groups: wrapGroupCliApiForUiCards(groupsApi, input.uiCards, input.diagnose),
     uiCards: input.uiCards,
+    artifacts: input.artifacts,
     schedules: createHostScheduleCliApi({
       schedules: input.schedules,
       groups: input.groups,

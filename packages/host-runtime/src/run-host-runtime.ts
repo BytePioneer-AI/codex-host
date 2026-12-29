@@ -52,6 +52,7 @@ import {
 import { installDelegationSkills } from "./delegation-skill.js";
 import { installSidebarBrowserSkill } from "./sidebar-browser-skill.js";
 import { ensureUiCardsSkill } from "./ui-cards-skill.js";
+import { ensureArtifactsSkill } from "./artifacts/skill.js";
 import type { DelegationControlRegistration } from "./delegation-types.js";
 import { readRemoteDelegationThread } from "./remote-delegation-read.js";
 import { createRemotePeerDelegationClient } from "./remote-peer-delegation.js";
@@ -304,6 +305,9 @@ export async function prepareDelegationRuntime(input: {
     });
   await ensureUiCardsSkill({ environment: input.environment }).catch((error) => {
     process.stderr.write(`codexhost ui Skill installation failed: ${String(error)}\n`);
+  });
+  await ensureArtifactsSkill({ environment: input.environment }).catch((error) => {
+    process.stderr.write(`codexhost artifacts Skill installation failed: ${String(error)}\n`);
   });
   try {
     return await input.createHost(environment, (value) => registry.register(value), registry);
@@ -663,6 +667,7 @@ export async function runFullHostRuntime(
                   remoteControlGroupRooms: { locks: roomLocks, primary: false },
                   sharedSchedules: host.schedules,
                   sharedUiCards: host.uiCards,
+                  sharedArtifacts: host.artifacts,
                   hostExtensions: host.hostExtensions,
                   arguments: [],
                   desktopInput,
@@ -807,6 +812,7 @@ export async function runFullHostRuntime(
               annualReport,
               availabilityCache,
               ...(sharedDelegation ? { sharedDelegation } : {}),
+              sharedArtifacts: externalHost.artifacts,
               hostExtensions: externalHost.hostExtensions,
               sharedThreads: new SharedThreadBridge({
                 connect: async () => sharedOwner.connect(),

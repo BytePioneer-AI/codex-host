@@ -37,6 +37,7 @@ export interface ExternalThreadQueueSnapshot {
 interface TakenSubmission {
   submission: ExternalQueuedSubmission;
   sourceHostId: string | undefined;
+  /** Number of visible entries preceding this reservation. */
   index: number;
   pausedReason: ExternalQueuePausedReason | null;
   automaticStartAllowed: boolean;
@@ -83,6 +84,8 @@ export class ExternalThreadQueue {
   readonly #receipts = new Map<string, ExternalQueuedSubmission | null>();
   readonly #acceptedSteers = new Map<string, string>();
   readonly #automaticStartBlocked = new Set<string>();
+  /** Hidden from the live queue while steering, but still part of every on-disk snapshot. */
+  readonly #pendingSteers = new Map<string, TakenSubmission[]>();
   readonly #states = new Map<
     string,
     { items: ExternalQueuedSubmission[]; pausedReason: ExternalQueuePausedReason | null }
@@ -132,8 +135,8 @@ export class ExternalThreadQueue {
     return { loadedThreadIds, autoStartThreadIds };
   }
 
-  async flush(): Promise<void> {
-    await this.#persistence?.flush();
+  async flush(threadId?: string): Promise<void> {
+    await this.#persistence?.flush(threadId);
   }
 
   threadIds(): string[] {
@@ -173,10 +176,19 @@ export class ExternalThreadQueue {
   ): ExternalQueuedSubmission {
     input = restoreExternalSkillInput(input);
     if (presentationInput) presentationInput = restoreExternalSkillInput(presentationInput);
+    const existingState = this.#states.get(threadId);
+    const pendingItems = this.#withSteers(threadId, existingState?.items ?? []);
     if (clientUserMessageId) {
-      const existing = this.#receipts.get(this.#receiptKey(threadId, clientUserMessageId));
-      if (existing === null)
+      // Pending work can outlive the bounded receipt cache, even during startup recovery.
+      // Memory-only queues still use visible entries for receipt lookup.
+      const receiptItems = this.#persistence ? pendingItems : (existingState?.items ?? []);
+      const pending = receiptItems.filter(
+        (item) => item.clientUserMessageId === clientUserMessageId,
+      );
+      const cached = this.#receipts.get(this.#receiptKey(threadId, clientUserMessageId));
+      if (cached === null || pending.length > 1)
         throw new ExternalQueueError(-32602, "Queued message identity is ambiguous");
+      const existing = pending[0] ?? cached;
       if (existing) {
         if (
           !sameInput(existing.input, input) ||
@@ -186,8 +198,7 @@ export class ExternalThreadQueue {
         return structuredClone(existing);
       }
     }
-    const existingState = this.#states.get(threadId);
-    if ((existingState?.items.length ?? 0) >= MAX_QUEUED_SUBMISSIONS)
+    if (pendingItems.length >= MAX_QUEUED_SUBMISSIONS)
       throw new Error("External Thread queue is full");
     const item: ExternalQueuedSubmission = {
       id: randomUUID(),
@@ -249,6 +260,7 @@ export class ExternalThreadQueue {
     const index = state.items.findIndex((item) => item.id === itemId);
     if (index < 0) return this.#acceptedSteers.get(itemId) === threadId;
     state.items.splice(index, 1);
+    this.#removeVisible(threadId, index);
     this.#automaticStartBlocked.delete(itemId);
     this.#prune(threadId, state);
     this.#persist(threadId);
@@ -312,20 +324,24 @@ export class ExternalThreadQueue {
       throw new ExternalQueueError(-32602, "Queued steering input changed before delivery");
     const index = state.items.indexOf(item);
     const automaticStartAllowed = !this.#automaticStartBlocked.has(item.id);
-    this.#automaticStartBlocked.delete(item.id);
-    state.items.splice(index, 1);
-    this.#prune(threadId, state);
-    this.#persist(threadId);
-    return {
+    const taken = {
       submission: structuredClone(item),
       sourceHostId: item.sourceHostId ?? undefined,
       index,
       pausedReason: state.pausedReason,
       automaticStartAllowed,
     };
+    this.#automaticStartBlocked.delete(item.id);
+    state.items.splice(index, 1);
+    this.#prune(threadId, state);
+    this.#removeVisible(threadId, index, taken);
+    this.#persist(threadId);
+    return taken;
   }
 
   acceptSteered(threadId: string, taken: TakenSubmission): void {
+    if (!this.#releaseSteer(threadId, taken, "accept")) return;
+    this.#persist(threadId);
     // Desktop may acknowledge removal after the accepted input has completed.
     this.#acceptedSteers.set(taken.submission.id, threadId);
     while (this.#acceptedSteers.size > 128) {
@@ -334,6 +350,7 @@ export class ExternalThreadQueue {
   }
 
   restore(threadId: string, taken: TakenSubmission): void {
+    if (!this.#releaseSteer(threadId, taken, "restore")) return;
     let state = this.#states.get(threadId);
     if (!state) {
       state = { items: [], pausedReason: taken.pausedReason };
@@ -374,6 +391,7 @@ export class ExternalThreadQueue {
   }
 
   clear(threadId: string): void {
+    this.#pendingSteers.delete(threadId);
     for (const item of this.#states.get(threadId)?.items ?? [])
       this.#automaticStartBlocked.delete(item.id);
     this.#states.delete(threadId);
@@ -385,6 +403,40 @@ export class ExternalThreadQueue {
     this.#persist(threadId);
   }
 
+  #removeVisible(threadId: string, index: number, taken?: TakenSubmission): void {
+    const pending = this.#pendingSteers.get(threadId) ?? [];
+    if (taken) {
+      // Equal positions are consecutive hidden entries. The new reservation follows
+      // existing ones at this position, before later slots shift to the left.
+      pending.push(taken);
+      pending.sort((a, b) => a.index - b.index);
+      this.#pendingSteers.set(threadId, pending);
+    }
+    for (const other of pending) if (other.index > index) other.index--;
+  }
+
+  #releaseSteer(threadId: string, taken: TakenSubmission, outcome: "accept" | "restore"): boolean {
+    const pending = this.#pendingSteers.get(threadId);
+    if (!pending) return false;
+    const index = pending.indexOf(taken);
+    if (index < 0) return false;
+    pending.splice(index, 1);
+    if (outcome === "restore") {
+      for (const other of pending.slice(index)) other.index++;
+    }
+    if (pending.length === 0) this.#pendingSteers.delete(threadId);
+    return true;
+  }
+
+  #withSteers(threadId: string, items: ExternalQueuedSubmission[]): ExternalQueuedSubmission[] {
+    const pending = this.#pendingSteers.get(threadId);
+    if (!pending) return items;
+    // Work from the end so inserting an entry never shifts the next insertion point.
+    const snapshot = items.slice();
+    for (const taken of pending.toReversed()) snapshot.splice(taken.index, 0, taken.submission);
+    return snapshot;
+  }
+
   #buildPersistedRecord(
     threadId: string,
     items: ExternalQueuedSubmission[],
@@ -393,10 +445,12 @@ export class ExternalThreadQueue {
     const blockedItemIds = items
       .map((item) => item.id)
       .filter((id) => this.#automaticStartBlocked.has(id));
+    for (const taken of this.#pendingSteers.get(threadId) ?? [])
+      blockedItemIds.push(taken.submission.id);
     return {
       version: EXTERNAL_THREAD_QUEUE_STORE_VERSION,
       threadId,
-      items,
+      items: this.#withSteers(threadId, items),
       pausedReason,
       ...(blockedItemIds.length > 0 ? { blockedItemIds } : {}),
     };
@@ -405,14 +459,12 @@ export class ExternalThreadQueue {
   #persist(threadId: string): void {
     if (!this.#persistence) return;
     const state = this.#states.get(threadId);
-    if (!state || state.items.length === 0) {
-      this.#persistence.save(threadId, null);
-      return;
-    }
-    this.#persistence.save(
+    const record = this.#buildPersistedRecord(
       threadId,
-      this.#buildPersistedRecord(threadId, state.items, state.pausedReason),
+      state?.items ?? [],
+      state?.pausedReason ?? null,
     );
+    this.#persistence.save(threadId, record.items.length ? record : null);
   }
 
   /** Resuming other entries cannot clear an unknown-delivery pause at the queue head. */

@@ -361,6 +361,7 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
     start: StartSteeredTurn,
     insert: InsertSteeredInput,
     beforeQueueAdvance?: () => void,
+    beforeDelivery?: () => Promise<void>,
   ): Promise<ExternalSteerStarted> {
     try {
       const input = parseInput(params);
@@ -388,7 +389,14 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
           true,
         );
       }
-      const result = this.#deliver(thread, input, start, insert, beforeQueueAdvance);
+      const result = this.#deliver(
+        thread,
+        input,
+        start,
+        insert,
+        beforeQueueAdvance,
+        beforeDelivery,
+      );
       if (key) {
         const receipt = { fingerprint: steerFingerprint(params), result, settled: false };
         this.#receipts.set(key, receipt);
@@ -423,6 +431,7 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
     start: StartSteeredTurn,
     insert: InsertSteeredInput,
     beforeQueueAdvance: (() => void) | undefined,
+    beforeDelivery: (() => Promise<void>) | undefined,
   ): Promise<ExternalSteerStarted> {
     const delivery =
       input.delivery === "newTurn" || isHarnessCommand(thread, input.text)
@@ -479,7 +488,8 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
     const admit = (
       candidate: ThreadSteerDelivery | Promise<ThreadSteerDelivery>,
     ): Promise<ExternalSteerStarted> => {
-      if (typeof candidate === "string" && !this.admission) return deliver(candidate);
+      if (typeof candidate === "string" && !this.admission && !beforeDelivery)
+        return deliver(candidate);
       if (this.hasPending(thread.id))
         throw new ExternalSteerError(-32072, "External Thread is already changing direction", true);
       const failure = Promise.withResolvers<never>();
@@ -500,6 +510,13 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
       this.#pending.set(thread.id, pending);
       const ready = Promise.resolve(candidate).then(async (mode) => {
         if (failureReason) throw failureReason;
+        if (beforeDelivery) {
+          try {
+            await beforeDelivery();
+          } catch {
+            throw new ExternalSteerError(-32074, "Cannot save queued input before steering", true);
+          }
+        }
         if (await this.admission?.sharedHarnessDisabled(thread))
           throw new ExternalSteerError(-32070, "Harness is unavailable", true);
         return mode;

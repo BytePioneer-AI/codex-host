@@ -49,15 +49,19 @@ Web 侧栏 SHALL 支持任意层级的 Thread 树，同一个 Thread 只出现�
 - **THEN** B SHALL 只显示在 X 分组中的 A 下面，Y 分组中不出现 B
 
 ### Requirement: 展开与收起
-有子 Thread 的行 SHALL 提供展开、收起控制，并显示子 Thread 数量。新出现的父 Thread 默认收起。展开状态只保存在当前浏览器中，刷新后保持，不影响其他浏览器或设备。打开某个 Thread 时，Web SHALL 展开它的全部祖先；之后用户仍可手动收起。键盘导航 SHALL 能展开、收起和进入子 Thread。
+有子 Thread 的行 SHALL 提供展开、收起控制，并显示子 Thread 数量。新出现的父 Thread 默认收起。展开状态只保存在当前浏览器中，刷新后保持，不影响其他浏览器或设备。点击侧栏可见行或被动切换活跃 Thread 时，Web SHALL 保持现有折叠状态而不自动展开其祖先；仅当用户通过侧栏搜索结果显式定位某个 Thread 时，Web SHALL 展开它的全部祖先，之后用户仍可手动收起。键盘导航 SHALL 能展开、收起和进入子 Thread。
 
 #### Scenario: 默认收起
 - **WHEN** A 第一次出现委派子 Thread
 - **THEN** A 的行 SHALL 处于收起状态，并显示子 Thread 数量
 
-#### Scenario: 打开深层子 Thread
-- **WHEN** 用户通过链接或搜索打开一个位于收起树中的第三层 Thread
+#### Scenario: 通过搜索结果打开深层子 Thread
+- **WHEN** 用户通过侧栏搜索结果打开一个位于收起树中的第三层 Thread
 - **THEN** 它的全部祖先 SHALL 被展开，且该 Thread 在侧栏中可见并被选中
+
+#### Scenario: 点击可见行或被动导航不自动展开祖先
+- **WHEN** 父 Thread A 处于收起状态，且用户点击子 Thread B 的独立可见行（如活动视图、群聊成员行或侧栏扩展提级行）或通过普通导航、深链、刷新恢复切换到 B
+- **THEN** A SHALL 保持收起状态，不被自动展开
 
 #### Scenario: 刷新后保持
 - **WHEN** 用户展开 A 后刷新页面

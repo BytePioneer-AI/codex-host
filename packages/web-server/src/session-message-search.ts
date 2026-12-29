@@ -22,6 +22,7 @@ import { DatabaseSync } from "node:sqlite";
 import { codexHomeScopeSchema } from "@codexhost/shared-contracts";
 import type { DataDir } from "./store.ts";
 import type { WireEvent } from "./session-log.ts";
+import { isArtifactEventWireEvent } from "./artifacts/ch-artifacts.ts";
 import { isUiCardWireEvent } from "./ch-ui-cards.ts";
 
 export const SEARCH_INDEX_FILENAME = "search-index-v1.sqlite";
@@ -188,7 +189,8 @@ export function extractIndexableMessages(
   const result: IndexedSessionMessage[] = [];
   for (const event of events) {
     if (event.type === "user/message") {
-      if (!isRecord(event.data) || isUiCardWireEvent(event)) continue;
+      if (!isRecord(event.data) || isUiCardWireEvent(event) || isArtifactEventWireEvent(event))
+        continue;
       const rawText = stripPrivateGroupMessages(extractPlainTextBlocks(event.data.content));
       const baseText = preserveLineBreaks
         ? rawText.replaceAll("\0", "").trim()

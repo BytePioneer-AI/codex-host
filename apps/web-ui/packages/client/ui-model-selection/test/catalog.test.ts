@@ -644,4 +644,32 @@ describe("ModelCatalogDirectory SWR, seeding, and cold-boot snapshot", () => {
       vi.useRealTimers();
     }
   });
+
+  it("skips session/modelCatalog fetches and reconnect refreshes for Desktop WSL sessions even before list metadata loads", async () => {
+    const wslSessionId = SessionId(
+      `web-remote:${Buffer.from(JSON.stringify(["remote-wsl:Ubuntu-24.04", "t1"])).toString("base64url")}`,
+    );
+    const requestedSessionIds: Array<SessionId | undefined> = [];
+    const harness = createTestHarness({
+      initialHostHome: "/Users/alice",
+      modelCatalog: async (request) => {
+        requestedSessionIds.push(request?.sessionId);
+        return { ok: true, value: hostACatalog };
+      },
+    });
+    harness.registerSession(wslSessionId, false, undefined);
+
+    const resolver = new ModelDirectoryResolver(harness.ctx);
+    const dir = resolver.directoryFor(wslSessionId);
+    await vi.waitFor(() => {
+      expect(requestedSessionIds).toEqual([undefined]);
+    });
+
+    harness.emitReset();
+    await Promise.resolve();
+    expect(requestedSessionIds).not.toContain(wslSessionId);
+    await expect(dir.load()).rejects.toThrow(/unavailable/i);
+
+    harness.dispose();
+  });
 });

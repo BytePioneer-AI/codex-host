@@ -1260,4 +1260,78 @@ describe("WorkBuddy account balance settings rows", () => {
       mounted.dispose();
     }
   });
+
+  it("refreshes live Codex account and auth status on switchAccount failure while preserving the error banner", async () => {
+    let listCalls = 0;
+    const listCodexAccounts = vi.fn(async () => {
+      listCalls += 1;
+      return createLiveCodexList("alice@example.com", "plus", "acct-alice");
+    });
+    const refreshCodexAccounts = vi.fn(async () => ({
+      ...createLiveCodexList("alice@example.com", "plus", "acct-alice"),
+      revision: 2,
+    }));
+    const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
+      if (params.harnessId === CODEX_ID && params.action === "switchAccount") {
+        throw new Error(
+          'Codex credential storage is currently "auto" (reported by Codex config/read). Set cli_auth_credentials_store = "file" in ~/.codex/config.toml to enable multi-account switching.',
+        );
+      }
+      if (params.harnessId === CODEX_ID) {
+        return createCodexMultiSlotStatus();
+      }
+      throw Object.assign(new Error("unsupported"), { code: -32078 });
+    });
+
+    const mounted = mountPage(
+      {
+        listCodexAccounts,
+        refreshCodexAccounts,
+        harnessAuth,
+      },
+      { locale: "zh-CN" },
+    );
+
+    try {
+      await vi.waitFor(() => {
+        expect(
+          mounted.content.querySelector(
+            '[data-accounts-switch-harness="codex"][data-accounts-switch-slot="chatgpt-bob"]',
+          ),
+        ).toBeTruthy();
+      });
+
+      const listCallsBefore = listCalls;
+      const refreshCallsBefore = refreshCodexAccounts.mock.calls.length;
+      const statusCallsBefore = harnessAuth.mock.calls.filter(
+        ([p]) => p.harnessId === CODEX_ID && p.action === "status",
+      ).length;
+
+      mounted.content
+        .querySelector<HTMLButtonElement>(
+          '[data-accounts-switch-harness="codex"][data-accounts-switch-slot="chatgpt-bob"]',
+        )!
+        .click();
+
+      await vi.waitFor(() => {
+        expect(listCalls).toBeGreaterThan(listCallsBefore);
+        expect(refreshCodexAccounts.mock.calls.length).toBeGreaterThan(refreshCallsBefore);
+        expect(
+          harnessAuth.mock.calls.filter(([p]) => p.harnessId === CODEX_ID && p.action === "status")
+            .length,
+        ).toBeGreaterThan(statusCallsBefore);
+      });
+
+      // Error banner stays visible with localized config/read guidance, and active Codex account remains signed in.
+      const notice = mounted.content.querySelector('[data-tone="error"]');
+      expect(notice?.textContent).toContain('cli_auth_credentials_store = "file"');
+      expect(notice?.textContent).toContain('"auto"');
+      const activeRow = mounted.content.querySelector<HTMLElement>(
+        '.settings-account-slot[data-active="true"]',
+      );
+      expect(activeRow?.textContent).toContain("alice@example.com");
+    } finally {
+      mounted.dispose();
+    }
+  });
 });

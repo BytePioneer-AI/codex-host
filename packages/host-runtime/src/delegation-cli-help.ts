@@ -1,5 +1,6 @@
 import { consumesNextArgument } from "./delegation-cli-options.js";
 import { roleFormatReferenceHelp } from "./role-cli.js";
+import { artifactCliHelp } from "./artifacts/cli.js";
 import { sidebarBrowserCliHelp } from "./sidebar-browser-cli.js";
 
 const MESSAGE_VIEW_HELP = `The messages view returns Turns newest first, with user messages before each Turn's final Agent reply. Intermediate commentary is omitted; terminal Turns without a final marker use their last nonempty Agent message. Running Turns contain only user input. Each Turn includes turnNumber and status, even without messages.
@@ -264,6 +265,9 @@ export function delegationCliHelp(arguments_: readonly string[]): string | undef
   const rest = subcommand === undefined ? [] : [subcommand, ...afterSubcommand];
   if (!group || group === "--help" || group === "-h") return DELEGATION_HELP;
   if (group === "browser") return sidebarBrowserCliHelp(command, rest);
+  if (group === "artifact") {
+    return artifactCliHelp(command !== undefined ? [command, ...rest] : []);
+  }
   if (group === "events" && hasHelpOption([command ?? "", ...rest]))
     return `${COMMAND_HELP.events}\n\n${COMMAND_TAIL}\n`;
   if (!command || command === "--help" || command === "-h" || command === "help") {

@@ -1,0 +1,495 @@
+/* Pure-CSS 38x40px architectural micro-specimens for document, diagram, and web artifacts. */
+
+.specimen {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 40px;
+  flex: none;
+  user-select: none;
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.specimenMuted {
+  opacity: 0.6;
+  filter: grayscale(0.7);
+}
+
+/* ---- Document: layered editorial sheet with folded corner & checklist lines ---- */
+
+.docBack {
+  position: absolute;
+  top: 5px;
+  left: 9px;
+  width: 24px;
+  height: 33px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-specific-sidebar-fill);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  opacity: 0.85;
+}
+
+.docSheet {
+  position: absolute;
+  top: 2px;
+  left: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 25px;
+  height: 35px;
+  padding: 8px 4px 4px 4.5px;
+  box-sizing: border-box;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-bg-base);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
+  box-shadow: var(--dsw-shadow-lv1);
+  overflow: hidden;
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 0 100%);
+}
+
+:global(body[data-ds-dark-theme]) .docSheet {
+  background: var(--dsw-alias-bg-layer-2);
+  border-color: var(--dsw-alias-border-l3);
+}
+
+.docFold {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 7px;
+  height: 7px;
+  background: var(--dsw-specific-sidebar-fill);
+  border-left: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
+  border-bottom-left-radius: calc(var(--dsw-radius-xs) / 2);
+}
+
+:global(body[data-ds-dark-theme]) .docFold {
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+.docHeading {
+  display: block;
+  width: 10px;
+  height: 2px;
+  margin-bottom: 1.5px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 78%, transparent);
+}
+
+.docCheckRow {
+  display: flex;
+  align-items: center;
+  gap: 2.5px;
+}
+
+.docCheckDone {
+  position: relative;
+  display: inline-block;
+  width: 3.5px;
+  height: 3.5px;
+  flex: none;
+  border-radius: calc(var(--dsw-radius-xs) / 4);
+  background: var(--dsw-alias-brand-primary);
+}
+
+.docCheckIdle {
+  display: inline-block;
+  width: 3.5px;
+  height: 3.5px;
+  flex: none;
+  box-sizing: border-box;
+  border-radius: calc(var(--dsw-radius-xs) / 4);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-label-tertiary);
+}
+
+.docLineLong,
+.docLineMed,
+.docLineSoft {
+  display: block;
+  height: 1.5px;
+  border-radius: var(--dsw-radius-pill);
+}
+
+.docLineLong {
+  width: 11px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 34%, transparent);
+}
+
+.docLineMed {
+  width: 8.5px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 34%, transparent);
+}
+
+.docLineSoft {
+  width: 10px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 18%, transparent);
+}
+
+/* ---- Diagram: blueprint dot-grid plate with orthogonal 3-node topology ---- */
+
+.diagramPlate {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 33px;
+  height: 33px;
+  padding: 5px 3px;
+  box-sizing: border-box;
+  border-radius: calc(var(--dsw-radius-sm) - 2px);
+  background-color: var(--dsw-alias-bg-base);
+  background-image: radial-gradient(circle, var(--dsw-alias-border-l3) 0.65px, transparent 0.65px);
+  background-size: 6px 6px;
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
+  box-shadow: var(--dsw-shadow-lv1);
+}
+
+:global(body[data-ds-dark-theme]) .diagramPlate {
+  background-color: var(--dsw-alias-bg-layer-2);
+}
+
+.diagNodeTop {
+  display: block;
+  width: 12px;
+  height: 5.5px;
+  box-sizing: border-box;
+  border-radius: calc(var(--dsw-radius-xs) / 2);
+  background: var(--dsw-specific-sidebar-fill);
+  border: var(--dsw-hairline-width) solid
+    color-mix(in srgb, var(--dsw-alias-label-primary) 54%, transparent);
+}
+
+:global(body[data-ds-dark-theme]) .diagNodeTop {
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+.diagStem {
+  display: block;
+  width: 1px;
+  height: 4px;
+  background: var(--dsw-alias-label-tertiary);
+}
+
+.diagFork {
+  display: block;
+  width: 15px;
+  height: 4px;
+  box-sizing: border-box;
+  border-top: 1px solid var(--dsw-alias-label-tertiary);
+  border-left: 1px solid var(--dsw-alias-label-tertiary);
+  border-right: 1px solid var(--dsw-alias-label-tertiary);
+}
+
+.diagBottomRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 24px;
+}
+
+.diagNodeLeft,
+.diagNodeRight {
+  display: block;
+  width: 9.5px;
+  height: 5.5px;
+  box-sizing: border-box;
+  border-radius: calc(var(--dsw-radius-xs) / 2);
+}
+
+.diagNodeLeft {
+  background: var(--dsw-alias-bg-base);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l4);
+}
+
+:global(body[data-ds-dark-theme]) .diagNodeLeft {
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.diagNodeRight {
+  background: var(--dsw-alias-button-tinted-fill);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-brand-primary);
+}
+
+/* ---- Web: mini app window frame with tinted chrome bar, gauge & sliders ---- */
+
+.webFrame {
+  display: flex;
+  flex-direction: column;
+  width: 34px;
+  height: 30px;
+  box-sizing: border-box;
+  border-radius: calc(var(--dsw-radius-sm) - 2px);
+  background: var(--dsw-alias-bg-base);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
+  box-shadow: var(--dsw-shadow-lv1);
+  overflow: hidden;
+}
+
+:global(body[data-ds-dark-theme]) .webFrame {
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.webChrome {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 7px;
+  padding: 0 3.5px;
+  background: var(--dsw-specific-sidebar-fill);
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+  flex: none;
+}
+
+:global(body[data-ds-dark-theme]) .webChrome {
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+.webDot {
+  display: block;
+  width: 2px;
+  height: 2px;
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  background: var(--dsw-alias-border-l4);
+}
+
+.webDotLead {
+  background: var(--dsw-alias-label-tertiary);
+}
+
+.webBody {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4.5px;
+  flex: 1 1 auto;
+  padding: 3.5px 4.5px;
+}
+
+.webGauge {
+  display: block;
+  width: 100%;
+  height: 3px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-specific-sidebar-fill);
+  overflow: hidden;
+}
+
+:global(body[data-ds-dark-theme]) .webGauge {
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+.webGaugeFill {
+  display: block;
+  width: 66%;
+  height: 100%;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-brand-primary);
+}
+
+.webSlider {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 1.5px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-border-l2);
+}
+
+.webSliderFillPrimary {
+  display: block;
+  width: 58%;
+  height: 100%;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 70%, transparent);
+}
+
+.webSliderFillAccent {
+  display: block;
+  width: 36%;
+  height: 100%;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-brand-primary);
+}
+
+.webThumbPrimary,
+.webThumbAccent {
+  position: absolute;
+  top: 50%;
+  width: 4.5px;
+  height: 4.5px;
+  box-sizing: border-box;
+  transform: translate(-50%, -50%);
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  background: var(--dsw-alias-bg-base);
+}
+
+.webThumbPrimary {
+  left: 58%;
+  border: 1.2px solid color-mix(in srgb, var(--dsw-alias-label-primary) 78%, transparent);
+}
+
+.webThumbAccent {
+  left: 36%;
+  border: 1.2px solid var(--dsw-alias-brand-primary);
+}
+
+/* ---- Data: miniature structured table sheet ---- */
+
+.dataGrid {
+  display: flex;
+  flex-direction: column;
+  width: 34px;
+  height: 30px;
+  box-sizing: border-box;
+  border-radius: calc(var(--dsw-radius-sm) - 2px);
+  background: var(--dsw-alias-bg-base);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
+  box-shadow: var(--dsw-shadow-lv1);
+  overflow: hidden;
+}
+
+:global(body[data-ds-dark-theme]) .dataGrid {
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.dataHeader {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 3px;
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-green-500) 55%, var(--dsw-static-blue-500)) 16%,
+    var(--dsw-specific-sidebar-fill)
+  );
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
+}
+
+.dataHeaderCell {
+  display: block;
+  height: 2.5px;
+  border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-static-green-600) 56%, var(--dsw-static-blue-600));
+}
+
+:global(body[data-ds-dark-theme]) .dataHeaderCell {
+  background: color-mix(in srgb, var(--dsw-static-green-400) 58%, var(--dsw-static-blue-400));
+}
+
+.dataRow {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  flex: 1 1 0;
+  align-items: center;
+  padding: 0 3px;
+  border-bottom: var(--dsw-hairline-width) solid var(--dsw-alias-border-l1);
+}
+
+.dataRow:last-child {
+  border-bottom: none;
+}
+
+.dataCell,
+.dataCellAccent {
+  display: block;
+  height: 2px;
+  border-radius: var(--dsw-radius-pill);
+}
+
+.dataCell {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 22%, transparent);
+}
+
+.dataCellAccent {
+  background: color-mix(in srgb, var(--dsw-static-green-600) 56%, var(--dsw-static-blue-600));
+}
+
+/* ---- Image: miniature framed gallery print ---- */
+
+.imageFrame {
+  display: flex;
+  padding: 3px;
+  width: 34px;
+  height: 30px;
+  box-sizing: border-box;
+  border-radius: calc(var(--dsw-radius-sm) - 2px);
+  background: var(--dsw-alias-bg-base);
+  border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
+  box-shadow: var(--dsw-shadow-lv1);
+}
+
+:global(body[data-ds-dark-theme]) .imageFrame {
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.imageCanvas {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: calc(var(--dsw-radius-xs) / 2);
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-red-400) 48%, var(--dsw-static-deepseek-400)) 14%,
+    var(--dsw-specific-sidebar-fill)
+  );
+  overflow: hidden;
+}
+
+.imageSun {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  background: var(--dsw-static-amber-400);
+}
+
+.imagePeakBack {
+  position: absolute;
+  right: -2px;
+  bottom: -4px;
+  width: 16px;
+  height: 16px;
+  transform: rotate(45deg);
+  border-radius: calc(var(--dsw-radius-xs) / 2);
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--dsw-static-red-500) 48%, var(--dsw-static-deepseek-500)) 46%,
+    transparent
+  );
+}
+
+.imagePeakFront {
+  position: absolute;
+  left: -1px;
+  bottom: -6px;
+  width: 18px;
+  height: 18px;
+  transform: rotate(45deg);
+  border-radius: calc(var(--dsw-radius-xs) / 2);
+  background: color-mix(in srgb, var(--dsw-static-red-500) 48%, var(--dsw-static-deepseek-500));
+}
+
+.specimenActive .docSheet,
+.specimenActive .diagramPlate,
+.specimenActive .webFrame,
+.specimenActive .dataGrid,
+.specimenActive .imageFrame {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, var(--dsw-alias-border-l3));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .specimen {
+    transition: none;
+  }
+}

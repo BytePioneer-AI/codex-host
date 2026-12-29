@@ -193,6 +193,7 @@ export default function ImageAnnotator({
     computeStageBounds(window.innerWidth, window.innerHeight),
   );
   const dockBottomInsetRef = useRef<number | undefined>(undefined);
+  const windowTopInsetRef = useRef<number>(0);
   const spacePressedRef = useRef<boolean>(false);
   const statusTimerRef = useRef<number | null>(null);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
@@ -237,7 +238,13 @@ export default function ImageAnnotator({
   );
 
   const getStage = useCallback(
-    () => computeStageBounds(window.innerWidth, window.innerHeight, dockBottomInsetRef.current),
+    () =>
+      computeStageBounds(
+        window.innerWidth,
+        window.innerHeight,
+        dockBottomInsetRef.current,
+        windowTopInsetRef.current,
+      ),
     [],
   );
 
@@ -728,7 +735,10 @@ export default function ImageAnnotator({
     const dialog = dialogRef.current;
     let syncRafId: number | null = null;
 
-    const syncDockClearance = () => {
+    const syncStageInsets = () => {
+      if (dialog !== null)
+        windowTopInsetRef.current =
+          Number.parseFloat(window.getComputedStyle(dialog).scrollPaddingTop) || 0;
       if (dockWrapRef.current === null) return;
       const dockHeight = dockWrapRef.current.getBoundingClientRect().height;
       if (dockHeight > 0) {
@@ -745,7 +755,7 @@ export default function ImageAnnotator({
 
     const handleResize = () => {
       cancelViewportAnim();
-      syncDockClearance();
+      syncStageInsets();
       if (!viewportReadyRef.current || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
         syncViewportCanvasAndImage();
         return;
@@ -797,7 +807,7 @@ export default function ImageAnnotator({
       sourceSnapshotKeyRef.current = "";
       readableSourceImgRef.current = null;
       mosaicProbeKeyRef.current = "";
-      syncDockClearance();
+      syncStageInsets();
       syncViewportCanvasAndImage();
       probePixelReadability();
     };
@@ -861,10 +871,10 @@ export default function ImageAnnotator({
       syncViewportCanvasAndImage();
     };
 
-    syncDockClearance();
+    syncStageInsets();
     syncViewportCanvasAndImage();
     const rafId = window.requestAnimationFrame(() => {
-      syncDockClearance();
+      syncStageInsets();
       syncViewportCanvasAndImage();
     });
     probePixelReadability();

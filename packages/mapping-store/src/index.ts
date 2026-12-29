@@ -22,6 +22,36 @@ export type {
   UiCardsStoreOptions,
 } from "./ui-cards.js";
 export {
+  ArtifactCasStore,
+  ArtifactsStore,
+  ArtifactsStoreError,
+  buildArtifactDiffFile,
+  computeLineDiffStats,
+  computeWorkspaceSyncState,
+  extractArtifactExcerpt,
+  inferArtifactMediaType,
+  isTextMediaType,
+  looksBinaryBuffer,
+  openArtifactsDatabase,
+  validateWorkspaceSyncRelPath,
+} from "./artifacts/index.js";
+export type {
+  ArtifactFileWriteInput,
+  ArtifactPatchInput,
+  ArtifactSharesListResult,
+  ArtifactSharesRemoveResult,
+  ArtifactStreamEventScopeInput,
+  ArtifactsStoreOptions,
+  CasPutResult,
+  CasReadSliceResult,
+  CreateArtifactInput,
+  DeleteArtifactCommentDraftResult,
+  ListArtifactCommentsInput,
+  RestoreArtifactVersionInput,
+  SweepArtifactsTrashResult,
+  UpdateArtifactInput,
+} from "./artifacts/index.js";
+export {
   delegationStatusSchema,
   storedDelegationRecordV1Schema,
   storedThreadCoreV1Schema,

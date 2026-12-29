@@ -80,7 +80,7 @@ export interface ExternalThreadQueueLoadResult {
 /** Process-owned queue for external Threads. Desktop and Web mutate this same state. */
 export class ExternalThreadQueue {
   readonly #persistence: ExternalThreadQueuePersistence | undefined;
-  readonly #receipts = new Map<string, ExternalQueuedSubmission>();
+  readonly #receipts = new Map<string, ExternalQueuedSubmission | null>();
   readonly #acceptedSteers = new Map<string, string>();
   readonly #automaticStartBlocked = new Set<string>();
   readonly #states = new Map<
@@ -103,6 +103,12 @@ export class ExternalThreadQueue {
     for (const record of records) {
       if (record.items.length === 0 || this.#states.has(record.threadId)) continue;
       const items = record.items.map((item) => structuredClone(item));
+      // A retry can arrive after the queue was saved but before the client got its receipt.
+      // Never choose between multiple persisted submissions with the same client identity.
+      for (const item of items) {
+        const key = this.#receiptKey(record.threadId, item.clientUserMessageId);
+        this.#rememberReceipt(key, this.#receipts.has(key) ? null : item);
+      }
       const itemIds = new Set(items.map((item) => item.id));
       const blockedIds = (record.blockedItemIds ?? []).filter((id) => itemIds.has(id));
       for (const id of blockedIds) this.#automaticStartBlocked.add(id);
@@ -169,6 +175,8 @@ export class ExternalThreadQueue {
     if (presentationInput) presentationInput = restoreExternalSkillInput(presentationInput);
     if (clientUserMessageId) {
       const existing = this.#receipts.get(this.#receiptKey(threadId, clientUserMessageId));
+      if (existing === null)
+        throw new ExternalQueueError(-32602, "Queued message identity is ambiguous");
       if (existing) {
         if (
           !sameInput(existing.input, input) ||
@@ -195,11 +203,7 @@ export class ExternalThreadQueue {
     const state = this.#state(threadId);
     state.items.push(item);
     if (clientUserMessageId) {
-      this.#receipts.set(this.#receiptKey(threadId, clientUserMessageId), item);
-      if (this.#receipts.size > 256) {
-        const oldest = this.#receipts.keys().next();
-        if (!oldest.done) this.#receipts.delete(oldest.value);
-      }
+      this.#rememberReceipt(this.#receiptKey(threadId, clientUserMessageId), item);
     }
     this.#persist(threadId);
     return structuredClone(item);
@@ -419,6 +423,14 @@ export class ExternalThreadQueue {
       state?.pausedReason ??
       (head && this.#automaticStartBlocked.has(head.id) ? "outcome-unknown" : null)
     );
+  }
+
+  #rememberReceipt(key: string, item: ExternalQueuedSubmission | null): void {
+    this.#receipts.set(key, item);
+    if (this.#receipts.size > 256) {
+      const oldest = this.#receipts.keys().next();
+      if (!oldest.done) this.#receipts.delete(oldest.value);
+    }
   }
 
   #receiptKey(threadId: string, clientUserMessageId: string): string {

@@ -28,6 +28,7 @@ import {
   type AnnualReportPrivacy,
   type AnnualReportTheme,
 } from "./model.js";
+import { preloadOttoPosterAssets, type LoadedOttoPosterAssets } from "./otto-assets.js";
 
 export interface RenderAnnualReportCanvasOptions {
   readonly report: AnnualReportResult;
@@ -867,6 +868,7 @@ function renderVerticalPosterCanvas(
   ctx: CanvasRenderingContext2D,
   options: RenderAnnualReportCanvasOptions,
   palette: ExportPalette,
+  ottoAssets?: LoadedOttoPosterAssets,
 ): void {
   const { report, classification, ctx: fmt, theme, privacy } = options;
   const isNight = theme === "night";
@@ -944,8 +946,25 @@ function renderVerticalPosterCanvas(
   );
   drawWashiTape(ctx, tx + 24, ty + 18, 86, 20, -30, isNight ? palette.tapeMint : palette.tapeBlue);
   drawWashiTape(ctx, tx + tw - 24, ty + th - 14, 82, 20, -28, palette.tapeGold);
-  if (isNight) {
+  if (ottoAssets?.stamp) {
+    ctx.save();
+    ctx.translate(tx + tw - 6, ty + 24);
+    ctx.rotate((7 * Math.PI) / 180);
+    ctx.shadowColor = "rgba(0, 0, 0, 0.28)";
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetY = 4;
+    ctx.drawImage(ottoAssets.stamp, -30, -32, 60, 63);
+    ctx.restore();
+  } else if (isNight) {
     drawCornerStamp(ctx, tx + tw + 6, ty + 54, 10, "night");
+  }
+  if (ottoAssets?.postmark) {
+    ctx.save();
+    ctx.translate(tx + tw - 62, ty + th - 64);
+    ctx.rotate((-8 * Math.PI) / 180);
+    ctx.globalAlpha = 0.84;
+    ctx.drawImage(ottoAssets.postmark, -44, -28, 88, 56);
+    ctx.restore();
   }
 
   const hero = formatHeroVolume(report, classification, fmt);
@@ -957,7 +976,7 @@ function renderVerticalPosterCanvas(
   ctx.fillStyle = "#162e49";
   ctx.font = font(34, 900);
   ctx.textAlign = "center";
-  ctx.fillText(truncate(ctx, hero.primary, tw - 66, font(34, 900)), W / 2, ty + 26);
+  ctx.fillText(truncate(ctx, hero.primary, tw - 66, font(34, 900)), W / 2, ty + 24);
 
   const subParts: string[] = [];
   if (hero.secondary) subParts.push(hero.secondary);
@@ -969,10 +988,21 @@ function renderVerticalPosterCanvas(
   if (subParts.length > 0) {
     ctx.fillStyle = "#263f5b";
     ctx.font = font(16, 800);
-    ctx.fillText(truncate(ctx, subParts.join(" · "), tw - 68, font(16, 800)), W / 2, ty + 72);
+    ctx.fillText(truncate(ctx, subParts.join(" · "), tw - 68, font(16, 800)), W / 2, ty + 68);
   }
 
-  drawDetailedTrain(ctx, tx + 32, ty + 102, tw - 64, 114, isNight);
+  if (ottoAssets?.medal) {
+    const medalH = 122;
+    const medalW = Math.round((medalH * 384) / 370);
+    ctx.save();
+    ctx.shadowColor = "rgba(24, 18, 10, 0.2)";
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 5;
+    ctx.drawImage(ottoAssets.medal, W / 2 - medalW / 2, ty + 96, medalW, medalH);
+    ctx.restore();
+  } else {
+    drawDetailedTrain(ctx, tx + 32, ty + 102, tw - 64, 114, isNight);
+  }
   ctx.restore();
 
   const archetype = resolveArchetypeDisplay(
@@ -1404,6 +1434,7 @@ function drawGithubAttributionFooter(
 /** Renders the vertical annual journal poster (9:16) onto a 2x DPR Canvas (1080×1920). */
 export function renderAnnualReportToCanvas(
   options: RenderAnnualReportCanvasOptions,
+  ottoAssets?: LoadedOttoPosterAssets,
 ): HTMLCanvasElement {
   const scale = options.scale ?? 2;
   const doc = options.document ?? globalThis.document;
@@ -1418,13 +1449,16 @@ export function renderAnnualReportToCanvas(
 
   ctx.scale(scale, scale);
   const palette = options.theme === "night" ? NIGHT_PALETTE : DAY_PALETTE;
-  renderVerticalPosterCanvas(ctx, options, palette);
+  renderVerticalPosterCanvas(ctx, options, palette, ottoAssets);
   return canvas;
 }
 
-/** Encodes the rendered annual journal Canvas as a 2x PNG Blob. */
-export function renderAnnualReportPngBlob(options: RenderAnnualReportCanvasOptions): Promise<Blob> {
-  const canvas = renderAnnualReportToCanvas(options);
+/** Encodes the rendered annual journal Canvas as a 2x PNG Blob (preloading Retina Otto art). */
+export async function renderAnnualReportPngBlob(
+  options: RenderAnnualReportCanvasOptions,
+): Promise<Blob> {
+  const ottoAssets = await preloadOttoPosterAssets(options.theme);
+  const canvas = renderAnnualReportToCanvas(options, ottoAssets);
   return new Promise<Blob>((resolve, reject) => {
     if (typeof canvas.toBlob === "function") {
       canvas.toBlob((blob) => {

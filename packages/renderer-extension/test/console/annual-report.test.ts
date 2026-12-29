@@ -1009,7 +1009,9 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     expect(text).toContain("Codex");
     expect(text).toContain("全年发言 280 次");
     expect(text).toContain("群聊总导演");
-    expect(pageEl?.querySelector(".ar-gc-roundtable-svg")).not.toBeNull();
+    const roundtableImg = pageEl?.querySelector<HTMLImageElement>(".ar-otto-roundtable");
+    expect(roundtableImg).not.toBeNull();
+    expect(roundtableImg?.src.startsWith("data:image/webp;base64,")).toBe(true);
     expect(pageEl?.querySelector(".ar-page-brand svg")).not.toBeNull();
     expect(pageEl?.querySelector(".ar-page-brand")?.textContent).toContain(
       "github.com/BytePioneer-AI/codex-host",

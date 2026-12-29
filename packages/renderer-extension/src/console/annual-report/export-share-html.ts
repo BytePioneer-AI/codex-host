@@ -15,6 +15,7 @@ import {
   RECEIPT_GITHUB_URL,
 } from "../receipt-image.js";
 import annualReportCss from "./annual-report.css";
+import { OTTO_POSTMARK_DAY_URI, OTTO_TRAIN_DAY_URI, OTTO_TRAIN_NIGHT_URI } from "./otto-assets.js";
 import {
   buildAnnualPagePlan,
   canDisplayUsd,
@@ -304,6 +305,30 @@ function buildShareShellCss(): string {
       border: 1.5px solid rgba(184, 55, 44, 0.56);
       background: rgba(184, 55, 44, 0.06);
       transform: rotate(-1.5deg);
+    }
+    .ars-ticket-train-wrap {
+      margin-top: 12px;
+      overflow: hidden;
+      border-radius: 10px;
+      border: 1px solid rgba(24, 42, 64, 0.12);
+    }
+    .ars-ticket-train-img {
+      display: block;
+      width: 100%;
+      aspect-ratio: 3 / 1;
+      height: auto;
+      object-fit: cover;
+    }
+    .ars-ticket-postmark {
+      position: absolute;
+      top: 68px;
+      right: 10px;
+      width: 62px;
+      height: auto;
+      opacity: 0.84;
+      transform: rotate(-7deg);
+      pointer-events: none;
+      user-select: none;
     }
       background: #efe9dc;
       border: 1px solid rgba(138, 122, 98, 0.28);
@@ -882,9 +907,13 @@ export function buildAnnualReportShareHtml(options: BuildAnnualShareHtmlOptions)
         <span class="ars-ticket-eyebrow">${escapeHtml(eyebrowLabel)}</span>
         <h1 class="ars-ticket-title">${escapeHtml(title)}</h1>
         <div class="ars-ticket-stub">
+          <img class="ars-ticket-postmark" src="${OTTO_POSTMARK_DAY_URI}" alt="" width="380" height="240" aria-hidden="true" draggable="false">
           <div class="ars-ticket-stub__hero">${escapeHtml(hero.primary)}</div>
           <div class="ars-ticket-stub__meta">${escapeHtml(metaSummary)}</div>
           <div class="ars-ticket-stub__badge">${escapeHtml(archetype.title)}</div>
+          <div class="ars-ticket-train-wrap">
+            <img class="ars-ticket-train-img" src="${theme === "night" ? OTTO_TRAIN_NIGHT_URI : OTTO_TRAIN_DAY_URI}" alt="" width="639" height="213" aria-hidden="true" draggable="false">
+          </div>
         </div>
       </div>
       <div class="ars-tear-seam" aria-hidden="true">

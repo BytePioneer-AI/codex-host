@@ -9,13 +9,10 @@ import {
   createMonthlyMigrationChart,
   createPostageStamp,
   createScallopedSticker,
-  createTrainTicketIllustration,
   createWashiTape,
 } from "./charts.js";
 import {
   createBrainBulbStampSvg,
-  createGroupChatRoundtableSvg,
-  createLateNightPolaroidSvg,
   createMapTrailSvg,
   createNightSkyOrnaments,
   createPadlockSvg,
@@ -23,6 +20,15 @@ import {
   createPostalWavesSvg,
   createRobotSvg,
 } from "./illustrations.js";
+import {
+  OTTO_MEDAL_DAY_URI,
+  OTTO_MEDAL_NIGHT_URI,
+  OTTO_POLAROID_NIGHT_URI,
+  OTTO_POSTMARK_DAY_URI,
+  OTTO_ROUNDTABLE_URI,
+  OTTO_STAMP_URI,
+  createOttoImage,
+} from "./otto-assets.js";
 import {
   SCRAPBOOK_HARNESS_COLORS,
   canDisplayUsd,
@@ -524,7 +530,7 @@ export function renderGroupChatPage(document: Document, opts: RenderPageOptions)
           document,
           "div",
           { className: "ar-gc-art-wrap" },
-          createGroupChatRoundtableSvg(document, isNight),
+          createOttoImage(document, OTTO_ROUNDTABLE_URI, "ar-otto-roundtable", 540, 439),
         ),
       ),
     ),
@@ -887,7 +893,12 @@ export function renderCollaborationPage(document: Document, opts: RenderPageOpti
       "div",
       { className: "ar-polaroid" },
       createWashiTape(document, "gold", "ar-tape--top-center"),
-      h(document, "div", { className: "ar-polaroid__photo" }, createLateNightPolaroidSvg(document)),
+      h(
+        document,
+        "div",
+        { className: "ar-polaroid__photo" },
+        createOttoImage(document, OTTO_POLAROID_NIGHT_URI, "ar-otto-polaroid", 360, 360),
+      ),
       h(
         document,
         "div",
@@ -943,14 +954,21 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
     resolveArchetypeDisplay(id, report, classification, ctx),
   );
 
-  // Hero train ticket (Warm cream perforated in Night; Blue-orange perforated in Day/Privacy)
+  // Hero medal card (Laurel smiling Otto medal + serrated Otto stamp + postmark)
   const heroTicket = h(
     document,
     "div",
-    { className: "ar-ticket-wrap ar-ticket-wrap--tilted" },
+    { className: "ar-ticket-wrap ar-ticket-wrap--tilted ar-ticket-wrap--poster" },
     createWashiTape(document, isNight ? "mint" : "blue", "ar-tape--ticket-tl"),
     createWashiTape(document, "gold", "ar-tape--ticket-br"),
-    isNight ? createPostageStamp(document, "night-mountain", "ar-stamp-tile--ticket-right") : null,
+    createOttoImage(document, OTTO_STAMP_URI, "ar-otto-poster-stamp", 260, 275),
+    createOttoImage(
+      document,
+      OTTO_POSTMARK_DAY_URI,
+      "ar-otto-postmark ar-otto-postmark--poster",
+      380,
+      240,
+    ),
     h(
       document,
       "div",
@@ -958,7 +976,7 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
       h(
         document,
         "div",
-        { className: "ar-ticket__inner" },
+        { className: "ar-ticket__inner ar-ticket__inner--poster-medal" },
         h(document, "div", { className: "ar-ticket__hero" }, hero.primary),
         hero.secondary
           ? h(document, "div", { className: "ar-ticket__rule", "aria-hidden": "true" })
@@ -974,8 +992,14 @@ export function renderPosterPage(document: Document, opts: RenderPageOptions): H
         h(
           document,
           "div",
-          { className: "ar-ticket__art" },
-          createTrainTicketIllustration(document, theme),
+          { className: "ar-poster-medal-wrap" },
+          createOttoImage(
+            document,
+            isNight ? OTTO_MEDAL_NIGHT_URI : OTTO_MEDAL_DAY_URI,
+            "ar-otto-medal",
+            384,
+            370,
+          ),
         ),
       ),
     ),

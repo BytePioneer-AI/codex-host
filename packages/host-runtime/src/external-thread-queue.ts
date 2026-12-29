@@ -173,10 +173,16 @@ export class ExternalThreadQueue {
   ): ExternalQueuedSubmission {
     input = restoreExternalSkillInput(input);
     if (presentationInput) presentationInput = restoreExternalSkillInput(presentationInput);
+    const existingState = this.#states.get(threadId);
     if (clientUserMessageId) {
-      const existing = this.#receipts.get(this.#receiptKey(threadId, clientUserMessageId));
-      if (existing === null)
+      // Pending work can outlive the bounded receipt cache, even during startup recovery.
+      const pending = existingState?.items.filter(
+        (item) => item.clientUserMessageId === clientUserMessageId,
+      );
+      const cached = this.#receipts.get(this.#receiptKey(threadId, clientUserMessageId));
+      if (cached === null || (pending?.length ?? 0) > 1)
         throw new ExternalQueueError(-32602, "Queued message identity is ambiguous");
+      const existing = pending?.[0] ?? cached;
       if (existing) {
         if (
           !sameInput(existing.input, input) ||
@@ -186,7 +192,6 @@ export class ExternalThreadQueue {
         return structuredClone(existing);
       }
     }
-    const existingState = this.#states.get(threadId);
     if ((existingState?.items.length ?? 0) >= MAX_QUEUED_SUBMISSIONS)
       throw new Error("External Thread queue is full");
     const item: ExternalQueuedSubmission = {

@@ -33,7 +33,7 @@ description: 对 codexhost 做只读性能与交互流畅度巡检：结合静�
    - 搜索直接挂在挂载路径上的公网请求、无 `loading="lazy"` / `IntersectionObserver` 的列表 `<img>` / `new Image()` 批量加载，以及未落盘缓存的代理资产接口。
 5. **交互热路径回流与未降噪观察者**：
    - 搜索 `scroll`、`pointermove`、`wheel`、`ResizeObserver` 回调内的 `getBoundingClientRect`、`getComputedStyle`、`offsetWidth`、`offsetHeight`、`elementFromPoint`、`getSelection()` 以及无条件写入 `dataset.*`。
-   - 检查受面板宽度/侧栏开合影响的监听或过渡动画是否已接入 `shell-resize.ts` 协调，拖拽是否仍嵌套多余 `requestAnimationFrame`。
+   - 检查受面板宽度/侧栏开合影响的监听或过渡动画是否已接入 `layout-motion-gate.ts` 协调，拖拽是否仍嵌套多余 `requestAnimationFrame`。
 
 ---
 

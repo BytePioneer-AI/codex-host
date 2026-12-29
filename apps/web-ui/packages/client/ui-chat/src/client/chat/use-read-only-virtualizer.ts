@@ -28,9 +28,9 @@ import {
 import {
   hasUnseenScrollWrite,
   isIOSWebKitBrowser,
-  isShellResizing,
+  layoutMotionFor,
   measureVirtualRowHeight,
-  observeVerticalScrollRect,
+  createVerticalViewportObserver,
   readResizeObserverBoxSize,
   sessionRowSizeCache,
   useRetainedKeySequence,
@@ -305,7 +305,7 @@ export function useReadOnlyVirtualizer({
     followOnAppend: false,
     scrollEndThreshold: -1,
     scrollToFn: markedElementScroll,
-    observeElementRect: observeVerticalScrollRect,
+    observeElementRect: createVerticalViewportObserver,
     useCachedMeasurements: false,
     useAnimationFrameWithResizeObserver: false,
     useScrollendEvent: false,
@@ -449,6 +449,7 @@ export function useReadOnlyVirtualizer({
     const el = listRef.current;
     if (el === null || !virtualized) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const motion = layoutMotionFor(el);
     const capture = (): void => {
       clearTimeout(timer);
       const v = virtualizerRef.current;
@@ -457,7 +458,7 @@ export function useReadOnlyVirtualizer({
         return;
       }
       if (
-        (widthResizeSettleTimerRef.current !== null || isShellResizing(el)) &&
+        (widthResizeSettleTimerRef.current !== null || motion.active) &&
         widthResizeAnchorRef.current
       )
         return;

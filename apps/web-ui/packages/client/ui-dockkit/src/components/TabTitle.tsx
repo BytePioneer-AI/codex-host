@@ -9,7 +9,7 @@
  */
 import { useLayoutEffect, useRef } from "react";
 import type { ReactNode } from "react";
-import { createShellResizeDeferrer } from "@deepseek-ai/dsh-client-ui-primitives";
+import { createLayoutTask } from "@deepseek-ai/dsh-client-ui-primitives";
 import css from "./dockkit.module.css";
 
 /** Set or clear the span's `data-dockkit-tab-clipped` from its current geometry. */
@@ -54,16 +54,16 @@ export function TabTitle({ children }: { readonly children: ReactNode }): ReactN
     const element = span.current;
     /* v8 ignore next -- the span is rendered unconditionally. */
     if (element === null || typeof ResizeObserver === "undefined") return undefined;
-    const deferrer = createShellResizeDeferrer(element, () => {
+    const layoutTask = createLayoutTask(element, () => {
       if (!isHiddenContainer(element)) markClipped(element);
     });
     const observer = new ResizeObserver(() => {
-      if (deferrer.defer()) return;
+      if (layoutTask.deferIfMoving()) return;
       if (!isHiddenContainer(element)) markClipped(element);
     });
     observer.observe(element);
     return () => {
-      deferrer.dispose();
+      layoutTask.dispose();
       observer.disconnect();
     };
   }, []);

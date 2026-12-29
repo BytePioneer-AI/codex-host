@@ -1,7 +1,4 @@
-import {
-  createShellResizeDeferrer,
-  readResizeObserverBoxSize,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { createLayoutTask, readResizeObserverBoxSize } from "@deepseek-ai/dsh-client-ui-primitives";
 
 /**
  * A live anchor for rewrapping a mounted message. Only row keys and pixel offsets
@@ -169,7 +166,7 @@ export function createWidthResizeSettler(
     pendingWidth = null;
     if (settled !== null) onSettle(settled);
   };
-  const deferrer = createShellResizeDeferrer(el, flush);
+  const layoutTask = createLayoutTask(el, flush);
   return {
     schedule(width: number): void {
       pendingWidth = width;
@@ -177,11 +174,11 @@ export function createWidthResizeSettler(
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
-      if (deferrer.defer()) return;
+      if (layoutTask.deferIfMoving()) return;
       timerRef.current = setTimeout(flush, delayMs);
     },
     dispose(): void {
-      deferrer.dispose();
+      layoutTask.dispose();
       pendingWidth = null;
       if (timerRef.current !== null) {
         clearTimeout(timerRef.current);

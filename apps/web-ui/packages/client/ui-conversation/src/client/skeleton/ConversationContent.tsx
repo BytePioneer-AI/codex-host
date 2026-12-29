@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
-import { isShellResizing, readResizeObserverBoxSize } from "@deepseek-ai/dsh-client-ui-primitives";
+import { layoutMotionFor, readResizeObserverBoxSize } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller/default-workspace";
 import type { InputState } from "../contract/input.ts";
@@ -172,6 +172,7 @@ export function ConversationContent(props: ConversationContentProps) {
       seatCleanup.current = null;
       const scroller = seat?.parentElement ?? null;
       if (seat === null || scroller === null) return;
+      const motion = layoutMotionFor(scroller);
       const setVarIfChanged = (name: string, px: number): void => {
         const next = `${Math.round(px)}px`;
         if (scroller.style.getPropertyValue(name) !== next) {
@@ -227,7 +228,7 @@ export function ConversationContent(props: ConversationContentProps) {
         }
       };
       observer = new ResizeObserver((entries) => {
-        if (isShellResizing(scroller)) {
+        if (motion.active) {
           let heightChanged = false;
           for (const entry of entries) {
             const box = readResizeObserverBoxSize(

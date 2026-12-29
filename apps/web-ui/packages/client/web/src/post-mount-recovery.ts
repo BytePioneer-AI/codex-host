@@ -421,12 +421,9 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
     scheduleEmptyCheck();
   };
 
-  const onPreloadError = (event: Event) => {
-    if (disposed || unloading || preloadRecovering) return;
-    console.error("codexhost preload error", (event as { payload?: unknown }).payload ?? event);
-    // Let optional, degradable chunks reject to their local ErrorBoundary instead of taking over the viewport.
-    if (isOptionalChunkPreloadActive(win)) return;
-    event.preventDefault?.();
+  const recoverPreload = (event: Event) => {
+    if (disposed || unloading || preloadRecovering || event.defaultPrevented) return;
+    event.preventDefault();
     preloadRecovering = true;
     clearEmptyTimer();
     clearStableTimer();
@@ -448,6 +445,31 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
     renderRecoveryOverlay(doc, win, "preload-error", cacheClearTimeoutMs, {
       onDismiss: dismissPreloadOverlay,
     });
+  };
+
+  // Vite dispatches before rejecting import(). Canceling that event would swallow
+  // the rejection and skip the caller's catch or React error boundary.
+  const preloadErrors = new WeakSet<object>();
+  const onPreloadError = (event: Event) => {
+    if (disposed || unloading || preloadRecovering || event.defaultPrevented) return;
+    const payload = (event as Event & { payload?: unknown }).payload;
+    console.error("codexhost preload error", payload ?? event);
+    if (typeof payload === "object" && payload !== null) {
+      preloadErrors.add(payload);
+    } else if (!isOptionalChunkPreloadActive(win)) {
+      // Without an object identity, retain the legacy recovery path.
+      recoverPreload(event);
+    }
+  };
+
+  const onUnhandledPreload = (event: Event) => {
+    const reason: unknown =
+      event.type === "unhandledrejection"
+        ? (event as PromiseRejectionEvent).reason
+        : (event as ErrorEvent).error;
+    if (typeof reason === "object" && reason !== null && preloadErrors.delete(reason)) {
+      recoverPreload(event);
+    }
   };
 
   const onVisibilityChange = () => {
@@ -496,6 +518,8 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
   }
 
   win.addEventListener("vite:preloadError", onPreloadError);
+  win.addEventListener("unhandledrejection", onUnhandledPreload);
+  win.addEventListener("error", onUnhandledPreload);
   win.addEventListener("pagehide", onPageHide);
   win.addEventListener("pageshow", onPageShow);
   win.addEventListener("beforeunload", onBeforeUnload);
@@ -515,6 +539,8 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
       observer = null;
     }
     win.removeEventListener("vite:preloadError", onPreloadError);
+    win.removeEventListener("unhandledrejection", onUnhandledPreload);
+    win.removeEventListener("error", onUnhandledPreload);
     win.removeEventListener("pagehide", onPageHide);
     win.removeEventListener("pageshow", onPageShow);
     win.removeEventListener("beforeunload", onBeforeUnload);

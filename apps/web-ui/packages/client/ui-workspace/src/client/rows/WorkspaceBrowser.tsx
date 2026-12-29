@@ -1111,6 +1111,9 @@ function SessionTree({
     }
     return keys;
   }, [currentGroup, revealGroup]);
+  // Rows-expand per native section, mirroring the default Workspaces section's
+  // allWorkspacesShown: each section starts windowed and can be fully shown once.
+  const [sectionsShownFully, setSectionsShownFully] = useState<ReadonlySet<string>>(new Set());
   const { pinnedGroups, sectionRoots, workspaceRoots } = useMemo(() => {
     const parts = partitionRootWorkspaceGroups(
       groups,
@@ -1802,11 +1805,32 @@ function SessionTree({
   for (const section of nativeLayout) {
     const keys = nativeSectionRowKeys([section], threadView.rowKeys);
     nativeSectionKeys.set(section.key, keys);
-    if (section.expanded)
-      sectionGroupRows.set(
-        section.key,
-        (sectionRoots.get(section.id) ?? []).map((group) => renderGroup(group, keys)),
+    if (!section.expanded) continue;
+    const sectionRootGroups = sectionRoots.get(section.id) ?? [];
+    const collapsedSection = workspaceWindow(
+      sectionRootGroups,
+      WORKSPACE_INITIAL_ROWS,
+      keptWorkspaceRoots,
+    );
+    const sectionShownFully = sectionsShownFully.has(section.key);
+    const shownSectionRoots = sectionShownFully ? sectionRootGroups : collapsedSection.rows;
+    const rowNodes = shownSectionRoots.map((group) => renderGroup(group, keys));
+    if (!sectionShownFully && collapsedSection.hiddenCount > 0) {
+      const overflowKey = `overflow:${section.key}`;
+      keys.push(overflowKey);
+      rowNodes.push(
+        <button
+          key={overflowKey}
+          type="button"
+          className={css.sessionOverflowButton}
+          data-row-key={overflowKey}
+          onClick={() => setSectionsShownFully((shown) => new Set(shown).add(section.key))}
+        >
+          {t("workspaces.expand")}
+        </button>,
       );
+    }
+    sectionGroupRows.set(section.key, rowNodes);
   }
   const emptyKeys: string[] = [];
   if (

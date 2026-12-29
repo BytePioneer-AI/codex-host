@@ -542,6 +542,7 @@ export {
   computePreSubmitDistanceFromBottom,
   computeShowReturnButton,
   createFollowPolicyState,
+  didVirtualizerAnchorOffsetChange,
   hasUnseenScrollWrite,
   MAX_PROGRAMMATIC_MARKS,
   OWN_INPUT_FOLLOW_THRESHOLD_PX,
@@ -551,6 +552,7 @@ export {
   recordPassiveClampReflow,
   reduceFollowPolicy,
   shouldAdjustForRowResize,
+  shouldAdjustVirtualizerItemSizeChange,
   shouldSuppressVirtualizerAnchorWrite,
   SHOW_RETURN_BUTTON_DISTANCE_PX,
 } from "./chat-scroll/follow-policy.ts";
@@ -562,6 +564,7 @@ export type {
   ProgrammaticScrollMark,
   ScrollCause,
   ScrollDirection,
+  VirtualizerResizeAdjustmentInput,
 } from "./chat-scroll/follow-policy.ts";
 export {
   applyMarkedReflowScroll,

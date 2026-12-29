@@ -10,6 +10,7 @@ import {
   UPDATE_PREFERENCES_GET_METHOD,
   UPDATE_PREFERENCES_SET_METHOD,
   updateCheckResultSchema,
+  type UpdateRunningTask,
 } from "@codexhost/shared-contracts";
 import type * as UpdateManager from "@codexhost/update-manager";
 
@@ -22,6 +23,7 @@ import {
 import {
   createHostUpdateCoordinator,
   HOST_UPDATE_DISCOVERY_TIMEOUT_MS,
+  type HostUpdatePendingIntent,
 } from "../src/update-coordinator.js";
 import { handleHostUpdateRequest } from "../src/update-rpc.js";
 
@@ -1631,5 +1633,361 @@ describe("Host update coordinator", () => {
       error: expect.stringContaining("GitHub timed out"),
     });
     expect(npmRegistry.latest).not.toHaveBeenCalled();
+  });
+
+  it("exposes detailed runningTasks alongside backward-compatible runningTaskCount", async () => {
+    const fixture = await macFixture();
+    const tasks: UpdateRunningTask[] = [
+      {
+        threadId: "thread-main",
+        title: "Refactor coordinator",
+        harnessId: "claude-code",
+        startedAtMs: 1_700_000_000_000,
+        waitable: true,
+        kind: "turn",
+      },
+      {
+        threadId: "thread-sub",
+        title: "Investigate tests",
+        harnessId: "codex",
+        startedAtMs: 1_700_000_001_000,
+        waitable: true,
+        kind: "subagent",
+        parentThreadId: "thread-main",
+      },
+    ];
+    const coordinator = createHostUpdateCoordinator({
+      hostRuntimePath: fixture.hostRuntimePath,
+      environment: fixture.environment,
+      platform: "darwin",
+      architecture: "arm64",
+      runningTasks: () => tasks,
+      fetchLatest: async () => release("1.2.3"),
+    });
+
+    try {
+      const checked = await coordinator.check();
+      expect(checked.runningTaskCount).toBe(2);
+      expect(checked.runningTasks).toEqual(tasks);
+      const status = await coordinator.status();
+      expect(status.runningTaskCount).toBe(2);
+      expect(status.runningTasks).toEqual(tasks);
+    } finally {
+      coordinator.dispose?.();
+    }
+  });
+
+  it("waits for 2 consecutive 3s idle checks in restartWhenIdle, ignores non-waitable tasks, and resets on new tasks", async () => {
+    vi.useFakeTimers();
+    const fixture = await macFixture();
+    const bytes = Buffer.from("staged-restart-when-idle-dmg");
+    const download = vi.fn(async (_source: { url: string }, destination: string) => {
+      await writeFile(destination, bytes, { flag: "wx", mode: 0o600 });
+      return { bytes: bytes.length, finalUrl: "https://downloads.example.test/v1.2.3.dmg" };
+    });
+    const manager = createBackgroundUpdateManager({
+      platform: "darwin",
+      randomId: () => "rwi-test",
+      download,
+    });
+
+    let tasks: UpdateRunningTask[] = [
+      {
+        threadId: "thread-1",
+        title: "Active work",
+        harnessId: "claude-code",
+        startedAtMs: 1000,
+        waitable: true,
+        kind: "turn",
+      },
+      {
+        threadId: "thread-bg",
+        title: "Background daemon",
+        harnessId: "codex",
+        startedAtMs: 1000,
+        waitable: false,
+        kind: "turn",
+      },
+    ];
+    const listeners = new Set<() => void>();
+    const emitActivity = () => {
+      for (const listener of listeners) listener();
+    };
+    const startedIntents: HostUpdatePendingIntent[] = [];
+    const coordinator = createHostUpdateCoordinator({
+      hostRuntimePath: fixture.hostRuntimePath,
+      environment: fixture.environment,
+      platform: "darwin",
+      architecture: "arm64",
+      manager,
+      runningTasks: () => tasks,
+      onActiveWorkChanged: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      onUpdateStarting: (intent) => startedIntents.push(intent),
+      fetchLatest: async () => ({
+        version: "1.2.3",
+        releaseNotes: "Release 1.2.3",
+        releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+        assets: [
+          {
+            name: "codexhost-1.2.3-macos-arm64.dmg",
+            size: bytes.length,
+            digest: `sha256:${digest(bytes)}`,
+            downloadUrl:
+              "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.2.3/codexhost-1.2.3-macos-arm64.dmg",
+          },
+        ],
+      }),
+    });
+
+    try {
+      const armed = await coordinator.restartWhenIdle!({ autoResume: false });
+      expect(armed.restartWhenIdle).toMatchObject({
+        waitingCount: 1,
+        autoResume: false,
+      });
+      expect((await coordinator.status()).restartWhenIdle).toMatchObject({
+        waitingCount: 1,
+        autoResume: false,
+      });
+
+      // Only non-waitable task remains after active turn completes.
+      tasks = [tasks[1]!];
+      emitActivity();
+      expect((await coordinator.status()).restartWhenIdle?.waitingCount).toBe(0);
+
+      // First idle check happened on activity notification; must NOT start before 3s debounce.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(startedIntents).toHaveLength(0);
+
+      // A new waitable task starts during debounce: resets consecutive idle counter.
+      tasks = [
+        tasks[0]!,
+        {
+          threadId: "thread-2",
+          title: "Follow-up work",
+          harnessId: "codex",
+          startedAtMs: 2_000,
+          waitable: true,
+          kind: "turn",
+        },
+      ];
+      emitActivity();
+      expect((await coordinator.status()).restartWhenIdle?.waitingCount).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(startedIntents).toHaveLength(0);
+
+      // Finish second task without emitting an event to verify 3s fallback polling too.
+      tasks = [tasks[0]!];
+      // First fallback poll observes 0 waitable tasks (consecutiveIdleChecks = 1).
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(startedIntents).toHaveLength(0);
+      // Second consecutive poll 3s later confirms 0 waitable tasks and starts update.
+      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.waitFor(() => {
+        expect(startedIntents).toHaveLength(1);
+      });
+      expect(startedIntents[0]).toMatchObject({
+        fromVersion: "1.2.2",
+        toVersion: "1.2.3",
+        autoResume: false,
+      });
+      expect(coordinator.pendingUpdateIntent?.()).toMatchObject({
+        fromVersion: "1.2.2",
+        toVersion: "1.2.3",
+        autoResume: false,
+      });
+      expect((await coordinator.status()).restartWhenIdle).toBeUndefined();
+    } finally {
+      coordinator.dispose?.();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("defers restartWhenIdle while background staging download is active and starts once ready", async () => {
+    vi.useFakeTimers();
+    const fixture = await macFixture();
+    const bytes = Buffer.from("staged-during-rwi-dmg");
+    const releaseDownload = Promise.withResolvers<void>();
+    const download = vi.fn(async (_source: { url: string }, destination: string) => {
+      await releaseDownload.promise;
+      await writeFile(destination, bytes, { flag: "wx", mode: 0o600 });
+      return { bytes: bytes.length, finalUrl: "https://downloads.example.test/v1.2.3.dmg" };
+    });
+    const manager = createBackgroundUpdateManager({
+      platform: "darwin",
+      randomId: () => "rwi-staging",
+      download,
+    });
+    const startedIntents: HostUpdatePendingIntent[] = [];
+    const coordinator = createHostUpdateCoordinator({
+      hostRuntimePath: fixture.hostRuntimePath,
+      environment: fixture.environment,
+      platform: "darwin",
+      architecture: "arm64",
+      manager,
+      runningTasks: () => [],
+      onUpdateStarting: (intent) => startedIntents.push(intent),
+      background: {
+        enabled: true,
+        initialDelayMs: 500,
+        intervalMs: 60_000,
+        jitterMs: 0,
+      },
+      fetchLatest: async () => ({
+        version: "1.2.3",
+        releaseNotes: "Release 1.2.3",
+        releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+        assets: [
+          {
+            name: "codexhost-1.2.3-macos-arm64.dmg",
+            size: bytes.length,
+            digest: `sha256:${digest(bytes)}`,
+            downloadUrl:
+              "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.2.3/codexhost-1.2.3-macos-arm64.dmg",
+          },
+        ],
+      }),
+    });
+
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      await vi.waitFor(() => {
+        expect(download).toHaveBeenCalledTimes(1);
+      });
+
+      await coordinator.restartWhenIdle!({ autoResume: true });
+      await vi.advanceTimersByTimeAsync(9_000);
+      // Still downloading: must not trigger restart yet.
+      expect(startedIntents).toHaveLength(0);
+
+      releaseDownload.resolve();
+      await vi.waitFor(async () => {
+        expect((await coordinator.check()).backgroundPhase).toBe("ready");
+      });
+
+      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.waitFor(() => {
+        expect(startedIntents).toHaveLength(1);
+      });
+      expect(startedIntents[0]).toMatchObject({
+        fromVersion: "1.2.2",
+        toVersion: "1.2.3",
+        autoResume: true,
+      });
+    } finally {
+      coordinator.dispose?.();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cancels restartWhenIdle via cancelRestartWhenIdle or manual start and enforces strict RPC schemas", async () => {
+    vi.useFakeTimers();
+    const fixture = await macFixture();
+    const bytes = Buffer.from("manual-start-dmg");
+    const download = vi.fn(async (_source: { url: string }, destination: string) => {
+      await writeFile(destination, bytes, { flag: "wx", mode: 0o600 });
+      return { bytes: bytes.length, finalUrl: "https://downloads.example.test/v1.2.3.dmg" };
+    });
+    const manager = createBackgroundUpdateManager({
+      platform: "darwin",
+      randomId: () => "manual-cancel",
+      download,
+    });
+    const startedIntents: HostUpdatePendingIntent[] = [];
+    const coordinator = createHostUpdateCoordinator({
+      hostRuntimePath: fixture.hostRuntimePath,
+      environment: fixture.environment,
+      platform: "darwin",
+      architecture: "arm64",
+      manager,
+      runningTasks: () => [],
+      onUpdateStarting: (intent) => startedIntents.push(intent),
+      fetchLatest: async () => ({
+        version: "1.2.3",
+        releaseNotes: "Release 1.2.3",
+        releaseNotesUrl: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.3",
+        assets: [
+          {
+            name: "codexhost-1.2.3-macos-arm64.dmg",
+            size: bytes.length,
+            digest: `sha256:${digest(bytes)}`,
+            downloadUrl:
+              "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.2.3/codexhost-1.2.3-macos-arm64.dmg",
+          },
+        ],
+      }),
+    });
+
+    try {
+      // Unknown fields on start / restartWhenIdle / cancelRestartWhenIdle are rejected strictly.
+      await expect(
+        handleHostUpdateRequest(
+          coordinator,
+          { id: 1, method: "codexhost/update/start", params: { url: "https://x" } },
+          () => 0,
+        ),
+      ).resolves.toMatchObject({ error: { code: -32602 } });
+      await expect(
+        handleHostUpdateRequest(
+          coordinator,
+          { id: 2, method: "codexhost/update/restartWhenIdle", params: { url: "https://x" } },
+          () => 0,
+        ),
+      ).resolves.toMatchObject({ error: { code: -32602 } });
+      await expect(
+        handleHostUpdateRequest(
+          coordinator,
+          { id: 3, method: "codexhost/update/cancelRestartWhenIdle", params: { extra: true } },
+          () => 0,
+        ),
+      ).resolves.toMatchObject({ error: { code: -32602 } });
+
+      // Arm via RPC then cancel via RPC before 3s elapses.
+      await expect(
+        handleHostUpdateRequest(
+          coordinator,
+          { id: 4, method: "codexhost/update/restartWhenIdle", params: { autoResume: true } },
+          () => 0,
+        ),
+      ).resolves.toMatchObject({
+        result: { restartWhenIdle: { waitingCount: 0, autoResume: true } },
+      });
+      await expect(
+        handleHostUpdateRequest(
+          coordinator,
+          { id: 5, method: "codexhost/update/cancelRestartWhenIdle", params: {} },
+          () => 0,
+        ),
+      ).resolves.toMatchObject({
+        result: { cancelled: true, restartWhenIdle: null },
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(startedIntents).toHaveLength(0);
+
+      // Re-arm and immediately force manual start with autoResume: false via RPC.
+      await coordinator.restartWhenIdle!({ autoResume: true });
+      await expect(
+        handleHostUpdateRequest(
+          coordinator,
+          { id: 6, method: "codexhost/update/start", params: { autoResume: false } },
+          () => 0,
+        ),
+      ).resolves.toMatchObject({
+        result: { status: { version: "1.2.3" } },
+      });
+      await vi.waitFor(async () => {
+        expect((await coordinator.status()).status?.phase).toBe("prepared");
+      });
+      expect(startedIntents).toHaveLength(1);
+      expect(startedIntents[0]?.autoResume).toBe(false);
+      expect((await coordinator.status()).restartWhenIdle).toBeUndefined();
+    } finally {
+      coordinator.dispose?.();
+    }
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -227,13 +227,17 @@ export class FakeChHost implements ChHostClient {
       case "thread/turns/list": {
         if (this.historyError) throw new Error(this.historyError);
         if (!row) throw new Error("Missing CH Thread");
-        if (params.itemsView !== "full") throw new Error("Full history items must be requested");
+        if (params.itemsView !== "full" && params.itemsView !== "notLoaded")
+          throw new Error("Unexpected history items view");
         const ordered = params.sortDirection === "asc" ? row.turns : [...row.turns].reverse();
         const anchor = params.cursor ? String(params.cursor) : undefined;
         const index = anchor ? ordered.findIndex((turn) => turn.id === anchor) + 1 : 0;
         const page = ordered.slice(index, index + Number(params.limit ?? 25));
         value = {
-          data: structuredClone(page),
+          data:
+            params.itemsView === "notLoaded"
+              ? page.map(({ id, status }) => ({ id, status, items: [], itemsView: "notLoaded" }))
+              : structuredClone(page),
           nextCursor: index + page.length < ordered.length ? page.at(-1)?.id : null,
           backwardsCursor: page[0]?.id ?? null,
         };

@@ -110,7 +110,6 @@ export const inject = [
   "remote",
   "remote.workspaceFiles",
   "remote.session",
-  "configForms",
   "resources",
 ];
 

@@ -1,4 +1,6 @@
+import { isRelayV2Active } from "@deepseek-ai/dsh-client-store";
 import { canReorderWorkspaces, resolveWorkspaceDropAnchor } from "./workspace-reorder.ts";
+import { buildWorkspaceOpenDirectoryHandler } from "./workspace-open-folder.ts";
 import {
   partitionRootWorkspaceGroups,
   resolveWorkspaceSectionOwners,
@@ -85,7 +87,6 @@ import type {
   SessionStatuses,
 } from "../tree.ts";
 import {
-  delegatedChildrenByParent,
   deriveFlat,
   deriveGroups,
   deriveSearchResults,
@@ -127,6 +128,10 @@ import { useSidebarSectionOrder } from "./use-sidebar-section-order.ts";
 import { MoveSectionForm } from "./MoveSectionForm.tsx";
 import { HostScopeTabBar } from "./HostScopeFilter.tsx";
 import {
+  useRecentCatalogWatermark,
+  useRecentTreePaginationForSessionTree,
+} from "./recent-pagination.ts";
+import {
   localReorderGapTarget,
   isInsideSectionDropExclusion,
   isManageableCustomSection,
@@ -135,7 +140,7 @@ import {
   type SectionMovePayload,
 } from "./section-dnd.ts";
 import { useFinePointer, useSectionDrag } from "./use-section-drag.ts";
-import { touchWorkspaceDropHalf } from "./use-touch-workspace-drag.ts";
+import { touchWorkspaceDropTarget } from "./use-touch-workspace-drag.ts";
 import { projectMoveTargets } from "../session-actions/project-move.ts";
 import {
   APPLY_HOST_SCOPE_WORKSPACE_SELECTION_EVENT,
@@ -164,9 +169,9 @@ import {
   GROUP_INITIAL_ROWS,
   needsWorkspaceHistoryFill,
   recentExpandCrossesWatermark,
-  recentPaginatedCatalogWatermark,
   recentSidebarWindow,
   SIDEBAR_PAGE_ROWS,
+  sessionGroupCanExpand,
   sidebarWindow,
   WORKSPACE_INITIAL_ROWS,
   workspaceWindow,
@@ -433,25 +438,6 @@ function workspaceGroupHalf(e: {
   return e.clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
 
-/** Resolve the Workspace row under a touch drag pointer, including its session area. */
-function touchWorkspaceDropTarget(input: {
-  readonly tree: HTMLElement | null;
-  readonly clientX: number;
-  readonly clientY: number;
-}): { id: WorkspaceId; half: "before" | "after" } | null {
-  const tree = input.tree;
-  const hit = document.elementFromPoint(input.clientX, input.clientY);
-  const group = hit instanceof Element ? hit.closest<HTMLElement>("[data-sidebar-group]") : null;
-  if (tree === null || group === null || !tree.contains(group)) return null;
-  const id = group.dataset.sidebarGroup as WorkspaceId | undefined;
-  const row = group.querySelector<HTMLElement>("[data-workspace-drag-row]");
-  if (id === undefined || row === null) return null;
-  return {
-    id,
-    half: touchWorkspaceDropHalf(row.getBoundingClientRect(), input.clientY),
-  };
-}
-
 type ScrollBinding = Required<Pick<ComponentProps<typeof AnimatedRows>, "scrollRef" | "onScroll">>;
 
 type SessionTreeProps = Pick<
@@ -460,6 +446,8 @@ type SessionTreeProps = Pick<
   | "useMovingSectionSessions"
   | "startSession"
   | "copyWorkingDirectory"
+  | "copyProjectLink"
+  | "openWorkspaceDirectory"
   | "open"
   | "insertWorkspaceBefore"
   | "moveWorkspaceToSection"
@@ -481,6 +469,8 @@ type SessionTreeProps = Pick<
     | "sidebar.session.row.hover"
   > &
   ScrollBinding & {
+    /** Whether the current page connects directly to the local Host. */
+    canOpenLocalFolder?: boolean;
     /** Active Group Chat rooms projected into Pinned, Group Chats, and Recent. */
     groupRooms: readonly SidebarGroupRoomItem[];
     /** Open a Group Chat member Thread (preserving source-group return context). */
@@ -492,6 +482,8 @@ type SessionTreeProps = Pick<
     shortcuts: readonly ShortcutCatalogEntry[];
     /** Always-mounted Session list snapshot. */
     list: SessionListState;
+    /** Unfiltered catalog snapshot used to track pagination through host-scope filtering. */
+    catalogList: SessionListState;
     /** Host account home for POSIX hover-path abbreviation. */
     home?: string | undefined;
     /** Workspaces in Host group order with browser-projected Session order (may be host-scoped). */
@@ -508,6 +500,7 @@ type SessionTreeProps = Pick<
     /** Whether the current Workspace stream has a complete Host baseline. */
     workspaceReady: boolean;
     canStartProjectless: boolean;
+    projectAccess: "owner" | "guest" | undefined;
     /** Grouping, ordering, and filter changes replace the view without row motion. */
     animationResetKey: string;
     sessionLimits: Readonly<Record<string, number>>;
@@ -628,12 +621,17 @@ function statusesWithoutPendingUnread(
 /** The wide-only scrolling session tree. */
 function SessionTree({
   list,
+  catalogList,
   groupRooms,
   showGroupsSection = true,
   scopedRemoteHostIds,
   useSessionStatus,
   startSession,
   copyWorkingDirectory,
+  copyProjectLink,
+  projectAccess,
+  openWorkspaceDirectory,
+  canOpenLocalFolder = false,
   open,
   onOpenMemberThread,
   workspaces,
@@ -1203,42 +1201,30 @@ function SessionTree({
     () => new Set(rowState.archivedSessionIds),
     [rowState.archivedSessionIds],
   );
-  const recentCatalogWatermark = useMemo(() => {
-    if (!list.hasMore) return undefined;
-    const excludedIds = new Set<string>([
-      ...rowState.pinnedSessionIds,
-      ...(rowState.sectionedSessionIds ?? []),
-      ...(list.workspaceOnlyIds ?? []),
-      ...(list.summaryOnlyIds ?? []),
-    ]);
-    const parentIds = new Set<string>(delegatedChildrenByParent(list).keys());
-    const catalogSessions = list.ids.flatMap((id) => {
-      const summary = list.byId[id];
-      if (summary === undefined) return [];
-      return [
-        {
-          id: summary.id,
-          updatedAt: summary.updatedAt,
-          blank: summary.blank,
-          origin: summary.origin,
-          remote: summary.projectionValues?.remoteHost,
-          harnessId: summary.projectionValues?.harnessIdentity?.id,
-        },
-      ];
-    });
-    return recentPaginatedCatalogWatermark(catalogSessions, {
-      excludedIds,
-      archivedIds: archivedSessionSet,
-      archivedFilter: rowState.archivedFilter,
-      parentIds,
-    });
-  }, [
-    archivedSessionSet,
+  const recentCatalogWatermark = useRecentCatalogWatermark({
     list,
-    rowState.archivedFilter,
-    rowState.pinnedSessionIds,
-    rowState.sectionedSessionIds,
-  ]);
+    archivedSessionSet,
+    archivedFilter: rowState.archivedFilter,
+    pinnedSessionIds: rowState.pinnedSessionIds,
+    sectionedSessionIds: rowState.sectionedSessionIds,
+  });
+  const {
+    recentGroup,
+    canContinue: canContinueRecent,
+    continueRecent,
+  } = useRecentTreePaginationForSessionTree(
+    list,
+    catalogList,
+    groups,
+    sessionLimits,
+    recentGroupRooms,
+    current,
+    revealSessionId,
+    hiddenMetadataSessionIds,
+    rowState.archivedFilter === "only",
+    recentCatalogWatermark,
+    loadMoreSessions,
+  );
   const workspaceById = useMemo(
     () => new Map(allWorkspaces.map((item) => [item.workspaceId, item])),
     [allWorkspaces],
@@ -1381,8 +1367,10 @@ function SessionTree({
         (list.canSearchWorkspaceHistory ? "search" : "done"))
       : undefined;
     const hasMore = history === undefined ? !group.remote && list.hasMore : history !== "done";
-    const canExpand = group.expanded && (hiddenCount > 0 || hasMore);
-    if (canExpand) keys.push(`overflow:${group.key}`);
+    const canExpand = group.expanded && sessionGroupCanExpand(hiddenCount, hasMore, isRecentGroup);
+    const canContinue = isRecentGroup && group.key === recentGroup?.key && canContinueRecent;
+    const showExpansion = canExpand || canContinue;
+    if (showExpansion) keys.push(`overflow:${group.key}`);
     const workspaceMarker =
       workspaceId !== undefined && workspaceDrag?.over?.id === workspaceId
         ? (workspaceDrag?.over?.half ?? null)
@@ -1597,6 +1585,11 @@ function SessionTree({
         ) : (
           <ProjectRowItem
             copyWorkingDirectory={copyWorkingDirectory}
+            openWorkingDirectory={buildWorkspaceOpenDirectoryHandler(
+              group,
+              canOpenLocalFolder,
+              openWorkspaceDirectory,
+            )}
             newShortcut={shortcuts.find((row) => row.id === "session.new")}
             group={group}
             currentLocation={group.key === currentGroup}
@@ -1615,7 +1608,7 @@ function SessionTree({
                 startSession(group.workspaceId);
               }
             }}
-            drag={workspaceDragProps}
+            drag={projectAccess === "guest" ? undefined : workspaceDragProps}
             pin={
               setWorkspacePinned
                 ? {
@@ -1631,8 +1624,11 @@ function SessionTree({
                 : undefined
             }
             actions={
-              localWorkspace
+              localWorkspace && projectAccess !== "guest"
                 ? {
+                    ...(projectAccess === "owner"
+                      ? { copyProjectLink: () => copyProjectLink(workspaceId) }
+                      : {}),
                     ...(canMoveToSection
                       ? { moveToSection: () => setSectionMoveId(workspaceId) }
                       : {}),
@@ -1646,7 +1642,7 @@ function SessionTree({
         )}
         {(hasSessions ||
           (recentWindow !== null && recentWindow.entries.length > 0) ||
-          canExpand) && (
+          showExpansion) && (
           <div
             role="group"
             className={css.groupSessions}
@@ -1745,7 +1741,7 @@ function SessionTree({
                 {renderSessionNode}
               </ThreadTreeRows>
             )}
-            {canExpand && (
+            {showExpansion && (
               <SessionListExpansion
                 rowKey={`overflow:${group.key}`}
                 hiddenCount={hiddenCount}
@@ -1763,6 +1759,7 @@ function SessionTree({
                   needsWorkspaceHistoryFill(group.sessions)
                 }
                 expand={() => {
+                  if (canContinue) continueRecent();
                   const nextLimit =
                     (sessionLimits[group.key] ?? GROUP_INITIAL_ROWS) + SIDEBAR_PAGE_ROWS;
                   setSessionLimits((limits) => ({
@@ -2470,8 +2467,10 @@ function WorkspaceBrowserContent({
   useWorkspaces,
   useStore,
   actions,
+  copyProjectLink,
   startSession,
   copyWorkingDirectory,
+  openWorkspaceDirectory,
   open,
   openGroupMemberThread,
   markCompletionsRead,
@@ -2511,6 +2510,9 @@ function WorkspaceBrowserContent({
   t,
 }: WorkspaceBrowserProps) {
   const home = useHostInfo((info) => info.home);
+  const isLoopbackHost = useHostInfo((info) => info.isLoopback);
+  const canOpenLocalFolder =
+    openWorkspaceDirectory !== undefined && isLoopbackHost && !isRelayV2Active();
   const phoneSidebar = usePhoneSidebar();
   const shortcuts = useShortcuts((rows) => rows);
   const globalSearchShortcut = shortcuts.find((row) => row.id === "commandPalette.open");
@@ -2528,6 +2530,8 @@ function WorkspaceBrowserContent({
   const finePointer = useFinePointer();
   // Ordering remains live while the rail or search replaces the list body.
   const list = useSessions((state) => state);
+  const projectAccess = useWorkspaces((state) => state.projectAccess);
+  const guest = projectAccess === "guest";
   const storedWorkspaces = useWorkspaces((state) => state.items);
   const canStartProjectless = useWorkspaces((state) => state.canStartProjectless === true);
   // The resolved names, not `t`, are the memo dependencies: the bound seat keeps
@@ -2561,7 +2565,7 @@ function WorkspaceBrowserContent({
   const manageThreadSection = canManageThreadSections ? requestManageThreadSection : undefined;
   // Live occupancy of this surface's directory-flow hole (the same source the
   // flow reads): a composition without a picking affordance can add nothing.
-  const directoryFlowAvailable = useDirectoryFlow((occupied) => occupied);
+  const directoryFlowAvailable = useDirectoryFlow((occupied) => occupied) && !guest;
   const orderBy = useStore((s) => (s.orderBy === "manual" ? "manual" : "updated"));
   const projectOrderBy = useStore((s): ProjectOrderBy =>
     s.projectOrderBy === "activity" ? "activity" : "default",
@@ -3878,8 +3882,9 @@ function WorkspaceBrowserContent({
               loadMoreSessions={loadMoreSessions}
               usePanelInfo={usePanelInfo}
               list={scopedList}
+              catalogList={list}
               groupRooms={scopedGroupRooms}
-              showGroupsSection={showGroupsSection}
+              showGroupsSection={!guest && showGroupsSection}
               scopedRemoteHostIds={scopedRemoteHostIds}
               shortcuts={shortcuts}
               useSessionStatus={useSessionStatus}
@@ -3905,7 +3910,9 @@ function WorkspaceBrowserContent({
               setSectionExpanded={actions.setSectionExpanded}
               setSessionOrder={saveSessionOrder}
               pinnedWorkspaceIds={pinnedWorkspaceIds}
-              setWorkspacePinned={setWorkspacePinned}
+              setWorkspacePinned={guest ? undefined : setWorkspacePinned}
+              projectAccess={projectAccess}
+              copyProjectLink={copyProjectLink}
               rowState={rowState}
               nativeSections={scopedNativeSections}
               nativeThreadIds={nativeThreadIds}
@@ -3921,6 +3928,8 @@ function WorkspaceBrowserContent({
               onLeaveArchivedOnly={leaveArchivedOnly}
               startSession={guardedStartSession}
               copyWorkingDirectory={copyWorkingDirectory}
+              openWorkspaceDirectory={openWorkspaceDirectory}
+              canOpenLocalFolder={canOpenLocalFolder && !guest}
               open={guardedOpen}
               onOpenMemberThread={guardedOpenMemberThread}
               pendingSelectedId={pendingSelectedId}

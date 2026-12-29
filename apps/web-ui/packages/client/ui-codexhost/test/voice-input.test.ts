@@ -23,10 +23,12 @@ import {
   fallbackVoiceTranslate,
   getCachedVoiceStatusSnapshot,
   hasPendingVoiceStatusRetry,
+  parentIdFromSideChatVoiceKey,
   refreshCachedVoiceStatus,
   resetCachedVoiceStatusForTest,
   resolveVoicePrimaryAction,
   retainVoiceStatusWatchers,
+  sideChatVoiceKey,
   subscribeCachedVoiceStatus,
 } from "../src/client/voice-status-store.ts";
 
@@ -206,6 +208,57 @@ describe("VoiceInput per-session isolation", () => {
       value: originalMediaRecorder,
     });
     vi.restoreAllMocks();
+  });
+
+  it("freezes a backgrounded native clip without a silence warning until done or cancelled", async () => {
+    vi.useFakeTimers();
+    const composer = createFakeComposer();
+    let finish: ((seconds: number) => void) | undefined;
+    const capture: boolean[] = [];
+    const voice = new VoiceInput(async () => ({ ok: true, text: "kept" }), {
+      onMicrophoneCaptureChange: (active) => capture.push(active),
+    });
+    const discarded: string[] = [];
+    vi.stubGlobal("window", {
+      __codexhostMobileVoiceRecorder: {
+        version: 1,
+        start: async () => {},
+        onLevel: () => () => {},
+        onCaptureFinished: (listener: (seconds: number) => void) => {
+          finish = listener;
+          return () => {
+            finish = undefined;
+          };
+        },
+        stop: async () => ({ audioBase64: "QUJD", mimeType: "audio/mp4" }),
+        cancel: async () => {
+          discarded.push("clip");
+        },
+      },
+    });
+    try {
+      voice.bind("a", composer.actions, false, true);
+      await voice.start("a");
+      vi.advanceTimersByTime(4000);
+      expect(voice.getSnapshot("a").silent).toBe(true);
+      finish?.(5);
+      vi.advanceTimersByTime(310000);
+      expect(voice.getSnapshot("a")).toEqual({ phase: "paused", seconds: 5 });
+      expect(capture).toEqual([true, false]);
+      expect(resolveVoicePrimaryAction(voice, "a")?.disabled).toBe(false);
+      voice.stop("a");
+      await flushMicrotasks();
+      expect(composer.draft).toBe("kept");
+      await voice.start("a");
+      finish?.(2);
+      voice.cancel("a");
+      expect(voice.getSnapshot("a").phase).toBe("idle");
+      expect(discarded).toEqual(["clip"]);
+      expect(finish).toBeUndefined();
+    } finally {
+      voice.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it("keeps session B clean and allows concurrent recording while session A transcribes in the background", async () => {
@@ -816,7 +869,10 @@ describe("VoiceInput per-session isolation", () => {
 
     await voice.start("session-fallback");
     expect(voice.getSnapshot("session-fallback").phase).toBe("recording");
-    expect(constructCalls).toEqual([{ mimeType: "audio/webm;codecs=opus" }, undefined]);
+    expect(constructCalls).toEqual([
+      { mimeType: "audio/webm;codecs=opus", audioBitsPerSecond: 32_000 },
+      undefined,
+    ]);
 
     voice.stop("session-fallback");
     await flushMicrotasks();
@@ -907,6 +963,22 @@ function makeGroupRoom(overrides: Partial<GroupRoom> = {}): GroupRoom {
     ...overrides,
   };
 }
+
+describe("Side Chat voice keys", () => {
+  it.each([
+    ["parent-1", undefined],
+    ["parent-1", "child-1"],
+    ["host:parent/1", "child:1"],
+    ["new", "child-1"],
+  ])("resolves the owning parent of %s / %s", (parentId, childId) => {
+    expect(parentIdFromSideChatVoiceKey(sideChatVoiceKey(parentId, childId))).toBe(parentId);
+  });
+
+  it("ignores ordinary and group voice keys", () => {
+    expect(parentIdFromSideChatVoiceKey("session-1")).toBeUndefined();
+    expect(parentIdFromSideChatVoiceKey(groupVoiceKey("room-1"))).toBeUndefined();
+  });
+});
 
 describe("Group chat voice input integration", () => {
   const originalNavigator = globalThis.navigator;

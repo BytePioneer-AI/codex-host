@@ -10,6 +10,9 @@ describe("parseBrowserAddress", () => {
     ["how to use colab", "https://www.bing.com/search?q=how+to+use+colab"],
     ["baidu.com", "https://baidu.com/"],
     ["localhost:3000/app", "http://localhost:3000/app"],
+    ["http://127.0.0.1:4400", "http://127.0.0.1:4400/"],
+    ["http://localhost:4400", "http://localhost:4400/"],
+    ["http://[::1]:4400", "http://[::1]:4400/"],
     ["192.168.1.8:8080", "http://192.168.1.8:8080/"],
     ["nas:5000", "http://nas:5000/"],
     // A trailing root dot does not change the host's class, and the URL keeps it.
@@ -45,7 +48,7 @@ describe("parseBrowserAddress", () => {
     ["duckduckgo", "https://duckduckgo.com/?q=colab"],
     ["unknown", bing("colab")],
   ])("searches with %s", (engine, url) => {
-    expect(parseBrowserAddress("colab", undefined, engine as BrowserSearchEngine)).toMatchObject({
+    expect(parseBrowserAddress("colab", engine as BrowserSearchEngine)).toMatchObject({
       ok: true,
       target: { url },
     });

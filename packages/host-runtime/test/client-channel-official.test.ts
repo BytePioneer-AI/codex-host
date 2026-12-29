@@ -945,10 +945,29 @@ it("only reports official admission failures as notInstalled and preserves other
   const fixture = createFixture();
   cleanup.push(() => stopFixture(fixture));
   await fixture.ready;
+  let modelListCalls = 0;
   const request = vi
     .spyOn(OfficialRuntimeClient.prototype, "request")
-    .mockRejectedValueOnce(new OfficialAdmissionError("unavailable"))
-    .mockRejectedValueOnce(new Error("catalog query failed"));
+    .mockImplementation(async (method) => {
+      if (method === "model/list") {
+        modelListCalls += 1;
+        throw modelListCalls === 1
+          ? new OfficialAdmissionError("unavailable")
+          : new Error("catalog query failed");
+      }
+      if (method === "account/read") {
+        return {
+          result: {
+            requiresOpenaiAuth: true,
+            account: { type: "chatgpt", email: "a@example.com", accountId: "account-a" },
+          },
+        };
+      }
+      if (method === "config/read") {
+        return { result: { config: {}, origins: {} } };
+      }
+      return { result: {} };
+    });
   cleanup.push(() => request.mockRestore());
   expect(
     await fixture.host.handleClientRequest("codexhost/harness/inspect", { harnessId: "codex" }),

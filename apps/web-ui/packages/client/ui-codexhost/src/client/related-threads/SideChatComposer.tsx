@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ClipboardEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -37,6 +38,15 @@ import {
   releaseSideChatImageDraft,
   type SideChatImageDraft,
 } from "./side-chat-composer-images.ts";
+import type { VoiceComposerActions, VoiceInsertionSpan } from "../voice-input.ts";
+import { IDLE_VOICE_STATE, type VoiceInputLike } from "../voice-status-store.ts";
+import {
+  fallbackVoiceTranslate,
+  resolveVoicePrimaryAction,
+  VoiceComposerStrip,
+  VoiceComposerTrigger,
+  VoiceNoticePanel,
+} from "../VoiceInput.tsx";
 import css from "./SideChatComposer.module.css";
 
 export const INHERIT_MODEL_ID = "__inherit__";
@@ -61,6 +71,7 @@ export function isSameSideChatQuote(a: RelatedSideChatQuote, b: RelatedSideChatQ
 const MODEL_ID_SEPARATOR = "\0";
 const PASTE_QUOTE_MIN_CHARS = 160;
 const PASTE_QUOTE_MIN_LINES = 2;
+const noopVoiceSubscribe = (): (() => void) => () => {};
 
 export interface SideChatModelChoice {
   readonly harnessId: string;
@@ -93,6 +104,9 @@ export interface SideChatComposerProps {
   readonly onIncomingQuoteHandled?: (id: string) => void;
   readonly onQuotesChange?: (quotes: readonly RelatedSideChatQuote[]) => void;
   readonly loadCatalog?: (signal?: AbortSignal) => Promise<SideChatModelCatalog>;
+  readonly voice?: VoiceInputLike | undefined;
+  readonly voiceKey?: string | undefined;
+  readonly voiceT?: TranslateNS<"codexhostImport"> | undefined;
   readonly t: TranslateNS<typeof RELATED_THREADS_LOCALE_NS>;
 }
 
@@ -302,6 +316,9 @@ export function SideChatComposer({
   onIncomingQuoteHandled,
   onQuotesChange,
   loadCatalog = loadSideChatModelCatalog,
+  voice,
+  voiceKey,
+  voiceT,
   t,
 }: SideChatComposerProps): ReactNode {
   const [text, setText] = useState("");
@@ -310,6 +327,8 @@ export function SideChatComposer({
   quotesRef.current = quotes;
   const handledIncomingQuoteRef = useRef<string | null>(null);
   const [images, setImages] = useState<SideChatImageDraft[]>([]);
+  const imagesRef = useRef(images);
+  imagesRef.current = images;
   const [dragActive, setDragActive] = useState(false);
   const [quoteEditorOpen, setQuoteEditorOpen] = useState(false);
   const [quoteDraft, setQuoteDraft] = useState("");
@@ -328,6 +347,49 @@ export function SideChatComposer({
   const submittingRef = useRef(false);
   const shownImagesRef = useRef<readonly SideChatImageDraft[]>([]);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
+  const textRef = useRef("");
+  const draftRevRef = useRef(0);
+  const mountedRef = useRef(false);
+  const selectedModelRef = useRef(selectedModel);
+  selectedModelRef.current = selectedModel;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  /** What "transcribe and send" was asked to send; null when the transcript is only inserted. */
+  const voiceSendRef = useRef<{
+    readonly mode: SideChatComposerProps["mode"];
+    readonly quotes: readonly RelatedSideChatQuote[];
+    readonly images: readonly SideChatImageDraft[];
+    readonly model: SideChatModelChoice | null;
+  } | null>(null);
+  const setDraftText = useCallback((next: string) => {
+    textRef.current = next;
+    draftRevRef.current += 1;
+    setText(next);
+  }, []);
+  const resolvedVoiceT = voiceT ?? fallbackVoiceTranslate;
+  const activeVoiceKey = voiceKey ?? "";
+  const subscribeVoice = useCallback(
+    (listener: () => void) =>
+      voice ? voice.subscribe(activeVoiceKey, listener) : noopVoiceSubscribe(),
+    [activeVoiceKey, voice],
+  );
+  const getVoiceSnapshot = useCallback(
+    () => (voice ? voice.getSnapshot(activeVoiceKey) : IDLE_VOICE_STATE),
+    [activeVoiceKey, voice],
+  );
+  const voiceState = useSyncExternalStore(subscribeVoice, getVoiceSnapshot, getVoiceSnapshot);
+  const voicePrimaryAction = useMemo(
+    () => resolveVoicePrimaryAction(voice, activeVoiceKey, voiceState.phase),
+    [activeVoiceKey, voice, voiceState.phase],
+  );
+  const voiceLive = voicePrimaryAction !== undefined;
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -366,6 +428,10 @@ export function SideChatComposer({
   }, [onQuotesChange, quotes]);
 
   const locked = disabled || submitting || localSubmitting;
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
+  const submitRef = useRef<() => void>(() => {});
+  const voiceSendDisabled = locked || voicePrimaryAction?.disabled !== false;
 
   useEffect(() => {
     if (!incomingQuote || incomingQuote.id === handledIncomingQuoteRef.current || locked) return;
@@ -543,8 +609,13 @@ export function SideChatComposer({
   };
 
   const handleSubmit = useCallback(async () => {
-    if (!canSend || submittingRef.current) return;
-    const trimmedText = text.trim();
+    const currentText = textRef.current;
+    const canSubmitNow =
+      !locked &&
+      !running &&
+      (currentText.trim().length > 0 || quotes.length > 0 || images.length > 0);
+    if (!canSubmitNow || submittingRef.current) return;
+    const trimmedText = currentText.trim();
     if (trimmedText.length > SIDE_CHAT_MAX_TEXT_CHARS) {
       setValidationError(
         t("sidechat.composer.textTooLong", { max: SIDE_CHAT_MAX_TEXT_CHARS.toLocaleString() }),
@@ -592,7 +663,7 @@ export function SideChatComposer({
     }
     // A refused send leaves the whole draft, images included, for the user to retry.
     if (ok) {
-      setText("");
+      setDraftText("");
       setQuotes([]);
       setImages([]);
       setPastedSnippet(null);
@@ -600,7 +671,73 @@ export function SideChatComposer({
       setQuoteDraft("");
       setValidationError(null);
     }
-  }, [canSend, images, onSubmit, quotes, selectedModel, t, text]);
+  }, [images, locked, onSubmit, quotes, running, selectedModel, setDraftText, t]);
+
+  submitRef.current = () => {
+    void handleSubmit();
+  };
+
+  const voiceActions = useMemo<VoiceComposerActions>(
+    () => ({
+      captureInsertion: (placement) => {
+        const value = textRef.current;
+        const len = value.length;
+        voiceSendRef.current =
+          placement === "end"
+            ? {
+                mode: modeRef.current,
+                quotes: quotesRef.current,
+                images: imagesRef.current,
+                model: selectedModelRef.current,
+              }
+            : null;
+        if (placement === "end") {
+          return { start: len, end: len, draftRev: draftRevRef.current };
+        }
+        const el = textareaRef.current;
+        const rawStart = el?.selectionStart ?? len;
+        const rawEnd = el?.selectionEnd ?? len;
+        const start = Math.max(0, Math.min(rawStart, len));
+        const end = Math.max(start, Math.min(rawEnd, len));
+        return { start, end, draftRev: draftRevRef.current };
+      },
+      insertText: (insertedText, span: VoiceInsertionSpan) => {
+        // Returning false keeps the transcript as a recoverable card in this Side Chat.
+        if (!mountedRef.current || lockedRef.current) return false;
+        if (span.draftRev !== draftRevRef.current) return false;
+        const pendingSend = voiceSendRef.current;
+        if (
+          pendingSend !== null &&
+          (pendingSend.mode !== modeRef.current ||
+            pendingSend.quotes !== quotesRef.current ||
+            pendingSend.images !== imagesRef.current ||
+            pendingSend.model !== selectedModelRef.current)
+        ) {
+          return false;
+        }
+        const value = textRef.current;
+        const start = Math.max(0, Math.min(span.start, value.length));
+        const end = Math.max(start, Math.min(span.end, value.length));
+        const nextText = `${value.slice(0, start)}${insertedText}${value.slice(end)}`;
+        setDraftText(nextText);
+        setPastedSnippet((current) => (current && !nextText.includes(current) ? null : current));
+        setValidationError(null);
+        const nextCursor = start + insertedText.length;
+        const el = textareaRef.current;
+        if (el && typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => {
+            if (document.activeElement === el) el.setSelectionRange(nextCursor, nextCursor);
+          });
+        }
+        return true;
+      },
+      persistDraft: () => {},
+      submit: () => {
+        submitRef.current();
+      },
+    }),
+    [setDraftText],
+  );
 
   const handleInterruptClick = useCallback(async () => {
     if (!onInterrupt || interrupting) return;
@@ -616,6 +753,11 @@ export function SideChatComposer({
     const guarded = compositionRef.current?.guards(event.nativeEvent) ?? false;
     if (shouldSubmitOnEnter(event, guarded)) {
       event.preventDefault();
+      const liveVoiceAction = resolveVoicePrimaryAction(voice, activeVoiceKey, voiceState.phase);
+      if (liveVoiceAction !== undefined) {
+        if (!running && !event.repeat && !liveVoiceAction.disabled) liveVoiceAction.run();
+        return;
+      }
       void handleSubmit();
     }
   };
@@ -644,11 +786,11 @@ export function SideChatComposer({
     }
     setValidationError(null);
     setQuotes((prev) => [...prev.slice(-11), { text: pastedSnippet }]);
-    setText((prev) => {
-      const idx = prev.lastIndexOf(pastedSnippet);
-      if (idx < 0) return prev;
-      return `${prev.slice(0, idx)}${prev.slice(idx + pastedSnippet.length)}`.trim();
-    });
+    const prevText = textRef.current;
+    const idx = prevText.lastIndexOf(pastedSnippet);
+    if (idx >= 0) {
+      setDraftText(`${prevText.slice(0, idx)}${prevText.slice(idx + pastedSnippet.length)}`.trim());
+    }
     setPastedSnippet(null);
     textareaRef.current?.focus();
   };
@@ -676,6 +818,7 @@ export function SideChatComposer({
     <div
       className={clsx(css.composerRoot, dragActive && css.composerRootDragActive)}
       data-side-chat-composer={mode}
+      data-voice-key={voice ? activeVoiceKey : undefined}
       onDragEnter={(event) => {
         if (!event.dataTransfer.types.includes("Files")) return;
         event.preventDefault();
@@ -726,6 +869,12 @@ export function SideChatComposer({
               <CloseIcon />
             </button>
           )}
+        </div>
+      ) : null}
+
+      {voice !== undefined ? (
+        <div className={css.voiceNotice} data-side-chat-voice-notice="">
+          <VoiceNoticePanel voice={voice} sessionId={activeVoiceKey} t={resolvedVoiceT} />
         </div>
       ) : null}
 
@@ -914,7 +1063,7 @@ export function SideChatComposer({
           onChange={(event) => {
             if (locked) return;
             const next = event.target.value;
-            setText(next);
+            setDraftText(next);
             if (validationError) setValidationError(null);
             if (pastedSnippet && !next.includes(pastedSnippet)) {
               setPastedSnippet(null);
@@ -926,6 +1075,17 @@ export function SideChatComposer({
           disabled={locked}
           rows={1}
         />
+
+        {voice !== undefined && voiceLive ? (
+          <div className={css.voiceStrip} data-side-chat-voice-strip="">
+            <VoiceComposerStrip
+              voice={voice}
+              targetId={activeVoiceKey}
+              locked={locked}
+              t={resolvedVoiceT}
+            />
+          </div>
+        ) : null}
 
         <div className={css.toolbar}>
           <div className={css.toolbarLeft}>
@@ -1038,6 +1198,17 @@ export function SideChatComposer({
             >
               <ImageIcon />
             </button>
+
+            {voice !== undefined ? (
+              <VoiceComposerTrigger
+                voice={voice}
+                targetId={activeVoiceKey}
+                actions={voiceActions}
+                locked={locked}
+                stacked
+                t={resolvedVoiceT}
+              />
+            ) : null}
           </div>
 
           <div className={css.toolbarRight}>
@@ -1052,6 +1223,27 @@ export function SideChatComposer({
                 onClick={() => void handleInterruptClick()}
               >
                 <StopIcon />
+              </button>
+            ) : voiceLive ? (
+              <button
+                type="button"
+                className={css.sendButton}
+                data-side-chat-voice-send=""
+                aria-label={resolvedVoiceT("voice.send")}
+                title={resolvedVoiceT("voice.send")}
+                disabled={voiceSendDisabled}
+                onClick={() => {
+                  const liveVoiceAction = resolveVoicePrimaryAction(
+                    voice,
+                    activeVoiceKey,
+                    voiceState.phase,
+                  );
+                  if (liveVoiceAction !== undefined && !liveVoiceAction.disabled && !locked) {
+                    liveVoiceAction.run();
+                  }
+                }}
+              >
+                <SendIcon />
               </button>
             ) : (
               <button

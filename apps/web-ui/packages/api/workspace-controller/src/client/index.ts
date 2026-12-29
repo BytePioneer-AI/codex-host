@@ -18,7 +18,12 @@ export type {
   WorkspaceRemote,
   WorkspaceSnapshot,
 } from "./model.ts";
-export { WorkspaceArchiveError, WorkspaceController, WorkspaceCreateError } from "./service.ts";
+export {
+  WorkspaceArchiveError,
+  WorkspaceController,
+  WorkspaceCreateError,
+  WorkspaceOpenDirectoryError,
+} from "./service.ts";
 export type { IWorkspaces, WorkspaceSource } from "./service.ts";
 export type {
   SessionActivity,
@@ -128,6 +133,9 @@ export function createWorkspaceStateStream(
 
 function acceptIncrement(accept: WorkspaceFollowSink, frame: WorkspaceFollowIncrement): void {
   switch (frame.type) {
+    case "projectSharing":
+      accept.setProjectSharing(frame.enabled);
+      return;
     case "upsert":
       accept.upsertView(frame.workspace);
       return;

@@ -66,6 +66,7 @@ export function buildShellLabels(t: UiCardsTranslate): UiCardShellLabels {
     expandView: t("uiCards.action.expandView"),
     collapse: t("uiCards.action.collapse"),
     retry: t("uiCards.action.retry"),
+    cancel: t("uiCards.action.cancel"),
   };
 }
 

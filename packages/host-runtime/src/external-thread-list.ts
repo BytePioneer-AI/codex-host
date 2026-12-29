@@ -221,6 +221,7 @@ export interface ExternalThreadListInput {
   query: DecodedThreadListRequest;
   runtimeFor(threadId: string): ExternalThreadListRuntimeState | null;
   placementOf?(threadId: string): StoredSectionPlacementV1 | undefined;
+  isHiddenFromSidebar?(threadId: string): boolean;
 }
 
 /** Filter metadata without reading native history; submitted runtime work is also visible. */
@@ -266,14 +267,26 @@ function externalListProjector(
 ): (candidate: ExternalListCandidate) => ThreadListEntry {
   let sessionIds: Map<string, string> | undefined;
   return ({ entry, record }) => {
-    if (!record) return entry;
+    if (!record) {
+      const id = entry.thread.id;
+      if (
+        typeof id === "string" &&
+        entry.thread.showInSidebar !== false &&
+        input.isHiddenFromSidebar?.(id)
+      ) {
+        return { ...entry, thread: { ...entry.thread, showInSidebar: false } };
+      }
+      return entry;
+    }
     sessionIds ??= resolveExternalSessionTreeIds(input.records);
     const runtime = input.runtimeFor(record.hostThreadId);
     const sessionId = sessionIds.get(record.hostThreadId);
     if (!sessionId) throw new Error("External Thread Session tree could not be resolved");
     const placement = input.placementOf?.(record.hostThreadId);
+    const hidden =
+      record.showInSidebar !== false && input.isHiddenFromSidebar?.(record.hostThreadId) === true;
     const thread = externalThreadValue({
-      record,
+      record: hidden ? { ...record, showInSidebar: false } : record,
       turns: [],
       sessionId,
       loaded: runtime !== null && runtime.loaded !== false,

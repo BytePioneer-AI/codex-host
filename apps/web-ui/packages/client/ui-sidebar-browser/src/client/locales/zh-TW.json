@@ -3,7 +3,6 @@
   "address.placeholder": "搜尋或輸入網址",
   "address.unknown": "頁面已跳轉；當前載體無法讀取新的 URL。",
   "back": "後退",
-  "error.application-origin": "不能在嵌入瀏覽器中開啟 DSH 應用程式自身。",
   "error.credentials": "地址不能包含使用者名稱或密碼。",
   "error.empty": "請輸入地址。",
   "error.invalid": "這個地址無效或過長。",

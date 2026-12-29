@@ -8,10 +8,12 @@ import { StringDecoder } from "node:string_decoder";
 import WebSocket from "ws";
 
 import {
+  DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS,
   deepSeekEnvironment,
   deepSeekProcessInvocation,
   killDeepSeekProcessTree,
 } from "../executable.js";
+export { DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS };
 
 import {
   createDelegationBridge,
@@ -128,7 +130,7 @@ export interface ModernRemoteConnectionDependencies {
     child: ChildProcess,
     platform: NodeJS.Platform,
     timeoutMs: number,
-  ) => void;
+  ) => void | Promise<void>;
 }
 
 // `dsh web` takes about 17 s to print its address when idle and over 50 s on a cold start after a
@@ -1180,11 +1182,18 @@ export class ModernRemoteConnection {
     this.#launchUrl = undefined;
     this.#origin = undefined;
     this.#cookie = undefined;
-    await this.#delegationBridge?.dispose();
-    this.#delegationBridge = undefined;
+    let delegationCleanupFailure: unknown;
+    try {
+      await this.#delegationBridge?.dispose();
+    } catch (error) {
+      delegationCleanupFailure = error;
+    } finally {
+      this.#delegationBridge = undefined;
+    }
     if (stopped?.status === "rejected") throw stopped.reason;
     const socketFailure = socketResults.find((result) => result.status === "rejected");
     if (socketFailure?.status === "rejected") throw socketFailure.reason;
+    if (delegationCleanupFailure !== undefined) throw delegationCleanupFailure;
   }
 
   async #stopManagedProcess(child: ChildProcess): Promise<void> {
@@ -1197,22 +1206,31 @@ export class ModernRemoteConnection {
   async #doStopManagedProcess(child: ChildProcess): Promise<void> {
     this.#stoppingChild = true;
     const containError = (): void => undefined;
+    const windows = this.#dependencies.platform === "win32";
+    const timeoutMs =
+      windows && this.#options.closeTimeoutMs === undefined
+        ? DEFAULT_WINDOWS_CLOSE_TIMEOUT_MS
+        : this.#closeTimeoutMs;
+    const deadline = Date.now() + timeoutMs;
     child.on("error", containError);
     try {
-      if (
-        this.#dependencies.platform !== "win32" &&
-        child.exitCode === null &&
-        child.signalCode === null
-      ) {
+      if (!windows && child.exitCode === null && child.signalCode === null) {
         const gracefulExit = waitForExit(child, this.#closeTimeoutMs);
         child.kill("SIGTERM");
         await gracefulExit;
       }
+      const remainingForKill = windows ? deadline - Date.now() : timeoutMs;
+      if (windows && remainingForKill <= 0) {
+        throw new ModernRemoteConnectionError(
+          "unavailable",
+          "DeepSeek Harness process tree did not exit within cleanup bounds",
+        );
+      }
       try {
-        this.#dependencies.killProcessTree(
+        await this.#dependencies.killProcessTree(
           child,
           this.#dependencies.platform,
-          this.#closeTimeoutMs,
+          Math.max(1, remainingForKill),
         );
       } catch (error) {
         throw new ModernRemoteConnectionError(
@@ -1221,7 +1239,8 @@ export class ModernRemoteConnection {
         );
       }
       if (child.exitCode !== null || child.signalCode !== null) return;
-      if (await waitForExit(child, this.#closeTimeoutMs)) return;
+      const waitMs = windows ? deadline - Date.now() : this.#closeTimeoutMs;
+      if (waitMs > 0 && (await waitForExit(child, waitMs))) return;
       throw new ModernRemoteConnectionError(
         "unavailable",
         "DeepSeek Harness process tree did not exit within cleanup bounds",

@@ -314,6 +314,7 @@
   opacity: 0.96;
   transition: opacity var(--dsw-duration-slow) var(--dsw-ease-out);
   animation: auraBreath 4s ease-in-out infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .auraBloom[data-active="true"]::before {
@@ -462,6 +463,7 @@
   width: 7px;
   height: 7px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--sb-aura-core);
   animation: clickDotFade 460ms var(--dsw-ease-out) forwards;
 }
@@ -472,6 +474,7 @@
   height: 18px;
   border: 1.5px solid color-mix(in srgb, var(--sb-aura-core) 82%, var(--sb-aura-cyan) 18%);
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   animation: clickRingPrimaryExpand 460ms var(--dsw-ease-out) forwards;
 }
 
@@ -481,6 +484,7 @@
   height: 18px;
   border: 1px solid color-mix(in srgb, var(--sb-aura-cyan) 74%, var(--sb-aura-core) 26%);
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   opacity: 0;
   animation: clickRingEchoExpand 520ms var(--dsw-ease-out) 70ms both;
 }
@@ -1053,6 +1057,7 @@
     transparent
   );
   animation: degradedBeamSlide 2.2s linear infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
 }
 
 .degradedRow {

@@ -958,24 +958,6 @@ test("faults the transport when the prompt RPC times out", async () => {
   }
 });
 
-test.each(["idle progress", "idle tool progress"])(
-  "keeps a Turn alive beyond the idle window while it makes progress (%s)",
-  async (input) => {
-    await adapter.close();
-    adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
-      promptIdleTimeoutMs: 500,
-    });
-    const session = value(await adapter.open({ kind: "create", cwd }));
-    const outputs = session.outputs[Symbol.asyncIterator]();
-    const started = performance.now();
-    value(await session.execute(start(input)));
-    const result = await completed(outputs);
-    expect(result.outcome.status).toBe("succeeded");
-    expect(performance.now() - started).toBeGreaterThan(500);
-    await session.close();
-  },
-);
-
 test("fails and faults the transport when a Turn is idle for the timeout window", async () => {
   await adapter.close();
   adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {

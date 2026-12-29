@@ -57,6 +57,7 @@
   "trigger.aria": "Select model, current {model}",
   "trigger.ariaEffort": "Select model, current {model}, reasoning effort {effort}",
   "trigger.fallback": "Select model",
+  "trigger.loadFailed": "Model load failed",
   "trigger.loading": "Loading models…",
   "trigger.selectAria": "Select model",
   "warning.groupLoad": "{name} failed to load: {message}"

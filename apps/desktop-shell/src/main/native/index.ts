@@ -14,10 +14,12 @@ import {
   type ShellCoreHostContext,
 } from "../../shared/contracts.js";
 import { resolveIconsDir } from "../core/shell-paths.js";
+import { createCollabCookieSyncClient } from "./cookie-import/collab-sync.js";
 import {
   createSidebarCookieImportController,
   type SidebarCookieImportController,
 } from "./cookie-import/index.js";
+import { createLiveCookieMirror } from "./cookie-import/live-cookie-mirror.js";
 import {
   createDownloadController,
   defaultDownloadsDirResolver,
@@ -152,10 +154,10 @@ function zoomScript(expression: string): string {
 }
 
 /**
- * Defaults: window activation goes through `ctx.activateMainWindow`, launcher
- * entries run `codexhost <subcommand>` (`launch`, `console`, `update`,
- * `launch-prefs set …`), "Open Web" opens the home origin in the system
- * browser, and zoom entries call the page `__codexhostZoom` bridge.
+ * Defaults: window activation and update checks go through `ctx.activateMainWindow`,
+ * launcher entries run `codexhost <subcommand>` (`launch`, `console`, `launch-prefs set …`),
+ * "Open Web" opens the home origin in the system browser, and zoom entries call the page
+ * `__codexhostZoom` bridge.
  */
 export function createDefaultMenuActions(
   ctx: ShellCoreHostContext,
@@ -201,22 +203,8 @@ export function createDefaultMenuActions(
     openConsole: async () => {
       await runLauncherCommand(ctx, ["console"]);
     },
-    checkForUpdates: async () => {
-      const { response } = await electron.dialog.showMessageBox({
-        type: "question",
-        title: "CodexHost",
-        message: zh
-          ? "检查并安装可用的 CodexHost 更新？"
-          : "Check for and install available CodexHost updates?",
-        buttons: zh ? ["确定", "取消"] : ["OK", "Cancel"],
-        defaultId: 0,
-        cancelId: 1,
-      });
-      if (response !== 0) return;
-      const message = await runLauncherCommand(ctx, ["update"]);
-      if (message) {
-        await electron.dialog.showMessageBox({ type: "info", title: "CodexHost", message });
-      }
+    checkForUpdates: () => {
+      ctx.activateMainWindow({ route: "/#updates" });
     },
     quit: () => ctx.quitApp(),
     closeFocusedWindow: () => {
@@ -308,9 +296,27 @@ export function createNativeCapabilities(
     openExternal: (url) => electron.shell.openExternal(url),
   });
 
+  const collabCookieSync = ctx.getHomeLogin
+    ? createCollabCookieSyncClient({ getHomeLogin: () => ctx.getHomeLogin!() })
+    : undefined;
+  const liveCookieMirror = collabCookieSync
+    ? createLiveCookieMirror({
+        getSidebarSession: () => electron.session.fromPartition(SIDEBAR_BROWSER_PARTITION),
+        collabSync: collabCookieSync,
+        getHomeOrigin: () => ctx.getHomeOrigin(),
+      })
+    : undefined;
   const cookieImport = createSidebarCookieImportController(ctx, {
     getSidebarSession: () => electron.session.fromPartition(SIDEBAR_BROWSER_PARTITION),
+    ...(collabCookieSync ? { collabCookieSync } : {}),
+    ...(liveCookieMirror
+      ? {
+          suppressMirrorSites: (sites) => liveCookieMirror.suppressSites(sites),
+          onCleanupSync: () => liveCookieMirror.dispose(),
+        }
+      : {}),
   });
+  liveCookieMirror?.start();
 
   const downloads = createDownloadController(ctx, {
     getDownloadsDir: defaultDownloadsDirResolver((name) => electron.app.getPath(name)),
@@ -330,6 +336,7 @@ export function createNativeCapabilities(
     actions: menuActions,
     getMainWindow: deps.getMainWindow,
     getWindowById: deps.getWindowById,
+    openSession: (sessionId) => notifications.openSession(sessionId),
     showError: (message) => electron.dialog.showErrorBox("CodexHost", message),
   });
 
@@ -362,7 +369,7 @@ export function createNativeCapabilities(
 
   const notifications = createNotificationController(ctx, {
     platform: createNotificationPlatform(ctx, electron, macosBridge, iconsDir),
-    applyBadge: (count) => trayMenu.setBadgeCount(count),
+    applyBadge: (count, sessions) => trayMenu.setBadgeCount(count, sessions),
     openExternal: (url) => electron.shell.openExternal(url),
     soundPlayer,
     pickSoundFile,
@@ -385,6 +392,7 @@ export function createNativeCapabilities(
     allowSetForegroundAny: createWindowsForegroundHandoff(ctx, deps.getMainWindow),
     listSystemFonts,
     dispose() {
+      liveCookieMirror?.dispose();
       sidebar.closeAll();
       cookieImport.cleanupSync?.();
       void cookieImport.cancel();

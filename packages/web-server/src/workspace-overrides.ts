@@ -105,6 +105,20 @@ export function nextCustomTitlesOnRename(
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
+/** Earlier defaults used the full path, a listing project's name, or a secondary root's basename. */
+export function isLegacyDefaultTitle(
+  title: string,
+  path: string,
+  listings: readonly { project: { name: string }; index: number }[],
+): boolean {
+  return (
+    title === path ||
+    listings.some(
+      ({ project, index }) => title === project.name || (index !== 0 && title === basename(path)),
+    )
+  );
+}
+
 export function resolveSyncedWorkspaceTitle(
   workspace: { workspaceId: string; title: string; origin?: string },
   customTitles: Record<string, string>,

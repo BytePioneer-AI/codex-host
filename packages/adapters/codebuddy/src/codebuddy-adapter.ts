@@ -184,14 +184,25 @@ export class CodeBuddyAdapter implements HarnessAdapter {
     if (cached?.full) return cached.full;
     // Share the handshake with availability callers while the full inspection loads Models.
     const availability = Promise.withResolvers<HarnessInspection>();
-    const full = this.#inspect(cwd, availability.resolve);
-    this.#cache.set(cwd, { availability: availability.promise, full });
-    return full;
+    const entry: {
+      availability: Promise<HarnessInspection>;
+      full?: Promise<HarnessInspection>;
+    } = {
+      availability: availability.promise,
+    };
+    entry.full = this.#inspect(cwd, availability.resolve, (failed) => {
+      if (this.#cache.get(cwd) === entry) {
+        entry.availability = Promise.resolve(failed);
+      }
+    });
+    this.#cache.set(cwd, entry);
+    return entry.full;
   }
 
   async #inspect(
     cwd: string,
     reportAvailability?: (result: HarnessInspection) => void,
+    updateAvailability?: (result: HarnessInspection) => void,
   ): Promise<HarnessInspection> {
     let availability: HarnessInspection | undefined;
     let client: CodeBuddyClient | undefined;
@@ -254,6 +265,7 @@ export class CodeBuddyAdapter implements HarnessAdapter {
         error: issue,
       };
       if (!availability) reportAvailability?.(failed);
+      else if (issue.code === "authenticationRequired") updateAvailability?.(failed);
       return failed;
     } finally {
       if (client) {

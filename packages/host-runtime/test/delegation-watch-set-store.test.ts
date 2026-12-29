@@ -30,7 +30,21 @@ it("keeps single and set files separate and gives a dead owner's set to one adop
       revision: 1,
       deliveryState: "watching",
       deadline: 1,
-      members: [{ threadId: "m", label: "M", state: "pending", lastObservedAt: null }],
+      members: [
+        {
+          threadId: "m",
+          label: "M",
+          state: "running",
+          startedAt: 0,
+          lastObservedAt: new Date(250).toISOString(),
+        },
+        {
+          threadId: "old",
+          label: "Old",
+          state: "completed",
+          lastObservedAt: new Date(100).toISOString(),
+        },
+      ],
     };
     await store.save(r);
     await expect(

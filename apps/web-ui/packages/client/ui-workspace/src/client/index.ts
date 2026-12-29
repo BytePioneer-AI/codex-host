@@ -31,7 +31,8 @@ import type {
   WorkspaceId,
   WorkspaceSnapshot,
 } from "@deepseek-ai/dsh-api-workspace-controller/client";
-import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { allowNativeForegroundHandoff, createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { resolveOpenLocalFolderFailureReason } from "./rows/workspace-open-folder.ts";
 import type { HostObservable, SnapshotSelectorHook } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 // Type-only: pulls the Controller service merges.
@@ -67,6 +68,7 @@ import {
   type WorkspaceBrowserInjected,
   type WorkspacePickerInjected,
 } from "./contract/slots.ts";
+import { createProjectLinkCopier } from "./project-link-copy.ts";
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from "./shortcuts.ts";
 import { UiWorkspaceService } from "./navigation.ts";
 import { registerDelegatedCompletionAutoAck } from "./delegated-completion-ack.ts";
@@ -714,6 +716,19 @@ export function apply(ctx: Context): void {
       notify({ kind: copied ? "workingDirectoryCopied" : "workingDirectoryCopyFailed" });
     });
   };
+  const openWorkspaceDirectory =
+    workspaces.openDirectory === undefined
+      ? undefined
+      : (workspaceId: WorkspaceId, path?: string): void => {
+          void allowNativeForegroundHandoff()
+            .then(() => workspaces.openDirectory!(workspaceId, path))
+            .catch((error: unknown) => {
+              notify({
+                kind: "openWorkspaceDirectoryFailed",
+                reason: resolveOpenLocalFolderFailureReason(error),
+              });
+            });
+        };
   const copyWorkingDirectoryInjected = (): CopyWorkingDirectoryInjected => ({
     copyWorkingDirectory,
   });
@@ -751,6 +766,20 @@ export function apply(ctx: Context): void {
       }
     },
   });
+  const projectLinkCopier = createProjectLinkCopier({
+    fetchProjectLink: async (workspaceId) => {
+      const connection = ctx.get("connection") as ConnectionHandle;
+      const reply = await connection.rpc.call("/api", "codexhost/projectLink", {
+        args: { workspaceId },
+      });
+      const url = reply.ok ? (reply.value as { url?: unknown })?.url : undefined;
+      return typeof url === "string" ? url : undefined;
+    },
+    notify: (copied) => {
+      notify({ kind: copied ? "projectLinkCopied" : "projectLinkCopyFailed" });
+    },
+  });
+  ctx.effect(() => () => projectLinkCopier.dispose());
   const browserInjected = (): WorkspaceBrowserInjected => ({
     // Explicit group actions keep their target; unscoped New Session inherits
     // the current Session Workspace before the recent-Workspace fallback.
@@ -768,6 +797,10 @@ export function apply(ctx: Context): void {
       uiWorkspace.cancelPrewarmSession();
     },
     copyWorkingDirectory,
+    copyProjectLink: (workspaceId) => {
+      void projectLinkCopier.copy(workspaceId);
+    },
+    openWorkspaceDirectory,
     markCompletionsRead: (sessionIds) => {
       ctx.get("uiSession")?.markCompletionsRead(sessionIds);
     },

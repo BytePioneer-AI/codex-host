@@ -401,6 +401,7 @@ public enum NativeBridgeScript {
             var pendingVoiceRequests = new Map();
             var voiceLevelListeners = new Set();
             var voiceErrorListeners = new Set();
+            var voiceFinishedListeners = new Set();
 
             function makeVoiceRecorderError(code, message) {
               var normalizedCode = typeof code === "string" && code ? code : "record_failed";
@@ -446,6 +447,14 @@ public enum NativeBridgeScript {
                 } else {
                   pending.reject(makeVoiceRecorderError(payload.code, payload.message));
                 }
+                return;
+              }
+
+              if (type === "captureFinished") {
+                if (!Number.isFinite(payload.seconds) || payload.seconds < 0) return;
+                Array.from(voiceFinishedListeners).forEach(function (listener) {
+                  try { listener(Math.floor(payload.seconds)); } catch (_e) {}
+                });
                 return;
               }
 
@@ -505,6 +514,11 @@ public enum NativeBridgeScript {
                     requestId: id
                   });
                 });
+              },
+              onCaptureFinished: function (listener) {
+                if (typeof listener !== "function") return function () {};
+                voiceFinishedListeners.add(listener);
+                return function () { voiceFinishedListeners.delete(listener); };
               },
               onLevel: function (listener) {
                 if (typeof listener !== "function") {
@@ -614,6 +628,7 @@ public enum NativeBridgeScript {
             var notifHandlerName = \(notificationsHandlerName);
             var latestRegistration = \(initialRegLiteral);
             var pendingNotificationClick = null;
+            var activeNotificationClick = null;
             var registrationListeners = [];
             var testRequestListeners = [];
             var notificationClickListeners = [];
@@ -649,14 +664,27 @@ public enum NativeBridgeScript {
               }
               if (ev.type === "notificationClick") {
                 var clickPayload = ev.payload && typeof ev.payload === "object" ? ev.payload : {};
+                var deliveryId = clickPayload.deliveryId;
+                var click = {
+                  payload: clickPayload,
+                  confirm: function (result) {
+                    if (activeNotificationClick !== click || (result !== "opened" && result !== "cancelled")) return;
+                    activeNotificationClick = null;
+                    postNotificationToNative({action: "notificationClickReceipt", deliveryId: deliveryId, result: result});
+                  }
+                };
+                activeNotificationClick = click;
                 if (notificationClickListeners.length > 0) {
                   pendingNotificationClick = null;
                   var clickSnapshot = notificationClickListeners.slice();
+                  var delivered = false;
                   for (var k = 0; k < clickSnapshot.length; k++) {
-                    try { clickSnapshot[k](clickPayload); } catch (_e) {}
+                    try { clickSnapshot[k](click); delivered = true; } catch (_e) {}
                   }
+                  return delivered;
                 } else {
-                  pendingNotificationClick = clickPayload;
+                  pendingNotificationClick = click;
+                  return true;
                 }
               }
             };
@@ -716,21 +744,25 @@ public enum NativeBridgeScript {
                 if (requestId) payload.requestId = requestId;
                 postNotificationToNative(payload);
               },
-              onNotificationClick: function (listener) {
+              onNotificationClick: function (listener, protocol) {
                 if (typeof listener !== "function") {
                   return function () {};
                 }
-                notificationClickListeners.push(listener);
+                function deliver(click) {
+                  click.legacy = protocol !== "receipts:v2";
+                  listener(click.payload, click.confirm);
+                }
+                notificationClickListeners.push(deliver);
                 if (pendingNotificationClick !== null) {
                   var queued = pendingNotificationClick;
                   pendingNotificationClick = null;
-                  try { listener(queued); } catch (_e) {}
+                  try { deliver(queued); } catch (_e) {}
                 }
                 var unsubscribed = false;
                 return function () {
                   if (unsubscribed) return;
                   unsubscribed = true;
-                  var idx = notificationClickListeners.indexOf(listener);
+                  var idx = notificationClickListeners.indexOf(deliver);
                   if (idx >= 0) notificationClickListeners.splice(idx, 1);
                 };
               },
@@ -750,6 +782,13 @@ public enum NativeBridgeScript {
                   roomId: typeof state.roomId === "string" ? state.roomId : ""
                 };
                 postNotificationToNative(payload);
+                // Older Web clients report their visible target but have no navigation receipts.
+                var click = activeNotificationClick;
+                if (click && click.legacy && (click.payload.roomId
+                  ? click.payload.roomId === payload.activeRoomId
+                  : click.payload.sessionId && click.payload.sessionId === payload.activeSessionId)) {
+                  click.confirm("opened");
+                }
               }
             });
 
@@ -1155,7 +1194,7 @@ public enum NativeBridgeScript {
     }
 
     public static func makeNotificationClickDispatchScript(payloadJSON: String) -> String {
-        "window.__codexhostDispatchNotificationEvent && window.__codexhostDispatchNotificationEvent({type:\"notificationClick\",payload:\(payloadJSON)});"
+        "typeof window.__codexhostDispatchNotificationEvent === 'function' && window.__codexhostDispatchNotificationEvent({type:\"notificationClick\",payload:\(payloadJSON)}) === true;"
     }
 
     /// Generates a WebKit `WKContentRuleList` JSON blocking third-party subresources while allowing

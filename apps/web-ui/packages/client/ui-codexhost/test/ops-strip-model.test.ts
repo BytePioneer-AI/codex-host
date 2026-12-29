@@ -3,6 +3,7 @@ import {
   CLI_UPDATES_DISMISSED_VERSIONS_KEY,
   CLI_UPDATES_MUTED_KEY,
   DEFAULT_ORB_POSITION,
+  QUOTA_ORB_ACCOUNT_ORDER_KEY,
   QUOTA_ORB_HIDDEN_ACCOUNTS_KEY,
   QUOTA_ORB_HIDDEN_KEY,
   QUOTA_ORB_POSITION_KEY,
@@ -11,15 +12,22 @@ import {
   dismissCliUpdateVersions,
   opsPreferencesStore,
   reloadOpsPreferences,
+  resetQuotaOrbAccountOrder,
   setCliUpdatesMuted,
   setQuotaOrbAccountHidden,
+  setQuotaOrbAccountOrder,
   setQuotaOrbAccountVisible,
   setQuotaOrbHidden,
   setQuotaOrbPosition,
   syncKnownHarnessAccountKeys,
   type HiddenQuotaOrbAccount,
 } from "../src/client/ops-preferences-store.ts";
-import { harnessReportedAccountKeys } from "../src/client/quota-orb-visibility.ts";
+import {
+  harnessReportedAccountKeys,
+  isSortableQuotaAccount,
+  orderQuotaOrbAccounts,
+  reorderQuotaOrbAccountKeys,
+} from "../src/client/quota-orb-visibility.ts";
 import {
   getLiveQuotaEntry,
   publishOrbLiveQuota,
@@ -998,6 +1006,7 @@ describe("ops-preferences-store", () => {
       hasCustomOrbPosition: false,
       quotaOrbHiddenAccounts: [],
       knownHarnessAccountKeys: {},
+      quotaOrbAccountOrder: [],
     });
 
     setCliUpdatesMuted(true);
@@ -1019,6 +1028,7 @@ describe("ops-preferences-store", () => {
       hasCustomOrbPosition: true,
       quotaOrbHiddenAccounts: [],
       knownHarnessAccountKeys: {},
+      quotaOrbAccountOrder: [],
     });
 
     setCliUpdatesMuted(false);
@@ -1684,6 +1694,153 @@ describe("quota orb hidden-account preferences", () => {
     storage.set(QUOTA_ORB_HIDDEN_ACCOUNTS_KEY, "{not json");
     reloadOpsPreferences();
     expect(opsPreferencesStore.getSnapshot().quotaOrbHiddenAccounts).toEqual([]);
+  });
+
+  it("persists custom ring order, resets cleanly, and ignores corrupt values", () => {
+    setQuotaOrbAccountOrder([
+      "harness:deepseek-harness:default",
+      "codex:acct-1",
+      "harness:deepseek-harness:default",
+      "  ",
+    ]);
+    expect(opsPreferencesStore.getSnapshot().quotaOrbAccountOrder).toEqual([
+      "harness:deepseek-harness:default",
+      "codex:acct-1",
+    ]);
+    expect(JSON.parse(storage.get(QUOTA_ORB_ACCOUNT_ORDER_KEY) ?? "[]")).toEqual([
+      "harness:deepseek-harness:default",
+      "codex:acct-1",
+    ]);
+
+    reloadOpsPreferences();
+    expect(opsPreferencesStore.getSnapshot().quotaOrbAccountOrder).toEqual([
+      "harness:deepseek-harness:default",
+      "codex:acct-1",
+    ]);
+
+    resetQuotaOrbAccountOrder();
+    expect(opsPreferencesStore.getSnapshot().quotaOrbAccountOrder).toEqual([]);
+    expect(storage.get(QUOTA_ORB_ACCOUNT_ORDER_KEY)).toBeUndefined();
+
+    storage.set(QUOTA_ORB_ACCOUNT_ORDER_KEY, "{bad");
+    reloadOpsPreferences();
+    expect(opsPreferencesStore.getSnapshot().quotaOrbAccountOrder).toEqual([]);
+  });
+
+  it("applies custom ring order ahead of newly observed accounts and preserves hidden slots", () => {
+    const accounts = [
+      { accountKey: "codex:acct-1" },
+      { accountKey: "harness:antigravity:default" },
+      { accountKey: "harness:deepseek-harness:default" },
+      { accountKey: "harness:workbuddy-cn:default" },
+    ];
+
+    expect(orderQuotaOrbAccounts(accounts, [])).toBe(accounts);
+    expect(
+      orderQuotaOrbAccounts(accounts, [
+        "harness:workbuddy-cn:default",
+        "harness:deepseek-harness:default",
+      ]).map((item) => item.accountKey),
+    ).toEqual([
+      "harness:workbuddy-cn:default",
+      "harness:deepseek-harness:default",
+      "codex:acct-1",
+      "harness:antigravity:default",
+    ]);
+
+    const firstMove = reorderQuotaOrbAccountKeys(
+      accounts.map((item) => item.accountKey),
+      [],
+      "harness:workbuddy-cn:default",
+      "codex:acct-1",
+    );
+    expect(firstMove).toEqual([
+      "harness:workbuddy-cn:default",
+      "codex:acct-1",
+      "harness:antigravity:default",
+      "harness:deepseek-harness:default",
+    ]);
+
+    // Reordering while Antigravity is hidden keeps Antigravity in its saved slot.
+    const moveWithHidden = reorderQuotaOrbAccountKeys(
+      ["harness:workbuddy-cn:default", "codex:acct-1", "harness:deepseek-harness:default"],
+      firstMove,
+      "harness:deepseek-harness:default",
+      "harness:workbuddy-cn:default",
+    );
+    expect(moveWithHidden).toEqual([
+      "harness:deepseek-harness:default",
+      "harness:workbuddy-cn:default",
+      "harness:antigravity:default",
+      "codex:acct-1",
+    ]);
+
+    // First reorder when a hidden account exists preserves its slot from the default order.
+    const firstMoveWithHidden = reorderQuotaOrbAccountKeys(
+      ["codex:acct-1", "harness:deepseek-harness:default", "harness:workbuddy-cn:default"],
+      accounts.map((item) => item.accountKey),
+      "harness:workbuddy-cn:default",
+      "codex:acct-1",
+    );
+    expect(firstMoveWithHidden).toEqual([
+      "harness:workbuddy-cn:default",
+      "harness:antigravity:default",
+      "codex:acct-1",
+      "harness:deepseek-harness:default",
+    ]);
+  });
+
+  it("distinguishes live placeholders by flag and keeps their default slots during ordering", () => {
+    const labels = {
+      fiveHour: "5 小时额度",
+      fiveHourShort: "5 小时",
+      sevenDay: "7 天额度",
+      sevenDayShort: "7 天",
+      daily: "日额度",
+      dailyShort: "日额度",
+      weekly: "周额度",
+      weeklyShort: "周额度",
+      monthly: "月额度",
+      monthlyShort: "月额度",
+      fallback: "额度",
+    };
+
+    const liveMerged = mergeLiveQuotaCredits(
+      [],
+      {
+        harnessId: "codex",
+        harnessName: "Codex",
+        accountCredits: { periodType: "unknown", creditBalance: { balance: 100 } },
+      },
+      "zh-CN",
+      labels,
+    );
+    expect(liveMerged[0]?.isLivePlaceholder).toBe(true);
+    expect(isSortableQuotaAccount(liveMerged[0]!)).toBe(false);
+
+    // A real account whose id happens to end with ":live" remains sortable.
+    const realLiveNamed = {
+      id: "codex:live",
+      accountKey: "codex:live",
+    };
+    expect(isSortableQuotaAccount(realLiveNamed)).toBe(true);
+
+    const mixed = [
+      { id: "codex:a", accountKey: "codex:a" },
+      { id: "pi:live", accountKey: "harness:pi:default", isLivePlaceholder: true },
+      { id: "codex:live", accountKey: "codex:live" },
+      { id: "harness:grok:0", accountKey: "harness:grok:default" },
+    ];
+    // Placeholder stays at index 1 even if its key appears in customOrder;
+    // unordered stable accounts follow ordered ones in their default relative order.
+    expect(
+      orderQuotaOrbAccounts(mixed, ["harness:pi:default", "codex:live", "codex:a"]).map(
+        (item) => item.id,
+      ),
+    ).toEqual(["codex:live", "pi:live", "codex:a", "harness:grok:0"]);
+
+    // When no stable account matches customOrder, input order is returned as-is.
+    expect(orderQuotaOrbAccounts(mixed, ["harness:pi:default"])).toBe(mixed);
   });
 });
 

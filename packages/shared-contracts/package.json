@@ -28,6 +28,10 @@
       "types": "./dist/artifacts-pure.d.ts",
       "import": "./dist/artifacts-pure.js"
     },
+    "./chrome-extension-browser": {
+      "types": "./dist/chrome-extension-browser.d.ts",
+      "import": "./dist/chrome-extension-browser.js"
+    },
     "./browser-annotation": {
       "types": "./dist/browser-annotation.d.ts",
       "import": "./dist/browser-annotation.js"

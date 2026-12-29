@@ -21,6 +21,7 @@ import {
   RELEASE_ANNOUNCEMENT_GET_METHOD,
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
+  VOICE_PREPARE_METHOD,
 } from "@codexhost/shared-contracts/constants";
 import type {
   CodexAccountListResult,
@@ -611,6 +612,10 @@ export const voiceApi = {
       voiceStatusListeners.delete(listener);
     };
   },
+  /** Best effort; transcription works without it. */
+  prepare: (): void => {
+    void call(VOICE_PREPARE_METHOD, {}).catch(() => undefined);
+  },
   transcribe: async (audio: Blob, signal: AbortSignal): Promise<VoiceTranscribeResult> => {
     const response = await fetch("api/voice/transcribe", {
       method: "POST",
@@ -847,6 +852,14 @@ export async function copyText(text: string): Promise<void> {
 }
 
 export const accessTokenApi = {
+  projectLink: (workspaceId: string, id: string) =>
+    call<{ url: string }>("codexhost/projectLink", { workspaceId, id }),
+  revokeProjectLink: async (id: string): Promise<void> => {
+    await call("codexhost/projectLinkRevoke", { id });
+  },
+  setProjectSharing: async (enabled: boolean): Promise<void> => {
+    await call("codexhost/projectSharingSet", { enabled });
+  },
   relay: async (enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState> =>
     call<WebRelayState>("codexhost/relaySet", { enabled, ...compactRelaySettings(settings) }),
   probeRelayNodes: async (options?: { force?: boolean }): Promise<WebRelayV2Node[]> =>
@@ -978,15 +991,16 @@ export const sentMessageEditApi = {
 
 /** In-place rewind withdraws the target Turn (and later Turns) and returns its text for composer refill. */
 export const messageRewindApi = {
-  rewind: (sessionId: string, atSeq: number) =>
+  rewind: (sessionId: string, atSeq: number, rangeId: string) =>
     call<{
       status: "rewound" | "rejected" | "unconfirmed";
+      reason?: "rangeChanged";
       text?: string;
       rpcId?: string;
       interrupted?: boolean;
       turnsRemoved?: number;
       message?: string;
-    }>("codexhost/rewindMessage", { request: { sessionId, atSeq } }),
+    }>("codexhost/rewindMessage", { request: { sessionId, atSeq, rangeId } }),
 };
 
 /** Cross-Harness context handoff: creates a new target Thread with packaged context. */

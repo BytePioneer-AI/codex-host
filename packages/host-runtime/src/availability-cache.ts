@@ -5,6 +5,8 @@ import { isDeepStrictEqual } from "node:util";
 
 import { harnessInspectionSchema, type HarnessInspection } from "@codexhost/shared-contracts";
 
+import { isLoadTimeoutInspection } from "./harness-plugin-placeholder.js";
+
 /** Budget for one Adapter probe once it holds a slot; queue time is not counted. */
 export const AVAILABILITY_INSPECT_TIMEOUT_MS = 15_000;
 export const AVAILABILITY_INSPECT_CONCURRENCY = 4;
@@ -44,7 +46,8 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isDurable(inspection: HarnessInspection): boolean {
-  return inspection.status === "ready" || !inspection.error.retryable;
+  if (inspection.status === "ready") return true;
+  return !inspection.error.retryable && !isLoadTimeoutInspection(inspection);
 }
 
 function sameAvailability(left: HarnessInspection, right: HarnessInspection): boolean {
@@ -304,6 +307,7 @@ export class HarnessAvailabilityCache {
   }
 
   async #loadFromDisk(): Promise<void> {
+    let droppedLegacyLoadTimeout = false;
     try {
       const raw = await readFile(this.#filePath, "utf8");
       const parsed: unknown = JSON.parse(raw);
@@ -316,7 +320,12 @@ export class HarnessAvailabilityCache {
           continue;
         }
         const parsedInspection = harnessInspectionSchema.safeParse(entry.inspection);
-        if (!parsedInspection.success || !isDurable(parsedInspection.data)) continue;
+        if (!parsedInspection.success) continue;
+        if (isLoadTimeoutInspection(parsedInspection.data)) {
+          droppedLegacyLoadTimeout = true;
+          continue;
+        }
+        if (!isDurable(parsedInspection.data)) continue;
         if (this.#invalidatedBeforeLoad.has(harnessId)) continue;
         this.#entries.set(harnessId, {
           updatedAtMs: entry.updatedAtMs,
@@ -331,6 +340,7 @@ export class HarnessAvailabilityCache {
         this.#invalidatedBeforeLoad.clear();
         this.#scheduleFlush();
       }
+      if (droppedLegacyLoadTimeout) this.#scheduleFlush();
     }
   }
 

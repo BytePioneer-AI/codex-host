@@ -34,9 +34,10 @@ export function useFileDownloadState(
   filePath: string,
 ): { readonly item: DownloadItem | undefined; readonly recentlyDone: boolean } {
   const key = workspaceDownloadKey(sessionId, filePath);
-  const item = useSyncExternalStore(downloads.subscribe, () =>
-    downloads.getSnapshot().items.find((entry) => entry.key === key),
-  );
+  const item = useSyncExternalStore(downloads.subscribe, () => {
+    const items = downloads.getSnapshot().items.filter((entry) => entry.key === key);
+    return items.find((entry) => isActiveDownloadPhase(entry.phase)) ?? items[0];
+  });
   const [recentlyDone, setRecentlyDone] = useState(false);
 
   const isCompleted = item?.phase === "completed";

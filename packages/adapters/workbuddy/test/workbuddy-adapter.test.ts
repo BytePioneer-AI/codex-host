@@ -1049,25 +1049,62 @@ describe("WorkBuddy Adapter identity", () => {
     ["global", "workbuddy", "WorkBuddy"],
     ["cn", "workbuddy-cn", "WorkBuddy CN"],
   ] as const)(
-    "keeps %s availability light and preserves its authentication failure",
+    "verifies %s authentication during availability probes and refreshes after sign-in",
     async (distribution, harnessId, brand) => {
-      const open = vi.fn<CodeBuddyClient["open"]>();
+      let signedIn = false;
+      const clients: Array<{ ephemeral: boolean; closed: boolean }> = [];
       const initialize = vi
         .fn<CodeBuddyClient["initialize"]>()
         .mockResolvedValue({ protocolVersion: 1 });
+      const open = vi.fn<CodeBuddyClient["open"]>(async (_cwd, sessionId) => {
+        if (!signedIn) {
+          throw Object.assign(new Error("Authentication required"), { code: -32000 });
+        }
+        return { sessionId: sessionId ?? "workbuddy-native", configOptions };
+      });
       const adapter = new WorkBuddyAdapter({
         distribution,
         platform: "win32",
-        clientFactory: (context) => ({ ...fakeFactory()(context), initialize, open }),
+        clientFactory: (context) => {
+          const tracker = { ephemeral: context.ephemeral, closed: false };
+          clients.push(tracker);
+          return {
+            ...fakeFactory()(context),
+            initialize,
+            open,
+            close: async () => {
+              tracker.closed = true;
+            },
+          };
+        },
         productModels: async () => [{ id: "static-model", name: "Static Model" }],
       });
       adapters.push(adapter);
 
       expect(adapter.harnessId).toBe(harnessId);
       await expect(adapter.inspect({ purpose: "availability" })).resolves.toMatchObject({
-        status: "ready",
-        catalog: { models: [{ ref: { id: "static-model" } }] },
+        status: "unavailable",
+        error: { code: "authenticationRequired", message: `${brand}: Authentication required` },
       });
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(clients).toEqual([{ ephemeral: true, closed: true }]);
+
+      // After sign-in, refresh clears the unauthenticated cache and shares the full inspection.
+      signedIn = true;
+      await expect(
+        adapter.inspect({ purpose: "availability", refresh: true }),
+      ).resolves.toMatchObject({
+        status: "ready",
+        catalog: {
+          models: expect.arrayContaining([{ ref: { id: "static-model" }, label: "Static Model" }]),
+        },
+      });
+      await expect(adapter.inspect()).resolves.toMatchObject({ status: "ready" });
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(clients).toHaveLength(2);
+      expect(clients.every((client) => client.ephemeral && client.closed)).toBe(true);
+
+      // An initialize-stage auth failure still fails without calling open.
       initialize.mockRejectedValueOnce(
         new CodeBuddyError("authenticationRequired", "Sign in again"),
       );
@@ -1077,7 +1114,7 @@ describe("WorkBuddy Adapter identity", () => {
         status: "unavailable",
         error: { code: "authenticationRequired", message: `${brand}: Sign in again` },
       });
-      expect(open).not.toHaveBeenCalled();
+      expect(open).toHaveBeenCalledTimes(2);
     },
   );
 

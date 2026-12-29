@@ -1,4 +1,5 @@
 import { LOCAL_CLI_CLIENT_NAME } from "./external-clients.js";
+import type { UpdateRecoveryStatusProbe } from "./delegation-watch-notifications.js";
 import { watchSetRecord } from "./delegation-watch-set.js";
 import type { DelegationWatchSetStore } from "./delegation-watch-set-store.js";
 import { randomUUID } from "node:crypto";
@@ -1224,6 +1225,11 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
   /** Clear tracked schedule-originated mailbox Turn state once a Turn finishes. */
   noteThreadTurnCompleted(threadId: string, turnId?: string): void {
     this.#watchService.noteThreadTurnCompleted(threadId, turnId);
+  }
+
+  /** Register a startup update-recovery probe so Watch defers premature interrupted notices. */
+  setUpdateRecoveryProbe(probe: UpdateRecoveryStatusProbe | undefined): void {
+    this.#watchService.setUpdateRecoveryProbe(probe);
   }
 
   /** Stops watching in this process; stored watches resume in the next Runtime. */

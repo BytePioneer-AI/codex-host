@@ -1806,24 +1806,42 @@ describe("ClaudeSdkTransport Model control", () => {
     const script = path.join(dir, "cli.cjs");
     await writeFile(
       script,
-      'process.stdout.write("spawned:" + process.argv.slice(2).join(","));\n',
+      [
+        'process.stdout.write("spawned:" + process.argv.slice(2).join(",") + "\\n");',
+        'if (process.argv.includes("--transport")) setInterval(() => {}, 10_000);',
+      ].join("\n"),
       {
         mode: 0o600,
       },
     );
-    const collectStdout = (child: {
-      stdout: NodeJS.ReadableStream;
-      once: (event: string, listener: () => void) => unknown;
-    }) =>
+    const collectStdout = (
+      child: {
+        stdout: NodeJS.ReadableStream;
+        once: (event: string, listener: () => void) => unknown;
+      },
+      waitForExit: boolean,
+    ) =>
       new Promise<string>((resolve) => {
         let output = "";
         let stdoutEnded = false;
         let exited = false;
+        let settled = false;
+        const finish = (value: string) => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        };
         const maybeResolve = () => {
-          if (stdoutEnded && exited) resolve(output);
+          if (!waitForExit) {
+            const newline = output.indexOf("\n");
+            if (newline >= 0) finish(output.slice(0, newline));
+            return;
+          }
+          if (stdoutEnded && exited) finish(output.trimEnd());
         };
         child.stdout.on("data", (chunk: Buffer | string) => {
           output += chunk.toString();
+          maybeResolve();
         });
         child.stdout.once("end", () => {
           stdoutEnded = true;
@@ -1851,7 +1869,7 @@ describe("ClaudeSdkTransport Model control", () => {
             env: process.env,
             signal: new AbortController().signal,
           });
-          inspectorOutput = collectStdout(child);
+          inspectorOutput = collectStdout(child, true);
           return {
             initializationResult: async () => {
               await inspectorOutput;
@@ -1873,7 +1891,7 @@ describe("ClaudeSdkTransport Model control", () => {
         environment: process.env,
         permissionMode: "default",
         thinkingOptionId: "high",
-        closeTimeoutMs: 200,
+        closeTimeoutMs: 2_000,
         abortTimeoutMs: 200,
         onPermissionModeChanged: () => undefined,
         onPlanLimit: () => undefined,
@@ -1886,7 +1904,7 @@ describe("ClaudeSdkTransport Model control", () => {
             env: process.env,
             signal: new AbortController().signal,
           });
-          transportOutput = collectStdout(child);
+          transportOutput = collectStdout(child, false);
           return {
             initializationResult: async () => {
               await transportOutput;

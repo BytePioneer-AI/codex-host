@@ -687,6 +687,7 @@ describe("Renderer fixed Model request client", () => {
     if (!client) throw new Error("Synthetic Model client was not created");
     expect(Object.keys(client).sort()).toEqual([
       "acknowledgeReleaseAnnouncement",
+      "cancelRestartWhenIdle",
       "checkUpdate",
       "cleanManagedWorktrees",
       "cleanStorageCache",
@@ -694,6 +695,7 @@ describe("Renderer fixed Model request client", () => {
       "consumeCodexResetCredit",
       "credentialImports",
       "disableHostExtension",
+      "dismissUpdateRecovery",
       "enableHostExtension",
       "executeThreadCommand",
       "forkThread",
@@ -753,10 +755,12 @@ describe("Renderer fixed Model request client", () => {
       "readHostExtensionCatalogScreenshot",
       "readThreadCwd",
       "readUpdatePreferences",
+      "readUpdateRecovery",
       "readUpdateStatus",
       "recoverHostExtensions",
       "refreshCodexAccounts",
       "requestWebConnectDevices",
+      "restartWhenIdle",
       "runtimeStatus",
       "selectThreadModel",
       "selectThreadPermissionMode",
@@ -906,12 +910,25 @@ describe("Renderer fixed Model request client", () => {
     await expect(client.checkUpdate()).resolves.toMatchObject({ latestVersion: "1.2.3" });
     await expect(client.startUpdate()).resolves.toMatchObject({ status: { phase: "prepared" } });
     await expect(client.readUpdateStatus()).resolves.toEqual({ status: null });
+    sendRequest
+      .mockResolvedValueOnce({ backgroundStagingEnabled: true })
+      .mockResolvedValueOnce({ backgroundStagingEnabled: false });
+    await expect(client.readUpdatePreferences?.()).resolves.toEqual({
+      backgroundStagingEnabled: true,
+    });
+    await expect(
+      client.setUpdatePreferences?.({ backgroundStagingEnabled: false }),
+    ).resolves.toEqual({ backgroundStagingEnabled: false });
     expect(sendRequest).toHaveBeenNthCalledWith(9, THREAD_USAGE_INSPECT_METHOD, {
       threadId: "thread-1",
     });
     expect(sendRequest).toHaveBeenNthCalledWith(10, UPDATE_CHECK_METHOD, {});
     expect(sendRequest).toHaveBeenNthCalledWith(11, UPDATE_START_METHOD, {});
     expect(sendRequest).toHaveBeenNthCalledWith(12, UPDATE_STATUS_METHOD, {});
+    expect(sendRequest).toHaveBeenNthCalledWith(13, "codexhost/update/preferences/get", {});
+    expect(sendRequest).toHaveBeenNthCalledWith(14, "codexhost/update/preferences/set", {
+      backgroundStagingEnabled: false,
+    });
   });
 
   it("uses fixed generic Session import methods and never accepts a browser-supplied locator", async () => {

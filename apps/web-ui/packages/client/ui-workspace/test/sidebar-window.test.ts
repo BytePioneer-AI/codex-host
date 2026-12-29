@@ -4,16 +4,25 @@ import {
   collectHiddenGroupMemberIds,
   collectHiddenMetadataSessionIds,
   collectHiddenSidebarSessionIds,
+  collectSidebarHiddenSets,
   filterVisibleSidebarSessions,
   GROUP_INITIAL_ROWS,
   needsWorkspaceHistoryFill,
   recentExpandCrossesWatermark,
   recentPaginatedCatalogWatermark,
+  recentShouldPrefetchPage,
   recentSidebarWindow,
+  sessionGroupCanExpand,
   sidebarWindow,
   WORKSPACE_INITIAL_ROWS,
   workspaceWindow,
 } from "../src/client/rows/sidebar-window.ts";
+import {
+  catalogPaginationKey,
+  RECENT_AUTO_PREFETCH_PAGE_LIMIT,
+  recentCanContinue,
+  type CatalogPaginationSnapshot,
+} from "../src/client/rows/recent-pagination.ts";
 
 const rows = () =>
   Array.from({ length: 40 }, (_, i) => ({
@@ -35,7 +44,20 @@ it("keeps the current and search target visible without expanding all intervenin
 it("selecting within the initial window does not reveal another row or duplicate the selection", () => {
   assert.equal(sidebarWindow(rows(), 5, "2", "2").rows.length, 5);
 });
-it("retains pinned, provisional and active conversations outside the ordinary quota", () => {
+it("keeps the workspace window stable when visible conversations become active", () => {
+  const source = rows();
+  const visibleIds = () => sidebarWindow(source, GROUP_INITIAL_ROWS, "0").rows.map((row) => row.id);
+  const initial = visibleIds();
+  source[0]!.running = true;
+  assert.deepEqual(visibleIds(), initial);
+
+  source[1]!.runningSubagentCount = 1;
+  source[7]!.running = true;
+  assert.deepEqual(visibleIds(), [...initial, "7"]);
+  source[7]!.running = false;
+  assert.deepEqual(visibleIds(), initial);
+});
+it("retains pinned, provisional and active conversations beyond the workspace window", () => {
   const source = rows();
   const pinned = source[10],
     blank = source[11],
@@ -71,6 +93,39 @@ it("extends a presentation window by ten without mutating the catalog order", ()
   assert.deepEqual(source, before);
   assert.equal(sidebarWindow(source, 50).hiddenCount, 0);
   assert.deepEqual(sidebarWindow([], 5), { rows: [], hiddenCount: 0, ordinaryCount: 0 });
+});
+
+it("does not keep a Recent expand button for catalog pages with no hidden Recent rows", () => {
+  assert.equal(sessionGroupCanExpand(0, true, true), false);
+  assert.equal(sessionGroupCanExpand(2, true, true), true);
+  assert.equal(sessionGroupCanExpand(0, true, false), true);
+  assert.equal(sessionGroupCanExpand(0, false, false), false);
+});
+
+it("prefetches one catalog page when an expanded Recent window has no hidden row", () => {
+  assert.equal(recentShouldPrefetchPage(0, true, true, true), true);
+  assert.equal(recentShouldPrefetchPage(0, true, true, false), false);
+  assert.equal(recentShouldPrefetchPage(2, true, true, true), false);
+  assert.equal(recentShouldPrefetchPage(0, true, false, true), false);
+});
+
+it("keys Recent prefetches with unfiltered catalog progress", () => {
+  const snapshot = (ids: string[]): CatalogPaginationSnapshot => ({
+    ids,
+    hasMore: true,
+    headRefreshRevision: 1,
+  });
+  assert.notEqual(
+    catalogPaginationKey(snapshot(["local-1"])),
+    catalogPaginationKey(snapshot(["local-1", "remote-1"])),
+  );
+});
+
+it("keeps a manual Recent continuation after the automatic page budget", () => {
+  assert.equal(recentCanContinue(RECENT_AUTO_PREFETCH_PAGE_LIMIT - 1, null), false);
+  assert.equal(recentCanContinue(RECENT_AUTO_PREFETCH_PAGE_LIMIT, null), true);
+  assert.equal(recentCanContinue(0, "more"), true);
+  assert.equal(recentCanContinue(1, null, true), true);
 });
 
 it("does not request workspace auto-fill when active conversations keep 5 loaded rows full", () => {
@@ -183,6 +238,25 @@ const recentRow = (
   running: false,
   runningSubagentCount: 0,
   ...overrides,
+});
+
+it("keeps the same Recent slots while prioritizing active conversations", () => {
+  const sessions = Array.from({ length: 7 }, (_, i) => recentRow(String(i), 100 - i));
+  const visible = () =>
+    recentSidebarWindow(sessions, [], GROUP_INITIAL_ROWS, "0").entries.map((entry) =>
+      entry.kind === "session" ? entry.node.id : entry.room.roomId,
+    );
+  const initial = ["0", "1", "2", "3", "4"];
+  assert.deepEqual(visible(), initial);
+  sessions[0]!.running = true;
+  assert.deepEqual(visible(), initial);
+  sessions[3]!.pendingInteraction = "approval";
+  sessions[6]!.runningSubagentCount = 1;
+  assert.deepEqual(visible(), ["3", "0", "6", "1", "2", "4"]);
+  sessions[0]!.running = false;
+  delete sessions[3]!.pendingInteraction;
+  sessions[6]!.runningSubagentCount = 0;
+  assert.deepEqual(visible(), initial);
 });
 
 it("orders pending and running Recents before ordinary rows, including group members and descendants", () => {
@@ -632,7 +706,7 @@ it("triggers server pagination when expanding Recents crosses the paginated Code
   assert.equal(recentExpandCrossesWatermark(rowsForWindow, [], 15, undefined), true);
 });
 
-it("counts idle group chats toward the Recents watermark but skips rooms with an active member", () => {
+it("keeps the Recents watermark stable when a room inside the window becomes active", () => {
   // Recency order: solo-0 (1000), room-1 (950), solo-1 (900), solo-2 (800), solo-3 (200).
   // With limit 2 the room is inside the window in every case below and solo-3 stays hidden.
   const rooms = [
@@ -662,15 +736,16 @@ it("counts idle group chats toward the Recents watermark but skips rooms with an
   // An idle room is an ordinary entry: its own recency (950) decides whether the window crosses.
   assert.equal(crosses({}, {}, 940), false);
   assert.equal(crosses({}, {}, 960), true);
-  // A room with an active member takes no ordinary slot, so solo-1 (900) bounds the window instead.
-  assert.equal(crosses({ running: true }, {}, 940), true);
+  // A running room still occupies the second slot even when sorted ahead of solo-0.
+  assert.equal(crosses({ running: true }, {}, 940), false);
   for (const activity of [
     { running: true },
     { runningSubagentCount: 1 },
     { pendingInteraction: "approval" },
     { blank: true },
   ]) {
-    assert.equal(crosses({}, activity, 940), true);
+    assert.equal(crosses({}, activity, 940), false);
+    assert.equal(crosses({}, activity, 960), true);
   }
 });
 
@@ -721,4 +796,33 @@ it("hides sessions marked showInSidebar: false from Recents and unified sidebar 
     recent.entries.map((entry) => (entry.kind === "session" ? entry.node.id : entry.room.roomId)),
     ["normal-1", "sched-pinned"],
   );
+});
+
+it("keeps showInSidebar: false members hidden when groupRooms is empty, and reveals them immediately when toggled visible in a room", () => {
+  const byId = {
+    "member-1": { projectionValues: { sessionListMetadata: { showInSidebar: false } } },
+    "sched-1": {
+      projectionValues: {
+        sessionListMetadata: {
+          showInSidebar: false,
+          scheduleRef: { scheduleId: "s1", runId: "r1", runNumber: 1 },
+        },
+      },
+    },
+  };
+
+  // Group Chats sidebar switch OFF (rooms = []): metadata still hides both threads.
+  const whenGroupsHidden = collectSidebarHiddenSets([], byId, false);
+  assert.deepEqual([...whenGroupsHidden.all].sort(), ["member-1", "sched-1"]);
+  assert.deepEqual([...whenGroupsHidden.metadata].sort(), ["member-1", "sched-1"]);
+
+  // Member toggled to showInSidebar: true in a room before catalog refresh: immediately visible,
+  // while schedule-owned hidden thread remains hidden.
+  const roomsWithVisibleMember = [
+    { memberThreadIds: ["member-1", "sched-1"], hiddenMemberThreadIds: [] },
+  ];
+  const afterToggle = collectSidebarHiddenSets(roomsWithVisibleMember, byId, false);
+  assert.deepEqual([...afterToggle.all], ["sched-1"]);
+  assert.deepEqual([...afterToggle.metadata], ["sched-1"]);
+  assert.deepEqual([...collectHiddenSidebarSessionIds(roomsWithVisibleMember, byId)], ["sched-1"]);
 });

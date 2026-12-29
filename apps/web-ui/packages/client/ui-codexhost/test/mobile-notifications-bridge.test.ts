@@ -13,13 +13,15 @@ import {
   shouldHandleServiceWorkerSessionOpen,
   type ApnsRegistrationSyncPayload,
   type MobileForegroundState,
+  type MobileNotificationReceipt,
   type MobileNotificationsBridge,
 } from "../src/client/shell-notifications.ts";
 
 function makeFakeMobileBridge() {
   const regListeners = new Set<(payload: ApnsRegistrationSyncPayload) => void>();
   const testListeners = new Set<(req: { deviceId: string }) => void>();
-  const clickListeners = new Set<(payload: { sessionId?: string; roomId?: string }) => void>();
+  type ClickListener = Parameters<MobileNotificationsBridge["onNotificationClick"]>[0];
+  const clickListeners = new Set<ClickListener>();
   const testResults: Array<{ ok: boolean; sent: number; reason?: string }> = [];
   const foregroundStates: MobileForegroundState[] = [];
 
@@ -56,8 +58,8 @@ function makeFakeMobileBridge() {
     emitTest(deviceId: string) {
       for (const listener of testListeners) listener({ deviceId });
     },
-    emitClick(payload: { sessionId?: string; roomId?: string }) {
-      for (const listener of clickListeners) listener(payload);
+    emitClick(...args: Parameters<ClickListener>) {
+      for (const listener of clickListeners) listener(...args);
     },
   };
 }
@@ -221,6 +223,67 @@ describe("startMobileNotificationsBridge", () => {
     fake.emitClick({ roomId: "room-7" });
     expect(openNotification).toHaveBeenCalledWith({ roomId: "room-7" });
 
+    dispose();
+  });
+
+  it("keeps a tap through a broken probe until its target is visible, ignoring stale attempts", () => {
+    const fake = makeFakeMobileBridge();
+    const conn = makeFakeConnection("connected");
+    const receipts: string[] = [];
+    const targets: string[] = [];
+    let report: (result: MobileNotificationReceipt) => void = () => {
+      throw new Error("No notification target was dispatched");
+    };
+    let shown = "old";
+    let refresh = () => {};
+    const dispose = startMobileNotificationsBridge({
+      bridge: fake.bridge,
+      connection: conn.connection,
+      openNotification: ({ sessionId, roomId }, receipt) => {
+        if (!receipt) throw new Error("Missing notification receipt");
+        targets.push((sessionId ?? roomId)!);
+        report = receipt;
+      },
+      foregroundSource: {
+        statuses: () => [],
+        sessions: () => ({ [shown]: { id: shown, retainedBy: { mainView: 1 } } }),
+        isArchived: () => false,
+        isMainViewCovered: () => false,
+        isVisible: () => true,
+        activeRoomId: () => null,
+        subscribe: (listener) => {
+          refresh = listener;
+          return () => {};
+        },
+      },
+      throttleMs: 0,
+    });
+    fake.emitClick({ sessionId: "wanted" }, (result) => receipts.push(result));
+    const firstProbe = report;
+    conn.set("disconnected");
+    conn.set("connected");
+    // The failed probe can report after the connection is already back.
+    firstProbe("retry");
+    firstProbe("cancelled");
+    report("received");
+    refresh();
+    expect(receipts).toEqual([]);
+    shown = "wanted";
+    refresh();
+    conn.set("disconnected");
+    conn.set("connected");
+    expect(receipts).toEqual(["opened"]);
+    expect(targets).toEqual(["wanted", "wanted"]);
+
+    fake.emitClick({ roomId: "room" }, (result) => receipts.push("room:" + result));
+    const roomProbe = report;
+    roomProbe("received");
+    fake.emitClick({ sessionId: "child" }, (result) => receipts.push("child:" + result));
+    roomProbe("cancelled");
+    report("opened");
+    fake.emitClick({ sessionId: "removed" }, (result) => receipts.push("removed:" + result));
+    report("cancelled");
+    expect(receipts).toEqual(["opened", "child:opened", "removed:cancelled"]);
     dispose();
   });
 

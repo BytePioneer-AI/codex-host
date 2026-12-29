@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   BUILTIN_NOTIFICATION_SOUNDS,
+  type BadgeSession,
   type NotificationClickPayload,
   type NotificationPermissionState,
   type NotificationSoundConfig,
@@ -263,6 +264,7 @@ describe("notification controller", () => {
   ) => {
     const fake = fakePlatform(permission);
     const badges: number[] = [];
+    const badgeSessions: Array<readonly BadgeSession[]> = [];
     const activations: unknown[] = [];
     const emitted: unknown[] = [];
     const opened: string[] = [];
@@ -291,7 +293,10 @@ describe("notification controller", () => {
       },
       {
         platform: fake.platform,
-        applyBadge: (count) => badges.push(count),
+        applyBadge: (count, sessions) => {
+          badges.push(count);
+          badgeSessions.push(sessions);
+        },
         openExternal: async (url) => {
           opened.push(url);
         },
@@ -301,7 +306,17 @@ describe("notification controller", () => {
       },
     );
     controllers.push(controller);
-    return { controller, fake, badges, activations, emitted, opened, played, soundPlayer };
+    return {
+      controller,
+      fake,
+      badges,
+      badgeSessions,
+      activations,
+      emitted,
+      opened,
+      played,
+      soundPlayer,
+    };
   };
 
   it("reports real permission and persists enabled/mode/sound across restarts", async () => {
@@ -493,15 +508,19 @@ describe("notification controller", () => {
   });
 
   it("applies the effective badge count and clears it when leaving badge modes", async () => {
-    const { controller, badges } = create();
-    expect(await controller.setBadgeCount(3)).toBe(false);
+    const { controller, badges, badgeSessions } = create();
+    const sessions = [{ sessionId: "s-1", title: "One", waiting: false }];
+    expect(await controller.setBadgeCount(3, sessions)).toBe(false);
     expect(badges.at(-1)).toBe(0);
+    expect(badgeSessions.at(-1)).toEqual([]);
     await controller.setEnabled(true);
     await controller.setMode("both");
-    expect(await controller.setBadgeCount(120)).toBe(true);
+    expect(await controller.setBadgeCount(120, sessions)).toBe(true);
     expect(badges.at(-1)).toBe(120);
+    expect(badgeSessions.at(-1)).toEqual(sessions);
     await controller.setMode("banner");
     expect(badges.at(-1)).toBe(0);
+    expect(badgeSessions.at(-1)).toEqual([]);
   });
 
   it("buffers the latest click, reports hasPendingClick without consuming, activates the main window and opens settings", async () => {
@@ -516,6 +535,15 @@ describe("notification controller", () => {
     expect(controller.hasPendingClick?.()).toBe(true);
     expect(controller.takePendingClick()).toEqual({ sessionId: "s-1" });
     expect(controller.hasPendingClick?.()).toBe(false);
+    expect(controller.takePendingClick()).toBeNull();
+
+    // The Dock menu opens a session by route: only a local page can take a pending click, while a
+    // route also leaves a remote host's page.
+    // A click left over from that page must not replace the session chosen afterwards.
+    fake.click({ sessionId: "s-1" });
+    controller.openSession("s 2&x");
+    expect(activations.at(-1)).toEqual({ route: "/?session=s%202%26x" });
+    expect(emitted).toHaveLength(2);
     expect(controller.takePendingClick()).toBeNull();
 
     await controller.openSettings();

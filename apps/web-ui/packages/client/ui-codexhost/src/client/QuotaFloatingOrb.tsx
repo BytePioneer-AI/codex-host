@@ -24,7 +24,9 @@ import { opsStripApi } from "./api.ts";
 import { publishOrbLiveQuota, subscribeLiveQuota } from "./live-quota-store.ts";
 import {
   opsPreferencesStore,
+  resetQuotaOrbAccountOrder,
   setQuotaOrbAccountHidden,
+  setQuotaOrbAccountOrder,
   setQuotaOrbAccountVisible,
   setQuotaOrbHidden,
   setQuotaOrbPosition,
@@ -55,7 +57,12 @@ import {
   type OpsAccountQuota,
   type OpsQuotaPeriodLabels,
 } from "./ops-strip-model.ts";
-import { shouldAvoidRightSidebarEdge } from "./quota-orb-visibility.ts";
+import {
+  isSortableQuotaAccount,
+  orderQuotaOrbAccounts,
+  reorderQuotaOrbAccountKeys,
+  shouldAvoidRightSidebarEdge,
+} from "./quota-orb-visibility.ts";
 import { QuotaOrbPopover } from "./QuotaOrbPopover.tsx";
 import { settingsOpenStore } from "./settings-open-store.ts";
 import { QuotaOrbButton } from "./QuotaOrbButton.tsx";
@@ -614,7 +621,7 @@ export function QuotaFloatingOrb({
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented) {
         setPopoverOpen(false);
         setRevealed(false);
       }
@@ -645,8 +652,12 @@ export function QuotaFloatingOrb({
     [hiddenEntries],
   );
   const enabledAccounts = useMemo(
-    () => accounts.filter((account) => !hiddenKeySet.has(account.accountKey)),
-    [accounts, hiddenKeySet],
+    () =>
+      orderQuotaOrbAccounts(
+        accounts.filter((account) => !hiddenKeySet.has(account.accountKey)),
+        prefs.quotaOrbAccountOrder,
+      ),
+    [accounts, hiddenKeySet, prefs.quotaOrbAccountOrder],
   );
   // Hidden entries keep the orb alive even before any account data arrives (cold start):
   // the neutral manage orb is Web's only recovery entry into the popover's hidden section.
@@ -1005,6 +1016,25 @@ export function QuotaFloatingOrb({
     runFetch({ refresh: false });
   };
 
+  const reorderAccounts = (
+    visibleKeys: readonly string[],
+    activeKey: string,
+    overKey: string,
+  ): void => {
+    const existingOrder = opsPreferencesStore.getSnapshot().quotaOrbAccountOrder;
+    const baseOrder =
+      existingOrder.length > 0
+        ? existingOrder
+        : accounts.filter(isSortableQuotaAccount).map((account) => account.accountKey);
+    const nextOrder = reorderQuotaOrbAccountKeys(visibleKeys, baseOrder, activeKey, overKey);
+    if (nextOrder === baseOrder) return;
+    setQuotaOrbAccountOrder(nextOrder);
+  };
+
+  const resetAccountOrder = (): void => {
+    resetQuotaOrbAccountOrder();
+  };
+
   const halfOrb = ORB_SIZE_PX / 2;
   // Keep expanded labels inside the viewport even when the orb is floating near the middle.
   const expansionSpace = anchor.alignX === "end" ? anchor.cx : viewport.width - anchor.cx;
@@ -1231,6 +1261,9 @@ export function QuotaFloatingOrb({
                 hideOrb={hideOrb}
                 hideAccount={hideAccount}
                 showAccount={showAccount}
+                hasCustomOrder={prefs.quotaOrbAccountOrder.length > 0}
+                reorderAccounts={reorderAccounts}
+                resetAccountOrder={resetAccountOrder}
                 openAccounts={openAccounts}
               />,
               document.body,

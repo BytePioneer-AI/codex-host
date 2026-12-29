@@ -71,6 +71,35 @@ export function attachOfficialRoleSnapshots(
   });
 }
 
+export interface ThreadListSidebarContext {
+  readonly isHiddenFromSidebar: (threadId: string) => boolean;
+  readonly attachOfficial: (rows: readonly JsonObject[]) => JsonObject[];
+  readonly markHidden: (row: JsonObject) => JsonObject;
+}
+
+export async function readThreadListSidebarContext(input: {
+  readOfficialRoleSnapshots(): Promise<ReadonlyMap<string, ThreadRoleSnapshot>>;
+  ensureGroupVisibility(): Promise<void>;
+  isHiddenFromSidebar(threadId: string): boolean;
+  overlayOfficialRows(rows: readonly JsonObject[]): JsonObject[];
+}): Promise<ThreadListSidebarContext> {
+  const [snapshots] = await Promise.all([
+    input.readOfficialRoleSnapshots(),
+    input.ensureGroupVisibility(),
+  ]);
+  return {
+    isHiddenFromSidebar: input.isHiddenFromSidebar,
+    attachOfficial: (rows) =>
+      input.overlayOfficialRows(
+        attachOfficialRoleSnapshots(rows, snapshots, input.isHiddenFromSidebar),
+      ),
+    markHidden: (row) =>
+      typeof row.id === "string" && row.showInSidebar !== false && input.isHiddenFromSidebar(row.id)
+        ? { ...row, showInSidebar: false }
+        : row,
+  };
+}
+
 export function hasRoleInstructionsEntry(text: string): boolean {
   return text.trimStart().startsWith("<codexhost_role ");
 }

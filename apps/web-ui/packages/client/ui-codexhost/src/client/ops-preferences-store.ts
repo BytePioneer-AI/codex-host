@@ -6,6 +6,7 @@ export const QUOTA_ORB_HIDDEN_KEY = "codexhost.ops.quotaOrbHidden";
 export const QUOTA_ORB_TOP_RATIO_KEY = "codexhost.ops.quotaOrbTopRatio";
 export const QUOTA_ORB_POSITION_KEY = "codexhost.ops.quotaOrbPosition";
 export const QUOTA_ORB_HIDDEN_ACCOUNTS_KEY = "codexhost.ops.quotaOrbHiddenAccounts";
+export const QUOTA_ORB_ACCOUNT_ORDER_KEY = "codexhost.ops.quotaOrbAccountOrder";
 
 export const DEFAULT_ORB_TOP_RATIO = 0.46;
 
@@ -47,6 +48,7 @@ export interface OpsPreferencesSnapshot {
   readonly hasCustomOrbPosition: boolean;
   readonly quotaOrbHiddenAccounts: readonly HiddenQuotaOrbAccount[];
   readonly knownHarnessAccountKeys: KnownHarnessAccountKeys;
+  readonly quotaOrbAccountOrder: readonly string[];
 }
 
 function clampUnitRatio(value: number, fallback: number): number {
@@ -249,6 +251,39 @@ function writeStoredHiddenAccounts(
   );
 }
 
+function normalizeAccountOrder(keys: readonly unknown[]): readonly string[] {
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const value of keys) {
+    if (typeof value !== "string") continue;
+    const key = value.trim();
+    if (key.length > 0 && !seen.has(key)) {
+      seen.add(key);
+      normalized.push(key);
+    }
+  }
+  return normalized;
+}
+
+function parseStoredAccountOrder(): readonly string[] {
+  const raw = readStorage(QUOTA_ORB_ACCOUNT_ORDER_KEY)?.trim() ?? "";
+  if (raw.length === 0) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? normalizeAccountOrder(parsed) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredAccountOrder(order: readonly string[]): void {
+  if (order.length === 0) {
+    removeStorage(QUOTA_ORB_ACCOUNT_ORDER_KEY);
+    return;
+  }
+  writeStorage(QUOTA_ORB_ACCOUNT_ORDER_KEY, JSON.stringify(order));
+}
+
 function loadInitialSnapshot(): OpsPreferencesSnapshot {
   const { position, hasCustom } = parseStoredPosition();
   const { accounts, knownHarnessAccountKeys } = parseStoredHiddenAccounts();
@@ -260,6 +295,7 @@ function loadInitialSnapshot(): OpsPreferencesSnapshot {
     hasCustomOrbPosition: hasCustom,
     quotaOrbHiddenAccounts: accounts,
     knownHarnessAccountKeys,
+    quotaOrbAccountOrder: parseStoredAccountOrder(),
   };
 }
 
@@ -304,6 +340,10 @@ function dismissedCliVersionsEqual(
   return aIds.length === bIds.length && aIds.every((id) => a[id] === b[id]);
 }
 
+function accountOrderEqual(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((key, index) => key === b[index]);
+}
+
 function updateSnapshot(patch: Partial<OpsPreferencesSnapshot>): void {
   const next: OpsPreferencesSnapshot = {
     cliUpdatesMuted: patch.cliUpdatesMuted ?? snapshot.cliUpdatesMuted,
@@ -317,6 +357,7 @@ function updateSnapshot(patch: Partial<OpsPreferencesSnapshot>): void {
     hasCustomOrbPosition: patch.hasCustomOrbPosition ?? snapshot.hasCustomOrbPosition,
     quotaOrbHiddenAccounts: patch.quotaOrbHiddenAccounts ?? snapshot.quotaOrbHiddenAccounts,
     knownHarnessAccountKeys: patch.knownHarnessAccountKeys ?? snapshot.knownHarnessAccountKeys,
+    quotaOrbAccountOrder: patch.quotaOrbAccountOrder ?? snapshot.quotaOrbAccountOrder,
   };
   if (
     next.cliUpdatesMuted === snapshot.cliUpdatesMuted &&
@@ -328,7 +369,8 @@ function updateSnapshot(patch: Partial<OpsPreferencesSnapshot>): void {
     positionsEqual(next.quotaOrbPosition, snapshot.quotaOrbPosition) &&
     next.hasCustomOrbPosition === snapshot.hasCustomOrbPosition &&
     hiddenAccountsEqual(next.quotaOrbHiddenAccounts, snapshot.quotaOrbHiddenAccounts) &&
-    knownHarnessKeysEqual(next.knownHarnessAccountKeys, snapshot.knownHarnessAccountKeys)
+    knownHarnessKeysEqual(next.knownHarnessAccountKeys, snapshot.knownHarnessAccountKeys) &&
+    accountOrderEqual(next.quotaOrbAccountOrder, snapshot.quotaOrbAccountOrder)
   ) {
     return;
   }
@@ -471,6 +513,17 @@ export function syncKnownHarnessAccountKeys(
   };
   writeStoredHiddenAccounts(snapshot.quotaOrbHiddenAccounts, knownHarnessAccountKeys);
   updateSnapshot({ knownHarnessAccountKeys });
+}
+
+export function setQuotaOrbAccountOrder(order: readonly string[]): void {
+  const normalized = normalizeAccountOrder(order);
+  writeStoredAccountOrder(normalized);
+  updateSnapshot({ quotaOrbAccountOrder: normalized });
+}
+
+export function resetQuotaOrbAccountOrder(): void {
+  removeStorage(QUOTA_ORB_ACCOUNT_ORDER_KEY);
+  updateSnapshot({ quotaOrbAccountOrder: [] });
 }
 
 /** Re-sync from localStorage (useful when storage is updated externally or in tests). */

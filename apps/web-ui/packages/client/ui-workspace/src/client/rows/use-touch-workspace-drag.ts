@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import type { WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/client";
 
 /** Hold time before a Workspace row becomes a touch drag source. */
 export const TOUCH_WORKSPACE_LONG_PRESS_MS = 420;
@@ -26,6 +27,25 @@ export function touchWorkspaceDropHalf(
   clientY: number,
 ): "before" | "after" {
   return clientY < rect.top + rect.height / 2 ? "before" : "after";
+}
+
+/** Resolve the Workspace row under a touch drag pointer, including its session area. */
+export function touchWorkspaceDropTarget(input: {
+  readonly tree: HTMLElement | null;
+  readonly clientX: number;
+  readonly clientY: number;
+}): { id: WorkspaceId; half: "before" | "after" } | null {
+  const tree = input.tree;
+  const hit = document.elementFromPoint(input.clientX, input.clientY);
+  const group = hit instanceof Element ? hit.closest<HTMLElement>("[data-sidebar-group]") : null;
+  if (tree === null || group === null || !tree.contains(group)) return null;
+  const id = group.dataset.sidebarGroup as WorkspaceId | undefined;
+  const row = group.querySelector<HTMLElement>("[data-workspace-drag-row]");
+  if (id === undefined || row === null) return null;
+  return {
+    id,
+    half: touchWorkspaceDropHalf(row.getBoundingClientRect(), input.clientY),
+  };
 }
 
 /** Keyboard and assistive activations leave a pending pointer-click guard intact. */

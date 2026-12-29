@@ -38,10 +38,13 @@ import type {
   HarnessId,
   ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
+import { copyGroupConfiguration, type GroupCreateSeed } from "./group-create-seed.ts";
+import { clearPersistedRoomComposerDraft } from "./group-store-storage.ts";
 import { GroupRequestError, groupsApi } from "./api.ts";
 import type { GroupComposerDraftStore, GroupDraftAnnotationInput } from "./composer-drafts.ts";
 import { mergeSteerReceiptsForSeq, type GroupSteerReceiptRecord } from "./group-system-notice.ts";
 import {
+  canCopyGroupConfiguration,
   deriveSessionGroupPrefixes,
   deriveSidebarGroupRooms,
   roomTimestampMs,
@@ -58,30 +61,8 @@ const MAX_CACHED_INACTIVE_MESSAGE_ROOMS = 6;
 const GROUPS_CHANGED_COALESCE_MS = 50;
 const LAST_READ_STORAGE_KEY = "codexhost.groups.lastReadSeq.v1";
 const SHOW_IN_SIDEBAR_STORAGE_KEY = "codexhost.groups.showInSidebar.v1";
-const COMPOSER_DRAFTS_STORAGE_KEY = "codexhost.groups.composerDrafts.v1";
 const WAKE_SUPPRESS_TTL_MS = 30 * 60_000;
 const REPLY_SUPPRESS_GRACE_MS = 15_000;
-
-function clearPersistedRoomComposerDraft(roomId: string): void {
-  try {
-    if (typeof localStorage === "undefined") return;
-    const key = scopeRelayV2StorageKey(COMPOSER_DRAFTS_STORAGE_KEY);
-    const raw = localStorage.getItem(key);
-    if (!raw) return;
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return;
-    const record = parsed as Record<string, unknown>;
-    if (!Object.hasOwn(record, roomId)) return;
-    delete record[roomId];
-    if (Object.keys(record).length === 0) {
-      localStorage.removeItem(key);
-    } else {
-      localStorage.setItem(key, JSON.stringify(record));
-    }
-  } catch {
-    /* ignore storage quota or private mode errors */
-  }
-}
 
 function readPersistedShowInSidebar(): boolean {
   try {
@@ -163,6 +144,7 @@ export interface GroupStoreState {
   readonly dismissedReturnKeys: readonly string[];
   /** Overlay modals driven from sidebar rows or group page header. */
   readonly createModalOpen: boolean;
+  readonly createSeed: GroupCreateSeed | null;
   readonly renameRoomId: string | null;
   readonly deleteRoomId: string | null;
   /** True while dissolve-triggered member archival is in flight so LazyGroupOverlays stays mounted. */
@@ -360,6 +342,7 @@ export class GroupStoreCore {
     returnToGroupThreadId: null,
     dismissedReturnKeys: [],
     createModalOpen: false,
+    createSeed: null,
     renameRoomId: null,
     deleteRoomId: null,
     deleteArchiving: false,
@@ -872,6 +855,7 @@ export class GroupStoreCore {
     this.upsertRoom(room);
     this.store.update((draft) => {
       draft.createModalOpen = false;
+      draft.createSeed = null;
       draft.messagesByRoom = { ...draft.messagesByRoom, [room.roomId]: [] };
       draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [room.roomId]: false };
     });
@@ -1416,15 +1400,18 @@ export class GroupStoreCore {
     }
   }
 
-  openCreateModal(): void {
+  openCreateModal(source?: GroupRoom): void {
+    if (source && !canCopyGroupConfiguration(source)) return;
     this.store.update((draft) => {
       draft.createModalOpen = true;
+      draft.createSeed = source ? copyGroupConfiguration(source) : null;
     });
   }
 
   closeCreateModal(): void {
     this.store.update((draft) => {
       draft.createModalOpen = false;
+      draft.createSeed = null;
     });
   }
 

@@ -614,4 +614,123 @@ describe("storage-worktrees-controls", () => {
     scope.dispose();
     host.remove();
   });
+
+  it("keeps Measure space disabled until initial worktrees arrive, preserves list on sizing failure, and renders ~ for estimated sizes", async () => {
+    const fixture = makeFixtureData();
+    let resolveInitialList!: (value: WorktreeStorageListResult) => void;
+    let measureShouldFail = true;
+    const listManagedWorktrees = vi.fn((input?: { includeSizes?: boolean }) => {
+      if (!input?.includeSizes) {
+        return new Promise<WorktreeStorageListResult>((resolve) => {
+          resolveInitialList = resolve;
+        });
+      }
+      if (measureShouldFail) {
+        return Promise.reject(
+          new Error("CH request timed out; the Host is still connected. Try again later."),
+        );
+      }
+      return Promise.resolve({ ...fixture.listSized, sizesEstimated: true });
+    });
+
+    const client: StorageWorktreesClient = {
+      getWorktreeStorageSettings: vi.fn(async () => fixture.settings),
+      listManagedWorktrees,
+      getStorageSummary: vi.fn(async (input) =>
+        input?.includeSizes
+          ? { ...fixture.summarySized, sizesEstimated: true }
+          : fixture.summaryFast,
+      ),
+    };
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const scope = new RendererSettingsPageScope();
+    const dispose = mountStorageWorktreesControls(
+      {
+        content: host,
+        signal: scope.signal,
+        runLatest: (op, handlers) => scope.runLatest(op, handlers),
+      },
+      rendererSettingsMessages("zh-CN"),
+      () => client,
+    );
+
+    // Summary finishes fast while initial lightweight worktree list is still pending.
+    await flushMicrotasks();
+    await flushMicrotasks();
+    const measureBtn = host.querySelector<HTMLButtonElement>(
+      '[data-storage-action="measure-sizes"]',
+    )!;
+    expect(measureBtn.disabled).toBe(true);
+    expect(host.textContent).toContain("正在扫描托管 Worktrees…");
+
+    // Once initial lightweight list returns, button unlocks and counts render.
+    resolveInitialList(fixture.listFast);
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(measureBtn.disabled).toBe(false);
+    expect(host.textContent).toContain("共 3 个");
+
+    // Sizing failure shows timeout error, keeps existing list (never stuck on loading), and still applies summary sizes.
+    measureBtn.click();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(host.textContent).toContain("CH request timed out");
+    expect(host.textContent).toContain("共 3 个");
+    expect(host.textContent).not.toContain("正在扫描托管 Worktrees…");
+    expect(host.textContent).toContain("~172 MB");
+
+    // Retry sizing succeeds with estimated sizes -> displays ~ prefix in both summary row and Manage modal.
+    measureShouldFail = false;
+    measureBtn.click();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(host.textContent).toContain("~1.40 GB");
+    expect(host.textContent).toContain("~858 MB");
+
+    host.querySelector<HTMLButtonElement>('[data-storage-action="manage-worktrees"]')!.click();
+    await flushMicrotasks();
+    const manageDialog = host.querySelector<HTMLDialogElement>(
+      '[data-storage-manage-dialog="true"]',
+    )!;
+    expect(manageDialog.textContent).toContain("~1.40 GB");
+    expect(manageDialog.textContent).toContain("~858 MB");
+
+    dispose();
+    scope.dispose();
+    host.remove();
+  });
+
+  it("shows error feedback when getWorktreeStorageSettings fails unexpectedly", async () => {
+    const fixture = makeFixtureData();
+    const client: StorageWorktreesClient = {
+      getWorktreeStorageSettings: vi.fn(async () => {
+        throw new Error("settings boom");
+      }),
+      listManagedWorktrees: vi.fn(async () => fixture.listFast),
+      getStorageSummary: vi.fn(async () => fixture.summaryFast),
+    };
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const scope = new RendererSettingsPageScope();
+    const dispose = mountStorageWorktreesControls(
+      {
+        content: host,
+        signal: scope.signal,
+        runLatest: (op, handlers) => scope.runLatest(op, handlers),
+      },
+      rendererSettingsMessages("zh-CN"),
+      () => client,
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    expect(host.textContent).toContain("settings boom");
+
+    dispose();
+    scope.dispose();
+    host.remove();
+  });
 });

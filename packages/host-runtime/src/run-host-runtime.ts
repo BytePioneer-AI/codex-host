@@ -84,6 +84,7 @@ import { startConsoleControlServer } from "./console-control-server.js";
 import { consoleEntrypoint, createHostConsoleOpener } from "./console-opener.js";
 import { createHostDesktopShellOpener } from "./desktop-shell-opener.js";
 import { createHostWebOpener } from "./web-opener.js";
+import type { UpdateRunningTask } from "@codexhost/shared-contracts";
 import { createHostUpdateCoordinator } from "./update-coordinator.js";
 import { readUpdateBackgroundStagingPreference } from "./update-rpc.js";
 import { HostReleaseAnnouncement } from "./release-announcement.js";
@@ -413,6 +414,8 @@ export async function runFullHostRuntime(
     diagnose: (message) => process.stderr.write(`codexhost Host Runtime: ${message}\n`),
   });
   usageStatistics.scheduleWarmup();
+  let readRunningTasks: () => readonly UpdateRunningTask[] = () => [];
+  let refreshRunningTasks: () => Promise<void> = () => Promise.resolve();
   const ownedUpdateCoordinator =
     !input.updateCoordinator &&
     hostRuntimePath &&
@@ -420,6 +423,8 @@ export async function runFullHostRuntime(
       ? createHostUpdateCoordinator({
           hostRuntimePath,
           environment: input.environment,
+          runningTasks: () => readRunningTasks(),
+          refreshRunningTasks: () => refreshRunningTasks(),
           background: { enabled: true },
           readBackgroundStagingEnabled: () =>
             readUpdateBackgroundStagingPreference(input.environment),
@@ -533,6 +538,8 @@ export async function runFullHostRuntime(
                 ...(webOpener ? { webOpener } : {}),
                 ...(desktopShellOpener ? { desktopShellOpener } : {}),
               });
+              readRunningTasks = () => host.runningTasks();
+              refreshRunningTasks = () => host.refreshUnobservedActiveSubagents();
               void host.hostExtensions?.seedDefaultDesktopExtensions(
                 undefined,
                 delegationEnvironment,

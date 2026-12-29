@@ -14,30 +14,43 @@
    covers. Combined with .page top padding, desktop content begins 40px below the top edge. */
 .head {
   flex: none;
-  padding-top: calc(16px + var(--dsh-frame-top-clearance, 0px));
+  box-sizing: border-box;
+  padding: calc(16px + var(--dsh-frame-top-clearance, 0px)) var(--plugin-workspace-gutter) 0;
 }
 
+/* As wide as the panel on every tab: following the width of the page below would move the tabs
+   away from the pointer on each switch. */
 .tabBar {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 960px;
-  margin: 0 auto 12px;
-  padding: 0 var(--plugin-workspace-gutter) 6px;
+  align-items: stretch;
+  gap: 12px;
+  width: 100%;
   border-bottom: 1px solid var(--dsw-alias-border-l1);
   box-sizing: border-box;
 }
 
 .pageTabs {
-  --dsh-st-h: 32px;
-  --dsh-st-px: 10px;
-  --dsh-st-fill: var(--dsw-alias-interactive-bg-active);
-  --dsh-st-wash: var(--dsw-alias-interactive-bg-hover);
+  --dsh-st-h: 30px;
   flex: 1;
   min-width: 0;
+  margin-bottom: -1px;
+}
+
+.tabBar .pageTabs[data-variant="underline"] {
+  --dsh-st-px: 2px;
+  --dsh-st-gap: 20px;
+  --dsh-st-fs: var(--dsw-font-s-14-font-size);
+  --dsh-st-lh: var(--dsw-font-s-14-line-height);
+  box-shadow: none;
+}
+
+.closeButton {
+  align-self: center;
+  margin-bottom: 2px;
 }
 
 .panel {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -59,7 +72,23 @@
 .root[data-standalone] .panel {
   display: flex;
   overflow: hidden;
+  padding-top: 12px;
   padding-bottom: max(12px, env(safe-area-inset-bottom));
+}
+
+.standalone {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* A page still mounting: laid out exactly where it will be shown, behind the current view. */
+.standalone[data-pending] {
+  position: absolute;
+  inset: 12px var(--plugin-workspace-gutter) max(12px, env(safe-area-inset-bottom));
+  opacity: 0;
+  pointer-events: none;
 }
 
 :global([data-windows-titlebar]) .head {
@@ -72,4 +101,24 @@
 
 :global([data-phone]) .head {
   padding-top: max(52px, calc(env(safe-area-inset-top) + 48px));
+}
+
+@media (max-width: 640px) {
+  .pageTabs {
+    --dsh-st-h: 38px;
+  }
+
+  .tabBar .pageTabs[data-variant="underline"] {
+    --dsh-st-gap: 16px;
+  }
+
+  .closeButton {
+    margin-bottom: 0;
+  }
+}
+
+@media (pointer: coarse) {
+  .closeButton {
+    margin-bottom: 0;
+  }
 }

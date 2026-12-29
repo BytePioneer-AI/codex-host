@@ -162,7 +162,7 @@ it("publishes full snapshots for delegation, Turn, multi-select and pin changes"
         result.snapshot.revision > revision &&
         check(result.snapshot)
       );
-    }, 1000);
+    });
     const { snapshot } = threadTreeWatchResultSchema.parse(update.params);
     revision = snapshot.revision;
     if (Object.hasOwn(snapshot.parents, child)) {

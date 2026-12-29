@@ -29,6 +29,8 @@
   "desktop.update.tasksUnavailable": "Task status is unavailable. Try updating again when the workspace is ready.",
   "desktop.update.verifying": "Verifying update files…",
   "desktop.update.versionDetail": "{label}: {version}",
+  "desktop.update.waitingForIdle": "Waiting ({count})…",
+  "desktop.update.waitingForIdleDetail": "Waiting for {count} session(s) to finish before restarting. Click to manage.",
   "developerTools.description": "Shows code diffs and detailed tool output in conversations",
   "developerTools.error": "Could not save. Please try again.",
   "developerTools.title": "Show coding view",

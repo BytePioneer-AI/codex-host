@@ -95,7 +95,11 @@ function optionsOf(directory: ModelDirectoryState, t: TranslateNS<"model">): Sel
     }
   }
   for (const failure of directory.failures.filter(
-    (item) => item.id === directory.current?.provider,
+    (item) =>
+      item.id === directory.current?.provider ||
+      (directory.current === null &&
+        directory.groups.every((group) => group.models.length === 0) &&
+        (directory.boundHarnessId === null || item.id === directory.boundHarnessId)),
   )) {
     rows.push({
       id: `failure/${failure.id}`,

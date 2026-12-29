@@ -134,11 +134,12 @@ export function installNotificationBridge(
         ),
       ),
     pickSoundFile: async () => normalizeSoundPath(await invoke("notification_pick_sound_file")),
-    setBadgeCount: async (count: number) => {
+    setBadgeCount: async (count: number, sessions?: unknown) => {
       const value = Math.floor(Number(count));
       return Boolean(
         await invoke("notification_set_badge_count", {
           count: Number.isFinite(value) && value > 0 ? value : 0,
+          ...(Array.isArray(sessions) ? { sessions } : {}),
         }),
       );
     },

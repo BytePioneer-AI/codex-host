@@ -117,11 +117,12 @@
   width: 7px;
   height: 7px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-state-idle-primary);
 }
 
 .statusDot[data-online="true"] {
-  background: var(--dsw-alias-state-success-primary);
+  background: var(--dsw-alias-state-success-dot);
 }
 
 .deviceMeta {

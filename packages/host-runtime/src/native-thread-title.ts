@@ -302,7 +302,12 @@ export class NativeThreadTitles {
   observe(value: JsonValue): boolean {
     if (!object(value) || !object(value.params)) return false;
     const params = value.params;
-    const threadId = params.threadId;
+    const threadId =
+      typeof params.threadId === "string"
+        ? params.threadId
+        : object(params.thread) && typeof params.thread.id === "string"
+          ? params.thread.id
+          : undefined;
     const job = typeof threadId === "string" ? this.#pending.get(threadId) : undefined;
     if (!job) return false;
     if (typeof value.id === "number" || typeof value.id === "string") {

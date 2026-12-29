@@ -1,4 +1,7 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { artifactsSkillPath } from "./artifacts/skill.js";
+import { codexhostDataDirectory } from "./external-clients.js";
 import { sidebarBrowserSkillPath } from "./sidebar-browser-skill.js";
 import { uiCardsSkillPath } from "./ui-cards-skill.js";
 
@@ -47,15 +50,41 @@ function formatUiCardsSkillEntry(
   );
 }
 
+function readConnectedChromeExtensionHint(options: HostSkillLocationOptions = {}): string {
+  const dataDir =
+    options.dataDirectory ?? codexhostDataDirectory(options.environment ?? process.env);
+  const statusFile = path.join(dataDir, "chrome-extension-host", "live-status.json");
+  if (!existsSync(statusFile)) return "";
+  try {
+    const parsed = JSON.parse(readFileSync(statusFile, "utf8")) as {
+      connected?: unknown;
+      sharedTabCount?: unknown;
+    };
+    if (parsed.connected !== true) return "";
+    const sharedCount =
+      typeof parsed.sharedTabCount === "number" && parsed.sharedTabCount > 0
+        ? ` (${String(parsed.sharedTabCount)} shared tab(s))`
+        : "";
+    return (
+      ` The user's real Chrome browser extension is also connected${sharedCount}; ` +
+      `still default to the built-in sidebar browser unless the user asks to use their real Chrome, ` +
+      `requests switching to local Chrome, or shares a Chrome tab.`
+    );
+  } catch {
+    return "";
+  }
+}
+
 function formatSidebarBrowserSkillEntry(options: HostSkillLocationOptions = {}): string {
   const browserSkillPath = sidebarBrowserSkillPath(options);
+  const chromeHint = readConnectedChromeExtensionHint(options);
   return (
     `- codexhost-browser (${browserSkillPath}): Control CodexHost's built-in sidebar browser ` +
     `shared live with the user via \`codexhost browser\` CLI. Prefer this built-in sidebar browser ` +
     `over external browser tools when opening or debugging local web apps, verifying visible UI ` +
     `or interaction changes on demand (deferring to project AGENTS.md and user preferences), ` +
     `capturing desktop or mobile screenshots, or inspecting and operating live websites and admin ` +
-    `consoles. Not for static code reading, CLI/unit tests, or simple HTTP requests.`
+    `consoles. Not for static code reading, CLI/unit tests, or simple HTTP requests.${chromeHint}`
   );
 }
 

@@ -309,6 +309,20 @@ export class HostClientChannel {
           !connection.signal.aborted &&
           !timeoutSignal.aborted;
         if (canRetry) continue;
+        if (
+          timeoutSignal.aborted &&
+          !connection.signal.aborted &&
+          !this.stopped &&
+          this.online &&
+          generation === this.generation
+        ) {
+          throw Object.assign(
+            new Error(
+              "CH request timed out; the Host is still connected. Operation outcome may be unknown; verify before retrying.",
+            ),
+            { code: -32093 },
+          );
+        }
         throw Object.assign(
           new Error(
             "CH connection lost; operation outcome may be unknown. Do not retry automatically.",

@@ -1418,7 +1418,7 @@ export class RelatedThreadsService {
     });
     this.assertEpochUnchanged(requestEpoch, "reading related Thread history");
 
-    const summary = await this.buildSummary(parentId, kind, thread, harnessId);
+    const summary = await this.buildSummary(parentId, kind, history.displayThread, harnessId);
     this.assertEpochUnchanged(requestEpoch, "finalizing related Thread read");
 
     const nextCursor = history.nextRawCursor

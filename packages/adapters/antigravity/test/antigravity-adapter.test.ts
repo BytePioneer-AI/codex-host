@@ -4833,6 +4833,65 @@ describe("Antigravity idle wake Turns", () => {
     }
   });
 
+  it("keeps echoed Antigravity context out of streamed and reopened planner replies", async () => {
+    const { home, adapter, session, outputs, transport, db } = await setup();
+    try {
+      const handler = required(transport.handler);
+      const nativeRef = required(session.initialState.nativeRef);
+      const header = "\nCHARACTER_LIMIT_HINT\nuser\n";
+      const request =
+        "<USER_REQUEST>\n[watch] done\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>";
+      const system =
+        "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\nnotice\n</SYSTEM_MESSAGE>";
+      const example = "Example:\n```text" + header + request + "\n```\nCHARACTER_LIMIT_HINT";
+      const expected = ["hello there", "First.", "Second.", example];
+      handler.onEvent({ type: "agent.text", text: "hello there" });
+      // SQLite may already contain the entire response before ACP delivers the first chunk.
+      const chunks = [
+        "First.\nCHAR",
+        "ACTER_LIMIT_HINT\nuser\n",
+        request.slice(0, 6),
+        request.slice(6),
+        "\n" + request,
+      ];
+      answerStep(db, 2, chunks.join(""), "prompt");
+      for (const text of chunks) {
+        handler.onEvent({ type: "agent.text", text });
+      }
+      const second = ("Second." + header + system).replaceAll("\n", "\r\n");
+      handler.onEvent({ type: "agent.text", text: second });
+      answerStep(db, 3, second, "prompt");
+      answerStep(db, 4, example, "prompt");
+      handler.onEvent({ type: "agent.text", text: example });
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs);
+
+      const deltas = events(outputs).flatMap((event) =>
+        event.type === "item.updated" && event.update.type === "text.append"
+          ? [event.update.text]
+          : [],
+      );
+      expect.soft(deltas.join("")).toEqual(expected.join(""));
+      const replies = events(outputs).flatMap((event) =>
+        event.type === "item.completed" && event.snapshot.item.type === "agentMessage"
+          ? [event.snapshot.item]
+          : [],
+      );
+      expect.soft(replies).toMatchObject(expected.map((text) => ({ text, phase: "final_answer" })));
+      expectOneTerminalPerItem(outputs);
+      await session.close();
+      const reopened = await adapter.open({ kind: "resume", cwd: home, nativeRef });
+      assert(reopened.ok);
+      const cold = await reopened.value.readSnapshot();
+      assert(cold.ok);
+      expect(cold.value.turns[0]?.items).toMatchObject(
+        expected.map((text) => ({ item: { text, phase: "final_answer" } })),
+      );
+    } finally {
+      db.close();
+    }
+  });
+
   it("steps past a closed whitespace planner reply instead of merging later replies", async () => {
     const { session, outputs, transport, db } = await setup();
     try {

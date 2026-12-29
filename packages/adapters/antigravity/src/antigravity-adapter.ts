@@ -121,6 +121,7 @@ import {
 } from "./model-catalog.js";
 import { AntigravityWakeObserver } from "./wake-observer.js";
 import { AntigravityReplyBoundaries } from "./reply-boundaries.js";
+import { AntigravityReplyText } from "./reply-text.js";
 import {
   readNativeGenericToolOutputSync,
   readNativeStepWatermark,
@@ -381,7 +382,7 @@ interface ActiveTurn {
   detachedToolCallIds: Map<string, DetachedToolCallActivity>;
   replyBoundaries?: AntigravityReplyBoundaries;
   readonly replyItems: HostAgentMessageItem[];
-  readonly openReplies: Set<HostAgentMessageItem>;
+  readonly openReplies: Map<HostAgentMessageItem, AntigravityReplyText>;
   replyCursor: number;
   nativeReplyCursor: number;
   textItem?:
@@ -1534,7 +1535,7 @@ export class AntigravitySession implements HarnessSession {
         emittedCompactions: new Set(),
         spawnedSubagentIds: new Set(),
         replyItems: [],
-        openReplies: new Set(),
+        openReplies: new Map(),
         replyCursor: 0,
         nativeReplyCursor: 0,
       };
@@ -2303,10 +2304,15 @@ export class AntigravitySession implements HarnessSession {
       turn.textItem = item;
       if (item.type === "agentMessage") {
         turn.replyItems.push(item);
-        turn.openReplies.add(item);
+        turn.openReplies.set(item, new AntigravityReplyText());
       }
       this.#emit({ type: "item.started", turnId: turn.turnId, item: { ...item } });
     }
+    if (item.type === "agentMessage") text = turn.openReplies.get(item)!.append(text);
+    this.#appendDelta(turn, item, text);
+  }
+  #appendDelta(turn: ActiveTurn, item: NonNullable<ActiveTurn["textItem"]>, text: string): void {
+    if (!text) return;
     item.text += text;
     this.#emit({
       type: "item.updated",
@@ -2318,7 +2324,8 @@ export class AntigravitySession implements HarnessSession {
   #completeText(turn: ActiveTurn, outcome: HostItemOutcome, deferReplies = false): void {
     // Intermediate boundaries can precede native confirmation. Defer nonempty replies;
     // empty placeholders can settle now so they do not block later boundary matching.
-    for (const item of turn.openReplies) {
+    for (const [item, reply] of turn.openReplies) {
+      if (deferReplies) this.#appendDelta(turn, item, reply.finish());
       if (deferReplies && item.text.trim()) continue;
       this.#completeReply(turn, item, outcome);
     }
@@ -2332,7 +2339,10 @@ export class AntigravitySession implements HarnessSession {
     turn.textItem = undefined;
   }
   #completeReply(turn: ActiveTurn, item: HostAgentMessageItem, outcome: HostItemOutcome): void {
-    if (!turn.openReplies.delete(item)) return;
+    const reply = turn.openReplies.get(item);
+    if (!reply) return;
+    turn.openReplies.delete(item);
+    this.#appendDelta(turn, item, reply.finish());
     this.#emit({
       type: "item.completed",
       turnId: turn.turnId,
@@ -2361,7 +2371,8 @@ export class AntigravitySession implements HarnessSession {
         turn.nativeReplyCursor++;
         continue;
       }
-      if (live.text !== native.text && live.text.trim() !== native.text.trim()) {
+      const raw = turn.openReplies.get(live)?.raw ?? live.text;
+      if (raw !== native.text && raw.trim() !== native.text.trim()) {
         // Already appended text cannot be shortened by item.completed. Preserve it until
         // the native boundary matches; late-commit correction needs an explicit protocol operation.
         return;
@@ -2627,7 +2638,7 @@ export class AntigravitySession implements HarnessSession {
       emittedCompactions: new Set(),
       spawnedSubagentIds: new Set(),
       replyItems: [],
-      openReplies: new Set(),
+      openReplies: new Map(),
       replyCursor: 0,
       nativeReplyCursor: 0,
     };

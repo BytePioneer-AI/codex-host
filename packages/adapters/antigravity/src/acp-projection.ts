@@ -39,6 +39,7 @@ import { createTwoFilesPatch } from "diff";
 import type { AntigravityAcpConfigOption, AntigravityAcpEvent } from "./acp-types.js";
 import { safeSplitAntigravityModelAndEffort } from "./model-catalog.js";
 import type { NativeCompactionEvent, NativeReplayEvent } from "./native-replay.js";
+import { visiblePlannerText } from "./reply-text.js";
 import {
   isDiscoveredAntigravitySkill,
   type DiscoveredAntigravitySkills,
@@ -1045,6 +1046,7 @@ export function projectReplayedEventsToTurns(params: {
   nativeSessionId: string;
   cwd: string;
   events: readonly NativeReplayEvent[];
+  rawReplyText?: boolean;
   eventTimestamps?: readonly (number | undefined)[];
   outputLimit?: number;
 }): HostTurnSnapshot[] {
@@ -1158,13 +1160,17 @@ export function projectReplayedEventsToTurns(params: {
       observeTurnTime(turn, event, eventIndex);
       userRun = false;
       const type = event.type === "agent.text" ? "agentMessage" : "reasoning";
-      if (textItem?.item.type === type) textItem.item.text += event.text;
+      const text =
+        type === "agentMessage" && !params.rawReplyText
+          ? visiblePlannerText(event.text)
+          : event.text;
+      if (textItem?.item.type === type) textItem.item.text += text;
       else {
         textItem = {
           item: {
             type,
             itemId: hostItemIdSchema.parse(`${turnId}-item-${sequence++}`),
-            text: event.text,
+            text,
           },
           outcome: succeeded,
         };

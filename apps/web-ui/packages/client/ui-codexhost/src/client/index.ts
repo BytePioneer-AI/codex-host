@@ -61,7 +61,11 @@ import { GroupStoreCore } from "./groups/store-core.ts";
 import { startGroupListRecovery } from "./groups/recovery.ts";
 import type { GroupChatPageFace } from "./groups/GroupChatPage.tsx";
 import { LazyGroupChatPage } from "./groups/LazyGroupChatPage.tsx";
-import { resolveGroupWorkspaceSessionId } from "./groups/open-file-session.ts";
+import {
+  openGroupExternalLink as routeGroupExternalLink,
+  openGroupLinkInSidebarWithFallback as routeGroupLinkInSidebarWithFallback,
+  resolveGroupWorkspaceSessionId,
+} from "./groups/open-file-session.ts";
 import {
   GROUP_MEMORY_TAB_KIND,
   registerGroupMemorySidebar,
@@ -382,6 +386,34 @@ export function apply(ctx: ClientContext): void {
   registerUiCards(ctx, NS);
   registerArtifacts(ctx);
   const t = ctx.locale.bind(NS);
+  const browserAvailable = createSnapshotStore<boolean>(false);
+  ctx.inject(["sidebarRightTabs"], (tabsScope) => {
+    tabsScope.effect(() => {
+      const syncBrowserAvailable = (): void => {
+        browserAvailable.set(tabsScope.sidebarRightTabs.get("browser") !== undefined);
+      };
+      const unsubscribe = tabsScope.sidebarRightTabs.subscribe(syncBrowserAvailable);
+      syncBrowserAvailable();
+      return () => {
+        unsubscribe();
+        browserAvailable.set(false);
+      };
+    }, "ui-codexhost: browser tab availability");
+  });
+  const chatLinkOpening = createSnapshotStore<"sidebar" | "new-tab">("sidebar");
+  ctx.inject(["configForms"], (configScope) => {
+    configScope.effect(() => {
+      const settings = configScope.configForms.get<{ linkOpening?: "sidebar" | "new-tab" }>(
+        "ui-chat",
+      );
+      const syncLinkOpening = (): void => {
+        chatLinkOpening.set(settings.getSnapshot().value?.linkOpening ?? "sidebar");
+      };
+      const unsubscribe = settings.subscribe(syncLinkOpening);
+      syncLinkOpening();
+      return unsubscribe;
+    }, "ui-codexhost: group link opening preference");
+  });
   const schedules = registerSchedules(ctx);
   registerMediaPreview(ctx);
   registerCommandPalette(ctx, {
@@ -1396,16 +1428,18 @@ export function apply(ctx: ClientContext): void {
       "ui-codexhost: default group right sidebar to minimum width",
     );
     scope.inject(["sidebarRight", "sidebarRightTabs"], (rightScope) => {
+      rightScope.effect(
+        () =>
+          rightScope.sidebarRight.registerPanelSession(GROUP_CHAT_PANEL_ID, groupSidebarSession),
+        "ui-codexhost: bind group chat right sidebar",
+      );
       registerGroupMemorySidebar(
         rightScope,
         groupStore,
         GROUPS_NS,
         createSessionCatalogLookup(scope.sessions.list, scope.workspaces.list),
-      );
-      rightScope.effect(
-        () =>
-          rightScope.sidebarRight.registerPanelSession(GROUP_CHAT_PANEL_ID, groupSidebarSession),
-        "ui-codexhost: bind group chat right sidebar",
+        chatLinkOpening,
+        browserAvailable,
       );
       rightScope.effect(() => {
         const syncExpanded = (): void => {
@@ -1473,6 +1507,40 @@ export function apply(ctx: ClientContext): void {
     };
     const isGroupSidebarCancelled = (): boolean =>
       scope.layout.panelInfo.getSnapshot().activePanelId !== GROUP_CHAT_PANEL_ID;
+    const openGroupLinkInSidebar = async (url: string): Promise<boolean> => {
+      const { openGroupLinkInSidebar: openLink } = await import("./groups/open-file.ts");
+      return openLink(
+        {
+          getActiveRoom: getActiveGroupRoom,
+          getSessionCwd,
+          ensureSessionSummary,
+          selectGroupSidebarSession,
+          getCurrentSidebarSessionId: (roomId) => sidebarSessionByRoom.get(roomId),
+          getSidebarRight: () => scope.get("sidebarRight"),
+          isNavigationCancelled: isGroupSidebarCancelled,
+          subscribeNavigation: subscribeGroupNavigation,
+        },
+        url,
+      );
+    };
+    const openGroupExternalLink = (url: string): void => {
+      routeGroupExternalLink(
+        {
+          linkOpening: chatLinkOpening.getSnapshot(),
+          browserAvailable: browserAvailable.getSnapshot(),
+          openInSidebar: openGroupLinkInSidebar,
+          openExternal: (href) => window.open(href, "_blank", "noopener,noreferrer"),
+        },
+        url,
+      );
+    };
+    const openGroupLinkInSidebarWithFallback = (url: string): void => {
+      routeGroupLinkInSidebarWithFallback(
+        openGroupLinkInSidebar,
+        (href) => window.open(href, "_blank", "noopener,noreferrer"),
+        url,
+      );
+    };
 
     const openGroupFile: NonNullable<GroupChatPageFace["openFile"]> = async (path, options) => {
       const { openGroupWorkspaceFile } = await import("./groups/open-file.ts");
@@ -1644,6 +1712,11 @@ export function apply(ctx: ClientContext): void {
             gitStore,
             sharedMemoryActive: sharedMemorySidebarActive,
             openSharedMemory: openGroupSharedMemory,
+            externalLinks: {
+              onOpenExternalLink: openGroupExternalLink,
+              onOpenLinkInSidebar: openGroupLinkInSidebarWithFallback,
+              browserAvailable,
+            },
             voice,
             voiceT: t,
           }),

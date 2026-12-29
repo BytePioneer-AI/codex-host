@@ -96,6 +96,7 @@ import {
   GroupTimeline,
   type GroupOpenFileHandler,
   type GroupRevealAnnotationRequest,
+  type GroupExternalLinks,
 } from "./GroupTimeline.tsx";
 import {
   GroupLiveObserver,
@@ -166,6 +167,7 @@ export interface GroupChatPageFace {
   readonly gitStore?: GitSummaryStoreLike | undefined;
   readonly sharedMemoryActive?: HostObservable<boolean> | undefined;
   readonly openSharedMemory?: ((roomId: string) => Promise<boolean> | boolean) | undefined;
+  readonly externalLinks?: GroupExternalLinks | undefined;
   readonly hideLocalFileActions?: boolean | undefined;
   readonly voice?: VoiceInputLike | undefined;
   readonly voiceT?: TranslateNS<"codexhostImport"> | undefined;
@@ -178,7 +180,6 @@ export type GroupChatPageProps = GroupChatPageFace &
 const noopUnsubscribe = (): void => {};
 const STOP_PENDING_TIMEOUT_MS = 8_000;
 const EMPTY_MESSAGES: readonly GroupMessage[] = [];
-
 function sameStringMap(
   prev: ReadonlyMap<string, string>,
   next: ReadonlyMap<string, string>,
@@ -217,6 +218,7 @@ export function GroupChatPage({
   gitStore,
   sharedMemoryActive,
   openSharedMemory,
+  externalLinks,
   hideLocalFileActions,
   voice,
   voiceT,
@@ -2011,6 +2013,7 @@ export function GroupChatPage({
                 onReply={handleReply}
                 onFollowingTailChange={setFollowingTail}
                 onOpenFile={openFile}
+                {...externalLinks}
                 hideLocalFileActions={hideLocalFileActions ?? room.remote !== undefined}
                 selectedSenderIds={selectedSenderIds}
                 selectedSenderSummary={selectedSenderSummary}
@@ -2150,6 +2153,7 @@ export function GroupChatPage({
             onClose={handleCloseFallbackMemory}
             onNotify={handleMemoryNotify}
             onJumpThread={handleJumpThread}
+            onOpenExternalLink={externalLinks?.onOpenExternalLink}
             sessionCatalog={sessionCatalog}
             t={t}
           />

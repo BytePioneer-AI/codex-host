@@ -46,6 +46,7 @@ export interface GroupMemoryModalProps {
   readonly onClose: () => void;
   readonly onNotify: (message: string) => void;
   readonly onJumpThread?: ((threadId: string, fallbackThreadId?: string) => void) | undefined;
+  readonly onOpenExternalLink?: ((href: string) => void) | undefined;
   readonly sessionCatalog?: SessionCatalogLookup | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
@@ -65,6 +66,7 @@ function GroupMemoryFallbackSurface({
   onClose,
   onNotify,
   onJumpThread,
+  onOpenExternalLink,
   sessionCatalog,
   t,
 }: GroupMemoryModalProps): ReactNode {
@@ -113,6 +115,7 @@ function GroupMemoryFallbackSurface({
       groupStore={groupStore}
       onNotify={onNotify}
       onJumpThread={onJumpThread}
+      onOpenExternalLink={onOpenExternalLink}
       sessionCatalog={sessionCatalog}
       surface={expanded ? "modal" : "panel"}
       wide={expanded}

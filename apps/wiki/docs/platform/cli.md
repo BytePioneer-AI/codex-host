@@ -81,3 +81,20 @@ codexhost thread cancel <thread-id>
 - `text`：紧凑纯文本，适合终端直接阅读或喂给其他 Agent 阅读。
 - `compact`：精简版 JSON（含任务深链），适合 Shell 脚本解析。
 - `json`（默认）：完整结构化 JSON。
+
+## 插件中心（只读，`codexhost extension`）
+
+通过本机运行中的 Host 扩展服务（与 Web UI 同一 JSON-RPC 通道）浏览插件中心与已安装扩展；命令只读，不修改任何状态。`codexhost plugin` 为等价别名。
+
+```bash
+codexhost extension list [--installed] [--enabled | --disabled] [--json]
+codexhost extension search <query> [--category <category>] [--json]
+codexhost extension info <id> [--json]
+codexhost extension outdated [--json]
+```
+
+- `--category` 允许值：`appearance`、`interface`、`workflow`、`analytics`、`integrations`、`tools`。
+- `--json` 输出稳定结构：`{ "ok": true, "command": "...", "extensions": [...], "meta": {...} }`；`info` 返回 `extension` 对象，`search` 另含 `query` 与 `category`。失败返回 `{ "ok": false, "error": { "code": "...", "message": "..." } }`。
+- 退出码：`0` 成功，`1` 一般失败，`2` 参数错误，`3` 目标不存在，`5` Host 未运行或不可达。
+- 扩展目录不可达时使用 Host 缓存并在输出中注明 `cached/stale/fetchedAt`；无缓存时报错退出，不崩溃。
+- 目录仅保留每个扩展的最新版本，因此 `<id>@<version>` 的版本安装不在本期范围。

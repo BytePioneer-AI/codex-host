@@ -81,3 +81,22 @@ All orchestration commands accept `--format`:
 - `text`: Clean plain text for human reading or feeding directly into another LLM.
 - `compact`: Concise JSON with task deep links for shell scripts.
 - `json` (default): Full structured JSON response.
+
+## Plugin center (read-only, `codexhost extension`)
+
+Browse the plugin center and installed extensions through the running local
+Host extension service (the same JSON-RPC channel used by the Web UI). These
+commands never mutate state. `codexhost plugin` is an equivalent alias.
+
+```bash
+codexhost extension list [--installed] [--enabled | --disabled] [--json]
+codexhost extension search <query> [--category <category>] [--json]
+codexhost extension info <id> [--json]
+codexhost extension outdated [--json]
+```
+
+- `--category` accepts `appearance`, `interface`, `workflow`, `analytics`, `integrations`, `tools`.
+- `--json` emits a stable shape: `{ "ok": true, "command": "...", "extensions": [...], "meta": {...} }`; `info` returns `extension`, `search` also includes `query` and `category`. Failures emit `{ "ok": false, "error": { "code": "...", "message": "..." } }`.
+- Exit codes: `0` ok, `1` general failure, `2` usage error, `3` not found, `5` host unreachable.
+- When the catalog is unreachable, cached data is used with `cached/stale/fetchedAt` surfaced; without a cache the command fails cleanly.
+- The catalog only stores the latest version of each extension, so installing a pinned older `<id>@<version>` is not supported.

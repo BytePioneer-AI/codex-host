@@ -327,6 +327,7 @@ export function expectedNpmPackagePaths(target) {
     "app/codexhost-distribution.json",
     "app/console-server.mjs",
     "app/console-web.js",
+    "app/extension-cli.mjs",
     "app/desktop-controller.mjs",
     "app/desktop-mcp-client.mjs",
     "app/host-runtime.mjs",
@@ -510,6 +511,7 @@ const hostRuntime = path.join(packageRoot, "app", "host-runtime.mjs");
 const desktopController = path.join(packageRoot, "app", "desktop-controller.mjs");
 const rendererExtension = path.join(packageRoot, "app", "renderer-extension.js");
 const consoleServer = path.join(packageRoot, "app", "console-server.mjs");
+const extensionCli = path.join(packageRoot, "app", "extension-cli.mjs");
 
 function fail(message) {
   console.error(\`codexhost: \${message}\`);
@@ -637,6 +639,7 @@ let remoteArguments = null;
 let brokerArguments = null;
 let delegationArguments = null;
 let consoleArguments = null;
+let extensionArguments = null;
 if (userArguments.length === 0) {
   launchArguments = [];
 } else if (userArguments[0] === "launch") {
@@ -669,6 +672,9 @@ if (userArguments.length === 0) {
 } else if (userArguments[0] === "broker") {
   launchArguments = null;
   brokerArguments = userArguments.slice(1);
+} else if (userArguments[0] === "extension" || userArguments[0] === "plugin") {
+  launchArguments = null;
+  extensionArguments = userArguments;
 } else if (
   userArguments[0] === "harness" ||
   userArguments[0] === "host" ||
@@ -722,6 +728,7 @@ if (userArguments.length === 0) {
       "  codexhost role list|check ...",
       "  codexhost client add|list|set|remove ...",
       "  codexhost events [--after <id>] [--limit <n>] [--follow true|false]",
+      "  codexhost extension list|search|info|outdated [--json] (alias: plugin)",
       "",
       "This npm package uses the current Node.js runtime and the packaged",
       "Rust launcher/shim. Without Codex Desktop, codexhost opens Web.",
@@ -762,7 +769,22 @@ if (launchArguments?.[0] === "launch") {
   launchArguments = ["launch", ...extras, ...launchArguments.slice(1)];
 }
 
-if (consoleArguments !== null) {
+if (extensionArguments !== null) {
+  if (!existsSync(extensionCli)) fail(\`missing extension CLI module: \${extensionCli}\`);
+  const child = spawn(process.execPath, [extensionCli, ...extensionArguments], {
+    env: updateEnvironment,
+    stdio: "inherit",
+    windowsHide: true,
+  });
+  child.on("error", (error) => fail(error.message));
+  child.on("exit", (code, signal) => {
+    if (signal) {
+      process.kill(process.pid, signal);
+      return;
+    }
+    process.exit(code ?? 1);
+  });
+} else if (consoleArguments !== null) {
   if (
     consoleArguments.length > 0 &&
     (consoleArguments[0] === "--help" || consoleArguments[0] === "-h")
@@ -1618,6 +1640,18 @@ export async function prepareNpmPackage({
           "packages/console-server/scripts/build-release.mjs",
           "--output",
           path.join(packageRoot, "app", "console-server.mjs"),
+        ],
+      },
+      root,
+    );
+    await runCommand(
+      {
+        label: "Extension CLI Bundle build",
+        command: process.execPath,
+        args: [
+          "packages/extension-cli/scripts/build-release.mjs",
+          "--output",
+          path.join(packageRoot, "app", "extension-cli.mjs"),
         ],
       },
       root,

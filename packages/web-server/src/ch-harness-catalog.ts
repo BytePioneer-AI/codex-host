@@ -601,6 +601,12 @@ export class ChHarnessCatalog {
         inspection: codexInspection,
       });
     }
+    // A replacement may have finished while this batch was waiting on an
+    // older inspection or another Harness. Reuse only the current global result.
+    for (const value of values) {
+      const current = this.resolvedInspections.get(JSON.stringify([value.id, undefined]));
+      if (current) value.inspection = current;
+    }
     const groups = values.flatMap(({ id, name, inspection }) =>
       inspection.status === "ready"
         ? [groupOf(id, name, inspection as Inspection & { status: "ready" })]

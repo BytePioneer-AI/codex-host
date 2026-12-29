@@ -229,6 +229,29 @@ describe("preparePhoto", () => {
     expect(env.canvases[0]).toMatchObject({ width: 0, height: 0 });
   });
 
+  it("keeps alpha-preserving WebP/PNG encoding when scaling high-resolution WebP images", async () => {
+    const env = installCanvasEnvironment({
+      bitmapWidth: 4000,
+      bitmapHeight: 3000,
+      encode: ({ type }) => new Blob([new Uint8Array(300 * 1024)], { type }),
+    });
+    const highResWebp = makeFile("sticker-12mp.webp", "image/webp", 1024 * 1024);
+    const result = await preparePhoto(highResWebp);
+    expect(result.type).toBe("image/webp");
+    expect(result.name).toBe("sticker-12mp.webp");
+    expect(env.calls[0]).toMatchObject({ type: "image/webp", quality: 0.94 });
+
+    const fallbackEnv = installCanvasEnvironment({
+      bitmapWidth: 4000,
+      bitmapHeight: 3000,
+      encode: () => new Blob([new Uint8Array(300 * 1024)], { type: "image/png" }),
+    });
+    const fallbackResult = await preparePhoto(highResWebp);
+    expect(fallbackResult.type).toBe("image/png");
+    expect(fallbackResult.name).toBe("sticker-12mp.png");
+    expect(fallbackEnv.calls[0]).toMatchObject({ type: "image/webp", quality: 0.94 });
+  });
+
   it("zeros canvas dimensions in finally even when encoding fails", async () => {
     const env = installCanvasEnvironment({
       bitmapWidth: 4000,

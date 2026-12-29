@@ -420,7 +420,7 @@ async function prepareImageForUpload(
 
     let blob: Blob | null = null;
     let targetMime: string = "image/jpeg";
-    if (knownMime === "image/png") {
+    if (knownMime === "image/png" || knownMime === "image/webp") {
       const webp = await encodeGroupCanvasBlob(canvas, "image/webp", GROUP_WEBP_QUALITY);
       if (webp !== null && webp.type === "image/webp" && webp.size > 0 && webp.size < file.size) {
         blob = webp;

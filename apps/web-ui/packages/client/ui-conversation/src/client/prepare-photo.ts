@@ -96,7 +96,7 @@ export async function preparePhoto(file: File): Promise<File> {
     canvas = renderToCanvas(bitmap, width, height);
     if (canvas === null) return file;
 
-    if (file.type === "image/png") {
+    if (file.type === "image/png" || file.type === "image/webp") {
       const webp = await encodeCanvas(canvas, "image/webp", PNG_WEBP_QUALITY);
       if (webp !== null && webp.type === "image/webp") {
         if (webp.size === 0 || webp.size >= file.size) return file;
@@ -111,7 +111,7 @@ export async function preparePhoto(file: File): Promise<File> {
             ? webp
             : await encodeCanvas(canvas, "image/png");
         if (png !== null && png.type === "image/png" && png.size > 0 && png.size < file.size) {
-          return new File([png], file.name, {
+          return new File([png], replaceExtension(file.name, ".png"), {
             type: "image/png",
             lastModified: file.lastModified,
           });

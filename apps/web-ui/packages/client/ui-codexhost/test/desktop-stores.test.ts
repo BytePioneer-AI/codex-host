@@ -1262,6 +1262,19 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       expect(drawnGroupSizes[0]!.w * drawnGroupSizes[0]!.h).toBeLessThanOrEqual(6_650_000);
       expect(rpcCalls).toHaveLength(1);
       expect(rpcCalls[0]?.args.mediaType).toBe("image/jpeg");
+
+      // High-resolution transparent WebP (< 4 MiB, 4000x3000) stays WebP rather than dropping alpha to JPEG.
+      rpcCalls.length = 0;
+      drawnGroupSizes.length = 0;
+      const highResWebp = new File([new Uint8Array(512)], "transparent-12mp.webp", {
+        type: "image/webp",
+      });
+      await uploadGroupAttachment(roomId, highResWebp);
+      expect(drawnGroupSizes).toHaveLength(1);
+      expect(drawnGroupSizes[0]!.w * drawnGroupSizes[0]!.h).toBeLessThanOrEqual(6_650_000);
+      expect(rpcCalls).toHaveLength(1);
+      expect(rpcCalls[0]?.args.mediaType).toBe("image/webp");
+      expect(rpcCalls[0]?.args.name).toBe("transparent-12mp.webp");
     } finally {
       vi.unstubAllGlobals();
     }

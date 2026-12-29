@@ -84,7 +84,7 @@ iOS/iPadOS 主屏幕模式通过 `display-mode: standalone` 与 `-webkit-touch-c
 
 Web「设置 → 通用设置 → 应用与通知」为当前浏览器或原生桌面壳开启通知，并提供测试推送。浏览器模式需要授权、HTTPS 安全上下文（localhost 除外）和可用的系统通知设置；非 HTTPS 地址（如局域网或 Tailscale IP 的 HTTP 访问）会提示需要 HTTPS 或本机地址，不误报为浏览器不支持或要求 iOS 添加到主屏幕。iPhone 与 iPad（含桌面模式 UA 的 iPadOS Safari）需先添加到主屏幕，再在主屏幕应用内开启。浏览器模式下电脑上的 Web 与 Host 必须保持运行且能连接浏览器推送服务，浏览器页面不必保持打开或订阅会话正文。
 
-源码 Web（`npm start web` 和打包预览）与安装版后台 Web 共用原生 Launcher 的代理继承规则：显式代理环境变量优先，macOS／Windows 补齐缺失的静态系统代理，Linux 沿用环境变量与系统路由；保留 `NO_PROXY` 和显式 `NODE_USE_ENV_PROXY=0`。代理配置在 Web 启动时读取，不探测或切换 VPN，不修改 DNS，也不展开 PAC／WPAD。通知通过 `web-push` 的显式代理传输兼容全部受支持的 Node 版本，并遵循 `NO_PROXY` 与代理禁用设置；请求设置 10 秒 socket 空闲超时，不保证总耗时不超过 10 秒。连接失败不删除仍有效的设备订阅。
+源码 Web（`npm start web` 和打包预览）与安装版后台 Web 共用原生 Launcher 的代理继承规则：显式代理环境变量优先，其次是设置中保存的[网络代理](network-proxy.md)，再由 macOS／Windows 补齐缺失的静态系统代理，Linux 沿用环境变量与系统路由；保留 `NO_PROXY` 和显式 `NODE_USE_ENV_PROXY=0`。代理配置在 Web 启动时读取，不探测或切换 VPN，不修改 DNS，也不展开 PAC／WPAD。通知通过 `web-push` 的显式代理传输兼容全部受支持的 Node 版本，并遵循 `NO_PROXY` 与代理禁用设置；请求设置 10 秒 socket 空闲超时，不保证总耗时不超过 10 秒。连接失败不删除仍有效的设备订阅。
 
 浏览器或 PWA 开启 Web Push 后，可打开「子会话不通知」（默认关闭）。当前浏览器将不再收到子会话的完成、失败、待审批和待回答推送，主会话、其他设备、群聊、原生客户端、测试推送及侧栏状态不受影响。子会话包括会话树中有父会话的委派会话和带父标识的原生 Subagent。已置顶为顶层的委派会话照常通知。偏好随推送订阅保存，关闭总通知会移除该订阅及偏好。
 

@@ -1,7 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
+use std::process::Command;
 
+use crate::app_proxy;
 #[cfg(target_os = "macos")]
 use crate::{SystemProxySettings, system_proxy_settings};
 
@@ -30,15 +33,61 @@ fn helper_variables(mut environment: Vec<(OsString, OsString)>) -> Vec<(OsString
 
 /// Returns the proxy environment that should be passed to a codexhost child.
 ///
-/// Explicit environment variables always win. On macOS and Windows, missing
-/// variables are filled from the current user's static system proxy
-/// configuration; PAC/WPAD is not flattened into a global proxy. Linux does
-/// not have one portable system-proxy API, so its environment and TUN-based
-/// proxy configurations remain authoritative.
+/// Explicit environment variables always win, followed by the proxy saved in
+/// codexhost Settings. Without either, macOS and Windows fill missing variables
+/// from the current user's static system proxy configuration; PAC/WPAD is not
+/// flattened into a global proxy. Linux does not have one portable system-proxy
+/// API, so its environment and TUN-based proxy configurations remain authoritative.
 pub fn proxy_environment() -> Vec<(OsString, OsString)> {
+    resolve(
+        env::vars_os().collect(),
+        app_proxy::default_data_directory()
+            .and_then(|directory| app_proxy::saved_settings(&directory)),
+        system_settings,
+    )
+}
+
+/// [`proxy_environment`] for a service whose data directory is an argument, not a variable.
+pub fn proxy_environment_for(data_directory: &Path) -> Vec<(OsString, OsString)> {
+    resolve(
+        env::vars_os().collect(),
+        app_proxy::saved_settings(data_directory),
+        system_settings,
+    )
+}
+
+/// Keeps a proxy that codexhost injected into this process from reaching `command`, whose
+/// provenance markers are dropped and which resolves its own proxy environment.
+pub fn remove_applied_app_proxy(command: &mut Command) {
     let inherited = env::vars_os().collect::<Vec<_>>();
-    #[cfg(target_os = "macos")]
-    let system = match system_proxy_settings() {
+    let restored = app_proxy::without_applied(inherited.clone());
+    for (name, _) in inherited.iter().filter(|entry| !restored.contains(entry)) {
+        command.env_remove(name);
+    }
+    command.envs(
+        restored
+            .into_iter()
+            .filter(|entry| !inherited.contains(entry)),
+    );
+}
+
+pub(crate) fn resolve(
+    inherited: Vec<(OsString, OsString)>,
+    app: Option<ProxySettings>,
+    system: impl FnOnce() -> Option<ProxySettings>,
+) -> Vec<(OsString, OsString)> {
+    let inherited = app_proxy::without_applied(inherited);
+    if let Some(app) = app.filter(|_| !app_proxy::names_proxy(&inherited)) {
+        let mut environment = proxy_environment_from(inherited.clone(), Some(&app));
+        app_proxy::mark_applied(&mut environment, &app, &inherited);
+        return environment;
+    }
+    proxy_environment_from(inherited, system().as_ref())
+}
+
+#[cfg(target_os = "macos")]
+fn system_settings() -> Option<ProxySettings> {
+    match system_proxy_settings() {
         Ok(settings) => {
             if settings.automatic_configuration {
                 eprintln!(
@@ -51,19 +100,23 @@ pub fn proxy_environment() -> Vec<(OsString, OsString)> {
             eprintln!("codexhost: could not read macOS system proxy settings: {error}");
             None
         }
-    };
-    #[cfg(target_os = "windows")]
-    let system = match crate::windows_proxy::static_proxy_settings() {
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn system_settings() -> Option<ProxySettings> {
+    match crate::windows_proxy::static_proxy_settings() {
         Ok(settings) => settings,
         Err(_) => {
             eprintln!("codexhost: could not read Windows system proxy settings");
             None
         }
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let system = None;
+    }
+}
 
-    proxy_environment_from(inherited, system.as_ref())
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn system_settings() -> Option<ProxySettings> {
+    None
 }
 
 #[cfg(target_os = "macos")]

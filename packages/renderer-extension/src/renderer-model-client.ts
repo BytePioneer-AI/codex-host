@@ -274,6 +274,7 @@ import {
   type RendererSessionImportClient,
 } from "./renderer-session-import-client.js";
 import { subscribeUsageRefresh } from "./renderer-usage-refresh.js";
+import { networkProxyClient, type NetworkProxyClient } from "./network-proxy-client.js";
 
 export const HARNESS_INSPECT_METHOD = "codexhost/harness/inspect";
 export const HARNESS_PLUGIN_LIST_METHOD = "codexhost/harness/plugins/list";
@@ -384,7 +385,7 @@ function notificationTarget(manager: RequestManagerCandidate): RequestManagerCan
 export type NativeInferenceTarget = ThreadInspectionParams | { cwd: string };
 
 export interface RendererModelClient
-  extends Partial<RendererSessionImportClient>, RendererModelUpdateMethods {
+  extends Partial<RendererSessionImportClient & NetworkProxyClient>, RendererModelUpdateMethods {
   watchThreadTree?(receive: (snapshot: ThreadTreeSnapshot) => void): () => void;
   hasDesktopThread?(id: string): Promise<boolean>;
   readDesktopThreadRoute?(
@@ -961,6 +962,7 @@ export function createRendererModelClient(
     async listLoadedSessions(): Promise<LoadedSession[]> {
       return loadedSessionsSchema.parse(await manager.sendRequest(LOADED_SESSIONS_METHOD, {}));
     },
+    ...networkProxyClient(manager),
     async getWorktreeStorageSettings(): Promise<WorktreeStorageSettings> {
       return worktreeStorageSettingsSchema.parse(
         await manager.sendRequest(WORKTREE_STORAGE_SETTINGS_GET_METHOD, {}),

@@ -30,6 +30,11 @@ import {
   type HarnessVersionMessages,
 } from "./harness-version-messages.js";
 import {
+  networkProxyChinese,
+  networkProxyEnglish,
+  type NetworkProxyMessages,
+} from "./network-proxy-messages.js";
+import {
   storageWorktreesEnglish,
   storageWorktreesChinese,
   type StorageWorktreesMessages,
@@ -318,6 +323,7 @@ export interface RendererSettingsMessages {
   readonly idleReleaseUnavailable: string;
   readonly idleReleaseFailed: string;
   readonly storageWorktrees: StorageWorktreesMessages;
+  readonly networkProxy: NetworkProxyMessages;
   readonly reasoningSoftWrapTitle: string;
   readonly reasoningSoftWrapDescription: string;
   readonly showGroupChatsInSidebarTitle: string;
@@ -719,8 +725,9 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseSection: "Resource management",
   resourcesTitle: "Resources",
   resourcesDescription:
-    "Manage idle background sessions, worktree storage locations, and local cache cleanup.",
+    "Manage idle background sessions, worktree storage locations, local cache cleanup, and the network proxy.",
   storageWorktrees: storageWorktreesEnglish,
+  networkProxy: networkProxyEnglish,
   idleReleaseTitle: "Release idle sessions",
   idleReleaseDescription:
     "Close background instances after the idle timeout; they resume on next use.",
@@ -1256,8 +1263,10 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   },
   idleReleaseSection: "资源管理",
   resourcesTitle: "资源管理",
-  resourcesDescription: "管理空闲后台会话释放策略、托管 Worktree 存储目录与本地安全缓存。",
+  resourcesDescription:
+    "管理空闲后台会话释放策略、托管 Worktree 存储目录、本地安全缓存与网络代理。",
   storageWorktrees: storageWorktreesChinese,
+  networkProxy: networkProxyChinese,
   idleReleaseTitle: "自动释放空闲会话",
   idleReleaseDescription: "空闲超时后关闭后台实例，再次使用时自动恢复。",
   idleReleaseHelpLabel: "自动释放空闲会话说明",

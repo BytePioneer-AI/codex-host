@@ -136,6 +136,25 @@ function mount(
 }
 
 describe("Harness Account auth change refresh", () => {
+  it.each([true, false])(
+    "keeps the last reading on manual failure without a list fallback (progressive: %s)",
+    async (progressive) => {
+      const host = fakeHost(progressive);
+      const { accounts } = mount(host);
+      await accounts.refresh();
+      const before = rows(accounts);
+      host.requests.length = 0;
+      host.reply(() => ({ harnessId: "pi", harnessName: "Pi", account: null }));
+      expect(
+        await accounts.refreshHarness("pi" as never, true, { email: "user@example.test" }),
+      ).toBe(false);
+      expect(rows(accounts)).toEqual(before);
+      expect(host.requests).toEqual(
+        progressive ? [{ method: "inspect", params: { harnessId: "pi", refresh: true } }] : [],
+      );
+    },
+  );
+
   it("clears the old live account without probing a paused or disabled target", async () => {
     const host = fakeHost(true);
     let paused = false;

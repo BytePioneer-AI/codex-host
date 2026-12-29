@@ -328,7 +328,7 @@
 /* --- Unified Hairline Account List (compact high-density, Harness-grouped) --- */
 .settings-account-list {
   --acct-identity-col: minmax(185px, 34%);
-  --acct-action-col: 28px;
+  --acct-action-col: 56px;
   --acct-col-gap: 16px;
   --account-border: var(--settings-border);
   --account-surface: var(--settings-panel);
@@ -737,12 +737,14 @@
   background: light-dark(rgb(52 116 224 / 13%), rgb(91 156 246 / 18%));
 }
 
-.settings-account-row[data-quota-paused="true"] .settings-account-quotas {
+.settings-account-row[data-quota-paused="true"]
+  .settings-account-quotas:not(:has(> .settings-account-refresh-result)) {
   opacity: 0.56;
 }
 
 .settings-account-quotas[data-state="paused"] {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   opacity: 1 !important;
@@ -1000,8 +1002,34 @@
   cursor: default;
 }
 
-.settings-account-refresh-slot-btn[data-loading="true"] svg {
+.settings-account-refresh-slot-btn[data-loading="true"] > span {
+  display: inline-flex;
   animation: settings-account-spin 0.9s linear infinite;
+  animation-play-state: var(--dsh-anim-play-state, running);
+}
+
+.settings-account-refresh-result {
+  grid-column: 1 / -1;
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: var(--settings-muted);
+  font-size: 11px;
+  line-height: 15px;
+  overflow-wrap: anywhere;
+}
+
+.settings-account-refresh-result[data-state="success"] {
+  color: var(--settings-success);
+}
+
+.settings-account-previous-result {
+  color: var(--settings-muted);
+}
+
+.settings-account-refresh-result[data-state="error"] {
+  color: var(--settings-danger);
 }
 
 @keyframes settings-account-spin {
@@ -2426,6 +2454,10 @@
     height: 38px;
   }
 
+  .settings-account-list {
+    --acct-action-col: 92px;
+  }
+
   .settings-account-more {
     width: 44px;
     height: 44px;
@@ -2506,7 +2538,7 @@
   .accounts-popover,
   .accounts-cmd-dialog,
   .settings-account-login-banner__dot,
-  .settings-account-refresh-slot-btn[data-loading="true"] svg {
+  .settings-account-refresh-slot-btn[data-loading="true"] > span {
     animation: none;
   }
 

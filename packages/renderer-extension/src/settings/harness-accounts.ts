@@ -289,10 +289,15 @@ export function createHarnessAccounts(
     return outcome;
   };
 
-  const refreshHarness = async (harnessId: HarnessId, force = false): Promise<boolean> => {
+  const refreshHarness = async (
+    harnessId: HarnessId,
+    force = false,
+    target?: { email: string | undefined },
+  ): Promise<boolean> => {
     if (signal.aborted) return false;
     const client = getClient();
     if (!client?.inspectHarnessAccount) {
+      if (target) return false;
       return (await refresh(force, { silent: true })) === "ok";
     }
     const generation = bumpHarnessGeneration(harnessId);
@@ -308,11 +313,24 @@ export function createHarnessAccounts(
       ) {
         return false;
       }
+      // A failed adapter inspection is returned as a null account. Keep the last good
+      // reading and never replace it with another identity or a multi-source response.
+      if (
+        target &&
+        (!result.account ||
+          (result.accounts?.length ?? 1) > 1 ||
+          (target.email &&
+            result.account.email &&
+            target.email.toLowerCase() !== result.account.email.toLowerCase()))
+      ) {
+        return false;
+      }
       sourceHarnessIds.add(harnessId);
       replaceHarnessRows(harnessId, result);
-      onChange();
+      if (!target) onChange();
       return true;
-    } catch {
+    } catch (error) {
+      if (target) throw error;
       // Keep existing cached rows on single-harness resume failure.
       return false;
     }

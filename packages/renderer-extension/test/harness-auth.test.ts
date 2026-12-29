@@ -1745,7 +1745,8 @@ describe("Harness Auth client bridge and unified UI", () => {
       harnessAuth.mockResolvedValueOnce({ ...updatedStatus, error: "Quota unavailable" });
       refreshButton().click();
       await vi.waitFor(() => {
-        expect(content.textContent).toContain("Quota unavailable");
+        expect(row()?.textContent).toContain("Quota unavailable");
+        expect(row()?.textContent).toContain("Previous result");
         expect(row()?.textContent).toContain("81%");
         expect(refreshButton()?.disabled).toBe(false);
       });
@@ -2449,12 +2450,42 @@ describe("Harness Auth client bridge and unified UI", () => {
     grokPauseItem!.click();
 
     expect(content.textContent).toContain("已暂停探查");
-    // Standby refresh icon is hidden while paused.
-    expect(
-      content.querySelector(
-        '[data-accounts-refresh-harness="antigravity"][data-accounts-refresh-slot="ag-2"]',
-      ),
-    ).toBeNull();
+    // A one-shot check does not resume a paused slot or fan out to other accounts.
+    const refreshRow = (id: string) =>
+      content.querySelector<HTMLButtonElement>(`[data-accounts-refresh-slot="${id}"]`)!;
+    const paused = (key: string) =>
+      content.querySelector<HTMLElement>(`[data-accounts-probe-toggle="${key}"]`)!.dataset.paused;
+    inspectCodexAccountUsage.mockClear();
+    inspectHarnessAccount.mockClear();
+    harnessAuth.mockClear();
+    refreshRow("ag-2").click();
+    expect(refreshRow("ag-2").closest(".settings-account-slot")?.textContent).toContain("刷新中");
+    await vi.waitFor(() => expect(refreshRow("ag-2").disabled).toBe(false));
+    expect(harnessAuth.mock.calls.map(([params]) => params)).toEqual([
+      { harnessId: "antigravity", action: "status", accountId: "ag-2", refresh: true },
+    ]);
+    expect(paused("harness:antigravity:slot:ag-2")).toBe("true");
+    // This fixture returned the old snapshot with the same observation timestamp.
+    expect(refreshRow("ag-2").closest(".settings-account-slot")?.textContent).toContain("上次结果");
+    expect(inspectHarnessAccount).not.toHaveBeenCalled();
+    expect(inspectCodexAccountUsage).not.toHaveBeenCalled();
+
+    harnessAuth.mockClear();
+    refreshRow("ag-1").click();
+    await vi.waitFor(() => expect(refreshRow("ag-1").disabled).toBe(false));
+    expect(inspectHarnessAccount.mock.calls).toEqual([
+      [{ harnessId: "antigravity", refresh: true }],
+    ]);
+    expect(refreshRow("ag-1").closest(".settings-account-slot")?.textContent).toContain("刷新成功");
+    expect(harnessAuth).not.toHaveBeenCalled();
+
+    inspectHarnessAccount.mockClear();
+    refreshRow("cx-2").click();
+    await vi.waitFor(() => expect(refreshRow("cx-2").disabled).toBe(false));
+    expect(inspectCodexAccountUsage.mock.calls).toEqual([[{ accountId: "cx-2", refresh: true }]]);
+    expect(paused("codex:cx-2")).toBe("true");
+    expect(inspectHarnessAccount).not.toHaveBeenCalled();
+    expect(harnessAuth).not.toHaveBeenCalled();
 
     inspectCodexAccountUsage.mockClear();
     inspectHarnessAccount.mockClear();

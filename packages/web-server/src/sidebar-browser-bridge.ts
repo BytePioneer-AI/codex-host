@@ -533,6 +533,8 @@ export interface SidebarBrowserStackOptions {
   readonly thinkingHoldMs?: number | undefined;
   /** Disable starting the local Chrome Extension Native Messaging bridge (e.g. unit tests). */
   readonly disableChromeExtension?: boolean | undefined;
+  /** Resolved `codexhost` launcher executable used to locate packaged `libexec/` and `app/` resources. */
+  readonly launcherExecutable?: string | undefined;
 }
 
 export interface SidebarBrowserStack {
@@ -585,6 +587,7 @@ export function createSidebarBrowserMainStack(
     readonly chHost?: SidebarBrowserResumeHost | undefined;
     readonly onHandbackResume?:
       ((payload: BrowserHandbackResumePayload) => Promise<void> | void) | undefined;
+    readonly launcherExecutable?: string | undefined;
   },
 ): Promise<SidebarBrowserStack> {
   const direct = directConfig
@@ -634,6 +637,9 @@ export function createSidebarBrowserMainStack(
     ...(extra?.realtime === undefined ? {} : { realtime: extra.realtime }),
     ...(onHandbackResume === undefined ? {} : { onHandbackResume }),
     ...(onQueueSessionMessage === undefined ? {} : { onQueueSessionMessage }),
+    ...(extra?.launcherExecutable === undefined
+      ? {}
+      : { launcherExecutable: extra.launcherExecutable }),
   });
 }
 
@@ -664,6 +670,9 @@ export async function createSidebarBrowserStack(
       rpc: options.rpc,
       events: options.events,
       autoRegisterNativeHost: !isTestProcess,
+      ...(options.launcherExecutable === undefined
+        ? {}
+        : { launcherExecutable: options.launcherExecutable }),
       ...(options.onQueueSessionMessage
         ? { onQueueSessionMessage: options.onQueueSessionMessage }
         : {}),

@@ -103,8 +103,8 @@ export const harnessAuthEnglish = {
   codexEnvOverrideNotice:
     "Environment variable override ({vars}) is active; live Codex credential changes are disabled.",
   codexReloadingWindow: "Codex account updated. Reloading window…",
-  codexSlotsCollapse: "Collapse saved Codex accounts",
-  codexSlotsExpand: "Expand saved Codex accounts",
+  accountGroupCollapse: "Collapse {harness} accounts",
+  accountGroupExpand: "Expand {harness} accounts",
   codexStandbyAuthExpired: "Sign-in expired · switch to refresh",
 };
 
@@ -212,7 +212,7 @@ export const harnessAuthChinese: HarnessAuthMessages = {
     'Codex 当前凭据存储模式为 "{mode}"，请在 config.toml 中设置 cli_auth_credentials_store = "file" 以启用多账号切换。',
   codexEnvOverrideNotice: "检测到环境变量覆盖（{vars}），已暂停修改当前 Codex 登录凭据。",
   codexReloadingWindow: "已更新 Codex 账号，正在刷新窗口…",
-  codexSlotsCollapse: "收起已保存的 Codex 账号",
-  codexSlotsExpand: "展开已保存的 Codex 账号",
+  accountGroupCollapse: "收起 {harness} 账号",
+  accountGroupExpand: "展开 {harness} 账号",
   codexStandbyAuthExpired: "凭证已过期，切换后刷新",
 };

@@ -33,6 +33,7 @@ import {
   type GroupLinkMenuState,
   type GroupMarkdownImageLabels,
 } from "./GroupMessageMarkdown.tsx";
+import type { SessionCatalogLookup } from "../chat-links.ts";
 import {
   formatLiveActivityPhrase,
   formatLiveProgressOffset,
@@ -80,7 +81,8 @@ export interface GroupLiveStackProps {
   readonly harnessLabelOf: (harnessId: string) => string;
   readonly cwdOfThread?: ((threadId: string) => string | undefined) | undefined;
   readonly stoppingMemberIds?: ReadonlySet<string> | undefined;
-  readonly onJumpThread: (threadId: string) => void;
+  readonly onJumpThread: (threadId: string, fallbackThreadId?: string) => void;
+  readonly sessionCatalog?: SessionCatalogLookup | undefined;
   readonly onStopMember?: ((memberId: string, threadId: string) => void) | undefined;
   readonly mdLabels: MarkdownLabels;
   readonly imageLabels: GroupMarkdownImageLabels;
@@ -120,6 +122,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
   cwdOfThread,
   stoppingMemberIds,
   onJumpThread,
+  sessionCatalog,
   onStopMember,
   mdLabels,
   imageLabels,
@@ -393,6 +396,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                     onOpenFileLink={onOpenFileLink}
                     onOpenContextMenu={onOpenContextMenu}
                     onJumpThread={onJumpThread}
+                    sessionCatalog={sessionCatalog}
                   />
                 </div>
               </div>
@@ -498,6 +502,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                     onOpenFileLink={onOpenFileLink}
                     onOpenContextMenu={onOpenContextMenu}
                     onJumpThread={onJumpThread}
+                    sessionCatalog={sessionCatalog}
                   />
                   <span className={css.streamingCursor} aria-hidden="true" />
                 </div>
@@ -682,6 +687,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                         onOpenFileLink={onOpenFileLink}
                         onOpenContextMenu={onOpenContextMenu}
                         onJumpThread={onJumpThread}
+                        sessionCatalog={sessionCatalog}
                       />
                       <span className={css.streamingCursor} aria-hidden="true" />
                     </div>

@@ -883,12 +883,31 @@ function startCatalogFetch(
   return created;
 }
 
+/** Latest in-memory catalog for the given dataDir and current catalog sources, if present. */
+export function peekHostExtensionCatalogMemory(
+  dataDir: string,
+): HostExtensionsCatalogResult | undefined {
+  const urls = resolveCatalogUrls();
+  const key = `${path.resolve(dataDir)}\0${urls.primaryUrl}\0${urls.mirrorUrl ?? ""}`;
+  return catalogScopes.get(key)?.cache?.result;
+}
+
+/** Read the on-disk catalog cache only when it matches the currently configured catalog sources. */
+export async function readHostExtensionCatalogDiskCache(
+  dataDir: string,
+): Promise<HostExtensionsCatalogResult | undefined> {
+  const urls = resolveCatalogUrls();
+  const allowed = urls.mirrorUrl ? [urls.primaryUrl, urls.mirrorUrl] : [urls.primaryUrl];
+  return readDiskCatalogCache(dataDir, allowed);
+}
+
 export async function fetchHostExtensionCatalog({
   dataDir,
   forceRefresh = false,
   fallbackToCache = false,
   staleWhileRevalidate = false,
   acceptMirror,
+  onCatalogRefreshed,
   signal,
 }: {
   dataDir?: string | undefined;
@@ -896,6 +915,7 @@ export async function fetchHostExtensionCatalog({
   fallbackToCache?: boolean | undefined;
   staleWhileRevalidate?: boolean | undefined;
   acceptMirror?: ((result: HostExtensionsCatalogResult) => boolean) | undefined;
+  onCatalogRefreshed?: ((result: HostExtensionsCatalogResult) => void) | undefined;
   signal?: AbortSignal | undefined;
 } = {}): Promise<HostExtensionsCatalogResult> {
   const urls = resolveCatalogUrls();
@@ -923,7 +943,10 @@ export async function fetchHostExtensionCatalog({
           staleUntil: now + STALE_FALLBACK_MAX_AGE_MS,
         };
       }
-      void startCatalogFetch(scope, urls, allowedCatalogUrls, false, dataDir);
+      const background = startCatalogFetch(scope, urls, allowedCatalogUrls, false, dataDir);
+      if (onCatalogRefreshed) {
+        void background.then((fresh) => onCatalogRefreshed(fresh)).catch(() => undefined);
+      }
       return { ...structuredClone(staleEntry), cached: true, stale: true };
     }
   }

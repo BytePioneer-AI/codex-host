@@ -85,6 +85,7 @@ import {
   type GroupMarkdownImageLabels,
   type GroupOpenFileOptions,
 } from "./GroupMessageMarkdown.tsx";
+import type { SessionCatalogLookup } from "../chat-links.ts";
 import { formatWorkDuration } from "./live-activity.ts";
 import {
   EMPTY_GROUP_ANNOTATIONS,
@@ -609,7 +610,8 @@ export interface GroupTimelineRowProps {
   readonly onInsertAnnotatedImage?: ((file: File) => boolean | void) | undefined;
   readonly expandCodeLabel: (count: number) => string;
   readonly collapseCodeLabel: string;
-  readonly onJumpThread: (threadId: string) => void;
+  readonly onJumpThread: (threadId: string, fallbackThreadId?: string) => void;
+  readonly sessionCatalog?: SessionCatalogLookup | undefined;
   readonly onReply: (message: GroupMessage) => void;
   readonly onCopyMessage?: ((text: string) => boolean | Promise<boolean> | void) | undefined;
   readonly onOpenExternalLink: (href: string) => void;
@@ -657,6 +659,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   expandCodeLabel,
   collapseCodeLabel,
   onJumpThread,
+  sessionCatalog,
   onReply,
   onCopyMessage,
   onOpenExternalLink,
@@ -1268,6 +1271,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               onOpenFileLink={onOpenFileLink}
               onOpenContextMenu={onOpenContextMenu}
               onJumpThread={onJumpThread}
+              sessionCatalog={sessionCatalog}
             />
           )}
           {msg.uiCardId !== undefined && msg.uiCardId.length > 0 && (

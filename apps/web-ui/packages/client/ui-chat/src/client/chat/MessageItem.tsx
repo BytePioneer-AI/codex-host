@@ -628,7 +628,11 @@ function UserStyleBubble({
                         references,
                         true,
                         unresolvedDelegationLabels(content),
-                        resolveLink ?? links?.resolve,
+                        resolveLink ??
+                          (sessionId !== undefined
+                            ? links?.resolveForSession?.(sessionId)
+                            : undefined) ??
+                          links?.resolve,
                       )}
                   {rest.map((block, i) => (
                     <JsonBlock

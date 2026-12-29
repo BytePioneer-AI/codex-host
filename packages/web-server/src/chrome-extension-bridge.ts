@@ -82,6 +82,7 @@ export interface ChromeExtensionBridgeOptions {
   readonly connectFilePath?: string | undefined;
   readonly idleMs?: number | undefined;
   readonly initialIdleDetachMode?: ChromeExtensionIdleDetachMode | undefined;
+  readonly launcherExecutable?: string | undefined;
   readonly onQueueSessionMessage?:
     | ((payload: { readonly sessionId: string; readonly text: string }) => Promise<boolean>)
     | undefined;
@@ -136,12 +137,15 @@ export class ChromeExtensionBridge {
   }
 
   async start(): Promise<void> {
-    this.extensionDirectory = await resolveChromeExtensionDirectory();
+    this.extensionDirectory = await resolveChromeExtensionDirectory({
+      launcherExecutable: this.options.launcherExecutable,
+    });
     await this.loadPreferences();
     await this.server.start();
     if (this.options.autoRegisterNativeHost !== false) {
       this.lastRegistration = await registerChromeNativeMessagingHost({
         dataDirectory: this.options.dataDirectory,
+        launcherExecutable: this.options.launcherExecutable,
       }).catch((error: unknown) => ({
         ok: false,
         nativeHostPath: null,
@@ -149,6 +153,7 @@ export class ChromeExtensionBridge {
         hostName: CHROME_EXTENSION_NATIVE_HOST_NAME,
         registeredBrowsers: [],
         targets: [],
+        errorCode: "registration_failed" as const,
         error: error instanceof Error ? error.message : String(error),
       }));
     }
@@ -220,16 +225,20 @@ export class ChromeExtensionBridge {
   async registerNativeHost(): Promise<ChromeExtensionRegistrationResult> {
     this.lastRegistration = await registerChromeNativeMessagingHost({
       dataDirectory: this.options.dataDirectory,
+      launcherExecutable: this.options.launcherExecutable,
     });
     this.emitStatusChanged();
     return this.lastRegistration;
   }
 
   async runGuidedSetup(): Promise<ChromeExtensionSetupResult> {
-    this.extensionDirectory ??= await resolveChromeExtensionDirectory();
+    this.extensionDirectory ??= await resolveChromeExtensionDirectory({
+      launcherExecutable: this.options.launcherExecutable,
+    });
     const result = await launchChromeExtensionSetup({
       dataDirectory: this.options.dataDirectory,
       extensionDirectory: this.extensionDirectory,
+      launcherExecutable: this.options.launcherExecutable,
     });
     this.lastRegistration = result.registration;
     this.extensionDirectory = result.extensionDirectory;
@@ -337,7 +346,9 @@ export class ChromeExtensionBridge {
   }
 
   async revealExtensionFolder(): Promise<{ ok: boolean; path: string | null }> {
-    this.extensionDirectory ??= await resolveChromeExtensionDirectory();
+    this.extensionDirectory ??= await resolveChromeExtensionDirectory({
+      launcherExecutable: this.options.launcherExecutable,
+    });
     if (!this.extensionDirectory) return { ok: false, path: null };
     const ok = await revealChromeExtensionDirectory(this.extensionDirectory);
     return { ok, path: this.extensionDirectory };

@@ -332,7 +332,7 @@ const eventKeys = new Map<string, ReadonlySet<string>>([
   ["item.started", new Set(["type", "turnId", "item"])],
   ["item.updated", new Set(["type", "turnId", "itemId", "update"])],
   ["item.completed", new Set(["type", "turnId", "snapshot"])],
-  ["item.detached", new Set(["type", "turnId", "itemId"])],
+  ["item.detached", new Set(["type", "turnId", "itemId", "nonBlocking"])],
   ["item.background.started", new Set(["type", "turnId", "item"])],
   ["interaction.closed", new Set(["type", "interactionId", "turnId", "reason"])],
   [
@@ -553,6 +553,12 @@ export const harnessOutputSchema = z.custom<HarnessOutput>((value) => {
       const item = (event.snapshot as { item?: { type?: unknown } } | undefined)?.item;
       if (item?.type === "contextCompaction") return snapshotItemSchema.safeParse(item).success;
     }
+    if (event.type === "item.detached")
+      return (
+        hostTurnIdSchema.safeParse(event.turnId).success &&
+        hostItemIdSchema.safeParse(event.itemId).success &&
+        (event.nonBlocking === undefined || event.nonBlocking === true)
+      );
     if (event.type === "item.background.started")
       return (
         hostTurnIdSchema.safeParse(event.turnId).success &&

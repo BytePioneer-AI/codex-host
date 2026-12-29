@@ -95,6 +95,8 @@ interface ProjectedItem extends ProjectedTextItem {
   item: HostItem;
   outcome: HostItemOutcome | null;
   readonly startOrder: number;
+  /** A detached command that does not keep the foreground busy. */
+  nonBlocking?: true;
   /** Holds its place in the Turn's Item order before its wire Item starts. */
   orderReserved?: boolean;
   startedAtMs?: number;
@@ -971,13 +973,27 @@ export class CodexTurnProjector {
    * Pending approvals and questions are protected independently by `app-server-host` interaction guards.
    */
   get hasOpenDetachedCommands(): boolean {
+    return this.#hasDetachedCommand(false);
+  }
+
+  /** Whether the Harness still needs the foreground after this Turn ends. */
+  get hasBlockingDetachedCommands(): boolean {
+    return this.#hasDetachedCommand(true);
+  }
+
+  #hasDetachedCommand(blockingOnly: boolean): boolean {
     const now = Date.now();
-    return [...this.#detached].some(
-      (itemId) =>
-        this.hasOpenDetachedItem(itemId) &&
-        this.#items.get(itemId)?.item.type === "commandExecution" &&
-        !this.#isDetachedItemExpired(itemId, now),
-    );
+    for (const itemId of this.#detached) {
+      const projected = this.#items.get(itemId);
+      if (
+        projected?.item.type === "commandExecution" &&
+        projected.outcome === null &&
+        (!blockingOnly || !projected.nonBlocking) &&
+        !this.#isDetachedItemExpired(itemId, now)
+      )
+        return true;
+    }
+    return false;
   }
 
   #touchDetachedItem(itemId: HostItemId): void {
@@ -1209,7 +1225,8 @@ export class CodexTurnProjector {
           return started;
         }
       case "item.detached": {
-        const item = this.#activeItem(event.itemId).item;
+        const projected = this.#activeItem(event.itemId);
+        const item = projected.item;
         if (
           item.type !== "commandExecution" &&
           item.type !== "toolExecution" &&
@@ -1217,6 +1234,8 @@ export class CodexTurnProjector {
         ) {
           throw new Error("Only a command or tool Item can outlive its Turn");
         }
+        if (item.type === "commandExecution" && event.nonBlocking === true)
+          projected.nonBlocking = true;
         this.#detached.add(event.itemId);
         this.#touchDetachedItem(event.itemId);
         return { messages: [] };

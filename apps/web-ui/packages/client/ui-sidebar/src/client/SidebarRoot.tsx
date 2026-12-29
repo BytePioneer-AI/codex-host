@@ -28,7 +28,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { AltArrowDownIcon, PanelLeftIcon, PenNewSquareIcon } from "@solar-icons/react/linear";
+import { AltArrowDownIcon, PanelLeftCloseIcon, PenNewSquareIcon } from "@solar-icons/react/linear";
 import {
   isDarwinDesktop,
   ShortcutKeys,
@@ -430,7 +430,7 @@ export function SidebarRoot({
           toggleSidebar();
         }}
       >
-        <UiIcon icon={PanelLeftIcon} className={css.panelIcon} size={18} />
+        <UiIcon icon={PanelLeftCloseIcon} className={css.panelIcon} size={18} />
         {!wide && renderSlot("sidebar.toggle.badge", {})}
       </button>
     </Tooltip>

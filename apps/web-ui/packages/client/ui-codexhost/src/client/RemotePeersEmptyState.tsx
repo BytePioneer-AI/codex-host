@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { GlobeIcon, LinkIcon, ProgrammingIcon } from "@solar-icons/react/linear";
+import { GlobalIcon, LinkIcon, ProgrammingIcon } from "@solar-icons/react/linear";
 import { Button, UiIcon, settingsControlStyles } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RemotePeersTranslate as Translate } from "./RemotePeerModals.tsx";
 import css from "./RemotePeersPanel.module.css";
@@ -15,7 +15,7 @@ export function RemotePeersEmptyState({
 }): ReactNode {
   return (
     <div className={css.emptyState}>
-      <UiIcon icon={GlobeIcon} size={22} className={css.emptyIcon} />
+      <UiIcon icon={GlobalIcon} size={22} className={css.emptyIcon} />
       <p className={css.emptyTitle}>{t("remotePeers.emptyTitle")}</p>
       <p className={css.emptyDescription}>{t("remotePeers.emptyDescription")}</p>
       <div className={css.emptyActions}>

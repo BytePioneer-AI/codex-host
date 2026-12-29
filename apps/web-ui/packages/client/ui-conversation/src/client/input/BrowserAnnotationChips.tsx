@@ -6,7 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
-import { CloseIcon, GlobeIcon, SelectionIcon, TrashBinTrashIcon } from "@solar-icons/react/linear";
+import { CloseIcon, GlobalIcon, SelectionIcon, TrashBinTrashIcon } from "@solar-icons/react/linear";
 import {
   BROWSER_ANNOTATION_LIMITS,
   browserAnnotationHost,
@@ -100,7 +100,7 @@ function BrowserElementHoverBody({
   return (
     <>
       <div className={css.previewPage}>
-        <UiIcon icon={GlobeIcon} size={12} className={css.previewGlobe} aria-hidden="true" />
+        <UiIcon icon={GlobalIcon} size={12} className={css.previewGlobe} aria-hidden="true" />
         <div className={css.previewPageMeta}>
           {item.pageTitle && <div className={css.previewPageTitle}>{item.pageTitle}</div>}
           <div className={css.previewUrl}>{item.url}</div>

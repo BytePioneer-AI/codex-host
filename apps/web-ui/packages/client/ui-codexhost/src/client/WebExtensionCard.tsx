@@ -15,7 +15,7 @@ import {
   ChartIcon,
   GitForkIcon,
   LinkIcon,
-  PanelLeftIcon,
+  PanelLeftCloseIcon,
   SparklesIcon,
 } from "@solar-icons/react/linear";
 import {
@@ -62,7 +62,7 @@ function CategoryGlyph({
     case "appearance":
       return <UiIcon icon={SparklesIcon} {...shared} />;
     case "interface":
-      return <UiIcon icon={PanelLeftIcon} {...shared} />;
+      return <UiIcon icon={PanelLeftCloseIcon} {...shared} />;
     case "workflow":
       return <UiIcon icon={GitForkIcon} {...shared} />;
     case "analytics":

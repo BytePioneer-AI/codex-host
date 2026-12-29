@@ -15,7 +15,7 @@ import clsx from "clsx";
 import {
   ClipboardCheckIcon,
   ClockCircleIcon,
-  GlobeIcon,
+  GlobalIcon,
   SelectionIcon,
 } from "@solar-icons/react/linear";
 import {
@@ -282,7 +282,7 @@ function GroupBrowserAnnotationChips({
           >
             <div className={browserChipCss.previewPage}>
               <UiIcon
-                icon={GlobeIcon}
+                icon={GlobalIcon}
                 size={12}
                 strokeWidth={1.65}
                 className={browserChipCss.previewGlobe}

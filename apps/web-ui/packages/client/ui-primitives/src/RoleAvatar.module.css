@@ -25,7 +25,6 @@
 
 .squircle {
   border-radius: 28%;
-  corner-shape: var(--dsw-corner-shape);
 }
 
 .avatar img {

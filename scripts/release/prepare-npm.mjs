@@ -728,7 +728,7 @@ if (userArguments.length === 0) {
       "  codexhost role list|check ...",
       "  codexhost client add|list|set|remove ...",
       "  codexhost events [--after <id>] [--limit <n>] [--follow true|false]",
-      "  codexhost extension list|search|info|outdated [--json] (alias: plugin)",
+      "  codexhost extension list|search|info|outdated|install|enable|disable|update|uninstall [--json] (alias: plugin)",
       "",
       "This npm package uses the current Node.js runtime and the packaged",
       "Rust launcher/shim. Without Codex Desktop, codexhost opens Web.",

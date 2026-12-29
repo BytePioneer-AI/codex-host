@@ -14,14 +14,16 @@ const output = outputIndex >= 0
 const sources = [
   "src/core.mjs",
   "src/read.mjs",
+  "src/mutate.mjs",
   "src/index.mjs",
   "src/cli.mjs",
 ];
 
 const builtinImports = [
-  'import { existsSync, readFileSync } from "node:fs";',
+  'import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";',
   'import { homedir } from "node:os";',
   'import path from "node:path";',
+  'import { createInterface } from "node:readline/promises";',
 ].join("\n");
 
 let bundle = `#!/usr/bin/env node\n${builtinImports}\n`;

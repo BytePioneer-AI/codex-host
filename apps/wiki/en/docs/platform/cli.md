@@ -100,3 +100,32 @@ codexhost extension outdated [--json]
 - Exit codes: `0` ok, `1` general failure, `2` usage error, `3` not found, `5` host unreachable.
 - When the catalog is unreachable, cached data is used with `cached/stale/fetchedAt` surfaced; without a cache the command fails cleanly.
 - The catalog only stores the latest version of each extension, so installing a pinned older `<id>@<version>` is not supported.
+
+### State-changing commands and confirmation (PR-2)
+
+```bash
+codexhost extension install <id>[@<version>] [--yes] [--json]
+codexhost extension enable <id> [--yes] [--json]
+codexhost extension disable <id> [--yes] [--json]
+codexhost extension update (<id> | --all) [--yes] [--json]
+codexhost extension uninstall <id> [--yes] [--json]
+```
+
+- Interactive confirmation is required by default and shows `id`, name, author,
+  version, source repository, `trustTier`, entry points, and whether a Node
+  `backend` is included. Declining exits with code `4` and changes nothing.
+  `--yes` is the explicit opt-in for scripts and agents.
+- All mutations go through the Host extension service with `expectedRevision`,
+  `expectedDigest` and `expectedActivationId` optimistic checks; if state
+  changed after confirmation the request is rejected and must be re-confirmed.
+- Installations use the official catalog only, reusing the Host's download,
+  SHA-256 and manifest checks. The catalog keeps only the latest version, so
+  `<id>`, `@latest` or the current latest version is accepted and older pinned
+  versions are rejected with exit code `3`.
+- `update --all` reports each item; partial failures exit `1` without rolling
+  back successful items.
+- Mutations and declined confirmations append to
+  `<data>/logs/extension-cli-audit.jsonl` with timestamp, action, id, version
+  and result code only (no tokens or paths).
+- Idempotent calls (`already installed`, `already enabled/disabled`, `already up
+  to date`) exit `0` and report `no-op`.

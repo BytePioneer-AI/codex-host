@@ -98,3 +98,20 @@ codexhost extension outdated [--json]
 - 退出码：`0` 成功，`1` 一般失败，`2` 参数错误，`3` 目标不存在，`5` Host 未运行或不可达。
 - 扩展目录不可达时使用 Host 缓存并在输出中注明 `cached/stale/fetchedAt`；无缓存时报错退出，不崩溃。
 - 目录仅保留每个扩展的最新版本，因此 `<id>@<version>` 的版本安装不在本期范围。
+
+### 变更命令与确认（PR-2）
+
+```bash
+codexhost extension install <id>[@<version>] [--yes] [--json]
+codexhost extension enable <id> [--yes] [--json]
+codexhost extension disable <id> [--yes] [--json]
+codexhost extension update (<id> | --all) [--yes] [--json]
+codexhost extension uninstall <id> [--yes] [--json]
+```
+
+- 默认交互确认，展示 `id`、名称、作者、版本、来源仓库、`trustTier`、入口类型及是否含 Node `backend`；输入 `y`/`yes` 才继续，拒绝返回退出码 `4` 且零状态变更。`--yes` 为脚本/Agent 的显式授权。
+- 所有变更经 Host 扩展服务执行，使用 `expectedRevision`、`expectedDigest`、`expectedActivationId` 做乐观锁；确认后状态变化会被拒绝并要求重新确认。
+- 安装来源仅限官方 catalog，复用 Host 现有下载、SHA-256 与 manifest 校验；catalog 仅保留最新版，仅支持 `<id>`、`@latest` 或当前最新版，不支持装旧版。
+- `update --all` 逐项报告结果，部分失败返回退出码 `1`，已成功项不回滚。
+- 变更与确认拒绝均记录到 `<data>/logs/extension-cli-audit.jsonl`，仅含时间戳、动作、id、版本与结果码，不含 token 或路径。
+- 幂等命令（已安装 / 已禁用 / 已是最新版）返回 `0` 并输出 `no-op`。

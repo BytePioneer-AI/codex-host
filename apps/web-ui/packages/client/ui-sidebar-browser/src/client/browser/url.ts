@@ -37,8 +37,7 @@ export type BrowserTarget =
   | { readonly kind: "http"; readonly url: string; readonly title: string };
 
 /** Why an address was refused before navigation. */
-export type BrowserAddressFailure =
-  "empty" | "invalid" | "protocol" | "credentials" | "application-origin";
+export type BrowserAddressFailure = "empty" | "invalid" | "protocol" | "credentials";
 
 /** Result of parsing an address-bar value. */
 export type BrowserAddressResult =
@@ -49,13 +48,11 @@ export type BrowserAddressResult =
  * Parse one address-bar value into the fixed protocol allowlist; a phrase, or scheme-less text
  * that names no host, becomes a search.
  * @param input - user or typed-open input.
- * @param applicationOrigin - current DSH document origin, blocked for HTTPS.
  * @param searchEngine - engine for text that names no host.
  * @returns a canonical target or the refusal reason.
  */
 export function parseBrowserAddress(
   input: string,
-  applicationOrigin?: string,
   searchEngine: BrowserSearchEngine = DEFAULT_BROWSER_SEARCH_ENGINE,
 ): BrowserAddressResult {
   const trimmed = input.trim();
@@ -84,14 +81,6 @@ export function parseBrowserAddress(
   if (url.href.length > MAX_BROWSER_URL_LENGTH) return { ok: false, reason: "invalid" };
   if (url.username !== "" || url.password !== "") return { ok: false, reason: "credentials" };
   if (url.protocol === "https:" || url.protocol === "http:") {
-    if (applicationOrigin !== undefined && applicationOrigin !== "null") {
-      try {
-        if (url.origin === new URL(applicationOrigin).origin)
-          return { ok: false, reason: "application-origin" };
-      } catch {
-        // An unavailable application origin cannot grant access to a target.
-      }
-    }
     return {
       ok: true,
       target: {

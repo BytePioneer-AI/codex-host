@@ -304,6 +304,28 @@ describe("Relay v2 No-SW extension & DSH plugin loaders", () => {
     hostEl.remove();
   });
 
+  it.each(["load", "error"])(
+    "reports a linked extension stylesheet ready on its %s event",
+    async (outcome) => {
+      const mounted = mountHostExtensionStyle({
+        doc: document,
+        target: document.head,
+        url: "https://app.example/api/extensions/assets/demo/act/dig/style.css",
+        forceNoSw: false,
+      });
+      let ready = false;
+      void mounted.ready.then(() => {
+        ready = true;
+      });
+      await Promise.resolve();
+      expect(ready).toBe(false);
+
+      mounted.element.dispatchEvent(new Event(outcome));
+      await mounted.ready;
+      mounted.remove();
+    },
+  );
+
   it("loads DSH plugin bundles via fetch + Blob script in Relay v2 No-SW mode", async () => {
     setRelayV2({ hostId: "host-a", noSw: true });
 

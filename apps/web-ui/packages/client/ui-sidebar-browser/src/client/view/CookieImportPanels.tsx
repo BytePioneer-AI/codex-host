@@ -22,6 +22,8 @@ import type {
   SidebarCookieSourceUnavailableReason,
 } from "../tauri/bridge.ts";
 import {
+  isPlatformLockedUnavailableSource,
+  isUsableBrowserSource,
   pickDefaultProfile,
   shortBrowserLabel,
   sortBrowserSourcesForDisplay,
@@ -140,17 +142,34 @@ export function BrowserSelectStep({
   }
 
   const orderedSources = sortBrowserSourcesForDisplay(sourcesResult?.sources ?? []);
-  if (orderedSources.length === 0) {
+  const selectableSources = orderedSources.filter(isUsableBrowserSource);
+  const platformLockedSources = orderedSources.filter(isPlatformLockedUnavailableSource);
+  const listedSources = orderedSources.filter(
+    (source) => !isPlatformLockedUnavailableSource(source),
+  );
+  const lockedBrowserNames = [
+    ...new Set(
+      platformLockedSources
+        .map((source) => shortBrowserLabel(source.label))
+        .filter((label) => label !== ""),
+    ),
+  ];
+  const lockedBrowsersNote =
+    lockedBrowserNames.length > 0
+      ? t("cookieImport.step1.lockedBrowsersNote", {
+          browsers: lockedBrowserNames.join(t("cookieImport.step1.listSeparator")),
+        })
+      : undefined;
+
+  if (listedSources.length === 0) {
     return (
       <div className={css.stepScroll}>
-        <div className={css.emptyState}>{t("cookieImport.empty.sources")}</div>
+        <div className={css.emptyState}>
+          {lockedBrowsersNote ?? t("cookieImport.empty.sources")}
+        </div>
       </div>
     );
   }
-
-  const selectableSources = orderedSources.filter(
-    (source) => source.available && source.profiles.length > 0,
-  );
 
   const handleRowKeyDown = (
     event: ReactKeyboardEvent<HTMLDivElement>,
@@ -179,14 +198,16 @@ export function BrowserSelectStep({
 
   return (
     <div className={css.stepScroll}>
-      <p className={css.stepIntro}>{t("cookieImport.step1.intro")}</p>
+      {selectableSources.length > 0 && (
+        <p className={css.stepIntro}>{t("cookieImport.step1.intro")}</p>
+      )}
       <div
         className={css.browserCard}
         role="radiogroup"
         aria-label={t("cookieImport.step1.listLabel")}
       >
-        {orderedSources.map((source) => {
-          const usable = source.available && source.profiles.length > 0;
+        {listedSources.map((source) => {
+          const usable = isUsableBrowserSource(source);
           const selected = usable && source.browserId === selectedBrowserId;
           const activeProfile: SidebarCookieBrowserProfile | undefined = usable
             ? pickDefaultProfile(source, profileByBrowser[source.browserId])
@@ -320,6 +341,9 @@ export function BrowserSelectStep({
           );
         })}
       </div>
+      {lockedBrowsersNote !== undefined && (
+        <p className={css.lockedBrowsersNote}>{lockedBrowsersNote}</p>
+      )}
     </div>
   );
 }

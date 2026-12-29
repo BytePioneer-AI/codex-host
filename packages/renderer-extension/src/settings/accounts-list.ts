@@ -1197,7 +1197,18 @@ export function renderCodexAccountGroup(
   if (input.notice) {
     group.append(createCodexNoticeBanner(document, input.notice));
   }
-  if (input.collapsed) return group;
+  if (input.collapsed) {
+    // The rows already apply probe-paused and usage-state rules. Preserve the first
+    // visible usage error: its existing Retry handler refreshes all active Codex accounts.
+    const usageError = input.activeRows
+      .map((row) => row.querySelector<HTMLElement>('.settings-account-quotas[data-state="error"]'))
+      .find((quota) => quota !== null);
+    if (usageError) {
+      usageError.classList.add("settings-account-codex-notice");
+      group.append(usageError);
+    }
+    return group;
+  }
 
   const slots = document.createElement("div");
   slots.className = "settings-account-group__slots";

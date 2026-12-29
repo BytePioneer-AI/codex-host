@@ -105,7 +105,14 @@ export async function listUserSubdomains(db, userId) {
   return (res.results || []).map((row) => String(row.subdomain));
 }
 
-export async function checkSubdomainClaimEligibility({ db, env, userId, subdomain, nowMs }) {
+export async function checkSubdomainClaimEligibility({
+  db,
+  env,
+  userId,
+  subdomain,
+  nowMs,
+  maxSubdomains,
+}) {
   const existing = await db
     .prepare("SELECT subdomain, user_id FROM account_subdomains WHERE subdomain = ?")
     .bind(subdomain)
@@ -131,7 +138,11 @@ export async function checkSubdomainClaimEligibility({ db, env, userId, subdomai
   }
 
   const owned = await listUserSubdomains(db, userId);
-  if (owned.length >= resolveAccountMaxSubdomains(env)) {
+  const limit =
+    Number.isInteger(maxSubdomains) && maxSubdomains > 0
+      ? maxSubdomains
+      : resolveAccountMaxSubdomains(env);
+  if (owned.length >= limit) {
     return { errorStatus: 429, error: "too_many_subdomains" };
   }
 
@@ -273,6 +284,7 @@ export async function handleClaimSubdomain({
   db,
   userId,
   nowMs,
+  maxSubdomains,
   readSmallJson,
   jsonResponse,
 }) {
@@ -287,7 +299,14 @@ export async function handleClaimSubdomain({
   if (!subdomain) {
     return jsonResponse(400, { ok: false, error: "invalid_subdomain" });
   }
-  const check = await checkSubdomainClaimEligibility({ db, env, userId, subdomain, nowMs });
+  const check = await checkSubdomainClaimEligibility({
+    db,
+    env,
+    userId,
+    subdomain,
+    nowMs,
+    maxSubdomains,
+  });
   if (check.errorStatus) {
     return jsonResponse(check.errorStatus, { ok: false, error: check.error });
   }

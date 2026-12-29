@@ -1,3 +1,4 @@
+import { createAdminCfUsageMonitor } from "./admin-cf-usage.mjs";
 import { handleAdminRoute } from "./admin-routes.mjs";
 import { createSigningKeyCache, sha256Hex, signEd25519Jwt, verifyEd25519Jwt } from "./crypto.mjs";
 import {
@@ -203,6 +204,7 @@ export function createAccountWorkerHandler(options = {}) {
   const fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
   const now = options.now ?? (() => Date.now());
   const getSigningKeyInfo = createSigningKeyCache(options.signingKeyPair ?? null);
+  const cfUsageMonitor = createAdminCfUsageMonitor();
   const ipLimiter = new KeyedRateLimiter(IP_BURST, IP_RATE_PER_SEC);
   const devicePollLastSeen = new Map();
 
@@ -302,6 +304,8 @@ export function createAccountWorkerHandler(options = {}) {
       db,
       bucket,
       keyInfo,
+      fetchImpl,
+      cfUsageMonitor,
       nowMs,
     });
     if (adminResponse) return adminResponse;

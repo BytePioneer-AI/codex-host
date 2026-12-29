@@ -1,5 +1,6 @@
+import { handleAdminApiRequest } from "./admin-routes.mjs";
 import { handleApiRequest, jsonResponse } from "./api-routes.mjs";
-import { createShareJwtVerifier } from "./auth.mjs";
+import { createShareJwtVerifier, SHARE_ADMIN_TOKEN_AUDIENCE } from "./auth.mjs";
 import { runCleanupCron } from "./cleanup-cron.mjs";
 import { extractPublicHostLabel, handlePublicRequest } from "./public-router.mjs";
 
@@ -48,8 +49,16 @@ class KeyedRateLimiter {
 
 export function createArtifactsShareWorkerHandler(options = {}) {
   const now = options.now ?? (() => Date.now());
-  const verifyShareJwt =
-    options.verifyShareJwt ?? createShareJwtVerifier({ fetchImpl: options.fetchImpl });
+  const baseJwtVerifier = createShareJwtVerifier({ fetchImpl: options.fetchImpl });
+  const verifyShareJwt = options.verifyShareJwt ?? baseJwtVerifier;
+  const verifyAdminJwt =
+    options.verifyAdminJwt ??
+    ((token, ctx) =>
+      baseJwtVerifier(token, {
+        ...ctx,
+        audience: SHARE_ADMIN_TOKEN_AUDIENCE,
+        requireAdminRole: true,
+      }));
   const unlockLimiter = new KeyedRateLimiter(10, 0.2);
 
   async function fetch(request, env = {}) {
@@ -97,7 +106,9 @@ export function createArtifactsShareWorkerHandler(options = {}) {
       pathname === "/v1/shares" ||
       pathname.startsWith("/v1/shares/");
 
-    if (isManagementApiPath) {
+    const isAdminApiPath = pathname === "/v1/admin" || pathname.startsWith("/v1/admin/");
+
+    if (isManagementApiPath || isAdminApiPath) {
       const configuredApiHost =
         typeof env?.SHARE_API_HOST === "string" ? env.SHARE_API_HOST.trim().toLowerCase() : "";
       const requestHost = url.hostname.toLowerCase();
@@ -105,12 +116,24 @@ export function createArtifactsShareWorkerHandler(options = {}) {
         configuredApiHost &&
         requestHost !== configuredApiHost &&
         requestHost !== "localhost" &&
-        requestHost !== "127.0.0.1"
+        requestHost !== "127.0.0.1" &&
+        !(isAdminApiPath && requestHost === "artifacts-share.internal")
       ) {
         return jsonResponse(404, { ok: false, error: "not_found" });
       }
       if (!db || !bucket) {
         return jsonResponse(503, { ok: false, error: "storage_not_configured" });
+      }
+      if (isAdminApiPath) {
+        return handleAdminApiRequest({
+          request,
+          url,
+          pathname,
+          env,
+          db,
+          verifyAdminJwt,
+          nowMs,
+        });
       }
       return handleApiRequest({
         request,

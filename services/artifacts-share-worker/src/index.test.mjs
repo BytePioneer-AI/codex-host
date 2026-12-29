@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
+  SHARE_ADMIN_TOKEN_AUDIENCE,
   SHARE_COOKIE_NAME,
   SHARE_SCOPED_COOKIE_NAME,
   SHARE_TOKEN_AUDIENCE,
@@ -21,11 +22,18 @@ const MIGRATION_0002_SQL = readFileSync(
   resolve(import.meta.dirname, "../migrations/0002_custom_subdomains.sql"),
   "utf8",
 );
+const MIGRATION_0003_SQL = readFileSync(
+  resolve(import.meta.dirname, "../migrations/0003_admin_quotas.sql"),
+  "utf8",
+);
 
-function createMockD1() {
+function createMockD1({ apply0003 = true } = {}) {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(MIGRATION_0001_SQL);
   sqlite.exec(MIGRATION_0002_SQL);
+  if (apply0003) {
+    sqlite.exec(MIGRATION_0003_SQL);
+  }
 
   function wrapStatement(sql, params = []) {
     return {
@@ -153,7 +161,11 @@ async function signTestJwt(claims, keyPair, kid = "test-kid-1") {
   return `${header}.${payload}.${base64UrlEncodeBytes(new Uint8Array(sig))}`;
 }
 
-async function createTestHarness({ nowStart = 1_770_000_000_000, envOverrides = {} } = {}) {
+async function createTestHarness({
+  nowStart = 1_770_000_000_000,
+  envOverrides = {},
+  apply0003 = true,
+} = {}) {
   let nowMs = nowStart;
   const keyPair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
   const exportedPub = await crypto.subtle.exportKey("jwk", keyPair.publicKey);
@@ -170,7 +182,7 @@ async function createTestHarness({ nowStart = 1_770_000_000_000, envOverrides = 
     ],
   };
 
-  const db = createMockD1();
+  const db = createMockD1({ apply0003 });
   const bucket = createMockR2();
   const worker = createArtifactsShareWorkerHandler({
     now: () => nowMs,
@@ -212,6 +224,22 @@ async function createTestHarness({ nowStart = 1_770_000_000_000, envOverrides = 
     );
   }
 
+  async function issueAdminToken(adminId = "admin_root", overrides = {}) {
+    const iat = Math.floor(nowMs / 1000);
+    return signTestJwt(
+      {
+        iss: "https://account.chost.dev",
+        aud: SHARE_ADMIN_TOKEN_AUDIENCE,
+        sub: adminId,
+        role: "admin",
+        iat,
+        exp: iat + 120,
+        ...overrides,
+      },
+      keyPair,
+    );
+  }
+
   async function apiReq(path, { method = "GET", token, body } = {}) {
     const headers = new Headers();
     if (token) headers.set("authorization", `Bearer ${token}`);
@@ -240,6 +268,7 @@ async function createTestHarness({ nowStart = 1_770_000_000_000, envOverrides = 
     db,
     bucket,
     issueToken,
+    issueAdminToken,
     apiReq,
     publicReq,
     advanceTime(ms) {
@@ -1244,4 +1273,279 @@ test("enforces atomic quota, expired reactivation limits, concurrent PUT isolati
     assert.equal(alicePublish.status, 409);
     assert.equal((await h.publicReq("race-domain", "/old/")).status, 404);
   }
+});
+
+test("admin API enforces strict JWT audience/role and host isolation", async () => {
+  const h = await createTestHarness();
+  const userToken = await h.issueToken("user_alice");
+  const missingRoleToken = await h.issueAdminToken("admin_1", { role: "user" });
+  const adminToken = await h.issueAdminToken("admin_1");
+
+  // No token -> 401
+  assert.equal((await h.apiReq("/v1/admin/overview")).status, 401);
+  // Regular user share JWT -> 401
+  assert.equal((await h.apiReq("/v1/admin/overview", { token: userToken })).status, 401);
+  // Admin audience without admin role -> 401
+  assert.equal((await h.apiReq("/v1/admin/overview", { token: missingRoleToken })).status, 401);
+  // Valid admin JWT -> 200
+  const okRes = await h.apiReq("/v1/admin/overview", { token: adminToken });
+  assert.equal(okRes.status, 200);
+
+  // Visitor domain (*.chost.page) NEVER hits admin endpoints even with valid admin token
+  const visitorRes = await h.publicReq("anyshare", "/v1/admin/overview", {
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  assert.notEqual(visitorRes.status, 200);
+  assert.equal(visitorRes.status, 404);
+
+  // Non-API host rejected with 404
+  const wrongHostRes = await h.worker.fetch(
+    new Request("https://other.example.com/v1/admin/overview", {
+      headers: { authorization: `Bearer ${adminToken}` },
+    }),
+    h.env,
+  );
+  assert.equal(wrongHostRes.status, 404);
+});
+
+function encodeBase64(text) {
+  return Buffer.from(text, "utf8").toString("base64");
+}
+
+test("admin overview, shares filter/sort/revoke, subdomains reclaim, and user detail", async () => {
+  const h = await createTestHarness();
+  const aliceToken = await h.issueToken("user_alice");
+  const bobToken = await h.issueToken("user_bob");
+  const adminToken = await h.issueAdminToken("admin_ops");
+
+  const s1Res = await h.apiReq("/v1/shares", {
+    method: "POST",
+    token: aliceToken,
+    body: {
+      title: "Alice Report",
+      accessMode: "public",
+      ttlDays: 30,
+      customSubdomain: "alice-hub",
+      customPath: "q1",
+      files: [
+        { path: "index.html", mediaType: "text/html", content: encodeBase64("<h1>Alice</h1>") },
+      ],
+    },
+  });
+  assert.equal(s1Res.status, 201);
+  const s1 = await s1Res.json();
+
+  h.advanceTime(5_000);
+  const s2Res = await h.apiReq("/v1/shares", {
+    method: "POST",
+    token: bobToken,
+    body: {
+      title: "Bob Secret Deck",
+      accessMode: "code",
+      ttlDays: 7,
+      files: [
+        {
+          path: "index.html",
+          mediaType: "text/html",
+          content: encodeBase64("B".repeat(500)),
+        },
+        { path: "data.json", mediaType: "application/json", content: encodeBase64('{"ok":true}') },
+      ],
+    },
+  });
+  assert.equal(s2Res.status, 201);
+  const s2 = await s2Res.json();
+
+  // Overview
+  const ovRes = await h.apiReq("/v1/admin/overview", { token: adminToken });
+  assert.equal(ovRes.status, 200);
+  const ov = await ovRes.json();
+  assert.equal(ov.activeShares, 2);
+  assert.equal(ov.claimedSubdomains, 1);
+  assert.equal(ov.activeCreators, 2);
+  assert.equal(ov.createdLast24h, 2);
+  assert.equal(ov.topUsers[0].userId, "user_bob");
+  assert.equal(ov.topUsers[1].userId, "user_alice");
+  assert.deepEqual(ov.topUsers[1].subdomains, ["alice-hub"]);
+
+  // Shares search, filter, sort, pagination
+  const sortedBySize = await (
+    await h.apiReq("/v1/admin/shares?sort=size&limit=1&offset=0", { token: adminToken })
+  ).json();
+  assert.equal(sortedBySize.total, 2);
+  assert.equal(sortedBySize.items.length, 1);
+  assert.equal(sortedBySize.items[0].slug, s2.slug);
+
+  const codeOnly = await (
+    await h.apiReq("/v1/admin/shares?accessMode=code", { token: adminToken })
+  ).json();
+  assert.equal(codeOnly.total, 1);
+  assert.equal(codeOnly.items[0].slug, s2.slug);
+
+  const bySub = await (
+    await h.apiReq("/v1/admin/shares?q=alice-hub", { token: adminToken })
+  ).json();
+  assert.equal(bySub.total, 1);
+  assert.equal(bySub.items[0].slug, s1.slug);
+
+  // User detail
+  const aliceDetail = await (
+    await h.apiReq("/v1/admin/users/user_alice", { token: adminToken })
+  ).json();
+  assert.equal(aliceDetail.ok, true);
+  assert.equal(aliceDetail.usage.activeShares, 1);
+  assert.equal(aliceDetail.subdomains.length, 1);
+  assert.equal(aliceDetail.subdomains[0].subdomain, "alice-hub");
+  assert.equal(aliceDetail.shares.length, 1);
+
+  // Subdomains list & reclaim (409 without force, 200 with force=1)
+  const subsList = await (await h.apiReq("/v1/admin/subdomains", { token: adminToken })).json();
+  assert.equal(subsList.total, 1);
+  assert.equal(subsList.items[0].activeShares, 1);
+
+  const blockedReclaim = await h.apiReq("/v1/admin/subdomains/alice-hub", {
+    method: "DELETE",
+    token: adminToken,
+  });
+  assert.equal(blockedReclaim.status, 409);
+
+  const forcedReclaim = await h.apiReq("/v1/admin/subdomains/alice-hub?force=1", {
+    method: "DELETE",
+    token: adminToken,
+  });
+  assert.equal(forcedReclaim.status, 200);
+  const forcedBody = await forcedReclaim.json();
+  assert.equal(forcedBody.reclaimed, true);
+  assert.equal(forcedBody.revokedShares, 1);
+
+  // Public visitor immediately gets 410 for revoked share
+  assert.equal((await h.publicReq(s1.slug, "/")).status, 410);
+
+  // Force revoke s2 (and verify idempotency)
+  const revoke1 = await h.apiReq(`/v1/admin/shares/${s2.slug}/revoke`, {
+    method: "POST",
+    token: adminToken,
+  });
+  assert.equal(revoke1.status, 200);
+  assert.equal((await revoke1.json()).alreadyRevoked, false);
+  assert.equal((await h.publicReq(s2.slug, "/")).status, 410);
+
+  const revoke2 = await h.apiReq(`/v1/admin/shares/${s2.slug}/revoke`, {
+    method: "POST",
+    token: adminToken,
+  });
+  assert.equal(revoke2.status, 200);
+  assert.equal((await revoke2.json()).alreadyRevoked, true);
+});
+
+test("dynamic global quotas and per-user overrides take effect immediately", async () => {
+  const h = await createTestHarness();
+  const aliceToken = await h.issueToken("user_alice");
+  const bobToken = await h.issueToken("user_bob");
+  const adminToken = await h.issueAdminToken("admin_ops");
+
+  // Update global quotas: maxShares=1, maxSubdomains=1, maxBundleFiles=2, quotaBytes=100
+  const setGlobal = await h.apiReq("/v1/admin/quotas/global", {
+    method: "PUT",
+    token: adminToken,
+    body: { maxShares: 1, maxSubdomains: 1, maxBundleFiles: 2, quotaBytes: 100 },
+  });
+  assert.equal(setGlobal.status, 200);
+  const globalJson = await setGlobal.json();
+  assert.equal(globalJson.global.effective.maxShares, 1);
+  assert.equal(globalJson.global.effective.quotaBytes, 100);
+
+  // Profile immediately reflects new global quotas
+  const bobProfile = await (await h.apiReq("/v1/profile", { token: bobToken })).json();
+  assert.equal(bobProfile.maxShares, 1);
+  assert.equal(bobProfile.quotaBytes, 100);
+  assert.equal(bobProfile.maxBundleFiles, 2);
+
+  // Bob publishes 1 share (ok), 2nd share fails with 429 too_many_shares
+  const bobS1 = await h.apiReq("/v1/shares", {
+    method: "POST",
+    token: bobToken,
+    body: {
+      title: "Bob 1",
+      files: [{ path: "index.html", mediaType: "text/html", content: encodeBase64("ok") }],
+    },
+  });
+  assert.equal(bobS1.status, 201);
+  const bobS2 = await h.apiReq("/v1/shares", {
+    method: "POST",
+    token: bobToken,
+    body: {
+      title: "Bob 2",
+      files: [{ path: "index.html", mediaType: "text/html", content: encodeBase64("ok") }],
+    },
+  });
+  assert.equal(bobS2.status, 429);
+
+  // Override Alice: maxShares=2, maxSubdomains=3, quotaBytes=1000
+  const setAlice = await h.apiReq("/v1/admin/quotas/users/user_alice", {
+    method: "PUT",
+    token: adminToken,
+    body: { maxShares: 2, maxSubdomains: 3, quotaBytes: 1000, note: "Sponsor" },
+  });
+  assert.equal(setAlice.status, 200);
+
+  const aliceProfile = await (await h.apiReq("/v1/profile", { token: aliceToken })).json();
+  assert.equal(aliceProfile.maxShares, 2);
+  assert.equal(aliceProfile.maxSubdomains, 3);
+  assert.equal(aliceProfile.quotaBytes, 1000);
+
+  // Alice can claim 2 subdomains & create 2 shares while Bob is still capped at 1
+  for (const sub of ["alice-one", "alice-two"]) {
+    const claim = await h.apiReq("/v1/subdomains", {
+      method: "POST",
+      token: aliceToken,
+      body: { subdomain: sub },
+    });
+    assert.equal(claim.status, 201);
+  }
+  for (const title of ["Alice 1", "Alice 2"]) {
+    const pub = await h.apiReq("/v1/shares", {
+      method: "POST",
+      token: aliceToken,
+      body: {
+        title,
+        files: [{ path: "index.html", mediaType: "text/html", content: encodeBase64("hello") }],
+      },
+    });
+    assert.equal(pub.status, 201);
+  }
+  // 3rd share for Alice hits her override cap of 2
+  const aliceS3 = await h.apiReq("/v1/shares", {
+    method: "POST",
+    token: aliceToken,
+    body: {
+      title: "Alice 3",
+      files: [{ path: "index.html", mediaType: "text/html", content: encodeBase64("hello") }],
+    },
+  });
+  assert.equal(aliceS3.status, 429);
+
+  // Delete Alice override -> falls back to global maxSubdomains=1 & maxShares=1
+  const delAlice = await h.apiReq("/v1/admin/quotas/users/user_alice", {
+    method: "DELETE",
+    token: adminToken,
+  });
+  assert.equal(delAlice.status, 200);
+  const aliceAfter = await (await h.apiReq("/v1/profile", { token: aliceToken })).json();
+  assert.equal(aliceAfter.maxShares, 1);
+  assert.equal(aliceAfter.maxSubdomains, 1);
+
+  const aliceSub3 = await h.apiReq("/v1/subdomains", {
+    method: "POST",
+    token: aliceToken,
+    body: { subdomain: "alice-three" },
+  });
+  assert.equal(aliceSub3.status, 429);
+
+  // Graceful read fallback when 0003 migration has not been applied yet
+  const legacyHarness = await createTestHarness({ apply0003: false });
+  const legacyToken = await legacyHarness.issueToken("user_legacy");
+  const legacyProfile = await legacyHarness.apiReq("/v1/profile", { token: legacyToken });
+  assert.equal(legacyProfile.status, 200);
+  assert.equal((await legacyProfile.json()).maxShares, 50);
 });

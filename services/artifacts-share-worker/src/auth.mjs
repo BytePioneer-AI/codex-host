@@ -2,6 +2,7 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
 
 export const SHARE_TOKEN_AUDIENCE = "codexhost-artifacts-share";
+export const SHARE_ADMIN_TOKEN_AUDIENCE = "codexhost-artifacts-share-admin";
 export const SHARE_ROOT_COOKIE_NAME = "__Host-chost_share";
 export const SHARE_SCOPED_COOKIE_NAME = "__Secure-chost_share";
 export const SHARE_COOKIE_NAME = SHARE_ROOT_COOKIE_NAME;
@@ -293,7 +294,11 @@ async function importEd25519Jwk(jwk) {
   }
 }
 
-export function createShareJwtVerifier({ fetchImpl = (input, init) => fetch(input, init) } = {}) {
+export function createShareJwtVerifier({
+  fetchImpl = (input, init) => fetch(input, init),
+  audience: defaultAudience = SHARE_TOKEN_AUDIENCE,
+  requireAdminRole: defaultRequireAdminRole = false,
+} = {}) {
   let cachedUrl = "";
   let cachedAtMs = 0;
   let cachedKeys = [];
@@ -332,7 +337,10 @@ export function createShareJwtVerifier({ fetchImpl = (input, init) => fetch(inpu
     return imported;
   }
 
-  return async function verifyShareJwt(token, { env, nowMs }) {
+  return async function verifyShareJwt(
+    token,
+    { env, nowMs, audience = defaultAudience, requireAdminRole = defaultRequireAdminRole },
+  ) {
     if (typeof token !== "string") return null;
     const parts = token.split(".");
     if (parts.length !== 3) return null;
@@ -352,7 +360,11 @@ export function createShareJwtVerifier({ fetchImpl = (input, init) => fetch(inpu
 
     if (!header || header.alg !== "EdDSA") return null;
     const expectedIssuer = getExpectedIssuer(env);
-    if (!claims || claims.iss !== expectedIssuer || claims.aud !== SHARE_TOKEN_AUDIENCE) {
+    const expectedAudience = audience || SHARE_TOKEN_AUDIENCE;
+    if (!claims || claims.iss !== expectedIssuer || claims.aud !== expectedAudience) {
+      return null;
+    }
+    if (requireAdminRole && claims.role !== "admin") {
       return null;
     }
     if (typeof claims.sub !== "string" || claims.sub.length === 0) return null;
@@ -395,6 +407,7 @@ export function createShareJwtVerifier({ fetchImpl = (input, init) => fetch(inpu
         return {
           userId: claims.sub,
           sessionId: typeof claims.sid === "string" && claims.sid.length > 0 ? claims.sid : null,
+          role: typeof claims.role === "string" && claims.role.length > 0 ? claims.role : null,
           claims,
         };
       }

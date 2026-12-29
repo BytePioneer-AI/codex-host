@@ -13,8 +13,14 @@ import {
   listUserSubdomains,
   parseCreateCustomRoute,
   parseUpdateCustomRoute,
-  resolveAccountMaxSubdomains,
 } from "./custom-domains.mjs";
+import {
+  DEFAULT_ACCOUNT_MAX_SHARES,
+  DEFAULT_ACCOUNT_QUOTA_BYTES,
+  DEFAULT_MAX_BUNDLE_BYTES,
+  DEFAULT_MAX_BUNDLE_FILES,
+  resolveEffectiveAccountQuotas,
+} from "./quotas.mjs";
 
 export {
   CUSTOM_PATH_MAX_CHARS,
@@ -30,11 +36,10 @@ export {
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: true });
 
-export const MAX_BUNDLE_BYTES = 10 * 1024 * 1024; // 10 MiB
-export const MAX_BUNDLE_FILES = 128;
+export const MAX_BUNDLE_BYTES = DEFAULT_MAX_BUNDLE_BYTES; // 10 MiB
+export const MAX_BUNDLE_FILES = DEFAULT_MAX_BUNDLE_FILES;
 export const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024; // Accommodates base64 expansion of 10 MiB bundle
-export const DEFAULT_ACCOUNT_QUOTA_BYTES = 100 * 1024 * 1024; // 100 MiB
-export const DEFAULT_ACCOUNT_MAX_SHARES = 50;
+export { DEFAULT_ACCOUNT_QUOTA_BYTES, DEFAULT_ACCOUNT_MAX_SHARES };
 export const DEFAULT_TTL_DAYS = 30;
 export const ALLOWED_TTL_DAYS = new Set([7, 30, 90]);
 const MAX_TITLE_CHARS = 120;
@@ -98,7 +103,7 @@ function decodeBase64ToBytes(raw) {
   return bytes;
 }
 
-async function readBoundedJson(request, maxBytes) {
+export async function readBoundedJson(request, maxBytes) {
   const declared = request.headers.get("content-length");
   if (declared !== null) {
     const parsed = Number.parseInt(declared, 10);
@@ -151,11 +156,14 @@ async function readBoundedJson(request, maxBytes) {
   return { data: parsed };
 }
 
-function parseBundleFiles(rawFiles) {
+function parseBundleFiles(
+  rawFiles,
+  { maxBundleBytes = MAX_BUNDLE_BYTES, maxBundleFiles = MAX_BUNDLE_FILES } = {},
+) {
   if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
     return { errorStatus: 400, error: "files_required" };
   }
-  if (rawFiles.length > MAX_BUNDLE_FILES) {
+  if (rawFiles.length > maxBundleFiles) {
     return { errorStatus: 413, error: "too_many_files" };
   }
 
@@ -206,7 +214,7 @@ function parseBundleFiles(rawFiles) {
     }
 
     totalBytes += bytes.byteLength;
-    if (totalBytes > MAX_BUNDLE_BYTES) {
+    if (totalBytes > maxBundleBytes) {
       return { errorStatus: 413, error: "bundle_too_large" };
     }
     files.push({ path: relPath, mediaType, bytes });
@@ -215,14 +223,14 @@ function parseBundleFiles(rawFiles) {
   return { files, totalBytes };
 }
 
-function getBaseDomain(env) {
+export function getBaseDomain(env) {
   return (
     (typeof env?.SHARE_BASE_DOMAIN === "string" && env.SHARE_BASE_DOMAIN.trim().toLowerCase()) ||
     "chost.page"
   );
 }
 
-function buildShareUrl(target, env) {
+export function buildShareUrl(target, env) {
   const baseDomain = getBaseDomain(env);
   if (typeof target === "string") {
     return `https://${target}.${baseDomain}/`;
@@ -237,14 +245,8 @@ function buildShareUrl(target, env) {
   return `https://${target.slug}.${baseDomain}/`;
 }
 
-function resolveAccountQuotaBytes(env) {
-  const parsed = Number.parseInt(String(env?.SHARE_ACCOUNT_QUOTA_BYTES ?? ""), 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_ACCOUNT_QUOTA_BYTES;
-}
-
-function resolveAccountMaxShares(env) {
-  const parsed = Number.parseInt(String(env?.SHARE_ACCOUNT_MAX_SHARES ?? ""), 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_ACCOUNT_MAX_SHARES;
+function computeMaxJsonBodyBytes(maxBundleBytes) {
+  return Math.max(MAX_JSON_BODY_BYTES, Math.ceil(maxBundleBytes * 1.45) + 1024 * 1024);
 }
 
 function parseTtlDays(raw, { required = false } = {}) {
@@ -340,30 +342,35 @@ export async function handleApiRequest({
     if (request.method !== "GET") {
       return jsonResponse(405, { ok: false, error: "method_not_allowed" }, { allow: "GET" });
     }
-    const [subdomains, usage] = await Promise.all([
+    const [subdomains, usage, quotas] = await Promise.all([
       listUserSubdomains(db, userId),
       getUserActiveUsage(db, userId, nowMs),
+      resolveEffectiveAccountQuotas(db, env, userId),
     ]);
     return jsonResponse(200, {
       ok: true,
       subdomains,
-      maxSubdomains: resolveAccountMaxSubdomains(env),
+      maxSubdomains: quotas.maxSubdomains,
       activeShares: usage.shareCount,
-      maxShares: resolveAccountMaxShares(env),
+      maxShares: quotas.maxShares,
       usedBytes: usage.totalBytes,
-      quotaBytes: resolveAccountQuotaBytes(env),
+      quotaBytes: quotas.quotaBytes,
+      maxBundleBytes: quotas.maxBundleBytes,
+      maxBundleFiles: quotas.maxBundleFiles,
       baseDomain: getBaseDomain(env),
     });
   }
 
   // Subdomain collection route: POST /v1/subdomains
   if (pathname === "/v1/subdomains") {
+    const quotas = await resolveEffectiveAccountQuotas(db, env, userId);
     return handleClaimSubdomain({
       request,
       env,
       db,
       userId,
       nowMs,
+      maxSubdomains: quotas.maxSubdomains,
       readSmallJson: (req) => readBoundedJson(req, MAX_SMALL_JSON_BYTES),
       jsonResponse,
     });
@@ -400,7 +407,8 @@ export async function handleApiRequest({
     }
 
     if (request.method === "POST") {
-      const body = await readBoundedJson(request, MAX_JSON_BODY_BYTES);
+      const quotas = await resolveEffectiveAccountQuotas(db, env, userId);
+      const body = await readBoundedJson(request, computeMaxJsonBodyBytes(quotas.maxBundleBytes));
       if (body.errorStatus) {
         return jsonResponse(body.errorStatus, { ok: false, error: body.error });
       }
@@ -420,16 +428,16 @@ export async function handleApiRequest({
       if (parsedRoute.errorStatus) {
         return jsonResponse(parsedRoute.errorStatus, { ok: false, error: parsedRoute.error });
       }
-      const parsedBundle = parseBundleFiles(body.data.files);
+      const parsedBundle = parseBundleFiles(body.data.files, quotas);
       if (parsedBundle.errorStatus) {
         return jsonResponse(parsedBundle.errorStatus, { ok: false, error: parsedBundle.error });
       }
 
       const usage = await getUserActiveUsage(db, userId, nowMs);
-      if (usage.shareCount >= resolveAccountMaxShares(env)) {
+      if (usage.shareCount >= quotas.maxShares) {
         return jsonResponse(429, { ok: false, error: "too_many_shares" });
       }
-      if (usage.totalBytes + parsedBundle.totalBytes > resolveAccountQuotaBytes(env)) {
+      if (usage.totalBytes + parsedBundle.totalBytes > quotas.quotaBytes) {
         return jsonResponse(413, { ok: false, error: "quota_exceeded" });
       }
 
@@ -442,6 +450,7 @@ export async function handleApiRequest({
           userId,
           subdomain: parsedRoute.customSubdomain,
           nowMs,
+          maxSubdomains: quotas.maxSubdomains,
         });
         if (subCheck.errorStatus) {
           return jsonResponse(subCheck.errorStatus, { ok: false, error: subCheck.error });
@@ -464,8 +473,8 @@ export async function handleApiRequest({
       const slug = await allocateUniqueSlug(db);
       const rev = 1;
       const uploadNonce = generateUploadNonce();
-      const maxShares = resolveAccountMaxShares(env);
-      const maxQuotaBytes = resolveAccountQuotaBytes(env);
+      const maxShares = quotas.maxShares;
+      const maxQuotaBytes = quotas.quotaBytes;
       const expiresAtMs = nowMs + parsedTtl.days * MS_PER_DAY;
       let accessCode;
       let codeSalt = null;
@@ -645,7 +654,8 @@ export async function handleApiRequest({
       return jsonResponse(404, { ok: false, error: "share_not_found" });
     }
 
-    const body = await readBoundedJson(request, MAX_JSON_BODY_BYTES);
+    const quotas = await resolveEffectiveAccountQuotas(db, env, userId);
+    const body = await readBoundedJson(request, computeMaxJsonBodyBytes(quotas.maxBundleBytes));
     if (body.errorStatus) {
       return jsonResponse(body.errorStatus, { ok: false, error: body.error });
     }
@@ -671,7 +681,7 @@ export async function handleApiRequest({
     const hasFiles = body.data.files !== undefined;
     let parsedBundle = null;
     if (hasFiles) {
-      parsedBundle = parseBundleFiles(body.data.files);
+      parsedBundle = parseBundleFiles(body.data.files, quotas);
       if (parsedBundle.errorStatus) {
         return jsonResponse(parsedBundle.errorStatus, { ok: false, error: parsedBundle.error });
       }
@@ -689,8 +699,8 @@ export async function handleApiRequest({
 
     const isCurrentlyActive = existing.expires_at === null || Number(existing.expires_at) > nowMs;
     const willBeActive = nextExpiresAtMs === null || nextExpiresAtMs > nowMs;
-    const maxShares = resolveAccountMaxShares(env);
-    const maxQuotaBytes = resolveAccountQuotaBytes(env);
+    const maxShares = quotas.maxShares;
+    const maxQuotaBytes = quotas.quotaBytes;
 
     if (willBeActive && (!isCurrentlyActive || hasFiles)) {
       const usage = await getUserActiveUsage(db, userId, nowMs);
@@ -714,6 +724,7 @@ export async function handleApiRequest({
           userId,
           subdomain: parsedRoute.customSubdomain,
           nowMs,
+          maxSubdomains: quotas.maxSubdomains,
         });
         if (subCheck.errorStatus) {
           return jsonResponse(subCheck.errorStatus, { ok: false, error: subCheck.error });

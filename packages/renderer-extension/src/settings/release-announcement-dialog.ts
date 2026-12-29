@@ -1,5 +1,8 @@
 import type { ReleaseAnnouncement, ReleaseAnnouncementContent } from "@codexhost/shared-contracts";
 
+import { CONTRIBUTORS_DATA_URL, getCachedRemoteContributorsData } from "./contributors-data.js";
+import { getInitials, getMorandiColor } from "./contributors-pool-engine.js";
+import { BUNDLED_CONTRIBUTORS_DATA } from "./contributors-snapshot.js";
 import { createRendererSettingsBrandGlyph, createRendererSettingsIcon } from "./icons.js";
 import { rendererSettingsMessages, type RendererSettingsLocale } from "./localization.js";
 import dialogCss from "./release-announcement-dialog.css";
@@ -8,6 +11,7 @@ import { sanitizeReleaseAnnouncementSvg } from "./release-announcement-svg.js";
 export const RELEASE_ANNOUNCEMENT_DIALOG_ATTRIBUTE = "data-codexhost-release-announcement-dialog";
 
 const INLINE_CODE_PATTERN = /(`+)((?:(?!\1).)+)\1/gu;
+const GITHUB_HANDLE_PATTERN = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/iu;
 
 export interface SelectedReleaseAnnouncementContent {
   readonly language: "zh" | "en";
@@ -99,6 +103,103 @@ function isSafeHttpsUrl(value: string): boolean {
   }
 }
 
+function buildContributorAvatarLookup(): ReadonlyMap<string, string> {
+  const lookup = new Map<string, string>();
+  for (const entry of BUNDLED_CONTRIBUTORS_DATA.contributors) {
+    if (isSafeHttpsUrl(entry.avatar)) {
+      lookup.set(entry.login.trim().toLowerCase(), entry.avatar);
+    }
+  }
+  const remote = getCachedRemoteContributorsData(CONTRIBUTORS_DATA_URL);
+  if (remote) {
+    for (const entry of remote.contributors) {
+      if (isSafeHttpsUrl(entry.avatar)) {
+        lookup.set(entry.login.trim().toLowerCase(), entry.avatar);
+      }
+    }
+  }
+  return lookup;
+}
+
+function resolveContributorAvatarUrl(
+  login: string,
+  avatarLookup: ReadonlyMap<string, string>,
+): string {
+  const known = avatarLookup.get(login.toLowerCase());
+  if (known && isSafeHttpsUrl(known)) return known;
+  return `https://github.com/${encodeURIComponent(login)}.png?size=48`;
+}
+
+function createContributorChips(
+  ownerDocument: Document,
+  contributors: readonly string[],
+  avatarLookup: ReadonlyMap<string, string>,
+): HTMLElement | null {
+  const chips: HTMLElement[] = [];
+
+  for (const raw of contributors) {
+    const name = raw.trim().replace(/^@+/u, "");
+    if (!name) continue;
+
+    const isGitHubHandle = GITHUB_HANDLE_PATTERN.test(name);
+    const chip = isGitHubHandle
+      ? ownerDocument.createElement("a")
+      : ownerDocument.createElement("span");
+    chip.className = "release-announcement__contributor-chip";
+    if (chip instanceof HTMLAnchorElement) {
+      chip.href = `https://github.com/${encodeURIComponent(name)}`;
+      chip.target = "_blank";
+      chip.rel = "noopener noreferrer";
+    }
+
+    const avatar = ownerDocument.createElement("span");
+    avatar.className = "release-announcement__contributor-avatar";
+    avatar.setAttribute("aria-hidden", "true");
+    avatar.style.background = getMorandiColor(name);
+
+    const initial = ownerDocument.createElement("span");
+    initial.className = "release-announcement__contributor-initial";
+    initial.setAttribute("aria-hidden", "true");
+    initial.textContent = getInitials(name);
+    avatar.append(initial);
+
+    if (isGitHubHandle) {
+      const img = ownerDocument.createElement("img");
+      img.className = "release-announcement__contributor-avatar-img";
+      img.alt = "";
+      img.setAttribute("loading", "lazy");
+      img.setAttribute("decoding", "async");
+      img.setAttribute("referrerpolicy", "no-referrer");
+      img.draggable = false;
+      img.addEventListener("load", () => {
+        img.classList.add("is-loaded");
+      });
+      img.addEventListener("error", () => {
+        img.remove();
+      });
+      img.src = resolveContributorAvatarUrl(name, avatarLookup);
+      avatar.append(img);
+      if (img.complete && img.naturalWidth > 0) {
+        img.classList.add("is-loaded");
+      }
+    }
+
+    const label = ownerDocument.createElement("span");
+    label.className = "release-announcement__contributor-name";
+    label.textContent = name;
+
+    chip.append(avatar, label);
+    chips.push(chip);
+  }
+
+  if (chips.length === 0) return null;
+
+  const container = ownerDocument.createElement("div");
+  container.className = "release-announcement__theme-contributors";
+  container.append(...chips);
+  return container;
+}
+
 /** Mount and open the release announcement modal in an isolated top-layer Shadow DOM. */
 export function openReleaseAnnouncementDialog(
   options: ReleaseAnnouncementDialogOptions,
@@ -184,9 +285,14 @@ export function openReleaseAnnouncementDialog(
 
   const themes = ownerDocument.createElement("div");
   themes.className = "release-announcement__themes";
+  const avatarLookup = buildContributorAvatarLookup();
   for (const [themeIndex, theme] of content.themes.entries()) {
     const card = ownerDocument.createElement("article");
-    const contributorsText = formatReleaseAnnouncementContributors(theme.contributors);
+    const contributorsElement = createContributorChips(
+      ownerDocument,
+      theme.contributors,
+      avatarLookup,
+    );
     const sanitizedVisual = theme.visualSvg
       ? sanitizeReleaseAnnouncementSvg(theme.visualSvg, ownerDocument, {
           idPrefix: `codexhost-ra-svg-${themeIndex}-`,
@@ -213,11 +319,8 @@ export function openReleaseAnnouncementDialog(
       appendInlineCode(ownerDocument, themeBody, theme.body);
 
       copy.append(themeTitle, themeBody);
-      if (contributorsText) {
-        const contributors = ownerDocument.createElement("span");
-        contributors.className = "release-announcement__theme-contributors";
-        contributors.textContent = contributorsText;
-        copy.append(contributors);
+      if (contributorsElement) {
+        copy.append(contributorsElement);
       }
 
       card.append(media, copy);
@@ -242,11 +345,8 @@ export function openReleaseAnnouncementDialog(
       heading.append(themeTitle);
       themeHeader.append(heading);
 
-      if (contributorsText) {
-        const contributors = ownerDocument.createElement("span");
-        contributors.className = "release-announcement__theme-contributors";
-        contributors.textContent = contributorsText;
-        themeHeader.append(contributors);
+      if (contributorsElement) {
+        themeHeader.append(contributorsElement);
       }
 
       const themeBody = ownerDocument.createElement("p");

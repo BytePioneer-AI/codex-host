@@ -1,7 +1,7 @@
 import { appendFile, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { TranscriptLedger } from "../src/transcript-ledger.js";
 
@@ -146,4 +146,56 @@ it("rebuilds all summaries and discards fragments after truncation or inode repl
   await rename(file, file + ".old");
   await writeFile(file, start(1, "new") + filler);
   expect(await ledger.sync()).toMatchObject({ pending: true, latest: { stepIndex: 119 } });
+});
+
+it("preserves invocation counts for identical daemon commands", async () => {
+  await writeFile(
+    file,
+    row(1, "PLANNER_RESPONSE", "", [
+      { name: "run_command", args: { CommandLine: "npm run dev", IsDaemon: true } },
+      { name: "run_command", args: { CommandLine: "npm run dev", IsDaemon: true } },
+    ]) +
+      start(2, "dev-1", "npm run dev") +
+      start(3, "dev-2", "npm run dev"),
+  );
+  expect((await ledger.sync())?.pending).toBe(false);
+  await appendFile(file, start(4, "dev-3", "npm run dev"));
+  expect((await ledger.sync())?.pending).toBe(true);
+});
+
+it("resets history when bigint inode changes even if IEEE-754 Number values collide", async () => {
+  const firstContent = Buffer.from(start(1, "old"));
+  const secondContent = Buffer.from(row(0, "USER_INPUT", " ".repeat(firstContent.length)));
+  let currentContent = firstContent;
+  let currentIno = 9007199254740992n;
+
+  vi.resetModules();
+  vi.doMock("node:fs/promises", () => ({
+    open: async () => ({
+      stat: async (opts?: { bigint?: boolean }) =>
+        opts?.bigint
+          ? { dev: 1n, ino: currentIno, size: BigInt(currentContent.length) }
+          : { dev: 1, ino: Number(currentIno), size: currentContent.length },
+      read: async (target: Buffer, offset: number, length: number, position: number) => {
+        const bytesRead = currentContent.copy(target, offset, position, position + length);
+        return { bytesRead, buffer: target };
+      },
+      close: async () => {},
+    }),
+  }));
+  try {
+    const { TranscriptLedger: MockedLedger } = await import("../src/transcript-ledger.js");
+    const mocked = new MockedLedger(file);
+    try {
+      expect(await mocked.sync()).toMatchObject({ pending: true, latest: { stepIndex: 1 } });
+      currentContent = secondContent;
+      currentIno = 9007199254740993n;
+      expect(await mocked.sync()).toMatchObject({ pending: false, latest: { stepIndex: 0 } });
+    } finally {
+      mocked.close();
+    }
+  } finally {
+    vi.doUnmock("node:fs/promises");
+    vi.resetModules();
+  }
 });

@@ -38,7 +38,7 @@ function argument(value: unknown): string {
 class SessionHistory {
   latest: Step | undefined;
   planner: Step | undefined;
-  readonly daemonCommands = new Set<string>();
+  readonly daemonCommands = new Map<string, number>();
   readonly backgroundTasks = new Map<string, Task>();
   readonly completedTaskIds = new Set<string>();
 
@@ -69,7 +69,7 @@ class SessionHistory {
         if (!command) continue;
         const flag = args.IsDaemon ?? args.isDaemon;
         if (flag === true || argument(flag).toLowerCase() === "true") {
-          this.daemonCommands.add(command);
+          this.daemonCommands.set(command, (this.daemonCommands.get(command) ?? 0) + 1);
         } else {
           this.daemonCommands.delete(command);
         }
@@ -100,10 +100,14 @@ class SessionHistory {
         const daemon =
           !isSchedule &&
           description &&
-          [...this.daemonCommands].find(
+          [...this.daemonCommands.keys()].find(
             (command) => command.startsWith(description) || description.startsWith(command),
           );
-        if (daemon) this.daemonCommands.delete(daemon);
+        if (daemon) {
+          const remaining = (this.daemonCommands.get(daemon) ?? 1) - 1;
+          if (remaining > 0) this.daemonCommands.set(daemon, remaining);
+          else this.daemonCommands.delete(daemon);
+        }
         this.backgroundTasks.set(id, { startedStep: stepIndex, isSchedule, isDaemon: !!daemon });
         this.completedTaskIds.delete(id);
       }
@@ -147,7 +151,7 @@ class SessionHistory {
 
 /** One cursor per native Session. File handles are scoped to a single sync, including cold scans. */
 export class TranscriptLedger {
-  #fileIdentity: { dev: number; ino: number } | undefined;
+  #fileIdentity: { dev: bigint; ino: bigint } | undefined;
   #byteOffset = 0;
   #fragments: Buffer[] = [];
   #history = new SessionHistory();
@@ -174,7 +178,9 @@ export class TranscriptLedger {
     });
     if (!file) return null;
     try {
-      const { dev, ino, size } = await file.stat();
+      const stat = await file.stat({ bigint: true });
+      const { dev, ino } = stat;
+      const size = Number(stat.size);
       if (
         this.#fileIdentity?.dev !== dev ||
         this.#fileIdentity.ino !== ino ||

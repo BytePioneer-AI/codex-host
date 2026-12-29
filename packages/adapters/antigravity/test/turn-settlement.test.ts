@@ -219,3 +219,53 @@ it.each(["stop", "steer", "tool"])("discards in-flight results after %s", async 
   expect(state.observed).toEqual([]);
   expect(state.settled).toBe(0);
 });
+
+it("allows new usage to re-trigger verification after retries exhaust or canSettle returns false", async () => {
+  const exhausted = setup(reply(1));
+  exhausted.send();
+  await vi.runAllTimersAsync();
+  expect(exhausted.state.settled).toBe(0);
+  exhausted.state.disk = reply(2);
+  exhausted.turn.onEvent(usage);
+  await vi.runAllTimersAsync();
+  expect(exhausted.state.settled).toBe(1);
+
+  const gated = setup(reply(1));
+  gated.state.disk = reply(2);
+  gated.state.blocked.add("tool");
+  gated.send();
+  await vi.runAllTimersAsync();
+  expect(gated.state.settled).toBe(0);
+  gated.state.blocked.clear();
+  gated.turn.onEvent(usage);
+  await vi.runAllTimersAsync();
+  expect(gated.state.settled).toBe(1);
+});
+
+it("recovers safely from a failed baseline read without settling on stale or missing transcripts", async () => {
+  const recovered = setup(reply(1));
+  recovered.state.blocked.add("old");
+  recovered.turn.startTurn(Promise.resolve(undefined));
+  recovered.state.read = () => Promise.reject(new Error("EACCES"));
+  recovered.send();
+  await vi.advanceTimersByTimeAsync(350);
+  expect(recovered.state.settled).toBe(0);
+
+  recovered.state.read = () =>
+    Promise.resolve({ ...recovered.state.disk!, completedTaskIds: ["old"] });
+  recovered.state.disk = reply(1);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(recovered.state.observed).toEqual(["old"]);
+  expect(recovered.state.blocked.size).toBe(0);
+  expect(recovered.state.settled).toBe(0);
+
+  recovered.state.disk = reply(2);
+  await vi.runAllTimersAsync();
+  expect(recovered.state.settled).toBe(1);
+
+  const missing = setup(null);
+  missing.turn.startTurn(Promise.resolve(undefined));
+  missing.send();
+  await vi.runAllTimersAsync();
+  expect(missing.state.settled).toBe(0);
+});

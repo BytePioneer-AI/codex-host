@@ -105,6 +105,16 @@ export class TurnSettlement {
     this.#timer = undefined;
   }
 
+  #stopVerification(check: Verification): void {
+    if (
+      check.generation === this.#generation &&
+      this.#phase.kind === "awaiting_verification" &&
+      this.#phase.generation === check.generation
+    ) {
+      this.#phase = { kind: "streaming", output: "text" };
+    }
+  }
+
   #schedule(
     signal: Verification["signal"],
     delay: number,
@@ -119,6 +129,7 @@ export class TurnSettlement {
     if (signal === "usage") this.#phase = check;
     this.#timer = setTimeout(() => {
       if (check.generation !== this.#generation) return;
+      this.#timer = undefined;
       this.#phase = check;
       void this.#verify(check, attempt, previous);
     }, delay);
@@ -131,7 +142,7 @@ export class TurnSettlement {
     previous?: TranscriptSnapshot | null,
   ): Promise<void> {
     const baseline = await this.#baseline;
-    if (check.generation !== this.#generation || baseline === undefined) return;
+    if (check.generation !== this.#generation) return;
     const snapshot = await this.options.sync().catch(() => undefined);
     if (check.generation !== this.#generation) return;
     if (snapshot !== null) this.#requiresTranscript = true;
@@ -144,8 +155,15 @@ export class TurnSettlement {
     const retry = () => {
       if (delay !== undefined) {
         this.#schedule(check.signal, delay, attempt + 1, snapshot);
+      } else {
+        this.#stopVerification(check);
       }
     };
+    if (baseline === undefined) {
+      this.#requiresTranscript = true;
+      if (snapshot) this.#baseline = Promise.resolve(snapshot);
+      return retry();
+    }
     if (!snapshot) {
       // ENOENT throughout the turn is distinct from an unreadable or disappearing file.
       if (delay !== undefined || this.#requiresTranscript || baseline || check.signal === "quiet") {
@@ -154,14 +172,20 @@ export class TurnSettlement {
     } else {
       const { planner, latest } = snapshot;
       if (!planner || planner.stepIndex <= (baseline?.latest?.stepIndex ?? -1)) return retry();
-      if (planner.hasToolCalls || planner.status !== "DONE") return;
+      if (planner.hasToolCalls || planner.status !== "DONE") {
+        this.#stopVerification(check);
+        return;
+      }
       if (snapshot.pending || snapshot.incomplete) return retry();
       // Allow a trailing system notification time to produce another planner step.
       if (latest?.type === "SYSTEM_MESSAGE" && previous?.latest?.stepIndex !== latest.stepIndex) {
         return retry();
       }
     }
-    if (!this.options.canSettle() || check.generation !== this.#generation) return;
+    if (!this.options.canSettle() || check.generation !== this.#generation) {
+      this.#stopVerification(check);
+      return;
+    }
     this.#invalidate();
     this.#phase = { kind: "settled" };
     this.options.onSettled();

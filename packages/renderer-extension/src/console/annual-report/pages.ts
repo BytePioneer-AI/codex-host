@@ -199,17 +199,6 @@ function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElem
     ),
   );
 
-  const activeMachines = (report.machines ?? []).filter((m) => m.requests > 0 || m.tokens > 0);
-  const machineStamp =
-    activeMachines.length >= 2
-      ? h(
-          document,
-          "span",
-          { className: "ar-postal-stamp" },
-          `Peer Hub · ${fill(ctx.messages.machinesStamp, { count: activeMachines.length })}`,
-        )
-      : null;
-
   return h(
     document,
     "section",
@@ -235,9 +224,6 @@ function renderTicketPage(document: Document, opts: RenderPageOptions): HTMLElem
         "pines-orange",
         "ar-stamp-pair--inline",
       ),
-      machineStamp
-        ? h(document, "div", { className: "ar-ticket-footer__center" }, machineStamp)
-        : null,
       h(
         document,
         "span",

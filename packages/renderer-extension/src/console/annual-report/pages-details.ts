@@ -26,7 +26,6 @@ import {
 import {
   SCRAPBOOK_HARNESS_COLORS,
   canDisplayUsd,
-  displayMachineLabel,
   displayProjectLabel,
   displaySessionTitle,
   formatAnnualDuration,
@@ -873,22 +872,6 @@ export function renderCollaborationPage(document: Document, opts: RenderPageOpti
       ),
     );
   }
-  const activeMachines = (report.machines ?? []).filter((m) => m.requests > 0 || m.tokens > 0);
-  if (v.showMachines && activeMachines.length >= 2) {
-    const sum = activeMachines.reduce((acc, m) => acc + (m.tokens || m.requests), 0);
-    for (let idx = 0; idx < Math.min(3, activeMachines.length); idx++) {
-      const m = activeMachines[idx]!;
-      const share = sum > 0 ? ((m.tokens || m.requests) / sum) * 100 : 0;
-      chips.push(
-        h(
-          document,
-          "span",
-          { className: "ar-relay-chip is-machine" },
-          `${displayMachineLabel(m.label, idx, privacy, ctx)} · ${formatAnnualPercent(share, 0)}`,
-        ),
-      );
-    }
-  }
   const chipsRow =
     chips.length > 0 ? h(document, "div", { className: "ar-relay-chips" }, ...chips) : null;
 
@@ -900,12 +883,9 @@ export function renderCollaborationPage(document: Document, opts: RenderPageOpti
     : fill(ctx.messages.polaroidWeekend, {
         rate: formatAnnualPercent(classification.weekendRatioPercent, 0),
       });
-  const polaroidLine2 =
-    activeMachines.length >= 2
-      ? fill(ctx.messages.polaroidMachines, { count: activeMachines.length })
-      : fill(ctx.messages.polaroidWeekend, {
-          rate: formatAnnualPercent(classification.weekendRatioPercent, 0),
-        });
+  const polaroidLine2 = fill(ctx.messages.polaroidWeekend, {
+    rate: formatAnnualPercent(classification.weekendRatioPercent, 0),
+  });
 
   const polaroid = h(
     document,

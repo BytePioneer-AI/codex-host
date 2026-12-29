@@ -192,17 +192,48 @@ export function resolvePrivacyFooter(
 
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
+function maskTokenMiddle(segment: string): string {
+  const chars = Array.from(segment.trim());
+  const len = chars.length;
+  if (len === 0) return "";
+  if (len === 1) return "*";
+  if (len === 2) return `${chars[0]}*`;
+  if (len === 3) return `${chars[0]}*${chars[2]}`;
+  if (len === 4) return `${chars[0]}**${chars[3]}`;
+  if (len <= 6) return `${chars[0]}***${chars[len - 1]}`;
+  return `${chars.slice(0, 2).join("")}***${chars.slice(-2).join("")}`;
+}
+
+/**
+ * Masks the middle characters of a project, machine, or session name with `*`
+ * so privacy-protected shares look unmistakably redacted rather than placeholder text.
+ */
+export function maskMiddleName(raw: string): string {
+  const normalized = raw.replace(/\s+/gu, " ").trim();
+  if (!normalized) return "";
+  if (normalized.includes("/") && !normalized.includes(" ")) {
+    const parts = normalized.split("/").filter((part) => part.length > 0);
+    if (parts.length >= 2) {
+      return parts.map((part) => maskTokenMiddle(part)).join("/");
+    }
+  }
+  return maskTokenMiddle(normalized);
+}
+
 export function displayProjectLabel(
   rawProject: string,
   index: number,
   privacy: AnnualReportPrivacy,
   ctx: AnnualReportFormatContext,
 ): string {
+  const resolved = ctx.projectName(rawProject);
   if (privacy.maskNames) {
+    const masked = maskMiddleName(resolved);
+    if (masked) return masked;
     const letter = LETTERS[index] ?? `#${index + 1}`;
     return `${ctx.messages.maskedProjectPrefix} ${letter}`;
   }
-  return ctx.projectName(rawProject);
+  return resolved;
 }
 
 export function displaySessionTitle(
@@ -211,10 +242,14 @@ export function displaySessionTitle(
   privacy: AnnualReportPrivacy,
   ctx: AnnualReportFormatContext,
 ): string {
-  if (privacy.maskNames || !rawTitle?.trim()) {
+  const trimmed = rawTitle?.trim();
+  if (!trimmed) {
     return `${ctx.messages.maskedSessionPrefix} #${index + 1}`;
   }
-  return rawTitle.trim();
+  if (privacy.maskNames) {
+    return maskMiddleName(trimmed) || `${ctx.messages.maskedSessionPrefix} #${index + 1}`;
+  }
+  return trimmed;
 }
 
 export function displayMachineLabel(
@@ -224,7 +259,7 @@ export function displayMachineLabel(
   ctx: AnnualReportFormatContext,
 ): string {
   if (privacy.maskNames) {
-    return `${ctx.messages.maskedMachinePrefix} #${index + 1}`;
+    return maskMiddleName(rawLabel) || `${ctx.messages.maskedMachinePrefix} #${index + 1}`;
   }
   return rawLabel;
 }

@@ -36,6 +36,7 @@ import {
   formatAnnualTokens,
   formatAnnualUsd,
   formatHeroVolume,
+  maskMiddleName,
   resolveArchetypeDisplay,
   resolveJournalTitle,
   resolvePrivacyFooter,
@@ -540,7 +541,7 @@ export function renderGroupChatPage(document: Document, opts: RenderPageOptions)
     ? speaker.harness
       ? ctx.harnessName(speaker.harness)
       : privacy.maskNames
-        ? `${ctx.messages.maskedSessionPrefix} #1`
+        ? maskMiddleName(speaker.name) || `${ctx.messages.maskedSessionPrefix} #1`
         : speaker.name
     : ctx.harnessName(report.byHarness[0]?.harness ?? "codex");
   const speakerVariant = speaker?.harness

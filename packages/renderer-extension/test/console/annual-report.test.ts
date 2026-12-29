@@ -26,6 +26,7 @@ import {
 import { buildAnnualPageExportCss } from "../../src/console/annual-report/export-page-image.js";
 import {
   buildAnnualPagePlan,
+  maskMiddleName,
   type AnnualReportFormatContext,
 } from "../../src/console/annual-report/model.js";
 import { consoleMessages } from "../../src/console/messages.js";
@@ -574,7 +575,7 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       dialog.open(2026);
       await flushMicrotasks();
 
-      // Switch to combined All Machines scope so multi-machine chips ("工作设备 #1") are rendered
+      // Switch to combined All Machines scope so multi-machine chips are rendered
       dialog.element.querySelector<HTMLButtonElement>('[data-annual-host="all"]')?.click();
 
       // Enable both privacy shields
@@ -596,9 +597,11 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
         expect(text).not.toContain("Confidential Gateway Rewrite");
         expect(text).not.toContain("Alice-MacBook-Pro");
         expect(text).not.toContain("Studio-Vault");
-        if (text.includes("核心项目 A")) sawMaskedProject = true;
-        if (text.includes("史诗战役 #1")) sawMaskedSession = true;
-        if (text.includes("工作设备 #1")) sawMaskedMachine = true;
+        expect(text).not.toContain("核心项目 A");
+        expect(text).not.toContain("远端主机 A");
+        if (text.includes("se***po")) sawMaskedProject = true;
+        if (text.includes("Co***te")) sawMaskedSession = true;
+        if (text.includes("Al***ro") || text.includes("St***lt")) sawMaskedMachine = true;
       }
       expect(sawMaskedProject).toBe(true);
       expect(sawMaskedSession).toBe(true);
@@ -805,7 +808,8 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     expect(privacyText).not.toContain("$");
     expect(privacyText).not.toContain("secret-alpha-repo");
     expect(privacyText).not.toContain("billing-core");
-    expect(privacyText).toContain("核心项目 A");
+    expect(privacyText).not.toContain("核心项目 A");
+    expect(privacyText).toContain("se***po");
     expect(privacyText).toContain("多核调度官");
     expect(privacyText).toContain("金额与项目名已自动隐藏 · 可放心分享");
 
@@ -1160,9 +1164,18 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     expect(html).toContain("ars-curtain");
     expect(html).toContain('data-ars-mode="scroll"');
     expect(html).toContain("github.com/BytePioneer-AI/codex-host");
-    // Shows $ spend flex while masking private repo names
+    // Shows $ spend flex while masking private repo names with middle asterisks
     expect(html).toContain("$1,842");
     expect(html).not.toContain("secret-alpha-repo");
+    expect(html).not.toContain("核心项目 A");
+    expect(html).toContain("w**k/se***po");
+    expect(maskMiddleName("study/codex-host")).toBe("s***y/co***st");
+    expect(maskMiddleName("protocol_device")).toBe("pr***ce");
+    expect(maskMiddleName("codex+")).toBe("c***+");
+    expect(maskMiddleName("美VPS")).toBe("美**S");
+    expect(maskMiddleName("home")).toBe("h**e");
+    expect(maskMiddleName("主机")).toBe("主*");
+    expect(maskMiddleName("a")).toBe("*");
 
     const claimedSubdomains: string[] = [];
     const publishedPayloads: unknown[] = [];

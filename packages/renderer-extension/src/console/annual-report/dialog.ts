@@ -19,7 +19,12 @@ import {
   type AnnualReportRequestFn,
   type AnnualScopeView,
 } from "./multi-host.js";
-import type { AnnualReportFormatContext, AnnualReportPrivacy, AnnualReportTheme } from "./model.js";
+import {
+  maskMiddleName,
+  type AnnualReportFormatContext,
+  type AnnualReportPrivacy,
+  type AnnualReportTheme,
+} from "./model.js";
 import { renderAnnualReportStoryPage } from "./pages.js";
 
 export type { AnnualReportHostTarget, AnnualReportRequestFn } from "./multi-host.js";
@@ -425,6 +430,8 @@ export function createAnnualReportDialog(
       return hostId === LOCAL_ANNUAL_HOST_ID ? rawLabel || messages.hostLocal : rawLabel;
     }
     if (hostId === LOCAL_ANNUAL_HOST_ID) return messages.hostLocal;
+    const masked = maskMiddleName(rawLabel);
+    if (masked) return masked;
     const letter = String.fromCharCode(65 + (remoteIndex % 26));
     return locale.toLowerCase().startsWith("zh") ? `远端主机 ${letter}` : `Remote Host ${letter}`;
   }

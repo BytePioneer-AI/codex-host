@@ -572,8 +572,8 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
       createSwitchRow(
         zh ? "脱敏项目与设备名" : "Mask project & machine names",
         zh
-          ? "默认开启：真实仓库名显示为「核心项目 A/B/C」，保护私密项目"
-          : "Recommended: replaces repo paths with Core Project A/B/C",
+          ? "默认开启：仓库与设备名中间以 * 遮盖（如 co***st），保留真实感并保护隐私"
+          : "Recommended: masks middle characters with * (e.g. co***st) to stay authentic yet private",
         privacy.maskNames,
         "maskNames",
         () => {

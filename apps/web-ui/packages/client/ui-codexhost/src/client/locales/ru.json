@@ -65,6 +65,7 @@
   "createWorkspace.startWithoutFolder": "Начать без папки",
   "createWorkspace.submit": "Создать область",
   "createWorkspace.submitProjectless": "Начать чат",
+  "createWorkspace.switchDrive": "Сменить диск",
   "createWorkspace.switchHost": "Сменить Host",
   "createWorkspace.switchToLocal": "Перейти на «Этот компьютер»",
   "createWorkspace.thisComputer": "Этот компьютер",

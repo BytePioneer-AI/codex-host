@@ -3,6 +3,7 @@ import { createDeepSeekAuth } from "./auth.js";
 import { createDshUsageStatistics } from "./modern/usage-statistics.js";
 import { deepSeekHarnessCommandCatalog } from "./harness-commands.js";
 
+import { sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
 import type {
   HarnessAdapter,
   HarnessAuthCapability,
@@ -42,6 +43,31 @@ const DEEPSEEK_HARNESS_ID = harnessIdSchema.parse("deepseek-harness");
 const EXTERNAL_MODERN_WEB_MESSAGE =
   "检测到配置的端点上已有 DeepSeek Harness Modern Web 实例，但当前 codexhost 实例没有其认证凭据。请关闭该 DSH Web 实例，然后重新运行连接诊断。\nA DeepSeek Harness Modern Web instance is listening at the configured endpoint, but this codexhost instance does not have its authentication credentials. Close that DSH Web instance, then run connection diagnostics again.";
 
+const MAX_CLEANUP_DIAGNOSTIC_LENGTH = 400;
+
+function cleanupFailureDiagnostic(error: unknown): string {
+  const parts: string[] = [];
+  const visit = (value: unknown, depth: number): void => {
+    if (depth > 4) return;
+    if (value instanceof AggregateError) {
+      for (const item of value.errors) visit(item, depth + 1);
+      return;
+    }
+    if (value instanceof Error) {
+      parts.push(value.message);
+      const diagnostic = Reflect.get(value, "diagnostic");
+      if (typeof diagnostic === "string" && diagnostic) parts.push(diagnostic);
+      if (value.cause !== undefined) visit(value.cause, depth + 1);
+      return;
+    }
+    parts.push(String(value));
+  };
+  visit(error, 0);
+  const sanitized = sanitizeDiagnosticTail(parts.join(" | ")).replace(/\s+/gu, " ").trim();
+  return sanitized.length <= MAX_CLEANUP_DIAGNOSTIC_LENGTH
+    ? sanitized
+    : `${sanitized.slice(0, MAX_CLEANUP_DIAGNOSTIC_LENGTH - 3)}...`;
+}
 export interface DeepSeekHarnessAdapterOptions {
   readonly command?: string;
   readonly endpoint?: string;
@@ -576,8 +602,8 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
     const previous = this.#retiring ?? Promise.resolve();
     const retiring = previous
       .then(() =>
-        this.#closeForReplacement(owner).catch(() => {
-          this.#recordCleanupFailure();
+        this.#closeForReplacement(owner).catch((error: unknown) => {
+          this.#recordCleanupFailure(error);
         }),
       )
       .finally(() => {
@@ -643,19 +669,21 @@ export class DeepSeekHarnessAdapter implements HarnessAdapter {
   async #closeFailedCandidate(owner: DelegateOwner): Promise<DelegateSelectionError | undefined> {
     try {
       await this.#closeForReplacement(owner);
-    } catch {
-      return this.#recordCleanupFailure();
+    } catch (error) {
+      return this.#recordCleanupFailure(error);
     } finally {
       if (this.#candidate === owner) this.#candidate = undefined;
     }
   }
 
-  #recordCleanupFailure(): DelegateSelectionError {
+  #recordCleanupFailure(error?: unknown): DelegateSelectionError {
+    const diagnostic = error === undefined ? "" : cleanupFailureDiagnostic(error);
     const failure: HarnessError = {
       code: "internalError",
       message: "DeepSeek Harness selection cleanup did not complete",
       retryable: false,
       stage: "cleanup",
+      ...(diagnostic ? { diagnostic } : {}),
     };
     this.#cleanupFailed = true;
     if (!this.#closed) this.#terminalFailure ??= failure;

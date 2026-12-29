@@ -66,6 +66,24 @@ export function isRemoteCatalogIconUrl(url: string | null | undefined): boolean 
   return true;
 }
 
+/** Covers the first screens of the list; the Host serves no icon above 128 KiB. */
+const MAX_KEPT_ICONS = 32;
+const keptIcons = new Map<string, HTMLImageElement>();
+
+/** Holds on to a loaded remote icon, so a card that mounts again paints it in its first frame. */
+export function keepLoadedIcon(url: string): void {
+  if (!isRemoteCatalogIconUrl(url) || keptIcons.has(url)) return;
+  if (keptIcons.size >= MAX_KEPT_ICONS) return;
+  const image = new Image();
+  image.src = url;
+  keptIcons.set(url, image);
+}
+
+/** Whether a mounting icon can start on its image: it was kept, or its data is right here. */
+export function isIconAtHand(url: string): boolean {
+  return keptIcons.has(url) || !isRemoteCatalogIconUrl(url);
+}
+
 type VisibilityCallback = () => void;
 
 let sharedObserver: IntersectionObserver | null = null;

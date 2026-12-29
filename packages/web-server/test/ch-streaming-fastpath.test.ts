@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import { NATIVE_CODEX_GOAL_METHOD, type ClientSnapshotOptions } from "@codexhost/shared-contracts";
+import { ChRealtime, type ChRealtimeThreadTrigger } from "../src/ch-realtime.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import type { ChThread, ChTurn } from "../src/ch-thread-view.ts";
 import { PeerChHostClient, type PeerChTransport } from "../src/peer-ch-host-client.ts";
@@ -1124,4 +1125,348 @@ it("RemoteSessions followPeer delivers cached SWR frame immediately, cancels on 
   assert.deepEqual(ops, [{ kind: "prompt", text: "Fast peer message" }]);
   assert.equal(statusBroadcasts.length, 0);
   swrFollow.close();
+});
+
+it("auto-registers item/started agentMessage on offset 0 and buffers in-flight deltas without snapshot starvation", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-live-delta-autostart-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = new DeltaFakeChChannel();
+  const row = host.add("thread-autostart", root, "AutoStart Thread");
+  row.status = { type: "active" };
+  row.turns = [
+    {
+      id: "turn-1",
+      status: "inProgress",
+      items: [
+        { id: "u-1", type: "userMessage", content: [{ type: "text", text: "Stream after tools" }] },
+        {
+          id: "c-1",
+          type: "commandExecution",
+          command: "echo done",
+          cwd: root,
+          aggregatedOutput: "done\n",
+          exitCode: 0,
+          status: "completed",
+        },
+      ],
+    },
+  ];
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  const streams = new CapturingStreams();
+  sessions.register(rpc, streams);
+
+  const follow = await openStream(t, streams, "session/follow", {
+    address: { sessionId: row.id },
+    assistantStream: true,
+  });
+  await settle();
+  const snapshotsAfterOpen = host.snapshots;
+  follow.frames.length = 0;
+
+  // 1. Brand-new agentMessage announced via item/started hits O(1) fastpath on token 0 with 0 snapshots.
+  const finalItem = { id: "a-new", type: "agentMessage", text: "" };
+  row.turns[0]!.items.push(finalItem);
+  host.changed(row.id, "item/started");
+  const tokens = ["First ", "second ", "third ", "fourth."];
+  let offset = 0;
+  for (const tok of tokens) {
+    finalItem.text += tok;
+    host.changed(row.id, "item/agentMessage/delta");
+    host.emitDelta({
+      threadId: row.id,
+      turnId: "turn-1",
+      itemId: "a-new",
+      kind: "text",
+      offset,
+      delta: tok,
+    });
+    offset += tok.length;
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+  }
+  await new Promise<void>((resolve) => setTimeout(resolve, 130));
+  assert.equal(
+    host.snapshots,
+    snapshotsAfterOpen,
+    "item/started + streaming text deltas must require 0 /v1/snapshot calls",
+  );
+  const streamed = follow.frames
+    .filter((f) => f.type === "assistant-stream")
+    .map((f) => (f.frame as { chunk?: { type?: string; text?: string } } | undefined)?.chunk)
+    .filter(
+      (c): c is { type: string; text: string } =>
+        c?.type === "text-delta" && typeof c.text === "string",
+    )
+    .map((c) => c.text)
+    .join("");
+  assert.equal(streamed, "First second third fourth.");
+
+  // 2. Deltas arriving while a structural snapshot is in flight are buffered and replayed by offset
+  //    (with overlap trimming) instead of triggering a follow-up snapshot loop.
+  const gate = Promise.withResolvers<void>();
+  let snapHasStarted = false;
+  t.after(() => gate.resolve());
+  host.delaySnapshot = async () => {
+    snapHasStarted = true;
+    await gate.promise;
+  };
+  const snapsBeforeStructural = host.snapshots;
+  // Trigger a structural reconcile (e.g. a prior tool completed)
+  host.changed(row.id, "item/completed");
+  await waitFor(() => snapHasStarted);
+
+  // Snapshot captures text up through " Fifth", while " Sixth" arrives after snapshot started.
+  const fifth = " Fifth";
+  const sixth = " Sixth";
+  finalItem.text += fifth;
+  host.changed(row.id, "item/agentMessage/delta");
+  host.emitDelta({
+    threadId: row.id,
+    turnId: "turn-1",
+    itemId: "a-new",
+    kind: "text",
+    offset,
+    delta: fifth,
+  });
+  offset += fifth.length;
+
+  // Release snapshot (which now includes `fifth`), while `sixth` was buffered in flight.
+  finalItem.text += sixth;
+  host.changed(row.id, "item/agentMessage/delta");
+  host.emitDelta({
+    threadId: row.id,
+    turnId: "turn-1",
+    itemId: "a-new",
+    kind: "text",
+    offset,
+    delta: sixth,
+  });
+  offset += sixth.length;
+
+  host.delaySnapshot = undefined;
+  gate.resolve();
+  await new Promise<void>((resolve) => setTimeout(resolve, 150));
+
+  assert.equal(
+    host.snapshots,
+    snapsBeforeStructural + 1,
+    "buffered in-flight deltas must replay by offset with 0 follow-up snapshots",
+  );
+  const streamedAfterReplay = follow.frames
+    .filter((f) => f.type === "assistant-stream")
+    .map((f) => (f.frame as { chunk?: { type?: string; text?: string } } | undefined)?.chunk)
+    .filter(
+      (c): c is { type: string; text: string } =>
+        c?.type === "text-delta" && typeof c.text === "string",
+    )
+    .map((c) => c.text)
+    .join("");
+  assert.equal(streamedAfterReplay, "First second third fourth. Fifth Sixth");
+
+  // 3. Partial overlap from held-back Markdown backtick (`codexhostNativeText` ahead of wire offset)
+  //    trims the already-present prefix cleanly with 0 snapshots.
+  const snapsBeforeOverlap = host.snapshots;
+  finalItem.text += " `";
+  // Simulate a snapshot or local view already containing " `" while wire emits "`code`" at offset+1
+  const backtickStart = offset;
+  host.emitDelta({
+    threadId: row.id,
+    turnId: "turn-1",
+    itemId: "a-new",
+    kind: "text",
+    offset: backtickStart,
+    delta: " `",
+  });
+  await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  // Wire emits "`code`" starting at backtickStart + 1 (overlapping the already-present "`")
+  finalItem.text += "code`";
+  host.emitDelta({
+    threadId: row.id,
+    turnId: "turn-1",
+    itemId: "a-new",
+    kind: "text",
+    offset: backtickStart + 1,
+    delta: "`code`",
+  });
+  await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  assert.equal(host.snapshots, snapsBeforeOverlap, "matching prefix overlap must stay on fastpath");
+  const streamedFinal = follow.frames
+    .filter((f) => f.type === "assistant-stream")
+    .map((f) => (f.frame as { chunk?: { type?: string; text?: string } } | undefined)?.chunk)
+    .filter(
+      (c): c is { type: string; text: string } =>
+        c?.type === "text-delta" && typeof c.text === "string",
+    )
+    .map((c) => c.text)
+    .join("");
+  assert.equal(streamedFinal, "First second third fourth. Fifth Sixth `code`");
+});
+
+it("preserves non-delta refreshes and sibling item/started snapshots when accepting item-delta, and bounds buffered deltas by UTF-8 bytes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const host = new DeltaFakeChChannel();
+  const threadId = "thread-realtime-scope";
+  const reconciles: Array<ChRealtimeThreadTrigger | undefined> = [];
+  let releaseReconcile: (() => void) | undefined;
+  const startedItems = new Set<string>();
+  const realtime = new ChRealtime(host.realtime, {
+    thread: async (_id, trigger) => {
+      reconciles.push(trigger);
+      if (releaseReconcile) {
+        const wait = new Promise<void>((resolve) => {
+          releaseReconcile = resolve;
+        });
+        await wait;
+      }
+    },
+    delta: (event, options) => {
+      if (options?.allowStart && event.offset === 0 && !startedItems.has(event.itemId)) {
+        startedItems.add(event.itemId);
+        options.onAutoStart?.();
+      }
+      return true;
+    },
+    usage: () => {},
+    catalog: async () => {},
+    connection: () => {},
+    reset: () => {},
+    error: (_id, error) => {
+      throw error;
+    },
+  });
+  t.after(() => realtime.close());
+  realtime.follow(threadId);
+  t.mock.timers.tick(100);
+  await settle();
+  reconciles.length = 0;
+
+  // 1. ui-cards-changed must survive an accepted item-delta before the debounce fires.
+  for (const listener of host.listeners) {
+    listener({
+      type: "ui-cards-changed",
+      cursor: { epoch: host.epoch, sequence: ++host.sequence },
+      cardId: "card-1",
+      threadId,
+    });
+  }
+  host.emitDelta({
+    threadId,
+    turnId: "turn-1",
+    itemId: "a-1",
+    kind: "text",
+    offset: 0,
+    delta: "hello",
+  });
+  t.mock.timers.tick(100);
+  await settle();
+  assert.equal(reconciles.length, 1);
+  assert.equal(reconciles[0]?.uiCardsChanged, true);
+  reconciles.length = 0;
+
+  // 2. invalidate() must survive an accepted item-delta before the debounce fires.
+  realtime.invalidate(threadId);
+  host.emitDelta({
+    threadId,
+    turnId: "turn-1",
+    itemId: "a-1",
+    kind: "text",
+    offset: 5,
+    delta: " world",
+  });
+  t.mock.timers.tick(100);
+  await settle();
+  assert.equal(reconciles.length, 1);
+  reconciles.length = 0;
+
+  // 3. Text item A + tool item B both announce item/started: A's offset-0 delta must not cancel B's reconcile.
+  host.changed(threadId, "item/started");
+  host.changed(threadId, "item/started");
+  host.emitDelta({
+    threadId,
+    turnId: "turn-1",
+    itemId: "a-new-1",
+    kind: "text",
+    offset: 0,
+    delta: "token",
+  });
+  t.mock.timers.tick(100);
+  await settle();
+  assert.equal(reconciles.length, 1, "sibling item/started B must still reconcile");
+  reconciles.length = 0;
+
+  // 4. Already-started item A emitting offset 0 must not consume tool item B's pending item/started.
+  startedItems.add("a-existing");
+  host.changed(threadId, "item/started");
+  host.emitDelta({
+    threadId,
+    turnId: "turn-1",
+    itemId: "a-existing",
+    kind: "text",
+    offset: 0,
+    delta: "more",
+  });
+  t.mock.timers.tick(100);
+  await settle();
+  assert.equal(reconciles.length, 1, "existing item delta must not cancel pending item/started");
+  reconciles.length = 0;
+
+  // 5. ui-cards-changed arriving during an in-flight reconcile survives buffered delta replay,
+  //    and UTF-8 byte length (>256 KiB) overflows even when UTF-16 .length is under 256 KiB.
+  let hold = () => {};
+  releaseReconcile = () => {};
+  host.changed(threadId, "item/completed");
+  t.mock.timers.tick(100);
+  await settle();
+  hold = releaseReconcile;
+  releaseReconcile = undefined;
+  assert.equal(reconciles.length, 1);
+  for (const listener of host.listeners) {
+    listener({
+      type: "ui-cards-changed",
+      cursor: { epoch: host.epoch, sequence: ++host.sequence },
+      cardId: "card-2",
+      threadId,
+    });
+  }
+  host.emitDelta({
+    threadId,
+    turnId: "turn-1",
+    itemId: "a-existing",
+    kind: "text",
+    offset: 4,
+    delta: " buffered",
+  });
+  hold();
+  await settle();
+  t.mock.timers.tick(100);
+  await settle();
+  assert.equal(reconciles.length, 2);
+  assert.equal(reconciles[1]?.uiCardsChanged, true);
+  reconciles.length = 0;
+
+  releaseReconcile = () => {};
+  host.changed(threadId, "item/completed");
+  t.mock.timers.tick(100);
+  await settle();
+  hold = releaseReconcile;
+  releaseReconcile = undefined;
+  // 100,000 CJK chars = 100,000 UTF-16 code units (<256 KiB), but 300,000 UTF-8 bytes (>256 KiB).
+  host.emitDelta({
+    threadId,
+    turnId: "turn-1",
+    itemId: "a-existing",
+    kind: "text",
+    offset: 13,
+    delta: "汉".repeat(100_000),
+  });
+  hold();
+  await settle();
+  t.mock.timers.tick(0);
+  await settle();
+  assert.equal(reconciles.length, 2, "UTF-8 byte overflow must schedule immediate reconcile");
 });

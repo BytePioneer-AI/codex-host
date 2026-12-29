@@ -671,6 +671,13 @@
   padding: 0 4px;
 }
 
+/* Sits outside the scrolling crumbs so a deep path never hides it. */
+.driveTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
 .crumbBtn:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);

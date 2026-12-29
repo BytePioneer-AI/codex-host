@@ -7,6 +7,7 @@ import type { ReleaseAnnouncement } from "@codexhost/shared-contracts";
 import { createConsoleConnectionDiagnostics } from "./console/connection-diagnostics.js";
 import consoleComponentsCss from "./console/components.css";
 import receiptCss from "./console/receipt.css";
+import annualReportCss from "./console/annual-report/annual-report.css";
 import usageCss from "./console/usage/usage.css";
 import { startAgentGroupSync } from "./agent-group-sync.js";
 import { getAgentGroupPreferenceStore } from "./agent-group-preference.js";
@@ -33,6 +34,11 @@ import {
   openReleaseAnnouncementDialog,
   type ReleaseAnnouncementDialogHandle,
 } from "./settings/release-announcement-dialog.js";
+import {
+  openAnnualReportPromptDialog,
+  openStandaloneAnnualReportDialog,
+  type AnnualReportOverlayControl,
+} from "./console/annual-report/prompt-dialog.js";
 import {
   requestConnectionsPageFocus,
   type RendererConnectionDiagnostics,
@@ -119,7 +125,7 @@ function getWebSettingsStyleSheet(): CSSStyleSheet {
   if (!cachedSettingsSheet) {
     cachedSettingsSheet = new CSSStyleSheet();
     cachedSettingsSheet.replaceSync(
-      `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${delegationCss}\n${sponsorEffectsCss}\n${aboutPageCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${coloredBrandCss}\n${WEB_LAYOUT_CSS}`,
+      `${tailwindCss}\n${settingsCss}\n${accountsCss}\n${delegationCss}\n${sponsorEffectsCss}\n${aboutPageCss}\n${updatesPageCss}\n${consoleComponentsCss}\n${usageCss}\n${receiptCss}\n${annualReportCss}\n${coloredBrandCss}\n${WEB_LAYOUT_CSS}`,
     );
   }
   return cachedSettingsSheet;
@@ -275,16 +281,145 @@ function openReleaseAnnouncement(
   };
 }
 
+interface WebAnnualReportPromptOptions {
+  year: number;
+  locale: string;
+  colorScheme: "light" | "dark";
+  revisitHint?: string;
+  onOpen?: () => void;
+  onDismiss?: () => void;
+}
+
+interface WebAnnualReportOpenOptions {
+  year?: number;
+  locale: string;
+  colorScheme: "light" | "dark";
+  onClose?: () => void;
+}
+
+function openAnnualReportPrompt(
+  options: WebAnnualReportPromptOptions,
+): WebReleaseAnnouncementControl | null {
+  const handle: AnnualReportOverlayControl | null = openAnnualReportPromptDialog({
+    year: options.year,
+    locale: options.locale,
+    ownerDocument: document,
+    colorScheme: options.colorScheme,
+    ...(options.revisitHint ? { revisitHint: options.revisitHint } : {}),
+    ...(options.onOpen ? { onOpen: options.onOpen } : {}),
+    ...(options.onDismiss ? { onDismiss: options.onDismiss } : {}),
+  });
+  if (!handle) return null;
+  return {
+    setColorScheme(colorScheme) {
+      handle.setColorScheme(colorScheme);
+    },
+    dispose() {
+      handle.dispose();
+    },
+  };
+}
+
+function openAnnualReport(
+  options: WebAnnualReportOpenOptions,
+): WebReleaseAnnouncementControl | null {
+  const manager = webRequestManager();
+  const modelClient = createRendererModelClient([manager]);
+  const usageStatistics = createWebUsageStatisticsSource({
+    local: (method, params, _hostId, signal) =>
+      manager.sendRequest(method, params, signal ? { signal } : undefined),
+    call: webServerCall,
+  });
+
+  let disposed = false;
+  let colorScheme = options.colorScheme;
+  let inner: AnnualReportOverlayControl | null = null;
+  const prepController = new AbortController();
+  const prepTimer = window.setTimeout(() => prepController.abort(), 350);
+  const pluginsPromise = modelClient?.listHarnessPlugins
+    ? new Promise<Awaited<ReturnType<NonNullable<typeof modelClient.listHarnessPlugins>>> | null>(
+        (resolve) => {
+          const onAbort = (): void => resolve(null);
+          if (prepController.signal.aborted) {
+            resolve(null);
+            return;
+          }
+          prepController.signal.addEventListener("abort", onAbort, { once: true });
+          void modelClient.listHarnessPlugins!().then(
+            (value) => {
+              prepController.signal.removeEventListener("abort", onAbort);
+              resolve(value);
+            },
+            () => {
+              prepController.signal.removeEventListener("abort", onAbort);
+              resolve(null);
+            },
+          );
+        },
+      )
+    : Promise.resolve(null);
+
+  void Promise.allSettled([usageStatistics.hosts(prepController.signal), pluginsPromise]).then(
+    ([hostsRes, pluginsRes]) => {
+      window.clearTimeout(prepTimer);
+      if (disposed) return;
+
+      const harnessNames = new Map<string, string>();
+      if (pluginsRes.status === "fulfilled" && pluginsRes.value) {
+        for (const plugin of pluginsRes.value.plugins) {
+          harnessNames.set(plugin.id, plugin.name);
+        }
+      }
+
+      const remoteHosts = hostsRes.status === "fulfilled" ? hostsRes.value : [];
+      const targets: { hostId: string; label: string }[] = [
+        { hostId: "local", label: "Local" },
+        ...remoteHosts.map((host) => ({ hostId: host.hostId, label: host.label ?? host.hostId })),
+      ];
+
+      inner = openStandaloneAnnualReportDialog({
+        ...(options.year !== undefined ? { year: options.year } : {}),
+        locale: options.locale,
+        ownerDocument: document,
+        colorScheme,
+        request: usageStatistics.request,
+        getTargets: () => targets,
+        harnessName: (id) => harnessNames.get(id) ?? id,
+        ...(options.onClose ? { onClose: options.onClose } : {}),
+      });
+    },
+  );
+
+  return {
+    setColorScheme(next) {
+      colorScheme = next;
+      inner?.setColorScheme(next);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      window.clearTimeout(prepTimer);
+      prepController.abort();
+      inner?.dispose();
+      inner = null;
+    },
+  };
+}
+
 (
   window as unknown as {
     __codexhostWebSettingsV1?: {
       mount: typeof mount;
       openReleaseAnnouncement: typeof openReleaseAnnouncement;
+      openAnnualReportPrompt: typeof openAnnualReportPrompt;
+      openAnnualReport: typeof openAnnualReport;
       focusConnectionsAgent: typeof requestConnectionsPageFocus;
     };
   }
 ).__codexhostWebSettingsV1 = {
   mount,
   openReleaseAnnouncement,
+  openAnnualReportPrompt,
+  openAnnualReport,
   focusConnectionsAgent: requestConnectionsPageFocus,
 };

@@ -18,6 +18,7 @@ import type {
 import {
   buildInitialSelection,
   extractSiteFromUrl,
+  hasUsableBrowserSource,
   orderSitesForDisplay,
   pickDefaultProfile,
   pickPreferredBrowserSource,
@@ -506,6 +507,9 @@ export function CookieImportModal({
         : t("cookieImport.title");
 
   const hasQuery = query.trim() !== "";
+  const hasUsableSources = sourcesResult !== null && hasUsableBrowserSource(sourcesResult.sources);
+  const noUsableSources =
+    !sourcesLoading && !sourcesError && sourcesResult !== null && !hasUsableSources;
   const canProceedStep1 =
     !sourcesLoading &&
     selectedSource !== undefined &&
@@ -536,30 +540,35 @@ export function CookieImportModal({
               <IconCloseOutlineRegular size={14} />
             </button>
           </div>
-          {view === "wizard" && (
-            <div className={css.headerSub}>
-              <WizardStepIndicator
-                currentStep={step}
-                canJumpToStep1={!importing}
-                onJumpToStep1={handleBackToStep1}
-                t={t}
-              />
-              {importedRecords.length > 0 && !importing && (
-                <button
-                  type="button"
-                  className={css.importedLinkBtn}
-                  onClick={() => {
-                    setView("imported");
-                    void loadImported(sessionTokenRef.current);
-                  }}
-                >
-                  {t("cookieImport.header.importedLink", {
-                    count: String(importedRecords.length),
-                  })}
-                </button>
-              )}
-            </div>
-          )}
+          {view === "wizard" &&
+            (!noUsableSources || (importedRecords.length > 0 && !importing)) && (
+              <div className={css.headerSub}>
+                {!noUsableSources ? (
+                  <WizardStepIndicator
+                    currentStep={step}
+                    canJumpToStep1={!importing}
+                    onJumpToStep1={handleBackToStep1}
+                    t={t}
+                  />
+                ) : (
+                  <span />
+                )}
+                {importedRecords.length > 0 && !importing && (
+                  <button
+                    type="button"
+                    className={css.importedLinkBtn}
+                    onClick={() => {
+                      setView("imported");
+                      void loadImported(sessionTokenRef.current);
+                    }}
+                  >
+                    {t("cookieImport.header.importedLink", {
+                      count: String(importedRecords.length),
+                    })}
+                  </button>
+                )}
+              </div>
+            )}
         </header>
 
         <div key={stepStageKey} className={css.body}>
@@ -644,6 +653,8 @@ export function CookieImportModal({
           importResult={importResult}
           requiresKeychain={selectedSource?.requiresKeychain === true}
           canProceedStep1={canProceedStep1}
+          canImportMore={hasUsableSources}
+          noUsableSources={noUsableSources}
           canStartImport={canStartImport}
           selectedSiteCount={selectedSites.size}
           totalSiteCount={totalSiteCount}

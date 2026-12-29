@@ -16,6 +16,7 @@ import {
   REMOTE_PEER_UPLOAD_SCOPE_PATTERN,
 } from "./remote-peers-pure.js";
 import { USAGE_STATISTICS_METHOD } from "./usage-statistics.js";
+import { ANNUAL_REPORT_METHOD } from "./annual-report.js";
 import { webRelayKindSchema, webRelayPinSchema, webRelayUrlSchema } from "./web-access-tokens.js";
 
 export {
@@ -716,6 +717,7 @@ export type RemotePeerDirectoryEntry = z.infer<typeof remotePeerDirectoryEntrySc
  */
 export const REMOTE_PEER_USAGE_FORWARDED_METHODS = [
   USAGE_STATISTICS_METHOD,
+  ANNUAL_REPORT_METHOD,
   "codexhost/harness/plugins/list",
   MODEL_PRICE_OVERRIDES_GET_METHOD,
   MODEL_PRICE_OVERRIDES_SET_METHOD,
@@ -741,6 +743,8 @@ export const remotePeerListDirsResultSchema = z.object({
   parentPath: z.string().min(1).max(8192).nullable(),
   homeDir: z.string().min(1).max(8192).optional(),
   entries: z.array(remotePeerDirectoryEntrySchema),
+  /** Drive roots such as `C:\`; only Windows Peers that support drive switching send it. */
+  drives: z.array(z.string().min(1).max(8)).max(26).optional(),
 });
 export type RemotePeerListDirsResult = z.infer<typeof remotePeerListDirsResultSchema>;
 

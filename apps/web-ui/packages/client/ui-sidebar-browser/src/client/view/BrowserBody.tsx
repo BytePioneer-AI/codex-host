@@ -46,7 +46,11 @@ import {
 import { getSidebarCookieImportBridge, type SidebarBrowserCookieOffer } from "../tauri/bridge.ts";
 import { BrowserAgentOverlay, BrowserDegradedControlBar } from "./BrowserAgentOverlay.tsx";
 import { BrowserSelectOverlay } from "./BrowserSelectOverlay.tsx";
-import { AddressBarSignInChip, BrowserEmptySignInOffer } from "./BrowserSignInChrome.tsx";
+import {
+  AddressBarSignInChip,
+  BrowserEmptySignInOffer,
+  useCookieImportAvailability,
+} from "./BrowserSignInChrome.tsx";
 import { CookieImportModal } from "./CookieImportModal.tsx";
 import { extractSiteFromUrl } from "./cookie-import-helpers.ts";
 import css from "./Browser.module.css";
@@ -183,6 +187,10 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
   }, [chromeExtension]);
   const chromeConnected = (chromeStatus?.instances.length ?? 0) > 0;
   const cookieImportBridge = getSidebarCookieImportBridge();
+  const cookieImportAvailability = useCookieImportAvailability(
+    cookieImportBridge,
+    cookieRefreshVersion,
+  );
   const state = useBrowserState(tab.id);
   const frame = state?.frame ?? EMPTY_FRAME;
   const restoreTarget =
@@ -206,7 +214,6 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
       tabId: tab.id,
       signal: tab.signal,
       viewportId,
-      applicationOrigin: window.location.origin,
       initial: initial.current,
       initialUrl: initialUrl.current,
       ...(remoteTabKey.current === undefined ? {} : { remoteTabKey: remoteTabKey.current }),
@@ -501,14 +508,28 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             </button>
           </Tooltip>
         )}
-        {cookieImportBridge !== undefined && (
-          <Tooltip label={t("cookieImport.action")} side="bottom" delayMs={500}>
+        {cookieImportAvailability.visible && (
+          <Tooltip
+            label={t(
+              cookieImportAvailability.hasUsableSource
+                ? "cookieImport.action"
+                : "cookieImport.title.imported",
+            )}
+            side="bottom"
+            delayMs={500}
+          >
             <button
               type="button"
               className={css.tool}
-              aria-label={t("cookieImport.action")}
+              aria-label={t(
+                cookieImportAvailability.hasUsableSource
+                  ? "cookieImport.action"
+                  : "cookieImport.title.imported",
+              )}
               onClick={() => {
-                handleOpenBatchImport("wizard");
+                handleOpenBatchImport(
+                  cookieImportAvailability.hasUsableSource ? "wizard" : "imported",
+                );
               }}
             >
               <UiIcon icon={Key01Icon} size={14} strokeWidth={1.7} aria-hidden="true" />

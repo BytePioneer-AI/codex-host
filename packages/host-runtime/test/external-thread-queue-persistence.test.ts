@@ -53,6 +53,13 @@ describe("ExternalThreadQueue persistence and restart recovery", () => {
     expect(snapshot.items.map((item) => item.id)).toEqual([second.id, first.id]);
     expect(snapshot.items[1]?.input).toEqual([{ type: "text", text: "first edited" }]);
 
+    const retry = queue2.add("ext/thread:1", [{ type: "text", text: "first edited" }], "msg-1");
+    await queue2.flush();
+    expect(retry.id).toBe(first.id);
+    expect(() => queue2.add("ext/thread:1", [{ type: "text", text: "first" }], "msg-1")).toThrow(
+      "different input",
+    );
+
     // Emptying the queue deletes the file on disk.
     queue2.delete("ext/thread:1", second.id);
     queue2.delete("ext/thread:1", first.id);

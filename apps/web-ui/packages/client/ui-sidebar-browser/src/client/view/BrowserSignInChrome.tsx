@@ -9,7 +9,12 @@ import type {
   SidebarBrowserImportSourcesResult,
   SidebarCookieBrowserSource,
 } from "../tauri/bridge.ts";
-import { pickPreferredBrowserSource, shortBrowserLabel } from "./cookie-import-helpers.ts";
+import {
+  hasUsableBrowserSource,
+  isUsableBrowserSource,
+  pickPreferredBrowserSource,
+  shortBrowserLabel,
+} from "./cookie-import-helpers.ts";
 import { BrowserIcon, type CookieImportTranslator } from "./CookieImportParts.tsx";
 import css from "./Browser.module.css";
 
@@ -110,6 +115,88 @@ function parseHttpOrigin(rawUrl: string | undefined): string | undefined {
   }
 }
 
+export interface CookieImportAvailability {
+  readonly sources: readonly SidebarCookieBrowserSource[] | null;
+  readonly importedCount: number | null;
+  readonly ready: boolean;
+  readonly hasUsableSource: boolean;
+  readonly hasImported: boolean;
+  readonly visible: boolean;
+}
+
+/**
+ * Load and share zero-Keychain browser source discovery + imported site count across browser
+ * chrome surfaces without duplicate bridge calls or initial-load flicker.
+ */
+export function useCookieImportAvailability(
+  bridge: SidebarBrowserCookieImportBridge | undefined,
+  refreshVersion: number,
+): CookieImportAvailability {
+  const [state, setState] = useState<{
+    readonly bridge: SidebarBrowserCookieImportBridge | undefined;
+    readonly sources: readonly SidebarCookieBrowserSource[] | null;
+    readonly importedCount: number | null;
+  }>(() => ({
+    bridge,
+    sources: bridge === undefined ? null : getCachedSources(bridge),
+    importedCount: bridge === undefined ? null : getCachedImportedCount(bridge, refreshVersion),
+  }));
+
+  useEffect(() => {
+    if (bridge === undefined) {
+      setState({ bridge: undefined, sources: null, importedCount: null });
+      return;
+    }
+    const cachedSources = getCachedSources(bridge);
+    const cachedCount = getCachedImportedCount(bridge, refreshVersion);
+    setState((prev) => {
+      if (prev.bridge !== bridge) {
+        return { bridge, sources: cachedSources, importedCount: cachedCount };
+      }
+      if (
+        cachedSources !== null &&
+        cachedCount !== null &&
+        (prev.sources !== cachedSources || prev.importedCount !== cachedCount)
+      ) {
+        return { bridge, sources: cachedSources, importedCount: cachedCount };
+      }
+      return prev;
+    });
+
+    if (cachedSources !== null && cachedCount !== null) return;
+
+    let cancelled = false;
+    void Promise.all([loadSourcesCached(bridge), loadImportedCountCached(bridge, refreshVersion)])
+      .then(([sourcesResult, count]) => {
+        if (cancelled) return;
+        setState({ bridge, sources: sourcesResult.sources, importedCount: count });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setState({ bridge, sources: null, importedCount: null });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, refreshVersion]);
+
+  const effectiveSources = state.bridge === bridge ? state.sources : null;
+  const effectiveImportedCount = state.bridge === bridge ? state.importedCount : null;
+  const ready =
+    bridge !== undefined && effectiveSources !== null && effectiveImportedCount !== null;
+  const hasUsableSource = ready && hasUsableBrowserSource(effectiveSources);
+  const hasImported = ready && effectiveImportedCount > 0;
+
+  return {
+    sources: effectiveSources,
+    importedCount: effectiveImportedCount,
+    ready,
+    hasUsableSource,
+    hasImported,
+    visible: hasUsableSource || hasImported,
+  };
+}
+
 export interface BrowserEmptySignInOfferProps {
   readonly bridge: SidebarBrowserCookieImportBridge;
   readonly refreshVersion: number;
@@ -119,7 +206,8 @@ export interface BrowserEmptySignInOfferProps {
 
 /**
  * Contextual sign-in import prompt displayed below the empty-tab hint.
- * Uses zero-Keychain discovery only and stays silent when no local browsers are present.
+ * Uses zero-Keychain discovery only and stays silent when no usable local browsers or imported
+ * records exist.
  */
 export function BrowserEmptySignInOffer({
   bridge,
@@ -127,31 +215,12 @@ export function BrowserEmptySignInOffer({
   onOpenModal,
   t,
 }: BrowserEmptySignInOfferProps): ReactNode {
-  const [sources, setSources] = useState<readonly SidebarCookieBrowserSource[] | null>(() =>
-    getCachedSources(bridge),
-  );
-  const [importedCount, setImportedCount] = useState<number | null>(() =>
-    getCachedImportedCount(bridge, refreshVersion),
+  const { sources, importedCount, ready, visible } = useCookieImportAvailability(
+    bridge,
+    refreshVersion,
   );
 
-  useEffect(() => {
-    let cancelled = false;
-    void Promise.all([loadSourcesCached(bridge), loadImportedCountCached(bridge, refreshVersion)])
-      .then(([sourcesResult, count]) => {
-        if (cancelled) return;
-        setSources(sourcesResult.sources);
-        setImportedCount(count);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setSources(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [bridge, refreshVersion]);
-
-  if (sources === null || importedCount === null || sources.length === 0) {
+  if (!ready || !visible || sources === null || importedCount === null) {
     return null;
   }
 
@@ -176,55 +245,41 @@ export function BrowserEmptySignInOffer({
   }
 
   const preferred = pickPreferredBrowserSource(sources);
-  if (preferred !== undefined && preferred.available && preferred.profiles.length > 0) {
-    const browser = shortBrowserLabel(preferred.label);
-    const title = t("cookieImport.emptyOffer.title", { browser });
-    const description = t("cookieImport.emptyOffer.description", { browser });
-    return (
-      <div className={css.emptyOfferWrap}>
-        <button
-          type="button"
-          className={css.offerCard}
-          onClick={() => {
-            onOpenModal("wizard");
-          }}
-        >
-          <span className={css.offerIconSlot} aria-hidden="true">
-            <BrowserIcon iconDataUrl={preferred.iconDataUrl} size={22} fallback="key" />
-          </span>
-          <span className={css.offerCopy}>
-            <span className={css.offerTitle} title={title}>
-              {title}
-            </span>
-            <span className={css.offerDesc} title={description}>
-              {description}
-            </span>
-          </span>
-          <UiIcon
-            icon={ArrowRight01Icon}
-            size={15}
-            strokeWidth={ICON_STROKE}
-            className={css.offerArrow}
-            aria-hidden="true"
-          />
-        </button>
-      </div>
-    );
+  if (preferred === undefined || !isUsableBrowserSource(preferred)) {
+    return null;
   }
 
+  const browser = shortBrowserLabel(preferred.label);
+  const title = t("cookieImport.emptyOffer.title", { browser });
+  const description = t("cookieImport.emptyOffer.description", { browser });
   return (
     <div className={css.emptyOfferWrap}>
-      <Button
-        variant="outline"
-        size="sm"
-        className={css.emptyOfferBtn}
-        icon={<UiIcon icon={Key01Icon} size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />}
+      <button
+        type="button"
+        className={css.offerCard}
         onClick={() => {
           onOpenModal("wizard");
         }}
       >
-        <span className={css.emptyOfferBtnText}>{t("cookieImport.emptyOffer.unavailable")}</span>
-      </Button>
+        <span className={css.offerIconSlot} aria-hidden="true">
+          <BrowserIcon iconDataUrl={preferred.iconDataUrl} size={22} fallback="key" />
+        </span>
+        <span className={css.offerCopy}>
+          <span className={css.offerTitle} title={title}>
+            {title}
+          </span>
+          <span className={css.offerDesc} title={description}>
+            {description}
+          </span>
+        </span>
+        <UiIcon
+          icon={ArrowRight01Icon}
+          size={15}
+          strokeWidth={ICON_STROKE}
+          className={css.offerArrow}
+          aria-hidden="true"
+        />
+      </button>
     </div>
   );
 }

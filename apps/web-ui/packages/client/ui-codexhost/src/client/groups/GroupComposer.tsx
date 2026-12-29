@@ -63,6 +63,8 @@ import {
   type GroupComposerSendFocusSource,
 } from "./composer-focus.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import type { MemberOrder } from "./group-members.ts";
+import { GroupQuickMentions } from "./GroupQuickMentions.tsx";
 import { resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { useImeGuard } from "./ime-guard.ts";
 import { groupAnnotationTrayLabels, groupImageAnnotatorLabels } from "./locales.ts";
@@ -115,6 +117,7 @@ export interface GroupComposerSendPayload {
 
 export interface GroupComposerProps {
   readonly room: GroupRoom;
+  readonly memberOrder: MemberOrder;
   readonly workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined;
   readonly peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined;
   readonly draftStore?: GroupComposerDraftStore | undefined;
@@ -317,6 +320,7 @@ function PrivateLockIcon({ size = 13 }: { readonly size?: number }): ReactNode {
 
 export const GroupComposer = memo(function GroupComposer({
   room,
+  memberOrder,
   workspacesSnapshot,
   peersByHostId,
   draftStore,
@@ -1377,75 +1381,29 @@ export const GroupComposer = memo(function GroupComposer({
           </MenuSurface>
         )}
 
-        {/* Restrained quick-pick @member strip above native composer card */}
         {activeMembers.length > 0 && (
-          <div className={css.quickBar}>
-            <div className={css.quickChips}>
-              <button
-                type="button"
-                className={clsx(css.quickChip, css.quickChipAll)}
-                disabled={sending}
-                onClick={() => insertMention(allLabel, GROUP_MEMBER_MENTION_ALL_TARGET)}
-              >
-                <span className={css.quickChipAllBadge} aria-hidden="true">
-                  <AtSignIcon size={10} />
-                </span>
-                <span>{allLabel}</span>
-              </button>
-              <span className={css.quickDivider} aria-hidden="true" />
-              {activeMembers.map((member) => {
-                const isLeader = effectiveLeaderMemberId === member.memberId;
-                const memberHost = resolveMemberHost(
-                  member,
-                  room,
-                  workspacesSnapshot,
-                  peersByHostId,
-                );
-                const showHostTag =
-                  room.remote === undefined &&
-                  memberHost.isRemote &&
-                  memberHost.hostId !== undefined;
-                return (
-                  <button
-                    key={member.memberId}
-                    type="button"
-                    className={clsx(
-                      css.quickChip,
-                      isLeader && css.quickChipLeader,
-                      showHostTag && !memberHost.online && css.memberPillOffline,
-                    )}
-                    disabled={sending}
-                    data-group-quick-member={member.memberId}
-                    onClick={() => insertMention(member.displayName, member.memberId)}
-                  >
-                    <MemberAvatar member={member} size={16} />
-                    <span>{member.displayName}</span>
-                    {showHostTag && memberHost.hostId !== undefined && (
-                      <span
-                        className={clsx(
-                          css.remoteHostPill,
-                          css.memberHostTag,
-                          !memberHost.online && css.remoteHostPillOffline,
-                        )}
-                        data-color={resolveRemotePeerColor(memberHost.hostId, memberHost.color)}
-                      >
-                        <span className={css.remoteHostPillDot} aria-hidden="true" />
-                        <span className={css.remoteHostPillName}>{memberHost.displayName}</span>
-                      </span>
-                    )}
-                    {isLeader && (
-                      <span
-                        className={css.leaderBadge}
-                        data-group-composer-leader-badge={member.memberId}
-                      >
-                        {t("member.leaderBadge")}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <GroupQuickMentions
+            room={room}
+            memberOrder={memberOrder}
+            workspacesSnapshot={workspacesSnapshot}
+            peersByHostId={peersByHostId}
+            leaderMemberId={effectiveLeaderMemberId}
+            sending={sending}
+            t={t}
+            onMention={insertMention}
+          >
+            <button
+              type="button"
+              className={clsx(css.quickChip, css.quickChipAll)}
+              disabled={sending}
+              onClick={() => insertMention(allLabel, GROUP_MEMBER_MENTION_ALL_TARGET)}
+            >
+              <span className={css.quickChipAllBadge} aria-hidden="true">
+                <AtSignIcon size={10} />
+              </span>
+              <span>{allLabel}</span>
+            </button>
+          </GroupQuickMentions>
         )}
 
         {offlineTargetedInfo !== null && (

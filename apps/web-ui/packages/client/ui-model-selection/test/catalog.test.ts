@@ -6,6 +6,7 @@ import type {
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ModelCatalogDirectory } from "../src/client/catalog.ts";
 import { readCatalogSnapshot, writeCatalogSnapshot } from "../src/client/catalog-snapshot.ts";
 import { ModelDirectoryResolver } from "../src/client/service.ts";
 
@@ -634,5 +635,48 @@ describe("ModelCatalogDirectory SWR, seeding, and cold-boot snapshot", () => {
     const restored = readCatalogSnapshot("/Users/alice");
     expect(restored?.catalog.groups[0]?.models[0]?.deferredThinkingValidation).toBe(true);
     expect(restored?.catalog.groups[0]?.models[1]).not.toHaveProperty("deferredThinkingValidation");
+  });
+
+  it("times out hung session/modelCatalog calls without looping on passive refresh events", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const harness = createTestHarness({
+        initialHostHome: "/Users/alice",
+        modelCatalog: async () => {
+          calls += 1;
+          if (calls === 1) return new Promise(() => {});
+          return { ok: true, value: hostACatalog };
+        },
+      });
+      const catalog = new ModelCatalogDirectory(harness.ctx, undefined, {
+        requestTimeoutMs: 100,
+      });
+
+      const pending = catalog.load();
+      // Passive refreshes arriving while the RPC is hung must not loop after timeout.
+      catalog.refresh();
+      catalog.refresh();
+
+      const rejection = expect(pending).rejects.toThrow(/timed out/i);
+      await vi.advanceTimersByTimeAsync(110);
+      await rejection;
+
+      expect(calls).toBe(1);
+      expect(catalog.store.getSnapshot()).toMatchObject({
+        status: "error",
+        error: "Model catalog request timed out.",
+      });
+
+      // A subsequent manual retry clears the hung dedupe entry and succeeds.
+      await expect(catalog.load()).resolves.toEqual(hostACatalog);
+      expect(calls).toBe(2);
+      expect(catalog.store.getSnapshot().status).toBe("ready");
+
+      catalog.dispose();
+      harness.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

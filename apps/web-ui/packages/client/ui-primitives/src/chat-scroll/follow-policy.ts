@@ -331,6 +331,41 @@ export function shouldAdjustForRowResize(
   return item.end <= offset + 0.5;
 }
 
+/**
+ * While tail-follow owns the scrollport, suppress implicit TanStack Virtual anchor/adjustment
+ * writes (`anchorTo: "end"` with `followOnAppend: false`) so folding process rows or replacing
+ * tail rows cannot yank `scrollTop` upward ahead of the follow layout effect.
+ */
+export function shouldSuppressVirtualizerAnchorWrite(
+  policy: Pick<FollowPolicyState, "mode">,
+  activeWriteCause: Exclude<ScrollCause, "reader"> | null,
+  options: { readonly adjustments?: number | undefined; readonly behavior?: string | undefined },
+): boolean {
+  return (
+    policy.mode === "following" &&
+    activeWriteCause === null &&
+    (options.adjustments !== undefined || options.behavior === undefined)
+  );
+}
+
+/**
+ * Record a `reflow` mark when a passive browser floor shrink (e.g. process folding) clamped
+ * `scrollTop` below `lastObservedTop`. Prevents a delayed async `scroll` event from being
+ * misclassified as upward reader input if `floor` grows before that event fires.
+ */
+export function recordPassiveClampReflow(
+  marks: ProgrammaticScrollMarks,
+  lastObservedTop: number | null,
+  currentTop: number,
+  generation: number,
+): boolean {
+  if (lastObservedTop !== null && Math.abs(currentTop - lastObservedTop) > 0.5) {
+    marks.record(currentTop, "reflow", generation);
+    return true;
+  }
+  return false;
+}
+
 export interface ProgrammaticScrollMark {
   readonly target: number;
   readonly cause: Exclude<ScrollCause, "reader">;
@@ -355,11 +390,20 @@ export class ProgrammaticScrollMarks {
 
   /**
    * Match an observed `scrollTop` against recorded targets within tolerance.
+   * When `generation` is provided, skips marks recorded under a different follow generation
+   * so stale passive reflow marks cannot swallow later reader scrolls.
    * Consumes the matching mark and any older stale marks preceding it.
    */
-  consume(observedTop: number, floor: number): Exclude<ScrollCause, "reader"> | null {
+  consume(
+    observedTop: number,
+    floor: number,
+    generation?: number,
+  ): Exclude<ScrollCause, "reader"> | null {
     for (let i = this.marks.length - 1; i >= 0; i -= 1) {
       const mark = this.marks[i]!;
+      if (generation !== undefined && mark.generation !== generation) {
+        continue;
+      }
       const clampedTarget = Math.max(0, Math.min(floor, mark.target));
       if (
         Math.abs(observedTop - mark.target) <= PROGRAMMATIC_SCROLL_TOLERANCE_PX ||

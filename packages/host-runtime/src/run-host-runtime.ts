@@ -89,6 +89,7 @@ import { readUpdateBackgroundStagingPreference } from "./update-rpc.js";
 import { HostReleaseAnnouncement } from "./release-announcement.js";
 import { HostProductTelemetry } from "./product-telemetry.js";
 import { ModelPriceCatalog, defaultModelPriceDirectory } from "./model-prices.js";
+import { AnnualReportService } from "./annual-report.js";
 import { UsageStatistics } from "./usage-statistics.js";
 import {
   connectLocalSharedExternalHost,
@@ -409,6 +410,11 @@ export async function runFullHostRuntime(
     staleAfterMs: 20_000,
     diagnose: (message) => process.stderr.write(`codexhost Host Runtime: ${message}\n`),
   });
+  const annualReport = new AnnualReportService({
+    usageStatistics,
+    dataDirectory: defaultModelPriceDirectory(input.environment),
+    diagnose: (message) => process.stderr.write(`codexhost Host Runtime: ${message}\n`),
+  });
   usageStatistics.scheduleWarmup();
   let readRunningTasks: () => readonly UpdateRunningTask[] = () => [];
   let refreshRunningTasks: () => Promise<void> = () => Promise.resolve();
@@ -506,6 +512,7 @@ export async function runFullHostRuntime(
                 ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
                 modelPrices,
                 usageStatistics,
+                annualReport,
                 availabilityCache,
                 ...(process.platform !== "win32"
                   ? {
@@ -586,6 +593,7 @@ export async function runFullHostRuntime(
               ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
               modelPrices,
               usageStatistics,
+              annualReport,
               ...common,
               remoteControlGroupRooms: { locks: roomLocks, primary: true },
               arguments: input.arguments,
@@ -600,6 +608,7 @@ export async function runFullHostRuntime(
                   ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
                   modelPrices,
                   usageStatistics,
+                  annualReport,
                   ...common,
                   remoteControlGroupRooms: { locks: roomLocks, primary: false },
                   sharedSchedules: host.schedules,
@@ -701,6 +710,7 @@ export async function runFullHostRuntime(
           ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
           modelPrices,
           usageStatistics,
+          annualReport,
           availabilityCache,
           stockCodexPath,
           arguments: [],
@@ -743,6 +753,7 @@ export async function runFullHostRuntime(
               ...(runtimeMaintenance ? { runtimeMaintenance } : {}),
               modelPrices,
               usageStatistics,
+              annualReport,
               availabilityCache,
               ...(sharedDelegation ? { sharedDelegation } : {}),
               hostExtensions: externalHost.hostExtensions,

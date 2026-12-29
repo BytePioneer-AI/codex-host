@@ -29,6 +29,7 @@
   "composer.attach": "上传文件",
   "composer.attachImage": "上传图片",
   "composer.attachmentLimit": "单条消息最多添加 {max} 个附件",
+  "composer.mentionDragHint": "拖动头像排序，拖动名称左右滚动",
   "composer.mentionEmpty": "无匹配的活跃成员",
   "composer.mentionModeQueue": "排队",
   "composer.mentionModeSteer": "插话",

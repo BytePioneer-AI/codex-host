@@ -46,9 +46,8 @@ import {
   type BrowserSettings,
 } from "../browser-settings.ts";
 import {
-  customViewportSettingValue,
+  deleteCustomViewportSettings,
   normalizeCustomViewports,
-  removeCustomViewportTemplate,
   upsertCustomViewportTemplate,
 } from "../browser-viewport.ts";
 import {
@@ -299,38 +298,45 @@ export function apply(ctx: Context): void {
       }),
     "ui-sidebar-browser.settings",
   );
+  const restoreViewportSettings = (previous: BrowserViewportSettingsSnapshot): void => {
+    viewportSettings.set(previous);
+  };
   const viewportBridge: BrowserViewportBridge = {
     settings: viewportSettings,
-    setDefaultViewport: (value) => {
-      const current = viewportSettings.getSnapshot();
-      if (current.defaultViewport !== value) {
-        viewportSettings.set({ ...current, defaultViewport: value });
+    setDefaultViewport: async (value) => {
+      const previous = viewportSettings.getSnapshot();
+      if (previous.defaultViewport !== value) {
+        viewportSettings.set({ ...previous, defaultViewport: value });
       }
-      void settings.set("defaultViewport", value).catch(() => {
-        // The local choice remains usable when persistence is unavailable.
-      });
+      const accepted = await settings.set("defaultViewport", value).catch(() => false);
+      if (!accepted) restoreViewportSettings(previous);
+      return accepted;
     },
-    saveCustomViewport: (template) => {
-      const current = viewportSettings.getSnapshot();
-      const customViewports = upsertCustomViewportTemplate(current.customViewports, template);
-      viewportSettings.set({ ...current, customViewports });
-      void settings.set("customViewports", customViewports).catch(() => {
-        // The local choice remains usable when persistence is unavailable.
-      });
+    saveCustomViewport: async (template) => {
+      const previous = viewportSettings.getSnapshot();
+      const customViewports = upsertCustomViewportTemplate(previous.customViewports, template);
+      viewportSettings.set({ ...previous, customViewports });
+      const accepted = await settings.set("customViewports", customViewports).catch(() => false);
+      if (!accepted) restoreViewportSettings(previous);
+      return accepted;
     },
-    deleteCustomViewport: (id) => {
-      const current = viewportSettings.getSnapshot();
-      const customViewports = removeCustomViewportTemplate(current.customViewports, id);
-      const clearingDefault = current.defaultViewport === customViewportSettingValue(id);
+    deleteCustomViewport: async (id) => {
+      const previous = viewportSettings.getSnapshot();
+      const next = deleteCustomViewportSettings(previous, id);
       viewportSettings.set({
-        ...current,
-        customViewports,
-        ...(clearingDefault ? { defaultViewport: DEFAULT_BROWSER_VIEWPORT } : {}),
+        defaultViewport: next.defaultViewport,
+        customViewports: next.customViewports,
       });
-      void settings.set("customViewports", customViewports).catch(() => {});
-      if (clearingDefault) {
-        void settings.set("defaultViewport", DEFAULT_BROWSER_VIEWPORT).catch(() => {});
-      }
+      const accepted = await settings
+        .mutate([
+          { op: "set", path: ["customViewports"], value: next.customViewports },
+          ...(next.resetDefault
+            ? [{ op: "set" as const, path: ["defaultViewport"], value: next.defaultViewport }]
+            : []),
+        ])
+        .catch(() => false);
+      if (!accepted) restoreViewportSettings(previous);
+      return accepted;
     },
   };
   const preferences: BrowserPreferences = {

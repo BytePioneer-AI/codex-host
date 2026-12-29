@@ -73,6 +73,9 @@ export class TauriWebViewPresentation implements BrowserPresentation {
       visible: boolean,
     ): TauriSidebarBrowserBounds => {
       const viewport = this.viewport;
+      // The native child Webview bridge only accepts bounds, not a logical viewport/zoom pair.
+      // Fixed mode therefore lays out the fitted display rectangle; when scaled, the child's CSS
+      // viewport equals the display size (it matches the logical size only at 1:1).
       const fit =
         viewport.kind === "fixed"
           ? computeBrowserViewportFit(viewport.width, viewport.height, rect.width, rect.height)

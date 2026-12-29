@@ -219,10 +219,10 @@ export const whitelistedUiSettingsSchema = z
         customViewports: z
           .array(
             z.object({
-              id: z.string(),
-              name: z.string(),
-              width: z.number(),
-              height: z.number(),
+              id: z.string().min(1).max(64),
+              name: z.string().min(1).max(64),
+              width: z.number().int().min(120).max(4096),
+              height: z.number().int().min(120).max(4096),
             }),
           )
           .optional(),

@@ -1,5 +1,14 @@
 /** Toolbar picker for logical browser viewports and saved custom templates. */
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   Button,
@@ -16,6 +25,7 @@ import {
   BROWSER_VIEWPORT_MAX,
   BROWSER_VIEWPORT_MIN,
   BROWSER_VIEWPORT_PRESETS,
+  computeViewportPickerPlacement,
   createCustomViewportTemplate,
   customViewportSettingValue,
   decodeBrowserViewportSetting,
@@ -36,11 +46,11 @@ export interface BrowserViewportPickerProps {
   readonly customViewports: readonly BrowserCustomViewportTemplate[];
   /** Apply a viewport to the current tab. */
   readonly onSelect: (value: string) => void;
-  /** Persist a default viewport for newly opened tabs. */
-  readonly onSetDefault: (value: string) => void;
-  /** Create or update a custom template. */
-  readonly onSaveTemplate: (template: BrowserCustomViewportTemplate) => void;
-  readonly onDeleteTemplate: (id: string) => void;
+  /** Persist a default viewport for newly opened tabs; resolves false on failure. */
+  readonly onSetDefault: (value: string) => Promise<boolean>;
+  /** Create or update a custom template; resolves false on failure. */
+  readonly onSaveTemplate: (template: BrowserCustomViewportTemplate) => Promise<boolean>;
+  readonly onDeleteTemplate: (id: string) => Promise<boolean>;
 }
 
 function formatSize(width: number, height: number): string {
@@ -63,9 +73,11 @@ export function BrowserViewportPicker({
   const [name, setName] = useState("");
   const [widthInput, setWidthInput] = useState("");
   const [heightInput, setHeightInput] = useState("");
-  const [error, setError] = useState<"name" | "dimensions" | undefined>();
+  const [error, setError] = useState<"name" | "dimensions" | "write" | undefined>();
+  const [popupStyle, setPopupStyle] = useState<CSSProperties>({});
   const titleId = useId();
   const wrapRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   const selection = decodeBrowserViewportSetting(value, customViewports);
   const triggerLabel =
@@ -80,11 +92,38 @@ export function BrowserViewportPicker({
         event.preventDefault();
         event.stopPropagation();
         setOpen(false);
+        triggerRef.current?.focus({ preventScroll: true });
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const updatePlacement = (): void => {
+      const anchor = triggerRef.current?.getBoundingClientRect();
+      if (anchor === undefined) return;
+      const placement = computeViewportPickerPlacement(
+        anchor,
+        window.innerWidth,
+        window.innerHeight,
+      );
+      setPopupStyle({
+        left: `${String(placement.left)}px`,
+        top: `${String(placement.top)}px`,
+        width: `${String(placement.width)}px`,
+        maxHeight: `${String(placement.maxHeight)}px`,
+      });
+    };
+    updatePlacement();
+    window.addEventListener("resize", updatePlacement);
+    window.addEventListener("scroll", updatePlacement, true);
+    return () => {
+      window.removeEventListener("resize", updatePlacement);
+      window.removeEventListener("scroll", updatePlacement, true);
     };
   }, [open]);
 
@@ -96,7 +135,7 @@ export function BrowserViewportPicker({
     setError(undefined);
   };
 
-  const saveTemplate = (): void => {
+  const saveTemplate = async (): Promise<void> => {
     const width = parseBrowserViewportDimensionInput(widthInput);
     const height = parseBrowserViewportDimensionInput(heightInput);
     if (width === undefined || height === undefined) {
@@ -114,7 +153,11 @@ export function BrowserViewportPicker({
       setError(result.reason);
       return;
     }
-    onSaveTemplate(result.template);
+    const accepted = await onSaveTemplate(result.template);
+    if (!accepted) {
+      setError("write");
+      return;
+    }
     resetForm();
     setOpen(false);
   };
@@ -123,7 +166,7 @@ export function BrowserViewportPicker({
     if (event.key !== "Enter") return;
     event.preventDefault();
     event.stopPropagation();
-    saveTemplate();
+    void saveTemplate();
   };
 
   const startEdit = (template: BrowserCustomViewportTemplate): void => {
@@ -172,7 +215,9 @@ export function BrowserViewportPicker({
           aria-pressed={isDefault}
           title={t("viewport.setDefault")}
           onClick={() => {
-            onSetDefault(options.settingValue);
+            void onSetDefault(options.settingValue).then((accepted) => {
+              if (!accepted) setError("write");
+            });
           }}
         >
           <IconPinOutlineRegular size={13} />
@@ -196,8 +241,13 @@ export function BrowserViewportPicker({
               aria-label={t("viewport.custom.delete")}
               title={t("viewport.custom.delete")}
               onClick={() => {
-                if (editingId === options.template!.id) resetForm();
-                onDeleteTemplate(options.template!.id);
+                void onDeleteTemplate(options.template!.id).then((accepted) => {
+                  if (!accepted) {
+                    setError("write");
+                    return;
+                  }
+                  if (editingId === options.template!.id) resetForm();
+                });
               }}
             >
               <IconTrashOutlineRegular size={13} />
@@ -211,6 +261,7 @@ export function BrowserViewportPicker({
   return (
     <div ref={wrapRef} className={css.wrap}>
       <button
+        ref={triggerRef}
         type="button"
         className={css.trigger}
         aria-label={`${t("viewport.title")}: ${triggerLabel}`}
@@ -233,7 +284,7 @@ export function BrowserViewportPicker({
               setOpen(false);
             }}
           />
-          <div className={css.popup} role="dialog" aria-labelledby={titleId}>
+          <div className={css.popup} style={popupStyle} role="dialog" aria-labelledby={titleId}>
             <div className={css.header}>
               <span id={titleId} className={css.headerTitle}>
                 {t("viewport.title")}
@@ -331,7 +382,9 @@ export function BrowserViewportPicker({
                         min: String(BROWSER_VIEWPORT_MIN),
                         max: String(BROWSER_VIEWPORT_MAX),
                       })
-                    : t("viewport.error.name")}
+                    : error === "write"
+                      ? t("viewport.error.write")
+                      : t("viewport.error.name")}
                 </p>
               )}
               <div className={css.formActions}>
@@ -350,7 +403,9 @@ export function BrowserViewportPicker({
                       <IconCheckOutlineRegular size={13} />
                     )
                   }
-                  onClick={saveTemplate}
+                  onClick={() => {
+                    void saveTemplate();
+                  }}
                 >
                   {editingId === undefined
                     ? t("viewport.custom.save")

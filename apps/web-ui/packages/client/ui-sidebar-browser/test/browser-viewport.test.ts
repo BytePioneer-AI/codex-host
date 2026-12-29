@@ -5,9 +5,12 @@ import {
   BROWSER_VIEWPORT_MIN,
   BROWSER_VIEWPORT_PRESETS,
   computeBrowserViewportFit,
+  computeFixedViewportLayout,
+  computeViewportPickerPlacement,
   createCustomViewportTemplate,
   customViewportSettingValue,
   decodeBrowserViewportSetting,
+  deleteCustomViewportSettings,
   encodeBrowserViewportSelection,
   isValidBrowserViewportDimension,
   nextCustomViewportTemplateId,
@@ -90,9 +93,11 @@ describe("browser viewport presets and custom templates", () => {
     });
     expect(created).toEqual({
       ok: true,
-      template: { id: "custom-2", name: "Tablet", width: 768, height: 1024 },
+      template: expect.objectContaining({ name: "Tablet", width: 768, height: 1024 }),
     });
     if (!created.ok) throw new Error("expected valid template");
+    expect(created.template.id).toMatch(/^custom-/u);
+    expect(created.template.id).not.toBe("custom-1");
     const updated = upsertCustomViewportTemplate(TEMPLATES, {
       ...created.template,
       name: "Tablet portrait",
@@ -100,13 +105,15 @@ describe("browser viewport presets and custom templates", () => {
     });
     expect(updated).toHaveLength(2);
     expect(updated[1]).toEqual({
-      id: "custom-2",
+      id: created.template.id,
       name: "Tablet portrait",
       width: 768,
       height: 1000,
     });
     expect(removeCustomViewportTemplate(updated, "custom-1")).toEqual([updated[1]]);
-    expect(nextCustomViewportTemplateId([{ ...TEMPLATES[0]!, id: "custom-1" }])).toBe("custom-2");
+    const nextId = nextCustomViewportTemplateId([{ ...TEMPLATES[0]!, id: "custom-1" }]);
+    expect(nextId).not.toBe("custom-1");
+    expect(nextId).toMatch(/^custom-/u);
     expect(createCustomViewportTemplate(TEMPLATES, { name: " ", width: 800, height: 600 })).toEqual(
       { ok: false, reason: "name" },
     );
@@ -166,5 +173,81 @@ describe("computeBrowserViewportFit", () => {
       offsetX: 0,
       offsetY: 0,
     });
+  });
+});
+
+describe("review fixes: protocol bounds, template id reuse, delete transaction, picker placement", () => {
+  it("keeps custom dimensions inside the shared 4096 viewport protocol bound and falls back for legacy oversized templates", () => {
+    expect(BROWSER_VIEWPORT_MAX).toBe(4096);
+    expect(isValidBrowserViewportDimension(4096)).toBe(true);
+    expect(isValidBrowserViewportDimension(4097)).toBe(false);
+    expect(
+      decodeBrowserViewportSetting("custom:legacy", [
+        { id: "legacy", name: "Old", width: 5120, height: 1440 },
+      ]),
+    ).toEqual({ kind: "adaptive" });
+    expect(
+      normalizeCustomViewports([{ id: "legacy", name: "Old", width: 5120, height: 1440 }]),
+    ).toEqual([]);
+  });
+
+  it("does not reuse a deleted template id for the next created template", () => {
+    const first = createCustomViewportTemplate([], { name: "A", width: 800, height: 600 });
+    if (!first.ok) throw new Error("expected valid template");
+    const afterDelete = removeCustomViewportTemplate([first.template], first.template.id);
+    const second = createCustomViewportTemplate(afterDelete, {
+      name: "B",
+      width: 1024,
+      height: 768,
+    });
+    if (!second.ok) throw new Error("expected valid template");
+    expect(second.template.id).not.toBe(first.template.id);
+    expect(
+      decodeBrowserViewportSetting(customViewportSettingValue(first.template.id), [
+        second.template,
+      ]),
+    ).toEqual({ kind: "adaptive" });
+  });
+
+  it("computes one atomic delete update that resets the default only when it referenced the template", () => {
+    const settings = {
+      defaultViewport: customViewportSettingValue("custom-1"),
+      customViewports: TEMPLATES,
+    };
+    expect(deleteCustomViewportSettings(settings, "custom-1")).toEqual({
+      customViewports: [],
+      defaultViewport: ADAPTIVE_VIEWPORT_VALUE,
+      resetDefault: true,
+    });
+    expect(
+      deleteCustomViewportSettings({ ...settings, defaultViewport: "1440x900" }, "custom-1"),
+    ).toEqual({
+      customViewports: [],
+      defaultViewport: "1440x900",
+      resetDefault: false,
+    });
+  });
+
+  it("fits the actual frame source instead of stretching to an ignored requested viewport", () => {
+    const layout = computeFixedViewportLayout(1280, 800, 300, 600);
+    expect(layout.sourceWidth).toBe(1280);
+    expect(layout.sourceHeight).toBe(800);
+    expect(layout.displayWidth / layout.displayHeight).toBeCloseTo(1280 / 800, 1);
+    expect(layout.scale).toBeCloseTo(300 / 1280, 6);
+    expect(layout.offsetY).toBeGreaterThan(0);
+  });
+
+  it("clamps the picker inside narrow and short floating windows", () => {
+    expect(computeViewportPickerPlacement({ left: 102, bottom: 38 }, 320, 240)).toEqual({
+      left: 40,
+      top: 44,
+      width: 272,
+      maxHeight: 188,
+    });
+    const tiny = computeViewportPickerPlacement({ left: 102, bottom: 38 }, 220, 140);
+    expect(tiny.width).toBe(204);
+    expect(tiny.left).toBe(8);
+    expect(tiny.maxHeight).toBe(88);
+    expect(tiny.left + tiny.width).toBeLessThanOrEqual(220 - 8);
   });
 });

@@ -52,16 +52,16 @@
 }
 
 .popup {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
+  position: fixed;
   z-index: 61;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   width: 272px;
-  max-height: min(520px, 70vh);
-  overflow: hidden;
+  max-width: calc(100vw - 16px);
+  max-height: min(520px, calc(100vh - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-layer-1);
   border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l2);
@@ -91,13 +91,10 @@
 
 .list {
   display: flex;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   flex-direction: column;
   gap: 1px;
-  min-height: 0;
   padding: 0 4px 4px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
 }
 
 .sectionLabel {

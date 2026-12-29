@@ -8,7 +8,8 @@ export const CUSTOM_VIEWPORT_PREFIX = "custom:";
 
 /** Inclusive bounds for custom viewport dimensions in CSS pixels. */
 export const BROWSER_VIEWPORT_MIN = 120;
-export const BROWSER_VIEWPORT_MAX = 7680;
+/** Must stay aligned with `MAX_VIEWPORT` in `@codexhost/shared-contracts/sidebar-browser`. */
+export const BROWSER_VIEWPORT_MAX = 4096;
 
 /** Maximum stored custom template name length. */
 export const BROWSER_CUSTOM_VIEWPORT_NAME_MAX = 64;
@@ -64,6 +65,12 @@ export interface BrowserViewportFit {
   readonly offsetY: number;
 }
 
+/** Fixed viewport canvas layout derived from the actual decoded frame source size. */
+export interface BrowserFixedViewportLayout extends BrowserViewportFit {
+  readonly sourceWidth: number;
+  readonly sourceHeight: number;
+}
+
 /** Result of validating one custom viewport template draft. */
 export type BrowserCustomViewportResult =
   | { readonly ok: true; readonly template: BrowserCustomViewportTemplate }
@@ -96,7 +103,13 @@ export function decodeBrowserViewportSetting(
   if (value.startsWith(CUSTOM_VIEWPORT_PREFIX)) {
     const id = value.slice(CUSTOM_VIEWPORT_PREFIX.length);
     const template = templates.find((candidate) => candidate.id === id);
-    if (template !== undefined) {
+    // Templates outside the protocol's viewport range (for example from older settings) fall back
+    // to adaptive instead of sending a viewport message the Host parser would drop.
+    if (
+      template !== undefined &&
+      isValidBrowserViewportDimension(template.width) &&
+      isValidBrowserViewportDimension(template.height)
+    ) {
       return {
         kind: "custom",
         id: template.id,
@@ -173,13 +186,19 @@ export function normalizeCustomViewports(value: unknown): BrowserCustomViewportT
   return result;
 }
 
-/** Pick the first unused deterministic custom template id. */
+let customViewportIdSequence = 0;
+
+/**
+ * Allocate a non-reused custom template id so a deleted template's `custom:<id>` references in
+ * other tabs or restored sessions cannot silently bind to a later template.
+ */
 export function nextCustomViewportTemplateId(
   templates: readonly BrowserCustomViewportTemplate[],
 ): string {
   const used = new Set(templates.map((template) => template.id));
-  for (let index = 1; ; index += 1) {
-    const id = `custom-${String(index)}`;
+  for (;;) {
+    customViewportIdSequence += 1;
+    const id = `custom-${Date.now().toString(36)}-${customViewportIdSequence.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     if (!used.has(id)) return id;
   }
 }
@@ -233,6 +252,52 @@ export function removeCustomViewportTemplate(
   return templates.filter((template) => template.id !== id);
 }
 
+/** Compute the single settings mutation that removes a template and resets a default reference. */
+export function deleteCustomViewportSettings(
+  settings: {
+    readonly defaultViewport: string;
+    readonly customViewports: readonly BrowserCustomViewportTemplate[];
+  },
+  id: string,
+): {
+  readonly customViewports: BrowserCustomViewportTemplate[];
+  readonly defaultViewport: string;
+  readonly resetDefault: boolean;
+} {
+  const customViewports = removeCustomViewportTemplate(settings.customViewports, id);
+  const resetDefault = settings.defaultViewport === customViewportSettingValue(id);
+  return {
+    customViewports,
+    defaultViewport: resetDefault ? ADAPTIVE_VIEWPORT_VALUE : settings.defaultViewport,
+    resetDefault,
+  };
+}
+
+export interface ViewportPickerPlacement {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly maxHeight: number;
+}
+
+/** Position the picker inside a narrow/short window so the whole popup stays scrollable. */
+export function computeViewportPickerPlacement(
+  anchor: { readonly left: number; readonly bottom: number },
+  viewportWidth: number,
+  viewportHeight: number,
+  margin = 8,
+  gap = 6,
+  preferredWidth = 272,
+  preferredMaxHeight = 520,
+): ViewportPickerPlacement {
+  const width = Math.max(1, Math.min(preferredWidth, viewportWidth - margin * 2));
+  const maxLeft = Math.max(margin, viewportWidth - margin - width);
+  const left = Math.max(margin, Math.min(anchor.left, maxLeft));
+  const top = anchor.bottom + gap;
+  const maxHeight = Math.max(1, Math.min(preferredMaxHeight, viewportHeight - top - margin));
+  return { left, top, width, maxHeight };
+}
+
 /**
  * Scale a target viewport down to fit, or center it at 1:1 when it fits.
  * Never upscales and never crops.
@@ -260,5 +325,26 @@ export function computeBrowserViewportFit(
     displayHeight,
     offsetX: Math.max(0, Math.round((availableWidth - displayWidth) / 2)),
     offsetY: Math.max(0, Math.round((availableHeight - displayHeight) / 2)),
+  };
+}
+
+/** Fit an actual frame source into a container without stretching to a requested target size. */
+export function computeFixedViewportLayout(
+  sourceWidth: number,
+  sourceHeight: number,
+  availableWidth: number,
+  availableHeight: number,
+): BrowserFixedViewportLayout {
+  const safeSourceWidth = Math.max(1, Math.round(sourceWidth));
+  const safeSourceHeight = Math.max(1, Math.round(sourceHeight));
+  return {
+    ...computeBrowserViewportFit(
+      safeSourceWidth,
+      safeSourceHeight,
+      availableWidth,
+      availableHeight,
+    ),
+    sourceWidth: safeSourceWidth,
+    sourceHeight: safeSourceHeight,
   };
 }

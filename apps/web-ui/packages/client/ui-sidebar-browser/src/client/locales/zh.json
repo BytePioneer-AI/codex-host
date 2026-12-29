@@ -234,6 +234,7 @@
   "viewport.default": "默认",
   "viewport.error.dimensions": "请输入 {min} 到 {max} 之间的整数。",
   "viewport.error.name": "模板名称过长。",
+  "viewport.error.write": "视口设置保存失败，请重试。",
   "viewport.range": "{min}–{max} px",
   "viewport.setDefault": "设为默认",
   "viewport.title": "视口"

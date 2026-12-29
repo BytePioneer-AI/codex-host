@@ -11,7 +11,8 @@ export interface BrowserViewportSettingsSnapshot {
 /** Settings bridge passed from the plugin to the browser toolbar. */
 export interface BrowserViewportBridge {
   readonly settings: ObservableSnapshot<BrowserViewportSettingsSnapshot>;
-  setDefaultViewport(value: string): void;
-  saveCustomViewport(template: BrowserCustomViewportTemplate): void;
-  deleteCustomViewport(id: string): void;
+  /** Persist one change; resolves false when the write was refused or failed. */
+  setDefaultViewport(value: string): Promise<boolean>;
+  saveCustomViewport(template: BrowserCustomViewportTemplate): Promise<boolean>;
+  deleteCustomViewport(id: string): Promise<boolean>;
 }

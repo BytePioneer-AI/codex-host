@@ -459,26 +459,31 @@ export function BrowserBody(props: BrowserBodyProps): ReactNode {
             onSelect={(value) => {
               props.actions.setViewport(tab.id, value);
             }}
-            onSetDefault={(value) => {
-              viewportBridge.setDefaultViewport(value);
-              props.actions.setViewport(tab.id, undefined);
+            onSetDefault={async (value) => {
+              const accepted = await viewportBridge.setDefaultViewport(value);
+              if (accepted) props.actions.setViewport(tab.id, undefined);
+              return accepted;
             }}
-            onSaveTemplate={(template) => {
-              viewportBridge.saveCustomViewport(template);
-              props.actions.setViewport(
-                tab.id,
-                encodeBrowserViewportSelection({
-                  kind: "custom",
-                  id: template.id,
-                  name: template.name,
-                  width: template.width,
-                  height: template.height,
-                }),
-              );
+            onSaveTemplate={async (template) => {
+              const previous = savedViewportValue;
+              const accepted = await viewportBridge.saveCustomViewport(template);
+              if (accepted) {
+                props.actions.setViewport(
+                  tab.id,
+                  encodeBrowserViewportSelection({
+                    kind: "custom",
+                    id: template.id,
+                    name: template.name,
+                    width: template.width,
+                    height: template.height,
+                  }),
+                );
+              } else {
+                props.actions.setViewport(tab.id, previous);
+              }
+              return accepted;
             }}
-            onDeleteTemplate={(id) => {
-              viewportBridge.deleteCustomViewport(id);
-            }}
+            onDeleteTemplate={async (id) => await viewportBridge.deleteCustomViewport(id)}
           />
         )}
         <div className={css.addressBox}>

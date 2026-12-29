@@ -1,6 +1,7 @@
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { HOST_EXTENSION_CATALOG_URL } from "@codexhost/shared-contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   EXTENSIONS_SUMMARY_RELATIVE_PATH,
@@ -219,7 +220,7 @@ describe("writeExtensionsSummary", () => {
       JSON.stringify({
         schemaVersion: 2,
         generatedAt: "2026-12-29T00:00:00.000Z",
-        catalogUrl: "https://example.invalid/catalog.v2.json",
+        catalogUrl: HOST_EXTENSION_CATALOG_URL,
         fetchedAt: "2026-12-29T00:00:00.000Z",
         cached: false,
         extensions: [

@@ -883,6 +883,15 @@ function startCatalogFetch(
   return created;
 }
 
+/** Read the on-disk catalog cache only when it matches the currently configured catalog sources. */
+export async function readHostExtensionCatalogDiskCache(
+  dataDir: string,
+): Promise<HostExtensionsCatalogResult | undefined> {
+  const urls = resolveCatalogUrls();
+  const allowed = urls.mirrorUrl ? [urls.primaryUrl, urls.mirrorUrl] : [urls.primaryUrl];
+  return readDiskCatalogCache(dataDir, allowed);
+}
+
 export async function fetchHostExtensionCatalog({
   dataDir,
   forceRefresh = false,

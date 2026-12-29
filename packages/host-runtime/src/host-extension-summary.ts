@@ -1,5 +1,6 @@
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { readHostExtensionCatalogDiskCache } from "@codexhost/harness-plugin-files";
 import { hostExtensionTargets, tryCompareExtensionVersions } from "@codexhost/shared-contracts";
 
 export const EXTENSIONS_SUMMARY_RELATIVE_PATH = "cache/extensions-summary.md";
@@ -166,15 +167,8 @@ async function readInstalledSummaries(dataDir: string): Promise<Map<string, Summ
 }
 
 async function readDiskCatalog(dataDir: string): Promise<SummaryExtension[]> {
-  const raw = (await readJsonFile(join(dataDir, "cache", "host-extension-catalog.v2.json"))) as
-    { extensions?: unknown } | undefined;
-  if (!Array.isArray(raw?.extensions)) return [];
-  return raw.extensions.filter(
-    (entry): entry is SummaryExtension =>
-      typeof entry === "object" &&
-      entry !== null &&
-      typeof (entry as { id?: unknown }).id === "string",
-  );
+  const cached = await readHostExtensionCatalogDiskCache(dataDir);
+  return cached?.extensions ?? [];
 }
 
 const summaryWriteChains = new Map<string, Promise<void>>();

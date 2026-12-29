@@ -193,6 +193,7 @@ export class HostExtensionManager {
   #activeLifecycleOps = 0;
   #closing: Promise<void> | undefined;
   #revision = 0;
+  #lastCatalog: HostExtensionsCatalogResult | undefined;
 
   constructor(
     readonly dataDir: string,
@@ -418,9 +419,11 @@ export class HostExtensionManager {
       staleWhileRevalidate: input.staleWhileRevalidate ?? !forceRefresh,
       fallbackToCache: true,
       onCatalogRefreshed: (fresh) => {
+        this.#lastCatalog = fresh;
         void this.#refreshSummary(fresh);
       },
     });
+    this.#lastCatalog = result;
     if (!result.cached || result.stale) await this.#refreshSummary(result);
     return this.#likes.attachToCatalog(result);
   }
@@ -1165,18 +1168,19 @@ export class HostExtensionManager {
   }
 
   async #refreshSummary(catalog?: HostExtensionsCatalogResult): Promise<void> {
-    await writeExtensionsSummary(this.dataDir, catalog?.extensions, (error: unknown) =>
-      this.diagnose(`Extensions summary: ${errorMessage(error)}`),
+    await writeExtensionsSummary(
+      this.dataDir,
+      catalog?.extensions ?? this.#lastCatalog?.extensions,
+      (error: unknown) => this.diagnose(`Extensions summary: ${errorMessage(error)}`),
     );
   }
 
   async #runLifecycle<T>(operation: () => Promise<T>): Promise<T> {
     this.#activeLifecycleOps += 1;
     try {
-      const result = await this.#run(operation);
-      await this.#refreshSummary();
-      return result;
+      return await this.#run(operation);
     } finally {
+      await this.#refreshSummary();
       this.#activeLifecycleOps -= 1;
     }
   }

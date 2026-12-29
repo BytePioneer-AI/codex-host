@@ -912,6 +912,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+type QueuedStart = ReturnType<ExternalThreadQueue["guardStart"]>;
+
 function isUnacceptedSessionBusyError(error: unknown): boolean {
   return (
     (error instanceof ExternalSteerError || error instanceof ExternalCommandError) &&
@@ -10478,6 +10480,7 @@ export class AppServerHost {
     assertActive?: () => void,
     preserveGroupSticky = false,
     clientUserMessageId?: string,
+    queuedStart?: QueuedStart,
   ): Promise<{ turnId: HostTurnId; turn: JsonObject; gate: TurnProjectionGate }> {
     if (!this.#externalAdapters.has(thread.harnessId)) {
       throw new ExternalCommandError(-32070, "Harness is unavailable");
@@ -10522,6 +10525,7 @@ export class AppServerHost {
       if (thread.unsubmittedPrewarm && (await this.#externalRuntime.submitPrewarm(thread))) {
         await this.#notifyExternalThreadStarted(thread.thread);
       }
+      if (queuedStart) await queuedStart.prepare();
       await this.#drainPendingAutonomousOutputs(thread);
       if (
         (await this.#sharedHarnessDisabled(thread.harnessId)) ||
@@ -10547,6 +10551,7 @@ export class AppServerHost {
       if (!manualCompaction && !preserveGroupSticky) {
         this.#groups.clearStickyReply(thread.id);
       }
+      queuedStart?.dispatch();
       const result = await commands.execute({
         turnId,
         commandId: descriptor.id,
@@ -13040,7 +13045,9 @@ export class AppServerHost {
         return;
       }
       this.#diagnose(error, "Queued External Turn failed to start");
-      if (this.#externalQueue.pause(thread.id, "failed")) {
+      const reason =
+        error instanceof ExternalSteerOutcomeUnknownError ? "outcome-unknown" : "failed";
+      if (this.#externalQueue.pause(thread.id, reason)) {
         await this.#publishExternalQueue(thread.id);
       }
       if (!this.#externalThreadBusy(thread) && this.#externalQueue.isPaused(thread.id)) {
@@ -13222,6 +13229,7 @@ export class AppServerHost {
     const item = this.#externalQueue.find(thread.id, itemId);
     if (!item) throw new ExternalSteerError(-32072, "Queued message not found");
     const result = (async () => {
+      const guard = this.#externalQueue.guardStart(thread.id, itemId);
       const started = await this.#beginExternalInputTurn(
         thread,
         requestText({ input: item.input }),
@@ -13229,7 +13237,18 @@ export class AppServerHost {
         item.clientUserMessageId,
         true,
         item.sourceHostId,
-      );
+        false,
+        undefined,
+        guard,
+      ).catch(async (error: unknown) => {
+        const refused =
+          (error instanceof ExternalSteerError || error instanceof ExternalCommandError) &&
+          error.notStarted;
+        if (!guard.failed(refused)) throw error;
+        this.#externalQueue.pause(thread.id, "outcome-unknown");
+        await this.#publishExternalQueue(thread.id).catch((failure) => this.#diagnose(failure));
+        throw new ExternalSteerOutcomeUnknownError(error);
+      });
       this.#externalQueue.resume(thread.id);
       if (this.#externalQueue.delete(thread.id, item.id))
         await this.#publishExternalQueue(thread.id).catch((error) => this.#diagnose(error));
@@ -13649,6 +13668,7 @@ export class AppServerHost {
     sourceHostId?: unknown,
     preserveGroupSticky = false,
     origin?: HostRequestOrigin,
+    queuedStart?: QueuedStart,
   ): Promise<{ turnId: HostTurnId; turn: JsonObject; gate: TurnProjectionGate }> {
     if (!this.#externalAdapters.has(thread.harnessId))
       throw new ExternalSteerError(-32070, "Harness is unavailable");
@@ -13661,6 +13681,7 @@ export class AppServerHost {
       assertActive,
       preserveGroupSticky,
       origin,
+      queuedStart,
     };
     if (!commands || !isExternalCommandCandidate(text)) {
       assertActive?.();
@@ -13689,6 +13710,7 @@ export class AppServerHost {
         assertActive,
         preserveGroupSticky,
         clientUserMessageId,
+        queuedStart,
       );
     } catch (error) {
       busyRefusal = isUnacceptedSessionBusyError(error);
@@ -13745,6 +13767,7 @@ export class AppServerHost {
       preserveGroupSticky,
       hideInput = false,
       origin,
+      queuedStart,
     }: {
       clientUserMessageId?: string | undefined;
       publishInput?: boolean;
@@ -13753,6 +13776,7 @@ export class AppServerHost {
       preserveGroupSticky?: boolean;
       hideInput?: boolean;
       origin?: HostRequestOrigin | undefined;
+      queuedStart?: QueuedStart | undefined;
     },
   ): Promise<{
     turnId: HostTurnId;
@@ -13812,6 +13836,7 @@ export class AppServerHost {
         roleCompactionPrefix: compactedRole.envelope,
         environment: this.#options.environment ?? process.env,
       });
+      if (queuedStart) await queuedStart.prepare();
       await this.#drainPendingAutonomousOutputs(thread);
       if (
         (await this.#sharedHarnessDisabled(thread.harnessId)) ||
@@ -13848,6 +13873,7 @@ export class AppServerHost {
       if (!preserveGroupSticky) {
         this.#groups.clearStickyReply(thread.id);
       }
+      queuedStart?.dispatch();
       const result = await thread.session.execute({
         type: "turn.start",
         turnId,

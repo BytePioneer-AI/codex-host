@@ -1,3 +1,4 @@
+import { mkdir } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import type {
   HarnessResult,
@@ -10,6 +11,11 @@ import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import type { JsonObject } from "@codexhost/protocol-core";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 
+import { ExternalThreadQueue } from "../src/external-thread-queue.js";
+import {
+  FileExternalThreadQueueStore,
+  externalThreadQueuePath,
+} from "../src/external-thread-queue-store.js";
 import { formatUiCardsFirstTurnPrompt } from "../src/ui-cards-prompt.js";
 import {
   JsonLineCollector,
@@ -43,6 +49,66 @@ async function restartWithUnloadedPiThread() {
 }
 
 describe("External Thread follow-up queue", () => {
+  it.each(["unknown", "refused", "unwritable"])(
+    "protects a queued start across update recovery (%s)",
+    async (outcome) => {
+      const fixture = createFixture();
+      try {
+        const threadId = await startPiThread(fixture);
+        const session = fixture.adapter.sessions[0];
+        if (!session) throw new Error("Missing fake session");
+        const files = new FileExternalThreadQueueStore(fixture.mappingStoreDirectory);
+        if (outcome === "unwritable") {
+          // A directory at the queue file path makes atomic publication fail even as admin.
+          await mkdir(externalThreadQueuePath(fixture.mappingStoreDirectory, threadId), {
+            recursive: true,
+          });
+        }
+        const added = await fixture.host.handleClientRequest("thread/queue/add", {
+          threadId,
+          input: text("deliver once"),
+          clientUserMessageId: "once",
+        });
+        const { id } = (added.result as { queuedSubmission: { id: string } }).queuedSubmission;
+        const execute = vi.spyOn(session, "execute");
+        let protectedAtDispatch = false;
+        execute.mockImplementationOnce(async () => {
+          const record = (await files.loadAll()).find((row) => row.threadId === threadId);
+          protectedAtDispatch = record?.blockedItemIds?.includes(id) === true;
+          if (outcome === "unknown") throw new Error("Lost reply");
+          return {
+            ok: false,
+            error: { code: "internalError", message: "Refused", retryable: false },
+          };
+        });
+        const result = await fixture.host.handleClientRequest("thread/queue/start", {
+          threadId,
+          queuedSubmissionId: id,
+        });
+        expect(result).toHaveProperty("error");
+        expect(execute).toHaveBeenCalledTimes(outcome === "unwritable" ? 0 : 1);
+        expect(protectedAtDispatch).toBe(outcome !== "unwritable");
+        if (outcome === "unwritable") {
+          expect(result).toMatchObject({
+            error: { code: -32072, message: "Cannot save queued input before starting" },
+          });
+          expect((await fixture.host.clientSnapshot(threadId)).queue?.items).toMatchObject([
+            { id },
+          ]);
+          return;
+        }
+        await closeFixture(fixture);
+        const restored = new ExternalThreadQueue({ persistence: files });
+        const recovery = await restored.loadFromPersistence({ autoResume: true });
+        expect(restored.snapshot(threadId).items).toMatchObject([{ id }]);
+        expect(recovery.autoStartThreadIds).toEqual(outcome === "unknown" ? [] : [threadId]);
+        await files.flush();
+      } finally {
+        await stopFixture(fixture);
+      }
+    },
+  );
+
   it.each(["alone", "later", "write"])("restores queue head (%s)", async (phase) => {
     const sharedHarnessEnablement = new HarnessEnablementStore();
     const enabled = { version: 1 as const, disabledIds: [] };

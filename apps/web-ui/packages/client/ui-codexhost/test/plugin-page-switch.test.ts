@@ -71,4 +71,15 @@ describe("usePluginPageSwitch", () => {
     act(() => vi.advanceTimersByTime(1));
     expect(view()).toEqual(["notes", null]);
   });
+
+  it("ignores a page that reports in after another one was selected", () => {
+    show(relay, [relay, notes]);
+    show(notes, [relay, notes]);
+    // One batch: the deadline passes, and the slow page left behind finishes mounting right after.
+    act(() => {
+      vi.advanceTimersByTime(500);
+      current.showPage(relay);
+    });
+    expect(view()).toEqual(["notes", null]);
+  });
 });

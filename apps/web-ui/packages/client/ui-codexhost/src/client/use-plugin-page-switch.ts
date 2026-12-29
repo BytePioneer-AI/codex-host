@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useReducer } from "react";
 import type { HostExtensionInstallation } from "@codexhost/shared-contracts";
 
 /** A page still mounting after this long is shown as it is, with the loading hint. */
@@ -20,22 +20,26 @@ export function usePluginPageSwitch(
   pages: readonly HostExtensionInstallation[],
 ) {
   const selectedKey = selected && pluginPageKey(selected);
-  // null is the plugin center.
-  const [shownKey, setShownKey] = useState(selectedKey);
+  // null is the plugin center. Only the selected page can be shown: a slow page left behind may
+  // still finish mounting, and must not take the panel back.
+  const [shownKey, show] = useReducer(
+    (current: string | null, key: string | null) => (key === selectedKey ? key : current),
+    selectedKey,
+  );
   const shown = pages.find((page) => pluginPageKey(page) === shownKey) ?? null;
   const hold =
     selected !== null && selected.id !== shown?.id && (shownKey === null || shown !== null);
 
   useEffect(() => {
     if (!hold) {
-      setShownKey(selectedKey);
+      show(selectedKey);
       return;
     }
-    const timer = setTimeout(() => setShownKey(selectedKey), MAX_HOLD_MS);
+    const timer = setTimeout(() => show(selectedKey), MAX_HOLD_MS);
     return () => clearTimeout(timer);
   }, [hold, selectedKey]);
 
-  const showPage = useCallback((page: PluginPageIdentity) => setShownKey(pluginPageKey(page)), []);
+  const showPage = useCallback((page: PluginPageIdentity) => show(pluginPageKey(page)), []);
 
   return { shownPage: hold ? shown : selected, pendingPage: hold ? selected : null, showPage };
 }

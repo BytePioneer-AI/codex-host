@@ -250,6 +250,30 @@ export function createAnnualReportDialog(
     close();
   });
 
+  const isOutsideJournalTarget = (target: EventTarget | null): boolean => {
+    if (target === dialog || target === activeShellEl) return true;
+    if (!(target instanceof Element)) return false;
+    return (
+      target.classList.contains("ar-stage") ||
+      target.classList.contains("ar-stage__row") ||
+      target.classList.contains("ar-toolbar") ||
+      target.classList.contains("ar-toolbar-stack")
+    );
+  };
+
+  let pointerDownInsideJournal = false;
+  dialog.addEventListener("pointerdown", (event) => {
+    pointerDownInsideJournal = !isOutsideJournalTarget(event.target);
+  });
+  dialog.addEventListener("click", (event) => {
+    const startedInside = pointerDownInsideJournal;
+    pointerDownInsideJournal = false;
+    if (startedInside || activeShareOverlay) return;
+    if (isOutsideJournalTarget(event.target)) {
+      close();
+    }
+  });
+
   const onKeyDown = (event: KeyboardEvent): void => {
     if (!isOpen() || activeShareOverlay || event.defaultPrevented || event.isComposing) return;
     if (event.key === "Escape") {

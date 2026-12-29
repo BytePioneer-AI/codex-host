@@ -241,6 +241,19 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
     onClose?.();
   }
 
+  let pointerDownInsideShare = false;
+  backdrop.addEventListener("pointerdown", (event) => {
+    pointerDownInsideShare = event.target !== backdrop;
+  });
+  backdrop.addEventListener("click", (event) => {
+    const startedInside = pointerDownInsideShare;
+    pointerDownInsideShare = false;
+    if (!startedInside && event.target === backdrop) {
+      event.stopPropagation();
+      dispose();
+    }
+  });
+
   const onKeyDown = (event: KeyboardEvent): void => {
     if (disposed || event.defaultPrevented || event.isComposing) return;
     if (event.key === "Escape") {

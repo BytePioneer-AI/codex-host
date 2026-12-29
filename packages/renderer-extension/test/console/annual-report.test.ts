@@ -972,13 +972,10 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
     const host2 = document.querySelector(`[${ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE}]`);
     const dialog2 = host2?.shadowRoot?.querySelector("dialog");
     expect(dialog2?.dataset.arTheme).toBe("night");
-    // Clicking backdrop must NOT close the modal; explicit × / Later / Esc is required
+    // Clicking the backdrop dismisses the invitation modal cleanly
     dialog2?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(dismissed2).toBe(0);
-    expect(document.querySelector(`[${ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE}]`)).not.toBeNull();
-    host2?.shadowRoot
-      ?.querySelector<HTMLButtonElement>('[data-annual-invite-later="true"]')
-      ?.click();
+    expect(dismissed2).toBe(1);
+    expect(document.querySelector(`[${ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE}]`)).toBeNull();
     prompt2?.dispose();
     expect(prompt2).not.toBeNull();
     expect(dismissed2).toBe(1);

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -248,20 +248,33 @@ describe("MappingStore Group Rooms", () => {
       status: "running",
     });
 
-    const held = Promise.withResolvers<string>();
-    const write = vi.spyOn(GroupRooms.prototype, "writeMemory").mockReturnValueOnce(held.promise);
+    // Pause only the first file sync, after the group write has reached the disk boundary.
+    const sample = await open(groupFile(`${roomId}.json`), "r");
+    const io = Object.getPrototypeOf(sample) as FileHandle;
+    await sample.close();
+    const sync = io.sync;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const delay = vi.spyOn(io, "sync").mockImplementationOnce(async function (this: FileHandle) {
+      entered.resolve();
+      await release.promise;
+      await sync.call(this);
+    });
     const saving = store.writeGroupMemory(roomId, "pending");
-    const update = store.setDelegationStatus(delegationId, "completed");
+    const update = Promise.race([entered.promise, saving]).then(() =>
+      store.setDelegationStatus(delegationId, "completed"),
+    );
     try {
       await expect
         .poll(async () => (await store.getDelegation(delegationId))?.status)
         .toBe("completed");
-      expect(write).toHaveBeenCalledOnce();
+      await expect(store.readGroupMemory(roomId)).resolves.toBe("");
     } finally {
-      held.resolve("pending");
-      write.mockRestore();
+      release.resolve();
+      delay.mockRestore();
       await Promise.all([saving, update]);
     }
+    await expect(store.readGroupMemory(roomId)).resolves.toBe("pending");
   });
 
   it("persists, clears, and reloads shared room memory across restart", async () => {

@@ -52,7 +52,6 @@ import {
   IconCloseFillRegular,
   IconQueueOutlineRegular,
   Modal,
-  Skeleton,
   Toast,
   Tooltip,
   usePhoneSidebar,
@@ -119,7 +118,12 @@ import {
   scheduleSidebarTabStop,
 } from "./sidebar-keyboard.ts";
 import { PinnedSection, type SectionDragInteraction } from "./PinnedSection.tsx";
-import { SessionListError } from "./SessionListError.tsx";
+import {
+  isInitialSessionListError,
+  PendingSessionSkeleton,
+  SessionListError,
+  shouldShowPendingSessionSkeleton,
+} from "./SessionListError.tsx";
 import { SessionListExpansion } from "./SessionListExpansion.tsx";
 import { SectionHeading, type SectionHeadingProps } from "./SectionHeading.tsx";
 import { SidebarSectionBlock } from "./SidebarSectionBlock.tsx";
@@ -196,8 +200,6 @@ const EXPAND_SLIDE_MS = 300;
 const SEARCH_DEBOUNCE_MS = 250;
 /** `session.search` wire bound, measured in JavaScript UTF-16 code units. */
 const SEARCH_QUERY_MAX_CODE_UNITS = 500;
-/** Staggered placeholder widths for the initial pending sidebar session list. */
-const PENDING_SKELETON_WIDTHS = ["72%", "58%", "84%", "64%", "76%"] as const;
 /** Keep controlled input and RPC payload inside the session.search wire contract. */
 function sanitizeSearchQuery(value: string): string {
   const withoutNul = value.replaceAll("\0", "");
@@ -1808,6 +1810,7 @@ function SessionTree({
   }
   const emptyKeys: string[] = [];
   if (
+    catalogList.phase === "ready" &&
     !hostScopeFiltered &&
     groups.length === 0 &&
     !showPinnedSection &&
@@ -3812,23 +3815,16 @@ function WorkspaceBrowserContent({
         />
       )}
 
-      {/* Always-mounted seat keeps the region's flex slot while the list
-          itself is wide-only. */}
       <div className={css.listArea}>
-        {wide && list.phase === "pending" && (
-          <div
-            className={css.pendingSkeleton}
-            role="status"
-            aria-busy="true"
-            aria-label={t("sessions.loading")}
-          >
-            <span className={css.srOnly}>{t("sessions.loading")}</span>
-            {PENDING_SKELETON_WIDTHS.map((barWidth, index) => (
-              <span key={index} className={css.pendingSkeletonRow} aria-hidden="true">
-                <Skeleton width={barWidth} height={11} radius="var(--dsw-radius-xs)" />
-              </span>
-            ))}
-          </div>
+        {shouldShowPendingSessionSkeleton(wide, list) && <PendingSessionSkeleton t={t} />}
+        {wide && normalizedQuery === "" && !activityViewOpen && isInitialSessionListError(list) && (
+          <SessionListError
+            list={list}
+            placement="inline"
+            refreshSessions={refreshSessions}
+            loadMoreSessions={loadMoreSessions}
+            t={t}
+          />
         )}
         {wide &&
           (normalizedQuery !== "" ? (
@@ -3977,14 +3973,16 @@ function WorkspaceBrowserContent({
           ))}
       </div>
 
-      {wide && (
-        <SessionListError
-          list={list}
-          refreshSessions={refreshSessions}
-          loadMoreSessions={loadMoreSessions}
-          t={t}
-        />
-      )}
+      {wide &&
+        !(normalizedQuery === "" && !activityViewOpen && isInitialSessionListError(list)) && (
+          <SessionListError
+            list={list}
+            placement="footer"
+            refreshSessions={refreshSessions}
+            loadMoreSessions={loadMoreSessions}
+            t={t}
+          />
+        )}
 
       <Modal
         open={deleteTarget !== null}

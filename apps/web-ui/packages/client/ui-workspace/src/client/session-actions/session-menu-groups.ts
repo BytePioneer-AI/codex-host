@@ -26,7 +26,14 @@ export interface SessionMenuGroupLayout {
 export const SESSION_MENU_GROUPS: readonly SessionMenuGroupLayout[] = [
   {
     id: "core",
-    items: ["pin", "rename", "fork", "mark-as-unread", "mark-children-as-read"],
+    items: [
+      "pin",
+      "rename",
+      "fork",
+      "codexhost.handoff-session",
+      "mark-as-unread",
+      "mark-children-as-read",
+    ],
   },
   {
     id: "openWith",

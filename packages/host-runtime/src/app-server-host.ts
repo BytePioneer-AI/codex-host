@@ -11852,6 +11852,7 @@ export class AppServerHost {
           repository: this.#repository,
           sourceThreadId: params.sourceThreadId,
           targetThreadId: execution.result.threadId,
+          targetHarnessId: execution.result.handoff.targetHarnessId,
           diagnose: (error) => this.#diagnose(error),
         });
       }

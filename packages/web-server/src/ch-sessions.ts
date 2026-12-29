@@ -3855,7 +3855,7 @@ export class ChSessions {
       });
       this.handoffs.set(result.sessionId, result.handoff);
       // A failed catalog read must not turn a confirmed handoff into a rejected write.
-      await this.refresh().catch(() => undefined);
+      await this.refreshAfterCurrent().catch(() => undefined);
       return result;
     });
     rpc.register("session/handoff/history", (args) => {

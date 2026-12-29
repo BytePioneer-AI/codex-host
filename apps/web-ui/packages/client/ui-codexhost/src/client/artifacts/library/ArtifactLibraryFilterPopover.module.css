@@ -1,48 +1,38 @@
-/* Multi-dimensional filter trigger & floating menu card aligned with the library hairline toolbar. */
+/* Compact icon-only filter trigger & floating filter card for the Artifacts library toolbar. */
 
 .trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
   height: 32px;
-  padding: 0 11px;
+  padding: 0;
   border: none;
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-base);
-  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l2);
-  font: var(--dsw-font-xs-13);
+  border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
+  background: transparent;
   color: var(--dsw-alias-label-secondary);
-  white-space: nowrap;
   cursor: pointer;
   transition:
     background-color var(--dsw-duration-instant) var(--dsw-ease-out),
-    color var(--dsw-duration-instant) var(--dsw-ease-out),
-    box-shadow var(--dsw-duration-instant) var(--dsw-ease-out);
-}
-
-:global(body[data-ds-dark-theme]) .trigger {
-  background: var(--dsw-alias-bg-layer-1);
+    color var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
 .trigger:hover,
 .trigger[aria-expanded="true"] {
+  background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
-  box-shadow: inset 0 0 0 var(--dsw-hairline-width) var(--dsw-alias-border-l3);
 }
 
 .triggerActive {
-  background: var(--dsw-alias-button-tinted-fill);
-  color: var(--dsw-alias-brand-primary);
-  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
-    color-mix(in srgb, var(--dsw-alias-brand-primary) 34%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
+  color: var(--dsw-alias-label-primary);
 }
 
 .triggerActive:hover,
 .triggerActive[aria-expanded="true"] {
-  background: var(--dsw-alias-button-tinted-hover);
-  color: var(--dsw-alias-brand-primary);
-  box-shadow: inset 0 0 0 var(--dsw-hairline-width)
-    color-mix(in srgb, var(--dsw-alias-brand-primary) 48%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
+  color: var(--dsw-alias-label-primary);
 }
 
 .trigger:focus-visible,
@@ -52,19 +42,24 @@
 }
 
 .activeBadge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
   box-sizing: border-box;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-brand-primary);
   color: var(--dsw-alias-label-primary-foreground);
   font: var(--dsw-font-xxxs-11);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
 .popover {
@@ -188,7 +183,7 @@
 
 @media (pointer: coarse) {
   .trigger {
-    min-height: 44px;
+    width: 44px;
     height: 44px;
   }
 

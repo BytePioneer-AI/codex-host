@@ -953,18 +953,10 @@ function renderVerticalPosterCanvas(
     ctx.shadowColor = "rgba(0, 0, 0, 0.28)";
     ctx.shadowBlur = 10;
     ctx.shadowOffsetY = 4;
-    ctx.drawImage(ottoAssets.stamp, -30, -32, 60, 63);
+    ctx.drawImage(ottoAssets.stamp, -30, -30, 60, 58);
     ctx.restore();
-  } else if (isNight) {
-    drawCornerStamp(ctx, tx + tw + 6, ty + 54, 10, "night");
-  }
-  if (ottoAssets?.postmark) {
-    ctx.save();
-    ctx.translate(tx + tw - 62, ty + th - 64);
-    ctx.rotate((-8 * Math.PI) / 180);
-    ctx.globalAlpha = 0.84;
-    ctx.drawImage(ottoAssets.postmark, -44, -28, 88, 56);
-    ctx.restore();
+  } else {
+    drawCornerStamp(ctx, tx + tw + 4, ty + 48, 10, isNight ? "night" : "mountain");
   }
 
   const hero = formatHeroVolume(report, classification, fmt);
@@ -991,14 +983,20 @@ function renderVerticalPosterCanvas(
     ctx.fillText(truncate(ctx, subParts.join(" · "), tw - 68, font(16, 800)), W / 2, ty + 68);
   }
 
-  if (ottoAssets?.medal) {
-    const medalH = 122;
-    const medalW = Math.round((medalH * 384) / 370);
+  if (ottoAssets?.banner) {
+    const bx = tx + 30;
+    const by = ty + 98;
+    const bw = tw - 60;
+    const bh = 120;
     ctx.save();
-    ctx.shadowColor = "rgba(24, 18, 10, 0.2)";
-    ctx.shadowBlur = 12;
-    ctx.shadowOffsetY = 5;
-    ctx.drawImage(ottoAssets.medal, W / 2 - medalW / 2, ty + 96, medalW, medalH);
+    roundRectPath(ctx, bx, by, bw, bh, 8);
+    ctx.clip();
+    const imgW = ottoAssets.banner.naturalWidth || 720;
+    const imgH = ottoAssets.banner.naturalHeight || 240;
+    const scale = Math.max(bw / imgW, bh / imgH);
+    const dw = imgW * scale;
+    const dh = imgH * scale;
+    ctx.drawImage(ottoAssets.banner, bx + (bw - dw) / 2, by + (bh - dh) / 2, dw, dh);
     ctx.restore();
   } else {
     drawDetailedTrain(ctx, tx + 32, ty + 102, tw - 64, 114, isNight);

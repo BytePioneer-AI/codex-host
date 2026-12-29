@@ -1157,15 +1157,18 @@ dialog.console-annual-dialog[open] * {
   justify-content: center;
 }
 
-.ar-robot-svg {
+.ar-robot-svg,
+.ar-robot-img {
   display: block;
   width: 72px;
-  height: 72px;
+  height: 74px;
+  object-fit: contain;
 }
 
-.ar-robot-card--solo .ar-robot-svg {
+.ar-robot-card--solo .ar-robot-svg,
+.ar-robot-card--solo .ar-robot-img {
   width: 92px;
-  height: 92px;
+  height: 94px;
 }
 
 .ar-robot-card__meta {
@@ -2087,10 +2090,13 @@ dialog.console-annual-dialog[open] * {
   transform: rotate(3.5deg);
 }
 
-.ar-brain-stamp__svg {
+.ar-brain-stamp__svg,
+.ar-brain-stamp__img {
   display: block;
   width: 70px;
   height: 78px;
+  object-fit: contain;
+  border-radius: 3px;
 }
 
 /* 3 Torn-edge serrated washi-tape model tags */
@@ -2465,9 +2471,13 @@ dialog.console-annual-dialog[open] * {
 .ar-otto-polaroid {
   display: block;
   width: 100%;
-  aspect-ratio: 1 / 1;
+  aspect-ratio: 7 / 6;
   height: auto;
   object-fit: cover;
+}
+
+.ar-otto-polaroid--wide {
+  aspect-ratio: 16 / 9;
 }
 
 .ar-polaroid__caption {
@@ -3132,10 +3142,12 @@ dialog.console-annual-dialog[open] * {
   min-width: 0;
 }
 
-.ar-gc-speaker__row svg {
-  width: 50px;
-  height: 50px;
+.ar-gc-speaker__row svg,
+.ar-robot-img--speaker {
+  width: 52px;
+  height: 54px;
   flex: none;
+  object-fit: contain;
 }
 
 .ar-gc-speaker__meta {

@@ -321,11 +321,11 @@ function buildShareShellCss(): string {
     }
     .ars-ticket-postmark {
       position: absolute;
-      top: 68px;
-      right: 10px;
-      width: 62px;
+      top: 6px;
+      right: 8px;
+      width: 68px;
       height: auto;
-      opacity: 0.84;
+      opacity: 0.78;
       transform: rotate(-7deg);
       pointer-events: none;
       user-select: none;
@@ -907,7 +907,7 @@ export function buildAnnualReportShareHtml(options: BuildAnnualShareHtmlOptions)
         <span class="ars-ticket-eyebrow">${escapeHtml(eyebrowLabel)}</span>
         <h1 class="ars-ticket-title">${escapeHtml(title)}</h1>
         <div class="ars-ticket-stub">
-          <img class="ars-ticket-postmark" src="${OTTO_POSTMARK_DAY_URI}" alt="" width="380" height="240" aria-hidden="true" draggable="false">
+          ${OTTO_POSTMARK_DAY_URI ? `<img class="ars-ticket-postmark" src="${OTTO_POSTMARK_DAY_URI}" alt="" width="380" height="240" aria-hidden="true" draggable="false">` : ""}
           <div class="ars-ticket-stub__hero">${escapeHtml(hero.primary)}</div>
           <div class="ars-ticket-stub__meta">${escapeHtml(metaSummary)}</div>
           <div class="ars-ticket-stub__badge">${escapeHtml(archetype.title)}</div>

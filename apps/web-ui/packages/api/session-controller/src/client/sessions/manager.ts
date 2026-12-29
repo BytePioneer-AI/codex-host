@@ -35,6 +35,7 @@ import { Notifier } from "./notifier.ts";
 import { ProjectionValueStore } from "./projection-store.ts";
 import { Session } from "./session.ts";
 import { RecentSessionViews } from "./recent-views.ts";
+import { InitialListRetryController, isTransientSessionListError } from "./list-retry.ts";
 import type { SessionRemotes } from "./remotes.ts";
 import type { SessionTarget } from "../contract/sessions.ts";
 
@@ -247,11 +248,25 @@ export class SessionManager {
   private readonly notifier = new Notifier(() => {
     this.listSnapshotCache = this.buildListSnapshot();
   });
+  private readonly initialListRetry: InitialListRetryController;
   private readonly stopSustainedHiddenTrim: (() => void) | undefined;
 
   /** @param remote - generated Remote namespaces used by catalog and history readers. */
   constructor(private readonly remote: SessionRemotes) {
     this.listSnapshotCache = this.buildListSnapshot();
+    this.initialListRetry = new InitialListRetryController({
+      isDisposed: () => this.disposed,
+      canAutoRetry: () => this.listPhase === "pending" && this.listInflight === null,
+      canRecover: () =>
+        this.listPhase === "pending" &&
+        this.listState === "error" &&
+        this.listError !== null &&
+        this.listInflight === null &&
+        isTransientSessionListError(this.listError),
+      triggerRetry: () => {
+        void this.executeRefreshList(undefined, undefined, true);
+      },
+    });
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
       const onSustainedHidden = (): void => {
         this.trimDetachedViews();
@@ -367,6 +382,7 @@ export class SessionManager {
    */
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.initialListRetry.dispose();
     this.stopSustainedHiddenTrim?.();
     this.resetListQueries();
     this.engagedSessions.clear();
@@ -592,6 +608,7 @@ export class SessionManager {
   }
 
   private resetListQueries(): void {
+    this.initialListRetry.reset();
     this.nextCursor = undefined;
     this.workspaceStartCursor = undefined;
     this.workspaceHistory = new Map();
@@ -706,7 +723,20 @@ export class SessionManager {
 
   /** Refresh the head or an explicit page, single-flight within this browser and scope. */
   refreshList(cursor?: string, workspaceId?: WorkspaceId): Promise<void> {
+    return this.executeRefreshList(cursor, workspaceId, false);
+  }
+
+  private executeRefreshList(
+    cursor: string | undefined,
+    workspaceId: WorkspaceId | undefined,
+    fromAutoRetry: boolean,
+  ): Promise<void> {
     if (this.disposed) return Promise.resolve();
+    const isHeadRefresh = cursor === undefined && workspaceId === undefined;
+    if (isHeadRefresh) {
+      if (fromAutoRetry) this.initialListRetry.cancelTimer();
+      else this.initialListRetry.reset();
+    }
     if (this.listInflight !== null) {
       if (workspaceId === this.activeWorkspacePage && cursor === this.activeListCursor)
         return this.listInflight;
@@ -727,11 +757,13 @@ export class SessionManager {
       this.listError = null;
       this.listRequestIsMore = cursor !== undefined;
     }
+    let failedHeadError: RemoteFailure | null = null;
     const reportError = (error: RemoteFailure): void => {
       if (workspacePage) workspacePage.state = "retry";
       else {
         this.listState = "error";
         this.listError = error;
+        if (isHeadRefresh) failedHeadError = error;
       }
     };
     const established = this.summaries;
@@ -801,6 +833,7 @@ export class SessionManager {
           if (!workspacePage) {
             this.listState = "idle";
             this.listPhase = "ready";
+            this.initialListRetry.reset();
           }
           this.updateParentAvailability();
           // Resident Sessions and list rows share one display blank, reconciled with the metadata projection.
@@ -834,6 +867,9 @@ export class SessionManager {
           this.activeListCursor = undefined;
           this.listMutations = null;
           this.listInflight = null;
+          if (failedHeadError !== null && this.listPhase === "pending") {
+            this.initialListRetry.scheduleAfterFailure(failedHeadError);
+          }
           this.notifier.markDirty();
         }
       }

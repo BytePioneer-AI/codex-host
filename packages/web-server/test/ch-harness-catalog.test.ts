@@ -1314,3 +1314,31 @@ it("does not cache stale failure when a timed-out Codex inspection settles after
   assert.deepEqual(recovered.routableProviders, ["codex"]);
   assert.deepEqual(recovered.failures, []);
 });
+
+it("ignores a Codex inspection invalidated before its timeout", async (t) => {
+  const { host, catalog, emitted, invalidate } = fixture(30);
+  t.after(() => catalog.close());
+  nativeCodex(host);
+  const request = host.request.bind(host);
+  const started = Promise.withResolvers<void>();
+  const stale = Promise.withResolvers<HarnessInspection>();
+  let calls = 0;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/inspect" && params.harnessId === "codex" && ++calls === 1) {
+      started.resolve();
+      return stale.promise as Promise<T>;
+    }
+    return request<T>(method, params);
+  };
+  const first = catalog.models();
+  await started.promise;
+  invalidate("codex");
+  assert.deepEqual((await first).routableProviders, ["fake"]);
+  stale.reject(new RpcError("host/rejected", "Obsolete inspection"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const next = await catalog.models();
+  assert.deepEqual(next.routableProviders, ["codex", "fake"]);
+  assert.deepEqual(next.failures, []);
+  assert.equal(calls, 2);
+  assert.deepEqual(emitted, ["codexhost/harness-inspection-changed"]);
+});

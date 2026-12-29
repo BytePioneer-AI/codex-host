@@ -110,6 +110,50 @@ it("publishes only registered receiver progress and expires retained results wit
   }
 });
 
+it("keeps observed member durations across a watch-set restart without dating unseen work", async () => {
+  let saved: PersistedWatchSet;
+  const f = setup({
+    setStore: {
+      adopt: async () => [],
+      save: async (record) => {
+        saved = structuredClone(record);
+      },
+      remove: async () => {},
+    },
+  });
+  let restored: ReturnType<typeof setup> | undefined;
+  try {
+    const start = Date.now();
+    f.pages.set("already-done", state("already-done", "completed"));
+    await f.register({
+      notifyThreadId: "lead",
+      members: ["quick", "slow", "already-done", "active"].map((threadId) => ({ threadId })),
+    });
+    f.pages.set("quick", state("quick", "completed"));
+    await vi.advanceTimersByTimeAsync(2_000);
+    f.pages.set("slow", state("slow", "completed"));
+    await vi.advanceTimersByTimeAsync(20);
+    const [before] = await f.service.listWatchSets("lead");
+    expect(before!.members[2]).not.toHaveProperty("startedAt");
+    f.service.close();
+    restored = setup({
+      setStore: {
+        adopt: async () => [structuredClone(saved!)],
+        save: async () => {},
+        remove: async () => {},
+      },
+    });
+    const [after] = await restored.service.listWatchSets("lead");
+    expect(after!.members.slice(0, 3)).toEqual(before!.members.slice(0, 3));
+    expect(after!.members.map((m) => m.startedAt)).toEqual([start, start, undefined, start]);
+    expect(Date.parse(after!.members[0]!.lastObservedAt!) - start).toBe(20);
+    expect(Date.parse(after!.members[1]!.lastObservedAt!) - start).toBe(2_020);
+  } finally {
+    f.service.close();
+    restored?.service.close();
+  }
+});
+
 it("notifies both old and new receivers when a watch set is rebound across handoff", async () => {
   const { service, register } = setup();
   const changes: string[] = [];
@@ -631,9 +675,11 @@ it("continues restoration after a bad row and accepts new registrations if a sto
     },
   });
   try {
-    expect(await service.listWatchSets("lead")).toMatchObject([
-      { watchSetId: "previous", startedAt: Date.now(), members: [{ startedAt: Date.now() }] },
-    ]);
+    const [restored] = await service.listWatchSets("lead");
+    expect(restored).toMatchObject({ watchSetId: "previous", startedAt: Date.now() });
+    expect(restored!.members[0]).not.toHaveProperty("startedAt");
+    await vi.advanceTimersByTimeAsync(21);
+    expect((await service.listWatchSets("lead"))[0]!.members[0]).not.toHaveProperty("startedAt");
     expect((await service.watches("lead")).watchSets).toMatchObject([{ watchSetId: "previous" }]);
     expect(await register({ notifyThreadId: "lead", members: [{ threadId: "b" }] })).toMatchObject({
       deliveryState: "watching",
@@ -755,10 +801,8 @@ it("restores uncertain sends for inspection and delivers only pending summaries"
     const sets = await service.listWatchSets("lead");
     expect(sets.map((set) => set.watchSetId)).toEqual(["uncertain", "pending"]);
     expect(sets[0]).not.toHaveProperty("deliveryError");
-    expect(sets[0]).toMatchObject({
-      startedAt: Date.now() - 100,
-      members: [{ startedAt: Date.now() - 100 }],
-    });
+    expect(sets[0]?.startedAt).toBe(Date.now() - 100);
+    expect(sets[0]?.members[0]).not.toHaveProperty("startedAt");
     expect(await service.listWatchSets("client:lead")).toEqual([]);
     expect(await service.listWatchSets("peer:lead")).toEqual([]);
     expect(

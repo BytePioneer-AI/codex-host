@@ -81,6 +81,22 @@
   -webkit-app-region: drag;
 }
 
+/* Drag regions are geometry in tree order: overflow does not clip them, so a
+   button scrolled out above its scroller still punches a hole in ::before.
+   Reclaim the caption after all frame content, from the end of the sidebar's
+   caption controls (Forward's touch target ends at 128px) to the window
+   buttons. Portalled overlays come later still and keep their own controls. */
+:global([data-windows-titlebar]:not([data-fullscreen])) .frame::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: var(--dsh-windows-caption-width);
+  left: var(--dsh-windows-menu-start, 128px);
+  height: var(--dsh-windows-titlebar-height);
+  pointer-events: none;
+  -webkit-app-region: drag;
+}
+
 /* When the sidebar column is absent (collapsed desktop or phone layout), the
    Windows caption bar spans the full width directly above the flush content
    surface and paints its own bottom hairline consistently across drawer state. */

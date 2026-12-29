@@ -14,8 +14,10 @@ import {
   isStorageRpcMethod,
   storageCacheCleanParamsSchema,
   storageOpenFolderParamsSchema,
+  storageSummaryResultSchema,
   worktreeStorageCleanParamsSchema,
   worktreeStorageListParamsSchema,
+  worktreeStorageListResultSchema,
   worktreeStorageSettingsSetParamsSchema,
 } from "../src/index.js";
 
@@ -111,5 +113,39 @@ describe("worktree storage shared contracts", () => {
       (_, idx) => `/tmp/wt/${idx}`,
     );
     expect(worktreeStorageCleanParamsSchema.safeParse({ paths: tooMany }).success).toBe(false);
+  });
+
+  it("supports optional backward-compatible sizesEstimated on list and summary results", () => {
+    const baseList = {
+      entries: [],
+      scannedRoots: [],
+      totalCount: 0,
+      cleanableCount: 0,
+      recentCleanCount: 0,
+      dirtyCount: 0,
+      activeCount: 0,
+      legacyCount: 0,
+      sizesIncluded: true,
+      totalBytes: 1024,
+      cleanableBytes: 512,
+    };
+    expect(worktreeStorageListResultSchema.parse(baseList).sizesEstimated).toBeUndefined();
+    expect(
+      worktreeStorageListResultSchema.parse({ ...baseList, sizesEstimated: true }).sizesEstimated,
+    ).toBe(true);
+
+    const baseSummary = {
+      dataDir: "/tmp/.codexhost",
+      sizesIncluded: true,
+      dataDirBytes: 2048,
+      hasLegacyWorktrees: false,
+      cleanableCacheBytes: 0,
+      cleanableCacheCount: 0,
+      cacheCategories: [],
+    };
+    expect(storageSummaryResultSchema.parse(baseSummary).sizesEstimated).toBeUndefined();
+    expect(
+      storageSummaryResultSchema.parse({ ...baseSummary, sizesEstimated: true }).sizesEstimated,
+    ).toBe(true);
   });
 });

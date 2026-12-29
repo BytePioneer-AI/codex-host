@@ -516,7 +516,8 @@ export type {
 } from "./mobile-haptics.ts";
 export { useSustainedRecovery } from "./useSustainedRecovery.ts";
 export { fileSizeText } from "./file-size.ts";
-export { writeClipboard } from "./clipboard.ts";
+export { writeAsyncClipboard, writeClipboard } from "./clipboard.ts";
+export type { AsyncClipboardResult } from "./clipboard.ts";
 export { relativeTime } from "./relative-time.ts";
 export type { RelativeTime, RelativeTimeUnit } from "./relative-time.ts";
 export { rankByName } from "./rank-by-name.ts";

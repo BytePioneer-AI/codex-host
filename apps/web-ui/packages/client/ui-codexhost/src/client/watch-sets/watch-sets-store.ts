@@ -24,7 +24,7 @@ export function isTerminalWatchSet(watchSet: Pick<WatchSetProgress, "deliverySta
   return TERMINAL_DELIVERY_STATES.has(watchSet.deliveryState);
 }
 
-function allMembersCompleted(ws: WatchSetProgress): boolean {
+export function allMembersCompleted(ws: WatchSetProgress): boolean {
   return (
     ws.completedCount === ws.members.length &&
     ws.members.every((member) => member.state === "completed")

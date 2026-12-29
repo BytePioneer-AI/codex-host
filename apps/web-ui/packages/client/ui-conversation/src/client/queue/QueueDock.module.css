@@ -83,6 +83,16 @@
   animation: queue-dock-fade var(--dsw-duration-fast) var(--dsw-ease-out) backwards;
 }
 
+/* Seamless join directly beneath TodoPanel: square top corners and match dark outer hairline. */
+:global([data-todo-dock]) + .dock .panel {
+  border-radius: 0;
+}
+
+:global(body[data-ds-dark-theme]) :global([data-todo-dock]) + .dock .panel::after {
+  border-color: var(--dsw-specific-input-tray-border);
+  border-top-color: var(--dsw-alias-border-l1);
+}
+
 .paused {
   padding: 6px 12px 2px;
   color: var(--dsw-alias-label-tertiary);

@@ -46,11 +46,20 @@ export interface AdoptPopupPageHooks {
   readonly observe: () => Promise<void>;
   readonly refreshAfterSettle: () => void;
   readonly onAttached?: () => void;
+  readonly skipSettle?: boolean;
 }
 
-/** Attach an already-created popup page, notify listeners immediately, then observe once settled. */
+/** Attach an already-created popup or external page, notify listeners immediately, then observe. */
 export async function adoptPopupPage(page: Page, hooks: AdoptPopupPageHooks): Promise<Page> {
   await hooks.attach();
+  if (hooks.skipSettle) {
+    if (!page.isClosed()) {
+      await hooks.observe();
+      hooks.onAttached?.();
+      hooks.refreshAfterSettle();
+    }
+    return page;
+  }
   let markedBlankLoading = false;
   if (!page.isClosed()) {
     if (page.url() === "about:blank") {

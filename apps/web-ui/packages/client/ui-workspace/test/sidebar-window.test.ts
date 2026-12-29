@@ -4,6 +4,7 @@ import {
   collectHiddenGroupMemberIds,
   collectHiddenMetadataSessionIds,
   collectHiddenSidebarSessionIds,
+  collectSidebarHiddenSets,
   filterVisibleSidebarSessions,
   GROUP_INITIAL_ROWS,
   needsWorkspaceHistoryFill,
@@ -775,4 +776,33 @@ it("hides sessions marked showInSidebar: false from Recents and unified sidebar 
     recent.entries.map((entry) => (entry.kind === "session" ? entry.node.id : entry.room.roomId)),
     ["normal-1", "sched-pinned"],
   );
+});
+
+it("keeps showInSidebar: false members hidden when groupRooms is empty, and reveals them immediately when toggled visible in a room", () => {
+  const byId = {
+    "member-1": { projectionValues: { sessionListMetadata: { showInSidebar: false } } },
+    "sched-1": {
+      projectionValues: {
+        sessionListMetadata: {
+          showInSidebar: false,
+          scheduleRef: { scheduleId: "s1", runId: "r1", runNumber: 1 },
+        },
+      },
+    },
+  };
+
+  // Group Chats sidebar switch OFF (rooms = []): metadata still hides both threads.
+  const whenGroupsHidden = collectSidebarHiddenSets([], byId, false);
+  assert.deepEqual([...whenGroupsHidden.all].sort(), ["member-1", "sched-1"]);
+  assert.deepEqual([...whenGroupsHidden.metadata].sort(), ["member-1", "sched-1"]);
+
+  // Member toggled to showInSidebar: true in a room before catalog refresh: immediately visible,
+  // while schedule-owned hidden thread remains hidden.
+  const roomsWithVisibleMember = [
+    { memberThreadIds: ["member-1", "sched-1"], hiddenMemberThreadIds: [] },
+  ];
+  const afterToggle = collectSidebarHiddenSets(roomsWithVisibleMember, byId, false);
+  assert.deepEqual([...afterToggle.all], ["sched-1"]);
+  assert.deepEqual([...afterToggle.metadata], ["sched-1"]);
+  assert.deepEqual([...collectHiddenSidebarSessionIds(roomsWithVisibleMember, byId)], ["sched-1"]);
 });

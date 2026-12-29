@@ -194,3 +194,80 @@ export function shouldBlockLiveQuotaMerge(
   }
   return false;
 }
+
+/**
+ * Placeholder entries synthesized from a live session carry no stable identity and must neither
+ * be hidden nor persisted into the custom ring order.
+ */
+export function isSortableQuotaAccount(account: { readonly isLivePlaceholder?: boolean }): boolean {
+  return account.isLivePlaceholder !== true;
+}
+
+/**
+ * Applies a user-defined account key order on top of the default quota sort. Temporary live
+ * placeholders keep their default slots; only stable accounts are reordered into the remaining
+ * stable slots, with newly observed stable accounts following in their default relative order.
+ */
+export function orderQuotaOrbAccounts<
+  T extends { readonly accountKey: string; readonly isLivePlaceholder?: boolean },
+>(accounts: readonly T[], customOrder: readonly string[]): readonly T[] {
+  if (customOrder.length === 0 || accounts.length <= 1) return accounts;
+  const rankByKey = new Map<string, number>();
+  customOrder.forEach((key, index) => {
+    if (!rankByKey.has(key)) rankByKey.set(key, index);
+  });
+  if (rankByKey.size === 0) return accounts;
+  const stableAccounts = accounts.filter(isSortableQuotaAccount);
+  if (stableAccounts.length <= 1) return accounts;
+  if (!stableAccounts.some((account) => rankByKey.has(account.accountKey))) return accounts;
+  const sortedStable = [...stableAccounts].sort((left, right) => {
+    const leftRank = rankByKey.get(left.accountKey);
+    const rightRank = rankByKey.get(right.accountKey);
+    if (leftRank !== undefined && rightRank !== undefined) return leftRank - rightRank;
+    if (leftRank !== undefined) return -1;
+    if (rightRank !== undefined) return 1;
+    return 0;
+  });
+  let stableCursor = 0;
+  return accounts.map((account) =>
+    isSortableQuotaAccount(account) ? sortedStable[stableCursor++]! : account,
+  );
+}
+
+/**
+ * Computes the next persisted account order after moving `activeKey` to `overKey`'s slot among
+ * `visibleKeys`, preserving any hidden or temporarily absent keys in their saved positions.
+ */
+export function reorderQuotaOrbAccountKeys(
+  visibleKeys: readonly string[],
+  existingOrder: readonly string[],
+  activeKey: string,
+  overKey: string,
+): readonly string[] {
+  const from = visibleKeys.indexOf(activeKey);
+  const to = visibleKeys.indexOf(overKey);
+  if (from < 0 || to < 0 || from === to) return existingOrder;
+
+  const nextVisible = [...visibleKeys];
+  nextVisible.splice(from, 1);
+  nextVisible.splice(to, 0, activeKey);
+
+  const visibleSet = new Set(visibleKeys);
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  for (const key of existingOrder) {
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(key);
+    }
+  }
+  for (const key of visibleKeys) {
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(key);
+    }
+  }
+
+  let visibleCursor = 0;
+  return merged.map((key) => (visibleSet.has(key) ? nextVisible[visibleCursor++]! : key));
+}

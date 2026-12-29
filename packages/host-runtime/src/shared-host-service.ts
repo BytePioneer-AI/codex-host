@@ -422,7 +422,8 @@ export async function runSharedHostService(
               sharedHostDesktop(desktopOptions, streams, request),
             target: {
               clientEvents: host.clientEvents,
-              handleClientRequest: (method, params) => host.handleClientRequest(method, params),
+              handleClientRequest: (method, params, requestOptions) =>
+                host.handleClientRequest(method, params, requestOptions),
               clientSnapshot: (id, snapshotOptions) => host.clientSnapshot(id, snapshotOptions),
               followNativeThread: (id) => host.followNativeThread(id),
               respondClient: (input) => host.respondClient(input),

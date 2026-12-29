@@ -7,6 +7,7 @@ import {
   VOICE_AUDIO_MAX_BYTES,
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
+  VOICE_PREPARE_METHOD,
   voiceAudioMimeTypeSchema,
   voiceConfigSnapshotSchema,
   voiceConfigUpdateParamsSchema,
@@ -38,6 +39,11 @@ export function registerVoiceStatus(rpc: RpcRegistry, host: VoiceHost): void {
       }
       throw new RpcError("voice/unavailable", "Could not check voice availability.");
     }
+  });
+  rpc.register(VOICE_PREPARE_METHOD, async () => {
+    // An older Host lacks this method; transcription then opens its own connection.
+    await host.request(VOICE_PREPARE_METHOD, {}).catch(() => undefined);
+    return {};
   });
   rpc.register(VOICE_CONFIG_GET_METHOD, async () => {
     try {

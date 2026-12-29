@@ -36,6 +36,8 @@ export interface OpsAccountQuota {
    * account id, Harness accounts on their reported identity, so preferences can reference one.
    */
   readonly accountKey: string;
+  /** True for a temporary placeholder synthesized from a live session event without stable identity. */
+  readonly isLivePlaceholder?: boolean;
   readonly harnessId: string;
   readonly harnessName: string;
   readonly shortName: string;
@@ -684,6 +686,7 @@ export function mergeLiveQuotaCredits(
       update.harnessId === "codex"
         ? codexAccountKey(update.harnessId)
         : harnessAccountKey(update.harnessId, ""),
+    isLivePlaceholder: true,
     harnessId: update.harnessId,
     harnessName,
     shortName:

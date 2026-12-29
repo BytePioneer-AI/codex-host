@@ -454,6 +454,7 @@ export function apply(ctx: ClientContext): void {
   let activeGroupStore: GroupStoreCore | undefined;
   const realtimeVoice = new RealtimeVoice();
   const voice = new LazyVoiceInput(voiceApi.transcribe, {
+    onRecordingStart: voiceApi.prepare,
     isMicrophoneReserved: realtimeVoice.hasActiveCall,
     retainSession: (sessionId) => {
       if (roomIdFromGroupVoiceKey(sessionId) !== undefined) return undefined;

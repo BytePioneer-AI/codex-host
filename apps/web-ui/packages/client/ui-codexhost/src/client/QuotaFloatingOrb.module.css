@@ -760,9 +760,19 @@
   gap: 10px;
 }
 
+.accountBlock {
+  position: relative;
+}
+
 .accountBlock + .accountBlock {
   padding-top: 10px;
   border-top: 1px solid color-mix(in srgb, var(--dsw-alias-border-l1) 85%, transparent);
+}
+
+.accountBlock[data-dragging="true"] {
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: var(--dsw-elevation-panel);
 }
 
 .accountHead {
@@ -771,6 +781,63 @@
   gap: 6px;
   min-width: 0;
   margin-bottom: 6px;
+}
+
+.accountDragHandle {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 20px;
+  margin-left: -4px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-xs);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.45;
+  cursor: grab;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-instant) var(--dsw-ease-out),
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.accountDragHandle:hover,
+.accountDragHandle:focus-visible {
+  opacity: 0.92;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.accountDragHandle:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -1px;
+}
+
+.accountBlock[data-dragging="true"] .accountDragHandle,
+.accountDragHandle:active {
+  cursor: grabbing;
+  opacity: 0.92;
+  color: var(--dsw-alias-label-primary);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .accountDragHandle {
+    width: 44px;
+    min-height: 44px;
+    margin-left: 0;
+    opacity: 0.65;
+  }
+
+  .accountHead {
+    gap: 4px;
+  }
 }
 
 .accountIcon {
@@ -991,6 +1058,12 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+@media (pointer: coarse) {
+  .muteAction[data-quota-orb-reset-order] {
+    min-height: 44px;
+  }
+}
+
 /* On a phone the rail steps aside while the composer is in use: its own pop-ups (slash and
    mention lists) open inside the composer's stacking context, below the rail, and when the iOS
    keyboard shrinks the viewport the rail's clamp pushes it up into the header controls.
@@ -1039,7 +1112,9 @@
   .iconAction,
   .iconAction[data-spinning="true"] .iconActionSpin,
   .linkAction,
-  .muteAction {
+  .muteAction,
+  .accountBlock,
+  .accountDragHandle {
     transition: none;
     animation: none;
   }

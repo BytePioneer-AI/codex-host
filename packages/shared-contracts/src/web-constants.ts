@@ -120,6 +120,7 @@ export const RELEASE_ANNOUNCEMENT_GET_METHOD = "codexhost/announcement/get";
 export const RELEASE_ANNOUNCEMENT_ACKNOWLEDGE_METHOD = "codexhost/announcement/acknowledge";
 export const VOICE_CONFIG_GET_METHOD = "codexhost/voice/config/get";
 export const VOICE_CONFIG_SET_METHOD = "codexhost/voice/config/set";
+export const VOICE_PREPARE_METHOD = "codexhost/voice/prepare";
 
 export const PROJECTLESS_WORKSPACE_GET_METHOD = "codexhost/projectless-workspace/get";
 export const PROJECTLESS_WORKSPACE_SET_METHOD = "codexhost/projectless-workspace/set";

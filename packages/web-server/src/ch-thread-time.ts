@@ -18,9 +18,56 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function effectiveThreadShowInSidebar(
+  row: {
+    readonly id: string;
+    readonly showInSidebar?: boolean | undefined;
+    readonly scheduleRef?: unknown;
+  },
+  visibility?: {
+    readonly hiddenIds: ReadonlySet<string>;
+    readonly visibleIds: ReadonlySet<string>;
+  },
+): boolean | undefined {
+  if (visibility?.hiddenIds.has(row.id)) return false;
+  if (row.showInSidebar === false && visibility?.visibleIds.has(row.id) && !row.scheduleRef) {
+    return undefined;
+  }
+  return row.showInSidebar;
+}
+
+export function preserveThreadShowInSidebar<
+  T extends {
+    readonly id: string;
+    readonly showInSidebar?: boolean | undefined;
+    readonly scheduleRef?: unknown;
+  },
+>(
+  thread: T,
+  previous: {
+    readonly id: string;
+    readonly showInSidebar?: boolean | undefined;
+    readonly scheduleRef?: unknown;
+  },
+  visibility?: {
+    readonly hiddenIds: ReadonlySet<string>;
+    readonly visibleIds: ReadonlySet<string>;
+  },
+): T {
+  if (thread.showInSidebar !== undefined) return thread;
+  const inherited = effectiveThreadShowInSidebar(previous, visibility);
+  return inherited !== undefined ? { ...thread, showInSidebar: inherited } : thread;
+}
+
+export const threadSidebar = {
+  effective: effectiveThreadShowInSidebar,
+  preserve: preserveThreadShowInSidebar,
+} as const;
+
 /** Build `sessionListMetadata` carrying recency plus optional `showInSidebar` and `scheduleRef`. */
 export function threadListMeta(
   row: {
+    readonly id?: string;
     updatedAt: number;
     recencyAt?: number | null | undefined;
     showInSidebar?: unknown;
@@ -28,9 +75,26 @@ export function threadListMeta(
   },
   blank: boolean,
   remoteHostId?: string,
+  visibility?: {
+    readonly hiddenIds: ReadonlySet<string>;
+    readonly visibleIds: ReadonlySet<string>;
+  },
 ): Record<string, unknown> {
   const result: Record<string, unknown> = { blank, lastPromptAt: threadRecencyMs(row) };
-  if (typeof row.showInSidebar === "boolean") result.showInSidebar = row.showInSidebar;
+  const effectiveShow =
+    typeof row.id === "string" && visibility !== undefined
+      ? effectiveThreadShowInSidebar(
+          {
+            id: row.id,
+            showInSidebar: typeof row.showInSidebar === "boolean" ? row.showInSidebar : undefined,
+            scheduleRef: row.scheduleRef,
+          },
+          visibility,
+        )
+      : typeof row.showInSidebar === "boolean"
+        ? row.showInSidebar
+        : undefined;
+  if (typeof effectiveShow === "boolean") result.showInSidebar = effectiveShow;
   if (
     row.scheduleRef &&
     typeof row.scheduleRef === "object" &&

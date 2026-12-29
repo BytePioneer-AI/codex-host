@@ -159,6 +159,7 @@ import {
   peerThreadRow,
   remoteSessionId,
   remoteSessionIdentity,
+  shouldFetchRemoteUsage,
 } from "./remote-session-helpers.ts";
 
 export { remoteSessionId, remoteSessionIdentity };
@@ -3932,16 +3933,9 @@ export class RemoteSessions {
   ): void {
     const updatedAt = view.thread.updatedAt;
     const lastTurnId = view.thread.turns.at(-1)?.id;
-    const previous = entry.usageRequest;
-    if (
-      previous?.view === view &&
-      (previous.pending ||
-        (!force &&
-          previous.updatedAt === updatedAt &&
-          previous.lastTurnId === lastTurnId &&
-          Date.now() < previous.retryAt))
-    ) {
-      if (force && previous.pending) previous.dirty = true;
+    const decision = shouldFetchRemoteUsage(entry, view, updatedAt, lastTurnId, force);
+    if (decision !== "fetch") {
+      if (decision === "defer" && entry.usageRequest) entry.usageRequest.dirty = true;
       return;
     }
     const request: NonNullable<Entry["usageRequest"]> = {

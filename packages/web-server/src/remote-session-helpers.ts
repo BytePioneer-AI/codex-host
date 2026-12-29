@@ -106,6 +106,41 @@ export function hasNonTextContentPart(content: unknown): boolean {
   );
 }
 
+export interface RemoteUsageRequestState {
+  view: unknown;
+  updatedAt: number;
+  lastTurnId: string | undefined;
+  retryAt: number;
+  pending: boolean;
+  dirty?: boolean;
+}
+
+export function shouldFetchRemoteUsage(
+  entry: {
+    readonly identity: { readonly hostId: string };
+    readonly usageRequest?: RemoteUsageRequestState;
+  },
+  view: unknown,
+  updatedAt: number,
+  lastTurnId: string | undefined,
+  force: boolean,
+  now = Date.now(),
+): "fetch" | "defer" | "skip" {
+  if (entry.identity.hostId.startsWith("remote-wsl:")) return "skip";
+  const previous = entry.usageRequest;
+  if (!previous || previous.view !== view) return "fetch";
+  if (previous.pending) return force ? "defer" : "skip";
+  if (
+    !force &&
+    previous.updatedAt === updatedAt &&
+    previous.lastTurnId === lastTurnId &&
+    now < previous.retryAt
+  ) {
+    return "skip";
+  }
+  return "fetch";
+}
+
 export function peerThreadRow(
   row: ChThread,
   previous?: {

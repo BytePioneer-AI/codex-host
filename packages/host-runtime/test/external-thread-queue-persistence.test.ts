@@ -67,6 +67,40 @@ describe("ExternalThreadQueue persistence and restart recovery", () => {
     await expect(lstat(filePath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("keeps queued steering recoverable without automatic replay until acceptance", async () => {
+    const dataDir = await makeTempDir();
+    const open = () =>
+      new ExternalThreadQueue({ persistence: new FileExternalThreadQueueStore(dataDir) });
+    const queue = open();
+    const input = [{ type: "text", text: "once" }];
+    const item = queue.add("thread", input, "client", undefined, "source");
+    const taken = queue.takeSteered("thread", "client", input);
+    if (!taken) throw new Error("Missing reservation");
+    expect(queue.has("thread")).toBe(false);
+    const next = queue.add("thread", [{ type: "text", text: "later" }]);
+    await queue.flush("thread");
+
+    const restart = open();
+    const loaded = await restart.loadFromPersistence({ autoResume: true });
+    expect(loaded.autoStartThreadIds).toEqual([]);
+    expect(restart.snapshot("thread")).toEqual({
+      items: [item, next],
+      pausedReason: "outcome-unknown",
+    });
+    expect(restart.add("thread", input, "client").id).toBe(item.id);
+    expect(restart.canStartAutomatically("thread")).toBe(false);
+    await restart.flush();
+
+    queue.acceptSteered("thread", taken);
+    await queue.flush();
+    const accepted = open();
+    expect((await accepted.loadFromPersistence({ autoResume: true })).autoStartThreadIds).toEqual([
+      "thread",
+    ]);
+    expect(accepted.snapshot("thread").items).toEqual([next]);
+    await accepted.flush();
+  });
+
   it("distinguishes autoResume true vs false and respects interrupted/manual thread sets", async () => {
     const dataDir = await makeTempDir();
     const queue = new ExternalThreadQueue({

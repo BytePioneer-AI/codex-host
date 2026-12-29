@@ -34,6 +34,7 @@
   "connectDevices.kindPublic": "公开地址",
   "connectDevices.kindPublicHint": "你配置的公开地址，登录仍需要访问令牌。",
   "connectDevices.kindTailscale": "Tailscale",
+  "connectDevices.kindTailscaleHttps": "Tailscale HTTPS",
   "connectDevices.kindVirtual": "虚拟网络",
   "connectDevices.kindVirtualHint": "通常只有这台电脑上的虚拟机能访问。",
   "connectDevices.lanSummary": "同一局域网 · 无需额外配置",

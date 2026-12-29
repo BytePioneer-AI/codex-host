@@ -331,7 +331,7 @@
   "toast.pinFailed": "置顶未确认，请刷新后检查：{message}",
   "toast.pinReorderFailed": "置顶顺序未确认，请刷新后检查",
   "toast.projectLinkCopied": "已复制本项目远程访问地址",
-  "toast.projectLinkCopyFailed": "链接未复制。请确认单项目共享已开启，且所选分享通道仍然可用。",
+  "toast.projectLinkCopyFailed": "链接未复制。请确认远程访问和单项目共享均已开启，且所选分享通道仍然可用。",
   "toast.projectMoveFailed": "移到项目未完成：{message}",
   "toast.projectMoveIncomplete": "已加入项目，但会话还留在原分区里：{message}",
   "toast.projectMoveUnknown": "已加入项目，还没确认是否移出原分区。请刷新后查看。",

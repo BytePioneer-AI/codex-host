@@ -142,7 +142,7 @@ it("codexhost/projectLink resolves self-hosted Relay v2 compact links fast witho
   assert.equal(parsedSecond.relayUrl, SELF_HOSTED_RELAY_URL);
   await t.test(
     "changes both copy entry points together and never silently substitutes a lost channel",
-    async () => {
+    async (st) => {
       // Both sidebar minting and copying an existing settings row use this same owner preference.
       const call = (method: string, args: Record<string, unknown>) =>
         rpc.dispatch("codexhost/" + method, { args }, LOCAL_AUTH);
@@ -175,7 +175,7 @@ it("codexhost/projectLink resolves self-hosted Relay v2 compact links fast witho
         "official Relay is not the active self-hosted Relay",
       );
       const reopened = new AccessTokenStore(new DataDir(dir));
-      t.after(() => reopened.close());
+      st.after(() => reopened.close());
       assert.equal(reopened.projectLinkRoute, "lan", "the host preference survives restarting");
       host = "127.0.0.1";
       const unavailable = await call("projectLink", { workspaceId: "ws-demo", id });
@@ -189,13 +189,39 @@ it("codexhost/projectLink resolves self-hosted Relay v2 compact links fast witho
       assert.deepEqual(automatic.value, first.value);
       assert.equal(fullAccessCalls, 0);
       assert.equal(forceRefreshCalls, 0);
-      const legacyState = (await call("accessTokenGet", {})).value as WebAccessState;
-      assert.equal("projectLinkRoute" in legacyState, false, "do not change strict legacy replies");
-      const currentState = (await call("accessTokenGet", { includeProjectLinkRoute: true }))
-        .value as WebAccessState;
-      assert.equal(currentState.projectLinkRoute, null);
     },
   );
+});
+
+it("includes the project link route in accessTokenGet only when the owner requests it", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "codexhost-project-link-route-state-"));
+  const tokens = new AccessTokenStore(new DataDir(dir), { token: "local-test-token-123456" });
+  t.after(() => {
+    tokens.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  tokens.projectLinkRoute = "lan";
+
+  // The compatibility assertion needs a resolved snapshot, not the stalled probe used by
+  // the fast-route test above to ensure projectLink avoids expensive access refreshes.
+  const rpc = new RpcRegistry();
+  registerAccessTokenRpc(rpc, tokens, {
+    port: () => 4400,
+    access: async () => ({
+      networkUrls: [{ kind: "lan", url: "http://192.168.20.8:4400/" }],
+      tailscale: { status: "not-installed" },
+    }),
+  });
+  const legacy = await rpc.dispatch("codexhost/accessTokenGet", { args: {} }, LOCAL_AUTH);
+  assert.equal(legacy.ok, true);
+  assert.equal("projectLinkRoute" in (legacy.value as WebAccessState), false);
+  const current = await rpc.dispatch(
+    "codexhost/accessTokenGet",
+    { args: { includeProjectLinkRoute: true } },
+    LOCAL_AUTH,
+  );
+  assert.equal(current.ok, true);
+  assert.equal((current.value as WebAccessState).projectLinkRoute, "lan");
 });
 
 it("codexhost/projectLink still returns project-share/unavailable when no active route exists and avoids forceRefresh", async (t) => {

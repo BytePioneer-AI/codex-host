@@ -34,6 +34,7 @@
   "connectDevices.kindPublic": "Public address",
   "connectDevices.kindPublicHint": "Your configured public address. An access token is still required.",
   "connectDevices.kindTailscale": "Tailscale",
+  "connectDevices.kindTailscaleHttps": "Tailscale HTTPS",
   "connectDevices.kindVirtual": "Virtual network",
   "connectDevices.kindVirtualHint": "Usually reachable only from virtual machines on this computer.",
   "connectDevices.lanSummary": "Same Wi-Fi · Ready without setup",

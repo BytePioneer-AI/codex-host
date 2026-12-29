@@ -28,7 +28,9 @@ export function ProjectLinkRouteRow({
   if (selected === undefined || (selected === null && available.length < 2)) return null;
 
   const label = (kind: WebAccessRouteKind) =>
-    kind === "tailscale-https" ? "Tailscale HTTPS" : t(connectionRouteLabel[kind]);
+    kind === "tailscale-https"
+      ? t("connectDevices.kindTailscaleHttps")
+      : t(connectionRouteLabel[kind]);
   const options: SelectFieldOption<WebAccessRouteKind | "auto">[] = [
     { value: "auto", label: t("connectDevices.projectLinkRouteAuto") },
     ...available.map((kind) => ({ value: kind, label: label(kind) })),

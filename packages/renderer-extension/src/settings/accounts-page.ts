@@ -1,6 +1,5 @@
 import {
   CODEX_RESET_CREDITS_ERROR_CODES,
-  codexAccountPlanTypeSchema,
   harnessIdSchema,
   type CodexAccountChanged,
   type CodexAccountListResult,
@@ -31,6 +30,7 @@ import * as accountsCache from "./accounts-cache.js";
 import {
   accountListFocusRestorer,
   accountPlanLabel,
+  buildCodexStandbyRows,
   createAccountsListContainer,
   renderCodexAccountGroup,
   renderCodexAccountRow,
@@ -86,13 +86,6 @@ export interface RendererCodexAccountClient
 export interface AccountsSettingsPageOptions {
   /** Invoked only when the active native Codex credential actually mutates (e.g. Desktop reload). */
   readonly onCodexLiveAccountMutated?: () => void;
-}
-
-function formatCodexSlotPlan(plan: string | undefined): string | null {
-  if (!plan) return null;
-  const parsed = codexAccountPlanTypeSchema.safeParse(plan.toLowerCase());
-  if (parsed.success) return accountPlanLabel(parsed.data);
-  return plan;
 }
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -766,6 +759,31 @@ export function createAccountsSettingsPage(
             );
             loadMessageTone = "error";
           }
+          if (
+            harnessId === CODEX_HARNESS_ID &&
+            (params.action === "switchAccount" || params.action === "logout")
+          ) {
+            codexSettledAt = undefined;
+            codexUsageSettledAt = undefined;
+            load({ preserveErrorMessage: true });
+            const resyncGeneration = bumpAuthGeneration(CODEX_HARNESS_ID);
+            void activeClient
+              .harnessAuth({ harnessId: CODEX_HARNESS_ID, action: "status" })
+              .then((fresh) => {
+                if (
+                  context.signal.aborted ||
+                  authGenerationFor(CODEX_HARNESS_ID) !== resyncGeneration
+                ) {
+                  return;
+                }
+                authByHarness.set(CODEX_HARNESS_ID, fresh);
+                writeHarnessAuthCachedStatus(document, "local", CODEX_HARNESS_ID, fresh, false);
+                hasLiveUpdate = true;
+                persistSnapshot();
+                render();
+              })
+              .catch(() => undefined);
+          }
         } finally {
           pendingActions.delete(harnessId);
           if (!context.signal.aborted) render();
@@ -818,41 +836,6 @@ export function createAccountsSettingsPage(
             render();
           },
         });
-      };
-
-      const buildCodexStandbyRows = (
-        codexAuthStatus: HarnessAuthStatus | undefined,
-        hasLiveCodexAccount: boolean,
-      ): UnifiedExternalAccountRow[] => {
-        if (!codexAuthStatus || codexAuthStatus.accounts.length === 0) return [];
-        const slots = hasLiveCodexAccount
-          ? codexAuthStatus.accounts.filter(
-              (account) => !(account.active || account.id === codexAuthStatus.activeAccountId),
-            )
-          : [...codexAuthStatus.accounts];
-        return slots.map((account) => ({
-          key: `codex:auth:${account.id}`,
-          harnessId: CODEX_HARNESS_ID,
-          harnessName: "Codex",
-          authStatus: codexAuthStatus,
-          accountId: account.id,
-          displayName: account.email ?? account.label,
-          plan: formatCodexSlotPlan(account.plan),
-          provider: null,
-          authKind: account.authKind,
-          isCurrent: false,
-          isSecondarySlot: true,
-          canSwitch: account.switchable !== false,
-          canRemove: account.removable !== false,
-          showOverflowMenu: false,
-          cachedQuotaSummary: account.cachedQuotaSummary ?? null,
-          ...(account.cachedCredits ? { cachedCredits: account.cachedCredits } : {}),
-          ...(account.cachedBalance ? { cachedBalance: account.cachedBalance } : {}),
-          ...(account.cachedQuotaUpdatedAt
-            ? { cachedQuotaUpdatedAt: account.cachedQuotaUpdatedAt }
-            : {}),
-          importLookupLabel: account.email ?? account.label,
-        }));
       };
 
       const buildExternalRows = (): UnifiedExternalAccountRow[] => {
@@ -1461,7 +1444,11 @@ export function createAccountsSettingsPage(
         const nextBodyChildren: Node[] = [];
 
         const codexAuthStatus = authByHarness.get(CODEX_HARNESS_ID);
-        const codexStandbyRows = buildCodexStandbyRows(codexAuthStatus, accounts.length > 0);
+        const codexStandbyRows = buildCodexStandbyRows(
+          CODEX_HARNESS_ID,
+          codexAuthStatus,
+          accounts.length > 0,
+        );
         const allExternalRows = buildExternalRows();
         const availablePicker = pickerCandidates();
         addAccountBtn.hidden = !getClient()?.harnessAuth || availablePicker.length === 0;
@@ -2029,10 +2016,15 @@ export function createAccountsSettingsPage(
         );
       };
 
-      const load = (loadOptions?: { readonly preserveInfoMessage?: boolean }): void => {
+      const load = (loadOptions?: {
+        readonly preserveInfoMessage?: boolean;
+        readonly preserveErrorMessage?: boolean;
+      }): void => {
         void context.runLatest(() => client().listCodexAccounts(), {
           success(result) {
-            if (!loadOptions?.preserveInfoMessage || loadMessageTone !== "info") {
+            const keepInfo = loadOptions?.preserveInfoMessage && loadMessageTone === "info";
+            const keepError = loadOptions?.preserveErrorMessage && loadMessageTone === "error";
+            if (!keepInfo && !keepError) {
               loadMessage = null;
             }
             setAccounts(result);
@@ -2040,7 +2032,14 @@ export function createAccountsSettingsPage(
           },
           failure(error) {
             codexLoadSettled = true;
-            loadMessage = errorMessage(error, messages.accountLoadFailed);
+            if (!(
+              loadOptions?.preserveErrorMessage &&
+              loadMessage &&
+              loadMessageTone === "error"
+            )) {
+              loadMessage = errorMessage(error, messages.accountLoadFailed);
+              loadMessageTone = "error";
+            }
             render();
           },
         });

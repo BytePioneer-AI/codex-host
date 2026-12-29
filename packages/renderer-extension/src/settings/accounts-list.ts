@@ -1,4 +1,5 @@
 import {
+  codexAccountPlanTypeSchema,
   formatAccountBalance,
   type AccountBalanceSnapshot,
   type AccountCreditsSnapshot,
@@ -58,6 +59,47 @@ function formatSnapshotTimestamp(iso: string): string | null {
   if (Number.isNaN(date.getTime())) return null;
   const pad = (n: number): string => String(n).padStart(2, "0");
   return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function formatCodexSlotPlan(plan: string | undefined): string | null {
+  if (!plan) return null;
+  const parsed = codexAccountPlanTypeSchema.safeParse(plan.toLowerCase());
+  if (parsed.success) return accountPlanLabel(parsed.data);
+  return plan;
+}
+
+export function buildCodexStandbyRows(
+  codexHarnessId: HarnessId,
+  codexAuthStatus: HarnessAuthStatus | undefined,
+  hasLiveCodexAccount: boolean,
+): UnifiedExternalAccountRow[] {
+  if (!codexAuthStatus || codexAuthStatus.accounts.length === 0) return [];
+  const slots = hasLiveCodexAccount
+    ? codexAuthStatus.accounts.filter(
+        (account) => !(account.active || account.id === codexAuthStatus.activeAccountId),
+      )
+    : [...codexAuthStatus.accounts];
+  return slots.map((account) => ({
+    key: `codex:auth:${account.id}`,
+    harnessId: codexHarnessId,
+    harnessName: "Codex",
+    authStatus: codexAuthStatus,
+    accountId: account.id,
+    displayName: account.email ?? account.label,
+    plan: formatCodexSlotPlan(account.plan),
+    provider: null,
+    authKind: account.authKind,
+    isCurrent: false,
+    isSecondarySlot: true,
+    canSwitch: account.switchable !== false,
+    canRemove: account.removable !== false,
+    showOverflowMenu: false,
+    cachedQuotaSummary: account.cachedQuotaSummary ?? null,
+    ...(account.cachedCredits ? { cachedCredits: account.cachedCredits } : {}),
+    ...(account.cachedBalance ? { cachedBalance: account.cachedBalance } : {}),
+    ...(account.cachedQuotaUpdatedAt ? { cachedQuotaUpdatedAt: account.cachedQuotaUpdatedAt } : {}),
+    importLookupLabel: account.email ?? account.label,
+  }));
 }
 
 export function accountPlanLabel(planType: CodexAccountSummary["planType"]): string | null {

@@ -247,4 +247,53 @@ describe("official Runtime Scope terminal shutdown", () => {
     await outcome;
     expect(phases).not.toContain("ready");
   });
+
+  it("defers gate ready publication during withMaintenance start({ publishReady: false }) until publishReady() or exit", async () => {
+    const scope = new OfficialRuntimeScope({
+      permanentHome: "/synthetic/home",
+      diagnosticOutput: new PassThrough(),
+      createBackend: (): OwnedOfficialBackend => {
+        const exit = Promise.withResolvers<OfficialAppServerExit>();
+        return {
+          closed: exit.promise,
+          start: vi.fn(async () => {}),
+          connect: async () => {
+            throw new Error("No client expected");
+          },
+          stop: vi.fn(async () => {
+            exit.resolve({ code: 0, signal: null });
+          }),
+        };
+      },
+    });
+    const phases: string[] = [];
+    scope.gate.subscribe(() => {
+      phases.push(scope.gate.phase);
+    });
+    try {
+      await scope.withMaintenance(async (control) => {
+        await control.start({ publishReady: false });
+        expect(scope.owner.running).toBe(true);
+        expect(scope.gate.phase).toBe("unavailable");
+        expect(phases).toEqual([]);
+
+        control.publishReady();
+        expect(scope.gate.phase).toBe("ready");
+        expect(phases).toEqual(["ready"]);
+      });
+
+      // Safety net: exiting maintenance after start({ publishReady: false }) releases ready automatically.
+      phases.length = 0;
+      await scope.withMaintenance(async (control) => {
+        await control.stop();
+        await control.start({ publishReady: false });
+        expect(scope.owner.running).toBe(true);
+        expect(scope.gate.phase).toBe("unavailable");
+      });
+      expect(scope.gate.phase).toBe("ready");
+      expect(phases).toEqual(["unavailable", "ready"]);
+    } finally {
+      await scope.close();
+    }
+  });
 });

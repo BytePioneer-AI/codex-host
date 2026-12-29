@@ -1074,11 +1074,15 @@ export class NativeClientChannel {
       this.#startedThreads.delete(threadId);
     // A native Thread exists before its first user message materializes history.
     // Only that explicit initial-page response means empty history, not a failed read.
+    // Before the first send (`new`), an ephemeral refusal is also an empty history;
+    // other snapshots keep it as an error unless `thread/read` confirmed the Thread is ephemeral.
     if (
       initialTurnsPage &&
       threadId &&
       "error" in reply &&
-      isUnmaterializedTurnsError(threadId, reply.error)
+      isUnmaterializedTurnsError(threadId, reply.error, {
+        allowEphemeral: first?.mode === "new",
+      })
     )
       reply = { result: { data: [], nextCursor: null } };
     if (

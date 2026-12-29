@@ -18,11 +18,12 @@ export const EPHEMERAL_TURNS_UNSUPPORTED_ERROR =
 export function isUnmaterializedTurnsError(
   threadId: string,
   error: { code: number; message: string },
+  options?: { readonly allowEphemeral?: boolean },
 ): boolean {
+  if (error.code !== -32600) return false;
   return (
-    error.code === -32600 &&
-    (error.message === NOT_MATERIALIZED_ERROR(threadId) ||
-      error.message === EPHEMERAL_TURNS_UNSUPPORTED_ERROR)
+    error.message === NOT_MATERIALIZED_ERROR(threadId) ||
+    (options?.allowEphemeral === true && error.message === EPHEMERAL_TURNS_UNSUPPORTED_ERROR)
   );
 }
 
@@ -92,5 +93,8 @@ export function firstHistoryPending(
   if ("result" in reply) return openingPageIsPending(reply.result, mode);
   const { code, message } = reply.error;
   if (code === -32601) return isPaginationUnsupported(message);
-  return mode === "turnSeen" && isUnmaterializedTurnsError(threadId, reply.error);
+  return (
+    mode === "turnSeen" &&
+    isUnmaterializedTurnsError(threadId, reply.error, { allowEphemeral: true })
+  );
 }

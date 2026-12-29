@@ -2027,11 +2027,20 @@ it("handles ephemeral threads in snapshot without failing on unsupported turns/q
     },
   });
   await expect(
-    persistentErrChannel.snapshot("native-thread", {
+    persistentErrChannel.snapshot("native-thread", {}, { readOnly: true }),
+  ).rejects.toMatchObject(ephemeralTurnsError);
+  vi.useFakeTimers();
+  try {
+    const pending = persistentErrChannel.snapshot("native-thread", {
       acknowledgeHistory: true,
       nativeFirstHistory: "turnSeen",
-    }),
-  ).rejects.toMatchObject(ephemeralTurnsError);
+    });
+    const rejected = expect(pending).rejects.toMatchObject(ephemeralTurnsError);
+    await vi.advanceTimersByTimeAsync(FIRST_HISTORY_DEADLINE_MS);
+    await rejected;
+  } finally {
+    vi.useRealTimers();
+  }
 
   const ephemeralInternalErrChannel = new NativeClientChannel({
     events: new ClientChannelEvents(),

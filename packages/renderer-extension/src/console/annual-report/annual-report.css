@@ -3359,6 +3359,135 @@ dialog.console-annual-dialog[open] {
   background: rgb(255 255 255 / 26%);
 }
 
+/* Top-layer save/copy toast floating clearly above the blurred dialog backdrop */
+.ar-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(380px, calc(100vw - 32px));
+  padding: 10px 12px;
+  color: #182a40;
+  background: rgb(255 253 248 / 96%);
+  border: 1px solid rgb(134 116 92 / 28%);
+  border-radius: 13px;
+  box-shadow:
+    0 0 0 1px rgb(24 18 10 / 6%),
+    0 12px 30px -8px rgb(24 18 10 / 28%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  animation: ar-toast-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ar-toast[data-ar-theme="night"] {
+  color: #f6efe0;
+  background: rgb(18 35 60 / 96%);
+  border-color: rgb(148 188 230 / 30%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 8%),
+    0 14px 34px -8px rgb(0 0 0 / 56%);
+}
+
+@keyframes ar-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ar-toast__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 50%;
+  color: #1e875c;
+  background: rgb(30 135 92 / 14%);
+}
+
+.ar-toast[data-ar-theme="night"] .ar-toast__icon {
+  color: #6ee7b7;
+  background: rgb(110 231 183 / 16%);
+}
+
+.ar-toast.is-error .ar-toast__icon {
+  color: #be3a30;
+  background: rgb(190 58 48 / 14%);
+}
+
+.ar-toast[data-ar-theme="night"].is-error .ar-toast__icon {
+  color: #fda4af;
+  background: rgb(253 164 175 / 16%);
+}
+
+.ar-toast__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ar-toast__title {
+  font-size: 12.5px;
+  font-weight: 800;
+  line-height: 1.3;
+}
+
+.ar-toast__detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  opacity: 0.76;
+}
+
+.ar-toast__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.56;
+  cursor: pointer;
+}
+
+.ar-toast__close:hover {
+  opacity: 1;
+  background: rgb(128 128 128 / 14%);
+}
+
+@media (max-width: 560px) {
+  .ar-toast {
+    left: 16px;
+    right: 16px;
+    bottom: 14px;
+    max-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ar-toast {
+    animation: none;
+  }
+}
+
 @media (pointer: coarse) {
   .ar-pill-btn {
     min-height: 34px;

@@ -119,6 +119,8 @@ export function createAnnualReportDialog(
   let coordinator: AnnualReportMultiHostController | null = null;
   let activeShareOverlay: { dispose(): void } | null = null;
   let feedbackTimer: number | undefined;
+  let toastTimer: number | undefined;
+  let activeToastEl: HTMLElement | null = null;
 
   const clearFeedbackTimer = (): void => {
     if (feedbackTimer !== undefined) {
@@ -127,8 +129,66 @@ export function createAnnualReportDialog(
     }
   };
 
+  const clearToast = (): void => {
+    if (toastTimer !== undefined) {
+      window.clearTimeout(toastTimer);
+      toastTimer = undefined;
+    }
+    activeToastEl?.remove();
+    activeToastEl = null;
+  };
+
+  const showToast = (
+    title: string,
+    detail: string,
+    variant: "success" | "error" = "success",
+  ): void => {
+    clearToast();
+    if (!isOpen()) return;
+    const dismissBtn = h(
+      document,
+      "button",
+      {
+        type: "button",
+        className: "ar-toast__close",
+        "aria-label": messages.close,
+      },
+      createRendererSettingsIcon("close", 12),
+    );
+    dismissBtn.addEventListener("click", clearToast);
+    const toast = h(
+      document,
+      "div",
+      {
+        className: `ar-toast is-${variant}`,
+        role: "status",
+        "aria-live": "polite",
+        "data-ar-theme": theme,
+        "data-annual-toast": variant,
+      },
+      h(
+        document,
+        "span",
+        { className: "ar-toast__icon", "aria-hidden": "true" },
+        createRendererSettingsIcon(variant === "error" ? "alert" : "check-mark", 14),
+      ),
+      h(
+        document,
+        "div",
+        { className: "ar-toast__body" },
+        h(document, "div", { className: "ar-toast__title" }, title),
+        h(document, "div", { className: "ar-toast__detail" }, detail),
+      ),
+      dismissBtn,
+    );
+    dialog.append(toast);
+    activeToastEl = toast;
+    toastTimer = window.setTimeout(clearToast, 4_200);
+  };
+
   const stopSession = (): void => {
     clearFeedbackTimer();
+    clearToast();
     activeShareOverlay?.dispose();
     activeShareOverlay = null;
     coordinator?.dispose();
@@ -284,6 +344,7 @@ export function createAnnualReportDialog(
     void blobPromise
       .then((blob) => {
         downloadBlob(document, fileName, blob);
+        showToast(messages.savedToastTitle, fileName, "success");
         if (feedbackTimer !== undefined) window.clearTimeout(feedbackTimer);
         triggerBtn.replaceChildren(
           createRendererSettingsIcon("check-mark", 14),
@@ -299,7 +360,9 @@ export function createAnnualReportDialog(
           feedbackTimer = undefined;
         }, 2_000);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        showToast(messages.saveFailed, fileName, "error");
+      });
   }
 
   function copyPng(triggerBtn: HTMLButtonElement, originalLabel: string): void {
@@ -313,6 +376,7 @@ export function createAnnualReportDialog(
     void clipboard
       .write([new globalThis.ClipboardItem({ "image/png": blobPromise })])
       .then(() => {
+        showToast(messages.copiedToastTitle, messages.copiedToastDetail, "success");
         if (feedbackTimer !== undefined) window.clearTimeout(feedbackTimer);
         triggerBtn.replaceChildren(
           createRendererSettingsIcon("check-mark", 14),
@@ -329,6 +393,7 @@ export function createAnnualReportDialog(
         }, 2_000);
       })
       .catch(() => {
+        showToast(messages.copyFailed, messages.copiedToastDetail, "error");
         triggerBtn.replaceChildren(
           createRendererSettingsIcon("alert", 14),
           h(document, "span", {}, messages.copyFailed),
@@ -954,6 +1019,10 @@ export function createAnnualReportDialog(
       renderFooterActions(view),
     );
     dialog.replaceChildren(shell);
+    if (activeToastEl) {
+      activeToastEl.dataset.arTheme = theme;
+      dialog.append(activeToastEl);
+    }
   }
 
   return {

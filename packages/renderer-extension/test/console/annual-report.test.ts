@@ -1383,6 +1383,48 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
       dialog.element.querySelector<HTMLButtonElement>('[data-annual-share-revoke="true"]')?.click();
       await flushMicrotasks();
       expect(revokedCount).toBe(1);
+
+      // Close share modal and verify saving PNG shows a crisp top-layer toast inside the dialog
+      dialog.element.querySelector<HTMLButtonElement>('[data-annual-share-close="true"]')?.click();
+      const origCreateObjectURL = URL.createObjectURL;
+      const origRevokeObjectURL = URL.revokeObjectURL;
+      URL.createObjectURL = vi.fn(() => "blob:mock-annual-png");
+      URL.revokeObjectURL = vi.fn();
+      const origGetContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = vi.fn(
+        () =>
+          new Proxy(
+            {
+              measureText: (t: string) => ({ width: t.length * 8 }),
+              createLinearGradient: () => ({ addColorStop: vi.fn() }),
+              createRadialGradient: () => ({ addColorStop: vi.fn() }),
+            },
+            {
+              get(target, prop) {
+                if (prop in target) return target[prop as keyof typeof target];
+                return vi.fn();
+              },
+            },
+          ),
+      ) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+      const origToBlob = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = function (cb) {
+        cb(new Blob(["png"], { type: "image/png" }));
+      };
+      try {
+        dialog.element.querySelector<HTMLButtonElement>('[data-annual-dot="poster"]')?.click();
+        dialog.element.querySelector<HTMLButtonElement>("[data-annual-export]")?.click();
+        await flushMicrotasks();
+        const toast = dialog.element.querySelector('[data-annual-toast="success"]');
+        expect(toast).not.toBeNull();
+        expect(toast?.textContent).toContain("已保存到「下载」文件夹");
+        expect(toast?.textContent).toContain("codexhost-annual-journal-2026-day.png");
+      } finally {
+        URL.createObjectURL = origCreateObjectURL;
+        URL.revokeObjectURL = origRevokeObjectURL;
+        HTMLCanvasElement.prototype.getContext = origGetContext;
+        HTMLCanvasElement.prototype.toBlob = origToBlob;
+      }
     } finally {
       controller.abort();
       dialog.close();

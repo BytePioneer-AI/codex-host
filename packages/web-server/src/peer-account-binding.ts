@@ -7,6 +7,7 @@ import { LOCAL_CREDENTIAL } from "./auth.ts";
 import {
   BINDING_TIMEOUT_MS,
   bindingResponse,
+  summarizeBindingError,
   type BindingRequest,
   type BindingResponse,
 } from "./peer-account-target.ts";
@@ -170,6 +171,7 @@ export function createPeerAccountBinding(
         method: "POST",
         body,
         signal: abort,
+        ...(step === "start" ? { timeoutMs: 20_000 } : {}),
         ...client.outboundFetchOptions(),
       });
       const result = bindingResponse.parse(await response.json());
@@ -243,7 +245,6 @@ export function createPeerAccountBinding(
         };
       }
       if (result.state !== "authorized") {
-        if (action === "start") forget(peerId, binding);
         return result;
       }
       let failure: Failure | undefined;
@@ -266,8 +267,12 @@ export function createPeerAccountBinding(
       if (ready.state !== "authorized" || check()) return relayUnconfirmed;
       void local.devicePairing?.listDevices().catch(() => undefined);
       return { state: "connected" };
-    } catch {
+    } catch (error) {
       if (ctx.signal?.aborted) return { state: "cancelled" };
+      console.warn(
+        `[remote-peers] account binding ${action} failed:`,
+        summarizeBindingError(error),
+      );
       return activationRequested ? relayUnconfirmed : { state: "error", code: "unavailable" };
     } finally {
       binding.running = false;

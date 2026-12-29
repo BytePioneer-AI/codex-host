@@ -822,17 +822,20 @@ function ConnectDevicesContent({ t }: PropsLocale<"codexhostImport">): ReactNode
   }, [adapter, webNotRunning, reloadKey]);
 
   useEffect(() => {
-    setAccess(null);
-    if (webNotRunning) return;
+    if (webNotRunning) {
+      setAccess(null);
+      return;
+    }
     const controller = new AbortController();
     void adapter
       .readAuthStatus(controller.signal)
       .then((status) => {
-        if (!controller.signal.aborted && status.authenticated) {
-          setAccess(status.local ? "local" : "remote");
-        }
+        if (controller.signal.aborted) return;
+        setAccess(status.authenticated ? (status.local ? "local" : "remote") : null);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!controller.signal.aborted) setAccess(null);
+      });
     return () => controller.abort();
   }, [adapter, webNotRunning, reloadKey, activeTab, accessRevision]);
 

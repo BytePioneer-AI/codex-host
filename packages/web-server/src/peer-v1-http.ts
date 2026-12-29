@@ -2,7 +2,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { WebNetworkAccessUrl } from "@codexhost/shared-contracts";
 import { LOCAL_CREDENTIAL } from "./auth.ts";
-import { bindingRequest, type PeerAccountTarget } from "./peer-account-target.ts";
+import {
+  bindingRequest,
+  summarizeBindingError,
+  type PeerAccountTarget,
+} from "./peer-account-target.ts";
 import { isDirectLoopbackSocket } from "./request-trust.ts";
 import { compressResponse } from "./compression.ts";
 import { servePeerAttachments, type PeerAttachmentsDeps } from "./peer-attachments-http.ts";
@@ -196,7 +200,13 @@ export async function servePeerV1Request(deps: PeerV1HandlerDeps): Promise<void>
       if (response.destroyed) return;
       const result = await deps
         .accountTarget(parsed.data, deps.credential, controller.signal)
-        .catch(() => ({ state: "error", code: "failed" }));
+        .catch((error: unknown) => {
+          console.warn(
+            "[remote-peers] /api/peer/v1/account/bind failed:",
+            summarizeBindingError(error),
+          );
+          return { state: "error", code: "failed" };
+        });
       await sendPeerJson(200, result);
       return;
     }

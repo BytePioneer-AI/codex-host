@@ -32,6 +32,31 @@ export const bindingResponse = z.discriminatedUnion("state", [
 export type BindingRequest = z.infer<typeof bindingRequest>;
 export type BindingResponse = z.infer<typeof bindingResponse>;
 export const BINDING_TIMEOUT_MS = 15 * 60_000;
+
+/** Format an account-binding failure for warning logs without exposing tokens or secrets. */
+export function summarizeBindingError(error: unknown): string {
+  if (!(error instanceof Error)) return "unknown error";
+  const parts: string[] = [];
+  const { code, status, data } = error as { code?: unknown; status?: unknown; data?: unknown };
+  if (typeof code === "string" && code) parts.push(`code=${code}`);
+  if (typeof status === "number") parts.push(`status=${String(status)}`);
+  else if (
+    data &&
+    typeof data === "object" &&
+    "status" in data &&
+    typeof data.status === "number"
+  ) {
+    parts.push(`status=${String(data.status)}`);
+  }
+  const message = (error.message || error.name)
+    .replace(/Bearer\s+\S+/giu, "Bearer [redacted]")
+    .replace(
+      /([?&](?:token|access_?token|refresh_?token|relay_?token|password|secret)=)[^&\s]+/giu,
+      "$1[redacted]",
+    );
+  parts.push(message);
+  return parts.join(" ");
+}
 interface Attempt {
   request: BindingRequest;
   credential: string;
@@ -89,8 +114,12 @@ export function createPeerAccountTarget(
             return { state: "cancelled" };
           }
           next.expiresAt = Date.parse(next.login.expiresAt);
-        } catch {
+        } catch (error) {
           if (active === next) active = undefined;
+          console.warn(
+            "[remote-peers] account binding login start failed:",
+            summarizeBindingError(error),
+          );
           return { state: "error", code: "failed" };
         }
       }

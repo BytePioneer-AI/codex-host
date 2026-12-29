@@ -1286,7 +1286,9 @@ export function buildAnnualReportShareHtml(options: BuildAnnualShareHtmlOptions)
   const ogDesc = `${hero.primary} · ${metaSummary} · ${archetype.title}`;
   const modeStoryLabel = zh ? "翻页故事" : "Story";
   const modeScrollLabel = zh ? "长卷一览" : "Scroll All";
-  const openBtnLabel = zh ? `右滑撕票 · 开启 ${report.year}` : `Slide to tear · ${report.year}`;
+  const openBtnLabel = zh
+    ? `右滑撕票 · 翻开 ${report.year} 手账`
+    : `Slide to tear · ${report.year} Journal`;
   const tearHintLabel = zh
     ? "向右拖动撕开，或轻点直接开启"
     : "Drag right along perforation, or tap to open";

@@ -281,6 +281,18 @@ export function openAnnualReportPromptDialog(
     settle("dismiss");
   });
 
+  let pointerDownInsideInvite = false;
+  dialog.addEventListener("pointerdown", (event) => {
+    pointerDownInsideInvite = event.target !== dialog;
+  });
+  dialog.addEventListener("click", (event) => {
+    const startedInside = pointerDownInsideInvite;
+    pointerDownInsideInvite = false;
+    if (!startedInside && event.target === dialog) {
+      settle("dismiss");
+    }
+  });
+
   render();
   shadow.append(dialog);
   if (typeof dialog.showModal === "function") {

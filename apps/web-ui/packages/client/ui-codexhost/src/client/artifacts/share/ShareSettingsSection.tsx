@@ -496,10 +496,7 @@ export function ShareSettingsSection({ t }: PropsLocale<"codexhostArtifacts">): 
 
                         {!canClaimMore && (
                           <p className={css.helperHint}>
-                            {t("shareSettings.subdomainsLimitReached", {
-                              count: officialProfile.subdomains.length,
-                              max: officialProfile.maxSubdomains,
-                            })}
+                            {t("shareSettings.subdomainsLimitReached")}
                           </p>
                         )}
                       </div>

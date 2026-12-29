@@ -105,6 +105,61 @@ export async function listUserSubdomains(db, userId) {
   return (res.results || []).map((row) => String(row.subdomain));
 }
 
+export function buildAtomicClaimSubdomainStatement(
+  db,
+  { subdomain, userId, nowMs, maxSubdomains },
+) {
+  return db
+    .prepare(
+      `INSERT INTO account_subdomains (subdomain, user_id, created_at)
+       SELECT ?, ?, ?
+       WHERE NOT EXISTS (SELECT 1 FROM account_subdomains WHERE subdomain = ?)
+         AND (SELECT COUNT(*) FROM account_subdomains WHERE user_id = ?) < ?
+         AND NOT EXISTS (
+           SELECT 1 FROM published_shares
+           WHERE slug = ? AND custom_subdomain IS NULL AND user_id != ?
+             AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+         )`,
+    )
+    .bind(subdomain, userId, nowMs, subdomain, userId, maxSubdomains, subdomain, userId, nowMs);
+}
+
+export async function classifySubdomainClaimFailure(
+  db,
+  { subdomain, userId, nowMs, maxSubdomains },
+) {
+  const existing = await db
+    .prepare("SELECT user_id FROM account_subdomains WHERE subdomain = ?")
+    .bind(subdomain)
+    .first();
+  if (existing) {
+    if (existing.user_id === userId) {
+      return { status: "already_owned" };
+    }
+    return { errorStatus: 409, error: "subdomain_taken" };
+  }
+
+  const conflictingSlug = await db
+    .prepare(
+      `SELECT slug FROM published_shares
+       WHERE slug = ? AND custom_subdomain IS NULL AND user_id != ?
+         AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+       LIMIT 1`,
+    )
+    .bind(subdomain, userId, nowMs)
+    .first();
+  if (conflictingSlug) {
+    return { errorStatus: 409, error: "subdomain_taken" };
+  }
+
+  const owned = await listUserSubdomains(db, userId);
+  if (owned.length >= maxSubdomains) {
+    return { errorStatus: 429, error: "too_many_subdomains" };
+  }
+
+  return { errorStatus: 409, error: "subdomain_taken" };
+}
+
 export async function checkSubdomainClaimEligibility({
   db,
   env,
@@ -299,34 +354,39 @@ export async function handleClaimSubdomain({
   if (!subdomain) {
     return jsonResponse(400, { ok: false, error: "invalid_subdomain" });
   }
-  const check = await checkSubdomainClaimEligibility({
-    db,
-    env,
-    userId,
-    subdomain,
-    nowMs,
-    maxSubdomains,
-  });
-  if (check.errorStatus) {
-    return jsonResponse(check.errorStatus, { ok: false, error: check.error });
-  }
+  const limit =
+    Number.isInteger(maxSubdomains) && maxSubdomains > 0
+      ? maxSubdomains
+      : resolveAccountMaxSubdomains(env);
   let created = false;
-  if (check.needsClaim) {
-    try {
-      await db
-        .prepare("INSERT INTO account_subdomains (subdomain, user_id, created_at) VALUES (?, ?, ?)")
-        .bind(subdomain, userId, nowMs)
-        .run();
+  try {
+    const insertRes = await buildAtomicClaimSubdomainStatement(db, {
+      subdomain,
+      userId,
+      nowMs,
+      maxSubdomains: limit,
+    }).run();
+    if (Number(insertRes?.meta?.changes ?? 0) > 0) {
       created = true;
-    } catch (err) {
-      if (!isUniqueConstraintError(err)) throw err;
-      const raced = await db
-        .prepare("SELECT user_id FROM account_subdomains WHERE subdomain = ?")
-        .bind(subdomain)
-        .first();
-      if (!raced || raced.user_id !== userId) {
-        return jsonResponse(409, { ok: false, error: "subdomain_taken" });
+    } else {
+      const classified = await classifySubdomainClaimFailure(db, {
+        subdomain,
+        userId,
+        nowMs,
+        maxSubdomains: limit,
+      });
+      if (classified.errorStatus) {
+        return jsonResponse(classified.errorStatus, { ok: false, error: classified.error });
       }
+    }
+  } catch (err) {
+    if (!isUniqueConstraintError(err)) throw err;
+    const raced = await db
+      .prepare("SELECT user_id FROM account_subdomains WHERE subdomain = ?")
+      .bind(subdomain)
+      .first();
+    if (!raced || raced.user_id !== userId) {
+      return jsonResponse(409, { ok: false, error: "subdomain_taken" });
     }
   }
   const subdomains = await listUserSubdomains(db, userId);

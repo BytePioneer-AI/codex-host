@@ -110,6 +110,7 @@ export function useArtifactViewer({
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const draftBaseVersionRef = useRef<number | null>(null);
+  const reloadingLatestRef = useRef(false);
   const modeRef = useRef(mode);
   modeRef.current = mode;
 
@@ -146,6 +147,7 @@ export function useArtifactViewer({
       setContent("");
       setDraft("");
       draftBaseVersionRef.current = null;
+      reloadingLatestRef.current = false;
       setDiff(null);
       diffKeyRef.current = null;
       setVersions([]);
@@ -321,6 +323,68 @@ export function useArtifactViewer({
     hostId,
     mode,
   ]);
+
+  const handleReloadLatest = useCallback(async () => {
+    if (reloadingLatestRef.current) return;
+    const scopeKey = `${hostId ?? ""}:${artifactId}`;
+    const currentConflict = conflict;
+    setConflict(null);
+
+    if (currentConflict !== null && currentConflict.latestContent !== null) {
+      const latestText = currentConflict.latestContent;
+      const latestVersion = currentConflict.latestVersion;
+      contentRef.current = latestText;
+      draftRef.current = latestText;
+      draftBaseVersionRef.current = latestVersion;
+      followingLatestRef.current = true;
+      explicitHistoricalRef.current = false;
+      setContent(latestText);
+      setDraft(latestText);
+      setSelectedVersionState(undefined);
+      artifactsStore.notifyMutation(artifactId, hostId);
+      onNotify(t("conflict.reloadedLatestToast", { latest: latestVersion }), "success");
+      return;
+    }
+
+    reloadingLatestRef.current = true;
+    try {
+      const latestDetail = await getArtifact(artifactId, { hostId });
+      if (activeScopeKeyRef.current !== scopeKey) return;
+      const latestVersion = latestDetail.artifact.headVersion;
+      let latestText = "";
+      if (shouldLoadTextContent(latestDetail.artifact.kind, latestDetail.artifact.entryPath)) {
+        const latestFile = await readArtifactFile(artifactId, {
+          version: latestVersion,
+          path: latestDetail.artifact.entryPath,
+          hostId,
+        });
+        if (activeScopeKeyRef.current !== scopeKey) return;
+        latestText = latestFile.content;
+      }
+      contentRef.current = latestText;
+      draftRef.current = latestText;
+      draftBaseVersionRef.current = latestVersion;
+      followingLatestRef.current = true;
+      explicitHistoricalRef.current = false;
+      setDetail(latestDetail);
+      setContent(latestText);
+      setDraft(latestText);
+      setSelectedVersionState(undefined);
+      artifactsStore.recordSummary(latestDetail.artifact, hostId);
+      artifactsStore.notifyMutation(artifactId, hostId);
+      onNotify(t("conflict.reloadedLatestToast", { latest: latestVersion }), "success");
+    } catch {
+      if (activeScopeKeyRef.current !== scopeKey) return;
+      if (currentConflict !== null) {
+        setConflict({ ...currentConflict });
+      }
+      onNotify(t("error.loadFailed"));
+    } finally {
+      if (activeScopeKeyRef.current === scopeKey) {
+        reloadingLatestRef.current = false;
+      }
+    }
+  }, [artifactId, conflict, hostId, onNotify, t]);
 
   const handleSave = useCallback(
     async (overrideBaseVersion?: number) => {
@@ -548,6 +612,7 @@ export function useArtifactViewer({
     restoringVersion,
     conflict,
     setConflict,
+    handleReloadLatest,
     handleSave,
     saveRawContent,
     handleRename,

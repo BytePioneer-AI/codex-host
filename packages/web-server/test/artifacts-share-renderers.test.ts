@@ -271,6 +271,76 @@ describe("share-renderers: SVG sanitization & diagram packaging", () => {
     );
   });
 
+  it("blocks foreignObject, SMIL animation tags, nested script recombination, entity-encoded URIs, > inside attributes, and external <use> hrefs", () => {
+    const complexAttack = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100">
+  <foreignObject width="100" height="100"><body xmlns="http://www.w3.org/1999/xhtml"><script>alert('fo')</script></body></foreignObject>
+  <animate attributeName="href" to="javascript:alert(1)"/>
+  <animateTransform attributeName="transform" type="rotate" from="0" to="360"/>
+  <animateMotion path="M0,0 L10,10"/>
+  <set attributeName="onmouseover" to="alert(1)"/>
+  <handler type="application/ecmascript">alert(1)</handler>
+  <listener event="load" handler="#h"/>
+  <scr<script></script>ipt>alert('nested')</scr<script></script>ipt>
+  <a title="a>b" href="&#x6a;avascript:alert(2)" xlink:href="&#106;ava&tab;script&newline;&colon;alert(3)">link</a>
+  <a href="data:image/svg+xml,&lt;svg onload=alert(4)&gt;">svgdata</a>
+  <rect title=">" onload="alert(5)" from="vbscript:msgbox(1)" values="0; &#x6a;avascript:alert(6)"/>
+  <use href="#safe-symbol"/>
+  <use xlink:href="https://evil.example/sprite.svg#x"/>
+  <use href="data:image/svg+xml,<svg id=x/>#x"/>
+</svg>`;
+
+    const cleaned = sanitizeRenderedSvg(complexAttack);
+    assert.ok(cleaned !== null);
+    const lower = cleaned.toLowerCase();
+    assert.equal(lower.includes("foreignobject"), false);
+    assert.equal(lower.includes("<animate"), false);
+    assert.equal(lower.includes("<set"), false);
+    assert.equal(lower.includes("<handler"), false);
+    assert.equal(lower.includes("<listener"), false);
+    assert.equal(lower.includes("<script"), false);
+    assert.equal(lower.includes("alert("), false);
+    assert.equal(lower.includes("onload"), false);
+    assert.equal(lower.includes("javascript"), false);
+    assert.equal(lower.includes("vbscript"), false);
+    assert.equal(lower.includes("data:image/svg+xml"), false);
+    assert.equal(lower.includes("evil.example"), false);
+    assert.ok(cleaned.includes('title=">"'));
+    assert.ok(cleaned.includes('title="a>b"'));
+    assert.ok(cleaned.includes('href="#safe-symbol"'));
+
+    // Malformed nested script fragment that leaves broken `<scr` is rejected cleanly
+    assert.equal(sanitizeRenderedSvg("<svg><scr<script>ipt>alert(1)</script><rect/></svg>"), null);
+  });
+
+  it("never publishes raw bytes as image/svg+xml when .svg sanitization fails and falls back", async () => {
+    const badSvgId = `${ART_ID_BASE}99`;
+    const maliciousBrokenSvg = "<div><script>alert('xss')</script></div>";
+    const host = createMockHost({
+      [badSvgId]: {
+        kind: "diagram",
+        title: "Broken SVG",
+        version: 1,
+        entryPath: "broken.svg",
+        files: {
+          "broken.svg": {
+            mediaType: "image/svg+xml",
+            content: maliciousBrokenSvg,
+          },
+        },
+      },
+    });
+
+    const bundle = await packArtifactForShare(host, { artifactId: badSvgId });
+    assert.deepEqual(
+      bundle.files.map((f) => f.path),
+      ["index.html", "broken.svg"],
+    );
+    const asset = bundle.files[1]!;
+    assert.equal(asset.mediaType.toLowerCase().includes("svg"), false);
+    assert.equal(asset.mediaType, "application/octet-stream");
+    assertOfflineCspSafe(bundle.files[0]!.bytes.toString("utf8"));
+  });
+
   it("packs .excalidraw and .mmd with renderedSvg into interactive viewer + diagram.svg + downloadable source", async () => {
     const excalidrawId = `${ART_ID_BASE}01`;
     const mermaidId = `${ART_ID_BASE}02`;

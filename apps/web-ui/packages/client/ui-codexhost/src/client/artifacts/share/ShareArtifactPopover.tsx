@@ -170,10 +170,10 @@ export function ShareArtifactPopover({
     [t],
   );
 
-  const ttlOptions = useMemo(
+  const ttlOptions = useMemo<readonly SlidingTabOption<"7" | "30">[]>(
     () =>
       ARTIFACT_SHARE_TTL_OPTIONS.map((days) => ({
-        value: String(days),
+        value: days === 7 ? "7" : "30",
         label: t("share.ttlDays", { days }),
       })),
     [t],
@@ -409,6 +409,7 @@ export function ShareArtifactPopover({
                     {showSubdomainSelect && (
                       <SelectField
                         size="sm"
+                        portal={false}
                         value={share.selectedSubdomain}
                         options={subdomainSelectOptions}
                         ariaLabel={t("share.customSubdomainLabel")}
@@ -520,14 +521,14 @@ export function ShareArtifactPopover({
               </div>
               <div className={css.fieldRow}>
                 <span className={css.fieldLabel}>{t("share.ttlLabel")}</span>
-                <SelectField
-                  value={String(share.ttlDays)}
+                <SlidingTabs
+                  variant="tray"
+                  size="sm"
+                  fullWidth
+                  aria-label={t("share.ttlLabel")}
+                  value={share.ttlDays === 7 ? "7" : "30"}
                   options={ttlOptions}
-                  ariaLabel={t("share.ttlLabel")}
-                  onChange={(val) => {
-                    const parsed = Number.parseInt(val, 10);
-                    if (parsed === 7 || parsed === 30 || parsed === 90) share.setTtlDays(parsed);
-                  }}
+                  onChange={(val) => share.setTtlDays(val === "7" ? 7 : 30)}
                 />
               </div>
             </>

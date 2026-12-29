@@ -59,7 +59,6 @@ export const artifactShareAccessModeSchema = z.enum(ARTIFACT_SHARE_ACCESS_MODES)
 export const artifactShareTtlDaysSchema = z.union([
   z.literal(ARTIFACT_SHARE_TTL_OPTIONS[0]),
   z.literal(ARTIFACT_SHARE_TTL_OPTIONS[1]),
-  z.literal(ARTIFACT_SHARE_TTL_OPTIONS[2]),
 ]);
 
 export const artifactRelPathSchema = z

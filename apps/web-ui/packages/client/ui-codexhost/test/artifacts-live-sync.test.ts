@@ -166,6 +166,46 @@ describe("ArtifactCommentsStore live sync & artifact draft submission", () => {
     expect(store.prepareArtifactDraftSubmission(ARTIFACT_A)).toBeNull();
   });
 
+  it("reserves in-flight scope drafts on prepareScopeSubmission({ reserve: true }) and restores them on onCancel", async () => {
+    const store = new ArtifactCommentsStore();
+    artifactsStore.recordSummary(SAMPLE_SUMMARY);
+    const scope = { hostId: "local", scopeKind: "thread" as const, threadId: "thr_1" };
+    const draft = makeComment({ id: "cmt_reserve_1", body: "Tighten metrics" });
+
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(okRpcResponse({ comments: [draft] }))
+      .mockResolvedValueOnce(
+        okRpcResponse({
+          comments: [{ ...draft, status: "sent", sentAt: "2026-12-28T01:20:00.000Z" }],
+        }),
+      );
+
+    await store.loadArtifactComments(ARTIFACT_A);
+
+    const first = store.prepareScopeSubmission(scope, { reserve: true });
+    expect(first).not.toBeNull();
+    expect(first!.commentIds).toEqual(["cmt_reserve_1"]);
+
+    // While first send is in flight, concurrent sends skip the reserved draft.
+    expect(store.getDraftsForScope(scope, { excludeReserved: true })).toHaveLength(0);
+    expect(store.prepareScopeSubmission(scope, { reserve: true })).toBeNull();
+    expect(store.prepareArtifactDraftSubmission(ARTIFACT_A)).toBeNull();
+
+    // Failing the first send invokes onCancel(), releasing reservation for retry.
+    first!.onCancel();
+    expect(store.getDraftsForScope(scope, { excludeReserved: true })).toHaveLength(1);
+
+    const retry = store.prepareScopeSubmission(scope, { reserve: true });
+    expect(retry).not.toBeNull();
+    expect(retry!.commentIds).toEqual(["cmt_reserve_1"]);
+    retry!.onSent();
+    // Late onCancel after onSent is a no-op.
+    retry!.onCancel();
+
+    expect(store.getDraftsForScope(scope)).toHaveLength(0);
+    expect(store.prepareScopeSubmission(scope, { reserve: true })).toBeNull();
+  });
+
   it("ignores stale out-of-order loadArtifactComments responses and keeps existing cache intact", async () => {
     const store = new ArtifactCommentsStore();
     const initialComment = makeComment({ id: "cmt_1", status: "sent" });

@@ -507,11 +507,30 @@ function parseFileArgSpec(
   };
 }
 
+// Control server enforces a 2 MiB JSON request body limit; keep combined inline payloads
+// (after base64 expansion and per-entry JSON framing) within 1.5 MiB so >= 512 KiB stays free
+// for request metadata and patches.
+const CLI_INLINE_TOTAL_ENCODED_BUDGET_BYTES = Math.min(ARTIFACT_INLINE_FILE_MAX_BYTES, 1_572_864);
+
+function base64EncodedByteLength(rawByteLength: number): number {
+  return Math.ceil(rawByteLength / 3) * 4;
+}
+
+function maxRawBytesForBase64Budget(encodedBudgetBytes: number): number {
+  if (encodedBudgetBytes <= 0) return 0;
+  return Math.floor(encodedBudgetBytes / 4) * 3;
+}
+
+function inlineFileJsonEntryOverheadBytes(relPath: string, encoding: "utf8" | "base64"): number {
+  return Buffer.byteLength(JSON.stringify({ path: relPath, content: "", encoding }), "utf8") + 1;
+}
+
 async function resolveFileInputs(input: {
   readonly specs: readonly string[];
   readonly defaultRelPath: string;
   readonly cwd: string;
   readonly stdin: (Readable & { isTTY?: boolean }) | undefined;
+  readonly initialUsedInlineBytes?: number | undefined;
 }): Promise<{
   readonly inlineFiles: CliArtifactInlineFileInput[];
   readonly diskFiles: CliArtifactDiskFileInput[];
@@ -520,11 +539,36 @@ async function resolveFileInputs(input: {
   const inlineFiles: CliArtifactInlineFileInput[] = [];
   const diskFiles: CliArtifactDiskFileInput[] = [];
   const sourceDiskPaths = new Map<string, string>();
+  let remainingInlineBudget = Math.max(
+    0,
+    CLI_INLINE_TOTAL_ENCODED_BUDGET_BYTES - (input.initialUsedInlineBytes ?? 0),
+  );
 
   for (const spec of input.specs) {
     const { relPath, source } = parseFileArgSpec(spec, input.defaultRelPath);
+    const entryOverhead = inlineFileJsonEntryOverheadBytes(relPath, "base64");
     if (source === "-") {
-      const buf = await readStdinBuffer(input.stdin, ARTIFACT_INLINE_FILE_MAX_BYTES, "--file -");
+      const availableEncodedBytes = remainingInlineBudget - entryOverhead;
+      if (availableEncodedBytes < 0) {
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          `--file - exceeds remaining inline payload budget (${CLI_INLINE_TOTAL_ENCODED_BUDGET_BYTES} encoded bytes total); write to a file and pass --file <path> or --files-dir <dir>`,
+          {
+            code: ARTIFACT_ERROR_CODES.INLINE_TOO_LARGE,
+            maxInlineBytes: 0,
+            maxInlineEncodedBytes: CLI_INLINE_TOTAL_ENCODED_BUDGET_BYTES,
+          },
+        );
+      }
+      const maxStdinRawBytes = Math.min(
+        ARTIFACT_INLINE_FILE_MAX_BYTES,
+        maxRawBytesForBase64Budget(availableEncodedBytes),
+      );
+      const buf = await readStdinBuffer(input.stdin, maxStdinRawBytes, "--file -");
+      remainingInlineBudget = Math.max(
+        0,
+        remainingInlineBudget - (base64EncodedByteLength(buf.byteLength) + entryOverhead),
+      );
       inlineFiles.push({
         path: relPath,
         content: buf.toString("base64"),
@@ -542,15 +586,24 @@ async function resolveFileInputs(input: {
       throw invalid(`File '${source}' must be a regular file`);
     }
     sourceDiskPaths.set(relPath, resolved);
-    if (info.size > ARTIFACT_INLINE_FILE_MAX_BYTES) {
+    const estimatedEncodedBytes = base64EncodedByteLength(info.size) + entryOverhead;
+    if (
+      info.size > ARTIFACT_INLINE_FILE_MAX_BYTES ||
+      estimatedEncodedBytes > remainingInlineBudget
+    ) {
       diskFiles.push({ path: relPath, diskPath: resolved });
       continue;
     }
     const data = await readFile(resolved);
-    if (data.byteLength > ARTIFACT_INLINE_FILE_MAX_BYTES) {
+    const actualEncodedBytes = base64EncodedByteLength(data.byteLength) + entryOverhead;
+    if (
+      data.byteLength > ARTIFACT_INLINE_FILE_MAX_BYTES ||
+      actualEncodedBytes > remainingInlineBudget
+    ) {
       diskFiles.push({ path: relPath, diskPath: resolved });
       continue;
     }
+    remainingInlineBudget -= actualEncodedBytes;
     inlineFiles.push({
       path: relPath,
       content: data.toString("base64"),
@@ -693,8 +746,18 @@ export async function runArtifactCli(input: {
     const diskFiles: CliArtifactDiskFileInput[] = [];
     let sourceDiskPaths = new Map<string, string>();
 
+    let usedInlineBudgetBytes = 0;
     if (inlineContent !== undefined) {
-      if (Buffer.byteLength(inlineContent, "utf8") > ARTIFACT_INLINE_FILE_MAX_BYTES) {
+      const rawContentBytes = Buffer.byteLength(inlineContent, "utf8");
+      const encodedEntryBytes =
+        Buffer.byteLength(
+          JSON.stringify({ path: entryPath, content: inlineContent, encoding: "utf8" }),
+          "utf8",
+        ) + 1;
+      if (
+        rawContentBytes > ARTIFACT_INLINE_FILE_MAX_BYTES ||
+        encodedEntryBytes > CLI_INLINE_TOTAL_ENCODED_BUDGET_BYTES
+      ) {
         throw new DelegationControlError(
           "INVALID_ARGUMENT",
           `--content exceeds inline limit of ${ARTIFACT_INLINE_FILE_MAX_BYTES} bytes; use --file <path> or --files-dir <dir>`,
@@ -704,6 +767,7 @@ export async function runArtifactCli(input: {
           },
         );
       }
+      usedInlineBudgetBytes += encodedEntryBytes;
       inlineFiles.push({ path: entryPath, content: inlineContent, encoding: "utf8" });
     }
     if (fileSpecs.length > 0) {
@@ -712,6 +776,7 @@ export async function runArtifactCli(input: {
         defaultRelPath: entryPath,
         cwd,
         stdin: input.stdin,
+        initialUsedInlineBytes: usedInlineBudgetBytes,
       });
       inlineFiles.push(...resolved.inlineFiles);
       diskFiles.push(...resolved.diskFiles);
@@ -860,6 +925,8 @@ export async function runArtifactCli(input: {
       });
       defaultRelPath = current.artifact.entryPath;
     }
+    const patchesJsonBytes =
+      patches.length > 0 ? Buffer.byteLength(JSON.stringify(patches), "utf8") : 0;
     const resolvedFiles =
       fileSpecs.length > 0
         ? await resolveFileInputs({
@@ -867,6 +934,7 @@ export async function runArtifactCli(input: {
             defaultRelPath: defaultRelPath ?? "document.md",
             cwd,
             stdin: input.stdin,
+            initialUsedInlineBytes: patchesJsonBytes,
           })
         : { inlineFiles: [], diskFiles: [] };
     const filesDir = parsed.options.get("--files-dir");

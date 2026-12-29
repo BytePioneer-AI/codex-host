@@ -5,8 +5,10 @@ import {
   parseBearerToken,
 } from "./auth.mjs";
 import {
+  buildAtomicClaimSubdomainStatement,
   checkCustomRouteConflict,
   checkSubdomainClaimEligibility,
+  classifySubdomainClaimFailure,
   handleClaimSubdomain,
   handleReleaseSubdomain,
   isUniqueConstraintError,
@@ -41,7 +43,7 @@ export const MAX_BUNDLE_FILES = DEFAULT_MAX_BUNDLE_FILES;
 export const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024; // Accommodates base64 expansion of 10 MiB bundle
 export { DEFAULT_ACCOUNT_QUOTA_BYTES, DEFAULT_ACCOUNT_MAX_SHARES };
 export const DEFAULT_TTL_DAYS = 30;
-export const ALLOWED_TTL_DAYS = new Set([7, 30, 90]);
+export const ALLOWED_TTL_DAYS = new Set([7, 30]);
 const MAX_TITLE_CHARS = 120;
 const MAX_PATH_CHARS = 256;
 const MAX_SMALL_JSON_BYTES = 16 * 1024;
@@ -499,11 +501,12 @@ export async function handleApiRequest({
         const statements = [
           ...(needsSubdomainClaim
             ? [
-                db
-                  .prepare(
-                    "INSERT INTO account_subdomains (subdomain, user_id, created_at) VALUES (?, ?, ?)",
-                  )
-                  .bind(parsedRoute.customSubdomain, userId, nowMs),
+                buildAtomicClaimSubdomainStatement(db, {
+                  subdomain: parsedRoute.customSubdomain,
+                  userId,
+                  nowMs,
+                  maxSubdomains: quotas.maxSubdomains,
+                }),
               ]
             : []),
           ...(expiredConflictSlug
@@ -579,12 +582,14 @@ export async function handleApiRequest({
         }
         if (isCheckConstraintError(err)) {
           if (parsedRoute.customSubdomain) {
-            const owner = await db
-              .prepare("SELECT user_id FROM account_subdomains WHERE subdomain = ?")
-              .bind(parsedRoute.customSubdomain)
-              .first();
-            if (!owner || owner.user_id !== userId) {
-              return jsonResponse(409, { ok: false, error: "subdomain_taken" });
+            const subFailure = await classifySubdomainClaimFailure(db, {
+              subdomain: parsedRoute.customSubdomain,
+              userId,
+              nowMs,
+              maxSubdomains: quotas.maxSubdomains,
+            });
+            if (subFailure.errorStatus) {
+              return jsonResponse(subFailure.errorStatus, { ok: false, error: subFailure.error });
             }
           }
           const latestUsage = await getUserActiveUsage(db, userId, nowMs);
@@ -786,11 +791,12 @@ export async function handleApiRequest({
       const statements = [
         ...(needsSubdomainClaim
           ? [
-              db
-                .prepare(
-                  "INSERT INTO account_subdomains (subdomain, user_id, created_at) VALUES (?, ?, ?)",
-                )
-                .bind(parsedRoute.customSubdomain, userId, nowMs),
+              buildAtomicClaimSubdomainStatement(db, {
+                subdomain: parsedRoute.customSubdomain,
+                userId,
+                nowMs,
+                maxSubdomains: quotas.maxSubdomains,
+              }),
             ]
           : []),
         ...(expiredConflictSlug
@@ -921,12 +927,14 @@ export async function handleApiRequest({
           }
         }
         if (parsedRoute.customSubdomain) {
-          const owner = await db
-            .prepare("SELECT user_id FROM account_subdomains WHERE subdomain = ?")
-            .bind(parsedRoute.customSubdomain)
-            .first();
-          if (!owner || owner.user_id !== userId) {
-            return jsonResponse(409, { ok: false, error: "subdomain_taken" });
+          const subFailure = await classifySubdomainClaimFailure(db, {
+            subdomain: parsedRoute.customSubdomain,
+            userId,
+            nowMs,
+            maxSubdomains: quotas.maxSubdomains,
+          });
+          if (subFailure.errorStatus) {
+            return jsonResponse(subFailure.errorStatus, { ok: false, error: subFailure.error });
           }
         }
         if (willBeActive) {

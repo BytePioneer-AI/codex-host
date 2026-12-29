@@ -483,6 +483,19 @@ export async function packArtifactForShare(
       path: entryPath,
     });
     const assetPath = safeAssetSharePath(entryPath, "image.png");
+    const isSvg =
+      assetPath.toLowerCase().endsWith(".svg") || mediaType.toLowerCase().includes("image/svg+xml");
+    let finalBytes = bytes;
+    let finalMediaType = mediaType;
+    if (isSvg) {
+      const cleaned = sanitizeRenderedSvg(bytes.toString("utf8"));
+      if (cleaned !== null) {
+        finalBytes = Buffer.from(cleaned, "utf8");
+        finalMediaType = "image/svg+xml";
+      } else {
+        finalMediaType = "application/octet-stream";
+      }
+    }
     const files: PackedShareFile[] = [
       {
         path: "index.html",
@@ -491,8 +504,8 @@ export async function packArtifactForShare(
       },
       {
         path: assetPath,
-        mediaType,
-        bytes,
+        mediaType: finalMediaType,
+        bytes: finalBytes,
       },
     ];
     const totalBytes = assertBundleLimits(files);
@@ -575,6 +588,7 @@ export async function packArtifactForShare(
         ];
       } else {
         const assetPath = safeAssetSharePath(entryPath, "diagram.svg");
+        const fallbackMediaType = "application/octet-stream";
         files = [
           {
             path: "index.html",
@@ -584,7 +598,7 @@ export async function packArtifactForShare(
                 title: artifact.title,
                 assetPath,
                 formatLabel: "SVG",
-                mediaType,
+                mediaType: fallbackMediaType,
                 byteLength: bytes.byteLength,
                 textSource: bytes.toString("utf8"),
               }),
@@ -593,7 +607,7 @@ export async function packArtifactForShare(
           },
           {
             path: assetPath,
-            mediaType,
+            mediaType: fallbackMediaType,
             bytes,
           },
         ];

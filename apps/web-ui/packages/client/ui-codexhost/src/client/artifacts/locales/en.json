@@ -408,7 +408,7 @@
   "shareSettings.subdomainsCount": "{count} / {max}",
   "shareSettings.subdomainsDesc": "Publish artifacts to fixed addresses under https://<name>.{domain}/.",
   "shareSettings.subdomainsEmpty": "No personal domains claimed yet.",
-  "shareSettings.subdomainsLimitReached": "Domain limit reached ({count} / {max}).",
+  "shareSettings.subdomainsLimitReached": "Personal domain is set. Release it first to switch to a different name.",
   "shareSettings.subdomainsTitle": "Personal domains",
   "sync.actionFailed": "Workspace sync failed.",
   "sync.askAgentMerge": "Ask agent to merge",

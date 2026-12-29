@@ -408,7 +408,7 @@
   "shareSettings.subdomainsCount": "{count} / {max}",
   "shareSettings.subdomainsDesc": "可将产物发布到 https://<名称>.{domain}/ 下的固定地址。",
   "shareSettings.subdomainsEmpty": "暂未认领专属域名。",
-  "shareSettings.subdomainsLimitReached": "已达域名上限（{count} / {max}）。",
+  "shareSettings.subdomainsLimitReached": "已绑定专属域名，如需更换可先释放现有域名。",
   "shareSettings.subdomainsTitle": "专属域名",
   "sync.actionFailed": "项目文件同步操作失败。",
   "sync.askAgentMerge": "让智能体合并",

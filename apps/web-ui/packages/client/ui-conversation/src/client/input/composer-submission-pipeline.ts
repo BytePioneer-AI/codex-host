@@ -19,6 +19,7 @@ import { composeSubmissionPromptText } from "./browser-annotations.ts";
 export interface ComposerExternalDraftPayload {
   readonly blockText: string;
   readonly onSent: () => void;
+  readonly onCancel?: (() => void) | undefined;
 }
 
 export interface ComposerExternalDraftProvider {
@@ -190,6 +191,31 @@ export function runDetachedSinkFlight(params: DetachedSinkFlightParams): void {
   const release = params.retainFlight();
   const externalPayloads = prepareExternalComposerSubmissions(params.sessionId);
   const externalBlocks = externalPayloads.map((p) => p.blockText);
+  let externalSettled = false;
+
+  const commitExternalPayloads = (): void => {
+    if (externalSettled) return;
+    externalSettled = true;
+    for (const payload of externalPayloads) {
+      try {
+        payload.onSent();
+      } catch {
+        // Post-send acknowledgement errors must not revert a delivered message.
+      }
+    }
+  };
+
+  const cancelExternalPayloads = (): void => {
+    if (externalSettled) return;
+    externalSettled = true;
+    for (const payload of externalPayloads) {
+      try {
+        payload.onCancel?.();
+      } catch {
+        // Isolate cancellation errors so cleanup always completes.
+      }
+    }
+  };
 
   const onRequestId =
     params.hasAnnotationAnchor || params.onSubmissionRegistered !== undefined
@@ -210,14 +236,14 @@ export function runDetachedSinkFlight(params: DetachedSinkFlightParams): void {
       : undefined;
 
   const dispatchSink = (serializedDraft: string): void => {
-    const promptText = composeFullSubmissionPrompt(
-      params.responseAnnotations,
-      params.browserAnnotations,
-      serializedDraft.trim(),
-      externalBlocks,
-    );
     let pending: Promise<SubmitOutcome>;
     try {
+      const promptText = composeFullSubmissionPrompt(
+        params.responseAnnotations,
+        params.browserAnnotations,
+        serializedDraft.trim(),
+        externalBlocks,
+      );
       pending = params.defaultSink(
         promptText,
         params.attachmentIds,
@@ -226,27 +252,25 @@ export function runDetachedSinkFlight(params: DetachedSinkFlightParams): void {
         onRequestId,
       );
     } catch (error) {
+      cancelExternalPayloads();
       release();
       throw error;
     }
     pending
       .then(
         (outcome) => {
-          if (params.isDead(params.attempt)) return;
-          if (outcome.kind !== "success") {
-            params.onFailure(params.attempt, outcome.text);
+          if (outcome.kind === "success") {
+            commitExternalPayloads();
+            if (params.isDead(params.attempt)) return;
+            params.onSuccess(params.attempt, outcome);
             return;
           }
-          for (const payload of externalPayloads) {
-            try {
-              payload.onSent();
-            } catch {
-              // Post-send acknowledgement errors must not revert a delivered message.
-            }
-          }
-          params.onSuccess(params.attempt, outcome);
+          cancelExternalPayloads();
+          if (params.isDead(params.attempt)) return;
+          params.onFailure(params.attempt, outcome.text);
         },
         (error: unknown) => {
+          cancelExternalPayloads();
           if (params.isDead(params.attempt)) return;
           params.onFailure(params.attempt, error instanceof Error ? error.message : String(error));
         },
@@ -267,6 +291,7 @@ export function runDetachedSinkFlight(params: DetachedSinkFlightParams): void {
   ).then(
     (serialized) => {
       if (params.isDisposed()) {
+        cancelExternalPayloads();
         release();
         return;
       }
@@ -274,6 +299,7 @@ export function runDetachedSinkFlight(params: DetachedSinkFlightParams): void {
     },
     (error: unknown) => {
       try {
+        cancelExternalPayloads();
         if (params.isDead(params.attempt)) return;
         params.onFailure(params.attempt, error instanceof Error ? error.message : String(error));
       } finally {

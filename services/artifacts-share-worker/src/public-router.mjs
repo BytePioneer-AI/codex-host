@@ -14,8 +14,31 @@ const textDecoder = new TextDecoder("utf-8", { fatal: true });
 export const CONTENT_CSP =
   "default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; object-src 'none'; base-uri 'none'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; connect-src 'none'";
 
+export const PDF_CONTENT_CSP =
+  "default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; object-src 'none'; base-uri 'none'; worker-src 'none'; frame-ancestors 'self'; form-action 'none'; connect-src 'none'";
+
+export const SVG_CONTENT_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox";
+
 export const GATE_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; worker-src 'none'; connect-src 'none'";
+
+function normalizeMediaType(raw) {
+  if (typeof raw !== "string") return "";
+  const semi = raw.indexOf(";");
+  return (semi === -1 ? raw : raw.slice(0, semi)).trim().toLowerCase();
+}
+
+export function resolveContentCsp(mediaType) {
+  const normalized = normalizeMediaType(mediaType);
+  if (normalized === "application/pdf") {
+    return PDF_CONTENT_CSP;
+  }
+  if (normalized === "image/svg+xml") {
+    return SVG_CONTENT_CSP;
+  }
+  return CONTENT_CSP;
+}
 
 const UNLOCK_PATH = "/__chost_unlock";
 const MAX_FORM_BYTES = 4096;
@@ -544,7 +567,7 @@ export async function handlePublicRequest({
     );
   }
 
-  const headers = baseSecurityHeaders(CONTENT_CSP);
+  const headers = baseSecurityHeaders(resolveContentCsp(fileRow.media_type));
   headers.set("content-type", fileRow.media_type || "application/octet-stream");
   if (typeof fileRow.byte_length === "number" || typeof r2Obj.size === "number") {
     headers.set("content-length", String(r2Obj.size ?? fileRow.byte_length));

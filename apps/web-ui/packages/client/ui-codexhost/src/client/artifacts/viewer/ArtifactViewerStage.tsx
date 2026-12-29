@@ -71,6 +71,7 @@ export interface ArtifactViewerStageProps {
   readonly onSave: (overrideVersion?: number) => void;
   readonly onSaveRawContent?: ((nextText: string) => Promise<boolean>) | undefined;
   readonly onCancelEdit: () => void;
+  readonly onReloadLatest?: (() => void) | undefined;
   readonly versions: readonly ArtifactVersionSummary[];
   readonly versionsLoading: boolean;
   readonly restoringVersion: number | null;
@@ -132,6 +133,7 @@ export function ArtifactViewerStage({
   onSave,
   onSaveRawContent,
   onCancelEdit,
+  onReloadLatest,
   versions,
   versionsLoading,
   restoringVersion,
@@ -241,6 +243,7 @@ export function ArtifactViewerStage({
                 return (
                   <ArtifactDocumentView
                     artifactId={artifactId}
+                    hostId={hostId}
                     mode={mode}
                     layoutTier={layoutTier}
                     containerWidth={containerWidth}
@@ -274,6 +277,7 @@ export function ArtifactViewerStage({
                     onDraftChange={onDraftChange}
                     onSave={onSave}
                     onCancelEdit={onCancelEdit}
+                    onReloadLatest={onReloadLatest}
                     onNotify={onNotify}
                     isDeleted={isDeleted}
                     onCreateTextComment={onCreateComment}

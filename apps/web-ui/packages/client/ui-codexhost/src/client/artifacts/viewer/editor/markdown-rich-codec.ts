@@ -11,6 +11,32 @@ import {
 
 export type TableCellAlign = "left" | "center" | "right" | null;
 
+/**
+ * Validates and normalizes link hrefs for the rich-text Markdown editor.
+ * Allows only `http:`, `https:`, `mailto:`, `#fragment`, and safe relative paths
+ * (rejecting protocol-relative `//` and any unrecognized/dangerous scheme such as `javascript:` or `data:`).
+ */
+export function sanitizeRichLinkHref(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/gu, "").trim();
+  if (cleaned.length === 0) return null;
+  if (cleaned.startsWith("//") || cleaned.startsWith("\\\\")) return null;
+  if (cleaned.startsWith("#")) return cleaned;
+
+  const firstDelim = cleaned.search(/[/?#]/u);
+  const prefix = firstDelim === -1 ? cleaned : cleaned.slice(0, firstDelim);
+  const colonIndex = prefix.indexOf(":");
+  if (colonIndex === -1) {
+    return cleaned;
+  }
+
+  const scheme = prefix.slice(0, colonIndex).toLowerCase();
+  if (scheme === "http" || scheme === "https" || scheme === "mailto") {
+    return cleaned;
+  }
+  return null;
+}
+
 function parseAlignAttr(dom: HTMLElement): TableCellAlign {
   const raw = dom.getAttribute("data-align") ?? dom.getAttribute("align");
   if (raw === "left" || raw === "center" || raw === "right") return raw;
@@ -213,26 +239,32 @@ const marks: Record<string, MarkSpec> = {
     parseDOM: [
       {
         tag: "a[href]",
-        getAttrs(dom): { href: string; title: string | null } {
-          if (!(dom instanceof HTMLElement)) return { href: "", title: null };
+        getAttrs(dom): { href: string; title: string | null } | false {
+          if (!(dom instanceof HTMLElement)) return false;
+          const safeHref = sanitizeRichLinkHref(dom.getAttribute("href") ?? "");
+          if (safeHref === null) return false;
           return {
-            href: dom.getAttribute("href") ?? "",
+            href: safeHref,
             title: dom.getAttribute("title"),
           };
         },
       },
     ],
     toDOM(mark): DOMOutputSpec {
-      const href = typeof mark.attrs.href === "string" ? mark.attrs.href : "";
+      const rawHref = typeof mark.attrs.href === "string" ? mark.attrs.href : "";
+      const safeHref = sanitizeRichLinkHref(rawHref);
       const title =
         typeof mark.attrs.title === "string" && mark.attrs.title.length > 0
           ? mark.attrs.title
           : undefined;
+      if (safeHref === null) {
+        return title !== undefined ? ["span", { title }, 0] : ["span", 0];
+      }
       return [
         "a",
         title !== undefined
-          ? { href, title, rel: "noopener noreferrer" }
-          : { href, rel: "noopener noreferrer" },
+          ? { href: safeHref, title, rel: "noopener noreferrer" }
+          : { href: safeHref, rel: "noopener noreferrer" },
         0,
       ];
     },
@@ -349,11 +381,17 @@ function parseInlineTokens(
       }
       case "link": {
         const linkToken = token as Tokens.Link;
-        const linkMark = richMarkdownSchema.marks.link!.create({
-          href: linkToken.href,
-          title: linkToken.title ?? null,
-        });
-        const nextMarks = addMarkUnique(activeMarks, linkMark);
+        const safeHref = sanitizeRichLinkHref(linkToken.href ?? "");
+        const nextMarks =
+          safeHref !== null
+            ? addMarkUnique(
+                activeMarks,
+                richMarkdownSchema.marks.link!.create({
+                  href: safeHref,
+                  title: linkToken.title ?? null,
+                }),
+              )
+            : activeMarks;
         if (linkToken.tokens && linkToken.tokens.length > 0) {
           out.push(...parseInlineTokens(linkToken.tokens, nextMarks));
         } else if (linkToken.text.length > 0) {

@@ -4,6 +4,8 @@ import path from "node:path";
 import {
   ArtifactsStore,
   ArtifactsStoreError,
+  isTextMediaType,
+  validateWorkspaceSyncRelPath,
   type ArtifactFileWriteInput,
   type ArtifactPatchInput,
   type ArtifactSharesListResult,
@@ -25,6 +27,7 @@ import {
   artifactWorkspaceSyncParamsSchema,
   groupRoomIdSchema,
   hostThreadIdSchema,
+  isBinaryArtifactPath,
   normalizeArtifactRelPath,
   type ArtifactCommentRecord,
   type ArtifactCommentsCreateDraftParams,
@@ -219,6 +222,40 @@ function invalid(message: string, details?: Record<string, unknown>): Delegation
 
 function forbidden(message: string): DelegationControlError {
   return new DelegationControlError("FORBIDDEN", message);
+}
+
+function resolveDefaultEntryPathForKind(kind: ArtifactKind, filePaths: readonly string[]): string {
+  if (kind === "document") {
+    if (filePaths.includes("document.md")) return "document.md";
+    const matched = filePaths.find((filePath) =>
+      /\.(?:md|markdown|pdf|docx|pptx)$/iu.test(filePath),
+    );
+    return matched ?? filePaths[0] ?? "document.md";
+  }
+  if (kind === "diagram") {
+    for (const preferred of ["diagram.mmd", "diagram.svg", "diagram.excalidraw", "diagram.html"]) {
+      if (filePaths.includes(preferred)) return preferred;
+    }
+    const matched = filePaths.find((filePath) =>
+      /\.(?:mmd|mermaid|svg|excalidraw)$/iu.test(filePath),
+    );
+    return matched ?? filePaths[0] ?? "diagram.mmd";
+  }
+  if (kind === "web") {
+    for (const preferred of ["index.html", "App.tsx", "App.jsx"]) {
+      if (filePaths.includes(preferred)) return preferred;
+    }
+    const matched = filePaths.find((filePath) => /\.(?:html|htm|tsx|jsx)$/iu.test(filePath));
+    return matched ?? filePaths[0] ?? "index.html";
+  }
+  if (kind === "data") {
+    const matched = filePaths.find((filePath) =>
+      /\.(?:csv|tsv|xlsx|xls|json|yaml|yml|toml|xml)$/iu.test(filePath),
+    );
+    return matched ?? filePaths[0] ?? "data.json";
+  }
+  const matched = filePaths.find((filePath) => /\.(?:png|jpg|jpeg|webp|gif)$/iu.test(filePath));
+  return matched ?? filePaths[0] ?? "image.png";
 }
 
 /**
@@ -602,6 +639,7 @@ export class ArtifactsService {
     }
 
     const collected: ArtifactFileWriteInput[] = [];
+    const visitedDirs = new Set<string>([dirReal]);
     let totalBytes = 0;
 
     const walk = async (currentDir: string, relPrefix: string): Promise<void> => {
@@ -627,6 +665,10 @@ export class ArtifactsService {
         }
         const info = await lstat(entryReal);
         if (info.isDirectory()) {
+          if (visitedDirs.has(entryReal)) {
+            continue;
+          }
+          visitedDirs.add(entryReal);
           await walk(entryReal, normalizedRel);
           continue;
         }
@@ -780,10 +822,26 @@ export class ArtifactsService {
 
   async updateUserEdit(params: ArtifactUpdateUserEditParams): Promise<ArtifactDetail> {
     const existing = this.#store.get({ artifactId: params.artifactId, includeDeleted: true });
+    const entryPath = existing.artifact.entryPath;
+    const entryFile = existing.files.find((file) => file.path === entryPath);
+    if (
+      isBinaryArtifactPath(entryPath) ||
+      (entryFile !== undefined && !isTextMediaType(entryFile.mediaType))
+    ) {
+      throw new ArtifactsStoreError(
+        ARTIFACT_ERROR_CODES.UNSUPPORTED_MEDIA_TYPE,
+        `Cannot apply text edit to binary artifact entry "${entryPath}"`,
+        {
+          artifactId: params.artifactId,
+          entryPath,
+          ...(entryFile !== undefined ? { mediaType: entryFile.mediaType } : {}),
+        },
+      );
+    }
     const updated = await this.#store.update({
       artifactId: params.artifactId,
       baseVersion: params.baseVersion,
-      files: [{ path: existing.artifact.entryPath, data: params.content }],
+      files: [{ path: entryPath, data: params.content }],
       authorKind: "user",
       ...(params.note !== undefined ? { note: params.note } : {}),
     });
@@ -1174,6 +1232,7 @@ export class ArtifactsService {
     projectPath: string | null,
     kind: ArtifactKind,
     input: CreateArtifactFromCliInput,
+    normalizedEntryPath?: string,
   ): Promise<string | null> {
     const explicit = input.workspaceSyncPath?.trim();
     const requested = explicit !== undefined || input.bindWorkspace === true;
@@ -1241,18 +1300,50 @@ export class ArtifactsService {
       rawRelPath = path.relative(projectRootReal, fileReal).split(path.sep).join("/");
     }
 
-    return this.#store.validateWorkspaceSyncTarget(projectRootReal, rawRelPath, kind);
+    const validatedRelPath = this.#store.validateWorkspaceSyncTarget(
+      projectRootReal,
+      rawRelPath,
+      kind,
+    );
+    if (normalizedEntryPath !== undefined) {
+      validateWorkspaceSyncRelPath(validatedRelPath, kind, normalizedEntryPath);
+    }
+    return validatedRelPath;
   }
 
   async createFromCli(input: CreateArtifactFromCliInput): Promise<ArtifactDetail> {
     const scope = await this.#resolveCallerScope(input);
     const kind = input.kind ?? "document";
-    const boundRelPath = await this.#resolveCreateWorkspaceSyncPath(scope.projectPath, kind, input);
+    let normalizedEntryPath: string | undefined;
+    if (input.entryPath !== undefined) {
+      const normalized = normalizeArtifactRelPath(input.entryPath);
+      if (!normalized) {
+        throw new ArtifactsStoreError(
+          ARTIFACT_ERROR_CODES.INVALID_PATH,
+          `Invalid artifact entry path: "${input.entryPath}"`,
+          { path: input.entryPath },
+        );
+      }
+      normalizedEntryPath = normalized;
+    }
+    const boundRelPath = await this.#resolveCreateWorkspaceSyncPath(
+      scope.projectPath,
+      kind,
+      input,
+      normalizedEntryPath,
+    );
     const files = await this.#materializeCliFiles(scope.threadId, input);
+    if (boundRelPath !== null && normalizedEntryPath === undefined && files.length > 0) {
+      const effectiveEntryPath = resolveDefaultEntryPathForKind(
+        kind,
+        files.map((file) => file.path),
+      );
+      validateWorkspaceSyncRelPath(boundRelPath, kind, effectiveEntryPath);
+    }
     let created = await this.#store.create({
       kind,
       title: input.title,
-      ...(input.entryPath !== undefined ? { entryPath: input.entryPath } : {}),
+      ...(normalizedEntryPath !== undefined ? { entryPath: normalizedEntryPath } : {}),
       files,
       projectPath: scope.projectPath,
       originThreadId: scope.threadId,

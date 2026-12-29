@@ -31,6 +31,7 @@ export interface ActiveArtifactTarget {
 export interface CachedArtifactSummary {
   readonly status: "loading" | "ready" | "not_found" | "error";
   readonly summary?: ArtifactSummary | undefined;
+  readonly hostId?: string | undefined;
   readonly error?: string | undefined;
 }
 
@@ -340,7 +341,11 @@ export class ArtifactsStore {
       if (nextSummaries === null) {
         nextSummaries = { ...this.snapshot.summaries };
       }
-      nextSummaries[key] = { status: "ready", summary };
+      nextSummaries[key] = {
+        status: "ready",
+        summary,
+        ...(hostId !== undefined ? { hostId } : {}),
+      };
     }
     if (nextSummaries === null) return;
     this.emit({
@@ -395,7 +400,7 @@ export class ArtifactsStore {
         ...this.snapshot,
         summaries: {
           ...this.snapshot.summaries,
-          [key]: { status: "loading" },
+          [key]: { status: "loading", ...(hostId !== undefined ? { hostId } : {}) },
         },
       });
     }
@@ -406,7 +411,11 @@ export class ArtifactsStore {
           ...this.snapshot,
           summaries: {
             ...this.snapshot.summaries,
-            [key]: { status: "ready", summary: detail.artifact },
+            [key]: {
+              status: "ready",
+              summary: detail.artifact,
+              ...(hostId !== undefined ? { hostId } : {}),
+            },
           },
         });
       })

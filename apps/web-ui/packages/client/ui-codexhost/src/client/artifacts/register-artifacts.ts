@@ -55,16 +55,14 @@ import { matchesSessionId, shouldAutoOpenNewArtifact } from "./session-binding.t
 import { LazyShareSettingsSection } from "./share/LazyShareSettingsSection.tsx";
 import { ARTIFACT_SHARE_SETTINGS_SECTION_ID } from "./share/ShareArtifactPopover.tsx";
 import {
-  ArtifactMobileSheet,
-  type ArtifactMobileSheetInjected,
-} from "./viewer/ArtifactMobileSheet.tsx";
-import {
   ARTIFACTS_TAB_ID,
   ARTIFACTS_TAB_KIND,
-  ArtifactTabBody,
   ArtifactTabTitle,
+  LazyArtifactMobileSheet,
+  LazyArtifactTabBody,
+  type ArtifactMobileSheetInjected,
   type ArtifactTabBodyInjected,
-} from "./viewer/ArtifactSidebarTab.tsx";
+} from "./viewer/LazyArtifactViewerSurfaces.tsx";
 
 export { ARTIFACTS_NS, ARTIFACTS_PANEL_ID, ARTIFACTS_TAB_ID, ARTIFACTS_TAB_KIND };
 
@@ -301,23 +299,33 @@ export function registerArtifacts(ctx: ClientContext): void {
       hasPending: (sessionId) => {
         const hostId = normalizeTargetScopeHostId(remoteSessionHostIdOf(sessionId));
         return (
-          artifactCommentsStore.getDraftsForScope({
-            hostId,
-            scopeKind: "thread",
-            threadId: sessionId,
-          }).length > 0
+          artifactCommentsStore.getDraftsForScope(
+            {
+              hostId,
+              scopeKind: "thread",
+              threadId: sessionId,
+            },
+            { excludeReserved: true },
+          ).length > 0
         );
       },
       prepareSubmission: (sessionId) => {
         const hostId = normalizeTargetScopeHostId(remoteSessionHostIdOf(sessionId));
-        const prepared = artifactCommentsStore.prepareScopeSubmission({
-          hostId,
-          scopeKind: "thread",
-          threadId: sessionId,
-        });
+        const prepared = artifactCommentsStore.prepareScopeSubmission(
+          {
+            hostId,
+            scopeKind: "thread",
+            threadId: sessionId,
+          },
+          { reserve: true },
+        );
         return prepared === null
           ? null
-          : { blockText: prepared.blockText, onSent: prepared.onSent };
+          : {
+              blockText: prepared.blockText,
+              onSent: prepared.onSent,
+              onCancel: prepared.onCancel,
+            };
       },
       subscribe: artifactCommentsStore.subscribe,
     });
@@ -479,7 +487,7 @@ export function registerArtifacts(ctx: ClientContext): void {
           onOpenOriginSession: openOriginSession,
         }),
       },
-      ArtifactMobileSheet,
+      LazyArtifactMobileSheet,
     ),
   );
 
@@ -566,7 +574,7 @@ export function registerArtifacts(ctx: ClientContext): void {
                 onOpenOriginSession: openOriginSession,
               }),
             },
-            ArtifactTabBody,
+            LazyArtifactTabBody,
           ),
         ),
       "ui-codexhost: artifact right-sidebar tab body",

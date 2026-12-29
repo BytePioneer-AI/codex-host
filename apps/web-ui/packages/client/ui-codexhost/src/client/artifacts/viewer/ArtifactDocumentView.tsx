@@ -135,6 +135,7 @@ function collectCompareHeadingElements(
 
 export interface ArtifactDocumentViewProps {
   readonly artifactId?: string | undefined;
+  readonly hostId?: string | undefined;
   readonly mode: ArtifactViewerMode;
   readonly layoutTier: ViewerLayoutTier;
   readonly containerWidth: number;
@@ -169,6 +170,7 @@ export interface ArtifactDocumentViewProps {
   readonly onDraftChange: (next: string) => void;
   readonly onSave: (overrideBaseVersion?: number) => void;
   readonly onCancelEdit: () => void;
+  readonly onReloadLatest?: (() => void) | undefined;
   readonly onNotify: (message: string, tone?: "success") => void;
   readonly isDeleted?: boolean | undefined;
   readonly onCreateTextComment?:
@@ -178,6 +180,7 @@ export interface ArtifactDocumentViewProps {
 
 export function ArtifactDocumentView({
   artifactId,
+  hostId,
   mode,
   layoutTier,
   containerWidth,
@@ -193,7 +196,7 @@ export function ArtifactDocumentView({
   comments,
   selectedCommentId,
   onSelectComment,
-  originThreadId: _originThreadId,
+  originThreadId,
   pendingDraftCount,
   onSendPendingDrafts,
   anchor,
@@ -211,6 +214,7 @@ export function ArtifactDocumentView({
   onDraftChange,
   onSave,
   onCancelEdit,
+  onReloadLatest,
   onNotify,
   isDeleted = false,
   onCreateTextComment,
@@ -781,6 +785,7 @@ export function ArtifactDocumentView({
         onDraftChange={onDraftChange}
         onSave={onSave}
         onCancelEdit={onCancelEdit}
+        onReloadLatest={onReloadLatest}
         onNotify={onNotify}
         t={t}
       />
@@ -982,6 +987,7 @@ export function ArtifactDocumentView({
         {!isDeleted && artifactId !== undefined && (
           <ArtifactAskAgentPill
             artifactId={artifactId}
+            hostId={hostId}
             title={title ?? artifactId}
             version={activeVersion ?? 1}
             variant="floating"

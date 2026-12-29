@@ -350,11 +350,11 @@ export function ArtifactDocumentEditor({
   const handleReloadLatest = useCallback(() => {
     if (activeConflict === null) return;
     setShowConflictDiff(false);
-    setDismissedConflict(activeConflict);
     if (onReloadLatest !== undefined) {
       onReloadLatest();
       return;
     }
+    setDismissedConflict(activeConflict);
     if (activeConflict.latestContent !== null) {
       onDraftChange(activeConflict.latestContent);
     }

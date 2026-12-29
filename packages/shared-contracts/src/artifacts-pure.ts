@@ -98,7 +98,7 @@ export type ArtifactShareProvider = (typeof ARTIFACT_SHARE_PROVIDERS)[number];
 export const ARTIFACT_SHARE_ACCESS_MODES = ["public", "code"] as const;
 export type ArtifactShareAccessMode = (typeof ARTIFACT_SHARE_ACCESS_MODES)[number];
 
-export const ARTIFACT_SHARE_TTL_OPTIONS = [7, 30, 90] as const;
+export const ARTIFACT_SHARE_TTL_OPTIONS = [7, 30] as const;
 export type ArtifactShareTtlDays = (typeof ARTIFACT_SHARE_TTL_OPTIONS)[number];
 
 export const ARTIFACT_OPEN_LOCAL_MODES = ["open", "reveal"] as const;

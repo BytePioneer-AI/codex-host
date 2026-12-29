@@ -9,6 +9,7 @@ import {
 import {
   parseMarkdownToRichDoc,
   richMarkdownSchema,
+  sanitizeRichLinkHref,
   serializeRichDocToMarkdown,
 } from "../src/client/artifacts/viewer/editor/markdown-rich-codec.ts";
 
@@ -142,6 +143,51 @@ describe("Artifact rich document Markdown codec", () => {
     expect(out).toContain("<summary>Raw HTML block</summary>");
     expect(out).toContain("</details>");
     expect(out).toContain("![Architecture](diagram.png)");
+  });
+
+  it("blocks dangerous URL protocols in sanitizeRichLinkHref, Markdown parsing, and link toDOM", () => {
+    expect(sanitizeRichLinkHref("https://example.com/docs?a=1#top")).toBe(
+      "https://example.com/docs?a=1#top",
+    );
+    expect(sanitizeRichLinkHref("http://localhost:3000/test")).toBe("http://localhost:3000/test");
+    expect(sanitizeRichLinkHref("mailto:team@example.com")).toBe("mailto:team@example.com");
+    expect(sanitizeRichLinkHref("#section-1")).toBe("#section-1");
+    expect(sanitizeRichLinkHref("docs/spec.md#v2")).toBe("docs/spec.md#v2");
+    expect(sanitizeRichLinkHref("./dir/file:v2.md")).toBe("./dir/file:v2.md");
+    expect(sanitizeRichLinkHref("/guide/intro")).toBe("/guide/intro");
+
+    expect(sanitizeRichLinkHref("javascript:alert(1)")).toBeNull();
+    expect(sanitizeRichLinkHref("  JaVaScRiPt:alert(1)  ")).toBeNull();
+    expect(sanitizeRichLinkHref("java\tscript:alert(1)")).toBeNull();
+    expect(sanitizeRichLinkHref("\u0000javascript:alert(1)")).toBeNull();
+    expect(sanitizeRichLinkHref("vbscript:msgbox(1)")).toBeNull();
+    expect(sanitizeRichLinkHref("data:text/html,<script>alert(1)</script>")).toBeNull();
+    expect(sanitizeRichLinkHref("//evil.example/phish")).toBeNull();
+    expect(sanitizeRichLinkHref("file:///etc/passwd")).toBeNull();
+    expect(sanitizeRichLinkHref("custom:payload")).toBeNull();
+
+    const doc = parseMarkdownToRichDoc(
+      "[Safe](https://example.com) and [Evil](javascript:alert(1)) and [Data](data:text/html,hi) and [Local](docs/a.md)",
+    );
+    const linkHrefs: string[] = [];
+    doc.descendants((node) => {
+      for (const mark of node.marks) {
+        if (mark.type === richMarkdownSchema.marks.link) {
+          linkHrefs.push(String(mark.attrs.href));
+        }
+      }
+    });
+    expect(linkHrefs).toEqual(["https://example.com", "docs/a.md"]);
+    expect(doc.textContent).toBe("Safe and Evil and Data and Local");
+
+    // Defense-in-depth: toDOM must never emit an unsafe href even if constructed programmatically.
+    const unsafeMark = richMarkdownSchema.marks.link!.create({
+      href: "javascript:alert(1)",
+      title: "Trap",
+    });
+    const domSpec = richMarkdownSchema.marks.link!.spec.toDOM!(unsafeMark, true);
+    expect(JSON.stringify(domSpec)).not.toContain("javascript:");
+    expect(JSON.stringify(domSpec)).not.toContain('"href"');
   });
 });
 

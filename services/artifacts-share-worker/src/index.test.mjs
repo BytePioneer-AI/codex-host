@@ -1549,3 +1549,244 @@ test("dynamic global quotas and per-user overrides take effect immediately", asy
   assert.equal(legacyProfile.status, 200);
   assert.equal((await legacyProfile.json()).maxShares, 50);
 });
+
+test("rejects ttlDays: 90 on create and update while keeping 7/30 valid and serving existing legacy 90-day shares", async () => {
+  const h = await createTestHarness();
+  const aliceToken = await h.issueToken("user_alice");
+
+  const create90 = await h.apiReq("/v1/shares", {
+    method: "POST",
+    token: aliceToken,
+    body: {
+      title: "Too Long TTL",
+      accessMode: "public",
+      ttlDays: 90,
+      files: [{ path: "index.html", mediaType: "text/html", content: encodeBase64("<h1>hi</h1>") }],
+    },
+  });
+  assert.equal(create90.status, 400);
+  assert.equal((await create90.json()).error, "invalid_ttl_days");
+
+  const create30 = await h.apiReq("/v1/shares", {
+    method: "POST",
+    token: aliceToken,
+    body: {
+      title: "Valid 30d",
+      accessMode: "public",
+      ttlDays: 30,
+      files: [{ path: "index.html", mediaType: "text/html", content: encodeBase64("<h1>ok</h1>") }],
+    },
+  });
+  assert.equal(create30.status, 201);
+  const created = await create30.json();
+
+  const update90 = await h.apiReq(`/v1/shares/${created.slug}`, {
+    method: "PUT",
+    token: aliceToken,
+    body: { ttlDays: 90 },
+  });
+  assert.equal(update90.status, 400);
+  assert.equal((await update90.json()).error, "invalid_ttl_days");
+
+  // Legacy share with a 90-day expires_at already stored in D1 remains accessible until expiry
+  const legacySlug = "legacy90d1";
+  const now = h.getNow();
+  const expires90 = now + 90 * 86_400_000;
+  h.db.sqlite
+    .prepare(
+      `INSERT INTO published_shares
+       (slug, user_id, title, current_rev, access_mode, auth_epoch, total_bytes, file_count,
+        expires_at, revoked_at, created_at, updated_at)
+       VALUES (?, ?, ?, 1, 'public', 1, 10, 1, ?, NULL, ?, ?)`,
+    )
+    .run(legacySlug, "user_alice", "Legacy 90d", expires90, now, now);
+  h.db.sqlite
+    .prepare(
+      `INSERT INTO share_files (slug, rev, rel_path, r2_key, media_type, byte_length)
+       VALUES (?, 1, 'index.html', 'shares/legacy90d1/r1/index.html', 'text/html; charset=utf-8', 10)`,
+    )
+    .run(legacySlug);
+  await h.bucket.put("shares/legacy90d1/r1/index.html", "<h1>90</h1>");
+
+  const legacyPage = await h.publicReq(legacySlug, "/");
+  assert.equal(legacyPage.status, 200);
+  assert.equal(await legacyPage.text(), "<h1>90</h1>");
+});
+
+test("returns media-specific CSP: PDF allows same-origin framing, HTML stays frame-ancestors none, SVG enforces script-free sandbox", async () => {
+  const h = await createTestHarness();
+  const aliceToken = await h.issueToken("user_alice");
+
+  const publishRes = await h.apiReq("/v1/shares", {
+    method: "POST",
+    token: aliceToken,
+    body: {
+      title: "Mixed Assets",
+      accessMode: "public",
+      ttlDays: 7,
+      files: [
+        {
+          path: "index.html",
+          mediaType: "text/html; charset=utf-8",
+          encoding: "utf8",
+          content: '<!doctype html><iframe src="./report.pdf"></iframe>',
+        },
+        {
+          path: "report.pdf",
+          mediaType: "application/pdf",
+          encoding: "utf8",
+          content: "%PDF-1.4 mock",
+        },
+        {
+          path: "spec.pdf",
+          mediaType: "Application/PDF; charset=binary",
+          encoding: "utf8",
+          content: "%PDF-1.4 param",
+        },
+        {
+          path: "diagram.svg",
+          mediaType: "image/svg+xml; charset=utf-8",
+          encoding: "utf8",
+          content: '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>',
+        },
+      ],
+    },
+  });
+  assert.equal(publishRes.status, 201);
+  const { slug } = await publishRes.json();
+
+  const htmlRes = await h.publicReq(slug, "/");
+  assert.equal(htmlRes.status, 200);
+  const htmlCsp = htmlRes.headers.get("content-security-policy") || "";
+  assert.ok(htmlCsp.includes("frame-ancestors 'none'"));
+  assert.equal(htmlCsp.includes("frame-ancestors 'self'"), false);
+
+  for (const pdfPath of ["/report.pdf", "/spec.pdf"]) {
+    const pdfRes = await h.publicReq(slug, pdfPath);
+    assert.equal(pdfRes.status, 200);
+    const pdfCsp = pdfRes.headers.get("content-security-policy") || "";
+    assert.ok(pdfCsp.includes("frame-ancestors 'self'"));
+    assert.equal(pdfCsp.includes("frame-ancestors 'none'"), false);
+    assert.ok(pdfCsp.includes("object-src 'none'"));
+    assert.ok(pdfCsp.includes("worker-src 'none'"));
+    assert.ok(pdfCsp.includes("connect-src 'none'"));
+    assert.ok(pdfCsp.includes("form-action 'none'"));
+  }
+
+  const svgRes = await h.publicReq(slug, "/diagram.svg");
+  assert.equal(svgRes.status, 200);
+  const svgCsp = svgRes.headers.get("content-security-policy") || "";
+  assert.ok(svgCsp.includes("default-src 'none'"));
+  assert.ok(svgCsp.includes("script-src 'none'"));
+  assert.ok(svgCsp.includes("object-src 'none'"));
+  assert.ok(svgCsp.includes("frame-ancestors 'none'"));
+  assert.ok(svgCsp.includes("sandbox"));
+  assert.equal(svgCsp.includes("script-src 'self'"), false);
+});
+
+test("enforces atomic SQL subdomain quota under concurrent claims and auto-claim publishes", async () => {
+  // 1. Concurrent POST /v1/subdomains for two different names under maxSubdomains = 1
+  {
+    const h = await createTestHarness({ envOverrides: { SHARE_ACCOUNT_MAX_SUBDOMAINS: "1" } });
+    const aliceToken = await h.issueToken("user_alice");
+    const [r1, r2] = await Promise.all([
+      h.apiReq("/v1/subdomains", {
+        method: "POST",
+        token: aliceToken,
+        body: { subdomain: "atomic-one" },
+      }),
+      h.apiReq("/v1/subdomains", {
+        method: "POST",
+        token: aliceToken,
+        body: { subdomain: "atomic-two" },
+      }),
+    ]);
+    assert.deepEqual(
+      [r1.status, r2.status].sort((a, b) => a - b),
+      [201, 429],
+    );
+    const rejected = r1.status === 429 ? await r1.json() : await r2.json();
+    assert.equal(rejected.error, "too_many_subdomains");
+    const profile = await (await h.apiReq("/v1/profile", { token: aliceToken })).json();
+    assert.equal(profile.subdomains.length, 1);
+  }
+
+  // 2. Concurrent POST /v1/shares auto-claiming two different subdomains under maxSubdomains = 1
+  {
+    const h = await createTestHarness({ envOverrides: { SHARE_ACCOUNT_MAX_SUBDOMAINS: "1" } });
+    const aliceToken = await h.issueToken("user_alice");
+    const origPut = h.bucket.put.bind(h.bucket);
+    let releaseFirst;
+    const firstGate = new Promise((r) => {
+      releaseFirst = r;
+    });
+    let puts = 0;
+    h.bucket.put = async (...args) => {
+      puts += 1;
+      if (puts === 1) await firstGate;
+      return origPut(...args);
+    };
+
+    const p1 = h.apiReq("/v1/shares", {
+      method: "POST",
+      token: aliceToken,
+      body: {
+        title: "Sub A",
+        accessMode: "public",
+        ttlDays: 7,
+        customSubdomain: "auto-sub-a",
+        files: [
+          { path: "index.html", mediaType: "text/html", content: encodeBase64("<h1>A</h1>") },
+        ],
+      },
+    });
+    const p2 = h.apiReq("/v1/shares", {
+      method: "POST",
+      token: aliceToken,
+      body: {
+        title: "Sub B",
+        accessMode: "public",
+        ttlDays: 7,
+        customSubdomain: "auto-sub-b",
+        files: [
+          { path: "index.html", mediaType: "text/html", content: encodeBase64("<h1>B</h1>") },
+        ],
+      },
+    });
+    releaseFirst();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.deepEqual(
+      [r1.status, r2.status].sort((a, b) => a - b),
+      [201, 429],
+    );
+    const rejected = r1.status === 429 ? await r1.json() : await r2.json();
+    assert.equal(rejected.error, "too_many_subdomains");
+    const profile = await (await h.apiReq("/v1/profile", { token: aliceToken })).json();
+    assert.equal(profile.subdomains.length, 1);
+  }
+
+  // 3. Concurrent cross-user race for the same subdomain yields 201 + 409 subdomain_taken
+  {
+    const h = await createTestHarness();
+    const aliceToken = await h.issueToken("user_alice");
+    const bobToken = await h.issueToken("user_bob");
+    const [r1, r2] = await Promise.all([
+      h.apiReq("/v1/subdomains", {
+        method: "POST",
+        token: aliceToken,
+        body: { subdomain: "contested-hub" },
+      }),
+      h.apiReq("/v1/subdomains", {
+        method: "POST",
+        token: bobToken,
+        body: { subdomain: "contested-hub" },
+      }),
+    ]);
+    assert.deepEqual(
+      [r1.status, r2.status].sort((a, b) => a - b),
+      [201, 409],
+    );
+    const loser = r1.status === 409 ? await r1.json() : await r2.json();
+    assert.equal(loser.error, "subdomain_taken");
+  }
+});

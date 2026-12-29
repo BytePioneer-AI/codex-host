@@ -376,7 +376,9 @@ export function ArtifactViewer({
 
       const providerDraftIds = new Set(
         providerScope !== null
-          ? artifactCommentsStore.getDraftsForScope(providerScope).map((entry) => entry.comment.id)
+          ? artifactCommentsStore
+              .getDraftsForScope(providerScope, { excludeReserved: true })
+              .map((entry) => entry.comment.id)
           : [],
       );
       const uncoveredIds = prepared.commentIds.filter((id) => !providerDraftIds.has(id));
@@ -726,6 +728,7 @@ export function ArtifactViewer({
         onSave={(overrideVersion) => void state.handleSave(overrideVersion)}
         onSaveRawContent={state.saveRawContent}
         onCancelEdit={() => handleModeChange("read")}
+        onReloadLatest={() => void state.handleReloadLatest()}
         versions={state.versions}
         versionsLoading={state.versionsLoading}
         restoringVersion={state.restoringVersion}

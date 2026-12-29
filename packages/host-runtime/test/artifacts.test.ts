@@ -2452,4 +2452,287 @@ describe("ArtifactsService.createUser & codexhost/artifacts/createUser RPC", () 
       service.close();
     }
   });
+
+  it("enforces CLI base64 inline budget with diskFiles fallback, pre-validates workspace sync entryPath, breaks diskDir symlink loops, and blocks binary updateUserEdit", async () => {
+    const root = await makeTempDir("codexhost-art-w25b-");
+    const workspaceDir = await makeTempDir("codexhost-art-w25b-ws-");
+    const dataDir = path.join(root, "data");
+    const service = new ArtifactsService({
+      directory: path.join(dataDir, "artifacts"),
+      resolveThreadCwd: () => workspaceDir,
+      sweepIntervalMs: 0,
+    });
+    const registry = new DelegationControlRegistry();
+    const unregister = registry.register(
+      {
+        artifacts: service,
+        listHarnesses: async () => ({ harnesses: [] }),
+        inspect: async () => {
+          throw new Error("unused");
+        },
+        start: async () => {
+          throw new Error("unused");
+        },
+        send: async () => {
+          throw new Error("unused");
+        },
+        cancel: async () => {
+          throw new Error("unused");
+        },
+        read: async () => {
+          throw new Error("unused");
+        },
+        wait: async () => {
+          throw new Error("unused");
+        },
+        answer: async () => {
+          throw new Error("unused");
+        },
+        list: async () => ({ threads: [], nextCursor: null }),
+      },
+      { harnessCatalog: true },
+    );
+    const control = await startDelegationControlServer({
+      token: "test-w25b-token",
+      api: registry,
+      environment: { CODEXHOST_DATA_DIR: dataDir },
+    });
+
+    try {
+      const cliEnv: NodeJS.ProcessEnv = {
+        CODEXHOST_RUNTIME_ENDPOINT: control.endpoint,
+        CODEXHOST_RUNTIME_TOKEN: "test-w25b-token",
+        CODEXHOST_THREAD_ID: "thread-w25b-1",
+      };
+
+      // 1a. Single ~1.4 MiB file (< 1.5 MiB raw, but ~1.87 MiB base64) routes to diskFiles
+      const singleLargePath = path.join(workspaceDir, "large-doc.md");
+      const singleLargeBytes = 1_450_000;
+      await writeFile(singleLargePath, "a".repeat(singleLargeBytes), "utf8");
+      const singleObservedBodies: Array<{
+        bodyBytes: number;
+        inlineCount: number;
+        diskCount: number;
+      }> = [];
+      const trackingFetch: typeof fetch = async (input, init) => {
+        const rawBody = typeof init?.body === "string" ? init.body : "";
+        const parsed = JSON.parse(rawBody) as {
+          inlineFiles?: unknown[];
+          diskFiles?: unknown[];
+        };
+        singleObservedBodies.push({
+          bodyBytes: Buffer.byteLength(rawBody, "utf8"),
+          inlineCount: parsed.inlineFiles?.length ?? 0,
+          diskCount: parsed.diskFiles?.length ?? 0,
+        });
+        return fetch(input, init);
+      };
+
+      const singleCreated = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: ["--title", "Single 1.4 MiB Doc", "--file", "large-doc.md", "--json"],
+          environment: cliEnv,
+          cwd: workspaceDir,
+          fetchImpl: trackingFetch,
+        }),
+      ) as { artifact: { id: string; totalBytes: number } };
+      expect(singleCreated.artifact.totalBytes).toBe(singleLargeBytes);
+      expect(singleObservedBodies.at(-1)).toMatchObject({ inlineCount: 0, diskCount: 1 });
+      expect(singleObservedBodies.at(-1)!.bodyBytes).toBeLessThan(2 * 1024 * 1024);
+
+      // 1b. Two 900 KiB files (~1.17 MiB base64 each) fit within 2 MiB control body by spilling 2nd to diskFiles
+      const fileAPath = path.join(workspaceDir, "index.html");
+      const fileBPath = path.join(workspaceDir, "bundle.js");
+      const nineHundredKiB = 900 * 1024;
+      await writeFile(fileAPath, "A".repeat(nineHundredKiB), "utf8");
+      await writeFile(fileBPath, "B".repeat(nineHundredKiB), "utf8");
+      const multiCreated = JSON.parse(
+        await runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "Two 900 KiB Files",
+            "--kind",
+            "web",
+            "--file",
+            "index.html=index.html",
+            "--file",
+            "bundle.js=bundle.js",
+            "--json",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+          fetchImpl: trackingFetch,
+        }),
+      ) as { artifact: { id: string; totalBytes: number; fileCount: number } };
+      expect(multiCreated.artifact.fileCount).toBe(2);
+      expect(multiCreated.artifact.totalBytes).toBe(nineHundredKiB * 2);
+      expect(singleObservedBodies.at(-1)).toMatchObject({ inlineCount: 1, diskCount: 1 });
+      expect(singleObservedBodies.at(-1)!.bodyBytes).toBeLessThan(2 * 1024 * 1024);
+
+      // 1c. Stdin (`--file -`) exceeding base64-adjusted inline budget (standalone or combined) rejects cleanly
+      await expect(
+        runArtifactCli({
+          command: "create",
+          arguments: ["--title", "Oversized Stdin", "--file", "-"],
+          environment: cliEnv,
+          cwd: workspaceDir,
+          stdin: Readable.from([Buffer.alloc(1_250_000, 0x61)]),
+        }),
+      ).rejects.toMatchObject({
+        code: "INVALID_ARGUMENT",
+        details: { code: ARTIFACT_ERROR_CODES.INLINE_TOO_LARGE },
+      });
+
+      await expect(
+        runArtifactCli({
+          command: "create",
+          arguments: [
+            "--title",
+            "Combined Stdin Overflow",
+            "--kind",
+            "web",
+            "--file",
+            "index.html=index.html",
+            "--file",
+            "extra.txt=-",
+          ],
+          environment: cliEnv,
+          cwd: workspaceDir,
+          stdin: Readable.from([Buffer.alloc(400 * 1024, 0x62)]),
+        }),
+      ).rejects.toMatchObject({
+        code: "INVALID_ARGUMENT",
+        details: { code: ARTIFACT_ERROR_CODES.INLINE_TOO_LARGE },
+      });
+
+      // 2. createFromCli pre-validates workspaceSyncPath against entryPath without leaving orphan rows
+      const countBeforeMismatch = (await service.list()).items.length;
+      const pdfBytes = Buffer.from("%PDF-1.7\n%binary\n", "utf8");
+      await expect(
+        service.createFromCli({
+          threadId: "thread-w25b-1",
+          kind: "document",
+          title: "Mismatched Explicit Entry",
+          entryPath: "report.pdf",
+          inlineFiles: [
+            { path: "report.pdf", content: pdfBytes.toString("base64"), encoding: "base64" },
+          ],
+          workspaceSyncPath: "docs/notes.md",
+        }),
+      ).rejects.toMatchObject({
+        code: ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
+      });
+
+      await expect(
+        service.createFromCli({
+          threadId: "thread-w25b-1",
+          kind: "document",
+          title: "Mismatched Inferred Entry",
+          inlineFiles: [
+            { path: "report.pdf", content: pdfBytes.toString("base64"), encoding: "base64" },
+          ],
+          workspaceSyncPath: "docs/notes.md",
+        }),
+      ).rejects.toMatchObject({
+        code: ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH,
+      });
+      expect((await service.list()).items.length).toBe(countBeforeMismatch);
+
+      // 3. #collectDiskDirFiles skips cyclic directory symlinks without infinite recursion
+      const bundleDir = path.join(workspaceDir, "cyclic-bundle");
+      const subDir = path.join(bundleDir, "sub");
+      const dirA = path.join(bundleDir, "a");
+      const dirB = path.join(bundleDir, "b");
+      await mkdir(subDir, { recursive: true });
+      await mkdir(dirA, { recursive: true });
+      await mkdir(dirB, { recursive: true });
+      await writeFile(path.join(bundleDir, "index.html"), "<h1>Safe</h1>", "utf8");
+      await writeFile(path.join(subDir, "style.css"), "body{}", "utf8");
+      await writeFile(path.join(dirA, "a.js"), "export const a = 1;", "utf8");
+      await writeFile(path.join(dirB, "b.js"), "export const b = 2;", "utf8");
+      await symlink(bundleDir, path.join(subDir, "loop-root"));
+      await symlink(subDir, path.join(subDir, "loop-self"));
+      await symlink(dirB, path.join(dirA, "to-b"));
+      await symlink(dirA, path.join(dirB, "to-a"));
+
+      const cyclicCreated = await service.createFromCli({
+        threadId: "thread-w25b-1",
+        kind: "web",
+        title: "Cyclic Symlink Bundle",
+        entryPath: "index.html",
+        diskDir: bundleDir,
+      });
+      const collectedPaths = cyclicCreated.files.map((f) => f.path).sort();
+      expect(collectedPaths).toContain("index.html");
+      expect(collectedPaths).toContain("sub/style.css");
+      expect(collectedPaths).toContain("a/a.js");
+      expect(collectedPaths).toHaveLength(4);
+
+      // 4. updateUserEdit rejects binary entryPath (e.g. .pdf / .png) without overwriting bytes
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xfe]);
+      const boundPdfPath = path.join(workspaceDir, "docs", "locked.pdf");
+      await mkdir(path.dirname(boundPdfPath), { recursive: true });
+      await writeFile(boundPdfPath, pdfBytes);
+
+      const pdfArtifact = await service.createFromCli({
+        threadId: "thread-w25b-1",
+        kind: "document",
+        title: "Binary PDF",
+        entryPath: "locked.pdf",
+        diskFiles: [{ path: "locked.pdf", diskPath: boundPdfPath }],
+        workspaceSyncPath: "docs/locked.pdf",
+      });
+      const pngArtifact = await service.createFromCli({
+        threadId: "thread-w25b-1",
+        kind: "image",
+        title: "Binary PNG",
+        entryPath: "hero.png",
+        inlineFiles: [
+          { path: "hero.png", content: pngBytes.toString("base64"), encoding: "base64" },
+        ],
+      });
+
+      await expect(
+        service.updateUserEdit({
+          artifactId: pdfArtifact.artifact.id,
+          baseVersion: 1,
+          content: "corrupted plain text",
+        }),
+      ).rejects.toMatchObject({
+        code: ARTIFACT_ERROR_CODES.UNSUPPORTED_MEDIA_TYPE,
+      });
+      expect((await readFile(boundPdfPath)).equals(pdfBytes)).toBe(true);
+      expect(
+        (await service.get({ artifactId: pdfArtifact.artifact.id })).artifact.headVersion,
+      ).toBe(1);
+
+      const pngEditResp = await handleArtifactsRequest(
+        {
+          id: 301,
+          method: ARTIFACTS_UPDATE_USER_EDIT_METHOD,
+          params: {
+            artifactId: pngArtifact.artifact.id,
+            baseVersion: 1,
+            content: "not a png",
+          },
+        },
+        service,
+      );
+      expect("error" in pngEditResp && pngEditResp.error?.data).toMatchObject({
+        code: ARTIFACT_ERROR_CODES.UNSUPPORTED_MEDIA_TYPE,
+      });
+      const pngReadAfter = await service.readFile({
+        artifactId: pngArtifact.artifact.id,
+        encoding: "base64",
+      });
+      expect(Buffer.from(pngReadAfter.content, "base64").equals(pngBytes)).toBe(true);
+    } finally {
+      await control.close();
+      unregister();
+      registry.close();
+      service.close();
+    }
+  });
 });

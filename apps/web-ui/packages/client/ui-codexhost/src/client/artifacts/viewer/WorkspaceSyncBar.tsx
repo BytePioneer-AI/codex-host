@@ -228,6 +228,8 @@ export function WorkspaceSyncBar({
   const [modalError, setModalError] = useState<string | null>(null);
   const activeArtifactIdRef = useRef(artifactId);
   activeArtifactIdRef.current = artifactId;
+  const activeScopeKeyRef = useRef(`${hostId ?? ""}:${artifactId}`);
+  activeScopeKeyRef.current = `${hostId ?? ""}:${artifactId}`;
   const prevWorkspaceSyncPathRef = useRef(workspaceSyncPath);
   const busyRef = useRef(busy);
   busyRef.current = busy;
@@ -245,7 +247,9 @@ export function WorkspaceSyncBar({
     setDiffResult(null);
     setDiffModalOpen(false);
     setModalError(null);
-  }, [artifactId]);
+    setBusy(false);
+    setLoading(false);
+  }, [artifactId, hostId]);
 
   useEffect(() => {
     if (!bindModalOpen) return;
@@ -259,15 +263,20 @@ export function WorkspaceSyncBar({
       readonly autoPullIfDiskAhead?: boolean | undefined;
     }) => {
       const requestedArtifactId = artifactId;
+      const requestedHostId = hostId;
+      const scopeKey = `${requestedHostId ?? ""}:${requestedArtifactId}`;
+      const isCurrentArtifact = (): boolean =>
+        activeArtifactIdRef.current === requestedArtifactId &&
+        activeScopeKeyRef.current === scopeKey;
       const silent = options?.silent === true;
       if (!silent) setLoading(true);
       try {
         const res = await syncArtifactWorkspace({
           artifactId: requestedArtifactId,
           action: "status",
-          hostId,
+          hostId: requestedHostId,
         });
-        if (activeArtifactIdRef.current !== requestedArtifactId) return;
+        if (!isCurrentArtifact()) return;
         setSyncInfo(res);
         if (res.boundPath) setPathDraft(res.boundPath);
 
@@ -286,11 +295,11 @@ export function WorkspaceSyncBar({
               action: "pull",
               baseVersion: res.headVersion,
               expectedDiskSha256: res.diskSha256,
-              hostId,
+              hostId: requestedHostId,
             });
-            if (activeArtifactIdRef.current !== requestedArtifactId) return;
+            artifactsStore.notifyMutation(requestedArtifactId, requestedHostId);
+            if (!isCurrentArtifact()) return;
             setSyncInfo(pulled);
-            artifactsStore.notifyMutation(requestedArtifactId, hostId);
             onSynced();
             onNotify(t("sync.autoSyncedToast"), "success");
           } catch {
@@ -302,7 +311,7 @@ export function WorkspaceSyncBar({
       } catch {
         // Keep previous state on transient error.
       } finally {
-        if (!silent && activeArtifactIdRef.current === requestedArtifactId) setLoading(false);
+        if (!silent && isCurrentArtifact()) setLoading(false);
       }
     },
     [artifactId, hostId, onNotify, onSynced, t],
@@ -349,20 +358,27 @@ export function WorkspaceSyncBar({
       setModalError(t("sync.forbiddenPath"));
       return;
     }
+    const requestedArtifactId = artifactId;
+    const requestedHostId = hostId;
+    const scopeKey = `${requestedHostId ?? ""}:${requestedArtifactId}`;
+    const isCurrentArtifact = (): boolean =>
+      activeArtifactIdRef.current === requestedArtifactId && activeScopeKeyRef.current === scopeKey;
     setBusy(true);
     setModalError(null);
     try {
       const res = await syncArtifactWorkspace({
-        artifactId,
+        artifactId: requestedArtifactId,
         action: "bind",
         path: trimmed,
-        hostId,
+        hostId: requestedHostId,
       });
+      artifactsStore.notifyMutation(requestedArtifactId, requestedHostId);
+      if (!isCurrentArtifact()) return;
       setSyncInfo(res);
       onBindModalOpenChange(false);
-      artifactsStore.notifyMutation(artifactId, hostId);
       onNotify(t("sync.boundToast"), "success");
     } catch (error: unknown) {
+      if (!isCurrentArtifact()) return;
       setModalError(
         error instanceof ArtifactsApiError &&
           error.code === ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_FORBIDDEN_PATH
@@ -372,71 +388,109 @@ export function WorkspaceSyncBar({
             : t("sync.actionFailed"),
       );
     } finally {
-      setBusy(false);
+      if (isCurrentArtifact()) setBusy(false);
     }
   };
 
   const handleUnbind = async (): Promise<void> => {
     if (busy) return;
+    const requestedArtifactId = artifactId;
+    const requestedHostId = hostId;
+    const scopeKey = `${requestedHostId ?? ""}:${requestedArtifactId}`;
+    const isCurrentArtifact = (): boolean =>
+      activeArtifactIdRef.current === requestedArtifactId && activeScopeKeyRef.current === scopeKey;
     setBusy(true);
     try {
-      const res = await syncArtifactWorkspace({ artifactId, action: "unbind", hostId });
+      const res = await syncArtifactWorkspace({
+        artifactId: requestedArtifactId,
+        action: "unbind",
+        hostId: requestedHostId,
+      });
+      artifactsStore.notifyMutation(requestedArtifactId, requestedHostId);
+      if (!isCurrentArtifact()) return;
       setSyncInfo(res);
-      artifactsStore.notifyMutation(artifactId, hostId);
       onNotify(t("sync.unboundToast"), "success");
     } catch {
+      if (!isCurrentArtifact()) return;
       onNotify(t("sync.actionFailed"));
     } finally {
-      setBusy(false);
+      if (isCurrentArtifact()) setBusy(false);
     }
   };
 
   const handleOpenDiff = async (): Promise<void> => {
+    if (busy) return;
+    const requestedArtifactId = artifactId;
+    const requestedHostId = hostId;
+    const scopeKey = `${requestedHostId ?? ""}:${requestedArtifactId}`;
+    const isCurrentArtifact = (): boolean =>
+      activeArtifactIdRef.current === requestedArtifactId && activeScopeKeyRef.current === scopeKey;
     setBusy(true);
     setModalError(null);
     try {
-      const res = await syncArtifactWorkspace({ artifactId, action: "diff", hostId });
+      const res = await syncArtifactWorkspace({
+        artifactId: requestedArtifactId,
+        action: "diff",
+        hostId: requestedHostId,
+      });
+      if (!isCurrentArtifact()) return;
       setSyncInfo(res);
       setDiffResult(res);
       setDiffModalOpen(true);
     } catch {
+      if (!isCurrentArtifact()) return;
       onNotify(t("sync.actionFailed"));
     } finally {
-      setBusy(false);
+      if (isCurrentArtifact()) setBusy(false);
     }
   };
 
   const handleTransfer = async (action: "pull" | "push"): Promise<void> => {
     if (busy) return;
+    const requestedArtifactId = artifactId;
+    const requestedHostId = hostId;
+    const scopeKey = `${requestedHostId ?? ""}:${requestedArtifactId}`;
+    const isCurrentArtifact = (): boolean =>
+      activeArtifactIdRef.current === requestedArtifactId && activeScopeKeyRef.current === scopeKey;
     setBusy(true);
     setModalError(null);
     try {
       const source =
         diffResult ??
         syncInfo ??
-        (await syncArtifactWorkspace({ artifactId, action: "status", hostId }));
+        (await syncArtifactWorkspace({
+          artifactId: requestedArtifactId,
+          action: "status",
+          hostId: requestedHostId,
+        }));
+      if (!isCurrentArtifact()) return;
       const res = await syncArtifactWorkspace({
-        artifactId,
+        artifactId: requestedArtifactId,
         action,
         baseVersion: source.headVersion,
         expectedDiskSha256: source.diskSha256,
-        hostId,
+        hostId: requestedHostId,
       });
+      artifactsStore.notifyMutation(requestedArtifactId, requestedHostId);
+      if (!isCurrentArtifact()) return;
       setSyncInfo(res);
       setDiffResult(null);
       setDiffModalOpen(false);
-      artifactsStore.notifyMutation(artifactId, hostId);
       onSynced();
       onNotify(action === "pull" ? t("sync.pulledToast") : t("sync.pushedToast"), "success");
     } catch (error: unknown) {
+      if (!isCurrentArtifact()) return;
       if (
         error instanceof ArtifactsApiError &&
         error.code === ARTIFACT_ERROR_CODES.WORKSPACE_SYNC_CONFLICT
       ) {
         setModalError(t("sync.conflictError"));
-        const latest = await syncArtifactWorkspace({ artifactId, action: "diff", hostId }).catch(
-          () => null,
-        );
+        const latest = await syncArtifactWorkspace({
+          artifactId: requestedArtifactId,
+          action: "diff",
+          hostId: requestedHostId,
+        }).catch(() => null);
+        if (!isCurrentArtifact()) return;
         if (latest !== null) {
           setSyncInfo(latest);
           setDiffResult(latest);
@@ -444,11 +498,11 @@ export function WorkspaceSyncBar({
         }
       } else {
         const message = error instanceof Error ? error.message : t("sync.actionFailed");
-        if (diffModalOpen) setModalError(message);
+        if (diffModalOpenRef.current) setModalError(message);
         else onNotify(message);
       }
     } finally {
-      setBusy(false);
+      if (isCurrentArtifact()) setBusy(false);
     }
   };
 
@@ -456,6 +510,12 @@ export function WorkspaceSyncBar({
     if (busy) return;
     const targetPath = (syncInfo !== null ? syncInfo.boundPath : workspaceSyncPath) ?? "";
     if (targetPath.length === 0) return;
+
+    const requestedArtifactId = artifactId;
+    const requestedHostId = hostId;
+    const scopeKey = `${requestedHostId ?? ""}:${requestedArtifactId}`;
+    const isCurrentArtifact = (): boolean =>
+      activeArtifactIdRef.current === requestedArtifactId && activeScopeKeyRef.current === scopeKey;
 
     setBusy(true);
     setModalError(null);
@@ -465,17 +525,20 @@ export function WorkspaceSyncBar({
         latestDiff === null ||
         (latestDiff.oldText === undefined && latestDiff.newText === undefined)
       ) {
-        latestDiff = await syncArtifactWorkspace({ artifactId, action: "diff", hostId }).catch(
-          () => null,
-        );
-        if (latestDiff !== null && activeArtifactIdRef.current === artifactId) {
+        latestDiff = await syncArtifactWorkspace({
+          artifactId: requestedArtifactId,
+          action: "diff",
+          hostId: requestedHostId,
+        }).catch(() => null);
+        if (!isCurrentArtifact()) return;
+        if (latestDiff !== null) {
           setSyncInfo(latestDiff);
           setDiffResult(latestDiff);
         }
       }
 
       const prompt = buildWorkspaceMergePrompt({
-        artifactId,
+        artifactId: requestedArtifactId,
         title,
         headVersion: latestDiff?.headVersion ?? syncInfo?.headVersion ?? headVersion,
         boundPath: latestDiff?.boundPath ?? targetPath,
@@ -493,8 +556,10 @@ export function WorkspaceSyncBar({
         target: defaultTarget,
         prompt,
         originThreadId: normalizedOriginThreadId,
+        hostId: requestedHostId,
         projectPath: normalizedProjectPath,
       });
+      if (!isCurrentArtifact()) return;
 
       if (outcome === "sent_current" || outcome === "sent_origin" || outcome === "started_new") {
         setDiffModalOpen(false);
@@ -508,13 +573,15 @@ export function WorkspaceSyncBar({
       }
       try {
         await writeClipboard(prompt);
+        if (!isCurrentArtifact()) return;
         setDiffModalOpen(false);
         onNotify(t("toast.copiedDraft"), "success");
       } catch {
+        if (!isCurrentArtifact()) return;
         onNotify(t("sync.actionFailed"));
       }
     } finally {
-      if (activeArtifactIdRef.current === artifactId) setBusy(false);
+      if (isCurrentArtifact()) setBusy(false);
     }
   };
 

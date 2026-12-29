@@ -244,34 +244,405 @@ export const BASE_SHELL_CSS = `
 
 /* ==================== SVG Validation & Sanitization ==================== */
 
-const DANGEROUS_TAG_NAMES = ["script", "iframe", "object", "embed", "applet"] as const;
+const DANGEROUS_SVG_TAG_SET = new Set([
+  "script",
+  "iframe",
+  "object",
+  "embed",
+  "applet",
+  "foreignobject",
+  "animate",
+  "animatetransform",
+  "animatemotion",
+  "set",
+  "handler",
+  "listener",
+]);
 
-function sanitizeOpeningTagAttributes(tagMarkup: string): string {
-  if (tagMarkup.startsWith("</") || tagMarkup.startsWith("<!") || tagMarkup.startsWith("<?")) {
-    return tagMarkup;
-  }
-  let cleaned = tagMarkup.replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+)/giu, "");
-  cleaned = cleaned.replace(
-    /(\s+(?:xlink:)?(?:href|src|action|formaction)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s/>]+))/giu,
-    (full, prefix: string, dq?: string, sq?: string, bare?: string) => {
-      const rawVal = (dq ?? sq ?? bare ?? "").replace(/[\u0000-\u0020]+/gu, "").toLowerCase();
-      if (
-        rawVal.startsWith("javascript:") ||
-        rawVal.startsWith("vbscript:") ||
-        rawVal.startsWith("data:text/html") ||
-        rawVal.startsWith("data:application/xhtml")
-      ) {
-        return `${prefix}""`;
+const SVG_URL_ATTR_LOCAL_NAMES = new Set([
+  "href",
+  "src",
+  "action",
+  "formaction",
+  "from",
+  "to",
+  "values",
+]);
+
+const SVG_URL_NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  apos: "'",
+  bsol: "\\",
+  colon: ":",
+  comma: ",",
+  gt: ">",
+  lt: "<",
+  nbsp: " ",
+  newline: "\n",
+  num: "#",
+  plus: "+",
+  quot: '"',
+  semi: ";",
+  sol: "/",
+  tab: "\t",
+};
+
+const MAX_SVG_SANITIZE_PASSES = 12;
+
+function localXmlName(rawName: string): string {
+  const lower = rawName.toLowerCase();
+  const colon = lower.lastIndexOf(":");
+  return colon === -1 ? lower : lower.slice(colon + 1);
+}
+
+function decodeHtmlEntitiesForUrlCheck(input: string): string {
+  return input.replace(
+    /&(?:#x([0-9a-f]+);?|#(\d+);?|([a-z][a-z0-9]+);?)/giu,
+    (match, hex?: string, dec?: string, named?: string) => {
+      if (hex !== undefined) {
+        const code = Number.parseInt(hex, 16);
+        if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return "";
+        return String.fromCodePoint(code);
       }
-      return full;
+      if (dec !== undefined) {
+        const code = Number.parseInt(dec, 10);
+        if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return "";
+        return String.fromCodePoint(code);
+      }
+      if (named !== undefined) {
+        const mapped = SVG_URL_NAMED_ENTITIES[named.toLowerCase()];
+        if (mapped !== undefined) return mapped;
+      }
+      return match;
     },
   );
-  return cleaned;
+}
+
+function normalizeUrlForProtocolCheck(rawValue: string): string {
+  return decodeHtmlEntitiesForUrlCheck(rawValue)
+    .replace(/[\u0000-\u0020\u007f-\u009f]+/gu, "")
+    .toLowerCase();
+}
+
+function isDangerousNormalizedUrl(normalized: string): boolean {
+  return (
+    normalized.startsWith("javascript:") ||
+    normalized.startsWith("vbscript:") ||
+    normalized.startsWith("data:text/html") ||
+    normalized.startsWith("data:application/xhtml") ||
+    normalized.startsWith("data:image/svg+xml")
+  );
+}
+
+function isBlockedSvgAttribute(
+  localTagName: string,
+  rawAttrName: string,
+  rawValue: string,
+): boolean {
+  const lowerName = rawAttrName.toLowerCase();
+  const localAttrName = localXmlName(lowerName);
+
+  if (lowerName.startsWith("on") || localAttrName.startsWith("on")) {
+    return true;
+  }
+
+  if (localTagName === "use" && localAttrName === "href") {
+    const normalized = normalizeUrlForProtocolCheck(rawValue);
+    if (!normalized.startsWith("#") || normalized.length <= 1) {
+      return true;
+    }
+    return false;
+  }
+
+  if (!SVG_URL_ATTR_LOCAL_NAMES.has(localAttrName)) {
+    return false;
+  }
+
+  const decoded = decodeHtmlEntitiesForUrlCheck(rawValue);
+  const fullNormalized = decoded.replace(/[\u0000-\u0020\u007f-\u009f]+/gu, "").toLowerCase();
+  if (isDangerousNormalizedUrl(fullNormalized)) {
+    return true;
+  }
+
+  if (localAttrName === "values") {
+    for (const part of decoded.split(";")) {
+      const normalizedPart = part.replace(/[\u0000-\u0020\u007f-\u009f]+/gu, "").toLowerCase();
+      if (isDangerousNormalizedUrl(normalizedPart)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+interface ParsedOpeningTag {
+  readonly rawTagName: string;
+  readonly localTagName: string;
+  readonly selfClosing: boolean;
+  readonly sanitizedMarkup: string;
+}
+
+function parseAndSanitizeOpeningTag(tagMarkup: string): ParsedOpeningTag | null {
+  const end = tagMarkup.length - 1;
+  const nameMatch = /^<([A-Za-z][A-Za-z0-9_.:-]*)/u.exec(tagMarkup);
+  if (!nameMatch) return null;
+
+  const rawTagName = nameMatch[1]!;
+  const localTagName = localXmlName(rawTagName);
+  let pos = nameMatch[0].length;
+  let selfClosing = false;
+  const keptAttrs: string[] = [];
+
+  while (pos < end) {
+    while (pos < end && /\s/u.test(tagMarkup[pos]!)) pos += 1;
+    if (pos >= end) break;
+
+    if (tagMarkup[pos] === "/") {
+      pos += 1;
+      while (pos < end && /\s/u.test(tagMarkup[pos]!)) pos += 1;
+      if (pos >= end) {
+        selfClosing = true;
+        break;
+      }
+      continue;
+    }
+
+    const nameStart = pos;
+    while (pos < end && !/[\s=/>]/u.test(tagMarkup[pos]!)) pos += 1;
+    const attrName = tagMarkup.slice(nameStart, pos);
+    if (attrName.length === 0) {
+      pos += 1;
+      continue;
+    }
+
+    while (pos < end && /\s/u.test(tagMarkup[pos]!)) pos += 1;
+
+    let hasValue = false;
+    let quote: '"' | "'" | null = null;
+    let rawValue = "";
+
+    if (pos < end && tagMarkup[pos] === "=") {
+      hasValue = true;
+      pos += 1;
+      while (pos < end && /\s/u.test(tagMarkup[pos]!)) pos += 1;
+
+      if (pos < end && (tagMarkup[pos] === '"' || tagMarkup[pos] === "'")) {
+        quote = tagMarkup[pos] as '"' | "'";
+        pos += 1;
+        const valStart = pos;
+        const closeIdx = tagMarkup.indexOf(quote, pos);
+        if (closeIdx === -1 || closeIdx >= end) return null;
+        rawValue = tagMarkup.slice(valStart, closeIdx);
+        pos = closeIdx + 1;
+      } else {
+        const valStart = pos;
+        while (pos < end && !/\s/u.test(tagMarkup[pos]!)) pos += 1;
+        rawValue = tagMarkup.slice(valStart, pos);
+        if (pos === end && rawValue.endsWith("/")) {
+          rawValue = rawValue.slice(0, -1);
+          selfClosing = true;
+        }
+      }
+    }
+
+    if (isBlockedSvgAttribute(localTagName, attrName, rawValue)) {
+      continue;
+    }
+
+    if (!hasValue) {
+      keptAttrs.push(attrName);
+    } else if (quote !== null) {
+      keptAttrs.push(`${attrName}=${quote}${rawValue}${quote}`);
+    } else {
+      keptAttrs.push(`${attrName}="${rawValue.replaceAll('"', "&quot;")}"`);
+    }
+  }
+
+  const attrsPart = keptAttrs.length > 0 ? ` ${keptAttrs.join(" ")}` : "";
+  const sanitizedMarkup = `<${rawTagName}${attrsPart}${selfClosing ? "/>" : ">"}`;
+  return { rawTagName, localTagName, selfClosing, sanitizedMarkup };
+}
+
+interface SanitizePassResult {
+  readonly output: string;
+  readonly hadMalformedLt: boolean;
+}
+
+function sanitizeSvgPass(input: string): SanitizePassResult | null {
+  const len = input.length;
+  const out: string[] = [];
+  let i = 0;
+  let skipTag: string | null = null;
+  let skipDepth = 0;
+  let hadMalformedLt = false;
+
+  while (i < len) {
+    const lt = input.indexOf("<", i);
+    if (lt === -1) {
+      if (skipTag === null) out.push(input.slice(i));
+      break;
+    }
+    if (lt > i) {
+      if (skipTag === null) out.push(input.slice(i, lt));
+      i = lt;
+    }
+
+    if (skipTag === "script") {
+      if (input.startsWith("</", i)) {
+        const closeMatch = /^<\/\s*([A-Za-z][A-Za-z0-9_.:-]*)\s*>/u.exec(input.slice(i));
+        if (closeMatch && localXmlName(closeMatch[1]!) === "script") {
+          skipDepth -= 1;
+          if (skipDepth === 0) skipTag = null;
+          i += closeMatch[0].length;
+          continue;
+        }
+      }
+      i += 1;
+      continue;
+    }
+
+    if (input.startsWith("<!--", i)) {
+      const end = input.indexOf("-->", i + 4);
+      if (end === -1) return null;
+      i = end + 3;
+      continue;
+    }
+
+    if (input.startsWith("<![CDATA[", i)) {
+      const end = input.indexOf("]]>", i + 9);
+      if (end === -1) return null;
+      if (skipTag === null) out.push(input.slice(i, end + 3));
+      i = end + 3;
+      continue;
+    }
+
+    if (input.startsWith("<?", i)) {
+      const end = input.indexOf("?>", i + 2);
+      if (end === -1) return null;
+      i = end + 2;
+      continue;
+    }
+
+    if (input.startsWith("<!", i)) {
+      let j = i + 2;
+      let quote: '"' | "'" | null = null;
+      let bracketDepth = 0;
+      while (j < len) {
+        const ch = input[j]!;
+        if (quote !== null) {
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === "[") {
+          bracketDepth += 1;
+        } else if (ch === "]" && bracketDepth > 0) {
+          bracketDepth -= 1;
+        } else if (ch === ">" && bracketDepth === 0) {
+          break;
+        }
+        j += 1;
+      }
+      if (j >= len) return null;
+      i = j + 1;
+      continue;
+    }
+
+    const nextChar = input[i + 1];
+    if (nextChar === undefined || (nextChar !== "/" && !/[A-Za-z]/u.test(nextChar))) {
+      if (skipTag === null) out.push("<");
+      i += 1;
+      continue;
+    }
+
+    let j = i + 1;
+    let quote: '"' | "'" | null = null;
+    let hitInnerLt = false;
+    while (j < len) {
+      const ch = input[j]!;
+      if (quote !== null) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === "<") {
+        hitInnerLt = true;
+        break;
+      } else if (ch === ">") {
+        break;
+      }
+      j += 1;
+    }
+
+    if (hitInnerLt) {
+      hadMalformedLt = true;
+      if (skipTag === null) out.push(input.slice(i, j));
+      i = j;
+      continue;
+    }
+
+    if (j >= len || quote !== null) {
+      return null;
+    }
+
+    const tagMarkup = input.slice(i, j + 1);
+    i = j + 1;
+
+    if (tagMarkup.startsWith("</")) {
+      const closeMatch = /^<\/\s*([A-Za-z][A-Za-z0-9_.:-]*)\s*>$/u.exec(tagMarkup);
+      if (!closeMatch) {
+        if (skipTag === null) return null;
+        continue;
+      }
+      const localName = localXmlName(closeMatch[1]!);
+      if (skipTag !== null) {
+        if (localName === skipTag) {
+          skipDepth -= 1;
+          if (skipDepth === 0) skipTag = null;
+        }
+        continue;
+      }
+      if (DANGEROUS_SVG_TAG_SET.has(localName)) {
+        continue;
+      }
+      out.push(tagMarkup);
+      continue;
+    }
+
+    const parsed = parseAndSanitizeOpeningTag(tagMarkup);
+    if (!parsed) {
+      if (skipTag === null) return null;
+      continue;
+    }
+
+    if (skipTag !== null) {
+      if (!parsed.selfClosing && parsed.localTagName === skipTag) {
+        skipDepth += 1;
+      }
+      continue;
+    }
+
+    if (DANGEROUS_SVG_TAG_SET.has(parsed.localTagName)) {
+      if (!parsed.selfClosing) {
+        skipTag = parsed.localTagName;
+        skipDepth = 1;
+      }
+      continue;
+    }
+
+    out.push(parsed.sanitizedMarkup);
+  }
+
+  if (skipTag !== null) {
+    return null;
+  }
+
+  return { output: out.join(""), hadMalformedLt };
 }
 
 /**
  * Validate and sanitize a rendered SVG string before bundling into `diagram.svg`.
- * Returns cleaned SVG markup or `null` when input is empty, oversized, or lacks an `<svg>` root.
+ * Returns cleaned SVG markup or `null` when input is empty, oversized, malformed,
+ * or lacks an `<svg>` root.
  */
 export function sanitizeRenderedSvg(rawSvg: string): string | null {
   if (typeof rawSvg !== "string") return null;
@@ -280,27 +651,23 @@ export function sanitizeRenderedSvg(rawSvg: string): string | null {
   let text = rawSvg.replace(/^\uFEFF/u, "").trim();
   if (text.length === 0) return null;
 
-  text = text
-    .replace(/<\?[\s\S]*?\?>/gu, "")
-    .replace(/<!DOCTYPE[\s\S]*?(?:\[[\s\S]*?\]\s*)?>/giu, "")
-    .replace(/<!ENTITY[\s\S]*?>/giu, "")
-    .replace(/^(?:\s*<!--[\s\S]*?-->\s*)+/u, "")
-    .replace(/(?:\s*<!--[\s\S]*?-->\s*)+$/u, "")
-    .trim();
+  let converged = false;
+  let finalHadMalformedLt = false;
 
-  if (!/^<svg(?:\s|>)/iu.test(text) || !/<\/svg\s*>$/iu.test(text)) {
-    return null;
+  for (let pass = 0; pass < MAX_SVG_SANITIZE_PASSES; pass += 1) {
+    const res = sanitizeSvgPass(text);
+    if (!res) return null;
+    const next = res.output.trim();
+    if (next === text) {
+      converged = true;
+      finalHadMalformedLt = res.hadMalformedLt;
+      break;
+    }
+    text = next;
   }
 
-  for (const tag of DANGEROUS_TAG_NAMES) {
-    const paired = new RegExp(`<${tag}\\b[\\s\\S]*?<\\/${tag}\\s*>`, "giu");
-    const selfClosing = new RegExp(`<${tag}\\b[^>]*\\/?>`, "giu");
-    text = text.replace(paired, "").replace(selfClosing, "");
-  }
-
-  text = text.replace(/<[^>]+>/gu, sanitizeOpeningTagAttributes).trim();
-
-  if (!/^<svg(?:\s|>)/iu.test(text) || !/<\/svg\s*>$/iu.test(text)) {
+  if (!converged || finalHadMalformedLt) return null;
+  if (!/^<svg(?:\s|>|\/)/iu.test(text) || !/<\/svg\s*>$/iu.test(text)) {
     return null;
   }
   if (text.length > ARTIFACT_SHARE_RENDERED_SVG_MAX_CHARS) return null;

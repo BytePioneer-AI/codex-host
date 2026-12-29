@@ -30,6 +30,7 @@ export interface PreparedArtifactDraftSubmission {
   readonly blockText: string;
   readonly commentIds: readonly string[];
   readonly onSent: () => void;
+  readonly onCancel: () => void;
 }
 
 export function normalizeTargetScopeHostId(hostId?: string): string {
@@ -79,6 +80,7 @@ export class ArtifactCommentsStore {
   private draftsByScope = new Map<string, readonly ArtifactCommentRecord[]>();
   private loadingArtifacts = new Set<string>();
   private loadArtifactSeq = new Map<string, number>();
+  private reservedCommentIds = new Set<string>();
   private boundDraftThreads = new Map<string, string>();
   private pendingDraftSentRebinds = new Map<
     string,
@@ -136,12 +138,18 @@ export class ArtifactCommentsStore {
     return this.loadingArtifacts.has(this.artifactKey(artifactId, hostId));
   }
 
-  getDraftsForScope(scope: ArtifactCommentTargetScope): readonly ScopedDraftAnnotationItem[] {
+  getDraftsForScope(
+    scope: ArtifactCommentTargetScope,
+    options?: { readonly excludeReserved?: boolean | undefined },
+  ): readonly ScopedDraftAnnotationItem[] {
     const key = scopeStorageKey(scope);
     const list = this.draftsByScope.get(key) ?? [];
     const hostId = normalizeTargetScopeHostId(scope.hostId);
+    const excludeReserved = options?.excludeReserved === true;
     return list
-      .filter((c) => c.status === "draft")
+      .filter(
+        (c) => c.status === "draft" && (!excludeReserved || !this.reservedCommentIds.has(c.id)),
+      )
       .map((comment) => ({
         comment,
         artifactTitle:
@@ -272,6 +280,7 @@ export class ArtifactCommentsStore {
 
   async deleteDraft(commentId: string, artifactId: string, hostId?: string): Promise<void> {
     await deleteArtifactCommentDraft(commentId, { hostId });
+    this.reservedCommentIds.delete(commentId);
     const key = this.artifactKey(artifactId, hostId);
     const existing = this.byArtifact.get(key);
     if (existing !== undefined) {
@@ -305,13 +314,15 @@ export class ArtifactCommentsStore {
 
   /**
    * Prepare the `<artifact-annotations>` payload for an outgoing message in `scope`.
-   * The returned `onSent()` callback must be invoked ONLY after the send succeeds;
-   * if the send fails, drafts remain untouched in the capsule for retry.
+   * When `reserve` is true, prepared comment IDs are reserved synchronously while the send is in
+   * flight so rapid double-sends do not attach duplicates; callers must invoke `onSent()` on
+   * delivery or `onCancel()` on failure/abort to release the reservation.
    */
   prepareScopeSubmission(
     scope: ArtifactCommentTargetScope,
+    options?: { readonly reserve?: boolean | undefined },
   ): PreparedArtifactDraftSubmission | null {
-    const items = this.getDraftsForScope(scope);
+    const items = this.getDraftsForScope(scope, { excludeReserved: true });
     if (items.length === 0) return null;
     const envelopeItems: ArtifactAnnotationEnvelopeItem[] = items.map(
       ({ comment, artifactTitle }) => ({
@@ -326,14 +337,33 @@ export class ArtifactCommentsStore {
     const blockText = formatArtifactAnnotationsBlock(envelopeItems);
     const commentIds = items.map((entry) => entry.comment.id);
     const hostId = normalizeTargetScopeHostId(scope.hostId) === "local" ? undefined : scope.hostId;
-    let committed = false;
+    const shouldReserve = options?.reserve === true;
+    if (shouldReserve) {
+      for (const id of commentIds) this.reservedCommentIds.add(id);
+      this.notify();
+    }
+    let settled = false;
+    const releaseReserved = (notifyOnRelease: boolean): void => {
+      if (!shouldReserve) return;
+      let removed = false;
+      for (const id of commentIds) {
+        if (this.reservedCommentIds.delete(id)) removed = true;
+      }
+      if (removed && notifyOnRelease) this.notify();
+    };
     return {
       blockText,
       commentIds,
       onSent: () => {
-        if (committed) return;
-        committed = true;
+        if (settled) return;
+        settled = true;
+        releaseReserved(false);
         void this.commitSentIds(commentIds, scope, hostId);
+      },
+      onCancel: () => {
+        if (settled) return;
+        settled = true;
+        releaseReserved(true);
       },
     };
   }
@@ -352,13 +382,19 @@ export class ArtifactCommentsStore {
     const draftsById = new Map<string, ArtifactCommentRecord>();
 
     for (const comment of this.getArtifactComments(artifactId, hostId)) {
-      if (comment.status === "draft") {
+      if (comment.status === "draft" && !this.reservedCommentIds.has(comment.id)) {
         draftsById.set(comment.id, comment);
       }
     }
     for (const list of this.draftsByScope.values()) {
       for (const comment of list) {
-        if (comment.status !== "draft" || comment.artifactId !== artifactId) continue;
+        if (
+          comment.status !== "draft" ||
+          comment.artifactId !== artifactId ||
+          this.reservedCommentIds.has(comment.id)
+        ) {
+          continue;
+        }
         const scopeHost = normalizeTargetScopeHostId(comment.targetScope?.hostId);
         if (scopeHost !== normalizedHost) continue;
         if (!draftsById.has(comment.id)) {
@@ -390,15 +426,18 @@ export class ArtifactCommentsStore {
       drafts.find((comment) => comment.targetScope !== null)?.targetScope ??
       this.activeScope ??
       undefined;
-    let committed = false;
+    let settled = false;
 
     return {
       blockText,
       commentIds,
       onSent: () => {
-        if (committed) return;
-        committed = true;
+        if (settled) return;
+        settled = true;
         void this.commitArtifactSentIds(artifactId, commentIds, targetScope, rpcHostId);
+      },
+      onCancel: () => {
+        settled = true;
       },
     };
   }
@@ -495,6 +534,7 @@ export class ArtifactCommentsStore {
       this.pendingDraftSentRebinds.set(effectiveScope.threadId, queue);
     }
     const idSet = new Set(commentIds);
+    for (const id of commentIds) this.reservedCommentIds.delete(id);
     const optimisticSentAt = new Date().toISOString();
     const key = this.artifactKey(artifactId, hostId);
     const existing = this.byArtifact.get(key);
@@ -551,6 +591,7 @@ export class ArtifactCommentsStore {
       this.pendingDraftSentRebinds.set(effectiveScope.threadId, queue);
     }
     const idSet = new Set(commentIds);
+    for (const id of commentIds) this.reservedCommentIds.delete(id);
     const sKey = scopeStorageKey(scope);
     const prevDrafts = this.draftsByScope.get(sKey) ?? [];
     this.draftsByScope.set(
@@ -587,6 +628,7 @@ export class ArtifactCommentsStore {
     this.draftsByScope.clear();
     this.loadingArtifacts.clear();
     this.loadArtifactSeq.clear();
+    this.reservedCommentIds.clear();
     this.boundDraftThreads.clear();
     this.pendingDraftSentRebinds.clear();
     this.notify();

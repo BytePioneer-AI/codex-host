@@ -159,9 +159,10 @@ export function formatSubdomainHint(check: SubdomainCheckResult, zh: boolean): s
 }
 
 /**
- * Fires three staggered warm celebratory Canvas 2D firework bursts over the modal backdrop
- * when a user claims their first personal CodexHost subdomain. Automatically skipped when
- * `prefers-reduced-motion: reduce` is enabled and cleaned up on completion or abort.
+ * Fires six staggered celebratory Canvas 2D firework bursts with soft comet trails and
+ * lingering embers (~4.5s total) over the modal backdrop when a user claims their first
+ * personal CodexHost subdomain. Automatically skipped under `prefers-reduced-motion: reduce`
+ * and cleaned up on completion or abort.
  */
 export function launchCelebrationFireworks(
   document: Document,
@@ -191,40 +192,68 @@ export function launchCelebrationFireworks(
   ctx.scale(dpr, dpr);
   backdrop.append(canvas);
 
-  const colors = ["#f4b942", "#e86f42", "#38b290", "#5596e6", "#f28482", "#f6d57e"];
+  const colors = ["#f4b942", "#f6d57e", "#e86f42", "#38b290", "#5596e6", "#f28482", "#fff1c1"];
   interface Spark {
     x: number;
     y: number;
+    px: number;
+    py: number;
     vx: number;
     vy: number;
     size: number;
     color: string;
     alpha: number;
     decay: number;
+    twinklePhase: number;
+  }
+  interface FlashHalo {
+    x: number;
+    y: number;
+    radius: number;
+    maxRadius: number;
+    color: string;
+    alpha: number;
   }
   const sparks: Spark[] = [];
+  const halos: FlashHalo[] = [];
 
-  const spawnBurst = (cx: number, cy: number, count: number): void => {
+  const spawnBurst = (cx: number, cy: number, count: number, scale = 1): void => {
+    const primaryColor = colors[Math.floor(Math.random() * colors.length)] ?? "#f4b942";
+    halos.push({
+      x: cx,
+      y: cy,
+      radius: 8,
+      maxRadius: 56 * scale,
+      color: primaryColor,
+      alpha: 0.42,
+    });
     for (let i = 0; i < count; i += 1) {
-      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.22;
-      const speed = 1.9 + Math.random() * 4.4;
+      const outerRing = i % 3 !== 0;
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.24;
+      const speed = (outerRing ? 2.4 + Math.random() * 3.8 : 1.1 + Math.random() * 1.9) * scale;
       sparks.push({
         x: cx,
         y: cy,
+        px: cx,
+        py: cy,
         vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed - 0.7,
-        size: 2.1 + Math.random() * 2.2,
-        color: colors[i % colors.length]!,
+        vy: Math.sin(angle) * speed - 0.85 * scale,
+        size: (outerRing ? 2.1 + Math.random() * 2.0 : 1.6 + Math.random() * 1.4) * scale,
+        color: colors[(i + Math.floor(Math.random() * 2)) % colors.length]!,
         alpha: 1,
-        decay: 0.011 + Math.random() * 0.008,
+        decay: 0.0052 + Math.random() * 0.0042,
+        twinklePhase: Math.random() * Math.PI * 2,
       });
     }
   };
 
-  spawnBurst(width * 0.28, height * 0.28, 30);
+  spawnBurst(width * 0.26, height * 0.28, 34, 1.0);
   const timers: number[] = [
-    view.setTimeout(() => spawnBurst(width * 0.72, height * 0.24, 30), 220),
-    view.setTimeout(() => spawnBurst(width * 0.5, height * 0.18, 34), 460),
+    view.setTimeout(() => spawnBurst(width * 0.74, height * 0.24, 34, 1.05), 340),
+    view.setTimeout(() => spawnBurst(width * 0.5, height * 0.17, 42, 1.15), 720),
+    view.setTimeout(() => spawnBurst(width * 0.2, height * 0.42, 30, 0.95), 1_160),
+    view.setTimeout(() => spawnBurst(width * 0.8, height * 0.38, 30, 0.95), 1_600),
+    view.setTimeout(() => spawnBurst(width * 0.5, height * 0.24, 48, 1.25), 2_050),
   ];
 
   let rafId = 0;
@@ -237,28 +266,58 @@ export function launchCelebrationFireworks(
   signal.addEventListener("abort", cleanup, { once: true });
 
   const tick = (now: number): void => {
-    if (signal.aborted || now - startedAt > 2_600) {
+    const elapsed = now - startedAt;
+    if (signal.aborted || elapsed > 5_600) {
       cleanup();
       return;
     }
     ctx.clearRect(0, 0, width, height);
+
+    for (const halo of halos) {
+      if (halo.alpha <= 0.01) continue;
+      halo.radius += (halo.maxRadius - halo.radius) * 0.16;
+      halo.alpha *= 0.89;
+      ctx.globalAlpha = Math.max(0, halo.alpha);
+      const grad = ctx.createRadialGradient(halo.x, halo.y, 0, halo.x, halo.y, halo.radius);
+      grad.addColorStop(0, halo.color);
+      grad.addColorStop(1, "transparent");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(halo.x, halo.y, halo.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     let alive = 0;
     for (const p of sparks) {
       if (p.alpha <= 0.02) continue;
       alive += 1;
+      p.px = p.x;
+      p.py = p.y;
       p.x += p.vx;
       p.y += p.vy;
-      p.vx *= 0.982;
-      p.vy = p.vy * 0.982 + 0.085;
+      p.vx *= 0.986;
+      p.vy = p.vy * 0.986 + 0.055;
       p.alpha -= p.decay;
-      ctx.globalAlpha = Math.max(0, p.alpha);
+      const shimmer = p.alpha < 0.45 ? 0.65 + 0.35 * Math.sin(elapsed * 0.03 + p.twinklePhase) : 1;
+      const drawAlpha = Math.max(0, p.alpha * shimmer);
+
+      ctx.globalAlpha = drawAlpha * 0.55;
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = Math.max(1, p.size * 0.72);
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(p.px, p.py);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+
+      ctx.globalAlpha = drawAlpha;
       ctx.fillStyle = p.color;
       ctx.beginPath();
       ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.globalAlpha = 1;
-    if (alive === 0 && now - startedAt > 700) {
+    if (alive === 0 && elapsed > 2_400) {
       cleanup();
       return;
     }

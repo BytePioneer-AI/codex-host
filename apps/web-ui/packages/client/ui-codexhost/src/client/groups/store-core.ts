@@ -55,6 +55,7 @@ import {
   deriveSessionGroupPrefixes,
   deriveSidebarGroupRooms,
   roomTimestampMs,
+  sortRooms,
   type SessionGroupPrefixInfo,
 } from "./derive.ts";
 export type { SessionGroupPrefixInfo } from "./derive.ts";
@@ -136,6 +137,7 @@ export interface GroupStoreState {
     readonly roomId: string;
     readonly memory: string;
     readonly memberConfig?: TemplateMemberConfigMap | undefined;
+    readonly configFailed?: boolean | undefined;
   } | null;
   readonly renameRoomId: string | null;
   readonly deleteRoomId: string | null;
@@ -224,14 +226,6 @@ function sameMessageList(
     }
   }
   return true;
-}
-
-function sortRooms(rooms: readonly GroupRoom[]): GroupRoom[] {
-  return [...rooms].sort((left, right) => {
-    const diff = roomTimestampMs(right.updatedAt) - roomTimestampMs(left.updatedAt);
-    if (diff !== 0) return diff;
-    return left.roomId.localeCompare(right.roomId);
-  });
 }
 
 function mergeMessages(
@@ -1403,10 +1397,14 @@ export class GroupStoreCore {
     });
   }
 
-  openTemplateSaveModal(roomId: string, memory = "", memberConfig?: TemplateMemberConfigMap): void {
+  openTemplateSaveModal(
+    roomId: string,
+    memory = "",
+    extras?: { readonly memberConfig?: TemplateMemberConfigMap; readonly configFailed?: boolean },
+  ): void {
     bumpGroupRoomActionSeq();
     this.store.update((draft) => {
-      draft.templateSave = { roomId, memory, ...(memberConfig ? { memberConfig } : {}) };
+      draft.templateSave = { roomId, memory, ...extras };
     });
   }
 

@@ -4,6 +4,7 @@ import {
   roleModelToSelectionKey,
   selectionKeyToRoleModel,
   type HarnessThinkingOptionId,
+  type AgentRole,
   type GroupRoom,
   type HarnessPermissionModeId,
   type RoleAccentColor,
@@ -147,9 +148,53 @@ export function resolveDraftModelSubmit(
   };
 }
 
-export interface RoleListState {
+export interface RoleListState<
+  T extends { readonly slug: string; readonly harnessId: string } = {
+    readonly slug: string;
+    readonly harnessId: string;
+  },
+> {
   readonly status: string;
-  readonly roles: readonly { readonly slug: string; readonly harnessId: string }[];
+  readonly roles: readonly T[];
+}
+
+/** Resolve the Role list that owns a draft member: local Roles for local members, the peer's cached list otherwise. */
+export function resolveRoleListState<
+  T extends { readonly slug: string; readonly harnessId: string },
+>(
+  hostId: string | undefined,
+  localRoleState: RoleListState<T>,
+  remoteRolesByHost: Readonly<Record<string, RoleListState<T> | undefined>>,
+): RoleListState<T> {
+  if (hostId === undefined) return localRoleState;
+  const remote = remoteRolesByHost[hostId];
+  if (remote?.status === "ready") return remote;
+  return { status: remote?.status ?? "idle", roles: [] };
+}
+
+/** Reset role harness/model/thinking/permission when a copied/template Role now targets another Harness. */
+export function reconcileRoleDraftHarnesses(
+  drafts: DraftMember[],
+  roleListFor: (item: DraftMember) => RoleListState<AgentRole>,
+): DraftMember[] {
+  let changed = false;
+  const next = drafts.map((item) => {
+    if (item.copyIndex === undefined || item.kind !== "role") return item;
+    const state = roleListFor(item);
+    if (state.status !== "ready") return item;
+    const role = state.roles.find((candidate) => candidate.slug === item.roleSlug);
+    if (!role || role.harnessId === item.harnessId) return item;
+    changed = true;
+    return {
+      ...item,
+      harnessId: role.harnessId,
+      model: undefined,
+      thinkingOptionId: undefined,
+      permissionModeId: undefined,
+      permissionTouched: true,
+    };
+  });
+  return changed ? next : drafts;
 }
 
 export function rolePermissionReady(

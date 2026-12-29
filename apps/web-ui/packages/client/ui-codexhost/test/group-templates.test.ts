@@ -8,8 +8,10 @@ import {
 } from "@codexhost/shared-contracts";
 import type { GroupCreateSeed } from "../src/client/groups/group-create-seed.ts";
 import {
+  reconcileRoleDraftHarnesses,
   resolveDraftModelSubmit,
   resolveRoleDraftModelLabel,
+  resolveRoleListState,
   resolveRoleSubmitModelFields,
   resolveRoleSubmitPermissionModeId,
   rolePermissionReady,
@@ -695,7 +697,10 @@ describe("room template actions member config failures", () => {
     const { store: saveStore, openTemplateSaveModal } = makeStore();
     const saved = await openTemplateSaveFromRoom(saveStore, "room-1");
     expect(saved).toEqual({ opened: true, memoryFailed: false, configFailed: true });
-    expect(openTemplateSaveModal).toHaveBeenCalledTimes(1);
+    expect(openTemplateSaveModal).toHaveBeenCalledWith("room-1", "notes", {
+      memberConfig: undefined,
+      configFailed: true,
+    });
   });
 });
 
@@ -728,5 +733,71 @@ describe("role permission and model submit guards", () => {
       model: "gpt-5",
       thinkingOptionId: "high",
     });
+  });
+});
+
+describe("host-scoped role list resolution", () => {
+  const localState = { status: "ready", roles: [{ slug: "lead", harnessId: "codex" }] };
+  const remoteItem = {
+    roleSlug: "remote-only",
+    harnessId: "codex",
+    permissionModeId: "read-only" as never,
+    model: "gpt-5",
+    thinkingOptionId: "high",
+  };
+
+  it("uses the local list for local members and keeps overrides for ready remote roles", () => {
+    expect(resolveRoleListState(undefined, localState, {})).toBe(localState);
+    expect(resolveRoleListState("remote-1", localState, {})).toEqual({ status: "idle", roles: [] });
+
+    const readyRemote = resolveRoleListState("remote-1", localState, {
+      "remote-1": { status: "ready", roles: [{ slug: "remote-only", harnessId: "codex" }] },
+    });
+    expect(rolePermissionReady(remoteItem, readyRemote)).toBe(true);
+    expect(
+      resolveRoleSubmitPermissionModeId(remoteItem.permissionModeId, remoteItem, readyRemote),
+    ).toBe("read-only");
+    expect(resolveRoleSubmitModelFields(remoteItem, readyRemote, undefined)).toEqual({
+      model: "gpt-5",
+      thinkingOptionId: "high",
+    });
+  });
+
+  it("omits overrides while the member host role list is not ready", () => {
+    const loadingRemote = resolveRoleListState("remote-1", localState, {
+      "remote-1": { status: "loading", roles: [{ slug: "remote-only", harnessId: "codex" }] },
+    });
+    expect(loadingRemote).toEqual({ status: "loading", roles: [] });
+    expect(rolePermissionReady(remoteItem, loadingRemote)).toBe(false);
+    expect(
+      resolveRoleSubmitPermissionModeId(remoteItem.permissionModeId, remoteItem, loadingRemote),
+    ).toBeUndefined();
+    expect(resolveRoleSubmitModelFields(remoteItem, loadingRemote, undefined)).toEqual({});
+  });
+
+  it("resets stale role overrides when the resolved Role targets another Harness", () => {
+    const draft = templateMemberToDraft(
+      {
+        displayName: "Lead",
+        harnessId: "codex",
+        roleSlug: "lead",
+        model: "gpt-5",
+        thinkingOptionId: "high",
+        permissionModeId: "full-access" as never,
+      },
+      "draft-sync",
+      0,
+    );
+    const synced = reconcileRoleDraftHarnesses([draft], () => ({
+      status: "ready",
+      roles: [{ slug: "lead", harnessId: "claude-code", name: "Lead" } as never],
+    }));
+    expect(synced[0]).toMatchObject({
+      harnessId: "claude-code",
+      permissionTouched: true,
+    });
+    expect(synced[0]!.model).toBeUndefined();
+    expect(synced[0]!.thinkingOptionId).toBeUndefined();
+    expect(synced[0]!.permissionModeId).toBeUndefined();
   });
 });

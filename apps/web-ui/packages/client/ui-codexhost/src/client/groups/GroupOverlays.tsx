@@ -749,6 +749,7 @@ export function GroupOverlays({
         }
         initialMemory={templateSave?.memory ?? ""}
         memberConfig={templateSave?.memberConfig}
+        configFailed={templateSave?.configFailed}
         onClose={() => groupStore.closeTemplateSaveModal()}
         onSaved={(name) => {
           groupStore.closeTemplateSaveModal();

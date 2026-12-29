@@ -22,6 +22,7 @@ export interface GroupTemplateSaveModalProps {
   readonly room: GroupRoom | undefined;
   readonly initialMemory: string;
   readonly memberConfig?: TemplateMemberConfigMap | undefined;
+  readonly configFailed?: boolean | undefined;
   readonly onClose: () => void;
   readonly onSaved: (name: string) => void;
   readonly t: TranslateNS<"codexhostGroups">;
@@ -31,6 +32,7 @@ export function GroupTemplateSaveModal({
   room,
   initialMemory,
   memberConfig,
+  configFailed = false,
   onClose,
   onSaved,
   t,
@@ -121,6 +123,11 @@ export function GroupTemplateSaveModal({
       }
     >
       <div className={css.saveForm}>
+        {configFailed && (
+          <div className={css.fieldError} role="alert">
+            {t("template.saveConfigReadFailed")}
+          </div>
+        )}
         <label className={css.field}>
           <span className={css.fieldLabel}>{t("template.nameLabel")}</span>
           <Input

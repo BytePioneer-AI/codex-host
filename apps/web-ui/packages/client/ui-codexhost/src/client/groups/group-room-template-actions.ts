@@ -92,6 +92,9 @@ export async function openTemplateSaveFromRoom(
   if (!current || !canCopyGroupConfiguration(current)) {
     return { opened: false, memoryFailed: memory.failed, configFailed: config.failed };
   }
-  store.openTemplateSaveModal(roomId, memory.content, config.config);
+  store.openTemplateSaveModal(roomId, memory.content, {
+    memberConfig: config.config,
+    configFailed: config.failed,
+  });
   return { opened: true, memoryFailed: memory.failed, configFailed: config.failed };
 }

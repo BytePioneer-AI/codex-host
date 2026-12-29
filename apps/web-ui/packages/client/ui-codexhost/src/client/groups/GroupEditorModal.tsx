@@ -77,7 +77,9 @@ import {
   nextUniqueDisplayName,
   roleModelDisplayName,
   resolveDraftModelSubmit,
+  reconcileRoleDraftHarnesses,
   resolveRoleDraftModelLabel,
+  resolveRoleListState,
   resolveRoleSubmitModelFields,
   resolveRoleSubmitPermissionModeId,
   resolveThinkingEfforts,
@@ -476,27 +478,14 @@ function GroupEditorModalContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally reset only on open/target/seed transition
   }, [open, modalResetKey, createSeed]);
 
+  const roleListFor = (item: DraftMember) =>
+    resolveRoleListState(draftHostIdFor(item), roleState, remoteRolesByHost);
+
   useEffect(() => {
-    if (templateEditor.effectiveSeed == null || roleState.status !== "ready") return;
-    setSelected((prev) => {
-      let changed = false;
-      const next = prev.map((item) => {
-        if (item.copyIndex === undefined || item.kind !== "role") return item;
-        const role = roleState.roles.find((candidate) => candidate.slug === item.roleSlug);
-        if (!role || role.harnessId === item.harnessId) return item;
-        changed = true;
-        return {
-          ...item,
-          harnessId: role.harnessId,
-          model: undefined,
-          thinkingOptionId: undefined,
-          permissionModeId: undefined,
-          permissionTouched: true,
-        };
-      });
-      return changed ? next : prev;
-    });
-  }, [templateEditor.effectiveSeed, roleState.status, roleState.roles]);
+    if (templateEditor.effectiveSeed == null) return;
+    setSelected((prev) => reconcileRoleDraftHarnesses(prev, roleListFor));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- sync when role lists settle
+  }, [templateEditor.effectiveSeed, roleState, remoteRolesByHost]);
 
   const activeRemoteReloadSeq =
     activeRemoteHostId !== undefined ? (remoteCatalogReloadByHost[activeRemoteHostId] ?? 0) : 0;
@@ -1300,15 +1289,16 @@ function GroupEditorModalContent({
       const mixedRemoteFields = remoteDraftTarget(item);
 
       if (item.kind === "role" && item.roleSlug !== undefined) {
+        const memberRoleState = roleListFor(item);
         const roleModelFields = resolveRoleSubmitModelFields(
           item,
-          roleState,
+          memberRoleState,
           harnessGroupFor(itemHostId, item.harnessId),
         );
         const rolePermissionModeId = resolveRoleSubmitPermissionModeId(
           item.permissionModeId,
           item,
-          roleState,
+          memberRoleState,
         );
         return {
           kind: "role",
@@ -1374,11 +1364,11 @@ function GroupEditorModalContent({
   const confirmingRemoteTargets =
     remoteTargetReview !== null && reviewedRemoteTargets === remoteTargetReview;
 
-  const copiedRoleMissing = (item: DraftMember): boolean =>
-    item.copyIndex !== undefined &&
-    item.kind === "role" &&
-    roleState.status === "ready" &&
-    !roleState.roles.some((role) => role.slug === item.roleSlug);
+  const copiedRoleMissing = (item: DraftMember): boolean => {
+    if (item.copyIndex === undefined || item.kind !== "role") return false;
+    const state = roleListFor(item);
+    return state.status === "ready" && !state.roles.some((role) => role.slug === item.roleSlug);
+  };
   const hasMissingRole = selected.some(copiedRoleMissing);
 
   const handleSubmit = async (): Promise<void> => {
@@ -1419,7 +1409,7 @@ function GroupEditorModalContent({
 
     const invalidMember = selected.find((item) => {
       if (item.kind === "existing" || item.permissionModeId === undefined) return false;
-      if (item.kind === "role" && !rolePermissionReady(item, roleState)) return false;
+      if (item.kind === "role" && !rolePermissionReady(item, roleListFor(item))) return false;
       const permKey = groupMemberPermissionKey(
         item.harnessId ?? "",
         draftCwdFor(item),
@@ -2328,7 +2318,11 @@ function GroupEditorModalContent({
                   : undefined;
                 const memberModes = permKey ? permissionModes.get(permKey) : undefined;
                 const showPermissionRetry = memberModes === null;
-                const chosenPermission = item.permissionModeId ?? "";
+                const rolePermissionPending =
+                  item.kind === "role" &&
+                  item.roleSlug !== undefined &&
+                  !rolePermissionReady(item, roleListFor(item));
+                const chosenPermission = rolePermissionPending ? "" : (item.permissionModeId ?? "");
                 const selectedPermissionMode =
                   chosenPermission !== ""
                     ? memberModes?.find(({ id }) => id === chosenPermission)
@@ -2363,8 +2357,14 @@ function GroupEditorModalContent({
                     })}
                     value={chosenPermission}
                     invalid={permissionUnavailable}
+                    disabled={rolePermissionPending}
                     options={[
-                      { value: "", label: t("editor.permissionDefault") },
+                      {
+                        value: "",
+                        label: rolePermissionPending
+                          ? t("editor.permissionRolePending")
+                          : t("editor.permissionDefault"),
+                      },
                       ...(memberModes ?? []).map((permission) => {
                         const { label, description } = localizeHarnessPresentation(
                           permission,
@@ -2486,11 +2486,12 @@ function GroupEditorModalContent({
                   Boolean(item.workspaceLabel) &&
                   (!showDraftHostPill ||
                     item.workspaceLabel!.trim().toLowerCase() !== normalizedHostName);
+                const itemRoleState = roleListFor(item);
                 const currentCopiedRole =
                   item.copyIndex !== undefined &&
                   item.kind === "role" &&
-                  roleState.status === "ready"
-                    ? roleState.roles.find((role) => role.slug === item.roleSlug)
+                  itemRoleState.status === "ready"
+                    ? itemRoleState.roles.find((role) => role.slug === item.roleSlug)
                     : undefined;
                 const harnessLabel =
                   item.harnessLabel ??

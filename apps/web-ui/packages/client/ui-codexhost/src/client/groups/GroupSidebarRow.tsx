@@ -35,6 +35,7 @@ import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
 import {
   openCreateModalFromRoom,
   openTemplateSaveFromRoom,
+  type RoomTemplateActionResult,
 } from "./group-room-template-actions.ts";
 import css from "./GroupSidebar.module.css";
 
@@ -176,6 +177,17 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
     void groupStore
       .updateRoom({ roomId: room.roomId, pinned: !room.pinned })
       .catch(() => undefined);
+  };
+
+  const notifyRoomReadFailure = (result: RoomTemplateActionResult): void => {
+    if (!result.opened) return;
+    if (result.memoryFailed && result.configFailed) {
+      groupStore.showNotice(t("template.roomReadFailedBoth"));
+    } else if (result.memoryFailed) {
+      groupStore.showNotice(t("template.memoryReadFailed"));
+    } else if (result.configFailed) {
+      groupStore.showNotice(t("template.memberConfigReadFailed"));
+    }
   };
 
   const canExpand = memberExpand?.hasMembers === true;
@@ -365,10 +377,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
                   onSelect={() => {
                     setMenuOpen(false);
                     void openCreateModalFromRoom(groupStore, room.roomId).then((result) => {
-                      if (result.opened && result.memoryFailed)
-                        groupStore.showNotice(t("template.memoryReadFailed"));
-                      if (result.opened && result.configFailed)
-                        groupStore.showNotice(t("template.memberConfigReadFailed"));
+                      notifyRoomReadFailure(result);
                     });
                   }}
                 >
@@ -379,10 +388,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
                   onSelect={() => {
                     setMenuOpen(false);
                     void openTemplateSaveFromRoom(groupStore, room.roomId).then((result) => {
-                      if (result.opened && result.memoryFailed)
-                        groupStore.showNotice(t("template.memoryReadFailed"));
-                      if (result.opened && result.configFailed)
-                        groupStore.showNotice(t("template.memberConfigReadFailed"));
+                      notifyRoomReadFailure(result);
                     });
                   }}
                 >

@@ -315,7 +315,7 @@ dialog.console-annual-dialog[open] {
 
 .ar-story-deck {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   justify-content: center;
   gap: 10px;
   width: 100%;
@@ -329,6 +329,7 @@ dialog.console-annual-dialog[open] {
 .ar-nav-btn {
   display: inline-grid;
   place-items: center;
+  align-self: center;
   flex: none;
   width: 36px;
   height: 36px;
@@ -353,6 +354,7 @@ dialog.console-annual-dialog[open] {
   width: 100%;
   max-width: 452px;
   min-width: 0;
+  min-height: 0;
   max-height: 100%;
   overflow-x: hidden;
   overflow-y: auto;
@@ -862,10 +864,14 @@ dialog.console-annual-dialog[open] {
 
 .ar-stamp-tile--floating-tr {
   position: absolute;
-  top: -12px;
-  right: -6px;
+  top: -20px;
+  right: -8px;
   z-index: 5;
   transform: rotate(11deg);
+}
+
+.ar-shell[data-ar-theme="night"] .ar-looseleaf__header {
+  padding-right: 36px;
 }
 
 .ar-stamp-tile--ticket-right {

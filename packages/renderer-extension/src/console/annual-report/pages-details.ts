@@ -536,9 +536,9 @@ export function renderCollaborationPage(document: Document, opts: RenderPageOpti
 
   // Two torn-edge ribbons (teal left + warm orange right)
   const leftRibbonText = v.showGroupChats
-    ? `${fill(ctx.messages.groupRooms, {
+    ? fill(ctx.messages.groupRooms, {
         count: formatAnnualInteger(c.groupRoomsActive, ctx.locale),
-      })}${c.groupAgentMessages > 0 ? ` · ${formatAnnualInteger(c.groupAgentMessages, ctx.locale)}` : ""}`
+      })
     : c.delegationsTotal + c.subagentsTotal > 0
       ? fill(ctx.messages.delegationSpawned, {
           count: formatAnnualInteger(c.delegationsTotal + c.subagentsTotal, ctx.locale),

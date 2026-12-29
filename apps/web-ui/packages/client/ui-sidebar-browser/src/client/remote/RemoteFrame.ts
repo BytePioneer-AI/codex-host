@@ -1,9 +1,9 @@
 /** Navigation of a tab that lives in the browser on the CodexHost machine, over one WebSocket. */
 import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { parseSidebarBrowserAnnotated } from "@codexhost/shared-contracts/browser-annotation";
 import {
   decodeSidebarBrowserFrameHeader,
   parseSidebarBrowserAnnotateState,
-  parseSidebarBrowserAnnotated,
   parseSidebarBrowserClosedMessage,
   parseSidebarBrowserControlState,
   parseSidebarBrowserDownloadEvent,

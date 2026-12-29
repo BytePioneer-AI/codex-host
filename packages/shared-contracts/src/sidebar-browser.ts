@@ -1,4 +1,4 @@
-import { isBrowserElementAnnotation, type BrowserElementAnnotation } from "./browser-annotation.js";
+import type { BrowserElementAnnotation } from "./browser-annotation.js";
 
 /**
  * Sidebar browser stream: a tab belongs to a browser on the CodexHost machine, and viewers receive
@@ -832,15 +832,6 @@ export function parseSidebarBrowserAnnotateState(
   const message = record(value);
   return message?.type === "annotate-state" && typeof message.active === "boolean"
     ? { type: "annotate-state", active: message.active }
-    : undefined;
-}
-
-export function parseSidebarBrowserAnnotated(
-  value: unknown,
-): Extract<SidebarBrowserServerMessage, { type: "annotated" }> | undefined {
-  const message = record(value);
-  return message?.type === "annotated" && isBrowserElementAnnotation(message.annotation)
-    ? { type: "annotated", annotation: message.annotation }
     : undefined;
 }
 

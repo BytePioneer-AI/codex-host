@@ -902,6 +902,9 @@ export const accessTokenApi = {
   revokeProjectLink: async (id: string): Promise<void> => {
     await call("codexhost/projectLinkRevoke", { id });
   },
+  setProjectLinkRoute: async (route: WebAccessRouteKind | null): Promise<void> => {
+    await call("codexhost/projectSharingSet", { route });
+  },
   setProjectSharing: async (enabled: boolean): Promise<void> => {
     await call("codexhost/projectSharingSet", { enabled });
   },
@@ -922,11 +925,14 @@ export const accessTokenApi = {
     call<WebBackgroundState["autostart"]>("codexhost/autostartSet", { enabled }),
   serve: async (enabled: boolean): Promise<{ state: WebTailscaleState; error?: string }> =>
     call<{ state: WebTailscaleState; error?: string }>("codexhost/tailscaleServeSet", { enabled }),
-  get: async (): Promise<WebAccessState> => call<WebAccessState>("codexhost/accessTokenGet", {}),
+  get: async (): Promise<WebAccessState> =>
+    call<WebAccessState>("codexhost/accessTokenGet", { includeProjectLinkRoute: true }),
   activeRoutes: (signal: AbortSignal) =>
     call<WebAccessRouteKind[]>("codexhost/accessRoutesGet", {}, { signal }),
   regenerate: async (): Promise<WebAccessState> => {
-    const next = await call<WebAccessState>("codexhost/accessTokenRegenerate", {});
+    const next = await call<WebAccessState>("codexhost/accessTokenRegenerate", {
+      includeProjectLinkRoute: true,
+    });
     const relayV2 = getRelayV2Global();
     if (
       typeof next.secret === "string" &&

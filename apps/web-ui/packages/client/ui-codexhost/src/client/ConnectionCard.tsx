@@ -37,22 +37,13 @@ import {
   type WebRelaySetSettings,
 } from "./relay-v2-link.ts";
 import { SelfHostedRelayHelp } from "./SelfHostedRelayHelp.tsx";
+import { connectionRouteLabel as LABEL } from "./connection-route-label.ts";
 import { resolveRouteBadge } from "./route-badge.ts";
 import { useActiveAccessRoutes } from "./use-active-access-routes.ts";
 import css from "./ConnectDevicesSection.module.css";
 
 type Translate = PropsLocale<"codexhostImport">["t"];
 type Kind = WebAccessRouteKind;
-const LABEL = {
-  public: "connectDevices.kindPublic",
-  relay: "connectDevices.relay.title",
-  "self-hosted-relay": "connectDevices.selfRelay.title",
-  "tailscale-funnel": "connectDevices.kindFunnel",
-  "tailscale-https": "connectDevices.kindTailscale",
-  tailscale: "connectDevices.kindTailscale",
-  lan: "connectDevices.kindLan",
-  virtual: "connectDevices.kindVirtual",
-} as const;
 const SUMMARY = {
   "tailscale-https": "connectDevices.httpsSummary",
   relay: "connectDevices.relay.summary",

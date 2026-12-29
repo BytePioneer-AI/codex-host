@@ -52,6 +52,7 @@ import {
   setCachedWebAccessState,
 } from "./connect-devices-cache.ts";
 import { ConnectionCard } from "./ConnectionCard.tsx";
+import { ProjectLinkRouteRow } from "./ProjectLinkRouteRow.tsx";
 import { ProjectLinkRow } from "./ProjectLinkRow.tsx";
 import { MobileGuideCard } from "./MobileGuideCard.tsx";
 import {
@@ -529,6 +530,19 @@ function ShareThisComputerPanel({
                 />
               </>
             }
+          />
+        )}
+        {data.projectSharing && (
+          <ProjectLinkRouteRow
+            data={data}
+            t={t}
+            busy={working}
+            onChange={(route) => {
+              void run(async () => {
+                await adapter.accessToken.setProjectLinkRoute(route);
+                await refresh();
+              });
+            }}
           />
         )}
         {data.projectLinks?.map((link) => (

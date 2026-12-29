@@ -92,7 +92,7 @@ export function apply(ctx: Context, config: Config["office"]): void {
       ),
     ),
   );
-  const pdfPresentation = pdfBodyRegistration(ctx);
+  const pdfPresentation = pdfBodyRegistration(ctx, "office-pdf");
   ctx.effect(() =>
     ctx.slots.inject("sidebar.right.tab.document.office.pdf", () =>
       ctx.slots.register(

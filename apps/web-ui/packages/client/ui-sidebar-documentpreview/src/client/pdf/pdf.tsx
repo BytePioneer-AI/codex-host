@@ -2,6 +2,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentType,
@@ -13,10 +14,22 @@ import type { PropsLocale, PropsStore } from "@deepseek-ai/dsh-client-ui-slots";
 import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import type { DocumentPreviewProps } from "../document/contract.ts";
 import type { PdfStore, PdfView } from "./store.ts";
+import {
+  collectPdfPageMetrics,
+  resolvePdfAnchorScrollTop,
+  resolvePdfReadingAnchor,
+  type PdfReadingAnchor,
+} from "./anchor.ts";
 import { renderPdfPage, type PdfDocument, type PdfPageSize, type PdfTextTask } from "./document.ts";
 import { openPdf } from "./runtime.ts";
 import { PdfWorkerFailure } from "./errors.ts";
 import { pdfTextRenderer, scheduleOffscreenTextReclaim } from "./text.ts";
+import {
+  isScrollportRestoring,
+  notifyScrollportLayoutChange,
+  registerScrollTargetResolver,
+} from "../scroll-restore.ts";
+import { flushDirtyViewWriters } from "../view-persistence.ts";
 import type { ZoomViewportProps } from "../zoom/ZoomViewport.tsx";
 import type { ZoomLabels, ZoomPreference } from "../zoom/types.ts";
 import type {} from "./locales.ts";
@@ -47,11 +60,20 @@ type LoadState =
       readonly kind: "loaded";
       readonly data: Uint8Array<ArrayBuffer>;
       readonly document: PdfDocument;
+      readonly defaultPageSize?: PdfPageSize;
     }
   | { readonly kind: "failed"; readonly data: Uint8Array<ArrayBuffer>; readonly error: unknown };
 
 const DEFAULT_PDF_VIEW: PdfView = { page: 1 };
 const FIT_WIDTH: ZoomPreference = { kind: "fit-width" };
+
+function zoomBoxStyle(size: PdfPageSize): CSSProperties {
+  return {
+    "--document-zoom-width": `${size.width}px`,
+    aspectRatio: `${size.width} / ${size.height}`,
+  } as CSSProperties;
+}
+
 /**
  * Present a PDF with tab-local viewing preferences and component-owned rendering resources.
  * @param props - complete bytes, framework-owned tab/store/locale seats, and main-bundle loading content.
@@ -59,13 +81,32 @@ const FIT_WIDTH: ZoomPreference = { kind: "fit-width" };
  */
 export function PdfBody(props: PdfBodyProps & { readonly loading: ReactNode }): ReactNode {
   const { tab } = props.useTabInfo();
-  const view = props.useStore((state) => state.byTab[tab.id] ?? DEFAULT_PDF_VIEW);
+  const storedView = props.useStore((state) => state.byTab[tab.id]);
+  const view =
+    storedView !== undefined &&
+    (storedView.contentId === undefined || storedView.contentId === tab.contentId)
+      ? storedView
+      : DEFAULT_PDF_VIEW;
   const data = props.content.kind === "bytes" ? props.content.data : undefined;
   const [load, setLoad] = useState<LoadState>();
   const [attempt, setAttempt] = useState(0);
-  const [pageWidth, setPageWidth] = useState<number>();
+  const [measuredPageWidth, setMeasuredPageWidth] = useState<number>();
   const [renderZoom, setRenderZoom] = useState(1);
-  const { retainTab, actions, t, ZoomViewport, zoomSurfaceClass } = props;
+  const { retainTab, actions, t, ZoomViewport, zoomSurfaceClass, scrollportRef } = props;
+  const bodyRef = useRef<HTMLElement | null>(null);
+  const scrollportElRef = useRef<HTMLElement | null>(null);
+  const scrollCleanupRef = useRef<(() => void) | undefined>(undefined);
+  const sizedPagesRef = useRef<Set<number>>(new Set());
+  const savedAnchorRef = useRef<PdfReadingAnchor>({
+    page: view.page,
+    offsetRatio: view.pageOffsetRatio ?? 0,
+  });
+  savedAnchorRef.current = {
+    page: view.page,
+    offsetRatio: view.pageOffsetRatio ?? 0,
+  };
+  const pageWidth =
+    measuredPageWidth ?? (load?.kind === "loaded" ? load.defaultPageSize?.width : undefined);
   const preference = view.zoom ?? FIT_WIDTH;
   const labels: ZoomLabels = {
     controls: t("zoomControls"),
@@ -75,69 +116,150 @@ export function PdfBody(props: PdfBodyProps & { readonly loading: ReactNode }): 
     fitWidth: t("zoomFitWidth"),
     value: (percent) => t("zoomValue", { percent }),
   };
-  const pageVisible = useCallback(
-    (page: number): void => {
-      actions.page(tab.id, page);
+
+  const recordAnchorFromScrollport = useCallback(
+    (node: HTMLElement | null): void => {
+      const container = bodyRef.current;
+      if (node === null || container === null) return;
+      if (isScrollportRestoring(node)) return;
+      if (node.clientWidth <= 0 || node.clientHeight <= 0) return;
+      const saved = savedAnchorRef.current;
+      if (
+        node.scrollTop === 0 &&
+        node.scrollHeight <= node.clientHeight &&
+        (saved.page > 1 || saved.offsetRatio > 0)
+      ) {
+        return;
+      }
+      const anchor = resolvePdfReadingAnchor(
+        node.scrollTop,
+        collectPdfPageMetrics(node, container),
+      );
+      if (anchor === undefined) return;
+      savedAnchorRef.current = anchor;
+      actions.page(tab.id, anchor.page, tab.contentId, anchor.offsetRatio);
     },
-    [actions, tab.id],
+    [actions, tab.contentId, tab.id],
   );
+
+  const recordAnchorRef = useRef(recordAnchorFromScrollport);
+  recordAnchorRef.current = recordAnchorFromScrollport;
+
   const setPreference = useCallback(
     (value: ZoomPreference): void => {
-      actions.zoom(tab.id, value);
+      actions.zoom(tab.id, value, tab.contentId);
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          recordAnchorRef.current(scrollportElRef.current);
+        });
+      }
     },
-    [actions, tab.id],
+    [actions, tab.contentId, tab.id],
+  );
+
+  const handlePageSettled = useCallback((page: number): void => {
+    sizedPagesRef.current.add(page);
+    notifyScrollportLayoutChange(scrollportElRef.current);
+  }, []);
+
+  const handleScrollportRef = useCallback(
+    (node: HTMLElement | null): void => {
+      if (scrollportElRef.current !== node) {
+        scrollCleanupRef.current?.();
+        scrollCleanupRef.current = undefined;
+        registerScrollTargetResolver(scrollportElRef.current, null);
+        scrollportElRef.current = node;
+        if (node !== null) {
+          registerScrollTargetResolver(node, (scrollport, fallback) => {
+            const container = bodyRef.current;
+            const anchor = savedAnchorRef.current;
+            if (container === null) return undefined;
+            if (anchor.page <= 1 && anchor.offsetRatio <= 0) return undefined;
+            const metrics = collectPdfPageMetrics(scrollport as HTMLElement, container);
+            const targetTop = resolvePdfAnchorScrollTop(anchor, metrics);
+            if (targetTop === undefined) return undefined;
+            const lastPage = metrics[metrics.length - 1]?.page ?? 1;
+            const clampedPage = Math.min(Math.max(1, Math.floor(anchor.page)), lastPage);
+            return {
+              top: targetTop,
+              left: fallback.left,
+              provisional: !sizedPagesRef.current.has(clampedPage),
+            };
+          });
+          const onScroll = (): void => {
+            recordAnchorRef.current(node);
+          };
+          node.addEventListener("scroll", onScroll, { passive: true });
+          scrollCleanupRef.current = () => {
+            node.removeEventListener("scroll", onScroll);
+          };
+        }
+      }
+      scrollportRef(node);
+    },
+    [scrollportRef],
   );
 
   useEffect(() => {
     retainTab(tab.id, tab.signal);
+    return () => {
+      scrollCleanupRef.current?.();
+      scrollCleanupRef.current = undefined;
+      registerScrollTargetResolver(scrollportElRef.current, null);
+      scrollportElRef.current = null;
+      flushDirtyViewWriters();
+    };
   }, [retainTab, tab.id, tab.signal]);
   useEffect(() => {
     if (data === undefined || tab.signal.aborted) return;
+    let disposed = false;
+    let workerFailed = false;
     const lifetime = new AbortController();
     const signal = AbortSignal.any([lifetime.signal, tab.signal]);
+    sizedPagesRef.current.clear();
     setLoad(undefined);
+    setMeasuredPageWidth(undefined);
     const session = openPdf(data, signal, (error) => {
-      if (!signal.aborted) setLoad({ kind: "failed", data, error });
+      workerFailed = true;
+      lifetime.abort();
+      if (!disposed && !tab.signal.aborted) setLoad({ kind: "failed", data, error });
     });
-    void session.document.then(
-      (document) => {
-        if (!signal.aborted) setLoad({ kind: "loaded", data, document });
-      },
-      (error: unknown) => {
-        if (!signal.aborted) setLoad({ kind: "failed", data, error });
-      },
-    );
+    void session.document
+      .then(async (document) => {
+        let defaultPageSize: PdfPageSize | undefined;
+        if (document.numPages >= 1 && !disposed && !workerFailed && !signal.aborted) {
+          try {
+            const firstPage = await document.getPage(1);
+            try {
+              const viewport = firstPage.getViewport({ scale: 96 / 72 });
+              if (viewport.width > 0 && viewport.height > 0) {
+                defaultPageSize = { width: viewport.width, height: viewport.height };
+              }
+            } finally {
+              firstPage.cleanup();
+            }
+          } catch {
+            // Worker failures are surfaced via onFailure; page-level errors surface through PdfPage.
+          }
+        }
+        if (!disposed && !workerFailed && !signal.aborted) {
+          setLoad({
+            kind: "loaded",
+            data,
+            document,
+            ...(defaultPageSize !== undefined ? { defaultPageSize } : {}),
+          });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!disposed && !workerFailed && !signal.aborted) setLoad({ kind: "failed", data, error });
+      });
     return () => {
+      disposed = true;
       lifetime.abort();
       void session.dispose();
     };
   }, [data, tab.signal, attempt]);
-  useEffect(() => {
-    if (load?.kind !== "loaded" || load.data !== data) {
-      setPageWidth(undefined);
-      return;
-    }
-    if (load.document.numPages < 1 || tab.signal.aborted) return;
-    let cancelled = false;
-    void load.document.getPage(1).then(
-      (page) => {
-        try {
-          if (!cancelled && !tab.signal.aborted) {
-            const { width } = page.getViewport({ scale: 96 / 72 });
-            setPageWidth(width);
-          }
-        } finally {
-          page.cleanup();
-        }
-      },
-      () => {
-        // Page rendering surfaces document/page load failures through PdfPage.
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [data, load, tab.signal]);
   if (data === undefined)
     return (
       <p className={css.status} role="alert">
@@ -161,16 +283,20 @@ export function PdfBody(props: PdfBodyProps & { readonly loading: ReactNode }): 
     );
   }
   const pages = (
-    <section className={css.body} data-pdf-preview>
+    <section ref={bodyRef} className={css.body} data-pdf-preview>
       {Array.from({ length: load.document.numPages }, (_, index) => (
         <PdfPage
           key={index}
           document={load.document}
           page={index + 1}
-          requested={index === 0 || view.page === index + 1}
-          onVisible={pageVisible}
+          requested={
+            view.page === index + 1 ||
+            (index === 0 && (view.page <= 1 || load.defaultPageSize === undefined))
+          }
+          defaultPageSize={load.defaultPageSize}
+          onSettled={handlePageSettled}
           signal={tab.signal}
-          onWidth={index === 0 ? setPageWidth : undefined}
+          onWidth={index === 0 ? setMeasuredPageWidth : undefined}
           zoom={renderZoom}
           zoomSurfaceClass={zoomSurfaceClass}
           t={t}
@@ -186,7 +312,7 @@ export function PdfBody(props: PdfBodyProps & { readonly loading: ReactNode }): 
       horizontalInset={24}
       labels={labels}
       signal={tab.signal}
-      scrollportRef={props.scrollportRef}
+      scrollportRef={handleScrollportRef}
       onPreference={setPreference}
       onRenderZoom={setRenderZoom}
     >
@@ -205,7 +331,8 @@ function PdfPage({
   document,
   page,
   requested: initiallyRequested,
-  onVisible,
+  defaultPageSize,
+  onSettled,
   signal,
   onWidth,
   zoom,
@@ -215,7 +342,8 @@ function PdfPage({
   readonly document: PdfDocument;
   readonly page: number;
   readonly requested: boolean;
-  readonly onVisible: (page: number) => void;
+  readonly defaultPageSize: PdfPageSize | undefined;
+  readonly onSettled: (page: number) => void;
   readonly signal: AbortSignal;
   readonly onWidth: ((width: number) => void) | undefined;
   readonly zoom: number;
@@ -234,6 +362,11 @@ function PdfPage({
   const [state, setState] = useState<"loading" | "ready">("loading");
   const [failure, setFailure] = useState<{ readonly error: unknown }>();
   const [attempt, setAttempt] = useState(0);
+  useLayoutEffect(() => {
+    if (state === "ready" || failure !== undefined) {
+      onSettled(page);
+    }
+  }, [state, failure, page, onSettled]);
   useEffect(() => {
     // A zoomed surface can remain visible after its narrower page wrapper has
     // scrolled out horizontally. Observe the sized surface container once ready
@@ -253,9 +386,7 @@ function PdfPage({
         if (latest === undefined) return;
         const intersects = latest.isIntersecting;
         setVisible(intersects);
-        if (!intersects) return;
-        setRequested(true);
-        onVisible(page);
+        if (intersects) setRequested(true);
       },
       { rootMargin: "100% 0px" },
     );
@@ -264,7 +395,7 @@ function PdfPage({
       disposed = true;
       observer.disconnect();
     };
-  }, [page, onVisible, state]);
+  }, [page, state]);
   useEffect(() => {
     const node = canvas.current;
     return () => {
@@ -359,18 +490,25 @@ function PdfPage({
   const surfaceStyle =
     pageSize === undefined
       ? ({ "--document-zoom-width": "0px" } as CSSProperties)
-      : ({
-          "--document-zoom-width": `${pageSize.width}px`,
-          aspectRatio: `${pageSize.width} / ${pageSize.height}`,
-        } as CSSProperties);
+      : zoomBoxStyle(pageSize);
+  const placeholderSize = pageSize ?? defaultPageSize;
+  const placeholderStyle =
+    placeholderSize === undefined ? undefined : zoomBoxStyle(placeholderSize);
+  const placeholderClass =
+    placeholderSize === undefined ? css.placeholder : `${css.placeholder} ${zoomSurfaceClass}`;
   return (
     <div ref={host} className={css.page} data-pdf-page={page} style={pageStyle}>
       {failure === undefined &&
         state !== "ready" &&
         (requested ? (
-          <div className={css.placeholder} role="status" aria-label={t("rendering")} />
+          <div
+            className={placeholderClass}
+            style={placeholderStyle}
+            role="status"
+            aria-label={t("rendering")}
+          />
         ) : (
-          <div className={css.placeholder} />
+          <div className={placeholderClass} style={placeholderStyle} />
         ))}
       {failure !== undefined && (
         <div className={css.status} role="alert">

@@ -29,6 +29,7 @@
    the loading feedback, so no spinner competes with the centred open wait. */
 .placeholder {
   width: 100%;
+  margin-inline: auto;
   aspect-ratio: 3 / 4;
   background: var(--dsw-alias-bg-skeleton);
 }

@@ -25,6 +25,17 @@ import { sanitizePersistedEditSession, type EditSessionState } from "./edit-stat
 import type { DocumentFileBytes } from "./rpc.ts";
 import type { DocumentLoadMode } from "./document/registry.ts";
 import type { TextPage } from "./text/lines.ts";
+import {
+  claimViewPersistenceOwnership,
+  createDebouncedStorageWriter,
+  readPersistedScrollViews,
+  removePersistedViewRecord,
+  sanitizePersistedScrollView,
+  scrollStorageKeyForScope,
+  upsertBoundedTabEntry,
+  writePersistedScrollViews,
+  type PersistedScrollView,
+} from "./view-persistence.ts";
 
 export type { TextPage } from "./text/lines.ts";
 
@@ -56,6 +67,8 @@ export interface TextTabState {
   failure: RemoteFailure | undefined;
   /** Scroll offset of the body, in px. */
   scrollTop: number;
+  /** Horizontal scroll offset of the body, in px. */
+  scrollLeft: number;
   /** Whether long lines wrap instead of scrolling horizontally; on until the reader turns it off. */
   wrap: boolean;
   /** The `navigation.revision` the body already answered; absent before the first. */
@@ -80,8 +93,8 @@ function editStorageKeyForScope(scopeKey?: string): string {
 }
 
 function readPersistedEdits(storageKey: string): Record<string, EditSessionState> {
-  if (typeof localStorage === "undefined") return {};
   try {
+    if (typeof localStorage === "undefined") return {};
     const raw = localStorage.getItem(storageKey);
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
@@ -98,8 +111,8 @@ function readPersistedEdits(storageKey: string): Record<string, EditSessionState
 }
 
 function writePersistedEdits(storageKey: string, edits: Record<string, EditSessionState>): void {
-  if (typeof localStorage === "undefined") return;
   try {
+    if (typeof localStorage === "undefined") return;
     const keys = Object.keys(edits);
     if (keys.length === 0) {
       localStorage.removeItem(storageKey);
@@ -123,18 +136,20 @@ function writePersistedEdits(storageKey: string, edits: Record<string, EditSessi
 }
 
 function removePersistedEdits(storageKey: string): void {
-  if (typeof localStorage === "undefined") return;
   try {
+    if (typeof localStorage === "undefined") return;
     localStorage.removeItem(storageKey);
   } catch {
     // Ignore storage cleanup errors.
   }
 }
 
-/** Every tab's state, keyed by tab id, plus persisted edit sessions keyed by document identity. */
+/** Every tab's state, keyed by tab id, plus persisted edit sessions and scroll offsets. */
 export interface TextState {
   byTab: Record<TabId, TextTabState>;
   edits: Record<string, EditSessionState>;
+  /** Persisted per-tab scroll offsets surviving session-scope eviction and reloads. */
+  savedScroll: Record<TabId, PersistedScrollView>;
 }
 
 /**
@@ -153,6 +168,7 @@ export function fresh(): TextTabState {
     loading: false,
     failure: undefined,
     scrollTop: 0,
+    scrollLeft: 0,
     wrap: true,
     revision: undefined,
   };
@@ -182,7 +198,13 @@ type TextActions = {
   saved: (draft: TextState, tabId: TabId, text: string, version: string) => void;
   failed: (draft: TextState, tabId: TabId, failure: RemoteFailure) => void;
   reset: (draft: TextState, tabId: TabId) => void;
-  scrolled: (draft: TextState, tabId: TabId, scrollTop: number) => void;
+  scrolled: (
+    draft: TextState,
+    tabId: TabId,
+    scrollTop: number,
+    scrollLeft?: number,
+    contentId?: string,
+  ) => void;
   toggledWrap: (draft: TextState, tabId: TabId) => void;
   navigated: (draft: TextState, tabId: TabId, revision: number) => void;
   setEditSession: (draft: TextState, docKey: string, session: EditSessionState) => void;
@@ -199,7 +221,7 @@ type TextActions = {
  */
 export function createTextStore(): EngineStoreHandle<TextState, TextActions> {
   const handle = defineStore({
-    init: (): TextState => ({ byTab: {}, edits: {} }),
+    init: (): TextState => ({ byTab: {}, edits: {}, savedScroll: {} }),
     actions: {
       toggledAutoRefresh: (d, tabId: TabId) => {
         const state = bucket(d, tabId);
@@ -337,10 +359,20 @@ export function createTextStore(): EngineStoreHandle<TextState, TextActions> {
        * Record where one tab's body is scrolled to.
        * @param d - draft state.
        * @param tabId - the tab being drawn.
-       * @param scrollTop - the body's scroll offset, in px.
+       * @param scrollTop - vertical scroll offset, in px.
+       * @param scrollLeft - horizontal scroll offset, in px.
+       * @param contentId - document address owning this scroll offset.
        */
-      scrolled: (d, tabId: TabId, scrollTop: number) => {
-        bucket(d, tabId).scrollTop = scrollTop;
+      scrolled: (d, tabId: TabId, scrollTop: number, scrollLeft = 0, contentId?: string) => {
+        const state = bucket(d, tabId);
+        state.scrollTop = scrollTop;
+        state.scrollLeft = scrollLeft;
+        const entry = sanitizePersistedScrollView({
+          scrollTop,
+          scrollLeft,
+          ...(contentId !== undefined ? { contentId } : {}),
+        });
+        upsertBoundedTabEntry(d.savedScroll, tabId, entry);
       },
       /**
        * Switch one tab between wrapped and unwrapped lines.
@@ -391,6 +423,7 @@ export function createTextStore(): EngineStoreHandle<TextState, TextActions> {
           if (id !== tabId) byTab[id] = state;
         }
         d.byTab = byTab;
+        if (tabId in d.savedScroll) delete d.savedScroll[tabId];
       },
     },
   });
@@ -399,24 +432,55 @@ export function createTextStore(): EngineStoreHandle<TextState, TextActions> {
     create(scopeKey?: string) {
       const instance = handle.create(scopeKey);
       const storageKey = editStorageKeyForScope(scopeKey);
+      const scrollStorageKey = scrollStorageKeyForScope(scopeKey);
+      const ownership = claimViewPersistenceOwnership(scrollStorageKey);
       const restored = readPersistedEdits(storageKey);
-      if (Object.keys(restored).length > 0) {
+      const restoredScroll = readPersistedScrollViews(scrollStorageKey);
+      if (Object.keys(restored).length > 0 || Object.keys(restoredScroll).length > 0) {
         instance.store.update((draft) => {
-          draft.edits = restored;
+          if (Object.keys(restored).length > 0) draft.edits = restored;
+          if (Object.keys(restoredScroll).length > 0) draft.savedScroll = restoredScroll;
         });
       }
       let prevEdits = instance.getSnapshot().edits;
+      let prevScroll = instance.getSnapshot().savedScroll;
+      const scrollWriter = createDebouncedStorageWriter(() => {
+        if (!ownership.isActive()) return;
+        writePersistedScrollViews(scrollStorageKey, instance.getSnapshot().savedScroll);
+      });
+      ownership.bind({
+        cancel: () => scrollWriter.cancel(),
+        forgetTab: (tabId) => instance.actions.forget(tabId),
+      });
       instance.subscribe(() => {
-        const nextEdits = instance.getSnapshot().edits;
-        if (nextEdits === prevEdits) return;
-        prevEdits = nextEdits;
-        writePersistedEdits(storageKey, nextEdits);
+        if (!ownership.isActive()) return;
+        const snapshot = instance.getSnapshot();
+        if (snapshot.edits !== prevEdits) {
+          prevEdits = snapshot.edits;
+          writePersistedEdits(storageKey, prevEdits);
+        }
+        if (snapshot.savedScroll !== prevScroll) {
+          const removed = Object.keys(snapshot.savedScroll).length < Object.keys(prevScroll).length;
+          prevScroll = snapshot.savedScroll;
+          if (removed) scrollWriter.writeNow();
+          else scrollWriter.schedule();
+        }
       });
       return {
         ...instance,
+        actions: {
+          ...instance.actions,
+          forget: (tabId: TabId) => {
+            if (ownership.isActive()) instance.actions.forget(tabId);
+            else ownership.forwardForget(tabId);
+          },
+        },
         clearPersisted: () => {
+          scrollWriter.cancel();
           instance.clearPersisted();
+          if (!ownership.isActive()) return;
           removePersistedEdits(storageKey);
+          removePersistedViewRecord(scrollStorageKey);
         },
       };
     },

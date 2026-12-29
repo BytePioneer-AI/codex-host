@@ -21,7 +21,7 @@
     "apps/web-ui/packages/client/ui-plugin-manager/src/client/PluginManagerPage.tsx": 2245,
     "apps/web-ui/packages/client/ui-plugin-manager/src/client/manager-store.ts": 1519,
     "apps/web-ui/packages/client/ui-renderer/src/client/scoped-slots.tsx": 1749,
-    "apps/web-ui/packages/client/ui-sidebar-documentpreview/src/client/TextPreview.tsx": 2037,
+    "apps/web-ui/packages/client/ui-sidebar-documentpreview/src/client/TextPreview.tsx": 2029,
     "apps/web-ui/packages/client/ui-slots/src/index.ts": 1847,
     "apps/web-ui/packages/client/ui-workspace/src/client/navigation.ts": 1799,
     "apps/web-ui/packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx": 4050,

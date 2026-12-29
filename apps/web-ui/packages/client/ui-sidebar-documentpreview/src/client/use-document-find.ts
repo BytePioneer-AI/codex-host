@@ -28,6 +28,8 @@ export interface UseDocumentFindOptions {
   readonly searchRootRef: RefObject<HTMLElement | null>;
   readonly scrollportRef: RefObject<HTMLElement | null>;
   readonly editorTextareaRef: RefObject<HTMLTextAreaElement | null>;
+  readonly onBeforeScroll?: () => void;
+  readonly onAfterScroll?: (scrollport: HTMLElement) => void;
 }
 
 export interface DocumentFindController {
@@ -58,7 +60,13 @@ export function useDocumentFind({
   searchRootRef,
   scrollportRef,
   editorTextareaRef,
+  onBeforeScroll,
+  onAfterScroll,
 }: UseDocumentFindOptions): DocumentFindController {
+  const onBeforeScrollRef = useRef(onBeforeScroll);
+  onBeforeScrollRef.current = onBeforeScroll;
+  const onAfterScrollRef = useRef(onAfterScroll);
+  onAfterScrollRef.current = onAfterScroll;
   const [open, setOpen] = useState(false);
   const [query, setQueryState] = useState("");
   const [matchCase, setMatchCase] = useState(false);
@@ -250,6 +258,7 @@ export function useDocumentFind({
       const textarea = editorTextareaRef.current;
       if (offset !== undefined && textarea !== null && shouldScrollRef.current) {
         shouldScrollRef.current = false;
+        onBeforeScrollRef.current?.();
         scrollTextareaMatchIntoView(textarea, offset.start, offset.end);
       }
       return;
@@ -259,7 +268,10 @@ export function useDocumentFind({
     syncDocumentFindHighlights(ownerRef.current, ranges, activeRange);
     if (activeRange !== undefined && shouldScrollRef.current) {
       shouldScrollRef.current = false;
-      scrollRangeIntoView(activeRange, scrollportRef.current);
+      onBeforeScrollRef.current?.();
+      const scrollport = scrollportRef.current;
+      scrollRangeIntoView(activeRange, scrollport);
+      if (scrollport !== null) onAfterScrollRef.current?.(scrollport);
     }
   }, [
     activeIndex,

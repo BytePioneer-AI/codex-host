@@ -120,7 +120,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleDisplayName</key>
-  <string>codexhost</string>
+  <string>CodexHost</string>
   <key>CFBundleAllowMixedLocalizations</key>
   <true/>
   <key>CFBundleLocalizations</key>
@@ -175,7 +175,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>codexhost</string>
+  <string>CodexHost</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -316,7 +316,7 @@ mkdir -p "$DMG_STAGE"
 # standard DMG: window size, icon positions, Applications drop link, volume
 # icon and background are matched to the official example template.
 create-dmg \
-  --volname "codexhost" \
+  --volname "CodexHost" \
   --volicon "$RESOURCES/codexhost.icns" \
   --background "$SCRIPT_DIR/assets/installer-background.png" \
   --window-pos 200 120 \

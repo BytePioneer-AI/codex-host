@@ -9,14 +9,18 @@ import {
   harnessPreferenceSnapshotSchema,
   harnessPreferenceOperationSchema,
   harnessIdSchema,
+  harnessModelRefFromKey,
   harnessModelRefKey,
   type HarnessModelServiceTier,
   type HarnessPreferenceOperation,
   type HarnessPreferenceSnapshot,
 } from "@codexhost/shared-contracts";
+import type { ModelSelection } from "./ch-harness-catalog.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
-import { type EventHub, type RpcRegistry } from "./transport.ts";
+import { type EventHub, RpcError, type RpcRegistry } from "./transport.ts";
 import type { ModelGroup } from "./harnesses.ts";
+
+const PREFERENCE_REVISION_CONFLICT_CODE = -32091;
 
 // Only the Host owning the catalog can interpret historical Adapter IDs.
 export async function normalizeWebSelection(
@@ -148,14 +152,33 @@ export class WebHarnessPreferences {
   async configuration(harnessId: string) {
     return (await this.get()).values.newThread?.byHarness[harnessId];
   }
-  /** One Harness default together with the revision it was read at, so a later write can
-   * reject a concurrent edit instead of replacing the entry with stale fields. */
-  async readForWrite(harnessId: string, forceRefresh = false) {
-    const snapshot = await this.get(forceRefresh);
-    return {
-      revision: snapshot.revision,
-      configuration: snapshot.values.newThread?.byHarness[harnessId],
-    };
+  /** The Host replaces the whole Harness entry. Preserve the saved permission unless
+   * explicitly selected, retrying once from a fresh snapshot on a concurrent edit. */
+  async rememberSelection(selection: ModelSelection, permissionModeId?: string): Promise<void> {
+    const { provider, model, reasoningEffort } = selection;
+    for (let attempt = 0; ; attempt++) {
+      const { revision, values } = await this.get(attempt > 0);
+      const mode = permissionModeId ?? values.newThread?.byHarness[provider]?.permissionModeId;
+      try {
+        await this.remember(
+          provider,
+          {
+            model: harnessModelRefFromKey(model),
+            thinkingOptionId: reasoningEffort,
+            ...(mode ? { permissionModeId: mode } : {}),
+          },
+          revision,
+        );
+        return;
+      } catch (error) {
+        if (
+          attempt > 0 ||
+          !(error instanceof RpcError) ||
+          (error.details as { hostCode?: unknown }).hostCode !== PREFERENCE_REVISION_CONFLICT_CODE
+        )
+          throw error;
+      }
+    }
   }
   /** The Model default and the default Harness land in one operation, so one revision check
    * covers both and a rejected write saves neither. */

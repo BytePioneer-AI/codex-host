@@ -29,6 +29,7 @@ import css from "./SettingsLauncher.module.css";
 export interface SettingsLauncherFace {
   connection: Pick<ConnectionHandle, "state">;
   openSection: (id: string) => void;
+  openAnnualReport?: () => void;
 }
 
 const UPDATE_REFRESH_INTERVAL_MS = 15 * 60_000;
@@ -92,6 +93,7 @@ export function SettingsLauncher({
   openSettings,
   connection,
   openSection,
+  openAnnualReport,
   t,
 }: PropsRuntime<"settings.launcher"> & PropsLocale<"codexhostImport"> & SettingsLauncherFace) {
   const connected =
@@ -438,6 +440,7 @@ export function SettingsLauncher({
           updateAvailable={updateAvailable}
           readyVersion={readyVersion}
           onOpenAccount={() => openSection("codexhost-account-sync")}
+          {...(openAnnualReport ? { onOpenAnnualReport: openAnnualReport } : {})}
           onOpenRemoteAccess={() => openSection("codexhost-connect-devices")}
           onOpenSettings={handleOpenSettings}
           trailing={cliHintNode}

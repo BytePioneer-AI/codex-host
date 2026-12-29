@@ -13,6 +13,8 @@ import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { MappingStore, SchedulesStore, UiCardsStore } from "@codexhost/mapping-store";
 import {
   ANNUAL_REPORT_METHOD,
+  ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
+  ANNUAL_REPORT_PROMPT_GET_METHOD,
   annualReportResultSchema,
   classifyAnnualReport,
   groupMemberIdSchema,
@@ -1010,6 +1012,34 @@ describe("AnnualReportService", () => {
       expect(annualReportResultSchema.safeParse(desktopReply.result).success).toBe(true);
       expect(desktopReply).toMatchObject({
         result: { year: 2026, timeZone: "Asia/Shanghai", totals: { requests: 1 } },
+      });
+
+      // Prompt state: unread year with data should prompt once, then stay quiet after acknowledge
+      const beforeAck = await fixture.host.handleConsoleRequest(ANNUAL_REPORT_PROMPT_GET_METHOD, {
+        year: 2026,
+        timeZone: "UTC",
+      });
+      expect(beforeAck).toMatchObject({
+        result: { year: 2026, shouldPrompt: true, acknowledged: false, hasData: true },
+      });
+      const emptyYear = await fixture.host.handleConsoleRequest(ANNUAL_REPORT_PROMPT_GET_METHOD, {
+        year: 2025,
+        timeZone: "UTC",
+      });
+      expect(emptyYear).toMatchObject({
+        result: { year: 2025, shouldPrompt: false, acknowledged: false, hasData: false },
+      });
+      const ackReply = await fixture.host.handleConsoleRequest(
+        ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
+        { year: 2026 },
+      );
+      expect(ackReply).toMatchObject({ result: { acknowledged: true } });
+      const afterAck = await fixture.host.handleConsoleRequest(ANNUAL_REPORT_PROMPT_GET_METHOD, {
+        year: 2026,
+        timeZone: "UTC",
+      });
+      expect(afterAck).toMatchObject({
+        result: { year: 2026, shouldPrompt: false, acknowledged: true, hasData: true },
       });
     } finally {
       hostStats.close();

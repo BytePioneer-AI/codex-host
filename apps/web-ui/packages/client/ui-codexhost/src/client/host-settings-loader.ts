@@ -30,6 +30,20 @@ export interface WebSettingsPages {
       onClose?: () => void;
     },
   ): WebReleaseAnnouncementControl | null;
+  openAnnualReportPrompt?(options: {
+    year: number;
+    locale: string;
+    colorScheme: "light" | "dark";
+    revisitHint?: string;
+    onOpen?: () => void;
+    onDismiss?: () => void;
+  }): WebReleaseAnnouncementControl | null;
+  openAnnualReport?(options: {
+    year?: number;
+    locale: string;
+    colorScheme: "light" | "dark";
+    onClose?: () => void;
+  }): WebReleaseAnnouncementControl | null;
 }
 
 export interface HostSettingsSource<T> {

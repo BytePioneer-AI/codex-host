@@ -8,6 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createAnnualReportDialog } from "../../src/console/annual-report/dialog.js";
 import {
+  ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE,
+  openAnnualReportPromptDialog,
+} from "../../src/console/annual-report/prompt-dialog.js";
+import {
   annualReportFileName,
   renderAnnualReportPngBlob,
   renderAnnualReportToCanvas,
@@ -863,5 +867,52 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
 
     cleanup?.();
     scope.dispose();
+  });
+
+  it("renders the first-entry boarding ticket invitation and fires onOpen / onDismiss once", () => {
+    let opened = 0;
+    let dismissed = 0;
+    const prompt = openAnnualReportPromptDialog({
+      year: 2026,
+      locale: "zh-CN",
+      ownerDocument: document,
+      colorScheme: "light",
+      revisitHint: "之后可随时在头像旁「年终总结」或「设置 → 用量统计」重看",
+      onOpen: () => {
+        opened += 1;
+      },
+      onDismiss: () => {
+        dismissed += 1;
+      },
+    });
+    expect(prompt).not.toBeNull();
+    const host = document.querySelector(`[${ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE}]`);
+    expect(host?.shadowRoot?.textContent).toContain("你的 2026 年度手账已生成");
+    expect(host?.shadowRoot?.textContent).toContain("头像旁「年终总结」");
+    const openBtn = host?.shadowRoot?.querySelector<HTMLButtonElement>(
+      '[data-annual-invite-open="true"]',
+    );
+    openBtn?.click();
+    expect(opened).toBe(1);
+    expect(dismissed).toBe(0);
+    expect(document.querySelector(`[${ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE}]`)).toBeNull();
+
+    let dismissed2 = 0;
+    const prompt2 = openAnnualReportPromptDialog({
+      year: 2026,
+      locale: "en",
+      ownerDocument: document,
+      colorScheme: "dark",
+      onDismiss: () => {
+        dismissed2 += 1;
+      },
+    });
+    const host2 = document.querySelector(`[${ANNUAL_REPORT_PROMPT_DIALOG_ATTRIBUTE}]`);
+    expect(host2?.shadowRoot?.querySelector("dialog")?.dataset.arTheme).toBe("night");
+    host2?.shadowRoot
+      ?.querySelector<HTMLButtonElement>('[data-annual-invite-later="true"]')
+      ?.click();
+    prompt2?.dispose();
+    expect(dismissed2).toBe(1);
   });
 });

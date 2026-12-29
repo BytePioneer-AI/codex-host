@@ -745,4 +745,49 @@ export class AnnualReportService {
       collaboration: orchestration.collaboration,
     };
   }
+
+  /** Fast check used by the first-entry invitation prompt to avoid popping for empty years. */
+  async hasDataForYear(
+    year: number,
+    timeZone?: string,
+  ): Promise<{ hasData: boolean; pending: boolean }> {
+    const calendar = createAnnualReportCalendar(timeZone);
+    const snapshot = await this.#usageStatistics.prepareSnapshot({ waitForRefresh: true });
+    const yearOfMs = (ms: number) => calendar.at(ms).year;
+    const startOfLocalYearMs = (y: number) => calendar.startOfYearMs(y);
+
+    let scanIncomplete = false;
+    for (const [, entrySource] of snapshot.caches) {
+      const yearScan = collectHarnessOccurredYears(
+        entrySource.filePath,
+        entrySource.cache,
+        yearOfMs,
+        startOfLocalYearMs,
+      );
+      if (yearScan.years.has(year)) {
+        return { hasData: true, pending: false };
+      }
+      if (yearScan.status !== "complete") scanIncomplete = true;
+    }
+
+    const pending = scanIncomplete || !snapshot.reading.refreshed || snapshot.reading.refreshing;
+    if (pending) {
+      return { hasData: false, pending: true };
+    }
+
+    const orchestration = await readAnnualOrchestrationAndPerformance({
+      dataDirectory: this.#dataDirectory,
+      mappingStoreDirectory: this.#mappingStoreDirectory,
+      year,
+      calendar,
+      diagnose: this.#diagnose,
+    });
+    const hasOrchestration =
+      orchestration.mappingHarnessSessions.size > 0 ||
+      orchestration.collaboration.handoffsTotal > 0 ||
+      orchestration.collaboration.delegationsTotal > 0 ||
+      orchestration.collaboration.groupRoomsActive > 0 ||
+      orchestration.collaboration.scheduleRunsTotal > 0;
+    return { hasData: hasOrchestration, pending: false };
+  }
 }

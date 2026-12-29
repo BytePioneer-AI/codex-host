@@ -12,6 +12,8 @@ import {
   CODEX_RESET_CREDITS_CONSUME_METHOD,
   DROPPED_FOLDER_RESOLVE_METHOD,
   GITHUB_STAR_ADD_METHOD,
+  ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
+  ANNUAL_REPORT_PROMPT_GET_METHOD,
   GITHUB_STAR_PROMPT_ACTION_METHOD,
   GITHUB_STAR_PROMPT_GET_METHOD,
   HARNESS_INSTALLATION_METHOD,
@@ -23,6 +25,8 @@ import {
   VOICE_CONFIG_SET_METHOD,
 } from "@codexhost/shared-contracts/constants";
 import type {
+  AnnualReportPromptGetParams,
+  AnnualReportPromptGetResult,
   CodexAccountListResult,
   CodexAccountUsageResult,
   CodexInstallationState,
@@ -249,6 +253,8 @@ export const githubStarApi = {
     signal: AbortSignal,
   ): Promise<GitHubStarPromptState> =>
     callHostRpc<GitHubStarPromptState>(
+      ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
+      ANNUAL_REPORT_PROMPT_GET_METHOD,
       GITHUB_STAR_PROMPT_ACTION_METHOD,
       { action },
       signal,
@@ -468,6 +474,47 @@ export async function acknowledgeReleaseAnnouncement(version: string) {
   };
   if (reply.error)
     throw new Error(reply.error.message ?? "Release announcement acknowledge failed");
+}
+
+export async function getAnnualReportPrompt(
+  signal: AbortSignal,
+  params: AnnualReportPromptGetParams = {},
+): Promise<AnnualReportPromptGetResult> {
+  const response = await fetch("api/ch/v1/rpc", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      method: ANNUAL_REPORT_PROMPT_GET_METHOD,
+      params,
+    }),
+    signal,
+  });
+  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
+  const reply = (await response.json()) as {
+    result?: AnnualReportPromptGetResult;
+    error?: { message?: string };
+  };
+  if (reply.error) throw new Error(reply.error.message ?? "Annual report prompt check failed");
+  return reply.result as AnnualReportPromptGetResult;
+}
+
+export async function acknowledgeAnnualReportPrompt(year: number): Promise<void> {
+  const response = await fetch("api/ch/v1/rpc", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      method: ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
+      params: { year },
+    }),
+  });
+  if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
+  const reply = (await response.json()) as {
+    error?: { message?: string };
+  };
+  if (reply.error)
+    throw new Error(reply.error.message ?? "Annual report prompt acknowledge failed");
 }
 
 const voiceStatusListeners = new Set<() => void>();

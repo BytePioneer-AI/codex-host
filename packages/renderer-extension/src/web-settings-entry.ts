@@ -35,6 +35,11 @@ import {
   type ReleaseAnnouncementDialogHandle,
 } from "./settings/release-announcement-dialog.js";
 import {
+  openAnnualReportPromptDialog,
+  openStandaloneAnnualReportDialog,
+  type AnnualReportOverlayControl,
+} from "./console/annual-report/prompt-dialog.js";
+import {
   requestConnectionsPageFocus,
   type RendererConnectionDiagnostics,
 } from "./settings/connections-page.js";
@@ -258,16 +263,124 @@ function openReleaseAnnouncement(
   };
 }
 
+interface WebAnnualReportPromptOptions {
+  year: number;
+  locale: string;
+  colorScheme: "light" | "dark";
+  revisitHint?: string;
+  onOpen?: () => void;
+  onDismiss?: () => void;
+}
+
+interface WebAnnualReportOpenOptions {
+  year?: number;
+  locale: string;
+  colorScheme: "light" | "dark";
+  onClose?: () => void;
+}
+
+function openAnnualReportPrompt(
+  options: WebAnnualReportPromptOptions,
+): WebReleaseAnnouncementControl | null {
+  const handle: AnnualReportOverlayControl | null = openAnnualReportPromptDialog({
+    year: options.year,
+    locale: options.locale,
+    ownerDocument: document,
+    colorScheme: options.colorScheme,
+    ...(options.revisitHint ? { revisitHint: options.revisitHint } : {}),
+    ...(options.onOpen ? { onOpen: options.onOpen } : {}),
+    ...(options.onDismiss ? { onDismiss: options.onDismiss } : {}),
+  });
+  if (!handle) return null;
+  return {
+    setColorScheme(colorScheme) {
+      handle.setColorScheme(colorScheme);
+    },
+    dispose() {
+      handle.dispose();
+    },
+  };
+}
+
+function openAnnualReport(
+  options: WebAnnualReportOpenOptions,
+): WebReleaseAnnouncementControl | null {
+  const manager = webRequestManager();
+  const modelClient = createRendererModelClient([manager]);
+  const usageStatistics = createWebUsageStatisticsSource({
+    local: (method, params, _hostId, signal) =>
+      manager.sendRequest(method, params, signal ? { signal } : undefined),
+    call: webServerCall,
+  });
+
+  let disposed = false;
+  let colorScheme = options.colorScheme;
+  let inner: AnnualReportOverlayControl | null = null;
+  const prepController = new AbortController();
+  const prepTimer = window.setTimeout(() => prepController.abort(), 350);
+
+  void Promise.allSettled([
+    usageStatistics.hosts(prepController.signal),
+    modelClient?.listHarnessPlugins?.() ?? Promise.resolve(null),
+  ]).then(([hostsRes, pluginsRes]) => {
+    window.clearTimeout(prepTimer);
+    if (disposed) return;
+
+    const harnessNames = new Map<string, string>();
+    if (pluginsRes.status === "fulfilled" && pluginsRes.value) {
+      for (const plugin of pluginsRes.value.plugins) {
+        harnessNames.set(plugin.id, plugin.name);
+      }
+    }
+
+    const remoteHosts = hostsRes.status === "fulfilled" ? hostsRes.value : [];
+    const targets: { hostId: string; label: string }[] = [
+      { hostId: "local", label: "Local" },
+      ...remoteHosts.map((host) => ({ hostId: host.hostId, label: host.label ?? host.hostId })),
+    ];
+
+    inner = openStandaloneAnnualReportDialog({
+      ...(options.year !== undefined ? { year: options.year } : {}),
+      locale: options.locale,
+      ownerDocument: document,
+      colorScheme,
+      request: usageStatistics.request,
+      getTargets: () => targets,
+      harnessName: (id) => harnessNames.get(id) ?? id,
+      ...(options.onClose ? { onClose: options.onClose } : {}),
+    });
+  });
+
+  return {
+    setColorScheme(next) {
+      colorScheme = next;
+      inner?.setColorScheme(next);
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      window.clearTimeout(prepTimer);
+      prepController.abort();
+      inner?.dispose();
+      inner = null;
+    },
+  };
+}
+
 (
   window as unknown as {
     __codexhostWebSettingsV1?: {
       mount: typeof mount;
       openReleaseAnnouncement: typeof openReleaseAnnouncement;
+      openAnnualReportPrompt: typeof openAnnualReportPrompt;
+      openAnnualReport: typeof openAnnualReport;
       focusConnectionsAgent: typeof requestConnectionsPageFocus;
     };
   }
 ).__codexhostWebSettingsV1 = {
   mount,
   openReleaseAnnouncement,
+  openAnnualReportPrompt,
+  openAnnualReport,
   focusConnectionsAgent: requestConnectionsPageFocus,
 };

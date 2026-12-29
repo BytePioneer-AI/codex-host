@@ -22,6 +22,7 @@ export interface SidebarAccountBarProps {
   readonly updateAvailable: boolean;
   readonly readyVersion: string | null;
   readonly onOpenAccount: () => void;
+  readonly onOpenAnnualReport?: () => void;
   readonly onOpenRemoteAccess: () => void;
   readonly onOpenSettings: () => void;
   readonly trailing?: ReactNode;
@@ -78,6 +79,7 @@ export function SidebarAccountBar({
   updateAvailable,
   readyVersion,
   onOpenAccount,
+  onOpenAnnualReport,
   onOpenRemoteAccess,
   onOpenSettings,
   trailing,
@@ -133,6 +135,35 @@ export function SidebarAccountBar({
       </Tooltip>
 
       <div className={css.actions}>
+        {onOpenAnnualReport ? (
+          <Tooltip disabled={settingsOpen} label={t("annualReport.tooltip")} side="top" align="end">
+            <button
+              type="button"
+              className={css.annualButton}
+              data-sidebar-annual-report=""
+              aria-label={t("annualReport.tooltip")}
+              onClick={onOpenAnnualReport}
+            >
+              <svg
+                className={css.annualIcon}
+                viewBox="0 0 16 16"
+                width="13"
+                height="13"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.45"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M2.5 5.2A1.2 1.2 0 0 1 3.7 4h8.6a1.2 1.2 0 0 1 1.2 1.2v1.3a1.5 1.5 0 0 0 0 3v1.3a1.2 1.2 0 0 1-1.2 1.2H3.7a1.2 1.2 0 0 1-1.2-1.2V9.5a1.5 1.5 0 0 0 0-3V5.2Z" />
+                <path d="M9.5 4.4v7.2" strokeDasharray="1.5 1.8" />
+              </svg>
+              <span className={css.annualLabel}>{t("annualReport.button")}</span>
+            </button>
+          </Tooltip>
+        ) : null}
+
         {trailing}
 
         <Tooltip disabled={settingsOpen} label={t("remoteAccess")} side="top" align="end">

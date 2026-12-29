@@ -99,6 +99,8 @@ import {
   WORKTREE_STORAGE_SETTINGS_SET_METHOD,
   worktreeStorageSettingsSetParamsSchema,
   ANNUAL_REPORT_METHOD,
+  ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
+  ANNUAL_REPORT_PROMPT_GET_METHOD,
   annualReportParamsSchema,
   USAGE_STATISTICS_METHOD,
   usageStatisticsParamsSchema,
@@ -154,6 +156,7 @@ import {
 } from "./release-announcement.js";
 import { handleProductTelemetryRequest, type HostProductTelemetry } from "./product-telemetry.js";
 import { AnnualReportService } from "./annual-report.js";
+import { HostAnnualReportPrompt, handleAnnualReportPromptRequest } from "./annual-report-prompt.js";
 import type { UsageStatistics } from "./usage-statistics.js";
 import { handleWebConnectDevicesRequest } from "./web-connect-devices.js";
 import { readFile } from "node:fs/promises";
@@ -337,6 +340,7 @@ function shouldPrepareAuthSessionInterrupt(
  */
 export class DesktopControlRequests {
   readonly #host: DesktopControlRequestHost;
+  #annualReportPrompt: HostAnnualReportPrompt | undefined;
   readonly #migrationCatalogs = new WeakMap<
     HarnessAdapter,
     { catalog: HarnessModelCatalog; until: number }
@@ -365,6 +369,11 @@ export class DesktopControlRequests {
 
   constructor(host: DesktopControlRequestHost) {
     this.#host = host;
+  }
+
+  #getAnnualReportPrompt(): HostAnnualReportPrompt {
+    this.#annualReportPrompt ??= new HostAnnualReportPrompt(this.#host.environment);
+    return this.#annualReportPrompt;
   }
 
   /** Returns false when `request` is not a control request, leaving it to Thread routing. */
@@ -696,6 +705,35 @@ export class DesktopControlRequests {
         this.#host.diagnose(error);
         await this.#host.writeJson(rpcError(request, -32000, errorMessage(error)));
       }
+      return true;
+    }
+    if (
+      request.method === ANNUAL_REPORT_PROMPT_GET_METHOD ||
+      request.method === ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD
+    ) {
+      this.#host.dispatchReply(request, async () => {
+        const reply = await handleAnnualReportPromptRequest(
+          this.#getAnnualReportPrompt(),
+          request,
+          async () => {
+            const statistics = this.#host.usageStatistics;
+            const service =
+              this.#host.annualReport ??
+              (statistics
+                ? new AnnualReportService({
+                    usageStatistics: statistics,
+                    dataDirectory: defaultModelPriceDirectory(this.#host.environment),
+                    diagnose: (message) => this.#host.diagnose(message),
+                  })
+                : undefined);
+            if (!service) return undefined;
+            await this.#host.waitForPlugins();
+            this.#host.attachUsageStatistics();
+            return service;
+          },
+        );
+        await this.#host.writeJson(reply);
+      });
       return true;
     }
     if (isModelPriceOverridesMethod(request.method)) {

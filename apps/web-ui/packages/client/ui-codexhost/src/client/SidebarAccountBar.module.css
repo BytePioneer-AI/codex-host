@@ -90,6 +90,65 @@
   gap: 2px;
 }
 
+.annualButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  margin: 0 2px 0 0;
+  padding: 0 8px;
+  border: 1px solid light-dark(rgb(184 128 54 / 34%), rgb(244 211 140 / 30%));
+  border-radius: var(--dsw-radius-pill);
+  background: light-dark(#fbf1dc, rgb(244 211 140 / 13%));
+  color: light-dark(#764917, #f4d38c);
+  font: var(--dsw-font-xxs-12);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.annualButton:hover {
+  background: light-dark(#f6e6c2, rgb(244 211 140 / 22%));
+  border-color: light-dark(rgb(184 128 54 / 54%), rgb(244 211 140 / 48%));
+  transform: translateY(-0.5px);
+}
+
+.annualButton:active {
+  transform: translateY(0);
+}
+
+.annualButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color);
+  outline-offset: 1px;
+}
+
+.annualIcon {
+  flex: none;
+}
+
+.annualLabel {
+  line-height: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .annualButton {
+    transition: none;
+  }
+
+  .annualButton:hover {
+    transform: none;
+  }
+}
+
 .iconButton {
   flex: none;
   width: 30px;

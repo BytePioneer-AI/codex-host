@@ -1,11 +1,16 @@
 import { z } from "zod";
 import { roleAvatarSchema, roleAccentColorSchema, roleSlugSchema } from "./agent-role.js";
+import {
+  ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD,
+  ANNUAL_REPORT_PROMPT_GET_METHOD,
+} from "./web-constants.js";
 
 /**
  * Machine-wide calendar-year annual report ("CodexHost Annual Journal") aggregating native
  * usage statistics alongside local CodexHost multi-agent orchestration and timing records.
  */
 export const ANNUAL_REPORT_METHOD = "codexhost/usage/annual-report/get";
+export { ANNUAL_REPORT_PROMPT_GET_METHOD, ANNUAL_REPORT_PROMPT_ACKNOWLEDGE_METHOD };
 
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const nonNegNumber = z.number().finite().min(0);
@@ -279,3 +284,46 @@ export const annualReportResultSchema = z.object({
 });
 
 export type AnnualReportResult = z.infer<typeof annualReportResultSchema>;
+
+const annualReportYearSchema = z.number().int().min(2020).max(2100);
+const annualReportTimeZoneSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine((value) => {
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: value });
+      return true;
+    } catch {
+      return false;
+    }
+  }, "Unsupported annual report timezone");
+
+export const annualReportPromptGetParamsSchema = z.strictObject({
+  year: annualReportYearSchema.optional(),
+  timeZone: annualReportTimeZoneSchema.optional(),
+});
+export type AnnualReportPromptGetParams = z.infer<typeof annualReportPromptGetParamsSchema>;
+
+export const annualReportPromptGetResultSchema = z.object({
+  year: annualReportYearSchema,
+  shouldPrompt: z.boolean(),
+  acknowledged: z.boolean(),
+  hasData: z.boolean(),
+  pending: z.boolean().optional(),
+});
+export type AnnualReportPromptGetResult = z.infer<typeof annualReportPromptGetResultSchema>;
+
+export const annualReportPromptAcknowledgeParamsSchema = z.strictObject({
+  year: annualReportYearSchema,
+});
+export type AnnualReportPromptAcknowledgeParams = z.infer<
+  typeof annualReportPromptAcknowledgeParamsSchema
+>;
+
+export const annualReportPromptAcknowledgeResultSchema = z.object({
+  acknowledged: z.boolean(),
+});
+export type AnnualReportPromptAcknowledgeResult = z.infer<
+  typeof annualReportPromptAcknowledgeResultSchema
+>;

@@ -278,6 +278,7 @@ export async function releaseInjectedText(input: {
 export function withoutInjectedText(
   input: HostTextInput[],
   prefix: InjectedTurnPrefix | undefined,
+  options?: { readonly requireParagraphBoundary?: boolean | undefined },
 ): HostTextInput[] {
   const first = input[0];
   if (!prefix || !first || first.text.length < prefix.length) return input;
@@ -310,6 +311,12 @@ export function withoutInjectedText(
     );
     if (start === undefined) return input;
   }
+  if (
+    options?.requireParagraphBoundary &&
+    !first.text.slice(start, start + prefix.length).endsWith("\n\n")
+  ) {
+    return input;
+  }
   const remaining = first.text.slice(0, start) + first.text.slice(start + prefix.length);
   return remaining ? [{ ...first, text: remaining }, ...input.slice(1)] : input.slice(1);
 }
@@ -334,8 +341,10 @@ export function withoutMatchingInjectedText(
   }
   for (const candidate of prefixes) {
     if (candidate === exact || candidate.hideInput) continue;
-    const stripped = withoutInjectedText(input, candidate);
-    // Never let a cross-turn fallback drop the entire user input (also guards legacy hideInput records).
+    // Non-hidden host preambles always terminate with "\n\n"; requiring that boundary and
+    // non-empty remaining input keeps legacy hideInput records (without `hideInput: true`)
+    // from truncating or dropping another Turn's message.
+    const stripped = withoutInjectedText(input, candidate, { requireParagraphBoundary: true });
     if (stripped !== input && stripped.length > 0) return stripped;
   }
   return input;

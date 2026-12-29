@@ -645,8 +645,9 @@ describe("sidebar-browser-prompt", () => {
     const prefixedText = [{ type: "text" as const, text: `${resumeText} Also check tests.` }];
     expect(withoutMatchingInjectedText(prefixedText, ordinaryTurnId, recorded)).toBe(prefixedText);
 
-    // Legacy persisted hideInput records (without hideInput: true) also cannot wipe another Turn.
+    // Legacy persisted hideInput records (without hideInput: true) also cannot wipe or truncate another Turn.
     const legacy = [{ ...recorded[0]!, hideInput: undefined }];
     expect(withoutMatchingInjectedText(sameText, ordinaryTurnId, legacy)).toBe(sameText);
+    expect(withoutMatchingInjectedText(prefixedText, ordinaryTurnId, legacy)).toBe(prefixedText);
   });
 });

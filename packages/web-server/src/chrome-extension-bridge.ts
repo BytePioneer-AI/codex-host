@@ -80,7 +80,7 @@ export interface ChromeExtensionBridgeOptions {
   readonly serverMode?: "unix" | "tcp" | undefined;
   readonly socketPath?: string | undefined;
   readonly connectFilePath?: string | undefined;
-  readonly heartbeatIntervalMs?: number | undefined;
+  readonly idleMs?: number | undefined;
   readonly initialIdleDetachMode?: ChromeExtensionIdleDetachMode | undefined;
   readonly launcherExecutable?: string | undefined;
   readonly onQueueSessionMessage?:
@@ -107,7 +107,7 @@ export class ChromeExtensionBridge {
       mode: options.serverMode,
       socketPath: options.socketPath,
       connectFilePath: options.connectFilePath,
-      heartbeatIntervalMs: options.heartbeatIntervalMs,
+      idleMs: options.idleMs,
       events: {
         onConnect: (conn) => void this.handleConnect(conn),
         onDisconnect: (conn) => void this.handleDisconnect(conn),
@@ -614,8 +614,13 @@ export class ChromeExtensionBridge {
       await this.teardownRuntime(previous);
     }
 
+    if (!conn.alive || this.closed) return;
     const relay = new ChromeExtensionCdpRelay(conn);
     await relay.start();
+    if (this.closed || this.server.getConnection(conn.instanceId) !== conn) {
+      await relay.close();
+      return;
+    }
     const runtime: ConnectedExtensionRuntime = {
       conn,
       relay,
@@ -628,7 +633,7 @@ export class ChromeExtensionBridge {
     };
     this.runtimes.set(conn.instanceId, runtime);
     if (this.webAppUrl) {
-      conn.sendStateSync({ webAppUrl: this.webAppUrl });
+      conn.notify("bridge.syncState", { webAppUrl: this.webAppUrl });
     }
     this.emitStatusChanged();
 
@@ -847,6 +852,7 @@ export class ChromeExtensionBridge {
       "collabTab" | "createdByAgent" | "boundThreadId" | "boundAgentLabel" | "originHostId"
     >,
   ): Promise<SidebarBrowserTab | undefined> {
+    if (this.closed || !runtime.conn.alive) return undefined;
     const tabKey = formatChromeExtensionTabKey(runtime.conn.instanceId, tabId);
     const inflight = runtime.mountingByTabKey.get(tabKey);
     if (inflight) return await inflight;
@@ -894,10 +900,12 @@ export class ChromeExtensionBridge {
     for (const timer of runtime.idleDetachTimers.values()) clearTimeout(timer);
     runtime.idleDetachTimers.clear();
     runtime.lastControlModeByTab.clear();
-    for (const [tabKey, overlay] of runtime.overlaysByTabKey) {
+    // Release every old tab key before yielding to a replacement connection.
+    const closing = [...runtime.overlaysByTabKey].map(([tabKey, overlay]) => {
       overlay.dispose();
-      await this.options.browser.closeTab(tabKey).catch(() => undefined);
-    }
+      return this.options.browser.closeTab(tabKey).catch(() => undefined);
+    });
+    await Promise.all(closing);
     runtime.overlaysByTabKey.clear();
     runtime.pagesByTabId.clear();
     await runtime.relay.close().catch(() => undefined);

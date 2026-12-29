@@ -34,7 +34,7 @@ function sharedTabUrls(endpoint: string, origin?: string): Promise<string[] | "r
 
 test("the relay never discloses its endpoint secret or shared tabs over HTTP", async (t) => {
   const endpoint = await startRelay(t);
-  for (const path of ["/json/version", "/json/list", "/json", "/"]) {
+  for (const path of ["/json/version", "/json/list", "/json", "/", endpoint.pathname]) {
     const response = await fetch(`http://${endpoint.host}${path}`);
     const body = await response.text();
     assert.equal(response.status, 404, path);
@@ -44,6 +44,10 @@ test("the relay never discloses its endpoint secret or shared tabs over HTTP", a
 
 test("only a non-browser client holding the secret can drive the relay", async (t) => {
   const endpoint = await startRelay(t);
+  const other = await startRelay(t);
+  assert.notEqual(endpoint.pathname, other.pathname);
+  assert.equal(await sharedTabUrls(`ws://${other.host}${endpoint.pathname}`), "refused");
+  assert.equal(await sharedTabUrls(endpoint.href, "null"), "refused");
   assert.deepEqual(await sharedTabUrls(endpoint.href), ["https://mail.example/inbox"]);
   assert.equal(await sharedTabUrls(endpoint.href, "https://evil.example"), "refused");
   assert.equal(

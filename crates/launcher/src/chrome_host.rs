@@ -264,14 +264,20 @@ fn detect_host_browser_id() -> &'static str {
     "unknown"
 }
 
+fn notification(method: &str, params: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "method": method, "params": params })
+}
+
 fn send_host_offline(reason: &str) {
     let mut stdout = io::stdout().lock();
-    let payload = json!({
-        "type": "host_offline",
-        "hostVersion": HOST_VERSION,
-        "hostPid": std::process::id(),
-        "reason": reason,
-    });
+    let payload = notification(
+        "host.offline",
+        json!({
+            "hostVersion": HOST_VERSION,
+            "hostPid": std::process::id(),
+            "reason": reason,
+        }),
+    );
     let _ = write_json_frame(&mut stdout, &payload);
 }
 
@@ -289,21 +295,26 @@ where
     F: FnOnce() + Send + 'static,
 {
     if let Some(token) = auth_token {
-        write_json_frame(&mut ipc_writer, &json!({ "type": "auth", "token": token }))
-            .map_err(|err| format!("auth handshake failed: {err}"))?;
+        write_json_frame(
+            &mut ipc_writer,
+            &notification("host.authenticate", json!({ "token": token })),
+        )
+        .map_err(|err| format!("auth handshake failed: {err}"))?;
     }
 
     let browser_id = detect_host_browser_id();
     write_json_frame(
         &mut ipc_writer,
-        &json!({
-            "type": "hostInfo",
-            "hostVersion": HOST_VERSION,
-            "hostBrowserId": browser_id,
-            "hostPid": std::process::id(),
-        }),
+        &notification(
+            "host.identify",
+            json!({
+                "hostVersion": HOST_VERSION,
+                "hostBrowserId": browser_id,
+                "hostPid": std::process::id(),
+            }),
+        ),
     )
-    .map_err(|err| format!("hostInfo handshake failed: {err}"))?;
+    .map_err(|err| format!("host.identify failed: {err}"))?;
 
     let browser_closed = Arc::new(AtomicBool::new(false));
     let browser_closed_for_ipc = Arc::clone(&browser_closed);
@@ -389,7 +400,7 @@ fn main() {
 }
 
 #[cfg(test)]
-mod tests {
+mod chrome_host_tests {
     use super::*;
     use std::io::Cursor;
 
@@ -426,13 +437,18 @@ mod tests {
     #[test]
     fn round_trips_native_length_prefixed_frames() {
         let mut wire = Vec::new();
-        let payload = br#"{"type":"hello","version":"1.0.0"}"#;
-        write_frame(&mut wire, payload).expect("write should succeed");
+        let offline = notification("host.offline", json!({ "reason": "closed" }));
+        write_json_frame(&mut wire, &offline).expect("write should succeed");
         let mut cursor = Cursor::new(wire);
         let decoded = read_frame(&mut cursor)
             .expect("read should succeed")
             .expect("frame should exist");
-        assert_eq!(decoded, payload);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&decoded).unwrap(),
+            json!({
+                "jsonrpc": "2.0", "method": "host.offline", "params": { "reason": "closed" }
+            })
+        );
         assert_eq!(
             read_frame(&mut cursor).expect("eof should return none"),
             None

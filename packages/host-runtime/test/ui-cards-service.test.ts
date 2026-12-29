@@ -8,6 +8,7 @@ import { MappingStore } from "@codexhost/mapping-store";
 import {
   GROUPS_DELETE_METHOD,
   UI_CARDS_CAPABILITY,
+  UI_CARD_SPEC_LIMITS,
   UI_CARDS_DISMISS_METHOD,
   UI_CARDS_GET_METHOD,
   UI_CARDS_LIST_METHOD,
@@ -718,12 +719,15 @@ describe("UiCardsService", () => {
       service.submitCard(passiveCard.cardId, { kind: "spec", state: { count: 4 } }),
     ).rejects.toThrow(/Passive spec UI card .* does not accept submissions/u);
 
-    // 4. Reject over-limit & unsafe payloads (>100 nodes, depth >6, >128KiB, >60 chart points,
-    //    >12 table columns, prototype keys, disallowed expression functions)
-    const tooManyNodes: UiCardSpecNode[] = Array.from({ length: 101 }, (_, i) => ({
-      type: "text",
-      content: `Node ${i}`,
-    }));
+    // 4. Reject over-limit & unsafe payloads (>120 nodes, depth >8, >192KiB, >72 chart points,
+    //    >16 table columns, prototype keys, disallowed expression functions)
+    const tooManyNodes: UiCardSpecNode[] = Array.from(
+      { length: UI_CARD_SPEC_LIMITS.maxNodes + 1 },
+      (_, i) => ({
+        type: "text",
+        content: `Node ${i}`,
+      }),
+    );
     await expect(
       service.createSpecCard({
         threadId: "thread-spec-1",
@@ -731,10 +735,10 @@ describe("UiCardsService", () => {
         interactionMode: "passive",
         nodes: tooManyNodes,
       }),
-    ).rejects.toThrow(/100 nodes/u);
+    ).rejects.toThrow(new RegExp(`${UI_CARD_SPEC_LIMITS.maxNodes} nodes`, "u"));
 
     let deepNode: UiCardSpecNode = { type: "text", content: "leaf" };
-    for (let d = 0; d < 6; d += 1) {
+    for (let d = 0; d < UI_CARD_SPEC_LIMITS.maxNestingDepth; d += 1) {
       deepNode = { type: "stack", direction: "vertical", children: [deepNode] };
     }
     await expect(
@@ -744,16 +748,16 @@ describe("UiCardsService", () => {
         interactionMode: "passive",
         nodes: [deepNode],
       }),
-    ).rejects.toThrow(/nesting depth of 6/u);
+    ).rejects.toThrow(new RegExp(`nesting depth of ${UI_CARD_SPEC_LIMITS.maxNestingDepth}`, "u"));
 
     await expect(
       service.createSpecCard({
         threadId: "thread-spec-1",
         title: "Oversized",
         interactionMode: "passive",
-        nodes: [{ type: "text", content: "x".repeat(130 * 1024) }],
+        nodes: [{ type: "text", content: "x".repeat(UI_CARD_SPEC_LIMITS.maxPayloadBytes + 1024) }],
       }),
-    ).rejects.toThrow(/131072 UTF-8 bytes/u);
+    ).rejects.toThrow(new RegExp(`${UI_CARD_SPEC_LIMITS.maxPayloadBytes} UTF-8 bytes`, "u"));
 
     await expect(
       service.createSpecCard({
@@ -764,11 +768,14 @@ describe("UiCardsService", () => {
           {
             type: "chart",
             chartType: "bar",
-            data: Array.from({ length: 61 }, (_, i) => ({ label: `P${i}`, value: i })),
+            data: Array.from({ length: UI_CARD_SPEC_LIMITS.maxChartPoints + 1 }, (_, i) => ({
+              label: `P${i}`,
+              value: i,
+            })),
           },
         ],
       }),
-    ).rejects.toThrow(/60/u);
+    ).rejects.toThrow(new RegExp(`${UI_CARD_SPEC_LIMITS.maxChartPoints}`, "u"));
 
     await expect(
       service.createSpecCard({

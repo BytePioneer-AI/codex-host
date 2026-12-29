@@ -572,6 +572,7 @@
   "uiCards.group.replyTarget": "Submits to @{name}",
   "uiCards.html.fullscreen": "Fullscreen",
   "uiCards.html.openInStageNotice": "Expanded in wide view",
+  "uiCards.html.reloadPreview": "Reload interactive preview",
   "uiCards.html.reset": "Reset",
   "uiCards.loading": "Loading preview…",
   "uiCards.notFound": "This card is no longer available.",

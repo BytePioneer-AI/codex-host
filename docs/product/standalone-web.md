@@ -988,7 +988,7 @@ Web 侧栏在服务器浏览器中打开页面，因此 `localhost` 指向运行
 
 ### 本机 Chrome 扩展桥接与原生侧边栏
 
-当需要复用用户真实 Chromium 浏览器（Chrome / Edge / Brave / Arc / Dia / Vivaldi 等）里的已登录会话或现有标签页时，可加载仓库内 `apps/chrome-extension` MV3 扩展，通过原生消息宿主 `codexhost-chrome-host`（`dev.codexhost.browser`）与本地 Web 服务建立 IPC 连接，并经本地 CDP WebSocket 中继接入既有 Playwright 控制栈：
+当需要复用用户真实 Chromium 浏览器（Chrome / Edge / Brave / Arc / Dia / Vivaldi 等）里的已登录会话或现有标签页时，可加载随安装包发行的 `app/chrome-extension`（源码位于 `apps/chrome-extension`）MV3 扩展，通过 `libexec/codexhost-chrome-host` 原生消息宿主（`dev.codexhost.browser`）与本地 Web 服务建立 IPC 连接，并经本地 CDP WebSocket 中继接入既有 Playwright 控制栈：
 
 - **统一 CLI 与能力复用**：`codexhost browser` 全部二级命令（`snapshot`、`run`、`dialog`、`console`、`network`、`screenshot`、`run-code`、`handoff`）直接复用同一套实现；默认仍操作内置侧边栏浏览器，指定 `codexhost browser open <url> --target chrome` 或对 `chrome:<instanceId>:<tabId>` 标签操作时透明路由到本机 Chrome。
 - **空闲自动断开调试（Idle Detach）**：支持 `immediate`、`60s`（默认）、`5m` 和 `manual` 四档策略；Agent 释放控制进入空闲并到达阈值后自动 `chrome.debugger.detach` 收起浏览器顶部调试横幅，下一条命令到来时毫秒级重新 attach，无需人工干预。

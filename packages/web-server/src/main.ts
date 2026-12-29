@@ -1586,7 +1586,7 @@ const sidebarBrowserStack = await createSidebarBrowserMainStack(
   peerPortForwardClient,
   (id) => remoteSessions.resolveDraftCanonicalId(id).hostId,
   auth ? { data, connections } : undefined,
-  { deferBridgeStart: true, realtime: chHost.realtime, chHost },
+  { deferBridgeStart: true, realtime: chHost.realtime, chHost, launcherExecutable: launcher },
 );
 server.on("upgrade", (request, socket, head) => {
   const path = (request.url ?? "").split("?")[0];

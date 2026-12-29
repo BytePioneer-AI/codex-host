@@ -185,6 +185,7 @@
   "createWorkspace.startWithoutFolder": "Start without a folder",
   "createWorkspace.submit": "Create workspace",
   "createWorkspace.submitProjectless": "Start chat",
+  "createWorkspace.switchDrive": "Switch drive",
   "createWorkspace.switchHost": "Switch host",
   "createWorkspace.switchToLocal": "Switch to This computer",
   "createWorkspace.thisComputer": "This computer",

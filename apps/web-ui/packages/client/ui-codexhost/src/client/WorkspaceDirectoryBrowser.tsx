@@ -15,15 +15,19 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { HardDriveIcon } from "@hugeicons/core-free-icons";
 import {
   Button,
+  IconChevronDownOutlineRegular,
   IconChevronRightOutlineRegular,
   IconCloseOutlineRegular,
   IconEditOutlineRegular,
   IconFolderCloseRegular,
   IconPlusOutlineRegular,
+  Menu,
   StateDot,
   Tooltip,
+  UiIcon,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
 import {
@@ -69,6 +73,7 @@ export function WorkspaceDirectoryBrowser({
   const [dirsLoading, setDirsLoading] = useState(false);
   const [dirsError, setDirsError] = useState<string | null>(null);
   const [showHidden, setShowHidden] = useState(false);
+  const [driveMenuOpen, setDriveMenuOpen] = useState(false);
 
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
@@ -117,6 +122,7 @@ export function WorkspaceDirectoryBrowser({
     setNewFolderName("");
     setCreateFolderError(null);
     setShowHidden(false);
+    setDriveMenuOpen(false);
     void loadDirectory(initialPath || undefined);
     return () => {
       abortRef.current?.abort();
@@ -126,6 +132,10 @@ export function WorkspaceDirectoryBrowser({
 
   const currentPath = listing?.path ?? "";
   const pathSegments = useMemo(() => splitDirectoryPathSegments(currentPath), [currentPath]);
+  const rootSegment = pathSegments.segments[0];
+  const rootDrive = rootSegment?.path.toUpperCase();
+  const drives = listing?.drives ?? [];
+  const canSwitchDrive = rootSegment !== undefined && drives.some((drive) => drive !== rootDrive);
 
   useLayoutEffect(() => {
     const el = breadcrumbsRef.current;
@@ -262,6 +272,42 @@ export function WorkspaceDirectoryBrowser({
           </form>
         ) : (
           <>
+            {canSwitchDrive && (
+              <Menu
+                open={driveMenuOpen}
+                onClose={() => setDriveMenuOpen(false)}
+                portal
+                align="start"
+                items={drives.map((drive) => ({
+                  id: drive,
+                  label: drive.replace(/\\$/u, ""),
+                  icon: <UiIcon icon={HardDriveIcon} size={14} />,
+                }))}
+                selectedId={rootDrive}
+                onSelect={(drive) => {
+                  setDriveMenuOpen(false);
+                  void loadDirectory(drive);
+                }}
+                anchor={
+                  <button
+                    type="button"
+                    className={clsx(
+                      css.crumbBtn,
+                      css.driveTrigger,
+                      pathSegments.segments.length === 1 && css.crumbCurrent,
+                    )}
+                    aria-label={`${t("createWorkspace.switchDrive")} ${rootSegment.name}`}
+                    aria-haspopup="menu"
+                    aria-expanded={driveMenuOpen}
+                    disabled={busy || dirsLoading}
+                    onClick={() => setDriveMenuOpen((prev) => !prev)}
+                  >
+                    {rootSegment.name}
+                    <IconChevronDownOutlineRegular size={11} />
+                  </button>
+                }
+              />
+            )}
             <div
               ref={breadcrumbsRef}
               className={css.breadcrumbs}
@@ -281,6 +327,7 @@ export function WorkspaceDirectoryBrowser({
               }}
             >
               {pathSegments.segments.map((segment, index) => {
+                if (canSwitchDrive && index === 0) return null;
                 const isLast = index === pathSegments.segments.length - 1;
                 const prevIsSlashRoot = index === 1 && pathSegments.segments[0]?.name === "/";
                 const showSep = index > 0 && !prevIsSlashRoot;

@@ -65,6 +65,7 @@
   "createWorkspace.startWithoutFolder": "폴더 없이 시작",
   "createWorkspace.submit": "작업 공간 만들기",
   "createWorkspace.submitProjectless": "대화 시작",
+  "createWorkspace.switchDrive": "드라이브 전환",
   "createWorkspace.switchHost": "호스트 전환",
   "createWorkspace.switchToLocal": "이 컴퓨터로 전환",
   "createWorkspace.thisComputer": "이 컴퓨터",

@@ -186,6 +186,11 @@ it("browses and creates folders and workspaces outside the peer home directory",
   assert.equal(home.path, root);
   assert.equal((await list("")).path, root);
   assert.equal(home.parentPath, fixture);
+  if (process.platform === "win32") {
+    assert.ok(home.drives?.includes(parse(root).root.toUpperCase()));
+  } else {
+    assert.equal(home.drives, undefined);
+  }
   assert.ok(home.entries.some((entry) => entry.path === link));
   assert.equal((await list(link)).path, link);
   assert.equal((await list(outside)).parentPath, fixture);

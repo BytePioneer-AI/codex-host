@@ -65,6 +65,7 @@
   "createWorkspace.startWithoutFolder": "Iniciar sin carpeta",
   "createWorkspace.submit": "Crear espacio",
   "createWorkspace.submitProjectless": "Iniciar chat",
+  "createWorkspace.switchDrive": "Cambiar unidad",
   "createWorkspace.switchHost": "Cambiar Host",
   "createWorkspace.switchToLocal": "Cambiar a Este equipo",
   "createWorkspace.thisComputer": "Este equipo",

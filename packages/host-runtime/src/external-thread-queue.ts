@@ -167,8 +167,12 @@ export class ExternalThreadQueue {
   ): ExternalQueuedSubmission {
     input = restoreExternalSkillInput(input);
     if (presentationInput) presentationInput = restoreExternalSkillInput(presentationInput);
+    const existingState = this.#states.get(threadId);
     if (clientUserMessageId) {
-      const existing = this.#receipts.get(this.#receiptKey(threadId, clientUserMessageId));
+      // Pending items outlive the bounded in-memory receipt cache, including across restarts.
+      const existing =
+        this.#receipts.get(this.#receiptKey(threadId, clientUserMessageId)) ??
+        existingState?.items.find((item) => item.clientUserMessageId === clientUserMessageId);
       if (existing) {
         if (
           !sameInput(existing.input, input) ||
@@ -178,7 +182,6 @@ export class ExternalThreadQueue {
         return structuredClone(existing);
       }
     }
-    const existingState = this.#states.get(threadId);
     if ((existingState?.items.length ?? 0) >= MAX_QUEUED_SUBMISSIONS)
       throw new Error("External Thread queue is full");
     const item: ExternalQueuedSubmission = {

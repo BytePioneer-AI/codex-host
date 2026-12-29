@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { it } from "node:test";
 import * as c from "@codexhost/shared-contracts";
 import { ChFileInputs } from "../src/ch-file-inputs.ts";
+import { ChSessions } from "../src/ch-sessions.ts";
 import {
   readVerifiedAttachmentFile,
   servePeerAttachments,
@@ -24,11 +25,13 @@ import {
 } from "../src/peer-attachments-http.ts";
 import { peerEndpoint } from "../src/peer-manifest.ts";
 import { DataDir } from "../src/store.ts";
-import { RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
+import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import { WebFiles } from "../src/web-files.ts";
 import { WebImages, WEB_IMAGE_LIMITS } from "../src/web-images.ts";
 import { Workspaces } from "../src/workspaces.ts";
+import { FakeChHost } from "./support/ch-host.ts";
 import { PNG } from "./support/image.ts";
+import { nativeCodex } from "./support/native-codex.ts";
 
 const PNG_BYTES = Buffer.from(PNG, "base64");
 
@@ -106,6 +109,71 @@ it("advertises attachments capability in manifest only when enabled", async (t) 
     ),
   );
   assert.deepEqual(enabledManifest.capabilities, { attachments: 1 });
+});
+
+it("delivers peer image receipts as local images only for native Codex group wakes", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "peer-group-images-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const images = new WebImages(data);
+  const files = new WebFiles(data, images);
+  const host = nativeCodex(new FakeChHost());
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(data, root, true),
+    new EventHub(root),
+    images,
+    files,
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  const srv = await startAttachmentServer({ sessions, files, images, rpc });
+  t.after(() => srv.close());
+
+  for (const [threadId, requestId, mode, expectImage] of [
+    ["native-group", `group-wake:${randomUUID()}`, undefined, true],
+    ["native-direct", randomUUID(), undefined, false],
+    ["native-queue", `group-wake:${randomUUID()}`, "queue", false],
+    ["external-group", `group-wake:${randomUUID()}`, undefined, false],
+  ] as const) {
+    host.add(threadId, root);
+    const upload = await fetch(
+      `${srv.origin}/api/peer/v1/uploads?threadId=${threadId}&name=photo.png&imageMediaType=image%2Fpng`,
+      { method: "POST", headers: { "content-type": "application/octet-stream" }, body: PNG_BYTES },
+    );
+    const receipt = c.remotePeerUploadResultSchema.parse(await upload.json());
+    assert.ok(receipt.ok);
+    const response = await fetch(`${srv.origin}/api/peer/v1/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        threadId,
+        requestId,
+        mode,
+        content: [
+          { type: "text", text: "Describe the image" },
+          { type: "file", receiptId: receipt.value.receiptId },
+        ],
+      }),
+    });
+    assert.ok(c.remotePeerPromptResultSchema.parse(await response.json()).ok);
+    const sent = host.requests.find(
+      (r) => r.method === "turn/start" && r.params.clientUserMessageId === requestId,
+    );
+    assert.ok(sent);
+    const input = sent.params.input as Array<{ type: string; text?: string; path?: string }>;
+    assert.match(input[0]?.text ?? "", /Describe the image/);
+    assert.deepEqual(
+      input.map((part) => part.type),
+      expectImage ? ["text", "localImage"] : ["text"],
+    );
+    if (expectImage) {
+      const path = input[1]?.path;
+      assert.ok(path);
+      assert.equal(images.idForPath(path), receipt.value.file.attachmentId);
+    }
+  }
 });
 
 it("handles uploads, scope binding, prompt dispatch, and validation errors", async (t) => {

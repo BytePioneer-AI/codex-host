@@ -634,6 +634,66 @@
   background: var(--arsm-accent-soft);
 }
 
+/* First-time personal domain milestone banner + celebratory fireworks overlay */
+.ar-share-fireworks {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 70;
+}
+
+.ar-share-milestone {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 13px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgb(252 238 192 / 78%), rgb(250 226 196 / 62%));
+  border: 1px solid rgb(212 159 53 / 46%);
+  color: #3d2807;
+  animation: ar-milestone-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ar-share-backdrop[data-ar-theme="night"] .ar-share-milestone {
+  background: linear-gradient(135deg, rgb(240 202 114 / 18%), rgb(220 112 56 / 14%));
+  border-color: rgb(240 202 114 / 42%);
+  color: #fdf3dc;
+}
+
+@keyframes ar-milestone-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ar-share-milestone__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.35;
+}
+
+.ar-share-milestone__domain {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 900;
+}
+
+.ar-share-milestone__desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.48;
+  opacity: 0.88;
+}
+
 .ar-share-loading {
   display: flex;
   align-items: center;

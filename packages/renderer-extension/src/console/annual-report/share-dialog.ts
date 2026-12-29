@@ -5,28 +5,42 @@
  * claiming a personal subdomain inline when the user has not claimed one yet.
  */
 
-import {
-  ARTIFACT_SHARE_RESERVED_SUBDOMAINS,
-  normalizeArtifactShareSubdomain,
-  type AnnualReportClassification,
-  type AnnualReportResult,
-  type ArtifactDetail,
-  type ArtifactShareOfficialProfile,
-  type ArtifactSharePublishResult,
-  type ArtifactShareRecord,
-  type ArtifactShareStatusResult,
+import type {
+  AnnualReportClassification,
+  AnnualReportResult,
+  ArtifactDetail,
+  ArtifactShareOfficialProfile,
+  ArtifactSharePublishResult,
+  ArtifactShareRecord,
+  ArtifactShareStatusResult,
 } from "@codexhost/shared-contracts";
 
 import { h } from "../dom.js";
 import { fill } from "../usage/format.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
 import { buildAnnualReportShareHtml } from "./export-share-html.js";
+import {
+  extractCustomPathFromUrl,
+  formatSubdomainHint,
+  isPathConflictError,
+  isSubdomainTakenError,
+  launchCelebrationFireworks,
+  readStoredAnnualArtifact,
+  suggestSubdomainFromEmail,
+  validateAnnualSubdomainInput,
+  writeClipboardText,
+  writeStoredAnnualArtifact,
+  type StoredAnnualArtifactRef,
+} from "./share-effects.js";
+export {
+  suggestSubdomainFromEmail,
+  validateAnnualSubdomainInput,
+  type SubdomainCheckResult,
+} from "./share-effects.js";
 import type { AnnualReportFormatContext, AnnualReportPrivacy, AnnualReportTheme } from "./model.js";
 
-const SHARE_STORAGE_KEY = "codexhost.annualReport.artifactShare.v1";
 const DEFAULT_BASE_DOMAIN = "chost.page";
 const DEFAULT_SHARE_TTL_DAYS = 30 as const;
-const RESERVED_SUBDOMAINS = new Set<string>(ARTIFACT_SHARE_RESERVED_SUBDOMAINS);
 
 export interface AnnualReportShareTransport {
   getShareStatus(artifactId?: string, signal?: AbortSignal): Promise<ArtifactShareStatusResult>;
@@ -98,112 +112,6 @@ export interface OpenAnnualShareOverlayOptions {
   readonly onClose?: () => void;
 }
 
-interface StoredAnnualArtifactRef {
-  readonly artifactId: string;
-  readonly version: number;
-}
-
-function readStoredAnnualArtifact(year: number): StoredAnnualArtifactRef | null {
-  try {
-    const raw = globalThis.localStorage?.getItem(SHARE_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const entry = parsed[String(year)];
-    if (
-      entry &&
-      typeof entry === "object" &&
-      typeof (entry as { artifactId?: unknown }).artifactId === "string" &&
-      typeof (entry as { version?: unknown }).version === "number"
-    ) {
-      return {
-        artifactId: (entry as { artifactId: string }).artifactId,
-        version: (entry as { version: number }).version,
-      };
-    }
-  } catch {
-    // Ignore storage read failures in private/sandboxed environments.
-  }
-  return null;
-}
-
-function writeStoredAnnualArtifact(year: number, ref: StoredAnnualArtifactRef): void {
-  try {
-    const raw = globalThis.localStorage?.getItem(SHARE_STORAGE_KEY);
-    const parsed =
-      raw && typeof raw === "string" ? (JSON.parse(raw) as Record<string, unknown>) : {};
-    parsed[String(year)] = ref;
-    globalThis.localStorage?.setItem(SHARE_STORAGE_KEY, JSON.stringify(parsed));
-  } catch {
-    // Ignore storage write failures.
-  }
-}
-
-/** Suggests a clean DNS subdomain slug from an account email prefix when valid. */
-export function suggestSubdomainFromEmail(email: string | null | undefined): string {
-  if (!email) return "";
-  const localPart = email.split("@")[0] ?? "";
-  const cleaned = localPart
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/gu, "-")
-    .replace(/^-+|-+$/gu, "")
-    .slice(0, 24);
-  if (cleaned.length < 3) return "";
-  return normalizeArtifactShareSubdomain(cleaned) ?? "";
-}
-
-export type SubdomainCheckResult =
-  | { readonly ok: true; readonly normalized: string }
-  | { readonly ok: false; readonly issue: "empty" | "reserved" | "invalid" };
-
-export function validateAnnualSubdomainInput(raw: string): SubdomainCheckResult {
-  const trimmed = raw.trim().toLowerCase();
-  if (trimmed.length === 0) return { ok: false, issue: "empty" };
-  const normalized = normalizeArtifactShareSubdomain(trimmed);
-  if (normalized === null) {
-    return {
-      ok: false,
-      issue: RESERVED_SUBDOMAINS.has(trimmed) ? "reserved" : "invalid",
-    };
-  }
-  return { ok: true, normalized };
-}
-
-function isPathConflictError(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error ?? "");
-  return /path.*(in use|taken|conflict|exists|occupied)|409/iu.test(msg);
-}
-
-function isSubdomainTakenError(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error ?? "");
-  return /subdomain.*(taken|exists|claimed|conflict|unavailable)|already.*claimed/iu.test(msg);
-}
-
-async function writeClipboardText(document: Document, text: string): Promise<boolean> {
-  const view = document.defaultView ?? globalThis.window;
-  const clipboard = view?.navigator?.clipboard ?? globalThis.navigator?.clipboard;
-  if (typeof clipboard?.writeText === "function") {
-    try {
-      await clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fall through to execCommand fallback.
-    }
-  }
-  try {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.append(ta);
-    ta.select();
-    const ok = document.execCommand("copy");
-    ta.remove();
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Opens the dedicated PickUI-styled Annual Journal Share Modal inside the active journal overlay.
  * Privacy default: keeps `$` spend visible (user's primary share motivation) while masking
@@ -253,6 +161,7 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
   let activeArtifact: StoredAnnualArtifactRef | null = readStoredAnnualArtifact(year);
   let activeShare: ArtifactShareRecord | null = null;
   let latestAccessCode: string | null = null;
+  let newlyClaimedDomain: string | null = null;
   let autoCopiedOnPublish = false;
   let disposed = false;
 
@@ -382,12 +291,14 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
 
     try {
       // Step 1: Claim personal subdomain inline if user does not have one yet.
+      let claimedJustNow = false;
       if (!getClaimedSubdomain()) {
         try {
           const nextProfile = await transport.claimSubdomain(claimed, modalController.signal);
           if (nextProfile && status) {
             status = { ...status, officialProfile: nextProfile };
           }
+          claimedJustNow = true;
         } catch (err) {
           if (isSubdomainTakenError(err)) {
             errorText = zh
@@ -467,6 +378,10 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
       if (disposed) return;
       activeShare = published.share;
       if (published.accessCode) latestAccessCode = published.accessCode;
+      if (claimedJustNow) {
+        newlyClaimedDomain = `${claimed}.${getBaseDomain()}`;
+        launchCelebrationFireworks(document, backdrop, modalController.signal);
+      }
       autoCopiedOnPublish = await writeClipboardText(document, published.share.shareUrl);
     } catch (err) {
       if (disposed) return;
@@ -826,6 +741,45 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
                 : null,
             )
           : null;
+
+      if (newlyClaimedDomain) {
+        bodyNodes.push(
+          h(
+            document,
+            "div",
+            {
+              className: "ar-share-milestone",
+              "data-annual-share-milestone": "first-domain",
+            },
+            h(
+              document,
+              "div",
+              { className: "ar-share-milestone__title" },
+              createRendererSettingsIcon("sparkles", 14),
+              h(
+                document,
+                "span",
+                {},
+                zh ? "恭喜！你已拥有专属域名 " : "Congrats! You claimed ",
+                h(
+                  document,
+                  "span",
+                  { className: "ar-share-milestone__domain" },
+                  newlyClaimedDomain,
+                ),
+              ),
+            ),
+            h(
+              document,
+              "p",
+              { className: "ar-share-milestone__desc" },
+              zh
+                ? "今后你在 CodexHost 中创作的文档、白板和互动网页产物，都可以一键发布到这个专属域名，支持公开展示或设置访问码分享。"
+                : "From now on, any document, whiteboard, or interactive web Artifact you create in CodexHost can be published directly to your personal domain — publicly or with an access code.",
+            ),
+          ),
+        );
+      }
 
       bodyNodes.push(
         h(
@@ -1293,7 +1247,9 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
     }
 
     const card = h(document, "div", { className: "ar-share-card" }, header, ...bodyNodes);
+    const existingFireworks = backdrop.querySelector<HTMLCanvasElement>(".ar-share-fireworks");
     backdrop.replaceChildren(card);
+    if (existingFireworks) backdrop.append(existingFireworks);
   }
 
   container.append(backdrop);
@@ -1331,32 +1287,4 @@ export function openAnnualReportShareOverlay(options: OpenAnnualShareOverlayOpti
     });
 
   return { dispose };
-}
-
-function extractCustomPathFromUrl(shareUrl: string): string | null {
-  try {
-    const pathname = new URL(shareUrl).pathname.replace(/^\/+|\/+$/gu, "");
-    return pathname.length > 0 ? pathname : null;
-  } catch {
-    return null;
-  }
-}
-
-function formatSubdomainHint(check: SubdomainCheckResult, zh: boolean): string {
-  if (check.ok) {
-    return zh
-      ? `可用格式：https://${check.normalized}.chost.page/`
-      : `Valid format: https://${check.normalized}.chost.page/`;
-  }
-  if (check.issue === "reserved") {
-    return zh ? "该名称为系统保留词，请换一个" : "This name is reserved — please choose another";
-  }
-  if (check.issue === "empty") {
-    return zh
-      ? "请输入 3–32 位小写字母、数字或连字符"
-      : "Enter 3–32 lowercase letters, digits, or hyphens";
-  }
-  return zh
-    ? "仅支持 3–32 位小写字母、数字与连字符，首尾不能为连字符"
-    : "Use 3–32 lowercase letters, digits, or hyphens (no leading/trailing hyphen)";
 }

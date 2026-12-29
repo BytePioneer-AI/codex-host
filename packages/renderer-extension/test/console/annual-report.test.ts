@@ -1371,6 +1371,12 @@ describe("Annual Report Journal UI & Canvas 2D Export", () => {
         }),
       ]);
       expect(dialog.element.textContent).toContain("https://alice.chost.page/2026/");
+      const milestone = dialog.element.querySelector(
+        '[data-annual-share-milestone="first-domain"]',
+      );
+      expect(milestone).not.toBeNull();
+      expect(milestone?.textContent).toContain("alice.chost.page");
+      expect(milestone?.textContent).toContain("产物");
 
       // Toggle 4-char access code post-publish
       dialog.element

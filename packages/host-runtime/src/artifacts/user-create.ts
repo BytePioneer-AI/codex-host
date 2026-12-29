@@ -13,6 +13,7 @@ import {
 const DEFAULT_USER_CREATE_ENTRY_PATH: Readonly<Record<ArtifactUserCreateKind, string>> = {
   document: "document.md",
   diagram: "whiteboard.excalidraw",
+  web: "index.html",
 };
 
 const ALLOWED_USER_CREATE_EXTENSIONS: Readonly<
@@ -20,11 +21,13 @@ const ALLOWED_USER_CREATE_EXTENSIONS: Readonly<
 > = {
   document: new Set([".md", ".markdown"]),
   diagram: new Set([".excalidraw", ".mmd", ".mermaid", ".svg"]),
+  web: new Set([".html", ".htm"]),
 };
 
 const ALLOWED_USER_CREATE_EXTENSIONS_LABEL: Readonly<Record<ArtifactUserCreateKind, string>> = {
   document: ".md, .markdown",
   diagram: ".excalidraw, .mmd, .mermaid, .svg",
+  web: ".html, .htm",
 };
 
 export async function createUserArtifact(

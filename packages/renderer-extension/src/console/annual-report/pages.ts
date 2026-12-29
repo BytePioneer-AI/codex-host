@@ -1,4 +1,5 @@
 import { h } from "../dom.js";
+import { RECEIPT_GITHUB_LABEL, RECEIPT_GITHUB_OCTOCAT_PATH } from "../receipt-image.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
 import { fill } from "../usage/format.js";
 import {
@@ -1095,34 +1096,68 @@ function renderCalendarPage(document: Document, opts: RenderPageOptions): HTMLEl
   );
 }
 
+function createAnnualBrandFooter(document: Document): HTMLElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "13");
+  svg.setAttribute("height", "13");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "ar-page-brand__icon");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("fill", "currentColor");
+  path.setAttribute("d", RECEIPT_GITHUB_OCTOCAT_PATH);
+  svg.append(path);
+  return h(
+    document,
+    "footer",
+    { className: "ar-page-brand" },
+    svg,
+    h(document, "span", {}, RECEIPT_GITHUB_LABEL),
+  );
+}
+
 /** Renders one dynamic vertical scrapbook story page matching `pageId`. */
 export function renderAnnualReportStoryPage(
   document: Document,
   pageId: AnnualReportPageId,
   opts: RenderPageOptions,
 ): HTMLElement {
+  let page: HTMLElement;
   switch (pageId) {
     case "empty":
-      return renderEmptyPage(document, opts);
+      page = renderEmptyPage(document, opts);
+      break;
     case "ticket":
-      return renderTicketPage(document, opts);
+      page = renderTicketPage(document, opts);
+      break;
     case "partners":
-      return renderPartnersPage(document, opts);
+      page = renderPartnersPage(document, opts);
+      break;
     case "compute":
-      return renderComputePage(document, opts);
+      page = renderComputePage(document, opts);
+      break;
     case "light-partner":
-      return renderLightPartnerPage(document, opts);
+      page = renderLightPartnerPage(document, opts);
+      break;
     case "calendar":
-      return renderCalendarPage(document, opts);
+      page = renderCalendarPage(document, opts);
+      break;
     case "migration":
-      return renderMigrationPage(document, opts);
+      page = renderMigrationPage(document, opts);
+      break;
     case "reasoning":
-      return renderReasoningPage(document, opts);
+      page = renderReasoningPage(document, opts);
+      break;
     case "group-chat":
-      return renderGroupChatPage(document, opts);
+      page = renderGroupChatPage(document, opts);
+      break;
     case "collaboration":
-      return renderCollaborationPage(document, opts);
+      page = renderCollaborationPage(document, opts);
+      break;
     case "poster":
-      return renderPosterPage(document, opts);
+      page = renderPosterPage(document, opts);
+      break;
   }
+  page.append(createAnnualBrandFooter(document));
+  return page;
 }

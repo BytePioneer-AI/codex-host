@@ -2229,6 +2229,25 @@ describe("ArtifactsService.createUser & codexhost/artifacts/createUser RPC", () 
       );
       expect("result" in mmdResp).toBe(true);
 
+      // 3b. User-created interactive web artifact defaults to index.html
+      const webResp = await handleArtifactsRequest(
+        {
+          id: 2031,
+          method: ARTIFACTS_CREATE_USER_METHOD,
+          params: {
+            kind: "web",
+            title: "2026 CodexHost 年度手账",
+            content: "<!doctype html><html><body>Annual Journal</body></html>",
+          },
+        },
+        service,
+      );
+      expect("result" in webResp).toBe(true);
+      const webDetail = (webResp as { result: { artifact: { kind: string; entryPath: string } } })
+        .result;
+      expect(webDetail.artifact.kind).toBe("web");
+      expect(webDetail.artifact.entryPath).toBe("index.html");
+
       // 4. Rejects disallowed or mismatched entryPath extensions
       const eventCountBeforeErrors = changedEvents.length;
       const badDocExt = await handleArtifactsRequest(

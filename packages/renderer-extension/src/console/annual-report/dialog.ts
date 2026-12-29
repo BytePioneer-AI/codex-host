@@ -1,12 +1,4 @@
-import {
-  ANNUAL_REPORT_METHOD,
-  annualReportResultSchema,
-  classifyAnnualReport,
-  mergeAnnualReports,
-  type AnnualReportClassification,
-  type AnnualReportResult,
-  type HostAnnualReportEntry,
-} from "@codexhost/shared-contracts";
+import type { AnnualReportResult } from "@codexhost/shared-contracts";
 
 import { h } from "../dom.js";
 import type { ConsoleMessages } from "../messages.js";
@@ -16,26 +8,22 @@ import { baseName, fill, projectNames } from "../usage/format.js";
 import { createRendererSettingsIcon } from "../../settings/icons.js";
 import { annualReportFileName, renderAnnualReportPngBlob } from "./export-image.js";
 import { annualReportPageFileName, captureAnnualPagePngBlob } from "./export-page-image.js";
+import { openAnnualReportShareOverlay, type AnnualReportShareTransport } from "./share-dialog.js";
 import {
-  buildAnnualPagePlan,
-  type AnnualReportFormatContext,
-  type AnnualReportPageId,
-  type AnnualReportPrivacy,
-  type AnnualReportTheme,
-} from "./model.js";
+  ALL_ANNUAL_HOSTS_SCOPE,
+  LOCAL_ANNUAL_HOST_ID,
+  createAnnualReportMultiHostController,
+  type AnnualHostSlotSnapshot,
+  type AnnualReportHostTarget,
+  type AnnualReportMultiHostController,
+  type AnnualReportRequestFn,
+  type AnnualScopeView,
+} from "./multi-host.js";
+import type { AnnualReportFormatContext, AnnualReportPrivacy, AnnualReportTheme } from "./model.js";
 import { renderAnnualReportStoryPage } from "./pages.js";
 
-export type AnnualReportRequestFn = (
-  method: string,
-  params: unknown,
-  hostId: string,
-  signal?: AbortSignal,
-) => Promise<unknown>;
-
-export interface AnnualReportHostTarget {
-  readonly hostId: string;
-  readonly label: string;
-}
+export type { AnnualReportHostTarget, AnnualReportRequestFn } from "./multi-host.js";
+export type { AnnualReportShareTransport } from "./share-dialog.js";
 
 export interface AnnualReportDialogOptions {
   readonly document: Document;
@@ -45,6 +33,10 @@ export interface AnnualReportDialogOptions {
   readonly signal: AbortSignal;
   readonly request: AnnualReportRequestFn;
   readonly getTargets: () => readonly AnnualReportHostTarget[];
+  /** Optional async discovery for remote peers (SSH / Official Relay / Tailscale / LAN). */
+  readonly discoverTargets?: (signal: AbortSignal) => Promise<readonly AnnualReportHostTarget[]>;
+  /** Optional Artifacts share transport for publishing an interactive `web` Artifact link. */
+  readonly shareTransport?: AnnualReportShareTransport;
   readonly harnessName: (id: string) => string;
   readonly fallbackModelName?: (model: string, harness?: string) => string;
 }
@@ -54,9 +46,6 @@ export interface AnnualReportDialogHandle {
   open(initialYear?: number): void;
   close(): void;
 }
-
-const POLL_INTERVAL_MS = 1_500;
-const MAX_POLL_ATTEMPTS = 40;
 
 function resolveInitialTheme(element: HTMLElement): AnnualReportTheme {
   const root = element.getRootNode();
@@ -102,7 +91,17 @@ function currentYearInTimeZone(timeZone: string): number {
 export function createAnnualReportDialog(
   options: AnnualReportDialogOptions,
 ): AnnualReportDialogHandle {
-  const { document, locale, timeZone, signal, request, getTargets, harnessName } = options;
+  const {
+    document,
+    locale,
+    timeZone,
+    signal,
+    request,
+    getTargets,
+    discoverTargets,
+    shareTransport,
+    harnessName,
+  } = options;
   const messages = options.messages.annualReport;
 
   const dialog = h(document, "dialog", {
@@ -116,37 +115,93 @@ export function createAnnualReportDialog(
   let privacy: AnnualReportPrivacy = { hideCost: false, maskNames: false };
   let pageIndex = 0;
 
-  let report: AnnualReportResult | null = null;
-  let classification: AnnualReportClassification | null = null;
-  let pages: readonly AnnualReportPageId[] = [];
-  let loading = false;
-  let loadError: string | null = null;
-  let fetchController: AbortController | null = null;
-  let pollTimer: number | undefined;
+  let sessionAbort: AbortController | null = null;
+  let coordinator: AnnualReportMultiHostController | null = null;
+  let activeShareOverlay: { dispose(): void } | null = null;
+  let activeShellEl: HTMLElement | null = null;
   let feedbackTimer: number | undefined;
-  let pollAttempts = 0;
+  let toastTimer: number | undefined;
+  let activeToastEl: HTMLElement | null = null;
 
-  const clearTimers = (): void => {
-    if (pollTimer !== undefined) {
-      window.clearTimeout(pollTimer);
-      pollTimer = undefined;
-    }
+  const clearFeedbackTimer = (): void => {
     if (feedbackTimer !== undefined) {
       window.clearTimeout(feedbackTimer);
       feedbackTimer = undefined;
     }
   };
 
-  const abortFetch = (): void => {
-    clearTimers();
-    fetchController?.abort();
-    fetchController = null;
+  const clearToast = (): void => {
+    if (toastTimer !== undefined) {
+      window.clearTimeout(toastTimer);
+      toastTimer = undefined;
+    }
+    activeToastEl?.remove();
+    activeToastEl = null;
+  };
+
+  const showToast = (
+    title: string,
+    detail: string,
+    variant: "success" | "error" = "success",
+  ): void => {
+    clearToast();
+    if (!isOpen()) return;
+    const dismissBtn = h(
+      document,
+      "button",
+      {
+        type: "button",
+        className: "ar-toast__close",
+        "aria-label": messages.close,
+      },
+      createRendererSettingsIcon("close", 12),
+    );
+    dismissBtn.addEventListener("click", clearToast);
+    const toast = h(
+      document,
+      "div",
+      {
+        className: `ar-toast is-${variant}`,
+        role: "status",
+        "aria-live": "polite",
+        "data-ar-theme": theme,
+        "data-annual-toast": variant,
+      },
+      h(
+        document,
+        "span",
+        { className: "ar-toast__icon", "aria-hidden": "true" },
+        createRendererSettingsIcon(variant === "error" ? "alert" : "check-mark", 14),
+      ),
+      h(
+        document,
+        "div",
+        { className: "ar-toast__body" },
+        h(document, "div", { className: "ar-toast__title" }, title),
+        h(document, "div", { className: "ar-toast__detail" }, detail),
+      ),
+      dismissBtn,
+    );
+    dialog.append(toast);
+    activeToastEl = toast;
+    toastTimer = window.setTimeout(clearToast, 4_200);
+  };
+
+  const stopSession = (): void => {
+    clearFeedbackTimer();
+    clearToast();
+    activeShareOverlay?.dispose();
+    activeShareOverlay = null;
+    coordinator?.dispose();
+    coordinator = null;
+    sessionAbort?.abort();
+    sessionAbort = null;
   };
 
   const isOpen = (): boolean => dialog.open || dialog.hasAttribute("open");
 
   const close = (): void => {
-    abortFetch();
+    stopSession();
     if (typeof dialog.close === "function") {
       try {
         if (dialog.open) dialog.close();
@@ -155,8 +210,11 @@ export function createAnnualReportDialog(
       }
     }
     dialog.removeAttribute("open");
+    activeShellEl = null;
     dialog.replaceChildren();
   };
+
+  const currentView = (): AnnualScopeView | null => coordinator?.getView() ?? null;
 
   const show = (): void => {
     if (typeof dialog.showModal === "function") {
@@ -181,7 +239,7 @@ export function createAnnualReportDialog(
   });
 
   const onKeyDown = (event: KeyboardEvent): void => {
-    if (!isOpen() || event.defaultPrevented || event.isComposing) return;
+    if (!isOpen() || activeShareOverlay || event.defaultPrevented || event.isComposing) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -189,6 +247,8 @@ export function createAnnualReportDialog(
       close();
       return;
     }
+    const view = currentView();
+    const pages = view?.pages ?? [];
     if (pages.length <= 1) return;
     const target = event.target as HTMLElement | null;
     if (target && /^(INPUT|TEXTAREA|SELECT)$/u.test(target.tagName)) return;
@@ -227,97 +287,19 @@ export function createAnnualReportDialog(
     };
   }
 
-  async function fetchYear(targetYear: number, isPoll = false): Promise<void> {
-    if (!isPoll) {
-      abortFetch();
-      pollAttempts = 0;
-      loading = true;
-      loadError = null;
-      report = null;
-      classification = null;
-      pages = [];
-      pageIndex = 0;
-      render();
-    }
-
-    const controller = new AbortController();
-    fetchController = controller;
-    const onParentAbort = (): void => controller.abort();
-    signal.addEventListener("abort", onParentAbort, { once: true });
-
-    try {
-      const targets = getTargets();
-      const effectiveTargets: readonly AnnualReportHostTarget[] =
-        targets.length > 0 ? targets : [{ hostId: "local", label: "Local" }];
-
-      const settled = await Promise.allSettled(
-        effectiveTargets.map(async (target): Promise<HostAnnualReportEntry> => {
-          const raw = await request(
-            ANNUAL_REPORT_METHOD,
-            { year: targetYear, timeZone },
-            target.hostId,
-            controller.signal,
-          );
-          const parsed = annualReportResultSchema.parse(raw);
-          return { hostId: target.hostId, label: target.label, result: parsed };
-        }),
-      );
-
-      if (controller.signal.aborted || signal.aborted || !isOpen()) return;
-
-      const entries: HostAnnualReportEntry[] = [];
-      let firstError: string | null = null;
-      for (const outcome of settled) {
-        if (outcome.status === "fulfilled") {
-          entries.push(outcome.value);
-        } else if (!firstError) {
-          firstError =
-            outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
-        }
-      }
-
-      if (entries.length === 0) {
-        loading = false;
-        loadError = firstError ?? fill(messages.loadError, { year: targetYear });
-        render();
-        return;
-      }
-
-      const merged = mergeAnnualReports(entries);
-      report = merged;
-      classification = classifyAnnualReport(merged);
-      pages = buildAnnualPagePlan(merged, classification);
-      if (pageIndex >= pages.length) pageIndex = Math.max(0, pages.length - 1);
-      loading = false;
-      loadError = null;
-      render();
-
-      if (!merged.reading.complete && pollAttempts < MAX_POLL_ATTEMPTS) {
-        pollAttempts += 1;
-        pollTimer = window.setTimeout(() => {
-          pollTimer = undefined;
-          if (!controller.signal.aborted && isOpen()) {
-            void fetchYear(targetYear, true);
-          }
-        }, POLL_INTERVAL_MS);
-      }
-    } catch (error) {
-      if (controller.signal.aborted || signal.aborted || !isOpen()) return;
-      loading = false;
-      loadError = error instanceof Error ? error.message : String(error);
-      render();
-    } finally {
-      signal.removeEventListener("abort", onParentAbort);
-    }
+  function startYear(targetYear: number): void {
+    year = targetYear;
+    pageIndex = 0;
+    coordinator?.openYear(targetYear);
   }
 
-  function buildCurrentPngBlob(): {
+  function buildCurrentPngBlob(view: AnnualScopeView): {
     readonly blobPromise: Promise<Blob>;
     readonly fileName: string;
   } {
-    const currentReport = report!;
-    const currentClassification = classification!;
-    const currentPageId = pages[pageIndex] ?? "poster";
+    const currentReport = view.report!;
+    const currentClassification = view.classification!;
+    const currentPageId = view.pages[pageIndex] ?? "poster";
     const ctx = buildFormatContext(currentReport);
     const fallbackPoster = () =>
       renderAnnualReportPngBlob({
@@ -358,11 +340,13 @@ export function createAnnualReportDialog(
   }
 
   function exportPng(triggerBtn: HTMLButtonElement, originalLabel: string): void {
-    if (!report || !classification) return;
-    const { blobPromise, fileName } = buildCurrentPngBlob();
+    const view = currentView();
+    if (!view?.report || !view.classification) return;
+    const { blobPromise, fileName } = buildCurrentPngBlob(view);
     void blobPromise
       .then((blob) => {
         downloadBlob(document, fileName, blob);
+        showToast(messages.savedToastTitle, fileName, "success");
         if (feedbackTimer !== undefined) window.clearTimeout(feedbackTimer);
         triggerBtn.replaceChildren(
           createRendererSettingsIcon("check-mark", 14),
@@ -378,19 +362,23 @@ export function createAnnualReportDialog(
           feedbackTimer = undefined;
         }, 2_000);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        showToast(messages.saveFailed, fileName, "error");
+      });
   }
 
   function copyPng(triggerBtn: HTMLButtonElement, originalLabel: string): void {
-    if (!report || !classification) return;
+    const view = currentView();
+    if (!view?.report || !view.classification) return;
     const clipboard = document.defaultView?.navigator?.clipboard ?? globalThis.navigator?.clipboard;
     if (!clipboard?.write || typeof globalThis.ClipboardItem !== "function") return;
 
-    const { blobPromise } = buildCurrentPngBlob();
+    const { blobPromise } = buildCurrentPngBlob(view);
     void blobPromise.catch(() => undefined);
     void clipboard
       .write([new globalThis.ClipboardItem({ "image/png": blobPromise })])
       .then(() => {
+        showToast(messages.copiedToastTitle, messages.copiedToastDetail, "success");
         if (feedbackTimer !== undefined) window.clearTimeout(feedbackTimer);
         triggerBtn.replaceChildren(
           createRendererSettingsIcon("check-mark", 14),
@@ -407,6 +395,7 @@ export function createAnnualReportDialog(
         }, 2_000);
       })
       .catch(() => {
+        showToast(messages.copyFailed, messages.copiedToastDetail, "error");
         triggerBtn.replaceChildren(
           createRendererSettingsIcon("alert", 14),
           h(document, "span", {}, messages.copyFailed),
@@ -421,10 +410,100 @@ export function createAnnualReportDialog(
       });
   }
 
-  function renderTopBar(): HTMLElement {
-    const years = Array.from(new Set([year, ...(report?.availableYears ?? [])])).sort(
-      (a, b) => b - a,
+  function renderHostStatusDot(slot: AnnualHostSlotSnapshot): HTMLElement {
+    const stateClass =
+      slot.status === "ready" ? "is-ready" : slot.status === "error" ? "is-error" : "is-scanning";
+    return h(document, "span", {
+      className: `ar-host-dot ${stateClass}`,
+      "data-annual-host-status": slot.status,
+      "aria-hidden": "true",
+    });
+  }
+
+  function displayHostLabel(hostId: string, rawLabel: string, remoteIndex: number): string {
+    if (!privacy.maskNames) {
+      return hostId === LOCAL_ANNUAL_HOST_ID ? rawLabel || messages.hostLocal : rawLabel;
+    }
+    if (hostId === LOCAL_ANNUAL_HOST_ID) return messages.hostLocal;
+    const letter = String.fromCharCode(65 + (remoteIndex % 26));
+    return locale.toLowerCase().startsWith("zh") ? `远端主机 ${letter}` : `Remote Host ${letter}`;
+  }
+
+  function renderMachineBar(view: AnnualScopeView): HTMLElement | null {
+    if (view.remoteCount <= 0) return null;
+
+    const totalMachines = view.hosts.length;
+    const readyMachines = view.hosts.filter((item) => item.status === "ready").length;
+    const anyScanning = view.hosts.some(
+      (item) => item.status === "scanning" || item.status === "idle",
     );
+
+    const localSlot = view.hosts.find((item) => item.hostId === LOCAL_ANNUAL_HOST_ID);
+    const remoteSlots = view.hosts.filter((item) => item.hostId !== LOCAL_ANNUAL_HOST_ID);
+
+    const makeHostPill = (
+      scope: string,
+      label: string,
+      dot: HTMLElement | null,
+      testHostAttr: string,
+    ): HTMLButtonElement => {
+      const btn = h(
+        document,
+        "button",
+        {
+          type: "button",
+          className: "ar-pill-btn ar-host-pill",
+          "aria-pressed": view.selectedScope === scope ? "true" : "false",
+          "data-annual-host": testHostAttr,
+        },
+        dot,
+        h(document, "span", {}, label),
+      );
+      btn.addEventListener("click", () => {
+        if (view.selectedScope === scope) return;
+        coordinator?.selectScope(scope);
+      });
+      return btn;
+    };
+
+    const allLabel = anyScanning
+      ? fill(messages.hostAllProgress, { ready: readyMachines, total: totalMachines })
+      : fill(messages.hostAllCount, { count: readyMachines || totalMachines });
+    const allDot = h(document, "span", {
+      className: `ar-host-dot ${anyScanning ? "is-scanning" : "is-ready"}`,
+      "data-annual-host-status": anyScanning ? "scanning" : "ready",
+      "aria-hidden": "true",
+    });
+
+    return h(
+      document,
+      "div",
+      {
+        className: "ar-machine-bar",
+        role: "group",
+        "aria-label": messages.hostAll,
+        "data-annual-machine-bar": "true",
+      },
+      makeHostPill(
+        LOCAL_ANNUAL_HOST_ID,
+        displayHostLabel(LOCAL_ANNUAL_HOST_ID, localSlot?.label || messages.hostLocal, 0),
+        localSlot ? renderHostStatusDot(localSlot) : null,
+        LOCAL_ANNUAL_HOST_ID,
+      ),
+      makeHostPill(ALL_ANNUAL_HOSTS_SCOPE, allLabel, allDot, "all"),
+      ...remoteSlots.map((slot, idx) =>
+        makeHostPill(
+          slot.hostId,
+          displayHostLabel(slot.hostId, slot.label, idx),
+          renderHostStatusDot(slot),
+          slot.hostId,
+        ),
+      ),
+    );
+  }
+
+  function renderTopBar(view: AnnualScopeView): HTMLElement {
+    const years = view.availableYears.length > 0 ? view.availableYears : [year];
 
     const yearGroup = h(
       document,
@@ -444,8 +523,7 @@ export function createAnnualReportDialog(
         );
         btn.addEventListener("click", () => {
           if (candidate === year) return;
-          year = candidate;
-          void fetchYear(year);
+          startYear(candidate);
         });
         return btn;
       }),
@@ -532,31 +610,83 @@ export function createAnnualReportDialog(
     return h(
       document,
       "div",
-      { className: "ar-toolbar" },
+      { className: "ar-toolbar-stack" },
       h(
         document,
         "div",
-        { className: "ar-toolbar__controls" },
-        yearGroup,
-        themeGroup,
-        h(document, "div", { className: "ar-toolbar__group" }, hideCostBtn, maskNamesBtn),
+        { className: "ar-toolbar" },
+        h(
+          document,
+          "div",
+          { className: "ar-toolbar__controls" },
+          yearGroup,
+          themeGroup,
+          h(document, "div", { className: "ar-toolbar__group" }, hideCostBtn, maskNamesBtn),
+        ),
+        closeBtn,
       ),
-      closeBtn,
+      renderMachineBar(view),
     );
   }
 
-  function renderStage(): HTMLElement {
-    if (loading && !report) {
+  function renderStage(view: AnnualScopeView): HTMLElement {
+    if (view.mode === "loading") {
+      const backBtn =
+        view.selectedScope !== LOCAL_ANNUAL_HOST_ID
+          ? (() => {
+              const btn = h(
+                document,
+                "button",
+                {
+                  type: "button",
+                  className: "ar-action-btn",
+                  "data-annual-back-local": "true",
+                },
+                h(document, "span", {}, messages.hostBackToLocal),
+              );
+              btn.addEventListener("click", () => coordinator?.selectScope(LOCAL_ANNUAL_HOST_ID));
+              return btn;
+            })()
+          : null;
+
+      const remoteSlots = view.hosts.filter((item) => item.hostId !== LOCAL_ANNUAL_HOST_ID);
+      const activeRemoteIdx = Math.max(
+        0,
+        remoteSlots.findIndex((item) => item.hostId === view.selectedScope),
+      );
+      const activeHostDisplay = displayHostLabel(
+        view.selectedScope,
+        view.activeHostLabel,
+        activeRemoteIdx,
+      );
+
       return h(
         document,
         "div",
-        { className: "ar-stage ar-stage--state", "data-annual-state": "loading" },
+        {
+          className: "ar-stage ar-stage--state",
+          "data-annual-state": view.isRemoteScanning ? "remote-scanning" : "loading",
+        },
         h(document, "span", { className: "ar-pulse-dot", "aria-hidden": "true" }),
-        h(document, "p", {}, fill(messages.loading, { year })),
+        h(
+          document,
+          "p",
+          { className: "ar-state-title" },
+          view.isRemoteScanning
+            ? fill(messages.hostRemoteScanningTitle, {
+                host: activeHostDisplay,
+                year,
+              })
+            : fill(messages.loading, { year }),
+        ),
+        view.isRemoteScanning
+          ? h(document, "p", { className: "ar-error-detail" }, messages.hostRemoteScanningHint)
+          : null,
+        backBtn ? h(document, "div", { className: "ar-state-actions" }, backBtn) : null,
       );
     }
 
-    if (loadError && !report) {
+    if (view.mode === "error" || !view.report || !view.classification) {
       const retryBtn = h(
         document,
         "button",
@@ -565,41 +695,152 @@ export function createAnnualReportDialog(
         h(document, "span", {}, messages.retry),
       );
       retryBtn.addEventListener("click", () => {
-        void fetchYear(year);
+        coordinator?.retryActiveScope();
       });
+      const backBtn =
+        view.selectedScope !== LOCAL_ANNUAL_HOST_ID
+          ? (() => {
+              const btn = h(
+                document,
+                "button",
+                {
+                  type: "button",
+                  className: "ar-action-btn",
+                  "data-annual-back-local": "true",
+                },
+                h(document, "span", {}, messages.hostBackToLocal),
+              );
+              btn.addEventListener("click", () => coordinator?.selectScope(LOCAL_ANNUAL_HOST_ID));
+              return btn;
+            })()
+          : null;
+
       return h(
         document,
         "div",
         { className: "ar-stage ar-stage--state", "data-annual-state": "error" },
         h(document, "p", { className: "ar-error-text" }, fill(messages.loadError, { year })),
-        h(document, "p", { className: "ar-error-detail" }, loadError),
-        retryBtn,
+        h(
+          document,
+          "p",
+          { className: "ar-error-detail" },
+          view.errorUnsupported
+            ? messages.hostRemoteUnsupported
+            : (view.errorDetail ?? fill(messages.loadError, { year })),
+        ),
+        h(document, "div", { className: "ar-state-actions" }, retryBtn, backBtn),
       );
     }
 
-    if (!report || !classification) {
-      return h(document, "div", { className: "ar-stage ar-stage--state" });
-    }
+    const { report, classification, pages } = view;
+    if (pageIndex >= pages.length) pageIndex = Math.max(0, pages.length - 1);
 
     const ctx = buildFormatContext(report);
-    const scanningBanner = !report.reading.complete
-      ? h(
+
+    let scanningBanner: HTMLElement | null = null;
+    if (view.selectedScope === ALL_ANNUAL_HOSTS_SCOPE && view.isAllScanning) {
+      scanningBanner = h(
+        document,
+        "div",
+        { className: "ar-scanning", role: "status", "data-annual-banner": "all-scanning" },
+        h(document, "span", { className: "ar-pulse-dot", "aria-hidden": "true" }),
+        h(
           document,
-          "div",
-          { className: "ar-scanning", role: "status" },
-          h(document, "span", { className: "ar-pulse-dot", "aria-hidden": "true" }),
-          h(
-            document,
-            "span",
-            {},
-            fill(messages.scanningNotice, {
-              year: report.year,
-              read: report.reading.read,
-              sources: Math.max(report.reading.read, report.reading.sources),
-            }),
-          ),
+          "span",
+          {},
+          fill(messages.hostAllScanningBanner, {
+            ready: view.mergedReadyCount,
+            total: view.mergedTotalCount,
+          }),
+        ),
+      );
+    } else if (
+      view.selectedScope === ALL_ANNUAL_HOSTS_SCOPE &&
+      view.failedRemoteLabels.length > 0
+    ) {
+      const retryOfflineBtn = h(
+        document,
+        "button",
+        {
+          type: "button",
+          className: "ar-scanning__retry",
+          "data-annual-retry-failed": "true",
+        },
+        messages.hostRetryFailed,
+      );
+      retryOfflineBtn.addEventListener("click", () => coordinator?.retryFailedRemotes());
+      const remoteSlots = view.hosts.filter((item) => item.hostId !== LOCAL_ANNUAL_HOST_ID);
+      const failedDisplay = remoteSlots
+        .map((slot, idx) =>
+          slot.status === "error" ? displayHostLabel(slot.hostId, slot.label, idx) : null,
         )
-      : null;
+        .filter((label): label is string => label !== null);
+      scanningBanner = h(
+        document,
+        "div",
+        {
+          className: "ar-scanning ar-scanning--partial",
+          role: "status",
+          "data-annual-banner": "all-partial",
+        },
+        h(
+          document,
+          "span",
+          {},
+          fill(messages.hostAllPartialBanner, {
+            ready: view.mergedReadyCount,
+            total: view.mergedTotalCount,
+            failed: failedDisplay.join("、"),
+          }),
+        ),
+        retryOfflineBtn,
+      );
+    } else if (view.selectedScope !== ALL_ANNUAL_HOSTS_SCOPE && view.errorDetail) {
+      const retryBtn = h(
+        document,
+        "button",
+        {
+          type: "button",
+          className: "ar-scanning__retry",
+          "data-annual-retry-partial": "true",
+        },
+        messages.retry,
+      );
+      retryBtn.addEventListener("click", () => coordinator?.retryActiveScope());
+      scanningBanner = h(
+        document,
+        "div",
+        {
+          className: "ar-scanning ar-scanning--partial",
+          role: "status",
+          "data-annual-banner": "partial-error",
+        },
+        h(
+          document,
+          "span",
+          {},
+          view.errorUnsupported ? messages.hostRemoteUnsupported : view.errorDetail,
+        ),
+        retryBtn,
+      );
+    } else if (!report.reading.complete) {
+      scanningBanner = h(
+        document,
+        "div",
+        { className: "ar-scanning", role: "status" },
+        h(document, "span", { className: "ar-pulse-dot", "aria-hidden": "true" }),
+        h(
+          document,
+          "span",
+          {},
+          fill(messages.scanningNotice, {
+            year: report.year,
+            read: report.reading.read,
+            sources: Math.max(report.reading.read, report.reading.sources),
+          }),
+        ),
+      );
+    }
 
     const currentPageId = pages[pageIndex] ?? "empty";
     const pageEl = renderAnnualReportStoryPage(document, currentPageId, {
@@ -702,9 +943,11 @@ export function createAnnualReportDialog(
     );
   }
 
-  function renderFooterActions(): HTMLElement | null {
-    if (!report || !classification || classification.profile === "U0_empty") return null;
-    const isPoster = (pages[pageIndex] ?? "poster") === "poster";
+  function renderFooterActions(view: AnnualScopeView): HTMLElement | null {
+    if (!view.report || !view.classification || view.classification.profile === "U0_empty") {
+      return null;
+    }
+    const isPoster = (view.pages[pageIndex] ?? "poster") === "poster";
     const saveLabel = isPoster ? messages.exportPoster : messages.exportPage;
     const copyLabel = isPoster ? messages.copyImage : messages.copyPage;
 
@@ -741,10 +984,57 @@ export function createAnnualReportDialog(
       });
     }
 
-    return h(document, "div", { className: "ar-footer-actions" }, savePosterBtn, copyBtn);
+    let shareBtn: HTMLButtonElement | null = null;
+    if (shareTransport && sessionAbort) {
+      const currentSessionSignal = sessionAbort.signal;
+      shareBtn = h(
+        document,
+        "button",
+        {
+          type: "button",
+          className: "ar-action-btn ar-action-btn--share",
+          "data-annual-share-trigger": "true",
+        },
+        createRendererSettingsIcon("sparkles", 14),
+        h(document, "span", {}, messages.shareLink),
+      );
+      shareBtn.addEventListener("click", () => {
+        const latest = currentView();
+        if (!latest?.report || !latest.classification) return;
+        activeShareOverlay?.dispose();
+        const scopeLabel =
+          latest.remoteCount > 0
+            ? latest.selectedScope === ALL_ANNUAL_HOSTS_SCOPE
+              ? fill(messages.hostAllCount, {
+                  count: latest.mergedReadyCount || latest.hosts.length,
+                })
+              : latest.activeHostLabel
+            : undefined;
+        activeShareOverlay = openAnnualReportShareOverlay({
+          document,
+          container: dialog,
+          report: latest.report,
+          classification: latest.classification,
+          ctx: buildFormatContext(latest.report),
+          theme,
+          initialPrivacy: privacy,
+          ...(scopeLabel ? { scopeLabel } : {}),
+          transport: shareTransport,
+          signal: currentSessionSignal,
+          onClose: () => {
+            activeShareOverlay = null;
+          },
+        });
+      });
+    }
+
+    return h(document, "div", { className: "ar-footer-actions" }, savePosterBtn, copyBtn, shareBtn);
   }
 
   function render(): void {
+    if (!isOpen()) return;
+    const view = currentView();
+    if (!view) return;
     dialog.dataset.arTheme = theme;
     const shell = h(
       document,
@@ -752,25 +1042,59 @@ export function createAnnualReportDialog(
       {
         className: "ar-shell is-story",
         "data-ar-theme": theme,
-        "data-ar-profile": classification?.profile ?? "",
+        "data-ar-profile": view.classification?.profile ?? "",
       },
-      renderTopBar(),
-      renderStage(),
-      renderFooterActions(),
+      renderTopBar(view),
+      renderStage(view),
+      renderFooterActions(view),
     );
-    dialog.replaceChildren(shell);
+    if (activeShellEl && activeShellEl.parentNode === dialog) {
+      activeShellEl.replaceWith(shell);
+    } else {
+      dialog.prepend(shell);
+    }
+    activeShellEl = shell;
+    if (activeToastEl) {
+      activeToastEl.dataset.arTheme = theme;
+      if (activeToastEl.parentNode !== dialog) dialog.append(activeToastEl);
+    }
   }
 
   return {
     element: dialog,
     open(initialYear) {
       if (signal.aborted) return;
+      stopSession();
       theme = resolveInitialTheme(dialog);
       if (initialYear && initialYear >= 2020 && initialYear <= 2100) {
         year = initialYear;
       }
+      pageIndex = 0;
+
+      const session = new AbortController();
+      sessionAbort = session;
+      const onParentAbort = (): void => session.abort();
+      signal.addEventListener("abort", onParentAbort, { once: true });
+      session.signal.addEventListener(
+        "abort",
+        () => signal.removeEventListener("abort", onParentAbort),
+        { once: true },
+      );
+
+      coordinator = createAnnualReportMultiHostController({
+        timeZone,
+        localLabel: messages.hostLocal,
+        signal: session.signal,
+        request,
+        getTargets,
+        ...(discoverTargets ? { discoverTargets } : {}),
+        onChange: () => {
+          if (isOpen()) render();
+        },
+      });
+
       show();
-      void fetchYear(year);
+      startYear(year);
     },
     close,
   };

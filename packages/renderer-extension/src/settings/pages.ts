@@ -3,6 +3,7 @@ import {
   type RendererUsageStatisticsHostsProvider,
   type RendererUsageStatisticsRequest,
 } from "../console/pages/usage-statistics.js";
+import type { AnnualReportShareTransport } from "../console/annual-report/dialog.js";
 import { consoleMessages } from "../console/messages.js";
 import { createRemoteConnectionsPage } from "./remote-connections-page.js";
 import { createMobileWebPage, type RendererMobileWebClient } from "./mobile-web-page.js";
@@ -226,6 +227,7 @@ export function createDefaultRendererSettingsPages(
   getMobileWebClient: () => RendererMobileWebClient | null = getUpdateClient,
   accountsOptions?: AccountsSettingsPageOptions,
   updateCache?: RendererUpdatePageCache,
+  annualReportShareTransport?: AnnualReportShareTransport,
 ): readonly RendererSettingsPageDefinition[] {
   return Object.freeze([
     createConnectionsSettingsPage(messages, getDiagnostics, undefined, getRemoteConnections),
@@ -246,6 +248,7 @@ export function createDefaultRendererSettingsPages(
       requestUsageStatistics,
       messages.locale,
       usageStatisticsHosts,
+      annualReportShareTransport,
     ),
     createAppearanceSettingsPage(messages, getLoadedSessionsClient, () => {
       const client = getUpdateClient();

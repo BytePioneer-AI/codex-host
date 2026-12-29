@@ -1479,7 +1479,7 @@ class JsxTsxTranspiler {
         continue;
       }
       if (this.isTs) {
-        this.eatChar("?") || this.eatChar("!");
+        if (!this.eatChar("?")) this.eatChar("!");
         if (this.eatChar(":")) this.skipTypeExpr({ stopAtEq: true, stopAtStmtEnd: true });
       }
       if (this.eatChar("=")) {

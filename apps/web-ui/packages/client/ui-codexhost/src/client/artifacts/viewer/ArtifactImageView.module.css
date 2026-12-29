@@ -196,6 +196,7 @@
   width: 32px;
   height: 32px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   border: var(--dsw-hairline-width) solid var(--dsw-alias-border-l3);
   background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-primary);
@@ -289,6 +290,7 @@
   width: 5px;
   height: 5px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-brand-primary);
   flex: none;
 }
@@ -371,6 +373,7 @@
   padding: 0;
   border: var(--dsw-hairline-width) solid transparent;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;

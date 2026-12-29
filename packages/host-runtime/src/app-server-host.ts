@@ -609,6 +609,7 @@ type LocalThreadCatalog = {
   sharedOwners?: ReadonlyMap<string, string>;
 };
 
+import { isArtifactsMethod } from "./artifacts/index.js";
 import { ClientChannelEvents } from "./client-channel-events.js";
 import {
   ClientChannelHost,
@@ -3626,7 +3627,7 @@ export class AppServerHost {
           : handle(),
     );
     try {
-      return toConsoleHostReply(await reply);
+      return toConsoleHostReply(await reply, { includeErrorData: isArtifactsMethod(method) });
     } finally {
       abort.dispose();
       this.#consoleReplies.delete(id);

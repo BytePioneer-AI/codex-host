@@ -1,3 +1,8 @@
+import { resolve } from "node:path";
+import type { EventHub, RpcRegistry } from "../transport.ts";
+import { createWebArtifacts, type WebArtifacts } from "./rpc.ts";
+import { createWebArtifactsSharing, type WebArtifactsSharingOptions } from "./sharing-service.ts";
+
 export {
   ARTIFACT_EVENT_MESSAGE_ID_PREFIX,
   artifactEventMessageId,
@@ -40,3 +45,29 @@ export {
 export type { ArtifactsHostClient, ArtifactsPeerChangeEvent, ArtifactsPeerSource } from "./rpc.ts";
 export { WebArtifactsSharing, createWebArtifactsSharing } from "./sharing-service.ts";
 export type { WebArtifactsSharingOptions } from "./sharing-service.ts";
+
+export type WebArtifactsRegistrationOptions = Omit<
+  WebArtifactsSharingOptions,
+  "events" | "reactRuntimeDistDir"
+> & {
+  readonly events: EventHub;
+  readonly assetRoots?: {
+    readonly packedRoot?: string | undefined;
+    readonly repoRoot?: string | undefined;
+    readonly buildRoot?: string | undefined;
+  };
+};
+
+export function registerWebArtifactsAndSharing(
+  rpc: RpcRegistry,
+  options: WebArtifactsRegistrationOptions,
+): WebArtifacts {
+  const { assetRoots, ...sharingBase } = options;
+  const distBase = assetRoots?.buildRoot ?? assetRoots?.repoRoot;
+  const reactRuntimeDistDir =
+    assetRoots?.packedRoot ?? (distBase !== undefined ? resolve(distBase, "dist") : undefined);
+  const artifacts = createWebArtifacts(options.host, options.events, options.peers);
+  artifacts.register(rpc);
+  createWebArtifactsSharing({ ...sharingBase, reactRuntimeDistDir }).register(rpc);
+  return artifacts;
+}

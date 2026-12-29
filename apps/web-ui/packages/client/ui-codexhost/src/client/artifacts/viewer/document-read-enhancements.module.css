@@ -86,6 +86,7 @@ blockquote.callout[data-artifact-callout] p {
   height: 5px;
   flex: none;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--callout-accent);
 }
 

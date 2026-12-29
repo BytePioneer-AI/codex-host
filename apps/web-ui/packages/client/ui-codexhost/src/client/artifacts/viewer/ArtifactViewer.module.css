@@ -42,6 +42,7 @@
   width: 6px;
   height: 6px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-state-warn-primary);
 }
 
@@ -89,6 +90,7 @@
   width: 7px;
   height: 7px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-brand-primary);
 }
 

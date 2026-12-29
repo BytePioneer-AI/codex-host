@@ -5260,18 +5260,12 @@ export class ChSessions {
   async close(): Promise<void> {
     this.stopClientCountWatch?.();
     this.stopClientCountWatch = undefined;
-    this.catalog.close();
-    this.fileReferences.close();
-    this.messageSearch.close();
-    this.skills.close();
+    for (const c of [this.catalog, this.fileReferences, this.messageSearch, this.skills]) c.close();
     this.closed = true;
-    this.archiveOperations.clear();
-    this.queueOperations.clear();
-    this.titleRequests.clear();
+    for (const m of [this.archiveOperations, this.queueOperations, this.titleRequests]) m.clear();
     this.pins.close();
     this.realtime?.close();
-    this.syncedRunningInteractions.clear();
-    this.interactionReads.clear();
+    for (const m of [this.syncedRunningInteractions, this.interactionReads]) m.clear();
     this.cancelAllStatusReads();
     this.interactions?.clear();
     clearInterval(this.timer);

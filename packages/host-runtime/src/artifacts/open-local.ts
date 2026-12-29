@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
 import path from "node:path";
 
-import { ArtifactsStore, ArtifactsStoreError } from "@codexhost/mapping-store";
+import { ArtifactsStoreError, type ArtifactsStore } from "@codexhost/mapping-store";
 import {
   ARTIFACT_ERROR_CODES,
   artifactOpenLocalParamsSchema,

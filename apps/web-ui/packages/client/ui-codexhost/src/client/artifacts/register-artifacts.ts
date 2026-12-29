@@ -12,7 +12,7 @@
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
-import { registerComposerExternalDraftProvider } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
 import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
@@ -295,35 +295,36 @@ export function registerArtifacts(ctx: ClientContext): void {
     ),
   );
 
-  ctx.effect(
-    () =>
-      registerComposerExternalDraftProvider({
-        id: "codexhost-artifact-annotations",
-        hasPending: (sessionId) => {
-          const hostId = normalizeTargetScopeHostId(remoteSessionHostIdOf(sessionId));
-          return (
-            artifactCommentsStore.getDraftsForScope({
-              hostId,
-              scopeKind: "thread",
-              threadId: sessionId,
-            }).length > 0
-          );
-        },
-        prepareSubmission: (sessionId) => {
-          const hostId = normalizeTargetScopeHostId(remoteSessionHostIdOf(sessionId));
-          const prepared = artifactCommentsStore.prepareScopeSubmission({
+  ctx.inject(["conversation"], (scope) => {
+    const unregister = scope.conversation.registerExternalDraftProvider?.({
+      id: "codexhost-artifact-annotations",
+      hasPending: (sessionId) => {
+        const hostId = normalizeTargetScopeHostId(remoteSessionHostIdOf(sessionId));
+        return (
+          artifactCommentsStore.getDraftsForScope({
             hostId,
             scopeKind: "thread",
             threadId: sessionId,
-          });
-          return prepared === null
-            ? null
-            : { blockText: prepared.blockText, onSent: prepared.onSent };
-        },
-        subscribe: artifactCommentsStore.subscribe,
-      }),
-    "ui-codexhost: artifact annotations composer provider",
-  );
+          }).length > 0
+        );
+      },
+      prepareSubmission: (sessionId) => {
+        const hostId = normalizeTargetScopeHostId(remoteSessionHostIdOf(sessionId));
+        const prepared = artifactCommentsStore.prepareScopeSubmission({
+          hostId,
+          scopeKind: "thread",
+          threadId: sessionId,
+        });
+        return prepared === null
+          ? null
+          : { blockText: prepared.blockText, onSent: prepared.onSent };
+      },
+      subscribe: artifactCommentsStore.subscribe,
+    });
+    if (unregister) {
+      scope.effect(() => unregister, "ui-codexhost: artifact annotations composer provider");
+    }
+  });
 
   // Wave 2: Insert Web sandbox runtime errors into active 1:1 composer.
   ctx.effect(

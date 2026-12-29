@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { ArtifactsStore, ArtifactsStoreError } from "@codexhost/mapping-store";
+import { ArtifactsStoreError, type ArtifactsStore } from "@codexhost/mapping-store";
 import {
   ARTIFACT_ERROR_CODES,
   ARTIFACT_INLINE_FILE_MAX_BYTES,

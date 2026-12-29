@@ -12,7 +12,7 @@
 import { randomUUID } from "node:crypto";
 import { requestRemoteSession } from "@codexhost/desktop-control";
 import { PeerHostManager, createCompositeRemoteCall } from "./peer-host-manager.ts";
-import { createWebArtifacts, createWebArtifactsSharing } from "./artifacts/index.ts";
+import { registerWebArtifactsAndSharing } from "./artifacts/index.ts";
 import { createWebSchedules } from "./schedules.ts";
 import { createWebUiCards } from "./ui-cards-rpc.ts";
 import { loadOrCreatePeerNodeId, PeerHostStore } from "./peer-host-store.ts";
@@ -1001,16 +1001,10 @@ sessions.setHiddenGroupVisibilityProvider(
   () => groups.ensureSidebarVisibility(),
 );
 remoteSessions.setHiddenGroupVisibilityProvider(() => groups.sidebarVisibility());
-groups.register(rpc);
 const schedules = createWebSchedules(chHost, events, peerManager);
-schedules.register(rpc);
 const uiCards = createWebUiCards(chHost, events, peerManager);
-uiCards.register(rpc);
-const artifacts = createWebArtifacts(chHost, events, peerManager);
-artifacts.register(rpc);
-displaySettings.register(rpc);
-settings.register(rpc);
-notifications.register(rpc);
+for (const r of [groups, schedules, uiCards, displaySettings, settings, notifications])
+  r.register(rpc);
 const webTelemetry = new WebProductTelemetry({
   send: (signal) =>
     chHost.realtime?.request(PRODUCT_TELEMETRY_SIGNAL_METHOD, signal as Record<string, unknown>),
@@ -1560,18 +1554,14 @@ const accountServices = createWebAccountServices({
   },
 });
 registerAccountAndSyncRpc(rpc, accountServices);
-const artifactsSharing = createWebArtifactsSharing({
+const artifacts = registerWebArtifactsAndSharing(rpc, {
   host: chHost,
   events,
   data,
   accountClient: accountServices.accountClient,
   peers: peerManager,
-  reactRuntimeDistDir:
-    PACKED && devWebUi === undefined
-      ? PACKED_WEB
-      : resolve(devBuildRoot ?? devWebUi ?? resolve(REPO_ROOT, "apps/web-ui"), "dist"),
+  assetRoots: assetOptions,
 });
-artifactsSharing.register(rpc);
 const relay = new RemoteRelay(data, accessTokens !== undefined, server, trust, undefined, {
   localPort: () => listeningPort,
   appVersion: SERVER_VERSION,
@@ -1751,12 +1741,7 @@ function shutdown(exitCode = 0): Promise<void> {
       remoteTerminals.close();
       remoteSessions.close();
       await preferences?.close();
-      roles.close();
-      groups.close();
-      schedules.close();
-      uiCards.close();
-      artifacts.close();
-      displaySettings.close();
+      for (const s of [roles, groups, schedules, uiCards, artifacts, displaySettings]) s.close();
     } catch (error) {
       console.error("[web] shutdown failed", error);
       exitCode ||= 1;

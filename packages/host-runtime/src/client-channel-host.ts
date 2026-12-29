@@ -217,7 +217,10 @@ export interface ClientInteractionSource {
   respondQuestion(response: JsonValue): Promise<boolean>;
 }
 
-export function toConsoleHostReply(message: JsonValue): ConsoleHostReply {
+export function toConsoleHostReply(
+  message: JsonValue,
+  options?: { readonly includeErrorData?: boolean },
+): ConsoleHostReply {
   if (isRecord(message) && "result" in message) {
     return { result: (message.result ?? null) as JsonValue };
   }
@@ -226,7 +229,9 @@ export function toConsoleHostReply(message: JsonValue): ConsoleHostReply {
     error: {
       code: typeof error?.code === "number" ? error.code : -32603,
       message: typeof error?.message === "string" ? error.message : "Host request failed",
-      ...(error?.data !== undefined ? { data: error.data as JsonValue } : {}),
+      ...(options?.includeErrorData && error?.data !== undefined
+        ? { data: error.data as JsonValue }
+        : {}),
     },
   };
 }

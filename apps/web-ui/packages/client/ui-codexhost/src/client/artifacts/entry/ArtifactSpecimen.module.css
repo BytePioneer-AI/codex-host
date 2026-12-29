@@ -254,6 +254,7 @@
   width: 2px;
   height: 2px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-border-l4);
 }
 
@@ -325,6 +326,7 @@
   box-sizing: border-box;
   transform: translate(-50%, -50%);
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-bg-base);
 }
 
@@ -448,6 +450,7 @@
   width: 5px;
   height: 5px;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-static-amber-400);
 }
 

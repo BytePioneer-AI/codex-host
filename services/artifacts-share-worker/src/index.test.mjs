@@ -402,7 +402,7 @@ test("code-protected share gates content, unlocks via __Host-chost_share cookie,
   });
   assert.equal(publishRes.status, 201);
   const published = await publishRes.json();
-  assert.match(published.accessCode, /^[2-9A-HJ-NP-Z]{8}$/);
+  assert.match(published.accessCode, /^[2-9A-HJ-NP-Z]{6}$/);
 
   // Unauthenticated visitor gets clean no-script gate page on both / and sub-resource
   const lockedRoot = await h.publicReq(published.slug, "/");
@@ -422,13 +422,13 @@ test("code-protected share gates content, unlocks via __Host-chost_share cookie,
   const wrongRes = await h.publicReq(published.slug, "/__chost_unlock", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ code: "WRONGCOD", next: "/chart.svg" }).toString(),
+    body: new URLSearchParams({ code: "WRNGCD", next: "/chart.svg" }).toString(),
   });
   assert.equal(wrongRes.status, 403);
   assert.equal(wrongRes.headers.get("set-cookie"), null);
 
   // Correct code (even lowercase with hyphen) sets __Host-chost_share cookie and 303 redirects
-  const formattedCode = `${published.accessCode.slice(0, 4).toLowerCase()}-${published.accessCode.slice(4)}`;
+  const formattedCode = `${published.accessCode.slice(0, 3).toLowerCase()}-${published.accessCode.slice(3)}`;
   const unlockRes = await h.publicReq(published.slug, "/__chost_unlock", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },

@@ -398,6 +398,7 @@
   height: 6px;
   flex: none;
   border-radius: var(--dsw-radius-pill);
+  corner-shape: round;
   background: var(--dsw-alias-brand-primary);
 }
 

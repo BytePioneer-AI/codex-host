@@ -55,7 +55,7 @@
     "packages/host-runtime/src/group-room-host.ts": 5396,
     "packages/host-runtime/src/native-client-channel.ts": 1957,
     "packages/host-runtime/src/worktree-storage.ts": 1699,
-    "packages/mapping-store/src/mapping-store.ts": 3071,
+    "packages/mapping-store/src/mapping-store.ts": 3058,
     "packages/protocol-core/src/codex-ui-projector.ts": 2087,
     "packages/renderer-extension/src/console/pages/usage-statistics.ts": 2294,
     "packages/renderer-extension/src/desktop-surfaces-lifecycle.ts": 2374,

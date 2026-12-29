@@ -206,6 +206,17 @@ export function rolePermissionReady(
   return currentRole !== undefined && currentRole.harnessId === item.harnessId;
 }
 
+export type RolePermissionControlState = "ready" | "loading" | "error";
+
+export function rolePermissionControlState(
+  item: { readonly roleSlug?: string | undefined; readonly harnessId?: string | undefined },
+  roleState: RoleListState,
+  hostId: string | undefined,
+): RolePermissionControlState {
+  if (rolePermissionReady(item, roleState)) return "ready";
+  return hostId === undefined && roleState.status === "error" ? "error" : "loading";
+}
+
 export function resolveRoleSubmitModelFields(
   item: {
     readonly model?: string | undefined;
@@ -261,4 +272,15 @@ export function resolveRoleSubmitPermissionModeId(
   roleState: RoleListState,
 ): HarnessPermissionModeId | undefined {
   return rolePermissionReady(item, roleState) ? permissionModeId : undefined;
+}
+
+export interface RemoteCatalogCacheEntry {
+  readonly status: "idle" | "loading" | "ready" | "error";
+  readonly value: ModelCatalog | null;
+  readonly error: string | null;
+}
+
+export interface RemoteRolesCacheEntry {
+  readonly status: "idle" | "loading" | "ready";
+  readonly roles: readonly AgentRole[];
 }

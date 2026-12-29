@@ -14,6 +14,7 @@ import {
   resolveRoleListState,
   resolveRoleSubmitModelFields,
   resolveRoleSubmitPermissionModeId,
+  rolePermissionControlState,
   rolePermissionReady,
 } from "../src/client/groups/group-editor-draft.ts";
 import {
@@ -799,5 +800,28 @@ describe("host-scoped role list resolution", () => {
     expect(synced[0]!.model).toBeUndefined();
     expect(synced[0]!.thinkingOptionId).toBeUndefined();
     expect(synced[0]!.permissionModeId).toBeUndefined();
+  });
+});
+
+describe("role permission control state", () => {
+  const item = { roleSlug: "lead", harnessId: "codex" };
+  it("distinguishes ready, loading and local error states for retry affordance", () => {
+    expect(
+      rolePermissionControlState(
+        item,
+        { status: "ready", roles: [{ slug: "lead", harnessId: "codex" }] },
+        undefined,
+      ),
+    ).toBe("ready");
+    expect(rolePermissionControlState(item, { status: "loading", roles: [] }, undefined)).toBe(
+      "loading",
+    );
+    expect(rolePermissionControlState(item, { status: "error", roles: [] }, undefined)).toBe(
+      "error",
+    );
+    // Remote role lists have no error state yet; keep them on the loading copy.
+    expect(rolePermissionControlState(item, { status: "error", roles: [] }, "remote-1")).toBe(
+      "loading",
+    );
   });
 });

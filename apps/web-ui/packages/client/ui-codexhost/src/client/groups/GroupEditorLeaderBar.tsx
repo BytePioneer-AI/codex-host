@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import clsx from "clsx";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
 import css from "./GroupEditorModal.module.css";
 
 export interface GroupEditorLeaderBarProps {
@@ -75,5 +75,29 @@ export function GroupEditorLeaderBar({
         </div>
       )}
     </div>
+  );
+}
+
+export interface GroupRoleRetryButtonProps {
+  readonly disabled: boolean;
+  readonly loadRoles: () => Promise<readonly unknown[]>;
+  readonly t: TranslateNS<"codexhostGroups">;
+}
+
+export function GroupRoleRetryButton({
+  disabled,
+  loadRoles,
+  t,
+}: GroupRoleRetryButtonProps): ReactNode {
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      className={css.permissionRetryBtn}
+      disabled={disabled}
+      onClick={() => void loadRoles().catch(() => undefined)}
+    >
+      {t("editor.rolesRetry")}
+    </Button>
   );
 }

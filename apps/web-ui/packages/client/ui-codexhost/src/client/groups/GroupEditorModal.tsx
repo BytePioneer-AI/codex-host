@@ -83,14 +83,16 @@ import {
   resolveRoleSubmitModelFields,
   resolveRoleSubmitPermissionModeId,
   resolveThinkingEfforts,
+  rolePermissionControlState,
   rolePermissionReady,
   resolveHarnessDefaultModelLabel,
   type DraftMember,
 } from "./group-editor-draft.ts";
+import type { RemoteCatalogCacheEntry, RemoteRolesCacheEntry } from "./group-editor-draft.ts";
 export { resolveThinkingEfforts, resolveHarnessDefaultModelLabel } from "./group-editor-draft.ts";
 import { GroupMemberManagement } from "./GroupMemberManagement.tsx";
 import type { MemberOrder } from "./group-members.ts";
-import { GroupEditorLeaderBar } from "./GroupEditorLeaderBar.tsx";
+import { GroupEditorLeaderBar, GroupRoleRetryButton } from "./GroupEditorLeaderBar.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import type { GroupStore } from "./store.ts";
 import {
@@ -111,17 +113,6 @@ import css from "./GroupEditorModal.module.css";
 
 type PickerTab = "roles" | "harnesses" | "existing";
 type HostScope = "local" | "all" | string;
-
-interface RemoteCatalogCacheEntry {
-  readonly status: "idle" | "loading" | "ready" | "error";
-  readonly value: ModelCatalog | null;
-  readonly error: string | null;
-}
-
-interface RemoteRolesCacheEntry {
-  readonly status: "idle" | "loading" | "ready";
-  readonly roles: readonly AgentRole[];
-}
 
 export interface GroupEditorMemberManagementProps {
   readonly memberOrder: MemberOrder;
@@ -2318,10 +2309,12 @@ function GroupEditorModalContent({
                   : undefined;
                 const memberModes = permKey ? permissionModes.get(permKey) : undefined;
                 const showPermissionRetry = memberModes === null;
-                const rolePermissionPending =
-                  item.kind === "role" &&
-                  item.roleSlug !== undefined &&
-                  !rolePermissionReady(item, roleListFor(item));
+                const rolePermissionState =
+                  item.kind === "role" && item.roleSlug !== undefined
+                    ? rolePermissionControlState(item, roleListFor(item), itemHostId)
+                    : "ready";
+                const rolePermissionPending = rolePermissionState !== "ready";
+                const rolePermissionLoadFailed = rolePermissionState === "error";
                 const chosenPermission = rolePermissionPending ? "" : (item.permissionModeId ?? "");
                 const selectedPermissionMode =
                   chosenPermission !== ""
@@ -2362,7 +2355,9 @@ function GroupEditorModalContent({
                       {
                         value: "",
                         label: rolePermissionPending
-                          ? t("editor.permissionRolePending")
+                          ? rolePermissionLoadFailed
+                            ? t("editor.permissionRoleLoadFailed")
+                            : t("editor.permissionRolePending")
                           : t("editor.permissionDefault"),
                       },
                       ...(memberModes ?? []).map((permission) => {
@@ -2474,6 +2469,13 @@ function GroupEditorModalContent({
                     node: permissionControlNode,
                   });
                 }
+                if (rolePermissionLoadFailed)
+                  paramEntries.push({
+                    key: "rolesRetry",
+                    node: (
+                      <GroupRoleRetryButton disabled={submitting} loadRoles={loadRoles} t={t} />
+                    ),
+                  });
 
                 const normalizedHostName = (itemHostName ?? "").trim().toLowerCase();
                 const remoteDirectory = isRemoteRoom

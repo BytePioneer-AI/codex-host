@@ -188,9 +188,20 @@ export class SharedThreadBridge {
     this.#lists.clear();
   }
 
+  #pruneLists(nowMs: number): void {
+    // Each distinct search can retain a complete catalog. Drop the expired prefix even
+    // when nobody asks for the same query again. Existing callers still own their Promises.
+    for (const [key, entry] of this.#lists) {
+      const age = nowMs - entry.startedAtMs;
+      if (age >= 0 && age < SHARED_LIST_REUSE_MS) break;
+      this.#lists.delete(key);
+    }
+  }
+
   start(publish: (message: JsonObject) => void): void {
     this.#publish = publish;
     const discover = (): void => {
+      if (this.#lists.size) this.#pruneLists((this.options.now ?? Date.now)());
       if (this.#peer) this.#watchSections(this.#peer);
       else void this.#connect().catch(this.options.diagnose);
     };
@@ -772,23 +783,27 @@ export class SharedThreadBridge {
     delete query.limit;
     if (query.sortKey === "section_position") query.sortKey = "updated_at";
     const key = JSON.stringify([requireComplete, query]);
-    const now = this.options.now ?? Date.now;
     try {
+      const nowMs = (this.options.now ?? Date.now)();
       const cached = this.#lists.get(key);
       let rows: JsonObject[] | null;
       if (
         cached &&
         cached.generation === this.#listGeneration &&
-        now() - cached.startedAtMs < SHARED_LIST_REUSE_MS &&
+        nowMs >= cached.startedAtMs &&
+        nowMs - cached.startedAtMs < SHARED_LIST_REUSE_MS &&
         // A new strict walk checks the nested peer again; continuations can reuse it.
         (!requireComplete || cached.pending || typeof params.cursor === "string")
       ) {
         rows = await cached.rows;
       } else {
+        this.#pruneLists(nowMs);
+        // A strict refresh must move the key to the end to preserve expiry order.
+        if (cached) this.#lists.delete(key);
         // Registered before any await so concurrent pages join this walk.
         const entry = {
           generation: this.#listGeneration,
-          startedAtMs: now(),
+          startedAtMs: nowMs,
           pending: true,
           rows: this.#connect().then((peer) =>
             peer ? this.#rows(peer, query, requireComplete) : null,

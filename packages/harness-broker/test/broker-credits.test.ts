@@ -92,9 +92,10 @@ it("preserves the credential refresh restriction for all account inspection path
     frames.mockRestore();
   }
 
-  const inspectAccounts = vi.fn(async () => []);
+  const fallback = { freshness: "cached", balance: { amount: 42, currency: "credits" } };
+  const inspectAccounts = vi.fn(async () => [fallback]);
   Object.assign(native, { inspectAccounts });
-  await adapter.inspectAccounts(readOnly);
+  expect(await adapter.inspectAccounts(readOnly)).toEqual([fallback]);
   expect(inspectAccounts).toHaveBeenCalledWith(readOnly);
 });
 

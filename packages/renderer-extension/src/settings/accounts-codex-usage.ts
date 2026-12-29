@@ -24,7 +24,8 @@ export function createCodexUsage(options: {
 }) {
   const usage = new Map<string, AccountUsageViewState>();
   const stale = new Set<string>();
-  const requests = new Map<string, symbol>();
+  // Token identity rejects stale replies, while manual reads survive probe toggles.
+  const requests = new Map<string, { readonly manual: boolean }>();
   const settled = (list: readonly CodexAccountSummary[]) =>
     list.every(({ accountId }) => {
       if (options.paused.has(codexAccountProbeKey(accountId))) return true;
@@ -67,7 +68,7 @@ export function createCodexUsage(options: {
     options.setSettledAt(undefined);
     const batch = pending.map(({ accountId }) => {
       stale.delete(accountId);
-      const token = Symbol();
+      const token = { manual };
       requests.set(accountId, token);
       const hadReady = usage.get(accountId)?.status === "ready";
       if (!hadReady) usage.set(accountId, { status: "loading" });

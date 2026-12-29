@@ -2426,11 +2426,28 @@ describe("Harness Auth client bridge and unified UI", () => {
     expect(content.textContent).not.toContain("DeepSeek Harness");
 
     // Pause Codex Alt, Antigravity standby ag-2, and Grok (via overflow menu).
-    const pauseCodexAlt = content.querySelector<HTMLButtonElement>(
-      '[data-accounts-probe-toggle="codex:cx-2"]',
-    );
-    expect(pauseCodexAlt).toBeTruthy();
-    pauseCodexAlt!.click();
+    const refreshRow = (id: string) =>
+      content.querySelector<HTMLButtonElement>(`[data-accounts-refresh-slot="${id}"]`)!;
+    const paused = (key: string) =>
+      content.querySelector<HTMLElement>(`[data-accounts-probe-toggle="${key}"]`)!.dataset.paused;
+
+    // Pausing while an explicit read is in flight must not discard that response.
+    inspectCodexAccountUsage.mockClear();
+    inspectCodexAccountUsage.mockResolvedValueOnce({
+      accountId: "cx-2",
+      accountCredits: { usedPercent: 9, periodType: "five_hour" },
+      freshness: "live",
+      observedAt: null,
+    });
+    refreshRow("cx-2").click();
+    expect(refreshRow("cx-2").dataset.loading).toBe("true");
+    content.querySelector<HTMLButtonElement>('[data-accounts-probe-toggle="codex:cx-2"]')!.click();
+    await vi.waitFor(() => expect(refreshRow("cx-2").disabled).toBe(false));
+    const refreshed = refreshRow("cx-2").closest(".settings-account-slot");
+    expect(refreshed?.textContent).toContain("刷新成功");
+    expect(refreshed?.textContent).toContain("91%");
+    expect(paused("codex:cx-2")).toBe("true");
+    expect(inspectCodexAccountUsage.mock.calls).toEqual([[{ accountId: "cx-2", refresh: true }]]);
 
     const pauseStandbyAgy = content.querySelector<HTMLButtonElement>(
       '[data-accounts-probe-toggle="harness:antigravity:slot:ag-2"]',
@@ -2451,10 +2468,6 @@ describe("Harness Auth client bridge and unified UI", () => {
 
     expect(content.textContent).toContain("已暂停探查");
     // A one-shot check does not resume a paused slot or fan out to other accounts.
-    const refreshRow = (id: string) =>
-      content.querySelector<HTMLButtonElement>(`[data-accounts-refresh-slot="${id}"]`)!;
-    const paused = (key: string) =>
-      content.querySelector<HTMLElement>(`[data-accounts-probe-toggle="${key}"]`)!.dataset.paused;
     inspectCodexAccountUsage.mockClear();
     inspectHarnessAccount.mockClear();
     harnessAuth.mockClear();

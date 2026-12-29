@@ -26,7 +26,12 @@ function requireReportedQuota<Shape extends z.ZodRawShape>(schema: z.ZodObject<S
 }
 
 /** Read-only telemetry for the Harness's current native authentication, never a login record. */
-export const harnessAccountSnapshotSchema = requireReportedQuota(harnessAccountSnapshotObject);
+export const harnessAccountSnapshotSchema = requireReportedQuota(
+  harnessAccountSnapshotObject.extend({
+    /** Set when a forced read fell back to a previously successful snapshot. */
+    freshness: z.literal("cached").optional(),
+  }),
+);
 export type HarnessAccountSnapshot = z.infer<typeof harnessAccountSnapshotSchema>;
 
 const harnessAccountIdentityShape = {

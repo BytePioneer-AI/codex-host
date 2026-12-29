@@ -313,11 +313,12 @@ export function createHarnessAccounts(
       ) {
         return false;
       }
-      // A failed adapter inspection is returned as a null account. Keep the last good
-      // reading and never replace it with another identity or a multi-source response.
+      // A failed inspection can return null or a cached fallback. Neither confirms a
+      // manual refresh, and only a fresh reading for the same account may replace it.
       if (
         target &&
         (!result.account ||
+          result.account.freshness === "cached" ||
           (result.accounts?.length ?? 1) > 1 ||
           (target.email &&
             result.account.email &&

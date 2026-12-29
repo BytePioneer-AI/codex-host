@@ -468,15 +468,15 @@ export function createAccountsSettingsPage(
 
       const toggleCodexQuotaProbe = (account: CodexAccountSummary): void => {
         const key = accountsCache.codexAccountProbeKey(account.accountId);
-        if (pausedProbes.has(key)) {
-          pausedProbes.delete(key);
-          accountsCache.writePausedAccountProbes(document, pausedProbes);
+        const resuming = pausedProbes.delete(key);
+        if (!resuming) pausedProbes.add(key);
+        accountsCache.writePausedAccountProbes(document, pausedProbes);
+        if (codexUsage.requests.get(account.accountId)?.manual) return render();
+        if (resuming) {
           rowRefresh.clear(CODEX_HARNESS_ID);
           staleCachedUsageIds.add(account.accountId);
           loadUsage(accounts);
         } else {
-          pausedProbes.add(key);
-          accountsCache.writePausedAccountProbes(document, pausedProbes);
           codexUsage.cancel(account.accountId);
           render();
         }

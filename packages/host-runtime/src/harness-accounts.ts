@@ -110,7 +110,8 @@ export function listedHarnessAccounts(
   result: HarnessAccountInspectResult,
 ): HarnessAccountListResult["accounts"] {
   const rows = result.accounts ?? (result.account ? [result.account] : []);
-  return rows.map((account) => ({
+  // The legacy list contract predates per-inspection freshness and rejects extra keys.
+  return rows.map(({ freshness: _freshness, ...account }) => ({
     ...account,
     harnessId: result.harnessId,
     harnessName: result.harnessName,

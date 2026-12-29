@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { harnessIdSchema } from "@codexhost/shared-contracts";
 
 import {
   createHarnessAccounts,
@@ -154,6 +155,22 @@ describe("Harness Account auth change refresh", () => {
       );
     },
   );
+
+  it("distinguishes a cached fallback from a fresh reading of the same balance", async () => {
+    const host = fakeHost(true);
+    const { accounts } = mount(host);
+    const target = { email: undefined };
+    const harnessId = harnessIdSchema.parse("workbuddy");
+    const account = { label: "WorkBuddy", balance: { amount: 42, currency: "credits" } };
+    const live = { harnessId, harnessName: "WorkBuddy", account };
+    host.reply(() => live);
+    expect(await accounts.refreshHarness(harnessId, true, target)).toBe(true);
+    host.reply(() => ({ ...live, account: { ...account, freshness: "cached" } }));
+    expect(await accounts.refreshHarness(harnessId, true, target)).toBe(false);
+    expect(accounts.accounts).toEqual([{ ...account, harnessId, harnessName: "WorkBuddy" }]);
+    host.reply(() => live);
+    expect(await accounts.refreshHarness(harnessId, true, target)).toBe(true);
+  });
 
   it("clears the old live account without probing a paused or disabled target", async () => {
     const host = fakeHost(true);

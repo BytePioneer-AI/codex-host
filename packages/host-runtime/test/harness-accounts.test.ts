@@ -6,6 +6,7 @@ import {
   inspectHarnessAccount,
   inspectHarnessAccounts,
   listHarnessAccountSources,
+  listedHarnessAccounts,
 } from "../src/harness-accounts.js";
 
 const snapshot: HarnessAccountSnapshot = {
@@ -177,6 +178,16 @@ describe("read-only Harness accounts", () => {
     const native = Object.assign(adapter("sample-agent"), { inspectAccount });
     expect((await inspectHarnessAccounts([native], [])).accounts).toHaveLength(1);
     expect(await inspectHarnessAccounts([native], [])).toEqual({ accounts: [] });
+  });
+
+  it("carries a cached fallback through inspection without changing legacy list rows", async () => {
+    const cached = { ...snapshot, freshness: "cached" as const };
+    const native = Object.assign(adapter("workbuddy"), { inspectAccounts: async () => [cached] });
+    const result = await inspectHarnessAccount(native, [], 12_000, { refresh: true });
+    expect(result.account).toEqual(cached);
+    expect(listedHarnessAccounts(result)).toEqual([
+      { ...snapshot, harnessId: "workbuddy", harnessName: "workbuddy" },
+    ]);
   });
 
   it("keeps every Billing Source reported by one Harness", async () => {

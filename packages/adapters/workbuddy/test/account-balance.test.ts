@@ -790,6 +790,11 @@ describe("WorkBuddyBalanceService billing semantics", () => {
     expect((await service.inspectAccounts({ refresh: true }))[0]?.balance?.amount).toBe(0);
     expect(service.balance()?.amount).toBe(0);
 
+    // A fresh response with the same zero balance is still a successful check.
+    expect(await service.inspectAccounts({ refresh: true })).toEqual([
+      { label: "WorkBuddy", balance: { amount: 0, currency: "credits", label: "WorkBuddy" } },
+    ]);
+
     // Missing/non-finite/invalid negative limitNum fails closed and retains prior stale value.
     for (const data of [{}, { limitNum: "100", credit: 1 }, { limitNum: -2 }]) {
       responseBody = { code: 0, data };
@@ -797,6 +802,7 @@ describe("WorkBuddyBalanceService billing semantics", () => {
       expect(failedRows).toEqual([
         {
           label: "WorkBuddy",
+          freshness: "cached",
           balance: { amount: 0, currency: "credits", label: "WorkBuddy" },
         },
       ]);
@@ -808,6 +814,7 @@ describe("WorkBuddyBalanceService billing semantics", () => {
     expect(await service.inspectAccounts({ refresh: true })).toEqual([
       {
         label: "WorkBuddy",
+        freshness: "cached",
         balance: { amount: 0, currency: "credits", label: "WorkBuddy" },
       },
     ]);
@@ -1149,6 +1156,7 @@ describe("WorkBuddyBalanceService billing semantics", () => {
     expect(await service.inspectAccounts({ refresh: true })).toEqual([
       {
         label: "WorkBuddy",
+        freshness: "cached",
         balance: { amount: 77.5, currency: "credits", label: "WorkBuddy" },
       },
     ]);

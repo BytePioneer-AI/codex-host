@@ -102,6 +102,20 @@ describe("Markdown TOC extraction and tree building", () => {
     ]);
   });
 
+  it.each([
+    [
+      ["Setup", "Setup", "Setup-2", "Setup"],
+      ["setup", "setup-2", "setup-2-2", "setup-3"],
+    ],
+    [
+      ["Setup", "Setup-2", "Setup", "Setup"],
+      ["setup", "setup-2", "setup-3", "setup-4"],
+    ],
+  ])("keeps generated heading IDs unique alongside literal suffixes", (titles, ids) => {
+    const headings = extractMarkdownHeadings(titles.map((title) => `## ${title}`).join("\n"));
+    expect(headings.map((heading) => heading.id)).toEqual(ids);
+  });
+
   it("normalizes indent relative to shallowest heading and filters case-insensitively", () => {
     const headings = extractMarkdownHeadings("## Alpha\n#### Beta\n## Gamma");
     const tree = buildMarkdownTocTree(headings);

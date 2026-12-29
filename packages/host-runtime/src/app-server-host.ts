@@ -13040,6 +13040,21 @@ export class AppServerHost {
     return occupied();
   }
 
+  async #resumeQueueAfterAutonomousTurn(
+    thread: ExternalThread,
+    autonomousBefore: number,
+    error: unknown,
+  ): Promise<boolean> {
+    if (!isUnacceptedSessionBusyError(error)) return false;
+    if (!(await this.#waitForAutonomousOccupation(thread, autonomousBefore))) return false;
+    // A failed or cancelled autonomous Turn can still pause the queue during projection.
+    const loopState = this.#outputLoopStates.get(thread);
+    while (loopState?.processing) await loopState.processing.catch(() => undefined);
+    // The queue may have been reordered during admission. Recheck its current head and guards.
+    void this.#startNextQueuedExternalTurn(thread);
+    return true;
+  }
+
   async #startNextQueuedExternalTurn(
     thread: ExternalThread,
     expectedItemId?: string,
@@ -13075,26 +13090,7 @@ export class AppServerHost {
       });
       started.gate.resolve();
     } catch (error) {
-      if (
-        isUnacceptedSessionBusyError(error) &&
-        (await this.#waitForAutonomousOccupation(thread, autonomousBefore))
-      ) {
-        // Wait for any in-flight terminal projection (including queue pause on failed/cancelled
-        // autonomous Turns) before deciding whether to retry advancing the head item.
-        const loopState = this.#outputLoopStates.get(thread);
-        while (loopState?.processing) {
-          await loopState.processing.catch(() => undefined);
-        }
-        if (
-          !thread.running &&
-          thread.activeTurnId === null &&
-          thread.admittingTurnId === null &&
-          !this.#externalQueue.isPaused(thread.id)
-        ) {
-          void this.#startNextQueuedExternalTurn(thread, next.id);
-        }
-        return;
-      }
+      if (await this.#resumeQueueAfterAutonomousTurn(thread, autonomousBefore, error)) return;
       this.#diagnose(error, "Queued External Turn failed to start");
       const reason =
         error instanceof ExternalSteerOutcomeUnknownError ? "outcome-unknown" : "failed";
@@ -13227,7 +13223,13 @@ export class AppServerHost {
       if (request.method === "thread/queue/start") {
         if (this.#externalThreadBusy(thread))
           throw new ExternalSteerError(-32072, "External Thread already has an active Turn");
-        const started = await this.#startQueuedExternalTurn(thread, itemId);
+        const autonomousBefore = thread.autonomousTurnSequence;
+        const started = await this.#startQueuedExternalTurn(thread, itemId).catch(
+          async (error: unknown) => {
+            await this.#resumeQueueAfterAutonomousTurn(thread, autonomousBefore, error);
+            throw error;
+          },
+        );
         try {
           await this.#writer.json(rpcEnvelope(request, { result: { turn: started.turn } }));
         } finally {

@@ -202,7 +202,7 @@ export function formatHarnessAuthError(
   harnessId?: HarnessId,
 ): string {
   if (harnessId !== "codex") return rawError;
-  const storeMatch = /Codex credential storage is configured as "([^"]+)" in config\.toml/iu.exec(
+  const storeMatch = /Codex credential storage is (?:configured as|currently) "([^"]+)"/iu.exec(
     rawError,
   );
   if (storeMatch?.[1]) {

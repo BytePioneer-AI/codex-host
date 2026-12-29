@@ -46,7 +46,9 @@ export interface OfficialRuntimeRecoveryOptions {
 
 /** Scoped stop/start handles usable inside `OfficialRuntimeScope.withMaintenance`. */
 export interface OfficialRuntimeMaintenanceControl {
-  start(): Promise<void>;
+  start(options?: { readonly publishReady?: boolean }): Promise<void>;
+  /** Release the ready gate after `start({ publishReady: false })` verification succeeds. */
+  publishReady(): void;
   stop(): Promise<void>;
 }
 
@@ -120,13 +122,22 @@ export class OfficialRuntimeScope {
     return this.#startCore();
   }
 
-  #startCore(): Promise<void> {
+  #startCore(options?: { readonly publishReady?: boolean }): Promise<void> {
+    const shouldPublishReady = options?.publishReady !== false;
     if (this.#closed) return Promise.reject(new Error("Official Codex is unavailable"));
-    if (this.#stopping) return this.#stopping.then(() => this.#startCore());
-    if (this.#starting) return this.#starting;
-    if (this.#started && (!this.#recovery || this.owner.running)) return Promise.resolve();
+    if (this.#stopping) return this.#stopping.then(() => this.#startCore(options));
+    if (this.#starting) {
+      return shouldPublishReady
+        ? this.#starting.then(() => this.#publishReadyIfRunning())
+        : this.#starting;
+    }
+    if (this.#started && (!this.#recovery || this.owner.running)) {
+      if (shouldPublishReady) this.#publishReadyIfRunning();
+      return Promise.resolve();
+    }
     if (!this.#started && this.owner.running) {
       this.#started = true;
+      if (shouldPublishReady) this.#publishReadyIfRunning();
       return Promise.resolve();
     }
     // A caller that needs Codex now (for example a reconnecting Desktop) skips
@@ -157,14 +168,21 @@ export class OfficialRuntimeScope {
       this.#readyAt = Date.now();
       this.#lastRecoveryLogKey = undefined;
       this.#sameRecoveryLogCount = 0;
-      this.gate.initialized();
+      if (shouldPublishReady) {
+        this.gate.initialized();
+      }
     })();
     this.#starting = starting;
     void starting.then(
       () => {
         if (this.#starting === starting) this.#starting = undefined;
         // The generation may already have failed while this start was settling.
-        if (this.gate.phase === "unavailable" && !this.#stopping) this.#scheduleRecovery();
+        if (
+          !this.#stopping &&
+          (shouldPublishReady ? this.gate.phase === "unavailable" : !this.owner.running)
+        ) {
+          this.#scheduleRecovery();
+        }
       },
       (error: unknown) => {
         if (this.#starting === starting) this.#starting = undefined;
@@ -172,6 +190,13 @@ export class OfficialRuntimeScope {
       },
     );
     return starting;
+  }
+
+  #publishReadyIfRunning(): void {
+    if (this.#closed || this.#stopping || !this.#started || !this.owner.running) return;
+    if (this.gate.phase !== "ready") {
+      this.gate.initialized();
+    }
   }
 
   refreshBeforeRequest(): Promise<void> | undefined {
@@ -212,13 +237,17 @@ export class OfficialRuntimeScope {
       if (previous) await previous;
       let active = true;
       const control: OfficialRuntimeMaintenanceControl = {
-        start: () => (active ? this.#startCore() : this.start()),
+        start: (options) => (active ? this.#startCore(options) : this.start()),
+        publishReady: () => {
+          if (active) this.#publishReadyIfRunning();
+        },
         stop: () => (active ? this.#stopCore() : this.stop()),
       };
       try {
         return await operation(control);
       } finally {
         active = false;
+        this.#publishReadyIfRunning();
       }
     } finally {
       if (this.#maintenance === current) {

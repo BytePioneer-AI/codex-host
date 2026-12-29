@@ -111,6 +111,7 @@ import {
   type SessionsRecycleResult,
 } from "@codexhost/shared-contracts";
 
+import { sanitizeAuthErrorMessage } from "./account/auth-error-sanitize.js";
 import type { CodexAuthCapability } from "./account/codex-auth.js";
 import { normalizeAdapterSelection } from "./stored-model-ref.js";
 import { storedPreferenceModelMigration } from "./stored-harness-preferences.js";
@@ -253,39 +254,6 @@ export interface DesktopControlRequestHost {
   inspectHarness(request: JsonRpcRequest): Promise<void>;
   openHarnessWebUi(request: JsonRpcRequest): Promise<void>;
   handleSessionImport(request: JsonRpcRequest): Promise<void>;
-}
-
-const AUTH_SECRET_PATTERNS: readonly RegExp[] = [
-  /Bearer\s+[A-Za-z0-9._~+/-]+=*/giu,
-  /\b(?:sk|xai|ghp|gho|ghu|ghs|ghr|AIza|ya29)[-_A-Za-z0-9]{8,}\b/gu,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/gu,
-  /([?&](?:code|token|access_token|refresh_token|api_key|secret|password|key)=)[^&\s]+/giu,
-  /((?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|password|token)\s*[:=]\s*["']?)[^\s"',;]+/giu,
-];
-
-function sanitizeAuthErrorMessage(error: unknown, params: HarnessAuthParams): string {
-  const raw = error instanceof Error ? error.message : "";
-  if (!raw.trim()) return "Harness authentication operation failed";
-  let sanitized = raw.replace(/[\r\n\t]+/gu, " ").trim();
-  const submittedSecrets =
-    params.action === "loginStart"
-      ? Object.values(params.secrets ?? {})
-      : params.action === "loginSubmit"
-        ? [params.input]
-        : [];
-  for (const secret of submittedSecrets) {
-    const trimmed = secret.trim();
-    if (trimmed.length >= 3) {
-      sanitized = sanitized.split(trimmed).join("[redacted]");
-    }
-  }
-  for (const pattern of AUTH_SECRET_PATTERNS) {
-    sanitized = sanitized.replace(pattern, (match, prefix?: string) =>
-      typeof prefix === "string" ? `${prefix}[redacted]` : "[redacted]",
-    );
-  }
-  sanitized = sanitized.slice(0, 512).trim();
-  return sanitized || "Harness authentication operation failed";
 }
 
 function inferFallbackCodexAuthOutcome(
@@ -1027,6 +995,13 @@ export class DesktopControlRequests {
               (error as { code?: unknown }).code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
                 ? HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
                 : -32077;
+            if (
+              params.data.action === "switchAccount" ||
+              params.data.action === "logout" ||
+              (params.data.action === "loginStart" && params.data.addAsNewSlot !== true)
+            ) {
+              this.#host.notifyCodexAuthChanged?.({ liveChanged: true });
+            }
             await this.#host.writeJson(
               rpcError(request, errorCode, sanitizeAuthErrorMessage(error, params.data)),
             );

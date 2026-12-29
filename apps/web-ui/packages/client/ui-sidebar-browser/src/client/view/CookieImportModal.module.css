@@ -375,6 +375,14 @@
   corner-shape: round;
 }
 
+.lockedBrowsersNote {
+  margin: 0;
+  padding: 0 2px;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+  overflow-wrap: anywhere;
+}
+
 /* ==================== Step 2: Site Picker ==================== */
 
 .searchWrap {
